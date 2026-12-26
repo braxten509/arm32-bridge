@@ -12,7 +12,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::bridge::{class_is, send_rect};
 use super::chip::pieces_bitmap;
@@ -27,6 +27,8 @@ use crate::apple_objects::runtime::{self, Id};
 
 /// The longest side of the picture a filter works on; larger ones are made smaller first.
 const MOST_PIXELS: f64 = 1024.0;
+/// Measured on Apple's: a filter works on a picture with so many pixels a point of its node, on every screen.
+const PIXELS_PER_POINT: f64 = 2.0;
 /// How far a filter's picture may reach beyond what it was given, as a part of that.
 const MOST_GROWTH: f64 = 1.0;
 
@@ -68,6 +70,11 @@ pub(super) fn effect_of(node: Id) -> Option<Effect> {
     })
 }
 
+/// Whether a node's children are drawn as one picture, even with nothing to change about it.
+pub(super) fn is_group(node: Id) -> bool {
+    class_is(node, "SKEffectNode") && is_enabled(node)
+}
+
 struct Kept {
     look: u64,
     picture: Arc<Bitmap>,
@@ -83,8 +90,9 @@ pub(super) fn forget_effect(node: Id) {
     }
 }
 
-/// What `filter` makes of `content`, and where that lies in pixels from the top left.
-pub(super) fn filtered(node: Id, filter: Id, content: Vec<Piece>) -> Option<(Arc<Bitmap>, Rect)> {
+/// What `filter` makes of `content`, and where that lies in pixels from the top left. `density`
+/// is how many pixels a point of the node is.
+pub(super) fn filtered(node: Id, filter: Id, content: Vec<Piece>, density: f64) -> Option<(Arc<Bitmap>, Rect)> {
     let (left, top, right, bottom) = box_of(&content)?;
     let (left, top) = (left.floor(), top.floor());
     let (wide, high) = (right.ceil() - left, bottom.ceil() - top);
@@ -100,7 +108,8 @@ pub(super) fn filtered(node: Id, filter: Id, content: Vec<Piece>) -> Option<(Arc
             }
         }
     }
-    let smaller = (MOST_PIXELS / wide.max(high)).min(1.0);
+    let sharp = if density > 0.0 { PIXELS_PER_POINT / density } else { 1.0 };
+    let smaller = (MOST_PIXELS / wide.max(high)).min(sharp);
     let into = Transform {
         a: smaller,
         b: 0.0,
@@ -136,9 +145,10 @@ fn moved(piece: Piece, by: Transform) -> Piece {
             quad.place = geometry::concat(quad.place, by);
             Piece::Quad(quad)
         }
-        Piece::Cropped { content, mask } => Piece::Cropped {
+        Piece::Cropped { content, mask, soft } => Piece::Cropped {
             content: all(content),
             mask: all(mask),
+            soft,
         },
         Piece::Shaded {
             content,
@@ -189,17 +199,17 @@ fn add_look(pieces: &[Piece], hasher: &mut DefaultHasher) {
                 }
                 quad.part.map(f64::to_bits).hash(hasher);
                 quad.tint.map(f32::to_bits).hash(hasher);
-                (quad.factor.to_bits(), quad.blend_mode).hash(hasher);
+                quad.blend_mode.hash(hasher);
                 match &quad.source {
                     Source::Picture(bitmap) => (Arc::as_ptr(bitmap) as usize).hash(hasher),
                     Source::Plain => 1usize.hash(hasher),
-                    Source::Dot => 2usize.hash(hasher),
                 }
                 if let Some(shade) = &quad.shade {
                     shade.add_look(hasher);
                 }
             }
-            Piece::Cropped { content, mask } => {
+            Piece::Cropped { content, mask, soft } => {
+                soft.hash(hasher);
                 add_look(content, hasher);
                 add_look(mask, hasher);
             }
@@ -255,7 +265,7 @@ fn run(node: Id, filter: Id, below: Bitmap) -> Option<(Arc<Bitmap>, Rect)> {
         return None;
     }
     let area = Rect::new(left, low, right - left, up - low);
-    let context = runtime::send(runtime::class_named("CIContext"), "context", &[]);
+    let context = plain_context();
     let selector = runtime::sel("createCGImage:fromRect:");
     let implementation = runtime::imp_for(context, selector)?;
     let create: extern "C" fn(Id, usize, Id, Rect) -> Id = unsafe { std::mem::transmute(implementation) };
@@ -264,4 +274,17 @@ fn run(node: Id, filter: Id, below: Bitmap) -> Option<(Arc<Bitmap>, Rect)> {
     counted::release(picture);
     // Core Image counts from the bottom.
     Some((bitmap?, Rect::new(left, high - up, right - left, up - low)))
+}
+
+/// Draws what filters make. As on Apple's system, an effect node's filter reckons with the colors as they are, not with
+/// how much light they stand for.
+fn plain_context() -> Id {
+    static CONTEXT: OnceLock<Id> = OnceLock::new();
+    *CONTEXT.get_or_init(|| {
+        let null = runtime::send(runtime::class_named("NSNull"), "null", &[]);
+        let options = collections::dictionary_from(&[(string::make("working_color_space"), null)]);
+        let made = runtime::send(runtime::class_named("CIContext"), "contextWithOptions:", &[options]);
+        counted::release(options);
+        counted::retain(made)
+    })
 }

@@ -343,15 +343,22 @@ fn arrive(this: Id) {
 
 /// Lets go of what is shown and leaves every value at `position`.
 fn settle(this: Id, position: Position) {
-    let (moves, progress) = with(this, |animator| {
+    let (moves, progress, was_stopped) = with(this, |animator| {
         let progress = animator.progress();
         animator.progress = progress;
         animator.leg = None;
         animator.legs += 1;
-        (std::mem::take(&mut animator.moves), progress)
+        (
+            std::mem::take(&mut animator.moves),
+            progress,
+            animator.stage == Stage::Stopped,
+        )
     });
     for one in shown_moves(&moves) {
         match position {
+            // Stopping has left the values where they were seen.
+            Position::End if was_stopped => one.put(one.after),
+            Position::Current if was_stopped => {}
             // Already so, unless the game has changed it since.
             Position::End => {}
             Position::Start => one.put(one.before),
@@ -529,9 +536,19 @@ extern "C" fn stop(this: Id, _: Sel, without_finishing: bool) {
         settle(this, Position::Current);
         rest(this, None);
     } else {
-        // Kept, so that the game can still choose where it ends.
-        hold_still(this);
-        with(this, |animator| animator.stage = Stage::Stopped);
+        // The values stay as they are seen now. What they come from and go to is kept: the game still chooses the end.
+        let (moves, progress) = with(this, |animator| {
+            let progress = animator.progress();
+            animator.leg = None;
+            animator.legs += 1;
+            animator.progress = 0.0;
+            animator.stage = Stage::Stopped;
+            (shown_moves(&animator.moves), progress)
+        });
+        for one in moves {
+            one.put(one.at(progress));
+            stop_steering(view_layer(one.view, 0), one.key);
+        }
     }
 }
 

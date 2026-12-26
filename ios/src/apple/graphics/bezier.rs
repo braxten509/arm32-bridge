@@ -1,7 +1,7 @@
 //! `UIBezierPath` vector path object and `UIColor` drawing helpers (`-set`, `-setFill`, `-setStroke`).
 //!
 //! Used by `crate::apple::register` to expose `UIBezierPath` and `UIColor` drawing methods to iOS apps.
-//! Uses sibling `drawing` (`CGPath` and current UIKit context) and `geometry`, `apple::shared::{object,
+//! Uses sibling `drawing` (`CGPath` and current UIKit context), `soft_corners` and `geometry`, `apple::shared::{object,
 //! properties}`, and `apple_objects::runtime`.
 //!
 //! UIKit angles grow clockwise on screen (`y` points down), so a path's clockwise arc maps to Core
@@ -15,7 +15,9 @@ use std::sync::Mutex;
 
 use super::drawing::{self, StrokeStyle};
 use super::geometry::{Point, Rect, Size, Transform, NULL_RECT};
+use super::soft_corners::{soft_rectangle, Piece};
 use crate::apple::core_data::string;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -139,45 +141,14 @@ extern "C" fn bezier_oval(class: Class, _: Sel, rect: Rect) -> Id {
 }
 
 /// `UIRectCorner` bits: top left 1, top right 2, bottom left 4, bottom right 8. As on iOS, the
-/// radius is the given width, and never more than half a side.
+/// radius is the given width.
 extern "C" fn bezier_some_corners(class: Class, _: Sel, rect: Rect, corners: usize, radii: Size) -> Id {
-    // How far a cubic curve's handles reach along a quarter circle.
-    const HANDLE: f64 = 0.552_284_749_8;
     let made = make(class);
-    // A negative size means the same rectangle, given from its other corner.
-    let (width, height) = (rect.size.width.abs(), rect.size.height.abs());
-    let radius = radii.width.min(width / 2.0).min(height / 2.0).max(0.0);
-    let left = rect.origin.x + rect.size.width.min(0.0);
-    let top = rect.origin.y + rect.size.height.min(0.0);
-    let (right, bottom) = (left + width, top + height);
-    // Each corner with the direction the outline arrives in and the one it leaves in.
-    let places = [
-        (2, right, top, (1.0, 0.0), (0.0, 1.0)),
-        (8, right, bottom, (0.0, 1.0), (-1.0, 0.0)),
-        (4, left, bottom, (-1.0, 0.0), (0.0, -1.0)),
-        (1, left, top, (0.0, -1.0), (1.0, 0.0)),
-    ];
-    for (index, (corner, x, y, arrive, leave)) in places.into_iter().enumerate() {
-        let radius = if corners & corner != 0 { radius } else { 0.0 };
-        let point = |direction: (f64, f64), distance: f64| Point {
-            x: x + direction.0 * distance,
-            y: y + direction.1 * distance,
-        };
-        let start = point(arrive, -radius);
-        if index == 0 {
-            bezier_move(made, 0, start);
-        } else {
-            bezier_line(made, 0, start);
-        }
-        if radius > 0.0 {
-            let handle = radius * (1.0 - HANDLE);
-            bezier_curve(
-                made,
-                0,
-                point(leave, radius),
-                point(arrive, -handle),
-                point(leave, handle),
-            );
+    for (index, piece) in soft_rectangle(rect, corners, radii.width).into_iter().enumerate() {
+        match piece {
+            Piece::Line(place) if index == 0 => bezier_move(made, 0, place),
+            Piece::Line(place) => bezier_line(made, 0, place),
+            Piece::Curve(one, two, end) => bezier_curve(made, 0, end, one, two),
         }
     }
     bezier_close(made, 0);
@@ -185,9 +156,12 @@ extern "C" fn bezier_some_corners(class: Class, _: Sel, rect: Rect, corners: usi
 }
 
 extern "C" fn bezier_rounded(class: Class, _: Sel, rect: Rect, radius: f64) -> Id {
-    let made = make(class);
-    drawing::path_rounded_rect(path_of(made), rect, radius);
-    made
+    let all = usize::MAX;
+    let radii = Size {
+        width: radius,
+        height: radius,
+    };
+    bezier_some_corners(class, 0, rect, all, radii)
 }
 
 extern "C" fn bezier_arc(class: Class, _: Sel, center: Point, radius: f64, start: f64, end: f64, clockwise: u8) -> Id {
@@ -392,10 +366,15 @@ extern "C" fn bezier_get_dash(this: Id, _: Sel, pattern: *mut f64, count: *mut i
 }
 
 /// A copy with the same pen settings whose figures are drawn the other way around.
-extern "C" fn bezier_reversed(this: Id, selector: Sel) -> Id {
-    let copy = bezier_copy(this, selector, 0);
-    property_set(copy, "cgPath", drawing::path_reversed(path_of(this)) as u64);
-    copy
+extern "C" fn bezier_reversed(this: Id, _: Sel) -> Id {
+    // Only the way is taken over; width, ends and dashes are a new path's.
+    let made = runtime::send(
+        runtime::send(runtime::class_named("UIBezierPath"), "alloc", &[]),
+        "init",
+        &[],
+    );
+    property_set(made, "cgPath", drawing::path_reversed(path_of(this)) as u64);
+    counted::autorelease(made)
 }
 
 extern "C" fn bezier_copy(this: Id, _: Sel, _zone: usize) -> Id {

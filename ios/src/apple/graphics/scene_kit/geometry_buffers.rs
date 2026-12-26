@@ -92,6 +92,11 @@ pub struct DecodedMesh {
 }
 
 impl DecodedMesh {
+    /// Whether its corners say where they face, as those of mere lines may not.
+    pub(super) fn faces_somewhere(&self) -> bool {
+        self.normals.iter().any(|normal| *normal != VECTOR3_ZERO)
+    }
+
     /// A corner's spots in pictures of the first and then of the second set, which is the first when missing.
     pub(super) fn spots(&self, corner: usize) -> [f32; 4] {
         let first = self.texcoords.get(corner).copied().unwrap_or_default();
@@ -381,7 +386,12 @@ pub fn decode_sources_and_elements(sources: &[Id], elements: &[Id]) -> DecodedMe
     }
     if mesh.normals.len() != vertex_count {
         let all_triangles: Vec<[usize; 3]> = mesh.element_triangles.iter().flatten().copied().collect();
-        mesh.normals = compute_vertex_normals(&mesh.positions, &all_triangles);
+        mesh.normals = if all_triangles.is_empty() {
+            // Lines and dots face nowhere unless they say so.
+            vec![VECTOR3_ZERO; vertex_count]
+        } else {
+            compute_vertex_normals(&mesh.positions, &all_triangles)
+        };
     }
     if mesh.texcoords.len() != vertex_count {
         mesh.texcoords = vec![[0.0, 0.0]; vertex_count];

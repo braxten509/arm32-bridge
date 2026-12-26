@@ -13,7 +13,7 @@
 use std::sync::OnceLock;
 
 use super::array::{array_from, array_items};
-use super::dictionary::{dictionary_pairs, pairs};
+use super::dictionary::{dictionary_pairs, shown};
 use super::{COLLECTION_INSTANCE_SIZE, PAYLOAD_OFFSET};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::self_counted;
@@ -107,7 +107,7 @@ extern "C" fn array_reverse_enumerator(this: Id, _: Sel) -> Id {
 
 /// Enumerates keys directly from our own storage (subclasses with custom storage override it).
 extern "C" fn dictionary_key_enumerator(this: Id, _: Sel) -> Id {
-    enumerator(pairs(this).in_order().into_iter().map(|(key, _)| key).collect())
+    enumerator(shown(this).in_order().into_iter().map(|(key, _)| key).collect())
 }
 
 extern "C" fn dictionary_object_enumerator(this: Id, _: Sel) -> Id {

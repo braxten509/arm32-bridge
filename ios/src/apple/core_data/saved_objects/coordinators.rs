@@ -7,11 +7,12 @@
 //! Main parts, in order: `register`, `add` (opening a store), the coordinator's methods, its class methods, and
 //! the store's.
 
+use super::database::folder_beside;
 use super::errors::{self, complain, failure, give};
 use super::sqlite_file::Database;
 use super::state::{state, StoreKind};
 use super::stores::{self, Wish};
-use super::{database, models, names, queues, whole_file};
+use super::{database, models, names, queues, sharing, whole_file};
 use crate::apple::core_data::plist::{self, Value};
 use crate::apple::core_data::{collections, foundation, string};
 use crate::apple::shared::counted;
@@ -333,6 +334,7 @@ extern "C" fn move_store(
     type_name: Id,
     error: *mut Id,
 ) -> Id {
+    sharing::catch_up(store);
     let configuration = runtime::send(store, "configurationName", &[]);
     let new = match add(this, &string::get(type_name), configuration, url, options) {
         Ok(new) => new,
@@ -341,6 +343,7 @@ extern "C" fn move_store(
             return 0;
         }
     };
+    let mut names_before = Vec::new();
     let changes = {
         let mut state = state();
         let Some(old) = state.stores.get(&store) else {
@@ -352,7 +355,7 @@ extern "C" fn move_store(
             let identity = state.identity_mut(*key);
             identity.store = new;
             // It gets another name with the other store.
-            identity.object = 0;
+            names_before.push((*key, std::mem::take(&mut identity.object)));
         }
         if let Some(held) = state.stores.get_mut(&new) {
             for (root, most) in highest {
@@ -375,23 +378,54 @@ extern "C" fn move_store(
             new
         }
         Err(refusal) => {
-            if let stores::Refusal::Failed(problem) = refusal {
-                give(error, problem);
-            }
+            let problem = match refusal {
+                stores::Refusal::Failed(problem) => problem,
+                stores::Refusal::Conflicts(_) => failure(
+                    errors::MERGE_CONFLICT,
+                    "The new store has the same objects already.",
+                    &[],
+                ),
+            };
+            give(error, problem);
             // Nothing was written, so everything still belongs to the old one.
             let mut state = state();
-            let keys: Vec<_> = state
-                .stores
-                .get(&store)
-                .map_or_else(Vec::new, |old| old.rows.values().map(|(key, _)| *key).collect());
-            for key in keys {
-                state.identity_mut(key).store = store;
+            for (key, name) in names_before {
+                let identity = state.identity_mut(key);
+                (identity.store, identity.object) = (store, name);
             }
             drop(state);
             remove_store(this, selector, new, std::ptr::null_mut());
             0
         }
     }
+}
+
+/// Removes a folder with all that is in it; that it isn't there is fine.
+fn remove_folder(path: &str) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(problem) if problem.kind() != std::io::ErrorKind::NotFound => Err(problem),
+        _ => Ok(()),
+    }
+}
+
+/// Puts a copy of a folder in place of another one, or takes that one away if there is nothing to copy.
+fn replace_folder(from: &str, to: &str) -> std::io::Result<()> {
+    remove_folder(to)?;
+    if !std::path::Path::new(from).is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let (source, target) = (format!("{from}/{name}"), format!("{to}/{name}"));
+        if entry.file_type()?.is_dir() {
+            replace_folder(&source, &target)?;
+        } else {
+            std::fs::copy(source, target)?;
+        }
+    }
+    Ok(())
 }
 
 /// Removes a store's files, as the game asks.
@@ -406,6 +440,9 @@ extern "C" fn destroy_store(_: Id, _: Sel, url: Id, _type: Id, _options: Id, err
             }
             _ => {}
         }
+    }
+    if let Err(problem) = remove_folder(&folder_beside(&path)) {
+        crate::log!("Core Data: the data beside {path} could not be removed: {problem}");
     }
     true
 }
@@ -422,6 +459,12 @@ extern "C" fn replace_store(
     error: *mut Id,
 ) -> bool {
     let (to, from) = (path_of(to), path_of(from));
+    if to == from {
+        return true;
+    }
+    if let Err(problem) = replace_folder(&folder_beside(&from), &folder_beside(&to)) {
+        crate::log!("Core Data: the data beside {from} could not be copied: {problem}");
+    }
     for ending in BESIDE {
         let (source, target) = (format!("{from}{ending}"), format!("{to}{ending}"));
         let done = if std::path::Path::new(&source).exists() {
@@ -457,6 +500,12 @@ extern "C" fn url_of_store(_: Id, _: Sel, store: Id) -> Id {
 
 extern "C" fn set_url_of_store(_: Id, _: Sel, store: Id, url: Id) -> bool {
     runtime::send(store, "setURL:", &[url]);
+    // A database stays open where it is; one that is written whole goes to the new place.
+    if let Some(held) = state().stores.get_mut(&store) {
+        if held.type_name != "SQLite" {
+            held.path = path_of(url);
+        }
+    }
     true
 }
 
@@ -468,12 +517,13 @@ extern "C" fn set_metadata_of(_: Id, selector: Sel, metadata: Id, store: Id) {
     set_store_metadata(store, selector, metadata);
 }
 
-extern "C" fn name_for_address(_: Id, _: Sel, url: Id) -> Id {
+extern "C" fn name_for_address(this: Id, _: Sel, url: Id) -> Id {
     let address = match runtime::send(url, "absoluteString", &[]) {
         0 => return 0,
         address => string::get(address),
     };
-    names::key_at(&address).map_or(0, names::name_of)
+    stores_of(this).into_iter().for_each(sharing::catch_up);
+    names::key_at(this, &address).map_or(0, names::name_of)
 }
 
 extern "C" fn perform(_: Id, _: Sel, block: usize) {

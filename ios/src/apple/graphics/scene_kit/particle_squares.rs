@@ -8,8 +8,9 @@
 use std::sync::Arc;
 
 use super::geometry_buffers::DecodedMesh;
+use super::light_space::color_in_light;
 use super::material::{
-    lazy_material_property, resolve_property_contents, ResolvedMaterial, BLEND_ADD, BLEND_ALPHA, BLEND_MULTIPLY,
+    lazy_material_property, resolve_color_contents, ResolvedMaterial, BLEND_ADD, BLEND_ALPHA, BLEND_MULTIPLY,
     BLEND_REPLACE, BLEND_SCREEN, BLEND_SUBTRACT, LIGHTING_MODEL_CONSTANT,
 };
 use super::math::{
@@ -106,7 +107,7 @@ fn material_of(system: Id, blend: isize) -> ResolvedMaterial {
     let texture = if image == 0 {
         None
     } else {
-        resolve_property_contents(picture, [1.0; 4]).1
+        resolve_color_contents(picture, [1.0; 4]).1
     };
     ResolvedMaterial {
         diffuse_texture: texture,
@@ -186,10 +187,11 @@ impl Squares {
                 *part *= tint as f32;
             }
         }
+        color = color_in_light(color);
         for part in &mut color[..3] {
             *part *= self.intensity as f32;
         }
-        color[3] *= one(&self.courses.opacity) as f32;
+        color[3] *= one(&self.courses.opacity) as f32 * particle.opacity;
         let (sine, cosine) = (particle.angle.sin() as f32, particle.angle.cos() as f32);
         let (right, up) = (self.view.right, self.view.up);
         let turned = |x: f32, y: f32| vector3_add(vector3_scale(right, x), vector3_scale(up, y));

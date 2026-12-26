@@ -4,7 +4,7 @@
 //! `super::{action_engine, texture}`, `core_data::collections`, `shared::{described, object, properties, counted}`
 //! and `apple_objects::runtime`.
 //!
-//! Main parts, in order: the tables, `register`, the makers, `fitting_definition`, and `TileLook`.
+//! Main parts, in order: the tables, `register`, the makers, `fitting_definition`, `first_definition`, and `TileLook`.
 
 use super::action_engine::next_unit_random;
 use super::texture::texture_size;
@@ -113,6 +113,10 @@ pub(super) fn register() {
             ),
         ],
     );
+    methods(
+        runtime::class_named("SKTileSet"),
+        &[("defaultTileSize", usual_size as usize)],
+    );
     let group = runtime::class_named("SKTileGroup");
     class_methods(
         group,
@@ -208,6 +212,28 @@ extern "C" fn group_with_definition(class: Class, selector: Sel, definition: Id)
     init_group_with_definition(new(class), selector, definition)
 }
 
+/// The size a game gave, or that of the set's first definition.
+extern "C" fn usual_size(this: Id, _: Sel) -> Size {
+    let side = |object, key| property_get(object, key).map_or(0.0, f64::from_bits);
+    let given = Size {
+        width: side(this, "defaultTileSize"),
+        height: side(this, "defaultTileHeight"),
+    };
+    if given.width != 0.0 || given.height != 0.0 {
+        return given;
+    }
+    match list(this, "tileGroups").first() {
+        Some(&group) => {
+            let definition = first_definition(group);
+            Size {
+                width: side(definition, "size"),
+                height: side(definition, "sizeHeight"),
+            }
+        }
+        None => given,
+    }
+}
+
 // ----- What fits where -----
 
 fn whole(object: Id, key: &'static str, usual: isize) -> isize {
@@ -218,23 +244,46 @@ fn list(object: Id, key: &'static str) -> Vec<Id> {
     collections::array_items(property_get(object, key).unwrap_or(0) as Id)
 }
 
-/// The definition a group shows where `around` says which of the eight neighbors are of the same group.
-///
-/// The rule for exactly these neighbors wins, then the one that asks for the most of them and no other;
-/// among a rule's definitions, their weights say how often each one comes.
-pub(super) fn fitting_definition(group: Id, around: isize) -> Id {
+/// Which neighbors of a tile are of its group, as bits, and which bits stand for those at its sides.
+pub(super) struct Pattern {
+    pub(super) same: isize,
+    pub(super) sides: isize,
+}
+
+/// The definition a group shows with these neighbors: that of the first rule that names just the same sides and no
+/// corner that is missing. A group with a single rule always follows it. `now` is what is shown, which stays if it fits.
+pub(super) fn fitting_definition(group: Id, around: &Pattern, now: Id) -> Option<Id> {
     let rules = list(group, "rules");
-    let asked = |rule: &Id| whole(*rule, "adjacency", 0) & ALL_AROUND;
-    let rule = rules
-        .iter()
-        .find(|rule| asked(rule) == around)
-        .or_else(|| {
-            let fits = rules.iter().filter(|rule| asked(rule) & !around == 0);
-            fits.max_by_key(|rule| asked(rule).count_ones())
-        })
-        .or_else(|| rules.iter().find(|rule| asked(rule) == ALL_AROUND))
-        .or(rules.first());
-    let definitions = rule.map_or_else(Vec::new, |rule| list(*rule, "tileDefinitions"));
+    if let [only] = rules[..] {
+        return Some(definition_of(only, now)).filter(|&definition| definition != 0);
+    }
+    let fits = |rule: &&Id| {
+        let asked = whole(**rule, "adjacency", 0) & ALL_AROUND;
+        asked & around.sides == around.same & around.sides && asked & !around.same == 0
+    };
+    let rule = rules.iter().find(fits)?;
+    Some(definition_of(*rule, now)).filter(|&definition| definition != 0)
+}
+
+/// What a group shows where nothing is chosen by the neighbors: a definition of its first rule.
+pub(super) fn first_definition(group: Id) -> Id {
+    match list(group, "rules").first() {
+        Some(&rule) if group != 0 => definition_of(rule, 0),
+        _ => 0,
+    }
+}
+
+pub(super) fn has_definition(group: Id, definition: Id) -> bool {
+    let has = |rule: &Id| list(*rule, "tileDefinitions").contains(&definition);
+    list(group, "rules").iter().any(has)
+}
+
+/// One of a rule's definitions, the shown one if it is among them; their weights say how often each one comes.
+fn definition_of(rule: Id, now: Id) -> Id {
+    let definitions = list(rule, "tileDefinitions");
+    if now != 0 && definitions.contains(&now) {
+        return now;
+    }
     if definitions.len() < 2 {
         return definitions.first().copied().unwrap_or(0);
     }

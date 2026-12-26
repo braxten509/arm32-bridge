@@ -16,12 +16,15 @@ use super::physics::{read_body, PIXELS_PER_METER};
 use super::physics_engine::{nodes_with_bodies, place_of};
 use super::physics_shapes::metres;
 use super::physics_world::WORLDS;
-use super::rigid_bodies::shapes::Piece;
+use super::rigid_bodies::shapes::{Extent, Piece, SKIN};
 use super::rigid_bodies::vectors::Place;
 use super::Vector;
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple_objects::runtime::{Id, Sel};
 use crate::apple_system::mach::BlockHeader;
+
+/// How far around a body a rectangle still finds it, in metres (measured on Apple's side).
+const AROUND: f64 = 0.1;
 
 /// A body, where it is, and what it is made of.
 struct Here {
@@ -57,16 +60,24 @@ fn at_point(world: Id, point: Point) -> impl Iterator<Item = Id> {
         .map(|here| here.body)
 }
 
+/// Every body whose level box, and a little around it, meets the rectangle, as Apple's look-up does it.
 fn in_rect(world: Id, rect: Rect) -> impl Iterator<Item = Id> {
     let (left, bottom) = (rect.origin.x, rect.origin.y);
     let (right, top) = (left + rect.size.width, bottom + rect.size.height);
-    let corners = [(left, bottom), (right, bottom), (right, top), (left, top)].map(|(x, y)| metres(x, y));
+    let sought = Extent {
+        low: metres(left.min(right), bottom.min(top)),
+        high: metres(left.max(right), bottom.max(top)),
+    };
+    let is_near = move |here: &Here, piece: &Piece| {
+        let skin = match piece {
+            Piece::Edge { .. } => SKIN,
+            _ => 0.0,
+        };
+        piece.extent(&here.place).wider(AROUND + skin).meets(&sought)
+    };
     bodies_in_world(world)
         .into_iter()
-        .filter(move |here| {
-            let own = corners.map(|corner| here.place.undo(corner));
-            here.pieces.iter().any(|piece| piece.meets(&own))
-        })
+        .filter(move |here| here.pieces.iter().any(|piece| is_near(here, piece)))
         .map(|here| here.body)
 }
 
@@ -84,7 +95,8 @@ fn along_ray(world: Id, start: Point, end: Point) -> Vec<(f64, Id, Point, Vector
                 .filter_map(|piece| piece.ray(own_from, own_to))
                 .min_by(|one, other| one.0.total_cmp(&other.0))?;
             let at = (from + (to - from) * along) * PIXELS_PER_METER;
-            let normal = here.place.turn.apply(normal);
+            // Apple gives the direction in points for each metre, not one long.
+            let normal = here.place.turn.apply(normal) * PIXELS_PER_METER;
             Some((along, here.body, Point { x: at.x, y: at.y }, normal))
         })
         .collect();

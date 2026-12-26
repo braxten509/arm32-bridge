@@ -216,7 +216,10 @@ fn find_touches(bodies: &[Body], pair: (usize, usize), touching: &mut Vec<Touchi
             let Some(manifold) = touch(at_first, at_second) else {
                 continue;
             };
-            let radii = (at_first.piece.radius(), at_second.piece.radius());
+            let radii = (
+                at_first.piece.radius_to(at_second.piece),
+                at_second.piece.radius_to(at_first.piece),
+            );
             for index in 0..manifold.points.len() {
                 let pressed = manifold.pressed(index, (&one.place, radii.0), (&other.place, radii.1));
                 if deepest.as_ref().is_none_or(|(apart, _)| pressed.apart < *apart) {

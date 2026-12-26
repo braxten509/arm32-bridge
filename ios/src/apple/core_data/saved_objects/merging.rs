@@ -135,6 +135,7 @@ pub(super) fn conflict_object(object: Id, version: i64) -> Id {
 /// The keys in one set of a save's details; objects, their names and addresses are all understood.
 fn keys_in(context: Id, info: Id, name: &str) -> Vec<Key> {
     let mut keys = Vec::new();
+    let coordinator = contexts::coordinator_of(context);
     // Newer systems name the objects only ("inserted_objectIDs").
     for name in [name.to_string(), format!("{name}_objectIDs")] {
         let key = counted::autorelease(string::make(&name));
@@ -142,7 +143,7 @@ fn keys_in(context: Id, info: Id, name: &str) -> Vec<Key> {
         for item in members(list) {
             let key = match key_of_either(item) {
                 0 if runtime::responds(item, "absoluteString") => {
-                    names::key_at(&string::get(runtime::send(item, "absoluteString", &[]))).unwrap_or(0)
+                    names::key_at(coordinator, &string::get(runtime::send(item, "absoluteString", &[]))).unwrap_or(0)
                 }
                 key => key,
             };
@@ -223,11 +224,13 @@ pub(super) fn pass_on(saved: Id, parent: Id, info: Id) {
     let others: Vec<Id> = {
         let state = state();
         let beside = |known: &super::state::Context| {
-            if parent == 0 {
-                known.parent == 0 && known.coordinator == coordinator
-            } else {
-                known.parent == parent
-            }
+            // Its own children follow it, and those that get their objects from the same place.
+            known.parent == saved
+                || if parent == 0 {
+                    known.parent == 0 && known.coordinator == coordinator
+                } else {
+                    known.parent == parent
+                }
         };
         let all = state.contexts.iter();
         all.filter(|(&context, known)| context != 0 && context != saved && beside(known))

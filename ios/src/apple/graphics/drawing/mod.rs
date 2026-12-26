@@ -11,6 +11,7 @@
 //! `generated_images`, `image_*`, `picture_files`, `pixel_format`, `render`, `shapes`, `text`,
 //! `ui_image`), companion tests, public/internal re-exports, and `register()`.
 
+mod box_pictures;
 mod canvas_bitmap;
 mod canvas_paint;
 mod canvas_state;
@@ -27,14 +28,17 @@ mod image_decode;
 mod image_extras;
 mod image_objects;
 mod image_renderer;
+mod named_colors;
 mod patterns;
 mod pdf;
 mod picture_files;
 mod pixel_format;
+mod rect_frames;
 mod render;
 mod shading_layer;
 mod shapes;
 mod symbol_pictures;
+mod symbol_shapes;
 mod text;
 mod ui_image;
 
@@ -51,6 +55,7 @@ use drawing_tests as tests;
 
 use crate::loader::symbols::Registry;
 
+pub use box_pictures::{field_box_picture, BoxLook};
 pub use canvas_state::Canvas;
 pub use color_space::{color_rgba, make_color, rgba_if_color, space_create_rgb, space_object, space_of};
 pub use compose::{
@@ -69,7 +74,7 @@ pub use generated_images::{
     tinted_image, Gloss, DOT_PIXELS,
 };
 pub use image_decode::{decode, file_orientation, orientation_from_exif};
-pub use image_objects::{image_bitmap, make_image, make_image_shared, set_image_release, set_image_type};
+pub use image_objects::{image_bitmap, is_from_file, make_image, make_image_shared, set_image_release, set_image_type};
 pub(crate) use image_renderer::layer_picture;
 pub(crate) use patterns::pattern_is_colored;
 pub use picture_files::{
@@ -87,13 +92,14 @@ pub use render::render_layer;
 pub use shapes::{
     clip_path_in, fill_path_in, new_path, path_append, path_apply, path_arc, path_bounds, path_close, path_contains,
     path_copy, path_current, path_curve, path_is_empty, path_line, path_lines, path_move, path_oval, path_points,
-    path_quad, path_rect, path_reversed, path_rounded_rect, path_words, provider_bytes, stroke_path_in, write_consumer,
-    Outline, StrokeStyle,
+    path_quad, path_rect, path_reversed, path_round_box, path_rounded_rect, path_words, provider_bytes, stroke_path_in,
+    write_consumer, Outline, StrokeStyle,
 };
-pub use symbol_pictures::{is_drawn_symbol, symbol_picture, wheel_picture};
+pub use symbol_pictures::{is_drawn_symbol, symbol_picture, wheel_picture, SIDE_PER_POINT};
 pub(crate) use text::{
-    all_available_fonts, is_bold_name, is_custom_font_registered, load_face_from_path, loaded_face_named,
-    register_custom_font, system_loaded_face, unregister_custom_font, LoadedFace,
+    all_available_fonts, families, family_of, font_measures, is_bold_name, is_custom_font_registered,
+    load_face_from_path, loaded_face_named, names_in, register_custom_font, stand_in_measures, system_loaded_face,
+    unregister_custom_font, LoadedFace, Measures, BOLD, REGULAR,
 };
 pub use text::{text_box, text_pictures, TextLook};
 pub use ui_image::{cf_release_provider, cf_retain_provider, encode_png, orient, straight_pixels, uikit_image_from_cg};
@@ -145,8 +151,10 @@ pub fn register(registry: &mut Registry) {
     image_extras::register(registry);
     color_space::register(registry);
     color_extras::register(registry);
+    named_colors::register(registry);
     context_calls::register(registry);
     context_extras::register(registry);
+    rect_frames::register(registry);
     context_text::register(registry);
     graphics_font::register(registry);
     shading_layer::register(registry);

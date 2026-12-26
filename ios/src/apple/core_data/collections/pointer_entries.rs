@@ -62,6 +62,11 @@ impl Entry {
         Self { slot, mode, mark: 0 }
     }
 
+    /// Tells this entry from every other one, wherever it is moved to.
+    pub(super) fn place(&self) -> usize {
+        &raw const *self.slot as usize
+    }
+
     /// An entry that is looked for by its value.
     pub(super) fn key(options: usize, item: Id) -> Self {
         let mut entry = Self::new(options, item);
@@ -75,10 +80,15 @@ impl Entry {
                 let value = counted::load_weak_retained(self.slot.as_ref() as *const Id);
                 (value != 0).then_some(HeldItem { value, retained: true })
             }
-            StorageMode::Strong | StorageMode::Unretained => {
+            StorageMode::Strong => {
                 let value = *self.slot;
                 (value != 0).then_some(HeldItem { value, retained: false })
             }
+            // Plain numbers and addresses, of which 0 is one.
+            StorageMode::Unretained => Some(HeldItem {
+                value: *self.slot,
+                retained: false,
+            }),
         }
     }
 
@@ -142,6 +152,11 @@ fn mode_for(options: usize) -> StorageMode {
         OPTION_WEAK_MEMORY | OPTION_ZEROING_WEAK_MEMORY => StorageMode::Weak,
         _ => StorageMode::Unretained,
     }
+}
+
+/// Whether NULL can be an entry like any other, as the number 0.
+pub(super) fn takes_nothing(options: usize) -> bool {
+    goes_by_pointer(options) && mode_for(options) == StorageMode::Unretained
 }
 
 /// Whether two entries count as the same. Only objects are asked with `-isEqual:`: plain

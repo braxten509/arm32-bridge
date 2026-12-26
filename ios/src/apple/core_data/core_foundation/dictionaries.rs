@@ -5,7 +5,7 @@
 //! bridge (`is_raw_dictionary_keys`, `is_raw_dictionary_values`) so raw pointer/integer
 //! dictionaries never crash by treating non-object keys or values as Objective-C objects.
 //!
-//! Uses `super::{callbacks, places}`, `crate::apple::core_data::collections`, `crate::apple::shared::counted`,
+//! Uses `super::{callbacks, places}`, `crate::apple::core_data::collections`,
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: `CustomDictionaryState`, `register`, public dispatch/query helpers,
@@ -15,9 +15,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::callbacks::{is_standard_five_callbacks, is_standard_six_callbacks, FiveFieldCallBacks, SixFieldCallBacks};
-use super::places::Places;
+use super::places::{Found, Places};
 use crate::apple::core_data::collections;
-use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
 
@@ -88,7 +87,7 @@ pub(super) fn custom_count(dictionary: Id) -> Option<isize> {
 }
 
 /// Where `key` is in a dictionary that uses custom callbacks, and those callbacks.
-fn custom_place(dictionary: Id, key: usize) -> Option<(Option<usize>, SixFieldCallBacks, FiveFieldCallBacks)> {
+fn custom_place(dictionary: Id, key: usize) -> Option<(Option<Found>, SixFieldCallBacks, FiveFieldCallBacks)> {
     let (search, key_callbacks, value_callbacks) = {
         let table = custom_dictionaries()
             .lock()
@@ -96,7 +95,7 @@ fn custom_place(dictionary: Id, key: usize) -> Option<(Option<usize>, SixFieldCa
         let state = table.get(&dictionary)?;
         (state.entries.search(key), state.key_callbacks, state.value_callbacks)
     };
-    Some((search.place(key), key_callbacks, value_callbacks))
+    Some((search.found(key), key_callbacks, value_callbacks))
 }
 
 /// Looks up `key` if `dictionary` uses custom callbacks, returning `Some(Some(value))` when found.
@@ -105,8 +104,8 @@ pub(super) fn custom_get(dictionary: Id, key: usize) -> Option<Option<usize>> {
     let table = custom_dictionaries()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let entries = table.get(&dictionary)?.entries.all();
-    Some(place.and_then(|place| entries.get(place)).map(|&(_, value)| value))
+    let entries = &table.get(&dictionary)?.entries;
+    Some(place.and_then(|found| entries.get(found)).map(|(_, value)| value))
 }
 
 /// Returns all `(key, value)` pairs if `dictionary` uses custom callbacks.
@@ -161,7 +160,7 @@ fn create_dictionary(
     let standard_values = is_standard_five_callbacks(value_callbacks);
     if standard_keys && standard_values {
         let pairs: Vec<(Id, Id)> = keys.iter().copied().zip(values.iter().copied()).collect();
-        let base = collections::dictionary_from(&pairs);
+        let base = collections::dictionary_of_first(&pairs);
         return if mutable {
             runtime::send(base, "mutableCopy", &[])
         } else {
@@ -186,16 +185,10 @@ fn create_dictionary(
     let object = runtime::alloc_instance(class);
     let mut entries: Places<(usize, usize)> = Places::new(key_table.equal);
     for (&raw_key, &raw_value) in keys.iter().zip(values.iter()) {
-        let retained_value = value_table.retain.map_or(raw_value, |retain| retain(0, raw_value));
-        if let Some(position) = entries.search(raw_key).place(raw_key) {
-            let stored_key = entries.all()[position].0;
-            let old = entries.replace(position, (stored_key, retained_value));
-            let old_value = old.map_or(0, |(_, value)| value);
-            if let Some(release) = value_table.release {
-                release(0, old_value);
-            }
-        } else {
+        // Of two equal keys the first one counts.
+        if entries.search(raw_key).found(raw_key).is_none() {
             let retained_key = key_table.retain.map_or(raw_key, |retain| retain(0, raw_key));
+            let retained_value = value_table.retain.map_or(raw_value, |retain| retain(0, raw_value));
             entries.push((retained_key, retained_value));
         }
     }
@@ -432,13 +425,10 @@ extern "C" fn cf_dictionary_set_value(dictionary: Id, key: usize, value: usize) 
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             table.get_mut(&dictionary).and_then(|state| match place {
                 Some(place) => {
-                    let &(stored_key, _) = state.entries.all().get(place)?;
+                    let (stored_key, _) = state.entries.get(place)?;
                     state.entries.replace(place, (stored_key, retained_value))
                 }
-                None => {
-                    state.entries.push((retained_key, retained_value));
-                    None
-                }
+                None => state.entries.push((retained_key, retained_value)),
             })
         };
         if let Some(((_, old_value), release)) = replaced.zip(value_callbacks.release) {
@@ -447,8 +437,6 @@ extern "C" fn cf_dictionary_set_value(dictionary: Id, key: usize, value: usize) 
         return;
     }
     if key != 0 && value != 0 {
-        counted::keep(key);
-        counted::keep(value);
         runtime::send(dictionary, "setObject:forKey:", &[value, key]);
     }
 }

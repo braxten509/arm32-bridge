@@ -8,7 +8,8 @@
 //! Main parts, in order: `Part` and `SurfacePicture`, `Surface` with `surface_of`, `picture_for`, `Spot` with
 //! `spot_of`, and the bumps (`sides_of` and `bumped`).
 
-use super::material::{resolve_property_contents, ResolvedMaterial};
+use super::light_space::is_linear;
+use super::material::{number_of_gray, resolve_color_contents, resolve_property_contents, ResolvedMaterial};
 use super::math::{
     matrix4_transform_point, vector3_add, vector3_dot, vector3_normalize, vector3_scale, vector3_sub, ScnVector3,
 };
@@ -26,6 +27,8 @@ const DARK_IS_SOLID: usize = 1;
 const LIGHTNESS: [f32; 4] = [0.2126, 0.7152, 0.0722, 0.0];
 const ONLY_RED: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
 const ONLY_ALPHA: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+/// How rough a new material is.
+const NEW_ROUGHNESS: f32 = 0.2;
 /// Triangles whose corners lie on one line of the picture have no sides.
 const NO_SPREAD: f32 = 1e-12;
 
@@ -80,8 +83,9 @@ pub struct Surface {
     pub multiply: [f32; 3],
     pub specular: [f32; 3],
     pub emission: [f32; 3],
-    /// Whether the glow takes on the surface's own color.
-    pub glow_is_tinted: bool,
+    /// Light that falls on it by itself, and whether the picture of the glow belongs to that instead.
+    pub own_light: [f32; 3],
+    pub own_light_has_picture: bool,
     pub metalness: f32,
     pub roughness: f32,
     /// How much light from all around reaches the surface.
@@ -98,9 +102,10 @@ impl Default for Surface {
             multiply: [1.0; 3],
             specular: [0.0; 3],
             emission: [0.0; 3],
-            glow_is_tinted: false,
+            own_light: [0.0; 3],
+            own_light_has_picture: false,
             metalness: 0.0,
-            roughness: 0.5,
+            roughness: NEW_ROUGHNESS,
             occlusion: 1.0,
             solidity: 1.0,
             pictures: Vec::new(),
@@ -124,7 +129,11 @@ pub(super) fn surface_of(material: Id) -> Surface {
         if property == 0 {
             return [first[0], first[1], first[2], 1.0];
         }
-        let (color, texture) = resolve_property_contents(property, [first[0], first[1], first[2], 1.0]);
+        let first_color = [first[0], first[1], first[2], 1.0];
+        let (color, texture) = match part {
+            Part::Multiply | Part::Specular | Part::Emission => resolve_color_contents(property, first_color),
+            _ => resolve_property_contents(property, first_color),
+        };
         let Some(texture) = texture else {
             return color;
         };
@@ -150,30 +159,48 @@ pub(super) fn surface_of(material: Id) -> Surface {
     let transparent = color_of("scnMatTransparent", Part::Transparent, [1.0; 3]);
     let specular = rgb(color_of("scnMatSpecular", Part::Specular, [0.0; 3]));
     let metalness = color_of("scnMatMetalness", Part::Metalness, [0.0; 3])[0];
-    let roughness = color_of("scnMatRoughness", Part::Roughness, [0.5; 3])[0];
-    let occlusion = color_of("scnMatAmbientOcclusion", Part::Occlusion, [1.0; 3])[0];
+    let roughness = number_of_gray(color_of("scnMatRoughness", Part::Roughness, [NEW_ROUGHNESS; 3])[0]);
+    let corners = color_of("scnMatAmbientOcclusion", Part::Occlusion, [1.0; 3])[0];
     color_of("scnMatNormal", Part::Bumps, [1.0; 3]);
-    // Light of its own that takes on the color stands in for the glow once a game sets it.
-    let own_light = property_get(material, "scnMatSelfIllumination").unwrap_or(0) as Id;
-    let glow_is_tinted = rgb(resolve_property_contents(own_light, [0.0; 4]).0) != [0.0; 3];
-    let glow = if glow_is_tinted {
-        "scnMatSelfIllumination"
-    } else {
-        "scnMatEmission"
+    // In old games light that falls on the surface by itself stands in for the glow once it is set; in newer ones
+    // both are there. Only one of them can have a picture.
+    let own = property_get(material, "scnMatSelfIllumination").unwrap_or(0) as Id;
+    let (own_plain, own_picture) = resolve_color_contents(own, [0.0; 4]);
+    let own_light = rgb(own_plain);
+    let has_own_light = own_light != [0.0; 3];
+    let emission = match has_own_light {
+        true if !is_linear() || own_picture.is_some() => [0.0; 3],
+        _ => rgb(color_of("scnMatEmission", Part::Emission, [0.0; 3])),
     };
-    let emission = rgb(color_of(glow, Part::Emission, [0.0; 3]));
+    let own_light_has_picture = has_own_light && own_picture.is_some();
+    if own_light_has_picture {
+        color_of("scnMatSelfIllumination", Part::Emission, [0.0; 3]);
+    }
+    // A plain color for the corners changes nothing on Apple's system.
+    let is_clear_by_picture = pictures.iter().any(|picture| picture.part == Part::Transparent);
+    let has_corners = pictures.iter().any(|picture| picture.part == Part::Occlusion);
     Surface {
         multiply,
         specular,
         emission,
-        glow_is_tinted,
+        own_light,
+        own_light_has_picture,
         metalness: metalness.clamp(0.0, 1.0),
-        roughness: roughness.clamp(0.05, 1.0),
-        occlusion: occlusion.clamp(0.0, 1.0),
-        solidity: if mode == DARK_IS_SOLID { 1.0 } else { transparent[3] },
+        roughness: usable_roughness(roughness),
+        occlusion: if has_corners { corners.clamp(0.0, 1.0) } else { 1.0 },
+        solidity: match mode {
+            DARK_IS_SOLID if is_clear_by_picture => 1.0,
+            DARK_IS_SOLID => 1.0 - lightness_of(transparent),
+            _ => transparent[3],
+        },
         pictures,
         mirror: mirror_of(property_get(material, "scnMatReflective").unwrap_or(0) as Id, material),
     }
+}
+
+fn lightness_of(color: [f32; 4]) -> f32 {
+    let shares = color.iter().zip(LIGHTNESS);
+    shares.map(|(part, share)| part * share).sum::<f32>().clamp(0.0, 1.0)
 }
 
 /// The first of the colors a game picked for a number; red when it picked them all.
@@ -194,6 +221,7 @@ pub(super) struct Spot {
     pub(super) multiply: [f32; 3],
     pub(super) specular: [f32; 3],
     pub(super) emission: [f32; 3],
+    pub(super) own_light: [f32; 3],
     pub(super) metalness: f32,
     pub(super) roughness: f32,
     pub(super) occlusion: f32,
@@ -206,6 +234,7 @@ pub(super) fn spot_of(material: &ResolvedMaterial, spots: [f32; 4]) -> Spot {
         multiply: surface.multiply,
         specular: surface.specular,
         emission: surface.emission,
+        own_light: surface.own_light,
         metalness: surface.metalness,
         roughness: surface.roughness,
         occlusion: surface.occlusion,
@@ -224,10 +253,11 @@ pub(super) fn spot_of(material: &ResolvedMaterial, spots: [f32; 4]) -> Spot {
         match picture.part {
             Part::Multiply => dye(&mut spot.multiply, found),
             Part::Specular => dye(&mut spot.specular, found),
+            Part::Emission if surface.own_light_has_picture => dye(&mut spot.own_light, found),
             Part::Emission => dye(&mut spot.emission, found),
             Part::Transparent => spot.solidity *= picture.number(found),
             Part::Metalness => spot.metalness *= picture.number(found),
-            Part::Roughness => spot.roughness = (spot.roughness * picture.number(found)).clamp(0.05, 1.0),
+            Part::Roughness => spot.roughness = usable_roughness(spot.roughness * picture.number(found)),
             Part::Occlusion => spot.occlusion *= picture.number(found),
             Part::Bumps => {}
         }
@@ -293,4 +323,13 @@ pub(super) fn bumped(
         vector3_scale(normal, blue * 2.0 - 1.0),
     );
     vector3_normalize(leaned)
+}
+
+/// A perfect mirror stays one; any other surface is rough enough for its glints to be seen.
+fn usable_roughness(roughness: f32) -> f32 {
+    if roughness <= 0.0 {
+        0.0
+    } else {
+        roughness.clamp(0.05, 1.0)
+    }
 }

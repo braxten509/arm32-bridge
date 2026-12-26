@@ -14,8 +14,8 @@ use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
 /// One declared type: identifier, the type it conforms to, extensions, and MIME types (preferred first).
-struct Declared {
-    identifier: &'static str,
+pub(super) struct Declared {
+    pub(super) identifier: &'static str,
     parent: &'static str,
     extensions: &'static [&'static str],
     mime_types: &'static [&'static str],
@@ -36,7 +36,7 @@ const fn declared(
 }
 
 #[rustfmt::skip]
-const TYPES: &[Declared] = &[
+pub(super) const TYPES: &[Declared] = &[
     declared("public.item", "", &[], &[]),
     declared("public.content", "", &[], &[]),
     declared("public.data", "public.item", &[], &[]),
@@ -59,7 +59,7 @@ const TYPES: &[Declared] = &[
     declared("public.c-header", "public.plain-text", &["h"], &[]),
     declared("com.apple.property-list", "public.data", &["plist"], &[]),
     declared("public.image", "public.data", &[], &[]),
-    declared("public.jpeg", "public.image", &["jpg", "jpeg", "jpe"], &["image/jpeg"]),
+    declared("public.jpeg", "public.image", &["jpeg", "jpg", "jpe"], &["image/jpeg"]),
     declared("public.jpeg-2000", "public.image", &["jp2"], &["image/jp2"]),
     declared("public.png", "public.image", &["png"], &["image/png"]),
     declared("com.compuserve.gif", "public.image", &["gif"], &["image/gif"]),
@@ -115,8 +115,8 @@ const ABBREVIATED: [&str; 16] = [
     "public.directory",
     "public.folder",
 ];
-const EXTENSION_CLASS: &str = "public.filename-extension";
-const MIME_CLASS: &str = "public.mime-type";
+pub(super) const EXTENSION_CLASS: &str = "public.filename-extension";
+pub(super) const MIME_CLASS: &str = "public.mime-type";
 
 /// Registers `UTTypeCreatePreferredIdentifierForTag` and `UTTypeCopyPreferredTagWithClass`.
 pub fn register(registry: &mut Registry) {
@@ -124,7 +124,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("UTTypeCopyPreferredTagWithClass", tag_for_identifier as usize);
 }
 
-extern "C" fn identifier_for_tag(class: Id, tag: Id, conforming_to: Id) -> Id {
+pub(super) extern "C" fn identifier_for_tag(class: Id, tag: Id, conforming_to: Id) -> Id {
     if class == 0 || tag == 0 {
         return 0;
     }
@@ -145,7 +145,7 @@ extern "C" fn identifier_for_tag(class: Id, tag: Id, conforming_to: Id) -> Id {
     }
 }
 
-extern "C" fn tag_for_identifier(identifier: Id, class: Id) -> Id {
+pub(super) extern "C" fn tag_for_identifier(identifier: Id, class: Id) -> Id {
     if identifier == 0 || class == 0 {
         return 0;
     }
@@ -160,7 +160,7 @@ extern "C" fn tag_for_identifier(identifier: Id, class: Id) -> Id {
     }
 }
 
-fn tags_of(kind: &Declared, class: &str) -> &'static [&'static str] {
+pub(super) fn tags_of(kind: &Declared, class: &str) -> &'static [&'static str] {
     match class {
         EXTENSION_CLASS => kind.extensions,
         MIME_CLASS => kind.mime_types,
@@ -169,7 +169,7 @@ fn tags_of(kind: &Declared, class: &str) -> &'static [&'static str] {
 }
 
 /// Whether `identifier` is `parent` or reaches it through the table's conformance chain.
-fn conforms(identifier: &str, parent: &str) -> bool {
+pub(super) fn conforms(identifier: &str, parent: &str) -> bool {
     let mut current = identifier;
     while !current.is_empty() {
         if current.eq_ignore_ascii_case(parent) {

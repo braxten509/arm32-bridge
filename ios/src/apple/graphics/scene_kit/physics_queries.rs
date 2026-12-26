@@ -37,7 +37,7 @@ impl Wishes {
     fn read(options: Id, all: bool) -> Wishes {
         let all = match option(options, "SCNPhysicsTestSearchModeKey") {
             0 => all,
-            mode => string::get(mode) == "SCNPhysicsTestSearchModeAll",
+            mode => string::get(mode) == "all",
         };
         Wishes {
             kinds: bits_option(options, "SCNPhysicsTestCollisionBitMaskKey"),

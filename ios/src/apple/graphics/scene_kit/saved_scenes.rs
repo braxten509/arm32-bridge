@@ -194,7 +194,9 @@ extern "C" fn source_give_scene(this: Id, _: Sel, _options: Id, error: *mut Id) 
 /// Only nodes can be found by their names; animations of a file are not read.
 extern "C" fn source_entry(this: Id, _: Sel, name: Id, class: Class) -> Id {
     let scene = source_scene(this);
-    if scene == 0 || !lock().is_subclass(class, runtime::class_named("SCNNode")) {
+    // Looked up first: it takes the same lock.
+    let nodes = runtime::class_named("SCNNode");
+    if scene == 0 || !lock().is_subclass(class, nodes) {
         return 0;
     }
     let (root, _) = ensure_scene_children(scene);

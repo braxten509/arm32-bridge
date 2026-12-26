@@ -12,8 +12,9 @@
 
 use super::backend::TextureSpec;
 use super::constants::{
-    pixel_format_info, PIXEL_FORMAT_RED8_UNORM, PIXEL_FORMAT_RGBA8_UNORM, TEXTURE_LOADER_ERROR_DOMAIN,
-    TEXTURE_TYPE_CUBE, TEXTURE_TYPE_TWO_DIMENSIONAL, TEXTURE_TYPE_TWO_DIMENSIONAL_ARRAY,
+    pixel_format_info, PIXEL_FORMAT_BGRA8_UNORM, PIXEL_FORMAT_BGRA8_UNORM_SRGB, PIXEL_FORMAT_RED8_UNORM,
+    PIXEL_FORMAT_RGBA8_UNORM, TEXTURE_LOADER_ERROR_DOMAIN, TEXTURE_TYPE_CUBE, TEXTURE_TYPE_TWO_DIMENSIONAL,
+    TEXTURE_TYPE_TWO_DIMENSIONAL_ARRAY,
 };
 use super::texture_files::{self, TextureFile};
 use super::textures::{create_texture_with_spec, upload_texture_region};
@@ -27,6 +28,9 @@ use crate::apple::shared::properties::define_property;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const INSTANCE_SIZE: usize = 8;
+/// Bits of `CGBitmapInfo`: how the bytes of a pixel are ordered, and the lowest one first.
+const BYTE_ORDER: u32 = 0x7000;
+const LITTLE_BYTE_ORDER: u32 = 0x2000;
 /// Bit of `MTLTextureUsage`: shaders read it.
 const USAGE_SHADER_READ: usize = 1;
 
@@ -148,8 +152,18 @@ impl Options {
     }
 }
 
-/// A picture's pixels as it keeps them, one gray byte or red, green, blue and alpha each, and their Metal format.
-fn stored_pixels(bitmap: &Bitmap, premultiplied: bool) -> Option<(usize, Vec<u8>)> {
+/// Where a picture's pixels come from, which decides how they are given to the chip.
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    File,
+    /// Named pictures of the program, whose colors are multiplied by their alpha.
+    Named,
+    /// Pixels a game drew or made: never sRGB, whatever the options say, and in the order they are in.
+    Memory,
+}
+
+/// A picture's pixels as it keeps them, one gray byte or blue, green, red and alpha each, and their Metal format.
+fn stored_pixels(bitmap: &Bitmap, source: Source) -> Option<(usize, Vec<u8>)> {
     let alpha = bitmap.info & ALPHA_MASK;
     if bitmap.space == Space::Gray && alpha == 0 && bitmap.bits_per_pixel == 8 && bitmap.bytes_per_row >= bitmap.width {
         let rows = bitmap.data.chunks(bitmap.bytes_per_row).take(bitmap.height);
@@ -157,7 +171,7 @@ fn stored_pixels(bitmap: &Bitmap, premultiplied: bool) -> Option<(usize, Vec<u8>
         return Some((PIXEL_FORMAT_RED8_UNORM, pixels));
     }
     let mut pixels = bitmap.straight_rgba()?;
-    if premultiplied || matches!(alpha, PREMULTIPLIED_FIRST | PREMULTIPLIED_LAST) {
+    if source == Source::Named || matches!(alpha, PREMULTIPLIED_FIRST | PREMULTIPLIED_LAST) {
         for pixel in pixels.chunks_exact_mut(4) {
             let alpha = u16::from(pixel[3]);
             for channel in &mut pixel[..3] {
@@ -165,15 +179,24 @@ fn stored_pixels(bitmap: &Bitmap, premultiplied: bool) -> Option<(usize, Vec<u8>
             }
         }
     }
-    Some((texture_files::in_srgb(PIXEL_FORMAT_RGBA8_UNORM), pixels))
+    let blue_first = bitmap.info & BYTE_ORDER == LITTLE_BYTE_ORDER && !matches!(alpha, 1 | 3 | 5);
+    if source == Source::Memory && !blue_first {
+        return Some((PIXEL_FORMAT_RGBA8_UNORM, pixels));
+    }
+    pixels.chunks_exact_mut(4).for_each(|pixel| pixel.swap(0, 2));
+    let format = match source {
+        Source::Memory => PIXEL_FORMAT_BGRA8_UNORM,
+        _ => PIXEL_FORMAT_BGRA8_UNORM_SRGB,
+    };
+    Some((format, pixels))
 }
 
-fn texture_from_bitmap(device: Id, bitmap: &Bitmap, premultiplied: bool, options: &Options) -> Option<Id> {
+fn texture_from_bitmap(device: Id, bitmap: &Bitmap, source: Source, options: &Options) -> Option<Id> {
     let (width, height) = (bitmap.width, bitmap.height);
     if width == 0 || height == 0 || bitmap.data.len() < bitmap.bytes_per_row * height {
         return None;
     }
-    let (format, mut pixels) = stored_pixels(bitmap, premultiplied)?;
+    let (format, mut pixels) = stored_pixels(bitmap, source)?;
     let row = pixel_format_info(format).bytes_per_block * width;
     let cube = options.stacked_cube && height == width * 6;
     let side = if cube { width } else { height };
@@ -190,7 +213,11 @@ fn texture_from_bitmap(device: Id, bitmap: &Bitmap, premultiplied: bool, options
     } else {
         1
     };
-    let mut spec = options.spec(options.format(format), width, side, levels);
+    let format = match source {
+        Source::Memory => format,
+        _ => options.format(format),
+    };
+    let mut spec = options.spec(format, width, side, levels);
     if cube {
         spec.texture_type = TEXTURE_TYPE_CUBE;
     }
@@ -259,7 +286,7 @@ fn texture_from_file(device: Id, file: &TextureFile, options: &Options) -> Optio
 fn texture_from_bytes(device: Id, bytes: &[u8], options: &Options) -> Option<Id> {
     match texture_files::read(bytes) {
         Some(file) => texture_from_file(device, &file, options),
-        None => texture_from_bitmap(device, &drawing::decode(bytes)?.0, false, options),
+        None => texture_from_bitmap(device, &drawing::decode(bytes)?.0, Source::File, options),
     }
 }
 
@@ -299,8 +326,13 @@ extern "C" fn from_data(this: Id, _: Sel, content: Id, options: Id, error: *mut 
 }
 
 extern "C" fn from_image(this: Id, _: Sel, image: Id, options: Id, error: *mut Id) -> Id {
+    let source = if drawing::is_from_file(image) {
+        Source::File
+    } else {
+        Source::Memory
+    };
     let texture = drawing::image_bitmap(image)
-        .and_then(|bitmap| texture_from_bitmap(loader_device(this, 0), &bitmap, false, &Options::read(options)));
+        .and_then(|bitmap| texture_from_bitmap(loader_device(this, 0), &bitmap, source, &Options::read(options)));
     answered(texture, "a CGImage", error)
 }
 
@@ -310,8 +342,9 @@ extern "C" fn from_name(this: Id, _: Sel, name: Id, _scale: f64, bundle: Id, opt
         "imageNamed:inBundle:compatibleWithTraitCollection:",
         &[name, bundle, 0],
     );
-    let texture = drawing::image_bitmap(drawing::image_cg(picture))
-        .and_then(|bitmap| texture_from_bitmap(loader_device(this, 0), &bitmap, true, &Options::read(options)));
+    let texture = drawing::image_bitmap(drawing::image_cg(picture)).and_then(|bitmap| {
+        texture_from_bitmap(loader_device(this, 0), &bitmap, Source::Named, &Options::read(options))
+    });
     answered(texture, &string::get(name), error)
 }
 

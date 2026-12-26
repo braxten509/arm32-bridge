@@ -165,7 +165,13 @@ impl Test {
                     _ if is_text => return None,
                     _ => {}
                 }
-                let order = order(cell, &wanted.cell)?;
+                // Whatever isn't 0 is a yes.
+                let order = match cell {
+                    Cell::Whole(value) if *kind == Kind::Flag => {
+                        order(&Cell::Whole(i64::from(*value != 0)), &wanted.cell)?
+                    }
+                    _ => order(cell, &wanted.cell)?,
+                };
                 Some(match *operator {
                     rules::EQUAL => order.is_eq(),
                     rules::NOT_EQUAL => order.is_ne(),
@@ -180,8 +186,8 @@ impl Test {
 }
 
 /// The keys that may fit, each with whether that is certain. Objects a context has read or changed are always
-/// asked themselves.
-pub(super) fn passing(context: Id, model: &Model, predicate_id: Id, keys: Vec<Key>) -> Vec<(Key, bool)> {
+/// asked themselves, unless its changes don't count (`pending`).
+pub(super) fn passing(context: Id, model: &Model, predicate_id: Id, keys: Vec<Key>, pending: bool) -> Vec<(Key, bool)> {
     if predicate_id == 0 {
         return keys.into_iter().map(|key| (key, true)).collect();
     }
@@ -197,7 +203,7 @@ pub(super) fn passing(context: Id, model: &Model, predicate_id: Id, keys: Vec<Ke
         current = known.parent;
     }
     let is_open = |key: Key| {
-        chain.iter().any(|known| {
+        chain.iter().skip(usize::from(!pending)).any(|known| {
             let object = known.registered.get(&key);
             object
                 .and_then(|object| state.objects.get(object))

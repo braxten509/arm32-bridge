@@ -17,9 +17,10 @@ use super::backend::{
 use super::chip_pictures::{white_picture, ChipPicture, Targets};
 use super::constants::{
     BLEND_FACTOR_DESTINATION_COLOR, BLEND_FACTOR_ONE, BLEND_FACTOR_ONE_MINUS_SOURCE_ALPHA,
-    BLEND_FACTOR_ONE_MINUS_SOURCE_COLOR, BLEND_FACTOR_ZERO, BLEND_OPERATION_REVERSE_SUBTRACT, COMPARE_ALWAYS,
-    COMPARE_LESS_EQUAL, CULL_BACK, CULL_FRONT, CULL_NONE, LOAD_ACTION_CLEAR, PRIMITIVE_LINE, PRIMITIVE_POINT,
-    SAMPLER_ADDRESS_CLAMP_TO_EDGE, SAMPLER_FILTER_LINEAR, SAMPLER_FILTER_NEAREST, SAMPLER_MIP_LINEAR,
+    BLEND_FACTOR_ONE_MINUS_SOURCE_COLOR, BLEND_FACTOR_SOURCE_ALPHA, BLEND_FACTOR_ZERO,
+    BLEND_OPERATION_REVERSE_SUBTRACT, COMPARE_ALWAYS, COMPARE_LESS_EQUAL, CULL_BACK, CULL_FRONT, CULL_NONE,
+    LOAD_ACTION_CLEAR, PRIMITIVE_LINE, PRIMITIVE_POINT, SAMPLER_ADDRESS_CLAMP_TO_EDGE, SAMPLER_BORDER_OPAQUE_BLACK,
+    SAMPLER_BORDER_TRANSPARENT_BLACK, SAMPLER_FILTER_LINEAR, SAMPLER_FILTER_NEAREST, SAMPLER_MIP_LINEAR,
     SAMPLER_MIP_NOT_MIPMAPPED, STEP_FUNCTION_PER_VERTEX, STORE_ACTION_DONT_CARE, STORE_ACTION_MULTISAMPLE_RESOLVE,
     STORE_ACTION_STORE, TEXTURE_TYPE_TWO_DIMENSIONAL, WINDING_CLOCKWISE,
 };
@@ -82,6 +83,8 @@ impl Drop for MeshBuffers {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum SolidMixing {
     Over,
+    /// Like `Over`, but how clear a color is counts twice.
+    ClearColor,
     Add,
     Subtract,
     Multiply,
@@ -145,6 +148,8 @@ pub(crate) struct SolidDraw {
 pub(crate) struct SolidFrame {
     /// A color multiplied by its alpha.
     pub(crate) background: [f64; 4],
+    /// Whether all colors are light, which becomes colors only in the target.
+    pub(crate) in_light: bool,
     /// How many samples each pixel's edges are smoothed with; 1 for none.
     pub(crate) samples: usize,
     /// The numbers of the shaders' `Frame`.
@@ -156,12 +161,21 @@ pub(crate) struct SolidFrame {
 
 /// Draws `frame` into `target`; `false` when the chip cannot.
 pub(crate) fn draw_solid(frame: &SolidFrame, target: &ChipPicture, targets: &mut Targets) -> bool {
+    let seen_as_light = if frame.in_light {
+        let Some(seen) = target.in_light() else {
+            return false;
+        };
+        Some(seen)
+    } else {
+        None
+    };
+    let target = seen_as_light.as_ref().unwrap_or(target);
     let size = (target.width(), target.height());
     let Some(depth) = targets.take_depth(size, frame.samples) else {
         return false;
     };
     let smoothed = if frame.samples > 1 {
-        let Some(smoothed) = targets.take_samples(size, frame.samples) else {
+        let Some(smoothed) = targets.take_samples(target, frame.samples) else {
             return false;
         };
         Some(smoothed)
@@ -412,19 +426,26 @@ fn white() -> Result<u64, String> {
 }
 
 fn plain_sampler() -> u64 {
-    sampler([SAMPLER_ADDRESS_CLAMP_TO_EDGE; 2], false, false)
+    sampler([SAMPLER_ADDRESS_CLAMP_TO_EDGE; 2], false, false, true)
 }
 
 fn sampler_of(covering: &Covering) -> u64 {
-    sampler(covering.beyond, covering.smooth, covering.picture.has_smaller())
+    let picture = &covering.picture;
+    sampler(
+        covering.beyond,
+        covering.smooth,
+        picture.has_smaller(),
+        picture.is_solid(),
+    )
 }
 
-fn sampler(beyond: [usize; 2], smooth: bool, has_smaller: bool) -> u64 {
-    type Known = HashMap<([usize; 2], bool, bool), u64>;
+/// `is_solid` pictures have solid black beyond a border, other ones nothing.
+fn sampler(beyond: [usize; 2], smooth: bool, has_smaller: bool, is_solid: bool) -> u64 {
+    type Known = HashMap<([usize; 2], bool, bool, bool), u64>;
     static SAMPLERS: Mutex<Option<Known>> = Mutex::new(None);
     let mut samplers = SAMPLERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let known = samplers.get_or_insert_with(HashMap::new);
-    *known.entry((beyond, smooth, has_smaller)).or_insert_with(|| {
+    *known.entry((beyond, smooth, has_smaller, is_solid)).or_insert_with(|| {
         let filter = if smooth {
             SAMPLER_FILTER_LINEAR
         } else {
@@ -440,6 +461,11 @@ fn sampler(beyond: [usize; 2], smooth: bool, has_smaller: bool) -> u64 {
             },
             address_s: beyond[0],
             address_t: beyond[1],
+            border_color: if is_solid {
+                SAMPLER_BORDER_OPAQUE_BLACK
+            } else {
+                SAMPLER_BORDER_TRANSPARENT_BLACK
+            },
             ..SamplerSpec::default()
         })
     })
@@ -472,6 +498,11 @@ fn blend_of(mixing: SolidMixing) -> ColorAttachmentBlend {
     };
     match mixing {
         SolidMixing::Over => over,
+        SolidMixing::ClearColor => ColorAttachmentBlend {
+            source_rgb_factor: BLEND_FACTOR_SOURCE_ALPHA,
+            source_alpha_factor: BLEND_FACTOR_SOURCE_ALPHA,
+            ..over
+        },
         SolidMixing::Add => ColorAttachmentBlend {
             destination_rgb_factor: BLEND_FACTOR_ONE,
             destination_alpha_factor: BLEND_FACTOR_ONE,
@@ -485,7 +516,9 @@ fn blend_of(mixing: SolidMixing) -> ColorAttachmentBlend {
         SolidMixing::Multiply => ColorAttachmentBlend {
             source_rgb_factor: BLEND_FACTOR_DESTINATION_COLOR,
             destination_rgb_factor: BLEND_FACTOR_ZERO,
-            ..keeps_alpha
+            source_alpha_factor: BLEND_FACTOR_DESTINATION_COLOR,
+            destination_alpha_factor: BLEND_FACTOR_ZERO,
+            ..over
         },
         SolidMixing::Screen => ColorAttachmentBlend {
             destination_rgb_factor: BLEND_FACTOR_ONE_MINUS_SOURCE_COLOR,

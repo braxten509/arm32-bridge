@@ -10,8 +10,9 @@
 //! Main parts, in order: values (`Cell`, `Kept`, `Row`), names (`Identity`), objects (`Held`), contexts,
 //! stores, coordinators, and the table of all of them.
 
-use std::cell::RefCell;
+use std::cell::{Cell as Count, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::in_order::InOrder;
@@ -55,6 +56,33 @@ impl Kept {
 thread_local! {
     /// Objects no value names any more. They are let go once the lock is free: their end may run a game's code.
     static LET_GO: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
+    /// How many `Quiet` this thread has.
+    static QUIET: Count<usize> = const { Count::new(0) };
+}
+
+/// As long as one lives, no object is let go on this thread. For work that holds a store's writer, which a game's
+/// code may want too.
+pub(super) struct Quiet(());
+
+impl Quiet {
+    pub(super) fn begin() -> Quiet {
+        QUIET.set(QUIET.get() + 1);
+        Quiet(())
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        QUIET.set(QUIET.get() - 1);
+    }
+}
+
+fn let_go() {
+    if QUIET.get() > 0 {
+        return;
+    }
+    let gone = LET_GO.with(|list| std::mem::take(&mut *list.borrow_mut()));
+    gone.into_iter().for_each(counted::release);
 }
 
 impl Drop for Kept {
@@ -129,6 +157,8 @@ pub(super) struct Context {
     pub(super) registered: HashMap<Key, Id>,
     /// The new, changed and deleted ones, in the order that happened.
     pub(super) touched: InOrder,
+    /// Deleted ones whose relationships haven't been told yet.
+    pub(super) deleting: Vec<Id>,
     /// The queue its work runs on; 0 is the main one.
     pub(super) queue: usize,
     /// `NSManagedObjectContextConcurrencyType`.
@@ -162,10 +192,19 @@ pub(super) struct Store {
     pub(super) read_only: bool,
     /// The entities it is for, by their place in the model; none: all.
     pub(super) only: Option<HashSet<usize>>,
-    /// Its file was saved through another opening of it, and has to be read again.
-    pub(super) is_behind: bool,
+    /// Whether its file was saved through another opening of it since it was read.
+    pub(super) behind: Behind,
     /// Locked for as long as a save takes, before this table is.
     pub(super) writer: Arc<Mutex<Writer>>,
+}
+
+/// How the rows in memory stand to a file that is open more than once.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Behind {
+    No,
+    /// The file is being read again.
+    Reading,
+    Yes,
 }
 
 /// Where a store's rows go besides memory.
@@ -197,7 +236,15 @@ pub(super) struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 /// The guard of the table.
-pub(super) struct Locked(MutexGuard<'static, Option<State>>);
+pub(super) struct Locked(ManuallyDrop<MutexGuard<'static, Option<State>>>);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        // SAFETY: nobody uses the guard after this.
+        unsafe { ManuallyDrop::drop(&mut self.0) };
+        let_go();
+    }
+}
 
 impl std::ops::Deref for Locked {
     type Target = State;
@@ -214,13 +261,10 @@ impl std::ops::DerefMut for Locked {
 
 /// The table, locked. Never send a message while holding it.
 pub(super) fn state() -> Locked {
-    let gone = LET_GO.with(|list| std::mem::take(&mut *list.borrow_mut()));
-    for object in gone {
-        counted::release(object);
-    }
+    let_go();
     let mut guard = STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     guard.get_or_insert_with(State::default);
-    Locked(guard)
+    Locked(ManuallyDrop::new(guard))
 }
 
 impl State {

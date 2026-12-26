@@ -503,6 +503,7 @@ extern "C" fn button_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
         }
         own_send(this, "setNeedsLayout", &[]);
     }
+    controls::show_ready_made(this, get_id(this, "buttonType") as isize);
     this
 }
 

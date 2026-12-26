@@ -12,7 +12,7 @@
 
 use super::super::{
     canvas, context_concat_ctm, context_get_ctm, context_restore_gstate, context_save_gstate, draw_shown,
-    draw_text_look, orient, shapes, Gradient,
+    draw_text_look, orient, shapes, shown_image, Gradient,
 };
 use super::gather::{gather, gather_after, placement, After, Look, Own};
 use crate::apple::graphics::geometry::{self, Rect, IDENTITY};
@@ -219,6 +219,13 @@ fn draw_over(context: Id, after: &After, bounds: Rect) {
         let (color, rect, radius) = match piece {
             Piece::Text(look, rect) => {
                 draw_text_look("-[CALayer renderInContext:]", context, look, *rect);
+                continue;
+            }
+            Piece::Picture(picture, rect) => {
+                let shown = shown_image(*picture);
+                if let (Some(shown), Some(mut canvas_guard)) = (shown, canvas("-[CALayer renderInContext:]", context)) {
+                    draw_shown(&mut canvas_guard, &shown, *rect);
+                }
                 continue;
             }
             Piece::Color(color, rect) => (color, rect, 0.0),

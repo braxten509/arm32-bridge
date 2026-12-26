@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use crate::apple::core_data::collections::table::{find, Table};
+use crate::apple::core_data::collections::table::{find, table_in, Table};
 use crate::apple::core_data::collections::{self, make_with_initializer};
 use crate::apple::core_data::{predicate, string};
 use crate::apple::shared::counted;
@@ -133,13 +133,14 @@ pub(super) fn register() {
 // ----- NSSet / NSMutableSet: { isa, *mut Table<Id> } (equal items kept once) -----
 
 pub(super) fn items(object: Id) -> &'static mut Table<Id> {
-    unsafe {
-        let slot = (object + PAYLOAD_OFFSET) as *mut *mut Table<Id>;
-        if (*slot).is_null() {
-            *slot = Box::into_raw(Box::default());
-        }
-        &mut **slot
-    }
+    // SAFETY: the word is ours, and the table lives as long as the set.
+    unsafe { &mut *table_in(object + PAYLOAD_OFFSET) }
+}
+
+/// The same for reading, which several threads may do at once.
+fn shown(object: Id) -> &'static Table<Id> {
+    // SAFETY: as above.
+    unsafe { &*table_in(object + PAYLOAD_OFFSET) }
 }
 
 /// A set's members for reading. A class with storage of its own (Swift hands its sets over as
@@ -151,7 +152,7 @@ fn members(set: Id) -> Cow<'static, Table<Id>> {
     static ENUMERATOR: OnceLock<Sel> = OnceLock::new();
     let selector = *ENUMERATOR.get_or_init(|| runtime::sel("objectEnumerator"));
     if runtime::imp_for(set, selector) == Some(set_enumerator as usize) {
-        return Cow::Borrowed(items(set));
+        return Cow::Borrowed(shown(set));
     }
     let enumerator = runtime::send(set, "objectEnumerator", &[]);
     let next = || Some(runtime::send(enumerator, "nextObject", &[])).filter(|&item| item != 0);
@@ -164,17 +165,22 @@ fn has(members: &Table<Id>, item: Id) -> bool {
 }
 
 fn add(set: Id, item: Id) {
-    if item != 0 && find(items(set), item).is_none() {
+    if item == 0 {
+        return;
+    }
+    while find(shown(set), item).is_none() {
         // Kept, as Apple's set retains (shared/counted.rs; never let go).
-        counted::keep(item);
-        Table::push(items(set), item);
+        if Table::push(items(set), item) {
+            counted::keep(item);
+            return;
+        }
     }
 }
 
 fn remove(set: Id, item: Id) {
     let place = Some(item)
         .filter(|&item| item != 0)
-        .and_then(|item| find(items(set), item));
+        .and_then(|item| find(shown(set), item));
     if let Some(place) = place {
         let removed = items(set).remove(place);
         counted::let_go_from_collection(removed);
@@ -301,7 +307,7 @@ extern "C" fn set_with_set(class: Class, selector: Sel, other: Id) -> Id {
 }
 
 extern "C" fn set_count(this: Id, _: Sel) -> usize {
-    items(this).len()
+    shown(this).len()
 }
 
 extern "C" fn set_contains(this: Id, _: Sel, item: Id) -> bool {
@@ -337,7 +343,7 @@ extern "C" fn set_remove_all(this: Id, _: Sel) {
 }
 
 extern "C" fn set_enumerator(this: Id, _: Sel) -> Id {
-    collections::enumerator(items(this).in_order())
+    collections::enumerator(shown(this).in_order())
 }
 
 /// An immutable set's copy is the set itself, as Apple's is.
@@ -406,12 +412,13 @@ extern "C" fn set_minus(this: Id, _: Sel, other: Id) {
 
 extern "C" fn set_intersects(this: Id, _: Sel, other: Id) -> bool {
     let others = members(other);
-    members(this).iter().any(|&entry| has(&others, entry))
+    // A copy, as the game's code may change this set meanwhile.
+    members(this).to_vec().into_iter().any(|entry| has(&others, entry))
 }
 
 extern "C" fn set_is_subset(this: Id, _: Sel, other: Id) -> bool {
     let others = members(other);
-    members(this).iter().all(|&entry| has(&others, entry))
+    members(this).to_vec().into_iter().all(|entry| has(&others, entry))
 }
 
 extern "C" fn set_adding(this: Id, _: Sel, item: Id) -> Id {
@@ -502,12 +509,13 @@ extern "C" fn set_init_with_set(this: Id, selector: Sel, other: Id) -> Id {
 extern "C" fn set_init_with_set_copy(this: Id, _: Sel, other: Id, copy_items: u8) -> Id {
     if other != 0 {
         for item in collections::array_items(runtime::send(other, "allObjects", &[])) {
-            let entry = if copy_items != 0 && item != 0 {
-                runtime::send(item, "copyWithZone:", &[0])
-            } else {
-                item
-            };
-            add(this, entry);
+            if copy_items == 0 || item == 0 {
+                add(this, item);
+                continue;
+            }
+            let copy = runtime::send(item, "copyWithZone:", &[0]);
+            add(this, copy);
+            counted::release_new_copy(item, copy);
         }
     }
     this
@@ -527,7 +535,7 @@ extern "C" fn set_is_equal(this: Id, _: Sel, other: Id) -> bool {
     }
     let left = members(this);
     let right = members(other);
-    left.len() == right.len() && left.iter().all(|&entry| has(&right, entry))
+    left.len() == right.len() && left.to_vec().into_iter().all(|entry| has(&right, entry))
 }
 
 extern "C" fn set_make_perform(this: Id, _: Sel, selector: Sel) {

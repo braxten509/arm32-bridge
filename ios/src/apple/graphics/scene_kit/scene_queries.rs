@@ -16,6 +16,7 @@ use super::math::{
 };
 use super::node::{box_corners, node_local_bounds, node_state_snapshot, node_world_matrix};
 use super::node_hierarchy::collect_subtree_nodes;
+use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::Id;
 
 const CLIP_EPSILON: f32 = 1e-6;
@@ -29,6 +30,8 @@ pub struct CameraMatrices {
     /// The camera's own directions in the world.
     pub right: ScnVector3,
     pub up: ScnVector3,
+    /// The kinds of nodes it sees.
+    pub categories: usize,
 }
 
 /// Resolves the camera node for `(root_node, explicit_point_of_view)` and builds its matrices.
@@ -59,6 +62,7 @@ pub fn resolve_camera_matrices(root_node: Id, point_of_view: Id, width: f32, hei
         view_projection,
         right: direction(1.0, 0.0),
         up: direction(0.0, 1.0),
+        categories: property_get(camera_object, "categoryBitMask").unwrap_or(u64::MAX) as usize,
     }
 }
 

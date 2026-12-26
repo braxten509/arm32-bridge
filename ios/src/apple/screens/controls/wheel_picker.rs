@@ -309,6 +309,10 @@ extern "C" fn select_row(this: Id, _: Sel, row: isize, component: isize, animate
     ensure_loaded(this);
     let in_window = runtime::send(this, "window", &[]) != 0;
     with_wheel(this, component as usize, |wheel| {
+        // A row it doesn't have changes nothing.
+        if wheel.within(row) != row {
+            return;
+        }
         wheel.selected = wheel.within(row);
         if animated != 0 && in_window {
             wheel.motion.slide_to(wheel.selected, run_loop::media_time());

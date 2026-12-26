@@ -12,7 +12,7 @@ use crate::apple::core_data::{collections, string};
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
 
-/// Registers the eight `NSDecimal*` functions.
+/// Registers the `NSDecimal*` functions.
 pub(super) fn register(registry: &mut Registry) {
     registry.function("NSDecimalAdd", decimal_add as usize);
     registry.function("NSDecimalSubtract", decimal_subtract as usize);
@@ -22,6 +22,9 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("NSDecimalCompare", decimal_compare as usize);
     registry.function("NSDecimalCompact", decimal_compact as usize);
     registry.function("NSDecimalString", decimal_string as usize);
+    registry.function("NSDecimalCopy", decimal_copy as usize);
+    registry.function("NSDecimalRound", decimal_round as usize);
+    registry.function("NSDecimalMultiplyByPowerOf10", decimal_shift as usize);
 }
 
 /// The text that separates whole and fraction digits under `locale` (an `NSLocale` or dictionary).
@@ -136,4 +139,26 @@ unsafe extern "C" fn decimal_string(number: *const NsDecimal, locale: Id) -> Id 
     }
     let text = number.read_unaligned().text(&separator_of(locale));
     runtime::send(string::make(&text), "autorelease", &[])
+}
+
+unsafe extern "C" fn decimal_copy(result: *mut NsDecimal, number: *const NsDecimal) {
+    if !result.is_null() && !number.is_null() {
+        result.write_unaligned(number.read_unaligned());
+    }
+}
+
+/// Keeps `scale` digits after the point; a negative scale rounds to tens, hundreds and so on.
+unsafe extern "C" fn decimal_round(result: *mut NsDecimal, number: *const NsDecimal, scale: isize, mode: usize) {
+    if !result.is_null() && !number.is_null() {
+        let scale = scale.clamp(i16::MIN as isize, i16::MAX as isize) as i32;
+        result.write_unaligned(number.read_unaligned().rounded(scale, mode).0);
+    }
+}
+
+unsafe extern "C" fn decimal_shift(result: *mut NsDecimal, number: *const NsDecimal, power: i16, mode: usize) -> usize {
+    if number.is_null() {
+        return store(result, (NsDecimal::invalid(), OVERFLOW));
+    }
+    let outcome = number.read_unaligned().times_power_of_ten(i32::from(power), mode);
+    store(result, outcome)
 }

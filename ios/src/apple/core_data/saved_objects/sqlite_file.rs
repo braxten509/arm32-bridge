@@ -38,20 +38,27 @@ impl Drop for Database {
 impl Database {
     /// Opens the file, making it when it isn't there (unless it is only to be read).
     pub(super) fn open(path: &str, read_only: bool) -> Result<Database, Trouble> {
-        let mut handle = ptr::null_mut();
+        if !read_only {
+            let flags = sqlite::SQLITE_OPEN_READWRITE | sqlite::SQLITE_OPEN_CREATE;
+            return Self::open_as(path.to_string(), flags);
+        }
+        // Its latest changes may still lie in a file beside it, which is only read this way.
+        let plain = Self::open_as(path.to_string(), sqlite::SQLITE_OPEN_READONLY);
+        if let Ok(database) = plain {
+            if database.rows("SELECT name FROM sqlite_master LIMIT 1").is_ok() {
+                return Ok(database);
+            }
+        }
         // A file in a folder nobody can write to has to be opened as one that never changes.
-        let (name, flags) = if read_only {
-            let escaped = path.replace('%', "%25").replace('?', "%3f").replace('#', "%23");
-            (
-                format!("file:{escaped}?immutable=1"),
-                sqlite::SQLITE_OPEN_READONLY | sqlite::SQLITE_OPEN_URI,
-            )
-        } else {
-            (
-                path.to_string(),
-                sqlite::SQLITE_OPEN_READWRITE | sqlite::SQLITE_OPEN_CREATE,
-            )
-        };
+        let escaped = path.replace('%', "%25").replace('?', "%3f").replace('#', "%23");
+        Self::open_as(
+            format!("file:{escaped}?immutable=1"),
+            sqlite::SQLITE_OPEN_READONLY | sqlite::SQLITE_OPEN_URI,
+        )
+    }
+
+    fn open_as(name: String, flags: i32) -> Result<Database, Trouble> {
+        let mut handle = ptr::null_mut();
         let name = CString::new(name).unwrap_or_default();
         // SAFETY: the name ends in a zero byte and the handle is written to our own variable.
         let code = unsafe { sqlite::sqlite3_open_v2(name.as_ptr(), &mut handle, flags, ptr::null()) };

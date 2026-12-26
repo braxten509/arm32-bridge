@@ -31,6 +31,7 @@ mod date_picker;
 mod date_wheels;
 mod documents;
 mod dynamic_type;
+mod field_looks;
 mod focus_and_attribution;
 mod font_descriptor;
 mod font_metrics;
@@ -95,9 +96,12 @@ pub(crate) use auto_layout::{
 };
 pub use button_layout::button_press_pictures;
 pub(crate) use button_layout::{button_title_view, is_system_button_picture};
-pub(crate) use buttons::button_take_content;
+pub(crate) use buttons::{button_take_content, show_ready_made};
 pub(crate) use control::{control_touches_ended, listens_for, send_actions};
 pub(crate) use control_parts::slide;
+#[cfg(test)]
+pub(crate) use field_looks::field_words;
+pub(crate) use field_looks::{field_pieces, is_on_clear};
 pub use fonts::{font, font_name_and_size, system_font, text_size};
 pub use helpers::{call_block_later, call_block_later_releasing, later, not_drawn, tell, Insets};
 pub(crate) use helpers::{colored as color_of, relayout_holding_stack};

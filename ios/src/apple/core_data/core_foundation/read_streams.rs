@@ -20,6 +20,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use super::allocator_frees;
 use super::sockets::CFSocketSignature;
+use super::stream_clients::{
+    self, EVENT_CAN_ACCEPT, EVENT_END_ENCOUNTERED, EVENT_ERROR_OCCURRED, EVENT_HAS_BYTES, EVENT_OPEN_COMPLETED,
+};
 use super::urls::file_path_of;
 use super::write_streams::{alloc_write_stream, WriteSink};
 use crate::apple::core_data::{collections, data};
@@ -35,8 +38,6 @@ pub(super) const STATUS_CLOSED: isize = 6;
 pub(super) const STATUS_ERROR: isize = 7;
 pub(super) const DOMAIN_POSIX: isize = 1;
 pub(super) const POSIX_ENOENT: i32 = 2;
-pub(super) const EVENT_OPEN_COMPLETED: usize = 1 << 0;
-pub(super) const EVENT_ERROR_OCCURRED: usize = 1 << 3;
 const STREAM_CHUNK_BYTES: usize = 4096;
 
 /// C ABI layout of `CFStreamError`.
@@ -62,6 +63,9 @@ pub(super) struct BoundChannel {
     pub(super) bytes: VecDeque<u8>,
     pub(super) capacity: usize,
     pub(super) writer_closed: bool,
+    /// The two streams, for as long as each lives.
+    pub(super) reader: Id,
+    pub(super) writer: Id,
 }
 
 enum ReadSource {
@@ -83,14 +87,39 @@ enum ReadSource {
     },
 }
 
+/// What a client can be told of next.
+enum Next {
+    Bytes,
+    End,
+    /// Another stream or nobody knows.
+    Unknown,
+    Socket(i32),
+}
+
+impl ReadSource {
+    fn next(&self) -> Next {
+        match self {
+            ReadSource::Memory { bytes, cursor, .. } if *cursor < bytes.len() => Next::Bytes,
+            ReadSource::Memory { .. } | ReadSource::File { eof: true, .. } => Next::End,
+            ReadSource::File { .. } => Next::Bytes,
+            ReadSource::Bound(channel) => {
+                let guard = channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                match (guard.bytes.is_empty(), guard.writer_closed) {
+                    (false, _) => Next::Bytes,
+                    (true, true) => Next::End,
+                    (true, false) => Next::Unknown,
+                }
+            }
+            ReadSource::NativeSocket { descriptor, .. } => Next::Socket(*descriptor),
+        }
+    }
+}
+
 struct ReadStreamEntry {
     source: ReadSource,
     status: isize,
     error: CFStreamError,
     properties: HashMap<String, Id>,
-    client_events: usize,
-    client_callback: Option<extern "C" fn(Id, usize, usize)>,
-    client_context: CFStreamClientContext,
 }
 
 fn read_table() -> &'static Mutex<HashMap<Id, ReadStreamEntry>> {
@@ -108,15 +137,6 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CFReadStreamCreateWithFile", cf_read_stream_create_with_file as usize);
     registry.function("CFReadStreamGetBuffer", cf_read_stream_get_buffer as usize);
     registry.function("CFReadStreamGetError", cf_read_stream_get_error as usize);
-    registry.function(
-        "CFReadStreamScheduleWithRunLoop",
-        cf_read_stream_schedule_with_run_loop as usize,
-    );
-    registry.function("CFReadStreamSetClient", cf_read_stream_set_client as usize);
-    registry.function(
-        "CFReadStreamUnscheduleFromRunLoop",
-        cf_read_stream_unschedule_from_run_loop as usize,
-    );
 
     registry.function("CFStreamCreateBoundPair", cf_stream_create_bound_pair as usize);
     registry.function(
@@ -150,20 +170,36 @@ pub fn open_read_stream(stream: Id) -> Option<bool> {
             }
         },
     };
-    entry.status = if ok { STATUS_OPEN } else { STATUS_ERROR };
-    let notify = (
-        entry.client_callback,
-        entry.client_events,
-        entry.client_context.info,
-        if ok { EVENT_OPEN_COMPLETED } else { EVENT_ERROR_OCCURRED },
-    );
+    entry.status = match &entry.source {
+        _ if !ok => STATUS_ERROR,
+        ReadSource::Memory { bytes, .. } if bytes.is_empty() => STATUS_AT_END,
+        _ => STATUS_OPEN,
+    };
     drop(table);
-    if let (Some(callback), events, info, event) = notify {
-        if events & event != 0 {
-            callback(stream, event, info);
-        }
-    }
+    stream_clients::tell(stream, if ok { EVENT_OPEN_COMPLETED } else { EVENT_ERROR_OCCURRED });
+    tell_what_is_next(stream);
     Some(ok)
+}
+
+/// Tells the client that there is more to read, or that there never will be.
+pub(super) fn tell_what_is_next(stream: Id) {
+    let next = {
+        let table = read_table().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        table.get(&stream).map(|entry| (entry.status, entry.source.next()))
+    };
+    match next {
+        Some((STATUS_AT_END, _)) => stream_clients::tell(stream, EVENT_END_ENCOUNTERED),
+        Some((STATUS_OPEN, Next::Bytes)) => stream_clients::tell(stream, EVENT_HAS_BYTES),
+        Some((STATUS_OPEN, Next::End)) => stream_clients::tell(stream, EVENT_END_ENCOUNTERED),
+        Some((STATUS_OPEN, Next::Socket(descriptor))) => {
+            stream_clients::tell_when_ready(stream, descriptor, EVENT_HAS_BYTES, is_open);
+        }
+        _ => {}
+    }
+}
+
+fn is_open(stream: Id) -> bool {
+    read_stream_status(stream) == Some(STATUS_OPEN)
 }
 
 /// Reads from a CoreFoundation-owned read stream, returning `Some(count)` if managed here.
@@ -225,6 +261,18 @@ pub fn read_from_stream(stream: Id, buffer: *mut u8, max_length: isize) -> Optio
             read_count
         }
     };
+    let writer = match &entry.source {
+        ReadSource::Bound(channel) => {
+            let guard = channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.writer
+        }
+        _ => 0,
+    };
+    drop(table);
+    if writer != 0 {
+        stream_clients::tell(writer, EVENT_CAN_ACCEPT);
+    }
+    tell_what_is_next(stream);
     Some(count)
 }
 
@@ -237,7 +285,10 @@ pub fn close_read_stream(stream: Id) -> bool {
     if let ReadSource::File { handle, .. } = &mut entry.source {
         *handle = None;
     }
-    entry.status = STATUS_CLOSED;
+    // One that failed stays failed.
+    if entry.status != STATUS_ERROR {
+        entry.status = STATUS_CLOSED;
+    }
     true
 }
 
@@ -356,9 +407,6 @@ fn alloc_read_stream(source: ReadSource) -> Id {
                 status: STATUS_NOT_OPEN,
                 error: CFStreamError::default(),
                 properties: HashMap::new(),
-                client_events: 0,
-                client_callback: None,
-                client_context: CFStreamClientContext::default(),
             },
         );
     counted::track(object_id, clean_up_cf_read_stream);
@@ -370,7 +418,11 @@ fn clean_up_cf_read_stream(object_id: Id) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&object_id);
+    stream_clients::forget(object_id);
     if let Some(entry) = removed {
+        if let ReadSource::Bound(channel) = &entry.source {
+            channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).reader = 0;
+        }
         if let ReadSource::Memory {
             original_ptr,
             free_original: true,
@@ -380,9 +432,6 @@ fn clean_up_cf_read_stream(object_id: Id) {
             if original_ptr != 0 {
                 data::game_free()(original_ptr as *mut u8);
             }
-        }
-        if let Some(release) = entry.client_context.release {
-            release(entry.client_context.info);
         }
         for (_, value) in entry.properties {
             if value != 0 {
@@ -461,56 +510,11 @@ extern "C" fn cf_read_stream_get_error(stream: Id) -> CFStreamError {
 extern "C" fn cf_read_stream_copy_error(stream: Id) -> Id {
     let error = cf_read_stream_get_error(stream);
     if error.domain == 0 && error.error == 0 {
-        0
+        stream_clients::error_of(stream)
     } else {
         extras::error("NSPOSIXErrorDomain", error.error as isize, "Read stream error")
     }
 }
-
-extern "C" fn cf_read_stream_set_client(
-    stream: Id,
-    stream_events: usize,
-    callback: Option<extern "C" fn(Id, usize, usize)>,
-    context: *const CFStreamClientContext,
-) -> bool {
-    let exists = read_table()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains_key(&stream);
-    if !exists {
-        return true;
-    }
-    let mut next_context = if context.is_null() {
-        CFStreamClientContext::default()
-    } else {
-        unsafe { *context }
-    };
-    if let Some(retain) = next_context.retain {
-        next_context.info = retain(next_context.info);
-    }
-    let old = {
-        let mut table = read_table().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(entry) = table.get_mut(&stream) else {
-            drop(table);
-            if let Some(release) = next_context.release {
-                release(next_context.info);
-            }
-            return true;
-        };
-        let previous = std::mem::replace(&mut entry.client_context, next_context);
-        entry.client_events = stream_events;
-        entry.client_callback = callback;
-        previous
-    };
-    if let Some(release) = old.release {
-        release(old.info);
-    }
-    true
-}
-
-extern "C" fn cf_read_stream_schedule_with_run_loop(_stream: Id, _run_loop: Id, _mode: Id) {}
-
-extern "C" fn cf_read_stream_unschedule_from_run_loop(_stream: Id, _run_loop: Id, _mode: Id) {}
 
 extern "C" fn cf_stream_create_bound_pair(
     _allocator: usize,
@@ -522,15 +526,20 @@ extern "C" fn cf_stream_create_bound_pair(
         bytes: VecDeque::new(),
         capacity: (buffer_size.max(1) as usize).max(STREAM_CHUNK_BYTES),
         writer_closed: false,
+        reader: 0,
+        writer: 0,
     }));
-    unsafe {
-        if !read_stream_out.is_null() {
-            *read_stream_out = alloc_read_stream(ReadSource::Bound(channel.clone()));
-        }
-        if !write_stream_out.is_null() {
-            *write_stream_out = alloc_write_stream(WriteSink::Bound(channel));
-        }
+    let mut ends = [0; 2];
+    if !read_stream_out.is_null() {
+        ends[0] = alloc_read_stream(ReadSource::Bound(channel.clone()));
+        unsafe { *read_stream_out = ends[0] };
     }
+    if !write_stream_out.is_null() {
+        ends[1] = alloc_write_stream(WriteSink::Bound(channel.clone()));
+        unsafe { *write_stream_out = ends[1] };
+    }
+    let mut channel = channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    [channel.reader, channel.writer] = ends;
 }
 
 extern "C" fn cf_stream_create_pair_with_socket(

@@ -45,7 +45,7 @@ const KEY_INSTANCE_SIZE: usize = 16;
 const KEY_POINTER_OFFSET: usize = 8;
 
 /// Apple's `SecKeyAlgorithm` string for RSA-PSS SHA-256 over a full message.
-const ALG_RSA_MESSAGE_PSS_SHA256: &str = "algid:sign:RSA:message-PSS:SHA256";
+const ALG_RSA_MESSAGE_PSS_SHA256: &str = "algid:sign:RSA:message-PSS:SHA256:SHA256:32";
 
 static KEY_CLASS: OnceLock<Class> = OnceLock::new();
 
@@ -541,15 +541,16 @@ fn verify_rsa_algorithm(public_key: &rsa::PublicKey, spec: &str, data: &[u8], si
         let digest = hash.digest(data);
         return Ok(verify_rsa_pkcs1_digest(public_key, hash, &digest, signature));
     }
-    if let Some(hash_name) = spec.strip_prefix("digest-PSS:") {
-        let hash = parse_hash_name(hash_name).ok_or(PARAM_ERROR)?;
+    // Such a name goes on with the same hash and its length ("SHA256:SHA256:32").
+    if let Some(names) = spec.strip_prefix("digest-PSS:") {
+        let hash = names.split(':').next().and_then(parse_hash_name).ok_or(PARAM_ERROR)?;
         if data.len() != hash.length() {
             return Err(PARAM_ERROR);
         }
         return Ok(verify_rsa_pss_digest(public_key, hash, data, signature));
     }
-    if let Some(hash_name) = spec.strip_prefix("message-PSS:") {
-        let hash = parse_hash_name(hash_name).ok_or(PARAM_ERROR)?;
+    if let Some(names) = spec.strip_prefix("message-PSS:") {
+        let hash = names.split(':').next().and_then(parse_hash_name).ok_or(PARAM_ERROR)?;
         let digest = hash.digest(data);
         return Ok(verify_rsa_pss_digest(public_key, hash, &digest, signature));
     }

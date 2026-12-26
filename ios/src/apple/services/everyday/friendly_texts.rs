@@ -257,12 +257,17 @@ fn relative_text(seconds: f64, style: usize, units: usize) -> String {
     let count = (size / span.seconds) as u64;
     let past = seconds < 0.0;
     if style == NAMED {
+        let word = if matches!(units, SHORT | ABBREVIATED) {
+            span.short
+        } else {
+            span.name
+        };
         let named = match (span.name, count, past) {
             ("second", 0, _) => Some("now".to_string()),
             ("day", 1, true) => Some("yesterday".into()),
             ("day", 1, false) => Some("tomorrow".into()),
-            ("year" | "month" | "week", 1, true) => Some(format!("last {}", span.name)),
-            ("year" | "month" | "week", 1, false) => Some(format!("next {}", span.name)),
+            ("year" | "month" | "week", 1, true) => Some(format!("last {word}")),
+            ("year" | "month" | "week", 1, false) => Some(format!("next {word}")),
             _ => None,
         };
         if let Some(named) = named {

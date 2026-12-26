@@ -1,7 +1,7 @@
-//! First-responder editing, virtual keyboard notifications, and `UITextField` text layout.
+//! First-responder editing and virtual keyboard notifications.
 //!
-//! Used by `apple::register`, `core_data::foundation` (`NOTIFICATIONS`), `graphics::pictures`
-//! (`text_field_look`), `loader::{android, java_text}`, and screen touch tests (`TEST_LOCK`).
+//! Used by `apple::register`, `core_data::foundation` (`NOTIFICATIONS`), `graphics::pictures`,
+//! `loader::{android, java_text}`, and screen touch tests (`TEST_LOCK`).
 //!
 //! Uses sibling `controls` and `views`, `core_data::{collections, foundation, run_loop, string}`,
 //! `graphics::{drawing, geometry}`, `shared::{object, properties}`, `apple_objects::runtime`, and
@@ -18,9 +18,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use super::controls;
-use super::views::{screen_points, view_state};
+use super::views::screen_points;
 use crate::apple::core_data::{collections, foundation, run_loop, string};
-use crate::apple::graphics::drawing::{color_rgba, TextLook};
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set};
@@ -49,10 +48,6 @@ const KEYBOARD_ANIMATION: f64 = 0.25;
 const PORTRAIT_KEYBOARD_HEIGHT: f64 = 216.0;
 const LANDSCAPE_KEYBOARD_HEIGHT: f64 = 162.0;
 const KEYBOARD_ANIMATION_CURVE: i64 = 7;
-const BLACK_TEXT: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
-const BORDERED_FIELD_MARGIN: f64 = 7.0;
-/// `NSLineBreakByClipping`: a text field's text is never truncated with dots.
-const LINE_BREAK_CLIPPING: isize = 2;
 
 // `UIControlEvents` flags for text field editing.
 const EDITING_DID_BEGIN: usize = 1 << 16;
@@ -174,54 +169,6 @@ pub fn type_text(text: &str) {
 /// Delivers UTF-16 text from the phone keyboard into the current first responder.
 pub fn type_java_text(units: &[u16]) {
     type_text(&String::from_utf16_lossy(units));
-}
-
-/// Returns a `UITextField`'s visible text appearance and inner drawing rectangle.
-///
-/// Displays the field's text, bullet dots when `secureTextEntry` is enabled, or grey placeholder
-/// text, inset horizontally by 7 points when the field has a border style.
-pub fn text_field_look(field: Id) -> Option<(TextLook, Rect)> {
-    let text = text_of(field);
-    let (shown, color) = if text.is_empty() {
-        let placeholder = property_get(field, "placeholder").unwrap_or(0) as Id;
-        (
-            if placeholder == 0 {
-                String::new()
-            } else {
-                string::get(placeholder)
-            },
-            PLACEHOLDER,
-        )
-    } else if flag(field, "secureTextEntry", false) {
-        ("•".repeat(text.chars().count()), BLACK_TEXT)
-    } else {
-        let color = color_rgba(property_get(field, "textColor").unwrap_or(0) as Id);
-        (text, color.unwrap_or(BLACK_TEXT))
-    };
-    if shown.is_empty() {
-        return None;
-    }
-    let size = view_state(field).frame.size;
-    let margin = if property_get(field, "borderStyle").unwrap_or(0) != 0 {
-        BORDERED_FIELD_MARGIN
-    } else {
-        0.0
-    };
-    let rect = Rect::new(margin, 0.0, (size.width - 2.0 * margin).max(0.0), size.height);
-    let font = controls::font_name_and_size(runtime::send(field, "font", &[]));
-    let minimum = property_get(field, "minimumFontSize").map_or(0.0, f64::from_bits);
-    let look = TextLook {
-        text: shown,
-        font,
-        color,
-        shadow: None,
-        alignment: property_get(field, "textAlignment").map_or(0, |value| value as isize),
-        line_break: LINE_BREAK_CLIPPING,
-        lines: 1,
-        size: (rect.size.width, rect.size.height),
-        minimum_font_size: flag(field, "adjustsFontSizeToFitWidth", false).then_some(minimum),
-    };
-    Some((look, rect))
 }
 
 /// Schedules scripted PC typing from `IOS_TYPE="seconds:text;seconds:text"`.
@@ -459,6 +406,7 @@ extern "C" fn become_first_responder(this: Id, _: Sel) -> bool {
         string::describe_class_of(this)
     );
     keyboard_follows();
+    runtime::send(this, "setNeedsLayout", &[]);
     tell(this, kind.did_begin, &[this]);
     if kind.field {
         controls::send_actions(this, EDITING_DID_BEGIN, 0);
@@ -478,6 +426,7 @@ extern "C" fn resign_first_responder(this: Id, _: Sel) -> bool {
     }
     FIRST_RESPONDER.store(0, Ordering::Relaxed);
     keyboard_follows();
+    runtime::send(this, "setNeedsLayout", &[]);
     tell(this, kind.did_end, &[this]);
     if kind.field {
         controls::send_actions(this, EDITING_DID_END, 0);
@@ -502,8 +451,32 @@ extern "C" fn field_touches_ended(this: Id, selector: Sel, touches: Id, event: I
     let tracking = runtime::send(this, "isTracking", &[]) & 0xFF != 0;
     controls::control_touches_ended(this, selector, touches, event);
     if tracking && flag(this, "touchInside", false) {
-        runtime::send(this, "becomeFirstResponder", &[]);
+        if touched_at(this, touches).is_some_and(|at| controls::is_on_clear(this, at)) {
+            clear(this);
+        } else {
+            runtime::send(this, "becomeFirstResponder", &[]);
+        }
     }
+}
+
+/// Where in a field a touch is.
+fn touched_at(field: Id, touches: Id) -> Option<Point> {
+    let touch = runtime::send(touches, "anyObject", &[]);
+    let selector = runtime::sel("locationInView:");
+    let implementation = runtime::imp_for(touch, selector)?;
+    // `-[UITouch locationInView:]` takes a view and returns a point.
+    let method: extern "C" fn(Id, Sel, Id) -> Point = unsafe { std::mem::transmute(implementation) };
+    Some(method(touch, selector, field))
+}
+
+/// The button at a field's right end: empties it, if its delegate agrees.
+fn clear(field: Id) {
+    if !ask(field, "textFieldShouldClear:", &[field]) {
+        return;
+    }
+    property_set(field, "text", string::make("") as u64);
+    controls::send_actions(field, EDITING_CHANGED, 0);
+    notify(FIELD.changed, field);
 }
 
 /// Handles the return key: asks `textFieldShouldReturn:`, then fires `EditingDidEndOnExit`.
@@ -589,7 +562,7 @@ mod tests {
             "addTarget:action:forControlEvents:",
             &[delegate, runtime::sel("changed:event:"), EDITING_CHANGED],
         );
-        let shown = || text_field_look(field).map(|(look, _)| (look.text, look.color));
+        let shown = || controls::field_words(field).map(|(look, _)| (look.text, look.color));
         let text = || string::get(runtime::send(field, "text", &[]));
         assert_eq!(
             shown(),
@@ -621,7 +594,7 @@ mod tests {
         type_text("\n");
         assert_eq!(heard(), ["textFieldShouldReturn:"]);
         assert_eq!(text(), "a");
-        assert_eq!(shown(), Some(("a".to_string(), BLACK_TEXT)));
+        assert_eq!(shown(), Some(("a".to_string(), [0.0, 0.0, 0.0, 1.0])));
         // From the phone keyboard through JNI UTF-16: an emoji is two UTF-16 units.
         assert!(
             java_text::type_through_jni("😀"),

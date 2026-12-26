@@ -3,7 +3,8 @@
 //! Used by `super::{contacts, solver}` and `sprite_kit::{physics, physics_queries}`. Uses
 //! `super::vectors`.
 //!
-//! Polygons and edges have a thin skin, so that bodies at rest touch without overlapping.
+//! Edges have a thin skin, and polygons have one against edges, so that bodies lie a little above an edge
+//! (measured on Apple's side). Solid shapes touch without one.
 //!
 //! Main parts, in order: `Piece` and its measures, `Weight` (area, middle and how hard a shape is
 //! to turn), and questions about a point, a box and a ray.
@@ -13,7 +14,7 @@ use crate::apple::graphics::sprite_kit::Vector;
 
 /// How far bodies may overlap before they are pushed apart (Box2D's `b2_linearSlop`).
 pub const SLOP: f64 = 0.005;
-/// The skin around polygons and edges.
+/// The skin around edges, and around a polygon that touches one.
 pub const SKIN: f64 = 2.0 * SLOP;
 
 /// One convex part of a body, in the points of its node.
@@ -87,10 +88,19 @@ impl Piece {
         }
     }
 
-    /// How far it goes past its corners.
+    /// How far it goes past its corners at most.
     pub fn radius(&self) -> f64 {
         match self {
             Piece::Circle { radius, .. } => *radius,
+            _ => SKIN,
+        }
+    }
+
+    /// How far it goes past its corners towards another piece.
+    pub fn radius_to(&self, other: &Piece) -> f64 {
+        match (self, other) {
+            (Piece::Circle { radius, .. }, _) => *radius,
+            (Piece::Polygon { .. }, Piece::Circle { .. } | Piece::Polygon { .. }) => 0.0,
             _ => SKIN,
         }
     }
@@ -148,41 +158,6 @@ impl Piece {
             Piece::Polygon { corners } => sides(corners).all(|(start, end)| cross(end - start, at - start) >= 0.0),
             Piece::Edge { .. } => false,
         }
-    }
-
-    /// Whether any of it is in the convex shape with these corners (in the node's points).
-    pub fn meets(&self, others: &[Vector]) -> bool {
-        let own = self.corners();
-        let past = match self {
-            Piece::Circle { radius, .. } => *radius,
-            _ => 0.0,
-        };
-        // Apart when some side's direction has all of one on this side and all of the other on that.
-        let apart = |axis: Vector| {
-            let reach = |points: &[Vector]| {
-                points
-                    .iter()
-                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), &point| {
-                        let along = dot(point, axis);
-                        (low.min(along), high.max(along))
-                    })
-            };
-            let ((own_low, own_high), (low, high)) = (reach(&own), reach(others));
-            own_low - past > high || low > own_high + past
-        };
-        let mut axes: Vec<Vector> = sides(others)
-            .map(|(start, end)| direction(right_of(end - start)).0)
-            .collect();
-        match self {
-            Piece::Circle { center, .. } => {
-                let nearest = others.iter().copied().min_by(|&one, &other| {
-                    dot(one - *center, one - *center).total_cmp(&dot(other - *center, other - *center))
-                });
-                axes.extend(nearest.map(|corner| direction(corner - *center).0));
-            }
-            _ => axes.extend(sides(&own).map(|(start, end)| direction(right_of(end - start)).0)),
-        }
-        !axes.into_iter().any(apart)
     }
 
     /// Where a line from `start` to `end` (in the node's points) first enters it: how far along it

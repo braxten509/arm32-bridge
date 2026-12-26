@@ -17,6 +17,14 @@ pub(crate) enum MemoryRelease {
     Allocator(Id),
     /// A `CMBlockBufferCustomBlockSource`'s `FreeBlock(refCon, block, size)`.
     Custom { free: usize, context: usize },
+    /// A `CVPixelBufferReleasePlanarBytesCallback(refCon, data, size, count, planes)`.
+    Planes {
+        free: usize,
+        context: usize,
+        data: usize,
+        size: usize,
+        planes: Vec<usize>,
+    },
 }
 
 /// A view of `length` bytes at `offset` into a caller's memory block.
@@ -61,12 +69,25 @@ impl BorrowedMemory {
 
 impl Drop for BorrowedMemory {
     fn drop(&mut self) {
-        match self.release {
-            MemoryRelease::Allocator(allocator) => deallocate_with(allocator, self.address as *mut u8),
+        match &self.release {
+            MemoryRelease::Allocator(allocator) => deallocate_with(*allocator, self.address as *mut u8),
             MemoryRelease::Custom { free, context } => {
-                if free != 0 {
-                    let free: extern "C" fn(usize, usize, usize) = unsafe { std::mem::transmute(free) };
-                    free(context, self.address, self.block_length);
+                if *free != 0 {
+                    let free: extern "C" fn(usize, usize, usize) = unsafe { std::mem::transmute(*free) };
+                    free(*context, self.address, self.block_length);
+                }
+            }
+            MemoryRelease::Planes {
+                free,
+                context,
+                data,
+                size,
+                planes,
+            } => {
+                if *free != 0 {
+                    let free: extern "C" fn(usize, usize, usize, usize, *const usize) =
+                        unsafe { std::mem::transmute(*free) };
+                    free(*context, *data, *size, planes.len(), planes.as_ptr());
                 }
             }
         }

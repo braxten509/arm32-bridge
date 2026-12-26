@@ -19,7 +19,7 @@ use super::{
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, methods};
-use crate::apple_objects::runtime::{Class, Id, Sel};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// Registers formatting, copying, constructor, and property-accessor methods on predicate classes.
 pub(super) fn register(
@@ -169,6 +169,14 @@ fn expression_text(expression_id: Id) -> String {
     match expression_of(expression_id) {
         Some(Expression::Constant(value)) if string::is_string(*value) => format!("{:?}", string::get(*value)),
         Some(Expression::Constant(0)) => "nil".into(),
+        Some(Expression::Constant(value)) if runtime::is_kind_of(*value, runtime::class_named("NSArray")) => {
+            let items = collections::array_items(*value).into_iter();
+            let written = |item: Id| match string::is_string(item) {
+                true => format!("{:?}", string::get(item)),
+                false => string::describe(item),
+            };
+            format!("{{{}}}", items.map(written).collect::<Vec<String>>().join(", "))
+        }
         Some(Expression::Constant(value)) => string::describe(*value),
         Some(Expression::Evaluated) => "SELF".into(),
         Some(Expression::Variable(name)) => format!("${name}"),

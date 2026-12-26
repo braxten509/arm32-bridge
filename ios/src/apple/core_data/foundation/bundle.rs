@@ -416,7 +416,7 @@ extern "C" fn search_path_for_directories(directory: usize, _domains: usize, _ex
     collections::array_from(&items)
 }
 
-extern "C" fn home_directory() -> Id {
+pub(super) extern "C" fn home_directory() -> Id {
     string::make(&home())
 }
 

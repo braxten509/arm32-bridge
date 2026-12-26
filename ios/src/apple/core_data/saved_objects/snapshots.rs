@@ -62,10 +62,18 @@ pub(super) extern "C" fn committed_values(this: Id, _: Sel, keys: Id) -> Id {
                 let value = match (&field.sort, cell) {
                     (Sort::Attribute { kind, transformer, .. }, cell) => to_object(cell, *kind, transformer),
                     (_, Cell::One(key)) => object_for(context, *key),
-                    (_, Cell::Many(list)) => {
-                        let list: Vec<Id> = list.iter().map(|&key| object_for(context, key)).collect();
+                    (Sort::Link(link), cell) if link.many => {
+                        let keys = match cell {
+                            Cell::Many(list) => list.as_slice(),
+                            _ => &[],
+                        };
+                        let list: Vec<Id> = keys.iter().map(|&key| object_for(context, key)).collect();
                         let list = counted::autorelease(collections::array_from(&list));
-                        runtime::send(runtime::class_named("NSSet"), "setWithArray:", &[list])
+                        if link.ordered {
+                            runtime::send(runtime::class_named("NSOrderedSet"), "orderedSetWithArray:", &[list])
+                        } else {
+                            runtime::send(runtime::class_named("NSSet"), "setWithArray:", &[list])
+                        }
                     }
                     _ => 0,
                 };

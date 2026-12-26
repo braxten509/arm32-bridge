@@ -10,6 +10,7 @@
 //! The graphics chip draws them. Without one the processor does, smaller and without the 2D scene.
 
 use super::chip;
+use super::light_space::color_in_light;
 use super::node_animations::presenting;
 use super::renderer::{render_scene_to_bitmap, RenderOptions};
 use super::scene::{ensure_scene_children, read_scene_fog};
@@ -221,7 +222,7 @@ fn read_clear_color(renderer: Id) -> [f32; 4] {
         let background = property_get(renderer, "background").unwrap_or(0) as Id;
         if background != 0 {
             if let Some(rgba) = drawing::color_rgba(background) {
-                return [rgba[0] as f32, rgba[1] as f32, rgba[2] as f32, rgba[3] as f32];
+                return color_in_light(rgba.map(|part| part as f32));
             }
         }
     }

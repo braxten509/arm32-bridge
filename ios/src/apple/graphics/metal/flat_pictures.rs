@@ -3,7 +3,7 @@
 //! Used by `crate::apple::graphics::sprite_kit`, whose scenes are made of such pieces. Uses
 //! `super::{backend, constants, chip_pictures}` and `crate::apple::graphics::metal_shaders`.
 //!
-//! Main parts, in order: `Mixing`, `FlatPiece`, `FlatShader`, `FlatPass`, `draw_passes`, the shaders, and the pipelines.
+//! Main parts, in order: `Cut`, `Mixing`, `FlatPiece`, `FlatShader`, `FlatPass`, `draw_passes`, the shaders, and the pipelines.
 //!
 //! Every piece is a square laid over the target by three vectors. All pieces of a frame lie one after the
 //! other in one buffer, and neighbors with the same picture and mixing are drawn with one call.
@@ -18,7 +18,7 @@ use super::backend::{
 use super::chip_pictures::{white_picture, ChipPicture};
 use super::constants::{
     BLEND_FACTOR_DESTINATION_COLOR, BLEND_FACTOR_ONE, BLEND_FACTOR_ONE_MINUS_SOURCE_ALPHA,
-    BLEND_FACTOR_ONE_MINUS_SOURCE_COLOR, BLEND_FACTOR_SOURCE_COLOR, BLEND_FACTOR_ZERO,
+    BLEND_FACTOR_ONE_MINUS_SOURCE_COLOR, BLEND_FACTOR_SOURCE_ALPHA, BLEND_FACTOR_SOURCE_COLOR, BLEND_FACTOR_ZERO,
     BLEND_OPERATION_REVERSE_SUBTRACT, LOAD_ACTION_CLEAR, PRIMITIVE_TRIANGLE_STRIP, SAMPLER_FILTER_LINEAR,
     STEP_FUNCTION_PER_INSTANCE, STORE_ACTION_STORE, TEXTURE_TYPE_TWO_DIMENSIONAL,
 };
@@ -38,7 +38,7 @@ const PIECE_NUMBERS: usize = 18;
 const PIECE_BYTES: usize = PIECE_NUMBERS * NUMBER_BYTES;
 /// How many numbers each attribute of a piece has, in the order of `FlatPiece::write`.
 const ATTRIBUTES: [usize; 6] = [2, 2, 2, 4, 4, 4];
-const ALL_MIXINGS: [Mixing; 8] = [
+const ALL_MIXINGS: [Mixing; 10] = [
     Mixing::Over,
     Mixing::Add,
     Mixing::Subtract,
@@ -46,7 +46,9 @@ const ALL_MIXINGS: [Mixing; 8] = [
     Mixing::MultiplyTwice,
     Mixing::Screen,
     Mixing::Replace,
+    Mixing::MultiplyAlpha,
     Mixing::ThroughMask,
+    Mixing::ThroughHole,
 ];
 
 const SHADERS: &str = "
@@ -83,32 +85,55 @@ fragment float4 flat_color(Corner corner [[stage_in]], texture2d<float> picture 
     float strength = corner.tint.a;
     if (corner.more.y > 0.5) {
         found = float4(corner.tint.rgb, 1.0);
-        if (corner.more.y > 1.5) strength *= sqrt(max(0.0, 1.0 - dot(corner.face, corner.face)));
     } else {
-        found.rgb = mix(found.rgb, corner.tint.rgb * found.a, corner.more.x);
+        found.rgb *= corner.tint.rgb;
     }
     found *= strength;
-    found.rgb += (1.0 - found.a) * corner.more.z;
     return found;
 }
 fragment float4 masked_color(Corner corner [[stage_in]], texture2d<float> picture [[texture(0)]],
                              texture2d<float> mask [[texture(1)]], sampler reading [[sampler(0)]]) {
-    return picture.sample(reading, corner.spot) * mask.sample(reading, corner.spot).a * corner.tint.a;
+    float open = mask.sample(reading, corner.spot).a;
+    if (corner.more.z > 0.5) {
+        open = open > 0.05 ? 1.0 : 0.0;
+    }
+    return picture.sample(reading, corner.spot) * open * corner.tint.a;
+}
+fragment float4 holed_color(Corner corner [[stage_in]], texture2d<float> picture [[texture(0)]],
+                            texture2d<float> mask [[texture(1)]], sampler reading [[sampler(0)]]) {
+    if (mask.sample(reading, corner.spot).a <= 0.05) { discard_fragment(); }
+    return picture.sample(reading, corner.spot);
 }
 ";
 
-/// How a piece's colors go together with those already there; the first seven are SpriteKit's.
+/// How a mask lets a picture through.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Cut {
+    /// As strongly as the mask is opaque.
+    Soft,
+    /// Fully, wherever the mask is more than barely there.
+    Hard,
+    /// Like `Hard`, in place of what was there.
+    HardReplacing,
+}
+
+/// How a piece's colors go together with those already there; all but the last two are SpriteKit's.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Mixing {
     Over,
     Add,
     Subtract,
+    /// See-through parts turn what is behind them black.
     Multiply,
     MultiplyTwice,
     Screen,
     Replace,
+    /// Multiply, but see-through parts leave what is behind them as it is.
+    MultiplyAlpha,
     /// Over, as strong as a second picture is opaque.
     ThroughMask,
+    /// Replace, only where a second picture shows anything.
+    ThroughHole,
 }
 
 /// What a piece shows.
@@ -116,8 +141,6 @@ pub(crate) enum Mixing {
 pub(crate) enum Filling {
     Picture,
     Plain,
-    /// A round dot that fades towards its edge.
-    Dot,
 }
 
 /// One square, its corner and sides in the target's own coordinates: from -1 to 1, with 1 at the top.
@@ -128,10 +151,9 @@ pub(crate) struct FlatPiece {
     pub(crate) upward: [f32; 2],
     /// Where in the picture the origin and the corner opposite to it are, from 0 to 1, with 0 at the top.
     pub(crate) part: [f32; 4],
-    /// The color mixed in, not multiplied by its alpha, which is the strength of the whole piece.
+    /// What a picture's colors are multiplied with, or a plain piece's own color; its alpha is the strength of the
+    /// whole piece and not part of the others.
     pub(crate) tint: [f32; 4],
-    /// How much of a picture's own color gives way to the tint.
-    pub(crate) factor: f32,
     pub(crate) filling: Filling,
 }
 
@@ -269,11 +291,20 @@ impl FlatPass {
         self.push(piece, picture.map_or(0, ChipPicture::handle), 0, smooth, mixing);
     }
 
-    /// Draws `picture` where `mask`, a picture of the same size, is opaque.
-    pub(crate) fn add_masked(&mut self, piece: &FlatPiece, picture: &ChipPicture, mask: &ChipPicture) {
+    /// Draws `picture` through `mask`, a picture of the same size.
+    pub(crate) fn add_masked(&mut self, piece: &FlatPiece, picture: &ChipPicture, mask: &ChipPicture, cut: Cut) {
         self.hold(Some(picture));
         self.hold(Some(mask));
-        self.push(piece, picture.handle(), mask.handle(), true, Mixing::ThroughMask);
+        let mixing = if cut == Cut::HardReplacing {
+            Mixing::ThroughHole
+        } else {
+            Mixing::ThroughMask
+        };
+        self.push(piece, picture.handle(), mask.handle(), true, mixing);
+        if cut == Cut::Hard {
+            let flag = self.numbers.len() - 2;
+            self.numbers[flag] = 1.0;
+        }
     }
 
     /// Draws a piece with a game's own shader; `false` when that can't be used, with nothing added.
@@ -314,13 +345,12 @@ impl FlatPass {
     }
 
     fn push(&mut self, piece: &FlatPiece, picture: u64, mask: u64, smooth: bool, mixing: Mixing) {
-        let lift = if mixing == Mixing::MultiplyTwice { 0.5 } else { 0.0 };
         let [origin, across, upward] = [piece.origin, piece.across, piece.upward];
         for part in [&origin[..], &across, &upward, &piece.part, &piece.tint] {
             self.numbers.extend_from_slice(part);
         }
         let filling = f32::from(piece.filling as u8);
-        self.numbers.extend_from_slice(&[piece.factor, filling, lift, 0.0]);
+        self.numbers.extend_from_slice(&[0.0, filling, 0.0, 0.0]);
         // A piece without a picture joins any run.
         if let Some(run) = self.runs.last_mut() {
             let same_picture = picture == 0 || run.picture == 0 || (run.picture == picture && run.smooth == smooth);
@@ -499,7 +529,9 @@ fn blend_of(mixing: Mixing) -> ColorAttachmentBlend {
             destination_rgb_factor: BLEND_FACTOR_ONE,
             ..over
         },
+        // As measured, a see-through piece takes away its color times how opaque it is twice.
         Mixing::Subtract => ColorAttachmentBlend {
+            source_rgb_factor: BLEND_FACTOR_SOURCE_ALPHA,
             destination_rgb_factor: BLEND_FACTOR_ONE,
             rgb_operation: BLEND_OPERATION_REVERSE_SUBTRACT,
             source_alpha_factor: BLEND_FACTOR_ZERO,
@@ -508,9 +540,13 @@ fn blend_of(mixing: Mixing) -> ColorAttachmentBlend {
         },
         Mixing::Multiply => ColorAttachmentBlend {
             source_rgb_factor: BLEND_FACTOR_DESTINATION_COLOR,
+            destination_rgb_factor: BLEND_FACTOR_ZERO,
             ..over
         },
-        // The shader adds half of what shows through, and both factors double it.
+        Mixing::MultiplyAlpha => ColorAttachmentBlend {
+            source_rgb_factor: BLEND_FACTOR_DESTINATION_COLOR,
+            ..over
+        },
         Mixing::MultiplyTwice => ColorAttachmentBlend {
             source_rgb_factor: BLEND_FACTOR_DESTINATION_COLOR,
             destination_rgb_factor: BLEND_FACTOR_SOURCE_COLOR,
@@ -520,7 +556,7 @@ fn blend_of(mixing: Mixing) -> ColorAttachmentBlend {
             destination_rgb_factor: BLEND_FACTOR_ONE_MINUS_SOURCE_COLOR,
             ..over
         },
-        Mixing::Replace => ColorAttachmentBlend::default(),
+        Mixing::Replace | Mixing::ThroughHole => ColorAttachmentBlend::default(),
     }
 }
 
@@ -540,10 +576,10 @@ fn function(name: &str) -> Result<TranslatedFunction, String> {
 }
 
 fn make_pipeline(mixing: Mixing) -> Result<u64, String> {
-    let color = if mixing == Mixing::ThroughMask {
-        "masked_color"
-    } else {
-        "flat_color"
+    let color = match mixing {
+        Mixing::ThroughMask => "masked_color",
+        Mixing::ThroughHole => "holed_color",
+        _ => "flat_color",
     };
     pipeline_with(function(color)?, mixing)
 }

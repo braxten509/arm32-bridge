@@ -12,7 +12,7 @@ use super::math::{ScnVector3, ScnVector4, VECTOR3_ZERO};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing;
 use crate::apple::shared::counted;
-use crate::apple::shared::described::Answer::{Make, Nothing};
+use crate::apple::shared::described::Answer::Make;
 use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Whole};
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::methods;
@@ -20,21 +20,26 @@ use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 
-const FORWARD: ScnVector3 = ScnVector3 { x: 0.0, y: 0.0, z: 1.0 };
+const UPWARD: ScnVector3 = ScnVector3 { x: 0.0, y: 1.0, z: 0.0 };
 
 /// The names of the values a controller can change over a particle's life.
-const VALUES: [(&str, &str); 11] = [
-    ("SCNParticlePropertyPosition", "position"),
-    ("SCNParticlePropertyAngle", "angle"),
-    ("SCNParticlePropertyRotationAxis", "rotationAxis"),
-    ("SCNParticlePropertyVelocity", "velocity"),
-    ("SCNParticlePropertyAngularVelocity", "angularVelocity"),
-    ("SCNParticlePropertyLife", "life"),
-    ("SCNParticlePropertyColor", "color"),
-    ("SCNParticlePropertyOpacity", "opacity"),
-    ("SCNParticlePropertySize", "size"),
-    ("SCNParticlePropertyFrame", "frame"),
-    ("SCNParticlePropertyFrameRate", "frameRate"),
+const VALUES: [(&str, &str); 16] = [
+    ("SCNParticlePropertyPosition", "Position"),
+    ("SCNParticlePropertyAngle", "Angle"),
+    ("SCNParticlePropertyRotationAxis", "RotationAxis"),
+    ("SCNParticlePropertyVelocity", "Velocity"),
+    ("SCNParticlePropertyAngularVelocity", "AngularVelocity"),
+    ("SCNParticlePropertyLife", "Life"),
+    ("SCNParticlePropertyColor", "Color"),
+    ("SCNParticlePropertyOpacity", "Opacity"),
+    ("SCNParticlePropertySize", "Size"),
+    ("SCNParticlePropertyFrame", "Frame"),
+    ("SCNParticlePropertyFrameRate", "FrameRate"),
+    ("SCNParticlePropertyBounce", "Bounce"),
+    ("SCNParticlePropertyCharge", "Charge"),
+    ("SCNParticlePropertyFriction", "Friction"),
+    ("SCNParticlePropertyContactPoint", "ContactPoint"),
+    ("SCNParticlePropertyContactNormal", "ContactNormal"),
 ];
 
 const CLASSES: &[Described] = &[
@@ -46,7 +51,7 @@ const CLASSES: &[Described] = &[
             ("idleDuration", Real(0.0)),
             ("idleDurationVariation", Real(0.0)),
             ("loops", Flag(true)),
-            ("birthRate", Real(1.0)),
+            ("birthRate", Real(0.0)),
             ("birthRateVariation", Real(0.0)),
             ("warmupDuration", Real(0.0)),
             ("emitterShape", Strong),
@@ -103,12 +108,6 @@ const CLASSES: &[Described] = &[
             ("propertyControllers", Copied),
         ],
         of_class: &[("particleSystem", Make(&[]))],
-        of_object: &[
-            ("handleEvent:forProperties:withBlock:", Nothing),
-            ("addModifierForProperties:atStage:withBlock:", Nothing),
-            ("removeModifiersOfStage:", Nothing),
-            ("removeAllModifiers", Nothing),
-        ],
         ..BARE
     },
     Described {
@@ -171,7 +170,18 @@ pub(super) struct Settings {
     pub(super) frame_rate: (f64, f64),
     pub(super) damping: f64,
     pub(super) speed: f64,
+    pub(super) bounce: (f64, f64),
+    pub(super) friction: (f64, f64),
+    pub(super) mass: (f64, f64),
+    pub(super) charge: (f64, f64),
+    pub(super) feels_fields: bool,
+    /// A list of nodes.
+    pub(super) colliders: Id,
+    pub(super) dies_there: bool,
+    /// The systems that begin where a particle dies, bumps into something, and all along its way.
     pub(super) after: Id,
+    pub(super) at_bumps: Id,
+    pub(super) along: Id,
 }
 
 pub(super) fn real(system: Id, key: &'static str, usual: f64) -> f64 {
@@ -195,7 +205,7 @@ pub(super) fn settings_of(system: Id) -> Settings {
         emission: varied("emissionDuration", 1.0, "emissionDurationVariation"),
         idle: varied("idleDuration", 0.0, "idleDurationVariation"),
         loops: flag("loops", true),
-        rate: varied("birthRate", 1.0, "birthRateVariation"),
+        rate: varied("birthRate", 0.0, "birthRateVariation"),
         shape: held(system, "emitterShape"),
         location: whole(system, "birthLocation", 0),
         way: whole(system, "birthDirection", 0),
@@ -215,7 +225,16 @@ pub(super) fn settings_of(system: Id) -> Settings {
         frame_rate: varied("imageSequenceFrameRate", 0.0, "imageSequenceFrameRateVariation"),
         damping: real(system, "dampingFactor", 0.0),
         speed: real(system, "speedFactor", 1.0),
+        bounce: varied("particleBounce", 0.7, "particleBounceVariation"),
+        friction: varied("particleFriction", 1.0, "particleFrictionVariation"),
+        mass: varied("particleMass", 1.0, "particleMassVariation"),
+        charge: varied("particleCharge", 0.0, "particleChargeVariation"),
+        feels_fields: flag("affectedByPhysicsFields", false),
+        colliders: held(system, "colliderNodes"),
+        dies_there: flag("particleDiesOnCollision", false),
         after: held(system, "systemSpawnedOnDying"),
+        at_bumps: held(system, "systemSpawnedOnCollision"),
+        along: held(system, "systemSpawnedOnLiving"),
     }
 }
 
@@ -259,9 +278,9 @@ pub(super) fn courses_of(system: Id) -> Courses {
         ))
     };
     Courses {
-        opacity: course("opacity"),
-        size: course("size"),
-        color: course("color"),
+        opacity: course("Opacity"),
+        size: course("Size"),
+        color: course("Color"),
     }
 }
 
@@ -311,7 +330,7 @@ struct Vectors {
 }
 
 const USUAL: Vectors = Vectors {
-    direction: FORWARD,
+    direction: UPWARD,
     acceleration: VECTOR3_ZERO,
     color: ScnVector4 {
         x: 0.0,

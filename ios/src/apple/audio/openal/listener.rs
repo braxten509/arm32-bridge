@@ -213,3 +213,7 @@ pub(super) extern "C" fn al_get_proc_address(name: *const libc::c_char) -> usize
 pub(super) extern "C" fn alc_get_proc_address(_device: usize, name: *const libc::c_char) -> usize {
     al_get_proc_address(name)
 }
+
+pub(super) extern "C" fn alc_get_enum_value(_device: usize, name: *const libc::c_char) -> i32 {
+    al_get_enum_value(name)
+}

@@ -136,6 +136,14 @@ pub fn path_rounded_rect(path: Id, rect: Rect, radius: f64) {
     edit(path, |outline| outline.rounded_rect(rect, radius, &|point| point));
 }
 
+/// Adds a box with round corners as `CGPathAddRoundedRect` does: from the middle of its right side, with the x axis
+/// turning towards the y axis.
+pub fn path_round_box(path: Id, rect: Rect, radius: f64) {
+    edit(path, |outline| {
+        outline.elliptical_rounded_rect(rect, (radius, radius), &|point| point)
+    });
+}
+
 /// Returns the current point of `path`, if any.
 pub fn path_current(path: Id) -> Option<Point> {
     let state_lock = path_state(path)?;
@@ -497,7 +505,7 @@ extern "C" fn path_add_rect(path: Id, matrix: *const Transform, rect: Rect) {
     edit_path("CGPathAddRect", path, matrix, |outline, map| outline.rect(rect, map));
 }
 
-extern "C" fn path_add_rounded_rect(
+pub(super) extern "C" fn path_add_rounded_rect(
     path: Id,
     matrix: *const Transform,
     rect: Rect,
@@ -505,7 +513,11 @@ extern "C" fn path_add_rounded_rect(
     corner_height: f64,
 ) {
     edit_path("CGPathAddRoundedRect", path, matrix, |outline, map| {
-        outline.elliptical_rounded_rect(rect, (corner_width, corner_height), map)
+        if corner_width > 0.0 && corner_height > 0.0 {
+            outline.elliptical_rounded_rect(rect, (corner_width, corner_height), map);
+        } else {
+            outline.rect(rect, map);
+        }
     });
 }
 

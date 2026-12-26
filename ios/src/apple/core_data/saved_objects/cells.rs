@@ -62,7 +62,10 @@ pub(super) fn to_plain(cell: &Cell, kind: Kind, transformer: &str) -> Cell {
     let Cell::Object(kept) = cell else {
         return cell.clone();
     };
-    let object = kept.0;
+    let object = suited(kept.0, kind);
+    if object == 0 {
+        return Cell::Nothing;
+    }
     match kind {
         Kind::Whole | Kind::Flag => Cell::Whole(collections::number_as_i64(object)),
         Kind::Real => Cell::Real(collections::number_as_f64(object)),
@@ -81,6 +84,31 @@ pub(super) fn to_plain(cell: &Cell, kind: Kind, transformer: &str) -> Cell {
             bytes => Cell::Bytes(data::bytes(bytes).into()),
         },
         Kind::Unknown => Cell::Nothing,
+    }
+}
+
+/// The value, or what a text or number stands for where another class is needed; 0 if it can't be that. Only requests
+/// that change many objects at once give such values.
+fn suited(object: Id, kind: Kind) -> Id {
+    let is_text = string::is_string(object);
+    match kind {
+        Kind::Whole | Kind::Flag if is_text => {
+            collections::number_int(runtime::send(object, "longLongValue", &[]) as i64)
+        }
+        Kind::Real if is_text => {
+            let value = string::get(object).trim().parse::<f64>();
+            collections::number_float(value.unwrap_or(0.0))
+        }
+        Kind::Decimal if is_text || collections::is_number(object) => object,
+        Kind::Text if collections::is_number(object) => runtime::send(object, "stringValue", &[]),
+        _ => {
+            let fits = |class: &str| runtime::is_kind_of(object, runtime::class_named(class));
+            if wanted_class(kind).is_none_or(fits) {
+                object
+            } else {
+                0
+            }
+        }
     }
 }
 

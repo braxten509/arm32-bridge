@@ -19,14 +19,35 @@ use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::loader::symbols::{leak, Registry};
 
 const URL_TYPE: &str = "public.url";
 const IMAGE_TYPES: [&str; 4] = ["public.png", "public.jpeg", "public.tiff", "com.compuserve.gif"];
 
+/// The kinds that stand for a text, a link, a picture or a color, as lists a game can ask with.
+const KIND_LISTS: [(&str, &[&str]); 4] = [
+    ("UIPasteboardTypeListString", &["public.utf8-plain-text", "public.text"]),
+    ("UIPasteboardTypeListURL", &["public.url"]),
+    (
+        "UIPasteboardTypeListImage",
+        &[
+            "public.png",
+            "public.jpeg",
+            "com.compuserve.gif",
+            "com.apple.uikit.image",
+        ],
+    ),
+    ("UIPasteboardTypeListColor", &["com.apple.uikit.color"]),
+];
+
 static BOARDS: Mutex<Option<HashMap<String, Id>>> = Mutex::new(None);
 
-/// Registers the `UIPasteboard` class and its methods.
-pub(super) fn register() {
+/// Registers the `UIPasteboard` class, its methods, and the named lists of kinds.
+pub(super) fn register(registry: &mut Registry) {
+    for (name, kinds) in KIND_LISTS {
+        let kinds: Vec<Id> = kinds.iter().map(|kind| string::make(kind)).collect();
+        registry.data(name, leak(collections::array_from(&kinds)));
+    }
     let pasteboard = define_class("UIPasteboard", "NSObject", 8);
     class_methods(
         pasteboard,
@@ -146,9 +167,13 @@ extern "C" fn pasteboard_set_items(this: Id, _: Sel, list: Id) {
 extern "C" fn pasteboard_string(this: Id, _: Sel) -> Id {
     let value = first_value(this, Some("public.utf8-plain-text"));
     if value != 0 && string::is_string(value) {
-        value
-    } else {
-        0
+        return value;
+    }
+    // A link is a text, too.
+    match first_value(this, Some(URL_TYPE)) {
+        0 => 0,
+        url if string::is_string(url) => url,
+        url => runtime::send(url, "absoluteString", &[]),
     }
 }
 

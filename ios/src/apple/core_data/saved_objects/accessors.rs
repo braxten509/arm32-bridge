@@ -13,13 +13,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError, RwLock};
 
-use super::objects::{read, write};
+use super::objects::{read, write, write_quietly};
 use super::relations;
 use super::shapes::{Field, Kind, Shape, Sort};
 use super::state::state;
 use crate::apple::core_data::collections;
 use crate::apple::services::extras;
-use crate::apple::shared::object::capitalized;
+use crate::apple::shared::object::{capitalized, did_change, will_change};
 use crate::apple_objects::reflect;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 
@@ -28,6 +28,8 @@ use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 enum Task {
     Get,
     Set,
+    /// Sets it without telling anybody.
+    SetPrimitive,
     Count,
     Add,
     Remove,
@@ -125,7 +127,12 @@ fn methods_for(field: &Field, known: &Declared) -> Vec<(String, usize, Task, u8)
         (getter, get, Task::Get, known.code),
         (setter, set, Task::Set, known.code),
         (format!("primitive{big}"), get_object as usize, Task::Get, b'@'),
-        (format!("setPrimitive{big}:"), set_object as usize, Task::Set, b'@'),
+        (
+            format!("setPrimitive{big}:"),
+            set_object as usize,
+            Task::SetPrimitive,
+            b'@',
+        ),
     ];
     let Some(link) = field.link().filter(|link| link.many) else {
         return list;
@@ -175,6 +182,13 @@ pub(super) fn is_written_by_game(class: Class, selector: Sel) -> bool {
     })
 }
 
+/// Whether objects of a class have this field by their entity, as far as there have been any.
+pub(super) fn has_field(class: Class, name: &str) -> bool {
+    let big = capitalized(name);
+    let own = |selector: String| method(class, runtime::sel(&selector)).is_some_and(|method| method.field == name);
+    own(format!("primitive{big}")) || own(format!("setPrimitive{big}:"))
+}
+
 fn method(class: Class, selector: Sel) -> Option<Method> {
     let methods = METHODS.read().unwrap_or_else(PoisonError::into_inner);
     let methods = methods.as_ref()?;
@@ -195,7 +209,7 @@ pub(crate) fn encoding(class: Class, selector: Sel) -> Option<(String, bool)> {
     let code = method.code as char;
     let text = match method.task {
         Task::Get => format!("{code}@:"),
-        Task::Set => format!("v@:{code}"),
+        Task::Set | Task::SetPrimitive => format!("v@:{code}"),
         Task::Count => "I@:".into(),
         Task::InsertAt => "v@:@I".into(),
         Task::RemoveAt => "v@:I".into(),
@@ -226,7 +240,13 @@ fn value(this: Id, selector: Sel) -> (Id, Kind) {
 
 fn set(this: Id, selector: Sel, value: impl FnOnce(Kind, u8) -> Id) {
     if let Some((method, place, kind)) = found(this, selector) {
-        write(this, place, value(kind, method.code));
+        let value = value(kind, method.code);
+        if method.task == Task::SetPrimitive {
+            return write_quietly(this, place, value);
+        }
+        will_change(this, &method.field);
+        write(this, place, value);
+        did_change(this, &method.field);
     }
 }
 
@@ -368,8 +388,11 @@ extern "C" fn remove_at(this: Id, selector: Sel, index: usize) {
 extern "C" fn replace_at(this: Id, selector: Sel, index: usize, object: Id) {
     if let Some((_, place, _)) = found(this, selector).filter(|_| object != 0) {
         relations::change_many(this, place, &[object], |list, given| {
-            if let Some(slot) = list.get_mut(index) {
-                *slot = given[0];
+            // One that is in the list already stays where it is.
+            if let Some(slot) = list.get_mut(index).filter(|slot| **slot != given[0]) {
+                let old = std::mem::replace(slot, 0);
+                let is_there = list.contains(&given[0]);
+                list[index] = if is_there { old } else { given[0] };
             }
         });
     }
@@ -380,7 +403,9 @@ extern "C" fn insert_all(this: Id, selector: Sel, objects: Id, indexes: Id) {
         let places = numbers(indexes);
         relations::change_many(this, place, &relations::members(objects), |list, given| {
             for (index, key) in places.into_iter().zip(given) {
-                list.insert(index.min(list.len()), *key);
+                if !list.contains(key) {
+                    list.insert(index.min(list.len()), *key);
+                }
             }
         });
     }

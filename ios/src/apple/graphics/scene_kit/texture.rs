@@ -11,7 +11,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use super::light_space::is_linear;
 use super::math::{matrix4_transform_point, ScnMatrix4, ScnVector3, MATRIX4_IDENTITY};
+use crate::apple::graphics::core_image::to_linear;
 use crate::apple::graphics::drawing::Bitmap;
 
 /// `SCNWrapModeClamp`.
@@ -20,6 +22,8 @@ pub const WRAP_CLAMP: isize = 1;
 pub const WRAP_REPEAT: isize = 2;
 /// `SCNWrapModeMirror`.
 pub const WRAP_MIRROR: isize = 4;
+/// `SCNWrapModeClampToBorder`: nothing beyond the edge, which is black where nothing shows through.
+pub const WRAP_BORDER: isize = 3;
 
 /// Converted pixels by the address of the picture they came from, while that picture lives.
 type PixelCache = HashMap<usize, (Weak<Bitmap>, Arc<Vec<u8>>)>;
@@ -43,6 +47,8 @@ pub struct SampledTexture {
     pub shrinks: bool,
     /// Whether it lies as the mesh's second set of spots says.
     pub on_second: bool,
+    /// Whether its colors are turned into light when they are read.
+    pub in_light: bool,
 }
 
 /// Whether something shows through a picture, by its address, while that picture lives.
@@ -80,6 +86,15 @@ impl SampledTexture {
             smooth: true,
             shrinks: false,
             on_second: false,
+            in_light: false,
+        }
+    }
+
+    /// A picture whose colors the scene reckons with.
+    pub(super) fn of_colors(bitmap: Arc<Bitmap>) -> Self {
+        Self {
+            in_light: is_linear(),
+            ..Self::new(bitmap)
         }
     }
 
@@ -114,6 +129,10 @@ impl SampledTexture {
                 z: 0.0,
             },
         );
+        let is_beyond = |place: f32, mode: isize| mode == WRAP_BORDER && !(0.0..=1.0).contains(&place);
+        if is_beyond(transformed.x, self.wrap_horizontal) || is_beyond(transformed.y, self.wrap_vertical) {
+            return [0.0, 0.0, 0.0, 1.0];
+        }
         let mapped_x = wrap_coordinate(transformed.x, self.wrap_horizontal);
         let mapped_y = wrap_coordinate(transformed.y, self.wrap_vertical);
         let mut pixel_x = (mapped_x * self.width as f32 - 0.5).clamp(0.0, (self.width - 1) as f32);
@@ -129,12 +148,11 @@ impl SampledTexture {
         let frac_y = pixel_y - y0 as f32;
         let fetch = |col: usize, row: usize| -> [f32; 4] {
             let offset = (row * self.width + col) * 4;
-            [
-                rgba[offset] as f32 / 255.0,
-                rgba[offset + 1] as f32 / 255.0,
-                rgba[offset + 2] as f32 / 255.0,
-                rgba[offset + 3] as f32 / 255.0,
-            ]
+            let part = |channel: usize| match channel {
+                0..3 if self.in_light => light_of_byte(rgba[offset + channel]),
+                _ => rgba[offset + channel] as f32 / 255.0,
+            };
+            [0, 1, 2, 3].map(part)
         };
         let top_left = fetch(x0, y0);
         let top_right = fetch(x1, y0);
@@ -148,6 +166,12 @@ impl SampledTexture {
         }
         color
     }
+}
+
+pub(super) fn light_of_byte(value: u8) -> f32 {
+    static ALL: OnceLock<[f32; 256]> = OnceLock::new();
+    let all = ALL.get_or_init(|| std::array::from_fn(|value| to_linear(value as f32 / 255.0)));
+    all[value as usize]
 }
 
 /// Gives `bitmap`'s straight RGBA pixels, converting them only the first time.

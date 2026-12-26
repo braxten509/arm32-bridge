@@ -86,8 +86,9 @@ pub(super) fn step_world(world: Id, delta_time: f64) {
         .unwrap_or_default();
 
     let nodes = nodes_with_bodies(scene);
-    let mut bodies = bodies_of(&nodes, gravity, &fields_of(scene, memory.time), whole);
+    let fields = fields_of(scene, memory.time);
     memory.time += whole;
+    let (mut bodies, felt) = bodies_of(&nodes, gravity, !fields.is_empty());
     if gravity != old_gravity {
         bodies.iter_mut().for_each(Body::wake);
     }
@@ -95,6 +96,9 @@ pub(super) fn step_world(world: Id, delta_time: f64) {
     let mut touches: HashMap<Pair, PhysicsContactState> = HashMap::new();
     let mut touched_by: HashMap<Id, Vec<Id>> = HashMap::new();
     for _ in 0..steps as usize {
+        for felt in &felt {
+            felt.feel(&mut bodies[felt.index], &fields, small);
+        }
         for touching in step(&mut bodies, &mut joints, &mut memory, small) {
             note_touch(&bodies, &touching, &mut touches, &mut touched_by);
         }
@@ -153,30 +157,28 @@ fn angle_of(node: Id, transform: Transform) -> f64 {
     }
 }
 
-fn bodies_of(nodes: &[(Id, Id)], gravity: Vector, fields: &[Field], seconds: f64) -> Vec<Body> {
+/// The bodies, and what the fields have to know of them if there are any.
+fn bodies_of(nodes: &[(Id, Id)], gravity: Vector, any_fields: bool) -> (Vec<Body>, Vec<Felt>) {
     let mut found = Vec::with_capacity(nodes.len());
+    let mut felt = Vec::new();
     for &(node, key) in nodes {
         let (place, angle) = place_of(node);
         let mut guard = BODIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(state) = guard.as_mut().and_then(|map| map.get_mut(&key)) {
-            let mut body = body_of(key, state, place, angle, gravity);
-            if body.inverse_mass > 0.0 {
-                let gravity = if state.affected_by_gravity {
-                    gravity
-                } else {
-                    Vector::default()
-                };
-                feel_fields(&mut body, state, fields, gravity, seconds);
+            let body = body_of(key, state, place, angle, gravity);
+            if any_fields && body.inverse_mass > 0.0 {
+                felt.push(Felt::new(found.len(), &body, state, gravity));
             }
             found.push(body);
         }
     }
-    found
+    (found, felt)
 }
 
 /// The body as the physics has it; the forces on it are used up.
 fn body_of(key: Id, state: &mut PhysicsBodyState, place: Place, angle: f64, gravity: Vector) -> Body {
     let moves = state.dynamic && !state.is_edge;
+    state.said_to_rest = false;
     // A pinned body turns about its node's place, others about their middle.
     let own_middle = if state.pinned {
         Vector::default()
@@ -251,30 +253,58 @@ fn body_of(key: Id, state: &mut PhysicsBodyState, place: Place, angle: f64, grav
     }
 }
 
-/// Adds what the fields do to a body in a frame; an exclusive one does it alone, without gravity.
-fn feel_fields(body: &mut Body, state: &PhysicsBodyState, fields: &[Field], gravity: Vector, seconds: f64) {
-    let forced = body.pull - gravity;
-    let at = body.middle * PIXELS_PER_METER;
-    let pulled = Pulled {
-        at: body.middle,
-        velocity: body.velocity,
-        mass: state.mass,
-        charge: state.charge,
-        mask: state.field_bit_mask,
-        seconds,
-    };
-    for field in fields {
-        let Some(pull) = field.pull(&pulled, Point { x: at.x, y: at.y }) else {
-            continue;
+/// A body that the scene's fields may pull at.
+struct Felt {
+    index: usize,
+    mass: f64,
+    charge: f64,
+    mask: u32,
+    /// What gravity and forces do to it, and the forces alone.
+    pull: Vector,
+    forced: Vector,
+}
+
+impl Felt {
+    fn new(index: usize, body: &Body, state: &PhysicsBodyState, gravity: Vector) -> Felt {
+        let gravity = match state.affected_by_gravity {
+            true => gravity,
+            false => Vector::default(),
         };
-        if pull != Vector::default() {
-            body.wake();
+        Felt {
+            index,
+            mass: state.mass,
+            charge: state.charge,
+            mask: state.field_bit_mask,
+            pull: body.pull,
+            forced: body.pull - gravity,
         }
-        if field.exclusive {
-            body.pull = pull + forced;
-            return;
+    }
+
+    /// Sets the body's pull for a small step; an exclusive field does it alone, without gravity.
+    fn feel(&self, body: &mut Body, fields: &[Field], seconds: f64) {
+        let at = body.middle * PIXELS_PER_METER;
+        let pulled = Pulled {
+            at: body.middle,
+            velocity: body.velocity,
+            mass: self.mass,
+            charge: self.charge,
+            mask: self.mask,
+            seconds,
+        };
+        body.pull = self.pull;
+        for field in fields {
+            let Some(pull) = field.pull(&pulled, Point { x: at.x, y: at.y }) else {
+                continue;
+            };
+            if pull != Vector::default() {
+                body.wake();
+            }
+            if field.exclusive {
+                body.pull = pull + self.forced;
+                return;
+            }
+            body.pull += pull;
         }
-        body.pull += pull;
     }
 }
 

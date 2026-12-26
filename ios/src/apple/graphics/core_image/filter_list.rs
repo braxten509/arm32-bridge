@@ -1,7 +1,7 @@
 //! Which built-in Core Image filters exist, their inputs and defaults, and what each makes.
 //!
 //! Used by `super::filter`. Uses `super::{recipe, kernels}` and `graphics::geometry`. A name not
-//! listed here is unknown to `+filterWithName:`, which then answers nil.
+//! listed here or in `super::more_kinds` is unknown to `+filterWithName:`, which then answers nil.
 //!
 //! Main parts, in order: categories, `Start` (an input's default), `FilterKind`, the table of
 //! filters, the `Inputs` a filter is built from, and `build`.
@@ -9,6 +9,8 @@
 use std::sync::Arc;
 
 use super::kernels::{Blend, Kernel};
+use super::more_filters::build_more;
+use super::more_kinds::MORE;
 use super::recipe::{is_endless, Recipe};
 use crate::apple::graphics::geometry::{Rect, Transform, IDENTITY};
 
@@ -50,11 +52,11 @@ pub(super) struct FilterKind {
     pub(super) inputs: &'static [(&'static str, Start)],
 }
 
-const IMAGE: (&str, Start) = ("inputImage", Start::Image);
+pub(super) const IMAGE: (&str, Start) = ("inputImage", Start::Image);
 const BACKGROUND: (&str, Start) = ("inputBackgroundImage", Start::Image);
 const MASK: (&str, Start) = ("inputMaskImage", Start::Image);
-const WHITE: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
-const BLACK: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
+pub(super) const WHITE: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
+pub(super) const BLACK: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
 const CUBE_INPUTS: [(&str, Start); 3] = [
     IMAGE,
     ("inputCubeDimension", Start::Number(2.0)),
@@ -73,7 +75,7 @@ macro_rules! over {
     };
 }
 
-pub(super) static FILTERS: &[FilterKind] = &[
+static FILTERS: &[FilterKind] = &[
     kind!(
         "CIColorControls",
         "Color Controls",
@@ -285,8 +287,18 @@ pub(super) static FILTERS: &[FilterKind] = &[
     ),
 ];
 
+/// Every filter there is.
+pub(super) fn all_kinds() -> impl Iterator<Item = &'static FilterKind> {
+    FILTERS.iter().chain(MORE)
+}
+
 pub(super) fn kind_named(name: &str) -> Option<usize> {
-    FILTERS.iter().position(|kind| kind.name == name)
+    all_kinds().position(|kind| kind.name == name)
+}
+
+/// The filter `kind_named` gave this number.
+pub(super) fn kind_at(index: usize) -> Option<&'static FilterKind> {
+    all_kinds().nth(index)
 }
 
 /// The values a filter is built from, read off the filter object.
@@ -321,6 +333,9 @@ pub(super) fn build(name: &str, inputs: &dyn Inputs) -> Option<Arc<Recipe>> {
             values.get(1).copied().unwrap_or(0.0),
         )
     };
+    if MORE.iter().any(|kind| kind.name == name) {
+        return build_more(name, inputs);
+    }
     let recipe = match name {
         "CIConstantColorGenerator" => Recipe::Solid(inputs.color("inputColor")),
         "CILinearGradient" => Recipe::LinearGradient {
@@ -395,7 +410,7 @@ pub(super) fn build(name: &str, inputs: &dyn Inputs) -> Option<Arc<Recipe>> {
                 "CIColorCube" => adjusted(cube(inputs, false)?),
                 "CIColorCubeWithColorSpace" => adjusted(cube(inputs, inputs.has_space("inputColorSpace"))?),
                 "CIGaussianBlur" => Recipe::Gaussian(image.clone(), blur_amount()),
-                "CIBoxBlur" => Recipe::Box(image.clone(), blur_amount().round() as i64),
+                "CIBoxBlur" => Recipe::Box(image.clone(), ((blur_amount() - 1.0) / 2.0).floor().max(0.0) as i64),
                 "CIAffineTransform" => Recipe::Transformed(image.clone(), inputs.transform("inputTransform")),
                 "CICrop" => {
                     let [x, y, width, height] = {

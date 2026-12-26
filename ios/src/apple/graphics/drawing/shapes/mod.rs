@@ -15,6 +15,7 @@ mod context_state;
 mod outline;
 mod path_extras;
 mod path_views;
+mod path_walk;
 mod paths;
 mod providers;
 mod reversed;
@@ -31,13 +32,13 @@ pub use outline::Outline;
 pub use paths::{
     clip_path_in, fill_path_in, new_path, path_append, path_apply, path_arc, path_bounds, path_close, path_contains,
     path_copy, path_current, path_curve, path_is_empty, path_line, path_move, path_oval, path_points, path_quad,
-    path_rect, path_rounded_rect, stroke_path_in, StrokeStyle,
+    path_rect, path_round_box, path_rounded_rect, stroke_path_in, StrokeStyle,
 };
 pub use providers::{provider_bytes, release_provider, retain_provider};
 pub use reversed::path_reversed;
 
 pub(super) use blend::{clear_source_counts, composite};
-pub(super) use context_state::{begin_layer_in, end_layer_in, set_shadow_and_alpha_in};
+pub(super) use context_state::{begin_layer_in, end_layer_in, set_blend_mode, set_shadow_and_alpha_in};
 pub(super) use path_extras::{append_cubic_curve, append_quad_curve, path_from_outline, stroked_outline};
 pub use path_views::{path_lines, path_words};
 pub(super) use paths::draw_path_on;
@@ -50,6 +51,7 @@ pub fn register(registry: &mut Registry) {
     consumers::register(registry);
     context_state::register(registry);
     path_extras::register(registry);
+    path_walk::register(registry);
     paths::register(registry);
     providers::register(registry);
 }

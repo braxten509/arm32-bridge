@@ -4,28 +4,28 @@
 //! `SCNCone`, `SCNCapsule`, `SCNTorus`, `SCNPyramid`, `SCNFloor`, `SCNTube`, and `SCNText`.
 //! Rebuilds each primitive's real triangle mesh via `super::primitive_meshes` on creation and resize.
 //!
-//! Uses `super::{geometry, primitive_meshes, shape_pieces, tube_mesh}`, `crate::apple::shared::{counted, object,
+//! Uses `super::{geometry, primitive_meshes, shape_pieces}`, `crate::apple::shared::{counted, object,
 //! properties}`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: instance-size constant, `register`, property/rebuild helpers, and
 //! Objective-C constructors and dimension accessors for all 11 primitive classes.
 
-use super::extrusions::rebuild_text;
+use super::extrusions::{rebuild_text, LETTER_SIZE};
 use super::geometry::set_procedural_mesh;
 use super::primitive_meshes::{
     build_box_mesh, build_capsule_mesh, build_floor_mesh, build_frustum_mesh, build_plane_mesh, build_pyramid_mesh,
-    build_sphere_mesh, build_torus_mesh, DEFAULT_CAP_SEGMENTS, DEFAULT_PIPE_SEGMENTS, DEFAULT_RADIAL_SEGMENTS,
-    DEFAULT_RING_SEGMENTS, DEFAULT_SPHERE_SEGMENTS,
+    build_sphere_mesh, build_torus_mesh, build_tube_mesh, DEFAULT_CAP_SEGMENTS, DEFAULT_PIPE_SEGMENTS,
+    DEFAULT_RADIAL_SEGMENTS, DEFAULT_RING_SEGMENTS, DEFAULT_SPHERE_SEGMENTS,
 };
 use super::shape_pieces::{
-    self, read_f64, read_isize, read_segments, write_f64, CAPSULE_CAP_SEGMENTS, CAPSULE_SEGMENTS, CONE_SEGMENTS,
-    HEIGHT_PIECES, LENGTH_PIECES, TORUS_PIPE_SEGMENTS, TORUS_RING_SEGMENTS, TUBE_SEGMENTS, WIDTH_PIECES,
+    self, read_f64, read_isize, read_segments, write_f64, CAPSULE_CAP_SEGMENTS, CAPSULE_SEGMENTS, CHAMFER_SEGMENTS,
+    CONE_SEGMENTS, CORNER_SEGMENTS, DEFAULT_CHAMFER_SEGMENTS, DEFAULT_CORNER_SEGMENTS, HEIGHT_PIECES, LENGTH_PIECES,
+    TORUS_PIPE_SEGMENTS, TORUS_RING_SEGMENTS, TUBE_SEGMENTS, WIDTH_PIECES,
 };
-use super::tube_mesh::build_tube_mesh;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_set};
-use crate::apple::shared::stored_settings::{stored_settings, Setting};
+use crate::apple::shared::stored_settings::stored_settings;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const PRIMITIVE_INSTANCE_SIZE: usize = 8;
@@ -51,8 +51,7 @@ pub(super) fn register() {
             ("setChamferRadius:", box_set_chamfer_radius as usize),
         ],
     );
-    let chamfer_pieces = ("chamferSegmentCount", Setting::Integer(5));
-    stored_settings(box_class, &[WIDTH_PIECES, HEIGHT_PIECES, LENGTH_PIECES, chamfer_pieces]);
+    stored_settings(box_class, &[WIDTH_PIECES, HEIGHT_PIECES, LENGTH_PIECES]);
 
     let sphere_class = define_class("SCNSphere", "SCNGeometry", PRIMITIVE_INSTANCE_SIZE);
     class_methods(sphere_class, &[("sphereWithRadius:", sphere_create as usize)]);
@@ -83,8 +82,7 @@ pub(super) fn register() {
             ("setCornerRadius:", plane_set_corner_radius as usize),
         ],
     );
-    let corner_pieces = ("cornerSegmentCount", Setting::Integer(10));
-    stored_settings(plane_class, &[WIDTH_PIECES, HEIGHT_PIECES, corner_pieces]);
+    stored_settings(plane_class, &[WIDTH_PIECES, HEIGHT_PIECES]);
 
     let cylinder_class = define_class("SCNCylinder", "SCNGeometry", PRIMITIVE_INSTANCE_SIZE);
     class_methods(
@@ -235,13 +233,15 @@ macro_rules! dimension_accessor {
     };
 }
 
-fn rebuild_box(this: Id) {
+pub(super) fn rebuild_box(this: Id) {
     set_procedural_mesh(
         this,
         build_box_mesh(
             read_f64(this, "scnBoxWidth", 1.0) as f32,
             read_f64(this, "scnBoxHeight", 1.0) as f32,
             read_f64(this, "scnBoxLength", 1.0) as f32,
+            read_f64(this, "scnBoxChamfer", 0.0) as f32,
+            read_segments(this, CHAMFER_SEGMENTS, DEFAULT_CHAMFER_SEGMENTS),
         ),
     );
 }
@@ -251,17 +251,19 @@ fn rebuild_sphere(this: Id) {
         this,
         build_sphere_mesh(
             read_f64(this, "scnSphereRadius", 0.5) as f32,
-            read_isize(this, "scnSphereSegments", DEFAULT_SPHERE_SEGMENTS).max(6) as usize,
+            read_isize(this, "scnSphereSegments", DEFAULT_SPHERE_SEGMENTS).max(3) as usize,
         ),
     );
 }
 
-fn rebuild_plane(this: Id) {
+pub(super) fn rebuild_plane(this: Id) {
     set_procedural_mesh(
         this,
         build_plane_mesh(
             read_f64(this, "scnPlaneWidth", 1.0) as f32,
             read_f64(this, "scnPlaneHeight", 1.0) as f32,
+            read_f64(this, "scnPlaneCornerRadius", 0.0) as f32,
+            read_segments(this, CORNER_SEGMENTS, DEFAULT_CORNER_SEGMENTS),
         ),
     );
 }
@@ -269,7 +271,7 @@ fn rebuild_plane(this: Id) {
 fn rebuild_cylinder(this: Id) {
     let radius = read_f64(this, "scnCylinderRadius", 0.5) as f32;
     let height = read_f64(this, "scnCylinderHeight", 1.0) as f32;
-    let segments = read_isize(this, "scnCylinderSegments", DEFAULT_RADIAL_SEGMENTS).max(6) as usize;
+    let segments = read_isize(this, "scnCylinderSegments", DEFAULT_RADIAL_SEGMENTS).max(3) as usize;
     set_procedural_mesh(this, build_frustum_mesh(radius, radius, height, segments));
 }
 
@@ -348,7 +350,13 @@ extern "C" fn box_create(class: Class, _: Sel, width: f64, height: f64, length: 
 dimension_accessor!(box_width, box_set_width, "scnBoxWidth", 1.0, rebuild_box);
 dimension_accessor!(box_height, box_set_height, "scnBoxHeight", 1.0, rebuild_box);
 dimension_accessor!(box_length, box_set_length, "scnBoxLength", 1.0, rebuild_box);
-define_property!(box_chamfer_radius, box_set_chamfer_radius, "scnBoxChamfer", f64, 0.0);
+dimension_accessor!(
+    box_chamfer_radius,
+    box_set_chamfer_radius,
+    "scnBoxChamfer",
+    0.0,
+    rebuild_box
+);
 
 extern "C" fn sphere_init(this: Id, _: Sel) -> Id {
     rebuild_sphere(this);
@@ -383,12 +391,12 @@ extern "C" fn plane_create(class: Class, _: Sel, width: f64, height: f64) -> Id 
 }
 dimension_accessor!(plane_width, plane_set_width, "scnPlaneWidth", 1.0, rebuild_plane);
 dimension_accessor!(plane_height, plane_set_height, "scnPlaneHeight", 1.0, rebuild_plane);
-define_property!(
+dimension_accessor!(
     plane_corner_radius,
     plane_set_corner_radius,
     "scnPlaneCornerRadius",
-    f64,
-    0.0
+    0.0,
+    rebuild_plane
 );
 
 extern "C" fn cylinder_init(this: Id, _: Sel) -> Id {
@@ -600,7 +608,14 @@ dimension_accessor!(
     rebuild_text
 );
 define_property!(text_string, keep_text_string, "scnTextString", copy, 0);
-define_property!(text_font, keep_text_font, "scnTextFont", id, 0);
+define_property!(kept_text_font, keep_text_font, "scnTextFont", id, 0);
+
+extern "C" fn text_font(this: Id, selector: Sel) -> Id {
+    match kept_text_font(this, selector) {
+        0 => crate::apple::screens::controls::font("Helvetica", LETTER_SIZE),
+        font => font,
+    }
+}
 
 extern "C" fn text_set_string(this: Id, selector: Sel, words: Id) {
     keep_text_string(this, selector, words);

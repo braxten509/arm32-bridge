@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::descriptions::own_properties;
-use super::state::state;
+use super::state::{state, Cell};
 use crate::apple::core_data::{collections, string};
 use crate::apple_objects::runtime::{self, Id};
 
@@ -140,12 +140,21 @@ impl Shape {
     pub(super) fn place(&self, name: &str) -> Option<usize> {
         self.places.get(name).copied()
     }
+
+    /// A saved value as an object has it: a relationship to many is a list there, even without anything in it.
+    pub(super) fn filled(&self, place: usize, cell: &Cell) -> Cell {
+        match cell {
+            Cell::Nothing if self.fields[place].link().is_some_and(|link| link.many) => Cell::Many(Arc::default()),
+            _ => cell.clone(),
+        }
+    }
 }
 
 /// A set of entities that know each other.
 pub(super) struct Model {
     pub(super) shapes: Vec<Shape>,
     by_name: HashMap<String, usize>,
+    by_entity: HashMap<Id, usize>,
 }
 
 fn text(object: Id, message: &str) -> String {
@@ -211,6 +220,10 @@ fn all_reachable(start: &[Id]) -> Vec<Id> {
         if runtime::send(entity, "superentity", &[]) == 0 {
             add_with_children(entity, &named, &mut ordered);
         }
+    }
+    // Those that are left are each other's ancestors, which a model can't really have.
+    for &(_, entity) in &named {
+        add_with_children(entity, &named, &mut ordered);
     }
     ordered
 }
@@ -285,7 +298,8 @@ impl Model {
         for (place, &entity) in entities.iter().enumerate() {
             let parent = match runtime::send(entity, "superentity", &[]) {
                 0 => None,
-                parent => entities.iter().position(|&other| other == parent),
+                // One that comes later would be its own ancestor.
+                parent => entities[..place].iter().position(|&other| other == parent),
             };
             // Parents come first, so theirs is ready.
             let mut fields = parent.map_or_else(Vec::new, |parent| shapes[parent].fields.clone());
@@ -331,7 +345,20 @@ impl Model {
             .enumerate()
             .map(|(place, shape)| (shape.name.clone(), place))
             .collect();
-        Arc::new(Model { shapes, by_name })
+        let by_entity = shapes
+            .iter()
+            .enumerate()
+            .map(|(place, shape)| (shape.entity, place))
+            .collect();
+        Arc::new(Model {
+            shapes,
+            by_name,
+            by_entity,
+        })
+    }
+
+    pub(super) fn place_of(&self, entity: Id) -> Option<usize> {
+        self.by_entity.get(&entity).copied()
     }
 
     pub(super) fn named(&self, name: &str) -> Option<usize> {

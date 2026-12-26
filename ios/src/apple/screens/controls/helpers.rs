@@ -281,6 +281,3 @@ pub(crate) fn colored(rgba: [f64; 4]) -> Id {
 pub(super) fn view_class(name: &str, parent: &str) -> Class {
     define_class(name, parent, VIEW_INSTANCE_SIZE)
 }
-
-/// No-op handler ignoring an object and an integer argument.
-pub(super) extern "C" fn ignore_object_integer(_this: Id, _: Sel, _value: Id, _number: isize) {}

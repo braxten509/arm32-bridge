@@ -99,7 +99,8 @@ extern "C" fn state_for_class(this: Id, _: Sel, class: Class) -> Id {
 
 fn may_enter(machine: Id, class: Class) -> bool {
     let current = kept(machine, CURRENT);
-    find(machine, class) != 0 && (current == 0 || runtime::send(current, "isValidNextState:", &[class]) as u8 != 0)
+    // Before the first state Apple's machine says yes to any class, even to one it has no state of.
+    current == 0 || (find(machine, class) != 0 && runtime::send(current, "isValidNextState:", &[class]) as u8 != 0)
 }
 
 extern "C" fn can_enter(this: Id, _: Sel, class: Class) -> bool {

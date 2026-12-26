@@ -9,14 +9,24 @@
 
 mod color;
 mod context;
+mod effect;
 mod filter;
 mod filter_list;
 mod gl_draw;
 mod image;
 mod kernels;
+mod looks;
+mod more_filters;
+mod more_kinds;
+mod neighbors;
+mod patterns;
 mod pixels;
 mod raster;
 mod recipe;
+mod warmth;
+mod warps;
+
+pub(crate) use raster::{to_encoded, to_linear};
 
 pub(crate) use pixels::bitmap_of_buffer;
 

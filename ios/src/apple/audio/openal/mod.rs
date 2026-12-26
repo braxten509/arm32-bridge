@@ -11,6 +11,7 @@ mod buffers;
 mod context;
 mod listener;
 mod mixer;
+mod more_calls;
 mod sources;
 
 #[cfg(test)]
@@ -237,7 +238,7 @@ pub(super) fn with_source(name: u32, work: impl FnOnce(&mut Source, &HashMap<u32
 
 /// Every OpenAL and ALC C entry point exposed here, paired with its Apple symbol name.
 pub(super) fn functions() -> Vec<(&'static str, usize)> {
-    vec![
+    let mut functions = vec![
         ("alGenBuffers", buffers::al_gen_buffers as usize),
         ("alDeleteBuffers", buffers::al_delete_buffers as usize),
         ("alIsBuffer", buffers::al_is_buffer as usize),
@@ -286,6 +287,7 @@ pub(super) fn functions() -> Vec<(&'static str, usize)> {
         ("alIsExtensionPresent", listener::al_is_extension_present as usize),
         ("alGetEnumValue", listener::al_get_enum_value as usize),
         ("alGetProcAddress", listener::al_get_proc_address as usize),
+        ("alcGetEnumValue", listener::alc_get_enum_value as usize),
         ("alcGetProcAddress", listener::alc_get_proc_address as usize),
         ("alcOpenDevice", context::alc_open_device as usize),
         ("alcCloseDevice", context::alc_close_device as usize),
@@ -308,5 +310,7 @@ pub(super) fn functions() -> Vec<(&'static str, usize)> {
             "alcMacOSXGetMixerOutputRate",
             context::alc_mac_os_x_get_mixer_output_rate as usize,
         ),
-    ]
+    ];
+    functions.extend(more_calls::functions());
+    functions
 }

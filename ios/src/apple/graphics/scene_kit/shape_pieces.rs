@@ -11,12 +11,16 @@
 use super::primitive_meshes::{
     DEFAULT_CAP_SEGMENTS, DEFAULT_PIPE_SEGMENTS, DEFAULT_RADIAL_SEGMENTS, DEFAULT_RING_SEGMENTS,
 };
-use super::primitives::{rebuild_capsule, rebuild_cone, rebuild_torus, rebuild_tube};
+use super::primitives::{rebuild_box, rebuild_capsule, rebuild_cone, rebuild_plane, rebuild_torus, rebuild_tube};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple::shared::stored_settings::Setting;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
+pub(super) const CHAMFER_SEGMENTS: &str = "scnBoxChamferSegments";
+pub(super) const CORNER_SEGMENTS: &str = "scnPlaneCornerSegments";
+pub(super) const DEFAULT_CHAMFER_SEGMENTS: isize = 5;
+pub(super) const DEFAULT_CORNER_SEGMENTS: isize = 10;
 pub(super) const CONE_SEGMENTS: &str = "scnConeSegments";
 pub(super) const TUBE_SEGMENTS: &str = "scnTubeSegments";
 pub(super) const CAPSULE_SEGMENTS: &str = "scnCapsuleSegments";
@@ -29,7 +33,7 @@ pub(super) const WIDTH_PIECES: (&str, Setting) = ("widthSegmentCount", Setting::
 pub(super) const LENGTH_PIECES: (&str, Setting) = ("lengthSegmentCount", Setting::Integer(1));
 
 /// Every name a shape's sizes are kept under, for copying.
-const SHAPE_VALUE_KEYS: [&str; 34] = [
+const SHAPE_VALUE_KEYS: [&str; 36] = [
     "scnBoxWidth",
     "scnBoxHeight",
     "scnBoxLength",
@@ -58,6 +62,8 @@ const SHAPE_VALUE_KEYS: [&str; 34] = [
     "scnTubeOuterRadius",
     "scnTubeHeight",
     "scnTextExtrusionDepth",
+    CHAMFER_SEGMENTS,
+    CORNER_SEGMENTS,
     CONE_SEGMENTS,
     TUBE_SEGMENTS,
     CAPSULE_SEGMENTS,
@@ -95,6 +101,20 @@ macro_rules! segment_accessor {
     };
 }
 
+segment_accessor!(
+    chamfer_segments,
+    set_chamfer_segments,
+    CHAMFER_SEGMENTS,
+    DEFAULT_CHAMFER_SEGMENTS,
+    rebuild_box
+);
+segment_accessor!(
+    corner_segments,
+    set_corner_segments,
+    CORNER_SEGMENTS,
+    DEFAULT_CORNER_SEGMENTS,
+    rebuild_plane
+);
 segment_accessor!(
     cone_segments,
     set_cone_segments,
@@ -140,7 +160,21 @@ segment_accessor!(
 
 /// Gives the round shapes the settings.
 pub(super) fn register() {
-    let lists: [(&str, &[(&str, usize)]); 4] = [
+    let lists: [(&str, &[(&str, usize)]); 6] = [
+        (
+            "SCNBox",
+            &[
+                ("chamferSegmentCount", chamfer_segments as usize),
+                ("setChamferSegmentCount:", set_chamfer_segments as usize),
+            ],
+        ),
+        (
+            "SCNPlane",
+            &[
+                ("cornerSegmentCount", corner_segments as usize),
+                ("setCornerSegmentCount:", set_corner_segments as usize),
+            ],
+        ),
         (
             "SCNCone",
             &[

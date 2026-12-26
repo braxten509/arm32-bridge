@@ -17,7 +17,7 @@ use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// `SKInterpolationMode`: straight, smooth, and none.
-const SMOOTH: isize = 2;
+const SPLINE: isize = 2;
 const STEP: isize = 3;
 /// `SKRepeatModeLoop`.
 const LOOP: isize = 2;
@@ -51,12 +51,37 @@ impl Track {
             None => return last.1,
         };
         let part = (time - from.0) / (to.0 - from.0);
-        let part = match self.mode {
-            STEP => 0.0,
-            SMOOTH => part * part * (3.0 - 2.0 * part),
+        let part = match (self.mode, after) {
+            (STEP, _) => 0.0,
+            (SPLINE, Some(place)) => return self.curved(place, part),
             _ => part,
         };
         [0, 1, 2, 3].map(|index| from.1[index] + (to.1[index] - from.1[index]) * part)
+    }
+
+    /// On a curve through all values, `part` of the way to the one at `place`. Beyond its ends the values come again
+    /// the other way around.
+    fn curved(&self, place: usize, part: f64) -> [f64; 4] {
+        let value = |at: usize, index: usize| self.points[at].1[index];
+        let before = if place >= 2 { place - 2 } else { place };
+        let beyond = if place + 1 < self.points.len() {
+            place + 1
+        } else {
+            place - 1
+        };
+        let (square, cube) = (part * part, part * part * part);
+        [0, 1, 2, 3].map(|index| {
+            let (first, from, to, last) = (
+                value(before, index),
+                value(place - 1, index),
+                value(place, index),
+                value(beyond, index),
+            );
+            0.5 * (2.0 * from
+                + (to - first) * part
+                + (2.0 * first - 5.0 * from + 4.0 * to - last) * square
+                + (3.0 * from - first - 3.0 * to + last) * cube)
+        })
     }
 }
 
@@ -172,11 +197,10 @@ extern "C" fn count(this: Id, _: Sel) -> usize {
     frames(this).len()
 }
 
-/// Changes the frames; they stay in the order of their times.
+/// Changes the frames, which stay in the order they are given in.
 fn change(this: Id, work: impl FnOnce(&mut Vec<(Id, f64)>)) {
     let mut all = frames(this);
     work(&mut all);
-    all.sort_by(|one, other| one.1.total_cmp(&other.1));
     set_frames(this, &all);
 }
 

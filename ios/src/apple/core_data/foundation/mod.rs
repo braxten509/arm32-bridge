@@ -20,6 +20,8 @@ mod defaults;
 mod functions;
 mod notification_queue;
 mod notifications;
+mod old_memory;
+mod old_tables;
 mod person_name;
 mod process;
 mod task_progress;
@@ -155,6 +157,8 @@ pub fn register(registry: &mut Registry) {
     notifications::register();
     process::register(registry);
     functions::register(registry);
+    old_memory::register(registry);
+    old_tables::register(registry);
     person_name::register();
     notification_queue::register();
     task_progress::register(registry);

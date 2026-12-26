@@ -78,7 +78,7 @@ pub fn register(registry: &mut Registry) {
     );
     registry.data(
         "kEAGLDrawablePropertyRetainedBacking",
-        leak(string::make("EAGLDrawablePropertyRetainedBacking")),
+        leak(string::make("EAGLDrawablePropertyRetained")),
     );
     registry.data(
         "kEAGLDrawablePropertyColorFormat",

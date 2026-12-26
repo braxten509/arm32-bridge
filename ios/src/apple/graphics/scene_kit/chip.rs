@@ -12,12 +12,14 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use super::camera_light::{
-    ResolvedLight, LIGHT_SURROUNDINGS, LIGHT_TYPE_AMBIENT, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_OMNI, LIGHT_TYPE_SPOT,
+    ResolvedLight, LIGHT_AT_CAMERA, LIGHT_SURROUNDINGS, LIGHT_TYPE_AMBIENT, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_OMNI,
+    LIGHT_TYPE_SPOT,
 };
 use super::geometry_buffers::DecodedMesh;
+use super::light_space::is_linear;
 use super::material::{
-    resolve_property_contents, ResolvedMaterial, BLEND_ADD, BLEND_MULTIPLY, BLEND_REPLACE, BLEND_SCREEN,
-    BLEND_SUBTRACT, CULL_BACK, CULL_FRONT, LIGHTING_MODEL_CONSTANT, LIGHTING_MODEL_LAMBERT,
+    resolve_background, ResolvedMaterial, BLEND_ADD, BLEND_CLEAR_COLOR, BLEND_MULTIPLY, BLEND_REPLACE, BLEND_SCREEN,
+    BLEND_SUBTRACT, CULL_BACK, CULL_FRONT, LIGHTING_MODEL_CONSTANT, LIGHTING_MODEL_LAMBERT, LIGHTING_MODEL_PHONG,
     LIGHTING_MODEL_PHYSICALLY_BASED,
 };
 use super::math::{
@@ -26,13 +28,13 @@ use super::math::{
 };
 use super::node::{box_corners, expand_bounds};
 use super::renderer::{scene_items, DrawItem, RenderOptions, SceneItems};
-use super::shading::FogSettings;
+use super::shading::{FogSettings, SHINE_HARDNESS};
 use super::shadows::{outlook_of, Outlook, Seen, Shadow};
 use super::surface_pictures::{Part, SurfacePicture, PARTS};
-use super::texture::{SampledTexture, WRAP_MIRROR, WRAP_REPEAT};
+use super::texture::{SampledTexture, WRAP_BORDER, WRAP_MIRROR, WRAP_REPEAT};
 use crate::apple::graphics::metal::{
-    self, Caster, ChipPicture, Covering, LampView, Layers, MeshBuffers, Shape, SolidDraw, SolidFrame, SolidMixing,
-    Targets, Unseen, CORNER_NUMBERS, MOST_LAMPS, MOST_LIGHTS,
+    self, Caster, ChipPicture, Covering, LampView, Layers, Manner, MeshBuffers, Shape, SolidDraw, SolidFrame,
+    SolidMixing, Targets, Unseen, CORNER_NUMBERS, MOST_LAMPS, MOST_LIGHTS,
 };
 
 /// Frames after which the meshes nobody has any more are looked for.
@@ -42,7 +44,7 @@ const UNSEEN: f32 = 0.001;
 const LIGHT_NUMBERS: usize = 16;
 /// How many numbers the shaders have for each picture of a surface's parts.
 const LAYER_NUMBERS: usize = 12;
-const MIRROR_NUMBERS: usize = 4;
+const MIRROR_NUMBERS: usize = 12;
 /// Things weaker than this cast no shadow.
 const CASTS_FROM: f32 = 0.5;
 /// How far apart, as a share of a shadow's radius, the shaders look at its edge.
@@ -53,6 +55,7 @@ const LEAST_BIAS: f32 = 0.0002;
 const BEYOND_CLAMP: usize = 0;
 const BEYOND_REPEAT: usize = 2;
 const BEYOND_MIRROR: usize = 3;
+const BEYOND_BORDER: usize = 5;
 /// How a look is colored; see the shaders.
 const WAY_LIT: f32 = 0.0;
 const WAY_OWN_COLOR: f32 = 1.0;
@@ -66,26 +69,33 @@ pub(super) fn is_allowed() -> bool {
 
 /// Draws the scene into `target`; `false` when the chip cannot.
 pub(super) fn draw_scene(options: &RenderOptions, samples: usize, target: &ChipPicture, targets: &mut Targets) -> bool {
-    let (background, picture) = resolve_property_contents(options.background_property, options.fallback_clear_color);
+    let (background, picture) = resolve_background(options.background_property, options.fallback_clear_color);
     let mut draws = Vec::new();
     let items = if options.root_node == 0 {
         SceneItems::default()
     } else {
         scene_items(options, target.width(), target.height())
     };
+    let background_picture = picture.is_some();
     match (&items.sky, picture) {
-        (Some((sky, to_target)), _) => add_item(sky, *to_target, &mut draws),
-        (None, Some(picture)) => draws.extend(backdrop(&picture)),
+        (Some((sky, to_target)), _) => add_item(sky, *to_target, &[], &mut draws),
+        (None, Some(picture)) => draws.extend(backdrop(&picture, background)),
         (None, None) => {}
     }
     for item in &items.draws {
-        add_item(item, items.view_projection, &mut draws);
+        add_item(item, items.view_projection, &items.lights, &mut draws);
     }
     let lamps = lamps_of(&items);
     forget_old_meshes();
+    let background = if background_picture {
+        [0.0, 0.0, 0.0, 1.0]
+    } else {
+        background
+    };
     let [red, green, blue, alpha] = background.map(|channel| f64::from(channel.clamp(0.0, 1.0)));
     let frame = SolidFrame {
         background: [red * alpha, green * alpha, blue * alpha, alpha],
+        in_light: is_linear(),
         samples,
         settings: frame_numbers(&items, &options.fog),
         draws,
@@ -99,8 +109,9 @@ pub(super) fn draw_scene(options: &RenderOptions, samples: usize, target: &ChipP
 fn frame_numbers(items: &SceneItems, fog: &FogSettings) -> Vec<f32> {
     let count = items.lights.len().min(MOST_LIGHTS);
     let eye = items.eye;
+    let no_lamp = f32::from(u8::from(!items.lights.iter().any(ResolvedLight::is_lamp)));
     let mut numbers = vec![eye.x, eye.y, eye.z, count as f32];
-    numbers.extend([fog.start_distance, fog.end_distance, fog.density_exponent, 0.0]);
+    numbers.extend([fog.start_distance, fog.end_distance, fog.density_exponent, no_lamp]);
     numbers.extend([fog.color[0], fog.color[1], fog.color[2], 1.0]);
     let mut lamps = 0;
     for light in &items.lights[..count] {
@@ -126,10 +137,23 @@ fn light_numbers(light: &ResolvedLight, lamp: f32) -> [f32; LIGHT_NUMBERS] {
         LIGHT_TYPE_OMNI => 2.0,
         LIGHT_TYPE_SPOT => 3.0,
         LIGHT_SURROUNDINGS => 5.0,
+        LIGHT_AT_CAMERA => 6.0,
         _ => 4.0,
     };
     let [red, green, blue] = light.color.map(|channel| channel * light.intensity);
     let (place, direction) = (light.position, light.direction);
+    if light.kind == LIGHT_SURROUNDINGS {
+        let [more_red, more_green, more_blue] = light.slopes.map(|slope| [slope.x, slope.y, slope.z, 0.0]);
+        let mut numbers = [0.0; LIGHT_NUMBERS];
+        for (place, four) in
+            numbers
+                .chunks_exact_mut(4)
+                .zip([[red, green, blue, kind], more_red, more_green, more_blue])
+        {
+            place.copy_from_slice(&four);
+        }
+        return numbers;
+    }
     [
         red,
         green,
@@ -157,23 +181,28 @@ struct Standing {
     turn: ScnMatrix4,
 }
 
-fn look_numbers(standing: &Standing, material: &ResolvedMaterial, way: f32, strength: f32) -> Vec<f32> {
+/// `skipped` has a bit for each light that leaves the thing out.
+fn look_numbers(
+    standing: &Standing,
+    material: &ResolvedMaterial,
+    (way, strength): (f32, f32),
+    skipped: f32,
+) -> Vec<f32> {
     let spots = material
         .diffuse_texture
         .as_ref()
         .map_or(MATRIX4_IDENTITY, |texture| texture.transform);
-    let mut numbers = Vec::with_capacity(4 * 16 + 7 * 4);
+    let mut numbers = Vec::with_capacity(4 * 16 + 8 * 4);
     for matrix in [&standing.to_target, &standing.to_world, &standing.turn, &spots] {
         numbers.extend(matrix.values);
     }
     let is_metallic = material.lighting_model == LIGHTING_MODEL_PHYSICALLY_BASED;
     let surface = &material.surface;
-    let exponent = if is_metallic {
-        ((1.0 - surface.roughness).clamp(0.05, 1.0).powi(2) * 128.0).max(4.0)
-    } else {
-        (material.shininess * 32.0).max(2.0)
+    let shines = match material.lighting_model.as_str() {
+        LIGHTING_MODEL_LAMBERT => 0.0,
+        LIGHTING_MODEL_PHONG => 2.0,
+        _ => 1.0,
     };
-    let shines = material.lighting_model != LIGHTING_MODEL_LAMBERT;
     numbers.extend(material.diffuse_color);
     let yes_or_no = |answer: bool| f32::from(u8::from(answer));
     let is_on_second = material
@@ -184,19 +213,16 @@ fn look_numbers(standing: &Standing, material: &ResolvedMaterial, way: f32, stre
         (material.ambient_color, surface.occlusion),
         (surface.specular, surface.roughness),
         (surface.emission, yes_or_no(is_on_second)),
-        (surface.multiply, 0.0),
+        (surface.multiply, yes_or_no(material.own_ambient)),
     ];
     for ([red, green, blue], number) in colors {
         numbers.extend([red, green, blue, number]);
     }
-    numbers.extend([exponent, yes_or_no(shines), yes_or_no(is_metallic), surface.metalness]);
-    let unmultiplied = way != WAY_PLAIN && material.blend_mode == BLEND_MULTIPLY;
-    numbers.extend([
-        way,
-        strength,
-        yes_or_no(unmultiplied),
-        yes_or_no(surface.glow_is_tinted),
-    ]);
+    let hardness = material.shininess * SHINE_HARDNESS;
+    numbers.extend([hardness, shines, yes_or_no(is_metallic), surface.metalness]);
+    numbers.extend([way, strength, yes_or_no(surface.own_light_has_picture), skipped]);
+    let [red, green, blue] = surface.own_light;
+    numbers.extend([red, green, blue, yes_or_no(material.double_sided)]);
     numbers
 }
 
@@ -229,7 +255,10 @@ fn layers_of(material: &ResolvedMaterial) -> Option<Layers> {
         layers.coverings[place] = Some(covering);
     }
     if let Some((mirror, covering)) = mirror.and_then(|mirror| Some((mirror, covering_of(&mirror.texture)?))) {
-        let numbers = [1.0, mirror.strength, mirror.rim, mirror.halvings()];
+        let [right, up] = mirror.eye.unwrap_or_default();
+        let form = if mirror.eye.is_some() { 2.0 } else { 1.0 };
+        let mut numbers = vec![form, mirror.strength, mirror.rim, mirror.halvings()];
+        numbers.extend([right.x, right.y, right.z, 0.0, up.x, up.y, up.z, 0.0]);
         layers.numbers[PARTS * LAYER_NUMBERS..].copy_from_slice(&numbers);
         layers.coverings[PARTS] = Some(covering);
     }
@@ -239,7 +268,7 @@ fn layers_of(material: &ResolvedMaterial) -> Option<Layers> {
 // ----- What is drawn -----
 
 /// The scene's background picture, over the whole target and behind everything.
-fn backdrop(picture: &SampledTexture) -> Option<SolidDraw> {
+fn backdrop(picture: &SampledTexture, color: [f32; 4]) -> Option<SolidDraw> {
     static SQUARE: OnceLock<Option<Arc<MeshBuffers>>> = OnceLock::new();
     let square = SQUARE.get_or_init(|| {
         let corners: Vec<f32> = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
@@ -271,6 +300,7 @@ fn backdrop(picture: &SampledTexture) -> Option<SolidDraw> {
         turn: MATRIX4_IDENTITY,
     };
     let material = ResolvedMaterial {
+        diffuse_color: color,
         diffuse_texture: Some(picture.clone()),
         ..ResolvedMaterial::default()
     };
@@ -278,7 +308,7 @@ fn backdrop(picture: &SampledTexture) -> Option<SolidDraw> {
         mesh: square.clone()?,
         shape: Shape::Triangles,
         part: 0..6,
-        look: look_numbers(&standing, &material, WAY_PLAIN, 1.0),
+        look: look_numbers(&standing, &material, (WAY_PLAIN, 1.0), 0.0),
         covering: Some(covering_of(picture)?),
         layers: None,
         takes_shadows: false,
@@ -291,7 +321,7 @@ fn backdrop(picture: &SampledTexture) -> Option<SolidDraw> {
     })
 }
 
-fn add_item(item: &DrawItem, view_projection: ScnMatrix4, draws: &mut Vec<SolidDraw>) {
+fn add_item(item: &DrawItem, view_projection: ScnMatrix4, lights: &[ResolvedLight], draws: &mut Vec<SolidDraw>) {
     let resolved = &item.materials;
     let wired = resolved.iter().any(|material| material.wireframe);
     let Some(kept) = chip_mesh(&item.mesh, wired) else {
@@ -305,49 +335,44 @@ fn add_item(item: &DrawItem, view_projection: ScnMatrix4, draws: &mut Vec<SolidD
     if is_out_of_sight(kept.bounds, standing.to_target) {
         return;
     }
+    let known = lights.iter().take(MOST_LIGHTS).zip(0..);
+    let skipped = known
+        .filter(|(light, _)| item.is_skipped_by(light))
+        .fold(0u32, |all, (_, place)| all | 1 << place) as f32;
     for (element, material) in kept.elements.iter().zip(resolved.iter().cycle()) {
         let mut add = |shape: Shape, part: &Range<usize>| {
             if part.is_empty() {
                 return;
             }
-            let is_surface = shape == Shape::Triangles;
-            let way = match is_surface {
-                true if item.is_sky => WAY_PLAIN,
-                true if material.lighting_model == LIGHTING_MODEL_CONSTANT => WAY_OWN_COLOR,
-                true => WAY_LIT,
-                false => WAY_PLAIN,
-            };
-            let strength = if is_surface {
-                item.opacity * material.transparency
+            // Lines and dots that face nowhere stay dark in the light, but in old games they were as if there was none.
+            let way = if item.is_sky {
+                WAY_PLAIN
+            } else if material.lighting_model == LIGHTING_MODEL_CONSTANT
+                || (shape != Shape::Triangles && !kept.faces_somewhere && !is_linear())
+            {
+                WAY_OWN_COLOR
             } else {
-                item.opacity
+                WAY_LIT
             };
-            let covering = material
-                .diffuse_texture
-                .as_ref()
-                .filter(|_| is_surface)
-                .and_then(covering_of);
+            let strength = item.opacity * material.transparency;
+            let covering = material.diffuse_texture.as_ref().and_then(covering_of);
             draws.push(SolidDraw {
                 mesh: kept.buffers.clone(),
                 shape,
                 part: part.clone(),
-                look: look_numbers(&standing, material, way, strength),
+                look: look_numbers(&standing, material, (way, strength), skipped),
                 // As on the processor, what can't be seen at all hides nothing behind it.
                 has_holes: strength * material.diffuse_color[3] <= UNSEEN
                     || covering.as_ref().is_some_and(|covering| !covering.picture.is_solid())
                     || material.surface.pictures.iter().any(SurfacePicture::shows_through),
                 covering,
-                layers: if is_surface { layers_of(material) } else { None },
+                layers: layers_of(material),
                 takes_shadows: way == WAY_LIT,
-                mixing: if is_surface {
-                    mixing_of(material.blend_mode)
-                } else {
-                    SolidMixing::Over
-                },
-                reads_depth: !is_surface || material.reads_depth,
-                writes_depth: !is_surface || material.writes_depth,
+                mixing: mixing_of(material.blend_mode),
+                reads_depth: material.reads_depth,
+                writes_depth: material.writes_depth,
                 unseen: match material.cull_mode {
-                    _ if !is_surface || material.double_sided => Unseen::Nothing,
+                    _ if material.double_sided => Unseen::Nothing,
                     CULL_BACK => Unseen::Backs,
                     CULL_FRONT => Unseen::Fronts,
                     _ => Unseen::Nothing,
@@ -457,24 +482,28 @@ fn lamp_view(shadow: &Shadow, standees: &[Standee], outlook: Option<Outlook>) ->
 }
 
 fn covering_of(texture: &SampledTexture) -> Option<Covering> {
-    let picture = if texture.shrinks {
-        metal::copy_with_smaller(&texture.bitmap)?
-    } else {
-        metal::copy_of(&texture.bitmap)?
-    };
-    Some(covering_with(picture, texture))
+    covering_in(texture, false)
 }
 
 /// A picture of a part of a surface, whose colors count even where it is clear.
 fn numbers_covering(texture: &SampledTexture) -> Option<Covering> {
-    let picture = metal::copy_unmultiplied(&texture.bitmap, texture.shrinks)?;
-    Some(covering_with(picture, texture))
+    covering_in(texture, true)
+}
+
+fn covering_in(texture: &SampledTexture, unmultiplied: bool) -> Option<Covering> {
+    let manner = Manner {
+        with_smaller: texture.shrinks,
+        unmultiplied,
+        in_light: texture.in_light,
+    };
+    Some(covering_with(metal::copy_as(&texture.bitmap, manner)?, texture))
 }
 
 fn covering_with(picture: ChipPicture, texture: &SampledTexture) -> Covering {
     let beyond = |wrap: isize| match wrap {
         WRAP_REPEAT => BEYOND_REPEAT,
         WRAP_MIRROR => BEYOND_MIRROR,
+        WRAP_BORDER => BEYOND_BORDER,
         _ => BEYOND_CLAMP,
     };
     Covering {
@@ -491,6 +520,7 @@ fn mixing_of(blend_mode: isize) -> SolidMixing {
         BLEND_MULTIPLY => SolidMixing::Multiply,
         BLEND_SCREEN => SolidMixing::Screen,
         BLEND_REPLACE => SolidMixing::Replace,
+        BLEND_CLEAR_COLOR => SolidMixing::ClearColor,
         _ => SolidMixing::Over,
     }
 }
@@ -519,6 +549,7 @@ struct ChipMesh {
     buffers: Arc<MeshBuffers>,
     elements: Vec<ChipElement>,
     bounds: ScnBoundingBox,
+    faces_somewhere: bool,
 }
 
 /// The mesh a copy was made from, which keeps its address from being used again, and the copy.
@@ -595,5 +626,6 @@ fn copy_mesh(mesh: &DecodedMesh, wired: bool) -> Option<ChipMesh> {
         buffers: Arc::new(MeshBuffers::new(&corners, &order)?),
         elements,
         bounds: bounds?,
+        faces_somewhere: mesh.faces_somewhere(),
     })
 }

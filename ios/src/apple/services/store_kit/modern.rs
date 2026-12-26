@@ -33,7 +33,10 @@ const AD_NETWORK_CONSTANTS: &[(&str, &str)] = &[
         "adNetworkAttributionSignature",
     ),
     ("SKStoreProductParameterAdNetworkNonce", "adNetworkNonce"),
-    ("SKStoreProductParameterAdNetworkTimestamp", "adNetworkTimestamp"),
+    (
+        "SKStoreProductParameterAdNetworkTimestamp",
+        "adNetworkImpressionTimestamp",
+    ),
     ("SKStoreProductParameterAdNetworkVersion", "adNetworkPayloadVersion"),
     ("SKAdNetworkCoarseConversionValueHigh", "high"),
     ("SKAdNetworkCoarseConversionValueMedium", "medium"),

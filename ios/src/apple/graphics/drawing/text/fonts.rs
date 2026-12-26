@@ -1,10 +1,10 @@
 //! TrueType/OpenType font loading, UIAppFonts matching, system fallback, and glyph metrics.
 //!
 //! Used by `text::layout`, `text::string_drawing`, `text::labels`, and `text_tests` to resolve
-//! `UIFont` names against the app bundle's `Info.plist` `UIAppFonts` and host sans-serif fonts,
+//! `UIFont` names against the app bundle's `Info.plist` `UIAppFonts` and `super::system_fonts`,
 //! falling back to system glyphs when a game font lacks a character.
 //!
-//! Main parts, in order: fallback font lists and metric ratios, `Font` struct and metric methods,
+//! Main parts, in order: metric ratios, `Font` struct and metric methods,
 //! and cached font-loading and name-matching helpers.
 
 use std::collections::HashMap;
@@ -12,38 +12,18 @@ use std::sync::{Mutex, OnceLock};
 
 use ttf_parser::{Face, GlyphId};
 
+use super::apple_fonts::{measures_of, Measures};
+use super::system_fonts::{system_face, system_loaded_face, weight_of, BOLD, REGULAR};
 use crate::apple::core_data::plist::{self, Value};
 use crate::apple::screens::controls;
 use crate::apple_objects::runtime::Id;
-
-/// Regular sans-serif font paths searched on Android and Linux hosts.
-const REGULAR_SYSTEM_FONTS: &[&str] = &[
-    "/system/fonts/Roboto-Regular.ttf",
-    "/system/fonts/DroidSans.ttf",
-    "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/TTF/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-];
-
-/// Bold sans-serif font paths searched on Android and Linux hosts.
-const BOLD_SYSTEM_FONTS: &[&str] = &[
-    "/system/fonts/Roboto-Bold.ttf",
-    "/system/fonts/DroidSans-Bold.ttf",
-    "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/noto/NotoSans-Bold.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-];
 
 /// Metric estimates used when no font file is available on the host.
 const FALLBACK_ADVANCE_RATIO: f64 = 11.0 / 20.0;
 const FALLBACK_ASCENDER_RATIO: f64 = 0.952;
 const FALLBACK_LINE_HEIGHT_RATIO: f64 = 6.0 / 5.0;
+const FALLBACK_CAPITAL_RATIO: f64 = 0.714;
+const FALLBACK_SMALL_RATIO: f64 = 0.517;
 
 /// Parsed font face paired with its leaked raw SFNT/TrueType/OpenType bytes.
 #[derive(Clone, Copy)]
@@ -60,34 +40,35 @@ struct RegisteredFont {
 }
 
 static REGISTERED_FONTS: Mutex<Vec<RegisteredFont>> = Mutex::new(Vec::new());
-static FACE_CACHE: Mutex<Option<HashMap<String, Option<LoadedFace>>>> = Mutex::new(None);
+/// The face for a name, and what Apple's font of that name measures when the face only stands in for it.
+type Known = (Option<LoadedFace>, Option<Measures>);
+static FACE_CACHE: Mutex<Option<HashMap<String, Known>>> = Mutex::new(None);
 
 /// A UIFont at its size, measuring in points.
 pub(super) struct Font {
     pub(super) face: Option<&'static Face<'static>>,
     pub(super) size: f64,
-    /// The name asks for a bold face: letters the chosen file lacks come
-    /// from the system's bold font.
-    pub(super) bold: bool,
+    /// How thick the name asks its letters to be: those the chosen file lacks come from the system's font.
+    pub(super) weight: u16,
+    /// What Apple's font measures, when another one stands in for it.
+    pub(super) measures: Option<Measures>,
 }
 
 impl Font {
     /// Resolves a `UIFont` object into its loaded face and point size.
     pub(super) fn of(font: Id) -> Font {
         let (name, size) = controls::font_name_and_size(font);
-        Font {
-            face: face_named(&name),
-            size,
-            bold: bold_name(&name),
-        }
+        Font::named(&name, size)
     }
 
     /// Resolves a font by family/PostScript name and point size.
     pub(super) fn named(name: &str, size: f64) -> Font {
+        let (loaded, measures) = known(name);
         Font {
-            face: face_named(name),
+            face: loaded.map(|loaded| loaded.face),
             size,
-            bold: bold_name(name),
+            weight: weight_of(name),
+            measures,
         }
     }
 
@@ -105,7 +86,7 @@ impl Font {
         if let Some(id) = face.glyph_index(character) {
             return Some((face, id));
         }
-        if let Some(system) = system_face(self.bold) {
+        if let Some(system) = system_face(self.weight) {
             if let Some(id) = system.glyph_index(character) {
                 return Some((system, id));
             }
@@ -128,22 +109,45 @@ impl Font {
 
     /// Distance from the line top to the baseline in points.
     pub(super) fn ascender(&self) -> f64 {
-        match self.face {
-            Some(face) => f64::from(face.ascender()) * self.scale(face),
-            None => self.size * FALLBACK_ASCENDER_RATIO,
+        match (self.measures, self.face) {
+            (Some(measures), _) => self.size * measures.ascender,
+            (None, Some(face)) => f64::from(face.ascender()) * self.scale(face),
+            (None, None) => self.size * FALLBACK_ASCENDER_RATIO,
         }
     }
 
-    /// Ascender to descender plus the line gap (UIFont's lineHeight).
+    /// Ascender to descender, without the gap between lines (UIFont's lineHeight).
     pub(super) fn line_height(&self) -> f64 {
-        match self.face {
-            Some(face) => {
-                f64::from(i32::from(face.ascender()) - i32::from(face.descender()) + i32::from(face.line_gap()))
-                    * self.scale(face)
+        match (self.measures, self.face) {
+            (Some(measures), _) => self.size * (measures.ascender + measures.descender),
+            (None, Some(face)) => {
+                f64::from(i32::from(face.ascender()) - i32::from(face.descender())) * self.scale(face)
             }
-            None => self.size * FALLBACK_LINE_HEIGHT_RATIO,
+            (None, None) => self.size * FALLBACK_LINE_HEIGHT_RATIO,
         }
     }
+
+    /// What `UIFont` tells of a font, as shares of its size.
+    fn shares(&self) -> Measures {
+        let size = self.size.max(f64::MIN_POSITIVE);
+        let of_face = |height: Option<i16>, usual: f64| match (self.face, height) {
+            (Some(face), Some(height)) => f64::from(height) / f64::from(face.units_per_em().max(1)),
+            _ => usual,
+        };
+        self.measures.unwrap_or_else(|| Measures {
+            ascender: self.ascender() / size,
+            descender: (self.line_height() - self.ascender()) / size,
+            leading: of_face(self.face.map(|face| face.line_gap().max(0)), 0.0),
+            capital: of_face(self.face.and_then(|face| face.capital_height()), FALLBACK_CAPITAL_RATIO),
+            small: of_face(self.face.and_then(|face| face.x_height()), FALLBACK_SMALL_RATIO),
+            own_ascender: self.ascender() / size,
+        })
+    }
+}
+
+/// The measures of the font of this name, as shares of its size.
+pub(crate) fn font_measures(name: &str) -> Measures {
+    Font::named(name, 1.0).shares()
 }
 
 /// A font file, parsed once and kept (used by `text_tests`).
@@ -251,35 +255,44 @@ pub(crate) fn all_available_fonts() -> Vec<(String, LoadedFace)> {
     for (display, _, loaded) in app_fonts() {
         list.push((display.clone(), *loaded));
     }
-    if let Some(regular) = system_loaded_face(false) {
+    if let Some(regular) = system_loaded_face(REGULAR) {
         list.push(("Helvetica".to_string(), regular));
     }
-    if let Some(bold) = system_loaded_face(true) {
+    if let Some(bold) = system_loaded_face(BOLD) {
         list.push(("Helvetica-Bold".to_string(), bold));
     }
     list
 }
 
-/// The system's sans-serif font (Android's, then common Linux ones).
-pub(super) fn system_face(bold: bool) -> Option<&'static Face<'static>> {
-    system_loaded_face(bold).map(|loaded| loaded.face)
-}
-
-/// Returns the system sans-serif font face and raw bytes (regular or bold).
-pub(crate) fn system_loaded_face(bold: bool) -> Option<LoadedFace> {
-    static FACES: [OnceLock<Option<LoadedFace>>; 2] = [OnceLock::new(), OnceLock::new()];
-    let regular = || *FACES[0].get_or_init(|| REGULAR_SYSTEM_FONTS.iter().find_map(|path| load_face_from_path(path)));
-    if bold {
-        FACES[1]
-            .get_or_init(|| BOLD_SYSTEM_FONTS.iter().find_map(|path| load_face_from_path(path)))
-            .or_else(regular)
-    } else {
-        regular()
-    }
+/// The font of this name the game brought along or registered.
+fn games_own(name: &str) -> Option<LoadedFace> {
+    let wanted = simple(name);
+    let registered = REGISTERED_FONTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .find(|entry| entry.names.contains(&wanted))
+        .map(|entry| entry.loaded);
+    registered.or_else(|| {
+        app_fonts()
+            .iter()
+            .find(|(_, names, _)| names.contains(&wanted))
+            .map(|(_, _, loaded)| *loaded)
+    })
 }
 
 /// Resolves a font by PostScript, family, or filename, returning both face and raw SFNT bytes.
 pub(crate) fn loaded_face_named(name: &str) -> Option<LoadedFace> {
+    known(name).0
+}
+
+/// What Apple's font of this name measures, when another one stands in for it.
+pub(crate) fn stand_in_measures(name: &str) -> Option<Measures> {
+    known(name).1
+}
+
+/// Looked up once per name.
+fn known(name: &str) -> Known {
     if let Some(&found) = FACE_CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -288,22 +301,11 @@ pub(crate) fn loaded_face_named(name: &str) -> Option<LoadedFace> {
     {
         return found;
     }
-    let wanted = simple(name);
-    let registered = REGISTERED_FONTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .find(|entry| entry.names.contains(&wanted))
-        .map(|entry| entry.loaded);
-    let found = registered
-        .or_else(|| {
-            app_fonts()
-                .iter()
-                .find(|(_, names, _)| names.contains(&wanted))
-                .map(|(_, _, loaded)| *loaded)
-        })
-        .or_else(|| system_loaded_face(bold_name(name)));
-    if found.is_none() {
+    let found = match games_own(name) {
+        Some(own) => (Some(own), None),
+        None => (system_loaded_face(weight_of(name)), measures_of(name)),
+    };
+    if found.0.is_none() {
         crate::log!("font {name}: no font file found; text is measured but not drawn");
     }
     FACE_CACHE
@@ -314,14 +316,9 @@ pub(crate) fn loaded_face_named(name: &str) -> Option<LoadedFace> {
     found
 }
 
-/// Reports whether a font name implies bold weight.
-pub(crate) fn is_bold_name(name: &str) -> bool {
-    bold_name(name)
-}
-
 /// A font name to compare: lower case, letters and digits only, no file
 /// extension ("Coming Soon", "ComingSoon" and "comingsoon.ttf" match).
-fn simple(name: &str) -> String {
+pub(super) fn simple(name: &str) -> String {
     let name = name.to_lowercase();
     let name = name
         .strip_suffix(".ttf")
@@ -379,17 +376,4 @@ fn app_fonts() -> &'static [(String, Vec<String>, LoadedFace)] {
             })
             .collect()
     })
-}
-
-/// The font file for a UIFont name (looked up once per name).
-fn face_named(name: &str) -> Option<&'static Face<'static>> {
-    loaded_face_named(name).map(|loaded| loaded.face)
-}
-
-/// Whether a UIFont name asks for a bold face.
-fn bold_name(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    ["bold", "medium", "heavy", "black"]
-        .iter()
-        .any(|word| lower.contains(word))
 }

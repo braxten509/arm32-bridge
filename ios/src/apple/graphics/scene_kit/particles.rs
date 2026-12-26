@@ -2,27 +2,26 @@
 //!
 //! Born from `SCNParticleSystem`s, moved every frame, and drawn as little squares that face the camera.
 //!
-//! Used by `super::{register, scene_view, renderer}`. Uses `super::{geometry, geometry_buffers, material, math, node,
-//! particle_settings, physics_world, scene}`, `crate::apple::core_data::collections`, `crate::apple::shared` and
-//! `crate::apple_objects::runtime`.
+//! Used by `super::{register, scene_view, renderer}`. Uses `super::{force_fields, math, node, particle_births,
+//! particle_blocks, particle_settings, particle_touches, physics_world, scene}`, `crate::apple::core_data::collections`,
+//! `crate::apple::shared` and `crate::apple_objects::runtime`.
 //!
-//! They don't bump into things, and only a constant pull moves them, not a scene's force fields.
-//!
-//! Main parts, in order: the running systems, `step`, births, `draws_of`, and the methods of nodes and scenes.
+//! Main parts, in order: the running systems, how one goes on, `step`, `clouds`, and the methods of nodes and scenes.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 
-use super::geometry::{decoded_mesh, geometry_bounds};
-use super::geometry_buffers::DecodedMesh;
+use super::force_fields::{fields_among, pull_of_fields, Field, Pulled};
 use super::math::{
-    matrix4_make_translation, matrix4_transform_direction, matrix4_transform_point, vector3_add, vector3_cross,
-    vector3_length, vector3_normalize, vector3_scale, vector3_sub, ScnMatrix4, ScnVector3, MATRIX4_IDENTITY,
-    VECTOR3_ZERO,
+    matrix4_make_translation, matrix4_transform_direction, matrix4_transform_point, matrix4_try_invert, vector3_add,
+    vector3_scale, ScnMatrix4, ScnVector3, MATRIX4_IDENTITY,
 };
 use super::node::{node_world_matrix, with_node};
+use super::particle_births::{varied, Nursery};
+use super::particle_blocks::{self, Moment};
 use super::particle_settings::{self, real, settings_of, Settings};
 use super::particle_squares::{cloud_of, Cloud, View};
+use super::particle_touches::{self, walls_of, Touch, Wall};
 use super::physics_world::gravity_of;
 use super::scene::ensure_scene_children;
 use crate::apple::core_data::collections;
@@ -39,23 +38,24 @@ const MOST_SPAWNED: usize = 64;
 const WARMING_STEP: f64 = 1.0 / 30.0;
 const MOST_WARMING: f64 = 20.0;
 
-/// `SCNParticleBirthLocation` and `SCNParticleBirthDirection`.
-const IN_VOLUME: isize = 1;
-const AT_CORNER: isize = 2;
-const ALONG_SURFACE: isize = 1;
-const ANY_WAY: isize = 2;
-
 pub(super) struct Particle {
     pub(super) at: ScnVector3,
     pub(super) velocity: ScnVector3,
     pub(super) age: f64,
     pub(super) life: f64,
     pub(super) angle: f64,
-    spin: f64,
+    pub(super) spin: f64,
     pub(super) size: f64,
     pub(super) color: [f32; 4],
+    pub(super) opacity: f32,
     pub(super) frame: f64,
-    frame_rate: f64,
+    pub(super) frame_rate: f64,
+    pub(super) bounce: f64,
+    pub(super) friction: f64,
+    pub(super) mass: f64,
+    pub(super) charge: f64,
+    /// What it bumped into in this step.
+    pub(super) touch: Option<Touch>,
 }
 
 /// Where a running system stands.
@@ -77,10 +77,27 @@ pub(super) struct Running {
     round: (f64, f64),
     /// Particles due that don't make a whole one yet.
     due: f64,
+    /// Which particle gives off the next one, for a trail.
+    births: usize,
     over: bool,
     /// Started by a dying particle: it goes when its particles have.
     spawned: bool,
     warmed: bool,
+    /// What the living particles leave behind.
+    pub(super) trail: Option<Box<Running>>,
+}
+
+/// What moves the particles besides themselves.
+struct Around {
+    gravity: ScnVector3,
+    fields: Vec<Field>,
+}
+
+/// Where particles died and bumped into something.
+#[derive(Default)]
+struct Ends {
+    died: Vec<ScnVector3>,
+    bumped: Vec<ScnVector3>,
 }
 
 static RUNNING: Mutex<Vec<Running>> = Mutex::new(Vec::new());
@@ -89,21 +106,6 @@ static COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn running() -> MutexGuard<'static, Vec<Running>> {
     RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Between 0 and 1.
-fn chance() -> f64 {
-    static STATE: Mutex<u64> = Mutex::new(0x9E37_79B9_7F4A_7C15);
-    let mut state = STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    (*state >> 11) as f64 / (1u64 << 53) as f64
-}
-
-/// A value and how far around it others may be.
-fn varied((value, variation): (f64, f64)) -> f64 {
-    value + (chance() - 0.5) * variation
 }
 
 /// The topmost node above a node.
@@ -143,41 +145,129 @@ impl Running {
             time: 0.0,
             round: (0.0, 0.0),
             due: 0.0,
+            births: 0,
             over: false,
             spawned,
             warmed: false,
+            trail: None,
         }
     }
 
-    /// Goes on by `seconds`, and gives the places where particles died.
-    fn step(&mut self, settings: &Settings, gravity: ScnVector3, seconds: f64) -> Vec<ScnVector3> {
+    /// Goes on by `seconds`, and gives the places in the world where particles died or bumped into something.
+    fn step(&mut self, settings: &Settings, around: &Around, seconds: f64) -> Ends {
         let seconds = seconds * settings.speed.max(0.0);
-        let mut pull = settings.acceleration;
-        if settings.falls {
-            pull = vector3_add(pull, gravity);
-        }
-        let slower = (1.0 - settings.damping).clamp(0.0, 1.0).powf(seconds * 60.0) as f32;
-        let mut died = Vec::new();
-        self.particles.retain_mut(|particle| {
-            particle.age += seconds;
-            if particle.age >= particle.life {
-                died.push(particle.at);
-                return false;
+        let place = if settings.local {
+            self.place.matrix()
+        } else {
+            MATRIX4_IDENTITY
+        };
+        let system = self.system;
+        let hears = particle_blocks::any_of(system);
+        let tell = |moment: Moment, particles: &mut [Particle]| {
+            if hears {
+                particle_blocks::run(system, moment, particles, seconds);
             }
-            particle.velocity = vector3_scale(
-                vector3_add(particle.velocity, vector3_scale(pull, seconds as f32)),
-                slower,
-            );
-            particle.at = vector3_add(particle.at, vector3_scale(particle.velocity, seconds as f32));
+        };
+        let mut ends = Ends::default();
+        for particle in &mut self.particles {
+            particle.age += seconds;
+        }
+        // A particle that ended at a wall is still there in this step, and dies in the next.
+        let (mut living, mut dead) = split(std::mem::take(&mut self.particles), |particle| {
+            particle.age < particle.life
+        });
+        tell(Moment::Death, &mut dead);
+        ends.died.extend(dead.iter().map(|particle| particle.at));
+        tell(Moment::BeforeMoving, &mut living);
+        let starts: Vec<ScnVector3> = living.iter().map(|particle| particle.at).collect();
+        for particle in &mut living {
             particle.angle += particle.spin * seconds;
             particle.frame += particle.frame_rate * seconds;
-            true
-        });
-        self.give_birth(settings, seconds);
-        died
+            particle.at = vector3_add(particle.at, vector3_scale(particle.velocity, seconds as f32));
+        }
+        self.pull(settings, around, seconds, &mut living, place);
+        tell(Moment::AfterMoving, &mut living);
+        tell(Moment::BeforeBumping, &mut living);
+        let walls = walls_of(settings.colliders);
+        bounce(&mut living, &starts, settings, &walls, place, seconds, &mut ends);
+        if hears && living.iter().any(|particle| particle.touch.is_some()) {
+            let (mut bumped, rest) = split(living, |particle| particle.touch.is_some());
+            tell(Moment::Collision, &mut bumped);
+            // A block may have ended some by taking their life.
+            living = bumped;
+            living.extend(rest);
+        }
+        tell(Moment::AfterBumping, &mut living);
+        living.iter_mut().for_each(|particle| particle.touch = None);
+        self.particles = living;
+        let newborn = self.particles.len();
+        self.give_birth(settings, seconds, self.place.matrix());
+        tell(Moment::Birth, &mut self.particles[newborn..]);
+        let to_world = |at: &mut ScnVector3| *at = matrix4_transform_point(place, *at);
+        ends.died.iter_mut().for_each(to_world);
+        self.leave_trail(settings, around, place, seconds);
+        ends
     }
 
-    fn give_birth(&mut self, settings: &Settings, seconds: f64) {
+    /// Makes the particles faster or slower.
+    fn pull(&self, settings: &Settings, around: &Around, seconds: f64, particles: &mut [Particle], place: ScnMatrix4) {
+        let mut pull = settings.acceleration;
+        if settings.falls {
+            pull = vector3_add(pull, around.gravity);
+        }
+        let back = matrix4_try_invert(place).filter(|_| settings.feels_fields && !around.fields.is_empty());
+        let slower = (1.0 - settings.damping * seconds).max(0.0) as f32;
+        for particle in particles {
+            let mut pull = pull;
+            if let Some(back) = back {
+                let pulled = Pulled {
+                    velocity: matrix4_transform_direction(place, particle.velocity),
+                    mass: particle.mass,
+                    charge: particle.charge,
+                    category: usize::MAX,
+                };
+                let more = pull_of_fields(&around.fields, &pulled, matrix4_transform_point(place, particle.at));
+                pull = vector3_add(pull, matrix4_transform_direction(back, more));
+            }
+            let faster = vector3_add(particle.velocity, vector3_scale(pull, seconds as f32));
+            particle.velocity = vector3_scale(faster, slower);
+        }
+    }
+
+    /// Lets every living particle give off those of another system.
+    fn leave_trail(&mut self, settings: &Settings, around: &Around, place: ScnMatrix4, seconds: f64) {
+        if settings.along == 0 || settings.along == self.system {
+            self.trail = None;
+            return;
+        }
+        let trail = self
+            .trail
+            .get_or_insert_with(|| Box::new(Running::new(settings.along, self.place, true)));
+        let own = settings_of(settings.along);
+        // It emits only from the particles, never from its own place.
+        trail.over = true;
+        trail.trail = None;
+        let quiet = Settings { along: 0, ..own };
+        trail.step(&quiet, around, seconds);
+        trail.due += varied(quiet.rate).max(0.0) * seconds * self.particles.len() as f64;
+        let room = MOST_PARTICLES - trail.particles.len().min(MOST_PARTICLES);
+        let count = (trail.due as usize).min(room);
+        trail.due -= trail.due.floor();
+        for number in 0..count {
+            // Evenly among them, wherever the count of the last step ended.
+            let from = &self.particles[(trail.births + number) % self.particles.len()];
+            let at = matrix4_transform_point(place, from.at);
+            let nursery = Nursery::new(&quiet, matrix4_make_translation(at.x, at.y, at.z));
+            let mut born = nursery.bear(&quiet);
+            if quiet.local {
+                born.at = vector3_add(born.at, at);
+            }
+            trail.particles.push(born);
+        }
+        trail.births = (trail.births + count) % self.particles.len().max(1);
+    }
+
+    fn give_birth(&mut self, settings: &Settings, seconds: f64, place: ScnMatrix4) {
         if self.over {
             return;
         }
@@ -200,7 +290,7 @@ impl Running {
         let count = (self.due.max(0.0) as usize).min(room);
         self.due -= self.due.max(0.0).floor();
         if count > 0 {
-            let nursery = Nursery::new(settings, self.place.matrix());
+            let nursery = Nursery::new(settings, place);
             self.particles.extend((0..count).map(|_| nursery.bear(settings)));
         }
     }
@@ -215,152 +305,35 @@ impl Running {
     }
 }
 
-// ----- Births -----
+impl Drop for Running {
+    fn drop(&mut self) {
+        counted::release(self.system);
+    }
+}
 
-/// Where new particles come from.
-struct Nursery {
+/// Those for which this is so, and the others.
+fn split(particles: Vec<Particle>, is_first: impl Fn(&Particle) -> bool) -> (Vec<Particle>, Vec<Particle>) {
+    particles.into_iter().partition(is_first)
+}
+
+/// Lets the particles that moved on from `starts` bounce off the walls.
+fn bounce(
+    particles: &mut [Particle],
+    starts: &[ScnVector3],
+    settings: &Settings,
+    walls: &[Wall],
     place: ScnMatrix4,
-    mesh: Option<Arc<DecodedMesh>>,
-    /// The mesh's triangles, with the surface up to and with each.
-    triangles: Vec<([usize; 3], f32)>,
-}
-
-impl Nursery {
-    fn new(settings: &Settings, place: ScnMatrix4) -> Self {
-        let place = if settings.local { MATRIX4_IDENTITY } else { place };
-        let mesh = (settings.shape != 0).then(|| decoded_mesh(settings.shape));
-        let mut triangles = Vec::new();
-        if let Some(mesh) = mesh.as_ref().filter(|_| settings.location != AT_CORNER) {
-            let mut whole = 0.0;
-            for corners in mesh.element_triangles.iter().flatten() {
-                let [first, second, third] = corners.map(|corner| mesh.positions[corner]);
-                whole += vector3_length(vector3_cross(vector3_sub(second, first), vector3_sub(third, first)));
-                triangles.push((*corners, whole));
-            }
-        }
-        Nursery { place, mesh, triangles }
+    seconds: f64,
+    ends: &mut Ends,
+) {
+    if walls.is_empty() {
+        return;
     }
-
-    /// A place on or in the shape, and which way is out there.
-    fn spot(&self, settings: &Settings) -> (ScnVector3, ScnVector3) {
-        let Some(mesh) = self.mesh.as_ref().filter(|mesh| !mesh.positions.is_empty()) else {
-            return (VECTOR3_ZERO, settings.direction);
-        };
-        let out_of = |corner: usize| mesh.normals.get(corner).copied().unwrap_or(settings.direction);
-        if settings.location == AT_CORNER {
-            let corner = ((chance() * mesh.positions.len() as f64) as usize).min(mesh.positions.len() - 1);
-            return (mesh.positions[corner], out_of(corner));
-        }
-        let Some((_, whole)) = self.triangles.last() else {
-            return (VECTOR3_ZERO, settings.direction);
-        };
-        let wanted = chance() as f32 * whole;
-        let place = self.triangles.partition_point(|(_, upto)| *upto < wanted);
-        let corners = self.triangles[place.min(self.triangles.len() - 1)].0;
-        let (mut one, mut other) = (chance() as f32, chance() as f32);
-        if one + other > 1.0 {
-            (one, other) = (1.0 - one, 1.0 - other);
-        }
-        let mix = |parts: [ScnVector3; 3]| {
-            let sides = vector3_add(vector3_scale(parts[1], one), vector3_scale(parts[2], other));
-            vector3_add(vector3_scale(parts[0], 1.0 - one - other), sides)
-        };
-        let mut at = mix(corners.map(|corner| mesh.positions[corner]));
-        if settings.location == IN_VOLUME {
-            // Somewhere between the middle and the surface, no thicker in the middle.
-            let bounds = geometry_bounds(settings.shape).unwrap_or_default();
-            let middle = vector3_scale(vector3_add(bounds.minimum, bounds.maximum), 0.5);
-            at = vector3_add(middle, vector3_scale(vector3_sub(at, middle), chance().cbrt() as f32));
-        }
-        (at, mix(corners.map(out_of)))
+    let Some(back) = matrix4_try_invert(place) else { return };
+    for (particle, start) in particles.iter_mut().zip(starts) {
+        particle.touch = particle_touches::bounce(particle, *start, walls, (place, back), seconds, settings.dies_there);
+        ends.bumped.extend(particle.touch.map(|touch| touch.at));
     }
-
-    fn bear(&self, settings: &Settings) -> Particle {
-        let (at, out) = self.spot(settings);
-        let shaped = self.mesh.is_some();
-        let way = match settings.way {
-            ALONG_SURFACE if shaped => out,
-            ANY_WAY if shaped => vector3_sub(any_vector(), ScnVector3 { x: 0.5, y: 0.5, z: 0.5 }),
-            _ => settings.direction,
-        };
-        let way = spread(vector3_normalize(way), settings.spread);
-        let way = vector3_normalize(matrix4_transform_direction(self.place, way));
-        Particle {
-            at: matrix4_transform_point(self.place, at),
-            velocity: vector3_scale(way, varied(settings.velocity) as f32),
-            age: 0.0,
-            life: varied(settings.life).max(1e-3),
-            angle: varied(settings.angle).to_radians(),
-            spin: varied(settings.spin).to_radians(),
-            size: varied(settings.size).max(0.0),
-            color: colored(settings),
-            frame: varied(settings.first_frame).max(0.0),
-            frame_rate: varied(settings.frame_rate),
-        }
-    }
-}
-
-fn any_vector() -> ScnVector3 {
-    ScnVector3 {
-        x: chance() as f32,
-        y: chance() as f32,
-        z: chance() as f32,
-    }
-}
-
-/// Two directions that stand upright on this one and each other.
-fn sides_of(way: ScnVector3) -> (ScnVector3, ScnVector3) {
-    let other = if way.x.abs() < 0.9 {
-        ScnVector3 { x: 1.0, y: 0.0, z: 0.0 }
-    } else {
-        ScnVector3 { x: 0.0, y: 1.0, z: 0.0 }
-    };
-    let side = vector3_normalize(vector3_cross(way, other));
-    (side, vector3_cross(way, side))
-}
-
-/// A direction at most `angle` away from this one.
-fn spread(way: ScnVector3, angle: f64) -> ScnVector3 {
-    if angle <= 0.0 {
-        return way;
-    }
-    let (across, up) = sides_of(way);
-    let (away, around) = (angle * chance().sqrt(), chance() * std::f64::consts::TAU);
-    let aside = vector3_add(
-        vector3_scale(across, around.cos() as f32),
-        vector3_scale(up, around.sin() as f32),
-    );
-    vector3_add(
-        vector3_scale(way, away.cos() as f32),
-        vector3_scale(aside, away.sin() as f32),
-    )
-}
-
-/// The system's color with this particle's own shade.
-fn colored(settings: &Settings) -> [f32; 4] {
-    let by = settings.color_variation;
-    let [red, green, blue, alpha] = settings.color;
-    if by.x == 0.0 && by.y == 0.0 && by.z == 0.0 && by.w == 0.0 {
-        return settings.color;
-    }
-    let shift = |amount: f32| (chance() as f32 - 0.5) * amount;
-    let most = red.max(green).max(blue);
-    let range = most - red.min(green).min(blue);
-    let hue = match range {
-        range if range <= 0.0 => 0.0,
-        range if most == red => ((green - blue) / range).rem_euclid(6.0),
-        range if most == green => (blue - red) / range + 2.0,
-        range => (red - green) / range + 4.0,
-    };
-    let hue = (hue + shift(by.x) * 6.0).rem_euclid(6.0);
-    let full = if most > 0.0 { range / most } else { 0.0 };
-    let full = (full + shift(by.y)).clamp(0.0, 1.0);
-    let bright = (most + shift(by.z)).clamp(0.0, 1.0);
-    let part = |from: f32| {
-        let place = (from + hue).rem_euclid(6.0);
-        bright - bright * full * place.min(4.0 - place).clamp(0.0, 1.0)
-    };
-    [part(5.0), part(3.0), part(1.0), (alpha + shift(by.w)).clamp(0.0, 1.0)]
 }
 
 // ----- Every frame -----
@@ -426,7 +399,7 @@ fn ended_meanwhile() -> Vec<Which> {
 
 /// Moves the particles of the scene with this root node.
 pub(super) fn step(root: Id, world: Id, seconds: f64) {
-    if COUNT.load(Ordering::Relaxed) == 0 || root == 0 || seconds <= 0.0 {
+    if COUNT.load(Ordering::Relaxed) == 0 || root == 0 || seconds < 0.0 {
         return;
     }
     // Out of the table meanwhile, as reading the settings asks other objects.
@@ -435,7 +408,10 @@ pub(super) fn step(root: Id, world: Id, seconds: f64) {
         .into_iter()
         .partition(|entry| entry.place.root() == root);
     running().extend(others);
-    let gravity = gravity_of(world);
+    let around = Around {
+        gravity: gravity_of(world),
+        fields: fields_among(root),
+    };
     let spawned = own.iter().filter(|entry| entry.spawned).count();
     let mut started = Vec::new();
     for entry in &mut own {
@@ -444,19 +420,14 @@ pub(super) fn step(root: Id, world: Id, seconds: f64) {
             entry.warmed = true;
             let warming = real(entry.system, "warmupDuration", 0.0).clamp(0.0, MOST_WARMING);
             for _ in 0..(warming / WARMING_STEP) as usize {
-                entry.step(&settings, gravity, WARMING_STEP);
+                entry.step(&settings, &around, WARMING_STEP);
             }
         }
-        let died = entry.step(&settings, gravity, seconds);
-        if settings.after != 0 {
-            let place = if settings.local {
-                entry.place.matrix()
-            } else {
-                MATRIX4_IDENTITY
-            };
-            for at in died {
-                let at = matrix4_transform_point(place, at);
-                started.push((settings.after, matrix4_make_translation(at.x, at.y, at.z)));
+        let ends = entry.step(&settings, &around, seconds);
+        for (system, places) in [(settings.after, ends.died), (settings.at_bumps, ends.bumped)] {
+            if system != 0 {
+                let there = |at: ScnVector3| (system, matrix4_make_translation(at.x, at.y, at.z));
+                started.extend(places.into_iter().map(there));
             }
         }
     }
@@ -472,9 +443,7 @@ pub(super) fn step(root: Id, world: Id, seconds: f64) {
     all.extend(kept);
     COUNT.store(all.len(), Ordering::Relaxed);
     drop(all);
-    for entry in gone {
-        counted::release(entry.system);
-    }
+    drop(gone);
 }
 
 /// What is seen of the particles below this root node.
@@ -487,7 +456,10 @@ pub(super) fn clouds(root: Id, view: View) -> Vec<Cloud> {
     let own = std::mem::take(&mut *running());
     let clouds = own
         .iter()
-        .filter(|entry| !entry.particles.is_empty() && entry.place.root() == root)
+        .filter(|entry| entry.place.root() == root)
+        .flat_map(|entry| [Some(entry), entry.trail.as_deref()])
+        .flatten()
+        .filter(|entry| !entry.particles.is_empty())
         .filter_map(|entry| cloud_of(entry, view))
         .collect();
     let ended = ended_meanwhile();
@@ -499,9 +471,7 @@ pub(super) fn clouds(root: Id, view: View) -> Vec<Cloud> {
     all.extend(added);
     COUNT.store(all.len(), Ordering::Relaxed);
     drop(all);
-    for entry in gone {
-        counted::release(entry.system);
-    }
+    drop(gone);
     clouds
 }
 
@@ -509,6 +479,7 @@ pub(super) fn clouds(root: Id, view: View) -> Vec<Cloud> {
 
 pub(super) fn register(registry: &mut Registry) {
     particle_settings::register(registry);
+    particle_blocks::register();
     methods(
         runtime::class_named("SCNNode"),
         &[
@@ -536,6 +507,7 @@ pub(super) fn register(registry: &mut Registry) {
 
 fn forget(object: Id) {
     particle_settings::forget(object);
+    particle_blocks::forget(object);
     if COUNT.load(Ordering::Relaxed) > 0 {
         take_out(Which::Of(object));
     }
@@ -564,9 +536,7 @@ fn take_out(which: Which) {
     *all = kept;
     COUNT.store(all.len(), Ordering::Relaxed);
     drop(all);
-    for entry in taken {
-        counted::release(entry.system);
-    }
+    drop(taken);
 }
 
 fn systems(matches: impl Fn(&Running) -> bool) -> Id {
@@ -621,6 +591,7 @@ extern "C" fn scene_systems(this: Id, _: Sel) -> Id {
 extern "C" fn system_reset(this: Id, _: Sel) {
     for entry in running().iter_mut().filter(|entry| entry.system == this) {
         entry.particles.clear();
+        entry.trail = None;
         entry.round = (0.0, 0.0);
         entry.due = 0.0;
         entry.over = false;

@@ -13,7 +13,7 @@
 use ttf_parser::GlyphId;
 
 use super::shapes::provider_bytes;
-use super::text::{is_bold_name, load_face_from_bytes, loaded_face_named, system_loaded_face, LoadedFace};
+use super::text::{load_face_from_bytes, loaded_face_named, system_loaded_face, weight_of, LoadedFace, REGULAR};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::graphics::core_text::{
     ensure_graphics_font_class, graphics_font_state, make_graphics_font, postscript_name_to_character, sfnt_tables,
@@ -87,12 +87,12 @@ pub(super) fn register(registry: &mut Registry) {
 pub(super) fn font_loaded_face(font: Id) -> Option<LoadedFace> {
     graphics_font_state(font)
         .and_then(|state| state.loaded)
-        .or_else(|| system_loaded_face(false))
+        .or_else(|| system_loaded_face(REGULAR))
 }
 
 /// Creates a `CGFontRef` by PostScript or family name (used by `CGContextSelectFont`).
 pub(super) fn create_graphics_font_named(name: &str) -> Id {
-    let loaded = loaded_face_named(name).or_else(|| system_loaded_face(is_bold_name(name)));
+    let loaded = loaded_face_named(name).or_else(|| system_loaded_face(weight_of(name)));
     let resolved_name = if name.is_empty() {
         "Helvetica".to_string()
     } else {

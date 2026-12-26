@@ -10,6 +10,7 @@
 
 use std::f32::consts::PI;
 
+use super::light_space::color_in_light;
 use super::math::{
     matrix4_multiply, matrix4_orthographic, matrix4_perspective, matrix4_transform_point, matrix4_transform_vector4,
     matrix4_try_invert, vector3_dot, vector3_normalize, vector3_scale, ScnMatrix4, ScnVector3, MATRIX4_IDENTITY,
@@ -69,7 +70,7 @@ pub(super) fn shadow_of(light: Id, is_far: bool, angle: f32, to_world: ScnMatrix
     };
     let color = match runtime::send(light, "shadowColor", &[]) {
         0 => BLACK,
-        color => drawing::color_rgba(color).map_or(BLACK, |parts| parts.map(|part| part as f32)),
+        color => drawing::color_rgba(color).map_or(BLACK, |parts| color_in_light(parts.map(|part| part as f32))),
     };
     let (near, far) = (number("zNear", 1.0), number("zFar", 100.0));
     let far = if far - near < LEAST_DEPTH { near + 1.0 } else { far };

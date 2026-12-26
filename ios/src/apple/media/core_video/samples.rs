@@ -178,6 +178,33 @@ pub(crate) fn make_video_description_part(video: VideoDescription, extensions: I
     object
 }
 
+/// Creates a sound's `CMFormatDescription` with optional retained `extensions` dictionary.
+pub(super) fn make_audio_description_part(format: Asbd, extensions: Id) -> Id {
+    if extensions != 0 {
+        counted::retain(extensions);
+    }
+    let object = new_object("CMFormatDescription");
+    PARTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(
+            object,
+            Part {
+                data: Arc::default(),
+                media_type: MEDIA_TYPE_AUDIO,
+                media_subtype: format.format,
+                format: Some(Arc::new(format)),
+                width: 0,
+                height: 0,
+                video: None,
+                extensions,
+                borrowed: Vec::new(),
+            },
+        );
+    object
+}
+
 /// Creates a `CMSampleBuffer` from an existing `CMBlockBuffer` and `CMFormatDescription`, retaining both.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn make_sample_with_parts(
@@ -397,7 +424,7 @@ extern "C" fn sample_data_is_ready(sample: Id) -> u8 {
 }
 
 /// Implements `CMSampleBufferGetDataBuffer`; returns an attached or lazily created `CMBlockBuffer`.
-extern "C" fn sample_data_buffer(sample: Id) -> Id {
+pub(super) extern "C" fn sample_data_buffer(sample: Id) -> Id {
     let existing = with_sample(sample, |entry| {
         if entry.block != 0 {
             Some(entry.block)
@@ -414,7 +441,7 @@ extern "C" fn sample_data_buffer(sample: Id) -> Id {
     part(sample, |entry| &mut entry.block, "CMBlockBuffer")
 }
 
-extern "C" fn sample_format_description(sample: Id) -> Id {
+pub(super) extern "C" fn sample_format_description(sample: Id) -> Id {
     if with_sample(sample, |_| ()).is_none() {
         return 0;
     }

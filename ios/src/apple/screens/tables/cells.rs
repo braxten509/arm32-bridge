@@ -151,6 +151,8 @@ const CHECKMARK: [Point; 3] = [
     Point { x: 14.0, y: 1.0 },
 ];
 const BUTTON_SIDE: f64 = 22.0;
+/// `UIButtonTypeDetailDisclosure`.
+const MORE_ABOUT: usize = 2;
 /// Colors since iOS 7 and before.
 const ARROW_COLORS: [[f64; 4]; 2] = [[0.78, 0.78, 0.8, 1.0], [0.5, 0.5, 0.5, 1.0]];
 const MARK_COLORS: [[f64; 4]; 2] = [[0.0, 0.48, 1.0, 1.0], [0.22, 0.33, 0.53, 1.0]];
@@ -267,8 +269,15 @@ fn stroked(points: &[Point], color: [f64; 4]) -> Id {
 
 /// The round button with an "i" that asks for more about a row.
 fn detail_button(cell: Id) -> Id {
-    let color = MARK_COLORS[usize::from(built_for_ios6())];
-    editing::round_button(cell, "i", color, BUTTON_SIDE, "gamebridgeAccessoryTapped")
+    let action = "gamebridgeAccessoryTapped";
+    if built_for_ios6() {
+        return editing::round_button(cell, "i", MARK_COLORS[1], BUTTON_SIDE, action);
+    }
+    let made = runtime::send(runtime::class_named("UIButton"), "buttonWithType:", &[MORE_ABOUT]);
+    set_frame(made, Rect::new(0.0, 0.0, BUTTON_SIDE, BUTTON_SIDE));
+    let target = [cell, runtime::sel(action), editing::TOUCH_UP_INSIDE];
+    runtime::send(made, "addTarget:action:forControlEvents:", &target);
+    made
 }
 
 extern "C" fn accessory_tapped(this: Id, _: Sel) {

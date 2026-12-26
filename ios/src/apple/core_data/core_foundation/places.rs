@@ -5,7 +5,7 @@
 //! Without a function to compare keys, equal keys are the same number, and a table says where each one is. A
 //! game's own function can only be asked entry by entry.
 //!
-//! Main parts, in order: `Keyed` and `Places` with its changes and `Search`.
+//! Main parts, in order: `Keyed`, `Found` and `Search`, and `Places` with its changes.
 
 use std::collections::HashMap;
 
@@ -37,17 +37,30 @@ pub(super) struct Places<E> {
     places: HashMap<usize, usize>,
 }
 
+/// An entry that was found: where it was then, and its stored key.
+#[derive(Clone, Copy)]
+pub(super) struct Found {
+    place: usize,
+    key: usize,
+}
+
 /// A search that goes on once the lock on the entries is free, as it may call a game's function.
 pub(super) enum Search {
-    Done(Option<usize>),
+    Done(Option<Found>),
     Ask(Equal, Vec<usize>),
 }
 
 impl Search {
-    pub(super) fn place(self, key: usize) -> Option<usize> {
+    pub(super) fn found(self, key: usize) -> Option<Found> {
         match self {
-            Search::Done(place) => place,
-            Search::Ask(equal, keys) => keys.into_iter().position(|stored| equal(stored, key)),
+            Search::Done(found) => found,
+            Search::Ask(equal, keys) => {
+                let place = keys.iter().position(|&stored| equal(stored, key))?;
+                Some(Found {
+                    place,
+                    key: keys[place],
+                })
+            }
         }
     }
 }
@@ -67,23 +80,39 @@ impl<E: Keyed> Places<E> {
 
     pub(super) fn search(&self, key: usize) -> Search {
         match self.equal {
-            None => Search::Done(self.places.get(&key).copied()),
+            None => Search::Done(self.places.get(&key).map(|&place| Found { place, key })),
             Some(equal) => Search::Ask(equal, self.entries.iter().map(Keyed::key).collect()),
         }
     }
 
-    pub(super) fn push(&mut self, entry: E) {
+    /// Where a found entry is now: a game's function that ran since then may have moved it, or taken it out.
+    fn place_now(&self, found: Found) -> Option<usize> {
+        let is_there = |entry: &E| entry.key() == found.key;
+        match self.entries.get(found.place).is_some_and(is_there) {
+            true => Some(found.place),
+            false => self.entries.iter().position(is_there),
+        }
+    }
+
+    pub(super) fn get(&self, found: Found) -> Option<E> {
+        self.entries.get(self.place_now(found)?).copied()
+    }
+
+    /// Adds an entry whose key wasn't found. One that a game's function added since then is given back.
+    pub(super) fn push(&mut self, entry: E) -> Option<E> {
+        if let Some(&place) = self.places.get(&entry.key()) {
+            return Some(std::mem::replace(&mut self.entries[place], entry));
+        }
         if self.equal.is_none() {
             self.places.insert(entry.key(), self.entries.len());
         }
         self.entries.push(entry);
+        None
     }
 
     /// Takes an entry out; the last one takes its place.
-    pub(super) fn remove(&mut self, place: usize) -> Option<E> {
-        if place >= self.entries.len() {
-            return None;
-        }
+    pub(super) fn remove(&mut self, found: Found) -> Option<E> {
+        let place = self.place_now(found)?;
         let removed = self.entries.swap_remove(place);
         self.places.remove(&removed.key());
         if let Some(moved) = self.entries.get(place).filter(|_| self.equal.is_none()) {
@@ -93,9 +122,13 @@ impl<E: Keyed> Places<E> {
     }
 
     /// Puts an entry with an equal key in place of another one, which is given back.
-    pub(super) fn replace(&mut self, place: usize, entry: E) -> Option<E> {
-        let old = self.entries.get_mut(place)?;
-        Some(std::mem::replace(old, entry))
+    pub(super) fn replace(&mut self, found: Found, entry: E) -> Option<E> {
+        let place = self.place_now(found)?;
+        if self.equal.is_none() {
+            self.places.remove(&found.key);
+            self.places.insert(entry.key(), place);
+        }
+        Some(std::mem::replace(&mut self.entries[place], entry))
     }
 
     pub(super) fn take_all(&mut self) -> Vec<E> {

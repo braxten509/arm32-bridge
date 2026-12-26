@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::contents::picture_in;
+use super::light_space::{color_in_light, is_linear};
 use super::math::{ScnMatrix4, MATRIX4_IDENTITY};
 use super::programs;
 use super::surface_pictures::{surface_of, Part, Surface};
@@ -51,6 +52,8 @@ pub const BLEND_MULTIPLY: isize = 3;
 pub const BLEND_SCREEN: isize = 4;
 /// `SCNBlendModeReplace`.
 pub const BLEND_REPLACE: isize = 5;
+/// How a plain color that is partly clear mixes on Apple's system: its clearness counts twice.
+pub const BLEND_CLEAR_COLOR: isize = -1;
 
 /// Settings that are only remembered.
 const MATERIAL_SETTINGS: &[(&str, Setting)] = &[
@@ -74,8 +77,9 @@ const FIRST_COLORS: &[(&str, f64)] = &[
     ("scnMatAmbientOcclusion", 1.0),
     (DISPLACEMENT, 0.0),
 ];
-/// Apple's middle gray, after its trip through the screen's colors.
+/// What a new material answers for some parts: a gray that stands for `DARK_GRAY` of light.
 const HALF_GRAY: f64 = 0.4845;
+const DARK_GRAY: f32 = 0.2;
 const DISPLACEMENT: &str = "scnMatDisplacement";
 
 pub const LIGHTING_MODEL_PHONG: &str = "SCNLightingModelPhong";
@@ -92,6 +96,8 @@ pub struct ResolvedMaterial {
     pub diffuse_color: [f32; 4],
     pub diffuse_texture: Option<SampledTexture>,
     pub ambient_color: [f32; 3],
+    /// Whether light from everywhere finds that color instead of the surface's own.
+    pub own_ambient: bool,
     /// Everything else a surface is made of.
     pub surface: Surface,
     pub shininess: f32,
@@ -111,6 +117,7 @@ impl Default for ResolvedMaterial {
             diffuse_color: [1.0, 1.0, 1.0, 1.0],
             diffuse_texture: None,
             ambient_color: [1.0, 1.0, 1.0],
+            own_ambient: false,
             surface: Surface::default(),
             shininess: 1.0,
             transparency: 1.0,
@@ -234,6 +241,49 @@ pub(super) fn register(registry: &mut Registry) {
     programs::register();
 }
 
+/// What a property gives a color, and its picture, in the numbers the scene reckons with.
+pub(super) fn resolve_color_contents(property: Id, default_color: [f32; 4]) -> ([f32; 4], Option<SampledTexture>) {
+    if !is_linear() || property == 0 {
+        return resolve_property_contents(property, default_color);
+    }
+    // Its strength comes on top of the light, not of the color.
+    let intensity = intensity_of(property);
+    let (color, texture) = resolve_property_contents(property, default_color);
+    if let Some(mut texture) = texture {
+        texture.in_light = true;
+        return (color, Some(texture));
+    }
+    let [red, green, blue, alpha] = color;
+    let plain = |part: f32| if intensity > 0.0 { part / intensity } else { 0.0 };
+    let [red, green, blue, alpha] = color_in_light([plain(red), plain(green), plain(blue), alpha]);
+    ([red * intensity, green * intensity, blue * intensity, alpha], None)
+}
+
+/// How strong the light is that a gray stands for, when it is the one a new material begins with; for any other its
+/// own number, as on Apple's system.
+pub(super) fn number_of_gray(gray: f32) -> f32 {
+    const NEAR: f32 = 0.0005;
+    if (gray - HALF_GRAY as f32).abs() < NEAR {
+        DARK_GRAY
+    } else {
+        gray
+    }
+}
+
+/// The color or picture behind a scene. Only the picture has a strength, and only where light is reckoned with.
+pub(super) fn resolve_background(property: Id, fallback: [f32; 4]) -> ([f32; 4], Option<SampledTexture>) {
+    if property == 0 {
+        return (fallback, None);
+    }
+    if let Some(color) = drawing::rgba_if_color(property_contents(property)) {
+        return (color_in_light(color.map(|part| part as f32)), None);
+    }
+    match resolve_color_contents(property, [1.0; 4]) {
+        (color, Some(picture)) => (if is_linear() { color } else { [1.0; 4] }, Some(picture)),
+        _ => (fallback, None),
+    }
+}
+
 /// Resolves an `SCNMaterialProperty`'s contents into an RGBA color and optional sampled texture.
 pub fn resolve_property_contents(property: Id, default_color: [f32; 4]) -> ([f32; 4], Option<SampledTexture>) {
     if property == 0 {
@@ -304,35 +354,44 @@ pub fn resolve_material(material: Id) -> ResolvedMaterial {
         return ResolvedMaterial::default();
     }
     let diffuse_prop = property_get(material, "scnMatDiffuse").unwrap_or(0) as Id;
-    let (mut diffuse_color, diffuse_texture) = resolve_property_contents(diffuse_prop, [1.0, 1.0, 1.0, 1.0]);
+    let (mut diffuse_color, diffuse_texture) = resolve_color_contents(diffuse_prop, [1.0, 1.0, 1.0, 1.0]);
     let surface = surface_of(material);
-    diffuse_color[3] *= surface.solidity;
-    let ambient_prop = property_get(material, "scnMatAmbient").unwrap_or(0) as Id;
-    let own_ambient = runtime::send(material, "locksAmbientWithDiffuse", &[]) & 0xFF == 0;
-    // A picture of the corners replaces the ambient part.
-    let ambient_color = if own_ambient && ambient_prop != 0 && !surface.has(Part::Occlusion) {
-        let (rgba, _) = resolve_property_contents(ambient_prop, [1.0, 1.0, 1.0, 1.0]);
-        [rgba[0], rgba[1], rgba[2]]
-    } else {
-        [diffuse_color[0], diffuse_color[1], diffuse_color[2]]
+    let blend_mode = match material_blend_mode(material, 0) {
+        BLEND_ALPHA if diffuse_texture.is_none() && diffuse_color[3] < 1.0 => BLEND_CLEAR_COLOR,
+        mode => mode,
     };
+    diffuse_color[3] *= surface.solidity;
     let model_object = property_get(material, "scnMatLightingModel").unwrap_or(0) as Id;
     let lighting_model = if model_object != 0 {
         string::get(model_object)
     } else {
         LIGHTING_MODEL_BLINN.to_string()
     };
+    let ambient_prop = property_get(material, "scnMatAmbient").unwrap_or(0) as Id;
+    // Surfaces lit by their surroundings have no ambient part, and a picture of the corners replaces it.
+    let is_metallic = lighting_model == LIGHTING_MODEL_PHYSICALLY_BASED;
+    let own_ambient = runtime::send(material, "locksAmbientWithDiffuse", &[]) & 0xFF == 0
+        && ambient_prop != 0
+        && !is_metallic
+        && !surface.has(Part::Occlusion);
+    let ambient_color = if own_ambient {
+        let (rgba, _) = resolve_color_contents(ambient_prop, [1.0, 1.0, 1.0, 1.0]);
+        [rgba[0], rgba[1], rgba[2]].map(number_of_gray)
+    } else {
+        [diffuse_color[0], diffuse_color[1], diffuse_color[2]]
+    };
     ResolvedMaterial {
         diffuse_color,
         diffuse_texture,
         ambient_color,
+        own_ambient,
         surface,
         shininess: (material_shininess(material, 0) as f32).max(0.01),
         transparency: held_between(material_transparency(material, 0), 0.0, 1.0),
         lighting_model,
         double_sided: material_double_sided(material, 0),
         cull_mode: material_cull_mode(material, 0),
-        blend_mode: material_blend_mode(material, 0),
+        blend_mode,
         writes_depth: material_writes_depth(material, 0),
         reads_depth: material_reads_depth(material, 0),
         wireframe: material_fill_mode(material, 0) == 1,

@@ -19,6 +19,8 @@ const LEAST_BOUNCE_SPEED: f64 = 20.0 / 150.0;
 /// The part of an overlap that is undone at a time, and the most of it.
 const CORRECTED_SHARE: f64 = 0.2;
 const MOST_CORRECTED: f64 = 0.2;
+/// Two points that are more alike than this are pushed one after the other.
+const MOST_ALIKE: f64 = 1000.0;
 
 /// The pushes of one touching point: into the surface and along it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -63,7 +65,8 @@ impl Contact {
         before: &[Pushes],
     ) -> Contact {
         let (first, second) = (&bodies[pair.0], &bodies[pair.1]);
-        let radii = (first.pieces[pieces.0].radius(), second.pieces[pieces.1].radius());
+        let (one, other) = (&first.pieces[pieces.0], &second.pieces[pieces.1]);
+        let radii = (one.radius_to(other), other.radius_to(one));
         let mut contact = Contact {
             pair,
             pieces,
@@ -127,6 +130,14 @@ impl Contact {
             point.pushes.along = wanted;
             self.weights.push(bodies, self.pair, point.arms, along * added);
         }
+        if let Some(both) = self.both_at_once(bodies) {
+            for (point, wanted) in self.points.iter_mut().zip(both) {
+                let added = wanted - point.pushes.into;
+                point.pushes.into = wanted;
+                self.weights.push(bodies, self.pair, point.arms, self.normal * added);
+            }
+            return;
+        }
         for point in &mut self.points {
             let closing = dot(speed(bodies, self.pair, point), self.normal);
             let wanted = (point.pushes.into - (closing - point.parting) * point.mass_into).max(0.0);
@@ -134,6 +145,46 @@ impl Contact {
             point.pushes.into = wanted;
             self.weights.push(bodies, self.pair, point.arms, self.normal * added);
         }
+    }
+
+    /// The pushes with which two touching points both part as they should: each one either pushes, or parts faster
+    /// by itself. `None` when there are not two points, or they are too much alike to tell apart.
+    fn both_at_once(&self, bodies: &[Body]) -> Option<[f64; 2]> {
+        let [one, other] = self.points.as_slice() else {
+            return None;
+        };
+        let own = [one, other].map(|point| self.weights.give(point.arms, self.normal));
+        let shared = self.weights.shared_give(one.arms, other.arms, self.normal);
+        let apart = own[0] * own[1] - shared * shared;
+        if own[0] * own[0] >= MOST_ALIKE * apart {
+            return None;
+        }
+        // How fast each still falls short of its speed without any push of this contact.
+        let before = [one.pushes.into, other.pushes.into];
+        let missing = [one, other].map(|point| {
+            let speed = bodies[self.pair.1].speed_at(point.arms.1) - bodies[self.pair.0].speed_at(point.arms.0);
+            point.parting - dot(speed, self.normal)
+        });
+        let missing = [
+            missing[0] + own[0] * before[0] + shared * before[1],
+            missing[1] + shared * before[0] + own[1] * before[1],
+        ];
+        let both = [
+            (own[1] * missing[0] - shared * missing[1]) / apart,
+            (own[0] * missing[1] - shared * missing[0]) / apart,
+        ];
+        if both[0] >= 0.0 && both[1] >= 0.0 {
+            return Some(both);
+        }
+        let first = missing[0] / own[0];
+        if first >= 0.0 && missing[1] <= shared * first {
+            return Some([first, 0.0]);
+        }
+        let second = missing[1] / own[1];
+        if second >= 0.0 && missing[0] <= shared * second {
+            return Some([0.0, second]);
+        }
+        (missing[0] <= 0.0 && missing[1] <= 0.0).then_some([0.0, 0.0])
     }
 
     /// Moves the bodies apart where they still overlap.

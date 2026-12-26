@@ -14,13 +14,15 @@ use super::scene::scene_state;
 use super::state::ActiveTransition;
 use super::transition::{moves, Actor};
 use super::{
-    BLEND_MODE_ADD, BLEND_MODE_ALPHA, BLEND_MODE_MULTIPLY, BLEND_MODE_MULTIPLY_X2, BLEND_MODE_REPLACE,
-    BLEND_MODE_SCREEN, BLEND_MODE_SUBTRACT,
+    BLEND_MODE_ADD, BLEND_MODE_ALPHA, BLEND_MODE_MULTIPLY, BLEND_MODE_MULTIPLY_ALPHA, BLEND_MODE_MULTIPLY_X2,
+    BLEND_MODE_REPLACE, BLEND_MODE_SCREEN, BLEND_MODE_SUBTRACT,
 };
 use crate::apple::graphics::drawing::{Bitmap, Layout, Space, PREMULTIPLIED_LAST};
 use crate::apple::graphics::geometry::{self, Rect, Size, Transform};
 use crate::apple_objects::runtime::Id;
 
+/// A mask hides where it is not more opaque than this.
+const LEAST_MASK: f32 = 0.05;
 const MAX_RENDER_DIMENSION: usize = 2048;
 
 /// Premultiplied RGBA8 framebuffer rendered top-down for `CGImage` / `CALayer.contents`.
@@ -85,21 +87,27 @@ impl FrameBuffer {
                 (destination[3] + source_alpha * (1.0 - destination[3])).min(1.0),
             ],
             BLEND_MODE_SUBTRACT => [
-                (destination[0] - source_premultiplied[0]).max(0.0),
-                (destination[1] - source_premultiplied[1]).max(0.0),
-                (destination[2] - source_premultiplied[2]).max(0.0),
+                (destination[0] - source_premultiplied[0] * source_alpha).max(0.0),
+                (destination[1] - source_premultiplied[1] * source_alpha).max(0.0),
+                (destination[2] - source_premultiplied[2] * source_alpha).max(0.0),
                 destination[3],
             ],
             BLEND_MODE_MULTIPLY => [
+                destination[0] * source_premultiplied[0],
+                destination[1] * source_premultiplied[1],
+                destination[2] * source_premultiplied[2],
+                source_alpha + destination[3] * inverse_alpha,
+            ],
+            BLEND_MODE_MULTIPLY_ALPHA => [
                 destination[0] * (source_premultiplied[0] + inverse_alpha),
                 destination[1] * (source_premultiplied[1] + inverse_alpha),
                 destination[2] * (source_premultiplied[2] + inverse_alpha),
                 source_alpha + destination[3] * inverse_alpha,
             ],
             BLEND_MODE_MULTIPLY_X2 => [
-                (destination[0] * (source_premultiplied[0] * 2.0 + inverse_alpha)).min(1.0),
-                (destination[1] * (source_premultiplied[1] * 2.0 + inverse_alpha)).min(1.0),
-                (destination[2] * (source_premultiplied[2] * 2.0 + inverse_alpha)).min(1.0),
+                (destination[0] * source_premultiplied[0] * 2.0).min(1.0),
+                (destination[1] * source_premultiplied[1] * 2.0).min(1.0),
+                (destination[2] * source_premultiplied[2] * 2.0).min(1.0),
                 source_alpha + destination[3] * inverse_alpha,
             ],
             BLEND_MODE_SCREEN => [
@@ -221,7 +229,6 @@ pub(super) fn blend_transition(
                 source: Source::Plain,
                 part: step.part,
                 tint: [red as f32, green as f32, blue as f32, step.strength as f32],
-                factor: 1.0,
                 nearest: false,
                 blend_mode: BLEND_MODE_ALPHA,
                 shade: None,
@@ -237,18 +244,32 @@ impl FrameBuffer {
         for piece in pieces {
             match piece {
                 Piece::Quad(quad) => self.paint(quad),
-                Piece::Cropped { content, mask } => self.paint_cropped(content, mask),
+                Piece::Cropped { content, mask, soft } => self.paint_cropped(content, mask, *soft),
                 // The processor runs no shaders.
                 Piece::Shaded { content, .. } => self.paint_all(content),
             }
         }
     }
 
-    fn paint_cropped(&mut self, content: &[Piece], mask: &[Piece]) {
+    fn paint_cropped(&mut self, content: &[Piece], mask: &[Piece], soft: bool) {
         let mut inside = FrameBuffer::new(self.width, self.height, [0.0; 4]);
+        if !soft {
+            inside.pixels.clone_from(&self.pixels);
+        }
         inside.paint_all(content);
         let mut cut = FrameBuffer::new(self.width, self.height, [0.0; 4]);
         cut.paint_all(mask);
+        if !soft {
+            let shown = cut
+                .pixels
+                .chunks_exact(4)
+                .map(|pixel| f32::from(pixel[3]) / 255.0 > LEAST_MASK);
+            let pixels = self.pixels.chunks_exact_mut(4).zip(inside.pixels.chunks_exact(4));
+            for ((pixel, new), _) in pixels.zip(shown).filter(|&(_, shown)| shown) {
+                pixel.copy_from_slice(new);
+            }
+            return;
+        }
         for y in 0..self.height {
             for x in 0..self.width {
                 let offset = (y * self.width + x) * 4;
@@ -289,14 +310,7 @@ impl FrameBuffer {
                 let color = if let Some((bitmap, layout)) = &picture {
                     let (sample_across, sample_down) = (first + (last - first) * across, low + (high - low) * upward);
                     let found = sample_bitmap_straight(bitmap, layout, sample_across, sample_down, quad.nearest);
-                    let mixed = mix_rgba(found, [red, green, blue, found[3]], quad.factor);
-                    [mixed[0], mixed[1], mixed[2], found[3] * strength]
-                } else if matches!(quad.source, Source::Dot) {
-                    let (away_across, away_upward) = ((across - 0.5) * 2.0, (upward - 0.5) * 2.0);
-                    let soft = (1.0 - away_across * away_across - away_upward * away_upward)
-                        .max(0.0)
-                        .sqrt();
-                    [red, green, blue, strength * soft as f32]
+                    [found[0] * red, found[1] * green, found[2] * blue, found[3] * strength]
                 } else {
                     [red, green, blue, strength]
                 };

@@ -464,6 +464,8 @@ allowSecondaryDegradedImage	c@:
 allowableMovement	f@:
 allowedClasses	@@:
 allowedEntityTypes	I@:
+allowedPressTypes	@@:
+allowedTouchTypes	@@:
 allowedUnits	I@:
 allowsActions	c@:
 allowsAddingToAddressBook	c@:
@@ -1041,6 +1043,7 @@ buttonB	@@:
 buttonFontSize	f@:
 buttonForKeyCode:	@@:i
 buttonHome	@@:
+buttonMask	i@:
 buttonMenu	@@:
 buttonOptions	@@:
 buttonShare	@@:
@@ -3212,6 +3215,7 @@ identifierForNewStoreAtURL:	@@:@
 identifierForVendor	@@:
 identity	^{__SecIdentity=}@:
 identityToken	@@:
+ignorePress:forEvent:	v@:@@
 ignoreTouch:forEvent:	v@:@@
 ignoreWord:	v@:@
 ignoredWords	@@:
@@ -4287,6 +4291,7 @@ isRegularFile	c@:
 isRelativeAltitudeAvailable	c@:
 isRemovedOnCompletion	c@:
 isReplayable	c@:
+isRequiresExclusiveTouchType	c@:
 isResolved	c@:
 isResting	c@:
 isReversed	c@:
@@ -6010,6 +6015,10 @@ preservesDepth	c@:
 preservesSuperviewLayoutMargins	c@:
 presetName	@@:
 pressedChangedHandler	@?@:
+pressesBegan:withEvent:	v@:@@
+pressesCancelled:withEvent:	v@:@@
+pressesChanged:withEvent:	v@:@@
+pressesEnded:withEvent:	v@:@@
 previewController:frameForPreviewItem:inSourceView:	{CGRect={CGPoint=ff}{CGSize=ff}}@:@@^@
 previewController:previewItemAtIndex:	@@:@i
 previewController:shouldOpenURL:forPreviewItem:	c@:@@@
@@ -6642,6 +6651,7 @@ requireGestureRecognizerToFail:	v@:@
 requiredContentSizeIdentifiers	@@:
 requiredUserInfoKeys	@@:
 requiresConstraintBasedLayout	c@:
+requiresExclusiveTouchType	c@:
 requiresLinearPlayback	c@:
 requiresSecureCoding	c@:
 reservedSpaceLength	I@:
@@ -7196,6 +7206,8 @@ setAllowGPUOptimizedContents:	v@:c
 setAllowHapticsAndSystemSoundsDuringRecording:error:	c@:c^@
 setAllowSecondaryDegradedImage:	v@:c
 setAllowableMovement:	v@:f
+setAllowedPressTypes:	v@:@
+setAllowedTouchTypes:	v@:@
 setAllowedUnits:	v@:I
 setAllowsActions:	v@:c
 setAllowsAddingToAddressBook:	v@:c
@@ -8584,6 +8596,7 @@ setRequestedTimeToleranceAfter:	v@:{CMTime=qiIq}
 setRequestedTimeToleranceBefore:	v@:{CMTime=qiIq}
 setRequiredContentSizeIdentifiers:	v@:@
 setRequiredUserInfoKeys:	v@:@
+setRequiresExclusiveTouchType:	v@:c
 setRequiresLinearPlayback:	v@:c
 setResetHandler:	v@:@?
 setResistance:	v@:f
@@ -8948,6 +8961,7 @@ setTimeRange:	v@:{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}
 setTimeScope:	v@:i
 setTimeStyle:	v@:I
 setTimeZone:	v@:@
+setTimeout:	v@:d
 setTimeoutInterval:	v@:d
 setTimeoutIntervalForRequest:	v@:d
 setTimeoutIntervalForResource:	v@:d
@@ -9272,6 +9286,7 @@ shouldAutoplay	c@:
 shouldAutorotate	c@:
 shouldAutorotateToInterfaceOrientation:	c@:i
 shouldBeArchived	c@:
+shouldBeRequiredToFailByGestureRecognizer:	c@:@
 shouldCenterFilter	c@:
 shouldChangeTextInRange:replacementText:	c@:@@
 shouldCullNonVisibleNodes	c@:
@@ -9285,8 +9300,10 @@ shouldOptimizeForNetworkUse	c@:
 shouldPerformSegueWithIdentifier:sender:	c@:@@
 shouldProcessNamespaces	c@:
 shouldRasterize	c@:
+shouldReceiveEvent:	c@:@
 shouldRefreshRefetchedObjects	c@:
 shouldReportNamespacePrefixes	c@:
+shouldRequireFailureOfGestureRecognizer:	c@:@
 shouldResolveExternalEntities	c@:
 shouldSetDefaultLeaderboard	c@:
 shouldShowBannerForLocallyCompletedChallenge:	c@:@
@@ -9991,6 +10008,7 @@ timeZoneWithName:	@@:@
 timeZoneWithName:data:	@@:@@
 timebase	^{OpaqueCMTimebase=}@:
 timedMetadata	@@:
+timeout	d@:
 timeoutDate	@@:
 timeoutInterval	d@:
 timeoutIntervalForRequest	d@:

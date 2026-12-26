@@ -1,4 +1,4 @@
-//! Skies: backgrounds that lie all around a scene and turn with the camera, and the light they give.
+//! Skies: backgrounds that lie all around a scene and turn with the camera, in all forms.
 //!
 //! Used by `super::renderer` for both ways of drawing, by `super::mirrors`, and by `super::saved_shapes` for skies of scene files. Uses
 //! `super::{contents, geometry_buffers, material, renderer, texture}`.
@@ -7,18 +7,16 @@
 //! strip of them, or a picture twice as wide as high that covers a ball. How the pictures join follows from the marks
 //! in that page's examples. The first look is towards +Z of the pictures, so that nothing appears mirrored.
 //!
-//! Main parts, in order: `sky_around`, the shapes that carry the pictures, the light of the surroundings, and a sky
-//! that is worked out from numbers.
+//! Main parts, in order: `sky_around`, the shapes that carry the pictures, and a sky that is worked out from
+//! numbers.
 
 use std::collections::HashMap;
 use std::f32::consts::PI;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 use super::contents::picture_in;
 use super::geometry_buffers::DecodedMesh;
-use super::material::{
-    intensity_of, property_contents, resolve_property_contents, ResolvedMaterial, LIGHTING_MODEL_CONSTANT,
-};
+use super::material::{property_contents, resolve_background, ResolvedMaterial, LIGHTING_MODEL_CONSTANT};
 use super::math::{ScnMatrix4, ScnVector3, MATRIX4_IDENTITY};
 use super::texture::{SampledTexture, WRAP_CLAMP};
 use crate::apple::core_data::collections;
@@ -118,10 +116,9 @@ pub(super) fn sky_around(property: Id, view_projection: ScnMatrix4) -> Option<Sk
     }
     values[12..].copy_from_slice(&[0.0, 0.0, -2.0 * NEAREST, 0.0]);
     let (form, pictures) = pictures_of(property)?;
-    let (_, own) = resolve_property_contents(property, [1.0; 4]);
-    let intensity = intensity_of(property);
+    let (diffuse_color, own) = resolve_background(property, [1.0; 4]);
     let materials = pictures.into_iter().map(|picture| ResolvedMaterial {
-        diffuse_color: [intensity, intensity, intensity, 1.0],
+        diffuse_color,
         diffuse_texture: Some(SampledTexture {
             wrap_horizontal: own.as_ref().map_or(WRAP_CLAMP, |own| own.wrap_horizontal),
             wrap_vertical: own.as_ref().map_or(WRAP_CLAMP, |own| own.wrap_vertical),
@@ -131,7 +128,7 @@ pub(super) fn sky_around(property: Id, view_projection: ScnMatrix4) -> Option<Sk
             },
             smooth: true,
             shrinks: false,
-            ..SampledTexture::new(picture)
+            ..SampledTexture::of_colors(picture)
         }),
         lighting_model: LIGHTING_MODEL_CONSTANT.to_string(),
         double_sided: true,
@@ -218,54 +215,6 @@ fn ball() -> DecodedMesh {
 fn finished(mut mesh: DecodedMesh) -> DecodedMesh {
     mesh.normals = vec![ScnVector3 { x: 0.0, y: 1.0, z: 0.0 }; mesh.positions.len()];
     mesh
-}
-
-// ----- Light of the surroundings -----
-
-/// The middle color of a picture, by its address, while that picture lives.
-type MiddleColors = HashMap<usize, (Weak<Bitmap>, [f32; 3])>;
-
-/// How bright and of what color the surroundings of a scene are, all taken together.
-pub(super) fn surrounding_light(property: Id) -> Option<[f32; 3]> {
-    if property == 0 || property_contents(property) == 0 {
-        return None;
-    }
-    let intensity = intensity_of(property);
-    let Some((_, pictures)) = pictures_of(property) else {
-        let (color, picture) = resolve_property_contents(property, [0.0; 4]);
-        let shown = picture.map_or([1.0; 3], |picture| middle_color(&picture.bitmap));
-        return Some([0, 1, 2].map(|part| color[part] * shown[part]));
-    };
-    let share = intensity / pictures.len() as f32;
-    let colors = pictures.iter().map(middle_color);
-    Some(colors.fold([0.0; 3], |sum, color| {
-        [0, 1, 2].map(|part| sum[part] + color[part] * share)
-    }))
-}
-
-pub(super) fn middle_color(picture: &Arc<Bitmap>) -> [f32; 3] {
-    /// Places looked at along each side.
-    const PLACES: usize = 16;
-    static KNOWN: Mutex<Option<MiddleColors>> = Mutex::new(None);
-    let address = Arc::as_ptr(picture) as usize;
-    let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let known = known.get_or_insert_with(HashMap::new);
-    if let Some((source, color)) = known.get(&address) {
-        if source.strong_count() > 0 {
-            return *color;
-        }
-    }
-    let texture = SampledTexture::new(picture.clone());
-    let mut sum = [0.0; 3];
-    for place in 0..PLACES * PLACES {
-        let [across, down] = [place % PLACES, place / PLACES].map(|at| (at as f32 + 0.5) / PLACES as f32);
-        let found = texture.sample(across, down);
-        sum = [0, 1, 2].map(|part| sum[part] + found[part] * found[3]);
-    }
-    let color = sum.map(|part| part / (PLACES * PLACES) as f32);
-    known.retain(|_, (source, _)| source.strong_count() > 0);
-    known.insert(address, (Arc::downgrade(picture), color));
-    color
 }
 
 // ----- A sky from numbers -----

@@ -78,6 +78,7 @@ pub(super) fn register() {
     methods(
         tilted,
         &[
+            ("init", tilted_init as usize),
             ("xRotation", rotation_x as usize),
             ("setXRotation:", set_rotation_x as usize),
             ("yRotation", rotation_y as usize),
@@ -138,14 +139,26 @@ fn vector(numbers: [f32; 4]) -> Vector {
 
 // ----- Tilted nodes -----
 
+extern "C" fn tilted_init(this: Id, _: Sel) -> Id {
+    with_node_mut(this, |state| state.tilt = Some([0.0; 2]));
+    this
+}
+
 /// The angles around the three axes; a node turns around x first and around z last.
 fn read_angles(node: Id) -> [f64; 3] {
-    read_node(node, |state| [state.tilt[0], state.tilt[1], state.z_rotation], [0.0; 3])
+    read_node(
+        node,
+        |state| {
+            let [x, y] = state.tilt.unwrap_or_default();
+            [x, y, state.z_rotation]
+        },
+        [0.0; 3],
+    )
 }
 
 fn write_angles(node: Id, [x, y, z]: [f64; 3]) {
     with_node_mut(node, |state| {
-        state.tilt = [x, y];
+        state.tilt = Some([x, y]);
         state.z_rotation = z;
     });
 }
@@ -155,7 +168,7 @@ extern "C" fn rotation_x(this: Id, _: Sel) -> f64 {
 }
 
 extern "C" fn set_rotation_x(this: Id, _: Sel, angle: f64) {
-    with_node_mut(this, |state| state.tilt[0] = angle);
+    with_node_mut(this, |state| state.tilt.get_or_insert_default()[0] = angle);
 }
 
 extern "C" fn rotation_y(this: Id, _: Sel) -> f64 {
@@ -163,7 +176,7 @@ extern "C" fn rotation_y(this: Id, _: Sel) -> f64 {
 }
 
 extern "C" fn set_rotation_y(this: Id, _: Sel, angle: f64) {
-    with_node_mut(this, |state| state.tilt[1] = angle);
+    with_node_mut(this, |state| state.tilt.get_or_insert_default()[1] = angle);
 }
 
 extern "C" fn angles(this: Id, _: Sel) -> Vector {

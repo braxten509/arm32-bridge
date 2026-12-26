@@ -145,8 +145,6 @@ fn make_system(coder: Id) -> Id {
         .into_iter()
         .filter_map(|(name, controller)| {
             let controller = controller.make();
-            // The file says "Color" where the kit says "color".
-            let name = format!("{}{}", name.get(..1)?.to_lowercase(), &name[1..]);
             (controller != 0).then(|| (counted::autorelease(string::make(&name)), controller))
         })
         .collect();

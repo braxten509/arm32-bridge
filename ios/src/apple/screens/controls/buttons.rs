@@ -15,11 +15,13 @@ use super::control::{
     self, control_set_enabled, control_state, set_horizontal_alignment, set_vertical_alignment, state_get, state_set,
     state_set_kept,
 };
-use super::helpers::{class_is, copied, get_flag, get_id, insets_property, new_view, send_point, view_class};
-use crate::apple::graphics::drawing::glow_image;
+use super::helpers::{
+    class_is, copied, frame_of, get_flag, get_id, insets_property, new_view, send_point, set_frame, view_class,
+};
+use crate::apple::graphics::drawing::{glow_image, symbol_picture, SIDE_PER_POINT};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
-use crate::apple::screens::views::view_state;
+use crate::apple::screens::views::{built_for_ios6, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{define_property, property_set};
@@ -28,6 +30,16 @@ use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 /// Tag of a button's pressed glow view (`'prsd'`, matching UIKit).
 pub(super) const GLOW_TAG: usize = 0x7072_7364;
 const GLOW_FADE_SECONDS: f64 = 0.25;
+
+// `UIButtonType`: the round buttons that come with a picture.
+const MORE_ABOUT: isize = 2;
+const ABOUT_LIGHT: isize = 3;
+const ABOUT_DARK: isize = 4;
+const ADD_ONE: isize = 5;
+const CLOSE: isize = 7;
+/// How large their pictures are, and their lines beside those of other drawings.
+const READY_MADE_SIDE: f64 = 22.0;
+const READY_MADE_LINES: f64 = 0.7;
 
 /// Generates Objective-C getter, setter, and current-state accessors for per-state button content.
 macro_rules! per_state {
@@ -271,7 +283,40 @@ extern "C" fn button_current_title(this: Id, _: Sel) -> Id {
 extern "C" fn button_with_type(class: Class, _: Sel, kind: isize) -> Id {
     let button = new_view(class, Rect::default());
     property_set(button, "buttonType", kind as u64);
+    show_ready_made(button, kind);
     button
+}
+
+/// Gives the round "i", "+" and "x" buttons their picture, colors and size, unless they show something already.
+pub(crate) fn show_ready_made(button: Id, kind: isize) {
+    let drawing = match kind {
+        MORE_ABOUT..=ABOUT_DARK => "info.circle",
+        ADD_ONE => "plus.circle",
+        CLOSE => "xmark.circle.fill",
+        _ => return,
+    };
+    if state_get(button, "image", 0) != 0 {
+        return;
+    }
+    let picture = symbol_picture(drawing, READY_MADE_SIDE / SIDE_PER_POINT, READY_MADE_LINES);
+    state_set_kept(button, "image", 0, picture);
+    // Before iOS 7 the letter had one of two colors of its own.
+    let color = match kind {
+        ABOUT_LIGHT if built_for_ios6() => "whiteColor",
+        ABOUT_DARK if built_for_ios6() => "darkGrayColor",
+        CLOSE => "grayColor",
+        _ => "",
+    };
+    if !color.is_empty() {
+        let color = runtime::send(runtime::class_named("UIColor"), color, &[]);
+        runtime::send(button, "setTintColor:", &[color]);
+    }
+    let frame = frame_of(button);
+    if frame.size.width == 0.0 && frame.size.height == 0.0 {
+        let side = READY_MADE_SIDE;
+        set_frame(button, Rect::new(frame.origin.x, frame.origin.y, side, side));
+    }
+    content_changed(button, 0);
 }
 
 extern "C" fn button_shows_touch(this: Id, _: Sel) -> bool {

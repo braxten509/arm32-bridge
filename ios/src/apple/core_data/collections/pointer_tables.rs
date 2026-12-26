@@ -12,7 +12,7 @@ use super::array::array_from;
 use super::dictionary::dictionary_from;
 use super::enumerator::enumerator;
 use super::pointer_entries::{
-    goes_by_pointer, mark_of, same_by_options, Entry, HeldItem, OPTION_STRONG_MEMORY, OPTION_WEAK_MEMORY,
+    goes_by_pointer, mark_of, same_by_options, takes_nothing, Entry, HeldItem, OPTION_STRONG_MEMORY, OPTION_WEAK_MEMORY,
 };
 use super::{COLLECTION_INSTANCE_SIZE, PAYLOAD_OFFSET};
 use crate::apple::services::extras;
@@ -192,6 +192,9 @@ fn free_boxed<T>(this: Id) {
 /// Where a key is in a map table. Mostly it is the very same object, which is found without asking any.
 fn map_place(this: Id, key: Id) -> Option<usize> {
     let state = map_state(this);
+    if key == 0 && !takes_nothing(state.key_options) {
+        return None;
+    }
     let place = state.pairs.iter().position(|(stored_key, _)| *stored_key.slot == key);
     if let Some(place) = place {
         let (stored_key, value) = &state.pairs[place];
@@ -211,9 +214,16 @@ fn map_place(this: Id, key: Id) -> Option<usize> {
     // Looked at anew each time, as asking an object may run a game's code, which may change the table.
     while let Some((stored_key, value)) = map_state(this).pairs.get(place) {
         if stored_key.mark == mark && value.is_alive() {
-            let held = stored_key.load();
-            if held.is_some_and(|held| same_by_options(options, held.value, key)) {
-                return Some(place);
+            let (held, slot) = (stored_key.load(), stored_key.place());
+            let same = held.is_some_and(|held| same_by_options(options, held.value, key));
+            let now = map_state(this)
+                .pairs
+                .iter()
+                .position(|(stored, _)| stored.place() == slot);
+            match now {
+                Some(now) if same => return Some(now),
+                Some(now) => place = now,
+                None => continue,
             }
         }
         place += 1;
@@ -236,9 +246,13 @@ fn hash_place(this: Id, item: Id) -> Option<usize> {
     let mut place = 0;
     while let Some(entry) = hash_state(this).items.get(place) {
         if entry.mark == mark {
-            let held = entry.load();
-            if held.is_some_and(|held| same_by_options(options, held.value, item)) {
-                return Some(place);
+            let (held, slot) = (entry.load(), entry.place());
+            let same = held.is_some_and(|held| same_by_options(options, held.value, item));
+            let now = hash_state(this).items.iter().position(|entry| entry.place() == slot);
+            match now {
+                Some(now) if same => return Some(now),
+                Some(now) => place = now,
+                None => continue,
             }
         }
         place += 1;
@@ -280,8 +294,8 @@ extern "C" fn hash_contains(this: Id, _: Sel, item: Id) -> bool {
 }
 
 extern "C" fn hash_add(this: Id, _: Sel, item: Id) {
-    if item != 0 && hash_place(this, item).is_none() {
-        let options = hash_state(this).options;
+    let options = hash_state(this).options;
+    if (item != 0 || takes_nothing(options)) && hash_place(this, item).is_none() {
         let entry = Entry::key(options, item);
         let items = &mut hash_state(this).items;
         // Those whose object has gone are cleared away each time the list would have to grow.
@@ -304,7 +318,9 @@ extern "C" fn hash_remove(this: Id, _: Sel, item: Id) {
 }
 
 extern "C" fn hash_remove_all(this: Id, _: Sel) {
-    hash_state(this).items.clear();
+    // Let go only once the table is empty, as their end may run a game's code.
+    let removed = std::mem::take(&mut hash_state(this).items);
+    drop(removed);
 }
 
 extern "C" fn hash_enumerator(this: Id, _: Sel) -> Id {
@@ -447,26 +463,23 @@ extern "C" fn map_count(this: Id, _: Sel) -> usize {
 }
 
 extern "C" fn map_object_for_key(this: Id, _: Sel, key: Id) -> Id {
-    if key == 0 {
-        return 0;
-    }
     let place = map_place(this, key);
     let held = place.and_then(|place| map_state(this).pairs.get(place)?.1.load());
     held.map_or(0, HeldItem::into_return)
 }
 
 extern "C" fn map_set_object(this: Id, _: Sel, value: Id, key: Id) {
-    if key == 0 {
-        return;
-    }
-    if value == 0 {
-        map_remove_key(this, 0, key);
-        return;
-    }
     let (key_options, value_options) = {
         let state = map_state(this);
         (state.key_options, state.value_options)
     };
+    if key == 0 && !takes_nothing(key_options) {
+        return;
+    }
+    if value == 0 && !takes_nothing(value_options) {
+        map_remove_key(this, 0, key);
+        return;
+    }
     let place = map_place(this, key);
     let replacement = Entry::new(value_options, value);
     if let Some(pair) = place.and_then(|place| map_state(this).pairs.get_mut(place)) {
@@ -483,9 +496,6 @@ extern "C" fn map_set_object(this: Id, _: Sel, value: Id, key: Id) {
 }
 
 extern "C" fn map_remove_key(this: Id, _: Sel, key: Id) {
-    if key == 0 {
-        return;
-    }
     if let Some(place) = map_place(this, key) {
         let removed = map_state(this).pairs.remove(place);
         drop(removed);
@@ -493,7 +503,8 @@ extern "C" fn map_remove_key(this: Id, _: Sel, key: Id) {
 }
 
 extern "C" fn map_remove_all(this: Id, _: Sel) {
-    map_state(this).pairs.clear();
+    let removed = std::mem::take(&mut map_state(this).pairs);
+    drop(removed);
 }
 
 extern "C" fn map_key_enumerator(this: Id, _: Sel) -> Id {
@@ -543,6 +554,19 @@ extern "C" fn map_fast_enum(
         .map(|(key, _)| key.into_return())
         .collect();
     fast_enumerate_slice(&keys, state, buffer, length)
+}
+
+/// A map table's keys and values, as the C functions walk through them.
+pub fn map_pairs(this: Id) -> Vec<(Id, Id)> {
+    let alive = compact_map(this).into_iter();
+    alive
+        .map(|(key, value)| (key.into_return(), value.into_return()))
+        .collect()
+}
+
+/// A hash table's items, for the same.
+pub fn hash_items(this: Id) -> Vec<Id> {
+    compact_hash(this).into_iter().map(HeldItem::into_return).collect()
 }
 
 /// Hands the next part of `list` to a `for ... in` loop (`countByEnumeratingWithState:...`).

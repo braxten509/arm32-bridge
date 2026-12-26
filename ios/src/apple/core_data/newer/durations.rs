@@ -309,10 +309,24 @@ extern "C" fn from_dates(this: Id, _: Sel, from: Id, to: Id) -> Id {
     text(ask(to, selector, from), &manner_of(this))
 }
 
-fn seconds_in(components: Id) -> f64 {
+/// What a game set of one part of the components.
+fn part_in(components: Id, part: &str) -> Option<f64> {
+    let number = runtime::send(components, part, &[]) as isize;
     // `NSDateComponentUndefined`, of either kind of game.
-    let known = |number: isize| (number != isize::MAX && number != i32::MAX as isize).then_some(number as f64);
-    let ask = |part: &str| known(runtime::send(components, part, &[]) as isize);
+    (number != isize::MAX && number != i32::MAX as isize).then_some(number as f64)
+}
+
+/// A clock made of components ends with the smallest unit they have: two hours and five minutes are "2:05".
+fn only_given(mut manner: Manner, components: Id) -> Manner {
+    let last = (CLOCK..UNITS.len()).rfind(|&place| part_in(components, UNITS[place].part).is_some());
+    if let Some(last) = last.filter(|_| manner.style == POSITIONAL && manner.allowed == 0) {
+        manner.allowed = UNITS[CLOCK..=last].iter().map(|unit| unit.bit).sum();
+    }
+    manner
+}
+
+fn seconds_in(components: Id) -> f64 {
+    let ask = |part: &str| part_in(components, part);
     let told = |unit: &Unit| {
         let other = || (unit.part == "weekOfMonth").then(|| ask("weekOfYear")).flatten();
         ask(unit.part).or_else(other).unwrap_or(0.0) * unit.seconds as f64
@@ -324,7 +338,7 @@ extern "C" fn from_components(this: Id, _: Sel, components: Id) -> Id {
     if components == 0 || !runtime::responds(components, "weekOfMonth") {
         return 0;
     }
-    text(seconds_in(components), &manner_of(this))
+    text(seconds_in(components), &only_given(manner_of(this), components))
 }
 
 extern "C" fn in_style(_class: Class, _: Sel, components: Id, style: isize) -> Id {
@@ -340,5 +354,5 @@ extern "C" fn in_style(_class: Class, _: Sel, components: Id, style: isize) -> I
         before: "",
         after: "",
     };
-    text(seconds_in(components), &manner)
+    text(seconds_in(components), &only_given(manner, components))
 }

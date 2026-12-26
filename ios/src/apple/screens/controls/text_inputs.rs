@@ -10,19 +10,21 @@
 //! `register_text_view`, shared keyboard method table, and text input property handlers.
 
 use super::auto_layout::own_size_changed;
+use super::field_looks;
 use super::fonts::{font, SYSTEM_FONT};
 use super::helpers::{get_id, super_init_frame, view_class, Insets};
 use super::labels;
 use crate::apple::core_data::{attributed, string};
 use crate::apple::graphics::geometry::Rect;
+use crate::apple::screens::views::{built_for_ios6, view_state};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple::shared::stubs;
-use crate::apple_objects::runtime::{Class, Id, Sel};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
-const DEFAULT_TEXT_FIELD_FONT_SIZE: f64 = 12.0;
-const FIELD_HORIZONTAL_PADDING: f64 = 6.0;
-const CLEAR_BUTTON_SIZE: f64 = 19.0;
+const DEFAULT_TEXT_FIELD_FONT_SIZE: f64 = 17.0;
+/// Before iOS 7 a field's letters were smaller.
+const OLD_TEXT_FIELD_FONT_SIZE: f64 = 12.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -73,12 +75,13 @@ pub(super) fn register_text_field() {
             ("disabledBackground", text_disabled_background as usize),
             ("setDisabledBackground:", text_set_disabled_background as usize),
             ("borderRectForBounds:", rect_identity as usize),
-            ("textRectForBounds:", rect_inset_for_text as usize),
-            ("placeholderRectForBounds:", rect_inset_for_text as usize),
-            ("editingRectForBounds:", rect_inset_for_text as usize),
-            ("clearButtonRectForBounds:", rect_clear_button as usize),
-            ("leftViewRectForBounds:", rect_left_view as usize),
-            ("rightViewRectForBounds:", rect_right_view as usize),
+            ("layoutSubviews", field_looks::lay_side_views as usize),
+            ("textRectForBounds:", field_looks::words_rect as usize),
+            ("placeholderRectForBounds:", field_looks::words_rect as usize),
+            ("editingRectForBounds:", field_looks::words_rect as usize),
+            ("clearButtonRectForBounds:", field_looks::clear_rect as usize),
+            ("leftViewRectForBounds:", field_looks::left_rect as usize),
+            ("rightViewRectForBounds:", field_looks::right_rect as usize),
             ("drawTextInRect:", ignore_rect as usize),
             ("drawPlaceholderInRect:", ignore_rect as usize),
         ],
@@ -225,12 +228,12 @@ define_property!(
     copy,
     0
 );
-define_property!(text_left_view, text_set_left_view, "leftView", id, 0);
-define_property!(text_right_view, text_set_right_view, "rightView", id, 0);
-define_property!(text_left_view_mode, text_set_left_view_mode, "leftViewMode", isize, 0);
+define_property!(text_left_view, text_store_left_view, "leftView", id, 0);
+define_property!(text_right_view, text_store_right_view, "rightView", id, 0);
+define_property!(text_left_view_mode, text_store_left_view_mode, "leftViewMode", isize, 0);
 define_property!(
     text_right_view_mode,
-    text_set_right_view_mode,
+    text_store_right_view_mode,
     "rightViewMode",
     isize,
     0
@@ -300,50 +303,38 @@ extern "C" fn rect_identity(_this: Id, _: Sel, bounds: Rect) -> Rect {
     bounds
 }
 
-extern "C" fn rect_inset_for_text(_this: Id, _: Sel, bounds: Rect) -> Rect {
-    Rect::new(
-        bounds.origin.x + FIELD_HORIZONTAL_PADDING,
-        bounds.origin.y,
-        (bounds.size.width - FIELD_HORIZONTAL_PADDING * 2.0).max(0.0),
-        bounds.size.height,
-    )
+/// Changes one of the things the side views follow.
+fn sides_changed(field: Id) {
+    runtime::send(field, "setNeedsLayout", &[]);
 }
 
-extern "C" fn rect_clear_button(_this: Id, _: Sel, bounds: Rect) -> Rect {
-    Rect::new(
-        (bounds.origin.x + bounds.size.width - CLEAR_BUTTON_SIZE - FIELD_HORIZONTAL_PADDING).max(bounds.origin.x),
-        bounds.origin.y + (bounds.size.height - CLEAR_BUTTON_SIZE).max(0.0) * 0.5,
-        CLEAR_BUTTON_SIZE,
-        CLEAR_BUTTON_SIZE,
-    )
+extern "C" fn text_set_left_view(this: Id, selector: Sel, view: Id) {
+    take_out(this, get_id(this, "leftView"), view);
+    text_store_left_view(this, selector, view);
+    sides_changed(this);
 }
 
-extern "C" fn rect_left_view(this: Id, _: Sel, bounds: Rect) -> Rect {
-    let view = get_id(this, "leftView");
-    if view == 0 {
-        return Rect::default();
+extern "C" fn text_set_right_view(this: Id, selector: Sel, view: Id) {
+    take_out(this, get_id(this, "rightView"), view);
+    text_store_right_view(this, selector, view);
+    sides_changed(this);
+}
+
+/// Takes a field's side view away before `next` comes in its place.
+fn take_out(field: Id, old: Id, next: Id) {
+    if old != 0 && old != next && view_state(old).superview == field {
+        runtime::send(old, "removeFromSuperview", &[]);
     }
-    let size = crate::apple::screens::views::view_state(view).frame.size;
-    Rect::new(
-        bounds.origin.x,
-        bounds.origin.y + (bounds.size.height - size.height).max(0.0) * 0.5,
-        size.width,
-        size.height,
-    )
 }
 
-extern "C" fn rect_right_view(this: Id, _: Sel, bounds: Rect) -> Rect {
-    let view = get_id(this, "rightView");
-    if view == 0 {
-        return Rect::default();
-    }
-    let size = crate::apple::screens::views::view_state(view).frame.size;
-    Rect::new(
-        (bounds.origin.x + bounds.size.width - size.width).max(bounds.origin.x),
-        bounds.origin.y + (bounds.size.height - size.height).max(0.0) * 0.5,
-        size.width,
-        size.height,
-    )
+extern "C" fn text_set_left_view_mode(this: Id, selector: Sel, mode: isize) {
+    text_store_left_view_mode(this, selector, mode);
+    sides_changed(this);
+}
+
+extern "C" fn text_set_right_view_mode(this: Id, selector: Sel, mode: isize) {
+    text_store_right_view_mode(this, selector, mode);
+    sides_changed(this);
 }
 
 extern "C" fn ignore_rect(_this: Id, _: Sel, _rect: Rect) {}
@@ -357,6 +348,7 @@ extern "C" fn text_or_empty(this: Id, _: Sel) -> Id {
 
 extern "C" fn text_field_font(this: Id, _: Sel) -> Id {
     match get_id(this, "font") {
+        0 if built_for_ios6() => font(SYSTEM_FONT, OLD_TEXT_FIELD_FONT_SIZE),
         0 => font(SYSTEM_FONT, DEFAULT_TEXT_FIELD_FONT_SIZE),
         field_font => field_font,
     }

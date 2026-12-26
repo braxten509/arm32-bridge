@@ -16,12 +16,9 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::color_space::{color_rgba, make_color, space_components, space_object, space_of, to_rgba};
-use super::constants::{
-    KEY_COLOR_SPACE_ADOBE_RGB, KEY_COLOR_SPACE_DISPLAY_RGB, KEY_COLOR_SPACE_GENERIC_CMYK, KEY_COLOR_SPACE_GENERIC_GRAY,
-    KEY_COLOR_SPACE_GENERIC_GRAY_GAMMA22, KEY_COLOR_SPACE_GENERIC_RGB, KEY_COLOR_SPACE_GENERIC_RGB_LINEAR,
-    KEY_COLOR_SPACE_SRGB,
-};
+use super::constants::KEY_COLOR_SPACE_GENERIC_CMYK;
 use super::image_objects::{classes, wrap};
+use super::named_colors::named_space;
 use super::pixel_format::Space;
 use crate::apple::core_data::string;
 use crate::apple::shared::{counted, type_ids};
@@ -209,6 +206,11 @@ pub(super) fn record_color_space(color: Id, space: Id) {
                 ref_count: 1,
             },
         );
+}
+
+/// Whether a color was made in a gray space, where it has one number besides the alpha.
+pub(super) fn is_gray_color(color: Id) -> bool {
+    color_meta(color).is_some_and(|meta| meta.pattern == 0 && space_of(meta.space) == Space::Gray)
 }
 
 /// Decrements a `CGColor`'s metadata refcount and releases any retained `CGPattern` at zero.
@@ -517,14 +519,8 @@ extern "C" fn space_create_with_name(name: Id) -> Id {
         return 0;
     }
     match string::get(name).as_str() {
-        KEY_COLOR_SPACE_SRGB
-        | KEY_COLOR_SPACE_GENERIC_RGB
-        | KEY_COLOR_SPACE_GENERIC_RGB_LINEAR
-        | KEY_COLOR_SPACE_ADOBE_RGB
-        | KEY_COLOR_SPACE_DISPLAY_RGB => space_object(Space::Rgb),
-        KEY_COLOR_SPACE_GENERIC_GRAY | KEY_COLOR_SPACE_GENERIC_GRAY_GAMMA22 => space_object(Space::Gray),
         KEY_COLOR_SPACE_GENERIC_CMYK => space_create_device_cmyk(),
-        _ => 0,
+        name => named_space(name),
     }
 }
 

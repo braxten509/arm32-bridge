@@ -259,7 +259,7 @@ const STRING_CONSTANTS: &[(&str, &str)] = &[
     ("kCFNetworkProxiesSOCKSProxy", "SOCKSProxy"),
     (
         "kCFProxyAutoConfigurationHTTPResponseKey",
-        "kCFProxyAutoConfigurationHTTPResponseKey",
+        "kCFProxyAutoConfigurationHTTPResponse",
     ),
     (
         "kCFProxyAutoConfigurationJavaScriptKey",

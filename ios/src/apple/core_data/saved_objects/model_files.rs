@@ -184,13 +184,12 @@ impl Archive<'_> {
         }
         let entry = self.follow(value);
         let next = |key: &str| self.object(entry.get(key), depth + 1);
-        let each = |key: &str| -> Vec<Id> {
+        // What isn't known is 0 here, so that keys and values stay side by side.
+        let all = |key: &str| -> Vec<Id> {
             let members = self.members(entry, key).iter();
-            members
-                .map(|member| self.object(Some(member), depth + 1))
-                .filter(|&member| member != 0)
-                .collect()
+            members.map(|member| self.object(Some(member), depth + 1)).collect()
         };
+        let each = |key: &str| -> Vec<Id> { all(key).into_iter().filter(|&member| member != 0).collect() };
         match entry {
             Value::String(text) if text == "$null" => return 0,
             Value::String(text) => return text_object(text),
@@ -203,8 +202,9 @@ impl Archive<'_> {
         }
         match self.class_of(entry) {
             "NSDictionary" | "NSMutableDictionary" => {
-                let pairs: Vec<(Id, Id)> = each("NS.keys").into_iter().zip(each("NS.objects")).collect();
-                counted::autorelease(collections::dictionary_from(&pairs))
+                let pairs = all("NS.keys").into_iter().zip(all("NS.objects"));
+                let pairs: Vec<(Id, Id)> = pairs.filter(|&(key, value)| key != 0 && value != 0).collect();
+                counted::autorelease(collections::dictionary_of_first(&pairs))
             }
             "NSArray" | "NSMutableArray" => list(&each("NS.objects")),
             "NSSet" | "NSMutableSet" => runtime::send(

@@ -485,7 +485,8 @@ extern "C" fn web_session_dealloc(this: Id, _: Sel) {
     cleanup_web_session(this);
     let selector = runtime::sel("dealloc");
     let parent = runtime::class_named("NSObject");
-    if let Some(implementation) = runtime::lock().lookup(parent, selector) {
+    let found = runtime::lock().lookup(parent, selector);
+    if let Some(implementation) = found {
         let super_dealloc: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(implementation) };
         super_dealloc(this, selector);
     }

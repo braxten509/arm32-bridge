@@ -46,9 +46,18 @@ fn queue_of(context: Id) -> usize {
 fn as_context(context: Id, work: Work) -> Work {
     Box::new(move || {
         WORKING.with(|list| list.borrow_mut().push(context));
+        let _working = Working;
         work();
-        WORKING.with(|list| list.borrow_mut().pop());
     })
+}
+
+/// Work that is under way; it ends when this goes, also when an exception ends it.
+struct Working;
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        WORKING.with(|list| list.borrow_mut().pop());
+    }
 }
 
 /// Does `work` for a context as soon as its queue gets to it.

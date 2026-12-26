@@ -1,4 +1,4 @@
-//! Reading a whole database file into rows, and writing changed rows back.
+//! Reading a whole database file into rows; `super::database_writing` writes changed ones back.
 //!
 //! Used by `super::stores`. Uses `super::{shapes, sqlite_file, state, tables}` and `core_data::plist`.
 //!
@@ -6,26 +6,24 @@
 //! the file itself says about its tables, so one made by an iPhone, or by an earlier version of the model, is
 //! read just the same: what an entity or field was called before is looked for too.
 //!
-//! Main parts, in order: `Loaded`, `load`, the file's own description (`Old`), links between rows, `matches`,
-//! `Write`, `write`, `write_all`, `RowWriter` and `write_metadata`.
+//! Main parts, in order: `Loaded`, `load`, the file's own description (`Old`), links between rows, and `fit`.
 
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::cells::to_plain;
 use super::shapes::{Field, Kind, Model, Sort};
-use super::sqlite_file::{Database, Statement, Trouble};
-use super::state::{Cell, Key, Place, Row};
+use super::sqlite_file::{Database, Trouble};
+use super::state::{Cell, Kept, Key, Place, Row};
 use super::tables::{
-    entity_column_in, has_column, inverse_of, join_of, kept_by_children, order_column, table_of, Names,
+    entity_column_in, has_column, inverse_of, is_ordered_there, join_named, join_of, order_column, table_of, Join,
+    Names,
 };
 use crate::apple::core_data::plist;
 
 /// Big data either lies in the row, after this byte, or in a file whose name follows the other one.
-const HERE: u8 = 1;
+pub(super) const HERE: u8 = 1;
 const IN_FILE: u8 = 2;
-/// The gap between the numbers that say an order, as things may be put between.
-const ORDER_STEP: i64 = 1024;
 
 /// A file's rows. Links are places in `rows`, from 1 (0 is nothing).
 #[derive(Default)]
@@ -95,6 +93,25 @@ impl Old {
     fn table(&self, model: &Model, place: usize) -> &str {
         self.entity(model, place).map_or("", |(_, table)| table)
     }
+
+    /// The same for an entity that may have come in above others only in a later version of the model.
+    fn table_of_kin(&self, model: &Model, place: usize) -> &str {
+        let tables = model.shapes[place].kin.iter().map(|&kin| self.table(model, kin));
+        tables.into_iter().find(|table| !table.is_empty()).unwrap_or("")
+    }
+}
+
+/// What a field has in rows that were saved before there was such a field.
+fn usual_value(field: &Field) -> Cell {
+    match &field.sort {
+        Sort::Attribute {
+            kind,
+            transformer,
+            default,
+            ..
+        } if *default != 0 => to_plain(&Kept::cell(*default), *kind, transformer),
+        _ => Cell::Nothing,
+    }
 }
 
 /// The column of the file that holds a field now, or held it under an earlier name.
@@ -117,20 +134,18 @@ fn unwrapped(cell: Cell, folder: &str) -> Cell {
             let name = String::from_utf8_lossy(rest);
             let name = name.trim_end_matches('\0');
             let safe = !name.is_empty() && name.chars().all(|part| part.is_ascii_alphanumeric() || part == '-');
-            match std::fs::read(format!("{folder}/{name}")) {
-                Ok(bytes) if safe => Cell::Bytes(bytes.into()),
-                _ => Cell::Nothing,
-            }
+            let bytes = safe.then(|| std::fs::read(format!("{folder}/{name}")).ok()).flatten();
+            bytes.map_or(Cell::Nothing, |bytes| Cell::Bytes(bytes.into()))
         }
         _ => cell,
     }
 }
 
-/// The hidden folder beside a store for data that lies apart.
-fn data_folder(path: &str) -> String {
+/// The hidden folder beside a store for what lies apart.
+pub(super) fn folder_beside(path: &str) -> String {
     let (folder, file) = path.rsplit_once('/').unwrap_or((".", path));
     let name = file.rsplit_once('.').map_or(file, |(name, _)| name);
-    format!("{folder}/.{name}_SUPPORT/_EXTERNAL_DATA")
+    format!("{folder}/.{name}_SUPPORT")
 }
 
 /// Reads everything.
@@ -143,7 +158,7 @@ pub(super) fn load(database: &Database, model: &Model, path: &str) -> Result<Loa
     let mut found: HashMap<(String, i64), Key> = HashMap::new();
     // Links to one object, as numbers until all rows are there: row, field, table, number, place in the order.
     let mut links: Vec<(Key, usize, String, i64, i64)> = Vec::new();
-    let folder = data_folder(path);
+    let folder = format!("{}/_EXTERNAL_DATA", folder_beside(path));
     for (place, shape) in model.shapes.iter().enumerate() {
         let Some((number, table)) = old.entity(model, place) else {
             continue;
@@ -164,6 +179,7 @@ pub(super) fn load(database: &Database, model: &Model, path: &str) -> Result<Loa
                     continue;
                 }
                 let Some(cell) = column_in(&columns, &names, field).and_then(|column| row.get(column)) else {
+                    cells[index] = usual_value(field);
                     continue;
                 };
                 match &field.sort {
@@ -175,8 +191,11 @@ pub(super) fn load(database: &Database, model: &Model, path: &str) -> Result<Loa
                         };
                     }
                     Sort::Link(link) if *cell != Cell::Nothing => {
-                        let order = at(&order_column(field)).and_then(|column| row.get(column));
-                        let target = old.table(model, link.to).to_string();
+                        let order = [&field.name, &field.before]
+                            .into_iter()
+                            .find_map(|name| at(&order_column(name)));
+                        let order = order.and_then(|column| row.get(column));
+                        let target = old.table_of_kin(model, link.to).to_string();
                         links.push((key, index, target, whole(Some(cell)), whole(order)));
                     }
                     _ => {}
@@ -227,7 +246,45 @@ fn connect(
     }
 }
 
-/// Reads the tables of relationships that are to many on both sides.
+/// The joining table a file has for a relationship, which may have had another name on either side.
+fn join_in(
+    database: &Database,
+    model: &Model,
+    field: &Field,
+    number: &dyn Fn(usize) -> i64,
+) -> Result<Option<Join>, Trouble> {
+    let inverse = field.link().and_then(|link| inverse_of(model, link));
+    for mine in [&field.name, &field.before] {
+        for theirs in [inverse.map(|field| &*field.name), inverse.map(|field| &*field.before)] {
+            let join = join_named(model, field, number, (mine, theirs));
+            if let Some(join) = join {
+                if database.columns(&join.table)?.contains(&join.theirs) {
+                    return Ok(Some(join));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Asks a joining table for the numbers of this side's objects and of those they are linked to, in order.
+fn question_for(columns: &[String], join: &Join) -> Option<String> {
+    let has = |name: &String| columns.contains(name);
+    // Without a fitting name it is the only other one.
+    let is_other = |name: &&String| **name != join.theirs && !name.starts_with("Z_FOK");
+    let mine = if has(&join.mine) {
+        &join.mine
+    } else {
+        columns.iter().find(is_other)?
+    };
+    let order = if has(&join.order) { &join.order } else { &join.theirs };
+    Some(format!(
+        "SELECT {mine}, {} FROM {} ORDER BY {mine}, {order}",
+        join.theirs, join.table
+    ))
+}
+
+/// Reads relationships to many whose other side doesn't say whose it is.
 fn read_joins(
     database: &Database,
     loaded: &mut Loaded,
@@ -242,32 +299,31 @@ fn read_joins(
             .iter()
             .filter(|field| field.owner == place && field.saved())
         {
-            let (Some(join), Some(link)) = (join_of(model, field, &number), field.link()) else {
+            let Some(link) = field.link().filter(|link| link.many) else {
                 continue;
             };
-            let columns = database.columns(&join.table)?;
-            let has = |name: &String| columns.contains(name);
-            if !has(&join.theirs) {
-                continue;
-            }
-            // Without a fitting name it is the only other one.
-            let mine = if has(&join.mine) {
-                &join.mine
-            } else {
-                match columns
-                    .iter()
-                    .find(|name| **name != join.theirs && !name.starts_with("Z_FOK"))
-                {
-                    Some(other) => other,
-                    None => continue,
+            let (my_table, their_table) = (old.table(model, place), old.table_of_kin(model, link.to));
+            let question = match join_in(database, model, field, &number)? {
+                Some(join) => question_for(&database.columns(&join.table)?, &join),
+                // On an iPhone the objects of a relationship without a way back each say whose they are.
+                None if link.inverse.is_none() && !their_table.is_empty() => {
+                    let columns = database.columns(their_table)?;
+                    let named = |name: &str| format!("{}{}", number(field.owner), name.to_uppercase());
+                    let names = [&field.name, &field.before].map(|name| named(name));
+                    let Some(name) = names.iter().find(|name| columns.contains(&format!("Z{name}"))) else {
+                        continue;
+                    };
+                    let order = order_column(name);
+                    let order = if columns.contains(&order) { &order } else { "Z_PK" };
+                    let question =
+                        format!("SELECT Z{name}, Z_PK FROM {their_table} WHERE Z{name} > 0 ORDER BY Z{name}, {order}");
+                    Some(question)
                 }
+                None => None,
             };
-            let order = if has(&join.order) { &join.order } else { &join.theirs };
-            let question = format!(
-                "SELECT {mine}, {} FROM {} ORDER BY {mine}, {order}",
-                join.theirs, join.table
-            );
-            let (my_table, their_table) = (old.table(model, place), old.table(model, link.to));
+            let Some(question) = question else {
+                continue;
+            };
             let mut lists: HashMap<Key, Vec<Key>> = HashMap::new();
             for row in database.rows(&question)? {
                 let me = found.get(&(my_table.to_string(), whole(row.first())));
@@ -324,19 +380,33 @@ pub(super) fn metadata(database: &Database) -> Result<Loaded, Trouble> {
     Ok(loaded)
 }
 
-/// Whether the file's tables are just those the model needs.
-pub(super) fn matches(database: &Database, model: &Model) -> Result<bool, Trouble> {
+/// How a file goes with a model.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Fit {
+    Just,
+    /// It holds the same entities and values, but lays them out in another way, as an iPhone may.
+    OtherLayout,
+    /// It was made for another version of the model.
+    OtherModel,
+}
+
+/// Compares the file's tables with those the model needs.
+pub(super) fn fit(database: &Database, model: &Model) -> Result<Fit, Trouble> {
     let old = Old::read(database)?;
     let names = Names::of(model);
     if old.entities.len() != model.shapes.len() {
-        return Ok(false);
+        return Ok(Fit::OtherModel);
     }
+    let mut fit = Fit::Just;
     for (root, shape) in model.shapes.iter().enumerate() {
         let Some((number, table)) = old.entities.get(&shape.name) else {
-            return Ok(false);
+            return Ok(Fit::OtherModel);
         };
-        if *number != shape.number || *table != table_of(&model.shapes[shape.root].name) {
-            return Ok(false);
+        if *table != table_of(&model.shapes[shape.root].name) {
+            return Ok(Fit::OtherModel);
+        }
+        if *number != shape.number {
+            fit = Fit::OtherLayout;
         }
         if shape.root != root {
             continue;
@@ -346,10 +416,8 @@ pub(super) fn matches(database: &Database, model: &Model) -> Result<bool, Troubl
         for &place in &shape.kin {
             for field in model.shapes[place].fields.iter().filter(|field| field.owner == place) {
                 wanted.extend(names.column(field).map(str::to_string));
-                if let Some(join) = join_of(model, field, &|place| model.shapes[place].number) {
-                    if field.saved() && database.columns(&join.table)?.is_empty() {
-                        return Ok(false);
-                    }
+                if field.saved() && !is_laid_out(database, model, field, &names, &columns)? {
+                    fit = Fit::OtherLayout;
                 }
             }
         }
@@ -357,228 +425,33 @@ pub(super) fn matches(database: &Database, model: &Model) -> Result<bool, Troubl
             !column.starts_with("Z_") && !column[1..].starts_with(|first: char| first.is_ascii_digit())
         });
         if plain.collect::<HashSet<_>>() != wanted {
-            return Ok(false);
+            return Ok(Fit::OtherModel);
         }
     }
-    Ok(true)
+    Ok(fit)
 }
 
-/// A row to be written; without a new one it is removed.
-pub(super) struct Write {
-    pub(super) place: Place,
-    pub(super) old: Option<Arc<Row>>,
-    pub(super) new: Option<Arc<Row>>,
-}
-
-/// Writes changed rows, all or none; `at` says where a linked object lies and of which entity it is.
-pub(super) fn write(
+/// Whether a file has what a relationship needs besides a column of its own.
+fn is_laid_out(
     database: &Database,
     model: &Model,
-    writes: &[Write],
-    highest: &HashMap<usize, i64>,
-    at: &dyn Fn(Key) -> Option<(i64, usize)>,
-) -> Result<(), Trouble> {
-    in_one_go(database, || write_all(database, model, writes, highest, at))
-}
-
-/// The same as a part of a change that is under way.
-pub(super) fn write_all(
-    database: &Database,
-    model: &Model,
-    writes: &[Write],
-    highest: &HashMap<usize, i64>,
-    at: &dyn Fn(Key) -> Option<(i64, usize)>,
-) -> Result<(), Trouble> {
-    let mut rows = RowWriter {
-        database,
-        model,
-        names: Names::of(model),
-        columns: HashMap::new(),
-        ready: None,
+    field: &Field,
+    names: &Names,
+    columns: &[String],
+) -> Result<bool, Trouble> {
+    let Some(link) = field.link() else {
+        return Ok(true);
     };
-    for write in writes {
-        rows.write(write, at)?;
+    if let Some(join) = join_of(model, field, &|place| model.shapes[place].number) {
+        let there = database.columns(&join.table)?;
+        let mut needed = vec![&join.mine, &join.theirs];
+        needed.extend(link.ordered.then_some(&join.order));
+        return Ok(needed.into_iter().all(|name| there.contains(name)));
     }
-    drop(rows);
-    // An order is only known from its own side, so those go last.
-    for ordered in [false, true] {
-        for write in writes {
-            write_lists(database, model, write, ordered, at)?;
-        }
-    }
-    for (&root, most) in highest {
-        let number = model.shapes[root].number;
-        database.run(
-            &format!("UPDATE Z_PRIMARYKEY SET Z_MAX = {most} WHERE Z_ENT = {number}"),
-            &[],
-        )?;
-    }
-    Ok(())
-}
-
-/// Runs `work` as one change of the file; nothing of it stays if a part fails.
-pub(super) fn in_one_go(database: &Database, work: impl FnOnce() -> Result<(), Trouble>) -> Result<(), Trouble> {
-    database.run("BEGIN IMMEDIATE", &[])?;
-    let done = work().and_then(|()| database.run("COMMIT", &[]));
-    if done.is_err() {
-        // The first trouble is the one to tell; undoing can only fail when there is nothing to undo.
-        let _ = database.run("ROLLBACK", &[]);
-    }
-    done
-}
-
-/// Writes one row after another. What is the same for many of them is worked out once.
-struct RowWriter<'all> {
-    database: &'all Database,
-    model: &'all Model,
-    names: Names,
-    /// Of each table, by its topmost entity.
-    columns: HashMap<usize, Vec<String>>,
-    /// The last command, as the next row often needs the same.
-    ready: Option<(String, Statement<'all>)>,
-}
-
-impl RowWriter<'_> {
-    fn write(&mut self, write: &Write, at: &dyn Fn(Key) -> Option<(i64, usize)>) -> Result<(), Trouble> {
-        let (root, number) = write.place;
-        let table = table_of(&self.model.shapes[root].name);
-        let Some(row) = &write.new else {
-            return self.run(format!("DELETE FROM {table} WHERE Z_PK = ?"), &[Cell::Whole(number)]);
-        };
-        let shape = &self.model.shapes[row.shape];
-        if let Entry::Vacant(empty) = self.columns.entry(root) {
-            empty.insert(self.database.columns(&table)?);
-        }
-        let mut set = vec!["Z_ENT", "Z_OPT"];
-        let mut values = vec![Cell::Whole(shape.number), Cell::Whole(row.version)];
-        for (field, cell) in shape.fields.iter().zip(&row.cells) {
-            let Some(name) = self.names.column(field) else {
-                continue;
-            };
-            let value = match (cell, &field.sort) {
-                (Cell::One(key), _) => {
-                    let target = at(*key);
-                    if let Some(extra) = entity_column_in(&self.columns[&root], name) {
-                        set.push(extra);
-                        let number = target.map(|(_, shape)| self.model.shapes[shape].number);
-                        values.push(number.map_or(Cell::Nothing, Cell::Whole));
-                    }
-                    target.map_or(Cell::Nothing, |(number, _)| Cell::Whole(number))
-                }
-                (Cell::Bytes(bytes), Sort::Attribute { apart: true, .. }) => {
-                    Cell::Bytes([&[HERE], &bytes[..]].concat().into())
-                }
-                (cell, _) => cell.clone(),
-            };
-            set.push(name);
-            values.push(value);
-        }
-        values.push(Cell::Whole(number));
-        let command = if write.old.is_some() {
-            format!("UPDATE {table} SET {} = ? WHERE Z_PK = ?", set.join(" = ?, "))
-        } else {
-            let marks = "?, ".repeat(set.len());
-            format!("INSERT INTO {table} ({}, Z_PK) VALUES ({marks}?)", set.join(", "))
-        };
-        self.run(command, &values)
-    }
-
-    fn run(&mut self, command: String, values: &[Cell]) -> Result<(), Trouble> {
-        if let Some((_, statement)) = self.ready.as_ref().filter(|(known, _)| *known == command) {
-            return statement.run(values);
-        }
-        let statement = self.database.prepare(&command)?;
-        statement.run(values)?;
-        self.ready = Some((command, statement));
-        Ok(())
-    }
-}
-
-fn write_lists(
-    database: &Database,
-    model: &Model,
-    write: &Write,
-    ordered: bool,
-    at: &dyn Fn(Key) -> Option<(i64, usize)>,
-) -> Result<(), Trouble> {
-    let Some(shape) = write
-        .new
-        .as_ref()
-        .or(write.old.as_ref())
-        .map(|row| &model.shapes[row.shape])
-    else {
-        return Ok(());
+    let Some(name) = names.column(field) else {
+        return Ok(true);
     };
-    let number = write.place.1;
-    for (index, field) in shape.fields.iter().enumerate() {
-        let Some(link) = field
-            .link()
-            .filter(|link| link.many && link.ordered == ordered && field.saved())
-        else {
-            continue;
-        };
-        let list = |row: &Option<Arc<Row>>| match row.as_ref().map(|row| &row.cells[index]) {
-            Some(Cell::Many(list)) => list.clone(),
-            _ => Arc::default(),
-        };
-        let new = list(&write.new);
-        if list(&write.old) == new {
-            continue;
-        }
-        let places = new.iter().filter_map(|&key| at(key)).zip(1..);
-        if kept_by_children(model, link).is_some() {
-            let Some(inverse) = inverse_of(model, link).filter(|_| ordered) else {
-                continue;
-            };
-            let table = table_of(&model.shapes[model.shapes[link.to].root].name);
-            let column = order_column(inverse);
-            for ((child, _), order) in places {
-                let order = order * ORDER_STEP;
-                database.run(
-                    &format!("UPDATE {table} SET {column} = {order} WHERE Z_PK = {child}"),
-                    &[],
-                )?;
-            }
-            continue;
-        }
-        let Some(join) = join_of(model, field, &|place| model.shapes[place].number) else {
-            continue;
-        };
-        database.run(
-            &format!("DELETE FROM {} WHERE {} = {number}", join.table, join.mine),
-            &[],
-        )?;
-        for ((other, _), order) in places {
-            let command = if ordered {
-                format!(
-                    "INSERT OR REPLACE INTO {} ({}, {}, {}) VALUES ({number}, {other}, {})",
-                    join.table,
-                    join.mine,
-                    join.theirs,
-                    join.order,
-                    order * ORDER_STEP
-                )
-            } else {
-                format!(
-                    "INSERT OR IGNORE INTO {} ({}, {}) VALUES ({number}, {other})",
-                    join.table, join.mine, join.theirs
-                )
-            };
-            database.run(&command, &[])?;
-        }
-    }
-    Ok(())
-}
-
-/// Says what the file is.
-pub(super) fn write_metadata(
-    database: &Database,
-    uuid: &str,
-    metadata: &[(String, plist::Value)],
-) -> Result<(), Trouble> {
-    let bytes = plist::to_binary(&plist::Value::Dict(metadata.to_vec()));
-    database.run(
-        "INSERT OR REPLACE INTO Z_METADATA (Z_VERSION, Z_UUID, Z_PLIST) VALUES (1, ?, ?)",
-        &[Cell::Text(uuid.into()), Cell::Bytes(bytes.into())],
-    )
+    let has_kinds = model.shapes[model.shapes[link.to].root].kin.len() > 1;
+    Ok((!has_kinds || entity_column_in(columns, name).is_some())
+        && (!is_ordered_there(model, link) || columns.contains(&order_column(&field.name))))
 }

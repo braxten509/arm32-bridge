@@ -501,7 +501,8 @@ extern "C" fn client_was_redirected(this: Id, _: Sel, _protocol: Id, request: Id
             request,
             next_depth,
             Box::new(move |next_response, body, error| {
-                if let Some(done) = forwarded.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
+                let waiting = forwarded.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+                if let Some(done) = waiting {
                     done(next_response, body, error);
                 }
             }),

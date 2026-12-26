@@ -28,7 +28,6 @@ use crate::apple::media::media;
 use crate::apple::screens::controls;
 use crate::apple::screens::pickers::{self, Piece};
 use crate::apple::screens::tables;
-use crate::apple::screens::typing;
 use crate::apple::screens::views::{self, property_get, view_state};
 use crate::apple_objects::runtime::{self, Id};
 
@@ -202,13 +201,7 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
     }
     let mut background = drawing::color_rgba(property_get(view, "background").unwrap_or(0) as Id);
     if Classes::is(view, classes.text_field) {
-        if let Some((look, rect)) = typing::text_field_look(view) {
-            pictures.extend(text_shown(Some(look), rect));
-        }
-        // A field with a bezel or rounded border is white inside.
-        if background.is_none() && matches!(property_get(view, "borderStyle"), Some(2 | 3)) {
-            background = Some([1.0, 1.0, 1.0, 1.0]);
-        }
+        pictures.extend(controls::field_pieces(view, bounds).into_iter().filter_map(piece_shown));
     }
     if Classes::is(view, classes.cell) {
         background = tables::cell_fill(view).or(background);
@@ -219,7 +212,7 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
         || Classes::is(view, classes.text_field)
         || Classes::is(view, classes.progress);
     if let Some(pieces) = picker_pieces {
-        pictures.extend(pieces.into_iter().map(piece_shown));
+        pictures.extend(pieces.into_iter().filter_map(piece_shown));
     }
     let alpha = property_get(view, "alpha").map(f64::from_bits).unwrap_or(1.0);
     let anchor = if state.layer == 0 {
@@ -398,7 +391,7 @@ fn text_shown(look: Option<TextLook>, rect: Rect) -> Option<Shown> {
 }
 
 /// A page control's or picker's piece as a picture.
-fn piece_shown(piece: Piece) -> Shown {
+fn piece_shown(piece: Piece) -> Option<Shown> {
     let plain = |path: String, rect: Rect| Shown {
         path,
         mode: 0,
@@ -409,7 +402,8 @@ fn piece_shown(piece: Piece) -> Shown {
         text: None,
         alpha: 1.0,
     };
-    match piece {
+    Some(match piece {
+        Piece::Picture(picture, rect) => return image_shown(picture, 0, rect),
         Piece::Color(color, rect) => plain(color_path(color), rect),
         Piece::Dot(color, rect) => plain(
             format!("{DOT_PREFIX}{},{},{},{}", color[0], color[1], color[2], color[3]),
@@ -425,5 +419,5 @@ fn piece_shown(piece: Piece) -> Shown {
             text: Some(look),
             alpha: 1.0,
         },
-    }
+    })
 }

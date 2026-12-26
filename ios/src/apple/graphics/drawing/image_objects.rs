@@ -191,6 +191,11 @@ pub(super) fn make_mask(samples: Bitmap, format: MaskFormat, provider: Id) -> Id
     })
 }
 
+/// Whether the pixels came from a picture file, not from a game's own drawing or memory.
+pub fn is_from_file(object: Id) -> bool {
+    state::<ImageState>(object, classes().image).is_some_and(|image| image.source_type.get().is_some())
+}
+
 /// Returns the picture's backing pixels kept alive by an `Arc`, or `None` if released.
 pub fn image_bitmap(object: Id) -> Option<Arc<Bitmap>> {
     image(object)

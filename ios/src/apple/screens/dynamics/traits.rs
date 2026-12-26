@@ -75,21 +75,10 @@ impl Traits {
     }
 }
 
-/// The first values of a behavior the game makes, as Apple's documentation has them.
+/// The first values of a behavior the game makes are those of an item without one (Apple's documentation says 0).
 impl Default for Traits {
     fn default() -> Traits {
-        Traits {
-            elasticity: 0.0,
-            friction: 0.0,
-            density: 1.0,
-            resistance: 0.0,
-            angular_resistance: 0.0,
-            charge: 0.0,
-            is_anchored: false,
-            turns: true,
-            added: Vec::new(),
-            said: [false; 8],
-        }
+        USUAL
     }
 }
 

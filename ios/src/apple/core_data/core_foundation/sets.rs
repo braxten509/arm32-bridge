@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::callbacks::{is_standard_six_callbacks, SixFieldCallBacks};
-use super::places::Places;
+use super::places::{Found, Places};
 use crate::apple::core_data::collections;
 use crate::apple::shared::{object, type_ids};
 use crate::apple_objects::runtime::{self, Id};
@@ -87,13 +87,13 @@ fn empty_six() -> SixFieldCallBacks {
 }
 
 /// Where `value` is in a set that uses custom callbacks, and those callbacks.
-fn custom_place(set: Id, value: usize) -> Option<(Option<usize>, SixFieldCallBacks)> {
+fn custom_place(set: Id, value: usize) -> Option<(Option<Found>, SixFieldCallBacks)> {
     let (search, callbacks) = {
         let table = custom_sets().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let state = table.get(&set)?;
         (state.entries.search(value), state.callbacks)
     };
-    Some((search.place(value), callbacks))
+    Some((search.found(value), callbacks))
 }
 
 fn create_set(values: &[usize], callbacks: *const SixFieldCallBacks, mutable: bool) -> Id {
@@ -113,7 +113,7 @@ fn create_set(values: &[usize], callbacks: *const SixFieldCallBacks, mutable: bo
     };
     let mut entries = Places::new(table.equal);
     for &value in values {
-        if entries.search(value).place(value).is_none() {
+        if entries.search(value).found(value).is_none() {
             entries.push(table.retain.map_or(value, |retain| retain(0, value)));
         }
     }
@@ -204,9 +204,12 @@ extern "C" fn cf_set_add_value(set: Id, value: usize) {
     if let Some((place, callbacks)) = custom_place(set, value) {
         if place.is_none() {
             let retained = callbacks.retain.map_or(value, |retain| retain(0, value));
-            let mut table = custom_sets().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(state) = table.get_mut(&set) {
-                state.entries.push(retained);
+            let known = {
+                let mut table = custom_sets().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                table.get_mut(&set).and_then(|state| state.entries.push(retained))
+            };
+            if let Some((known, release)) = known.zip(callbacks.release) {
+                release(0, known);
             }
         }
         return;
@@ -273,7 +276,7 @@ extern "C" fn cf_set_get_value_if_present(set: Id, candidate: usize, out_value: 
     if let Some((place, _)) = custom_place(set, candidate) {
         let stored = place.and_then(|place| {
             let table = custom_sets().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            table.get(&set)?.entries.all().get(place).copied()
+            table.get(&set)?.entries.get(place)
         });
         if let Some(stored) = stored.filter(|_| !out_value.is_null()) {
             unsafe { *out_value = stored };

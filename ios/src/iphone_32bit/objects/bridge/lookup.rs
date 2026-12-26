@@ -138,15 +138,23 @@ impl Bridge {
                     && self.can_be_called(class, meta, selector))
         };
         if self.classes.class(isa).is_some() {
-            return match self.classes.lookup(isa, selector) {
+            let answers = match self.classes.lookup(isa, selector) {
                 Lookup::Guest(_) => true,
                 Lookup::Framework { class, meta } => framework(&class, meta),
                 Lookup::Missing => false,
             };
+            return answers || self.saved_field_types(isa, selector).is_some();
         }
         self.framework_by_guest
             .get(&isa)
             .is_some_and(|(class, meta)| framework(class, *meta))
+    }
+
+    /// The types of a method that a game declares for a saved object's field but doesn't write (`@dynamic`).
+    fn saved_field_types(&self, isa: u32, selector: &str) -> Option<String> {
+        let class = self.classes.class(isa).filter(|class| !class.meta)?;
+        let host = runtime::existing_class(&class.name, false)?;
+        saved_objects::encoding(host, runtime::sel(selector)).map(|(types, _)| types)
     }
 
     /// Whether objects whose isa is `isa` have `selector` from a host class, but a 32-bit game can't call it.
@@ -209,11 +217,15 @@ impl Bridge {
             }
             let (host, host_selector) = (runtime::existing_class(class, meta)?, runtime::sel(selector));
             runtime::lock().lookup(host, host_selector)?;
-            framework_row(class, selector)
-                .filter(|row| !row.unsupported)
-                .map(|row| row.encoding.to_string())
+            match framework_row(class, selector) {
+                Some(row) => (!row.unsupported).then(|| row.encoding.to_string()),
+                None => described_types(class, meta, selector).map(|(types, _)| types),
+            }
         };
         if self.classes.class(isa).is_some() {
+            if let Some(types) = self.saved_field_types(isa, selector) {
+                return Some(types);
+            }
             return match self.classes.lookup(isa, selector) {
                 Lookup::Guest(method) => Some(method.types.clone()),
                 Lookup::Framework { class, meta } => framework(&class, meta),

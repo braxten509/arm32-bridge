@@ -15,7 +15,7 @@ use std::sync::{Once, OnceLock};
 
 use super::array::{array_from, array_items};
 use super::subclasses::make_with_initializer;
-use super::table::{find, Table};
+use super::table::{find, table_in, Table};
 use super::{
     answers, classes, hand_out, isa, keep_all, keeps_our_storage, let_go_all, nil_terminated, raise_named,
     PrimitiveSelector, COUNT_SELECTOR, PAYLOAD_OFFSET,
@@ -38,7 +38,14 @@ crate::apple_system::libc::variadic!(
     ios_dict_init_with_objects_and_keys_impl
 );
 
-/// Creates a new immutable `NSDictionary` holding and retaining every `(key, value)` pair.
+/// A new `NSDictionary` of pairs that may have equal keys: then the first one counts.
+pub fn dictionary_of_first(list: &[(Id, Id)]) -> Id {
+    let object = runtime::alloc_instance(classes().dictionary);
+    list.iter().for_each(|&(key, value)| add_pair(object, value, key));
+    object
+}
+
+/// Creates a new immutable `NSDictionary` holding and retaining every `(key, value)` pair, whose keys all differ.
 pub fn dictionary_from(list: &[(Id, Id)]) -> Id {
     let object = runtime::alloc_instance(classes().dictionary);
     list.iter().for_each(|&(key, value)| keep_all(&[key, value]));
@@ -65,8 +72,8 @@ fn stored_value(object: Id, key: Id) -> Id {
     if object == 0 {
         return 0;
     }
-    let place = find(pairs(object), key);
-    let entry = place.and_then(|place| pairs(object).get(place));
+    let place = find(shown(object), key);
+    let entry = place.and_then(|place| shown(object).get(place));
     entry.map_or(0, |&(_, value)| value)
 }
 
@@ -81,17 +88,19 @@ pub fn dictionary_pairs(object: Id) -> Vec<(Id, Id)> {
             .map(|key| (key, runtime::send(object, "objectForKey:", &[key])))
             .collect();
     }
-    pairs(object).in_order()
+    shown(object).in_order()
 }
 
+/// A dictionary's own table, to change it.
 pub(super) fn pairs(object: Id) -> &'static mut Table<(Id, Id)> {
-    unsafe {
-        let slot = (object + PAYLOAD_OFFSET) as *mut *mut Table<(Id, Id)>;
-        if (*slot).is_null() {
-            *slot = Box::into_raw(Box::default());
-        }
-        &mut **slot
-    }
+    // SAFETY: the word is ours, and the table lives as long as the dictionary.
+    unsafe { &mut *table_in(object + PAYLOAD_OFFSET) }
+}
+
+/// The same for reading, which several threads may do at once.
+pub(super) fn shown(object: Id) -> &'static Table<(Id, Id)> {
+    // SAFETY: as above.
+    unsafe { &*table_in(object + PAYLOAD_OFFSET) }
 }
 
 /// Gives a dictionary its entries, whose keys all differ. They are kept already.
@@ -103,25 +112,31 @@ pub(super) fn fill(object: Id, entries: Vec<(Id, Id)>) {
 /// Stores a `(key, value)` pair without copying the key (also used by `NSCache`).
 pub(super) fn store_pair(this: Id, value: Id, key: Id) {
     keep_all(&[key, value]);
-    let place = find(pairs(this), key);
-    match place.and_then(|place| pairs(this).get_mut(place)) {
-        Some(entry) => {
+    loop {
+        let place = find(shown(this), key);
+        if let Some(entry) = place.and_then(|place| pairs(this).get_mut(place)) {
             // Release the replaced value and unused incoming key (the stored key stays).
             let old = std::mem::replace(&mut entry.1, value);
             let_go_all(&[old, key]);
+            return;
         }
-        None => Table::push(pairs(this), (key, value)),
+        if Table::push(pairs(this), (key, value)) {
+            return;
+        }
     }
 }
 
-/// Stores a pair with its own key in place of an equal one.
-fn replace_pair(this: Id, value: Id, key: Id) {
+/// Stores a pair of a dictionary that is being made; of two equal keys the first one stays, like Apple's.
+fn add_pair(this: Id, value: Id, key: Id) {
     keep_all(&[key, value]);
-    if let Some(place) = find(pairs(this), key) {
-        let (old_key, old_value) = pairs(this).remove(place);
-        let_go_all(&[old_key, old_value]);
+    loop {
+        if find(shown(this), key).is_some() {
+            return let_go_all(&[key, value]);
+        }
+        if Table::push(pairs(this), (key, value)) {
+            return;
+        }
     }
-    Table::push(pairs(this), (key, value));
 }
 
 pub(super) fn register_methods(dictionary: Class, mutable_dictionary: Class) {
@@ -246,7 +261,7 @@ pub(super) extern "C" fn dictionary_init_objects_keys_count(
     fill(this, Vec::new());
     for index in 0..count {
         let (key, value) = unsafe { (*keys.add(index), *values.add(index)) };
-        replace_pair(this, value, key);
+        add_pair(this, value, key);
     }
     this
 }
@@ -271,7 +286,7 @@ extern "C" fn dictionary_set_subscript(this: Id, selector: Sel, value: Id, key: 
 }
 
 pub(super) extern "C" fn dictionary_remove(this: Id, _: Sel, key: Id) {
-    if let Some(place) = find(pairs(this), key) {
+    if let Some(place) = find(shown(this), key) {
         let (removed_key, removed_value) = pairs(this).remove(place);
         let_go_all(&[removed_key, removed_value]);
     }
@@ -309,7 +324,7 @@ fn dictionary_keys(object: Id) -> Vec<Id> {
         let keys = runtime::send(object, "keyEnumerator", &[]);
         return std::iter::from_fn(|| Some(runtime::send(keys, "nextObject", &[])).filter(|&key| key != 0)).collect();
     }
-    pairs(object).in_order().into_iter().map(|(key, _)| key).collect()
+    shown(object).in_order().into_iter().map(|(key, _)| key).collect()
 }
 
 /// Fills a dictionary from a nil-terminated `value, key, value, key...` variadic list.
@@ -318,7 +333,7 @@ fn fill_objects_and_keys(object: Id, first: Id, arguments: *const u64) -> Id {
     fill(object, Vec::new());
     for pair in list.chunks(2) {
         if let [value, key] = pair {
-            replace_pair(object, *value, *key);
+            add_pair(object, *value, *key);
         }
     }
     object
@@ -400,7 +415,7 @@ extern "C" fn dictionary_init_with_dictionary_copy(this: Id, _: Sel, other: Id, 
 }
 
 extern "C" fn dictionary_count(this: Id, _: Sel) -> usize {
-    pairs(this).len()
+    shown(this).len()
 }
 
 extern "C" fn dictionary_all_keys(this: Id, _: Sel) -> Id {
@@ -451,6 +466,7 @@ extern "C" fn dictionary_set(this: Id, _: Sel, value: Id, key: Id) {
         key
     };
     store_pair(this, value, copied_key);
+    counted::release_new_copy(key, copied_key);
 }
 
 extern "C" fn dictionary_remove_keys(this: Id, _: Sel, keys: Id) {
@@ -525,7 +541,7 @@ extern "C" fn dictionary_enumerate(this: Id, _: Sel, state: *mut [usize; 8], buf
     let start = unsafe { (*state)[0] };
     let most = length.max(1);
     let keys: Vec<Id> = if our_table(this) {
-        let part = pairs(this).part_in_order(start, most);
+        let part = shown(this).part_in_order(start, most);
         part.into_iter().map(|(key, _)| key).collect()
     } else {
         dictionary_keys(this).into_iter().skip(start).take(most).collect()

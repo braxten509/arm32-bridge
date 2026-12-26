@@ -5,7 +5,7 @@
 //! on Android for H.264 and HEVC, and `openh264` only in non-Android PC test builds (`ios-run`).
 //!
 //! Main parts, in order: job submodules (`bitstream`, `decoder`, `format_description`,
-//! `mediacodec`, `mp4_video`, `sample_buffers`, `session`, `session_properties`,
+//! `mediacodec`, `mp4_video`, `refusals`, `sample_buffers`, `session`, `session_properties`,
 //! `video_stream`, `yuv`), public re-exports, and `register`.
 
 pub mod bitstream;
@@ -15,6 +15,7 @@ pub mod mediacodec;
 #[cfg(target_os = "android")]
 mod mediacodec_api;
 pub mod mp4_video;
+mod refusals;
 pub mod sample_buffers;
 pub mod session;
 mod session_properties;
@@ -34,4 +35,5 @@ pub fn register(registry: &mut Registry) {
     format_description::register(registry);
     sample_buffers::register(registry);
     session::register(registry);
+    refusals::register(registry);
 }

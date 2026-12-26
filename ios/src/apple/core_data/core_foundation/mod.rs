@@ -44,6 +44,7 @@ mod run_loop_sources;
 mod sets;
 mod socket_registry;
 pub(crate) mod sockets;
+pub mod stream_clients;
 mod string_encodings;
 mod string_tokenizer;
 pub(super) mod string_transforms;
@@ -158,6 +159,7 @@ pub fn register(registry: &mut Registry) {
     sockets::register(registry);
     socket_registry::register(registry);
     read_streams::register(registry);
+    stream_clients::register(registry);
     write_streams::register(registry);
 
     registry.data("kCFCoreFoundationVersionNumber", leak(CF_VERSION));

@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use super::effect::Effect;
 use super::kernels::{Blend, Kernel};
 use super::raster::{to_linear, Area, Raster};
 use crate::apple::graphics::drawing::Bitmap;
@@ -52,6 +53,8 @@ pub(super) enum Recipe {
         mask: Arc<Recipe>,
         by_alpha: bool,
     },
+    /// Anything that looks at more than one pixel.
+    Made(Box<dyn Effect>),
 }
 
 impl Recipe {
@@ -80,6 +83,7 @@ impl Recipe {
                 _ => union(front.extent(), back.extent()),
             },
             Recipe::Masked { front, back, .. } => union(front.extent(), back.extent()),
+            Recipe::Made(effect) => effect.extent(),
         }
     }
 
@@ -89,6 +93,7 @@ impl Recipe {
         let extent = self.extent();
         match self {
             Recipe::Empty => {}
+            Recipe::Made(effect) => return effect.render(area, linear),
             Recipe::Bitmap(bitmap) => {
                 let layout = bitmap.layout()?;
                 let inside = area_within(area, extent);
@@ -248,7 +253,7 @@ pub(super) fn covering(rect: Rect) -> Area {
 }
 
 /// The pixels of `area` whose centres lie inside `rect`.
-fn area_within(area: Area, rect: Rect) -> Area {
+pub(super) fn area_within(area: Area, rect: Rect) -> Area {
     let first = |edge: f64, low: i64| ((edge - 0.5).ceil().clamp(-COORDINATE_LIMIT, COORDINATE_LIMIT) as i64).max(low);
     let last = |edge: f64, high: i64| ((edge - 0.5).ceil().clamp(-COORDINATE_LIMIT, COORDINATE_LIMIT) as i64).min(high);
     Area::from_edges(
@@ -259,7 +264,7 @@ fn area_within(area: Area, rect: Rect) -> Area {
     )
 }
 
-fn rect_of(area: Area) -> Rect {
+pub(super) fn rect_of(area: Area) -> Rect {
     Rect::new(area.x as f64, area.y as f64, area.width as f64, area.height as f64)
 }
 
@@ -283,7 +288,7 @@ fn bounds_after(rect: Rect, transform: Transform) -> Rect {
     Rect::new(low.0, low.1, high.0 - low.0, high.1 - low.1)
 }
 
-fn intersection(first: Rect, second: Rect) -> Rect {
+pub(super) fn intersection(first: Rect, second: Rect) -> Rect {
     if is_endless(first) {
         return second;
     }
@@ -300,7 +305,7 @@ fn intersection(first: Rect, second: Rect) -> Rect {
     Rect::new(x0, y0, x1 - x0, y1 - y0)
 }
 
-fn union(first: Rect, second: Rect) -> Rect {
+pub(super) fn union(first: Rect, second: Rect) -> Rect {
     if is_endless(first) || is_endless(second) {
         return endless();
     }
@@ -317,7 +322,7 @@ fn union(first: Rect, second: Rect) -> Rect {
     Rect::new(x0, y0, x1 - x0, y1 - y0)
 }
 
-fn grown(rect: Rect, by: f64) -> Rect {
+pub(super) fn grown(rect: Rect, by: f64) -> Rect {
     if is_endless(rect) || is_empty(rect) {
         return rect;
     }
@@ -330,7 +335,7 @@ fn grown(rect: Rect, by: f64) -> Rect {
 }
 
 /// The centre of the pixel at `index` of an area's row-by-row storage.
-fn centre(area: Area, index: usize) -> (f64, f64) {
+pub(super) fn centre(area: Area, index: usize) -> (f64, f64) {
     (
         (area.x + (index % area.width) as i64) as f64 + 0.5,
         (area.y + (index / area.width) as i64) as f64 + 0.5,
@@ -357,7 +362,7 @@ pub(super) fn premultiplied_color(color: [f64; 4], linear: bool) -> [f32; 4] {
 }
 
 /// A premultiplied sRGB pixel as a premultiplied linear one.
-fn linear_premultiplied(color: [f32; 4]) -> [f32; 4] {
+pub(super) fn linear_premultiplied(color: [f32; 4]) -> [f32; 4] {
     let alpha = color[3];
     if alpha <= 0.0 {
         return [0.0; 4];

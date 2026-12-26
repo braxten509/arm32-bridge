@@ -10,13 +10,15 @@
 //! and `note_metadata`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::database::{self, Loaded, Write};
+use super::database::{self, Fit, Loaded};
+use super::database_writing::{self, Write};
 use super::errors::{self, database_failure, failure};
 use super::shapes::Model;
 use super::sqlite_file::{Database, Trouble};
-use super::state::{state, Cell, Identity, Key, Row, State, Store, StoreKind, Writer};
+use super::state::{state, Behind, Cell, Identity, Key, Quiet, Row, State, Store, StoreKind, Writer};
 use super::tables::{self, Names};
 use super::{sharing, whole_file};
 use crate::apple::core_data::plist::{self, Value};
@@ -96,7 +98,7 @@ pub(super) fn open(store: Id, mut wish: Wish) -> Result<(), Id> {
         highest: loaded.highest,
         read_only: wish.read_only,
         only: wish.only,
-        is_behind: false,
+        behind: Behind::No,
         writer: Arc::new(Mutex::new(writer)),
     };
     state.stores.insert(store, made);
@@ -148,16 +150,18 @@ fn open_database(wish: &Wish) -> Result<(Loaded, Database), Id> {
             metadata: vec![(HASHES.into(), Value::Dict(wish.hashes.clone()))],
             ..Loaded::default()
         };
-        database::in_one_go(&database, || fill(&database, &wish.model, &made)).map_err(told)?;
+        database_writing::in_one_go(&database, || fill(&database, &wish.model, &made)).map_err(told)?;
         return Ok((made, database));
     }
     let mut loaded = database::load(&database, &wish.model, &wish.path).map_err(told)?;
-    if !database::matches(&database, &wish.model).map_err(told)? {
+    let fit = database::fit(&database, &wish.model).map_err(told)?;
+    if fit != Fit::Just {
         // With a configuration the file is only for a part of the model.
-        if !(wish.may_renew || wish.only.is_some()) {
+        if fit == Fit::OtherModel && !(wish.may_renew || wish.only.is_some()) {
             return Err(failure(
                 errors::WRONG_MODEL,
-                "The model used to open the store is incompatible with the one used to create the store",
+                "The managed object model version used to open the persistent store is incompatible with the one that was \
+                 used to create the persistent store.",
                 &[("metadata", plist::to_object(&Value::Dict(loaded.metadata.clone())))],
             ));
         }
@@ -173,7 +177,7 @@ fn open_database(wish: &Wish) -> Result<(Loaded, Database), Id> {
 /// Makes the file anew for the model with what was in it; it stays as it was if a part fails.
 fn renew(database: &Database, wish: &Wish, loaded: &Loaded) -> Result<(), Trouble> {
     let tables = database.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")?;
-    database::in_one_go(database, || {
+    database_writing::in_one_go(database, || {
         for table in &tables {
             if let Some(Cell::Text(name)) = table.first() {
                 // Only the tables of a Core Data store.
@@ -202,8 +206,8 @@ fn fill(database: &Database, model: &Model, loaded: &Loaded) -> Result<(), Troub
         let (place, row) = loaded.rows.get(key as usize - 1)?;
         Some((place.1, row.shape))
     };
-    database::write_all(database, model, &writes, &loaded.highest, &at)?;
-    database::write_metadata(database, &loaded.uuid, &loaded.metadata)
+    database_writing::write_all(database, model, &writes, &loaded.highest, &at)?;
+    database_writing::write_metadata(database, &loaded.uuid, &loaded.metadata)
 }
 
 /// Gives objects that were never saved their place in a store. `false`: no store takes one of them.
@@ -253,6 +257,9 @@ pub(super) enum Refusal {
 
 /// Saves changes, all or none.
 pub(super) fn commit(store: Id, changes: Vec<Change>) -> Result<(), Refusal> {
+    let _quiet = Quiet::begin();
+    let turn = sharing::turn_of(store);
+    let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
     sharing::catch_up(store);
     let Some(writer) = state().stores.get(&store).map(|store| store.writer.clone()) else {
         let failed = failure(errors::CANNOT_SAVE, "The store is no longer open.", &[]);
@@ -261,7 +268,9 @@ pub(super) fn commit(store: Id, changes: Vec<Change>) -> Result<(), Refusal> {
     let writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
     let (writes, keys, model, path, highest, places) = {
         let state = state();
-        let held = &state.stores[&store];
+        let Some(held) = state.stores.get(&store) else {
+            return Ok(());
+        };
         let row_of = |key: Key| {
             let identity = state.identity(key);
             held.rows.get(&(identity.root, identity.number)).map(|(_, row)| row)
@@ -279,7 +288,8 @@ pub(super) fn commit(store: Id, changes: Vec<Change>) -> Result<(), Refusal> {
         let mut places: HashMap<Key, (i64, usize)> = HashMap::new();
         for change in changes {
             let identity = state.identity(change.key);
-            for cell in change.cells.iter().flatten() {
+            let before = row_of(change.key).map(|row| row.cells.as_slice());
+            for cell in change.cells.iter().flatten().chain(before.into_iter().flatten()) {
                 let linked = match cell {
                     Cell::One(key) => std::slice::from_ref(key),
                     Cell::Many(list) => list.as_slice(),
@@ -287,8 +297,8 @@ pub(super) fn commit(store: Id, changes: Vec<Change>) -> Result<(), Refusal> {
                 };
                 for &key in linked {
                     let other = state.identity(key);
-                    if let Some((_, place)) = state.models.get(&other.entity) {
-                        places.insert(key, (other.number, *place));
+                    if let Some(place) = held.model.place_of(other.entity) {
+                        places.insert(key, (other.number, place));
                     }
                 }
             }
@@ -316,13 +326,12 @@ pub(super) fn commit(store: Id, changes: Vec<Change>) -> Result<(), Refusal> {
     };
     if let Writer::Database(database) = &*writer {
         let at = |key: Key| places.get(&key).copied();
-        if let Err(trouble) = database::write(database, &model, &writes, &highest, &at) {
+        if let Err(trouble) = database_writing::write(database, &model, &writes, &highest, &at) {
             return Err(Refusal::Failed(database_failure(&trouble, &path)));
         }
     }
     let mut state = state();
     let mut before = Vec::new();
-    sharing::note_saved(&mut state, store);
     let Some(held) = state.stores.get_mut(&store) else {
         return Ok(());
     };
@@ -335,22 +344,40 @@ pub(super) fn commit(store: Id, changes: Vec<Change>) -> Result<(), Refusal> {
     }
     if let Writer::Whole = &*writer {
         let bytes = whole_file::write(held);
-        // Written beside it and put in its place at once, so there is always a whole file.
-        let aside = format!("{path}.new");
-        let done = std::fs::write(&aside, bytes).and_then(|()| std::fs::rename(&aside, &path));
+        drop(state);
+        let done = put_in_place(&path, &bytes);
+        state = self::state();
         if let Err(problem) = done {
-            for (place, old) in before {
-                match old {
-                    Some(old) => held.rows.insert(place, old),
-                    None => held.rows.remove(&place),
-                };
+            if let Some(held) = state.stores.get_mut(&store) {
+                for (place, old) in before {
+                    match old {
+                        Some(old) => held.rows.insert(place, old),
+                        None => held.rows.remove(&place),
+                    };
+                }
             }
             drop(state);
             let sentence = format!("The store could not be saved: {problem}");
             return Err(Refusal::Failed(failure(errors::CANNOT_SAVE, &sentence, &[])));
         }
     }
+    sharing::note_saved(&mut state, store);
     Ok(())
+}
+
+/// Writes a file beside the old one and puts it in its place at once, so that there is always a whole one.
+fn put_in_place(path: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let aside = format!("{path}.new");
+    let write = || {
+        let mut file = std::fs::File::create(&aside)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&aside, path)
+    };
+    write().inspect_err(|_| {
+        // What is left of it is of no use; if it can't be removed either, the next save writes over it.
+        let _ = std::fs::remove_file(&aside);
+    })
 }
 
 /// Changes what a store says about itself, in its file too.
@@ -374,9 +401,10 @@ pub(super) fn note_metadata(store: Id, entries: Vec<(String, Value)>) {
     let Some((writer, uuid, metadata, false)) = known else {
         return;
     };
+    let _quiet = Quiet::begin();
     let writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
     if let Writer::Database(database) = &*writer {
-        if let Err(trouble) = database::write_metadata(database, &uuid, &metadata) {
+        if let Err(trouble) = database_writing::write_metadata(database, &uuid, &metadata) {
             crate::log!("Core Data: the metadata couldn't be saved: {}", trouble.text);
         }
     }

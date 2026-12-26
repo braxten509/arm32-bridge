@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::state::{LabelState, ShapeState};
+use super::texture::texture_state;
 use super::{
     LABEL_ALIGN_HORIZONTAL_LEFT, LABEL_ALIGN_HORIZONTAL_RIGHT, LABEL_ALIGN_VERTICAL_BOTTOM,
     LABEL_ALIGN_VERTICAL_CENTER, LABEL_ALIGN_VERTICAL_TOP,
@@ -27,6 +28,10 @@ const LARGEST_GROWTH: f64 = 16.0;
 const EDGE_ROOM: f64 = 2.0;
 /// The part of a label's height below its baseline.
 const BELOW_BASELINE: f64 = 0.2;
+/// Glowing lines are painted as at most so many lines over each other.
+const MOST_GLOW_STEPS: f64 = 24.0;
+/// `kCGBlendModeCopy`.
+const COPY_BLEND: i32 = 17;
 const ANY_WIDTH: f64 = 10_000.0;
 
 /// A node's own picture and where it lies in the node's points.
@@ -52,6 +57,14 @@ impl Drop for HeldPath {
     }
 }
 
+/// What of a shape a picture shows.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum ShapePart {
+    Whole,
+    Inside,
+    Line,
+}
+
 #[derive(PartialEq)]
 struct ShapeLook {
     path: Id,
@@ -61,6 +74,8 @@ struct ShapeLook {
     line_cap: i32,
     line_join: i32,
     miter_limit: f64,
+    glow: f64,
+    texture: Id,
     scale: f64,
 }
 
@@ -83,18 +98,18 @@ enum Look {
 }
 
 /// Each node's picture and what it was drawn from; `None` when there is nothing to see.
-static KEPT: Mutex<Option<HashMap<Id, (Look, Option<NodePicture>)>>> = Mutex::new(None);
+static KEPT: Mutex<Kept> = Mutex::new(None);
 
-type Kept = Option<HashMap<Id, (Look, Option<NodePicture>)>>;
+type Kept = Option<HashMap<(Id, ShapePart), (Look, Option<NodePicture>)>>;
 
 fn kept() -> MutexGuard<'static, Kept> {
     KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn keep(node: Id, look: Look, picture: Option<NodePicture>) -> Option<NodePicture> {
+fn keep(key: (Id, ShapePart), look: Look, picture: Option<NodePicture>) -> Option<NodePicture> {
     let old = kept()
         .get_or_insert_with(HashMap::new)
-        .insert(node, (look, picture.clone()));
+        .insert(key, (look, picture.clone()));
     // Let go of outside the lock: it may be the last hold on a path.
     drop(old);
     picture
@@ -102,8 +117,14 @@ fn keep(node: Id, look: Look, picture: Option<NodePicture>) -> Option<NodePictur
 
 /// Lets go of `node`'s picture.
 pub(super) fn forget_picture(node: Id) {
-    let old = kept().as_mut().and_then(|kept| kept.remove(&node));
+    let parts = [ShapePart::Whole, ShapePart::Inside, ShapePart::Line];
+    let old = kept().as_mut().map(|kept| parts.map(|part| kept.remove(&(node, part))));
     drop(old);
+}
+
+/// How far a shape's picture goes beyond the shape.
+pub(super) fn shape_room(line_width: f64, glow: f64) -> f64 {
+    (line_width * 0.5 + glow + EDGE_ROOM).ceil()
 }
 
 /// The scale at which a picture of `size` stays within bounds, or `None` if it has no size.
@@ -124,33 +145,81 @@ fn sharp_scale(to_pixel: Transform, scale: f64) -> f64 {
     scale * GROWTH_STEP.powf(steps)
 }
 
-/// The picture of an `SKShapeNode`: its path, filled and stroked.
-pub(super) fn shape_picture(node: Id, shape: &ShapeState, to_pixel: Transform, scale: f64) -> Option<NodePicture> {
+/// The picture of an `SKShapeNode`, or of a part of it. An inside with a texture shows that texture, not its color.
+pub(super) fn shape_picture(
+    (node, part): (Id, ShapePart),
+    shape: &ShapeState,
+    to_pixel: Transform,
+    scale: f64,
+) -> Option<NodePicture> {
     if shape.path == 0 {
         return None;
     }
+    let (inside, line) = (part != ShapePart::Line, part != ShapePart::Inside);
     let look = ShapeLook {
         path: shape.path,
-        fill: shape.fill_color,
-        stroke: shape.stroke_color,
-        line_width: shape.line_width,
+        fill: if inside { shape.fill_color } else { [0.0; 4] },
+        stroke: if line { shape.stroke_color } else { [0.0; 4] },
+        line_width: if line { shape.line_width } else { 0.0 },
         line_cap: shape.line_cap,
         line_join: shape.line_join,
         miter_limit: shape.miter_limit,
+        glow: if line { shape.glow_width } else { 0.0 },
+        texture: if inside { shape.fill_texture } else { 0 },
         scale: sharp_scale(to_pixel, scale),
     };
-    if let Some((Look::Shape(known, _), picture)) = kept().as_ref().and_then(|kept| kept.get(&node)) {
+    if let Some((Look::Shape(known, _), picture)) = kept().as_ref().and_then(|kept| kept.get(&(node, part))) {
         if *known == look {
             return picture.clone();
         }
     }
     let picture = draw_shape(&look);
-    keep(node, Look::Shape(look, HeldPath::new(shape.path)), picture)
+    keep((node, part), Look::Shape(look, HeldPath::new(shape.path)), picture)
+}
+
+/// Paints the texture into the shape, over the box around it.
+fn paint_texture(context: Id, look: &ShapeLook, bounds: Rect) -> Option<()> {
+    let texture = texture_state(look.texture)?;
+    let bitmap = texture.bitmap.as_ref()?;
+    let own = texture.texture_rect;
+    let (width, height) = (bounds.size.width / own.size.width, bounds.size.height / own.size.height);
+    let whole = Rect::new(
+        bounds.origin.x - own.origin.x * width,
+        bounds.origin.y - own.origin.y * height,
+        width,
+        height,
+    );
+    let picture = drawing::make_image_shared(bitmap.clone());
+    drawing::save_state(context);
+    drawing::clip_path_in(context, look.path, false);
+    drawing::draw_image_in(context, whole, picture);
+    drawing::restore_state(context);
+    counted::release(picture);
+    Some(())
+}
+
+/// Lines from wide and faint to narrow and strong, each in place of what is under it.
+fn paint_glow(context: Id, look: &ShapeLook, line: &StrokeStyle) {
+    let steps = (look.glow * look.scale).ceil().clamp(1.0, MOST_GLOW_STEPS);
+    drawing::save_state(context);
+    drawing::set_alpha_and_blend(context, 1.0, COPY_BLEND);
+    for step in 0..steps as usize {
+        let share = (step as f64 + 0.5) / steps;
+        let [red, green, blue, alpha] = look.stroke;
+        drawing::set_stroke_in(context, [red, green, blue, alpha * share]);
+        let wider = StrokeStyle {
+            width: look.line_width + look.glow * 2.0 * (1.0 - share),
+            dash: None,
+            ..*line
+        };
+        drawing::stroke_path_in(context, look.path, &wider);
+    }
+    drawing::restore_state(context);
 }
 
 fn draw_shape(look: &ShapeLook) -> Option<NodePicture> {
     let bounds = drawing::path_bounds(look.path);
-    let room = (look.line_width * 0.5 + EDGE_ROOM).ceil();
+    let room = shape_room(look.line_width, look.glow);
     let rect = Rect::new(
         bounds.origin.x - room,
         bounds.origin.y - room,
@@ -169,9 +238,13 @@ fn draw_shape(look: &ShapeLook) -> Option<NodePicture> {
         if context == 0 {
             return;
         }
-        if look.fill[3] > 0.0 {
+        let textured = look.fill[3] > 0.0 && look.texture != 0 && paint_texture(context, look, bounds).is_some();
+        if look.fill[3] > 0.0 && !textured {
             drawing::set_fill_in(context, look.fill);
             drawing::fill_path_in(context, look.path, false);
+        }
+        if look.stroke[3] > 0.0 && look.glow > 0.0 {
+            paint_glow(context, look, &line);
         }
         if look.stroke[3] > 0.0 && line.width > 0.0 {
             drawing::set_stroke_in(context, look.stroke);
@@ -200,12 +273,12 @@ fn drawn(size: Size, scale: f64, origin: Point, draw: impl FnOnce()) -> Option<A
 pub(super) fn label_picture(node: Id, label: &LabelState, scale: f64) -> Option<NodePicture> {
     let text = label.text.as_deref().filter(|text| !text.is_empty())?;
     let blend = label.color_blend_factor.clamp(0.0, 1.0);
-    let mixed = |channel: usize| label.font_color[channel] * (1.0 - blend) + label.color[channel] * blend;
+    let mixed = |channel: usize| label.font_color[channel] * (1.0 + (label.color[channel] - 1.0) * blend);
     let look = LabelLook {
         text: text.to_string(),
         font: label.font_name.clone(),
         font_size: label.font_size,
-        color: [mixed(0), mixed(1), mixed(2), label.font_color[3]],
+        color: [0, 1, 2, 3].map(mixed),
         line_break: label.line_break_mode,
         lines: label.number_of_lines,
         most_width: if label.preferred_max_layout_width > 0.0 {
@@ -216,13 +289,13 @@ pub(super) fn label_picture(node: Id, label: &LabelState, scale: f64) -> Option<
         alignment: (label.horizontal_alignment, label.vertical_alignment),
         scale,
     };
-    if let Some((Look::Label(known), picture)) = kept().as_ref().and_then(|kept| kept.get(&node)) {
+    if let Some((Look::Label(known), picture)) = kept().as_ref().and_then(|kept| kept.get(&(node, ShapePart::Whole))) {
         if *known == look {
             return picture.clone();
         }
     }
     let picture = draw_label(&look);
-    keep(node, Look::Label(look), picture)
+    keep((node, ShapePart::Whole), Look::Label(look), picture)
 }
 
 fn draw_label(look: &LabelLook) -> Option<NodePicture> {

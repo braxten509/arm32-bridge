@@ -8,15 +8,17 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use super::backend::{backend, BlitAction, PresentRequest, RecordedCommand, TextureSpec};
 use super::constants::{
-    PIXEL_FORMAT_DEPTH32_FLOAT, PIXEL_FORMAT_RGBA8_UNORM, TEXTURE_TYPE_TWO_DIMENSIONAL,
+    PIXEL_FORMAT_DEPTH32_FLOAT, PIXEL_FORMAT_RGBA8_UNORM, PIXEL_FORMAT_RGBA8_UNORM_SRGB, TEXTURE_TYPE_TWO_DIMENSIONAL,
     TEXTURE_TYPE_TWO_DIMENSIONAL_MULTISAMPLE, TEXTURE_USAGE_RENDER_TARGET, TEXTURE_USAGE_SHADER_READ,
 };
+use super::gles_views::ViewPlace;
 use super::{MetalOrigin, MetalRegion, MetalSize};
 use crate::apple::core_data::changes;
+use crate::apple::graphics::core_image::{to_encoded, to_linear};
 use crate::apple::graphics::drawing::{Bitmap, Space, PREMULTIPLIED_LAST};
 use crate::apple::graphics::pictures;
 use crate::apple_objects::runtime::Id;
@@ -33,6 +35,8 @@ struct Held {
     spec: TextureSpec,
     /// Whether it was filled with a picture that nothing shows through.
     solid: AtomicBool,
+    /// The same picture seen as light, once that was asked for.
+    in_light: OnceLock<Option<ChipPicture>>,
 }
 
 impl Drop for Held {
@@ -53,22 +57,54 @@ impl ChipPicture {
 
     fn made(spec: TextureSpec) -> Option<Self> {
         let handle = backend().create_texture(&spec);
-        (handle != 0).then(|| {
-            Self(Arc::new(Held {
-                handle,
-                spec,
-                solid: AtomicBool::new(false),
-            }))
-        })
+        (handle != 0).then(|| Self::held(handle, spec))
     }
 
-    pub(crate) fn of(bitmap: &Bitmap) -> Option<Self> {
-        Self::blank(bitmap.width.max(1), bitmap.height.max(1))?.filled_with(bitmap)
+    fn held(handle: u64, spec: TextureSpec) -> Self {
+        Self(Arc::new(Held {
+            handle,
+            spec,
+            solid: AtomicBool::new(false),
+            in_light: OnceLock::new(),
+        }))
     }
 
-    /// Like `of`, with ever smaller copies that keep the picture calm when it is seen from afar.
-    fn with_smaller(bitmap: &Bitmap) -> Option<Self> {
-        Self::made(spec_with(bitmap, true))?.filled_with(bitmap)?.shrunk()
+    /// The same picture, but what is drawn into it is light that it keeps as colors, so that light mixes as light.
+    /// `None` when the chip cannot look at a picture in two ways.
+    pub(super) fn in_light(&self) -> Option<Self> {
+        let look = || {
+            let spec = TextureSpec {
+                pixel_format: PIXEL_FORMAT_RGBA8_UNORM_SRGB,
+                ..self.spec()
+            };
+            let place = ViewPlace {
+                parent: self.handle(),
+                level: 0,
+                slice: 0,
+            };
+            let handle = backend().create_view(&spec, place)?;
+            Some(Self::held(handle, spec))
+        };
+        self.0.in_light.get_or_init(look).clone()
+    }
+
+    /// A copy of `bitmap` in the way asked for.
+    fn copied(bitmap: &Bitmap, manner: Manner) -> Option<Self> {
+        let spec = spec_with(bitmap, manner);
+        let row = bitmap.width * BYTES_PER_PIXEL;
+        let made = Self::made(spec)?;
+        let made = match (manner.unmultiplied, manner.in_light) {
+            (true, _) => {
+                made.fill(&bitmap.straight_rgba()?, row);
+                made
+            }
+            (false, true) => {
+                made.fill(&multiplied_as_light(bitmap)?, row);
+                made
+            }
+            (false, false) => made.filled_with(bitmap)?,
+        };
+        made.shrunk()
     }
 
     /// Fills in the smaller copies, when there is room for them.
@@ -79,13 +115,6 @@ impl ChipPicture {
             backend().execute_commands(&[shrink], &[]).ok()?;
         }
         Some(self)
-    }
-
-    /// A copy whose colors are kept as they are where the picture is clear, for pictures that hold numbers.
-    fn unmultiplied(bitmap: &Bitmap, with_smaller: bool) -> Option<Self> {
-        let made = Self::made(spec_with(bitmap, with_smaller))?;
-        made.fill(&bitmap.straight_rgba()?, bitmap.width * BYTES_PER_PIXEL);
-        made.shrunk()
     }
 
     fn filled_with(self, bitmap: &Bitmap) -> Option<Self> {
@@ -210,12 +239,21 @@ fn spec_of(width: usize, height: usize) -> TextureSpec {
     }
 }
 
-/// What a copy of `bitmap` has to be, with or without ever smaller copies.
-fn spec_with(bitmap: &Bitmap, with_smaller: bool) -> TextureSpec {
+/// What a copy of `bitmap` has to be.
+fn spec_with(bitmap: &Bitmap, manner: Manner) -> TextureSpec {
     let spec = spec_of(bitmap.width.max(1), bitmap.height.max(1));
     let levels = spec.width.max(spec.height).ilog2() as usize + 1;
     TextureSpec {
-        mipmap_level_count: if with_smaller { levels } else { spec.mipmap_level_count },
+        mipmap_level_count: if manner.with_smaller {
+            levels
+        } else {
+            spec.mipmap_level_count
+        },
+        pixel_format: if manner.in_light {
+            PIXEL_FORMAT_RGBA8_UNORM_SRGB
+        } else {
+            spec.pixel_format
+        },
         ..spec
     }
 }
@@ -257,6 +295,21 @@ fn multiplied(bitmap: &Bitmap) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// Like `multiplied`, but it is the light of the colors that is multiplied.
+fn multiplied_as_light(bitmap: &Bitmap) -> Option<Vec<u8>> {
+    let mut bytes = bitmap.straight_rgba()?;
+    for pixel in bytes.chunks_exact_mut(BYTES_PER_PIXEL) {
+        let share = f32::from(pixel[3]) / 255.0;
+        if pixel[3] < u8::MAX {
+            for channel in &mut pixel[..3] {
+                let light = to_linear(f32::from(*channel) / 255.0) * share;
+                *channel = (to_encoded(light) * 255.0).round() as u8;
+            }
+        }
+    }
+    Some(bytes)
+}
+
 // ----- Copies of bitmaps -----
 
 struct Copied {
@@ -267,10 +320,14 @@ struct Copied {
 }
 
 /// How a bitmap is copied.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Manner {
-    with_smaller: bool,
-    unmultiplied: bool,
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Manner {
+    /// With ever smaller copies, for pictures seen from afar.
+    pub(crate) with_smaller: bool,
+    /// Colors count even where the picture is clear, as where they are numbers.
+    pub(crate) unmultiplied: bool,
+    /// Shaders read light instead of colors.
+    pub(crate) in_light: bool,
 }
 
 struct Copies {
@@ -287,32 +344,11 @@ fn copies() -> MutexGuard<'static, Copies> {
 
 /// The chip's copy of `bitmap`, made the first time it is asked for.
 pub(crate) fn copy_of(bitmap: &Arc<Bitmap>) -> Option<ChipPicture> {
-    let manner = Manner {
-        with_smaller: false,
-        unmultiplied: false,
-    };
-    find_or_copy(bitmap, manner)
+    copy_as(bitmap, Manner::default())
 }
 
-/// Like `copy_of`, with ever smaller copies for pictures seen from afar.
-pub(crate) fn copy_with_smaller(bitmap: &Arc<Bitmap>) -> Option<ChipPicture> {
-    let manner = Manner {
-        with_smaller: true,
-        unmultiplied: false,
-    };
-    find_or_copy(bitmap, manner)
-}
-
-/// A copy that keeps the colors of clear places, for pictures that hold numbers instead of colors.
-pub(crate) fn copy_unmultiplied(bitmap: &Arc<Bitmap>, with_smaller: bool) -> Option<ChipPicture> {
-    let manner = Manner {
-        with_smaller,
-        unmultiplied: true,
-    };
-    find_or_copy(bitmap, manner)
-}
-
-fn find_or_copy(bitmap: &Arc<Bitmap>, manner: Manner) -> Option<ChipPicture> {
+/// Like `copy_of`, in another manner.
+pub(crate) fn copy_as(bitmap: &Arc<Bitmap>, manner: Manner) -> Option<ChipPicture> {
     let mut copies = copies();
     let frame = copies.frame;
     let known = copies.known.get_or_insert_with(HashMap::new);
@@ -321,13 +357,7 @@ fn find_or_copy(bitmap: &Arc<Bitmap>, manner: Manner) -> Option<ChipPicture> {
         copy.used = frame;
         return Some(copy.picture.clone());
     }
-    let picture = if manner.unmultiplied {
-        ChipPicture::unmultiplied(bitmap, manner.with_smaller)?
-    } else if manner.with_smaller {
-        ChipPicture::with_smaller(bitmap)?
-    } else {
-        ChipPicture::of(bitmap)?
-    };
+    let picture = ChipPicture::copied(bitmap, manner)?;
     let copy = Copied {
         bitmap: Arc::downgrade(bitmap),
         picture: picture.clone(),
@@ -402,10 +432,12 @@ impl Targets {
         })
     }
 
-    /// Room for several samples of each pixel of a target of exactly this size.
-    pub(super) fn take_samples(&mut self, size: (usize, usize), samples: usize) -> Option<ChipPicture> {
+    /// Room for several samples of each pixel of exactly this target.
+    pub(super) fn take_samples(&mut self, target: &ChipPicture, samples: usize) -> Option<ChipPicture> {
+        let size = (target.width(), target.height());
         self.take_exact(TextureSpec {
             usage: TEXTURE_USAGE_RENDER_TARGET,
+            pixel_format: target.spec().pixel_format,
             ..sampled_spec(size, samples)
         })
     }

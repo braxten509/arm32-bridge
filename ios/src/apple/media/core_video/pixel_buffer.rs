@@ -8,6 +8,7 @@
 //! Main parts, in order: return-code and pixel-format constants, `Plane` and `PixelBuffer` types,
 //! public layout and buffer functions, `register`, module-internal helpers, and C handlers.
 
+use super::block_memory::BorrowedMemory;
 use super::lifetime::{new_object, released, retained};
 use super::{metal_texture_cache, texture_cache};
 use crate::apple::audio::sound;
@@ -59,6 +60,8 @@ pub struct PixelBuffer {
     pub planes: Vec<Plane>,
     /// 16-byte aligned pixel storage; address remains stable while the buffer lives.
     memory: Vec<u128>,
+    /// The game's own memory that holds the pixels instead of `memory`.
+    lent: Option<BorrowedMemory>,
     locks: usize,
     /// Texture objects made from this buffer.
     pub(super) textures: Vec<Id>,
@@ -80,6 +83,7 @@ impl PixelBuffer {
             format,
             planes,
             memory: vec![0u128; total_bytes.div_ceil(MEMORY_ALIGNMENT)],
+            lent: None,
             locks: 0,
             textures: Vec::new(),
             textures_behind: false,
@@ -97,16 +101,60 @@ impl PixelBuffer {
         Some(buffer)
     }
 
+    /// A buffer over a game's `memory`, whose planes start at and have rows of the given bytes.
+    pub(super) fn over(
+        format: u32,
+        width: usize,
+        height: usize,
+        memory: BorrowedMemory,
+        places: &[(usize, usize)],
+    ) -> Result<PixelBuffer, i32> {
+        if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
+            return Err(RETURN_INVALID_SIZE);
+        }
+        let mut planes = layout(format, width, height).ok_or(RETURN_INVALID_PIXEL_FORMAT)?;
+        if planes.len() != places.len() {
+            return Err(RETURN_INVALID_ARGUMENT);
+        }
+        for (plane, &(offset, stride)) in planes.iter_mut().zip(places) {
+            (plane.offset, plane.stride) = (offset, stride);
+            let needed = plane.width * plane.bytes_per_pixel;
+            if stride < needed || offset + stride * plane.height > memory.bytes().len() {
+                return Err(RETURN_INVALID_ARGUMENT);
+            }
+        }
+        Ok(PixelBuffer {
+            width,
+            height,
+            format,
+            planes,
+            memory: Vec::new(),
+            lent: Some(memory),
+            locks: 0,
+            textures: Vec::new(),
+            textures_behind: false,
+        })
+    }
+
     pub fn base(&self) -> *mut u8 {
-        self.memory.as_ptr() as *mut u8
+        match &self.lent {
+            Some(lent) => lent.bytes().as_ptr() as *mut u8,
+            None => self.memory.as_ptr() as *mut u8,
+        }
     }
 
     pub fn bytes_mut(&mut self) -> &mut [u8] {
+        if let Some(lent) = &mut self.lent {
+            return lent.bytes_mut();
+        }
         let length = self.memory.len() * MEMORY_ALIGNMENT;
         unsafe { std::slice::from_raw_parts_mut(self.memory.as_mut_ptr() as *mut u8, length) }
     }
 
     pub fn bytes(&self) -> &[u8] {
+        if let Some(lent) = &self.lent {
+            return lent.bytes();
+        }
         unsafe { std::slice::from_raw_parts(self.memory.as_ptr() as *const u8, self.memory.len() * MEMORY_ALIGNMENT) }
     }
 }
@@ -266,7 +314,7 @@ pub(super) fn bytes_per_row(buffer: &PixelBuffer) -> usize {
 }
 
 /// Implements `CVPixelBufferCreate(allocator, width, height, format, attributes, *out)`.
-extern "C" fn pixel_buffer_create(
+pub(super) extern "C" fn pixel_buffer_create(
     _allocator: usize,
     width: usize,
     height: usize,

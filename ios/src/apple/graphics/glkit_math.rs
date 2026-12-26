@@ -199,7 +199,7 @@ pub extern "C" fn math_unproject(
     }
 }
 
-extern "C" fn matrix3_invert(matrix: Matrix3, invertible: *mut u8) -> Matrix3 {
+pub(super) extern "C" fn matrix3_invert(matrix: Matrix3, invertible: *mut u8) -> Matrix3 {
     let entries = matrix.values.map(f64::from);
     let cofactor_zero = entries[4] * entries[8] - entries[7] * entries[5];
     let cofactor_one = entries[7] * entries[2] - entries[1] * entries[8];
@@ -230,7 +230,7 @@ extern "C" fn matrix3_invert(matrix: Matrix3, invertible: *mut u8) -> Matrix3 {
     Matrix3 { values }
 }
 
-extern "C" fn matrix4_invert_and_transpose(matrix: Matrix4, invertible: *mut u8) -> Matrix4 {
+pub(super) extern "C" fn matrix4_invert_and_transpose(matrix: Matrix4, invertible: *mut u8) -> Matrix4 {
     let source = matrix4_invert(matrix, invertible).values;
     let mut values = [0.0f32; 16];
     for column in 0..4 {

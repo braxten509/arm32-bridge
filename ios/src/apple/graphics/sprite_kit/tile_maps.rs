@@ -1,7 +1,7 @@
 //! `SKTileMapNode`: a grid of tiles drawn as one node.
 //!
 //! Used by `sprite_kit::register`, `super::pieces` (which draws it), `super::node_query` (its box),
-//! `super::node_copy` and `super::state` (which forgets it). Uses `super::{bridge, node, tile_sets}`,
+//! `super::node_copy` and `super::state` (which forgets it). Uses `super::{bridge, node, tile_choosing, tile_sets}`,
 //! `core_data::collections`, `shared::{counted, object}` and `apple_objects::runtime`.
 //!
 //! Main parts, in order: `TileMap` with its layouts and rules, the kept maps, `register`, makers, settings, and
@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use super::bridge::{color_object_or_make, read_color, RetainedObject};
 use super::node::ensure_node;
 use super::state::{CENTER_ANCHOR, DEFAULT_WHITE};
-use super::tile_sets::fitting_definition;
+use super::tile_sets::{first_definition, has_definition};
 use super::{BLEND_MODE_ALPHA, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
@@ -27,33 +27,33 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 const NOWHERE: isize = -1;
 /// `SKTileSetType`.
 const ISOMETRIC: isize = 1;
-const HEXAGONAL_FLAT: isize = 2;
-const HEXAGONAL_POINTY: isize = 3;
-/// The eight neighbors clockwise from the one above, in the order of `SKTileAdjacencyMask`'s bits.
-const AROUND: [(isize, isize); 8] = [(0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1), (-1, 0), (-1, 1)];
+pub(super) const HEXAGONAL_FLAT: isize = 2;
+pub(super) const HEXAGONAL_POINTY: isize = 3;
 /// More tiles than this can't be meant.
 const MOST_TILES: usize = 1 << 24;
 
 type Held = Option<Arc<RetainedObject>>;
 
 #[derive(Clone, Default)]
-struct Tile {
-    group: Held,
-    definition: Held,
+pub(super) struct Tile {
+    pub(super) group: Held,
+    pub(super) definition: Held,
 }
 
 #[derive(Clone)]
 pub(super) struct TileMap {
     set: Held,
-    columns: usize,
-    rows: usize,
-    tile_size: Size,
+    pub(super) columns: usize,
+    pub(super) rows: usize,
+    pub(super) tile_size: Size,
     pub(super) anchor_point: Point,
     pub(super) color: [f64; 4],
     pub(super) color_blend_factor: f64,
     pub(super) blend_mode: isize,
-    automapping: bool,
-    tiles: Vec<Tile>,
+    pub(super) automapping: bool,
+    /// Whether the whole map was filled, and no tile has chosen its picture since.
+    pub(super) is_raw: bool,
+    pub(super) tiles: Vec<Tile>,
     /// What was replaced: let go of once the maps are no longer locked, as that may end other objects.
     gone: Vec<Held>,
 }
@@ -70,6 +70,7 @@ impl Default for TileMap {
             color_blend_factor: 0.0,
             blend_mode: BLEND_MODE_ALPHA,
             automapping: true,
+            is_raw: false,
             tiles: Vec::new(),
             gone: Vec::new(),
         }
@@ -78,16 +79,16 @@ impl Default for TileMap {
 
 static MAPS: Mutex<Option<HashMap<Id, TileMap>>> = Mutex::new(None);
 
-fn keep(object: Id) -> Held {
+pub(super) fn keep(object: Id) -> Held {
     (object != 0).then(|| RetainedObject::keep(object))
 }
 
-fn id_of(held: &Held) -> Id {
+pub(super) fn id_of(held: &Held) -> Id {
     held.as_ref().map_or(0, |object| object.object())
 }
 
 impl TileMap {
-    fn kind(&self) -> isize {
+    pub(super) fn kind(&self) -> isize {
         match id_of(&self.set) {
             0 => 0,
             set => property_get(set, "type").unwrap_or(0) as isize,
@@ -184,7 +185,7 @@ impl TileMap {
         }
     }
 
-    fn at(&self, column: isize, row: isize) -> Option<&Tile> {
+    pub(super) fn at(&self, column: isize, row: isize) -> Option<&Tile> {
         let (column, row) = (usize::try_from(column).ok()?, usize::try_from(row).ok()?);
         (column < self.columns && row < self.rows).then(|| &self.tiles[row * self.columns + column])
     }
@@ -206,61 +207,17 @@ impl TileMap {
         (self.columns, self.rows) = (columns, rows);
     }
 
-    fn put(&mut self, place: usize, tile: Tile) {
+    pub(super) fn put(&mut self, place: usize, tile: Tile) {
         let old = std::mem::replace(&mut self.tiles[place], tile);
         self.gone.extend([old.group, old.definition]);
     }
 
-    /// Which neighbors of a place are of `group`, as bits.
-    fn around(&self, column: isize, row: isize, group: Id) -> isize {
-        AROUND.iter().enumerate().fold(0, |bits, (bit, &(across, up))| {
-            let same = self
-                .at(column + across, row + up)
-                .is_some_and(|tile| group != 0 && id_of(&tile.group) == group);
-            bits | isize::from(same) << bit
-        })
-    }
-
-    /// Lets the group of a place choose its picture by what is around it.
-    fn choose(&mut self, column: isize, row: isize) {
-        let Some(group) = self.at(column, row).map(|tile| id_of(&tile.group)) else {
-            return;
-        };
-        let around = self.around(column, row, group);
-        let definition = match group {
-            0 => 0,
-            group => fitting_definition(group, around),
-        };
-        let place = row as usize * self.columns + column as usize;
-        if id_of(&self.tiles[place].definition) != definition {
-            let group = self.tiles[place].group.clone();
-            let definition = keep(definition);
-            self.put(place, Tile { group, definition });
-        }
-    }
-
-    fn set_group(&mut self, group: Id, column: isize, row: isize) {
-        if self.at(column, row).is_none() {
-            return;
-        }
-        let tile = Tile {
-            group: keep(group),
-            definition: None,
-        };
-        self.put(row as usize * self.columns + column as usize, tile);
-        self.choose(column, row);
-        if self.automapping {
-            for (across, up) in AROUND {
-                self.choose(column + across, row + up);
-            }
-        }
-    }
-
-    /// Every tile with a picture: its definition and its middle, those further up first.
+    /// Every tile with a picture: its definition and its middle. Those further up come first, and in a row those on
+    /// the right: a tile larger than its place covers the next one.
     pub(super) fn shown(&self) -> impl Iterator<Item = (Id, Point)> + '_ {
         let columns = self.columns;
         (0..self.rows).rev().flat_map(move |row| {
-            (0..columns).filter_map(move |column| {
+            (0..columns).rev().filter_map(move |column| {
                 let definition = id_of(&self.tiles[row * columns + column].definition);
                 (definition != 0).then(|| (definition, self.center(column, row)))
             })
@@ -404,9 +361,8 @@ extern "C" fn init_set_laid_out(
     let groups = collections::array_items(layout);
     change(this, |map| {
         for (tile, group) in map.tiles.iter_mut().zip(groups) {
-            tile.group = keep(group);
+            (tile.group, tile.definition) = (keep(group), keep(first_definition(group)));
         }
-        choose_all(map);
     });
     this
 }
@@ -437,14 +393,6 @@ pub(super) fn fill_from_saved(node: Id, saved: SavedMap) {
             (tile.group, tile.definition) = (keep(group), keep(definition));
         }
     });
-}
-
-fn choose_all(map: &mut TileMap) {
-    for row in 0..map.rows {
-        for column in 0..map.columns {
-            map.choose(column as isize, row as isize);
-        }
-    }
 }
 
 fn new(class: Class) -> Id {
@@ -558,23 +506,19 @@ extern "C" fn automapping(this: Id, _: Sel) -> bool {
 }
 
 extern "C" fn set_automapping(this: Id, _: Sel, on: u8) {
-    change(this, |map| map.automapping = on != 0);
+    change(this, |map| {
+        let starts = on != 0 && !map.automapping;
+        map.automapping = on != 0;
+        if starts {
+            map.settle_all();
+        }
+    });
 }
 
 // ----- Single tiles -----
 
 extern "C" fn fill(this: Id, _: Sel, group: Id) {
-    change(this, |map| {
-        let group = keep(group);
-        for place in 0..map.tiles.len() {
-            let tile = Tile {
-                group: group.clone(),
-                definition: None,
-            };
-            map.put(place, tile);
-        }
-        choose_all(map);
-    });
+    change(this, |map| map.fill(group));
 }
 
 extern "C" fn group_at(this: Id, _: Sel, column: isize, row: isize) -> Id {
@@ -589,16 +533,18 @@ extern "C" fn definition_at(this: Id, _: Sel, column: isize, row: isize) -> Id {
 }
 
 extern "C" fn set_group(this: Id, _: Sel, group: Id, column: isize, row: isize) {
-    change(this, |map| map.set_group(group, column, row));
+    change(this, |map| map.paint(group, column, row));
 }
 
 extern "C" fn set_group_and_definition(this: Id, _: Sel, group: Id, definition: Id, column: isize, row: isize) {
     change(this, |map| {
         if map.at(column, row).is_some() {
+            // A tile that chooses by itself can't show what its group doesn't have.
+            let is_known = !map.automapping || definition == 0 || has_definition(group, definition);
             let place = row as usize * map.columns + column as usize;
             let tile = Tile {
-                group: keep(group),
-                definition: keep(definition),
+                group: keep(if is_known { group } else { 0 }),
+                definition: keep(if is_known { definition } else { 0 }),
             };
             map.put(place, tile);
         }

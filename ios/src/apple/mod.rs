@@ -38,6 +38,7 @@ pub fn register(registry: &mut Registry) {
     crate::apple_system::logging::define_log_class(registry);
     core_data::string::register(registry);
     services::contacts::register(registry);
+    services::map_math::register(registry);
     core_data::attributed::register(registry);
     core_data::collections::register(registry);
     core_data::data::register(registry);
@@ -119,6 +120,8 @@ pub fn register(registry: &mut Registry) {
     media::photo_manager::register(registry);
     core_data::data::deallocators::register(registry);
     services::uniform_types::register(registry);
+    services::uniform_type_facts::register(registry);
+    services::file_types::register(registry);
     services::user_activity::register(registry);
     services::everyday::register();
     services::haptics::register(registry);

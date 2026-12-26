@@ -146,7 +146,7 @@ fn single(against: Against, normal: Vector, base: Vector, on: Vector) -> Option<
 
 fn two_circles(first: Placed, second: Placed) -> Option<Manifold> {
     let (start, end) = (first.corners[0], second.corners[0]);
-    let reach = first.piece.radius() + second.piece.radius();
+    let reach = first.piece.radius_to(second.piece) + second.piece.radius_to(first.piece);
     (dot(end - start, end - start) <= reach * reach).then_some(())?;
     // Exactly on top of each other they have to go some way.
     let nudge = if start == end {
@@ -164,7 +164,7 @@ fn two_circles(first: Placed, second: Placed) -> Option<Manifold> {
 
 fn circle_on_polygon(first: Placed, second: Placed) -> Option<Manifold> {
     let middle = second.corners[0];
-    let reach = first.piece.radius() + second.piece.radius();
+    let reach = first.piece.radius_to(second.piece) + second.piece.radius_to(first.piece);
     let (index, above) = furthest_side(first.corners, &[middle])?;
     if above > reach {
         return None;
@@ -201,7 +201,7 @@ type Neighbors = (Option<Vector>, Option<Vector>);
 
 fn circle_on_edge(first: Placed, second: Placed, (before, after): Neighbors) -> Option<Manifold> {
     let (start, end, middle) = (first.corners[0], first.corners[1], second.corners[0]);
-    let reach = first.piece.radius() + second.piece.radius();
+    let reach = first.piece.radius_to(second.piece) + second.piece.radius_to(first.piece);
     let way = end - start;
     let near = |at: Vector| dot(middle - at, middle - at) <= reach * reach;
     let corner = if dot(way, middle - start) <= 0.0 {
@@ -259,7 +259,7 @@ fn furthest_side(corners: &[Vector], others: &[Vector]) -> Option<(usize, f64)> 
 }
 
 fn two_polygons(first: Placed, second: Placed) -> Option<Manifold> {
-    let reach = first.piece.radius() + second.piece.radius();
+    let reach = first.piece.radius_to(second.piece) + second.piece.radius_to(first.piece);
     let (first_side, first_above) = furthest_side(first.corners, second.corners)?;
     let (second_side, second_above) = furthest_side(second.corners, first.corners)?;
     if first_above.max(second_above) > reach {
@@ -273,7 +273,7 @@ fn two_polygons(first: Placed, second: Placed) -> Option<Manifold> {
 }
 
 fn polygon_on_edge(first: Placed, second: Placed, (before, after): Neighbors) -> Option<Manifold> {
-    let reach = first.piece.radius() + second.piece.radius();
+    let reach = first.piece.radius_to(second.piece) + second.piece.radius_to(first.piece);
     let (start, end) = (first.corners[0], first.corners[1]);
     let way = end - start;
     let middle = second

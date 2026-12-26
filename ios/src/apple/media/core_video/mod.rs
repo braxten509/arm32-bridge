@@ -4,17 +4,21 @@
 //! and `super::video_assets`. On iOS pixel buffers and GPU textures share memory; here they stay
 //! synchronized via upload on write-unlock and GPU readback on lock.
 //!
-//! Main parts, in order: job submodules (`block_memory`, `lifetime`, `metal_texture_cache`,
-//! `pixel_buffer`, `samples`, `texture_cache`, `time`), companion tests, public re-exports, and
-//! `register`.
+//! Main parts, in order: job submodules, companion tests, public re-exports, and `register`.
 
+mod attachments;
 mod block_memory;
+mod buffer_pool;
+mod clocks;
 mod lifetime;
 mod metal_texture_cache;
 mod pixel_buffer;
+mod sample_extras;
 mod samples;
+mod simple_queue;
 mod texture_cache;
 mod time;
+mod time_extras;
 
 #[cfg(test)]
 mod core_video_tests;
@@ -53,8 +57,14 @@ pub fn register(registry: &mut Registry) {
         define_class(name, "NSObject", 8);
     }
     time::register(registry);
+    time_extras::register(registry);
+    clocks::register(registry);
+    simple_queue::register(registry);
+    attachments::register(registry);
+    sample_extras::register(registry);
     samples::register(registry);
     pixel_buffer::register(registry);
+    buffer_pool::register(registry);
     texture_cache::register(registry);
     metal_texture_cache::register(registry);
 }

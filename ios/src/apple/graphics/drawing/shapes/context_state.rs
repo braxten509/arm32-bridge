@@ -12,10 +12,12 @@ use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
+use super::super::color_extras::is_gray_color;
 use super::super::{canvas, color_rgba, space_components, space_of, to_rgba, Shadow, Space};
 
 /// `UIColor`/`CGColor` objects store four `f64` RGBA components after their `isa` word.
 const COLOR_COMPONENT_COUNT: usize = 4;
+const GRAY_COMPONENT_COUNT: usize = 2;
 const COLOR_COMPONENTS_OFFSET: usize = 8;
 
 /// Highest defined `CGBlendMode` value (`kCGBlendModePlusLighter`).
@@ -124,7 +126,7 @@ pub(super) extern "C" fn set_line_dash(context: Id, phase: f64, lengths: *const 
     }
 }
 
-pub(super) extern "C" fn set_blend_mode(context: Id, mode: i32) {
+pub(in crate::apple::graphics::drawing) extern "C" fn set_blend_mode(context: Id, mode: i32) {
     if !(0..=MAX_BLEND_MODE).contains(&mode) {
         static ONCE: Once = Once::new();
         ONCE.call_once(|| crate::log!("CGContextSetBlendMode: unknown mode {mode} draws as normal"));
@@ -253,6 +255,8 @@ extern "C" fn begin_transparency_layer_with_rect(context: Id, rect: Rect, _auxil
 extern "C" fn color_get_number_of_components(color: Id) -> usize {
     if color == 0 {
         0
+    } else if is_gray_color(color) {
+        GRAY_COMPONENT_COUNT
     } else {
         COLOR_COMPONENT_COUNT
     }
@@ -262,7 +266,10 @@ extern "C" fn color_get_components(color: Id) -> *const f64 {
     if color == 0 {
         std::ptr::null()
     } else {
-        (color + COLOR_COMPONENTS_OFFSET) as *const f64
+        // A gray color's red, green, and blue are alike: its two parts are the last two numbers.
+        let count = color_get_number_of_components(color);
+        let skipped = COLOR_COMPONENT_COUNT - count;
+        (color + COLOR_COMPONENTS_OFFSET + skipped * std::mem::size_of::<f64>()) as *const f64
     }
 }
 

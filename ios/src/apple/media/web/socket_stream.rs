@@ -3,7 +3,7 @@
 //! Used by `super::register` and `super::ftp_stream` to expose `CFWriteStream*`,
 //! `CFStreamCreatePairWithSocketTo*`, and `CFSocketStreamPairSetSecurityProtocol`.
 //!
-//! Uses `super::cfnetwork`, `crate::apple::core_data::{collections, string}`,
+//! Uses `super::{cfnetwork, stream_methods}`, `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::shared::{counted, object, type_ids}`, `crate::apple_objects::runtime`, and
 //! `crate::loader::symbols`.
 //!
@@ -15,8 +15,10 @@ use std::sync::{Mutex, OnceLock};
 
 use super::cfnetwork::{
     create_empty_read_stream, release_if_nonzero, retain_if_nonzero, store_read_property, StreamKind,
-    STREAM_STATUS_CLOSED, STREAM_STATUS_ERROR, STREAM_STATUS_NOT_OPEN, STREAM_STATUS_OPEN,
+    NETWORK_UNREACHABLE, STREAM_STATUS_CLOSED, STREAM_STATUS_ERROR, STREAM_STATUS_NOT_OPEN, STREAM_STATUS_OPEN,
 };
+use super::stream_methods;
+use crate::apple::core_data::core_foundation::stream_clients::{self, EVENT_CAN_ACCEPT, EVENT_OPEN_COMPLETED};
 use crate::apple::core_data::core_foundation::write_streams as streams;
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::{counted, object, type_ids};
@@ -68,6 +70,7 @@ pub(super) fn register(registry: &mut Registry) {
         cf_socket_stream_pair_set_security_protocol as usize,
     );
 
+    stream_methods::register_writer(write_class);
     registry.function("CFWriteStreamGetTypeID", cf_write_stream_get_type_id as usize);
     registry.function("CFWriteStreamOpen", cf_write_stream_open as usize);
     registry.function("CFWriteStreamWrite", cf_write_stream_write as usize);
@@ -106,6 +109,7 @@ fn clean_up_write_stream(object_id: Id) {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .remove(&object_id);
+    stream_clients::forget(object_id);
     if let Some(state) = removed {
         for (_, property_value) in state.properties {
             release_if_nonzero(property_value);
@@ -276,7 +280,7 @@ extern "C" fn cf_write_stream_get_type_id() -> usize {
     *WRITE_STREAM_TYPE_ID.get().unwrap_or(&0)
 }
 
-extern "C" fn cf_write_stream_open(stream: Id) -> bool {
+pub(super) extern "C" fn cf_write_stream_open(stream: Id) -> bool {
     if let Some(result) = streams::open_write_stream(stream) {
         return result;
     }
@@ -286,10 +290,17 @@ extern "C" fn cf_write_stream_open(stream: Id) -> bool {
     };
     state.opened = true;
     state.failed = matches!(state.kind, StreamKind::Socket | StreamKind::Ftp);
-    !state.failed
+    let failed = state.failed;
+    drop(table);
+    if failed {
+        stream_clients::fail(stream, "NSPOSIXErrorDomain", NETWORK_UNREACHABLE);
+        return stream_clients::is_heard(stream);
+    }
+    stream_clients::tell(stream, EVENT_OPEN_COMPLETED | EVENT_CAN_ACCEPT);
+    true
 }
 
-extern "C" fn cf_write_stream_write(stream: Id, buffer: *const u8, buffer_length: isize) -> isize {
+pub(super) extern "C" fn cf_write_stream_write(stream: Id, buffer: *const u8, buffer_length: isize) -> isize {
     if let Some(result) = streams::write_to_stream(stream, buffer, buffer_length) {
         return result;
     }
@@ -305,10 +316,12 @@ extern "C" fn cf_write_stream_write(stream: Id, buffer: *const u8, buffer_length
     }
     let slice = unsafe { std::slice::from_raw_parts(buffer, buffer_length as usize) };
     state.written.extend_from_slice(slice);
+    drop(table);
+    stream_clients::tell(stream, EVENT_CAN_ACCEPT);
     buffer_length
 }
 
-extern "C" fn cf_write_stream_close(stream: Id) {
+pub(super) extern "C" fn cf_write_stream_close(stream: Id) {
     if streams::close_write_stream(stream) {
         return;
     }
@@ -318,7 +331,7 @@ extern "C" fn cf_write_stream_close(stream: Id) {
     }
 }
 
-extern "C" fn cf_write_stream_can_accept(stream: Id) -> bool {
+pub(super) extern "C" fn cf_write_stream_can_accept(stream: Id) -> bool {
     if let Some(result) = streams::write_stream_can_accept(stream) {
         return result;
     }
@@ -328,7 +341,7 @@ extern "C" fn cf_write_stream_can_accept(stream: Id) -> bool {
         .is_some_and(|state| state.opened && !state.failed && !state.closed)
 }
 
-extern "C" fn cf_write_stream_status(stream: Id) -> isize {
+pub(super) extern "C" fn cf_write_stream_status(stream: Id) -> isize {
     if let Some(status) = streams::write_stream_status(stream) {
         return status;
     }
@@ -347,7 +360,7 @@ extern "C" fn cf_write_stream_status(stream: Id) -> isize {
     }
 }
 
-extern "C" fn cf_write_stream_copy_property(stream: Id, property_name: Id) -> Id {
+pub(super) extern "C" fn cf_write_stream_copy_property(stream: Id, property_name: Id) -> Id {
     if property_name == 0 {
         return 0;
     }
@@ -363,7 +376,7 @@ extern "C" fn cf_write_stream_copy_property(stream: Id, property_name: Id) -> Id
     retain_if_nonzero(found)
 }
 
-extern "C" fn cf_write_stream_set_property(stream: Id, property_name: Id, property_value: Id) -> bool {
+pub(super) extern "C" fn cf_write_stream_set_property(stream: Id, property_name: Id, property_value: Id) -> bool {
     if stream == 0 || property_name == 0 {
         return false;
     }

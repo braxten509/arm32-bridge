@@ -1,18 +1,19 @@
 //! One file that is open more than once, as when a game saves in the background through a coordinator of its own.
 //!
-//! Used by `super::{contexts, fetching, merging, stores}`. Uses `super::{contexts, database, state}`.
+//! Used by `super::{contexts, fetching, merging, stores}`. Uses `super::{contexts, database, state, whole_file}`.
 //!
 //! Each opening keeps the rows in memory. A save through one of them makes the others read the file again before
 //! they next search or save.
 //!
-//! Main parts, in order: `others_with`, `note_saved`, `number_taken`, `catch_up` and `own_key`.
+//! Main parts, in order: `others_with`, `note_saved`, `number_taken`, `turn_of`, `catch_up` and `own_key`.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::contexts::coordinator_of;
 use super::database;
-use super::state::{state, Cell, Identity, Key, Place, Row, State, Writer};
+use super::state::{state, Behind, Cell, Identity, Key, Place, Quiet, Row, State, Writer};
+use super::whole_file;
 use crate::apple_objects::runtime::Id;
 
 /// The other openings of a store's file.
@@ -31,7 +32,7 @@ fn others_with(state: &State, store: Id) -> Vec<Id> {
 pub(super) fn note_saved(state: &mut State, store: Id) {
     for other in others_with(state, store) {
         if let Some(held) = state.stores.get_mut(&other) {
-            held.is_behind = true;
+            held.behind = Behind::Yes;
         }
     }
 }
@@ -54,31 +55,61 @@ pub(super) fn number_taken(state: &mut State, store: Id, root: usize, number: i6
     }
 }
 
+/// Whose turn it is to save to a file, for all openings of it.
+pub(super) fn turn_of(store: Id) -> Arc<Mutex<()>> {
+    static TURNS: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let path = state().stores.get(&store).map(|held| held.path.clone());
+    let name = path
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| store.to_string());
+    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    turns.entry(name).or_default().clone()
+}
+
 /// Reads a store's file again if it was saved through another opening since.
 pub(super) fn catch_up(store: Id) {
-    let (writer, model, path) = {
-        let mut state = state();
-        let Some(held) = state.stores.get_mut(&store).filter(|held| held.is_behind) else {
-            return;
-        };
-        held.is_behind = false;
-        (held.writer.clone(), held.model.clone(), held.path.clone())
+    let writer = {
+        let state = state();
+        let held = state.stores.get(&store).filter(|held| held.behind != Behind::No);
+        held.map(|held| held.writer.clone())
     };
-    let writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
-    let Writer::Database(file) = &*writer else {
+    let Some(writer) = writer else {
         return;
     };
-    let loaded = match database::load(file, &model, &path) {
-        Ok(loaded) => loaded,
-        Err(trouble) => {
-            crate::log!("Core Data: {path} couldn't be read again: {}", trouble.text);
+    let _quiet = Quiet::begin();
+    let writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+    let (model, path) = {
+        let mut state = state();
+        // Somebody else may have done it while this one waited.
+        let Some(held) = state.stores.get_mut(&store).filter(|held| held.behind != Behind::No) else {
             return;
-        }
+        };
+        held.behind = Behind::Reading;
+        (held.model.clone(), held.path.clone())
+    };
+    let loaded = match &*writer {
+        Writer::Database(file) => database::load(file, &model, &path).map_err(|trouble| trouble.text),
+        Writer::Whole => std::fs::read(&path)
+            .map_err(|problem| problem.to_string())
+            .and_then(|bytes| whole_file::read(&bytes, &model).ok_or_else(|| "it is in another form".to_string())),
+        Writer::Nowhere => Err("it has no file".to_string()),
     };
     let mut state = state();
     let Some(held) = state.stores.get_mut(&store) else {
         return;
     };
+    let loaded = match loaded {
+        Ok(loaded) => loaded,
+        Err(problem) => {
+            held.behind = Behind::Yes;
+            crate::log!("Core Data: {path} couldn't be read again: {problem}");
+            return;
+        }
+    };
+    // It may have been saved once more since.
+    if held.behind == Behind::Reading {
+        held.behind = Behind::No;
+    }
     let before = std::mem::take(&mut held.rows);
     for (root, number) in loaded.highest {
         let most = held.highest.entry(root).or_insert(0);
@@ -122,7 +153,7 @@ pub(super) fn catch_up_for(context: Id) {
     let behind: Vec<Id> = {
         let state = state();
         let stores = state.coordinators.get(&coordinator).map(|known| &known.stores);
-        let is_behind = |store: &&Id| state.stores.get(*store).is_some_and(|held| held.is_behind);
+        let is_behind = |store: &&Id| state.stores.get(*store).is_some_and(|held| held.behind != Behind::No);
         stores.into_iter().flatten().filter(is_behind).copied().collect()
     };
     behind.into_iter().for_each(catch_up);

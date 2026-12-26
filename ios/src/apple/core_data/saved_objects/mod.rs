@@ -8,17 +8,19 @@
 //! one that came with a game, or was taken from an iPhone, can be opened.
 //!
 //! Main parts, in order: describing (`descriptions`, `models`, `model_files`, `shapes`), objects (`state`, `in_order`, `names`,
-//! `objects`, `accessors`, `relations`, `validation`), contexts (`contexts`, `queues`, `saving`, `unique`, `merging`), searching
-//! (`fetching`, `screening`, `batches`, `results`), and stores (`coordinators`, `containers`, `stores`, `database`,
+//! `objects`, `accessors`, `relations`, `validation`), contexts (`contexts`, `context_methods`, `queues`, `saving`, `settling`, `unique`, `merging`), searching
+//! (`fetching`, `screening`, `batches`, `results`), and stores (`coordinators`, `containers`, `stores`, `database`, `database_writing`,
 //! `tables`, `sqlite_file`, `whole_file`).
 
 mod accessors;
 mod batches;
 mod cells;
 mod containers;
+mod context_methods;
 mod contexts;
 mod coordinators;
 mod database;
+mod database_writing;
 mod descriptions;
 mod errors;
 mod fetching;
@@ -33,6 +35,7 @@ mod relations;
 mod results;
 mod saving;
 mod screening;
+mod settling;
 mod shapes;
 mod sharing;
 mod snapshots;
@@ -57,7 +60,7 @@ pub fn register(registry: &mut Registry) {
     objects::register();
     validation::register();
     merging::register(registry);
-    contexts::register();
+    context_methods::register();
     fetching::register();
     batches::register();
     results::register();

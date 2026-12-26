@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use super::color::{new_color, new_vector, rgba_of, values_of};
-use super::filter_list::{build, kind_named, FilterKind, Inputs, Start, FILTERS};
+use super::filter_list::{all_kinds, build, kind_at, kind_named, FilterKind, Inputs, Start};
 use super::image::{new_image, recipe_of};
 use super::recipe::Recipe;
 use super::{copy_is_self, counted_class, make, payload, Payload};
@@ -22,7 +22,7 @@ use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
-/// Property holding the filter's place in `FILTERS`, plus one.
+/// Property holding the filter's place in `all_kinds`, plus one.
 const KIND: &str = "CIFilterKind";
 /// Property holding a name the game gave the filter.
 const NAME: &str = "CIFilterName";
@@ -80,7 +80,7 @@ pub(super) fn register() {
 
 fn kind_of(filter: Id) -> Option<&'static FilterKind> {
     let index = property_get(filter, KIND)? as usize;
-    FILTERS.get(index.checked_sub(1)?)
+    kind_at(index.checked_sub(1)?)
 }
 
 /// The static text naming the input `key` of a filter.
@@ -175,8 +175,7 @@ extern "C" fn with_parameters(class: Class, _: Sel, name: Id, parameters: Id) ->
 }
 
 fn names_of(wanted: impl Fn(&FilterKind) -> bool) -> Id {
-    let names: Vec<Id> = FILTERS
-        .iter()
+    let names: Vec<Id> = all_kinds()
         .filter(|kind| wanted(kind))
         .map(|kind| string::make(kind.name))
         .collect();

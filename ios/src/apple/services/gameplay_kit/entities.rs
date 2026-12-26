@@ -133,9 +133,12 @@ extern "C" fn add_component(this: Id, _: Sel, component: Id) {
     if find(this, class) == component {
         return;
     }
+    // One of the same class gives up its place for it.
+    let before = find(this, class);
+    let place = list_of(this, COMPONENTS).iter().position(|&other| other == before);
     remove(this, class);
     let mut all = list_of(this, COMPONENTS);
-    all.push(component);
+    all.insert(place.unwrap_or(all.len()).min(all.len()), component);
     keep_list(this, COMPONENTS, &all);
     property_set(component, ENTITY, this as u64);
     runtime::send(component, "didAddToEntity", &[]);

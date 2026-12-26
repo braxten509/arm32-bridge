@@ -7,18 +7,18 @@
 
 use std::sync::OnceLock;
 
-use super::pieces::{box_of, node_pieces, scene_pieces, upright, Piece, Quad, Source};
+use super::pieces::{box_of, mix_with_behind, node_pieces, scene_pieces, upright, Piece, Quad, Source};
 use super::render::{background_of, NodeView};
 use super::shading::Shade;
 use super::state::ActiveTransition;
 use super::transition::{moves, Actor};
 use super::{
-    BLEND_MODE_ADD, BLEND_MODE_MULTIPLY, BLEND_MODE_MULTIPLY_X2, BLEND_MODE_REPLACE, BLEND_MODE_SCREEN,
-    BLEND_MODE_SUBTRACT,
+    BLEND_MODE_ADD, BLEND_MODE_MULTIPLY, BLEND_MODE_MULTIPLY_ALPHA, BLEND_MODE_MULTIPLY_X2, BLEND_MODE_REPLACE,
+    BLEND_MODE_SCREEN, BLEND_MODE_SUBTRACT,
 };
 use crate::apple::graphics::drawing::Bitmap;
 use crate::apple::graphics::geometry::{Rect, Size, Transform};
-use crate::apple::graphics::metal::{self, ChipPicture, Filling, FlatPass, FlatPiece, Mixing, Targets, ViewFrame};
+use crate::apple::graphics::metal::{self, ChipPicture, Cut, Filling, FlatPass, FlatPiece, Mixing, Targets, ViewFrame};
 use crate::apple_objects::runtime::Id;
 
 const CLEAR: [f64; 4] = [0.0; 4];
@@ -52,11 +52,8 @@ pub(super) fn draw_scene_over(scene: Id, size: Size, target: &ChipPicture, targe
     };
     let scale = target.width() as f64 / size.width.max(1.0);
     let pieces = scene_pieces(scene, size, (target.width(), target.height()), scale);
-    if drawing.draw(&pieces, target, (0.0, 0.0), CLEAR).is_none() {
+    if drawing.draw(&pieces, target, (0.0, 0.0), None).is_none() {
         return false;
-    }
-    if let Some(last) = drawing.passes.last_mut() {
-        last.keep_what_is_there();
     }
     metal::draw_passes(&drawing.passes)
 }
@@ -81,7 +78,7 @@ pub(super) fn pieces_bitmap(pieces: &[Piece], (width, height): (usize, usize)) -
         passes: Vec::new(),
         targets: &mut targets,
     };
-    drawing.draw(pieces, &target, (0.0, 0.0), CLEAR)?;
+    drawing.draw(pieces, &target, (0.0, 0.0), Some(CLEAR))?;
     metal::draw_passes(&drawing.passes).then(|| target.bitmap())
 }
 
@@ -107,7 +104,7 @@ impl Drawing<'_> {
     ) -> Option<()> {
         let (width, height) = (target.width(), target.height());
         let pieces = |scene: Id| scene_pieces(scene, frame.size, (width, height), frame.scale);
-        let background = |scene: Id| multiplied(background_of(scene, frame.see_through));
+        let background = |scene: Id| Some(multiplied(background_of(scene, frame.see_through)));
         let Some(transition) = transition else {
             return self.draw(&pieces(scene), target, (0.0, 0.0), background(scene));
         };
@@ -121,8 +118,19 @@ impl Drawing<'_> {
     }
 
     /// Draws `pieces` into `target`, whose top left lies at `origin`; `None` if there is no room for a part.
-    fn draw(&mut self, pieces: &[Piece], target: &ChipPicture, origin: (f64, f64), background: [f64; 4]) -> Option<()> {
-        let mut pass = FlatPass::new(target, background);
+    ///
+    /// Without a `background` they are drawn over what is there.
+    fn draw(
+        &mut self,
+        pieces: &[Piece],
+        target: &ChipPicture,
+        origin: (f64, f64),
+        background: Option<[f64; 4]>,
+    ) -> Option<()> {
+        let mut pass = FlatPass::new(target, background.unwrap_or(CLEAR));
+        if background.is_none() {
+            pass.keep_what_is_there();
+        }
         let far = (origin.0 + target.width() as f64, origin.1 + target.height() as f64);
         for piece in pieces {
             match piece {
@@ -133,8 +141,8 @@ impl Drawing<'_> {
                         add_quad(&mut pass, quad, target, origin)?;
                     }
                 }
-                Piece::Cropped { content, mask } => {
-                    self.draw_cropped(&mut pass, content, mask, target, origin)?;
+                Piece::Cropped { content, mask, soft } => {
+                    self.draw_cropped(&mut pass, (content, mask, *soft), target, origin)?;
                 }
                 Piece::Shaded {
                     content,
@@ -155,8 +163,7 @@ impl Drawing<'_> {
     fn draw_cropped(
         &mut self,
         pass: &mut FlatPass,
-        content: &[Piece],
-        mask: &[Piece],
+        (content, mask, soft): (&[Piece], &[Piece], bool),
         target: &ChipPicture,
         origin: (f64, f64),
     ) -> Option<()> {
@@ -172,11 +179,35 @@ impl Drawing<'_> {
         }
         let inside = self.targets.take(wide as usize, high as usize)?;
         let cut = self.targets.take(wide as usize, high as usize)?;
-        self.draw(content, &inside, (left, top), CLEAR)?;
-        self.draw(mask, &cut, (left, top), CLEAR)?;
         let place = upright(Rect::new(left, top, wide, high));
+        let way = if soft {
+            Cut::Soft
+        } else if mix_with_behind(content) {
+            // The content is drawn over a copy of what is behind, which so far lies in the pass at hand.
+            let mut rest = FlatPass::new(target, CLEAR);
+            rest.keep_what_is_there();
+            self.passes.push(std::mem::replace(pass, rest));
+            let (across, down) = (left - origin.0, top - origin.1);
+            let (width, height) = (target.width() as f64, target.height() as f64);
+            let part = [
+                across / width,
+                (down + high) / height,
+                (across + wide) / width,
+                down / height,
+            ];
+            let mut copy = FlatPass::new(&inside, CLEAR);
+            let piece = flat_piece(&place, part, &inside, (left, top));
+            copy.add(&piece, Some(target), false, Mixing::Replace);
+            self.passes.push(copy);
+            Cut::HardReplacing
+        } else {
+            Cut::Hard
+        };
+        let background = (way != Cut::HardReplacing).then_some(CLEAR);
+        self.draw(content, &inside, (left, top), background)?;
+        self.draw(mask, &cut, (left, top), Some(CLEAR))?;
         let part = shared_part(&inside, wide, high, [0.0, 1.0, 1.0, 0.0]);
-        pass.add_masked(&flat_piece(&place, part, target, origin), &inside, &cut);
+        pass.add_masked(&flat_piece(&place, part, target, origin), &inside, &cut, way);
         Some(())
     }
 
@@ -199,7 +230,7 @@ impl Drawing<'_> {
             return Some(());
         }
         let inside = self.targets.take_whole(wide as usize, high as usize)?;
-        self.draw(content, &inside, (left, top), CLEAR)?;
+        self.draw(content, &inside, (left, top), Some(CLEAR))?;
         let place = upright(Rect::new(left, top, wide, high));
         let mut piece = flat_piece(&place, [0.0, 1.0, 1.0, 0.0], target, origin);
         piece.tint[3] = strength;
@@ -240,15 +271,13 @@ fn add_quad(pass: &mut FlatPass, quad: &Quad, target: &ChipPicture, origin: (f64
         // One without colors to read is left out, as on the processor.
         Source::Picture(bitmap) if bitmap.layout().is_none() => return Some(()),
         Source::Picture(bitmap) => Some(metal::copy_of(bitmap)?),
-        Source::Plain | Source::Dot => None,
+        Source::Plain => None,
     };
     let mut piece = flat_piece(&quad.place, quad.part, target, origin);
     piece.tint = quad.tint;
-    piece.factor = quad.factor;
     piece.filling = match quad.source {
         Source::Picture(_) => Filling::Picture,
         Source::Plain => Filling::Plain,
-        Source::Dot => Filling::Dot,
     };
     let ways = (!quad.nearest, mixing_of(quad.blend_mode));
     if let Some(shade) = &quad.shade {
@@ -284,8 +313,7 @@ fn flat_piece(place: &Transform, part: [f64; 4], target: &ChipPicture, origin: (
         across: [(place.a * across) as f32, (place.b * down) as f32],
         upward: [(place.c * across) as f32, (place.d * down) as f32],
         part: part.map(|value| value as f32),
-        tint: [0.0, 0.0, 0.0, 1.0],
-        factor: 0.0,
+        tint: [1.0; 4],
         filling: Filling::Picture,
     }
 }
@@ -298,6 +326,7 @@ fn mixing_of(blend_mode: isize) -> Mixing {
         BLEND_MODE_MULTIPLY_X2 => Mixing::MultiplyTwice,
         BLEND_MODE_SCREEN => Mixing::Screen,
         BLEND_MODE_REPLACE => Mixing::Replace,
+        BLEND_MODE_MULTIPLY_ALPHA => Mixing::MultiplyAlpha,
         _ => Mixing::Over,
     }
 }

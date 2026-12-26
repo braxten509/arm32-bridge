@@ -106,6 +106,7 @@ const REUSED: &[&str] = &[
     "isascii",
     "qsort",
     "bsearch",
+    "basename",
     // formatted text and stdio (FILE* is opaque to these programs)
     "sprintf",
     "snprintf",
@@ -151,6 +152,10 @@ const REUSED: &[&str] = &[
     "writev",
     "close",
     "dup",
+    "dup2",
+    "chown",
+    "umask",
+    "utime",
     "unlink",
     "remove",
     "rename",
@@ -173,6 +178,8 @@ const REUSED: &[&str] = &[
     "timegm",
     "difftime",
     "strftime",
+    "strptime",
+    "tzset",
     "sched_yield",
     // process
     "getpid",
@@ -184,6 +191,7 @@ const REUSED: &[&str] = &[
     "getenv",
     "setenv",
     "unsetenv",
+    "putenv",
     "alarm",
     "pause",
     "_exit",
@@ -200,6 +208,8 @@ const REUSED: &[&str] = &[
     "getpagesize",
     "mkstemp",
     "syslog",
+    "openlog",
+    "closelog",
     // struct in_addr by value: one word on both
     "inet_ntoa",
     // math

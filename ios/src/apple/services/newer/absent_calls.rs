@@ -15,7 +15,7 @@ const NO: isize = 0;
 const NIL: Told = Told::Whole(0);
 const SHOWN: &str = "gamebridgeAnswerShown";
 const NO_CALLS: Told = Failure("com.apple.CallKit.error.requesttransaction", 1, "Not available");
-const NO_VOICE: Told = Failure("INIntentErrorDomain", 1, "Not available");
+const NO_VOICE: Told = Failure("IntentsErrorDomain", 1, "Not available");
 
 pub(super) fn register() {
     describe(CALLS);

@@ -91,6 +91,7 @@ pub(super) fn register() {
             ("removeObject:", ordered_remove as usize),
             ("removeObjectAtIndex:", ordered_remove_at as usize),
             ("removeAllObjects", ordered_remove_all as usize),
+            ("removeObjectsInArray:", ordered_remove_array as usize),
             ("replaceObjectAtIndex:withObject:", ordered_replace as usize),
             ("exchangeObjectAtIndex:withObjectAtIndex:", ordered_exchange as usize),
             ("setObject:atIndex:", ordered_set_at as usize),
@@ -106,14 +107,32 @@ pub(super) fn register() {
     );
 }
 
-fn entries(object: Id) -> &'static mut Vec<Id> {
+#[derive(Default)]
+struct Storage {
+    list: Vec<Id>,
+    /// The same entries, to find them quickly; only filled while the list just grows.
+    known: Option<Table<Id>>,
+}
+
+fn storage(object: Id) -> &'static mut Storage {
     unsafe {
-        let slot = (object + PAYLOAD_OFFSET) as *mut *mut Vec<Id>;
+        let slot = (object + PAYLOAD_OFFSET) as *mut *mut Storage;
         if (*slot).is_null() {
-            *slot = Box::into_raw(Box::new(Vec::new()));
+            *slot = Box::into_raw(Box::default());
         }
         &mut **slot
     }
+}
+
+fn entries(object: Id) -> &'static Vec<Id> {
+    &storage(object).list
+}
+
+/// The entries, to change them in any way.
+fn entries_mut(object: Id) -> &'static mut Vec<Id> {
+    let storage = storage(object);
+    storage.known = None;
+    &mut storage.list
 }
 
 fn push_unique(object: Id, item: Id) {
@@ -122,13 +141,18 @@ fn push_unique(object: Id, item: Id) {
 
 /// Adds those that aren't there yet.
 fn push_all(object: Id, items: &[Id]) {
-    let mut known = Table::of(entries(object).clone());
+    // Out of the storage meanwhile, as comparing may run a game's code.
+    let known = storage(object).known.take();
+    let mut known = known.unwrap_or_else(|| Table::of(entries(object).clone()));
     for &item in items {
         if item != 0 && find(&known, item).is_none() {
             counted::keep(item);
             Table::push(&mut known, item);
-            entries(object).push(item);
+            storage(object).list.push(item);
         }
+    }
+    if known.len() == entries(object).len() {
+        storage(object).known = Some(known);
     }
 }
 
@@ -144,7 +168,7 @@ fn keep_by(object: Id, others: Vec<Id>, wanted: bool) {
     let (kept, removed): (Vec<Id>, Vec<Id>) = list
         .into_iter()
         .partition(|&item| find(&known, item).is_some() == wanted);
-    *entries(object) = kept;
+    *entries_mut(object) = kept;
     let_go_all(&removed);
 }
 
@@ -155,8 +179,11 @@ fn other_items(other: Id) -> Vec<Id> {
     let ordered_class = runtime::class_named("NSOrderedSet");
     let other_class = runtime::lock().class_of(other);
     let is_ordered = runtime::lock().is_subclass(other_class, ordered_class);
-    if is_ordered {
+    if other_class == ordered_class || other_class == runtime::class_named("NSMutableOrderedSet") {
         entries(other).clone()
+    } else if is_ordered {
+        // One of another kind may keep its objects elsewhere.
+        array_items(runtime::send(other, "array", &[]))
     } else {
         array_items(runtime::send(other, "allObjects", &[]))
     }
@@ -332,7 +359,7 @@ extern "C" fn ordered_is_equal(this: Id, _: Sel, other: Id) -> bool {
     if !same_kind {
         return false;
     }
-    let (first, second) = (entries(this).clone(), entries(other).clone());
+    let (first, second) = (entries(this).clone(), other_items(other));
     first.len() == second.len()
         && first
             .iter()
@@ -348,7 +375,7 @@ extern "C" fn ordered_copy(this: Id, _: Sel, _zone: usize) -> Id {
     let copy = runtime::alloc_instance(immutable);
     let list = entries(this).clone();
     keep_all(&list);
-    *entries(copy) = list;
+    *entries_mut(copy) = list;
     copy
 }
 
@@ -356,7 +383,7 @@ extern "C" fn ordered_mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
     let copy = runtime::alloc_instance(runtime::class_named("NSMutableOrderedSet"));
     let list = entries(this).clone();
     keep_all(&list);
-    *entries(copy) = list;
+    *entries_mut(copy) = list;
     copy
 }
 
@@ -411,19 +438,21 @@ extern "C" fn ordered_insert(this: Id, _: Sel, item: Id, index: usize) {
         return;
     }
     counted::keep(item);
-    entries(this).insert(index, item);
+    // Comparing may have run a game's code, which may have taken some out.
+    let list = entries_mut(this);
+    list.insert(index.min(list.len()), item);
 }
 
 extern "C" fn ordered_remove(this: Id, _: Sel, item: Id) {
     let index = ordered_index_of(this, 0, item);
-    if index != NOT_FOUND {
-        let removed = entries(this).remove(index);
+    if index < entries(this).len() {
+        let removed = entries_mut(this).remove(index);
         let_go_all(&[removed]);
     }
 }
 
 extern "C" fn ordered_remove_at(this: Id, _: Sel, index: usize) {
-    let list = entries(this);
+    let list = entries_mut(this);
     if index >= list.len() {
         return out_of_range("removeObjectAtIndex:", index, list.len());
     }
@@ -432,7 +461,7 @@ extern "C" fn ordered_remove_at(this: Id, _: Sel, index: usize) {
 }
 
 extern "C" fn ordered_remove_all(this: Id, _: Sel) {
-    let removed = std::mem::take(entries(this));
+    let removed = std::mem::take(entries_mut(this));
     let_go_all(&removed);
 }
 
@@ -440,9 +469,14 @@ extern "C" fn ordered_replace(this: Id, _: Sel, index: usize, item: Id) {
     if item == 0 {
         return nil_entry("-[NSMutableOrderedSet replaceObjectAtIndex:withObject:]");
     }
-    let list = entries(this);
+    let known = ordered_index_of(this, 0, item);
+    let list = entries_mut(this);
     if index >= list.len() {
         return out_of_range("replaceObjectAtIndex:withObject:", index, list.len());
+    }
+    // One that is there already stays where it is.
+    if known != NOT_FOUND && known != index {
+        return;
     }
     counted::keep(item);
     let old = std::mem::replace(&mut list[index], item);
@@ -450,7 +484,7 @@ extern "C" fn ordered_replace(this: Id, _: Sel, index: usize, item: Id) {
 }
 
 extern "C" fn ordered_exchange(this: Id, _: Sel, first: usize, second: usize) {
-    let list = entries(this);
+    let list = entries_mut(this);
     if let Some(&past) = [first, second].iter().find(|&&index| index >= list.len()) {
         return out_of_range("exchangeObjectAtIndex:withObjectAtIndex:", past, list.len());
     }
@@ -477,6 +511,10 @@ extern "C" fn ordered_intersect_ordered(this: Id, _: Sel, other: Id) {
     keep_by(this, other_items(other), true);
 }
 
+extern "C" fn ordered_remove_array(this: Id, _: Sel, array: Id) {
+    keep_by(this, array_items(array), false);
+}
+
 extern "C" fn ordered_union_set(this: Id, selector: Sel, other: Id) {
     ordered_union_ordered(this, selector, other);
 }
@@ -496,5 +534,5 @@ extern "C" fn ordered_sort_comparator(this: Id, _: Sel, block: usize) {
     let sorted = merge_sort(entries(this).clone(), &mut |first, second| {
         compare_with_block(first, second, block)
     });
-    *entries(this) = sorted;
+    *entries_mut(this) = sorted;
 }

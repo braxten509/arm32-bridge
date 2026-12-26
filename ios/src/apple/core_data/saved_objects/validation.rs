@@ -8,7 +8,7 @@
 
 use super::cells::to_plain;
 use super::errors::{self, failure, give};
-use super::objects::{linked, read};
+use super::objects::{fill, linked, read};
 use super::shapes::{Field, Rule, Sort};
 use super::state::{state, Cell};
 use crate::apple::core_data::{collections, predicate, string};
@@ -211,6 +211,9 @@ extern "C" fn validate_all(this: Id, _: Sel, error: *mut Id) -> bool {
 }
 
 extern "C" fn validate_delete(this: Id, _: Sel, error: *mut Id) -> bool {
+    if !fill(this) {
+        return true;
+    }
     for (place, field) in fields_of(this) {
         let Some(link) = field.link().filter(|link| link.rule == Rule::Deny) else {
             continue;
@@ -226,7 +229,7 @@ extern "C" fn validate_delete(this: Id, _: Sel, error: *mut Id) -> bool {
             .any(|other| state.objects.get(other).is_some_and(|held| !held.deleted));
         drop(state);
         if remain {
-            let sentence = format!("Items cannot be deleted from “{}”.", field.name);
+            let sentence = format!("Items cannot be deleted from {}.", field.name);
             give(error, problem(this, &field.name, 0, errors::DELETE_DENIED, &sentence));
             return false;
         }

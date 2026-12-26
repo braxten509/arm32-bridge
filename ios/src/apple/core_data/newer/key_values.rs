@@ -6,7 +6,8 @@
 //! Such a list holds nothing itself: it reads the property anew each time, and a change goes through the owner's
 //! `insertObject:in…AtIndex:` and the like if it has them, otherwise a changed copy is set, so observers hear of it.
 //!
-//! Main parts, in order: `register`, finding owner and key, the array's methods, and the set's.
+//! Main parts, in order: `register`, finding owner and key, the array's methods, the set's,
+//! and the ordered set's.
 
 use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
@@ -17,7 +18,50 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 
 const ARRAY: &str = "NSKeyValueMutableArray";
 const SET: &str = "NSKeyValueMutableSet";
+const ORDERED: &str = "NSKeyValueMutableOrderedSet";
 const SIZE: usize = 24;
+/// What an ordered set answers from the property as it is now.
+const READING: [&str; 21] = [
+    "count",
+    "objectAtIndex:",
+    "objectAtIndexedSubscript:",
+    "firstObject",
+    "lastObject",
+    "indexOfObject:",
+    "containsObject:",
+    "array",
+    "set",
+    "objectEnumerator",
+    "reverseObjectEnumerator",
+    "enumerateObjectsUsingBlock:",
+    "enumerateObjectsWithOptions:usingBlock:",
+    "isEqualToOrderedSet:",
+    "isEqual:",
+    "hash",
+    "copyWithZone:",
+    "mutableCopyWithZone:",
+    "countByEnumeratingWithState:objects:count:",
+    "description",
+    "valueForKey:",
+];
+/// What changes it as a whole.
+const CHANGING: [&str; 15] = [
+    "addObject:",
+    "addObjectsFromArray:",
+    "removeObject:",
+    "removeAllObjects",
+    "exchangeObjectAtIndex:withObjectAtIndex:",
+    "setObject:atIndex:",
+    "setObject:atIndexedSubscript:",
+    "unionOrderedSet:",
+    "minusOrderedSet:",
+    "intersectOrderedSet:",
+    "unionSet:",
+    "minusSet:",
+    "intersectSet:",
+    "sortUsingComparator:",
+    "removeObjectsInArray:",
+];
 
 pub(super) fn register() {
     methods(
@@ -27,6 +71,19 @@ pub(super) fn register() {
             ("mutableArrayValueForKeyPath:", array_for_path as usize),
             ("mutableSetValueForKey:", set_for as usize),
             ("mutableSetValueForKeyPath:", set_for_path as usize),
+            ("mutableOrderedSetValueForKey:", ordered_for as usize),
+            ("mutableOrderedSetValueForKeyPath:", ordered_for_path as usize),
+        ],
+    );
+    let ordered = define_class(ORDERED, "NSMutableOrderedSet", SIZE);
+    methods(ordered, &READING.map(|name| (name, ask_current as usize)));
+    methods(ordered, &CHANGING.map(|name| (name, change_ordered as usize)));
+    methods(
+        ordered,
+        &[
+            ("insertObject:atIndex:", insert_ordered as usize),
+            ("removeObjectAtIndex:", remove_ordered as usize),
+            ("replaceObjectAtIndex:withObject:", replace_ordered as usize),
         ],
     );
     let array = define_class(ARRAY, "NSMutableArray", SIZE);
@@ -91,6 +148,15 @@ extern "C" fn set_for(this: Id, _: Sel, key: Id) -> Id {
 extern "C" fn set_for_path(this: Id, _: Sel, path: Id) -> Id {
     let (owner, key) = end_of(this, path);
     made(SET, owner, key)
+}
+
+extern "C" fn ordered_for(this: Id, _: Sel, key: Id) -> Id {
+    made(ORDERED, this, key)
+}
+
+extern "C" fn ordered_for_path(this: Id, _: Sel, path: Id) -> Id {
+    let (owner, key) = end_of(this, path);
+    made(ORDERED, owner, key)
 }
 
 fn owner(this: Id) -> Id {
@@ -212,5 +278,42 @@ extern "C" fn add_member(this: Id, _: Sel, object: Id) {
 extern "C" fn remove_member(this: Id, _: Sel, object: Id) {
     if !told(this, "remove{}Object:", &[object]) {
         change(this, "NSMutableSet", "removeObject:", &[object]);
+    }
+}
+
+// ----- The ordered set -----
+
+/// Passes a question on to the property's value. All of them take and give whole numbers and objects only.
+extern "C" fn ask_current(this: Id, selector: Sel, first: usize, second: usize, third: usize) -> usize {
+    let list = match current(this) {
+        0 => runtime::send(runtime::class_named("NSOrderedSet"), "orderedSet", &[]),
+        list => list,
+    };
+    let message = runtime::lock().sel_name(selector);
+    runtime::send(list, &message, &[first, second, third])
+}
+
+extern "C" fn change_ordered(this: Id, selector: Sel, first: usize, second: usize) {
+    let message = runtime::lock().sel_name(selector);
+    change(this, "NSMutableOrderedSet", &message, &[first, second]);
+}
+
+extern "C" fn insert_ordered(this: Id, selector: Sel, object: Id, index: usize) {
+    let is_there = runtime::send(this, "containsObject:", &[object]) & 0xFF != 0;
+    if !is_there && !told(this, "insertObject:in{}AtIndex:", &[object, index]) {
+        change_ordered(this, selector, object, index);
+    }
+}
+
+extern "C" fn remove_ordered(this: Id, selector: Sel, index: usize) {
+    if !told(this, "removeObjectFrom{}AtIndex:", &[index]) {
+        change_ordered(this, selector, index, 0);
+    }
+}
+
+extern "C" fn replace_ordered(this: Id, selector: Sel, index: usize, object: Id) {
+    let is_there = runtime::send(this, "containsObject:", &[object]) & 0xFF != 0;
+    if !is_there && !told(this, "replaceObjectIn{}AtIndex:withObject:", &[index, object]) {
+        change_ordered(this, selector, index, object);
     }
 }

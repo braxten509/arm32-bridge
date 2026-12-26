@@ -18,14 +18,22 @@ use gamebridge_offline::http::{effective_port, split_url};
 use gamebridge_offline::{Request, Response};
 
 use super::http_message::{self, HttpMessageState};
+use super::stream_methods;
 use super::transport::execute_http;
 use crate::apple::core_data::core_foundation::read_streams as streams;
+use crate::apple::core_data::core_foundation::stream_clients::{
+    self, EVENT_END_ENCOUNTERED, EVENT_HAS_BYTES, EVENT_OPEN_COMPLETED,
+};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::{counted, object, type_ids};
 use crate::apple_objects::runtime::{self, Class, Id};
 use crate::loader::symbols::Registry;
 
 const INSTANCE_SIZE: usize = 8;
+/// `kCFURLErrorNotConnectedToInternet`.
+const NOT_CONNECTED: isize = -1009;
+/// `ENETUNREACH`.
+pub(super) const NETWORK_UNREACHABLE: isize = 51;
 
 pub(super) const STREAM_STATUS_NOT_OPEN: isize = 0;
 pub(super) const STREAM_STATUS_OPEN: isize = 2;
@@ -47,6 +55,8 @@ struct ReadStreamState {
     opened: bool,
     closed: bool,
     failed: bool,
+    /// The answer to the request has yet to come.
+    is_waiting: bool,
     response_message: Id,
     body: Vec<u8>,
     cursor: usize,
@@ -79,6 +89,7 @@ pub(super) fn register(registry: &mut Registry) {
         cf_http_stream_set_redirects as usize,
     );
 
+    stream_methods::register(read_class);
     registry.function("CFReadStreamGetTypeID", cf_read_stream_get_type_id as usize);
     registry.function("CFReadStreamOpen", cf_read_stream_open as usize);
     registry.function("CFReadStreamRead", cf_read_stream_read as usize);
@@ -106,6 +117,7 @@ pub(super) fn create_empty_read_stream(kind: StreamKind, request_message: Id, bo
                 opened: false,
                 closed: false,
                 failed: false,
+                is_waiting: false,
                 response_message: 0,
                 body: Vec::new(),
                 cursor: 0,
@@ -121,6 +133,7 @@ fn clean_up_read_stream(object_id: Id) {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .remove(&object_id);
+    stream_clients::forget(object_id);
     if let Some(state) = removed {
         release_if_nonzero(state.request_message);
         release_if_nonzero(state.body_stream);
@@ -213,9 +226,13 @@ extern "C" fn cf_read_stream_get_type_id() -> usize {
     *READ_STREAM_TYPE_ID.get().unwrap_or(&0)
 }
 
-extern "C" fn cf_read_stream_open(stream: Id) -> bool {
+pub(super) extern "C" fn cf_read_stream_open(stream: Id) -> bool {
     if let Some(result) = streams::open_read_stream(stream) {
         return result;
+    }
+    if is_foreign(stream) {
+        runtime::send(stream, "open", &[]);
+        return true;
     }
     let (kind, request_message, body_stream) = {
         let table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
@@ -230,8 +247,46 @@ extern "C" fn cf_read_stream_open(stream: Id) -> bool {
             state.opened = true;
             state.failed = true;
         }
-        return false;
+        drop(table);
+        // As on an iPhone without a network: the stream opens, and then fails.
+        stream_clients::fail(stream, "NSPOSIXErrorDomain", NETWORK_UNREACHABLE);
+        return stream_clients::is_heard(stream);
     }
+    // Whoever listens is told later; whoever doesn't gets the answer by the time this returns.
+    if stream_clients::is_heard(stream) {
+        if let Some(state) = read_streams()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get_mut(&stream)
+        {
+            (state.opened, state.is_waiting) = (true, true);
+        }
+        stream_clients::tell(stream, EVENT_OPEN_COMPLETED);
+        retain_if_nonzero(stream);
+        std::thread::spawn(move || {
+            if fetch(stream, request_message, body_stream) {
+                tell_what_is_next(stream);
+            } else {
+                stream_clients::fail(stream, "kCFErrorDomainCFNetwork", NOT_CONNECTED);
+            }
+            release_if_nonzero(stream);
+        });
+        return true;
+    }
+    fetch(stream, request_message, body_stream)
+}
+
+/// Tells the client that there is more to read, or that there never will be.
+fn tell_what_is_next(stream: Id) {
+    match cf_read_stream_status(stream) {
+        STREAM_STATUS_OPEN => stream_clients::tell(stream, EVENT_HAS_BYTES),
+        STREAM_STATUS_AT_END => stream_clients::tell(stream, EVENT_END_ENCOUNTERED),
+        _ => {}
+    }
+}
+
+/// Runs the request and keeps its answer in the stream; whether there was one.
+fn fetch(stream: Id, request_message: Id, body_stream: Id) -> bool {
     let mut message_copy = http_message::clone_state(request_message);
     if let (Some(ref mut message), true) = (&mut message_copy, body_stream != 0) {
         let streamed_body = drain_read_stream(body_stream);
@@ -254,7 +309,7 @@ extern "C" fn cf_read_stream_open(stream: Id) -> bool {
             }
             return false;
         };
-        state.opened = true;
+        (state.opened, state.is_waiting) = (true, false);
         match response_object {
             Some((response_id, body)) => {
                 let old = state.response_message;
@@ -274,7 +329,19 @@ extern "C" fn cf_read_stream_open(stream: Id) -> bool {
     response.is_some()
 }
 
+/// Whether this is an `NSInputStream`, which goes by its own methods.
+fn is_foreign(stream: Id) -> bool {
+    let known = read_streams()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .contains_key(&stream);
+    !known && stream != 0 && runtime::is_kind_of(stream, runtime::class_named("NSInputStream"))
+}
+
 fn drain_read_stream(stream: Id) -> Vec<u8> {
+    if is_foreign(stream) && runtime::send(stream, "streamStatus", &[]) == 0 {
+        runtime::send(stream, "open", &[]);
+    }
     let mut collected = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -287,12 +354,15 @@ fn drain_read_stream(stream: Id) -> Vec<u8> {
     collected
 }
 
-extern "C" fn cf_read_stream_read(stream: Id, buffer: *mut u8, max_length: isize) -> isize {
+pub(super) extern "C" fn cf_read_stream_read(stream: Id, buffer: *mut u8, max_length: isize) -> isize {
     if let Some(result) = streams::read_from_stream(stream, buffer, max_length) {
         return result;
     }
     if buffer.is_null() || max_length <= 0 {
         return 0;
+    }
+    if is_foreign(stream) {
+        return runtime::send(stream, "read:maxLength:", &[buffer as usize, max_length as usize]) as isize;
     }
     let mut table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
     let Some(state) = table.get_mut(&stream) else {
@@ -310,22 +380,32 @@ extern "C" fn cf_read_stream_read(stream: Id, buffer: *mut u8, max_length: isize
         std::ptr::copy_nonoverlapping(remaining.as_ptr(), buffer, count);
     }
     state.cursor += count;
+    drop(table);
+    tell_what_is_next(stream);
     count as isize
 }
 
-extern "C" fn cf_read_stream_close(stream: Id) {
+pub(super) extern "C" fn cf_read_stream_close(stream: Id) {
     if streams::close_read_stream(stream) {
+        return;
+    }
+    if is_foreign(stream) {
+        runtime::send(stream, "close", &[]);
         return;
     }
     let mut table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some(state) = table.get_mut(&stream) {
-        state.closed = true;
+        // One that failed stays failed.
+        state.closed = !state.failed;
     }
 }
 
-extern "C" fn cf_read_stream_has_bytes(stream: Id) -> bool {
+pub(super) extern "C" fn cf_read_stream_has_bytes(stream: Id) -> bool {
     if let Some(result) = streams::read_stream_has_bytes(stream) {
         return result;
+    }
+    if is_foreign(stream) {
+        return runtime::send(stream, "hasBytesAvailable", &[]) & 0xFF != 0;
     }
     let table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
     table
@@ -333,9 +413,12 @@ extern "C" fn cf_read_stream_has_bytes(stream: Id) -> bool {
         .is_some_and(|state| state.opened && !state.failed && !state.closed && state.cursor < state.body.len())
 }
 
-extern "C" fn cf_read_stream_status(stream: Id) -> isize {
+pub(super) extern "C" fn cf_read_stream_status(stream: Id) -> isize {
     if let Some(status) = streams::read_stream_status(stream) {
         return status;
+    }
+    if is_foreign(stream) {
+        return runtime::send(stream, "streamStatus", &[]) as isize;
     }
     let table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
     let Some(state) = table.get(&stream) else {
@@ -347,14 +430,14 @@ extern "C" fn cf_read_stream_status(stream: Id) -> isize {
         STREAM_STATUS_ERROR
     } else if !state.opened {
         STREAM_STATUS_NOT_OPEN
-    } else if state.cursor >= state.body.len() {
+    } else if !state.is_waiting && state.cursor >= state.body.len() {
         STREAM_STATUS_AT_END
     } else {
         STREAM_STATUS_OPEN
     }
 }
 
-extern "C" fn cf_read_stream_copy_property(stream: Id, property_name: Id) -> Id {
+pub(super) extern "C" fn cf_read_stream_copy_property(stream: Id, property_name: Id) -> Id {
     if property_name == 0 {
         return 0;
     }
@@ -376,7 +459,7 @@ extern "C" fn cf_read_stream_copy_property(stream: Id, property_name: Id) -> Id 
     retain_if_nonzero(found)
 }
 
-extern "C" fn cf_read_stream_set_property(stream: Id, property_name: Id, property_value: Id) -> bool {
+pub(super) extern "C" fn cf_read_stream_set_property(stream: Id, property_name: Id, property_value: Id) -> bool {
     if stream == 0 || property_name == 0 {
         return false;
     }

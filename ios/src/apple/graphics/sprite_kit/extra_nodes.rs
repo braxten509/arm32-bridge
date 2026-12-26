@@ -1,9 +1,9 @@
-//! Secondary SpriteKit nodes: `SKCropNode`, `SKEffectNode`, `SKLightNode`, and `SKReferenceNode`.
+//! Secondary SpriteKit nodes: `SKCropNode`, `SKEffectNode`, and `SKReferenceNode`.
 //!
 //! Used by `sprite_kit::register` and `super::pieces` (`crop_mask_node`). Uses `super::{effects, node}`,
 //! `crate::apple::shared::{object, properties}`, and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: `crop_mask_node`, `register`, class group registration helpers,
+//! Main parts, in order: `crop_mask_node`, `register`, the two bigger classes,
 //! property accessors, and factory Objective-C methods.
 
 use super::effects::{is_enabled, note_effect};
@@ -17,10 +17,10 @@ pub(super) fn crop_mask_node(crop_node: Id) -> Id {
     property_get(crop_node, "maskNode").unwrap_or(0) as Id
 }
 
-/// Registers crop, effect, light, and reference classes.
+/// Registers crop, effect, and reference classes.
 pub(super) fn register() {
     register_crop_and_effect();
-    register_auxiliary_nodes();
+    define_class("SKReferenceNode", "SKNode", OBJECT_INSTANCE_SIZE);
 }
 
 fn register_crop_and_effect() {
@@ -55,29 +55,6 @@ fn register_crop_and_effect() {
     );
 }
 
-fn register_auxiliary_nodes() {
-    let light_class = define_class("SKLightNode", "SKNode", OBJECT_INSTANCE_SIZE);
-    methods(
-        light_class,
-        &[
-            ("isEnabled", light_enabled as usize),
-            ("setEnabled:", light_set_enabled as usize),
-            ("lightColor", light_color as usize),
-            ("setLightColor:", light_set_color as usize),
-            ("ambientColor", light_ambient_color as usize),
-            ("setAmbientColor:", light_set_ambient_color as usize),
-            ("shadowColor", light_shadow_color as usize),
-            ("setShadowColor:", light_set_shadow_color as usize),
-            ("categoryBitMask", light_category_mask as usize),
-            ("setCategoryBitMask:", light_set_category_mask as usize),
-            ("falloff", light_falloff as usize),
-            ("setFalloff:", light_set_falloff as usize),
-        ],
-    );
-
-    define_class("SKReferenceNode", "SKNode", OBJECT_INSTANCE_SIZE);
-}
-
 define_property!(crop_get_mask, crop_set_mask, "maskNode", id, 0);
 define_property!(
     effect_center_filter,
@@ -89,19 +66,6 @@ define_property!(
 define_property!(effect_rasterize, effect_set_rasterize, "rasterize", bool, false);
 define_property!(effect_blend_mode, effect_set_blend_mode, "effectBlendMode", isize, 0);
 define_property!(effect_attributes, effect_set_attributes, "attributeValues", id, 0);
-define_property!(light_enabled, light_set_enabled, "enabled", bool, true);
-define_property!(light_color, light_set_color, "lightColor", id, 0);
-define_property!(light_ambient_color, light_set_ambient_color, "ambientColor", id, 0);
-define_property!(light_shadow_color, light_set_shadow_color, "shadowColor", id, 0);
-define_property!(light_falloff, light_set_falloff, "falloff", f64, 1.0);
-
-extern "C" fn light_category_mask(this: Id, _selector: Sel) -> u32 {
-    property_get(this, "categoryBitMask").map_or(u32::MAX, |value| value as u32)
-}
-
-extern "C" fn light_set_category_mask(this: Id, _selector: Sel, mask: u32) {
-    property_set(this, "categoryBitMask", mask as u64);
-}
 
 extern "C" fn effect_filter(this: Id, _: Sel) -> Id {
     property_get(this, "filter").unwrap_or(0) as Id

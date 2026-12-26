@@ -58,7 +58,7 @@ pub(super) fn register(registry: &mut Registry) {
 ///
 /// A 32-bit game's coordinates are floats, which have fewer digits; a value that is exactly a
 /// float and has a fraction is shown as one.
-fn number_text(value: f64) -> String {
+pub(super) fn number_text(value: f64) -> String {
     let digits = if value.fract() != 0.0 && (value as f32) as f64 == value {
         FLOAT_DIGITS
     } else {

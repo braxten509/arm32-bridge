@@ -264,6 +264,14 @@ pub(super) fn register(ui_image: Class, registry: &mut Registry) {
         "UIImageWriteToSavedPhotosAlbum",
         ui_image_write_to_saved_photos_album as usize,
     );
+    registry.function(
+        "UISaveVideoAtPathToSavedPhotosAlbum",
+        save_video_to_photos_album as usize,
+    );
+    registry.function(
+        "UIVideoAtPathIsCompatibleWithSavedPhotosAlbum",
+        fits_photos_album as usize,
+    );
 }
 
 /// Crops the stored bitmap sub-rectangle corresponding to upright slice `(x, y, w, h)`.
@@ -458,10 +466,24 @@ pub(super) extern "C" fn ui_image_jpeg_representation(picture: Id, quality: f64)
 /// Reports denied photo-library access asynchronously via the completion selector, as on iOS.
 extern "C" fn ui_image_write_to_saved_photos_album(picture: Id, target: Id, selector: Sel, context: usize) {
     crate::log!("UIImageWriteToSavedPhotosAlbum: no photo library here; telling the game access was denied");
+    tell_not_saved(picture, target, selector, context);
+}
+
+/// A film is not saved either; the game hears so in the same way, with the file's path.
+extern "C" fn save_video_to_photos_album(path: Id, target: Id, selector: Sel, context: usize) {
+    crate::log!("UISaveVideoAtPathToSavedPhotosAlbum: no photo library here; telling the game access was denied");
+    tell_not_saved(path, target, selector, context);
+}
+
+extern "C" fn fits_photos_album(_path: Id) -> bool {
+    false
+}
+
+fn tell_not_saved(picture: Id, target: Id, selector: Sel, context: usize) {
     if target == 0 || selector == 0 {
         return;
     }
-    // Retain the picture until the completion callback finishes.
+    // Retain what was to be saved until the completion callback finishes.
     counted::retain(picture);
     run_loop::post(run_loop::Work::Native(Box::new(move || {
         let error = extras::error("ALAssetsLibraryErrorDomain", -3311, "User denied access");

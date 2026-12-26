@@ -11,6 +11,7 @@
 mod affine;
 mod decompose;
 mod rectangles;
+mod small_calls;
 mod text;
 mod transform_3d;
 
@@ -78,6 +79,7 @@ pub fn register(registry: &mut Registry) {
     transform_3d::register(registry);
     rectangles::register(registry);
     text::register(registry);
+    small_calls::register(registry);
     registry.data("CGRectZero", leak(Rect::default()));
     registry.data("CGPointZero", leak(Point::default()));
     registry.data("CGSizeZero", leak(Size::default()));

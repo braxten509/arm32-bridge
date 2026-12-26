@@ -9,10 +9,12 @@
 //! Only changes write to it, so several threads may look things up at once.
 //!
 //! A game's own `-hash` or `-isEqual:` may run while a table is searched, and may even change that table. So the
-//! functions that search take a pointer, and look at the table anew after each such call.
+//! functions that search take a pointer, look at the table anew after each such call, and start over when it is
+//! another `version`.
 //!
-//! Main parts, in order: `Entry`, `Table` with its changes and `in_order`, and `find`.
+//! Main parts, in order: `Entry`, `Table` with its changes and `in_order`, `table_in`, and `find`.
 
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::hash_order::{entry_hash, order_of};
@@ -25,6 +27,15 @@ const FEW: usize = 8;
 const EMPTY: u32 = u32::MAX;
 /// Spreads hashes that are close together, such as addresses, over all buckets.
 const SPREAD: u32 = 0x9E37_79B1;
+/// How often a search starts over because the game's code changed the table under it.
+const MOST_STARTS: usize = 8;
+
+/// The number of the next version of any table.
+static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
+
+fn next_version() -> u64 {
+    NEXT_VERSION.fetch_add(1, Ordering::Relaxed)
+}
 
 /// What a table holds: a key alone, or a key and its value.
 pub(crate) trait Entry: Copy {
@@ -45,6 +56,8 @@ impl Entry for (Id, Id) {
 
 pub(crate) struct Table<E> {
     entries: Vec<E>,
+    /// Another one after every change of the entries, and for every table.
+    version: u64,
     /// Each entry's hash; empty while there are no buckets.
     marks: Vec<u32>,
     /// A power of two of them, at least half of them empty; none in a small table.
@@ -57,6 +70,7 @@ impl<E> Default for Table<E> {
     fn default() -> Self {
         Table {
             entries: Vec::new(),
+            version: next_version(),
             marks: Vec::new(),
             buckets: Vec::new(),
             order: Mutex::new(None),
@@ -68,6 +82,7 @@ impl<E: Clone> Clone for Table<E> {
     fn clone(&self) -> Self {
         Table {
             entries: self.entries.clone(),
+            version: next_version(),
             marks: self.marks.clone(),
             buckets: self.buckets.clone(),
             order: Mutex::new(self.known_order()),
@@ -87,7 +102,9 @@ impl<E> Table<E> {
         self.order.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    fn forget_order(&mut self) {
+    /// Notes that the entries change.
+    fn begin_change(&mut self) {
+        self.version = next_version();
         *self.order.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
@@ -125,7 +142,7 @@ impl<E> Table<E> {
 
     /// Takes out the entry at a place. In a big table the last entry takes that place.
     pub(crate) fn remove(&mut self, place: usize) -> E {
-        self.forget_order();
+        self.begin_change();
         if self.buckets.is_empty() {
             return self.entries.remove(place);
         }
@@ -171,9 +188,11 @@ impl<E: Entry> Table<E> {
         table
     }
 
-    /// Adds an entry whose key isn't there yet.
-    pub(crate) fn push(table: *mut Self, entry: E) {
+    /// Adds an entry whose key `find` did not find. Says `false`, and adds nothing, when the game's code changed the
+    /// table meanwhile: then the caller has to look again.
+    pub(crate) fn push(table: *mut Self, entry: E) -> bool {
         // A game's `-hash` may run here, so this comes before the table is touched.
+        let version = seen(table).version;
         let marks: Vec<u32> = match (seen(table).buckets.is_empty(), seen(table).len()) {
             (true, count) if count < FEW => Vec::new(),
             (true, _) => {
@@ -182,22 +201,23 @@ impl<E: Entry> Table<E> {
             }
             (false, _) => vec![entry_hash(entry.key())],
         };
+        if seen(table).version != version {
+            return false;
+        }
         // SAFETY: as in `seen`; nothing else runs from here on.
         let table = unsafe { &mut *table };
-        table.forget_order();
+        table.begin_change();
         table.entries.push(entry);
         if marks.is_empty() {
-            return;
+            return true;
         }
         table.marks.extend(marks);
-        if table.marks.len() != table.entries.len() {
-            // That `-hash` changed this very table.
-            *table = Self::of(std::mem::take(&mut table.entries));
-        } else if table.entries.len() * 2 > table.buckets.len() {
+        if table.entries.len() * 2 > table.buckets.len() {
             table.make_buckets();
         } else {
             table.note(table.entries.len() - 1);
         }
+        true
     }
 
     /// All entries, in the order Apple's tables give them out.
@@ -233,13 +253,48 @@ impl<E: Entry> Table<E> {
     }
 }
 
+/// The table whose address stands in this word of an object; a new one when none does.
+///
+/// # Safety
+/// The word must be the object's own, and hold either nothing or such an address.
+pub(crate) unsafe fn table_in<E>(word: Id) -> *mut Table<E> {
+    // SAFETY: the caller vouches for the word. Several threads may read an empty collection at once.
+    let slot = unsafe { AtomicPtr::from_ptr(word as *mut *mut Table<E>) };
+    let known = slot.load(Ordering::Acquire);
+    if !known.is_null() {
+        return known;
+    }
+    let made = Box::into_raw(Box::default());
+    match slot.compare_exchange(std::ptr::null_mut(), made, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => made,
+        Err(other) => {
+            // SAFETY: nobody else has seen this one.
+            drop(unsafe { Box::from_raw(made) });
+            other
+        }
+    }
+}
+
+/// What a search came to.
+enum Outcome {
+    At(Option<usize>),
+    /// The game's code changed the table.
+    Changed,
+}
+
 /// Where the entry with a key is.
 pub(crate) fn find<E: Entry>(table: *const Table<E>, key: Id) -> Option<usize> {
-    if seen(table).buckets.is_empty() {
-        find_among_few(table, key)
-    } else {
-        find_by_hash(table, key)
+    for _ in 0..MOST_STARTS {
+        let outcome = if seen(table).buckets.is_empty() {
+            find_among_few(table, key)
+        } else {
+            find_by_hash(table, key)
+        };
+        if let Outcome::At(place) = outcome {
+            return place;
+        }
     }
+    None
 }
 
 /// The table as it is now. Never kept while a message is sent, as that may change the table.
@@ -248,16 +303,25 @@ fn seen<'all, E>(table: *const Table<E>) -> &'all Table<E> {
     unsafe { &*table }
 }
 
-fn find_among_few<E: Entry>(table: *const Table<E>, key: Id) -> Option<usize> {
+fn find_among_few<E: Entry>(table: *const Table<E>, key: Id) -> Outcome {
     if let Some(place) = seen(table).iter().position(|entry| entry.key() == key) {
-        return Some(place);
+        return Outcome::At(Some(place));
     }
     // Plain texts are compared in place; anything else is asked.
+    let version = seen(table).version;
     let mut memo = Vec::new();
     let mut key_text = string::plain_units(key);
-    let mut place = 0;
-    while let Some(stored) = seen(table).get(place).map(Entry::key) {
-        let same = match key_text.zip(string::plain_units_memo(stored, &mut memo)) {
+    for place in 0..seen(table).len() {
+        let Some(stored) = seen(table).get(place).map(Entry::key) else {
+            return Outcome::Changed;
+        };
+        let known = memo.len();
+        let stored_text = string::plain_units_memo(stored, &mut memo);
+        if memo.len() != known {
+            // A class was looked at for the first time, which may have run its own beginning.
+            key_text = string::plain_units(key);
+        }
+        let same = match key_text.zip(stored_text) {
             // SAFETY: both texts belong to objects that are alive, and nothing runs in between.
             Some((left, right)) => unsafe { *left == *right },
             None => {
@@ -266,34 +330,41 @@ fn find_among_few<E: Entry>(table: *const Table<E>, key: Id) -> Option<usize> {
                 same
             }
         };
-        if same {
-            return Some(place);
+        if seen(table).version != version {
+            return Outcome::Changed;
         }
-        place += 1;
+        if same {
+            return Outcome::At(Some(place));
+        }
     }
-    None
+    Outcome::At(None)
 }
 
-fn find_by_hash<E: Entry>(table: *const Table<E>, key: Id) -> Option<usize> {
+fn find_by_hash<E: Entry>(table: *const Table<E>, key: Id) -> Outcome {
     let mark = entry_hash(key);
     if seen(table).buckets.is_empty() {
-        return find_among_few(table, key);
+        return Outcome::Changed;
     }
+    let version = seen(table).version;
     let mut bucket = seen(table).home(mark);
-    // No more steps than there are buckets, should the table change on the way.
-    for _ in 0..seen(table).buckets.len() {
+    loop {
         let place = match seen(table).buckets.get(bucket) {
-            None | Some(&EMPTY) => return None,
+            Some(&EMPTY) => return Outcome::At(None),
             Some(&place) => place as usize,
+            None => return Outcome::Changed,
         };
         if seen(table).marks.get(place) == Some(&mark) {
-            let stored = seen(table).get(place).map_or(0, Entry::key);
-            let is_there = || seen(table).get(place).is_some_and(|entry| entry.key() == stored);
-            if keys_equal(stored, key) && is_there() {
-                return Some(place);
+            let Some(stored) = seen(table).get(place).map(Entry::key) else {
+                return Outcome::Changed;
+            };
+            let same = keys_equal(stored, key);
+            if seen(table).version != version {
+                return Outcome::Changed;
+            }
+            if same {
+                return Outcome::At(Some(place));
             }
         }
         bucket = seen(table).after(bucket);
     }
-    None
 }

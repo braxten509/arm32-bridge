@@ -129,7 +129,7 @@ pub fn step_physics_world(world: Id, root_node: Id, delta_seconds: f64) {
     }
     let around = Around {
         gravity,
-        fields: &fields_among(&nodes),
+        fields: &fields_among(root_node),
         behaviors: &behaviors,
         longest: property_get(world, "timeStep").map_or(1.0 / 60.0, f64::from_bits),
     };

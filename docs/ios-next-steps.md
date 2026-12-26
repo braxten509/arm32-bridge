@@ -148,7 +148,8 @@ Known differences:
       rubbing, piles, joints with limits and motors, cars, questions to the world (`programs/bodies_3d.m`)
 - [x] What a line or a finger hits in a 3D scene, with a game's options (`scene_kit/line_hits.rs`, `programs/line_hits.m`)
 - [x] Wheels of pickers follow a finger (`screens/controls/wheel_motion.rs`, `programs/wheel_pickers.m`, `date_wheels.m`)
-- [ ] 3D particles that bump into things; lights (their fading needs measuring on Apple's side) and bent sprites in 2D scenes
+- [x] 3D particles that bump into things, and lights of 2D scenes
+- [ ] Bent sprites (`SKWarpGeometry`) in 2D scenes
 - [x] Sprites: a full physics engine (real outlines, tumbling, joints, fields), in `sprite_kit/rigid_bodies/`
 - [x] Tinted pictures and `maskedCorners`
 - [x] GameplayKit (`services/gameplay_kit/`) and particle layers (`CAEmitterLayer`, `layers/emitter_*.rs`)
@@ -270,3 +271,23 @@ Known differences:
   now). A game's comparison that contradicts itself can't end the game any more. To look for more of these: `growth`,
   `growth_more` and, for 32-bit games, `growth32` of the check programs. They run each job at one size and at four
   times that size; about 4 times the time is right. Known and left: rich texts with hundreds of parts.
+- 2026-12-25: the Mac was on again, and everything above that waited for it was measured there; ours was changed to what
+  Apple does. Physics of 2D and 3D scenes, snapping elements and motion curves follow the measured numbers. 3D light has
+  Apple's older way (sums of colors as they are) and its newer one (as light), picked as Apple picks it. Lamps fade by
+  distance, and rough and shiny surfaces were fitted to measured pictures; fully rough ones can still be up to 11 shades
+  off.
+- 2026-12-25: 2D scenes mix, cut out and light as Apple's do: `multiply` darkens fully where a picture is see-through, a
+  cut-out has a hard edge at a mask strength of 5%, and pieces that shine inside it mix with what is behind. Lights and
+  their shadows are only on the graphics chip. Check programs: `chip_sprites`, `newer_2d`, `lights_2d`, `crops`,
+  `crops_more`.
+- 2026-12-25: many of Core Image's filters (`graphics/core_image`), by measured formulas; the photo looks are close,
+  not exact. Not made: crystallize, pointillize, hexagons, screens, kaleidoscope, vortex, comic, thermal, X-ray, dither,
+  depth of field, noise reduction, spotlight, perspective correction and most transitions.
+- 2026-12-25: fonts measure like Apple's, symbols have drawings of our own, and bars, text boxes, search boxes and layers
+  with soft corners look as measured.
+- 2026-12-25: about 250 small C functions and the real contents of about 4,300 named values
+  (`shared/sdk_constants.tsv`; `all_constants` of the check programs compares them). Beware: code of ours that compares
+  with such a value must use its contents, not its name.
+- 2026-12-25: file and web streams of the C layer tell their listener what happens (`core_foundation/stream_clients.rs`),
+  which older download libraries wait for. Real connections to other computers through them are not made; they answer
+  "network unreachable". Map distances (`services/map_math.rs`) are as Apple's, and an address book is empty.

@@ -35,6 +35,7 @@ struct GuestOut {
     before: Vec<u8>,
     /// Initial guest bytes written to `temporary` so untouched values avoid float rounding.
     guest_before: Vec<u8>,
+    is_given: bool,
 }
 
 impl GuestOut {
@@ -61,6 +62,7 @@ impl GuestOut {
             host_type,
             before,
             guest_before: guest,
+            is_given,
         })
     }
 
@@ -68,7 +70,7 @@ impl GuestOut {
         let guest = boundary.read(self.temporary, self.pointee.guest_size());
         boundary.free(self.temporary);
         // Leave host bytes exact when untouched (prevents rounding a host CGFloat through f32).
-        if !self.pointee.is_object() && guest == self.guest_before {
+        if (self.is_given || !self.pointee.is_object()) && guest == self.guest_before {
             return Ok(());
         }
         let mut host = vec![0u8; (self.host_type.size() as usize).max(8)];

@@ -46,7 +46,7 @@ fancy-regex = "0.22"
 # A fast hash for the bridge's lookup tables (apple_objects/runtime, iphone_32bit/objects).
 rustc-hash = "2.1"
 # Font files: glyph outlines and measures for NSString drawing.
-ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "variable-fonts", "gvar-alloc"] }
 # Software ASTC decoding, for packed pictures stored in the graphics chip's own format.
 texture2ddecoder = "0.1.2"
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "pcm", "aac", "alac", "isomp4"] }

@@ -1,0 +1,142 @@
+# Apple's ready-made `UTType` objects, as a running iPhone (simulator) answers for each public name.
+# Columns: symbol, identifier, preferred extension, preferred MIME type, words, all types above it. Empty: none.
+UTType3DContent	public.3d-content			3D Content	public.content
+UTTypeAHAP	com.apple.haptics.ahap	ahap		Apple Haptics Audio Pattern	public.content public.data public.haptics-content public.item public.json public.text
+UTTypeAIFF	public.aiff-audio	aiff	audio/aiff	AIFF audio	public.aifc-audio public.audio public.audiovisual-content public.content public.data public.item
+UTTypeAliasFile	com.apple.alias-file			alias	com.apple.resolvable public.data public.item
+UTTypeAppleArchive	com.apple.archive	aar		Apple Archive	public.archive public.data public.item
+UTTypeAppleProtectedMPEG4Audio	com.apple.protected-mpeg-4-audio	m4p		protected MPEG-4 audio	public.audio public.audiovisual-content public.content public.data public.item
+UTTypeAppleProtectedMPEG4Video	com.apple.protected-mpeg-4-video			protected MPEG-4 movie	com.apple.m4v-video public.audiovisual-content public.content public.data public.item public.movie public.mpeg-4
+UTTypeAppleScript	com.apple.applescript.text	applescript		AppleScript text	public.content public.data public.item public.plain-text public.script public.source-code public.text
+UTTypeApplication	com.apple.application			application	public.executable
+UTTypeApplicationBundle	com.apple.application-bundle	app		application	com.apple.application com.apple.bundle com.apple.localizable-name-bundle com.apple.package public.directory public.executable public.item
+UTTypeApplicationExtension	com.apple.application-and-system-extension	appex		Application and System Extension	com.apple.bundle com.apple.package com.apple.xpc-service public.directory public.item
+UTTypeArchive	public.archive			file archive	
+UTTypeARReferenceObject	com.apple.arobject	arobject		AR Reference Object	public.data public.item
+UTTypeAssemblyLanguageSource	public.assembly-source	s		assembly source code	public.content public.data public.item public.plain-text public.source-code public.text
+UTTypeAudio	public.audio			Audio	public.audiovisual-content public.content public.data public.item
+UTTypeAudiovisualContent	public.audiovisual-content			Audiovisual Content	public.content public.data public.item
+UTTypeAVI	public.avi	avi	video/avi	AVI movie	public.audiovisual-content public.content public.data public.item public.movie
+UTTypeBinaryPropertyList	com.apple.binary-property-list	plist		binary property list	com.apple.property-list public.data public.item
+UTTypeBMP	com.microsoft.bmp	bmp	image/bmp	Windows BMP image	public.content public.data public.image public.item
+UTTypeBookmark	public.bookmark			Bookmark	
+UTTypeBundle	com.apple.bundle			bundle	public.directory public.item
+UTTypeBZ2	public.bzip2-archive	bz2	application/x-bzip2	Bzip2 archive	public.archive public.data public.item
+UTTypeCalendarEvent	public.calendar-event			calendar event	
+UTTypeCHeader	public.c-header	h		C header code	public.content public.data public.item public.plain-text public.source-code public.text
+UTTypeCommaSeparatedText	public.comma-separated-values-text	csv	text/csv	comma-separated values	public.content public.data public.delimited-values-text public.item public.plain-text public.text
+UTTypeCompositeContent	public.composite-content			content	public.content
+UTTypeContact	public.contact			contact information	
+UTTypeContent	public.content			content	
+UTTypeCPlusPlusHeader	public.c-plus-plus-header	hh		C++ header code	public.content public.data public.item public.plain-text public.source-code public.text
+UTTypeCPlusPlusSource	public.c-plus-plus-source	cp		C++ source code	public.content public.data public.item public.plain-text public.source-code public.text
+UTTypeCSource	public.c-source	c		C source code	public.content public.data public.item public.plain-text public.source-code public.text
+UTTypeCSS	public.css	css	text/css	CSS	public.content public.data public.item public.text
+UTTypeData	public.data			data	public.item
+UTTypeDatabase	public.database			database	
+UTTypeDelimitedText	public.delimited-values-text			delimited text values	public.content public.data public.item public.text
+UTTypeDirectory	public.directory			directory	public.item
+UTTypeDiskImage	public.disk-image			disk image	public.archive
+UTTypeDNG	com.adobe.raw-image	dng	image/x-adobe-dng	Adobe raw image	public.camera-raw-image public.content public.data public.image public.item
+UTTypeEmailMessage	public.email-message			email message	public.message
+UTTypeEPUB	org.idpf.epub-container	epub	application/epub+zip	EPUB publication	public.composite-content public.content public.data public.item
+UTTypeEXE	com.microsoft.windows-executable	exe	application/x-msdownload	Microsoft Windows application	public.data public.executable public.item
+UTTypeExecutable	public.executable			executable	
+UTTypeEXR	com.ilm.openexr-image	exr		OpenEXR image	public.content public.data public.image public.item
+UTTypeFileURL	public.file-url			file URL	public.data public.item public.url
+UTTypeFlatRTFD	com.apple.flat-rtfd			rich text with attachments (RTFD) data	public.composite-content public.content public.data public.item
+UTTypeFolder	public.folder			folder	public.directory public.item
+UTTypeFont	public.font			font	public.data public.item
+UTTypeFramework	com.apple.framework	framework		framework	com.apple.bundle public.directory public.item
+UTTypeGeoJSON	public.geojson	geojson	application/geo+json	GeoJSON	public.content public.data public.item public.json public.text
+UTTypeGIF	com.compuserve.gif	gif	image/gif	GIF image	public.content public.data public.image public.item
+UTTypeGZIP	org.gnu.gnu-zip-archive	gz	application/x-gzip	GZip archive	public.archive public.data public.item
+UTTypeHEIC	public.heic	heic	image/heic	HEIF Image	public.content public.data public.heif-standard public.image public.item
+UTTypeHEICS	public.heics	heics	image/heic-sequence	HEIF Image Sequence	public.content public.data public.heif-standard public.image public.item
+UTTypeHEIF	public.heif	heif	image/heif	HEIF Image	public.content public.data public.heif-standard public.image public.item
+UTTypeHTML	public.html	html	text/html	HTML text	public.content public.data public.item public.text
+UTTypeICNS	com.apple.icns	icns		Apple icon image	public.content public.data public.image public.item
+UTTypeICO	com.microsoft.ico	ico	image/vnd.microsoft.icon	Windows icon image	public.content public.data public.image public.item
+UTTypeImage	public.image			image	public.content public.data public.item
+UTTypeInternetLocation	com.apple.internet-location			internet location	public.data public.item public.stored-url
+UTTypeInternetShortcut	com.microsoft.internet-shortcut	url		Windows Internet shortcut	public.data public.item public.stored-url
+UTTypeItem	public.item			item	
+UTTypeJavaScript	com.netscape.javascript-source	js	text/javascript	JavaScript	public.content public.data public.executable public.item public.plain-text public.script public.source-code public.text
+UTTypeJPEG	public.jpeg	jpeg	image/jpeg	JPEG image	public.content public.data public.image public.item
+UTTypeJPEGXL	public.jpeg-xl	jxl	image/jxl	JPEG XL	public.content public.data public.image public.item
+UTTypeJSON	public.json	json	application/json	JSON	public.content public.data public.item public.text
+UTTypeLinkPresentationMetadata	com.apple.linkpresentation.metadata			Link Presentation URL Metadata	public.data public.item
+UTTypeLivePhoto	com.apple.live-photo			Live Photo	
+UTTypeLog	public.log			Log file	public.item
+UTTypeM3UPlaylist	public.m3u-playlist	m3u	audio/mpegurl	M3U Playlist	public.content public.data public.item public.plain-text public.playlist public.text
+UTTypeMakefile	public.make-source	make		Makefile	public.content public.data public.item public.plain-text public.script public.source-code public.text
+UTTypeMessage	public.message			message	
+UTTypeMIDI	public.midi-audio	midi	audio/midi	MIDI audio	public.audio public.audiovisual-content public.content public.data public.item
+UTTypeMountPoint	com.apple.mount-point			mount point	com.apple.resolvable public.item
+UTTypeMovie	public.movie			movie	public.audiovisual-content public.content public.data public.item
+UTTypeMP3	public.mp3	mp3	audio/mpeg	MP3 audio	public.audio public.audiovisual-content public.content public.data public.item
+UTTypeMPEG	public.mpeg	mpg	video/mpeg	MPEG movie	public.audiovisual-content public.content public.data public.item public.movie
+UTTypeMPEG2TransportStream	public.mpeg-2-transport-stream	ts		MPEG-2 Transport Stream	public.audiovisual-content public.content public.data public.item public.movie
+UTTypeMPEG2Video	public.mpeg-2-video	m2v	video/mpeg2	MPEG-2 video	public.audiovisual-content public.content public.data public.item public.movie public.video
+UTTypeMPEG4Audio	public.mpeg-4-audio	mp4	audio/mp4	MPEG-4 audio	public.audio public.audiovisual-content public.content public.data public.item
+UTTypeMPEG4Movie	public.mpeg-4	mp4	video/mp4	MPEG-4 movie	public.audiovisual-content public.content public.data public.item public.movie
+UTTypeObjectiveCPlusPlusSource	public.objective-c-plus-plus-source	mm		Objective-C++ source code	public.content public.data public.item public.plain-text public.source-code public.text
+UTTypeObjectiveCSource	public.objective-c-source	m		Objective-C source code	public.content public.data public.item public.plain-text public.source-code public.text
+UTTypeOSAScript	com.apple.applescript.script	scpt		AppleScript	public.content public.data public.item public.plain-text public.script public.source-code public.text
+UTTypeOSAScriptBundle	com.apple.applescript.script-bundle	scptd		Script bundle	com.apple.bundle com.apple.package public.directory public.item
+UTTypePackage	com.apple.package			Package	public.directory public.item
+UTTypePDF	com.adobe.pdf	pdf	application/pdf	PDF document	public.composite-content public.content public.data public.item
+UTTypePerlScript	public.perl-script	pl	text/x-perl-script	Perl script	public.content public.data public.item public.plain-text public.script public.shell-script public.source-code public.text
+UTTypePHPScript	public.php-script	php	text/php	PHP script	public.content public.data public.item public.plain-text public.script public.shell-script public.source-code public.text
+UTTypePKCS12	com.rsa.pkcs-12	p12	application/x-pkcs12	personal information exchange (PKCS#12)	public.data public.item
+UTTypePlainText	public.plain-text	txt	text/plain	text	public.content public.data public.item public.text
+UTTypePlaylist	public.playlist			playlist	
+UTTypePluginBundle	com.apple.plugin	plugin		plug-in	com.apple.bundle com.apple.package public.directory public.item
+UTTypePNG	public.png	png	image/png	PNG image	public.content public.data public.image public.item
+UTTypePresentation	public.presentation			presentation	
+UTTypePropertyList	com.apple.property-list	plist		property list	public.data public.item
+UTTypePythonScript	public.python-script	py	text/x-python-script	Python script	public.content public.data public.item public.plain-text public.script public.shell-script public.source-code public.text
+UTTypeQuickLookGenerator	com.apple.quicklook-generator	qlgenerator		QuickLook preview generator	com.apple.bundle com.apple.package com.apple.plugin public.directory public.item
+UTTypeQuickTimeMovie	com.apple.quicktime-movie	mov	video/quicktime	QuickTime movie	public.audiovisual-content public.content public.data public.item public.movie
+UTTypeRAWImage	public.camera-raw-image			camera raw image	public.content public.data public.image public.item
+UTTypeRealityFile	com.apple.reality	reality	model/vnd.reality	Reality File	public.data public.item
+UTTypeResolvable	com.apple.resolvable			resolvable	
+UTTypeRTF	public.rtf	rtf	text/rtf	rich text (RTF)	public.content public.data public.item public.text
+UTTypeRTFD	com.apple.rtfd	rtfd		rich text with attachments (RTFD)	com.apple.package public.composite-content public.content public.directory public.item
+UTTypeRubyScript	public.ruby-script	rb	text/x-ruby-script	Ruby script	public.content public.data public.item public.plain-text public.script public.shell-script public.source-code public.text
+UTTypeSceneKitScene	com.apple.scenekit.scene	scn		SceneKit serialized format	public.3d-content public.content public.data public.item
+UTTypeScript	public.script			script	public.content public.data public.item public.plain-text public.source-code public.text
+UTTypeShellScript	public.shell-script	sh		shell script	public.content public.data public.item public.plain-text public.script public.source-code public.text
+UTTypeSourceCode	public.source-code			source code	public.content public.data public.item public.plain-text public.text
+UTTypeSpotlightImporter	com.apple.metadata-importer	mdimporter		Spotlight importer	com.apple.bundle com.apple.package com.apple.plugin public.directory public.item
+UTTypeSpreadsheet	public.spreadsheet			Spreadsheet	
+UTTypeSVG	public.svg-image	svg	image/svg+xml	SVG image	public.content public.data public.image public.item public.text public.xml
+UTTypeSwiftSource	public.swift-source	swift		Swift Source Code	public.content public.data public.item public.plain-text public.source-code public.text
+UTTypeSymbolicLink	public.symlink			symbolic link	com.apple.resolvable public.item
+UTTypeSystemPreferencesPane	com.apple.systempreference.prefpane	prefpane		System Preference pane	com.apple.bundle com.apple.package public.directory public.item
+UTTypeTabSeparatedText	public.tab-separated-values-text	tsv	text/tab-separated-values	tab-separated values	public.content public.data public.delimited-values-text public.item public.plain-text public.text
+UTTypeTarArchive	public.tar-archive	tar	application/x-tar	tar archive	org.gnu.gnu-tar-archive public.archive public.data public.item
+UTTypeText	public.text			text	public.content public.data public.item
+UTTypeTIFF	public.tiff	tiff	image/tiff	TIFF image	public.content public.data public.image public.item
+UTTypeToDoItem	public.to-do-item			to-do item	
+UTTypeUnixExecutable	public.unix-executable			Unix executable	public.data public.executable public.item
+UTTypeURL	public.url			URL	public.data public.item
+UTTypeURLBookmarkData	com.apple.bookmark			bookmark	com.apple.resolvable public.data public.item
+UTTypeUSD	com.pixar.universal-scene-description	usd		Universal Scene Description	public.3d-content public.content public.data public.item
+UTTypeUSDZ	com.pixar.universal-scene-description-mobile	usdz	model/vnd.usdz+zip	Universal Scene Description Package	com.pixar.universal-scene-description public.3d-content public.content public.data public.item
+UTTypeUTF16ExternalPlainText	public.utf16-external-plain-text			text	public.content public.data public.item public.plain-text public.text
+UTTypeUTF16PlainText	public.utf16-plain-text		text/plain;charset=utf-16	text	public.content public.data public.item public.plain-text public.text
+UTTypeUTF8PlainText	public.utf8-plain-text		text/plain;charset=utf-8	text	public.content public.data public.item public.plain-text public.text
+UTTypeUTF8TabSeparatedText	public.utf8-tab-separated-values-text			tab-separated values	public.content public.data public.delimited-values-text public.item public.plain-text public.tab-separated-values-text public.text public.utf8-plain-text
+UTTypeVCard	public.vcard	vcf	text/vcard	electronic business card	public.contact public.content public.data public.item public.text
+UTTypeVideo	public.video			video	public.audiovisual-content public.content public.data public.item public.movie
+UTTypeVolume	public.volume			volume	public.directory public.folder public.item
+UTTypeWAV	com.microsoft.waveform-audio	wav	audio/vnd.wave	Waveform audio	public.audio public.audiovisual-content public.content public.data public.item
+UTTypeWebArchive	com.apple.webarchive	webarchive	application/x-webarchive	web archive	public.composite-content public.content public.data public.item
+UTTypeWebP	org.webmproject.webp	webp	image/webp	WebP Image	public.content public.data public.image public.item
+UTTypeX509Certificate	public.x509-certificate	cer	application/x-x509-ca-cert	certificate (X.509)	public.data public.item
+UTTypeXML	public.xml	xml	application/xml	XML text	public.content public.data public.item public.text
+UTTypeXMLPropertyList	com.apple.xml-property-list	plist		XML property list	com.apple.property-list public.content public.data public.item public.text public.xml
+UTTypeXPCService	com.apple.xpc-service	xpc		XPC Service	com.apple.bundle com.apple.package public.directory public.item
+UTTypeYAML	public.yaml	yml	application/x-yaml	YAML	public.content public.data public.item public.text
+UTTypeZIP	public.zip-archive	zip	application/zip	Zip archive	com.pkware.zip-archive public.archive public.data public.item

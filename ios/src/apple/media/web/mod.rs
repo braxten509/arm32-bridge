@@ -31,6 +31,7 @@ mod session_metrics;
 mod session_settings;
 mod socket_stream;
 mod status_texts;
+mod stream_methods;
 mod stream_task;
 mod transport;
 mod url_cache_entries;

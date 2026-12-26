@@ -1,12 +1,12 @@
 //! Telling games and tables that a context's objects changed.
 //!
-//! Used by `super::{containers, contexts, merging, objects, saving}`. Uses `super::{queues, results, state}`,
+//! Used by `super::{containers, contexts, merging, objects, saving}`. Uses `super::{contexts, queues, results, state}`,
 //! `core_data::{collections, foundation, run_loop, string}` and `apple_objects::runtime`.
 //!
 //! Main parts, in order: `tell_later`, `tell`, and the sets a notification carries (`sets`, `set_of`).
 
 use super::state::state;
-use super::{queues, results};
+use super::{contexts, queues, results};
 use crate::apple::core_data::{collections, foundation, run_loop, string};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
@@ -37,6 +37,7 @@ pub(super) fn tell_later(context: Id) {
 
 /// Announces what changed since the last time.
 pub(super) fn tell(context: Id) {
+    contexts::spread_deleting(context);
     let mut news = {
         let mut state = state();
         let Some(known) = state.contexts.get_mut(&context) else {

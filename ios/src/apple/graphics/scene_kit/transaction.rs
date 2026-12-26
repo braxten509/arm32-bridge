@@ -129,16 +129,21 @@ pub(super) fn glide() -> Option<(f64, Option<Curve>)> {
         let moves = !frame.disable_actions && frame.duration > 0.0;
         moves.then_some((frame.duration, frame.timing_function))
     })??;
-    Some((duration, curve_of(curve).or_else(|| Curve::named("easeInEaseOut"))))
+    Some((duration, curve_of(curve).or_else(|| Curve::named("default"))))
 }
 
-/// Ends what was set outside of `begin` and `commit`: it holds until the next frame.
+/// Ends the changes made outside of `begin` and `commit`. A duration set there stays for all later ones, as it does
+/// on Apple's side.
 pub(super) fn end_turn() {
     let over: Vec<TransactionFrame> = TRANSACTION_STACK.with(|stack| {
         let mut stack = stack.borrow_mut();
-        let over = stack.iter().filter(|frame| !frame.begun).copied().collect();
-        stack.retain(|frame| frame.begun);
-        over
+        let loose = stack.iter_mut().filter(|frame| !frame.begun);
+        loose
+            .map(|frame| TransactionFrame {
+                completion_block: std::mem::take(&mut frame.completion_block),
+                ..*frame
+            })
+            .collect()
     });
     over.iter().for_each(run_completion);
 }
@@ -146,11 +151,9 @@ pub(super) fn end_turn() {
 extern "C" fn transaction_begin(_: Class, _: Sel) {
     TRANSACTION_STACK.with(|stack| {
         let mut stack = stack.borrow_mut();
-        // A nested transaction starts with its parent's timing, but its own completion block.
-        let outer = stack
-            .last()
-            .filter(|frame| frame.begun || frame.duration > 0.0)
-            .copied();
+        // A nested transaction starts with its parent's timing, but its own completion block. What was set
+        // outside of any does not count for it.
+        let outer = stack.last().filter(|frame| frame.begun).copied();
         let frame = TransactionFrame {
             completion_block: 0,
             begun: true,
@@ -161,7 +164,8 @@ extern "C" fn transaction_begin(_: Class, _: Sel) {
 }
 
 extern "C" fn transaction_commit(_: Class, _: Sel) {
-    let Some(frame) = TRANSACTION_STACK.with(|stack| stack.borrow_mut().pop()) else {
+    let begun = |stack: &RefCell<Vec<TransactionFrame>>| stack.borrow_mut().pop_if(|frame| frame.begun);
+    let Some(frame) = TRANSACTION_STACK.with(begun) else {
         return;
     };
     run_completion(&frame);
@@ -202,7 +206,7 @@ extern "C" fn transaction_unlock(_: Class, _: Sel) {
 }
 
 extern "C" fn transaction_duration(_: Class, _: Sel) -> f64 {
-    innermost(|frame| frame.duration).unwrap_or(DEFAULT_TRANSACTION_DURATION)
+    innermost(|frame| frame.duration).unwrap_or(0.0)
 }
 
 extern "C" fn transaction_set_duration(_: Class, _: Sel, value: f64) {
@@ -230,11 +234,6 @@ extern "C" fn transaction_completion_block(_: Class, _: Sel) -> usize {
 }
 
 extern "C" fn transaction_set_completion_block(_: Class, _: Sel, block: usize) {
-    // With no open transaction there is no commit to wait for: run it after the default time.
-    if TRANSACTION_STACK.with(|stack| stack.borrow().is_empty()) {
-        run_block_later(block, DEFAULT_TRANSACTION_DURATION);
-        return;
-    }
     let copied = block_copy(block as *mut BlockHeader) as usize;
     let mut replaced = 0;
     change_innermost(|frame| replaced = std::mem::replace(&mut frame.completion_block, copied));

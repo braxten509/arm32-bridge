@@ -1,11 +1,12 @@
 //! `SKFieldNode`: nodes that pull, slow, whirl or shake the bodies near them.
 //!
 //! Used by `sprite_kit::register` and `physics_engine` (`fields_of`, `Field::pull`). Uses
-//! `super::{constraints, node, node_query, rigid_bodies, state}`, `crate::apple::shared::{object,
+//! `super::{constraints, node, node_query, physics, rigid_bodies, state}`, `crate::apple::shared::{object,
 //! properties}` and `crate::apple_objects::runtime`.
 //!
-//! Written from Apple's descriptions of each kind. How strong they are next to each other is not
-//! compared with an iPhone yet: a strength of 1 is one metre a second faster in a second.
+//! Each kind follows what a body does in Apple's simulator, step by step: a strength of 1 is one metre a
+//! second faster in a second, or that for each kilogram. Only the noise has its own pattern, as wide and as
+//! strong as Apple's.
 //!
 //! Main parts, in order: the kinds, `Field` and what it does to a body, `register`, the methods that
 //! make fields, and their properties.
@@ -18,8 +19,9 @@ use std::arch::aarch64::float32x4_t;
 use super::constraints::region_holds;
 use super::node::ensure_node;
 use super::node_query::world_transform;
+use super::physics::PIXELS_PER_METER;
 use super::physics_shapes::metres;
-use super::rigid_bodies::vectors::{direction, dot, vector, Turn};
+use super::rigid_bodies::vectors::{direction, dot, vector};
 use super::state::NODES;
 use super::{Vector, OBJECT_INSTANCE_SIZE};
 use crate::apple::graphics::geometry::{self, Point};
@@ -56,10 +58,20 @@ const KINDS: [Kind; 10] = [
     Kind::Magnetic,
 ];
 
-/// How fast a velocity field brings bodies to its speed: this part of the difference in a second.
-const FOLLOWING: f64 = 60.0;
-/// The size of a swirl of noise when its smoothness is 1, in metres.
-const SWIRL: f64 = 1.0;
+/// How wide a swirl of noise is in metres (and how many half seconds it lasts), by its smoothness.
+const SWIRLS: [(f64, f64); 7] = [
+    (0.0, 0.027),
+    (0.1, 0.053),
+    (0.25, 0.112),
+    (0.5, 0.27),
+    (0.75, 0.615),
+    (0.9, 1.135),
+    (1.0, 2.0),
+];
+/// Makes the slopes of the pattern as strong as Apple's noise.
+const STRONG: f64 = 0.75;
+/// The nearest a field looks at a body when the game says nothing, in points.
+const USUAL_LEAST_RADIUS: f64 = 0.004_577_64;
 
 /// A field of the scene for the length of a frame.
 pub(super) struct Field {
@@ -85,7 +97,7 @@ pub(super) struct Pulled {
     pub(super) mass: f64,
     pub(super) charge: f64,
     pub(super) mask: u32,
-    /// How long the pull will last: the length of the frame.
+    /// How long the pull will last: the length of a small step.
     pub(super) seconds: f64,
 }
 
@@ -111,7 +123,8 @@ pub(super) fn fields_of(scene: Id, time: f64) -> Vec<Field> {
         .collect()
 }
 
-/// How hard the scene's fields pull at a place on a body with a mass and a charge of 1 that rests there.
+/// How hard the scene's fields pull at a place on a body with a mass and a charge of 1 that rests there. Those
+/// that only change a speed say nothing.
 pub(super) fn pull_at(scene: Id, x: f64, y: f64) -> Vector {
     let body = Pulled {
         at: metres(x, y),
@@ -122,7 +135,8 @@ pub(super) fn pull_at(scene: Id, x: f64, y: f64) -> Vector {
         seconds: 1.0 / 60.0,
     };
     let mut whole = Vector::default();
-    for field in fields_of(scene, 0.0) {
+    let pulling = |field: &Field| field.kind != Kind::Velocity;
+    for field in fields_of(scene, 0.0).into_iter().filter(pulling) {
         if let Some(pull) = field.pull(&body, Point { x, y }) {
             if field.exclusive {
                 return pull;
@@ -150,7 +164,7 @@ fn field_of(node: Id, time: f64) -> Option<Field> {
         exclusive: field_exclusive(node, 0),
         strength: f64::from(field_strength(node, 0)),
         falloff: f64::from(field_falloff(node, 0)),
-        least_radius: f64::from(field_minimum_radius(node, 0)).max(1e-6),
+        least_radius: (f64::from(field_minimum_radius(node, 0)) / PIXELS_PER_METER).max(1e-6),
         region: field_region(node, 0),
         origin: metres(from.0, from.1),
         way: vector(to.0 - from.0, to.1 - from.1),
@@ -173,56 +187,76 @@ impl Field {
         let (out, far) = direction(body.at - self.origin);
         let weaker = far.max(self.least_radius).powf(-self.falloff);
         let strength = self.strength * if self.falloff == 0.0 { 1.0 } else { weaker };
-        // What slows a body must not turn it around in a long frame: the part of the difference that is
-        // gone after the frame, for each of its seconds.
-        let easing = |rate: f64| match rate * body.seconds {
-            small if small.abs() < 1e-9 => rate,
-            whole => (1.0 - (-whole).exp()) / body.seconds,
-        };
         let lighter = if body.mass > 0.0 { 1.0 / body.mass } else { 0.0 };
+        let velocity = body.velocity;
+        let speed = dot(velocity, velocity).sqrt();
         Some(match self.kind {
-            Kind::Drag => body.velocity * -easing(strength),
-            Kind::Vortex => vector(-out.y, out.x) * strength,
+            // Slows by the square of the speed, but never turns a body around.
+            Kind::Drag => velocity * -(strength * speed * lighter).min(1.0 / body.seconds),
+            // Twice by the mass: a light body whirls away, as it does on Apple's side.
+            Kind::Vortex => vector(-out.y, out.x) * (strength * lighter * lighter),
             Kind::RadialGravity => out * -strength,
             Kind::LinearGravity => self.way * strength,
-            Kind::Velocity => (self.way * strength - body.velocity) * easing(FOLLOWING),
-            Kind::Noise => self.swirl(body.at) * strength,
-            Kind::Turbulence => self.swirl(body.at) * (strength * dot(body.velocity, body.velocity).sqrt()),
-            Kind::Spring => out * (-strength * far),
+            // The body has this speed at once, whatever the strength.
+            Kind::Velocity => (self.way - velocity) * (1.0 / body.seconds),
+            Kind::Noise => self.swirl(body.at) * (strength * lighter),
+            Kind::Turbulence => self.swirl(body.at) * (strength * speed * speed),
+            Kind::Spring => out * (-strength * lighter),
             Kind::Electric => out * (strength * body.charge * lighter),
-            Kind::Magnetic => {
-                // It only turns the way the body goes, and never makes it faster.
-                let turn = Turn::by(-strength * body.charge * lighter * body.seconds);
-                (turn.apply(body.velocity) - body.velocity) * (1.0 / body.seconds)
-            }
+            Kind::Magnetic => vector(velocity.y, -velocity.x) * (strength * body.charge * lighter),
         })
     }
 
-    /// A direction that changes smoothly from place to place and with time.
+    /// A direction that changes smoothly from place to place and with time: the slope of a pattern.
     fn swirl(&self, at: Vector) -> Vector {
-        let size = SWIRL * self.smoothness.max(0.05);
-        let (x, y) = (at.x / size, at.y / size);
-        vector(smooth_noise(x, y, self.time, 0), smooth_noise(x, y, self.time, 1))
+        const NEAR: f64 = 1e-4;
+        let (x, y) = (at.x - self.origin.x, at.y - self.origin.y);
+        let size = swirl_size(self.smoothness);
+        let (x, y, time) = (x / size, y / size, self.time * 2.0 / size);
+        let here = pattern([x, y, time]);
+        let slope = |x: f64, y: f64| (pattern([x, y, time]) - here) * (STRONG / NEAR);
+        vector(slope(x + NEAR, y), slope(x, y + NEAR))
     }
 }
 
-/// Between -1 and 1: random at whole numbers and smooth between them.
-fn smooth_noise(x: f64, y: f64, time: f64, which: u64) -> f64 {
-    let corner = |x: f64, y: f64, time: f64| {
-        let mut hash = which.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        for whole in [x, y, time] {
-            hash = (hash ^ (whole as i64 as u64)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+/// The size for a smoothness between the measured ones.
+fn swirl_size(smoothness: f64) -> f64 {
+    let smoothness = smoothness.clamp(0.0, 1.0);
+    let after = SWIRLS.iter().position(|(at, _)| *at >= smoothness).unwrap_or(0).max(1);
+    let ((from, small), (to, large)) = (SWIRLS[after - 1], SWIRLS[after]);
+    small * (large / small).powf((smoothness - from) / (to - from))
+}
+
+/// Smooth noise with a slope of its own at every whole place (Ken Perlin's published method).
+fn pattern(at: [f64; 3]) -> f64 {
+    let whole = at.map(f64::floor);
+    let part = [0, 1, 2].map(|axis| at[axis] - whole[axis]);
+    let ease = part.map(|part| part * part * part * (part * (part * 6.0 - 15.0) + 10.0));
+    let mut sum = 0.0;
+    for corner in 0..8usize {
+        let step = [corner & 1, corner >> 1 & 1, corner >> 2];
+        let mut hash = 0u64;
+        for axis in 0..3 {
+            let place = whole[axis] as i64 + step[axis] as i64;
+            hash = (hash ^ place as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
             hash ^= hash >> 31;
         }
-        (hash >> 11) as f64 / (1u64 << 52) as f64 - 1.0
-    };
-    let ease = |part: f64| part * part * (3.0 - 2.0 * part);
-    let (left, bottom, now) = (x.floor(), y.floor(), time.floor());
-    let (across, up, later) = (ease(x - left), ease(y - bottom), ease(time - now));
-    let between = |low: f64, high: f64, part: f64| low + (high - low) * part;
-    let row = |y: f64, time: f64| between(corner(left, y, time), corner(left + 1.0, y, time), across);
-    let layer = |time: f64| between(row(bottom, time), row(bottom + 1.0, time), up);
-    between(layer(now), layer(now + 1.0), later)
+        // One of twelve ways, to the middles of a cube's edges.
+        let (flat, signs) = ((hash >> 8) % 3, hash >> 16);
+        let mut share = 1.0;
+        let mut along = 0.0;
+        let mut sign = 0;
+        for axis in 0..3 {
+            share *= if step[axis] == 1 { ease[axis] } else { 1.0 - ease[axis] };
+            if axis as u64 != flat {
+                let side = if signs >> sign & 1 == 0 { 1.0 } else { -1.0 };
+                along += side * (part[axis] - step[axis] as f64);
+                sign += 1;
+            }
+        }
+        sum += share * along;
+    }
+    sum
 }
 
 // ----- Methods -----
@@ -278,7 +312,18 @@ pub(super) fn register() {
 fn make(class: Class, kind: Kind) -> Id {
     let node = ensure_node(runtime::alloc_instance(class));
     property_set(node, "fieldKind", kind as u64);
+    field_set_falloff(node, 0, usual_falloff(kind));
     node
+}
+
+/// How fast a kind gets weaker with distance when the game says nothing.
+fn usual_falloff(kind: Kind) -> f32 {
+    match kind {
+        Kind::RadialGravity => 2.0,
+        Kind::Electric | Kind::Magnetic => 1.0,
+        Kind::Spring => -1.0,
+        _ => 0.0,
+    }
 }
 
 /// Takes in what Apple's scene editor saved; the kind of field is the saved class.
@@ -304,8 +349,8 @@ pub(super) fn read_saved(node: Id, saved: &Saved) {
     field_set_enabled(node, 0, u8::from(saved.flag("_active", true)));
     field_set_exclusive(node, 0, u8::from(saved.flag("_exclusive", false)));
     field_set_strength(node, 0, real("_strength", 1.0));
-    field_set_falloff(node, 0, real("_falloff", 0.0));
-    field_set_minimum_radius(node, 0, real("_minimumRadius", 0.0));
+    field_set_falloff(node, 0, real("_falloff", f64::from(usual_falloff(kind))));
+    field_set_minimum_radius(node, 0, real("_minimumRadius", USUAL_LEAST_RADIUS));
     field_set_smoothness(node, 0, real("_smoothness", 0.0));
     field_set_animation_speed(node, 0, real("_animationSpeed", 0.0));
     field_set_category_mask(node, 0, saved.whole("_categoryBitMask", -1) as u32);
@@ -375,7 +420,7 @@ define_property!(
     field_set_minimum_radius,
     "minimumRadius",
     f32,
-    0.001
+    USUAL_LEAST_RADIUS
 );
 define_property!(field_region, field_set_region, "region", id, 0);
 define_property!(field_exclusive, field_set_exclusive, "exclusive", bool, false);

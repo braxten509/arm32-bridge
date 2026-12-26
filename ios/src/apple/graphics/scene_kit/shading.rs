@@ -3,26 +3,35 @@
 //! Used by `super::renderer` during 3D rasterization to hold RGBA8 + depth buffers, evaluate
 //! ambient/directional/omni/spot lights with fog and texture sampling, and blend pixels.
 //!
-//! Uses `super::camera_light`, `super::material`, `super::math`, `super::mirrors`, `super::surface_pictures`, and
+//! Uses `super::camera_light`, `super::light_space`, `super::material`, `super::math`, `super::mirrors`, `super::surface_pictures`, and
 //! `crate::apple::graphics::drawing`.
 //!
 //! Main parts, in order: epsilon constant, `FogSettings` and `FrameBuffer`, public shading and
-//! blending helpers (`fill_background`, `shade_fragment`, `blend_pixel`), and light attenuation.
+//! blending helpers (`fill_background`, `shade_fragment`, `blend_pixel`), how lamps glint (`Shine`), and light
+//! attenuation.
 
 use super::camera_light::{
-    ResolvedLight, LIGHT_SURROUNDINGS, LIGHT_TYPE_AMBIENT, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_OMNI, LIGHT_TYPE_SPOT,
+    ResolvedLight, LIGHT_AT_CAMERA, LIGHT_SURROUNDINGS, LIGHT_TYPE_AMBIENT, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_SPOT,
 };
+use super::light_space::is_linear;
 use super::material::{
-    resolve_property_contents, ResolvedMaterial, BLEND_ADD, BLEND_MULTIPLY, BLEND_REPLACE, BLEND_SCREEN,
-    BLEND_SUBTRACT, LIGHTING_MODEL_CONSTANT, LIGHTING_MODEL_LAMBERT, LIGHTING_MODEL_PHYSICALLY_BASED,
+    resolve_background, ResolvedMaterial, BLEND_ADD, BLEND_CLEAR_COLOR, BLEND_MULTIPLY, BLEND_REPLACE, BLEND_SCREEN,
+    BLEND_SUBTRACT, LIGHTING_MODEL_CONSTANT, LIGHTING_MODEL_LAMBERT, LIGHTING_MODEL_PHONG,
+    LIGHTING_MODEL_PHYSICALLY_BASED,
 };
-use super::math::{vector3_dot, vector3_length, vector3_normalize, vector3_scale, vector3_sub, ScnVector3};
-use super::mirrors::{seen_in, Polish};
+use super::math::{
+    vector3_add, vector3_dot, vector3_length, vector3_normalize, vector3_scale, vector3_sub, ScnVector3,
+};
+use super::mirrors::{light_towards, seen_in, Polish};
 use super::surface_pictures::Spot;
+use super::texture::light_of_byte;
+use crate::apple::graphics::core_image::to_encoded;
 use crate::apple::graphics::drawing::{Bitmap, Space, PREMULTIPLIED_LAST};
 use crate::apple_objects::runtime::Id;
 
 const LIGHT_DISTANCE_EPSILON: f32 = 1e-5;
+/// How hard a glint is for each part of a material's `shininess`, measured on Apple's.
+pub(super) const SHINE_HARDNESS: f32 = 128.0;
 
 /// Scene-level fog parameters read from `SCNScene`.
 #[derive(Clone, Copy)]
@@ -58,9 +67,9 @@ impl FrameBuffer {
         let pixel_count = width * height;
         let alpha = clear[3].clamp(0.0, 1.0);
         let clear_bytes = [
-            float_to_byte(clear[0] * alpha),
-            float_to_byte(clear[1] * alpha),
-            float_to_byte(clear[2] * alpha),
+            light_to_byte(clear[0] * alpha),
+            light_to_byte(clear[1] * alpha),
+            light_to_byte(clear[2] * alpha),
             float_to_byte(alpha),
         ];
         let mut color = vec![0u8; pixel_count * 4];
@@ -94,7 +103,7 @@ pub fn fill_background(framebuffer: &mut FrameBuffer, background_property: Id, f
     if background_property == 0 {
         return;
     }
-    let (color, texture) = resolve_property_contents(background_property, fallback);
+    let (color, texture) = resolve_background(background_property, fallback);
     if let Some(background_image) = texture {
         let width = framebuffer.width;
         let height = framebuffer.height;
@@ -105,18 +114,18 @@ pub fn fill_background(framebuffer: &mut FrameBuffer, background_property: Id, f
                 let sampled = background_image.sample(horizontal, vertical);
                 let alpha = sampled[3].clamp(0.0, 1.0);
                 let offset = (row * width + column) * 4;
-                framebuffer.color[offset] = float_to_byte(sampled[0] * alpha);
-                framebuffer.color[offset + 1] = float_to_byte(sampled[1] * alpha);
-                framebuffer.color[offset + 2] = float_to_byte(sampled[2] * alpha);
+                framebuffer.color[offset] = light_to_byte(sampled[0] * color[0] * alpha);
+                framebuffer.color[offset + 1] = light_to_byte(sampled[1] * color[1] * alpha);
+                framebuffer.color[offset + 2] = light_to_byte(sampled[2] * color[2] * alpha);
                 framebuffer.color[offset + 3] = float_to_byte(alpha);
             }
         }
     } else if color != fallback {
         let alpha = color[3].clamp(0.0, 1.0);
         let fill = [
-            float_to_byte(color[0] * alpha),
-            float_to_byte(color[1] * alpha),
-            float_to_byte(color[2] * alpha),
+            light_to_byte(color[0] * alpha),
+            light_to_byte(color[1] * alpha),
+            light_to_byte(color[2] * alpha),
             float_to_byte(alpha),
         ];
         for pixel in framebuffer.color.chunks_exact_mut(4) {
@@ -154,10 +163,9 @@ pub fn shade_fragment(
         (material.diffuse_color[3] * sampled[3] * vertex_color[3] * material.transparency * node_opacity * solidity)
             .clamp(0.0, 1.0);
     let mut rgb = if material.lighting_model == LIGHTING_MODEL_CONSTANT {
-        let glow = glow_of(material, spot, albedo);
-        [albedo[0] + glow[0], albedo[1] + glow[1], albedo[2] + glow[2]]
+        [0, 1, 2].map(|channel| albedo[channel] + spot.emission[channel])
     } else {
-        evaluate_lit_rgb(world_position, normal, albedo, sampled, (material, spot), eye, lights)
+        evaluate_lit_rgb(world_position, normal, albedo, (material, spot), eye, lights)
     };
     for (channel_value, share) in rgb.iter_mut().zip(spot.multiply) {
         *channel_value *= share;
@@ -165,7 +173,7 @@ pub fn shade_fragment(
     if fog.end_distance > fog.start_distance {
         let distance = vector3_length(vector3_sub(eye, world_position));
         let linear = ((distance - fog.start_distance) / (fog.end_distance - fog.start_distance)).clamp(0.0, 1.0);
-        let fog_factor = linear.powf(fog.density_exponent.max(0.01));
+        let fog_factor = linear.powf(fog.density_exponent);
         for (channel_value, fog_value) in rgb.iter_mut().zip(fog.color.iter()) {
             *channel_value = *channel_value * (1.0 - fog_factor) + *fog_value * fog_factor;
         }
@@ -183,17 +191,20 @@ pub fn blend_pixel(framebuffer: &mut FrameBuffer, pixel_index: usize, color: [f3
     let offset = pixel_index * 4;
     let source_alpha = color[3];
     let existing = [
-        framebuffer.color[offset] as f32 / 255.0,
-        framebuffer.color[offset + 1] as f32 / 255.0,
-        framebuffer.color[offset + 2] as f32 / 255.0,
+        light_in(framebuffer.color[offset]),
+        light_in(framebuffer.color[offset + 1]),
+        light_in(framebuffer.color[offset + 2]),
         framebuffer.color[offset + 3] as f32 / 255.0,
     ];
-    let premul_source = [
+    let mut premul_source = [
         color[0] * source_alpha,
         color[1] * source_alpha,
         color[2] * source_alpha,
         source_alpha,
     ];
+    if blend_mode == BLEND_CLEAR_COLOR {
+        premul_source = premul_source.map(|part| part * source_alpha);
+    }
     let blended = match blend_mode {
         BLEND_REPLACE => premul_source,
         BLEND_ADD => [
@@ -209,10 +220,10 @@ pub fn blend_pixel(framebuffer: &mut FrameBuffer, pixel_index: usize, color: [f3
             existing[3],
         ],
         BLEND_MULTIPLY => [
-            existing[0] * color[0],
-            existing[1] * color[1],
-            existing[2] * color[2],
-            existing[3],
+            existing[0] * premul_source[0],
+            existing[1] * premul_source[1],
+            existing[2] * premul_source[2],
+            existing[3] * source_alpha,
         ],
         BLEND_SCREEN => [
             1.0 - (1.0 - existing[0]) * (1.0 - premul_source[0]),
@@ -226,122 +237,150 @@ pub fn blend_pixel(framebuffer: &mut FrameBuffer, pixel_index: usize, color: [f3
                 premul_source[0] + existing[0] * keep,
                 premul_source[1] + existing[1] * keep,
                 premul_source[2] + existing[2] * keep,
-                source_alpha + existing[3] * keep,
+                premul_source[3] + existing[3] * keep,
             ]
         }
     };
-    framebuffer.color[offset] = float_to_byte(blended[0]);
-    framebuffer.color[offset + 1] = float_to_byte(blended[1]);
-    framebuffer.color[offset + 2] = float_to_byte(blended[2]);
+    framebuffer.color[offset] = light_to_byte(blended[0]);
+    framebuffer.color[offset + 1] = light_to_byte(blended[1]);
+    framebuffer.color[offset + 2] = light_to_byte(blended[2]);
     framebuffer.color[offset + 3] = float_to_byte(blended[3]);
 }
 
-fn glow_of(material: &ResolvedMaterial, spot: &Spot, albedo: [f32; 3]) -> [f32; 3] {
-    let [red, green, blue] = spot.emission;
-    if material.surface.glow_is_tinted {
-        [red * albedo[0], green * albedo[1], blue * albedo[2]]
-    } else {
-        spot.emission
-    }
-}
-
+/// Measured on Apple's: without any lamp a surface shows its own color, unless it is lit by its surroundings.
 fn evaluate_lit_rgb(
     world_position: ScnVector3,
     normal: ScnVector3,
     albedo: [f32; 3],
-    sampled: [f32; 4],
     (material, spot): (&ResolvedMaterial, &Spot),
     eye: ScnVector3,
     lights: &[ResolvedLight],
 ) -> [f32; 3] {
     let view_vector = vector3_normalize(vector3_sub(eye, world_position));
-    let mut accum = glow_of(material, spot, albedo);
-    let is_pbr = material.lighting_model == LIGHTING_MODEL_PHYSICALLY_BASED;
-    let mirror = material.surface.mirror.as_ref();
-    if let Some(mirror) = mirror {
+    let mut accum = spot.emission;
+    let is_metallic = material.lighting_model == LIGHTING_MODEL_PHYSICALLY_BASED;
+    if let Some(mirror) = material.surface.mirror.as_ref() {
         let polish = Polish {
-            is_metallic: is_pbr,
+            is_metallic,
             metalness: spot.metalness,
             roughness: spot.roughness,
             color: albedo,
         };
         let seen = seen_in(mirror, normal, view_vector, &polish);
-        let reaches = if is_pbr { spot.occlusion } else { 1.0 };
+        let reaches = if is_metallic { spot.occlusion } else { 1.0 };
         accum = [0, 1, 2].map(|channel| accum[channel] + seen[channel] * reaches);
     }
-    // Metal scatters no light of its own color. Without a picture of what is around it keeps that color all the
-    // same, or it would be all black.
-    let scattered = if is_pbr && mirror.is_some() {
-        1.0 - spot.metalness
-    } else {
-        1.0
-    };
-    let use_specular = material.lighting_model != LIGHTING_MODEL_LAMBERT;
-    let spec_exponent = if is_pbr {
-        ((1.0 - spot.roughness).clamp(0.05, 1.0).powi(2) * 128.0).max(4.0)
-    } else {
-        (material.shininess * 32.0).max(2.0)
-    };
-    let specular_tint = if is_pbr {
-        [
-            0.04 * (1.0 - spot.metalness) + albedo[0] * spot.metalness,
-            0.04 * (1.0 - spot.metalness) + albedo[1] * spot.metalness,
-            0.04 * (1.0 - spot.metalness) + albedo[2] * spot.metalness,
-        ]
-    } else {
-        spot.specular
-    };
+    let is_unlit = !is_metallic && !lights.iter().any(ResolvedLight::is_lamp);
+    let own_light = if is_unlit { [1.0; 3] } else { spot.own_light };
+    // Metal scatters no light of its own color; only light from everywhere shows it.
+    let scattered = if is_metallic { 1.0 - spot.metalness } else { 1.0 };
+    let shine = Shine::of(material, spot, albedo);
+    for channel in 0..3 {
+        accum[channel] += albedo[channel] * own_light[channel];
+    }
     for light in lights {
         if light.kind == LIGHT_TYPE_AMBIENT {
+            let color = if material.own_ambient {
+                material.ambient_color
+            } else {
+                albedo
+            };
             for channel in 0..3 {
-                accum[channel] += material.ambient_color[channel]
-                    * sampled[channel]
-                    * light.color[channel]
-                    * light.intensity
-                    * spot.occlusion
-                    * scattered;
+                accum[channel] += color[channel] * light.color[channel] * light.intensity * spot.occlusion;
             }
             continue;
         }
         if light.kind == LIGHT_SURROUNDINGS {
-            for channel in 0..3 {
-                accum[channel] += if is_pbr {
-                    albedo[channel] * light.color[channel] * spot.occlusion * scattered
-                } else {
-                    0.0
-                };
+            let found = light_towards(light.color, &light.slopes, normal);
+            for channel in (0..3).filter(|_| is_metallic) {
+                accum[channel] += albedo[channel] * found[channel] * spot.occlusion * scattered;
             }
             continue;
         }
-        let (light_direction, attenuation) = evaluate_light_vector(light, world_position);
-        if attenuation <= 0.0001 {
+        if is_metallic && light.kind == LIGHT_AT_CAMERA {
             continue;
         }
-        let diffuse_dot = vector3_dot(normal, light_direction).max(0.0);
-        if diffuse_dot <= 0.0 {
+        let (light_direction, attenuation) = evaluate_light_vector(light, world_position, is_metallic);
+        let facing = vector3_dot(normal, light_direction).max(0.0);
+        if attenuation <= 0.0001 || facing <= 0.0 {
             continue;
         }
-        let spec_term = if use_specular {
-            let half_vector = vector3_normalize(ScnVector3 {
-                x: light_direction.x + view_vector.x,
-                y: light_direction.y + view_vector.y,
-                z: light_direction.z + view_vector.z,
-            });
-            vector3_dot(normal, half_vector).max(0.0).powf(spec_exponent)
-        } else {
-            0.0
-        };
-        let factor = light.intensity * attenuation;
+        let glint = shine.glint(normal, light_direction, view_vector);
+        let factor = light.intensity * attenuation * facing;
         for channel in 0..3 {
-            let diffuse_part = albedo[channel] * diffuse_dot * scattered;
-            let specular_part = specular_tint[channel] * spec_term;
-            accum[channel] += (diffuse_part + specular_part) * light.color[channel] * factor;
+            let diffuse_part = albedo[channel] * scattered * spot.occlusion;
+            accum[channel] += (diffuse_part + glint[channel]) * light.color[channel] * factor;
         }
     }
     accum
 }
 
-fn evaluate_light_vector(light: &ResolvedLight, world_position: ScnVector3) -> (ScnVector3, f32) {
+/// How the light of a lamp glints on a surface.
+enum Shine {
+    Dull,
+    /// Around the middle between the ways to the lamp and to the eye.
+    Blinn([f32; 3], f32),
+    /// Around the way the light goes off a mirror.
+    Phong([f32; 3], f32),
+    /// The color straight on, and how rough it is.
+    Metallic([f32; 3], f32),
+}
+
+impl Shine {
+    fn of(material: &ResolvedMaterial, spot: &Spot, albedo: [f32; 3]) -> Self {
+        let hardness = material.shininess * SHINE_HARDNESS;
+        match material.lighting_model.as_str() {
+            LIGHTING_MODEL_LAMBERT => Shine::Dull,
+            LIGHTING_MODEL_PHONG => Shine::Phong(spot.specular, hardness),
+            LIGHTING_MODEL_PHYSICALLY_BASED => {
+                let straight_on = albedo.map(|part| 0.04 + (part - 0.04) * spot.metalness);
+                Shine::Metallic(straight_on, spot.roughness)
+            }
+            _ => Shine::Blinn(spot.specular, hardness),
+        }
+    }
+
+    fn glint(&self, normal: ScnVector3, to_light: ScnVector3, to_eye: ScnVector3) -> [f32; 3] {
+        let middle = vector3_normalize(vector3_add(to_light, to_eye));
+        let near = vector3_dot(normal, middle).max(0.0);
+        match self {
+            Shine::Dull => [0.0; 3],
+            Shine::Blinn(color, hardness) => color.map(|part| part * near.powf(*hardness)),
+            Shine::Phong(color, hardness) => {
+                let off = vector3_sub(vector3_scale(normal, 2.0 * vector3_dot(normal, to_light)), to_light);
+                let glint = vector3_dot(off, to_eye).max(0.0).powf(*hardness);
+                color.map(|part| part * glint)
+            }
+            // A perfect mirror shows no lamp, as on Apple.
+            Shine::Metallic(_, 0.0) => [0.0; 3],
+            Shine::Metallic(straight_on, roughness) => {
+                let spread = roughness.powi(4);
+                let (light, eye) = (
+                    vector3_dot(normal, to_light).max(0.0),
+                    vector3_dot(normal, to_eye).abs().max(0.0001),
+                );
+                let peak = near * near * (spread - 1.0) + 1.0;
+                let hidden = light * (eye * eye * (1.0 - spread) + spread).sqrt()
+                    + eye * (light * light * (1.0 - spread) + spread).sqrt();
+                let glint = spread / (peak * peak).max(1.0e-9) * 0.5 / hidden.max(0.000_001);
+                // A face seen from behind doesn't shine more at its rim.
+                let rise = if vector3_dot(normal, to_eye) > 0.0 {
+                    (1.0 - vector3_dot(to_eye, middle).clamp(0.0, 1.0)).powi(5)
+                } else {
+                    0.0
+                };
+                straight_on.map(|part| (part + (1.0 - part) * rise) * glint)
+            }
+        }
+    }
+}
+
+/// How a lamp in one place lights a physically based surface one unit away, measured against the sun: 1000 / pi.
+const LAMP_AT_ONE: f32 = 318.31;
+
+/// The way to a light, and how strong it is there. Measured on Apple's: `is_metallic` surfaces get the light of a lamp by
+/// the square of its distance, going out softly where its fading ends, and other ones by the lamp's own settings.
+fn evaluate_light_vector(light: &ResolvedLight, world_position: ScnVector3, is_metallic: bool) -> (ScnVector3, f32) {
     if light.kind == LIGHT_TYPE_DIRECTIONAL {
         return (vector3_scale(light.direction, -1.0), 1.0);
     }
@@ -352,12 +391,18 @@ fn evaluate_light_vector(light: &ResolvedLight, world_position: ScnVector3) -> (
     } else {
         ScnVector3 { x: 0.0, y: 1.0, z: 0.0 }
     };
-    let mut attenuation = if light.attenuation_end > light.attenuation_start && light.attenuation_end > 0.0 {
+    let mut attenuation = if is_metallic {
+        let ends = light.attenuation_end;
+        let near_end = if ends > 0.0 {
+            (1.0 - (distance / ends).powi(4)).max(0.0)
+        } else {
+            1.0
+        };
+        LAMP_AT_ONE / (distance * distance).max(LIGHT_DISTANCE_EPSILON) * near_end * near_end
+    } else if light.attenuation_end > light.attenuation_start && light.attenuation_end > 0.0 {
         let normalized =
             ((distance - light.attenuation_start) / (light.attenuation_end - light.attenuation_start)).clamp(0.0, 1.0);
-        (1.0 - normalized).powf(light.attenuation_falloff.max(0.01))
-    } else if light.kind == LIGHT_TYPE_OMNI || light.kind == LIGHT_TYPE_SPOT {
-        1.0 / (1.0 + 0.02 * distance * distance)
+        (1.0 - normalized).powf(light.attenuation_falloff)
     } else {
         1.0
     };
@@ -375,4 +420,18 @@ fn evaluate_light_vector(light: &ResolvedLight, world_position: ScnVector3) -> (
 
 fn float_to_byte(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// What the frame holds for an amount of light.
+fn light_to_byte(value: f32) -> u8 {
+    let value = value.clamp(0.0, 1.0);
+    float_to_byte(if is_linear() { to_encoded(value) } else { value })
+}
+
+fn light_in(value: u8) -> f32 {
+    if is_linear() {
+        light_of_byte(value)
+    } else {
+        value as f32 / 255.0
+    }
 }

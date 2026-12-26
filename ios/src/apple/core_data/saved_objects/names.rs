@@ -58,15 +58,19 @@ pub(super) fn key_of(object: Id) -> Key {
     state().keys.get(&object).copied().unwrap_or(0)
 }
 
-/// The key an address such as `x-coredata://STORE/Person/p7` stands for.
-pub(super) fn key_at(text: &str) -> Option<Key> {
+/// The key an address such as `x-coredata://STORE/Person/p7` stands for, in one of the coordinator's stores if it can
+/// be, as the same file may be open more than once.
+pub(super) fn key_at(coordinator: Id, text: &str) -> Option<Key> {
     let mut parts = text.strip_prefix(SCHEME)?.split('/');
     let (uuid, entity, number) = (parts.next()?, parts.next()?, parts.next()?);
     let number: i64 = number.strip_prefix('p')?.parse().ok()?;
     let state = state();
-    let store = state.stores.values().find(|store| store.uuid == uuid)?;
-    let root = store.model.shapes[store.model.named(entity)?].root;
-    store.rows.get(&(root, number)).map(|(key, _)| *key)
+    let own = state.coordinators.get(&coordinator).map(|known| &known.stores);
+    let own = own.into_iter().flatten().filter_map(|store| state.stores.get(store));
+    let store = own.chain(state.stores.values()).find(|store| store.uuid == uuid)?;
+    let shape = &store.model.shapes[store.model.named(entity)?];
+    let (key, row) = store.rows.get(&(shape.root, number))?;
+    shape.kin.contains(&row.shape).then_some(*key)
 }
 
 extern "C" fn itself(this: Id, _: Sel, _zone: usize) -> Id {
@@ -83,10 +87,11 @@ extern "C" fn entity(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn persistent_store(this: Id, _: Sel) -> Id {
-    let key = key_of(this);
-    if key == 0 {
+    if is_temporary(this, 0 as Sel) {
         return 0;
     }
+    // Looked up first: it takes the same lock.
+    let key = key_of(this);
     state().identity(key).store
 }
 
@@ -116,11 +121,15 @@ extern "C" fn address(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
-    this == other || (key_of(this) != 0 && key_of(this) == super::objects::key_of_either(other))
+    // A new object's first name isn't the one it gets when it is saved.
+    let is_same = |other: Id| key_of(this) != 0 && key_of(this) == super::objects::key_of_either(other);
+    this == other || (super::fetching::is_searching() && is_same(other))
 }
 
 extern "C" fn hash(this: Id, _: Sel) -> usize {
-    key_of(this) as usize
+    // Of its two names, the first one an object had has another hash.
+    let key = key_of(this) as usize;
+    key * 2 + usize::from(is_temporary(this, 0 as Sel))
 }
 
 extern "C" fn description(this: Id, _: Sel) -> Id {

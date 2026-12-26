@@ -394,7 +394,7 @@ extern "C" fn shape_with_rect_of_size(class: Class, _selector: Sel, size: Size) 
 
 extern "C" fn shape_with_rect_corner(class: Class, _selector: Sel, rect: Rect, corner_radius: f64) -> Id {
     let path = drawing::new_path();
-    drawing::path_rounded_rect(path, rect, corner_radius.max(0.0));
+    drawing::path_round_box(path, rect, corner_radius.max(0.0));
     make_shape_with_path(class, path)
 }
 

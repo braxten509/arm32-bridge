@@ -1,14 +1,13 @@
 //! Extended Core Graphics `CGPath` construction, copying, stroking, dashing, and inspection APIs.
 //!
 //! Used by `shapes::register` and `context_extras` to expose the remaining `CGPath*` C functions
-//! (curves, multi-point/rect batches, relative arcs, transformed/dashed/stroked copies, element
-//! enumeration via `CGPathApply`, equality, bounds, emptiness, and rectangle detection).
+//! (curves, multi-point/rect batches, relative arcs, transformed/dashed/stroked copies,
+//! equality, bounds, emptiness, and rectangle detection).
 //!
 //! Uses `super::{outline, paths, stroke}`, `crate::apple::graphics::geometry`,
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
-//! Main parts, in order: element-type and geometry constants, `PathElement` C struct, `register()`,
-//! sibling curve/dash helpers, and all 22 `CGPath*` C entry points.
+//! Main parts, in order: geometry constants, `register()`, sibling curve/dash helpers, and the `CGPath*` C entry points.
 
 use std::f64::consts::TAU;
 
@@ -18,28 +17,16 @@ use crate::loader::symbols::Registry;
 
 use super::outline::{Figure, Outline, PathCommand};
 use super::paths::{
-    edit_path, new_path, path_apply, path_bounds, path_contains, path_copy, path_current, path_is_empty, path_state,
+    edit_path, new_path, path_add_rounded_rect, path_apply, path_bounds, path_contains, path_copy, path_current,
+    path_is_empty, path_state,
 };
 use super::stroke::{stroke_polygons, Pen};
 
-const ELEMENT_MOVE_TO: i32 = 0;
-const ELEMENT_ADD_LINE_TO: i32 = 1;
-const ELEMENT_ADD_QUAD_CURVE_TO: i32 = 2;
-const ELEMENT_ADD_CURVE_TO: i32 = 3;
-const ELEMENT_CLOSE_SUBPATH: i32 = 4;
 const COORDINATE_EPSILON: f64 = 1e-6;
 const FULL_CIRCLE_EPSILON: f64 = 1e-9;
 const HALF_LINE_WIDTH_DIVISOR: f64 = 2.0;
 
-#[repr(C)]
-struct PathElement {
-    element_type: i32,
-    points: *mut Point,
-}
-
-type PathApplierFunction = extern "C" fn(usize, *const PathElement);
-
-/// Registers all 22 extended `CGPath*` C functions.
+/// Registers the extended `CGPath*` C functions.
 pub(super) fn register(registry: &mut Registry) {
     for (name, function) in [
         ("CGPathAddCurveToPoint", path_add_curve_to_point as usize),
@@ -63,9 +50,9 @@ pub(super) fn register(registry: &mut Registry) {
             "CGPathCreateWithEllipseInRect",
             path_create_with_ellipse_in_rect as usize,
         ),
+        ("CGPathCreateWithRoundedRect", path_create_with_rounded_rect as usize),
         ("CGPathCreateCopyByDashingPath", path_create_copy_by_dashing as usize),
         ("CGPathCreateCopyByStrokingPath", path_create_copy_by_stroking as usize),
-        ("CGPathApply", path_apply_callback as usize),
         ("CGPathContainsPoint", path_contains_point as usize),
         ("CGPathEqualToPath", path_equal_to_path as usize),
         ("CGPathGetBoundingBox", path_get_bounding_box as usize),
@@ -342,6 +329,17 @@ extern "C" fn path_create_with_ellipse_in_rect(rect: Rect, transform: *const Tra
     path
 }
 
+extern "C" fn path_create_with_rounded_rect(
+    rect: Rect,
+    corner_width: f64,
+    corner_height: f64,
+    transform: *const Transform,
+) -> Id {
+    let path = new_path();
+    path_add_rounded_rect(path, transform, rect, corner_width, corner_height);
+    path
+}
+
 extern "C" fn path_create_copy_by_dashing(
     path: Id,
     transform: *const Transform,
@@ -388,106 +386,6 @@ extern "C" fn path_create_copy_by_stroking(
         path_apply(result, unsafe { *transform });
     }
     result
-}
-
-extern "C" fn path_apply_callback(path: Id, info: usize, function: Option<PathApplierFunction>) {
-    let Some(callback) = function else {
-        return;
-    };
-    let Some(outline) = clone_outline(path) else {
-        return;
-    };
-    if !outline.commands.is_empty() {
-        for command in outline.commands {
-            match command {
-                PathCommand::MoveTo((x, y)) => {
-                    let mut points = [Point { x, y }];
-                    let element = PathElement {
-                        element_type: ELEMENT_MOVE_TO,
-                        points: points.as_mut_ptr(),
-                    };
-                    callback(info, &element);
-                }
-                PathCommand::LineTo((x, y)) => {
-                    let mut points = [Point { x, y }];
-                    let element = PathElement {
-                        element_type: ELEMENT_ADD_LINE_TO,
-                        points: points.as_mut_ptr(),
-                    };
-                    callback(info, &element);
-                }
-                PathCommand::QuadCurveTo(control, end) => {
-                    let mut points = [
-                        Point {
-                            x: control.0,
-                            y: control.1,
-                        },
-                        Point { x: end.0, y: end.1 },
-                    ];
-                    let element = PathElement {
-                        element_type: ELEMENT_ADD_QUAD_CURVE_TO,
-                        points: points.as_mut_ptr(),
-                    };
-                    callback(info, &element);
-                }
-                PathCommand::CurveTo(control_one, control_two, end) => {
-                    let mut points = [
-                        Point {
-                            x: control_one.0,
-                            y: control_one.1,
-                        },
-                        Point {
-                            x: control_two.0,
-                            y: control_two.1,
-                        },
-                        Point { x: end.0, y: end.1 },
-                    ];
-                    let element = PathElement {
-                        element_type: ELEMENT_ADD_CURVE_TO,
-                        points: points.as_mut_ptr(),
-                    };
-                    callback(info, &element);
-                }
-                PathCommand::CloseSubpath => {
-                    let element = PathElement {
-                        element_type: ELEMENT_CLOSE_SUBPATH,
-                        points: std::ptr::null_mut(),
-                    };
-                    callback(info, &element);
-                }
-            }
-        }
-        return;
-    }
-    for figure in outline.figures {
-        if figure.points.is_empty() {
-            continue;
-        }
-        let mut first = Point {
-            x: figure.points[0].0,
-            y: figure.points[0].1,
-        };
-        let move_element = PathElement {
-            element_type: ELEMENT_MOVE_TO,
-            points: &mut first,
-        };
-        callback(info, &move_element);
-        for &(x, y) in &figure.points[1..] {
-            let mut next = Point { x, y };
-            let line_element = PathElement {
-                element_type: ELEMENT_ADD_LINE_TO,
-                points: &mut next,
-            };
-            callback(info, &line_element);
-        }
-        if figure.closed {
-            let close_element = PathElement {
-                element_type: ELEMENT_CLOSE_SUBPATH,
-                points: std::ptr::null_mut(),
-            };
-            callback(info, &close_element);
-        }
-    }
 }
 
 extern "C" fn path_contains_point(path: Id, matrix: *const Transform, point: Point, even_odd: bool) -> bool {

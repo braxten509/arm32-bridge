@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use super::looks::{whole_color, Taken};
 use super::raster::{to_encoded, to_linear};
 
 /// Rec. 709 luminance weights.
@@ -166,6 +167,20 @@ pub(super) enum Blend {
     Darken,
     Lighten,
     Difference,
+    ColorBurn,
+    ColorDodge,
+    SoftLight,
+    HardLight,
+    Exclusion,
+    LinearDodge,
+    LinearBurn,
+    PinLight,
+    Subtract,
+    Divide,
+    LinearLight,
+    VividLight,
+    /// A property of the front color as a whole.
+    Whole(Taken),
 }
 
 impl Blend {
@@ -200,6 +215,46 @@ impl Blend {
             Blend::Darken => blended(&f32::min),
             Blend::Lighten => blended(&f32::max),
             Blend::Difference => blended(&|source, below| (source - below).abs()),
+            Blend::ColorBurn => blended(&burn),
+            Blend::ColorDodge => blended(&dodge),
+            Blend::SoftLight => blended(&soft_light),
+            Blend::HardLight => blended(&|source, below| overlay(below, source)),
+            Blend::Exclusion => blended(&|source, below| source + below - 2.0 * source * below),
+            Blend::LinearDodge => blended(&|source, below| (source + below).min(1.0)),
+            Blend::LinearBurn => blended(&|source, below| (source + below - 1.0).max(0.0)),
+            Blend::PinLight => blended(&|source, below| {
+                if source <= 0.5 {
+                    below.min(2.0 * source)
+                } else {
+                    below.max(2.0 * source - 1.0)
+                }
+            }),
+            Blend::Subtract => blended(&|source, below| (below - source).max(0.0)),
+            Blend::Divide => blended(&|source, below| (below / source.max(1.0e-6)).min(1.0)),
+            Blend::LinearLight => blended(&|source, below| (below + 2.0 * source - 1.0).clamp(0.0, 1.0)),
+            Blend::VividLight => blended(&|source, below| {
+                if source <= 0.5 {
+                    burn(2.0 * source, below)
+                } else {
+                    dodge(2.0 * source - 1.0, below)
+                }
+            }),
+            Blend::Whole(taken) => {
+                let straight = |pixel: [f32; 4]| {
+                    let alpha = if pixel[3] > 0.0 { pixel[3] } else { 1.0 };
+                    [pixel[0] / alpha, pixel[1] / alpha, pixel[2] / alpha]
+                };
+                let color = whole_color(taken, straight(front), straight(back));
+                let alpha = front_alpha + back_alpha - front_alpha * back_alpha;
+                std::array::from_fn(|i| {
+                    if i == 3 {
+                        return alpha;
+                    }
+                    (1.0 - back_alpha) * front[i]
+                        + (1.0 - front_alpha) * back[i]
+                        + front_alpha * back_alpha * color[i].clamp(0.0, 1.0)
+                })
+            }
         }
     }
 }
@@ -211,6 +266,41 @@ fn overlay(source: f32, below: f32) -> f32 {
     } else {
         1.0 - 2.0 * (1.0 - source) * (1.0 - below)
     }
+}
+
+/// Darkens `below` the more, the darker `source` is.
+fn burn(source: f32, below: f32) -> f32 {
+    if below >= 1.0 {
+        1.0
+    } else if source <= 0.0 {
+        0.0
+    } else {
+        1.0 - ((1.0 - below) / source).min(1.0)
+    }
+}
+
+/// Lightens `below` the more, the lighter `source` is.
+fn dodge(source: f32, below: f32) -> f32 {
+    if below <= 0.0 {
+        0.0
+    } else if source >= 1.0 {
+        1.0
+    } else {
+        (below / (1.0 - source)).min(1.0)
+    }
+}
+
+/// The PDF standard's soft light.
+fn soft_light(source: f32, below: f32) -> f32 {
+    if source <= 0.5 {
+        return below - (1.0 - 2.0 * source) * below * (1.0 - below);
+    }
+    let lifted = if below <= 0.25 {
+        ((16.0 * below - 12.0) * below + 4.0) * below
+    } else {
+        below.sqrt()
+    };
+    below + (2.0 * source - 1.0) * (lifted - below)
 }
 
 /// Rotates hue around the gray axis, keeping luminance.

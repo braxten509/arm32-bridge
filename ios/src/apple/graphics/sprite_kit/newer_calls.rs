@@ -6,6 +6,8 @@
 //! Main parts, in order: the tables, `register`, attribute values, smooth shapes, noise and normal textures, bodies
 //! and atlases, and actions on a number of a field or a body.
 
+use std::f64::consts::TAU;
+
 use super::action::{make_action, ActionKind, ActionSpec};
 use super::more_actions::MoreKind;
 use super::shapes_and_labels::make_shape_with_path;
@@ -22,6 +24,10 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// Longest side of a noise texture.
 const MOST_PIXELS: usize = 2048;
+/// How wide the net of noise is in pixels at smoothness 0, how fast it grows, and how strong the noise is.
+const NARROWEST_NET: f64 = 2.8;
+const NET_GROWTH: f64 = 4.05;
+const NOISE_STRENGTH: f64 = 1.1;
 
 const ADDED: &[Described] = &[
     Described {
@@ -217,9 +223,10 @@ extern "C" fn line_length(this: Id, _: Sel) -> f64 {
 
 // ----- Textures -----
 
-/// Smoothed noise from 0 to 1, `channels` numbers a pixel; the smoother, the larger its spots.
+/// Smooth noise around 0.5, `channels` numbers a pixel. Every corner of a net leans some way, and what is between
+/// them follows; the smoother the noise, the wider the net. Its width and strength are those measured on Apple's.
 fn noise_field((width, height): (usize, usize), smoothness: f64, channels: usize) -> Vec<f64> {
-    let spot = 1.0 + smoothness.clamp(0.0, 1.0) * 31.0;
+    let spot = NARROWEST_NET * (NET_GROWTH * smoothness.clamp(0.0, 1.0)).exp();
     let corner = |x: usize, y: usize, channel: usize| {
         let mut mixed = (x as u64) << 42 ^ (y as u64) << 21 ^ channel as u64 ^ 0x9E37_79B9_7F4A_7C15;
         for _ in 0..2 {
@@ -227,20 +234,25 @@ fn noise_field((width, height): (usize, usize), smoothness: f64, channels: usize
             mixed = mixed.wrapping_mul(0xBF58_476D_1CE4_E5B9);
             mixed ^= mixed >> 27;
         }
-        (mixed >> 11) as f64 / (1u64 << 53) as f64
+        let (up, across) = ((mixed >> 11) as f64 / (1u64 << 53) as f64 * TAU).sin_cos();
+        (across, up)
     };
     let mut field = Vec::with_capacity(width * height * channels);
     for y in 0..height {
         for x in 0..width {
             let (across, down) = (x as f64 / spot, y as f64 / spot);
             let (column, row) = (across as usize, down as usize);
-            let soft = |part: f64| part * part * (3.0 - 2.0 * part);
-            let (right, low) = (soft(across.fract()), soft(down.fract()));
+            let soft = |part: f64| part * part * part * (part * (part * 6.0 - 15.0) + 10.0);
+            let (away_x, away_y) = (across.fract(), down.fract());
+            let (right, low) = (soft(away_x), soft(away_y));
             for channel in 0..channels {
-                let line = |row: usize| {
-                    corner(column, row, channel) * (1.0 - right) + corner(column + 1, row, channel) * right
+                let lean = |more_x: usize, more_y: usize| {
+                    let (lean_x, lean_y) = corner(column + more_x, row + more_y, channel);
+                    lean_x * (away_x - more_x as f64) + lean_y * (away_y - more_y as f64)
                 };
-                field.push(line(row) * (1.0 - low) + line(row + 1) * low);
+                let line = |more_y: usize| lean(0, more_y) * (1.0 - right) + lean(1, more_y) * right;
+                let height = line(0) * (1.0 - low) + line(1) * low;
+                field.push((0.5 + height * NOISE_STRENGTH).clamp(0.0, 1.0));
             }
         }
     }
@@ -265,34 +277,32 @@ fn whole_size(size: Size) -> (usize, usize) {
     (side(size.width), side(size.height))
 }
 
+/// The same noise in every channel when gray, else its own in each; the alpha is noise as well.
 extern "C" fn noise(_: Class, _: Sel, smoothness: f64, size: Size, gray: u8) -> Id {
     let size = whole_size(size);
-    let channels = if gray != 0 { 1 } else { 3 };
+    let channels = if gray != 0 { 1 } else { 4 };
     let byte = |value: f64| (value * 255.0).round() as u8;
     let data = noise_field(size, smoothness, channels)
         .chunks_exact(channels)
+        .flat_map(|pixel| [0, 1, 2, 3].map(|channel| byte(pixel[channel % channels])))
+        .collect();
+    texture_of(size, data)
+}
+
+/// Three channels of noise.
+extern "C" fn vector_noise(_: Class, _: Sel, smoothness: f64, size: Size) -> Id {
+    let size = whole_size(size);
+    let data = noise_field(size, smoothness, 3)
+        .chunks_exact(3)
         .flat_map(|pixel| {
-            [
-                byte(pixel[0]),
-                byte(pixel[channels / 2]),
-                byte(pixel[channels - 1]),
-                255,
-            ]
+            let [red, green, blue] = [0, 1, 2].map(|channel| (pixel[channel] * 255.0).round() as u8);
+            [red, green, blue, 255]
         })
         .collect();
     texture_of(size, data)
 }
 
-/// Directions of length 1, turned from -1..1 to 0..1.
-extern "C" fn vector_noise(_: Class, _: Sel, smoothness: f64, size: Size) -> Id {
-    let size = whole_size(size);
-    let data = noise_field(size, smoothness, 3)
-        .chunks_exact(3)
-        .flat_map(|pixel| direction_bytes([pixel[0] * 2.0 - 1.0, pixel[1] * 2.0 - 1.0, pixel[2] * 2.0 - 1.0]))
-        .collect();
-    texture_of(size, data)
-}
-
+/// A direction of length 1, turned from -1..1 to 0..1.
 fn direction_bytes([x, y, z]: [f64; 3]) -> [u8; 4] {
     let length = (x * x + y * y + z * z).sqrt().max(1e-9);
     let byte = |value: f64| ((value / length * 0.5 + 0.5) * 255.0).round() as u8;

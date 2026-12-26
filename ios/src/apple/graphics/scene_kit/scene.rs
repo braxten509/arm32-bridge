@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use super::light_space::color_in_light;
 use super::material::lazy_material_property;
 use super::physics_world::attach_world_root;
 use super::saved_scenes::open_scene;
@@ -85,17 +86,15 @@ pub fn ensure_scene_children(scene: Id) -> (Id, Id) {
 pub fn read_scene_fog(scene: Id) -> FogSettings {
     let fog_color_object = scene_fog_color(scene, 0);
     let color = if fog_color_object != 0 {
-        drawing::color_rgba(fog_color_object)
-            .map(|rgba| [rgba[0] as f32, rgba[1] as f32, rgba[2] as f32])
-            .unwrap_or([1.0, 1.0, 1.0])
+        drawing::color_rgba(fog_color_object).map_or([1.0; 4], |rgba| color_in_light(rgba.map(|part| part as f32)))
     } else {
-        [1.0, 1.0, 1.0]
+        [1.0; 4]
     };
     FogSettings {
         start_distance: scene_fog_start(scene, 0) as f32,
         end_distance: scene_fog_end(scene, 0) as f32,
-        density_exponent: scene_fog_density(scene, 0).max(0.01) as f32,
-        color,
+        density_exponent: scene_fog_density(scene, 0).max(0.0) as f32,
+        color: [color[0], color[1], color[2]],
     }
 }
 

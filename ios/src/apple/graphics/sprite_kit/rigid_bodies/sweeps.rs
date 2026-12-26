@@ -43,8 +43,11 @@ pub fn free_share(body: &Body, by: Vector, turned: f64, other: &Body) -> f64 {
         for (number, solid) in other.pieces.iter().enumerate() {
             if swept.meets(&other.extents[number]) {
                 // A little into each other, but for tiny ones no more than half of what they have.
-                let both = piece.radius() + solid.radius();
-                let target = (both - SLOP).max(both / 2.0);
+                let both = piece.radius_to(solid) + solid.radius_to(piece);
+                let target = match both > 0.0 {
+                    true => (both - SLOP).max(both / 2.0),
+                    false => -SLOP,
+                };
                 free = free.min(share_until(
                     body,
                     piece,
@@ -80,7 +83,7 @@ fn share_until(body: &Body, piece: &Piece, by: Vector, turned: (f64, f64), solid
         };
         let now: Vec<Vector> = corners.iter().map(|&corner| place.apply(corner)).collect();
         let (apart, way) = gap(&now, solid);
-        if apart <= target + (SLOP / 4.0).min(target / 4.0) {
+        if apart <= target + SLOP.min(target.abs()) / 4.0 {
             // Touching from the start is for the pushes to settle.
             return if tries == 0 { 1.0 } else { share };
         }

@@ -25,10 +25,11 @@ use super::super::{
     graphics_pop_context, graphics_push_context, locked, pin_files, shapes, space_object, unpin_files, write_png_file,
     Canvas, Shadow, Space, LAST_LAYER, PREMULTIPLIED_LAST,
 };
-use super::fonts::{load, system_face, Font};
+use super::fonts::{load, Font};
 use super::labels::{draw_in_parallel, draw_look, LookKey, TextFiles, TextLook};
 use super::layout::{CENTER, TAIL_TRUNCATION};
 use super::string_drawing::{draw as draw_string, selectors};
+use super::system_fonts::{system_face, REGULAR};
 
 const CANVAS_WIDTH: usize = 64;
 const CANVAS_HEIGHT: usize = 64;
@@ -409,9 +410,10 @@ fn letter_the_game_font_lacks_is_measured_with_the_system_font() {
     let font = Font {
         face: Some(face),
         size: 20.0,
-        bold: false,
+        weight: REGULAR,
+        measures: None,
     };
-    let system = system_face(false).expect("a system font file");
+    let system = system_face(REGULAR).expect("a system font file");
     let id = system.glyph_index('&').expect("the system font's &");
     let expected = f64::from(system.glyph_hor_advance(id).unwrap_or(0)) * font.scale(system);
     assert!(expected > 1.0, "the system font gives & no width");

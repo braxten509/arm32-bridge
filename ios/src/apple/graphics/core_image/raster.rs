@@ -223,14 +223,14 @@ impl Raster {
 }
 
 /// An sRGB-encoded value as linear light.
-pub(super) fn to_linear(value: f32) -> f32 {
+pub(crate) fn to_linear(value: f32) -> f32 {
     static TABLE: OnceLock<Vec<f32>> = OnceLock::new();
     let table = TABLE.get_or_init(|| transfer_table(exact_linear));
     looked_up(table, value).unwrap_or_else(|| exact_linear(value))
 }
 
 /// A linear-light value in sRGB encoding.
-pub(super) fn to_encoded(value: f32) -> f32 {
+pub(crate) fn to_encoded(value: f32) -> f32 {
     static TABLE: OnceLock<Vec<f32>> = OnceLock::new();
     // The dark end is a straight line, computed directly so it stays exact.
     if value <= 0.003_130_8 {

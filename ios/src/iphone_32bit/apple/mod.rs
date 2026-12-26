@@ -44,6 +44,7 @@ mod newer;
 mod openal;
 mod opengl;
 mod out_arguments;
+mod small_calls;
 mod sqlite;
 mod unicode;
 mod xml;
@@ -433,6 +434,7 @@ pub fn register() {
     accelerate::register();
     generated::register();
     newer::register();
+    small_calls::register();
 }
 
 fn with_pairs<R>(table: &Mutex<Option<Pairs>>, work: impl FnOnce(&mut Pairs) -> R) -> R {

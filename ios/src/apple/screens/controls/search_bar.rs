@@ -3,7 +3,7 @@
 //! Used by `super::register` during UIKit control setup to provide the search, collation, and text
 //! range classes referenced by iOS 6 apps.
 //!
-//! Uses `super::helpers`, `core_data::{collections, string}`, `graphics::geometry`,
+//! Uses `super::{field_looks, fonts, helpers}`, `core_data::{collections, string}`, `graphics::geometry`,
 //! `shared::{counted, object, properties}`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: search constants, `register`, generated properties, `UISearchBar`
@@ -11,6 +11,8 @@
 
 use std::sync::OnceLock;
 
+use super::field_looks::IS_SEARCH;
+use super::fonts;
 use super::helpers::{
     colored, frame_of, get_flag, get_id, new_object, new_view_named, set_frame, super_init_frame, tell, text_of,
     view_class, OBJECT_INSTANCE_SIZE,
@@ -23,8 +25,10 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const SEARCH_BAR_HEIGHT: f64 = 44.0;
 const SEARCH_PADDING: f64 = 8.0;
+const SEARCH_FONT_SIZE: f64 = 14.0;
 const CANCEL_WIDTH: f64 = 64.0;
 const TOUCH_UP_INSIDE: usize = 1 << 6;
+const CANCEL_RGBA: [f64; 4] = [0.0, 0.48, 1.0, 1.0];
 const SEARCH_BACKGROUND_RGBA: [f64; 4] = [0.79, 0.80, 0.82, 1.0];
 
 static COLLATION_SINGLETON: OnceLock<Id> = OnceLock::new();
@@ -225,7 +229,11 @@ fn ensure_search_field(bar: Id) -> Id {
         return existing;
     }
     let field = new_view_named("UITextField", Rect::new(SEARCH_PADDING, 7.0, 200.0, 30.0));
+    property_set(field, IS_SEARCH, 1);
     runtime::send(field, "setBorderStyle:", &[3]);
+    runtime::send(field, "setClearButtonMode:", &[1]);
+    let letters = fonts::font(fonts::SYSTEM_FONT, SEARCH_FONT_SIZE);
+    runtime::send(field, "setFont:", &[letters]);
     runtime::send(bar, "addSubview:", &[field]);
     property_set_object(bar, "searchField", field);
     field
@@ -263,6 +271,7 @@ fn layout_search_bar(bar: Id) {
         } else {
             let created = new_view_named("UIButton", Rect::default());
             runtime::send(created, "setTitle:forState:", &[string::make("Cancel"), 0]);
+            runtime::send(created, "setTitleColor:forState:", &[colored(CANCEL_RGBA), 0]);
             runtime::send(
                 created,
                 "addTarget:action:forControlEvents:",

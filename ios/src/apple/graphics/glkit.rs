@@ -13,9 +13,9 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use super::drawing;
 use super::glkit_math::{matrix3_invert_and_transpose, register_math_symbols, Matrix3, Matrix4, IDENTITY_4};
 use super::glkit_texture::{upload_bitmap_texture, write_loader_error};
+use super::{drawing, glkit_stack};
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::views::{screen_points, view_state};
@@ -38,6 +38,7 @@ pub fn register(registry: &mut Registry) {
     register_view_and_controller();
     register_textures_and_effects();
     register_math_symbols(registry);
+    glkit_stack::register(registry);
 }
 
 fn register_view_and_controller() {

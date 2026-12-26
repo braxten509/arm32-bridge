@@ -4,7 +4,7 @@
 //! `crate::apple::media::web::socket_stream` so all write streams share one `CFWriteStream`
 //! class and runtime type ID.
 //!
-//! Uses `super::{read_streams, urls}`, `crate::apple::core_data::{collections, data}`,
+//! Uses `super::{read_streams, stream_clients, urls}`, `crate::apple::core_data::{collections, data}`,
 //! `crate::apple::services::extras`, `crate::apple::shared::counted`,
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
@@ -17,9 +17,10 @@ use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::read_streams::{
-    BoundChannel, CFStreamClientContext, CFStreamError, DOMAIN_POSIX, EVENT_ERROR_OCCURRED, EVENT_OPEN_COMPLETED,
-    POSIX_ENOENT, STATUS_CLOSED, STATUS_ERROR, STATUS_NOT_OPEN, STATUS_OPEN,
+    tell_what_is_next, BoundChannel, CFStreamError, DOMAIN_POSIX, POSIX_ENOENT, STATUS_CLOSED, STATUS_ERROR,
+    STATUS_NOT_OPEN, STATUS_OPEN,
 };
+use super::stream_clients::{self, EVENT_CAN_ACCEPT, EVENT_ERROR_OCCURRED, EVENT_OPEN_COMPLETED};
 use super::urls::file_path_of;
 use crate::apple::core_data::{collections, data};
 use crate::apple::services::extras;
@@ -49,9 +50,6 @@ struct WriteStreamEntry {
     status: isize,
     error: CFStreamError,
     properties: HashMap<String, Id>,
-    client_events: usize,
-    client_callback: Option<extern "C" fn(Id, usize, usize)>,
-    client_context: CFStreamClientContext,
 }
 
 fn write_table() -> &'static Mutex<HashMap<Id, WriteStreamEntry>> {
@@ -72,15 +70,6 @@ pub(super) fn register(registry: &mut Registry) {
     );
     registry.function("CFWriteStreamCreateWithFile", cf_write_stream_create_with_file as usize);
     registry.function("CFWriteStreamGetError", cf_write_stream_get_error as usize);
-    registry.function(
-        "CFWriteStreamScheduleWithRunLoop",
-        cf_write_stream_schedule_with_run_loop as usize,
-    );
-    registry.function("CFWriteStreamSetClient", cf_write_stream_set_client as usize);
-    registry.function(
-        "CFWriteStreamUnscheduleFromRunLoop",
-        cf_write_stream_unschedule_from_run_loop as usize,
-    );
 }
 
 /// Opens a CoreFoundation-owned write stream, returning `Some(ok)` if managed here.
@@ -118,19 +107,40 @@ pub fn open_write_stream(stream: Id) -> Option<bool> {
         }
     };
     entry.status = if ok { STATUS_OPEN } else { STATUS_ERROR };
-    let notify = (
-        entry.client_callback,
-        entry.client_events,
-        entry.client_context.info,
-        if ok { EVENT_OPEN_COMPLETED } else { EVENT_ERROR_OCCURRED },
-    );
     drop(table);
-    if let (Some(callback), events, info, event) = notify {
-        if events & event != 0 {
-            callback(stream, event, info);
-        }
-    }
+    stream_clients::tell(stream, if ok { EVENT_OPEN_COMPLETED } else { EVENT_ERROR_OCCURRED });
+    tell_of_room(stream);
     Some(ok)
+}
+
+/// Tells the client that it can write, once it can.
+fn tell_of_room(stream: Id) {
+    let socket = {
+        let table = write_table().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        table.get(&stream).and_then(|entry| match entry.sink {
+            WriteSink::NativeSocket { descriptor } => Some(descriptor),
+            _ => None,
+        })
+    };
+    if write_stream_can_accept(stream) != Some(true) {
+        return;
+    }
+    match socket {
+        Some(descriptor) => stream_clients::tell_when_ready(stream, descriptor, EVENT_CAN_ACCEPT, is_open),
+        None => stream_clients::tell(stream, EVENT_CAN_ACCEPT),
+    }
+}
+
+fn is_open(stream: Id) -> bool {
+    write_stream_status(stream) == Some(STATUS_OPEN)
+}
+
+/// The stream at the other end of a pair, if this is one.
+fn reader_of(entry: &WriteStreamEntry) -> Id {
+    match &entry.sink {
+        WriteSink::Bound(channel) => channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).reader,
+        _ => 0,
+    }
 }
 
 /// Writes to a CoreFoundation-owned write stream, returning `Some(written)` if managed here.
@@ -185,6 +195,12 @@ pub fn write_to_stream(stream: Id, buffer: *const u8, length: isize) -> Option<i
             libc::send(*descriptor, slice.as_ptr() as *const libc::c_void, slice.len(), 0)
         },
     };
+    let reader = reader_of(entry);
+    drop(table);
+    if reader != 0 {
+        tell_what_is_next(reader);
+    }
+    tell_of_room(stream);
     Some(written)
 }
 
@@ -204,7 +220,15 @@ pub fn close_write_stream(stream: Id) -> bool {
         }
         _ => {}
     }
-    entry.status = STATUS_CLOSED;
+    // One that failed stays failed.
+    if entry.status != STATUS_ERROR {
+        entry.status = STATUS_CLOSED;
+    }
+    let reader = reader_of(entry);
+    drop(table);
+    if reader != 0 {
+        tell_what_is_next(reader);
+    }
     true
 }
 
@@ -303,9 +327,6 @@ pub(super) fn alloc_write_stream(sink: WriteSink) -> Id {
                 status: STATUS_NOT_OPEN,
                 error: CFStreamError::default(),
                 properties: HashMap::new(),
-                client_events: 0,
-                client_callback: None,
-                client_context: CFStreamClientContext::default(),
             },
         );
     counted::track(object_id, clean_up_cf_write_stream);
@@ -317,9 +338,10 @@ fn clean_up_cf_write_stream(object_id: Id) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&object_id);
+    stream_clients::forget(object_id);
     if let Some(entry) = removed {
-        if let Some(release) = entry.client_context.release {
-            release(entry.client_context.info);
+        if let WriteSink::Bound(channel) = &entry.sink {
+            channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).writer = 0;
         }
         for (_, value) in entry.properties {
             if value != 0 {
@@ -360,53 +382,8 @@ extern "C" fn cf_write_stream_get_error(stream: Id) -> CFStreamError {
 extern "C" fn cf_write_stream_copy_error(stream: Id) -> Id {
     let error = cf_write_stream_get_error(stream);
     if error.domain == 0 && error.error == 0 {
-        0
+        stream_clients::error_of(stream)
     } else {
         extras::error("NSPOSIXErrorDomain", error.error as isize, "Write stream error")
     }
 }
-
-extern "C" fn cf_write_stream_set_client(
-    stream: Id,
-    stream_events: usize,
-    callback: Option<extern "C" fn(Id, usize, usize)>,
-    context: *const CFStreamClientContext,
-) -> bool {
-    let exists = write_table()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains_key(&stream);
-    if !exists {
-        return true;
-    }
-    let mut next_context = if context.is_null() {
-        CFStreamClientContext::default()
-    } else {
-        unsafe { *context }
-    };
-    if let Some(retain) = next_context.retain {
-        next_context.info = retain(next_context.info);
-    }
-    let old = {
-        let mut table = write_table().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(entry) = table.get_mut(&stream) else {
-            drop(table);
-            if let Some(release) = next_context.release {
-                release(next_context.info);
-            }
-            return true;
-        };
-        let previous = std::mem::replace(&mut entry.client_context, next_context);
-        entry.client_events = stream_events;
-        entry.client_callback = callback;
-        previous
-    };
-    if let Some(release) = old.release {
-        release(old.info);
-    }
-    true
-}
-
-extern "C" fn cf_write_stream_schedule_with_run_loop(_stream: Id, _run_loop: Id, _mode: Id) {}
-
-extern "C" fn cf_write_stream_unschedule_from_run_loop(_stream: Id, _run_loop: Id, _mode: Id) {}

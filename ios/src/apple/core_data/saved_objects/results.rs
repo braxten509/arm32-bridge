@@ -94,9 +94,8 @@ pub(super) fn register() {
         ],
     );
     runtime::on_object_finished(|object| {
-        if let Some(known) = known().as_mut() {
-            known.remove(&object);
-        }
+        let old = known().as_mut().and_then(|known| known.remove(&object));
+        old.into_iter().flatten().for_each(|section| let_go(&section));
     });
 }
 
@@ -131,8 +130,16 @@ fn search(controller: Id) -> Result<Vec<Section>, Id> {
     Ok(sections)
 }
 
+/// Keeps what was found, with its objects held: the context may let go of them.
 fn remember(controller: Id, sections: Vec<Section>) {
-    known().get_or_insert_with(HashMap::new).insert(controller, sections);
+    let objects = sections.iter().flat_map(|section| &section.objects);
+    objects.for_each(|&object| counted::keep(object));
+    let old = known().get_or_insert_with(HashMap::new).insert(controller, sections);
+    old.into_iter().flatten().for_each(|section| let_go(&section));
+}
+
+fn let_go(section: &Section) {
+    section.objects.iter().for_each(|&object| counted::release(object));
 }
 
 // ----- Comparing -----
@@ -156,20 +163,44 @@ fn places(sections: &[Section]) -> HashMap<Id, Place> {
     all.collect()
 }
 
-/// For each touched object that stayed: its section and how many untouched ones come before it.
-fn standing(sections: &[Section], stayed: &HashSet<Id>, touched: &HashSet<Id>) -> Vec<(Id, (String, usize))> {
-    let mut list = Vec::new();
-    for section in sections {
-        let mut before = 0;
-        for object in section.objects.iter().filter(|object| stayed.contains(object)) {
-            if touched.contains(object) {
-                list.push((*object, (section.name.clone(), before)));
+/// The objects that keep their order among each other when the others are moved. `list` has the old place of each,
+/// in the new order; as few as can be are left out, and touched ones rather than others.
+fn staying(list: &[(Id, Place)], touched: &HashSet<Id>) -> HashSet<Id> {
+    let mut places: Vec<Place> = list.iter().map(|&(_, place)| place).collect();
+    places.sort_unstable();
+    // For the first so many old places: the heaviest row that ends there, and its last one.
+    let mut best: Vec<(usize, Option<usize>)> = vec![(0, None); places.len() + 1];
+    let mut before = vec![None; list.len()];
+    for (index, (object, place)) in list.iter().enumerate() {
+        let at = places.binary_search(place).unwrap_or(0);
+        let mut heaviest = (0, None);
+        let mut node = at;
+        while node > 0 {
+            heaviest = if best[node].0 > heaviest.0 {
+                best[node]
             } else {
-                before += 1;
+                heaviest
+            };
+            node &= node - 1;
+        }
+        before[index] = heaviest.1;
+        let weight = heaviest.0 + if touched.contains(object) { 1 } else { list.len() + 1 };
+        let mut node = at + 1;
+        while node < best.len() {
+            // Of two just as good, the later one: that is the one Apple leaves.
+            if weight >= best[node].0 {
+                best[node] = (weight, Some(index));
             }
+            node += node & node.wrapping_neg();
         }
     }
-    list
+    let end = best
+        .iter()
+        .max_by_key(|(weight, _)| *weight)
+        .and_then(|(_, index)| *index);
+    std::iter::successors(end, |&index| before[index])
+        .map(|index| list[index].0)
+        .collect()
 }
 
 fn differences(old: &[Section], new: &[Section], touched: &HashSet<Id>) -> Vec<Difference> {
@@ -199,27 +230,30 @@ fn differences(old: &[Section], new: &[Section], touched: &HashSet<Id>) -> Vec<D
         before: None,
         after: Some(place),
     }));
-    let stayed: HashSet<Id> = was.keys().filter(|object| is.contains_key(object)).copied().collect();
-    let before = standing(old, &stayed, touched);
-    let after = standing(new, &stayed, touched);
-    let stood: HashMap<Id, &(String, usize)> = before.iter().map(|(object, place)| (*object, place)).collect();
-    // Two touched ones side by side may have changed places with each other only.
-    let still = |list: &[(Id, (String, usize))], other: &HashMap<Id, &(String, usize)>| -> Vec<Id> {
-        list.iter()
-            .filter(|(object, place)| other.get(object).is_some_and(|other| *other == place))
-            .map(|(object, _)| *object)
-            .collect()
-    };
-    let stands: HashMap<Id, &(String, usize)> = after.iter().map(|(object, place)| (*object, place)).collect();
-    let same_order = still(&before, &stands) == still(&after, &stood);
-    for (object, place) in &after {
-        let moved = stood.get(object) != Some(&place) || !same_order;
-        list.push(Difference {
-            object: *object,
-            kind: if moved { MOVED } else { UPDATED },
-            before: was.get(object).copied(),
-            after: is.get(object).copied(),
-        });
+    let name_of = |sections: &[Section], place: Place| sections[place.0].name.clone();
+    for section in new {
+        let there: Vec<(Id, Place)> = section
+            .objects
+            .iter()
+            .filter_map(|object| Some((*object, *was.get(object)?)))
+            .collect();
+        let own: Vec<(Id, Place)> = there
+            .iter()
+            .filter(|(_, place)| name_of(old, *place) == section.name)
+            .copied()
+            .collect();
+        let staying = staying(&own, touched);
+        for (object, before) in there {
+            let has_moved = !staying.contains(&object);
+            if has_moved || touched.contains(&object) {
+                list.push(Difference {
+                    object,
+                    kind: if has_moved { MOVED } else { UPDATED },
+                    before: Some(before),
+                    after: is.get(&object).copied(),
+                });
+            }
+        }
     }
     list
 }
@@ -250,6 +284,16 @@ pub(super) fn context_changed(context: Id, news: &News) {
             continue;
         };
         let touched: HashSet<Id> = news.updated.iter().chain(&news.refreshed).copied().collect();
+        // An order that changed only because of other objects stays unnoticed, on Apple's side too.
+        let is_ours = |object: &Id| {
+            let has = |sections: &[Section]| sections.iter().any(|section| section.objects.contains(object));
+            has(&old) || has(&new)
+        };
+        let all = touched.iter().chain(&news.inserted).chain(&news.deleted);
+        let count = |sections: &[Section]| sections.iter().map(|section| section.objects.len()).sum::<usize>();
+        if count(&old) == count(&new) && !all.into_iter().any(is_ours) {
+            continue;
+        }
         let changes = differences(&old, &new, &touched);
         if changes.is_empty() && old == new {
             continue;

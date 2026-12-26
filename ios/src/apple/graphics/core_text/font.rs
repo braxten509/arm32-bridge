@@ -29,7 +29,7 @@ use super::{
     object_state, retained_copy, CfRange,
 };
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::drawing::{is_bold_name, loaded_face_named, system_loaded_face, LoadedFace};
+use crate::apple::graphics::drawing::{is_bold_name, loaded_face_named, system_loaded_face, LoadedFace, BOLD, REGULAR};
 use crate::apple::graphics::geometry::{Transform, IDENTITY};
 use crate::apple::screens::controls;
 use crate::apple_objects::runtime::{Class, Id};
@@ -454,7 +454,7 @@ extern "C" fn font_create_for_string(current_font: Id, text: Id, range: CfRange)
                 .any(|character| !character.is_whitespace() && entry.face.glyph_index(character).is_none())
         });
         if missing {
-            if let Some(system) = system_loaded_face(base.traits & TRAIT_BOLD != 0) {
+            if let Some(system) = system_loaded_face(if base.traits & TRAIT_BOLD != 0 { BOLD } else { REGULAR }) {
                 let mut fallback = base.clone();
                 fallback.loaded = Some(system);
                 return create_font_object(fallback);

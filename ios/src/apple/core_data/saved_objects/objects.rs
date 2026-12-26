@@ -34,6 +34,7 @@ pub(super) fn register() {
         object,
         &[
             ("contextShouldIgnoreUnmodeledPropertyChanges", yes as usize),
+            ("automaticallyNotifiesObserversForKey:", tells_by_itself as usize),
             ("entity", class_entity as usize),
             ("fetchRequest", class_request as usize),
         ],
@@ -78,6 +79,11 @@ pub(super) fn register() {
         ],
     );
     runtime::on_object_finished(finished);
+}
+
+/// The entity's fields tell their observers themselves, whoever writes the setter.
+extern "C" fn tells_by_itself(class: Class, _: Sel, key: Id) -> bool {
+    key == 0 || !accessors::has_field(class, &string::get(key))
 }
 
 extern "C" fn yes(_: Class, _: Sel) -> bool {
@@ -142,6 +148,12 @@ pub(super) fn object_for(context: Id, key: Key) -> Id {
         model,
     };
     let mut state = state();
+    // The game's own `alloc` may have asked for the same one.
+    if let Some(&known) = state.context(context).registered.get(&key) {
+        drop(state);
+        counted::release(object);
+        return known;
+    }
     state.objects.insert(object, held);
     // The context holds what `alloc` gave.
     state.context(context).registered.insert(key, object);
@@ -189,10 +201,19 @@ fn begin(this: Id, entity: Id) {
 pub(super) fn fill(object: Id) -> bool {
     let (context, key) = match state().objects.get(&object) {
         None => return false,
-        Some(held) if held.full => return true,
+        // One that was deleted and saved has nothing any more.
+        Some(held) if held.full || held.context == 0 => return true,
         Some(held) => (held.context, held.key),
     };
     let Some(row) = contexts::row_for(context, key) else {
+        // Somebody else deleted it. A game may choose to be stopped then.
+        if runtime::send(context, "shouldDeleteInaccessibleFaults", &[]) & 0xFF != 0 {
+            let mut state = state();
+            if let Some(held) = state.objects.get_mut(&object) {
+                (held.full, held.deleted) = (true, true);
+            }
+            return true;
+        }
         let name = string::describe(names::name_of(key));
         complain(
             "NSObjectInaccessibleException",
@@ -214,12 +235,8 @@ pub(super) fn fill(object: Id) -> bool {
 pub(super) fn take_row(object: Id, row: Arc<Row>) {
     let mut state = state();
     if let Some(held) = state.objects.get_mut(&object) {
-        held.values = row.cells.clone();
-        for (cell, field) in held.values.iter_mut().zip(&held.model.shapes[held.shape].fields) {
-            if *cell == Cell::Nothing && field.link().is_some_and(|link| link.many) {
-                *cell = Cell::Many(Arc::default());
-            }
-        }
+        let cells = row.cells.iter().enumerate();
+        held.values = cells.map(|(place, cell)| held.shape().filled(place, cell)).collect();
         held.saved = Some(row);
         held.full = true;
     }
@@ -337,6 +354,22 @@ pub(super) fn write(object: Id, place: usize, value: Id) {
         Sort::Link(_) => relations::link_one(object, place, value),
         Sort::Search => {}
     }
+}
+
+/// The same without telling the other end of a relationship, which `setPrimitiveValue:forKey:` leaves to the game.
+pub(super) fn write_quietly(object: Id, place: usize, value: Id) {
+    if !fill(object) {
+        return;
+    }
+    if is_link(object, place) {
+        relations::link_quietly(object, place, value);
+    } else {
+        write(object, place, value);
+    }
+}
+
+fn is_link(object: Id, place: usize) -> bool {
+    ask(object, |held| held.shape().fields[place].link().is_some()).unwrap_or(false)
 }
 
 fn is_right_class(value: Id, kind: Kind, name: &str) -> bool {
@@ -513,7 +546,37 @@ fn usual(selector: Sel) -> usize {
     runtime::lock().lookup(object, selector).unwrap_or(0)
 }
 
+/// A value of an object that is still empty, straight from its row: a search doesn't fill what it only looks at.
+/// `None` when the object has to be asked itself.
+fn glimpse(this: Id, key: Id) -> Option<Id> {
+    let place = place_of(this, key)?;
+    let (context, name, model, shape) = ask(this, |held| {
+        (!held.full).then(|| (held.context, held.key, held.model.clone(), held.shape))
+    })
+    .flatten()?;
+    let shape = &model.shapes[shape];
+    let row = contexts::row_for(context, name).filter(|_| context != 0)?;
+    match (&shape.fields[place].sort, shape.filled(place, &row.cells[place])) {
+        (Sort::Attribute { kind, transformer, .. }, cell) if shape.fields[place].saved() => {
+            let made = to_object(&cell, *kind, transformer);
+            if made != 0 && matches!(cell, Cell::Object(_)) {
+                counted::keep(made);
+                counted::autorelease(made);
+            }
+            Some(made)
+        }
+        (Sort::Link(link), Cell::One(key)) if !link.many => Some(object_for(context, key)),
+        (Sort::Link(link), Cell::Nothing) if !link.many => Some(0),
+        _ => None,
+    }
+}
+
 extern "C" fn value_for_key(this: Id, selector: Sel, key: Id) -> Id {
+    if fetching::is_searching() {
+        if let Some(value) = glimpse(this, key) {
+            return value;
+        }
+    }
     let place = place_of(this, key).filter(|_| {
         let name = string::get(key);
         let class = runtime::lock().class_of(this);
@@ -562,7 +625,7 @@ extern "C" fn primitive_value(this: Id, _: Sel, key: Id) -> Id {
 
 extern "C" fn set_primitive_value(this: Id, _: Sel, value: Id, key: Id) {
     match place_of(this, key) {
-        Some(place) => write(this, place, value),
+        Some(place) => write_quietly(this, place, value),
         None => unknown_key(this, "setPrimitiveValue:forKey:", key),
     }
 }
@@ -594,17 +657,8 @@ extern "C" fn hash(this: Id, _: Sel) -> usize {
 }
 
 extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
-    if this == other {
-        return true;
-    }
-    let other_key = names::key_of(other);
-    if other_key != 0 {
-        return ask(this, |held| held.key) == Some(other_key);
-    }
-    fetching::is_searching() && {
-        let key = |object: Id| ask(object, |held| held.key);
-        key(this).is_some() && key(this) == key(other)
-    }
+    // A search may name an object by its `NSManagedObjectID`, or by its twin of another context.
+    this == other || (fetching::is_searching() && other != 0 && key_of_either(this) == key_of_either(other))
 }
 
 extern "C" fn description(this: Id, _: Sel) -> Id {

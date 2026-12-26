@@ -37,7 +37,10 @@ pub(super) struct PhysicsBodyState {
     pub(super) affected_by_gravity: bool,
     pub(super) allows_rotation: bool,
     pub(super) pinned: bool,
+    /// It lies still, so the physics leaves it out. Games are never told: Apple's bodies don't say so either.
     pub(super) resting: bool,
+    /// The game said that it rests. That only lasts until the next step, and it moves on all the same.
+    pub(super) said_to_rest: bool,
     pub(super) friction: f64,
     pub(super) charge: f64,
     pub(super) restitution: f64,
@@ -81,6 +84,7 @@ impl PhysicsBodyState {
             allows_rotation: true,
             pinned: false,
             resting: false,
+            said_to_rest: false,
             friction: DEFAULT_FRICTION,
             charge: 0.0,
             restitution: DEFAULT_RESTITUTION,
@@ -289,13 +293,13 @@ extern "C" fn body_set_pinned(this: Id, _selector: Sel, value: u8) {
 }
 
 extern "C" fn body_is_resting(this: Id, _selector: Sel) -> bool {
-    read_body(this, |state| state.resting, false)
+    read_body(this, |state| state.said_to_rest, false)
 }
 
 extern "C" fn body_set_resting(this: Id, _selector: Sel, value: u8) {
     with_body_mut(this, |state| {
         state.wake();
-        state.resting = value != 0;
+        state.said_to_rest = value != 0;
     });
 }
 

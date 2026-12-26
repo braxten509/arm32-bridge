@@ -5,15 +5,17 @@
 //!
 //! Main parts, in order: `register`, `execute`, deleting, updating, inserting, and the results.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::cells::{taken, to_plain};
 use super::errors::{self, failure, give};
+use super::saving::Going;
+use super::settling::Settled;
 use super::shapes::{shape_of, Sort};
 use super::state::{state, Cell, Identity, Key};
 use super::stores::{self, Change, Refusal};
-use super::{fetching, names};
+use super::{fetching, merging, names, sharing, unique};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::Fill;
@@ -180,51 +182,44 @@ fn saved_only(keys: Vec<Key>) -> Vec<Key> {
         .collect()
 }
 
+/// The objects a value is linked to.
+fn links_in(cell: &Cell) -> &[Key] {
+    match cell {
+        Cell::One(key) => std::slice::from_ref(key),
+        Cell::Many(list) => list.as_slice(),
+        _ => &[],
+    }
+}
+
 fn delete(context: Id, request: Id) -> Result<Vec<Key>, Id> {
     let named = crate::apple::shared::properties::property_get(request, "objectNames").unwrap_or(0) as Id;
     let keys = if named != 0 {
-        collections::array_items(named).into_iter().map(names::key_of).collect()
+        sharing::catch_up_for(context);
+        let named = collections::array_items(named).into_iter();
+        named
+            .map(|name| sharing::own_key(context, names::key_of(name)))
+            .collect()
     } else {
         fetching::keys(context, runtime::send(request, "fetchRequest", &[]))?
     };
     let keys = saved_only(keys);
-    let gone: std::collections::HashSet<Key> = keys.iter().copied().collect();
+    let gone: HashSet<Key> = keys.iter().copied().collect();
     let mut changes: HashMap<Key, Change> = HashMap::new();
+    let mut linked: HashSet<Key> = HashSet::new();
     {
         let state = state();
+        let mut stores: HashSet<Id> = HashSet::new();
         for &key in &keys {
             let Some(row) = state.stored_row(key) else {
                 continue;
             };
-            // Others let go of it.
-            for cell in &row.cells {
-                let linked = match cell {
-                    Cell::One(key) => std::slice::from_ref(key),
-                    Cell::Many(list) => list.as_slice(),
-                    _ => &[],
-                };
-                for &other in linked.iter().filter(|other| !gone.contains(other)) {
-                    let Some(there) = state.stored_row(other) else {
-                        continue;
-                    };
-                    let change = changes.entry(other).or_insert_with(|| Change {
-                        key: other,
-                        shape: there.shape,
-                        cells: Some(there.cells.clone()),
-                        seen: Some(there.version),
-                    });
-                    for cell in change.cells.iter_mut().flatten() {
-                        match cell {
-                            Cell::One(linked) if gone.contains(linked) => *cell = Cell::Nothing,
-                            Cell::Many(list) if list.iter().any(|linked| gone.contains(linked)) => {
-                                let rest = list.iter().copied().filter(|linked| !gone.contains(linked));
-                                *cell = Cell::Many(Arc::new(rest.collect()));
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
+            stores.insert(state.identity(key).store);
+            linked.extend(
+                row.cells
+                    .iter()
+                    .flat_map(links_in)
+                    .filter(|other| !gone.contains(other)),
+            );
             changes.insert(
                 key,
                 Change {
@@ -232,6 +227,47 @@ fn delete(context: Id, request: Id) -> Result<Vec<Key>, Id> {
                     shape: row.shape,
                     cells: None,
                     seen: Some(row.version),
+                },
+            );
+        }
+        // Relationships without a way back are only known from the other side.
+        for store in stores.iter().filter_map(|store| state.stores.get(store)) {
+            let has_one_way = |shape: &usize| {
+                let fields = &store.model.shapes[*shape].fields;
+                let mut links = fields.iter().filter_map(|field| field.link());
+                links.any(|link| link.inverse.is_none())
+            };
+            let one_way: HashSet<usize> = (0..store.model.shapes.len()).filter(has_one_way).collect();
+            for (key, row) in store.rows.values().filter(|(_, row)| one_way.contains(&row.shape)) {
+                let names_one = || row.cells.iter().flat_map(links_in).any(|other| gone.contains(other));
+                if !gone.contains(key) && names_one() {
+                    linked.insert(*key);
+                }
+            }
+        }
+        // All these let go of the deleted ones.
+        for other in linked {
+            let Some(there) = state.stored_row(other) else {
+                continue;
+            };
+            let mut cells = there.cells.clone();
+            for cell in &mut cells {
+                match cell {
+                    Cell::One(linked) if gone.contains(linked) => *cell = Cell::Nothing,
+                    Cell::Many(list) if list.iter().any(|linked| gone.contains(linked)) => {
+                        let rest = list.iter().copied().filter(|linked| !gone.contains(linked));
+                        *cell = Cell::Many(Arc::new(rest.collect()));
+                    }
+                    _ => {}
+                }
+            }
+            changes.insert(
+                other,
+                Change {
+                    key: other,
+                    shape: there.shape,
+                    cells: Some(cells),
+                    seen: Some(there.version),
                 },
             );
         }
@@ -270,7 +306,6 @@ fn update(context: Id, request: Id) -> Result<Vec<Key>, Id> {
     let expression = runtime::class_named("NSExpression");
     let mut changes = Vec::new();
     for &key in &keys {
-        let object = super::objects::object_for(context, key);
         let Some((row, entity)) = ({
             let state = state();
             state.stored_row(key).map(|row| (row, state.identity(key).entity))
@@ -287,6 +322,7 @@ fn update(context: Id, request: Id) -> Result<Vec<Key>, Id> {
                 continue;
             };
             let value = if runtime::is_kind_of(value, expression) {
+                let object = super::objects::object_for(context, key);
                 runtime::send(value, "expressionValueWithObject:context:", &[object, 0])
             } else {
                 value
@@ -313,7 +349,7 @@ fn insert(context: Id, request: Id) -> Result<Vec<Key>, Id> {
     let (model, place) = shape_of(entity);
     let shape = &model.shapes[place];
     let mut keys = Vec::new();
-    let mut changes = Vec::new();
+    let mut going = Vec::new();
     for values in collections::array_items(objects) {
         let cells = shape.fields.iter().map(|field| match &field.sort {
             Sort::Attribute {
@@ -340,14 +376,25 @@ fn insert(context: Id, request: Id) -> Result<Vec<Key>, Id> {
             number: 0,
         });
         keys.push(key);
-        changes.push(Change {
+        going.push(Going {
+            object: 0,
             key,
             shape: place,
             cells: Some(cells),
             seen: None,
+            changed: Vec::new(),
         });
     }
     super::saving::obtain_ids(context, &keys)?;
-    commit(changes)?;
+    let mut settled = Settled::default();
+    unique::settle(context, &model, &mut going, merging::policy_of(context), &mut settled)?;
+    let changes = going.into_iter().map(|one| Change {
+        key: one.key,
+        shape: one.shape,
+        cells: one.cells,
+        seen: one.seen.map(|row| row.version),
+    });
+    commit(changes.collect())?;
+    keys.retain(|key| !settled.gone.contains(key));
     Ok(keys)
 }

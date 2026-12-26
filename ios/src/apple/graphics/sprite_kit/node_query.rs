@@ -75,16 +75,15 @@ pub(super) fn local_transform(state: &NodeState) -> Transform {
         tx: state.position.x,
         ty: state.position.y,
     };
-    if state.tilt == [0.0; 2] {
-        return flat;
-    }
-    // Seen straight from the front, a tilted node is narrower or lower, and leans when it has both tilts.
-    let ((sine_x, cosine_x), (sine_y, cosine_y)) = (state.tilt[0].sin_cos(), state.tilt[1].sin_cos());
+    let Some(tilt) = state.tilt else { return flat };
+    // Seen straight from the front, a tilted node is narrower or lower, and leans when it has both tilts. Apple's turn
+    // the other way than other nodes, even when they are not tilted at all: rows and columns are swapped.
+    let ((sine_x, cosine_x), (sine_y, cosine_y)) = (tilt[0].sin_cos(), tilt[1].sin_cos());
     let lean = sine_y * sine_x;
     Transform {
         a: cosine * cosine_y * state.x_scale,
-        b: sine * cosine_y * state.x_scale,
-        c: (cosine * lean - sine * cosine_x) * state.y_scale,
+        b: (cosine * lean - sine * cosine_x) * state.x_scale,
+        c: sine * cosine_y * state.y_scale,
         d: (sine * lean + cosine * cosine_x) * state.y_scale,
         ..flat
     }

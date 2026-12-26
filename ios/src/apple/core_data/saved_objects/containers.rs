@@ -316,6 +316,7 @@ extern "C" fn background_task(this: Id, selector: Sel, block: usize) {
             let run: extern "C" fn(usize, Id) = unsafe { std::mem::transmute((*header).invoke) };
             run(copy, context);
             super::telling::tell(context);
+            super::contexts::shed(context);
             counted::pool_drain(mark);
             mach::block_release(copy as *mut mach::BlockHeader);
         }),

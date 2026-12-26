@@ -341,7 +341,9 @@ extern "C" fn layer_next_drawable(this: Id, _: Sel) -> Id {
 }
 
 fn free_drawable(object: Id) {
-    if let Some(state) = drawables().lock().unwrap().remove(&object) {
+    // Letting go of a game's blocks may end other pictures, so nothing stays locked meanwhile.
+    let gone = drawables().lock().unwrap().remove(&object);
+    if let Some(state) = gone {
         counted::release(state.texture);
         for block in state.presented_handlers {
             block_release(block as *mut BlockHeader);

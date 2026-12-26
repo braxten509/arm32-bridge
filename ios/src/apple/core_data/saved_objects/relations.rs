@@ -39,23 +39,30 @@ pub(super) fn members(list: Id) -> Vec<Id> {
 }
 
 /// The keys of objects to be linked to `this`; `None` when that isn't allowed, which the game is told.
-fn keys_of(this: Id, name: &str, others: &[Id]) -> Option<Vec<Key>> {
+fn keys_of(this: Id, name: &str, link: &Link, others: &[Id]) -> Option<Vec<Key>> {
     let mut keys = Vec::new();
     for &other in others {
-        let (mine, theirs) = {
+        let contexts = {
             let state = state();
-            let Some(held) = state.objects.get(&other) else {
-                drop(state);
-                complain(
-                    "NSInvalidArgumentException",
-                    format!(
-                        "Unacceptable type of value for to-one relationship: property = \"{name}\"; given type = {}.",
-                        string::describe_class_of(other)
-                    ),
-                );
-                return None;
-            };
-            (state.objects.get(&this)?.context, held.context)
+            let own = state.objects.get(&this)?;
+            let fitting = state.objects.get(&other).filter(|held| {
+                let kin = own.model.shapes[link.to].kin.iter();
+                kin.into_iter()
+                    .any(|&kin| own.model.shapes[kin].name == held.shape().name)
+            });
+            fitting.map(|held| (own.context, held.context))
+        };
+        let Some((mine, theirs)) = contexts else {
+            let kind = if link.many { "to-many" } else { "to-one" };
+            complain(
+                "NSInvalidArgumentException",
+                format!(
+                    "Unacceptable type of value for {kind} relationship: property = \"{name}\"; desired type = NSManagedObject; given type = {}; value = {}.",
+                    string::describe_class_of(other),
+                    string::describe(other)
+                ),
+            );
+            return None;
         };
         if mine != theirs {
             // One that is in no context yet comes along.
@@ -100,6 +107,33 @@ fn put(this: Id, place: usize, cell: Cell) {
     mark(this, place);
 }
 
+fn one(key: Key) -> Cell {
+    if key == 0 {
+        Cell::Nothing
+    } else {
+        Cell::One(key)
+    }
+}
+
+/// Sets this end of a relationship only.
+pub(super) fn link_quietly(this: Id, place: usize, value: Id) {
+    let Some((name, link, ..)) = link_at(this, place) else {
+        return;
+    };
+    let others = match (link.many, value) {
+        (true, list) => members(list),
+        (false, 0) => Vec::new(),
+        (false, other) => vec![other],
+    };
+    if let Some(keys) = keys_of(this, &name, &link, &others) {
+        let cell = match link.many {
+            true => Cell::Many(Arc::new(keys)),
+            false => one(keys.first().copied().unwrap_or(0)),
+        };
+        put(this, place, cell);
+    }
+}
+
 /// Links to one object, or to none.
 pub(super) fn link_one(this: Id, place: usize, other: Id) {
     let Some((name, link, me, now)) = link_at(this, place) else {
@@ -108,7 +142,7 @@ pub(super) fn link_one(this: Id, place: usize, other: Id) {
     let new = if other == 0 {
         0
     } else {
-        match keys_of(this, &name, &[other]) {
+        match keys_of(this, &name, &link, &[other]) {
             Some(keys) => keys[0],
             None => return,
         }
@@ -120,7 +154,7 @@ pub(super) fn link_one(this: Id, place: usize, other: Id) {
     if old == new {
         return;
     }
-    put(this, place, if new == 0 { Cell::Nothing } else { Cell::One(new) });
+    put(this, place, one(new));
     tell_other(this, &link, old, me, false);
     tell_other(this, &link, new, me, true);
 }
@@ -130,13 +164,13 @@ pub(super) fn change_many(this: Id, place: usize, given: &[Id], work: impl FnOnc
     if !fill(this) {
         return;
     }
-    let Some((name, ..)) = link_at(this, place) else {
+    let Some((name, link, ..)) = link_at(this, place) else {
         return;
     };
-    let Some(given) = keys_of(this, &name, given) else {
+    let Some(given) = keys_of(this, &name, &link, given) else {
         return;
     };
-    let Some((_, link, me, now)) = link_at(this, place) else {
+    let Some((_, _, me, now)) = link_at(this, place) else {
         return;
     };
     let old = match now {
@@ -154,13 +188,13 @@ pub(super) fn change_many(this: Id, place: usize, given: &[Id], work: impl FnOnc
 
 /// Links to just these objects.
 pub(super) fn link_many(this: Id, place: usize, others: &[Id]) {
-    let Some((name, ..)) = link_at(this, place) else {
+    let Some((name, link, ..)) = link_at(this, place) else {
         return;
     };
-    let Some(new) = keys_of(this, &name, others) else {
+    let Some(new) = keys_of(this, &name, &link, others) else {
         return;
     };
-    let Some((_, link, me, now)) = link_at(this, place) else {
+    let Some((_, _, me, now)) = link_at(this, place) else {
         return;
     };
     let old = match now {
@@ -269,8 +303,9 @@ fn drop_from(owner: Id, key: Key, back: &Link) {
     did_change(owner, &name);
 }
 
-/// Takes a deleted object out of every other one's end, where the rule for deleting asks for it.
-pub(super) fn unlink_all(this: Id) {
+/// Takes a deleted object out of every other one's end, where the rule for deleting asks for it. With `leave_those` the
+/// ones deleted along with it stay linked: they let go of it themselves when their turn comes.
+pub(super) fn unlink_all(this: Id, leave_those: bool) {
     let count = match state().objects.get(&this) {
         Some(held) => held.shape().fields.len(),
         None => return,
@@ -279,7 +314,8 @@ pub(super) fn unlink_all(this: Id) {
         let Some((_, link, me, now)) = link_at(this, place) else {
             continue;
         };
-        if !matches!(link.rule, Rule::Nullify | Rule::Cascade) {
+        let lets_go = link.rule == Rule::Nullify || (link.rule == Rule::Cascade && !leave_those);
+        if !lets_go {
             continue;
         }
         let others: Vec<Key> = match now {

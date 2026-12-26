@@ -71,7 +71,7 @@ fn vector(point: Point) -> Vector {
 extern "C" fn node_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
     ensure_node(this);
     let saved = Saved::of(coder);
-    let kinds: [(&str, fn(Id, &Saved)); 8] = [
+    let kinds: [(&str, fn(Id, &Saved)); 10] = [
         ("SKSpriteNode", read_sprite),
         ("SKLabelNode", read_label),
         ("SKShapeNode", read_shape),
@@ -80,6 +80,10 @@ extern "C" fn node_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
         ("SKFieldNode", super::physics_fields::read_saved),
         ("SKAudioNode", super::sound_nodes::read_saved),
         ("SKTileMapNode", saved_tiles::read_map),
+        ("SKLightNode", super::lights::read_saved),
+        ("SKTransformNode", |node, _| {
+            with_node_mut(node, |state| state.tilt = Some([0.0; 2]))
+        }),
     ];
     for (_, read) in kinds.iter().filter(|(class, _)| class_is(this, class)) {
         read(this, &saved);
@@ -104,7 +108,9 @@ fn read_any(node: Id, saved: &Saved) {
         state.position = saved.point("_position").unwrap_or_default();
         state.z_position = saved.real("_zPosition", 0.0);
         state.z_rotation = saved.real("_zRotation", 0.0);
-        state.tilt = [saved.real("_xRotation", 0.0), saved.real("_yRotation", 0.0)];
+        state.tilt = state
+            .tilt
+            .map(|_| [saved.real("_xRotation", 0.0), saved.real("_yRotation", 0.0)]);
         state.x_scale = saved.real("_xScale", 1.0);
         state.y_scale = saved.real("_yScale", 1.0);
         state.alpha = saved.real("_opacity", 1.0);

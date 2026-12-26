@@ -17,7 +17,7 @@ pub const TIME_NEGATIVE_INFINITY: u32 = 8;
 pub const TIME_INDEFINITE: u32 = 16;
 
 /// `CMTimeRoundingMethod` values; 0 and unknown values default to half away from zero.
-const ROUND_HALF_AWAY: u32 = 1;
+pub(super) const ROUND_HALF_AWAY: u32 = 1;
 const ROUND_TOWARD_ZERO: u32 = 2;
 const ROUND_AWAY_FROM_ZERO: u32 = 3;
 const ROUND_QUICKTIME: u32 = 4;
@@ -25,7 +25,7 @@ const ROUND_UP: u32 = 5;
 const ROUND_DOWN: u32 = 6;
 
 /// Largest timescale a `CMTime` supports (`kCMTimeMaxTimescale`).
-const MAX_TIMESCALE: i64 = i32::MAX as i64;
+pub(super) const MAX_TIMESCALE: i64 = i32::MAX as i64;
 /// `CMTimeMultiplyByFloat64` doubles a coarser timescale until it reaches this.
 const FLOAT_PRODUCT_TIMESCALE: i64 = 65_536;
 /// Largest whole number a double holds without gaps (`2^53`).
@@ -330,7 +330,7 @@ pub(super) extern "C" fn time_convert_scale(time: CmTime, timescale: i32, method
     }
 }
 
-fn infinity(positive: bool) -> CmTime {
+pub(super) fn infinity(positive: bool) -> CmTime {
     if positive {
         CmTime::POSITIVE_INFINITY
     } else {
@@ -338,7 +338,7 @@ fn infinity(positive: bool) -> CmTime {
     }
 }
 
-fn greatest_common_divisor(first: i64, second: i64) -> i64 {
+pub(super) fn greatest_common_divisor(first: i64, second: i64) -> i64 {
     if second == 0 {
         first
     } else {
@@ -347,7 +347,7 @@ fn greatest_common_divisor(first: i64, second: i64) -> i64 {
 }
 
 /// Computes `value * to / from` rounded by `method`, returning `(result, was_rounded)`.
-fn rescale(value: i128, from: i64, to: i64, method: u32) -> (i128, bool) {
+pub(super) fn rescale(value: i128, from: i64, to: i64, method: u32) -> (i128, bool) {
     let wide = value * to as i128;
     let (whole, remainder) = (wide / from as i128, wide % from as i128);
     if remainder == 0 {
@@ -431,7 +431,7 @@ extern "C" fn time_range_make(start: CmTime, duration: CmTime) -> CmTimeRange {
     CmTimeRange { start, duration }
 }
 
-extern "C" fn time_range_get_end(range: CmTimeRange) -> CmTime {
+pub(super) extern "C" fn time_range_get_end(range: CmTimeRange) -> CmTime {
     combine(&range.start, &range.duration, false)
 }
 
@@ -566,7 +566,7 @@ extern "C" fn time_multiply_by_float(time: CmTime, multiplier: f64) -> CmTime {
 }
 
 /// Reads the `CFDictionary` form of a time; anything missing gives `kCMTimeInvalid`.
-extern "C" fn time_from_dictionary(dictionary: Id) -> CmTime {
+pub(super) extern "C" fn time_from_dictionary(dictionary: Id) -> CmTime {
     if dictionary == 0 || !collections::is_dictionary(dictionary) {
         return CmTime::INVALID;
     }

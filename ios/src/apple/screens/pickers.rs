@@ -32,13 +32,15 @@ const CONTROL_INSTANCE_SIZE: usize = 16;
 static PAGE_CONTROL_CLASS: OnceLock<Class> = OnceLock::new();
 static PICKER_VIEW_CLASS: OnceLock<Class> = OnceLock::new();
 
-/// Something a page control or picker shows, in its own points.
+/// Something a control without parts of its own shows, in its own points.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Piece {
     Color([f64; 4], Rect),
     /// A round dot filling the rectangle.
     Dot([f64; 4], Rect),
     Text(TextLook, Rect),
+    /// A `UIImage` over the rectangle, stretched as its caps say.
+    Picture(Id, Rect),
 }
 
 /// Returns the visual pieces a page control or picker draws, or `None` for other views.

@@ -20,6 +20,7 @@ pub mod frame_slots;
 pub mod geometry;
 pub mod glkit;
 pub mod glkit_math;
+mod glkit_stack;
 #[cfg(test)]
 mod glkit_tests;
 mod glkit_texture;
@@ -32,6 +33,7 @@ pub mod pictures;
 pub mod png;
 pub mod pvrtc;
 pub mod scene_kit;
+mod soft_corners;
 pub mod sprite_kit;
 pub mod texture_cache;
 pub mod vsync;

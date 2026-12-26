@@ -19,16 +19,22 @@ use crate::apple_objects::runtime::{Id, Sel};
 use crate::apple_system::mach;
 use crate::loader::symbols::{leak, Registry};
 
-const MESSAGING_CONSTANTS: &[&str] = &[
-    "MFMailComposeErrorDomain",
-    "MFMessageComposeViewControllerTextMessageAvailabilityDidChangeNotification",
-    "MFMessageComposeViewControllerTextMessageAvailabilityKey",
+const MESSAGING_CONSTANTS: &[(&str, &str)] = &[
+    ("MFMailComposeErrorDomain", "MFMailComposeErrorDomain"),
+    (
+        "MFMessageComposeViewControllerTextMessageAvailabilityDidChangeNotification",
+        "__kMFMessageComposeViewControllerTextMessageAvailabilityDidChangeNotification",
+    ),
+    (
+        "MFMessageComposeViewControllerTextMessageAvailabilityKey",
+        "__kMFMessageComposeViewControllerTextMessageAvailabilityKey",
+    ),
 ];
 
 /// Registers MessageUI string constants and compose view controller classes.
 pub(super) fn register(registry: &mut Registry) {
-    for name in MESSAGING_CONSTANTS {
-        registry.data(name, leak(string::make(name)));
+    for (name, text) in MESSAGING_CONSTANTS {
+        registry.data(name, leak(string::make(text)));
     }
     let tweet = define_class("TWTweetComposeViewController", "UIViewController", 8);
     class_methods(tweet, &[("canSendTweet", stubs::class_return_false as usize)]);

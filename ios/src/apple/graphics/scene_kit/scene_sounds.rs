@@ -250,14 +250,22 @@ extern "C" fn source_url(this: Id, _: Sel, url: Id) -> Id {
 }
 
 extern "C" fn player_with_source(class: Class, selector: Sel, source: Id) -> Id {
-    counted::autorelease(player_init(runtime::alloc_instance(class), selector, source))
+    match player_init(runtime::alloc_instance(class), selector, source) {
+        0 => 0,
+        made => counted::autorelease(made),
+    }
 }
 
 extern "C" fn player_with_node(class: Class, selector: Sel, node: Id) -> Id {
     counted::autorelease(player_init_node(runtime::alloc_instance(class), selector, node))
 }
 
+/// Nil without a source.
 extern "C" fn player_init(this: Id, _: Sel, source: Id) -> Id {
+    if source == 0 {
+        counted::release(this);
+        return 0;
+    }
     property_set_object(this, "audioSource", source);
     this
 }

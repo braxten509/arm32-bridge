@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 
 use super::body_shapes::{narrow, place_and_scale, shape_of_body, turn_of, wide};
-use super::force_fields::pull_of_fields;
+use super::force_fields::{pull_of_fields, Field, Pulled};
 use super::joints::{self, Jointed};
 use super::math::{
     matrix4_decompose, matrix4_invert, matrix4_transform_point, ScnMatrix4, ScnVector3, ScnVector4, VECTOR3_ZERO,
@@ -70,7 +70,7 @@ pub(super) struct Bump {
 /// What acts on all bodies of a world.
 pub(super) struct Around<'a> {
     pub(super) gravity: ScnVector3,
-    pub(super) fields: &'a [(Id, Id)],
+    pub(super) fields: &'a [Field],
     pub(super) behaviors: &'a [Id],
     /// The longest one step may be.
     pub(super) longest: f64,
@@ -276,23 +276,21 @@ fn push(solid: &mut Body, body: Id, state: &BodyState, around: &Around, scale: V
         pull += wide(around.gravity);
     }
     if !around.fields.is_empty() {
-        pull += wide(pull_of_fields(around.fields, body, state, narrow(solid.place.at)));
+        let pulled = Pulled {
+            velocity: state.velocity,
+            mass: state.mass,
+            charge: property_get(body, "charge").map_or(0.0, f64::from_bits),
+            category: state.category_bit_mask,
+        };
+        pull += wide(pull_of_fields(around.fields, &pulled, narrow(solid.place.at)));
     }
     let [move_parts, spin_parts] = factors(body).map(wide);
-    let let_through = |vector: Vector, parts: Vector| {
-        let part = |value: f64, part: f64| if part == 0.0 { 0.0 } else { value };
-        Vector::new(
-            part(vector.x, parts.x),
-            part(vector.y, parts.y),
-            part(vector.z, parts.z),
-        )
-    };
     let spin = spin_of(state.angular_velocity) + turned_by(turned);
     let twist = turned_by(torque);
     // What is no number would never go away again.
     let sound = |vector: Vector| if vector.is_finite() { vector } else { Vector::default() };
-    solid.speed = let_through(sound(wide(state.velocity)), move_parts);
-    solid.spin = let_through(sound(spin), spin_parts);
+    // The factors slow what pushes the body, not the speed a game gives it.
+    (solid.speed, solid.spin) = (sound(wide(state.velocity)), sound(spin));
     (solid.pull, solid.twist) = (sound(pull), sound(twist));
     (solid.move_parts, solid.spin_parts) = (move_parts, spin_parts);
     let may_rest = property_get(body, "allowsResting") != Some(0);

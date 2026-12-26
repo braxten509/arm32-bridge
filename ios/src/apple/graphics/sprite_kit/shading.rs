@@ -1,6 +1,6 @@
 //! A game's own shader on a node: its text made ready for the graphics chip, and the values it gets.
 //!
-//! Used by `super::{pieces, chip}`. Uses `super::{shader_values, texture}`, `graphics::metal::FlatShader`,
+//! Used by `super::{pieces, piece_makers, shape_pieces, chip}`. Uses `super::{shader_values, texture}`, `graphics::metal::FlatShader`,
 //! `core_data::{collections, string}` and `apple_objects::runtime`.
 //!
 //! Such a shader is OpenGL ES 2 text that sets `gl_FragColor`. What SpriteKit gives it (`u_texture`, `v_tex_coord`,
@@ -29,13 +29,17 @@ use crate::apple_objects::runtime::Id;
 pub(super) enum Edge {
     /// The shader says itself what shows.
     Free,
-    /// What it draws shows as far as the picture under it does.
+    /// What it draws shows as far as the picture under it does, which goes a little beyond the shape.
     Picture,
+    /// It colors a stretch of a line.
+    Line,
 }
 
 /// A shader with the values for one node.
+#[derive(Clone)]
 pub(super) struct Shade {
     pub(super) shader: Arc<FlatShader>,
+    /// First the seconds, the room around a shape or the length of a line, and the size.
     pub(super) values: Vec<[f32; 4]>,
     /// The pictures it reads besides the node's own.
     pub(super) pictures: Vec<Arc<Bitmap>>,
@@ -165,7 +169,7 @@ vec4 picture_at(sampler2D picture, vec2 place, float level) { return texture(pic
 #define texture2D picture_at
 vec4 SKDefaultShading() {
     vec4 found = v_more.y > 0.5 ? vec4(v_tint.rgb, 1.0) : texture(u_texture, v_spot);
-    if (v_more.y < 0.5) found.rgb = mix(found.rgb, v_tint.rgb * found.a, v_more.x);
+    if (v_more.y < 0.5) found.rgb *= v_tint.rgb;
     return found * v_tint.a;
 }
 ";
@@ -174,11 +178,21 @@ vec4 SKDefaultShading() {
 fn written(source: &str, named: &[Named], textures: &[&str], edge: Edge) -> String {
     let mut globals = String::from(START);
     let mut begin = String::from(
-        "    v_tex_coord = vec2(v_spot.x, 1.0 - v_spot.y);
-    v_color_mix = vec4(mix(vec3(1.0), v_tint.rgb, v_more.y > 0.5 ? 1.0 : v_more.x), 1.0) * v_tint.a;
+        "    v_color_mix = vec4(v_tint.rgb, 1.0) * v_tint.a;
     u_time = sprite_values[0].x;
     u_sprite_size = sprite_values[0].zw;\n",
     );
+    begin += match edge {
+        Edge::Free => "    v_tex_coord = vec2(v_spot.x, 1.0 - v_spot.y);\n",
+        Edge::Picture => {
+            "    v_tex_coord = v_face * 0.5 + 0.5 + v_face * sprite_values[0].y / max(u_sprite_size, vec2(1.0));\n"
+        }
+        Edge::Line => {
+            "    u_path_length = sprite_values[0].y;
+    v_path_distance = v_spot.x;
+    v_tex_coord = vec2(v_path_distance / max(u_path_length, 0.001), v_face.y * 0.5 + 0.5);\n"
+        }
+    };
     let mut place = 1;
     for value in named {
         let name = &value.name;
@@ -220,7 +234,7 @@ fn written(source: &str, named: &[Named], textures: &[&str], edge: Edge) -> Stri
         .collect();
     let (own, left_out) = without_declarations(source, &given);
     let end = match edge {
-        Edge::Free => "",
+        Edge::Free | Edge::Line => "",
         Edge::Picture => "    sprite_color *= texture(u_texture, v_spot).a;\n",
     };
     format!(

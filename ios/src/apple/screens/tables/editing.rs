@@ -30,7 +30,7 @@ const WORD_ROOM: f64 = 15.0;
 const BUTTON_FONT: f64 = 17.0;
 /// `UIFontDescriptorTraitBold` and `UIControlEventTouchUpInside`.
 const BOLD: isize = 2;
-const TOUCH_UP_INSIDE: usize = 1 << 6;
+pub(super) const TOUCH_UP_INSIDE: usize = 1 << 6;
 
 /// What a player may do with a row by hand: nothing, delete it or add one.
 fn style_of(table: Id, path: Id) -> usize {

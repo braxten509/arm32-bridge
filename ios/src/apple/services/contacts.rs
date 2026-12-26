@@ -23,8 +23,8 @@ use crate::loader::symbols::{leak, Registry};
 const PAYLOAD_OFFSET: usize = 8;
 
 /// `ABPropertyID` values from Apple's `ABPerson.h`.
-const FIRST_NAME_PROPERTY: i32 = 0;
-const LAST_NAME_PROPERTY: i32 = 1;
+pub(super) const FIRST_NAME_PROPERTY: i32 = 0;
+pub(super) const LAST_NAME_PROPERTY: i32 = 1;
 const PHONE_PROPERTY: i32 = 3;
 const EMAIL_PROPERTY: i32 = 4;
 
@@ -32,7 +32,7 @@ const SORT_BY_FIRST_NAME: i32 = 0;
 const SORT_BY_LAST_NAME: i32 = 1;
 
 static BOOK_CLASS: OnceLock<Class> = OnceLock::new();
-static PERSON_CLASS: OnceLock<Class> = OnceLock::new();
+pub(super) static PERSON_CLASS: OnceLock<Class> = OnceLock::new();
 static MULTI_VALUE_CLASS: OnceLock<Class> = OnceLock::new();
 
 /// Registers AddressBook classes, C entry points, and exported property/label constants.
@@ -63,6 +63,7 @@ pub fn register(registry: &mut Registry) {
         registry.data(name, leak(value));
     }
     registry.data("kABWorkLabel", leak(string::make("_$!<Work>!$_")));
+    super::contact_access::register(registry);
 }
 
 /// Checks whether `record` is an instance of `class`.
@@ -70,14 +71,14 @@ pub fn register(registry: &mut Registry) {
 /// `ABPerson` stores `{ isa, HashMap<ABPropertyID, id> }` and `ABMultiValue`
 /// stores `{ isa, Vec<(value, label)> }`. Objects are never freed here, so
 /// the boxed maps and lists remain valid for the run.
-fn is_of(record: Id, class: &OnceLock<Class>) -> bool {
+pub(super) fn is_of(record: Id, class: &OnceLock<Class>) -> bool {
     record != 0
         && class
             .get()
             .is_some_and(|&expected| runtime::lock().class_of(record) == expected)
 }
 
-fn person_values(record: Id) -> Option<&'static HashMap<i32, Id>> {
+pub(super) fn person_values(record: Id) -> Option<&'static HashMap<i32, Id>> {
     if !is_of(record, &PERSON_CLASS) {
         return None;
     }
@@ -85,7 +86,7 @@ fn person_values(record: Id) -> Option<&'static HashMap<i32, Id>> {
     (!map.is_null()).then(|| unsafe { &*map })
 }
 
-fn person_values_mut(record: Id) -> Option<&'static mut HashMap<i32, Id>> {
+pub(super) fn person_values_mut(record: Id) -> Option<&'static mut HashMap<i32, Id>> {
     if !is_of(record, &PERSON_CLASS) {
         return None;
     }
@@ -93,7 +94,7 @@ fn person_values_mut(record: Id) -> Option<&'static mut HashMap<i32, Id>> {
     (!map.is_null()).then(|| unsafe { &mut *map })
 }
 
-fn multi_values(record: Id) -> Option<&'static Vec<(Id, Id)>> {
+pub(super) fn multi_values(record: Id) -> Option<&'static Vec<(Id, Id)>> {
     if !is_of(record, &MULTI_VALUE_CLASS) {
         return None;
     }
@@ -101,7 +102,7 @@ fn multi_values(record: Id) -> Option<&'static Vec<(Id, Id)>> {
     (!list.is_null()).then(|| unsafe { &*list })
 }
 
-fn multi_values_mut(record: Id) -> Option<&'static mut Vec<(Id, Id)>> {
+pub(super) fn multi_values_mut(record: Id) -> Option<&'static mut Vec<(Id, Id)>> {
     if !is_of(record, &MULTI_VALUE_CLASS) {
         return None;
     }
@@ -109,7 +110,7 @@ fn multi_values_mut(record: Id) -> Option<&'static mut Vec<(Id, Id)>> {
     (!list.is_null()).then(|| unsafe { &mut *list })
 }
 
-extern "C" fn address_book_create() -> Id {
+pub(super) extern "C" fn address_book_create() -> Id {
     let Some(&class) = BOOK_CLASS.get() else { return 0 };
     runtime::alloc_instance(class)
 }
@@ -122,7 +123,7 @@ extern "C" fn address_book_copy_all_people(book: Id) -> Id {
     collections::array_from(&[])
 }
 
-extern "C" fn person_create() -> Id {
+pub(super) extern "C" fn person_create() -> Id {
     let Some(&class) = PERSON_CLASS.get() else { return 0 };
     let record = runtime::alloc_instance(class);
     unsafe { *((record + PAYLOAD_OFFSET) as *mut *mut HashMap<i32, Id>) = Box::into_raw(Box::new(HashMap::new())) };
@@ -153,7 +154,7 @@ extern "C" fn record_set_value(record: Id, property: i32, value: Id) -> bool {
     true
 }
 
-extern "C" fn multi_value_create_mutable(_kind: i32) -> Id {
+pub(super) extern "C" fn multi_value_create_mutable(_kind: i32) -> Id {
     let Some(&class) = MULTI_VALUE_CLASS.get() else {
         return 0;
     };
@@ -191,7 +192,7 @@ extern "C" fn multi_value_copy_value_at_index(multi: Id, index: isize) -> Id {
         .map_or(0, |&(value, _)| counted::retain(value))
 }
 
-fn property_text(record: Id, property: i32) -> String {
+pub(super) fn property_text(record: Id, property: i32) -> String {
     person_values(record)
         .and_then(|values| values.get(&property).copied())
         .map(string::get)

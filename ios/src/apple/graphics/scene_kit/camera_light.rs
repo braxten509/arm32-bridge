@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use super::light_space::{color_in_light, warmth_of};
 use super::math::{
     matrix4_orthographic, matrix4_perspective, matrix4_transform_direction, vector3_normalize, ScnMatrix4, ScnVector3,
 };
@@ -93,14 +94,16 @@ pub const LIGHT_TYPE_DIRECTIONAL: &str = "directional";
 pub const LIGHT_TYPE_SPOT: &str = "spot";
 pub const LIGHT_TYPE_PROBE: &str = "probe";
 pub const LIGHT_TYPE_AREA: &str = "area";
-pub const LIGHT_TYPE_IES: &str = "IES";
+pub const LIGHT_TYPE_IES: &str = "ies";
 /// Not one of Apple's: the light of a scene's `lightingEnvironment`, which only physically based materials take.
 pub const LIGHT_SURROUNDINGS: &str = "surroundings";
+/// The lamp at the camera of a scene that has none; surfaces lit by their surroundings get no light from it.
+pub const LIGHT_AT_CAMERA: &str = "camera";
 
 static CUSTOM_PROJECTIONS: Mutex<Option<HashMap<Id, ScnMatrix4>>> = Mutex::new(None);
 
 /// Resolved world-space light descriptor passed into the 3D rasterizer.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ResolvedLight {
     pub kind: String,
     pub color: [f32; 3],
@@ -113,6 +116,22 @@ pub struct ResolvedLight {
     pub spot_inner_cosine: f32,
     pub spot_outer_cosine: f32,
     pub shadow: Option<Shadow>,
+    /// The kinds of nodes it lights.
+    pub categories: usize,
+    /// How the red, green and blue of light from the surroundings grow towards where a surface faces.
+    pub slopes: [ScnVector3; 3],
+}
+
+impl ResolvedLight {
+    /// Whether it comes from somewhere, unlike light that is all around.
+    pub(super) fn is_lamp(&self) -> bool {
+        self.kind != LIGHT_TYPE_AMBIENT && self.kind != LIGHT_SURROUNDINGS
+    }
+
+    /// Whether Apple's shaders know it only when a surface is lit by its surroundings.
+    pub(super) fn is_left_out(&self) -> bool {
+        self.kind == LIGHT_TYPE_PROBE || self.kind == LIGHT_TYPE_AREA
+    }
 }
 
 /// Registers `SCNCamera`, `SCNLight`, and all `SCNLightType*` string constants.
@@ -239,13 +258,14 @@ pub fn resolve_light(light: Id, world_matrix: ScnMatrix4) -> ResolvedLight {
         LIGHT_TYPE_OMNI.to_string()
     };
     let color_object = light_color(light, 0);
-    let color = if color_object != 0 {
-        drawing::color_rgba(color_object)
-            .map(|rgba| [rgba[0] as f32, rgba[1] as f32, rgba[2] as f32])
-            .unwrap_or([1.0, 1.0, 1.0])
-    } else {
-        [1.0, 1.0, 1.0]
+    let own = match color_object {
+        0 => None,
+        color => drawing::color_rgba(color),
     };
+    let [red, green, blue, _] = color_in_light(own.unwrap_or([1.0; 4]).map(|part| part as f32));
+    let [warm_red, warm_green, warm_blue] = warmth_of(light_temperature(light, 0) as f32);
+    let [warm_red, warm_green, warm_blue, _] = color_in_light([warm_red, warm_green, warm_blue, 1.0]);
+    let color = [red * warm_red, green * warm_green, blue * warm_blue];
     // SceneKit's default 1000 lumen intensity maps to 1.0 normalized radiance in Phong/Blinn shading.
     let intensity = (light_intensity(light, 0) / DEFAULT_LIGHT_INTENSITY).max(0.0) as f32;
     let position = ScnVector3 {
@@ -270,6 +290,8 @@ pub fn resolve_light(light: Id, world_matrix: ScnMatrix4) -> ResolvedLight {
         None
     };
     ResolvedLight {
+        categories: light_category_mask(light, 0),
+        slopes: Default::default(),
         shadow,
         kind,
         color,

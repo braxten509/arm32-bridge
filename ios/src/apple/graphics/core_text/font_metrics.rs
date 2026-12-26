@@ -16,7 +16,7 @@ use super::font::{default_font_state, resolve_font_state, FontState};
 use crate::apple::core_data::string;
 use crate::apple::graphics::drawing::{
     context_text_transform, draw_glyph_outline_in, new_path, path_close, path_curve, path_line, path_move, path_quad,
-    Outline,
+    stand_in_measures, system_loaded_face, Measures, Outline,
 };
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
 use crate::apple_objects::runtime::Id;
@@ -193,8 +193,24 @@ pub(super) fn register(registry: &mut Registry) {
     }
 }
 
+/// What Apple's font measures, when the face is only the system's stand-in for it.
+fn stand_in(state: &FontState) -> Option<Measures> {
+    let loaded = state.loaded?;
+    let is_systems = (1..=9)
+        .filter_map(|weight| system_loaded_face(weight * 100))
+        .any(|system| std::ptr::eq(system.face, loaded.face));
+    stand_in_measures(&state.name).filter(|_| is_systems)
+}
+
 /// Computes `(ascent, descent, leading)` in points for `state` (descent is positive).
 pub(super) fn font_metrics_tuple(state: &FontState) -> (f64, f64, f64) {
+    if let Some(measures) = stand_in(state) {
+        return (
+            state.size * measures.own_ascender,
+            state.size * measures.descender,
+            state.size * measures.leading,
+        );
+    }
     if let Some(loaded) = state.loaded {
         let scale = state.scale();
         let ascent = f64::from(loaded.face.ascender()) * scale;
@@ -469,6 +485,9 @@ extern "C" fn font_get_slant_angle(font: Id) -> f64 {
 
 extern "C" fn font_get_cap_height(font: Id) -> f64 {
     let state = resolve_font_state(font).unwrap_or_else(default_font_state);
+    if let Some(measures) = stand_in(&state) {
+        return state.size * measures.capital;
+    }
     if let Some(loaded) = state.loaded {
         if let Some(height) = loaded.face.capital_height() {
             return f64::from(height) * state.scale();
@@ -479,6 +498,9 @@ extern "C" fn font_get_cap_height(font: Id) -> f64 {
 
 extern "C" fn font_get_x_height(font: Id) -> f64 {
     let state = resolve_font_state(font).unwrap_or_else(default_font_state);
+    if let Some(measures) = stand_in(&state) {
+        return state.size * measures.small;
+    }
     if let Some(loaded) = state.loaded {
         if let Some(height) = loaded.face.x_height() {
             return f64::from(height) * state.scale();

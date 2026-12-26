@@ -1,10 +1,10 @@
 //! The pieces of single nodes: sprites with their stretched middles, movies, tile maps, and particles.
 //!
 //! Used by `super::pieces`, which walks through the nodes. Uses
-//! `super::{node_pictures, shading, state, texture, tile_maps, tile_sets, video_nodes}`,
-//! `crate::apple::graphics::{drawing, geometry}` and `crate::apple::shared::properties`.
+//! `super::{node_pictures, shading, state, texture, tile_maps, tile_sets, video_nodes}` and
+//! `crate::apple::graphics::{drawing, geometry}`.
 //!
-//! Main parts, in order: shaders of shapes and sprites, sprites, movies and tile maps, and particles.
+//! Main parts, in order: shaders and tints, sprites, movies and tile maps, and particles.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -21,23 +21,13 @@ use super::video_nodes::Movie;
 use super::{BLEND_MODE_ALPHA, FILTERING_NEAREST};
 use crate::apple::graphics::drawing::Bitmap;
 use crate::apple::graphics::geometry::{self, Rect, Size, Transform};
-use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::Id;
 
 /// A middle this close to the whole picture is not stretched on its own.
 const WHOLE_TOLERANCE: f64 = 1e-6;
 
-/// Gives the shape just added the shader its game set for its inside.
-pub(super) fn shade_shape(pieces: &mut [Piece], item: &Item) {
-    let shader = property_get(item.node, "fillShader").unwrap_or(0) as Id;
-    if let (true, Some(Piece::Quad(quad))) = (shader != 0, pieces.last_mut()) {
-        let attributes = property_get(item.node, "attributeValues").unwrap_or(0) as Id;
-        quad.shade = shade_on(&quad.place, shader, attributes, Edge::Picture);
-    }
-}
-
 /// A shader for what is drawn at `place`; its size is the one on the screen, in pixels.
-fn shade_on(place: &Transform, shader: Id, attributes: Id, edge: Edge) -> Option<Shade> {
+pub(super) fn shade_on(place: &Transform, shader: Id, attributes: Id, edge: Edge) -> Option<Shade> {
     if shader == 0 {
         return None;
     }
@@ -48,7 +38,23 @@ fn shade_on(place: &Transform, shader: Id, attributes: Id, edge: Edge) -> Option
     shade_for(shader, attributes, size, clock_seconds(), edge)
 }
 
+/// What a picture is multiplied with: white, or as much of `color` (its alpha, too) as `factor` says. As on Apple's
+/// side, color and alpha are mixed each on its own.
+pub(super) fn tint_of(color: [f64; 4], factor: f64, strength: f64) -> [f32; 4] {
+    let factor = factor.clamp(0.0, 1.0);
+    let [red, green, blue, alpha] = color.map(|channel| 1.0 + (channel - 1.0) * factor);
+    [red, green, blue, alpha * strength].map(|channel| channel as f32)
+}
+
 // ----- Sprites -----
+
+/// Where the unit square lands to cover a sprite.
+pub(super) fn sprite_place(sprite: &SpriteState, item: &Item) -> Transform {
+    let (width, height) = (sprite.size.width, sprite.size.height);
+    let left = -width * sprite.anchor_point.x;
+    let bottom = -height * sprite.anchor_point.y;
+    place_of(Rect::new(left, bottom, width, height), item.to_pixel)
+}
 
 pub(super) fn add_sprite(pieces: &mut Vec<Piece>, sprite: &SpriteState, item: &Item) {
     let (width, height) = (sprite.size.width, sprite.size.height);
@@ -63,14 +69,13 @@ pub(super) fn add_sprite(pieces: &mut Vec<Piece>, sprite: &SpriteState, item: &I
         .as_ref()
         .and_then(|state| state.bitmap.as_ref().map(|bitmap| (state, bitmap)));
     let Some((texture, bitmap)) = shown else {
-        let place = place_of(Rect::new(left, bottom, width, height), item.to_pixel);
+        let place = sprite_place(sprite, item);
         let shade = shade_on(&place, sprite.shader, sprite.attribute_values, Edge::Free);
         pieces.push(Piece::Quad(Quad {
             place,
             source: Source::Plain,
             part: [0.0, 1.0, 1.0, 0.0],
             tint: [red, green, blue, strength * item.alpha as f32],
-            factor: 1.0,
             nearest: false,
             blend_mode: sprite.blend_mode,
             shade,
@@ -103,8 +108,7 @@ pub(super) fn add_sprite(pieces: &mut Vec<Piece>, sprite: &SpriteState, item: &I
                 place,
                 source: Source::Picture(bitmap.clone()),
                 part: part_of(texture, (column.first, row.first, column.last, row.last)),
-                tint: [red, green, blue, item.alpha as f32],
-                factor: sprite.color_blend_factor.clamp(0.0, 1.0) as f32,
+                tint: tint_of(sprite.color, sprite.color_blend_factor, item.alpha),
                 nearest: texture.filtering_mode == FILTERING_NEAREST,
                 blend_mode: sprite.blend_mode,
                 shade,
@@ -114,7 +118,7 @@ pub(super) fn add_sprite(pieces: &mut Vec<Piece>, sprite: &SpriteState, item: &I
 }
 
 /// The part of a texture's bitmap between two of its own points, which count from the bottom.
-fn part_of(texture: &TextureState, (left, bottom, right, top): (f64, f64, f64, f64)) -> [f64; 4] {
+pub(super) fn part_of(texture: &TextureState, (left, bottom, right, top): (f64, f64, f64, f64)) -> [f64; 4] {
     let own = texture.texture_rect;
     [
         own.origin.x + left * own.size.width,
@@ -183,7 +187,6 @@ pub(super) fn add_tiles(pieces: &mut Vec<Piece>, item: &Item) {
     read_map(item.node, |map| {
         let seconds = clock_seconds();
         let mut known: HashMap<Id, SeenTile> = HashMap::new();
-        let [red, green, blue, _] = map.color.map(|channel| channel as f32);
         for (definition, middle) in map.shown() {
             let seen = known.entry(definition).or_insert_with(|| {
                 let look = look_of(definition, seconds)?;
@@ -193,15 +196,16 @@ pub(super) fn add_tiles(pieces: &mut Vec<Piece>, item: &Item) {
             });
             let Some((texture, bitmap, look)) = seen else { continue };
             let (sine, cosine) = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)][look.turns.rem_euclid(4) as usize];
+            let Size { width, height } = look.size;
+            // A tile of another size than its place starts at the same corner, the lower left one.
             let turned = Transform {
                 a: cosine,
                 b: sine,
                 c: -sine,
                 d: cosine,
-                tx: middle.x,
-                ty: middle.y,
+                tx: middle.x + (width - map.tile_size.width) / 2.0,
+                ty: middle.y + (height - map.tile_size.height) / 2.0,
             };
-            let Size { width, height } = look.size;
             let rect = Rect::new(-width / 2.0, -height / 2.0, width, height);
             let across = if look.flipped.0 { (1.0, 0.0) } else { (0.0, 1.0) };
             let up = if look.flipped.1 { (1.0, 0.0) } else { (0.0, 1.0) };
@@ -209,8 +213,7 @@ pub(super) fn add_tiles(pieces: &mut Vec<Piece>, item: &Item) {
                 place: place_of(rect, geometry::concat(turned, item.to_pixel)),
                 source: Source::Picture(bitmap.clone()),
                 part: part_of(texture, (across.0, up.0, across.1, up.1)),
-                tint: [red, green, blue, item.alpha as f32],
-                factor: map.color_blend_factor as f32,
+                tint: tint_of(map.color, map.color_blend_factor, item.alpha),
                 nearest: texture.filtering_mode == FILTERING_NEAREST,
                 blend_mode: map.blend_mode,
                 shade: None,
@@ -238,7 +241,7 @@ pub(super) fn add_particles(
     for particle in &emitter.particles {
         let width = emitter.particle_size.width * particle.scale;
         let height = emitter.particle_size.height * particle.scale;
-        let strength = (item.alpha * particle.alpha) as f32;
+        let strength = item.alpha * particle.alpha;
         if width <= 0.0 || height <= 0.0 || strength <= 0.0 {
             continue;
         }
@@ -252,21 +255,15 @@ pub(super) fn add_particles(
             ty: particle.y,
         };
         let rect = Rect::new(-width * 0.5, -height * 0.5, width, height);
-        let [red, green, blue, alpha] = particle.color.map(|channel| channel as f32);
-        let (source, part, alpha) = match shown {
-            Some((texture, bitmap)) => (
-                Source::Picture(bitmap.clone()),
-                part_of(texture, (0.0, 0.0, 1.0, 1.0)),
-                1.0,
-            ),
-            None => (Source::Dot, [0.0, 1.0, 1.0, 0.0], alpha),
+        let (source, part) = match shown {
+            Some((texture, bitmap)) => (Source::Picture(bitmap.clone()), part_of(texture, (0.0, 0.0, 1.0, 1.0))),
+            None => (Source::Plain, [0.0, 1.0, 1.0, 0.0]),
         };
         pieces.push(Piece::Quad(Quad {
             place: place_of(rect, geometry::concat(turned, to_pixel)),
             source,
             part,
-            tint: [red, green, blue, alpha * strength],
-            factor: particle.color_blend as f32,
+            tint: tint_of(particle.color, particle.color_blend, strength),
             nearest: false,
             blend_mode: emitter.particle_blend_mode,
             shade: None,

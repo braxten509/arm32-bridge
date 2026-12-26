@@ -6,7 +6,7 @@
 //! Uses `super::helpers`, `core_data::{collections, string}`, `graphics::{drawing, geometry}`,
 //! `shared::{object, properties}`, and `apple_objects::runtime`.
 //!
-//! Main parts, in order: font name and metric constants, public font lookup and text-measuring
+//! Main parts, in order: font name and size constants, public font lookup and text-measuring
 //! helpers, `register`, and `UIFont` Objective-C class and instance methods.
 
 use std::collections::HashMap;
@@ -14,7 +14,9 @@ use std::sync::Mutex;
 
 use super::helpers::{get_float, get_id, set_float, text_of, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::drawing::text_box;
+use crate::apple::graphics::drawing::{
+    all_available_fonts, families, family_of, font_measures, names_in, text_box, Measures,
+};
 use crate::apple::graphics::geometry::Size;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_set;
@@ -32,11 +34,6 @@ const SYSTEM_FONT_SIZE: f64 = 14.0;
 const LABEL_FONT_SIZE: f64 = 17.0;
 const BUTTON_FONT_SIZE: f64 = 18.0;
 const SMALL_SYSTEM_FONT_SIZE: f64 = 12.0;
-const LINE_HEIGHT_RATIO: f64 = 1.2;
-const ASCENDER_RATIO: f64 = 0.952;
-const DESCENDER_RATIO: f64 = -0.213;
-const CAP_HEIGHT_RATIO: f64 = 0.714;
-const X_HEIGHT_RATIO: f64 = 0.517;
 const SYMBOLIC_TRAIT_ITALIC: isize = 1;
 const SYMBOLIC_TRAIT_BOLD: isize = 2;
 
@@ -186,11 +183,38 @@ extern "C" fn font_small_size(_: Class, _: Sel) -> f64 {
 }
 
 extern "C" fn font_family_names(_: Class, _: Sel) -> Id {
-    collections::array_from(&[string::make("Helvetica Neue"), string::make("Helvetica")])
+    let mut names: Vec<Id> = families().into_iter().map(string::make).collect();
+    names.extend(own_fonts().iter().map(|(family, _)| string::make(family)));
+    collections::array_from(&names)
 }
 
-extern "C" fn font_names_for_family(_: Class, _: Sel, _family: Id) -> Id {
-    collections::array_from(&[])
+/// The fonts the game brought along: the family and the name of each.
+fn own_fonts() -> Vec<(String, String)> {
+    let all = all_available_fonts().into_iter();
+    all.map(|(name, _)| {
+        let family = match family_of(&name) {
+            Some(family) => family.to_string(),
+            None => name.split('-').next().unwrap_or_default().to_string(),
+        };
+        (family, name)
+    })
+    .collect()
+}
+
+extern "C" fn font_names_for_family(_: Class, _: Sel, family: Id) -> Id {
+    if family == 0 {
+        return collections::array_from(&[]);
+    }
+    let family = string::get(family);
+    let mut names: Vec<String> = names_in(&family).into_iter().map(str::to_string).collect();
+    let own = own_fonts().into_iter().filter(|(of, _)| *of == family);
+    for (_, name) in own {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let names: Vec<Id> = names.iter().map(|name| string::make(name)).collect();
+    collections::array_from(&names)
 }
 
 extern "C" fn font_with_size(this: Id, _: Sel, size: f64) -> Id {
@@ -215,33 +239,42 @@ extern "C" fn font_family(this: Id, _: Sel) -> Id {
     string::make(if name.starts_with('.') {
         ".Helvetica Neue Interface"
     } else {
-        name.split('-').next().unwrap_or("")
+        family_of(&name).unwrap_or_else(|| name.split('-').next().unwrap_or(""))
     })
 }
 
-extern "C" fn font_line_height(this: Id, _: Sel) -> f64 {
-    font_size(this) * LINE_HEIGHT_RATIO
+fn measures(this: Id) -> (Measures, f64) {
+    let (name, size) = font_name_and_size(this);
+    (font_measures(&name), size)
 }
 
-/// Returns `UIFont`'s leading, which is only the extra gap between lines.
-///
-/// Computed from `lineHeight = ascender - descender + leading`, clamped at zero.
-extern "C" fn font_leading(this: Id, selector: Sel) -> f64 {
-    (font_line_height(this, selector) - (font_ascender(this, selector) - font_descender(this, selector))).max(0.0)
+extern "C" fn font_line_height(this: Id, _: Sel) -> f64 {
+    let (own, size) = measures(this);
+    (own.ascender + own.descender) * size
+}
+
+/// The extra gap between lines, which is not part of `lineHeight`.
+extern "C" fn font_leading(this: Id, _: Sel) -> f64 {
+    let (own, size) = measures(this);
+    own.leading * size
 }
 
 pub(super) extern "C" fn font_ascender(this: Id, _: Sel) -> f64 {
-    font_size(this) * ASCENDER_RATIO
+    let (own, size) = measures(this);
+    own.ascender * size
 }
 
 extern "C" fn font_descender(this: Id, _: Sel) -> f64 {
-    font_size(this) * DESCENDER_RATIO
+    let (own, size) = measures(this);
+    -own.descender * size
 }
 
 extern "C" fn font_cap_height(this: Id, _: Sel) -> f64 {
-    font_size(this) * CAP_HEIGHT_RATIO
+    let (own, size) = measures(this);
+    own.capital * size
 }
 
 extern "C" fn font_x_height(this: Id, _: Sel) -> f64 {
-    font_size(this) * X_HEIGHT_RATIO
+    let (own, size) = measures(this);
+    own.small * size
 }

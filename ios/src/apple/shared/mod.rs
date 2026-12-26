@@ -20,6 +20,7 @@ pub mod counted;
 mod counted_tests;
 pub mod described;
 pub mod handler_blocks;
+pub mod held;
 pub mod object;
 pub mod properties;
 pub mod sdk_constants;

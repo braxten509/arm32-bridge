@@ -12,7 +12,7 @@ use super::geometry_buffers::DecodedMesh;
 use super::math::ScnVector3;
 use super::shape_pieces::{read_f64, write_f64};
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::core_text::text_outlines;
+use crate::apple::graphics::core_text::{text_outlines, Cut, Setting, Way};
 use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::shared::counted;
@@ -26,7 +26,7 @@ const DEPTH: &str = "scnBodyDepth";
 /// Heights closer than this are one.
 const SAME_HEIGHT: f64 = 1e-6;
 /// The usual size of `SCNText`'s letters.
-const LETTER_SIZE: f64 = 36.0;
+pub(super) const LETTER_SIZE: f64 = 12.0;
 
 const SHAPE: &[Described] = &[Described {
     name: "SCNShape",
@@ -44,10 +44,10 @@ const TEXT: &[Described] = &[Described {
     properties: &[
         ("chamferRadius", Real(0.0)),
         ("chamferProfile", Copied),
-        ("flatness", Real(0.6)),
-        ("wrapped", Flag(false)),
-        ("truncationMode", Copied),
-        ("alignmentMode", Copied),
+        ("flatness", Real(1.0)),
+        ("keptWrapped", Flag(false)),
+        ("keptTruncation", Copied),
+        ("keptAlignment", Copied),
     ],
     ..BARE
 }];
@@ -72,6 +72,12 @@ pub(super) fn register() {
             ("containerFrame", container as usize),
             ("setContainerFrame:", set_container as usize),
             ("textSize", text_size as usize),
+            ("isWrapped", is_wrapped as usize),
+            ("setWrapped:", set_wrapped as usize),
+            ("alignmentMode", way as usize),
+            ("setAlignmentMode:", set_way as usize),
+            ("truncationMode", cut as usize),
+            ("setTruncationMode:", set_cut as usize),
         ],
     );
 }
@@ -337,18 +343,59 @@ pub(super) fn rebuild_text(this: Id) {
     }
     let text = if words == 0 { String::new() } else { string::get(words) };
     let frame = container(this, 0);
-    let boxed = frame.size.width > 0.0 && frame.size.height > 0.0;
-    let wide = (boxed && property_get(this, "wrapped").unwrap_or(0) != 0).then_some(frame.size.width);
-    let (mut outlines, height) = text_outlines(font, LETTER_SIZE, &text, wide);
-    if boxed {
-        // The text begins at the top of its frame.
-        let (left, top) = (frame.origin.x, frame.origin.y + frame.size.height - height);
-        for at in outlines.iter_mut().flatten().flatten() {
-            *at = Point {
-                x: at.x + left,
-                y: at.y + top,
-            };
-        }
-    }
+    let mode = |key: &str| match runtime::send(this, key, &[]) {
+        0 => String::new(),
+        mode => string::get(mode),
+    };
+    let setting = Setting {
+        frame: (frame.size.width > 0.0 && frame.size.height > 0.0).then_some(frame),
+        wraps: runtime::send(this, "isWrapped", &[]) & 0xFF != 0,
+        way: match mode("alignmentMode").as_str() {
+            "center" => Way::Center,
+            "right" => Way::Right,
+            "justified" => Way::Justified,
+            _ => Way::Left,
+        },
+        cut: match mode("truncationMode").as_str() {
+            "start" => Cut::Start,
+            "middle" => Cut::Middle,
+            "end" => Cut::End,
+            _ => Cut::Never,
+        },
+    };
+    let outlines = text_outlines(font, LETTER_SIZE, &text, &setting);
     set_procedural_mesh(this, body_of(&outlines, read_f64(this, "scnTextExtrusionDepth", 0.0)));
+}
+
+macro_rules! set_and_rebuild {
+    ($($name:ident, $keep:literal, $value:ty;)*) => {$(
+        extern "C" fn $name(this: Id, _: Sel, value: $value) {
+            runtime::send(this, $keep, &[value as usize]);
+            rebuild_text(this);
+        }
+    )*};
+}
+set_and_rebuild! {
+    set_wrapped, "setKeptWrapped:", bool;
+    set_way, "setKeptAlignment:", Id;
+    set_cut, "setKeptTruncation:", Id;
+}
+
+extern "C" fn is_wrapped(this: Id, _: Sel) -> bool {
+    runtime::send(this, "keptWrapped", &[]) & 0xFF != 0
+}
+
+extern "C" fn way(this: Id, _: Sel) -> Id {
+    kept_or(this, "keptAlignment", "natural")
+}
+
+extern "C" fn cut(this: Id, _: Sel) -> Id {
+    kept_or(this, "keptTruncation", "none")
+}
+
+fn kept_or(this: Id, key: &str, usual: &str) -> Id {
+    match runtime::send(this, key, &[]) {
+        0 => counted::autorelease(string::make(usual)),
+        kept => kept,
+    }
 }

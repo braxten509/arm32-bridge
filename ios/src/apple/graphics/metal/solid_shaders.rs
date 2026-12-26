@@ -14,14 +14,16 @@ const SHADERS: &str = "
 #include <metal_stdlib>
 using namespace metal;
 struct Light {
-    float4 color;     // times its strength; then its kind: 0 around, 1 far, 2 lamp, 3 spot, 4 other
+    float4 color;     // times its strength; then its kind: 0 around, 1 far, 2 lamp, 3 spot, 4 other,
+                      // 5 surroundings, 6 the lamp at the camera
     float4 place;     // then how fast it fades
     float4 direction; // then the cosine of the cone's inner edge
     float4 reach;     // where it starts and ends to fade, the cosine of the outer edge, which lamp with shadows
+    // For surroundings, how red, green and blue grow towards where a surface faces: place, direction and reach.
 };
 struct Frame {
     float4 eye;       // then the number of lights
-    float4 fog;       // start, end, exponent
+    float4 fog;       // start, end, exponent; then whether there is no lamp at all
     float4 fog_color;
     Light lights[16];
 };
@@ -34,25 +36,28 @@ struct Look {
     float4 ambient;   // then how much light from all around gets there
     float4 specular;  // then how rough it is
     float4 emission;  // then whether the picture lies by the second set of spots
-    float4 multiply;
-    float4 shine;     // exponent, whether it shines, whether metal tints it, how metallic
-    float4 way;       // 0 lit, 1 its own color, 2 plain; strength; whether colors stay unmultiplied, and
-                      // whether the glow is tinted
+    float4 multiply;  // then whether light from everywhere finds the color `ambient`
+    float4 shine;     // exponent, how it shines (0 not, 1 Blinn, 2 Phong), whether it is lit by its
+                      // surroundings, how metallic
+    float4 way;       // 0 lit, 1 its own color, 2 plain; strength; then whether the picture of the glow belongs
+                      // to `own_light`, and a bit for each light that leaves it out
+    float4 own_light; // falls on it by itself; then whether its back faces the other way
 };
 // Eight pictures in the order of `scene_kit::surface_pictures::Part`, with three lines each: how its spots
 // lie across and whether it is there (2 for the second set of spots), how they lie down and whether its number is reversed, and its shares.
-// Last, the picture of what is around: whether it is there, how strong, its rim, and how often it is halved.
+// Then the picture of what is around: whether it is there (2 when it turns with the camera), how strong, its rim,
+// and how often it is halved. Last, the camera's directions to its right and up.
 struct Layers {
-    float4 lines[25];
+    float4 lines[27];
 };
 // What a surface is like at one spot.
 struct Surface {
     float3 specular;
     float3 emission;
+    float3 own_light;
     float3 multiply;
     float3 normal;
     float metal;
-    float exponent;
     float around;
     float solid;
     float rough;
@@ -96,11 +101,11 @@ static Surface surface_of(Point point, bool from_front, constant Look& look) {
     Surface surface;
     surface.specular = look.specular.rgb;
     surface.emission = look.emission.rgb;
+    surface.own_light = look.own_light.rgb;
     surface.multiply = look.multiply.rgb;
     float3 normal = point.normal / max(length(point.normal), 0.000001);
-    surface.normal = from_front ? normal : -normal;
+    surface.normal = from_front || look.own_light.w < 0.5 ? normal : -normal;
     surface.metal = look.shine.w;
-    surface.exponent = look.shine.x;
     surface.around = look.ambient.w;
     surface.solid = 1.0;
     surface.rough = look.specular.w;
@@ -112,35 +117,76 @@ static Surface surface_of(Point point, bool from_front, constant Look& look) {
     surface.shade2 = float3(1.0);
     return surface;
 }
-static float3 lit(float3 world, float3 color, float3 found, constant Frame& frame, constant Look& look, Surface surface) {
+// How much a rough surface mirrors of its surroundings.
+static float mirrored_share(float rough) {
+    return 1.0 / (1.0 + 4.9 * rough * rough * rough * rough);
+}
+// How the light of a lamp glints; both ways are one long.
+static float3 glint_of(float3 normal, float3 towards, float3 to_eye, float3 tint, constant Look& look, float rough) {
+    if (look.shine.y < 0.5) {
+        return float3(0.0);
+    }
+    if (look.shine.y > 1.5) {
+        float3 off = reflect(-towards, normal);
+        return tint * pow(max(dot(off, to_eye), 0.000001), look.shine.x);
+    }
+    float3 middle = towards + to_eye;
+    middle = middle / max(length(middle), 0.000001);
+    float near = max(dot(normal, middle), 0.0);
+    if (look.shine.z < 0.5) {
+        return tint * pow(max(near, 0.000001), look.shine.x);
+    }
+    if (rough <= 0.0) {
+        return float3(0.0);
+    }
+    float spread = rough * rough * rough * rough;
+    float light = max(dot(normal, towards), 0.0);
+    float eye = max(abs(dot(normal, to_eye)), 0.0001);
+    float peak = near * near * (spread - 1.0) + 1.0;
+    float hidden = light * sqrt(eye * eye * (1.0 - spread) + spread) + eye * sqrt(light * light * (1.0 - spread) + spread);
+    float glint = spread / max(peak * peak, 0.000000001) * 0.5 / max(hidden, 0.000001);
+    // A face seen from behind doesn't shine more at its rim.
+    float rim = dot(normal, to_eye) > 0.0 ? 1.0 - max(dot(to_eye, middle), 0.0) : 0.0;
+    float rise = pow(max(rim, 0.000001), 5.0);
+    return (tint + (1.0 - tint) * rise) * glint;
+}
+static float3 lit(float3 world, float3 color, constant Frame& frame, constant Look& look, Surface surface) {
     float3 normal = surface.normal;
-    float3 total = look.way.w > 0.5 ? surface.emission * color : surface.emission;
+    bool is_metallic = look.shine.z > 0.5;
+    float3 total = surface.emission;
     float3 to_eye = frame.eye.xyz - world;
     to_eye = to_eye / max(length(to_eye), 0.000001);
-    float3 tint = surface.specular;
-    if (look.shine.z > 0.5) {
-        tint = mix(float3(0.04), color, surface.metal);
-    }
+    float3 tint = is_metallic ? mix(float3(0.04), color, surface.metal) : surface.specular;
     if (surface.mirror > 0.5) {
         float rim = clamp(1.0 - dot(normal, to_eye), 0.0, 1.0);
-        if (look.shine.z > 0.5) {
+        if (is_metallic) {
             float3 most = max(float3(1.0 - surface.rough), tint);
-            total += surface.mirrored * (tint + (most - tint) * pow(max(rim, 0.000001), 5.0)) * surface.around;
+            float3 share = tint + (most - tint) * pow(max(rim, 0.000001), 5.0);
+            total += surface.mirrored * share * mirrored_share(surface.rough) * surface.around;
         } else {
             total += surface.mirrored * (surface.rim > 0.0 ? pow(max(rim, 0.000001), surface.rim) : 1.0);
         }
     }
-    float scattered = surface.mirror > 0.5 && look.shine.z > 0.5 ? 1.0 - surface.metal : 1.0;
+    total += color * (!is_metallic && frame.fog.w > 0.5 ? float3(1.0) : surface.own_light);
+    float scattered = is_metallic ? 1.0 - surface.metal : 1.0;
     int count = int(frame.eye.w);
     for (int index = 0; index < count; index++) {
         Light light = frame.lights[index];
         float kind = light.color.w;
-        if (kind < 0.5) {
-            total += look.ambient.rgb * found * light.color.rgb * surface.around * scattered;
+        if ((int(look.way.w) >> index & 1) == 1) {
             continue;
         }
-        if (kind > 4.5) {
-            total += look.shine.z > 0.5 ? color * light.color.rgb * surface.around * scattered : float3(0.0);
+        if (kind < 0.5) {
+            total += (look.multiply.w > 0.5 ? look.ambient.rgb : color) * light.color.rgb * surface.around;
+            continue;
+        }
+        if (kind > 4.5 && kind < 5.5) {
+            float3 more = float3(dot(light.place.xyz, normal), dot(light.direction.xyz, normal), dot(light.reach.xyz, normal));
+            float3 found = max(light.color.rgb + more, float3(0.0));
+            total += is_metallic ? color * found * surface.around * scattered : float3(0.0);
+            continue;
+        }
+        if (kind > 5.5 && is_metallic) {
             continue;
         }
         float3 towards = -light.direction.xyz;
@@ -149,11 +195,13 @@ static float3 lit(float3 world, float3 color, float3 found, constant Frame& fram
             float3 way = light.place.xyz - world;
             float distance = length(way);
             towards = distance > 0.00001 ? way / distance : float3(0.0, 1.0, 0.0);
-            if (light.reach.y > light.reach.x && light.reach.y > 0.0) {
+            if (kind < 5.5 && is_metallic) {
+                float far = light.reach.y > 0.0 ? distance / light.reach.y : 0.0;
+                float near_end = max(1.0 - far * far * far * far, 0.0);
+                strength = 318.31 / max(distance * distance, 0.00001) * near_end * near_end;
+            } else if (kind < 5.5 && light.reach.y > light.reach.x && light.reach.y > 0.0) {
                 float gone = clamp((distance - light.reach.x) / (light.reach.y - light.reach.x), 0.0, 1.0);
-                strength = pow(max(1.0 - gone, 0.0), max(light.place.w, 0.01));
-            } else if (kind < 3.5) {
-                strength = 1.0 / (1.0 + 0.02 * distance * distance);
+                strength = light.place.w > 0.0 ? pow(max(1.0 - gone, 0.0), light.place.w) : 1.0;
             }
             if (kind > 2.5 && kind < 3.5) {
                 float cosine = dot(-towards, light.direction.xyz);
@@ -170,15 +218,10 @@ static float3 lit(float3 world, float3 color, float3 found, constant Frame& fram
         if (strength <= 0.0001 || facing <= 0.0) {
             continue;
         }
-        float glint = 0.0;
-        if (look.shine.y > 0.5) {
-            float3 middle = towards + to_eye;
-            middle = middle / max(length(middle), 0.000001);
-            glint = pow(max(dot(normal, middle), 0.000001), surface.exponent);
-        }
+        float3 glint = glint_of(normal, towards, to_eye, tint, look, surface.rough);
         float lamp = light.reach.w;
         float3 shade = lamp < 0.5 ? float3(1.0) : lamp < 1.5 ? surface.shade0 : lamp < 2.5 ? surface.shade1 : surface.shade2;
-        total += (color * facing * scattered + tint * glint) * light.color.rgb * strength * shade;
+        total += (color * scattered * surface.around + glint) * light.color.rgb * facing * strength * shade;
     }
     return total;
 }
@@ -189,17 +232,17 @@ static float4 color_of(Point point, float4 found, constant Frame& frame, constan
     float3 color = look.diffuse.rgb * found.rgb * point.color.rgb;
     float alpha = clamp(look.diffuse.a * found.a * point.color.a * look.way.y * surface.solid, 0.0, 1.0);
     if (look.way.x < 0.5) {
-        color = lit(point.world, color, found.rgb, frame, look, surface);
+        color = lit(point.world, color, frame, look, surface);
     } else if (look.way.x < 1.5) {
-        color += look.way.w > 0.5 ? surface.emission * color : surface.emission;
+        color += surface.emission;
     }
     color *= surface.multiply;
     if (look.way.x < 1.5 && frame.fog.y > frame.fog.x) {
         float share = clamp((length(frame.eye.xyz - point.world) - frame.fog.x) / (frame.fog.y - frame.fog.x), 0.0, 1.0);
-        color = mix(color, frame.fog_color.rgb, pow(share, max(frame.fog.z, 0.01)));
+        color = mix(color, frame.fog_color.rgb, frame.fog.z > 0.0 ? pow(share, frame.fog.z) : 1.0);
     }
     color = clamp(color, 0.0, 1.0);
-    return float4(look.way.z > 0.5 ? color : color * alpha, alpha);
+    return float4(color * alpha, alpha);
 }
 ";
 
@@ -272,7 +315,7 @@ struct Lamps {
 
 const LAMP_START: &str = "
     float3 outward = point.normal / max(length(point.normal), 0.000001);
-    outward = from_front ? outward : -outward;
+    outward = from_front || look.own_light.w < 0.5 ? outward : -outward;
 ";
 
 /// Finds how much of one lamp's light gets to a spot, from nine places around it.
@@ -360,7 +403,12 @@ const LAYER_STEPS: &str = "
         surface.specular *= shiny.sample(shiny_reading, spot_on(layers, 2, raw_spots)).rgb;
     }
     if (is_there(layers, 3)) {
-        surface.emission *= glowing.sample(glowing_reading, spot_on(layers, 3, raw_spots)).rgb;
+        float3 glow = glowing.sample(glowing_reading, spot_on(layers, 3, raw_spots)).rgb;
+        if (look.way.z > 0.5) {
+            surface.own_light *= glow;
+        } else {
+            surface.emission *= glow;
+        }
     }
     if (is_there(layers, 4)) {
         surface.metal *= number_of(layers, 4, metal.sample(metal_reading, spot_on(layers, 4, raw_spots)));
@@ -368,9 +416,7 @@ const LAYER_STEPS: &str = "
     if (is_there(layers, 5)) {
         float rough_here = number_of(layers, 5, rough.sample(rough_reading, spot_on(layers, 5, raw_spots)));
         if (look.shine.z > 0.5) {
-            surface.rough = clamp(look.specular.w * rough_here, 0.05, 1.0);
-            float rest = clamp(1.0 - surface.rough, 0.05, 1.0);
-            surface.exponent = max(rest * rest * 128.0, 4.0);
+            surface.rough = look.specular.w <= 0.0 ? 0.0 : clamp(look.specular.w * rough_here, 0.05, 1.0);
         }
     }
     if (is_there(layers, 6)) {
@@ -400,8 +446,16 @@ const LAYER_STEPS: &str = "
     if (layers.lines[24].x > 0.5) {
         float3 from_eye = point.world - frame.eye.xyz;
         float3 away = reflect(from_eye / max(length(from_eye), 0.000001), surface.normal);
-        float turned_to = abs(away.x) + abs(away.z) > 0.0 ? atan2(away.z, away.x) : 0.0;
-        float2 seen = float2(turned_to / 6.2831853, 0.5 - asin(clamp(away.y, -1.0, 1.0)) / 3.14159265);
+        float2 seen;
+        if (layers.lines[24].x > 1.5) {
+            float3 right = layers.lines[25].xyz;
+            float3 up = layers.lines[26].xyz;
+            float3 by_eye = float3(dot(away, right), dot(away, up), dot(away, cross(right, up)) + 1.0);
+            seen = float2(0.5, 0.5) + float2(by_eye.x, -by_eye.y) / (2.0 * max(length(by_eye), 0.000001));
+        } else {
+            float turned_to = abs(away.x) + abs(away.z) > 0.0 ? atan2(away.z, away.x) : 0.0;
+            seen = float2(turned_to / 6.2831853, 0.5 - asin(clamp(away.y, -1.0, 1.0)) / 3.14159265);
+        }
         float halvings = look.shine.z > 0.5 ? surface.rough * layers.lines[24].w : 0.0;
         surface.mirrored = straight(around.sample(around_reading, seen, level(halvings))).rgb * layers.lines[24].y;
         surface.mirror = 1.0;

@@ -65,7 +65,7 @@ pub fn register(registry: &mut Registry) {
     class_methods(object, &[("version", class_version as usize)]);
 
     time_zone::register();
-    pasteboard::register();
+    pasteboard::register(registry);
     motion::register(registry);
 }
 

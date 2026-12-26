@@ -44,7 +44,7 @@ pub(super) struct NodeState {
     pub(super) z_position: f64,
     pub(super) z_rotation: f64,
     /// Turns around the x and the y axis; only an `SKTransformNode` has them.
-    pub(super) tilt: [f64; 2],
+    pub(super) tilt: Option<[f64; 2]>,
     pub(super) x_scale: f64,
     pub(super) y_scale: f64,
     pub(super) speed: f64,
@@ -69,7 +69,7 @@ impl Default for NodeState {
             position: Point::default(),
             z_position: 0.0,
             z_rotation: 0.0,
-            tilt: [0.0; 2],
+            tilt: None,
             x_scale: 1.0,
             y_scale: 1.0,
             speed: 1.0,

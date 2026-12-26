@@ -7,6 +7,7 @@
 //! Main parts, in order: `register`, `shapes_of`, version hashes, finding model files, entities, stored
 //! searches, and questions about versions.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::errors::complain;
@@ -115,7 +116,11 @@ pub(super) fn shapes_of(model: Id) -> Arc<Model> {
     match entities.first() {
         // All its entities are read together, so whichever is asked for has them all.
         Some(&first) => {
-            let known = shapes::known(first).filter(|known| known.shapes.len() >= entities.len());
+            let has_all = |known: &Arc<Model>| {
+                let there: HashSet<Id> = known.shapes.iter().map(|shape| shape.entity).collect();
+                entities.iter().all(|entity| there.contains(entity))
+            };
+            let known = shapes::known(first).filter(has_all);
             known.unwrap_or_else(|| {
                 let made = Model::of(&entities);
                 shapes::remember(&made);
@@ -284,7 +289,8 @@ fn merged(models: &[Id]) -> Id {
         }
     }
     runtime::send(made, "setEntities:", &[array(&all)]);
-    property_set_object(made, GIVEN_HASHES, dictionary(&hashes));
+    let hashes = counted::autorelease(collections::dictionary_of_first(&hashes));
+    property_set_object(made, GIVEN_HASHES, hashes);
     made
 }
 

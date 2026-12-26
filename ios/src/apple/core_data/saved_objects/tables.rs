@@ -83,14 +83,27 @@ pub(super) fn kept_by_children<'a>(model: &'a Model, link: &Link) -> Option<&'a 
 
 /// The joining table of a to-many relationship; `number` gives an entity's number in the file.
 pub(super) fn join_of(model: &Model, field: &Field, number: &dyn Fn(usize) -> i64) -> Option<Join> {
+    join_named(model, field, number, (&field.name, None))
+}
+
+/// The same for a file in which this side, and maybe the other one too, goes by another name.
+pub(super) fn join_named(
+    model: &Model,
+    field: &Field,
+    number: &dyn Fn(usize) -> i64,
+    names: (&str, Option<&str>),
+) -> Option<Join> {
     let link = field.link().filter(|link| link.many)?;
     if kept_by_children(model, link).is_some() {
         return None;
     }
-    let mine = (number(field.owner), field.name.to_uppercase());
+    let mine = (number(field.owner), names.0.to_uppercase());
     let inverse = inverse_of(model, link);
     let theirs = match inverse {
-        Some(inverse) => (number(inverse.owner), inverse.name.to_uppercase()),
+        Some(inverse) => {
+            let name = names.1.unwrap_or(&inverse.name);
+            (number(inverse.owner), name.to_uppercase())
+        }
         None => (number(link.to), String::new()),
     };
     // Both sides have to come to the same table.
@@ -110,8 +123,14 @@ pub(super) fn join_of(model: &Model, field: &Field, number: &dyn Fn(usize) -> i6
 }
 
 /// The column with a child's place among its parent's ordered children.
-pub(super) fn order_column(inverse: &Field) -> String {
-    format!("Z_FOK_{}", inverse.name.to_uppercase())
+pub(super) fn order_column(name: &str) -> String {
+    format!("Z_FOK_{}", name.to_uppercase())
+}
+
+/// Whether the objects at the other end of a to-one relationship keep this side in an order.
+pub(super) fn is_ordered_there(model: &Model, link: &Link) -> bool {
+    let back = inverse_of(model, link).and_then(Field::link);
+    back.is_some_and(|back| back.many && back.ordered)
 }
 
 fn column_type(sort: &Sort) -> &'static str {
@@ -168,7 +187,7 @@ pub(super) fn create(database: &Database, model: &Model, names: &Names) -> Resul
                     }
                     let back = field.link().and_then(|link| inverse_of(model, link));
                     if let Some(other) = back
-                        .filter(|back| ordered(back) && back.owner != field.owner)
+                        .filter(|back| ordered(back) && (back.owner, &back.name) != (field.owner, &field.name))
                         .and_then(|back| join_of(model, back, &number))
                     {
                         parts.push(format!("{} INTEGER", other.order));
@@ -187,9 +206,8 @@ pub(super) fn create(database: &Database, model: &Model, names: &Names) -> Resul
                     if target.kin.len() > 1 {
                         columns.push(format!("{} INTEGER", entity_column(target.number, name)));
                     }
-                    let back = inverse_of(model, link).and_then(Field::link);
-                    if back.is_some_and(|back| back.many && back.ordered) {
-                        columns.push(format!("{} INTEGER", order_column(field)));
+                    if is_ordered_there(model, link) {
+                        columns.push(format!("{} INTEGER", order_column(&field.name)));
                     }
                 }
             }

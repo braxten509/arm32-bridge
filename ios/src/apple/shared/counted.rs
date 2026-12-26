@@ -213,6 +213,16 @@ pub fn release_extra_copy(copy: Id) {
     }
 }
 
+/// Gives up what a `-copyWithZone:` handed over, once a holder has kept the copy itself. A copy that is the same
+/// object may have handed over nothing.
+pub fn release_new_copy(original: Id, copy: Id) {
+    if self_counted::is_block(copy) {
+        release(copy);
+    } else if copy != original {
+        game_release(copy);
+    }
+}
+
 /// Gives up what a collection kept: a 32-bit game's object or a block. Anything else stays.
 pub fn let_go_from_collection(object: Id) {
     if self_counted::is_block(object) {

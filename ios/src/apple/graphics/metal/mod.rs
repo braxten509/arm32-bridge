@@ -66,12 +66,11 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::Registry;
 
 pub(crate) use chip_pictures::{
-    copy_of, copy_unmultiplied, copy_with_smaller, owns_window_frames, show_waiting_frames, shown_frame, ChipPicture,
-    Targets,
+    copy_as, copy_of, owns_window_frames, show_waiting_frames, shown_frame, ChipPicture, Manner, Targets,
 };
 pub(crate) use constants::pixel_format_info;
 pub(crate) use device::system_default_device;
-pub(crate) use flat_pictures::{draw_passes, Filling, FlatPass, FlatPiece, FlatShader, Mixing};
+pub(crate) use flat_pictures::{draw_passes, Cut, Filling, FlatPass, FlatPiece, FlatShader, Mixing};
 pub(crate) use lamp_pictures::{Caster, LampView, MOST_LAMPS};
 pub(crate) use picture_passes::{begin_pass, draw_chip_picture, draw_picture, end_pass};
 pub(crate) use render_encoder::pass_size;

@@ -45,8 +45,8 @@ impl Wishes {
         let detail = match option(options, "SCNPhysicsShapeTypeKey") {
             0 => Detail::Hull,
             kind => match string::get(kind).as_str() {
-                "SCNPhysicsShapeTypeBoundingBox" => Detail::Box,
-                "SCNPhysicsShapeTypeConcavePolyhedron" => Detail::Mesh,
+                "boundingBox" => Detail::Box,
+                "concaveMesh" => Detail::Mesh,
                 _ => Detail::Hull,
             },
         };

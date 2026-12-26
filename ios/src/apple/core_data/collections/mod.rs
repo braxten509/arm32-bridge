@@ -57,7 +57,7 @@ pub use array::{
     array_autoreleased, array_from, array_from_raw, array_from_unretained, array_items, is_array, is_raw_array,
     mark_raw_array, replace_array_items_unretained, set_array_items,
 };
-pub use dictionary::{dictionary_from, dictionary_get, dictionary_pairs, is_dictionary};
+pub use dictionary::{dictionary_from, dictionary_get, dictionary_of_first, dictionary_pairs, is_dictionary};
 pub use enumerator::enumerator;
 pub use index_set::{index_set, Ranges};
 pub(crate) use number::general_text;
@@ -65,7 +65,7 @@ pub use number::{
     decimal_number, decimal_object, decimal_of, is_number, number, number_as_f64, number_as_i64, number_bool,
     number_float, number_int, number_is_bool, number_is_float, store_decimal,
 };
-pub use pointer_tables::{fast_enumerate_slice, hand_out};
+pub use pointer_tables::{fast_enumerate_slice, hand_out, hash_items, map_pairs};
 pub(crate) use subclasses::make_with_initializer;
 pub use value::{
     value_struct, value_with, value_with_bytes, POINT_TYPE, RANGE_TYPE, RECT_TYPE, SIZE_TYPE,

@@ -9,7 +9,7 @@
 
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::shared::counted;
-use crate::apple::shared::described::Answer::{Close, EmptyList, Fill, Itself, Make, Nothing, Real as Number, Shared};
+use crate::apple::shared::described::Answer::{Close, EmptyList, Fill, Nothing, Real as Number, Shared};
 use crate::apple::shared::described::Answer::{Sent, Tell, Whole as Says};
 use crate::apple::shared::described::Kind::{Copied, Flag, Pair, Real, Strong, Weak, Whole};
 use crate::apple::shared::described::Told::{Failure, Whole as Hears};
@@ -219,22 +219,6 @@ const CLASSES: &[Described] = &[
             ("subtitle", Copied),
             ("coordinate", Pair("longitude")),
         ],
-        ..BARE
-    },
-    Described {
-        name: "UTType",
-        properties: &[
-            ("identifier", Copied),
-            ("preferredFilenameExtension", Copied),
-            ("localizedDescription", Copied),
-        ],
-        of_class: &[
-            ("typeWithIdentifier:", Make(&["identifier"])),
-            ("exportedTypeWithIdentifier:", Make(&["identifier"])),
-            ("importedTypeWithIdentifier:", Make(&["identifier"])),
-            ("typeWithFilenameExtension:", Make(&["preferredFilenameExtension"])),
-        ],
-        of_object: &[("copyWithZone:", Itself), ("isDynamic", Says(0))],
         ..BARE
     },
 ];

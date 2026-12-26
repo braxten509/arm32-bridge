@@ -390,11 +390,41 @@ impl Outline {
         for i in 0..=steps {
             let angle = start + sweep * i as f64 / steps as f64;
             let point = map((center.0 + radius * angle.cos(), center.1 + radius * angle.sin()));
-            if i == 0 && self.current().is_none() {
+            if i > 0 {
+                self.push_flattened_point(point);
+            } else if self.current().is_none() {
                 self.move_to(point);
             } else {
                 self.line_to(point);
             }
+        }
+        self.record_arc(center, (radius, radius), start, sweep, map);
+    }
+
+    /// Notes an arc as the curves Core Graphics makes of it: one for each quarter turn, and one for the rest.
+    fn record_arc(
+        &mut self,
+        center: (f64, f64),
+        (across, down): (f64, f64),
+        start: f64,
+        sweep: f64,
+        map: &dyn Fn((f64, f64)) -> (f64, f64),
+    ) {
+        let mut done = 0.0;
+        while (sweep - done).abs() > ANGLE_EPSILON {
+            let turn = (sweep - done).clamp(-FRAC_PI_2, FRAC_PI_2);
+            let (from, to) = (start + done, start + done + turn);
+            let reach = 4.0 / 3.0 * (turn / 4.0).tan();
+            let at = |angle: f64, ahead: f64| {
+                let (sine, cosine) = angle.sin_cos();
+                map((
+                    center.0 + across * (cosine - ahead * sine),
+                    center.1 + down * (sine + ahead * cosine),
+                ))
+            };
+            self.commands
+                .push(PathCommand::CurveTo(at(from, reach), at(to, -reach), at(to, 0.0)));
+            done += turn;
         }
     }
 
@@ -461,9 +491,7 @@ impl Outline {
             .collect();
         if let Some(&first) = points.first() {
             self.commands.push(PathCommand::MoveTo(first));
-            for &point in &points[1..] {
-                self.commands.push(PathCommand::LineTo(point));
-            }
+            self.record_arc((center_x, center_y), (radius_x, radius_y), 0.0, TAU, map);
             self.commands.push(PathCommand::CloseSubpath);
         }
         self.figures.push(Figure { points, closed: true });

@@ -150,6 +150,13 @@ impl Weights {
         self.mass.0 + self.mass.1 + self.inertia.0 * first * first + self.inertia.1 * second * second
     }
 
+    /// The same at one pair of arms for a push at other ones.
+    pub fn shared_give(&self, arms: (Vector, Vector), pushed: (Vector, Vector), way: Vector) -> f64 {
+        let first = cross(arms.0, way) * cross(pushed.0, way);
+        let second = cross(arms.1, way) * cross(pushed.1, way);
+        self.mass.0 + self.mass.1 + self.inertia.0 * first + self.inertia.1 * second
+    }
+
     /// Pushes the second body along `impulse` and the first against it.
     pub fn push(&self, bodies: &mut [Body], pair: (usize, usize), arms: (Vector, Vector), impulse: Vector) {
         let first = &mut bodies[pair.0];

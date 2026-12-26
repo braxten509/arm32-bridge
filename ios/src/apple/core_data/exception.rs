@@ -29,7 +29,7 @@ const USER_INFO_FIELD: usize = 2;
 
 /// Foundation's exception names; each is a string with its own name (except
 /// `NSUndefinedKeyException`, which is [`UNDEFINED_KEY`]).
-const NAMES: [&str; 17] = [
+const NAMES: [&str; 16] = [
     "NSGenericException",
     "NSRangeException",
     "NSInvalidArgumentException",
@@ -46,7 +46,6 @@ const NAMES: [&str; 17] = [
     "NSCharacterConversionException",
     "NSFileHandleOperationException",
     "NSParseErrorException",
-    "NSInconsistentArchiveException",
 ];
 
 thread_local! {
@@ -62,6 +61,10 @@ pub fn register(registry: &mut Registry) {
         registry.data(name, leak(string::make(name)));
     }
     registry.data("NSUndefinedKeyException", leak(string::make(UNDEFINED_KEY)));
+    registry.data(
+        "NSInconsistentArchiveException",
+        leak(string::make("NSArchiverArchiveInconsistency")),
+    );
     let class = define_class("NSException", "NSObject", EXCEPTION_INSTANCE_SIZE);
     class_methods(
         class,

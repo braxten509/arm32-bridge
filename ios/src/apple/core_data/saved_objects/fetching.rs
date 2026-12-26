@@ -10,10 +10,11 @@
 //! Main parts, in order: `register`, `search`, the kinds of answers, grouping, and the methods.
 
 use std::cell::Cell as Flag;
+use std::collections::HashMap;
 
 use super::errors::{self, complain, failure, give};
-use super::objects::{linked, object_for, read};
-use super::shapes::{shape_of, Sort};
+use super::objects::{fill, key_of_either, linked, object_for, read};
+use super::shapes::shape_of;
 use super::state::{state, Key};
 use super::{batches, contexts, names, screening, sharing};
 use crate::apple::core_data::predicate::{matches, sorted_by};
@@ -162,9 +163,11 @@ pub(super) fn entity_of(request: Id, context: Id) -> Id {
     collections::dictionary_get(runtime::send(model, "entitiesByName", &[]), name)
 }
 
-/// The keys of an entity's objects as the context sees them: those saved, its parents' new ones, its own.
-fn candidates(context: Id, kin: &[usize], root: usize, new_ones: bool) -> Vec<Key> {
+/// The keys of an entity's objects as the context sees them: those saved, its parents' new ones, its own. Without
+/// `pending` the context's own changes don't count. `only_in` are the stores to look in; none are all.
+fn candidates(context: Id, kin: &[usize], root: usize, pending: bool, only_in: &[Id]) -> Vec<Key> {
     sharing::catch_up_for(context);
+    contexts::spread_deleting(context);
     let coordinator = contexts::coordinator_of(context);
     let state = state();
     let mut keys: Vec<Key> = Vec::new();
@@ -172,7 +175,10 @@ fn candidates(context: Id, kin: &[usize], root: usize, new_ones: bool) -> Vec<Ke
         .coordinators
         .get(&coordinator)
         .map_or(&[][..], |known| &known.stores);
-    for store in stores.iter().filter_map(|store| state.stores.get(store)) {
+    let wanted = stores
+        .iter()
+        .filter(|store| only_in.is_empty() || only_in.contains(store));
+    for store in wanted.filter_map(|store| state.stores.get(store)) {
         let rows = store.rows.range((root, i64::MIN)..=(root, i64::MAX));
         keys.extend(
             rows.filter(|(_, (_, row))| kin.contains(&row.shape))
@@ -188,12 +194,14 @@ fn candidates(context: Id, kin: &[usize], root: usize, new_ones: bool) -> Vec<Ke
     // From the topmost context down, each adds its new objects and takes away the deleted ones.
     let depth = chain.len();
     for (place, known) in chain.into_iter().rev().enumerate() {
-        let own = place + 1 == depth;
+        if place + 1 == depth && !pending {
+            break;
+        }
         let mut gone = std::collections::HashSet::new();
         for held in known.touched.iter().filter_map(|object| state.objects.get(object)) {
             if held.deleted {
                 gone.insert(held.key);
-            } else if held.inserted && kin.contains(&held.shape) && (new_ones || !own) {
+            } else if held.inserted && kin.contains(&held.shape) {
                 keys.push(held.key);
             }
         }
@@ -204,8 +212,23 @@ fn candidates(context: Id, kin: &[usize], root: usize, new_ones: bool) -> Vec<Ke
     keys
 }
 
-/// The objects a request finds, in order, before its limits.
-fn found(context: Id, request: Id) -> Result<Vec<Id>, Id> {
+/// Searches as long as it lives, also when the game's code stops the search with an exception.
+struct Search(bool);
+
+impl Search {
+    fn begin() -> Search {
+        Search(SEARCHING.with(|searching| searching.replace(true)))
+    }
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        SEARCHING.with(|searching| searching.set(self.0));
+    }
+}
+
+/// The keys of what a request finds, in no order and before its limits.
+fn matching(context: Id, request: Id) -> Result<Vec<Key>, Id> {
     let entity = entity_of(request, context);
     if entity == 0 {
         let name = runtime::send(request, "entityName", &[]);
@@ -224,26 +247,22 @@ fn found(context: Id, request: Id) -> Result<Vec<Id>, Id> {
     } else {
         &only_itself
     };
-    let keys = candidates(context, kin, shape.root, flag(request, "includesPendingChanges"));
+    let pending = flag(request, "includesPendingChanges");
+    let keys = candidates(context, kin, shape.root, pending, &list(request, "affectedStores"));
     let predicate = runtime::send(request, "predicate", &[]);
-    let sorting = runtime::send(request, "sortDescriptors", &[]);
-    let wanted = screening::passing(context, &model, predicate, keys);
-    let was = SEARCHING.with(|searching| searching.replace(true));
-    let mut objects = Vec::new();
-    for (key, sure) in wanted {
-        let object = object_for(context, key);
-        if object != 0 && (sure || matches(predicate, object)) {
-            objects.push(object);
+    let wanted = screening::passing(context, &model, predicate, keys, pending);
+    let _search = Search::begin();
+    let fits = |&(key, sure): &(Key, bool)| {
+        sure || {
+            let object = object_for(context, key);
+            object != 0 && matches(predicate, object)
         }
-    }
-    if sorting != 0 && objects.len() > 1 {
-        objects = sorted_by(objects, sorting);
-    }
-    SEARCHING.with(|searching| searching.set(was));
-    Ok(objects)
+    };
+    Ok(wanted.into_iter().filter(fits).map(|(key, _)| key).collect())
 }
 
-fn limited(mut objects: Vec<Id>, request: Id) -> Vec<Id> {
+/// The part of a list a request's limits leave.
+fn limited<Item>(mut objects: Vec<Item>, request: Id) -> Vec<Item> {
     let offset = whole(request, "fetchOffset").min(objects.len());
     objects.drain(..offset);
     let limit = whole(request, "fetchLimit");
@@ -253,9 +272,26 @@ fn limited(mut objects: Vec<Id>, request: Id) -> Vec<Id> {
     objects
 }
 
+/// The objects for these keys, in the order the request asks for.
+fn in_order(context: Id, request: Id, keys: Vec<Key>) -> Vec<Id> {
+    let objects = keys.into_iter().map(|key| object_for(context, key));
+    let objects: Vec<Id> = objects.filter(|&object| object != 0).collect();
+    let sorting = runtime::send(request, "sortDescriptors", &[]);
+    if sorting == 0 || objects.len() < 2 {
+        return objects;
+    }
+    let _search = Search::begin();
+    sorted_by(objects, sorting)
+}
+
 /// The managed objects a request finds.
 pub(super) fn search(context: Id, request: Id) -> Result<Vec<Id>, Id> {
-    let objects = limited(found(context, request)?, request);
+    let keys = matching(context, request)?;
+    let objects = if list(request, "sortDescriptors").is_empty() {
+        in_order(context, request, limited(keys, request))
+    } else {
+        limited(in_order(context, request, keys), request)
+    };
     if flag(request, "shouldRefreshRefetchedObjects") {
         for &object in &objects {
             contexts::refresh(object, true);
@@ -264,18 +300,24 @@ pub(super) fn search(context: Id, request: Id) -> Result<Vec<Id>, Id> {
     Ok(objects)
 }
 
+/// The keys of the objects a request finds, for work on many at once.
+pub(super) fn keys(context: Id, request: Id) -> Result<Vec<Key>, Id> {
+    if list(request, "sortDescriptors").is_empty() {
+        return Ok(limited(matching(context, request)?, request));
+    }
+    let objects = search(context, request)?;
+    Ok(objects.into_iter().map(key_of_either).collect())
+}
+
 fn answer(context: Id, request: Id) -> Result<Id, Id> {
     match whole(request, "resultType") {
         NAMES => {
-            let ids: Vec<Id> = search(context, request)?
-                .into_iter()
-                .map(|object| runtime::send(object, "objectID", &[]))
-                .collect();
+            let ids: Vec<Id> = keys(context, request)?.into_iter().map(names::name_of).collect();
             Ok(array(&ids))
         }
         DICTIONARIES => dictionaries(context, request),
         COUNT => {
-            let count = search(context, request)?.len();
+            let count = limited(matching(context, request)?, request).len();
             Ok(array(&[collections::number_int(count as i64)]))
         }
         OBJECTS => Ok(array(&search(context, request)?)),
@@ -344,7 +386,7 @@ fn value_for(property: Id, group: &[Id]) -> Id {
 }
 
 fn dictionaries(context: Id, request: Id) -> Result<Id, Id> {
-    let objects = found(context, request)?;
+    let keys = matching(context, request)?;
     let mut wanted = list(request, "propertiesToFetch");
     if wanted.is_empty() {
         let all = runtime::send(entity_of(request, context), "attributesByName", &[]);
@@ -363,45 +405,88 @@ fn dictionaries(context: Id, request: Id) -> Result<Id, Id> {
             }
         }
     };
-    let mut groups: Vec<(Vec<Id>, Vec<Id>)> = Vec::new();
+    // An order by what is only worked out for a group has to wait for the groups.
+    let sorting = list(request, "sortDescriptors");
+    let is_worked_out = |sort: &Id| {
+        let key = runtime::send(*sort, "key", &[]);
+        let property = wanted
+            .iter()
+            .find(|&&property| key != 0 && name_of(property) == string::get(key));
+        property.is_some_and(|&property| !string::is_string(property) && runtime::responds(property, "expression"))
+    };
+    let sorts_groups = sorting.iter().any(is_worked_out);
+    let objects = if sorts_groups {
+        keys.into_iter().map(|key| object_for(context, key)).collect()
+    } else {
+        in_order(context, request, keys)
+    };
+    let mut groups: Vec<Vec<Id>> = Vec::new();
     if !by.is_empty() {
+        let mut known = Alike::default();
         for object in objects {
             let values: Vec<Id> = by.iter().map(|&property| value_for(property, &[object])).collect();
-            let same = |other: &[Id]| {
-                let pairs = other.iter().zip(&values);
-                pairs
-                    .into_iter()
-                    .all(|(&one, &two)| one == two || (one != 0 && runtime::send(one, "isEqual:", &[two]) & 0xFF != 0))
-            };
-            match groups.iter_mut().find(|(known, _)| same(known)) {
-                Some((_, group)) => group.push(object),
-                None => groups.push((values, vec![object])),
+            match known.place_of(values) {
+                (place, true) => groups[place].push(object),
+                (_, false) => groups.push(vec![object]),
             }
         }
     } else if wanted.iter().any(|&property| over_all(property)) {
-        groups.push((Vec::new(), objects));
+        groups.push(objects);
     } else {
-        groups.extend(objects.into_iter().map(|object| (Vec::new(), vec![object])));
+        groups.extend(objects.into_iter().map(|object| vec![object]));
     }
     let having = runtime::send(request, "havingPredicate", &[]);
+    let is_distinct = flag(request, "returnsDistinctResults");
+    let mut known = Alike::default();
     let mut made: Vec<Id> = Vec::new();
-    for (_, group) in groups {
+    for group in groups {
+        let values: Vec<Id> = wanted.iter().map(|&property| value_for(property, &group)).collect();
         let pairs: Vec<(Id, Id)> = wanted
             .iter()
-            .map(|&property| (name_of(property), value_for(property, &group)))
-            .filter(|(_, value)| *value != 0)
-            .map(|(name, value)| (counted::autorelease(string::make(&name)), value))
+            .zip(&values)
+            .filter(|(_, value)| **value != 0)
+            .map(|(&property, &value)| (counted::autorelease(string::make(&name_of(property))), value))
             .collect();
-        let dictionary = counted::autorelease(collections::dictionary_from(&pairs));
-        let is_new = |known: &Id| runtime::send(*known, "isEqual:", &[dictionary]) & 0xFF == 0;
-        if flag(request, "returnsDistinctResults") && !made.iter().all(is_new) {
+        if is_distinct && known.place_of(values).1 {
             continue;
         }
+        let dictionary = counted::autorelease(collections::dictionary_from(&pairs));
         if having == 0 || matches(having, dictionary) {
             made.push(dictionary);
         }
     }
+    if sorts_groups {
+        made = sorted_by(made, runtime::send(request, "sortDescriptors", &[]));
+    }
     Ok(array(&limited(made, request)))
+}
+
+/// Lists of values that were seen before, found by their hashes.
+#[derive(Default)]
+struct Alike {
+    lists: Vec<Vec<Id>>,
+    by_hash: HashMap<usize, Vec<usize>>,
+}
+
+impl Alike {
+    /// The place of an equal list, and whether there was one before.
+    fn place_of(&mut self, values: Vec<Id>) -> (usize, bool) {
+        let hashes = values.iter().map(|&value| runtime::send(value, "hash", &[]));
+        let hash = hashes.fold(0usize, |all, hash| all.wrapping_mul(31).wrapping_add(hash));
+        let is_same = |one: Id, two: Id| one == two || (one != 0 && runtime::send(one, "isEqual:", &[two]) & 0xFF != 0);
+        let places = self.by_hash.entry(hash).or_default();
+        let lists = &self.lists;
+        let found = places.iter().copied().find(|&place| {
+            let mut pairs = lists[place].iter().zip(&values);
+            pairs.all(|(&one, &two)| is_same(one, two))
+        });
+        if let Some(place) = found {
+            return (place, true);
+        }
+        places.push(self.lists.len());
+        self.lists.push(values);
+        (self.lists.len() - 1, false)
+    }
 }
 
 // ----- Stored searches of an object -----
@@ -428,16 +513,23 @@ pub(super) fn stored_search(object: Id, context: Id, property: Id) -> Id {
 /// Reads what the named relationships of these objects lead to, so that it is there when asked for.
 fn prefetch(objects: &[Id], paths: &[Id]) {
     for path in paths.iter().map(|&path| string::get(path)) {
-        let first = path.split('.').next().unwrap_or(&path).to_string();
-        for &object in objects {
-            let place = state().objects.get(&object).and_then(|held| {
-                let place = held.shape().place(&first)?;
-                matches!(held.shape().fields[place].sort, Sort::Link(_)).then_some(place)
-            });
-            if let Some(place) = place {
-                read(object, place);
-                linked(object, place);
+        let mut current = objects.to_vec();
+        for name in path.split('.') {
+            let mut next = Vec::new();
+            for &object in &current {
+                let place = state().objects.get(&object).and_then(|held| {
+                    let place = held.shape().place(name)?;
+                    held.shape().fields[place].link().map(|link| (place, link.many))
+                });
+                match place.filter(|_| fill(object)) {
+                    Some((place, true)) => next.extend(linked(object, place)),
+                    Some((place, false)) => next.extend(Some(read(object, place)).filter(|&other| other != 0)),
+                    None => {}
+                }
             }
+            let mut seen = std::collections::HashSet::new();
+            next.retain(|&object| seen.insert(object) && fill(object));
+            current = next;
         }
     }
 }
@@ -496,6 +588,11 @@ pub(super) extern "C" fn execute(this: Id, _: Sel, request: Id, error: *mut Id) 
     match answer(this, request) {
         Ok(result) => {
             if whole(request, "resultType") == OBJECTS {
+                if !flag(request, "returnsObjectsAsFaults") {
+                    collections::array_items(result).into_iter().for_each(|object| {
+                        fill(object);
+                    });
+                }
                 let paths = list(request, "relationshipKeyPathsForPrefetching");
                 if !paths.is_empty() {
                     prefetch(&collections::array_items(result), &paths);
@@ -511,8 +608,8 @@ pub(super) extern "C" fn execute(this: Id, _: Sel, request: Id, error: *mut Id) 
 }
 
 pub(super) extern "C" fn count(this: Id, _: Sel, request: Id, error: *mut Id) -> usize {
-    match search(this, request) {
-        Ok(objects) => objects.len(),
+    match matching(this, request) {
+        Ok(keys) => limited(keys, request).len(),
         Err(problem) => {
             give(error, problem);
             // `NSNotFound`
@@ -543,13 +640,4 @@ extern "C" fn execute_any(this: Id, selector: Sel, request: Id, error: *mut Id) 
         return result;
     }
     batches::execute(this, request, error)
-}
-
-/// The keys of the objects a request finds, for work on many at once.
-pub(super) fn keys(context: Id, request: Id) -> Result<Vec<Key>, Id> {
-    let objects = search(context, request)?;
-    Ok(objects
-        .into_iter()
-        .map(|object| names::key_of(runtime::send(object, "objectID", &[])))
-        .collect())
 }

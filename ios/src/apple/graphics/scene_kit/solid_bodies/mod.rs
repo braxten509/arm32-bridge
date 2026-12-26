@@ -19,7 +19,7 @@ mod vectors;
 pub(crate) use links::{Link, LinkKind};
 pub(crate) use moving::Body;
 pub(crate) use pieces::Piece;
-pub(crate) use rays::{ray, sweep};
+pub(crate) use rays::{ray, sweep, Strike};
 pub(crate) use shapes::{Shape, Solid};
 pub(crate) use solver::{step, Memory, Pairing};
 pub(crate) use touches::touching;

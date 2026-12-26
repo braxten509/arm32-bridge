@@ -1,22 +1,24 @@
 //! Surfaces that show what is around them, as polished metal does.
 //!
-//! Used by `super::{chip, renderer, shading, surface_pictures}`. Uses `super::{material, math, skies,
+//! Used by `super::{chip, renderer, shading, surface_pictures}`. Uses `super::{contents, material, math, skies,
 //! texture}`, `crate::apple::graphics::drawing` and `crate::apple::shared::properties`.
 //!
-//! All forms of surroundings are turned into the one that covers a ball, so that the shaders need only one.
+//! All forms of surroundings are turned into the one that covers a ball. Only a square picture stays what it is: what
+//! a small polished ball in front of the camera shows.
 //!
-//! Main parts, in order: `Mirror` with `mirror_of`, what the processor sees in it (`seen_in`), and the picture
-//! around a ball made from six others.
+//! Main parts, in order: `Mirror` with `mirror_of`, `light_around`, what the processor sees in a mirror (`seen_in`),
+//! and the picture around a ball made from six others.
 
 use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::sync::{Arc, Mutex, Weak};
 
-use super::material::intensity_of;
-use super::math::{vector3_dot, vector3_scale, vector3_sub, ScnVector3};
-use super::skies::{middle_color, six_sides, SixSides};
-use super::texture::{SampledTexture, WRAP_REPEAT};
-use crate::apple::graphics::drawing::{Bitmap, Space, PREMULTIPLIED_LAST};
+use super::contents::picture_in;
+use super::material::{intensity_of, property_contents};
+use super::math::{vector3_add, vector3_cross, vector3_dot, vector3_scale, vector3_sub, ScnVector3};
+use super::skies::{six_sides, SixSides};
+use super::texture::{SampledTexture, WRAP_CLAMP, WRAP_REPEAT};
+use crate::apple::graphics::drawing::{self, Bitmap, Space, PREMULTIPLIED_LAST};
 use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::Id;
 
@@ -30,8 +32,10 @@ const PLAIN_SHARE: f32 = 0.04;
 /// What a surface shows of its surroundings.
 #[derive(Clone)]
 pub struct Mirror {
-    /// Covers a ball.
+    /// Covers a ball, or is what a small polished ball shows when `eye` is there.
     pub(super) texture: SampledTexture,
+    /// The camera's directions to its right and up, for a picture that turns with it.
+    pub(super) eye: Option<[ScnVector3; 2]>,
     pub(super) strength: f32,
     /// How much more is seen at the rim than in the middle; 0 for the same everywhere.
     pub(super) rim: f32,
@@ -44,25 +48,133 @@ impl Mirror {
     }
 }
 
-/// The surroundings a game gave `property`; `None` for a color or a flat picture. `material` tells how its
-/// rim shows them, or is 0.
+/// The surroundings a game gave `property` of `material`, which also tells how its rim shows them. For the scene's
+/// own surroundings `material` is 0; then a color or a flat picture is `None`, as on Apple's system.
 pub(super) fn mirror_of(property: Id, material: Id) -> Option<Mirror> {
     if property == 0 {
         return None;
     }
-    let picture = match six_sides(property)? {
-        SixSides::Round(picture) => picture,
-        SixSides::Apart(pictures) => rounded(&pictures),
+    let (picture, eye) = match six_sides(property) {
+        Some(SixSides::Round(picture)) => (picture, None),
+        Some(SixSides::Apart(pictures)) => (rounded(&pictures), None),
+        None if material == 0 => return None,
+        None => flat_mirror(property)?,
     };
     Some(Mirror {
+        eye,
         texture: SampledTexture {
-            wrap_horizontal: WRAP_REPEAT,
+            wrap_horizontal: if eye.is_some() { WRAP_CLAMP } else { WRAP_REPEAT },
             shrinks: true,
-            ..SampledTexture::new(picture)
+            ..SampledTexture::of_colors(picture)
         },
         strength: intensity_of(property),
         rim: property_get(material, "fresnelExponent").map_or(0.0, |bits| f64::from_bits(bits) as f32),
     })
+}
+
+/// A picture that is the same from every side, or one of a single color; `None` for black.
+fn flat_mirror(property: Id) -> Option<(Arc<Bitmap>, Option<[ScnVector3; 2]>)> {
+    let contents = property_contents(property);
+    if let Some(picture) = picture_in(contents) {
+        let right = ScnVector3 { x: 1.0, y: 0.0, z: 0.0 };
+        let up = ScnVector3 { x: 0.0, y: 1.0, z: 0.0 };
+        return Some((picture, Some([right, up])));
+    }
+    let [red, green, blue, _] = drawing::rgba_if_color(contents)?;
+    let color = [red, green, blue].map(|part| (part.clamp(0.0, 1.0) * 255.0).round() as u8);
+    (color != [0; 3]).then(|| (one_color(color), None))
+}
+
+fn one_color([red, green, blue]: [u8; 3]) -> Arc<Bitmap> {
+    /// Forgotten when there are more, as when a game changes the color all the time.
+    const MOST: usize = 64;
+    static KNOWN: Mutex<Option<HashMap<[u8; 3], Arc<Bitmap>>>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let known = known.get_or_insert_with(HashMap::new);
+    if known.len() > MOST {
+        known.clear();
+    }
+    let make = || {
+        Arc::new(Bitmap {
+            width: 1,
+            height: 1,
+            bits_per_pixel: 32,
+            bytes_per_row: 4,
+            info: PREMULTIPLIED_LAST,
+            space: Space::Rgb,
+            data: vec![red, green, blue, u8::MAX],
+        })
+    };
+    known.entry([red, green, blue]).or_insert_with(make).clone()
+}
+
+// ----- The light of the surroundings -----
+
+/// The light that reaches a surface from all around: in the middle, and how much more of red, green and blue comes
+/// to one that faces a direction.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LightAround {
+    pub(super) middle: [f32; 3],
+    pub(super) slopes: [ScnVector3; 3],
+}
+
+/// The light of a picture, by its address, while that picture lives.
+type KnownLights = HashMap<usize, (Weak<Bitmap>, LightAround)>;
+
+pub(super) fn light_around(mirror: &Mirror) -> LightAround {
+    static KNOWN: Mutex<Option<KnownLights>> = Mutex::new(None);
+    let picture = &mirror.texture.bitmap;
+    let address = Arc::as_ptr(picture) as usize;
+    let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let known = known.get_or_insert_with(HashMap::new);
+    let fresh = known.get(&address).filter(|(source, _)| source.strong_count() > 0);
+    let light = fresh.map(|(_, light)| *light).unwrap_or_else(|| {
+        let light = gathered_light(&mirror.texture);
+        known.retain(|_, (source, _)| source.strong_count() > 0);
+        known.insert(address, (Arc::downgrade(picture), light));
+        light
+    });
+    LightAround {
+        middle: light.middle.map(|part| part * mirror.strength),
+        slopes: light.slopes.map(|slope| vector3_scale(slope, mirror.strength)),
+    }
+}
+
+/// Adds up the light from everywhere, as far as it changes evenly from one side to the other.
+fn gathered_light(texture: &SampledTexture) -> LightAround {
+    const ROWS: usize = 16;
+    const COLUMNS: usize = 32;
+    let mut light = LightAround::default();
+    let mut whole = 0.0;
+    for row in 0..ROWS {
+        let down = (row as f32 + 0.5) / ROWS as f32;
+        let up = (0.5 - down) * PI;
+        for column in 0..COLUMNS {
+            let across = (column as f32 + 0.5) / COLUMNS as f32;
+            let around = across * 2.0 * PI;
+            let from = ScnVector3 {
+                x: around.cos() * up.cos(),
+                y: up.sin(),
+                z: around.sin() * up.cos(),
+            };
+            let share = up.cos();
+            whole += share;
+            let found = texture.sample(across, down);
+            for (part, color) in found.iter().take(3).enumerate() {
+                light.middle[part] += color * share;
+                light.slopes[part] = vector3_add(light.slopes[part], vector3_scale(from, 2.0 * color * share));
+            }
+        }
+    }
+    LightAround {
+        middle: light.middle.map(|part| part / whole),
+        slopes: light.slopes.map(|slope| vector3_scale(slope, 1.0 / whole)),
+    }
+}
+
+/// The light of surroundings on a surface that faces `normal`.
+pub(super) fn light_towards(middle: [f32; 3], slopes: &[ScnVector3; 3], normal: ScnVector3) -> [f32; 3] {
+    [0, 1, 2].map(|part| (middle[part] + vector3_dot(slopes[part], normal)).max(0.0))
 }
 
 // ----- For the processor's drawing -----
@@ -75,25 +187,40 @@ pub(super) struct Polish {
     pub(super) color: [f32; 3],
 }
 
+/// How much of the surroundings a surface mirrors when it is rough, measured on Apple's.
+pub(super) fn mirrored_share(roughness: f32) -> f32 {
+    1.0 / (1.0 + 4.9 * roughness.powi(4))
+}
+
 /// The light a mirror adds. `to_eye` and `normal` are one long.
 pub(super) fn seen_in(mirror: &Mirror, normal: ScnVector3, to_eye: ScnVector3, polish: &Polish) -> [f32; 3] {
     let facing = vector3_dot(normal, to_eye);
     let away = vector3_sub(vector3_scale(normal, 2.0 * facing), to_eye);
-    let across = away.z.atan2(away.x) / (2.0 * PI);
-    let down = 0.5 - away.y.clamp(-1.0, 1.0).asin() / PI;
-    let clear = mirror.texture.sample(across.rem_euclid(1.0), down);
+    let clear = if let Some([right, up]) = mirror.eye {
+        let back = vector3_cross(right, up);
+        let (x, y) = (vector3_dot(away, right), vector3_dot(away, up));
+        let z = vector3_dot(away, back) + 1.0;
+        let spread = 2.0 * (x * x + y * y + z * z).sqrt().max(f32::MIN_POSITIVE);
+        mirror.texture.sample(0.5 + x / spread, 0.5 - y / spread)
+    } else {
+        let across = away.z.atan2(away.x) / (2.0 * PI);
+        let down = 0.5 - away.y.clamp(-1.0, 1.0).asin() / PI;
+        mirror.texture.sample(across.rem_euclid(1.0), down)
+    };
     let rim = 1.0 - facing.clamp(0.0, 1.0);
     if !polish.is_metallic {
         let share = mirror.strength * if mirror.rim > 0.0 { rim.powf(mirror.rim) } else { 1.0 };
         return [0, 1, 2].map(|part| clear[part] * share);
     }
-    let blurred = middle_color(&mirror.texture.bitmap);
+    let blurred = light_around(mirror)
+        .middle
+        .map(|part| part / mirror.strength.max(f32::MIN_POSITIVE));
     let rise = rim.powi(5);
     [0, 1, 2].map(|part| {
         let straight_on = PLAIN_SHARE + (polish.color[part] - PLAIN_SHARE) * polish.metalness;
         let share = straight_on + ((1.0 - polish.roughness).max(straight_on) - straight_on) * rise;
         let light = clear[part] + (blurred[part] - clear[part]) * polish.roughness;
-        light * share * mirror.strength
+        light * share * mirrored_share(polish.roughness) * mirror.strength
     })
 }
 

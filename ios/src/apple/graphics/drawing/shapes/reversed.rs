@@ -10,7 +10,7 @@ use super::path_extras::path_from_outline;
 use super::paths::path_state;
 use crate::apple_objects::runtime::Id;
 
-/// A new path with every figure drawn backwards, last figure first.
+/// A new path with every figure drawn backwards, in the order they were.
 pub fn path_reversed(path: Id) -> Id {
     let source = path_state(path)
         .map(|state_lock| turned_around(&state_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())));
@@ -19,11 +19,10 @@ pub fn path_reversed(path: Id) -> Id {
 
 fn turned_around(outline: &Outline) -> Outline {
     let mut figures = outline.figures.clone();
-    figures.reverse();
     figures.iter_mut().for_each(|figure| figure.points.reverse());
     let starts_figure = |command: &PathCommand| matches!(command, PathCommand::MoveTo(_));
     let parts: Vec<&[PathCommand]> = outline.commands.chunk_by(|_, next| !starts_figure(next)).collect();
-    let commands = parts.into_iter().rev().flat_map(figure_backwards).collect();
+    let commands = parts.into_iter().flat_map(figure_backwards).collect();
     Outline { figures, commands }
 }
 
