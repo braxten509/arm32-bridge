@@ -157,6 +157,16 @@ impl Places {
                     length: [whole.length[0].clone(), Sum::default()],
                 }
             }
+            GuideKind::Keyboard => {
+                let bounds = guides::bounds_of(owner);
+                let overlap = guides::keyboard_overlap(owner, bounds);
+                let left = overlap.origin.x - bounds.origin.x;
+                let bottom = bounds.origin.y + bounds.size.height - overlap.origin.y - overlap.size.height;
+                let mut place = inside(self, [left, 0.0], [bounds.size.width - left - overlap.size.width, 0.0]);
+                place.start[1] = place.length[1].clone().plus(&Sum::number(bottom + overlap.size.height), -1.0);
+                place.length[1] = Sum::number(overlap.size.height);
+                place
+            }
             GuideKind::ScrollContent => Place {
                 start: [0.0; 2].map(Sum::number),
                 length: self.content_of(owner),

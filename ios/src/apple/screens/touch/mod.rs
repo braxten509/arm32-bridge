@@ -15,6 +15,7 @@ mod delivery;
 mod geometry;
 mod hit_test;
 mod objects;
+mod samples;
 mod test_taps;
 
 #[cfg(test)]
@@ -29,7 +30,9 @@ use crate::loader::symbols::Registry;
 #[cfg(test)]
 pub(crate) use delivery::{content_delay_passed, deliver_in, touch_seq};
 pub use delivery::{deliver, fingers_down};
-pub(crate) use delivery::{release, take_from_view};
+pub(crate) use delivery::{release, take_from_views};
+pub(crate) use samples::coalesced_touches;
+pub use samples::Sample;
 pub use geometry::window_to_points;
 #[cfg(test)]
 pub(crate) use geometry::{origin_in_window, screen_to_window_with};

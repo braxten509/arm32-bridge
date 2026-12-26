@@ -22,6 +22,7 @@ use super::state::{
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::Point;
 use crate::apple::services::extras;
+use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 
 const MAX_VIEW_ANCESTORS: usize = 256;
@@ -99,7 +100,9 @@ pub(super) fn turn_on_or_off(this: Id, selector: Sel, value: u8) {
 }
 
 fn decide_touch(view: Id, active_touch: Id, event: Id, finger: i32, phase: Phase, point: Point) -> Verdict {
-    let now = run_loop::media_time();
+    let now = property_get(active_touch, "timestamp")
+        .map(f64::from_bits)
+        .unwrap_or_else(run_loop::media_time);
     if phase == Phase::Began {
         let list: Vec<Id> = recognizers_for(view)
             .into_iter()
@@ -151,11 +154,18 @@ fn decide_touch(view: Id, active_touch: Id, event: Id, finger: i32, phase: Phase
             });
             (outcome.recognized, outcome.tell) = (false, false);
         }
-        if outcome.recognized {
-            took |= take_touch(recognizer, &[finger]);
-        }
+        let claims = if outcome.recognized {
+            let fingers = claimed_fingers(recognizer, finger);
+            take_touch(recognizer, &fingers).then_some(fingers)
+        } else {
+            None
+        };
         if outcome.tell {
             fire(recognizer);
+        }
+        if let Some(fingers) = claims {
+            took = true;
+            touch::take_from_views(fingers.into_iter().filter(|&other| other != finger), event);
         }
         if outcome.tap_gap {
             let stamp = with(recognizer, |record| record.last_tap).unwrap_or(0.0);
@@ -290,6 +300,16 @@ fn simultaneous(first: Id, second: Id) -> bool {
     })
 }
 
+/// The triggering finger may have lifted as the recognizer changed state.
+fn claimed_fingers(recognizer: Id, trigger: i32) -> Vec<i32> {
+    let mut fingers = with(recognizer, |record| record.fingers.keys().copied().collect::<Vec<_>>())
+        .unwrap_or_default();
+    if !fingers.contains(&trigger) {
+        fingers.push(trigger);
+    }
+    fingers
+}
+
 /// Fails competing recognizers on `fingers` and reports whether `recognizer` cancels view touches.
 fn take_touch(recognizer: Id, fingers: &[i32]) -> bool {
     let competing: Vec<Id> = {
@@ -380,9 +400,7 @@ fn resolve() {
                     continue;
                 };
                 if take_touch(waiter, &fingers) {
-                    for &finger in &fingers {
-                        touch::take_from_view(finger);
-                    }
+                    touch::take_from_views(fingers.iter().copied(), 0);
                 }
                 fire(waiter);
                 if fingers.is_empty() {
@@ -457,8 +475,9 @@ fn hold_check(recognizer: Id, finger: i32) {
     })
     .unwrap_or(false);
     if !waits {
-        if take_touch(recognizer, &[finger]) {
-            touch::take_from_view(finger);
+        let fingers = claimed_fingers(recognizer, finger);
+        if take_touch(recognizer, &fingers) {
+            touch::take_from_views(fingers, 0);
         }
         fire(recognizer);
     }

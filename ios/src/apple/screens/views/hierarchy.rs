@@ -48,9 +48,19 @@ pub(crate) fn window_of(view: Id) -> Id {
 
 /// Removes `view` from its superview list and releases the superview's retained reference.
 pub(crate) fn detach(view: Id) {
+    detach_from_window(view, 0);
+}
+
+fn detach_from_window(view: Id, new_window: Id) {
     let parent = view_state(view).superview;
     if parent != 0 {
-        resign_if_first_responder(view);
+        let old_window = window_of(parent);
+        if old_window != new_window {
+            resign_if_first_responder(view, old_window);
+        }
+        if view_state(view).superview != parent {
+            return;
+        }
         view_state_mut(parent).subviews.retain(|&child| child != view);
         view_state_mut(view).superview = 0;
         request_layout_for_change(parent);
@@ -197,7 +207,7 @@ pub(super) fn attach_with_geometry(parent: Id, view: Id, index: Option<usize>, g
     // The new superview holds it before the old one lets go.
     counted::retain(view);
     let tint = controls::chosen_tint(view);
-    detach(view);
+    detach_from_window(view, new_window);
     let list = &mut view_state_mut(parent).subviews;
     match index {
         Some(position) => list.insert(position.min(list.len()), view),

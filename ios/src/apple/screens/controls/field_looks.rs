@@ -18,7 +18,7 @@ use crate::apple::graphics::drawing::{
 };
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::screens::pickers::Piece;
-use crate::apple::screens::typing::{first_responder, PLACEHOLDER};
+use crate::apple::screens::typing::{is_editing, PLACEHOLDER};
 use crate::apple::screens::views::view_state;
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::property_get;
@@ -50,7 +50,7 @@ const LINE_BREAK_CLIPPING: isize = 2;
 
 /// Whether a part shows: `UITextFieldViewMode` is never, while editing, unless editing, or always.
 fn is_shown(field: Id, mode: &'static str) -> bool {
-    let is_editing = first_responder() == field;
+    let is_editing = is_editing(field);
     match property_get(field, mode).unwrap_or(0) {
         1 => is_editing,
         2 => !is_editing,
@@ -239,7 +239,7 @@ fn small_picture(name: &'static str, color: [f64; 4]) -> Id {
 
 /// The line after the last letter while the field is edited.
 fn caret(field: Id, words: Option<&(TextLook, Rect)>) -> Option<Piece> {
-    if first_responder() != field {
+    if !is_editing(field) {
         return None;
     }
     let is_empty = text_of(get_id(field, "text")).is_empty();
@@ -270,7 +270,7 @@ fn caret(field: Id, words: Option<&(TextLook, Rect)>) -> Option<Piece> {
 /// The words a field shows (its text, dots for a password, or the gray placeholder), and where.
 pub(crate) fn field_words(field: Id) -> Option<(TextLook, Rect)> {
     let text = text_of(get_id(field, "text"));
-    let mut place = if first_responder() == field {
+    let mut place = if is_editing(field) {
         "editingRectForBounds:"
     } else {
         "textRectForBounds:"

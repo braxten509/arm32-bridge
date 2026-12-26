@@ -24,6 +24,7 @@ import android.view.inputmethod.InputMethodManager
 class KeyboardInput(
     context: Context,
     private val typed: (String) -> Unit,
+    private val deleted: (Int, Int, Boolean) -> Unit,
 ) : View(context) {
     init {
         isFocusable = true
@@ -52,7 +53,15 @@ class KeyboardInput(
                 before: Int,
                 after: Int,
             ): Boolean {
-                if (before > 0) typed("\b".repeat(before))
+                deleted(before, after, false)
+                return true
+            }
+
+            override fun deleteSurroundingTextInCodePoints(
+                before: Int,
+                after: Int,
+            ): Boolean {
+                deleted(before, after, true)
                 return true
             }
 
@@ -93,14 +102,24 @@ class KeyboardInput(
         event: KeyEvent,
     ) = key(event) || super.onKeyDown(keyCode, event)
 
-    /** Calls [reached] with the keyboard's top edge, in pixels of [screen], each time it opens or changes size. */
+    /** Reports the top edge in pixels of [screen], or -1 when Android dismisses the keyboard. */
     fun follow(
         screen: View,
         reached: (Int) -> Unit,
     ) {
+        var lastTop = -1
         screen.setOnApplyWindowInsetsListener { view, insets ->
-            val covered = insets.getInsets(WindowInsets.Type.ime()).bottom
-            if (covered in 1 until view.height) reached(view.height - covered)
+            val keyboard = WindowInsets.Type.ime()
+            val covered = insets.getInsets(keyboard).bottom
+            val top = when {
+                !insets.isVisible(keyboard) -> -1
+                covered in 1..view.height -> view.height - covered
+                else -> lastTop
+            }
+            if (top != lastTop) {
+                lastTop = top
+                reached(top)
+            }
             view.onApplyWindowInsets(insets)
         }
     }

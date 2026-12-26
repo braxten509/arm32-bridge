@@ -19,7 +19,6 @@ use super::labels;
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::screens::touch;
-use crate::apple::screens::typing;
 use crate::apple::screens::views::{first_responder_for, next_responder, pass_touch};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
@@ -386,12 +385,6 @@ fn send_action(sender: Id, action: Sel, target: Id, event: Id) {
         }
         if first != 0 {
             receiver = find_action_receiver(first, &name);
-        }
-        if receiver == 0 {
-            let typing_first = typing::first_responder();
-            if typing_first != 0 && typing_first != first {
-                receiver = find_action_receiver(typing_first, &name);
-            }
         }
         if receiver == 0 {
             receiver = find_action_receiver(sender, &name);

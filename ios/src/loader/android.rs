@@ -404,26 +404,43 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeResize(
     WINDOW_HEIGHT.store(height.max(1) as u32, Ordering::Relaxed);
 }
 
-/// Delivers one finger touch event (phase 0 began, 1 moved, 3 ended, 4 cancelled) in window pixels.
+/// Receives one pointer change and any historical samples supplied by Android.
 #[no_mangle]
-pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeTouch(
-    _environment: *mut JNIEnv,
+pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeTouch(
+    environment: *mut JNIEnv,
     _activity: jobject,
     finger: jint,
     phase: jint,
     x: jfloat,
     y: jfloat,
+    time: jlong,
+    history: jdoubleArray,
 ) {
-    use crate::apple::screens::touch::Phase;
+    use crate::apple::screens::touch::{self, Phase, Sample};
     let phase = match phase {
         0 => Phase::Began,
         1 => Phase::Moved,
         3 => Phase::Ended,
         _ => Phase::Cancelled,
     };
-    let window_width = WINDOW_WIDTH.load(Ordering::Relaxed) as f32;
-    let window_height = WINDOW_HEIGHT.load(Ordering::Relaxed) as f32;
-    crate::apple::screens::touch::deliver(finger, phase, x, y, window_width, window_height);
+    let width = WINDOW_WIDTH.load(Ordering::Relaxed) as i32;
+    let height = WINDOW_HEIGHT.load(Ordering::Relaxed) as i32;
+    let sample = |x, y, milliseconds| Sample {
+        point: touch::window_to_points(x, y, width, height),
+        stamp: milliseconds / 1000.0,
+    };
+    let history = if history.is_null() {
+        Vec::new()
+    } else {
+        let functions = &**environment;
+        let Some(array_length) = functions.GetArrayLength else { return };
+        let Some(copy) = functions.GetDoubleArrayRegion else { return };
+        let length = array_length(environment, history);
+        let mut values = vec![0.0; length.max(0) as usize];
+        copy(environment, history, 0, length, values.as_mut_ptr());
+        values.chunks_exact(3).map(|value| sample(value[0], value[1], value[2])).collect()
+    };
+    touch::deliver(finger, phase, sample(f64::from(x), f64::from(y), time as f64), history);
 }
 
 /// Notifies the iOS video layer that playback for `token` ended or failed.

@@ -376,11 +376,11 @@ extern "C" fn controller_init(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn controller_view(this: Id, _selector: Sel) -> Id {
-    if let Some(view) = property_get(this, "view") {
+    if let Some(view) = property_get(this, "view").filter(|&view| view != 0) {
         return view as Id;
     }
     runtime::send(this, "loadView", &[]);
-    if property_get(this, "view").is_none() {
+    if !controller_is_view_loaded(this, 0) {
         load_default_view(this);
     }
     runtime::send(this, "viewDidLoad", &[]);
@@ -405,7 +405,7 @@ extern "C" fn controller_dealloc(this: Id, _selector: Sel) {
 }
 
 extern "C" fn controller_is_view_loaded(this: Id, _selector: Sel) -> bool {
-    property_get(this, "view").is_some()
+    property_get(this, "view").unwrap_or(0) != 0
 }
 
 extern "C" fn controller_orientation(_this: Id, _selector: Sel) -> isize {

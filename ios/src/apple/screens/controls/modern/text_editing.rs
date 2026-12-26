@@ -12,23 +12,15 @@ use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
-/// The key that deletes, as `typing::type_text` knows it.
-const DELETE: &str = "\u{8}";
-
 pub(super) fn register() {
+    typing::register_text_editing();
     for class in ["UITextField", "UITextView"] {
         methods(
             runtime::class_named(class),
             &[
-                ("insertText:", insert_text as usize),
-                ("deleteBackward", delete_backward as usize),
                 ("hasText", has_text as usize),
-                ("selectAll:", select_all as usize),
                 ("select:", nothing_for_sender as usize),
                 ("markedTextRange", nothing as usize),
-                ("textInRange:", text_in_range as usize),
-                ("replaceRange:withText:", replace_range as usize),
-                ("offsetFromPosition:toPosition:", offset as usize),
             ],
         );
     }
@@ -59,66 +51,8 @@ extern "C" fn nothing(_: Id, _: Sel) -> Id {
 
 extern "C" fn nothing_for_sender(_: Id, _: Sel, _sender: Id) {}
 
-extern "C" fn select_all(this: Id, _: Sel, _sender: Id) {
-    typing::select_all(this);
-}
-
-fn text_of(this: Id) -> String {
-    match runtime::send(this, "text", &[]) {
-        0 => String::new(),
-        text => string::get(text),
-    }
-}
-
-fn put_text(this: Id, text: &str) {
-    let made = string::make(text);
-    runtime::send(this, "setText:", &[made]);
-    counted::release(made);
-}
-
-/// Goes through the delegate while the player is typing there, as a key press does.
-extern "C" fn insert_text(this: Id, _: Sel, text: Id) {
-    if text == 0 {
-        return;
-    }
-    let text = string::get(text);
-    if typing::first_responder() == this {
-        typing::type_text(&text);
-    } else {
-        put_text(this, &(text_of(this) + &text));
-    }
-}
-
-extern "C" fn delete_backward(this: Id, _: Sel) {
-    if typing::first_responder() == this {
-        return typing::type_text(DELETE);
-    }
-    let mut text = text_of(this);
-    if text.pop().is_some() {
-        put_text(this, &text);
-    }
-}
-
 extern "C" fn has_text(this: Id, _: Sel) -> bool {
-    !text_of(this).is_empty()
-}
-
-/// There are no places inside a text here yet, so a range always means all of it.
-extern "C" fn text_in_range(this: Id, _: Sel, range: Id) -> Id {
-    match range {
-        0 => 0,
-        _ => runtime::send(this, "text", &[]),
-    }
-}
-
-extern "C" fn replace_range(this: Id, _: Sel, range: Id, text: Id) {
-    if range != 0 {
-        runtime::send(this, "setText:", &[text]);
-    }
-}
-
-extern "C" fn offset(_: Id, _: Sel, _from: Id, _to: Id) -> isize {
-    0
+    !string::get(runtime::send(this, "text", &[])).is_empty()
 }
 
 // ----- The usual look of a text field -----

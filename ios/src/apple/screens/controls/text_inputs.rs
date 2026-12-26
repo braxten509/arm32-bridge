@@ -16,6 +16,7 @@ use super::helpers::{get_id, super_init_frame, view_class, Insets};
 use super::labels;
 use crate::apple::core_data::{attributed, string};
 use crate::apple::graphics::geometry::Rect;
+use crate::apple::screens::typing;
 use crate::apple::screens::views::{built_for_ios6, view_state};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
@@ -149,13 +150,8 @@ fn install_keyboard_text(class: Class) {
             ("inputView", text_input_view as usize),
             ("setInputView:", text_set_input_view as usize),
             // Editing (becomeFirstResponder and the rest) lives in screens::typing.
+            ("setText:", text_set_plain as usize),
             ("reloadInputViews", stubs::return_nothing as usize),
-            ("selectedTextRange", stubs::return_nil as usize),
-            ("setSelectedTextRange:", stubs::ignore_object as usize),
-            ("beginningOfDocument", stubs::return_nil as usize),
-            ("endOfDocument", stubs::return_nil as usize),
-            ("textRangeFromPosition:toPosition:", nil_with_two_objects as usize),
-            ("positionFromPosition:offset:", stubs::return_nil as usize),
         ],
     );
 }
@@ -354,16 +350,25 @@ extern "C" fn text_field_font(this: Id, _: Sel) -> Id {
     }
 }
 
+extern "C" fn text_set_plain(this: Id, selector: Sel, value: Id) {
+    labels::text_set(this, selector, value);
+    let end = string::get(value).encode_utf16().count();
+    typing::store_selection(this, end..end);
+}
+
 extern "C" fn text_selected_range(this: Id, _: Sel) -> Range {
+    let units: Vec<u16> = string::get(get_id(this, "text")).encode_utf16().collect();
+    let selected = typing::selection(this, &units);
     Range {
-        location: property_get(this, "selectedRange").unwrap_or(0) as usize,
-        length: property_get(this, "selectedRange.length").unwrap_or(0) as usize,
+        location: selected.start,
+        length: selected.len(),
     }
 }
 
 extern "C" fn text_set_selected_range(this: Id, _: Sel, range: Range) {
-    property_set(this, "selectedRange", range.location as u64);
-    property_set(this, "selectedRange.length", range.length as u64);
+    let end = string::get(get_id(this, "text")).encode_utf16().count();
+    let start = range.location.min(end);
+    typing::store_selection(this, start..start.saturating_add(range.length).min(end));
 }
 
 extern "C" fn text_scroll_range(_this: Id, _: Sel, _range: Range) {}
@@ -379,10 +384,6 @@ extern "C" fn text_view_init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
 extern "C" fn text_field_init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
     super_init_frame(this, "UIView", frame);
     this
-}
-
-extern "C" fn nil_with_two_objects(_this: Id, _: Sel, _first: Id, _second: Id) -> Id {
-    0
 }
 
 extern "C" fn ignore_insets(_this: Id, _: Sel, _insets: Insets) {}
