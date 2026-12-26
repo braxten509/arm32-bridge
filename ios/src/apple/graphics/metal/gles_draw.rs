@@ -106,6 +106,7 @@ pub(super) fn execute_render_pass(state: &mut GlesState, pass: &RenderPassSpec, 
         apply_render_action(state, &mut bindings, action);
     }
 
+    state.draw_abilities.use_clip_planes(0);
     resolve_attachments(state, pass);
     unsafe {
         opengl::glBindVertexArray(0);
@@ -180,6 +181,7 @@ fn apply_render_action(state: &mut GlesState, bindings: &mut PassBindings, actio
             if let Some(pipeline) = state.render_pipelines.get(handle) {
                 unsafe { opengl::glUseProgram(pipeline.program) };
                 apply_blend_states(&state.draw_abilities, &pipeline.color_attachments);
+                state.draw_abilities.use_clip_planes(pipeline.clip_planes);
                 unsafe {
                     if pipeline.alpha_to_coverage {
                         opengl::glEnable(opengl::SAMPLE_ALPHA_TO_COVERAGE);

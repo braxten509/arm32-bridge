@@ -13,6 +13,8 @@ pub(crate) enum TokenKind {
     Ident(String),
     IntLiteral(String),
     FloatLiteral(String),
+    /// A text in quotes, which only messages for people hold.
+    Text,
     LParen,
     RParen,
     LBrace,
@@ -62,6 +64,35 @@ pub(crate) enum TokenKind {
     Eof,
 }
 
+impl TokenKind {
+    /// How the token is written, for the kinds that lengths, indices and template arguments hold.
+    pub(crate) fn text(&self) -> &str {
+        match self {
+            Self::Ident(text) | Self::IntLiteral(text) | Self::FloatLiteral(text) => text,
+            Self::LParen => "(",
+            Self::RParen => ")",
+            Self::LBracket => "[",
+            Self::RBracket => "]",
+            Self::Less => "<",
+            Self::Greater => ">",
+            Self::ShiftLeft => "<<",
+            Self::ShiftRight => ">>",
+            Self::Comma => ",",
+            Self::ColonColon => "::",
+            Self::Plus => "+",
+            Self::Minus => "-",
+            Self::Star => "*",
+            Self::Slash => "/",
+            Self::Percent => "%",
+            Self::Question => "?",
+            Self::Colon => ":",
+            Self::Amp => "&",
+            Self::Pipe => "|",
+            _ => " ",
+        }
+    }
+}
+
 /// One token with its 1-based source line number for diagnostics.
 #[derive(Clone, Debug)]
 pub(crate) struct Token {
@@ -105,6 +136,19 @@ pub(crate) fn tokenize(source: &str) -> Result<Vec<Token>, String> {
             let (kind, next_index) = read_number(source, index);
             tokens.push(Token { kind, line });
             index = next_index;
+            continue;
+        }
+        if current == b'"' {
+            index += 1;
+            while index < bytes.len() && bytes[index] != b'"' {
+                // A backslash takes the next character along.
+                index += if bytes[index] == b'\\' { 2 } else { 1 };
+            }
+            index += 1;
+            tokens.push(Token {
+                kind: TokenKind::Text,
+                line,
+            });
             continue;
         }
         if let Some((kind, advance)) = read_operator(bytes, index) {

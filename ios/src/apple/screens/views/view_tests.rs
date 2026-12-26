@@ -10,6 +10,7 @@
 //! Main parts, in order: helper constructor, coordinate-conversion and hierarchy tests,
 //! frame/autoresizing/sizing tests, and responder/hit-testing tests.
 
+use crate::apple::screens::views::count_as_shown;
 use std::sync::{Mutex, Once};
 
 use super::hierarchy::{
@@ -210,6 +211,7 @@ fn views_hear_their_moves_in_uikits_order() {
         |class: Class| view_init_with_frame(runtime::send(class, "alloc", &[]), 0, Rect::new(0.0, 0.0, 10.0, 10.0));
     let take = || std::mem::take(&mut *EVENTS.lock().unwrap());
     let window = new_view(runtime::class_named("UIWindow"));
+    count_as_shown(window);
     let parent = new_view(class);
     runtime::send(window, "addSubview:", &[parent]);
     let (view, inner) = (new_view(class), new_view(class));
@@ -373,6 +375,7 @@ fn responder_chain_links_views_controllers_and_superviews() {
     let view = runtime::send(controller, "view", &[]);
     let child = new_view(runtime::class_named("UIView"), Rect::new(10.0, 10.0, 50.0, 50.0));
     let window = new_view(runtime::class_named("UIWindow"), Rect::new(0.0, 0.0, 568.0, 320.0));
+    count_as_shown(window);
     runtime::send(window, "addSubview:", &[view]);
     runtime::send(view, "addSubview:", &[child]);
     assert_eq!(
@@ -469,6 +472,7 @@ fn hit_testing_asks_each_views_own_point_inside() {
     let class = define_class("UIKitTestPassThroughView", "UIView", 16);
     methods(class, &[("pointInside:withEvent:", never_inside as usize)]);
     let window = new_test_view("UIWindow", Rect::new(0.0, 0.0, 568.0, 320.0));
+    count_as_shown(window);
     let below = new_test_view("UIView", Rect::new(0.0, 0.0, 568.0, 320.0));
     let cover = view_init_with_frame(runtime::send(class, "alloc", &[]), 0, Rect::new(0.0, 0.0, 568.0, 320.0));
     attach(window, below, None);

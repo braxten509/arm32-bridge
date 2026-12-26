@@ -24,7 +24,7 @@ use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{apply, invert, Point, IDENTITY};
 use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -129,10 +129,14 @@ pub(super) fn register() {
             ("velocity", spread_velocity as usize),
         ],
     );
-    let _screen_edge = define_class(
+    let screen_edge = define_class(
         "UIScreenEdgePanGestureRecognizer",
         "UIPanGestureRecognizer",
         RECOGNIZER_INSTANCE_SIZE,
+    );
+    methods(
+        screen_edge,
+        &[("edges", edges as usize), ("setEdges:", set_edges as usize)],
     );
     register_properties(base, tap, pan, swipe, press);
 
@@ -147,6 +151,8 @@ pub(super) fn register() {
         ],
     );
 }
+
+define_property!(edges, set_edges, "edges", isize, 0);
 
 /// Removes the 10-point pan startup hysteresis along each axis so drags begin smoothly.
 pub(super) fn remove_hysteresis(recognizer: Id) {

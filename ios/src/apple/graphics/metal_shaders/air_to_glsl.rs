@@ -22,7 +22,7 @@ use super::air_samplers::TextureUse;
 use super::air_values::{Buffer, Emitter, Operand, Pointer};
 use super::bitcode_model::{AirFunction, AirModule, AirType};
 use super::glsl_memory::{Offset, Words};
-use super::glsl_shapes::{header, stage_prefix, Scalar, Shape};
+use super::glsl_shapes::{header, stage_prefix, with_extensions, Scalar, Shape};
 use super::{
     ArgumentLayout, ConstantValues, ResourceBinding, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction,
     VertexAttribute, FIRST_INSTANCE, FIRST_VERTEX, GRID_GUARD_LINE, SHARED_WORDS, STORAGE_START,
@@ -38,7 +38,6 @@ struct Interface {
     declarations: String,
     vertex_attributes: Vec<VertexAttribute>,
     bindings: Vec<ResourceBinding>,
-    reads_last_color: bool,
     /// The fragment inputs that are not blended.
     flat_inputs: Vec<String>,
 }
@@ -79,11 +78,7 @@ pub(crate) fn translate_air_entry(
     let blocks = declare_buffers(&emitter.buffers, stage, &mut collected.bindings)?;
     let glsl_source = format!(
         "{}{}{}{blocks}{}\n{set_up}void main() {{\n{main}}}\n",
-        if collected.reads_last_color {
-            with_last_color(&header(stage))
-        } else {
-            header(stage)
-        },
+        header(stage),
         emitter.struct_declarations(),
         emitter.globals,
         collected.declarations,
@@ -91,7 +86,7 @@ pub(crate) fn translate_air_entry(
     Ok(TranslatedFunction {
         name: entry_name.to_string(),
         stage,
-        glsl_source,
+        glsl_source: with_extensions(glsl_source),
         vertex_attributes: collected.vertex_attributes,
         bindings: collected.bindings,
         held: emitter.held,
@@ -147,11 +142,6 @@ fn constant_set_up<'a>(emitter: &mut Emitter<'a>) -> Result<String, String> {
     Ok(format!("{parts}void set_up_constants() {{\n{calls}}}\n"))
 }
 
-/// Starts the shader with the extension that lets it read the color already in the picture.
-fn with_last_color(header: &str) -> String {
-    header.replacen('\n', "\n#extension GL_EXT_shader_framebuffer_fetch : require\n", 1)
-}
-
 /// Declares one uniform for every way a texture is looked at.
 fn declare_textures(uses: &[TextureUse], collected: &mut Interface) {
     for (position, item) in uses.iter().enumerate() {
@@ -204,7 +194,10 @@ fn bind_arguments(
                 let value = if *unsigned_vector {
                     let swizzle = ["x", "xy", "xyz"][(shape.lanes().clamp(1, 3) - 1) as usize];
                     format!("{}({glsl}.{swizzle})", shape.glsl())
-                } else if shape.base() == Some(Scalar::Int) {
+                } else if shape
+                    .base()
+                    .is_some_and(|base| !base.is_float() && base != Scalar::Bool)
+                {
                     format!("{}({glsl})", shape.glsl())
                 } else {
                     (*glsl).to_string()
@@ -246,7 +239,6 @@ fn bind_arguments(
                 Operand::Value(converted(&emitter.shape(type_index)?, &read))
             }
             ParameterSemantic::LastColor { location, shape } => {
-                collected.reads_last_color = true;
                 emitter.read_colors.push(*location);
                 let name = format!("frag_color_{location}");
                 let whole = Shape::of(shape.base().unwrap_or(Scalar::Float), 4);
@@ -343,7 +335,14 @@ fn declare_outputs(declarations: &mut String, interface: &AirEntryInterface) -> 
     let mut writes_depth = false;
     for output in &interface.outputs {
         match &output.role {
-            OutputRole::Position | OutputRole::PointSize => {}
+            OutputRole::Position | OutputRole::PointSize | OutputRole::SampleMask => {}
+            OutputRole::ClipDistance => {
+                let count = match &output.shape {
+                    Shape::Array(_, count) => *count,
+                    _ => 1,
+                };
+                let _ = writeln!(declarations, "out highp float gl_ClipDistance[{count}];");
+            }
             OutputRole::Depth => writes_depth = true,
             // A color that is also read is declared once, with the arguments.
             OutputRole::Color(location) if declarations.contains(&format!(" frag_color_{location};")) => {}

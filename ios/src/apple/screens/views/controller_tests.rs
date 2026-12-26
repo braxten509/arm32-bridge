@@ -438,7 +438,14 @@ fn hidden_window_root_view_waits_for_make_key_and_visible() {
         0,
         "another window isn't key"
     );
+    let hidden = |window| runtime::send(window, "isHidden", &[]) & 0xFF;
+    assert_eq!((hidden(window), hidden(other)), (0, 1), "a new window is hidden");
+    // Qt asks for that, and shows its window this way.
+    runtime::send(other, "setHidden:", &[0]);
+    assert_eq!(hidden(other), 0);
+    assert!(WINDOWS.lock().unwrap().contains(&other), "shown without being made key");
+    assert_eq!(key_window(), window);
     runtime::send(window, "setHidden:", &[1]);
-    WINDOWS.lock().unwrap().retain(|&item| item != window);
+    WINDOWS.lock().unwrap().retain(|&item| item != window && item != other);
     *KEY_WINDOW.lock().unwrap() = previous_key;
 }

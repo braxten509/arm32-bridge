@@ -23,7 +23,7 @@ pub(crate) fn alloca(emitter: &mut Emitter<'_>, id: usize, element_type: usize, 
     let count = emitter.constant_integer(count).unwrap_or(0);
     let shape = match u32::try_from(count) {
         Ok(1) => element,
-        Ok(count @ 2..=4096) if !matches!(element, Shape::Array(..)) => Shape::Array(Box::new(element), count),
+        Ok(count @ 2..=4096) => Shape::Array(Box::new(element), count),
         _ => return Err("local array of unknown or unusable size".to_string()),
     };
     let path = format!("a{id}");

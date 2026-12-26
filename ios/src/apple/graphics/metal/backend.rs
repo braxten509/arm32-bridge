@@ -38,6 +38,8 @@ pub(crate) struct TextureSpec {
     pub array_length: usize,
     pub storage_mode: usize,
     pub usage: usize,
+    /// Where a shader gets each channel from.
+    pub channels: Channels,
 }
 
 impl Default for TextureSpec {
@@ -53,8 +55,22 @@ impl Default for TextureSpec {
             array_length: 1,
             storage_mode: STORAGE_MODE_SHARED,
             usage: TEXTURE_USAGE_SHADER_READ,
+            channels: OWN_CHANNELS,
         }
     }
+}
+
+/// `MTLTextureSwizzleChannels`: red, green, blue and alpha, each as an `MTLTextureSwizzle`.
+pub(crate) type Channels = [u8; 4];
+/// Each channel is the texture's own.
+pub(crate) const OWN_CHANNELS: Channels = [2, 3, 4, 5];
+
+/// What a shader sees when it asks `outer` of a texture that already changes its channels as `inner` says.
+pub(super) fn channels_within(outer: Channels, inner: Channels) -> Channels {
+    outer.map(|channel| match channel.checked_sub(OWN_CHANNELS[0]) {
+        Some(place) => inner.get(usize::from(place)).copied().unwrap_or(channel),
+        None => channel,
+    })
 }
 
 /// Specification for allocating a backend GPU sampler object.

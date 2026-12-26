@@ -12,7 +12,8 @@ use std::rc::Rc;
 
 use super::glsl_memory::{Offset, Words};
 use super::glsl_shapes::{identifier, Scalar, Shape, StructShape, TextureShape};
-use super::msl_types::{MslProgram, MslType};
+use super::msl_templates::{type_from_text, Bound, Bounds};
+use super::msl_types::{MslProgram, MslStruct, MslType};
 use super::{SamplerChoice, ShaderStage};
 
 /// Deepest chain of aliases and nested structs that is followed.
@@ -106,6 +107,14 @@ pub(crate) enum HandedKey {
     Texture(String),
 }
 
+/// A function that is translated already.
+#[derive(Clone)]
+pub(crate) struct EmittedHelper {
+    pub(crate) name: String,
+    /// The places of the textures it compares depths with.
+    pub(crate) compared: Vec<usize>,
+}
+
 /// State shared by everything that translates one entry point.
 pub(crate) struct Translator<'p> {
     pub(crate) program: &'p MslProgram,
@@ -118,9 +127,15 @@ pub(crate) struct Translator<'p> {
     /// Translated helper functions, each after the ones it calls.
     pub(crate) helpers: String,
     /// The GLSL name of each translated function, by its number and the parts of buffers it was handed.
-    pub(crate) emitted_helpers: HashMap<(usize, Vec<HandedKey>), String>,
+    pub(crate) emitted_helpers: HashMap<(usize, String, Vec<HandedKey>), EmittedHelper>,
+    /// What the open parts of the template being translated stand for.
+    pub(crate) bounds: Bounds,
+    /// Memory that the threads of a group share, declared inside a function.
+    pub(crate) shared: String,
     /// The shader's own texture behind each texture the function being translated is given.
     pub(crate) texture_sources: HashMap<String, String>,
+    /// The textures the function being translated is given and compares depths with.
+    pub(crate) compared_parameters: HashSet<String>,
     pub(crate) helpers_in_progress: HashSet<usize>,
     /// Statements an expression needs before the line that uses it.
     pub(crate) pending: Vec<String>,
@@ -138,7 +153,10 @@ impl<'p> Translator<'p> {
             structs: Vec::new(),
             helpers: String::new(),
             emitted_helpers: HashMap::new(),
+            bounds: Bounds::new(),
+            shared: String::new(),
             texture_sources: HashMap::new(),
+            compared_parameters: HashSet::new(),
             helpers_in_progress: HashSet::new(),
             pending: Vec::new(),
             temporaries: 0,
@@ -163,25 +181,87 @@ impl<'p> Translator<'p> {
 
     /// The shape of a declared type.
     pub(crate) fn resolve(&mut self, declared: &MslType) -> Result<Shape, String> {
-        let shape = self.resolve_within(declared, 0)?;
-        let Some(length) = &declared.array_length else {
-            return Ok(shape);
-        };
-        let length = self.array_length(length)?;
-        array_of(shape, length)
+        self.resolve_within(declared, 0)
     }
 
-    pub(crate) fn array_length(&self, text: &str) -> Result<u32, String> {
+    /// The shape of what a pointer to `declared` points at; memory of no kind is seen as words.
+    pub(crate) fn pointed_at(&mut self, declared: &MslType) -> Result<Shape, String> {
+        match self.unaliased(declared).name.as_str() {
+            "void" => Ok(Shape::Scalar(Scalar::Uint)),
+            _ => self.resolve(declared),
+        }
+    }
+
+    /// Works with what the open parts of a template stand for, and then forgets it.
+    pub(crate) fn with_bounds<T>(&mut self, bounds: Bounds, work: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = std::mem::replace(&mut self.bounds, bounds);
+        let result = work(self);
+        self.bounds = outer;
+        result
+    }
+
+    /// Template arguments with what the open parts stand for filled in.
+    pub(crate) fn filled_arguments(&self, arguments: &[String]) -> Vec<String> {
+        let filled = |text: &String| match self.bounds.get(text) {
+            Some(Bound::Type(shape)) => shape.glsl(),
+            Some(Bound::Number(number)) => number.to_string(),
+            None => text.clone(),
+        };
+        arguments.iter().map(filled).collect()
+    }
+
+    /// Wraps a shape into arrays of these lengths, the outermost first.
+    pub(crate) fn arrays_of(&mut self, mut shape: Shape, dimensions: &[String]) -> Result<Shape, String> {
+        for length in dimensions.iter().rev() {
+            let length = self.array_length(length)?;
+            shape = array_of(shape, length)?;
+        }
+        Ok(shape)
+    }
+
+    pub(crate) fn array_length(&mut self, text: &str) -> Result<u32, String> {
+        let worked_out = self.whole_length(text);
         let named = || match self.lookup(text) {
             Some(Term::Value { text, .. }) => text.trim_end_matches('u').parse::<u32>().ok(),
-            _ => None,
+            _ => match self.bounds.get(text) {
+                Some(Bound::Number(number)) => Some(*number),
+                _ => None,
+            },
         };
         text.trim_end_matches('u')
             .parse::<u32>()
             .ok()
             .or_else(named)
+            .or(worked_out)
             .filter(|length| (1..=4096).contains(length))
             .ok_or_else(|| format!("array length '{text}' is not a usable constant"))
+    }
+
+    /// A length written as `a - sizeof(Kind)` or another plain sum.
+    fn whole_length(&mut self, text: &str) -> Option<u32> {
+        if let Some(kind) = text.strip_prefix("sizeof(").and_then(|rest| rest.strip_suffix(')')) {
+            let shape = self.resolve(&type_from_text(kind)).ok()?;
+            return u32::try_from(shape.size()).ok();
+        }
+        for operators in ["+-", "*/"] {
+            let mut depth = 0i32;
+            let place = text.char_indices().rev().find(|(_, letter)| {
+                depth += i32::from(*letter == ')') - i32::from(*letter == '(');
+                depth == 0 && operators.contains(*letter)
+            });
+            let Some((place, operator)) = place else {
+                continue;
+            };
+            let left = self.array_length(text[..place].trim()).ok()?;
+            let right = self.array_length(text[place + 1..].trim()).ok()?;
+            return match operator {
+                '-' => left.checked_sub(right),
+                '+' => left.checked_add(right),
+                '*' => left.checked_mul(right),
+                _ => left.checked_div(right),
+            };
+        }
+        None
     }
 
     /// Follows aliases to the underlying type.
@@ -203,44 +283,120 @@ impl<'p> Translator<'p> {
         if depth > MAX_TYPE_DEPTH {
             return Err(format!("type '{}' nests too deeply", declared.name));
         }
+        let shape = self.resolve_single(declared, depth)?;
+        self.arrays_of(shape, &declared.dimensions)
+    }
+
+    /// The same without the array lengths.
+    fn resolve_single(&mut self, declared: &MslType, depth: usize) -> Result<Shape, String> {
         let program = self.program;
         if let Some(target) = program.type_aliases.get(&declared.name) {
             return self.resolve_within(target, depth + 1);
+        }
+        if let Some(Bound::Type(shape)) = self.bounds.get(&declared.name) {
+            return Ok(shape.clone());
         }
         if let Some(shape) = Shape::parse(&declared.name) {
             return Ok(shape);
         }
         let name = declared.name.strip_prefix("metal::").unwrap_or(&declared.name);
+        let arguments = &declared.template_arguments;
+        match (name, arguments.as_slice()) {
+            ("vec", [element, lanes]) => {
+                let element = self.scalar_named(element, depth)?;
+                return Ok(Shape::of(element, self.array_length(lanes)?));
+            }
+            ("matrix", [element, columns, rows]) => {
+                let element = self.scalar_named(element, depth)?;
+                return Ok(Shape::Matrix(
+                    element,
+                    self.array_length(columns)?,
+                    self.array_length(rows)?,
+                ));
+            }
+            ("atomic", [element]) => return Ok(Shape::Scalar(self.scalar_named(element, depth)?)),
+            ("atomic_uint" | "atomic_bool", _) => return Ok(Shape::Scalar(Scalar::Uint)),
+            ("atomic_int", _) => return Ok(Shape::Scalar(Scalar::Int)),
+            ("atomic_float", _) => return Ok(Shape::Scalar(Scalar::Float)),
+            _ => {}
+        }
+        if let Some(definition) = program.structs.iter().find(|item| item.name == name) {
+            if !definition.template_parameters.is_empty() {
+                return self.templated_struct(definition, arguments, depth);
+            }
+        }
         if let Some((_, shape)) = self.structs.iter().find(|(known, _)| known == name) {
             return Ok(Shape::Struct(shape.clone()));
         }
-        let definition = program
-            .structs
-            .iter()
-            .find(|item| item.name == name)
-            .ok_or_else(|| format!("type '{name}' is not supported"))?;
+        let definition =
+            program
+                .structs
+                .iter()
+                .find(|item| item.name == name)
+                .ok_or_else(|| match program.unread.get(name) {
+                    Some(reason) => reason.clone(),
+                    None => format!("type '{name}' is not supported"),
+                })?;
+        let shape = self.struct_shape(definition, identifier(name), depth)?;
+        self.structs.push((name.to_string(), shape.clone()));
+        Ok(Shape::Struct(shape))
+    }
+
+    fn scalar_named(&mut self, text: &str, depth: usize) -> Result<Scalar, String> {
+        match self.resolve_within(&type_from_text(text), depth + 1)? {
+            Shape::Scalar(scalar) => Ok(scalar),
+            other => Err(format!("{} is not a single number", other.glsl())),
+        }
+    }
+
+    /// A template's struct, with its open parts filled in.
+    fn templated_struct(
+        &mut self,
+        definition: &'p MslStruct,
+        arguments: &[String],
+        depth: usize,
+    ) -> Result<Shape, String> {
+        let mut bounds = Bounds::new();
+        for (parameter, argument) in definition.template_parameters.iter().zip(arguments) {
+            let bound = match self.array_length(argument) {
+                Ok(number) => Bound::Number(number),
+                Err(_) => Bound::Type(self.resolve_within(&type_from_text(argument), depth + 1)?),
+            };
+            bounds.insert(parameter.clone(), bound);
+        }
+        let name = identifier(&format!("{}_{}", definition.name, bounds_text(&bounds)));
+        if let Some((_, shape)) = self.structs.iter().find(|(known, _)| *known == name) {
+            return Ok(Shape::Struct(shape.clone()));
+        }
+        let shape = self.with_bounds(bounds, |this| this.struct_shape(definition, name.clone(), depth))?;
+        self.structs.push((name, shape.clone()));
+        Ok(Shape::Struct(shape))
+    }
+
+    fn struct_shape(
+        &mut self,
+        definition: &'p MslStruct,
+        glsl_name: String,
+        depth: usize,
+    ) -> Result<Rc<StructShape>, String> {
+        let name = &definition.name;
         let mut fields = Vec::with_capacity(definition.fields.len());
         for field in &definition.fields {
             if field.field_type.is_pointer || field.field_type.is_reference {
                 return Err(format!("struct '{name}' holds a pointer"));
             }
-            let mut shape = self.resolve_within(&field.field_type, depth + 1)?;
-            if let Some(length) = &field.field_type.array_length {
-                let length = self.array_length(length)?;
-                shape = array_of(shape, length)?;
-            }
+            let shape = self.resolve_within(&field.field_type, depth + 1)?;
             fields.push((identifier(&field.name), shape));
         }
         if fields.is_empty() {
-            return Err(format!("struct '{name}' is empty"));
+            // It takes one byte, as in C++; GLSL knows no struct without members.
+            fields.push(("nothing".to_string(), Shape::Scalar(Scalar::Uchar)));
         }
-        let shape = Rc::new(StructShape {
-            name: identifier(name),
+        Ok(Rc::new(StructShape {
+            name: glsl_name,
             fields,
             packed: false,
-        });
-        self.structs.push((name.to_string(), shape.clone()));
-        Ok(Shape::Struct(shape))
+        }))
     }
 
     /// Turns a term into a plain GLSL value, reading the buffer if it lives there.
@@ -264,11 +420,17 @@ impl<'p> Translator<'p> {
     }
 }
 
-/// An array shape, refused when it is too large or nested for GLSL ES.
+/// What a template's open parts stand for, as text for names and lookups.
+pub(crate) fn bounds_text(bounds: &Bounds) -> String {
+    let texts = bounds.values().map(|bound| match bound {
+        Bound::Type(shape) => shape.glsl(),
+        Bound::Number(number) => number.to_string(),
+    });
+    texts.collect::<Vec<_>>().join("_")
+}
+
+/// An array shape, refused when it is too large.
 pub(crate) fn array_of(element: Shape, length: u32) -> Result<Shape, String> {
-    if matches!(element, Shape::Array(..)) {
-        return Err("arrays of arrays are not supported".to_string());
-    }
     if element.stride().saturating_mul(u64::from(length)) > MAX_ARRAY_BYTES {
         return Err("array is too large".to_string());
     }

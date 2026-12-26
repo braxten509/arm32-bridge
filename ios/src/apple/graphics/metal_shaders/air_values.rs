@@ -213,9 +213,6 @@ impl<'a> Emitter<'a> {
             AirType::Pointer { .. } => Shape::Vector(Scalar::Int, 2),
             AirType::Array { element, count } if (1..=MAX_ARRAY_LENGTH).contains(count) => {
                 let element = self.shape_within(*element, depth + 1)?;
-                if matches!(element, Shape::Array(..)) {
-                    return Err("arrays of arrays are not supported".to_string());
-                }
                 if element.stride().saturating_mul(*count) > MAX_ARRAY_BYTES {
                     return Err("AIR array is too large".to_string());
                 }

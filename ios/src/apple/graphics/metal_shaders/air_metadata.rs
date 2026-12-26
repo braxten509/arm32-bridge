@@ -59,8 +59,16 @@ pub(crate) enum OutputRole {
     Position,
     PointSize,
     Depth,
+    /// Which samples of a pixel are drawn at all.
+    SampleMask,
+    /// Distances to planes that cut off what lies behind them.
+    ClipDistance,
     Color(u32),
-    Varying { name: String, flat: bool, straight: bool },
+    Varying {
+        name: String,
+        flat: bool,
+        straight: bool,
+    },
 }
 
 /// One output with the shape it is declared with.
@@ -223,7 +231,10 @@ pub(crate) fn function_constants(module: &AirModule) -> Vec<(usize, FunctionCons
 }
 
 fn parse_input(description: &Description<'_>, stage: ShaderStage) -> Result<ParameterSemantic, String> {
-    let builtins: [(&str, &'static str, bool); 15] = [
+    let builtins: [(&str, &'static str, bool); 18] = [
+        ("air.sample_id", "gl_SampleID", false),
+        ("air.sample_mask_in", "gl_SampleMaskIn[0]", false),
+        ("air.primitive_id", "gl_PrimitiveID", false),
         ("air.vertex_id", "gl_VertexID", false),
         // Metal counts copies from the first one asked for, OpenGL from zero.
         ("air.instance_id", "(gl_InstanceID + first_instance)", false),
@@ -314,10 +325,23 @@ fn parse_output(description: &Description<'_>, stage: ShaderStage) -> Result<Out
         });
     }
     let shape = description.type_shape()?;
+    if description.has("air.clip_distance") {
+        let count = description.integer_after("air.clip_distance_array_size").unwrap_or(0);
+        return Ok(Output {
+            role: OutputRole::ClipDistance,
+            shape: if count == 0 {
+                shape
+            } else {
+                Shape::Array(Box::new(shape), count)
+            },
+        });
+    }
     let role = if description.has("air.depth") {
         OutputRole::Depth
     } else if description.has("air.point_size") {
         OutputRole::PointSize
+    } else if description.has("air.sample_mask") {
+        OutputRole::SampleMask
     } else if description.has("air.render_target") {
         OutputRole::Color(description.integer_after("air.render_target").unwrap_or(0))
     } else if description.has("air.vertex_output") && stage == ShaderStage::Vertex {

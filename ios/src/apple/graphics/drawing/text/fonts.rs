@@ -192,6 +192,21 @@ pub(crate) fn parse_face_bytes(bytes: &'static [u8]) -> Option<LoadedFace> {
     })
 }
 
+/// A font's PostScript name and the name of its family, as its file says.
+pub(crate) fn own_names(loaded: &LoadedFace) -> (String, String) {
+    let named = |wanted: u16| {
+        let mut records = loaded
+            .face
+            .names()
+            .into_iter()
+            .filter(|record| record.name_id == wanted);
+        records.find_map(|record| record.to_string())
+    };
+    let family = named(16).or_else(|| named(1)).unwrap_or_default();
+    let name = named(6).or_else(|| named(4)).unwrap_or_else(|| family.clone());
+    (name, family)
+}
+
 /// Registers a dynamically loaded font (via `CTFontManager`) under `tag` for lookup by name.
 pub(crate) fn register_custom_font(tag: &str, fallback_name: &str, loaded: LoadedFace) -> bool {
     let mut names = extract_face_names(loaded.face);

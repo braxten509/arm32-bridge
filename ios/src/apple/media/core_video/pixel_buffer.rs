@@ -242,6 +242,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CVPixelBufferCreate", pixel_buffer_create as usize);
     registry.function("CVPixelBufferLockBaseAddress", pixel_buffer_lock as usize);
     registry.function("CVPixelBufferUnlockBaseAddress", pixel_buffer_unlock as usize);
+    registry.function("CVPixelBufferGetIOSurface", pixel_buffer_surface as usize);
     registry.function("CVPixelBufferGetBaseAddress", pixel_buffer_base_address as usize);
     registry.function("CVPixelBufferGetBytesPerRow", pixel_buffer_bytes_per_row as usize);
     registry.function("CVPixelBufferGetWidth", pixel_buffer_width as usize);
@@ -390,6 +391,11 @@ extern "C" fn pixel_buffer_unlock(object: Id, flags: u64) -> i32 {
             .textures_behind = !all_uploaded;
     }
     RETURN_SUCCESS
+}
+
+/// The memory it shares with other programs: none, as for a buffer made without asking for it.
+extern "C" fn pixel_buffer_surface(_object: Id) -> Id {
+    0
 }
 
 /// Returns the pixel base address, or the plane table address for planar buffers.

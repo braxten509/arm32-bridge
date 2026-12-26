@@ -83,6 +83,8 @@ pub(super) struct CompiledRenderPipeline {
     pub color_attachments: Vec<ColorAttachmentBlend>,
     pub alpha_to_coverage: bool,
     pub rasterization_enabled: bool,
+    /// How many clipping planes the vertex shader sets.
+    pub clip_planes: u32,
 }
 
 /// Metadata stored per backend GLES 3 texture object.

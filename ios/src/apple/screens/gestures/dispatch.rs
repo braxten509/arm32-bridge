@@ -10,14 +10,15 @@
 
 use std::collections::HashMap;
 
+use super::super::controls::bounds_of;
 use super::super::touch::{self, Phase};
-use super::super::views::view_state;
+use super::super::views::{view_state, window_of};
 use super::methods::{recognizers_of, remove_hysteresis};
 use super::rules::{step, Step};
 use super::state::{
     allowed_movement_of, cancels_touches_in_view, delays_touches_began, delays_touches_ended, delegate_of, holding,
-    is_enabled, kind_of, on_main, set_enabled_flag, settings_of, with, Kind, BEGAN, CANCELLED, ENDED, FAILED, FINGERS,
-    HOLDS, POSSIBLE, RECOGNIZERS, TAP_GAP,
+    is_enabled, kind_of, on_main, set_enabled_flag, setting, settings_of, with, Kind, BEGAN, CANCELLED, ENDED, FAILED,
+    FINGERS, HOLDS, POSSIBLE, RECOGNIZERS, TAP_GAP,
 };
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::Point;
@@ -25,6 +26,8 @@ use crate::apple::services::extras;
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 
 const MAX_VIEW_ANCESTORS: usize = 256;
+/// How near to the edge, in points, a swipe from the edge must start.
+const EDGE_WIDTH: f64 = 20.0;
 const MAX_RESOLVE_PASSES: usize = 16;
 
 /// What `screens::touch` does with a view's touch once recognizers inspect a change.
@@ -58,6 +61,23 @@ pub(crate) fn tap_gap_passed(recognizer: Id) {
         });
         resolve();
     })
+}
+
+/// Whether a touch starts where a recognizer of swipes from the screen's edge wants it; others don't mind.
+fn starts_at_edge(recognizer: Id, view: Id, point: Point) -> bool {
+    let is_edge_pan = {
+        let state = lock();
+        let wanted = state.by_name.get("UIScreenEdgePanGestureRecognizer");
+        wanted.is_some_and(|&wanted| state.is_subclass(state.class_of(recognizer), wanted))
+    };
+    if !is_edge_pan {
+        return true;
+    }
+    let screen = bounds_of(window_of(view)).size;
+    let edges = setting(recognizer, "edges", 0);
+    let distances = [point.y, point.x, screen.height - point.y, screen.width - point.x];
+    let mut near = distances.iter().enumerate();
+    near.any(|(edge, distance)| edges & (1 << edge) != 0 && *distance <= EDGE_WIDTH)
 }
 
 /// Completes a long-press timer check if the finger is still down within `allowableMovement`.
@@ -103,7 +123,7 @@ fn decide_touch(view: Id, active_touch: Id, event: Id, finger: i32, phase: Phase
     if phase == Phase::Began {
         let list: Vec<Id> = recognizers_for(view)
             .into_iter()
-            .filter(|&candidate| may_receive(candidate, active_touch))
+            .filter(|&candidate| may_receive(candidate, active_touch) && starts_at_edge(candidate, view, point))
             .collect();
         if list.is_empty() {
             return if holding(finger) { Verdict::Hold } else { Verdict::Pass };

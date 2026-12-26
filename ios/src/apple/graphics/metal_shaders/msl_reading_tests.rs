@@ -1,0 +1,67 @@
+//! Checks that Metal shader text in the style of common shader tools can be read.
+//!
+//! Tests `compile_msl` in the parent module, on text written for this file.
+//!
+//! Main parts, in order: the shader text, and the one check.
+
+use super::{compile_msl, ShaderStage};
+
+/// The things such tools write that a simple reader stumbles over, one kernel and one pair of stages.
+const TOOL_WRITTEN: &str = r#"
+using namespace metal;
+typedef packed_float4 four_rows[4];
+template<typename Kind, size_t Count>
+struct Fixed {
+    Kind elements[Count ? Count : 1];
+    thread Kind& operator [] (size_t place) thread { return elements[place]; }
+};
+template<typename Kind>
+[[clang::optnone]] Kind doubled(Kind value) { return value + value; }
+struct Counter { uint total; uint seen[4]; };
+constant spvUnsafeArray<float, 3> weights = spvUnsafeArray<float, 3>({ 1.0, 2.0, 3.0 });
+kernel void count(device Counter& counter [[buffer(0)]], const device void* raw [[buffer(1)]],
+                  uint3 place [[thread_position_in_grid]])
+{
+    uint known = 8u, more = popcount(place.x) + as_type<uint>(weights[1]);
+    do {
+    } while (!atomic_compare_exchange_weak_explicit((volatile device atomic_uint*)&counter.total, &known, more,
+                                                    memory_order_relaxed, memory_order_relaxed) && known == 8u);
+    counter.seen[place.x & 3u]++;
+    counter.seen[0] = doubled(((const device uint*)raw)[place.y]);
+}
+struct Corner { float4 position [[position]]; float cut [[clip_distance]] [2]; float2 at [[user(locn0)]]; };
+vertex Corner corner(uint id [[vertex_id]], constant four_rows& rows [[buffer(0)]])
+{
+    Corner made = {};
+    made.position = float4(rows[id & 3u]);
+    made.cut[0] = made.position.x, made.cut[1] = made.position.y;
+    return made;
+}
+struct Spot { float2 at [[user(locn0)]]; };
+static inline __attribute__((always_inline))
+float shade(depth2d_array<float> map, sampler look, float2 at) {
+    return map.sample_compare(look, at, 1u, 0.5, level(0.0));
+}
+fragment float4 paint(Spot spot [[stage_in]], uint sample_number [[sample_id]],
+                      depth2d_array<float> map [[texture(0)]], sampler look [[sampler(0)]])
+{
+    float lit = shade(map, look, spot.at);
+    return float4(lit, fast::clamp(float(sample_number), 0.0, 1.0), select(0.0, 1.0, lit > 0.5), 1.0);
+}
+"#;
+
+#[test]
+fn tool_written_shaders_are_read() {
+    let library = compile_msl(TOOL_WRITTEN, &[]).expect("the text can be read");
+    let stages: Vec<_> = library
+        .functions
+        .iter()
+        .map(|function| (function.name.as_str(), function.stage))
+        .collect();
+    let wanted = [
+        ("count", ShaderStage::Compute),
+        ("corner", ShaderStage::Vertex),
+        ("paint", ShaderStage::Fragment),
+    ];
+    assert_eq!(stages, wanted);
+}

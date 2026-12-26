@@ -11,6 +11,7 @@
 //! Main parts, in order: content-offset tests, drag and tap tests, button-in-scroll tests,
 //! rotated scroll tests, and nested scroll tests.
 
+use crate::apple::screens::views::count_as_shown;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, Once};
 
@@ -152,6 +153,7 @@ fn drag_scrolls_and_tap_reaches() {
     methods(content_class, &touches.map(|name| (name, note as usize)));
 
     let window = new_view_named("UIWindow", Rect::new(0.0, 0.0, 320.0, 480.0));
+    count_as_shown(window);
     let scroll = new_view_named("UIScrollView", Rect::new(0.0, 0.0, 200.0, 200.0));
     runtime::send(window, "addSubview:", &[scroll]);
     let content = new_view_named("ScrollTestContent", Rect::new(0.0, 0.0, 200.0, 600.0));
@@ -226,6 +228,7 @@ fn pressed_button_keeps_finger() {
     );
     let target = new_object("ScrollButtonTestTarget");
     let window = new_view_named("UIWindow", Rect::new(0.0, 0.0, 320.0, 480.0));
+    count_as_shown(window);
     let scroll = new_view_named("UIScrollView", Rect::new(0.0, 0.0, 200.0, 200.0));
     runtime::send(window, "addSubview:", &[scroll]);
     set_content_size(scroll, 600.0, 200.0);
@@ -275,6 +278,7 @@ fn pressed_button_keeps_finger() {
 
 fn turned_scroll() {
     let window = new_view_named("UIWindow", Rect::new(0.0, 0.0, 320.0, 568.0));
+    count_as_shown(window);
     let root = new_view_named("UIView", Rect::new(0.0, 0.0, 568.0, 320.0));
     runtime::send(window, "addSubview:", &[root]);
     let selector = runtime::sel("setTransform:");
@@ -318,6 +322,7 @@ fn turned_scroll() {
 
 fn nested_scrolls() {
     let window = new_view_named("UIWindow", Rect::new(0.0, 0.0, 320.0, 480.0));
+    count_as_shown(window);
     let outer = new_view_named("UIScrollView", Rect::new(0.0, 0.0, 300.0, 300.0));
     runtime::send(window, "addSubview:", &[outer]);
     let inner = new_view_named("UIScrollView", Rect::new(10.0, 10.0, 200.0, 200.0));

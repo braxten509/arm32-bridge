@@ -39,14 +39,20 @@ mod msl_constants;
 mod msl_expressions;
 mod msl_helpers;
 mod msl_lexer;
+mod msl_operators;
 mod msl_parser;
 mod msl_preprocess;
+#[cfg(test)]
+mod msl_reading_tests;
 mod msl_samplers;
 mod msl_scope;
+mod msl_special_calls;
 mod msl_statement_parser;
 mod msl_statements;
+mod msl_templates;
 mod msl_textures;
 mod msl_to_glsl;
+mod msl_type_parser;
 mod msl_types;
 
 use std::collections::HashMap;
@@ -88,6 +94,8 @@ pub enum ResourceKind {
     TextureCube,
     Texture3D,
     Texture2DArray,
+    /// Several samples for each pixel, which a shader reads one by one.
+    Texture2DSamples,
     Sampler,
 }
 

@@ -267,7 +267,11 @@ impl Shape {
             }
             Self::Matrix(_, columns, rows) if columns == rows => format!("mat{columns}"),
             Self::Matrix(_, columns, rows) => format!("mat{columns}x{rows}"),
-            Self::Array(element, count) => format!("{}[{count}]", element.glsl()),
+            // The outermost length comes first, as in `float[2][3]`.
+            Self::Array(element, count) => match element.glsl().split_once('[') {
+                Some((inner, lengths)) => format!("{inner}[{count}][{lengths}"),
+                None => format!("{}[{count}]", element.glsl()),
+            },
             Self::Struct(shape) => shape.name.clone(),
         }
     }
@@ -275,7 +279,11 @@ impl Shape {
     /// A GLSL declaration of `name` with this shape, without the semicolon.
     pub(crate) fn declare(&self, name: &str) -> String {
         match self {
-            Self::Array(element, count) => format!("{} {name}[{count}]", element.glsl()),
+            Self::Array(..) => {
+                let glsl = self.glsl();
+                let (inner, lengths) = glsl.split_once('[').unwrap_or((&glsl, "]"));
+                format!("{inner} {name}[{lengths}")
+            }
             _ => format!("{} {name}", self.glsl()),
         }
     }
@@ -324,6 +332,8 @@ impl TextureShape {
             "texture2d_array" => (ResourceKind::Texture2DArray, false),
             "depth2d" => (ResourceKind::Texture2D, true),
             "depthcube" => (ResourceKind::TextureCube, true),
+            "texture2d_ms" => (ResourceKind::Texture2DSamples, false),
+            "depth2d_ms" => (ResourceKind::Texture2DSamples, true),
             "depth2d_array" => (ResourceKind::Texture2DArray, true),
             _ => return None,
         };
@@ -360,6 +370,7 @@ impl TextureShape {
             ResourceKind::TextureCube => "Cube",
             ResourceKind::Texture3D => "3D",
             ResourceKind::Texture2DArray => "2DArray",
+            ResourceKind::Texture2DSamples => "2DMS",
             _ => "2D",
         };
         let prefix = match self.sample.glsl() {
@@ -375,9 +386,9 @@ impl TextureShape {
     }
 
     /// The function argument that receives such a texture; arguments take no `layout`.
-    pub(crate) fn parameter(&self, name: &str) -> String {
+    pub(crate) fn parameter(&self, name: &str, shadow: bool) -> String {
         let access = if self.written { "writeonly " } else { "" };
-        format!("{access}highp {} {name}", self.glsl_type(false))
+        format!("{access}highp {} {name}", self.glsl_type(shadow))
     }
 
     /// The uniform declaration; `shadow` is set when the shader compares depths with it.
@@ -392,7 +403,7 @@ impl TextureShape {
             };
             return format!("layout({format}, binding = {binding}) writeonly uniform highp {kind} {name};");
         }
-        format!("uniform {kind} {name};")
+        format!("uniform highp {kind} {name};")
     }
 }
 
@@ -415,6 +426,34 @@ pub(crate) fn header(stage: ShaderStage) -> String {
     }
     output.push('\n');
     output
+}
+
+/// What a text says that GLSL ES 3.10 knows only with an extension.
+const EXTENSIONS: [(&str, &str); 6] = [
+    (" inout ", "GL_EXT_shader_framebuffer_fetch"),
+    ("gl_SampleID", "GL_OES_sample_variables"),
+    ("gl_SampleMask", "GL_OES_sample_variables"),
+    ("gl_ClipDistance", "GL_EXT_clip_cull_distance"),
+    ("gl_PrimitiveID", "GL_OES_geometry_shader"),
+    ("imageAtomic", "GL_OES_shader_image_atomic"),
+];
+
+/// Asks for the extensions a finished shader needs.
+pub(crate) fn with_extensions(source: String) -> String {
+    let (version, rest) = source.split_once('\n').unwrap_or((&source, ""));
+    let mut lines = String::new();
+    for (word, extension) in EXTENSIONS {
+        // Only a declared output is `inout` right after its place.
+        let is_used = match word {
+            " inout " => rest.contains(") inout "),
+            _ => rest.contains(word),
+        };
+        let line = format!("#extension {extension} : require\n");
+        if is_used && !lines.contains(&line) {
+            lines.push_str(&line);
+        }
+    }
+    format!("{version}\n{lines}{rest}")
 }
 
 /// The short prefix that keeps one stage's uniform names apart from another's.

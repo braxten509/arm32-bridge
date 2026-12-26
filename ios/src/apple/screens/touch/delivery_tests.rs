@@ -7,6 +7,7 @@
 //! Main parts, in order: shared test event logs, recognizer hold/cancel test, `UIControl`
 //! tracking test, tap-count/single-touch/coalescing tests, and view-controller responder test.
 
+use crate::apple::screens::views::count_as_shown;
 use std::sync::{Mutex, Once};
 
 use super::super::gestures;
@@ -63,6 +64,7 @@ fn hold_back_and_cancel() {
         object
     };
     let window = new_view("UIWindow", Rect::new(0.0, 0.0, 568.0, 320.0));
+    count_as_shown(window);
     let view = new_view("TouchTestGestureView", Rect::new(0.0, 0.0, 568.0, 320.0));
     runtime::send(window, "addSubview:", &[view]);
     let finger = 710;
@@ -189,6 +191,7 @@ fn controls_track_the_finger_and_send_their_actions() {
         init(object, selector, frame)
     };
     let window = new_view("UIWindow", Rect::new(0.0, 0.0, 568.0, 320.0));
+    count_as_shown(window);
     let game = new_view("TouchTestGameView", Rect::new(0.0, 0.0, 568.0, 320.0));
     runtime::send(window, "addSubview:", &[game]);
     let button = runtime::send(runtime::class_named("UIButton"), "buttonWithType:", &[0]);
@@ -389,6 +392,7 @@ fn touches_count_their_taps_and_know_their_window() {
     let class = define_class("TouchTestTapCountView", "UIView", 8);
     methods(class, &[("touchesBegan:withEvent:", began as usize)]);
     let window = runtime::send(runtime::class_named("UIWindow"), "alloc", &[]);
+    count_as_shown(window);
     send_rect(window, "initWithFrame:", Rect::new(0.0, 0.0, 568.0, 320.0));
     let view = runtime::send(class, "alloc", &[]);
     send_rect(view, "initWithFrame:", Rect::new(0.0, 0.0, 568.0, 320.0));
@@ -431,6 +435,7 @@ fn single_touch_view_hears_only_its_first_finger() {
         ],
     );
     let window = runtime::send(runtime::class_named("UIWindow"), "alloc", &[]);
+    count_as_shown(window);
     send_rect(window, "initWithFrame:", Rect::new(0.0, 0.0, 568.0, 320.0));
     let view = runtime::send(class, "alloc", &[]);
     send_rect(view, "initWithFrame:", Rect::new(0.0, 0.0, 568.0, 320.0));
@@ -535,6 +540,7 @@ fn touches_reach_view_controllers_touches_began() {
     let view = runtime::send(controller, "view", &[]);
     send_rect(view, "setFrame:", Rect::new(0.0, 0.0, 568.0, 320.0));
     let window = new_view(runtime::class_named("UIWindow"), Rect::new(0.0, 0.0, 568.0, 320.0));
+    count_as_shown(window);
     let child = new_view(runtime::class_named("UIView"), Rect::new(10.0, 10.0, 100.0, 50.0));
     runtime::send(window, "addSubview:", &[view]);
     runtime::send(view, "addSubview:", &[child]);

@@ -11,6 +11,7 @@
 //! Main parts, in order: slide/bounce/paging tests, target-offset delegate tests, touch-hold
 //! replay tests, inertial coasting tests, and shared helpers.
 
+use crate::apple::screens::views::count_as_shown;
 use std::sync::{Mutex, Once};
 
 use super::helpers::{new_object, new_view_named, send_point};
@@ -101,6 +102,7 @@ fn slide_bounce_and_page() {
     );
     let heard = || std::mem::take(&mut *HEARD.lock().unwrap());
     let window = new_view_named("UIWindow", Rect::new(0.0, 0.0, 320.0, 480.0));
+    count_as_shown(window);
     let scroll = new_view_named("UIScrollView", Rect::new(0.0, 0.0, 200.0, 200.0));
     runtime::send(window, "addSubview:", &[scroll]);
     runtime::send(scroll, "setDelegate:", &[new_object("SlideTestDelegate")]);
@@ -173,6 +175,7 @@ fn delegate_chooses_stop() {
         ],
     );
     let window = new_view_named("UIWindow", Rect::new(0.0, 0.0, 320.0, 480.0));
+    count_as_shown(window);
     let scroll = new_view_named("UIScrollView", Rect::new(0.0, 0.0, 200.0, 200.0));
     runtime::send(window, "addSubview:", &[scroll]);
     runtime::send(scroll, "setDelegate:", &[new_object("StopTestDelegate")]);
@@ -236,6 +239,7 @@ fn every_hold() {
     ];
     methods(content_class, &touches.map(|name| (name, note as usize)));
     let window = new_view_named("UIWindow", Rect::new(0.0, 0.0, 320.0, 480.0));
+    count_as_shown(window);
     let scroll = new_view_named("UIScrollView", Rect::new(0.0, 0.0, 200.0, 200.0));
     runtime::send(window, "addSubview:", &[scroll]);
     let content = new_view_named("EveryHoldTestContent", Rect::new(0.0, 0.0, 200.0, 600.0));
@@ -295,6 +299,7 @@ fn held_touch_as_it_was() {
     ];
     methods(content_class, &touches.map(|name| (name, note as usize)));
     let window = new_view_named("UIWindow", Rect::new(0.0, 0.0, 320.0, 480.0));
+    count_as_shown(window);
     let scroll = new_view_named("UIScrollView", Rect::new(0.0, 0.0, 200.0, 200.0));
     runtime::send(window, "addSubview:", &[scroll]);
     runtime::send(
@@ -347,6 +352,7 @@ fn held_touch_as_it_was() {
 
 fn flick_coasts_and_stops_impl() {
     let window = new_view_named("UIWindow", Rect::new(0.0, 0.0, 320.0, 480.0));
+    count_as_shown(window);
     let scroll = new_view_named("UIScrollView", Rect::new(0.0, 0.0, 200.0, 200.0));
     runtime::send(window, "addSubview:", &[scroll]);
     set_content_size(scroll, 200.0, 2000.0);

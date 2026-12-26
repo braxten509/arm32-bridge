@@ -30,6 +30,8 @@ const SMALLEST_BLOCK: u32 = 16;
 const OLD_VERSION_LINE: &str = "#version 300 es";
 const NEW_VERSION_LINE: &str = "#version 310 es";
 const MINIMAL_FRAGMENT_GLSL: &str = "#version 300 es\nprecision mediump float;\nvoid main() {}\n";
+const CLIP_PLANES_LINE: &str = "out highp float gl_ClipDistance[";
+const CLIP_EXTENSION: &str = "GL_EXT_clip_cull_distance";
 const DEPTH_REMAP_LINE: &str = "gl_Position.z = gl_Position.z * 2.0 - gl_Position.w;";
 const FLIPPED_POINT_COORD: &str = "vec2(gl_PointCoord.x, 1.0 - gl_PointCoord.y)";
 
@@ -53,6 +55,7 @@ pub(super) fn build_render_pipeline(
             *source = source.replacen(OLD_VERSION_LINE, NEW_VERSION_LINE, 1);
         }
     }
+    let clip_planes = clip_planes(&mut vertex_source);
     let program = compile_and_link_render_program(&vertex_source, &fragment_source)?;
     let mut stages = vec![(ShaderStage::Vertex, &spec.vertex_function)];
     stages.extend(
@@ -96,7 +99,26 @@ pub(super) fn build_render_pipeline(
         color_attachments: spec.color_attachments.clone(),
         alpha_to_coverage: spec.alpha_to_coverage,
         rasterization_enabled: spec.rasterization_enabled,
+        clip_planes,
     })
+}
+
+/// How many clipping planes a vertex shader sets; on a chip without them, the shader leaves them out.
+fn clip_planes(source: &mut String) -> u32 {
+    let declared = source
+        .split_once(CLIP_PLANES_LINE)
+        .and_then(|(_, rest)| rest.split_once(']'));
+    let Some(count) = declared.and_then(|(count, _)| count.parse().ok()) else {
+        return 0;
+    };
+    if opengl::system_has_extension(CLIP_EXTENSION) {
+        return count;
+    }
+    let kept = source
+        .lines()
+        .filter(|line| !line.contains("gl_ClipDistance") && !line.contains(CLIP_EXTENSION));
+    *source = kept.collect::<Vec<_>>().join("\n");
+    0
 }
 
 /// Finds the uniform blocks of both stages and gives each a binding point.

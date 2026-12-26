@@ -9,11 +9,16 @@
 
 use super::air_held::with_choice;
 use super::air_math::{convert, math, split_number};
-use super::air_memory::{pointer, store_text};
+use super::air_memory::{load, pointer, store_text};
 use super::air_samplers::{gather, level_count, sample, texture_uniform};
 use super::air_values::{Emitter, Operand, Pointer};
 use super::glsl_shapes::{Scalar, Shape, TextureShape};
-use super::{ResourceKind, SamplerChoice};
+use super::{ResourceKind, SamplerChoice, ShaderStage};
+
+/// Stands for the sampler that a read of single pixels is given.
+const READ_SAMPLER: u32 = u32::MAX;
+/// The most words of unknown kind that one copy may move.
+const MOST_COPIED_WORDS: u32 = 1024;
 
 /// Lowers one call; `result_id` is the value it defines, if any.
 pub(crate) fn emit_call(
@@ -40,6 +45,18 @@ pub(crate) fn emit_call(
     {
         return Ok(());
     }
+    if name == "air.get_read_sampler" {
+        // Newer compilers hand it to every read of a pixel, which needs none.
+        let id = result_id.ok_or("a sampler nobody takes")?;
+        emitter.operands.insert(id, Operand::Sampler(READ_SAMPLER));
+        return Ok(());
+    }
+    if name.starts_with("llvm.memcpy.") || name.starts_with("llvm.memmove.") {
+        return copy_memory(emitter, arguments);
+    }
+    if name.starts_with("llvm.memset.") {
+        return clear_memory(emitter, arguments);
+    }
     // Two-valued functions come under several names, as in `___metal_frexp_float_pthreadint32`.
     if ["sincos", "modf", "frexp"]
         .iter()
@@ -55,6 +72,10 @@ pub(crate) fn emit_call(
     } else if rest.starts_with("wg.barrier") || rest.starts_with("simdgroup.barrier") {
         emitter.line("memoryBarrierShared();");
         emitter.line("barrier();");
+    } else if rest.starts_with("atomic.fence") && emitter.stage == ShaderStage::Compute {
+        emitter.line("memoryBarrier();");
+    } else if rest.starts_with("simd_is_helper_thread") {
+        assign_color(emitter, result_id, "gl_HelperInvocation")?;
     } else if rest.starts_with("sample_") {
         sample(emitter, result_id, rest, arguments)?;
     } else if rest.starts_with("gather_") {
@@ -99,7 +120,8 @@ pub(crate) fn emit_call(
             let value = values.first().ok_or("conversion without a value")?;
             convert(rest, &source, &shape, value)?
         } else {
-            math(emitter, rest, &source, &values).ok_or_else(|| format!("function '{name}' is not supported"))?
+            math(&mut emitter.globals, rest, &source, &values)
+                .ok_or_else(|| format!("function '{name}' is not supported"))?
         };
         emitter.line(&format!("v{id} = {expression};"));
     }
@@ -174,11 +196,29 @@ fn texture_access(
         .first()
         .copied()
         .ok_or_else(|| format!("'{name}' has no texture"))?;
-    let (mut texture_name, texture, _) = texture_of(emitter, first)?;
+    let (mut texture_name, mut texture, _) = texture_of(emitter, first)?;
+    texture.depth |= name.contains("_depth_");
     if !texture.written {
         (texture_name, _) = texture_uniform(emitter, first, SamplerChoice::Unsampled, false)?;
     }
-    for &argument in &arguments[1..] {
+    let mut rest = arguments[1..].to_vec();
+    let has_sampler = |id: &usize| matches!(emitter.operands.get(id), Some(Operand::Sampler(READ_SAMPLER)));
+    if rest.first().is_some_and(has_sampler) {
+        // The newer form also says a channel for depth, and moves the place by an offset.
+        rest.remove(0);
+        if texture.depth {
+            rest.remove(0);
+        }
+        let offset = 1 + usize::from(texture.kind == ResourceKind::Texture2DArray);
+        if rest
+            .get(offset)
+            .is_some_and(|&id| emitter.constant_integer(id) == Some(0))
+            && rest.len() > offset + 2
+        {
+            rest.remove(offset);
+        }
+    }
+    for &argument in &rest {
         values.push(emitter.value(argument)?);
     }
     let value = |index: usize| values.get(index).cloned().unwrap_or_else(|| "0".to_string());
@@ -197,6 +237,8 @@ fn texture_access(
         };
         let size = if texture.written {
             format!("imageSize({texture_name}).{axis}")
+        } else if texture.kind == ResourceKind::Texture2DSamples {
+            format!("textureSize({texture_name}).{axis}")
         } else {
             format!("textureSize({texture_name}, int({})).{axis}", value(0))
         };
@@ -263,6 +305,20 @@ fn atomic(emitter: &mut Emitter<'_>, result_id: Option<usize>, name: &str, argum
         Ok(format!("{word}({})", emitter.value(value)?))
     };
     let function = match operation {
+        "cmpxchg" => {
+            // The old value is the answer, and is written over the expected one.
+            let [_, expected, wanted, ..] = arguments else {
+                return Err("atomic call without a value".to_string());
+            };
+            let whole = Shape::Scalar(Scalar::Int);
+            let known = load(emitter, *expected, &whole)?;
+            let wanted = emitter.value(*wanted)?;
+            let id = result_id.ok_or("a compared exchange nobody looks at")?;
+            emitter.line(&format!(
+                "v{id} = int(atomicCompSwap({target}, {word}({known}), {word}({wanted})));"
+            ));
+            return store_text(emitter, *expected, &whole, &format!("v{id}"));
+        }
         "load" => {
             if let Some(id) = result_id {
                 emitter.line(&format!("v{id} = int({target});"));
@@ -296,4 +352,68 @@ fn atomic(emitter: &mut Emitter<'_>, result_id: Option<usize>, name: &str, argum
         None => emitter.line(&format!("{function}({target}, {value});")),
     }
     Ok(())
+}
+
+/// `llvm.memcpy(to, from, length, ...)`: copies the largest whole thing of that length.
+fn copy_memory(emitter: &mut Emitter<'_>, arguments: &[usize]) -> Result<(), String> {
+    let [to, from, length, ..] = arguments else {
+        return Err("a memory copy without its arguments".to_string());
+    };
+    let length = emitter
+        .constant_integer(*length)
+        .and_then(|length| u64::try_from(length).ok());
+    let length = length.ok_or("a memory copy of a length known only at run time")?;
+    let (target, source) = (pointer(emitter, *to)?, pointer(emitter, *from)?);
+    let mut shape = None;
+    for side in [&source, &target] {
+        let held = match side {
+            Pointer::Variable { shape, .. } => Some(shape.clone()),
+            Pointer::Buffer { pointee, .. } => pointee.and_then(|pointee| emitter.shape(pointee).ok()),
+        };
+        shape = shape.or(held.and_then(|held| part_of_size(&held, length)));
+    }
+    // Memory of no known kind is copied word by word.
+    let words = u32::try_from(length / 4).ok().filter(|_| length % 4 == 0);
+    let is_buffer = |side: &Pointer| matches!(side, Pointer::Buffer { .. });
+    let shape = match (shape, words) {
+        (Some(shape), _) => shape,
+        (None, Some(words)) if is_buffer(&source) && is_buffer(&target) && words <= MOST_COPIED_WORDS => {
+            Shape::Array(Box::new(Shape::Scalar(Scalar::Int)), words)
+        }
+        _ => return Err("a memory copy between different kinds is not supported".to_string()),
+    };
+    let value = load(emitter, *from, &shape)?;
+    store_text(emitter, *to, &shape, &value)
+}
+
+/// `llvm.memset(to, byte, length, ...)` with zeros, the only kind the compiler writes.
+fn clear_memory(emitter: &mut Emitter<'_>, arguments: &[usize]) -> Result<(), String> {
+    let [to, byte, length, ..] = arguments else {
+        return Err("a memory fill without its arguments".to_string());
+    };
+    let length = emitter
+        .constant_integer(*length)
+        .and_then(|length| u64::try_from(length).ok());
+    let (Some(length), Some(0)) = (length, emitter.constant_integer(*byte)) else {
+        return Err("this kind of memory fill is not supported".to_string());
+    };
+    let held = match pointer(emitter, *to)? {
+        Pointer::Variable { shape, .. } => Some(shape),
+        Pointer::Buffer { pointee, .. } => pointee.and_then(|pointee| emitter.shape(pointee).ok()),
+    };
+    let shape = held.and_then(|held| part_of_size(&held, length));
+    let shape = shape.ok_or("this kind of memory fill is not supported")?;
+    store_text(emitter, *to, &shape, &shape.zero())
+}
+
+/// The thing itself, or what lies at its start, that takes `length` bytes.
+fn part_of_size(shape: &Shape, length: u64) -> Option<Shape> {
+    if shape.size() == length || (matches!(shape, Shape::Struct(_)) && shape.stride() == length) {
+        return Some(shape.clone());
+    }
+    match shape {
+        Shape::Array(element, _) => part_of_size(element, length),
+        Shape::Struct(fields) => part_of_size(&fields.fields.first()?.1, length),
+        _ => None,
+    }
 }

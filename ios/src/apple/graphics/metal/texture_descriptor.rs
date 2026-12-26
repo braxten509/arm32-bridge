@@ -74,6 +74,8 @@ pub(super) fn register() {
             ("cpuCacheMode", descriptor_zero as usize),
             ("setCpuCacheMode:", descriptor_noop_usize as usize),
             ("allowGPUOptimizedContents", descriptor_yes as usize),
+            ("swizzle", descriptor_channels as usize),
+            ("setSwizzle:", descriptor_set_channels as usize),
             ("setAllowGPUOptimizedContents:", descriptor_noop_bool as usize),
         ],
     );
@@ -223,6 +225,12 @@ extern "C" fn descriptor_storage_mode(this: Id, _: Sel) -> usize {
 }
 extern "C" fn descriptor_set_storage_mode(this: Id, _: Sel, value: usize) {
     with_descriptor(this, |spec| spec.storage_mode = value);
+}
+extern "C" fn descriptor_channels(this: Id, _: Sel) -> u32 {
+    u32::from_le_bytes(with_descriptor(this, |spec| spec.channels))
+}
+extern "C" fn descriptor_set_channels(this: Id, _: Sel, value: u32) {
+    with_descriptor(this, |spec| spec.channels = value.to_le_bytes());
 }
 extern "C" fn descriptor_resource_options(this: Id, _: Sel) -> usize {
     with_descriptor(this, |spec| spec.storage_mode << RESOURCE_STORAGE_MODE_SHIFT)

@@ -98,8 +98,8 @@ pub use shapes::{
 pub use symbol_pictures::{is_drawn_symbol, symbol_picture, wheel_picture, SIDE_PER_POINT};
 pub(crate) use text::{
     all_available_fonts, families, family_of, font_measures, is_bold_name, is_custom_font_registered,
-    load_face_from_path, loaded_face_named, names_in, register_custom_font, stand_in_measures, system_loaded_face,
-    unregister_custom_font, LoadedFace, Measures, BOLD, REGULAR,
+    load_face_from_bytes, load_face_from_path, loaded_face_named, names_in, own_names, register_custom_font,
+    stand_in_measures, system_loaded_face, unregister_custom_font, LoadedFace, Measures, BOLD, REGULAR,
 };
 pub use text::{text_box, text_pictures, TextLook};
 pub use ui_image::{cf_release_provider, cf_retain_provider, encode_png, orient, straight_pixels, uikit_image_from_cg};

@@ -6,6 +6,7 @@
 //! Main parts, in order: `method`, then private lowerings for sampling, level options, reads,
 //! writes and size queries.
 
+use super::air_samplers::shifted_layer;
 use super::glsl_shapes::{Scalar, Shape, TextureShape};
 use super::msl_scope::{convert, Term, Translator};
 use super::msl_types::MslExpression;
@@ -18,7 +19,11 @@ impl Translator<'_> {
             return Err(format!("method '{method}' is only supported on textures"));
         };
         match method {
+            "sample" | "sample_compare" if texture.kind == ResourceKind::Texture2DSamples => {
+                Err("a texture with several samples can only be read".to_string())
+            }
             "sample" | "sample_compare" => self.sample(&name, &texture, method == "sample_compare", arguments),
+            "gather" | "gather_compare" => self.gather(&name, &texture, method == "gather_compare", arguments),
             "read" => self.read_texture(&name, &texture, arguments),
             "write" => self.write_texture(&name, &texture, arguments),
             "get_width" => self.size(&name, &texture, "x", arguments),
@@ -61,15 +66,13 @@ impl Translator<'_> {
     }
 
     /// Records how a declared texture is sampled, which decides its GLSL sampler type.
-    fn note_sampling(&mut self, name: &str, texture: &TextureShape, compare: bool) -> Result<(), String> {
-        let entry = self.textures.iter_mut().find(|item| item.name == name);
-        let Some(entry) = entry else {
-            // A helper's texture parameter is always an ordinary sampler.
-            return if compare || texture.depth {
-                Err("depth textures passed to functions are not supported".to_string())
-            } else {
-                Ok(())
-            };
+    fn note_sampling(&mut self, name: &str, compare: bool) -> Result<(), String> {
+        let own = self.texture_source(name);
+        if compare && own != name {
+            self.compared_parameters.insert(name.to_string());
+        }
+        let Some(entry) = self.textures.iter_mut().find(|item| item.name == own) else {
+            return Ok(());
         };
         entry.compared |= compare;
         entry.sampled |= !compare;
@@ -89,7 +92,7 @@ impl Translator<'_> {
         if texture.written {
             return Err("sampling a writable texture is not supported".to_string());
         }
-        self.note_sampling(name, texture, compare)?;
+        self.note_sampling(name, compare)?;
         let sampler = arguments.first().and_then(|argument| self.sampler_named(argument));
         self.note_sampler(name, sampler);
         let lanes = texture.coordinate_lanes();
@@ -118,12 +121,47 @@ impl Translator<'_> {
         let call = match arguments.get(next) {
             // Only fragment shaders choose a mip level on their own.
             None if fragment => format!("texture({name}, {coordinate})"),
-            None if compare && texture.kind != ResourceKind::Texture2D => {
-                return Err("depth comparison of this texture outside fragment shaders".to_string())
-            }
+            // GLSL ES has no chosen level for layered and cube comparisons; those have one level.
+            None if compare && texture.kind != ResourceKind::Texture2D => format!("texture({name}, {coordinate})"),
             None => format!("textureLod({name}, {coordinate}, 0.0)"),
+            Some(MslExpression::Call { callee, .. })
+                if compare
+                    && texture.kind != ResourceKind::Texture2D
+                    && matches!(callee.trim_start_matches("metal::"), "level" | "bias") =>
+            {
+                format!("texture({name}, {coordinate})")
+            }
+            Some(offset)
+                if compare
+                    && texture.kind == ResourceKind::Texture2DArray
+                    && !matches!(offset, MslExpression::Call { callee, .. } if callee.contains("gradient")) =>
+            {
+                let offset = self.value_as(offset, &Shape::of(Scalar::Int, lanes))?;
+                format!("texture({name}, {})", shifted_layer(name, &coordinate, &offset))
+            }
             Some(option) => self.sample_option(name, &coordinate, lanes, option)?,
         };
+        let has_level = matches!(arguments.get(next), Some(MslExpression::Call { .. }));
+        if has_level && arguments.len() == next + 2 && !(compare && texture.kind != ResourceKind::Texture2D) {
+            // A level and then an offset in pixels.
+            let offset = self.value_as(&arguments[next + 1], &Shape::of(Scalar::Int, lanes))?;
+            let (function, rest) = call.split_once('(').unwrap_or((&call, ")"));
+            let rest = rest.strip_suffix(')').unwrap_or(rest);
+            let call = match function {
+                // The bias goes last.
+                "texture" => match rest.rsplit_once(", ") {
+                    Some((start, bias)) => format!("textureOffset({start}, {offset}, {bias})"),
+                    None => format!("textureOffset({rest}, {offset})"),
+                },
+                _ => format!("{function}Offset({rest}, {offset})"),
+            };
+            let shape = Shape::Vector(texture.sample, 4);
+            return Ok(match (compare, texture.depth) {
+                (true, _) => Term::value(call, float),
+                (_, true) => Term::value(format!("{call}.x"), float),
+                _ => Term::value(call, shape),
+            });
+        }
         if arguments.len() > next + 1 {
             return Err("this many sampling options are not supported".to_string());
         }
@@ -137,6 +175,58 @@ impl Translator<'_> {
         Ok(Term::value(call, shape))
     }
 
+    /// `gather(sampler, coordinate, [slice], [reference], [offset], [component])`: four pixels at once.
+    fn gather(
+        &mut self,
+        name: &str,
+        texture: &TextureShape,
+        compare: bool,
+        arguments: &[MslExpression],
+    ) -> Result<Term, String> {
+        if texture.written {
+            return Err("sampling a writable texture is not supported".to_string());
+        }
+        self.note_sampling(name, compare)?;
+        let sampler = arguments.first().and_then(|argument| self.sampler_named(argument));
+        self.note_sampler(name, sampler);
+        let lanes = texture.coordinate_lanes();
+        let float = Shape::Scalar(Scalar::Float);
+        let mut coordinate = self.argument(arguments, 1, &Shape::of(Scalar::Float, lanes))?;
+        let mut next = 2;
+        if texture.kind == ResourceKind::Texture2DArray {
+            let slice = self.argument(arguments, next, &float)?;
+            coordinate = format!("vec3({coordinate}, {slice})");
+            next += 1;
+        }
+        let mut parts = vec![name.to_string(), coordinate];
+        if compare {
+            parts.push(self.argument(arguments, next, &float)?);
+            next += 1;
+        }
+        let mut function = "textureGather";
+        let mut channel = 0;
+        for option in &arguments[next..] {
+            match option {
+                MslExpression::Ident(name) if name.contains("component::") => {
+                    let letter = name.rsplit("::").next().unwrap_or_default();
+                    channel = ["x", "y", "z", "w"]
+                        .iter()
+                        .position(|known| *known == letter)
+                        .unwrap_or(0);
+                }
+                offset => {
+                    parts.push(self.value_as(offset, &Shape::of(Scalar::Int, lanes))?);
+                    function = "textureGatherOffset";
+                }
+            }
+        }
+        if !compare && !texture.depth {
+            parts.push(channel.to_string());
+        }
+        let call = format!("{function}({})", parts.join(", "));
+        Ok(Term::value(call, Shape::Vector(texture.sample, 4)))
+    }
+
     fn sample_option(
         &mut self,
         name: &str,
@@ -145,7 +235,7 @@ impl Translator<'_> {
         option: &MslExpression,
     ) -> Result<String, String> {
         let float = Shape::Scalar(Scalar::Float);
-        if let MslExpression::Call { callee, arguments } = option {
+        if let MslExpression::Call { callee, arguments, .. } = option {
             match callee.strip_prefix("metal::").unwrap_or(callee) {
                 "level" => {
                     let level = self.argument(arguments, 0, &float)?;
@@ -245,7 +335,10 @@ impl Translator<'_> {
                 Some(level) => self.value_as(level, &Shape::Scalar(Scalar::Int))?,
                 None => "0".to_string(),
             };
-            format!("textureSize({name}, {level}).{axis}")
+            match texture.kind {
+                ResourceKind::Texture2DSamples => format!("textureSize({name}).{axis}"),
+                _ => format!("textureSize({name}, {level}).{axis}"),
+            }
         };
         Ok(Term::value(format!("uint({call})"), Shape::Scalar(Scalar::Uint)))
     }

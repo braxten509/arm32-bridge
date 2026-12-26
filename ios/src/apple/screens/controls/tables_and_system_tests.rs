@@ -11,6 +11,7 @@
 //! Main parts, in order: completion-block lifetime tests, target/selection tests, table view
 //! tests, keyboard notification tests, progress-bar slide tests, and navigation controller tests.
 
+use crate::apple::screens::views::count_as_shown;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, Once};
 
@@ -188,6 +189,7 @@ fn tables_show_their_rows_and_take_taps() {
     );
     let source = new_object("TableTestSource");
     let window = new_view_named("UIWindow", Rect::new(0.0, 0.0, 568.0, 320.0));
+    count_as_shown(window);
     let table = new_view_named("UITableView", Rect::new(10.0, 20.0, 240.0, 174.0));
     runtime::send(window, "addSubview:", &[table]);
     runtime::send(table, "setDataSource:", &[source]);
@@ -462,6 +464,7 @@ fn navigation_controller_hosts_and_swaps_top_controller_views() {
 
     EVENTS.lock().unwrap().clear();
     let window = new_view_named("UIWindow", Rect::new(0.0, 0.0, 320.0, 568.0));
+    count_as_shown(window);
     runtime::send(window, "setRootViewController:", &[navigation]);
     runtime::send(window, "makeKeyAndVisible", &[]);
 

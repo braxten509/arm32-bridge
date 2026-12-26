@@ -1,16 +1,19 @@
 //! MSL expressions as typed GLSL ES terms.
 //!
-//! Used by `msl_statements` and `msl_to_glsl`. Spells out MSL's automatic number conversions,
+//! Used by `msl_statements`, `msl_operators` and `msl_to_glsl`. Spells out MSL's automatic number conversions,
 //! turns buffer accesses into byte positions, and maps Metal built-in functions. Uses
 //! `msl_scope`, `msl_builtins`, `msl_textures`, `msl_statements`, `msl_types` and `glsl_shapes`.
 //!
 //! Main parts, in order: `expression` and `value_as`, then private translators for names,
-//! members, indices, operators and calls, and the swizzle and matrix helpers.
+//! members, indices and calls, `construct`, and the swizzle helper.
 
 use super::glsl_shapes::{float_literal, identifier, Scalar, Shape};
 use super::msl_builtins::built_in;
-use super::msl_scope::{common_base, convert, Term, Translator};
+use super::msl_operators::is_assignment;
+use super::msl_scope::{convert, Term, Translator};
+use super::msl_templates::{type_from_text, Bound};
 use super::msl_types::{MslExpression, MslType};
+use super::ShaderStage;
 
 impl Translator<'_> {
     /// Translates an expression and converts the result to the wanted shape.
@@ -57,7 +60,9 @@ impl Translator<'_> {
                 is_postfix,
             } => self.unary(operator, operand, *is_postfix),
             MslExpression::Binary { operator, left, right } => {
-                if is_assignment(operator) {
+                if operator == "," {
+                    self.sequence(left, right)
+                } else if is_assignment(operator) {
                     self.assignment(operator, left, right)
                 } else {
                     self.binary(operator, left, right)
@@ -68,7 +73,11 @@ impl Translator<'_> {
                 then_expression,
                 else_expression,
             } => self.ternary(condition, then_expression, else_expression),
-            MslExpression::Call { callee, arguments } => self.call(callee, arguments),
+            MslExpression::Call {
+                callee,
+                template_arguments,
+                arguments,
+            } => self.call(callee, template_arguments, arguments),
             MslExpression::MethodCall {
                 receiver,
                 method,
@@ -90,6 +99,9 @@ impl Translator<'_> {
                 target_type,
                 expression: inner,
             } => {
+                if target_type.is_pointer || target_type.is_reference {
+                    return self.other_view(target_type, inner);
+                }
                 let shape = self.resolve(target_type)?;
                 let text = match inner.as_ref() {
                     MslExpression::InitializerList(items) => self.construct(&shape, items)?,
@@ -107,9 +119,67 @@ impl Translator<'_> {
         }
     }
 
+    /// Two expressions worked out one after another; the second is the answer.
+    fn sequence(&mut self, left: &MslExpression, right: &MslExpression) -> Result<Term, String> {
+        let first = self.effect(left)?;
+        let second = self.expression(right)?;
+        let Some(first) = first else {
+            return Ok(second);
+        };
+        Ok(match second {
+            Term::Nothing(call) if call.is_empty() => Term::Nothing(first),
+            Term::Nothing(call) => Term::Nothing(format!("{first}, {call}")),
+            second => {
+                let (text, shape) = self.read(second)?;
+                Term::value(format!("({first}, {text})"), shape)
+            }
+        })
+    }
+
+    /// `(device uint*)&place`: the same place seen as another type.
+    fn other_view(&mut self, target: &MslType, inner: &MslExpression) -> Result<Term, String> {
+        let mut element = target.clone();
+        (element.is_pointer, element.is_reference) = (false, false);
+        let element = self.pointed_at(&element)?;
+        match self.expression(inner)? {
+            Term::Place { buffer, offset, .. } | Term::Pointer { buffer, offset, .. } if target.is_pointer => {
+                Ok(Term::Pointer {
+                    buffer,
+                    offset,
+                    element,
+                })
+            }
+            Term::Place { buffer, offset, .. } => Ok(Term::Place {
+                buffer,
+                offset,
+                shape: element,
+            }),
+            // A vector's lanes, or the value itself, seen through its address.
+            Term::Value {
+                text,
+                shape,
+                assignable,
+            } if shape.glsl() == element.glsl()
+                || shape
+                    .base()
+                    .is_some_and(|base| Shape::Scalar(base).glsl() == element.glsl()) =>
+            {
+                Ok(Term::Value {
+                    text,
+                    shape,
+                    assignable,
+                })
+            }
+            _ => Err(format!("a local value seen as {} is not supported", element.glsl())),
+        }
+    }
+
     fn name(&mut self, name: &str) -> Result<Term, String> {
         if let Some(term) = self.lookup(name) {
             return Ok(term);
+        }
+        if let Some(Bound::Number(number)) = self.bounds.get(name) {
+            return Ok(Term::value(format!("{number}u"), Shape::Scalar(Scalar::Uint)));
         }
         let constant = match name.strip_prefix("metal::").unwrap_or(name) {
             "M_PI_F" | "M_PI_H" => std::f32::consts::PI,
@@ -239,216 +309,16 @@ impl Translator<'_> {
         }
     }
 
-    fn unary(&mut self, operator: &str, operand: &MslExpression, is_postfix: bool) -> Result<Term, String> {
-        let term = self.expression(operand)?;
-        match operator {
-            "*" => match term {
-                Term::Pointer {
-                    buffer,
-                    offset,
-                    element,
-                } => Ok(Term::Place {
-                    buffer,
-                    offset,
-                    shape: element,
-                }),
-                other => Ok(other),
-            },
-            // Helpers take `inout` arguments, so an address is just the variable.
-            "&" => Ok(term),
-            "++" | "--" => {
-                let Term::Value {
-                    text,
-                    shape,
-                    assignable: true,
-                } = term
-                else {
-                    return Err(format!("'{operator}' on this value is not supported"));
-                };
-                let text = if is_postfix {
-                    format!("({text}{operator})")
-                } else {
-                    format!("({operator}{text})")
-                };
-                Ok(Term::value(text, shape))
-            }
-            _ => {
-                let (text, shape) = self.read(term)?;
-                let text = match (operator, shape.lanes()) {
-                    ("!", 1) => format!("(!bool({text}))"),
-                    ("!", _) => format!("not({text})"),
-                    _ => format!("({operator}{text})"),
-                };
-                let shape = if operator == "!" {
-                    Shape::of(Scalar::Bool, shape.lanes())
-                } else {
-                    shape
-                };
-                Ok(Term::value(text, shape))
-            }
-        }
-    }
-
-    fn binary(&mut self, operator: &str, left: &MslExpression, right: &MslExpression) -> Result<Term, String> {
-        let (left, left_shape) = self.value_of(left)?;
-        let (right, right_shape) = self.value_of(right)?;
-        let infix = |first: &str, second: &str| format!("({first} {operator} {second})");
-        if matches!(operator, "&&" | "||") {
-            let shape = Shape::Scalar(Scalar::Bool);
-            let text = infix(
-                &convert(left, &left_shape, &shape)?,
-                &convert(right, &right_shape, &shape)?,
-            );
-            return Ok(Term::value(text, shape));
-        }
-        if matches!(left_shape, Shape::Matrix(..)) || matches!(right_shape, Shape::Matrix(..)) {
-            return matrix_operation(operator, left, &left_shape, right, &right_shape);
-        }
-        let (Some(left_base), Some(right_base)) = (left_shape.base(), right_shape.base()) else {
-            return Err(format!("'{operator}' needs numbers"));
-        };
-        if matches!(operator, "<<" | ">>") {
-            return Ok(Term::value(infix(&left, &right), left_shape));
-        }
-        let comparison = matches!(operator, "==" | "!=" | "<" | "<=" | ">" | ">=");
-        let base = if left_base == Scalar::Bool && right_base == Scalar::Bool {
-            Scalar::Bool
-        } else {
-            common_base(left_base, right_base)
-        };
-        if operator == "%" && base.is_float() {
-            return Err("'%' needs integers".to_string());
-        }
-        let lanes = left_shape.lanes().max(right_shape.lanes());
-        // Vector comparisons take two vectors of equal size; arithmetic also takes a scalar.
-        let width = |shape: &Shape| if comparison { lanes } else { shape.lanes() };
-        let left = convert(left, &left_shape, &Shape::of(base, width(&left_shape)))?;
-        let right = convert(right, &right_shape, &Shape::of(base, width(&right_shape)))?;
-        if !comparison {
-            return Ok(Term::value(infix(&left, &right), Shape::of(base, lanes)));
-        }
-        let shape = Shape::of(Scalar::Bool, lanes);
-        if lanes == 1 {
-            return Ok(Term::value(infix(&left, &right), shape));
-        }
-        let function = match operator {
-            "==" => "equal",
-            "!=" => "notEqual",
-            "<" => "lessThan",
-            "<=" => "lessThanEqual",
-            ">" => "greaterThan",
-            _ => "greaterThanEqual",
-        };
-        Ok(Term::value(format!("{function}({left}, {right})"), shape))
-    }
-
-    fn assignment(&mut self, operator: &str, left: &MslExpression, right: &MslExpression) -> Result<Term, String> {
-        let target = self.expression(left)?;
-        match target {
-            Term::Value {
-                text,
-                shape,
-                assignable: true,
-            } => {
-                let value = self.assigned_value(operator, &shape, right)?;
-                Ok(Term::value(format!("{text} {operator} {value}"), shape))
-            }
-            Term::Place { buffer, offset, shape } => {
-                if !self.buffers[buffer].writable {
-                    return Err("writing to a read-only buffer".to_string());
-                }
-                let value = self.assigned_value(operator, &shape, right)?;
-                let value = match operator.strip_suffix('=') {
-                    Some("") | None => value,
-                    Some(operation) => {
-                        let (current, _) = self.read(Term::Place {
-                            buffer,
-                            offset: offset.clone(),
-                            shape: shape.clone(),
-                        })?;
-                        format!("{current} {operation} ({value})")
-                    }
-                };
-                self.touch(buffer, &offset, &shape);
-                let name = self.temporary();
-                self.pending.push(format!("{} = {value};", shape.declare(&name)));
-                let stores = self.buffers[buffer].words.store(&shape, &offset, &name);
-                self.pending.extend(stores);
-                Ok(Term::value(name, shape))
-            }
-            _ => Err("this cannot be assigned to".to_string()),
-        }
-    }
-
-    fn assigned_value(&mut self, operator: &str, target: &Shape, right: &MslExpression) -> Result<String, String> {
-        if operator == "=" {
-            return self.value_as(right, target);
-        }
-        let (value, shape) = self.value_of(right)?;
-        if matches!(operator, "<<=" | ">>=") || matches!(shape, Shape::Matrix(..)) {
-            return Ok(value);
-        }
-        // A scalar operand stays scalar; it only takes the target's number kind.
-        let base = target
-            .base()
-            .or(match target {
-                Shape::Matrix(..) => Some(Scalar::Float),
-                _ => None,
-            })
-            .ok_or_else(|| format!("'{operator}' needs numbers"))?;
-        let wanted = Shape::of(base, shape.lanes());
-        convert(value, &shape, &wanted)
-    }
-
-    fn ternary(
-        &mut self,
-        condition: &MslExpression,
-        when_true: &MslExpression,
-        when_false: &MslExpression,
-    ) -> Result<Term, String> {
-        let condition = self.condition(condition)?;
-        let (mut when_true, true_shape) = self.value_of(when_true)?;
-        let (mut when_false, false_shape) = self.value_of(when_false)?;
-        let mut shape = true_shape.clone();
-        if let (Some(left), Some(right)) = (true_shape.base(), false_shape.base()) {
-            if true_shape.glsl() != false_shape.glsl() {
-                shape = Shape::of(common_base(left, right), true_shape.lanes().max(false_shape.lanes()));
-                when_true = convert(when_true, &true_shape, &shape)?;
-                when_false = convert(when_false, &false_shape, &shape)?;
-            }
-        }
-        Ok(Term::value(
-            format!("(({condition}) ? ({when_true}) : ({when_false}))"),
-            shape,
-        ))
-    }
-
-    fn bitcast(&mut self, target: &MslType, inner: &MslExpression) -> Result<Term, String> {
-        let shape = self.resolve(target)?;
-        let (text, source) = self.value_of(inner)?;
-        let function = match (source.base(), shape.base()) {
-            (Some(Scalar::Float), Some(Scalar::Uint)) => "floatBitsToUint",
-            (Some(Scalar::Float), Some(Scalar::Int)) => "floatBitsToInt",
-            (Some(Scalar::Uint), Some(Scalar::Float)) => "uintBitsToFloat",
-            (Some(Scalar::Int), Some(Scalar::Float)) => "intBitsToFloat",
-            (Some(Scalar::Int), Some(Scalar::Uint)) | (Some(Scalar::Uint), Some(Scalar::Int)) => "",
-            _ => return Err(format!("as_type from {} to {}", source.glsl(), shape.glsl())),
-        };
-        if source.lanes() != shape.lanes() {
-            return Err("as_type that changes the lane count is not supported".to_string());
-        }
-        let function = if function.is_empty() {
-            shape.glsl()
-        } else {
-            function.to_string()
-        };
-        Ok(Term::value(format!("{function}({text})"), shape))
-    }
-
-    fn call(&mut self, callee: &str, arguments: &[MslExpression]) -> Result<Term, String> {
+    fn call(&mut self, callee: &str, open: &[String], arguments: &[MslExpression]) -> Result<Term, String> {
         let mut name = callee;
         for prefix in ["metal::", "fast::", "precise::", "simd::"] {
             name = name.strip_prefix(prefix).unwrap_or(name);
+        }
+        if name == "spvDepthCast" {
+            // What SPIRV-Cross writes for it goes through an address of a texture.
+            if let Some(answer) = self.special_call(name, arguments)? {
+                return Ok(answer);
+            }
         }
         if self
             .program
@@ -456,7 +326,10 @@ impl Translator<'_> {
             .iter()
             .any(|function| function.stage.is_none() && function.name == name)
         {
-            return self.helper_call(name, arguments);
+            return self.helper_call(name, open, arguments);
+        }
+        if let Some(reason) = self.program.unread.get(name) {
+            return Err(format!("'{name}': {reason}"));
         }
         if let ("is_function_constant_defined", [MslExpression::Ident(wanted)]) = (name, arguments) {
             let mut constants = self.program.constants.iter();
@@ -467,26 +340,56 @@ impl Translator<'_> {
             self.pending.push("memoryBarrierShared();".to_string());
             return Ok(Term::Nothing("barrier()".to_string()));
         }
-        let declared = MslType {
-            name: name.to_string(),
-            template_arguments: Vec::new(),
-            is_pointer: false,
-            is_reference: false,
-            array_length: None,
-        };
+        if name == "discard_fragment" {
+            self.pending.push("discard;".to_string());
+            return Ok(Term::Nothing(String::new()));
+        }
+        if name == "atomic_thread_fence" {
+            let function = match self.stage {
+                ShaderStage::Compute => "memoryBarrier()",
+                _ => return Err("a memory fence outside a compute shader is not supported".to_string()),
+            };
+            return Ok(Term::Nothing(function.to_string()));
+        }
+        if name == "simd_is_helper_thread" {
+            return Ok(Term::value("gl_HelperInvocation", Shape::Scalar(Scalar::Bool)));
+        }
+        if name.starts_with("atomic_") {
+            return self.atomic(name, arguments);
+        }
+        if let Some(answer) = self.special_call(name, arguments)? {
+            return Ok(answer);
+        }
+        let mut declared = MslType::plain(name);
+        declared.template_arguments = open.to_vec();
+        if matches!(name, "array" | "spvUnsafeArray") {
+            // `array<Kind, length>(...)`: the element first, then the length.
+            let [element, length] = open else {
+                return Err("an array needs a type and a length".to_string());
+            };
+            declared = type_from_text(element);
+            declared.dimensions.insert(0, length.clone());
+        }
         let is_type = Shape::parse(name).is_some()
+            || matches!(name, "vec" | "matrix" | "array" | "spvUnsafeArray")
+            || self.bounds.contains_key(name)
             || self.program.type_aliases.contains_key(name)
             || self.program.structs.iter().any(|item| item.name == name);
         if is_type {
             let shape = self.resolve(&declared)?;
-            let text = self.construct(&shape, arguments)?;
+            // `array<float, 2>({ 1.0, 2.0 })` says the same without the inner braces.
+            let items = match arguments {
+                [MslExpression::InitializerList(items)] => items,
+                _ => arguments,
+            };
+            let text = self.construct(&shape, items)?;
             return Ok(Term::value(text, shape));
         }
         let mut values = Vec::with_capacity(arguments.len());
         for argument in arguments {
             values.push(self.value_of(argument)?);
         }
-        built_in(name, values)
+        built_in(&mut self.helpers, name, values)
     }
 
     /// A constructor call or braced initializer for a shape.
@@ -553,13 +456,6 @@ fn integer(raw: &str) -> Result<Term, String> {
     })
 }
 
-fn is_assignment(operator: &str) -> bool {
-    matches!(
-        operator,
-        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
-    )
-}
-
 /// The element shape and stride behind `value[index]`.
 fn element_of(shape: &Shape) -> Result<(Shape, u64), String> {
     Ok(match shape {
@@ -585,32 +481,4 @@ fn swizzle(field: &str, lanes: u32) -> Result<Vec<u32>, String> {
     picked
         .filter(|picked| (1..=4).contains(&picked.len()) && picked.iter().all(|&lane| lane < lanes))
         .ok_or_else(|| format!("'{field}' is not a swizzle of a {lanes}-lane vector"))
-}
-
-fn matrix_operation(
-    operator: &str,
-    left: String,
-    left_shape: &Shape,
-    right: String,
-    right_shape: &Shape,
-) -> Result<Term, String> {
-    let float = Shape::Scalar(Scalar::Float);
-    let shape = match (left_shape, right_shape) {
-        (Shape::Matrix(element, _, rows), Shape::Matrix(_, columns, _)) if operator == "*" => {
-            Shape::Matrix(*element, *columns, *rows)
-        }
-        (Shape::Matrix(element, _, rows), Shape::Vector(..)) => Shape::Vector(*element, *rows),
-        (Shape::Vector(..), Shape::Matrix(element, columns, _)) => Shape::Vector(*element, *columns),
-        (Shape::Matrix(..), _) => left_shape.clone(),
-        _ => right_shape.clone(),
-    };
-    let left = match left_shape {
-        Shape::Scalar(_) => convert(left, left_shape, &float)?,
-        _ => left,
-    };
-    let right = match right_shape {
-        Shape::Scalar(_) => convert(right, right_shape, &float)?,
-        _ => right,
-    };
-    Ok(Term::value(format!("({left} {operator} {right})"), shape))
 }

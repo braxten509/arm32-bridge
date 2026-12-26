@@ -173,7 +173,7 @@ pub(crate) fn cast(opcode: u64, source: &Shape, target: &Shape, value: &str) -> 
 }
 
 /// The same bits seen as lanes of another size.
-fn rearranged(source: &Shape, target: &Shape, value: &str) -> String {
+pub(crate) fn rearranged(source: &Shape, target: &Shape, value: &str) -> String {
     let (Some(from), Some(to)) = (source.base(), target.base()) else {
         return value.to_string();
     };

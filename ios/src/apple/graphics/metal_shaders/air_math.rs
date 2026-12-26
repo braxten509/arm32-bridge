@@ -1,6 +1,6 @@
 //! Apple's math functions and number conversions as GLSL ES expressions.
 //!
-//! Used by `air_intrinsics.rs` for every call that only computes a value. Integers narrower than
+//! Used by `air_intrinsics.rs` and `msl_builtins.rs` for calls that only compute a value. Integers narrower than
 //! 32 bits are held as signed `int` values, so unsigned ones are masked before use and results are
 //! wrapped back. Uses `air_values`, `air_instructions` and `glsl_shapes`.
 //!
@@ -8,7 +8,6 @@
 //! part, and `split_number` for functions that answer with two values.
 
 use super::air_operators::{per_lane, unsigned_value, wrapped};
-use super::air_values::Emitter;
 use super::glsl_shapes::{Scalar, Shape};
 
 /// Name, and text, of a GLSL function that is added only to shaders that call it.
@@ -65,7 +64,7 @@ pub(crate) fn convert(name: &str, source: &Shape, target: &Shape, value: &str) -
 }
 
 /// One math call as an expression, or `None` when the translator does not know it.
-pub(crate) fn math(emitter: &mut Emitter<'_>, name: &str, source: &Shape, values: &[String]) -> Option<String> {
+pub(crate) fn math(globals: &mut String, name: &str, source: &Shape, values: &[String]) -> Option<String> {
     let mut parts = name.split('.');
     let head = parts.next()?;
     let head = head
@@ -73,7 +72,7 @@ pub(crate) fn math(emitter: &mut Emitter<'_>, name: &str, source: &Shape, values
         .or_else(|| head.strip_prefix("precise_"))
         .unwrap_or(head);
     if source.base().is_some_and(|base| !base.is_float()) || head == "unpack" {
-        return whole_number_math(emitter, name, source, values);
+        return whole_number_math(globals, name, source, values);
     }
     let value = |index: usize| values.get(index).map(String::as_str);
     let first = value(0)?;
@@ -186,7 +185,7 @@ fn from_srgb(color: &str) -> String {
 }
 
 /// Functions of whole numbers and of yes-or-no lanes.
-fn whole_number_math(emitter: &mut Emitter<'_>, name: &str, source: &Shape, values: &[String]) -> Option<String> {
+fn whole_number_math(globals: &mut String, name: &str, source: &Shape, values: &[String]) -> Option<String> {
     let mut parts = name.split('.');
     let head = parts.next()?;
     // Integer forms name their signedness, as in `air.max.u.v4i32`.
@@ -284,7 +283,7 @@ fn whole_number_math(emitter: &mut Emitter<'_>, name: &str, source: &Shape, valu
         }
         "mul_hi" | "mad_hi" if spare == 0 => {
             let helper = need(
-                emitter,
+                globals,
                 if is_unsigned {
                     "high_product_unsigned"
                 } else {
@@ -306,7 +305,7 @@ fn whole_number_math(emitter: &mut Emitter<'_>, name: &str, source: &Shape, valu
                 });
             }
             let helper = need(
-                emitter,
+                globals,
                 if is_unsigned {
                     "limited_sum_unsigned"
                 } else {
@@ -341,10 +340,10 @@ fn whole_number_math(emitter: &mut Emitter<'_>, name: &str, source: &Shape, valu
 }
 
 /// Adds a helper function to the shader once and gives its name.
-fn need(emitter: &mut Emitter<'_>, name: &'static str) -> &'static str {
+fn need(globals: &mut String, name: &'static str) -> &'static str {
     if let Some((_, text)) = HELPERS.iter().find(|(helper, _)| *helper == name) {
-        if !emitter.globals.contains(text) {
-            emitter.globals.push_str(text);
+        if !globals.contains(text) {
+            globals.push_str(text);
         }
     }
     name

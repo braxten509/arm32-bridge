@@ -113,6 +113,16 @@ pub(super) fn register() {
             ("setFastMathEnabled:", options_set_fast_math as usize),
             ("languageVersion", options_language_version as usize),
             ("setLanguageVersion:", options_set_language_version as usize),
+            ("preserveInvariance", options_invariance as usize),
+            ("setPreserveInvariance:", options_set_invariance as usize),
+            ("libraryType", options_library_type as usize),
+            ("setLibraryType:", options_set_library_type as usize),
+            ("optimizationLevel", options_optimization as usize),
+            ("setOptimizationLevel:", options_set_optimization as usize),
+            ("mathMode", options_math_mode as usize),
+            ("setMathMode:", options_set_math_mode as usize),
+            ("mathFloatingPointFunctions", options_math_functions as usize),
+            ("setMathFloatingPointFunctions:", options_set_math_functions as usize),
         ],
     );
 }
@@ -409,6 +419,22 @@ extern "C" fn attribute_always_active(_this: Id, _: Sel) -> bool {
 
 define_property!(options_macros, options_set_macros, "preprocessorMacros", copy, 0);
 define_property!(options_fast_math, options_set_fast_math, "fastMathEnabled", bool, true);
+define_property!(
+    options_invariance,
+    options_set_invariance,
+    "preserveInvariance",
+    bool,
+    false
+);
+define_usize_property!(options_library_type, options_set_library_type, "libraryType", 0);
+define_usize_property!(options_optimization, options_set_optimization, "optimizationLevel", 0);
+define_usize_property!(options_math_mode, options_set_math_mode, "mathMode", 0);
+define_usize_property!(
+    options_math_functions,
+    options_set_math_functions,
+    "mathFloatingPointFunctions",
+    0
+);
 define_usize_property!(
     options_language_version,
     options_set_language_version,

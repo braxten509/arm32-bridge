@@ -33,6 +33,7 @@ use crate::apple::graphics::opengl::{self, Enum};
 
 pub(super) const GL_FRONT: Enum = 0x0404;
 pub(super) const GL_BACK: Enum = 0x0405;
+const GL_FIRST_CLIP_PLANE: Enum = 0x3000;
 const GL_COLOR: Enum = 0x1800;
 const GL_DEPTH: Enum = 0x1801;
 const GL_STENCIL: Enum = 0x1802;
@@ -59,7 +60,7 @@ struct PerTargetBlend {
 }
 
 /// Drawing calls the graphics chip offers beyond plain OpenGL ES 3.0.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct DrawAbilities {
     per_target: Option<PerTargetBlend>,
     limited_bias: Option<unsafe extern "C" fn(f32, f32, f32)>,
@@ -67,6 +68,8 @@ pub(super) struct DrawAbilities {
     pub(super) base_vertex: Option<DrawBaseVertex>,
     /// Copies pixels of any format from texture to texture.
     pub(super) copy_image: Option<CopyImage>,
+    /// How many of a vertex shader's own clipping planes are switched on.
+    clip_planes: std::cell::Cell<u32>,
 }
 
 pub(super) type DrawBaseVertex = unsafe extern "C" fn(Enum, i32, Enum, usize, i32, i32);
@@ -132,6 +135,19 @@ impl DrawAbilities {
             limited_bias,
             base_vertex: base_vertex.map(|address| unsafe { std::mem::transmute::<usize, DrawBaseVertex>(address) }),
             copy_image: copy_image.map(|address| unsafe { std::mem::transmute::<usize, CopyImage>(address) }),
+            clip_planes: std::cell::Cell::new(0),
+        }
+    }
+
+    /// Switches on the clipping planes a shader sets, which Metal has on by itself, and no others.
+    pub(super) fn use_clip_planes(&self, wanted: u32) {
+        let before = self.clip_planes.replace(wanted);
+        for plane in 0..before.max(wanted) {
+            match (plane < before, plane < wanted) {
+                (false, true) => unsafe { opengl::glEnable(GL_FIRST_CLIP_PLANE + plane) },
+                (true, false) => unsafe { opengl::glDisable(GL_FIRST_CLIP_PLANE + plane) },
+                _ => {}
+            }
         }
     }
 

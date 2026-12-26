@@ -3,8 +3,10 @@
 //! Used by `msl_expressions.rs` for calls that are neither helpers nor constructors. Brings the
 //! arguments to one number kind first, as MSL would. Uses `msl_scope` and `glsl_shapes`.
 //!
-//! Main parts, in order: the lists of same-named functions, then `built_in`.
+//! Main parts, in order: the lists of same-named functions, then `built_in`, and `rarer` for those
+//! that `air_math` spells out.
 
+use super::air_math::math;
 use super::glsl_shapes::{Scalar, Shape};
 use super::msl_scope::{common_base, convert, Term};
 
@@ -55,7 +57,7 @@ const SAME_MANY: &[&str] = &[
 ];
 
 /// Maps a Metal standard library function onto GLSL.
-pub(crate) fn built_in(name: &str, values: Vec<(String, Shape)>) -> Result<Term, String> {
+pub(crate) fn built_in(helpers: &mut String, name: &str, values: Vec<(String, Shape)>) -> Result<Term, String> {
     let shapes: Vec<Shape> = values.iter().map(|(_, shape)| shape.clone()).collect();
     let first = shapes
         .first()
@@ -65,8 +67,20 @@ pub(crate) fn built_in(name: &str, values: Vec<(String, Shape)>) -> Result<Term,
     let lanes = shapes.iter().map(Shape::lanes).max().unwrap_or(1);
     let float_only = !matches!(
         name,
-        "abs" | "min" | "max" | "clamp" | "sign" | "any" | "all" | "select" | "transpose" | "determinant"
-    );
+        "abs"
+            | "min"
+            | "max"
+            | "clamp"
+            | "sign"
+            | "any"
+            | "all"
+            | "select"
+            | "transpose"
+            | "determinant"
+            | "min3"
+            | "max3"
+            | "median3"
+    ) && !WHOLE_NUMBER_FUNCTIONS.contains(&name);
     // Bring the arguments to one number kind, keeping scalars scalar.
     let base = bases.iter().copied().reduce(common_base).unwrap_or(Scalar::Float);
     let base = if float_only { Scalar::Float } else { base };
@@ -150,7 +164,108 @@ pub(crate) fn built_in(name: &str, values: Vec<(String, Shape)>) -> Result<Term,
             };
             (text, picked)
         }
-        _ => return Err(format!("function '{name}' is not supported")),
+        _ => return rarer(helpers, name, &arguments, &shapes, base, lanes),
     };
     Ok(Term::value(text, shape))
 }
+
+/// The functions that `air_math` spells out, which holds whole numbers as `int`.
+fn rarer(
+    helpers: &mut String,
+    name: &str,
+    arguments: &[String],
+    shapes: &[Shape],
+    base: Scalar,
+    lanes: u32,
+) -> Result<Term, String> {
+    let unknown = || format!("function '{name}' is not supported");
+    let ordered = matches!(name, "isordered" | "isunordered");
+    if let (true, [left, right]) = (ordered, arguments) {
+        let either = if lanes == 1 {
+            format!("(isnan({left}) || isnan({right}))")
+        } else {
+            format!("bvec{lanes}(ivec{lanes}(isnan({left})) | ivec{lanes}(isnan({right})))")
+        };
+        let text = match (name, lanes) {
+            ("isunordered", _) => either,
+            (_, 1) => format!("(!{either})"),
+            _ => format!("not({either})"),
+        };
+        return Ok(Term::value(text, Shape::of(Scalar::Bool, lanes)));
+    }
+    let given = shapes.iter().filter_map(Shape::base).reduce(common_base);
+    let kind = if WHOLE_NUMBER_FUNCTIONS.contains(&name) {
+        given.filter(|kind| !kind.is_float()).ok_or_else(unknown)?
+    } else {
+        base
+    };
+    // `pack_float_to_unorm4x8` and `unpack_unorm4x8_to_float` go by other names there.
+    let (packs, unpacks) = (name.strip_prefix("pack_"), name.strip_prefix("unpack_"));
+    let called = match (packs, unpacks) {
+        (Some(rest), _) => format!("pack.{}", rest.rsplit("_to_").next().unwrap_or_default()),
+        (_, Some(rest)) => format!("unpack.{}", rest.split("_to_").next().unwrap_or_default()),
+        _ if kind.is_float() => name.to_string(),
+        _ if kind.is_unsigned() => format!("{name}.u"),
+        _ => format!("{name}.s"),
+    };
+    let called = called.replace("_srgb", ".srgb").replace("mulhi", "mul_hi");
+    let whole = !kind.is_float() || unpacks.is_some();
+    let source = if whole {
+        let signed = Shape::of(kind, lanes);
+        let held = Shape::of(Scalar::Int, lanes).glsl();
+        let texts: Vec<String> = arguments
+            .iter()
+            .zip(shapes)
+            .map(|(text, shape)| {
+                if shape.lanes() == lanes {
+                    format!("{held}({text})")
+                } else {
+                    format!("int({text})")
+                }
+            })
+            .collect();
+        (signed, texts)
+    } else {
+        (Shape::of(kind, lanes), arguments.to_vec())
+    };
+    let text = math(helpers, &called, &source.0, &source.1).ok_or_else(unknown)?;
+    let shape = match (packs, unpacks, name) {
+        (Some(_), ..) => Shape::Scalar(Scalar::Uint),
+        (_, Some(layout), _) => Shape::of(Scalar::Float, if layout.contains("2x16") { 2 } else { 4 }),
+        (.., "isfinite" | "isnormal" | "signbit") => Shape::of(Scalar::Bool, lanes),
+        _ => Shape::of(kind, lanes),
+    };
+    let kept = match kind {
+        Scalar::Uchar if whole && unpacks.is_none() => format!("(({text}) & 255)"),
+        Scalar::Ushort if whole && unpacks.is_none() => format!("(({text}) & 65535)"),
+        _ => text,
+    };
+    let is_int = whole && unpacks.is_none() || packs.is_some();
+    Ok(Term::value(
+        if is_int {
+            format!("{}({kept})", shape.glsl())
+        } else {
+            kept
+        },
+        shape,
+    ))
+}
+
+/// Functions whose arguments must stay whole numbers.
+const WHOLE_NUMBER_FUNCTIONS: &[&str] = &[
+    "popcount",
+    "clz",
+    "ctz",
+    "reverse_bits",
+    "rotate",
+    "extract_bits",
+    "insert_bits",
+    "mulhi",
+    "add_sat",
+    "sub_sat",
+    "unpack_unorm4x8_to_float",
+    "unpack_snorm4x8_to_float",
+    "unpack_unorm2x16_to_float",
+    "unpack_snorm2x16_to_float",
+    "unpack_unorm4x8_srgb_to_float",
+];

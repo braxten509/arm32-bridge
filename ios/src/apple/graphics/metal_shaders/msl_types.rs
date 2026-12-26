@@ -42,6 +42,12 @@ pub(crate) enum MslAttribute {
     FunctionConstant(u32),
     Depth,
     User(String),
+    SampleId,
+    SampleMask,
+    PrimitiveId,
+    ClipDistance,
+    ThreadsPerGrid,
+    ThreadgroupsPerGrid,
     ThreadPositionInGrid,
     ThreadgroupPositionInGrid,
     ThreadPositionInThreadgroup,
@@ -57,7 +63,21 @@ pub(crate) struct MslType {
     pub(crate) template_arguments: Vec<String>,
     pub(crate) is_pointer: bool,
     pub(crate) is_reference: bool,
-    pub(crate) array_length: Option<String>,
+    /// The lengths of an array, the outermost first; none for a single value.
+    pub(crate) dimensions: Vec<String>,
+}
+
+impl MslType {
+    /// A type that is only a name.
+    pub(crate) fn plain(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            template_arguments: Vec::new(),
+            is_pointer: false,
+            is_reference: false,
+            dimensions: Vec::new(),
+        }
+    }
 }
 
 /// One field inside an MSL `struct` declaration.
@@ -72,6 +92,8 @@ pub(crate) struct MslField {
 #[derive(Clone, Debug)]
 pub(crate) struct MslStruct {
     pub(crate) name: String,
+    /// What a `template<...>` before it leaves open.
+    pub(crate) template_parameters: Vec<String>,
     pub(crate) fields: Vec<MslField>,
 }
 
@@ -105,6 +127,8 @@ pub(crate) struct MslParameter {
 #[derive(Clone, Debug)]
 pub(crate) struct MslFunction {
     pub(crate) stage: Option<ShaderStage>,
+    /// What a `template<...>` before it leaves open.
+    pub(crate) template_parameters: Vec<String>,
     pub(crate) return_type: MslType,
     pub(crate) name: String,
     pub(crate) parameters: Vec<MslParameter>,
@@ -127,6 +151,17 @@ pub(crate) struct MslProgram {
     pub(crate) samplers: Vec<MslSampler>,
     pub(crate) type_aliases: HashMap<String, MslType>,
     pub(crate) functions: Vec<MslFunction>,
+    /// Functions the parser gave up on, with the reason: they matter only if something calls them.
+    pub(crate) unread: HashMap<String, String>,
+}
+
+/// A name being declared, with array lengths of its own and its first value.
+#[derive(Clone, Debug)]
+pub(crate) struct MslVariable {
+    pub(crate) name: String,
+    pub(crate) dimensions: Vec<String>,
+    pub(crate) is_reference: bool,
+    pub(crate) initializer: Option<MslExpression>,
 }
 
 /// One statement inside an MSL function body.
@@ -135,7 +170,12 @@ pub(crate) enum MslStatement {
     Block(Vec<MslStatement>),
     VariableDeclaration {
         variable_type: MslType,
-        declarations: Vec<(String, Option<String>, Option<MslExpression>)>,
+        declarations: Vec<MslVariable>,
+    },
+    /// The same in `threadgroup` memory.
+    Shared {
+        variable_type: MslType,
+        declarations: Vec<MslVariable>,
     },
     Expression(MslExpression),
     Return(Option<MslExpression>),
@@ -193,6 +233,8 @@ pub(crate) enum MslExpression {
     },
     Call {
         callee: String,
+        /// Those written out, as in `convert<float>(x)`.
+        template_arguments: Vec<String>,
         arguments: Vec<MslExpression>,
     },
     MethodCall {

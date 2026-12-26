@@ -121,6 +121,12 @@ fn emit_instruction(
             let type_index = emitter.value_type(*result_id)?;
             if let AirType::Pointer { pointee, .. } = emitter.module.type_at(type_index) {
                 let pointee = *pointee;
+                // A texture seen as another kind, as a depth one is, or a sampler.
+                if let Some(same @ (Operand::Texture { .. } | Operand::Sampler(_))) = emitter.operands.get(operand) {
+                    let same = same.clone();
+                    emitter.operands.insert(*result_id, same);
+                    return Ok(());
+                }
                 let mut result = pointer(emitter, *operand)?;
                 if let super::air_values::Pointer::Buffer { pointee: held, .. } = &mut result {
                     *held = pointee.or(*held);
@@ -439,6 +445,15 @@ fn emit_outputs(emitter: &mut Emitter<'_>, outputs: &[Output], returned: usize) 
                 emitter.line("gl_Position.z = gl_Position.z * 2.0 - gl_Position.w;");
             }
             OutputRole::PointSize => emitter.line(&format!("gl_PointSize = {typed};")),
+            OutputRole::SampleMask => emitter.line(&format!("gl_SampleMask[0] = int({part});")),
+            OutputRole::ClipDistance => match &output.shape {
+                Shape::Array(_, count) => {
+                    for place in 0..*count {
+                        emitter.line(&format!("gl_ClipDistance[{place}] = {part}[{place}];"));
+                    }
+                }
+                _ => emitter.line(&format!("gl_ClipDistance[0] = {part};")),
+            },
             OutputRole::Depth => emitter.line(&format!("gl_FragDepth = {typed};")),
             OutputRole::Color(location) if emitter.read_colors.contains(location) => {
                 let lanes = ["x", "xy", "xyz", "xyzw"][(output.shape.lanes().clamp(1, 4) - 1) as usize];

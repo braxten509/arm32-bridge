@@ -1,6 +1,6 @@
 //! CoreText `CTFontCollection` and `CTFontManager` font discovery and dynamic registration APIs.
 //!
-//! Used by `core_text::register` to expose all 6 `CTFontCollection*` and 6 `CTFontManager*` C
+//! Used by `core_text::register` to expose all 6 `CTFontCollection*` and 11 `CTFontManager*` C
 //! functions for querying available font descriptors and dynamically loading font URLs or `CGFont`s.
 //!
 //! Uses `super::{constants, descriptor}`, `crate::apple::core_data::{collections, string}`,
@@ -15,16 +15,18 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use super::constants::{
-    KEY_COLLECTION_REMOVE_DUPLICATES, KEY_FONT_MANAGER_ERROR_DOMAIN, KEY_FONT_MANAGER_ERROR_URLS, KEY_FONT_NAME,
+    KEY_COLLECTION_REMOVE_DUPLICATES, KEY_FONT_FAMILY_NAME, KEY_FONT_MANAGER_ERROR_DOMAIN, KEY_FONT_MANAGER_ERROR_URLS,
+    KEY_FONT_NAME, KEY_FONT_URL,
 };
-use super::descriptor::{available_descriptors, descriptor_state};
+use super::descriptor::{available_descriptors, descriptor_state, make_descriptor_from_pairs};
 use super::{
     define_counted_class, dictionary_bool, dictionary_string, file_url_path, graphics_font_state, make_counted_object,
     object_state, retained_copy,
 };
-use crate::apple::core_data::{collections, string};
+use crate::apple::core_data::{collections, data, string};
 use crate::apple::graphics::drawing::{
-    is_custom_font_registered, load_face_from_path, register_custom_font, unregister_custom_font,
+    is_custom_font_registered, load_face_from_bytes, load_face_from_path, own_names, register_custom_font,
+    unregister_custom_font, LoadedFace,
 };
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Class, Id};
@@ -52,7 +54,7 @@ impl Drop for CollectionState {
 
 static COLLECTION_CLASS: OnceLock<(Class, usize)> = OnceLock::new();
 
-/// Registers all 6 `CTFontCollection*` and 6 `CTFontManager*` C functions.
+/// Registers all 6 `CTFontCollection*` and 11 `CTFontManager*` C functions.
 pub(super) fn register(registry: &mut Registry) {
     ensure_collection_class();
     for (name, function) in [
@@ -89,6 +91,23 @@ pub(super) fn register(registry: &mut Registry) {
         ),
         ("CTFontManagerRegisterFontsForURLs", manager_register_urls as usize),
         ("CTFontManagerUnregisterFontsForURLs", manager_unregister_urls as usize),
+        (
+            "CTFontManagerCopyAvailableFontFamilyNames",
+            manager_copy_families as usize,
+        ),
+        ("CTFontManagerCopyAvailablePostScriptNames", manager_copy_names as usize),
+        (
+            "CTFontManagerCreateFontDescriptorsFromURL",
+            manager_descriptors_from_url as usize,
+        ),
+        (
+            "CTFontManagerCreateFontDescriptorsFromData",
+            manager_descriptors_from_data as usize,
+        ),
+        (
+            "CTFontManagerCreateFontDescriptorFromData",
+            manager_descriptor_from_data as usize,
+        ),
     ] {
         registry.function(name, function);
     }
@@ -274,6 +293,77 @@ extern "C" fn manager_unregister_url(font_url: Id, _scope: u32, out_error: *mut 
         return false;
     }
     true
+}
+
+/// The `key` of every font there is, each value once.
+fn available_values(key: &str) -> Id {
+    let mut seen = HashSet::new();
+    let mut values = Vec::new();
+    for descriptor in available_descriptors() {
+        let value = descriptor_state(descriptor).and_then(|entry| dictionary_string(entry.attributes, key));
+        values.extend(
+            value
+                .filter(|value| seen.insert(value.clone()))
+                .map(|value| string::make(&value)),
+        );
+        counted::release(descriptor);
+    }
+    retained_copy(collections::array_from(&values))
+}
+
+extern "C" fn manager_copy_families() -> Id {
+    available_values(KEY_FONT_FAMILY_NAME)
+}
+
+extern "C" fn manager_copy_names() -> Id {
+    available_values(KEY_FONT_NAME)
+}
+
+/// Describes a font file, and makes it findable by its name from now on.
+fn describe_font(tag: &str, loaded: LoadedFace, url: Id) -> Id {
+    let (name, family) = own_names(&loaded);
+    if !is_custom_font_registered(tag) {
+        register_custom_font(tag, &name, loaded);
+    }
+    let mut pairs = vec![
+        (string::make(KEY_FONT_NAME), string::make(&name)),
+        (string::make(KEY_FONT_FAMILY_NAME), string::make(&family)),
+    ];
+    if url != 0 {
+        pairs.push((string::make(KEY_FONT_URL), url));
+    }
+    make_descriptor_from_pairs(&pairs)
+}
+
+extern "C" fn manager_descriptors_from_url(font_url: Id) -> Id {
+    let path = file_url_path(font_url);
+    let Some((path, loaded)) = path.and_then(|path| Some((path.clone(), load_face_from_path(&path)?))) else {
+        return 0;
+    };
+    list_of_one(describe_font(&format!("described:{path}"), loaded, font_url))
+}
+
+extern "C" fn manager_descriptor_from_data(font_data: Id) -> Id {
+    let bytes = (font_data != 0).then(|| data::bytes(font_data));
+    let Some(loaded) = bytes.and_then(|bytes| load_face_from_bytes(&bytes)) else {
+        return 0;
+    };
+    let (name, _) = own_names(&loaded);
+    describe_font(&format!("described:{name}"), loaded, 0)
+}
+
+extern "C" fn manager_descriptors_from_data(font_data: Id) -> Id {
+    match manager_descriptor_from_data(font_data) {
+        0 => retained_copy(collections::array_from(&[])),
+        descriptor => list_of_one(descriptor),
+    }
+}
+
+/// A list that takes over its only item.
+fn list_of_one(item: Id) -> Id {
+    let list = retained_copy(collections::array_from(&[item]));
+    counted::release(item);
+    list
 }
 
 extern "C" fn manager_register_graphics_font(graphics_font: Id, out_error: *mut Id) -> bool {

@@ -129,7 +129,8 @@ impl Words {
         }
     }
 
-    fn word(&self, offset: &Offset) -> String {
+    /// The word that holds the byte at `offset`.
+    pub(crate) fn word(&self, offset: &Offset) -> String {
         let name = &self.name;
         let start = if self.has_start {
             format!("{name}{STORAGE_START} + ")

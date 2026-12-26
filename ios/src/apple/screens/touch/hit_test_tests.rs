@@ -7,6 +7,7 @@
 //! Main parts, in order: undrawn/hidden/alpha hit-testing tests, event and exception tests, and
 //! letterbox coordinate mapping tests.
 
+use crate::apple::screens::views::count_as_shown;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, Once};
 
@@ -35,6 +36,7 @@ fn touches_reach_views_inside_and_under_undrawn_views() {
         view
     };
     let window = runtime::send(runtime::class_named("UIWindow"), "alloc", &[]);
+    count_as_shown(window);
     send_rect(window, "initWithFrame:", Rect::new(0.0, 0.0, 568.0, 320.0));
     let (game, scroll, drawn, hidden) = (
         make_view(Rect::new(0.0, 0.0, 568.0, 320.0)),
@@ -78,6 +80,7 @@ fn hit_testing_asks_the_views() {
         view
     };
     let window = new_view(runtime::class_named("UIWindow"));
+    count_as_shown(window);
     let behind = new_view(back);
     runtime::send(window, "addSubview:", &[behind]);
     let front = new_view(hidden);

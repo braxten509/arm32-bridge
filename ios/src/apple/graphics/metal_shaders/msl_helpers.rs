@@ -12,52 +12,27 @@ use std::fmt::Write as _;
 
 use super::glsl_memory::Offset;
 use super::glsl_shapes::{identifier, Shape, TextureShape};
-use super::msl_scope::{convert, BufferKey, HandedKey, Term, Translator};
+use super::msl_scope::{bounds_text, convert, BufferKey, EmittedHelper, HandedKey, Term, Translator};
 use super::msl_statements::{ReturnStyle, Writer};
-use super::msl_types::{AddressSpace, MslExpression, MslParameter};
+use super::msl_templates::{fill_in, type_from_text, Bound, Bounds};
+use super::msl_types::{AddressSpace, MslExpression, MslFunction, MslParameter};
 use super::SamplerChoice;
 
 impl Translator<'_> {
     /// Calls a function of the source, translating it first if this is its first use.
-    pub(crate) fn helper_call(&mut self, name: &str, arguments: &[MslExpression]) -> Result<Term, String> {
-        let program = self.program;
-        let mut candidates = program.functions.iter().enumerate().filter(|(_, function)| {
-            function.stage.is_none() && function.name == name && function.parameters.len() == arguments.len()
-        });
-        let (mut chosen, mut function) = candidates
-            .next()
-            .ok_or_else(|| format!("no function '{name}' takes {} arguments", arguments.len()))?;
-        let overloads: Vec<_> = candidates.collect();
-        if !overloads.is_empty() {
-            // Pick the overload whose value parameters have the argument shapes.
-            let mut shapes = Vec::new();
-            for argument in arguments {
-                // Only to look at it: what it does is written down when the call itself is.
-                let pending = self.pending.clone();
-                let term = self.expression(argument);
-                shapes.push(match term {
-                    Ok(Term::Place {
-                        shape: Shape::Array(element, _),
-                        ..
-                    }) => Some(element.glsl()),
-                    Ok(Term::Place { shape, .. } | Term::Pointer { element: shape, .. }) => Some(shape.glsl()),
-                    Ok(other) => self.read(other).ok().map(|(_, shape)| shape.glsl()),
-                    // A list in braces has no shape of its own.
-                    Err(_) => None,
-                });
-                self.pending = pending;
-            }
-            for (index, candidate) in std::iter::once((chosen, function)).chain(overloads) {
-                let mut exact = true;
-                for (parameter, shape) in candidate.parameters.iter().zip(&shapes) {
-                    let declared = self.resolve(&parameter.parameter_type).ok().map(|item| item.glsl());
-                    exact &= shape.is_none() || declared.is_none() || declared == *shape;
-                }
-                if exact {
-                    (chosen, function) = (index, candidate);
-                    break;
-                }
-            }
+    ///
+    /// `open` holds template arguments that the call writes out.
+    pub(crate) fn helper_call(
+        &mut self,
+        name: &str,
+        open: &[String],
+        arguments: &[MslExpression],
+    ) -> Result<Term, String> {
+        let (chosen, bounds) = self.pick_overload(name, open, arguments)?;
+        let function = &self.program.functions[chosen];
+        let mut shapes = Vec::with_capacity(arguments.len());
+        for parameter in &function.parameters {
+            shapes.push(self.with_bounds(bounds.clone(), |this| this.resolve(&parameter.parameter_type)));
         }
 
         // The function looks at each texture it is given with the sampler that follows it, or the last one.
@@ -67,6 +42,7 @@ impl Translator<'_> {
             .filter_map(|(place, argument)| Some((place, self.sampler_named(argument)?)))
             .collect();
         let mut passed = Vec::new();
+        let mut textures = Vec::new();
         let mut handed = vec![Handed::Value; arguments.len()];
         for (position, (argument, parameter)) in arguments.iter().zip(&function.parameters).enumerate() {
             let declared = self.unaliased(&parameter.parameter_type);
@@ -81,10 +57,11 @@ impl Translator<'_> {
                 let following = samplers.iter().find(|(place, _)| *place > position);
                 self.note_sampler(&name, following.or(samplers.last()).map(|(_, sampler)| *sampler));
                 handed[position] = Handed::Texture(self.texture_source(&name));
+                textures.push((position, name.clone()));
                 passed.push(name);
                 continue;
             }
-            let shape = self.resolve(&parameter.parameter_type)?;
+            let shape = shapes[position].clone()?;
             if is_output(parameter) {
                 let Term::Value {
                     text,
@@ -114,18 +91,109 @@ impl Translator<'_> {
             }
         }
 
-        let (called, returns) = self.emit_helper(chosen, &handed)?;
-        let call = format!("{called}({})", passed.join(", "));
+        let (called, returns) = self.with_bounds(bounds, |this| this.emit_helper(chosen, &handed))?;
+        for (_, name) in textures.iter().filter(|(place, _)| called.compared.contains(place)) {
+            self.compared_parameters.insert(name.clone());
+        }
+        let call = format!("{}({})", called.name, passed.join(", "));
         Ok(match returns {
             Some(shape) => Term::value(call, shape),
             None => Term::Nothing(call),
         })
     }
 
+    /// The function `name` a call means, and what the open parts of a template stand for in it.
+    fn pick_overload(
+        &mut self,
+        name: &str,
+        open: &[String],
+        arguments: &[MslExpression],
+    ) -> Result<(usize, Bounds), String> {
+        let program = self.program;
+        let functions = program.functions.iter().enumerate();
+        let mut candidates: Vec<_> = functions
+            .filter(|(_, function)| {
+                function.stage.is_none() && function.name == name && function.parameters.len() == arguments.len()
+            })
+            .collect();
+        // A function without open parts goes before a template.
+        candidates.sort_by_key(|(_, function)| !function.template_parameters.is_empty());
+        let (first, function) = *candidates
+            .first()
+            .ok_or_else(|| format!("no function '{name}' takes {} arguments", arguments.len()))?;
+        if candidates.len() == 1 && function.template_parameters.is_empty() {
+            return Ok((first, Bounds::new()));
+        }
+        let mut given = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            // Only to look at it: what it does is written down when the call itself is.
+            let pending = self.pending.clone();
+            let term = self.expression(argument);
+            given.push(match term {
+                Ok(Term::Texture { texture, .. }) => Some(Given::Texture(texture)),
+                Ok(Term::Place { shape, .. } | Term::Pointer { element: shape, .. } | Term::Value { shape, .. }) => {
+                    Some(Given::Shape(shape))
+                }
+                // A list in braces has no shape of its own.
+                _ => None,
+            });
+            self.pending = pending;
+        }
+        let mut fallback = function.template_parameters.is_empty().then(|| (first, Bounds::new()));
+        for (index, candidate) in candidates {
+            let Some(bounds) = self.bounds_for(candidate, open, &given) else {
+                continue;
+            };
+            let mut exact = true;
+            for (parameter, given) in candidate.parameters.iter().zip(&given) {
+                let declared = self.with_bounds(bounds.clone(), |this| this.resolve(&parameter.parameter_type));
+                if let (Ok(declared), Some(Given::Shape(shape))) = (declared, given) {
+                    exact &= declared.glsl() == decayed(parameter, shape).glsl();
+                }
+            }
+            if exact {
+                return Ok((index, bounds));
+            }
+            fallback.get_or_insert((index, bounds));
+        }
+        fallback.ok_or_else(|| format!("no template '{name}' fits this call"))
+    }
+
+    /// What a function's open parts stand for in a call; `None` when the call does not fit.
+    fn bounds_for(&mut self, function: &MslFunction, open: &[String], given: &[Option<Given>]) -> Option<Bounds> {
+        let names = &function.template_parameters;
+        let mut bounds = Bounds::new();
+        for (name, argument) in names.iter().zip(open) {
+            let bound = match self.array_length(argument) {
+                Ok(number) => Bound::Number(number),
+                Err(_) => Bound::Type(self.resolve(&type_from_text(argument)).ok()?),
+            };
+            bounds.insert(name.clone(), bound);
+        }
+        for (parameter, given) in function.parameters.iter().zip(given) {
+            let declared = &parameter.parameter_type;
+            let fits = match given {
+                Some(Given::Shape(shape)) => fill_in(declared, decayed(parameter, shape), names, &mut bounds),
+                Some(Given::Texture(texture)) => match declared.template_arguments.first() {
+                    Some(sample) => {
+                        let sample = type_from_text(sample);
+                        fill_in(&sample, &Shape::Scalar(texture.sample), names, &mut bounds)
+                    }
+                    None => names.contains(&declared.name) || TextureShape::parse(&declared.name, &[]).is_some(),
+                },
+                None => true,
+            };
+            if !fits {
+                return None;
+            }
+        }
+        names.iter().all(|name| bounds.contains_key(name)).then_some(bounds)
+    }
+
     /// Translates function `index` after everything it calls, once for each part of a buffer it is `handed`.
     ///
     /// Returns its GLSL name and the shape of its result.
-    fn emit_helper(&mut self, index: usize, handed: &[Handed]) -> Result<(String, Option<Shape>), String> {
+    fn emit_helper(&mut self, index: usize, handed: &[Handed]) -> Result<(EmittedHelper, Option<Shape>), String> {
         let program = self.program;
         let function = &program.functions[index];
         let returns = if function.return_type.name == "void" {
@@ -133,9 +201,10 @@ impl Translator<'_> {
         } else {
             Some(self.resolve(&function.return_type)?)
         };
-        let key = (index, handed.iter().map(Handed::key).collect());
-        if let Some(name) = self.emitted_helpers.get(&key) {
-            return Ok((name.clone(), returns));
+        let filled = bounds_text(&self.bounds);
+        let key = (index, filled, handed.iter().map(Handed::key).collect());
+        if let Some(known) = self.emitted_helpers.get(&key) {
+            return Ok((known.clone(), returns));
         }
         if !self.helpers_in_progress.insert(index) {
             return Err(format!("'{}' calls itself", function.name));
@@ -149,8 +218,10 @@ impl Translator<'_> {
         let pending = std::mem::take(&mut self.pending);
         self.scopes.push(Default::default());
         let sources = std::mem::take(&mut self.texture_sources);
+        let compared = std::mem::take(&mut self.compared_parameters);
         let mut signature = Vec::new();
-        for (parameter, given) in function.parameters.iter().zip(handed) {
+        let mut textures = Vec::new();
+        for (position, (parameter, given)) in function.parameters.iter().zip(handed).enumerate() {
             let declared = self.unaliased(&parameter.parameter_type);
             let glsl_name = identifier(&parameter.name);
             if declared.name.ends_with("sampler") {
@@ -159,8 +230,11 @@ impl Translator<'_> {
                     _ => None,
                 };
                 self.declare(&parameter.name, Term::Sampler(choice));
-            } else if let Some(texture) = TextureShape::parse(&declared.name, &declared.template_arguments) {
-                signature.push(texture.parameter(&glsl_name));
+            } else if let Some(texture) =
+                TextureShape::parse(&declared.name, &self.filled_arguments(&declared.template_arguments))
+            {
+                textures.push((position, signature.len(), glsl_name.clone(), texture.clone()));
+                signature.push(String::new());
                 if let Handed::Texture(source) = given {
                     self.texture_sources.insert(glsl_name.clone(), source.clone());
                 }
@@ -210,6 +284,11 @@ impl Translator<'_> {
         self.scopes.extend(outer);
         self.pending = pending;
         self.texture_sources = sources;
+        let compared = std::mem::replace(&mut self.compared_parameters, compared);
+        // Only now it is known which textures it compares depths with, which have a type of their own.
+        for (_, place, name, texture) in &textures {
+            signature[*place] = texture.parameter(name, compared.contains(name));
+        }
 
         let result = returns.as_ref().map(Shape::glsl).unwrap_or_else(|| "void".to_string());
         let mut name = identifier(&function.name);
@@ -220,7 +299,7 @@ impl Translator<'_> {
             .filter(|other| other.name == function.name)
             .count()
             > 1
-            || self.emitted_helpers.keys().any(|(known, _)| *known == index);
+            || self.emitted_helpers.keys().any(|(known, ..)| *known == index);
         if is_taken || handed.iter().any(|given| matches!(given, Handed::Buffer(_))) {
             name = format!("{name}_of{}", self.emitted_helpers.len());
         }
@@ -231,8 +310,15 @@ impl Translator<'_> {
             writer.output
         );
         self.helpers_in_progress.remove(&index);
-        self.emitted_helpers.insert(key, name.clone());
-        Ok((name, returns))
+        let emitted = EmittedHelper {
+            name,
+            compared: textures
+                .into_iter()
+                .filter_map(|(position, _, name, _)| compared.contains(&name).then_some(position))
+                .collect(),
+        };
+        self.emitted_helpers.insert(key, emitted.clone());
+        Ok((emitted, returns))
     }
 }
 
@@ -258,6 +344,20 @@ impl Handed {
             Handed::Sampler(choice) => HandedKey::Sampler(*choice),
             Handed::Texture(source) => HandedKey::Texture(source.clone()),
         }
+    }
+}
+
+/// What a call hands to a parameter, as far as picking a function goes.
+enum Given {
+    Shape(Shape),
+    Texture(TextureShape),
+}
+
+/// An array handed to a pointer stands for its first element.
+fn decayed<'s>(parameter: &MslParameter, shape: &'s Shape) -> &'s Shape {
+    match shape {
+        Shape::Array(element, _) if parameter.parameter_type.is_pointer => element,
+        _ => shape,
     }
 }
 

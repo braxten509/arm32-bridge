@@ -5,7 +5,7 @@
 //!
 //! Main parts, in order: `register` and the C functions.
 
-use super::file_types::known_type;
+use super::file_types::{is_under, known_type};
 use super::uniform_types::{identifier_for_tag, tags_of, TYPES};
 use crate::apple::core_data::{collections, string};
 use crate::apple_objects::runtime::Id;
@@ -15,6 +15,7 @@ const DYNAMIC_START: &str = "dyn.";
 /// Registers the functions.
 pub fn register(registry: &mut Registry) {
     registry.function("UTTypeEqual", equal as usize);
+    registry.function("UTTypeConformsTo", conforms_to as usize);
     registry.function("UTTypeIsDynamic", is_dynamic as usize);
     registry.function("UTTypeIsDeclared", is_declared as usize);
     registry.function("UTTypeCopyDescription", description as usize);
@@ -24,6 +25,10 @@ pub fn register(registry: &mut Registry) {
 
 extern "C" fn equal(first: Id, second: Id) -> bool {
     first == second || (first != 0 && second != 0 && string::get(first).eq_ignore_ascii_case(&string::get(second)))
+}
+
+extern "C" fn conforms_to(identifier: Id, parent: Id) -> bool {
+    identifier != 0 && parent != 0 && is_under(&string::get(identifier), &string::get(parent))
 }
 
 extern "C" fn is_dynamic(identifier: Id) -> bool {

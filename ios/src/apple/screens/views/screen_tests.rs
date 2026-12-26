@@ -10,6 +10,7 @@
 //! Main parts, in order: shared test helpers, screen/device sizing and orientation tests, and
 //! rotated window/view/touch geometry tests.
 
+use crate::apple::screens::views::count_as_shown;
 use std::sync::Once;
 
 use super::device::system_version_for;
@@ -281,6 +282,7 @@ fn old_apps_controller_views_are_turned_upright() {
     ] {
         let geometry = old_landscape(name);
         let window = new_test_view("UIWindow", Rect::new(0.0, 0.0, 320.0, 568.0));
+        count_as_shown(window);
         let view = new_test_view("UIView", Rect::new(0.0, 0.0, 320.0, 568.0));
         attach(window, view, None);
         place_upright_in(geometry, window, view);
@@ -306,6 +308,7 @@ fn old_apps_controller_views_are_turned_upright() {
         Some(&screen_info("iphoneos8.0", &["UIInterfaceOrientationLandscapeRight"])),
     );
     let window = new_test_view("UIWindow", Rect::new(0.0, 0.0, 568.0, 320.0));
+    count_as_shown(window);
     let view = new_test_view("UIView", Rect::new(0.0, 0.0, 10.0, 10.0));
     attach(window, view, None);
     place_upright_in(newer, window, view);
@@ -320,6 +323,7 @@ fn hand_turned_views_on_an_old_window_come_out_upright() {
     ONCE.call_once(run::setup);
     let geometry = old_landscape("UIInterfaceOrientationLandscapeRight");
     let window = new_test_view("UIWindow", Rect::new(0.0, 0.0, 320.0, 568.0));
+    count_as_shown(window);
     let back = new_test_view("UIView", view_state(window).frame);
     let alert = new_test_view("UIView", Rect::new(0.0, 0.0, 200.0, 100.0));
     attach(window, back, None);
@@ -355,6 +359,7 @@ fn touches_follow_turned_and_scaled_views() {
     ONCE.call_once(run::setup);
     let geometry = old_landscape("UIInterfaceOrientationLandscapeRight");
     let window = new_test_view("UIWindow", Rect::new(0.0, 0.0, 320.0, 568.0));
+    count_as_shown(window);
     let root = new_test_view("UIView", Rect::new(0.0, 0.0, 320.0, 568.0));
     attach(window, root, None);
     place_upright_in(geometry, window, root);
@@ -368,6 +373,7 @@ fn touches_follow_turned_and_scaled_views() {
     assert!(near((inside.x, inside.y), (20.0, 20.0)), "{inside:?}");
 
     let plain = new_test_view("UIWindow", Rect::new(0.0, 0.0, 568.0, 320.0));
+    count_as_shown(plain);
     let scaled = new_test_view("UIView", Rect::new(100.0, 100.0, 100.0, 100.0));
     attach(plain, scaled, None);
     view_set_transform(
@@ -407,6 +413,7 @@ fn place_upright_centers_in_mismatched_legacy_windows() {
             Rect::default(),
         ] {
             let window = new_test_view("UIWindow", window_frame);
+            count_as_shown(window);
             let overlay = new_test_view("UIView", Rect::default());
             attach(window, overlay, None);
             place_upright_in(geometry, window, overlay);

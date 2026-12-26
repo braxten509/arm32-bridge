@@ -88,6 +88,7 @@ pub(super) fn register(registry: &mut Registry) {
         window,
         &[
             ("makeKeyAndVisible", window_make_key_and_visible as usize),
+            ("isHidden", window_hidden as usize),
             ("setHidden:", window_set_hidden as usize),
             ("makeKeyWindow", window_make_key as usize),
             ("rootViewController", window_root_controller as usize),
@@ -282,8 +283,13 @@ pub(super) fn put_on_screen(controller: Id) {
     }
 }
 
-/// Shows `this`, attaches its root controller's view if needed, and makes it the key window.
+/// Shows `this` and makes it the key window.
 pub(super) extern "C" fn window_make_key_and_visible(this: Id, _selector: Sel) {
+    show(this, true);
+}
+
+/// Shows a window and attaches its root controller's view if needed.
+fn show(this: Id, becomes_key: bool) {
     let was_shown = on_screen(this);
     let root = property_get(this, "rootViewController").unwrap_or(0) as Id;
     if !was_shown && root != 0 {
@@ -303,7 +309,9 @@ pub(super) extern "C" fn window_make_key_and_visible(this: Id, _selector: Sel) {
     set_needs_layout(this);
     property_set(this, "hidden", 0);
     crate::log!("window {this:#x} shown");
-    runtime::send(this, "makeKeyWindow", &[]);
+    if becomes_key || key_window() == 0 {
+        runtime::send(this, "makeKeyWindow", &[]);
+    }
     let showing_root = will_appear(root, false);
     // The other controllers whose views are in the window come on screen with it.
     let arriving = if was_shown { Vec::new() } else { appearing(this) };
@@ -400,9 +408,26 @@ fn parents_forward(controller: Id) -> bool {
     true
 }
 
-/// Hides or unhides a shown window while sending appearance calls to controllers inside it.
+/// A window counts as hidden until it is shown for the first time.
+extern "C" fn window_hidden(this: Id, _selector: Sel) -> bool {
+    match property_get(this, "hidden") {
+        Some(hidden) => hidden != 0,
+        None => !windows().contains(&this),
+    }
+}
+
+/// Lets a test's window take touches without putting it on the screen every test shares.
+#[cfg(test)]
+pub(crate) fn count_as_shown(window: Id) {
+    property_set(window, "hidden", 0);
+}
+
+/// Hides or shows a window while sending appearance calls to controllers inside it.
 extern "C" fn window_set_hidden(this: Id, selector: Sel, hidden: u8) {
     let listed = WINDOWS.lock().unwrap().contains(&this);
+    if !listed && hidden == 0 && this != overlay() {
+        return show(this, false);
+    }
     let was_shown = listed && property_get(this, "hidden").unwrap_or(0) == 0;
     let (leaving, arriving) = match (listed, was_shown, hidden != 0) {
         (true, true, true) => (disappearing(this), Vec::new()),

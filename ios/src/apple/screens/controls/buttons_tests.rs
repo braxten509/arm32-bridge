@@ -11,6 +11,7 @@
 //! Main parts, in order: button picture/state tests, button glow and subview layout tests, and
 //! label rect and text-measuring tests.
 
+use crate::apple::screens::views::count_as_shown;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Once;
 
@@ -203,6 +204,7 @@ fn button_parts_are_its_subviews() {
     };
     let is = |view: Id, class: &str| class_is(view, class);
     let window = new_view_named("UIWindow", Rect::new(0.0, 0.0, 320.0, 480.0));
+    count_as_shown(window);
     let button = runtime::send(runtime::class_named("UIButton"), "buttonWithType:", &[0]);
     send_rect(button, "setFrame:", Rect::new(10.0, 10.0, 100.0, 40.0));
     runtime::send(window, "addSubview:", &[button]);

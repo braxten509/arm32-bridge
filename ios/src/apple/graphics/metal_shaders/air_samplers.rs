@@ -124,7 +124,8 @@ fn lookup(emitter: &mut Emitter<'_>, name: &str, arguments: &[usize]) -> Result<
     };
     let compares = name.contains("_compare");
     let sampler = sampler_of(emitter, argument(1)?)?;
-    let (uniform, texture) = texture_uniform(emitter, argument(0)?, sampler, compares)?;
+    let (uniform, mut texture) = texture_uniform(emitter, argument(0)?, sampler, compares)?;
+    texture.depth |= name.contains("_depth_");
     // Depth textures name the channel to read before the coordinate.
     let mut next = if texture.depth { 3 } else { 2 };
     let mut coordinate = emitter.value(argument(next)?)?;
@@ -164,6 +165,11 @@ fn pixel_offset(emitter: &mut Emitter<'_>, value_id: usize) -> Result<Option<Str
     Ok(Some(text))
 }
 
+/// A layered coordinate moved by some pixels, which GLSL ES has no comparison for.
+pub(crate) fn shifted_layer(uniform: &str, coordinate: &str, offset: &str) -> String {
+    format!("({coordinate} + vec4(vec2({offset}) / vec2(textureSize({uniform}, 0).xy), 0.0, 0.0))")
+}
+
 /// `air.sample_*`: a filtered color, or how much of a depth comparison passes.
 pub(crate) fn sample(
     emitter: &mut Emitter<'_>,
@@ -187,6 +193,7 @@ pub(crate) fn sample(
             (Some(offset), false) if flat => format!("textureLodOffset({uniform}, {coordinate}, 0.0, {offset})"),
             (Some(offset), _) if flat => format!("textureOffset({uniform}, {coordinate}, {offset})"),
             (None, false) if flat => format!("textureLod({uniform}, {coordinate}, {})", level.amount),
+            (Some(offset), _) => format!("texture({uniform}, {})", shifted_layer(uniform, coordinate, &offset)),
             _ => format!("texture({uniform}, {coordinate})"),
         };
         return assign_color(emitter, result_id, &passed);

@@ -52,12 +52,10 @@ pub(super) const GL_TEXTURE_COMPARE_FUNC: Enum = 0x884D;
 pub(super) const GL_COMPARE_REF_TO_TEXTURE: i32 = 0x884E;
 pub(super) const GL_TEXTURE_BASE_LEVEL: Enum = 0x813C;
 pub(super) const GL_TEXTURE_MAX_LEVEL: Enum = 0x813D;
+/// The first of four, for red, green, blue and alpha.
 pub(super) const GL_TEXTURE_SWIZZLE_RED: Enum = 0x8E42;
-pub(super) const GL_TEXTURE_SWIZZLE_GREEN: Enum = 0x8E43;
-pub(super) const GL_TEXTURE_SWIZZLE_BLUE: Enum = 0x8E44;
-pub(super) const GL_TEXTURE_SWIZZLE_ALPHA: Enum = 0x8E45;
-pub(super) const GL_SOURCE_RED: i32 = 0x1903;
-pub(super) const GL_SOURCE_ZERO: i32 = 0;
+/// What `GL_TEXTURE_SWIZZLE_*` takes for each `MTLTextureSwizzle`: zero, one, red, green, blue, alpha.
+pub(super) const GL_CHANNEL_SOURCES: [i32; 6] = [0, 1, 0x1903, 0x1904, 0x1905, 0x1906];
 pub(super) const GL_NEAREST: i32 = 0x2600;
 pub(super) const GL_LINEAR: i32 = 0x2601;
 pub(super) const GL_NEAREST_MIPMAP_NEAREST: i32 = 0x2700;
@@ -180,6 +178,7 @@ pub(super) fn target_for_resource_kind(kind: &ResourceKind) -> Enum {
         ResourceKind::TextureCube => GL_TEXTURE_CUBE_MAP,
         ResourceKind::Texture3D => GL_TEXTURE_THREE_DIMENSIONAL,
         ResourceKind::Texture2DArray => GL_TEXTURE_TWO_DIMENSIONAL_ARRAY,
+        ResourceKind::Texture2DSamples => GL_TEXTURE_MULTISAMPLE,
         _ => GL_TEXTURE_TWO_DIMENSIONAL,
     }
 }

@@ -12,7 +12,7 @@
 
 use std::sync::OnceLock;
 
-use super::backend::TextureSpec;
+use super::backend::{channels_within, Channels, TextureSpec, OWN_CHANNELS};
 use super::constants::{
     pixel_format_info, PixelFormatInfo, PIXEL_FORMAT_ALPHA8_UNORM, PIXEL_FORMAT_BGR5551_UNORM,
     TEXTURE_TYPE_TWO_DIMENSIONAL_MULTISAMPLE,
@@ -20,11 +20,11 @@ use super::constants::{
 use super::gles_backend::GlesTexture;
 use super::gles_symbols::{
     glCompressedTexSubImage2D, glCompressedTexSubImage3D, glDeleteTextures, glFramebufferTextureLayer, glTexStorage2D,
-    glTexStorage3D, glTexSubImage3D, texture_target_for, GL_CLAMP_TO_EDGE, GL_LINEAR, GL_NEAREST, GL_SOURCE_RED,
-    GL_SOURCE_ZERO, GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_CUBE_MAP_POSITIVE_X, GL_TEXTURE_MAG_FILTER,
-    GL_TEXTURE_MAX_LEVEL, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MULTISAMPLE, GL_TEXTURE_SWIZZLE_ALPHA,
-    GL_TEXTURE_SWIZZLE_BLUE, GL_TEXTURE_SWIZZLE_GREEN, GL_TEXTURE_SWIZZLE_RED, GL_TEXTURE_THREE_DIMENSIONAL,
-    GL_TEXTURE_TWO_DIMENSIONAL_ARRAY, GL_TEXTURE_WRAP_DEPTH, GL_TEXTURE_WRAP_HORIZONTAL, GL_TEXTURE_WRAP_VERTICAL,
+    glTexStorage3D, glTexSubImage3D, texture_target_for, GL_CHANNEL_SOURCES, GL_CLAMP_TO_EDGE, GL_LINEAR, GL_NEAREST,
+    GL_TEXTURE_BASE_LEVEL, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_CUBE_MAP_POSITIVE_X, GL_TEXTURE_MAG_FILTER,
+    GL_TEXTURE_MAX_LEVEL, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MULTISAMPLE, GL_TEXTURE_SWIZZLE_RED,
+    GL_TEXTURE_THREE_DIMENSIONAL, GL_TEXTURE_TWO_DIMENSIONAL_ARRAY, GL_TEXTURE_WRAP_DEPTH, GL_TEXTURE_WRAP_HORIZONTAL,
+    GL_TEXTURE_WRAP_VERTICAL,
 };
 use super::gles_values::half_from_float;
 use super::MetalRegion;
@@ -92,6 +92,9 @@ pub(super) fn allocate_gl_texture(spec: &TextureSpec, version: (i32, i32)) -> (u
     (gl_name, target)
 }
 
+/// A transparency kept in the red channel: zero, zero, zero, red.
+const ALPHA_IN_RED: Channels = [0, 0, 0, OWN_CHANNELS[0]];
+
 /// What the backend remembers of a new texture.
 pub(super) fn describe_texture(gl_name: u32, target: Enum, spec: &TextureSpec) -> GlesTexture {
     let format = pixel_format_info(spec.pixel_format);
@@ -129,12 +132,16 @@ pub(super) fn set_first_look(gl_name: u32, target: Enum, spec: &TextureSpec) {
         }
         opengl::glTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0);
         opengl::glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, levels - 1);
-        if spec.pixel_format == PIXEL_FORMAT_ALPHA8_UNORM {
+        let stored = match spec.pixel_format {
             // Stored as one red channel; Metal samples it as (0, 0, 0, a).
-            opengl::glTexParameteri(target, GL_TEXTURE_SWIZZLE_RED, GL_SOURCE_ZERO);
-            opengl::glTexParameteri(target, GL_TEXTURE_SWIZZLE_GREEN, GL_SOURCE_ZERO);
-            opengl::glTexParameteri(target, GL_TEXTURE_SWIZZLE_BLUE, GL_SOURCE_ZERO);
-            opengl::glTexParameteri(target, GL_TEXTURE_SWIZZLE_ALPHA, GL_SOURCE_RED);
+            PIXEL_FORMAT_ALPHA8_UNORM => ALPHA_IN_RED,
+            _ => OWN_CHANNELS,
+        };
+        let channels = channels_within(spec.channels, stored);
+        if channels != OWN_CHANNELS {
+            for (place, channel) in (GL_TEXTURE_SWIZZLE_RED..).zip(channels) {
+                opengl::glTexParameteri(target, place, GL_CHANNEL_SOURCES[usize::from(channel.min(5))]);
+            }
         }
         opengl::glBindTexture(target, 0);
     }

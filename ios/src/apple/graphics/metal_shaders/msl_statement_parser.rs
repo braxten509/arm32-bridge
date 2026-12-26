@@ -10,7 +10,7 @@
 
 use super::msl_lexer::TokenKind;
 use super::msl_parser::{size_from_list, Parser};
-use super::msl_types::{MslExpression, MslStatement};
+use super::msl_types::{MslExpression, MslStatement, MslType, MslVariable};
 
 /// Most operators one expression may chain at the same level.
 const MAX_CHAINED_OPERATORS: usize = 512;
@@ -37,6 +37,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_nested_statement(&mut self) -> Result<MslStatement, String> {
+        self.skip_leading_marks();
+        if self.peek_ident("static_assert") || (self.peek_ident("using") && self.peek_at(1).kind != TokenKind::Assign) {
+            self.skip_item();
+            return Ok(MslStatement::Empty);
+        }
         if self.eat(&TokenKind::Semicolon) {
             return Ok(MslStatement::Empty);
         }
@@ -54,6 +59,7 @@ impl<'a> Parser<'a> {
             return Ok(MslStatement::Return(value));
         }
         if self.eat_ident("if") {
+            self.eat_ident("constexpr");
             self.expect(&TokenKind::LParen)?;
             let condition = self.parse_expression()?;
             self.expect(&TokenKind::RParen)?;
@@ -112,7 +118,7 @@ impl<'a> Parser<'a> {
         if self.looks_like_variable_declaration() {
             return self.parse_variable_declaration();
         }
-        let expression = self.parse_expression()?;
+        let expression = self.parse_sequence()?;
         self.expect(&TokenKind::Semicolon)?;
         Ok(MslStatement::Expression(expression))
     }
@@ -124,7 +130,7 @@ impl<'a> Parser<'a> {
         } else if self.looks_like_variable_declaration() {
             Some(Box::new(self.parse_variable_declaration()?))
         } else {
-            let expression = self.parse_expression()?;
+            let expression = self.parse_sequence()?;
             self.expect(&TokenKind::Semicolon)?;
             Some(Box::new(MslStatement::Expression(expression)))
         };
@@ -138,7 +144,7 @@ impl<'a> Parser<'a> {
         let step = if self.eat(&TokenKind::RParen) {
             None
         } else {
-            let expression = self.parse_expression()?;
+            let expression = self.parse_sequence()?;
             self.expect(&TokenKind::RParen)?;
             Some(expression)
         };
@@ -182,79 +188,59 @@ impl<'a> Parser<'a> {
         Ok(MslStatement::Switch { expression, cases })
     }
 
-    fn looks_like_variable_declaration(&self) -> bool {
-        let mut offset = 0usize;
-        while let TokenKind::Ident(word) = &self.peek_at(offset).kind {
-            if matches!(
-                word.as_str(),
-                "const" | "constexpr" | "static" | "thread" | "threadgroup" | "constant" | "device"
-            ) {
-                offset += 1;
-            } else {
-                break;
-            }
-        }
-        let TokenKind::Ident(first_name) = &self.peek_at(offset).kind else {
-            return false;
-        };
-        let mut type_name = first_name.clone();
-        offset += 1;
-        while matches!(self.peek_at(offset).kind, TokenKind::ColonColon) {
-            if let TokenKind::Ident(segment) = &self.peek_at(offset + 1).kind {
-                type_name.push_str("::");
-                type_name.push_str(segment);
-                offset += 2;
-            } else {
-                break;
-            }
-        }
-        if !self.is_known_type_name(&type_name) {
-            return false;
-        }
-        while matches!(self.peek_at(offset).kind, TokenKind::Star | TokenKind::Amp) {
-            offset += 1;
-        }
-        matches!(self.peek_at(offset).kind, TokenKind::Ident(_))
-    }
-
     fn parse_variable_declaration(&mut self) -> Result<MslStatement, String> {
-        while let TokenKind::Ident(word) = self.peek().kind.clone() {
-            if word == "threadgroup" {
-                return Err("threadgroup variables declared inside a function are not supported".to_string());
-            }
-            if !matches!(
-                word.as_str(),
-                "const" | "constexpr" | "static" | "thread" | "constant" | "device"
-            ) {
-                break;
-            }
-            self.advance();
-        }
+        let start = self.cursor;
         let variable_type = self.parse_type()?;
+        let mut words = self.tokens[start..self.cursor].iter();
+        let is_shared = !variable_type.is_pointer
+            && !variable_type.is_reference
+            && words.any(|token| matches!(&token.kind, TokenKind::Ident(word) if word == "threadgroup"));
         let mut declarations = Vec::new();
         loop {
-            let name = self.expect_ident()?;
-            let mut array_length = if self.eat(&TokenKind::LBracket) {
-                Some(self.read_bracket_text()?)
-            } else {
-                None
-            };
+            let mut own = MslType::plain("");
+            let name = self.parse_declared_name(&mut own)?;
+            self.skip_leading_marks();
             let initializer = if self.eat(&TokenKind::Assign) || self.peek().kind == TokenKind::LBrace {
                 Some(self.parse_assignment()?)
             } else {
                 None
             };
-            size_from_list(&mut array_length, initializer.as_ref());
-            declarations.push((name, array_length, initializer));
+            size_from_list(&mut own.dimensions, initializer.as_ref());
+            declarations.push(MslVariable {
+                name,
+                dimensions: own.dimensions,
+                is_reference: own.is_reference,
+                initializer,
+            });
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
         }
         self.expect(&TokenKind::Semicolon)?;
-        Ok(MslStatement::VariableDeclaration {
-            variable_type,
-            declarations,
+        Ok(if is_shared {
+            MslStatement::Shared {
+                variable_type,
+                declarations,
+            }
+        } else {
+            MslStatement::VariableDeclaration {
+                variable_type,
+                declarations,
+            }
         })
+    }
+
+    /// Several expressions with commas between them, worked out one after another.
+    fn parse_sequence(&mut self) -> Result<MslExpression, String> {
+        let mut left = self.parse_expression()?;
+        while self.eat(&TokenKind::Comma) {
+            left = MslExpression::Binary {
+                operator: ",".to_string(),
+                left: Box::new(left),
+                right: Box::new(self.parse_expression()?),
+            };
+        }
+        Ok(left)
     }
 
     fn parse_assignment(&mut self) -> Result<MslExpression, String> {
@@ -365,16 +351,6 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn looks_like_type_cast(&self) -> bool {
-        let TokenKind::Ident(word) = &self.peek_at(1).kind else {
-            return false;
-        };
-        if !self.is_known_type_name(word) {
-            return false;
-        }
-        matches!(self.peek_at(2).kind, TokenKind::RParen)
-    }
-
     fn parse_postfix(&mut self) -> Result<MslExpression, String> {
         let mut expression = self.parse_primary()?;
         loop {
@@ -442,7 +418,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::LParen => {
                 self.advance();
-                let inner = self.parse_expression()?;
+                let inner = self.parse_sequence()?;
                 self.expect(&TokenKind::RParen)?;
                 Ok(inner)
             }
@@ -471,13 +447,15 @@ impl<'a> Parser<'a> {
                     name.push_str("::");
                     name.push_str(&segment);
                 }
-                if matches!(name.as_str(), "static_cast" | "as_type") && self.eat(&TokenKind::Less) {
+                let plain = name.strip_prefix("metal::").unwrap_or(&name);
+                if matches!(plain, "static_cast" | "reinterpret_cast" | "as_type") && self.eat(&TokenKind::Less) {
+                    let is_bitcast = plain == "as_type";
                     let target_type = self.parse_type()?;
                     self.expect(&TokenKind::Greater)?;
                     self.expect(&TokenKind::LParen)?;
                     let expression = Box::new(self.parse_expression()?);
                     self.expect(&TokenKind::RParen)?;
-                    return Ok(if name == "as_type" {
+                    return Ok(if is_bitcast {
                         MslExpression::Bitcast {
                             target_type,
                             expression,
@@ -489,10 +467,29 @@ impl<'a> Parser<'a> {
                         }
                     });
                 }
-                if self.eat(&TokenKind::LParen) {
-                    let arguments = self.parse_argument_list()?;
+                let mut template_arguments = Vec::new();
+                if self.peek().kind == TokenKind::Less {
+                    let after = self.template_arguments_end_at(0).map(|after| &self.peek_at(after).kind);
+                    // `a < b > (c)` is not something anybody writes.
+                    if matches!(after, Some(TokenKind::LParen | TokenKind::LBrace)) {
+                        self.advance();
+                        template_arguments = self.parse_template_arguments();
+                    }
+                }
+                let is_list = self.peek().kind == TokenKind::LBrace && self.is_known_type_name(&name);
+                if is_list || self.peek().kind == TokenKind::LParen {
+                    let arguments = if is_list {
+                        match self.parse_primary()? {
+                            MslExpression::InitializerList(items) => items,
+                            other => vec![other],
+                        }
+                    } else {
+                        self.advance();
+                        self.parse_argument_list()?
+                    };
                     return Ok(MslExpression::Call {
                         callee: name,
+                        template_arguments,
                         arguments,
                     });
                 }

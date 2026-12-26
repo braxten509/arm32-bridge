@@ -599,6 +599,7 @@ mod tests {
         );
         let delegate = runtime::send(runtime::send(delegate_class, "alloc", &[]), "init", &[]);
         let window = new_view("UIWindow", Rect::new(0.0, 0.0, 568.0, 320.0));
+        crate::apple::screens::views::count_as_shown(window);
         let field = new_view("UITextField", Rect::new(10.0, 10.0, 200.0, 30.0));
         runtime::send(window, "addSubview:", &[field]);
         runtime::send(field, "setDelegate:", &[delegate]);

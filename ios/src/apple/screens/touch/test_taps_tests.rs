@@ -6,6 +6,7 @@
 //! Main parts, in order: shared lock for tests mutating the global tap list, parser tests,
 //! live-hook trigger tests, and pure queue/hold/jump/every step tests.
 
+use crate::apple::screens::views::count_as_shown;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once};
@@ -241,6 +242,7 @@ fn make_view(class_name: &str, frame: Rect) -> Id {
 fn settled_target_transforms_rotated_landscape_screen_points() {
     setup();
     let window = make_view("UIWindow", Rect::new(0.0, 0.0, 320.0, 480.0));
+    count_as_shown(window);
     let button = make_view("UIButton", Rect::new(10.0, 400.0, 60.0, 40.0));
     runtime::send(window, "addSubview:", &[button]);
     // 90-degree clockwise window-to-screen turn: (x, y) -> (480 - y, x).

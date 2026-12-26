@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use super::backend::{backend, TextureSpec};
+use super::backend::{backend, channels_within, Channels, TextureSpec, OWN_CHANNELS};
 use super::constants::{pixel_format_info, TEXTURE_TYPE_CUBE};
 use super::gles_views::ViewPlace;
 use super::texture_descriptor::texture_descriptor_spec;
@@ -99,6 +99,11 @@ pub(super) fn register() {
                 "newTextureViewWithPixelFormat:textureType:levels:slices:",
                 texture_new_view_full as usize,
             ),
+            (
+                "newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:",
+                texture_new_view_channels as usize,
+            ),
+            ("swizzle", texture_channels as usize),
             ("setPurgeableState:", texture_purgeable as usize),
             ("gpuResourceID", argument_encoders::texture_resource as usize),
         ],
@@ -447,6 +452,7 @@ extern "C" fn texture_new_view_format(this: Id, _: Sel, pixel_format: usize) -> 
         spec.texture_type,
         whole(spec.mipmap_level_count),
         whole(layers),
+        OWN_CHANNELS,
     )
 }
 
@@ -458,7 +464,24 @@ extern "C" fn texture_new_view_full(
     levels: MetalRange,
     slices: MetalRange,
 ) -> Id {
-    make_view(this, pixel_format, texture_type, levels, slices)
+    make_view(this, pixel_format, texture_type, levels, slices, OWN_CHANNELS)
+}
+
+extern "C" fn texture_new_view_channels(
+    this: Id,
+    _: Sel,
+    pixel_format: usize,
+    texture_type: usize,
+    levels: MetalRange,
+    slices: MetalRange,
+    channels: u32,
+) -> Id {
+    make_view(this, pixel_format, texture_type, levels, slices, channels.to_le_bytes())
+}
+
+extern "C" fn texture_channels(this: Id, _: Sel) -> u32 {
+    let channels = texture_info(this).map_or(OWN_CHANNELS, |(_, spec)| spec.channels);
+    u32::from_le_bytes(channels)
 }
 
 /// How many slices a texture has, as a game counts them: six for each cube.
@@ -472,7 +495,14 @@ fn layer_count(spec: &TextureSpec) -> usize {
 }
 
 /// A `+1` texture that shows some levels and slices of another, or 0 if it has no such ones.
-fn make_view(parent: Id, pixel_format: usize, texture_type: usize, levels: MetalRange, slices: MetalRange) -> Id {
+fn make_view(
+    parent: Id,
+    pixel_format: usize,
+    texture_type: usize,
+    levels: MetalRange,
+    slices: MetalRange,
+    channels: Channels,
+) -> Id {
     let known = textures()
         .lock()
         .unwrap()
@@ -494,6 +524,7 @@ fn make_view(parent: Id, pixel_format: usize, texture_type: usize, levels: Metal
     spec.depth = side(spec.depth);
     spec.pixel_format = pixel_format;
     spec.texture_type = texture_type;
+    spec.channels = channels_within(channels, spec.channels);
     spec.mipmap_level_count = levels.length;
     let is_cube = texture_type == TEXTURE_TYPE_CUBE;
     if is_cube && slices.length != CUBE_FACES {

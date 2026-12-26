@@ -93,7 +93,7 @@ use crate::loader::symbols::Registry;
 
 pub(crate) use alert_room::{box_above_keyboard, box_back};
 pub use alerts::Buttons;
-pub(in crate::apple::screens) use auto_layout::{adopt_rules, place_by_rules, set_strengths};
+pub(in crate::apple::screens) use auto_layout::{adopt_rules, bounds_of, place_by_rules, set_strengths};
 pub(crate) use auto_layout::{
     ended, geometry_changed, joined, leaving, offset_changed, own_size_changed, place_children, refresh,
     register_layout, LayoutNotes,

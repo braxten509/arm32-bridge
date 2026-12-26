@@ -156,7 +156,7 @@ fn is_known(name: &str) -> bool {
 }
 
 /// Whether `name` is under `parent`, or the same.
-fn is_under(name: &str, parent: &str) -> bool {
+pub(super) fn is_under(name: &str, parent: &str) -> bool {
     name.eq_ignore_ascii_case(parent)
         || known_type(name).is_some_and(|known| known.parents.split(' ').any(|above| above == parent))
         || conforms(name, parent)

@@ -11,7 +11,9 @@ use std::fmt::Write as _;
 
 use super::air_values::literal_of_bytes;
 use super::glsl_memory::{Offset, Words};
-use super::glsl_shapes::{header, identifier, stage_prefix, struct_declaration, Shape, TextureShape};
+use super::glsl_shapes::{
+    header, identifier, stage_prefix, struct_declaration, with_extensions, Scalar, Shape, TextureShape,
+};
 use super::msl_scope::{BufferUse, Term, TextureUse, Translator};
 use super::msl_statements::{is_boolean, ReturnStyle, Writer};
 use super::msl_types::{AddressSpace, MslAttribute, MslFunction, MslParameter, MslProgram, MslStruct};
@@ -62,9 +64,9 @@ fn translate_entry(
     stage: ShaderStage,
 ) -> Result<TranslatedFunction, String> {
     let mut translator = Translator::new(program, stage);
-    let globals = global_constants(&mut translator)?;
-    translator.scopes.push(Default::default());
     let mut interface = Interface::default();
+    let globals = global_constants(&mut translator, &mut interface.prologue)?;
+    translator.scopes.push(Default::default());
     for parameter in &entry.parameters {
         bind_parameter(&mut translator, &mut interface, parameter)?;
     }
@@ -93,9 +95,10 @@ fn translate_entry(
         .map(|(_, shape)| struct_declaration(shape))
         .collect();
     let glsl_source = format!(
-        "{}{structs}{globals}{resources}{}\n{}void main() {{\n{}{}}}\n",
+        "{}{structs}{globals}{resources}{}{}\n{}void main() {{\n{}{}}}\n",
         header(stage),
         interface.declarations,
+        translator.shared,
         translator.helpers,
         start,
         writer.output
@@ -103,7 +106,7 @@ fn translate_entry(
     Ok(TranslatedFunction {
         name: entry.name.clone(),
         stage,
-        glsl_source,
+        glsl_source: with_extensions(glsl_source),
         vertex_attributes: interface.vertex_attributes,
         bindings: interface.bindings,
         held: Vec::new(),
@@ -116,7 +119,9 @@ fn translate_entry(
 }
 
 /// Declares program-scope constants; ones the translator cannot express only matter if used.
-fn global_constants(translator: &mut Translator<'_>) -> Result<String, String> {
+///
+/// One that a function of the shader works out gets its value in the `prologue`.
+fn global_constants(translator: &mut Translator<'_>, prologue: &mut String) -> Result<String, String> {
     let program = translator.program;
     for sampler in &program.samplers {
         let choice = SamplerChoice::Fixed(sampler.settings);
@@ -130,6 +135,7 @@ fn global_constants(translator: &mut Translator<'_>) -> Result<String, String> {
         let _ = writeln!(output, "const {} = {value};", shape.declare(&name));
         translator.declare(&item.constant.name, Term::value(name, shape));
     }
+    let mut worked_out: Vec<String> = Vec::new();
     for global in &program.globals {
         let Some(initializer) = &global.initializer else {
             continue;
@@ -137,12 +143,20 @@ fn global_constants(translator: &mut Translator<'_>) -> Result<String, String> {
         let Ok(shape) = translator.resolve(&global.value_type) else {
             continue;
         };
+        let functions = translator.helpers.len();
         let Ok(value) = translator.value_as(initializer, &shape) else {
             translator.pending.clear();
             continue;
         };
         let name = identifier(&global.name);
-        let _ = writeln!(output, "const {} = {value};", shape.declare(&name));
+        let mut words = value.split(|letter: char| !(letter.is_alphanumeric() || letter == '_'));
+        if translator.helpers.len() > functions || words.any(|word| worked_out.iter().any(|known| known == word)) {
+            let _ = writeln!(output, "{};", shape.declare(&name));
+            let _ = writeln!(prologue, "    {name} = {value};");
+            worked_out.push(name.clone());
+        } else {
+            let _ = writeln!(output, "const {} = {value};", shape.declare(&name));
+        }
         translator.declare(&global.name, Term::value(name, shape));
     }
     Ok(output)
@@ -217,6 +231,11 @@ fn bind_parameter(
             MslAttribute::FrontFacing => "gl_FrontFacing",
             MslAttribute::PointCoord => "gl_PointCoord",
             MslAttribute::Position => "gl_FragCoord",
+            MslAttribute::SampleId => "gl_SampleID",
+            MslAttribute::SampleMask => "gl_SampleMaskIn[0]",
+            MslAttribute::PrimitiveId => "gl_PrimitiveID",
+            MslAttribute::ThreadsPerGrid => "(gl_NumWorkGroups * gl_WorkGroupSize)",
+            MslAttribute::ThreadgroupsPerGrid => "gl_NumWorkGroups",
             MslAttribute::ThreadPositionInGrid => "gl_GlobalInvocationID",
             MslAttribute::ThreadgroupPositionInGrid => "gl_WorkGroupID",
             MslAttribute::ThreadPositionInThreadgroup => "gl_LocalInvocationID",
@@ -228,7 +247,12 @@ fn bind_parameter(
     if let Some(builtin) = builtin {
         let vector = matches!(
             builtin,
-            "gl_GlobalInvocationID" | "gl_WorkGroupID" | "gl_LocalInvocationID" | "gl_WorkGroupSize"
+            "gl_GlobalInvocationID"
+                | "gl_WorkGroupID"
+                | "gl_LocalInvocationID"
+                | "gl_WorkGroupSize"
+                | "gl_NumWorkGroups"
+                | "(gl_NumWorkGroups * gl_WorkGroupSize)"
         );
         let source = if vector {
             let swizzle = ["x", "xy", "xyz"][(shape.lanes().clamp(1, 3) - 1) as usize];
@@ -252,6 +276,18 @@ fn bind_parameter(
             let glsl_name = identifier(&format!("in_{name}"));
             vertex_attribute(interface, &glsl_name, location, &shape)?;
             translator.declare(name, Term::value(glsl_name, shape));
+            Ok(())
+        }
+        None if stage == ShaderStage::Fragment => {
+            let mut colors = attributes.iter();
+            let color = colors.find_map(|attribute| match attribute {
+                MslAttribute::Color(color) => Some(*color),
+                _ => None,
+            });
+            let color =
+                color.ok_or_else(|| format!("parameter '{name}' has a kind the translator does not support"))?;
+            let last = last_color(&mut interface.declarations, color, &shape);
+            translator.declare(name, Term::value(last, shape));
             Ok(())
         }
         _ => Err(format!("parameter '{name}' has a kind the translator does not support")),
@@ -279,7 +315,7 @@ fn vertex_attribute(interface: &mut Interface, name: &str, location: u32, shape:
 
 fn bind_buffer(translator: &mut Translator<'_>, parameter: &MslParameter, metal_index: u32) -> Result<(), String> {
     let compute = translator.stage == ShaderStage::Compute;
-    let element = translator.resolve(&parameter.parameter_type)?;
+    let element = translator.pointed_at(&parameter.parameter_type)?;
     let buffer = translator.buffers.len();
     if translator.buffers.iter().any(|item| item.metal_index == metal_index) {
         return Err(format!("buffer index {metal_index} is used twice"));
@@ -344,6 +380,12 @@ fn bind_stage_in(
             items.push(input);
         } else if field.attributes.contains(&MslAttribute::Position) {
             items.push("gl_FragCoord".to_string());
+        } else if let Some(MslAttribute::Color(color)) = field
+            .attributes
+            .iter()
+            .find(|item| matches!(item, MslAttribute::Color(_)))
+        {
+            items.push(last_color(&mut interface.declarations, *color, field_shape));
         } else if field.attributes.contains(&MslAttribute::PointSize) {
             // Only the vertex stage has a use for it, and it is not handed on.
             items.push("0.0".to_string());
@@ -442,6 +484,13 @@ fn declare_outputs(
                     "gl_Position".to_string()
                 } else if field.attributes.contains(&MslAttribute::PointSize) {
                     "gl_PointSize".to_string()
+                } else if field.attributes.contains(&MslAttribute::ClipDistance) {
+                    let count = match field_shape {
+                        Shape::Array(_, count) => *count,
+                        _ => 1,
+                    };
+                    let _ = writeln!(interface.declarations, "out highp float gl_ClipDistance[{count}];");
+                    "gl_ClipDistance".to_string()
                 } else {
                     let varying = varying_name(&field.attributes, field_name);
                     declare_varying(
@@ -457,6 +506,8 @@ fn declare_outputs(
             } else if field.attributes.contains(&MslAttribute::Depth) {
                 *outputs_depth = true;
                 "gl_FragDepth".to_string()
+            } else if field.attributes.contains(&MslAttribute::SampleMask) {
+                "gl_SampleMask[0]".to_string()
             } else {
                 let location = field
                     .attributes
@@ -481,8 +532,31 @@ fn declare_outputs(
     })
 }
 
+/// The color that is in the picture already, read from the same place the new one goes to.
+fn last_color(declarations: &mut String, location: u32, shape: &Shape) -> String {
+    let name = format!("frag_color_{location}");
+    let whole = Shape::of(shape.base().unwrap_or(Scalar::Float), 4);
+    let line = format!("layout(location = {location}) inout {};\n", whole.declare(&name));
+    if !declarations.contains(&line) {
+        declarations.push_str(&line);
+    }
+    let lanes = ["x", "xy", "xyz", "xyzw"][(shape.lanes().clamp(1, 4) - 1) as usize];
+    format!("{}({name}.{lanes})", shape.glsl())
+}
+
 fn color_output(declarations: &mut String, location: u32, shape: &Shape) -> String {
     let name = format!("frag_color_{location}");
+    let read = format!(
+        ") inout {}",
+        Shape::of(shape.base().unwrap_or(Scalar::Float), 4).declare(&name)
+    );
+    if declarations.contains(&read) {
+        // One that is read as well always has four lanes.
+        return format!(
+            "{name}.{}",
+            ["x", "xy", "xyz", "xyzw"][(shape.lanes().clamp(1, 4) - 1) as usize]
+        );
+    }
     let declared = shape.declare(&name);
     // A game sends an output nobody wants to a target no pass can have.
     let _ = if location < COLOR_TARGETS {
