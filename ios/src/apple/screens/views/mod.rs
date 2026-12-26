@@ -87,6 +87,7 @@ pub(crate) use traits::wanted as wanted_traits;
 pub(in crate::apple::screens) use view::view_state_raw;
 pub(crate) use view::{send_rect, view_frame};
 pub use view::{view_state, view_state_mut, ViewState};
+pub(crate) use window::{drawn_windows, overlay, set_overlay};
 pub use window::{key_window, windows};
 
 /// Registers all core UIKit classes, selectors, and exported constants in dependency order.

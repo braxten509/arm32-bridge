@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use super::{
-    dispatch_on_queue, gamepads, main_queue_handle, profiles, BATTERY_STATE_FULL, CATEGORY_MFI,
+    dispatch_on_queue, gamepads, main_queue_handle, profiles, BATTERY_STATE_FULL, CATEGORY_MFI, CATEGORY_TOUCH,
     CONTROLLER_DID_BECOME_CURRENT, CONTROLLER_DID_CONNECT, CONTROLLER_DID_DISCONNECT, CONTROLLER_DID_STOP_CURRENT,
     FULL_BATTERY_LEVEL, INSTANCE_SIZE, UNSET_PLAYER_INDEX,
 };
@@ -165,8 +165,8 @@ pub fn connect_controller(new: &NewController) -> Id {
         if previous_current != 0 {
             foundation::post(CONTROLLER_DID_STOP_CURRENT, previous_current, 0);
         }
-        foundation::post(CONTROLLER_DID_CONNECT, controller, 0);
         foundation::post(CONTROLLER_DID_BECOME_CURRENT, controller, 0);
+        foundation::post(CONTROLLER_DID_CONNECT, controller, 0);
     })));
     controller
 }
@@ -221,6 +221,12 @@ pub fn disconnect_controller(controller: Id) {
         }
         foundation::post(CONTROLLER_DID_DISCONNECT, controller, 0);
     })));
+}
+
+/// Whether this is the controller drawn over the game, which has fewer buttons and no battery.
+pub(super) fn is_drawn_on_screen(controller: Id) -> bool {
+    let category = property_get(controller, KEY_PRODUCT_CATEGORY).unwrap_or(0) as Id;
+    category != 0 && string::get(category) == CATEGORY_TOUCH
 }
 
 /// Returns the `GCExtendedGamepad` profile owned by `controller`.
@@ -289,9 +295,12 @@ fn populate_controller(controller: Id, vendor_name: &str, product_category: &str
         property_set_object(controller, KEY_LEGACY_GAMEPAD, legacy);
     }
     let micro = gamepads::create_micro_gamepad(controller);
-    let battery = runtime::alloc_instance(runtime::class_named("GCDeviceBattery"));
     property_set_object(controller, KEY_MICRO_GAMEPAD, micro);
-    property_set_object(controller, KEY_BATTERY, battery);
+    // The one drawn on the screen has none.
+    if !is_drawn_on_screen(controller) {
+        let battery = runtime::alloc_instance(runtime::class_named("GCDeviceBattery"));
+        property_set_object(controller, KEY_BATTERY, battery);
+    }
 }
 
 fn registry() -> MutexGuard<'static, Option<ControllerRegistry>> {

@@ -13,6 +13,7 @@
 //! `key_window`, `window_shown`), `register`, controller appearance lifecycle helpers,
 //! view removal with appearance hooks, and `UIWindow` Objective-C methods.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::hierarchy::{attach, detach, tell_window_move, window_of};
@@ -39,10 +40,34 @@ const MAX_TREE_DEPTH: usize = 256;
 
 pub(super) static KEY_WINDOW: Mutex<Id> = Mutex::new(0);
 pub(super) static WINDOWS: Mutex<Vec<Id>> = Mutex::new(Vec::new());
+static OVERLAY: AtomicUsize = AtomicUsize::new(0);
 
 /// Returns all currently shown windows in back-to-front order.
 pub fn windows() -> Vec<Id> {
     WINDOWS.lock().unwrap().clone()
+}
+
+/// The windows to lay out and draw, back to front: the game's, then our own above them.
+pub(crate) fn drawn_windows() -> Vec<Id> {
+    let mut list = windows();
+    list.extend(Some(overlay()).filter(|&window| window != 0));
+    list
+}
+
+/// Our own window above the game's, or 0. The game is never told of it.
+pub(crate) fn overlay() -> Id {
+    OVERLAY.load(Ordering::Acquire)
+}
+
+/// Puts a window of ours above the game's windows, in place of the one there; 0 for none.
+pub(crate) fn set_overlay(window: Id) {
+    let before = OVERLAY.swap(window, Ordering::AcqRel);
+    if before != window {
+        changes::changed(if window == 0 { before } else { window });
+    }
+    if window != 0 {
+        set_needs_layout(window);
+    }
 }
 
 /// Returns the current key `UIWindow`, or `0` if none has been made key.
@@ -52,7 +77,8 @@ pub fn key_window() -> Id {
 
 /// Reports whether `window` is in the shown list and not hidden.
 pub(crate) fn window_shown(window: Id) -> bool {
-    window != 0 && property_get(window, "hidden").unwrap_or(0) == 0 && WINDOWS.lock().unwrap().contains(&window)
+    let listed = || window == overlay() || WINDOWS.lock().unwrap().contains(&window);
+    window != 0 && property_get(window, "hidden").unwrap_or(0) == 0 && listed()
 }
 
 /// Registers `UIWindow` and exports Apple's `UIWindowLevel*` constants.
@@ -73,9 +99,27 @@ pub(super) fn register(registry: &mut Registry) {
             ("isKeyWindow", window_is_key as usize),
         ],
     );
+    runtime::on_object_finished(window_ended);
     registry.data("UIWindowLevelNormal", leak(WINDOW_LEVEL_NORMAL));
     registry.data("UIWindowLevelStatusBar", leak(WINDOW_LEVEL_STATUS_BAR));
     registry.data("UIWindowLevelAlert", leak(WINDOW_LEVEL_ALERT));
+}
+
+/// A window nobody holds any more leaves the screen, and the one below it becomes the key window.
+fn window_ended(object: Id) {
+    let mut list = WINDOWS.lock().unwrap();
+    let before = list.len();
+    list.retain(|&window| window != object);
+    let (shown, below) = (list.len() != before, list.last().copied().unwrap_or(0));
+    drop(list);
+    let mut key = KEY_WINDOW.lock().unwrap();
+    if *key == object {
+        *key = below;
+    }
+    drop(key);
+    if shown {
+        changes::changed(object);
+    }
 }
 
 /// Sends `-viewWillAppear:` unless `controller` is already shown or appearing; returns whether sent.

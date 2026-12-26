@@ -16,9 +16,9 @@ use std::sync::{Arc, Mutex};
 
 use super::super::controls::{self, ScrollVerdict};
 use super::super::gestures::{self, Verdict};
-use super::super::views::{ignoring_touches, key_window, modal_transition_running, view_state, window_turn};
+use super::super::views::{self, ignoring_touches, key_window, modal_transition_running, view_state, window_turn};
 use super::geometry::{screen_to_window_with, window_to_points};
-use super::hit_test::hit_test_with;
+use super::hit_test::{hit_test, hit_test_with};
 use super::objects::{
     make_event, now, point_of, record_last_tap, selector_for, set_point, tap_count, Message, Phase, Snapshot,
     STATIONARY,
@@ -326,9 +326,20 @@ pub(crate) fn content_delay_passed(finger: i32, sequence: u64) {
     }
 }
 
+/// Our own window above the game's if one of its views lies under the finger, else the key window.
+fn window_under(point: Point) -> Id {
+    let ours = views::overlay();
+    if ours != 0 && hit_test(ours, point) != ours {
+        ours
+    } else {
+        key_window()
+    }
+}
+
 /// Delivers one finger change in screen points to the key window on the main thread.
 pub(super) fn deliver_now(finger: i32, phase: Phase, point: Point) {
-    deliver_in(key_window(), finger, phase, screen_to_window_with(window_turn(), point));
+    let point = screen_to_window_with(window_turn(), point);
+    deliver_in(window_under(point), finger, phase, point);
 }
 
 #[cfg(test)]
