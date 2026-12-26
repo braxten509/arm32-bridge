@@ -457,6 +457,9 @@ extern "C" fn localized_string(this: Id, _: Sel, key: Id, value: Id, table: Id) 
         .filter(|table_name| !table_name.is_empty())
         .unwrap_or_else(|| "Localizable".into());
     if key != 0 {
+        if let Some(text) = super::bundle_plurals::text(this, &name, &string::get(key)) {
+            return text;
+        }
         if let Some(text) = strings_table(this, &name).get(&string::get(key)) {
             return string::make(text);
         }

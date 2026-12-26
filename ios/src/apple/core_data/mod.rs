@@ -26,6 +26,7 @@ pub mod dates;
 pub mod exception;
 pub mod files;
 pub mod foundation;
+mod grammar;
 mod html_text;
 pub mod invocation;
 pub mod json;
@@ -59,3 +60,5 @@ pub mod workers;
 pub(crate) mod xml;
 pub mod xml_library;
 pub mod xml_parser;
+
+pub(super) use grammar::register as register_grammar;

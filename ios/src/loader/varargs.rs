@@ -4,10 +4,14 @@
 //! every variadic argument in its own 8-byte stack slot (unlike Linux/Android AAPCS64).
 //! Uses `crate::apple_system::extra` (guest `LC_CTYPE`), `crate::apple::core_data::string`, and host `snprintf`.
 //!
-//! Main parts, in order: `Args` stack reader, `format`, `null_terminated_bytes`, `write_bounded`,
+//! Main parts, in order: `Args` stack reader, `format`, `format_localized`, `null_terminated_bytes`, `write_bounded`,
 //! `wide_to_utf8`, and internal `host_format` / `format_in_locale` helpers.
 
+use crate::apple::core_data::numbers::{group_digits, LocaleInfo};
 use std::ffi::CString;
+
+/// Digits in the group next to the decimal mark.
+const GROUP_SIZE: usize = 3;
 
 pub struct Args {
     slots: *const u64,
@@ -36,12 +40,17 @@ impl Args {
 /// text (%ls, %lc) is converted in the game's LC_CTYPE.
 pub fn format(fmt: &[u8], args: &mut Args, objects: bool) -> Vec<u8> {
     let kind = if objects { Kind::Objects } else { Kind::Plain };
-    crate::apple_system::extra::with_guest_ctype(|| format_in_locale(fmt, args, kind))
+    crate::apple_system::extra::with_guest_ctype(|| format_in_locale(fmt, args, kind, None))
+}
+
+/// Formats like `NSString` with a locale: numbers get its decimal and group marks, `%e` its `E+04`.
+pub fn format_localized(fmt: &[u8], args: &mut Args, info: &LocaleInfo) -> Vec<u8> {
+    crate::apple_system::extra::with_guest_ctype(|| format_in_locale(fmt, args, Kind::Objects, Some(info)))
 }
 
 /// Formats like `wprintf`, from and to UTF-8: widths, precisions and `%n` count characters.
 pub fn format_wide(fmt: &[u8], args: &mut Args) -> Vec<u8> {
-    crate::apple_system::extra::with_guest_ctype(|| format_in_locale(fmt, args, Kind::Wide))
+    crate::apple_system::extra::with_guest_ctype(|| format_in_locale(fmt, args, Kind::Wide, None))
 }
 
 /// Whose format it is.
@@ -146,7 +155,48 @@ fn host_format(spec: &[u8], value: impl Fn(*mut libc::c_char, usize, *const libc
     }
 }
 
-fn format_in_locale(fmt: &[u8], args: &mut Args, kind: Kind) -> Vec<u8> {
+/// An object's text, with a number's marks written as in the locale.
+fn localized_object(object: usize, info: &LocaleInfo) -> String {
+    let text = crate::apple::core_data::string::describe(object);
+    let is_number = object != 0 && {
+        let number_class = crate::apple_objects::runtime::class_named("NSNumber");
+        crate::apple_objects::runtime::send(object, "isKindOfClass:", &[number_class]) as u8 != 0
+    };
+    if is_number && text.starts_with(|first: char| first == '-' || first.is_ascii_digit()) {
+        let written = localized_number(b"%", text.into_bytes(), b'g', info);
+        return String::from_utf8_lossy(&written).into_owned();
+    }
+    text
+}
+
+/// Writes a plain number as its locale does. `spec` is the conversion, whose spaces fill up to its width.
+fn localized_number(spec: &[u8], number: Vec<u8>, conversion: u8, info: &LocaleInfo) -> Vec<u8> {
+    let text = String::from_utf8_lossy(&number).into_owned();
+    let plain = text.trim_matches(' ');
+    let digits_start = plain
+        .find(|letter: char| letter.is_ascii_digit())
+        .unwrap_or(plain.len());
+    let (sign, digits) = plain.split_at(digits_start);
+    let whole_length = digits.bytes().take_while(u8::is_ascii_digit).count();
+    let (whole, rest) = digits.split_at(whole_length);
+    let whole = match conversion {
+        b'e' | b'E' => whole.to_string(),
+        _ => group_digits(whole, &info.group, GROUP_SIZE, info.second_group),
+    };
+    let rest = match rest.strip_prefix('.') {
+        Some(fraction) => format!("{}{}", info.decimal, fraction.replace('e', "E")),
+        None => rest.replace('e', "E"),
+    };
+    let written = format!("{sign}{whole}{rest}");
+    if plain.len() == text.len() {
+        return written.into_bytes();
+    }
+    let mut spec = spec[..spec.iter().position(|&byte| byte == b'.').unwrap_or(spec.len())].to_vec();
+    spec.retain(|byte| byte.is_ascii_digit() || b"%-".contains(byte));
+    padded_text(&spec, &written, true)
+}
+
+fn format_in_locale(fmt: &[u8], args: &mut Args, kind: Kind, info: Option<&LocaleInfo>) -> Vec<u8> {
     let (objects, wide) = (kind == Kind::Objects, kind == Kind::Wide);
     let mut out = Vec::with_capacity(fmt.len() + 16);
     let mut i = 0;
@@ -249,11 +299,16 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, kind: Kind) -> Vec<u8> {
                     _ if long => raw as i64,
                     _ => raw as i32 as i64,
                 };
+                let shape = spec.clone();
                 spec.extend(b"ll");
                 spec.push(conversion);
-                out.extend(host_format(&spec, |buffer, limit, format_spec| unsafe {
+                let number = host_format(&spec, |buffer, limit, format_spec| unsafe {
                     libc::snprintf(buffer, limit, format_spec, value)
-                }));
+                });
+                out.extend(match info {
+                    Some(info) => localized_number(&shape, number, conversion, info),
+                    None => number,
+                });
             }
             b'u' | b'o' | b'x' | b'X' => {
                 let raw = args.next();
@@ -263,11 +318,16 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, kind: Kind) -> Vec<u8> {
                     _ if long => raw,
                     _ => raw as u32 as u64,
                 };
+                let shape = spec.clone();
                 spec.extend(b"ll");
                 spec.push(conversion);
-                out.extend(host_format(&spec, |buffer, limit, format_spec| unsafe {
+                let number = host_format(&spec, |buffer, limit, format_spec| unsafe {
                     libc::snprintf(buffer, limit, format_spec, value)
-                }));
+                });
+                out.extend(match info.filter(|_| conversion == b'u') {
+                    Some(info) => localized_number(&shape, number, conversion, info),
+                    None => number,
+                });
             }
             b'c' | b'C' if wide => {
                 let character = char::from_u32(args.next() as u32).unwrap_or('\u{FFFD}');
@@ -326,10 +386,17 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, kind: Kind) -> Vec<u8> {
                     spec.splice(1..=flags, kept);
                     value = f64::NAN.abs();
                 }
+                let shape = spec.clone();
                 spec.push(conversion);
-                out.extend(host_format(&spec, |buffer, limit, format_spec| unsafe {
+                let number = host_format(&spec, |buffer, limit, format_spec| unsafe {
                     libc::snprintf(buffer, limit, format_spec, value)
-                }));
+                });
+                out.extend(
+                    match info.filter(|_| value.is_finite() && !b"aA".contains(&conversion)) {
+                        Some(info) => localized_number(&shape, number, conversion, info),
+                        None => number,
+                    },
+                );
             }
             b'n' => {
                 let place = args.next() as usize;
@@ -351,7 +418,10 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, kind: Kind) -> Vec<u8> {
             b'@' if objects => {
                 // A width or precision has no effect on an object's text.
                 let object = args.next() as usize;
-                out.extend(crate::apple::core_data::string::describe(object).into_bytes());
+                out.extend(match info {
+                    Some(info) => localized_object(object, info).into_bytes(),
+                    None => crate::apple::core_data::string::describe(object).into_bytes(),
+                });
             }
             other => {
                 out.push(b'%');

@@ -80,7 +80,7 @@ impl Boundary for Session<'_> {
 
     fn object_text(&mut self, guest_object: u32) -> Option<String> {
         let host = self.bridge.host_object_for(self.guest, guest_object).ok()?;
-        Some(apple_string::get(host))
+        Some(apple_string::argument_codes(host))
     }
 
     /// Host objects (`CG` objects are objects in this layer) get their proxy,

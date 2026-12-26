@@ -380,7 +380,7 @@ fn amount_text(amount: Amount, places: usize, mode: i64) -> String {
 }
 
 /// Puts `separator` before the last `size` digits, then before every `second` digits to their left.
-fn group_digits(digits: &str, separator: &str, size: usize, second: usize) -> String {
+pub(crate) fn group_digits(digits: &str, separator: &str, size: usize, second: usize) -> String {
     if size == 0 || digits.len() <= size {
         return digits.to_string();
     }

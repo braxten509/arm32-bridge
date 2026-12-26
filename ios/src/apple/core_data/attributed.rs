@@ -420,8 +420,18 @@ extern "C" fn hash(this: Id, _: Sel) -> usize {
     text(this).len()
 }
 
+/// Each stretch of text followed by its attributes, like Apple's.
 extern "C" fn description(this: Id, _: Sel) -> Id {
-    string::make(&text(this))
+    let units: Vec<u16> = text(this).encode_utf16().collect();
+    let mut written = String::new();
+    let mut start = 0;
+    for run in runs_of(this) {
+        let end = (start + run.length).min(units.len());
+        written.push_str(&String::from_utf16_lossy(&units[start..end]));
+        written.push_str(&string::describe(dictionary_from_pairs(&run.attributes)));
+        start = end;
+    }
+    string::make(&written)
 }
 
 extern "C" fn add_attribute(this: Id, _: Sel, name: Id, value: Id, range: Range) {

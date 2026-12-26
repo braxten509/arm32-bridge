@@ -287,10 +287,10 @@ impl Bridge {
         }
     }
 
-    /// Text of a guest string object.
+    /// Text of a guest string object; for a format with wordings per number, the codes of its values.
     pub fn object_text(&mut self, guest: &dyn GuestSide, object: u32) -> Option<String> {
         let host = self.host_object_for(guest, object).ok()?;
-        (host != 0).then(|| apple_string::get(host))
+        (host != 0).then(|| apple_string::argument_codes(host))
     }
 
     pub fn selector_name(&mut self, guest: &dyn GuestSide, selector: u32) -> String {

@@ -40,6 +40,7 @@ pub fn register(registry: &mut Registry) {
     services::contacts::register(registry);
     services::map_math::register(registry);
     core_data::attributed::register(registry);
+    core_data::register_grammar();
     core_data::collections::register(registry);
     core_data::data::register(registry);
     core_data::plist::register(registry);

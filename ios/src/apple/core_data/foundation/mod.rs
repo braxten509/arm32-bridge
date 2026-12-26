@@ -16,6 +16,7 @@ mod bundle_frameworks;
 mod bundle_info;
 mod bundle_languages;
 pub(crate) mod bundle_loading;
+mod bundle_plurals;
 mod bundle_search;
 mod cloud;
 mod defaults;

@@ -24,7 +24,11 @@ mod operations_extras;
 mod other_storage;
 mod parsing;
 mod paths;
+mod plural_rules;
+mod plurals;
 
+#[cfg(test)]
+mod plural_tests;
 #[cfg(test)]
 mod string_tests;
 
@@ -41,6 +45,7 @@ use crate::loader::symbols::Registry;
 pub use encoding::encode;
 pub use formatting::format_object;
 pub(crate) use operations_extras::character_bounds;
+pub use plurals::{argument_codes, make_localized};
 
 const STRING_INSTANCE_SIZE: usize = 16;
 const CONSTANT_STRING_INSTANCE_SIZE: usize = 32;
