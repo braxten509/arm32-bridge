@@ -197,7 +197,9 @@ pub(super) fn point_of(object: Id, x_key: &'static str, y_key: &'static str) -> 
 pub(super) fn tap_count(timestamp: f64, location: Point) -> usize {
     match *LAST_TAP.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) {
         Some((when, place, count))
-            if timestamp >= when && timestamp - when <= TAP_GAP && (location.x - place.x).hypot(location.y - place.y) <= TAP_DISTANCE =>
+            if timestamp >= when
+                && timestamp - when <= TAP_GAP
+                && (location.x - place.x).hypot(location.y - place.y) <= TAP_DISTANCE =>
         {
             count + 1
         }

@@ -1,4 +1,7 @@
 //! UTF-16 selections and whole-string editing for UIKit's built-in text inputs.
+//!
+//! Used by typing and the text input controls. Uses the shared string and object helpers.
+//! Registers the editing methods, applies text changes, then bridges positions and ranges.
 
 use std::ops::Range;
 
@@ -38,7 +41,7 @@ pub(super) fn put_text(object: Id, text: &str) {
 }
 
 fn text(object: Id) -> Vec<u16> {
-    string::get(runtime::send(object, "text", &[])).encode_utf16().collect()
+    string::units(runtime::send(object, "text", &[]))
 }
 
 pub(crate) fn selection(object: Id, units: &[u16]) -> Range<usize> {
@@ -72,7 +75,11 @@ fn replace(object: Id, mut units: Vec<u16>, range: Range<usize>, inserted: &str)
     let kind = kind_of(object).filter(|_| is_editing(object));
     if let Some(kind) = kind {
         let replacement = string::make(inserted);
-        let accepted = ask(object, kind.should_change, &[object, range.start, range.len(), replacement]);
+        let accepted = ask(
+            object,
+            kind.should_change,
+            &[object, range.start, range.len(), replacement],
+        );
         counted::release(replacement);
         if !accepted || !is_editing(object) || text(object) != units {
             return;
@@ -182,7 +189,11 @@ extern "C" fn selected_range(object: Id, _: Sel) -> Id {
 extern "C" fn set_selected_range(object: Id, _: Sel, range: Id) {
     let units = text(object);
     let end = units.len();
-    if let Some(selected) = if range == 0 { Some(end..end) } else { read_range(range, &units) } {
+    if let Some(selected) = if range == 0 {
+        Some(end..end)
+    } else {
+        read_range(range, &units)
+    } {
         store_selection(object, selected);
     }
 }

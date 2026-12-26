@@ -16,12 +16,12 @@ use super::holding::{self, layout_changed};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{invert, Rect};
 use crate::apple::screens::{touch, typing, views};
-use views::view_state;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
+use views::view_state;
 
 const INSTANCE_SIZE: usize = 8;
 /// `layoutMargins` of a new view, on every side.
@@ -140,7 +140,11 @@ fn guide_of(owner: Id, view: Id, key: &'static str, kind: GuideKind) -> Id {
         }
         return guide as Id;
     }
-    let class = if kind == GuideKind::Keyboard { "UIKeyboardLayoutGuide" } else { "UILayoutGuide" };
+    let class = if kind == GuideKind::Keyboard {
+        "UIKeyboardLayoutGuide"
+    } else {
+        "UILayoutGuide"
+    };
     let guide = runtime::alloc_instance(runtime::class_named(class));
     adopt_guide(owner, view, key, guide, kind);
     guide
@@ -165,7 +169,10 @@ extern "C" fn keyboard_guide(this: Id, _: Sel) -> Id {
 /// Constraints can reference the keyboard guide from any visible window.
 pub(in crate::apple::screens) fn keyboard_layout_changed(window: Id) {
     if KEYBOARD_GUIDES_USED.load(Ordering::Relaxed) {
-        for root in std::iter::once(window).chain(views::drawn_windows()).filter(|&root| root != 0) {
+        for root in std::iter::once(window)
+            .chain(views::drawn_windows())
+            .filter(|&root| root != 0)
+        {
             layout_changed(root);
         }
     }
@@ -185,7 +192,12 @@ pub(super) fn keyboard_overlap(view: Id, bounds: Rect) -> Rect {
             }
         }
     }
-    Rect::new(bounds.origin.x, bounds.origin.y + bounds.size.height, bounds.size.width, 0.0)
+    Rect::new(
+        bounds.origin.x,
+        bounds.origin.y + bounds.size.height,
+        bounds.size.width,
+        0.0,
+    )
 }
 
 extern "C" fn margins_guide(this: Id, _: Sel) -> Id {

@@ -219,7 +219,7 @@ pub(super) fn timer(object: Id) -> MutexGuard<'static, TimerState> {
             frames: 1,
             rates: FrameRates::default(),
             display_link: false,
-        display_timing: DisplayTiming::default(),
+            display_timing: DisplayTiming::default(),
             modes: Vec::new(),
             holds: false,
             firing: false,

@@ -284,6 +284,8 @@ extern "C" fn text_set_attributed_text(this: Id, _: Sel, value: Id) {
         string::make(&attributed::text(value))
     };
     property_set_object(this, "text", plain);
+    let end = string::units(plain).len();
+    typing::store_selection(this, end..end);
     own_size_changed(this);
 }
 
@@ -352,12 +354,12 @@ extern "C" fn text_field_font(this: Id, _: Sel) -> Id {
 
 extern "C" fn text_set_plain(this: Id, selector: Sel, value: Id) {
     labels::text_set(this, selector, value);
-    let end = string::get(value).encode_utf16().count();
+    let end = string::units(value).len();
     typing::store_selection(this, end..end);
 }
 
 extern "C" fn text_selected_range(this: Id, _: Sel) -> Range {
-    let units: Vec<u16> = string::get(get_id(this, "text")).encode_utf16().collect();
+    let units = string::units(get_id(this, "text"));
     let selected = typing::selection(this, &units);
     Range {
         location: selected.start,
@@ -366,7 +368,7 @@ extern "C" fn text_selected_range(this: Id, _: Sel) -> Range {
 }
 
 extern "C" fn text_set_selected_range(this: Id, _: Sel, range: Range) {
-    let end = string::get(get_id(this, "text")).encode_utf16().count();
+    let end = string::units(get_id(this, "text")).len();
     let start = range.location.min(end);
     typing::store_selection(this, start..start.saturating_add(range.length).min(end));
 }

@@ -42,8 +42,8 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeType(
 /// Delivers a single Android IME deletion request.
 #[no_mangle]
 pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeDeleteText(
-    _env: *mut JNIEnv,
-    _this: jobject,
+    _environment: *mut JNIEnv,
+    _activity: jobject,
     before: jint,
     after: jint,
     by_code_point: jboolean,
@@ -62,8 +62,8 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeDeleteText(
 /// Reports the keyboard's top edge in window pixels, with a negative value when it hides.
 #[no_mangle]
 pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeKeyboardTop(
-    _env: *mut JNIEnv,
-    _this: jobject,
+    _environment: *mut JNIEnv,
+    _activity: jobject,
     top: jint,
     width: jint,
     height: jint,

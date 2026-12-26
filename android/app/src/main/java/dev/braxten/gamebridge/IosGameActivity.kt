@@ -447,42 +447,8 @@ class IosGameActivity :
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!started) return true
-        val phase =
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> 0
-                MotionEvent.ACTION_MOVE -> 1
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> 3
-                else -> 4
-            }
-        if (phase == 1 || phase == 4) {
-            for (i in 0 until event.pointerCount) {
-                sendTouch(event, i, phase)
-            }
-        } else {
-            sendTouch(event, event.actionIndex, phase)
-        }
+        if (started) forwardIosTouches(event, ::nativeTouch)
         return true
-    }
-
-    private fun sendTouch(
-        event: MotionEvent,
-        finger: Int,
-        phase: Int,
-    ) {
-        val history = if (phase == 1 && event.historySize > 0) {
-            DoubleArray(event.historySize * 3).also { samples ->
-                for (sample in 0 until event.historySize) {
-                    val offset = sample * 3
-                    samples[offset] = event.getHistoricalX(finger, sample).toDouble()
-                    samples[offset + 1] = event.getHistoricalY(finger, sample).toDouble()
-                    samples[offset + 2] = event.getHistoricalEventTime(sample).toDouble()
-                }
-            }
-        } else {
-            null
-        }
-        nativeTouch(event.getPointerId(finger), phase, event.getX(finger), event.getY(finger), event.eventTime, history)
     }
 
     /** Called by the game (any thread): show a video file over the game. */

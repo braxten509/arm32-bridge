@@ -1,4 +1,7 @@
 //! Software keyboard visibility, frame notifications, and the Android host callback.
+//!
+//! Used by typing and auto layout. Uses the run loop to finish each keyboard transition.
+//! Tracks keyboard state, publishes transitions, and builds the notification dictionaries.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -14,7 +17,12 @@ const LANDSCAPE_KEYBOARD_HEIGHT: f64 = 162.0;
 const KEYBOARD_ANIMATION_CURVE: i64 = 7;
 
 static HOST: OnceLock<fn(bool)> = OnceLock::new();
-static STATE: Mutex<State> = Mutex::new(State { shown: false, height: None, sequence: 0, pending: None });
+static STATE: Mutex<State> = Mutex::new(State {
+    shown: false,
+    height: None,
+    sequence: 0,
+    pending: None,
+});
 
 struct State {
     shown: bool,
@@ -56,7 +64,9 @@ pub(crate) fn shown_frame() -> Option<Rect> {
 
 /// Reports Android IME insets, including system-initiated dismissal.
 pub fn keyboard_reaches(top: Option<f64>) {
-    let Some(window) = INPUT_WINDOW.with(std::cell::Cell::get) else { return };
+    let Some(window) = INPUT_WINDOW.with(std::cell::Cell::get) else {
+        return;
+    };
     let (wide, high, _) = screen_points();
     let measured = top.map(|top| (wide < high, (high - top).clamp(0.0, high)));
     if measured.is_some_and(|(_, height)| height < 1.0) {
@@ -101,35 +111,50 @@ fn move_to(up: bool, measured: Option<(bool, f64)>) -> Option<Slide> {
     let visibility = (state.shown != up).then_some(up);
     let height = measured.or(state.height);
     let end = frame(up, height);
-    if visibility.is_none() && (begin.origin.y - end.origin.y).abs() <= 0.5 {
+    if visibility.is_none() && begin.origin.y == end.origin.y {
         return None;
     }
     state.shown = up;
     state.height = height;
     state.sequence += 1;
-    Some(Slide { begin, end, visibility, sequence: state.sequence })
+    Some(Slide {
+        begin,
+        end,
+        visibility,
+        sequence: state.sequence,
+    })
 }
 
 fn announce(window: Id, change: Slide) {
     let previous = STATE.lock().unwrap().pending.take();
     // A measured frame can arrive before the initial show animation ends.
-    // Finish that visibility change so every will still has its matching did.
+    // Finish the old change with its original frames before announcing the new one.
     if let Some(before) = previous {
         did_move(before);
     }
     let info = keyboard_info(change.begin, change.end);
+    controls::keyboard_layout_changed(window);
+    if let Some(up) = change.visibility {
+        foundation::post(
+            if up {
+                "UIKeyboardWillShowNotification"
+            } else {
+                "UIKeyboardWillHideNotification"
+            },
+            0,
+            info,
+        );
+    }
+    foundation::post("UIKeyboardWillChangeFrameNotification", 0, info);
     {
         let mut state = STATE.lock().unwrap();
         if state.sequence != change.sequence {
+            drop(state);
+            did_move(change);
             return;
         }
         state.pending = Some(change);
     }
-    controls::keyboard_layout_changed(window);
-    if let Some(up) = change.visibility {
-        foundation::post(if up { "UIKeyboardWillShowNotification" } else { "UIKeyboardWillHideNotification" }, 0, info);
-    }
-    foundation::post("UIKeyboardWillChangeFrameNotification", 0, info);
     if STATE.lock().unwrap().sequence != change.sequence {
         return;
     }
@@ -158,7 +183,15 @@ fn did_move(change: Slide) {
     let info = keyboard_info(change.begin, change.end);
     foundation::post("UIKeyboardDidChangeFrameNotification", 0, info);
     if let Some(up) = change.visibility {
-        foundation::post(if up { "UIKeyboardDidShowNotification" } else { "UIKeyboardDidHideNotification" }, 0, info);
+        foundation::post(
+            if up {
+                "UIKeyboardDidShowNotification"
+            } else {
+                "UIKeyboardDidHideNotification"
+            },
+            0,
+            info,
+        );
     }
 }
 
@@ -227,4 +260,3 @@ fn keyboard_info(begin: Rect, end: Rect) -> Id {
         .collect();
     collections::dictionary_from(&pairs)
 }
-

@@ -51,21 +51,24 @@ pub(crate) fn detach(view: Id) {
     detach_from_window(view, 0);
 }
 
-fn detach_from_window(view: Id, new_window: Id) {
+fn detach_from_window(view: Id, new_window: Id) -> bool {
     let parent = view_state(view).superview;
     if parent != 0 {
         let old_window = window_of(parent);
         if old_window != new_window {
             resign_if_first_responder(view, old_window);
         }
-        if view_state(view).superview != parent {
-            return;
+        let current_parent = view_state(view).superview;
+        if current_parent != parent {
+            // A delegate can move the view while ending editing. Respect that move.
+            return current_parent == 0;
         }
         view_state_mut(parent).subviews.retain(|&child| child != view);
         view_state_mut(view).superview = 0;
         request_layout_for_change(parent);
         counted::release(view);
     }
+    true
 }
 
 /// Returns the smallest rectangle enclosing all four transformed corners of `rect`.
@@ -207,7 +210,10 @@ pub(super) fn attach_with_geometry(parent: Id, view: Id, index: Option<usize>, g
     // The new superview holds it before the old one lets go.
     counted::retain(view);
     let tint = controls::chosen_tint(view);
-    detach_from_window(view, new_window);
+    if !detach_from_window(view, new_window) {
+        counted::release(view);
+        return;
+    }
     let list = &mut view_state_mut(parent).subviews;
     match index {
         Some(position) => list.insert(position.min(list.len()), view),

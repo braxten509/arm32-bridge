@@ -111,11 +111,12 @@ class KeyboardInput(
         screen.setOnApplyWindowInsetsListener { view, insets ->
             val keyboard = WindowInsets.Type.ime()
             val covered = insets.getInsets(keyboard).bottom
-            val top = when {
-                !insets.isVisible(keyboard) -> -1
-                covered in 1..view.height -> view.height - covered
-                else -> lastTop
-            }
+            val top =
+                when {
+                    !insets.isVisible(keyboard) -> -1
+                    covered in 1..view.height -> view.height - covered
+                    else -> lastTop
+                }
             if (top != lastTop) {
                 lastTop = top
                 reached(top)

@@ -24,11 +24,6 @@ mod editing;
 #[path = "typing_keyboard.rs"]
 mod keyboard;
 
-pub(crate) use editing::{register_text_editing, selection, store_selection};
-pub use keyboard::{keyboard_reaches, set_keyboard_screen};
-#[cfg(test)]
-pub(crate) use keyboard::keyboard_settled;
-pub(super) use keyboard::shown_frame;
 use crate::apple::core_data::{foundation, run_loop, string};
 use crate::apple::graphics::geometry::Point;
 #[cfg(test)]
@@ -37,6 +32,11 @@ use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 use crate::loader::symbols::Registry;
+pub(crate) use editing::{register_text_editing, selection, store_selection};
+#[cfg(test)]
+pub(crate) use keyboard::keyboard_settled;
+pub(super) use keyboard::shown_frame;
+pub use keyboard::{keyboard_reaches, set_keyboard_screen};
 
 /// Placeholder text is light grey (`UITextField`'s default colour).
 pub const PLACEHOLDER: [f64; 4] = [0.7, 0.7, 0.7, 1.0];
@@ -507,18 +507,10 @@ mod tests {
         assert_eq!(first_responder(), field);
         assert!(runtime::send(field, "isFirstResponder", &[]) & 0xFF != 0);
         assert_eq!(heard(), ["textFieldShouldBeginEditing:", "textFieldDidBeginEditing:"]);
-        type_text("abx");
+        type_text("ab");
+        type_text("x");
         assert_eq!(text(), "ab", "x refused by the delegate");
-        assert_eq!(
-            heard(),
-            [
-                "change 0,0 \"a\"",
-                "changed",
-                "change 1,0 \"b\"",
-                "changed",
-                "change 2,0 \"x\""
-            ]
-        );
+        assert_eq!(heard(), ["change 0,0 \"ab\"", "changed", "change 2,0 \"x\""]);
         type_text("\u{8}");
         assert_eq!(text(), "a");
         assert_eq!(heard(), ["change 1,1 \"\"", "changed"]);
@@ -536,11 +528,38 @@ mod tests {
         assert!(java_text::type_through_jni("\u{8}"));
         assert_eq!(text(), "a");
         assert_eq!(heard(), ["change 1,2 \"\"", "changed"]);
+        type_text("bc");
+        heard();
+        let start = runtime::send(field, "beginningOfDocument", &[]);
+        let middle = runtime::send(field, "positionFromPosition:offset:", &[start, 1]);
+        let end = runtime::send(field, "positionFromPosition:offset:", &[start, 2]);
+        let range = runtime::send(field, "textRangeFromPosition:toPosition:", &[middle, end]);
+        runtime::send(field, "setSelectedTextRange:", &[range]);
+        let family = "👩‍👩‍👧‍👦";
+        type_text(family);
+        assert_eq!(text(), format!("a{family}c"));
+        assert_eq!(heard(), [format!("change 1,1 \"{family}\""), "changed".into()]);
+        type_text("\u{8}");
+        assert_eq!(text(), "ac");
+        assert_eq!(heard(), ["change 1,11 \"\"", "changed"]);
+        runtime::send(field, "setText:", &[string::make("a")]);
         runtime::send(field, "setSecureTextEntry:", &[1]);
         assert_eq!(shown().unwrap().0, "•", "a password shows dots");
 
-        assert!(runtime::send(field, "resignFirstResponder", &[]) & 0xFF != 0);
-        assert_eq!(heard(), ["textFieldDidEndEditing:"]);
+        extern "C" fn refuse_end(this: Id, selector: Sel, field: Id) -> bool {
+            note(this, selector, field);
+            false
+        }
+        methods(delegate_class, &[("textFieldShouldEndEditing:", refuse_end as usize)]);
+        let holder = new_view("UIView", Rect::new(0.0, 0.0, 568.0, 320.0));
+        runtime::send(window, "addSubview:", &[holder]);
+        runtime::send(holder, "addSubview:", &[field]);
+        assert_eq!(first_responder(), field);
+        assert_eq!(runtime::send(holder, "becomeFirstResponder", &[]) & 0xff, 0);
+        assert_eq!(heard(), ["textFieldShouldEndEditing:"]);
+        assert_eq!(first_responder(), field);
+        runtime::send(holder, "removeFromSuperview", &[]);
+        assert_eq!(heard(), ["textFieldShouldEndEditing:", "textFieldDidEndEditing:"]);
         assert_eq!(first_responder(), 0);
         type_text("z");
         assert_eq!(text(), "a", "nothing is being edited");

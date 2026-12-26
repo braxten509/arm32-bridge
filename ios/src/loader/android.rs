@@ -433,12 +433,19 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeTouch
         Vec::new()
     } else {
         let functions = &**environment;
-        let Some(array_length) = functions.GetArrayLength else { return };
-        let Some(copy) = functions.GetDoubleArrayRegion else { return };
+        let Some(array_length) = functions.GetArrayLength else {
+            return;
+        };
+        let Some(copy) = functions.GetDoubleArrayRegion else {
+            return;
+        };
         let length = array_length(environment, history);
         let mut values = vec![0.0; length.max(0) as usize];
         copy(environment, history, 0, length, values.as_mut_ptr());
-        values.chunks_exact(3).map(|value| sample(value[0], value[1], value[2])).collect()
+        values
+            .chunks_exact(3)
+            .map(|value| sample(value[0], value[1], value[2]))
+            .collect()
     };
     touch::deliver(finger, phase, sample(f64::from(x), f64::from(y), time as f64), history);
 }

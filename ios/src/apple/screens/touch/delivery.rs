@@ -1,6 +1,6 @@
 //! Active touch tracking, gesture/scroll-view holds, move coalescing, and responder delivery.
 //!
-//! Used by `loader::android` (`deliver`), `screens::gestures` (`release`, `take_from_view`),
+//! Used by `loader::android` (`deliver`), `screens::gestures` (`release`, `take_from_views`),
 //! `screens::controls`, sibling `test_taps`, and companion test suites.
 //!
 //! Uses `super::{geometry, hit_test, objects, test_taps}`, `screens::{controls, gestures, views}`,
@@ -19,11 +19,11 @@ use super::super::gestures::{self, Verdict};
 use super::super::views::{self, ignoring_touches, key_window, modal_transition_running, view_state, window_turn};
 use super::geometry::screen_to_window_with;
 use super::hit_test::{hit_test, hit_test_with};
-use super::samples::{waiting_change, with_history, Sample};
 use super::objects::{
     make_event, now, point_of, record_last_tap, selector_for, set_point, tap_count, Message, Phase, Snapshot,
     STATIONARY,
 };
+use super::samples::{waiting_change, with_history, Sample};
 use super::test_taps::taps_armed;
 use crate::apple::core_data::{run_loop, string};
 use crate::apple::graphics::geometry::{apply, Point};
@@ -75,9 +75,15 @@ pub fn fingers_down() -> bool {
 
 /// Queues Android's current sample and any history already attached to that event.
 pub fn deliver(finger: i32, phase: Phase, sample: Sample, history: Vec<Sample>) {
-    run_loop::post(run_loop::Work::Native(waiting_change(finger, phase, sample, history, move |sample, history| {
-        deliver_samples(finger, phase, sample, history);
-    })));
+    run_loop::post(run_loop::Work::Native(waiting_change(
+        finger,
+        phase,
+        sample,
+        history,
+        move |sample, history| {
+            deliver_samples(finger, phase, sample, history);
+        },
+    )));
 }
 
 /// Returns the active touch sequence number for `finger` so tests can trigger timers directly.
@@ -142,7 +148,10 @@ pub(crate) fn take_from_views(fingers: impl IntoIterator<Item = i32>, event: Id)
     {
         let touches = TOUCHES.lock().unwrap();
         fingers.sort_by_key(|finger| {
-            touches.as_ref().and_then(|active| active.get(finger)).map_or(u64::MAX, |touch| touch.sequence)
+            touches
+                .as_ref()
+                .and_then(|active| active.get(finger))
+                .map_or(u64::MAX, |touch| touch.sequence)
         });
     }
     for finger in fingers {
@@ -166,15 +175,34 @@ fn take_from_view(finger: i32, event: Id) {
         .or_else(|| held.as_ref().map(|held| (held.object, held.view, held.began_sent)));
     if let Some((object, view, true)) = touch {
         property_set(object, "phase", Phase::Cancelled as u64);
-        let event = if event == 0 { make_event(&[object], now()) } else { event };
-        send_to_view(view, finger, "touchesCancelled:withEvent:", extras::set_from(&[object]), event);
+        let event = if event == 0 {
+            make_event(&[object], now())
+        } else {
+            event
+        };
+        send_to_view(
+            view,
+            finger,
+            "touchesCancelled:withEvent:",
+            extras::set_from(&[object]),
+            event,
+        );
     }
 }
 
 /// Delivers a synthetic finger change through the same path as Android.
 #[cfg(test)]
 pub(crate) fn deliver_in(window: Id, finger: i32, phase: Phase, point: Point) {
-    deliver_samples_in(window, finger, phase, Sample { point, stamp: now() }, Vec::new());
+    deliver_samples_in(
+        window,
+        finger,
+        phase,
+        Sample {
+            point,
+            stamp: run_loop::media_time(),
+        },
+        Vec::new(),
+    );
 }
 
 fn deliver_samples_in(window: Id, finger: i32, phase: Phase, sample: Sample, history: Vec<Sample>) {
@@ -280,39 +308,48 @@ fn deliver_finger(window: Id, finger: i32, phase: Phase, sample: Sample, history
     }
     let history = super::samples::history_for(object, event, history);
     with_history(history, || {
-    let changed = extras::set_from(&[object]);
-    let scroll = controls::scroll_touch(view, object, finger, phase, point, taken, began_sent && !delaying);
-    let verdict = gestures::touch_changed_in(view, object, event, finger, phase, point);
-    let taken_during_dispatch = TOUCHES.lock().unwrap().as_ref()
-        .and_then(|touches| touches.get(&finger)).is_some_and(|touch| touch.taken);
-    if taken || taken_during_dispatch {
-        return;
-    }
-    let took = matches!(scroll, ScrollVerdict::CancelNow | ScrollVerdict::Swallowed) || verdict == Verdict::Took;
-    if delaying && (took || phase == Phase::Cancelled) {
-        mark_touch(finger, |active_touch| {
-            active_touch.delayed = None;
-            active_touch.taken |= verdict == Verdict::Took;
-        });
-        if let Some(holds) = HELD.lock().unwrap().as_mut() {
-            holds.remove(&finger);
+        let changed = extras::set_from(&[object]);
+        let scroll = controls::scroll_touch(view, object, finger, phase, point, taken, began_sent && !delaying);
+        let verdict = gestures::touch_changed_in(view, object, event, finger, phase, point);
+        let taken_during_dispatch = TOUCHES
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|touches| touches.get(&finger))
+            .is_some_and(|touch| touch.taken);
+        if taken || taken_during_dispatch {
+            return;
         }
-        return;
-    }
-    match scroll {
-        ScrollVerdict::Swallowed => return,
-        ScrollVerdict::CancelNow => {
-            if began_sent {
-                property_set(object, "phase", Phase::Cancelled as u64);
-                send_to_view(view, finger, "touchesCancelled:withEvent:", changed, event);
+        let took = matches!(scroll, ScrollVerdict::CancelNow | ScrollVerdict::Swallowed) || verdict == Verdict::Took;
+        if delaying && (took || phase == Phase::Cancelled) {
+            mark_touch(finger, |active_touch| {
+                active_touch.delayed = None;
+                active_touch.taken |= verdict == Verdict::Took;
+            });
+            if let Some(holds) = HELD.lock().unwrap().as_mut() {
+                holds.remove(&finger);
             }
             return;
         }
-        ScrollVerdict::Pass => {}
-    }
-    deliver_after_verdict(
-        view, finger, object, phase, changed, event, began_sent, delaying, sequence, held_back, verdict,
-    );
+        match scroll {
+            ScrollVerdict::Swallowed => return,
+            ScrollVerdict::CancelNow => {
+                // The scroll keeps tracking, but the content view has already lost this touch.
+                mark_touch(finger, |active| active.began_sent = false);
+                if let Some(holds) = HELD.lock().unwrap().as_mut() {
+                    holds.remove(&finger);
+                }
+                if began_sent {
+                    property_set(object, "phase", Phase::Cancelled as u64);
+                    send_to_view(view, finger, "touchesCancelled:withEvent:", changed, event);
+                }
+                return;
+            }
+            ScrollVerdict::Pass => {}
+        }
+        deliver_after_verdict(
+            view, finger, object, phase, changed, event, began_sent, delaying, sequence, held_back, verdict,
+        );
     });
 }
 
@@ -473,7 +510,9 @@ fn mark_touch(finger: i32, update: impl FnOnce(&mut Touch)) {
 fn replay(view: Id, finger: i32, object: Id, message: Message) {
     let current = Snapshot::take(object, message.event);
     message.state.put_back(object, message.event);
-    with_history(message.history, || send_to_view(view, finger, message.selector, message.changed, message.event));
+    with_history(message.history, || {
+        send_to_view(view, finger, message.selector, message.changed, message.event)
+    });
     current.put_back(object, message.event);
 }
 

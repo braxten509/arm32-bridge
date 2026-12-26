@@ -12,8 +12,9 @@ use std::sync::{Mutex, Once};
 use super::super::gestures;
 use super::super::typing::TEST_LOCK;
 use super::super::views::send_rect;
-use super::delivery::{active_touch_object, deliver_in, waiting_change};
+use super::delivery::{active_touch_object, deliver_in};
 use super::objects::{current_event, Phase};
+use super::samples::{waiting_change, Sample};
 use crate::apple::core_data::{run_loop, string};
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::shared::object::{define_class, methods};
@@ -107,6 +108,26 @@ fn hold_back_and_cancel() {
         "the pan took it before the view heard anything"
     );
     runtime::send(view, "removeGestureRecognizer:", &[pan]);
+
+    let pinch = recognizer("UIPinchGestureRecognizer");
+    runtime::send(view, "setMultipleTouchEnabled:", &[1]);
+    let other = |phase, x| deliver_in(window, finger + 10, phase, Point { x, y: 100.0 });
+    touch(Phase::Began, 100.0);
+    other(Phase::Began, 130.0);
+    assert_eq!(take_heard(), ["touchesBegan", "touchesBegan"]);
+    other(Phase::Moved, 180.0);
+    touch(Phase::Ended, 100.0);
+    other(Phase::Ended, 180.0);
+    assert_eq!(take_heard(), ["touchesCancelled", "touchesCancelled"]);
+
+    runtime::send(pinch, "setDelaysTouchesBegan:", &[1]);
+    touch(Phase::Began, 100.0);
+    other(Phase::Began, 130.0);
+    other(Phase::Moved, 180.0);
+    touch(Phase::Ended, 100.0);
+    other(Phase::Ended, 180.0);
+    assert!(take_heard().is_empty(), "neither delayed begin reached the view");
+    runtime::send(view, "removeGestureRecognizer:", &[pinch]);
 
     let double = recognizer("UITapGestureRecognizer");
     runtime::send(double, "setNumberOfTapsRequired:", &[2]);
@@ -470,36 +491,53 @@ fn single_touch_view_hears_only_its_first_finger() {
     assert_eq!(two_fingers(742, 743), ["began", "began", "ended", "ended"]);
 }
 
-/// Checks per-finger move coalescing while keeping downs, ups, and other fingers intact.
+/// A queued move can be joined without dropping its timestamp or skipping a tap edge.
 #[test]
-fn newer_move_drops_the_fingers_waiting_move() {
-    static RAN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-    let change =
-        |finger, phase, name: &'static str| waiting_change(finger, phase, move || RAN.lock().unwrap().push(name));
+fn newer_move_keeps_the_fingers_waiting_samples() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    type Delivery = (i32, Phase, u32, Vec<u32>);
+    static RAN: Mutex<Vec<Delivery>> = Mutex::new(Vec::new());
+    let sample = |time: u32| Sample {
+        point: Point::default(),
+        stamp: f64::from(time),
+    };
+    let change = |finger, phase, time, history: &[u32]| {
+        waiting_change(
+            finger,
+            phase,
+            sample(time),
+            history.iter().copied().map(sample).collect(),
+            move |current, history| {
+                let stamps = history.into_iter().map(|sample| sample.stamp as u32).collect();
+                RAN.lock().unwrap().push((finger, phase, current.stamp as u32, stamps));
+            },
+        )
+    };
     let queue = [
-        change(950, Phase::Began, "down"),
-        change(950, Phase::Moved, "old move"),
-        change(951, Phase::Moved, "other finger"),
-        change(950, Phase::Moved, "new move"),
-        change(950, Phase::Moved, "last move before up"),
-        change(950, Phase::Ended, "up"),
-        change(950, Phase::Began, "down again"),
-        change(950, Phase::Moved, "move after"),
+        change(950, Phase::Began, 1, &[]),
+        change(951, Phase::Began, 2, &[]),
+        change(950, Phase::Moved, 4, &[3]),
+        change(951, Phase::Moved, 5, &[]),
+        change(950, Phase::Moved, 7, &[6]),
+        change(952, Phase::Began, 8, &[]),
+        change(952, Phase::Ended, 9, &[]),
+        change(951, Phase::Moved, 10, &[]),
+        change(950, Phase::Ended, 11, &[]),
     ];
     for work in queue {
         work();
     }
-    change(950, Phase::Moved, "late move")();
     assert_eq!(
-        *RAN.lock().unwrap(),
+        std::mem::take(&mut *RAN.lock().unwrap()),
         [
-            "down",
-            "other finger",
-            "last move before up",
-            "up",
-            "down again",
-            "move after",
-            "late move"
+            (950, Phase::Began, 1, vec![]),
+            (951, Phase::Began, 2, vec![]),
+            (951, Phase::Moved, 5, vec![]),
+            (950, Phase::Moved, 7, vec![3, 4, 6]),
+            (952, Phase::Began, 8, vec![]),
+            (952, Phase::Ended, 9, vec![]),
+            (951, Phase::Moved, 10, vec![]),
+            (950, Phase::Ended, 11, vec![]),
         ]
     );
 }

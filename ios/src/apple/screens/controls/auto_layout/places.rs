@@ -163,7 +163,9 @@ impl Places {
                 let left = overlap.origin.x - bounds.origin.x;
                 let bottom = bounds.origin.y + bounds.size.height - overlap.origin.y - overlap.size.height;
                 let mut place = inside(self, [left, 0.0], [bounds.size.width - left - overlap.size.width, 0.0]);
-                place.start[1] = place.length[1].clone().plus(&Sum::number(bottom + overlap.size.height), -1.0);
+                place.start[1] = place.length[1]
+                    .clone()
+                    .plus(&Sum::number(bottom + overlap.size.height), -1.0);
                 place.length[1] = Sum::number(overlap.size.height);
                 place
             }

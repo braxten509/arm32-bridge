@@ -302,8 +302,7 @@ fn simultaneous(first: Id, second: Id) -> bool {
 
 /// The triggering finger may have lifted as the recognizer changed state.
 fn claimed_fingers(recognizer: Id, trigger: i32) -> Vec<i32> {
-    let mut fingers = with(recognizer, |record| record.fingers.keys().copied().collect::<Vec<_>>())
-        .unwrap_or_default();
+    let mut fingers = with(recognizer, |record| record.fingers.keys().copied().collect::<Vec<_>>()).unwrap_or_default();
     if !fingers.contains(&trigger) {
         fingers.push(trigger);
     }

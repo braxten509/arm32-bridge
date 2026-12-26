@@ -295,9 +295,6 @@ pub(crate) fn has_focus(this: Id) -> bool {
 }
 
 extern "C" fn responder_become_first(this: Id, _selector: Sel) -> bool {
-    if runtime::send(this, "canBecomeFirstResponder", &[]) & 0xFF == 0 {
-        return false;
-    }
     let window = responder_window(this);
     if typing::accepts_keyboard(this) {
         return typing::take_keyboard_focus(this, window);

@@ -1,4 +1,7 @@
 //! Queued touch samples and the coalesced history exposed during a touch callback.
+//!
+//! Used by delivery and UIEvent. Uses UITouch state and Foundation array helpers.
+//! Joins pending moves, saves history for replay, and builds touch samples when requested.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -34,7 +37,10 @@ pub(super) fn waiting_change(
         waiting.clear();
         return Box::new(move || work(current, history));
     }
-    let mut samples = waiting.remove(&finger).and_then(|older| older.lock().unwrap().take()).unwrap_or_default();
+    let mut samples = waiting
+        .remove(&finger)
+        .and_then(|older| older.lock().unwrap().take())
+        .unwrap_or_default();
     samples.append(&mut history);
     samples.push(current);
     let pending = Arc::new(Mutex::new(Some(samples)));
