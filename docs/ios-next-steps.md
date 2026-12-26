@@ -337,5 +337,9 @@ Known differences:
 - 2026-12-26: the script engine is a patched copy in `vendor/rquickjs-sys` (long text patterns).
 - 2026-12-26: shaders of newer Unity versions use function constants (`metal_shaders/msl_constants.rs`); a film can be
   played through a composition (`video_assets/compositions.rs`), and its sound is never handed to the game.
-- 2026-12-26: Shadow Fight 2, 3 and 4 start and show their first screens on "Record"; their terms were not accepted in
-  tests, so nothing after them is checked.
+- 2026-12-26: message boxes higher than the screen scroll as Apple's do, measured with `long_boxes` of the check programs
+  (`controls/alert_drawing.rs`, `keep_on_screen`); before, the last buttons were out of reach.
+- 2026-12-26: `SecItem…` calls take every `kSecUse…` key as an option, not as a part of the item. Before, a much used
+  storage library never found its own items again, so a stored value could not be changed.
+- 2026-12-26: Shadow Fight 2 plays (story, training room), Shadow Fight 3 gets to its fighter screen, both on "Record".
+  Shadow Fight 4 runs, but its server turns version 1.8.20 away.

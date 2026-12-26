@@ -39,10 +39,16 @@ const CONTROL_KEYS: &[&str] = &[
     "m_Limit",
     "v_Data",
     "v_PersistentRef",
-    "u_AuthUI",
-    "u_OpPrompt",
     "nleg",
 ];
+
+/// Whether a key says how to search or answer, so that it is no part of an item.
+///
+/// Every `kSecUse…` key starts with `u_`, such as the "show no password box" that a much used storage library
+/// adds before it saves.
+fn is_control(key: &str) -> bool {
+    CONTROL_KEYS.contains(&key) || key.starts_with("u_")
+}
 
 // CoreFoundation runtime type IDs returned by `CFGetTypeID` and `CF*GetTypeID`.
 const TYPE_STRING: usize = 7;
@@ -220,19 +226,16 @@ fn matches(item: &Item, query: &[(String, Id)]) -> bool {
         .filter(|(key, _)| key == "v_PersistentRef")
         .all(|(_, wanted)| data::is_data(*wanted) && data::bytes(*wanted) == persistent_reference(item));
     by_reference
-        && query
-            .iter()
-            .filter(|(key, _)| !CONTROL_KEYS.contains(&key.as_str()))
-            .all(|(key, wanted)| {
-                if key == "sync" && string::is_string(*wanted) && string::get(*wanted) == "syna" {
-                    return true;
-                }
-                if key == "accc" {
-                    return security::access_control::matches_item(item, ACCESS_CONTROL_FLAGS_KEY, *wanted);
-                }
-                item.iter()
-                    .any(|(entry_key, entry_value)| entry_key == key && same_value(entry_value, *wanted))
-            })
+        && query.iter().filter(|(key, _)| !is_control(key)).all(|(key, wanted)| {
+            if key == "sync" && string::is_string(*wanted) && string::get(*wanted) == "syna" {
+                return true;
+            }
+            if key == "accc" {
+                return security::access_control::matches_item(item, ACCESS_CONTROL_FLAGS_KEY, *wanted);
+            }
+            item.iter()
+                .any(|(entry_key, entry_value)| entry_key == key && same_value(entry_value, *wanted))
+        })
 }
 
 /// Builds an item's `kSecValuePersistentRef` token from its saved row number.
@@ -402,7 +405,7 @@ fn item_from(attributes: &[(String, Id)]) -> Result<Item, i32> {
     }
     let mut item = Vec::new();
     for (key, value) in attributes {
-        if CONTROL_KEYS.contains(&key.as_str()) && key != "v_Data" {
+        if is_control(key) && key != "v_Data" {
             continue;
         }
         if key == "accc" {

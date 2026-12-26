@@ -224,7 +224,7 @@ pub(crate) fn stay_within_end(view: Id) {
     }
 }
 
-extern "C" fn scroll_resize_content(this: Id, selector: Sel, size: Size) {
+pub(super) extern "C" fn scroll_resize_content(this: Id, selector: Sel, size: Size) {
     scroll_set_content_size(this, selector, size);
     stay_within_end(this);
 }
