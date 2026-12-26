@@ -171,10 +171,7 @@ pub fn count(object: Id) -> Option<usize> {
 /// Adds one reference to any object, returning `object`. A class that counts for itself
 /// (`super::self_counted`) is asked, as `objc_retain` does on an iPhone.
 pub fn retain(object: Id) -> Id {
-    if !self_counted::retain(object) {
-        root_retain(object);
-    }
-    object
+    self_counted::retain(object).unwrap_or_else(|| root_retain(object))
 }
 
 /// `NSObject`'s own keep, for a tracked host object or a 32-bit game object.

@@ -442,7 +442,7 @@ pub(super) unsafe fn protocol_list(list: usize) -> Vec<usize> {
 /// Swift's collection base classes (`__SwiftNativeNSSetBase` and the like) are such. The Swift
 /// library is compiled with that count at byte 8 and its fields right after it, so they can't
 /// move for a parent of ours that is bigger than Apple's. They never use the parent's storage.
-pub(super) unsafe fn begins_with_swift_count(read_only: usize) -> bool {
+pub(in crate::apple_objects) unsafe fn begins_with_swift_count(read_only: usize) -> bool {
     let ivars = read::<usize>(read_only + CLASS_RO_IVARS_OFFSET);
     if ivars == 0 || read::<u32>(ivars + LIST_COUNT_OFFSET) == 0 {
         return false;
@@ -452,12 +452,12 @@ pub(super) unsafe fn begins_with_swift_count(read_only: usize) -> bool {
 }
 
 /// Computes the smallest slide that keeps every named ivar aligned.
-unsafe fn ivar_slide(read_only: usize, gap: usize) -> usize {
+pub(in crate::apple_objects) unsafe fn ivar_slide(read_only: usize, gap: usize) -> usize {
     let alignment = ivar_entries(read_only)
         .filter(|&entry| read::<usize>(entry) != 0)
         .map(|entry| match read::<u32>(entry + IVAR_ALIGNMENT_OFFSET) {
             u32::MAX => POINTER_BYTES,
-            shift => 1usize.checked_shl(shift).unwrap_or(1),
+            shift => 1u32.checked_shl(shift).unwrap_or(1) as usize,
         })
         .max()
         .unwrap_or(1);
@@ -521,7 +521,6 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
             // game's fields up, as Apple's runtime does.
             let delta = slide_ivars(read_only, super_size - instance_start);
             crate::log!("class {name}: fields moved up by {delta} bytes for a bigger parent");
-            runtime.ivar_slides.insert(class, delta);
             instance_size += delta;
         }
         let own_methods = |runtime: &mut Runtime, read_only: usize| -> Vec<(Sel, Imp)> {

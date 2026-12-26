@@ -201,10 +201,7 @@ pub(super) fn method_implementation(context: &Ctx, words: Words) -> Result<u64, 
     if class == 0 || selector == 0 {
         return ok(0);
     }
-    let mut bridge = context.lock();
-    let name = bridge.selector_name(context.g, selector);
-    let found = bridge.reflected_method(context.g, class, &name);
-    ok(found.map_or(0, |(_, implementation, _)| implementation))
+    super::reflection::with_reflected_method(context, class, selector, |_, _, (_, implementation, _)| implementation)
 }
 
 /// Implements `method_setImplementation(method, imp) -> IMP`.

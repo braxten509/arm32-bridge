@@ -11,6 +11,7 @@
 
 mod ad_services;
 mod class_protocols;
+mod counting;
 mod diagnostics;
 mod dispatch;
 mod loading;
@@ -43,6 +44,7 @@ pub use loading::{
     add_protocols, conforms, conforms_itself, game_method_names, image_classes, load_images, protocol_matches,
     protocol_named, read_class_pair, register_protocol, run_load_methods,
 };
+pub(super) use loading::{begins_with_swift_count, ivar_slide};
 pub use members::{construct_members, destruct_members};
 pub(crate) use method_lists::compiled_methods;
 pub use swift_classes::{realize_swift_class, swift_class_named};
@@ -136,8 +138,6 @@ pub struct Runtime {
     category_types: HashMap<(Class, Sel), usize>,
     /// Game-installed reference counting on runtime or framework classes.
     counting_overrides: HashSet<(Class, Sel)>,
-    /// Bytes added to loaded classes' compiled ivar offsets.
-    pub(crate) ivar_slides: HashMap<Class, usize>,
 }
 
 /// Apple's method_t { SEL name; const char *types; IMP imp; }: the Method
@@ -206,18 +206,6 @@ impl Runtime {
             self.resolutions_refused.clear();
         } else {
             self.resolutions_refused.retain(|&(owner, _)| owner != class);
-        }
-    }
-
-    /// Installs an implementation supplied by a game or a loaded category.
-    pub fn add_game_method(&mut self, class: Class, selector: Sel, implementation: Imp) {
-        self.add_method(class, selector, implementation);
-        if ["retain", "release", "retainWeakReference", "autorelease"]
-            .iter()
-            .any(|name| self.selector(name) == Some(selector))
-        {
-            self.counting_overrides.insert((class, selector));
-            self.refresh_counting(class);
         }
     }
 
@@ -314,31 +302,6 @@ impl Runtime {
         self.protocols.values().copied().collect()
     }
 
-    /// Tells `counted` how a class counts references, once it and its parent are recorded.
-    pub(super) fn note_counting(&mut self, class: Class) {
-        let [retain, release, retain_weakly, autorelease] =
-            ["retain", "release", "retainWeakReference", "autorelease"].map(|name| self.sel(name));
-        self_counted::note_selectors(retain, release, retain_weakly, autorelease);
-        let Some(record) = self.classes.get(&class) else {
-            return;
-        };
-        let own = |selector: Sel| {
-            if record.from_game || self.counting_overrides.contains(&(class, selector)) {
-                record.methods.get(&selector).copied().unwrap_or(0)
-            } else {
-                0
-            }
-        };
-        let methods = self_counted::OwnMethods {
-            retain: own(retain),
-            release: own(release),
-            retain_weakly: own(retain_weakly),
-            autorelease: own(autorelease),
-        };
-        self_counted::note_class(class, record.superclass, methods);
-        game_objects::note_class(class, record.superclass, record.from_game, record.meta);
-    }
-
     /// Clears message dispatch and subclass caches after a class's tables change at run time.
     pub(super) fn invalidate_caches(&mut self, class: Class, meta: Class) {
         self.cache.clear();
@@ -367,7 +330,6 @@ impl Runtime {
         for disposed in [class, meta] {
             self_counted::note_class(disposed, 0, self_counted::OwnMethods::default());
         }
-        self.ivar_slides.remove(&class);
         self.counting_overrides
             .retain(|&(owner, _)| owner != class && owner != meta);
         self.method_objects

@@ -5,7 +5,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::apple::shared::described;
 use crate::apple_objects::runtime;
 
 use super::super::classes::Lookup;
@@ -68,11 +67,11 @@ impl Bridge {
             return Some((declaring, method.imp, method.types.clone()));
         }
         let types = framework_row(&owner_name, name)
-            .or_else(|| framework_row(framework, name))
             .filter(|row| !row.unsupported)
+            .or_else(|| framework_row(framework, name).filter(|row| !row.unsupported))
             .map(|row| row.encoding.to_string())
-            .or_else(|| described::encoding(owner, selector).map(|(types, _)| types))
-            .or_else(|| self.classes.types_for_selector(name).map(str::to_owned))?;
+            .or_else(|| self.classes.types_for_selector(name).map(str::to_owned))
+            .or_else(|| crate::apple::shared::described::encoding(owner, selector).map(|(types, _)| types))?;
         let key = (owner, selector, implementation);
         if let Some(&index) = self.bound_addresses.get(&key) {
             return Some((declaring, self.bound_methods[index].address, types));

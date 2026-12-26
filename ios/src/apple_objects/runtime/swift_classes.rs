@@ -142,9 +142,7 @@ fn realize_swift_inner(runtime: &mut Runtime, class: Class, previously: Class, d
             .map(|record| record.instance_size)
             .unwrap_or(0);
         if !already_realized && superclass != 0 && super_size > instance_start && !begins_with_swift_count(read_only) {
-            let delta = slide_ivars(read_only, super_size - instance_start);
-            runtime.ivar_slides.insert(class, delta);
-            instance_size += delta;
+            instance_size += slide_ivars(read_only, super_size - instance_start);
         }
         instance_size = instance_size.max(MIN_CLASS_INSTANCE_SIZE);
         let methods: Vec<(Sel, Imp)> = method_list(runtime, read::<usize>(read_only + CLASS_RO_METHODS_OFFSET))
@@ -342,17 +340,6 @@ fn insert_new_class(
 }
 
 impl Runtime {
-    /// How many classes are above this one.
-    fn depth_of(&self, class: Class) -> usize {
-        std::iter::successors(Some(class), |at| {
-            self.classes
-                .get(at)
-                .map(|record| record.superclass)
-                .filter(|&parent| parent != 0)
-        })
-        .count()
-    }
-
     /// Moves `class` and its metaclass under `parent`; gives the parent it had.
     pub(in crate::apple_objects) fn set_parent(&mut self, class: Class, parent: Class) -> Class {
         let Some(meta) = self.classes.get(&class).map(|record| record.partner) else {
@@ -377,19 +364,5 @@ impl Runtime {
         self.refresh_counting(class);
         self.refresh_counting(meta);
         before
-    }
-
-    /// Updates inherited reference counting in superclass order.
-    pub(super) fn refresh_counting(&mut self, class: Class) {
-        let mut below: Vec<(usize, Class)> = self
-            .classes
-            .keys()
-            .filter(|&&other| self.is_subclass(other, class))
-            .map(|&other| (self.depth_of(other), other))
-            .collect();
-        below.sort_unstable();
-        for (_, other) in below {
-            self.note_counting(other);
-        }
     }
 }

@@ -44,6 +44,20 @@ struct GuestMessage<'a> {
     name: String,
 }
 
+/// Runs the resolver for a reflection lookup that did not find a guest method.
+pub(super) fn resolve_method(context: &Ctx, class: u32, selector: u32, name: &str) -> Result<(), String> {
+    GuestMessage {
+        bridge: context.bridge,
+        guest: context.g,
+        receiver: 0,
+        isa: class,
+        start: class,
+        selector,
+        name: name.to_owned(),
+    }
+    .resolve()
+}
+
 impl Forwarding for GuestMessage<'_> {
     type Value = u32;
 

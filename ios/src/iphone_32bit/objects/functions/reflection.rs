@@ -253,13 +253,33 @@ pub(super) fn method(context: &Ctx, class: u32, selector: u32) -> Result<u64, St
     if class == 0 || selector == 0 {
         return ok(0);
     }
+    with_reflected_method(
+        context,
+        class,
+        selector,
+        |bridge, name, (owner, implementation, types)| {
+            cache_method_entry(context, bridge, owner, name, implementation, &types)
+        },
+    )
+}
+
+/// Resolves a method miss without holding the bridge lock across the game callback.
+pub(super) fn with_reflected_method(
+    context: &Ctx,
+    class: u32,
+    selector: u32,
+    use_method: impl FnOnce(&mut Bridge, &str, (u32, u32, String)) -> u32,
+) -> Result<u64, String> {
     let mut bridge = context.lock();
     let name = bridge.selector_name(context.g, selector);
-    let Some((owner_class, implementation, types)) = bridge.reflected_method(context.g, class, &name) else {
-        return ok(0);
-    };
-    let entry = cache_method_entry(context, &mut bridge, owner_class, &name, implementation, &types);
-    ok(entry)
+    let mut found = bridge.reflected_method(context.g, class, &name);
+    if found.is_none() {
+        drop(bridge);
+        super::super::forward::resolve_method(context, class, selector, &name)?;
+        bridge = context.lock();
+        found = bridge.reflected_method(context.g, class, &name);
+    }
+    ok(found.map_or(0, |method| use_method(&mut bridge, &name, method)))
 }
 
 /// Allocates or updates a cached 32-bit `method_t` record for `(class, name)`.

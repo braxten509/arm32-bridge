@@ -301,7 +301,8 @@ extern "C-unwind" fn get_associated(object: Id, key: usize) -> Id {
         }
     };
     // Custom reference counting can send messages, including to this table.
-    let value = counted::retain(pinned.0);
+    let value = pinned.0;
+    counted::retain(value);
     drop(pinned);
     counted::autorelease(value)
 }
@@ -395,19 +396,19 @@ extern "C" fn arc_same(object: Id) -> Id {
     object
 }
 
-extern "C" fn arc_retain(object: Id) -> Id {
+extern "C-unwind" fn arc_retain(object: Id) -> Id {
     crate::apple::shared::counted::retain(object)
 }
 
-extern "C" fn arc_release(object: Id) {
+extern "C-unwind" fn arc_release(object: Id) {
     crate::apple::shared::counted::release_for_game(object)
 }
 
-extern "C" fn arc_autorelease(object: Id) -> Id {
+extern "C-unwind" fn arc_autorelease(object: Id) -> Id {
     crate::apple::shared::counted::autorelease(object)
 }
 
-extern "C" fn arc_retain_autorelease(object: Id) -> Id {
+extern "C-unwind" fn arc_retain_autorelease(object: Id) -> Id {
     crate::apple::shared::counted::autorelease(crate::apple::shared::counted::retain(object))
 }
 
@@ -427,7 +428,7 @@ extern "C" fn arc_init_weak(location: *mut Id, object: Id) -> Id {
     crate::apple::shared::counted::store_weak(location, object)
 }
 
-extern "C" fn arc_store_strong(location: *mut Id, object: Id) {
+extern "C-unwind" fn arc_store_strong(location: *mut Id, object: Id) {
     if !location.is_null() {
         crate::apple::shared::counted::retain(object);
         let old = unsafe { std::mem::replace(&mut *location, object) };
