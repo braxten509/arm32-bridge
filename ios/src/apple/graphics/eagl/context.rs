@@ -31,6 +31,8 @@ const MIN_API_VERSION: usize = 1;
 const MAX_API_VERSION: usize = 3;
 const DEFAULT_API_VERSION: usize = 2;
 const MAX_SET_CURRENT_LOGS: usize = 40;
+/// An `EAGLSharegroup`'s property: the context new members share with (0 once that is gone).
+const GROUP_CONTEXT: &str = "eaglGroupContext";
 const HANDOFF_TIMEOUT_SECONDS: u64 = 10;
 
 /// Observer notified when a context is created, with `(egl_context, share_context)`.
@@ -70,8 +72,10 @@ pub(super) struct State {
     pub(super) size: (i32, i32),
     /// Thread currently owning this context (`0` = none).
     pub(super) owner: u64,
-    /// Retained peer context representing this sharegroup while alive.
+    /// Retained peer context: the one the sharegroup was made for.
     pub(super) share_with: Id,
+    /// Retained `EAGLSharegroup` (its `GROUP_CONTEXT` is the context it was made for).
+    pub(super) group: Id,
     /// Retained `CAEAGLLayer` passed to `renderbufferStorage:fromDrawable:`.
     pub(super) drawable: Id,
     /// OpenGL ES 2/3 rotated-presentation texture, framebuffer, shader, and vertex array.
@@ -157,10 +161,13 @@ pub(super) extern "C" fn init_with_api_sharegroup(this: Id, _: Sel, api: usize, 
     } else {
         egl.config
     };
-    let share = if sharegroup != 0 {
-        state_of(sharegroup).lock().unwrap().egl
-    } else {
-        0
+    let peer = match sharegroup {
+        0 => 0,
+        group => property_get(group, GROUP_CONTEXT).unwrap_or(0) as Id,
+    };
+    let share = match peer {
+        0 => 0,
+        peer => state_of(peer).lock().unwrap().egl,
     };
     let attributes = [EGL_CONTEXT_CLIENT_VERSION, if api == 1 { 1 } else { 3 }, EGL_NONE];
     let context = unsafe { eglCreateContext(egl.display, config, share, attributes.as_ptr()) };
@@ -171,14 +178,20 @@ pub(super) extern "C" fn init_with_api_sharegroup(this: Id, _: Sel, api: usize, 
         return 0;
     }
     property_set(this, "api", api as u64);
+    let group = match sharegroup {
+        0 => runtime::send(runtime::class_named("EAGLSharegroup"), "new", &[]),
+        given => counted::retain(given),
+    };
+    if peer == 0 {
+        property_set(group, GROUP_CONTEXT, this as u64);
+    }
     {
         let mut state = state_of(this).lock().unwrap();
         state.egl = context;
         state.config = config;
         state.es1 = api == 1;
-        if share != 0 {
-            state.share_with = counted::retain(sharegroup);
-        }
+        state.share_with = counted::retain(peer);
+        state.group = group;
     }
     counted::track(this, free_context);
     if let Some(observer) = CONTEXT_CREATED.get() {
@@ -196,9 +209,9 @@ pub(super) extern "C" fn api(this: Id, _: Sel) -> usize {
     property_get(this, "api").unwrap_or(DEFAULT_API_VERSION as u64) as usize
 }
 
-/// Returns the sharegroup representative (`self`, matching how EGL chains shared contexts).
+/// The group of contexts that see each other's textures and buffers.
 pub(super) extern "C" fn sharegroup(this: Id, _: Sel) -> Id {
-    this
+    state_of(this).lock().unwrap().group
 }
 
 pub(super) extern "C" fn set_current(_: Class, _: Sel, context: Id) -> bool {
@@ -362,12 +375,13 @@ fn set_current_record(context: Id, es1: bool) {
 
 /// Destroys the EGL context and private pbuffer when the `EAGLContext`'s final reference drops.
 fn free_context(this: Id) {
-    let (context, pbuffer, share_with, drawable) = {
+    let (context, pbuffer, share_with, group, drawable) = {
         let mut state = state_of(this).lock().unwrap();
         (
             std::mem::take(&mut state.egl),
             std::mem::take(&mut state.pbuffer),
             std::mem::take(&mut state.share_with),
+            std::mem::take(&mut state.group),
             std::mem::take(&mut state.drawable),
         )
     };
@@ -388,6 +402,10 @@ fn free_context(this: Id) {
     if pbuffer != 0 {
         unsafe { eglDestroySurface(egl.display, pbuffer) };
     }
+    if group != 0 && property_get(group, GROUP_CONTEXT) == Some(this as u64) {
+        property_set(group, GROUP_CONTEXT, 0);
+    }
+    counted::release(group);
     counted::release(share_with);
     counted::release(drawable);
 }

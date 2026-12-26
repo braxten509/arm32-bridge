@@ -9,10 +9,9 @@
 
 use super::cancellation::{ios_pthread_cancel, APPLE_PTHREAD_CANCELED};
 use super::ios_read;
-use super::lifecycle::{
-    attributes_set_schedule_policy, ios_pthread_create, ios_pthread_join, pthread_mach_thread_number,
-};
+use super::lifecycle::{ios_pthread_create, ios_pthread_join, pthread_mach_thread_number};
 use super::locks::{condition_wait, mutex_lock};
+use super::scheduling::attributes_set_schedule_policy;
 use crate::apple::shared::test_gate::{open_when_blocking, Gate};
 use crate::apple_system::host;
 use crate::loader::symbols::Registry;

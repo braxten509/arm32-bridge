@@ -72,8 +72,10 @@ pub(super) fn guest_of(host: usize) -> u32 {
     super::object_to_guest(host)
 }
 
-/// Creates a host OpenGL ES 2 `EAGLContext` using the same messages a game sends.
-pub(super) fn eagl_context(sharegroup: usize) -> usize {
+/// Creates a host OpenGL ES 2 `EAGLContext` using the same messages a game sends, sharing with
+/// the context `peer` (0: with none).
+pub(super) fn eagl_context(peer: usize) -> usize {
+    let sharegroup = objc_runtime::send(peer, "sharegroup", &[]);
     let class = objc_runtime::class_named("EAGLContext");
     assert_ne!(class, 0, "the iPhone layer defines EAGLContext");
     let context = objc_runtime::send(class, "alloc", &[]);

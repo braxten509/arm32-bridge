@@ -1,6 +1,6 @@
-//! Apple `OSAtomic` operations, `OSSpinLock`, `setjmp`/`longjmp`, and ignored crash signals.
+//! Apple `OSAtomic` operations, `OSSpinLock`, `setjmp`/`longjmp`, and handlers for signals.
 //!
-//! Used by `super::register`. Uses `crate::apple_system::signals` for the timer signals,
+//! Used by `super::register`. Uses `crate::apple_system::signals` for the timer and crash signals,
 //! `crate::loader::report` to stop cleanly on `raise` and
 //! `crate::loader::symbols` for registration; `setjmp`/`longjmp` save and restore callee-saved
 //! AArch64 registers in 168 bytes of Apple's 192-byte jump buffer.
@@ -90,7 +90,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("_setjmp", ios_setjmp as usize);
     registry.function("longjmp", ios_longjmp as usize);
     registry.function("_longjmp", ios_longjmp as usize);
-    // Whether held-back signals are kept too makes no difference: games' handlers never run.
+    // Held-back signals are not kept: games' handlers go back by returning.
     registry.function("sigsetjmp", ios_setjmp as usize);
     registry.function("siglongjmp", ios_longjmp as usize);
     registry.function("sigaction", ios_sigaction as usize);
@@ -164,16 +164,22 @@ extern "C" fn ios_sigaction(signal: i32, new: usize, old: *mut u8) -> i32 {
     if signals::is_timer_signal(signal) {
         return signals::timer_action(signal, new, old);
     }
+    if signals::is_crash_signal(signal) {
+        return signals::crash_action(signal, new, old);
+    }
     if !old.is_null() {
         unsafe { std::ptr::write_bytes(old, 0, APPLE_SIGACTION_BYTES) };
     }
-    crate::log!("sigaction {signal}: ignored (the game's crash handlers are not installed)");
+    crate::log!("sigaction {signal}: ignored");
     0
 }
 
 extern "C" fn ios_signal(signal: i32, handler: usize) -> usize {
     if signals::is_timer_signal(signal) {
         return signals::timer_handler(signal, handler);
+    }
+    if signals::is_crash_signal(signal) {
+        return signals::crash_handler(signal, handler);
     }
     crate::log!("signal {signal}: ignored");
     0

@@ -4,7 +4,7 @@
 //! `transitions`, `window`, `controller`, `presentation`, `image_view`, `application`), other
 //! `screens` modules, `graphics::{layers, pictures}`, and `media`.
 //!
-//! Uses `super::{animations, hierarchy, layout, transitions}`, `crate::apple::core_data::changes`,
+//! Uses `super::{animations, hierarchy, layout, screen, transitions}`, `crate::apple::core_data::changes`,
 //! `crate::apple::graphics::{geometry, layers}`, `crate::apple::shared::{object, properties, stubs}`,
 //! `crate::apple::screens::controls`,
 //! and `crate::apple_objects::runtime`.
@@ -14,7 +14,8 @@
 
 use super::animations::{self, block_lays_out, will_change};
 use super::hierarchy;
-use super::layout::{self, lay_out_tree, mark_display_pending, resized_view};
+use super::layout::{self, draws_itself, lay_out_tree, mark_display_pending, resized_view};
+use super::screen::screen_points;
 use super::transitions;
 use crate::apple::core_data::changes;
 use crate::apple::graphics::geometry::{Point, Rect, Transform, IDENTITY};
@@ -356,16 +357,18 @@ extern "C" fn view_set_content_mode(this: Id, _selector: Sel, value: isize) {
     property_set(this, "contentMode", value as u64);
 }
 
+/// The view's scale is its layer's: the screen's for a view that draws itself, else 1 until it is set.
 extern "C" fn view_content_scale(this: Id, _selector: Sel) -> f64 {
-    property_get(this, "contentScale").map(f64::from_bits).unwrap_or(1.0)
+    match property_get(view_state(this).layer, "contentsScale") {
+        Some(value) => f64::from_bits(value),
+        None if draws_itself(this) => screen_points().2,
+        None => 1.0,
+    }
 }
 
-extern "C" fn view_set_content_scale(this: Id, _selector: Sel, value: f64) {
-    property_set(this, "contentScale", value.to_bits());
-    let layer = view_state(this).layer;
-    if layer != 0 {
-        property_set(layer, "contentsScale", value.to_bits());
-    }
+extern "C" fn view_set_content_scale(this: Id, selector: Sel, value: f64) {
+    let value = if value > 0.0 { value } else { 1.0 };
+    property_set(view_layer(this, selector), "contentsScale", value.to_bits());
 }
 
 extern "C" fn layer_class(_class: Class, _selector: Sel) -> Class {

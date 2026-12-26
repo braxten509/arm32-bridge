@@ -253,11 +253,35 @@ fn describe_pointed_memory(registers: &[u64]) {
     }
 }
 
+/// Test switch `IOS_CRASH_STACK=<bytes>`: logs that much of the stack, and the start of what it points at.
+fn describe_stack(start: usize) {
+    let length = std::env::var("IOS_CRASH_STACK").ok().and_then(|text| text.parse().ok());
+    for place in (start..start + length.unwrap_or(0)).step_by(WORD_BYTES) {
+        let mut word = [0u8; WORD_BYTES];
+        if !read_memory(place, &mut word) {
+            return;
+        }
+        let value = usize::from_ne_bytes(word);
+        let mut bytes = [0u8; 64];
+        let pointed = if value > 0x10000 && read_memory(value.wrapping_sub(16), &mut bytes) {
+            let words = bytes
+                .chunks(WORD_BYTES)
+                .map(|chunk| format!("{:x}", u64::from_le_bytes(chunk.try_into().unwrap())));
+            words.collect::<Vec<_>>().join(" ")
+        } else {
+            String::new()
+        };
+        super::report::line(&format!("  stack {place:#x}: {value:#x} -> {pointed}"));
+    }
+}
+
 /// Prints crash details (fault address, registers, pointed memory, and call chain) and stops.
 ///
 /// A second crash exits immediately and a 10-second alarm caps any deadlock in crash logging.
 extern "C" fn on_crash(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
-    if crate::apple_system::mach::try_handle_mach_exception(signal, info, context) {
+    if crate::apple_system::mach::try_handle_mach_exception(signal, info, context)
+        || crate::apple_system::signals::hand_fault_to_game(signal, info, context)
+    {
         return;
     }
     if CRASHING.swap(true, Ordering::SeqCst) {
@@ -290,6 +314,7 @@ extern "C" fn on_crash(signal: i32, info: *mut libc::siginfo_t, context: *mut li
         super::report::line(&format!("  {text}sp={:#x}", machine_context.sp));
         describe_pointed_memory(&machine_context.regs[..29]);
         super::translator_link::describe_guest_state();
+        describe_stack(machine_context.sp as usize);
         let mut frame = machine_context.regs[29] as usize;
         for depth in 0..24 {
             if frame == 0 || !frame.is_multiple_of(WORD_BYTES) {

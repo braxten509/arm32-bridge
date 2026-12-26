@@ -4,12 +4,13 @@
 //! `super::cancellation` for cancellable joins and thread-end cleanup, `crate::apple_system::host`
 //! for scheduling parameter helpers, and `crate::loader::symbols` for registration.
 //!
-//! Per-thread data keys and thread names are in `super::{specific_data, names}`.
+//! Per-thread data keys, thread names and priorities are in `super::{specific_data, names, scheduling}`.
 //!
 //! Main parts, in order: host C imports, Apple thread constants, join and thread-start state
 //! types, `register`, public `note_this_thread`, super-visible wrappers, and private helpers.
 
 use super::cancellation::{blocking, forget_cancel, register_thread_end};
+use super::scheduling::{pthread_attr_setschedpolicy, HOST_SCHED_OTHER};
 use crate::apple_system::{host, suspend};
 use crate::loader::symbols::Registry;
 use std::collections::HashMap;
@@ -17,7 +18,6 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering}
 use std::sync::{Arc, Condvar, Mutex};
 
 extern "C" {
-    fn pthread_attr_setschedpolicy(attr: *mut libc::pthread_attr_t, policy: i32) -> i32;
     fn pthread_attr_getdetachstate(attr: *const libc::pthread_attr_t, state: *mut i32) -> i32;
     fn pthread_atfork(prepare: usize, parent: usize, child: usize) -> i32;
     pub(super) fn pthread_getattr_np(thread: libc::pthread_t, attr: *mut libc::pthread_attr_t) -> i32;
@@ -26,10 +26,6 @@ extern "C" {
 const APPLE_PTHREAD_CREATE_DETACHED: i32 = 2;
 pub(super) const APPLE_PAGE_SIZE: usize = 16384;
 pub(super) const HOST_MIN_STACK_SIZE: usize = 128 * 1024;
-const APPLE_SCHED_OTHER: i32 = 1;
-const APPLE_SCHED_RR: i32 = 2;
-const APPLE_SCHED_FIFO: i32 = 4;
-const HOST_SCHED_OTHER: i32 = 0;
 const FUTEX_WAIT_PRIVATE: i32 = 128;
 const FUTEX_WAKE_PRIVATE: i32 = 129;
 const FALLBACK_THREAD_ID_TAG: u32 = 0x4000_0000;
@@ -99,16 +95,11 @@ pub(super) fn register(registry: &mut Registry) {
         pthread_equal,
         pthread_kill,
         pthread_exit,
-        pthread_setschedparam,
-        pthread_getschedparam,
-        sched_get_priority_max,
-        sched_get_priority_min,
     );
     registry.function("pthread_self", ios_pthread_self as usize);
     registry.function("pthread_threadid_np", pthread_thread_number as usize);
     registry.function("pthread_join", ios_pthread_join as usize);
     registry.function("pthread_detach", ios_pthread_detach as usize);
-    registry.function("pthread_attr_setschedpolicy", attributes_set_schedule_policy as usize);
     registry.function("pthread_attr_setstacksize", attributes_set_stack_size as usize);
     registry.function("pthread_atfork", pthread_atfork as usize);
     registry.function("pthread_get_stackaddr_np", get_stack_address as usize);
@@ -118,20 +109,6 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("pthread_attr_setdetachstate", attributes_set_detach_state as usize);
     registry.function("pthread_mach_thread_np", pthread_mach_thread_number as usize);
     registry.function("pthread_from_mach_thread_np", pthread_from_mach_thread_number as usize);
-}
-
-/// Translates Apple scheduling policies (`SCHED_OTHER` 1, `SCHED_RR` 2, `SCHED_FIFO` 4).
-pub(super) extern "C" fn attributes_set_schedule_policy(
-    attributes: *mut libc::pthread_attr_t,
-    apple_policy: i32,
-) -> i32 {
-    let policy = match apple_policy {
-        APPLE_SCHED_OTHER => HOST_SCHED_OTHER,
-        APPLE_SCHED_RR => libc::SCHED_RR,
-        APPLE_SCHED_FIFO => libc::SCHED_FIFO,
-        _ => return libc::EINVAL,
-    };
-    unsafe { pthread_attr_setschedpolicy(attributes, policy) }
 }
 
 /// Joins `thread` through a helper thread and futex so the wait stays cancellable.

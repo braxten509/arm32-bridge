@@ -23,6 +23,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("method_getImplementation", method_get_implementation as usize);
     registry.function("method_getName", method_get_name as usize);
     registry.function("method_getTypeEncoding", type_encoding as usize);
+    registry.function("method_getDescription", method_get_description as usize);
     registry.function("ivar_getName", ivar_get_name as usize);
     registry.function("ivar_getOffset", ivar_get_offset as usize);
     registry.function("ivar_getTypeEncoding", ivar_get_type_encoding as usize);
@@ -57,6 +58,12 @@ pub(super) extern "C" fn type_encoding(method: usize) -> usize {
         object.types = leak_cstr(&text);
     }
     object.types
+}
+
+/// A method's `objc_method_description { SEL name; char *types; }`, which a `MethodObject` starts with.
+extern "C" fn method_get_description(method: usize) -> usize {
+    type_encoding(method);
+    method
 }
 
 pub(super) extern "C" fn ivar_get_offset(ivar: usize) -> isize {

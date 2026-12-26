@@ -46,8 +46,9 @@ pub use present::{frames_shown, show_waiting_frame, shown_frame_layer};
 
 const CONTEXT_INSTANCE_SIZE: usize = 8;
 
-/// Registers the `EAGLContext` class, its Objective-C methods, and `kEAGL*` string constants.
+/// Registers the `EAGLContext` and `EAGLSharegroup` classes, their Objective-C methods, and `kEAGL*` string constants.
 pub fn register(registry: &mut Registry) {
+    define_class("EAGLSharegroup", "NSObject", CONTEXT_INSTANCE_SIZE);
     let context_class = define_class("EAGLContext", "NSObject", CONTEXT_INSTANCE_SIZE);
     // Contexts count references, so a freed one gives back its EGL context.
     counted::count_class(context_class);

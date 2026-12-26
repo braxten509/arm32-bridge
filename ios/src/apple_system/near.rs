@@ -6,7 +6,8 @@
 //!
 //! The 12 GiB stretch is reserved once on a 4 GiB boundary with `PROT_NONE`, so unused
 //! pages consume no RAM. Free `(start, length)` runs are coalesced on release, and callers
-//! fall back to the host allocator if the stretch fills up.
+//! fall back to the host allocator if the stretch fills up. It is handed out in an iPhone's
+//! 16 KiB pages, also where the system's own are smaller.
 //!
 //! The stretch, and the programs `loader::mapping` places with `map_low`, sit at low
 //! addresses as on an iPhone. LuaJIT takes no memory at 2^47 or above, where Android puts
@@ -49,7 +50,8 @@ fn area() -> Option<&'static Area> {
             }
             libc::munmap((start + SIZE) as *mut _, raw + LINE - start);
         }
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as usize;
+        // An iPhone's pages, which games count on: Mono finds a block's start from any address inside it.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(16384) as usize;
         Some(Area {
             start,
             page,
@@ -138,7 +140,7 @@ pub fn contains(address: usize) -> bool {
 }
 
 /// Fresh zeroed pages with `protection`, starting on `align` (a power of two;
-/// at least the system page), or None when the stretch has no room.
+/// at least an iPhone's page), or None when the stretch has no room.
 pub fn map(length: usize, protection: i32, align: usize) -> Option<usize> {
     let area = area()?;
     let align = align.max(area.page);
@@ -178,7 +180,7 @@ pub fn map(length: usize, protection: i32, align: usize) -> Option<usize> {
     Some(address)
 }
 
-/// Returns pages to the stretch (whole system pages inside it only), dropping
+/// Returns pages to the stretch (whole pages inside it only), dropping
 /// their memory. Returns false when `address` isn't in the stretch.
 pub fn unmap(address: usize, length: usize) -> bool {
     let Some(area) = area() else { return false };

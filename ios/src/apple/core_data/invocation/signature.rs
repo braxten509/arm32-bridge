@@ -7,7 +7,7 @@
 //! Main parts, in order: generated host method-type table, `OurTypes` cache, public lookup and
 //! construction helpers, `register`, and private `NSMethodSignature` / `NSObject` method handlers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::encoding::{parse_signature_in, Layout, Signature};
@@ -246,7 +246,11 @@ fn signature_for(class: Class, selector: Sel) -> Id {
                 let runtime_state = lock();
                 (runtime_state.sel_name(selector), runtime_state.class_name(class))
             };
-            crate::log!("NSMethodSignature: no type encoding known for {class_name} {name}; nil");
+            // .NET games ask before each call they make.
+            static SAID: Mutex<BTreeSet<Sel>> = Mutex::new(BTreeSet::new());
+            if SAID.lock().unwrap().insert(selector) {
+                crate::log!("NSMethodSignature: no type encoding known for {class_name} {name}; nil");
+            }
             0
         }
     }

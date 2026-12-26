@@ -163,7 +163,7 @@ unsafe extern "C" fn ios_openat_impl(
 }
 
 /// The host's number for the directory an Apple `...at` call starts from.
-pub(super) fn host_directory(apple: i32) -> i32 {
+pub(in crate::apple_system) fn host_directory(apple: i32) -> i32 {
     if apple == APPLE_CURRENT_DIRECTORY {
         libc::AT_FDCWD
     } else {
@@ -219,7 +219,7 @@ pub(super) unsafe fn open_in_directory(
 
 /// The host directory number and path for `openat`. A path below a directory number is looked up
 /// by its full name, as our replaced files are.
-pub(super) unsafe fn host_place(directory: i32, path: *const libc::c_char) -> (i32, CString) {
+pub(in crate::apple_system) unsafe fn host_place(directory: i32, path: *const libc::c_char) -> (i32, CString) {
     let name = CStr::from_ptr(path);
     if directory != libc::AT_FDCWD && !name.to_bytes().starts_with(b"/") {
         if let Ok(folder) = std::fs::read_link(format!("/proc/self/fd/{directory}")) {

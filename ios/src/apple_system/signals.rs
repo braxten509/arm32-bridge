@@ -3,8 +3,10 @@
 //! Used by `super::register`, `super::signal_sets` and `super::threads` (`sigaction`, `signal` and `raise` pass the
 //! timer signals on to here). Uses `crate::loader::{report, symbols}` and the system's signals.
 //!
-//! Signal numbers, sets and structures are Darwin's. Crash signals keep the layer's own handlers;
-//! timer handlers are installed for real, because an armed timer without one ends the game.
+//! Signal numbers, sets and structures are Darwin's. Crash signals keep the layer's own handlers,
+//! which pass a fault in the game's own code on to the game's handler (.NET games turn a read of
+//! nothing into an error they catch). Timer handlers are installed for real, because an armed
+//! timer without one ends the game.
 //!
 //! Main parts, in order: Darwin numbers, structures, handler table, `register`, the entry points,
 //! handler delivery, and the signal number translations.
@@ -66,6 +68,13 @@ const UCONTEXT_WORDS: usize = 7;
 const MACHINE_CONTEXT_WORDS: usize = 102;
 /// Where the registers start in the `mcontext`, after the exception state.
 const MACHINE_REGISTERS_WORD: usize = 2;
+/// `x0` to `x30`, the stack pointer, the program counter and the flags.
+const REGISTER_COUNT: usize = 34;
+
+/// Linux's `SEGV_ACCERR`: there is memory, but it may not be used this way.
+const LINUX_SEGV_ACCESS_ERROR: i32 = 2;
+/// How many faults given to the game are written in the log.
+const LOGGED_FAULTS: u32 = 20;
 
 /// Darwin's `struct sigaction`.
 #[repr(C)]
@@ -131,6 +140,37 @@ pub(crate) fn timer_action(signal: i32, new: usize, old: *mut u8) -> i32 {
         unsafe { (old as *mut AppleAction).write_unaligned(before) };
     }
     0
+}
+
+/// Whether a Darwin signal means a crash: its action is remembered for `hand_fault_to_game`.
+pub(crate) fn is_crash_signal(signal: i32) -> bool {
+    matches!(signal, SIGILL | SIGTRAP | SIGABRT | SIGFPE | SIGBUS | SIGSEGV)
+}
+
+/// `sigaction` for a crash signal.
+pub(crate) fn crash_action(signal: i32, new: usize, old: *mut u8) -> i32 {
+    let before = action_of(signal);
+    if let Some(&new) = unsafe { (new as *const AppleAction).as_ref() } {
+        remember(signal, new);
+    }
+    if !old.is_null() {
+        unsafe { (old as *mut AppleAction).write_unaligned(before) };
+    }
+    0
+}
+
+/// `signal` for a crash signal.
+pub(crate) fn crash_handler(signal: i32, handler: usize) -> usize {
+    let before = action_of(signal).handler;
+    remember(
+        signal,
+        AppleAction {
+            handler,
+            mask: 0,
+            flags: APPLE_SA_RESTART,
+        },
+    );
+    before
 }
 
 /// `signal` for a timer signal: BSD's version restarts interrupted calls.
@@ -307,16 +347,20 @@ pub(crate) fn handler_of(signal: i32) -> usize {
     action_of(signal).handler
 }
 
+fn remember(signal: i32, new: AppleAction) {
+    let index = signal as usize;
+    HANDLERS[index].store(new.handler, Ordering::SeqCst);
+    MASKS[index].store(new.mask, Ordering::SeqCst);
+    FLAGS[index].store(new.flags, Ordering::SeqCst);
+}
+
 /// Records the game's action and gives the system the matching one.
 fn install(signal: i32, new: AppleAction) -> bool {
     let Some(host) = host_signal(signal) else {
         refused(libc::EINVAL);
         return false;
     };
-    let index = signal as usize;
-    HANDLERS[index].store(new.handler, Ordering::SeqCst);
-    MASKS[index].store(new.mask, Ordering::SeqCst);
-    FLAGS[index].store(new.flags, Ordering::SeqCst);
+    remember(signal, new);
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = match new.handler {
         SIG_DFL => libc::SIG_DFL,
@@ -345,7 +389,8 @@ extern "C" fn deliver(host: i32, _info: *mut libc::siginfo_t, context: *mut libc
                 unsafe { libc::signal(host, libc::SIG_DFL) };
             }
             if action.flags & APPLE_SA_SIGINFO != 0 {
-                unsafe { call_with_context(action.handler, signal, context as *const libc::ucontext_t) };
+                let information = [signal as u64, 0, 0, 0];
+                unsafe { call_with_context(action.handler, information, context as *mut libc::ucontext_t) };
             } else {
                 let handler: extern "C" fn(i32) = unsafe { std::mem::transmute(action.handler) };
                 handler(signal);
@@ -355,24 +400,84 @@ extern "C" fn deliver(host: i32, _info: *mut libc::siginfo_t, context: *mut libc
     unsafe { *host_errno() = error };
 }
 
-/// `handler(signal, siginfo_t *, ucontext_t *)`, with the interrupted registers (profilers).
-unsafe fn call_with_context(handler: usize, signal: i32, host: *const libc::ucontext_t) {
-    let mut information = [0u64; SIGINFO_WORDS];
-    information[0] = signal as u64;
+/// Calls the handler the game set for a fault in its own code; false when it has none.
+///
+/// Runs in signal context. The handler may move the thread elsewhere.
+///
+/// Faults in the layer's or the system's code stay crashes: the game could not go on after them.
+/// An abort can't be handled, only heard of, so it stays one too.
+pub(crate) fn hand_fault_to_game(host: i32, details: *const libc::siginfo_t, context: *mut libc::c_void) -> bool {
+    if details.is_null() || context.is_null() {
+        return false;
+    }
+    let context = context as *mut libc::ucontext_t;
+    let (code, fault, place) = unsafe {
+        let place = (*context).uc_mcontext.pc;
+        ((*details).si_code, (*details).si_addr() as u64, place)
+    };
+    // `raise` and `kill` send codes of 0 and below.
+    if code <= 0 || !crate::loader::images::is_game_code(place as usize) {
+        return false;
+    }
+    let (signal, darwin_code) = match host {
+        // Darwin's `SIGSEGV` is for places with no memory, `SIGBUS` for memory that may not be used so.
+        libc::SIGSEGV if code == LINUX_SEGV_ACCESS_ERROR => (SIGBUS, 1),
+        libc::SIGSEGV => (SIGSEGV, 2),
+        libc::SIGBUS => (SIGBUS, 1),
+        libc::SIGILL => (SIGILL, 2),
+        libc::SIGFPE => (SIGFPE, 1),
+        libc::SIGTRAP => (SIGTRAP, 0),
+        _ => return false,
+    };
+    let action = action_of(signal);
+    if action.handler == SIG_DFL || action.handler == SIG_IGN {
+        return false;
+    }
+    static LOGGED: AtomicU32 = AtomicU32::new(0);
+    if LOGGED.fetch_add(1, Ordering::Relaxed) < LOGGED_FAULTS {
+        crate::log!("fault: signal {signal} at {place:#x} using {fault:#x}, given to the game's own handler");
+    }
+    if action.flags & APPLE_SA_RESETHAND != 0 {
+        HANDLERS[signal as usize].store(SIG_DFL, Ordering::SeqCst);
+    }
+    let error = unsafe { *host_errno() };
+    if action.flags & APPLE_SA_SIGINFO != 0 {
+        unsafe { call_with_context(action.handler, [signal as u64, darwin_code, 0, fault], context) };
+    } else {
+        let handler: extern "C" fn(i32) = unsafe { std::mem::transmute(action.handler) };
+        handler(signal);
+    }
+    unsafe { *host_errno() = error };
+    true
+}
+
+/// `handler(signal, siginfo_t *, ucontext_t *)`, with the interrupted registers.
+///
+/// `information` starts the `siginfo_t`: signal, code, sender and fault address. The thread goes
+/// on with the registers as the handler leaves them (.NET's null checks change them).
+unsafe fn call_with_context(handler: usize, information: [u64; 4], host: *mut libc::ucontext_t) {
+    let mut details = [0u64; SIGINFO_WORDS];
+    details[..information.len()].copy_from_slice(&information);
+    let registers = &mut (*host).uc_mcontext;
     let mut machine = MachineContext([0; MACHINE_CONTEXT_WORDS]);
-    let registers = &(*host).uc_mcontext;
+    machine.0[0] = information[3];
     let values = registers
         .regs
-        .iter()
-        .chain([&registers.sp, &registers.pc, &registers.pstate]);
-    for (word, value) in machine.0[MACHINE_REGISTERS_WORD..].iter_mut().zip(values) {
-        *word = *value;
+        .iter_mut()
+        .chain([&mut registers.sp, &mut registers.pc, &mut registers.pstate]);
+    let mut pairs: [(*mut u64, usize); REGISTER_COUNT] = [(std::ptr::null_mut(), 0); REGISTER_COUNT];
+    for (index, value) in values.enumerate() {
+        machine.0[MACHINE_REGISTERS_WORD + index] = *value;
+        pairs[index] = (value, MACHINE_REGISTERS_WORD + index);
     }
     let mut context = [0u64; UCONTEXT_WORDS];
     context[5] = std::mem::size_of::<MachineContext>() as u64;
-    context[6] = machine.0.as_ptr() as u64;
-    let handler: extern "C" fn(i32, *const u64, *const u64) = std::mem::transmute(handler);
-    handler(signal, information.as_ptr(), context.as_ptr());
+    context[6] = machine.0.as_mut_ptr() as u64;
+    let handler: extern "C" fn(i32, *const u64, *mut u64) = std::mem::transmute(handler);
+    handler(information[0] as i32, details.as_ptr(), context.as_mut_ptr());
+    for (value, word) in pairs {
+        value.write(std::ptr::read_volatile(&machine.0[word]));
+    }
 }
 
 pub(super) const fn bit(signal: i32) -> u32 {

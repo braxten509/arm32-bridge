@@ -17,6 +17,7 @@ mod names;
 mod once;
 mod plain_atomics;
 mod reader_writer_locks;
+mod scheduling;
 mod settings;
 mod specific_data;
 pub(crate) mod storage_table;
@@ -43,6 +44,7 @@ pub fn register(registry: &mut Registry) {
     names::register(registry);
     once::register(registry);
     reader_writer_locks::register(registry);
+    scheduling::register(registry);
     specific_data::register(registry);
     unfair_lock::register(registry);
 }

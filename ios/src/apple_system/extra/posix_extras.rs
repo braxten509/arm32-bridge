@@ -2,8 +2,8 @@
 //!
 //! Used by `extra::register` to expose BSD `qsort_r`/`qsort_b`/`mergesort`/`heapsort`, `strlcat`,
 //! `strcasestr`, `memmem`, `vasprintf`, `getrusage`, `getrlimit`/`setrlimit`, `confstr`,
-//! `truncate`, `realpath`, `readlink`, `symlink`, `link`, `mkdtemp`, `futimes`, `chflags`,
-//! `fchflags` and `backtrace_symbols`.
+//! `truncate`, `realpath`, `readlink`, `symlink`, `link`, `mkdtemp`, `futimes`, `futimens`,
+//! `utimensat`, `chflags`, `fchflags` and `backtrace_symbols`.
 //!
 //! Uses `crate::apple::services::paths`, `crate::apple_system::mach` (block layout),
 //! `crate::loader::{symbols, varargs}`, and host `libc`.
@@ -14,6 +14,7 @@
 use std::mem::MaybeUninit;
 
 use crate::apple::core_data::foundation;
+use crate::apple_system::io;
 use crate::apple_system::mach::BlockHeader;
 use crate::loader::symbols::Registry;
 use crate::loader::varargs;
@@ -36,6 +37,11 @@ const CONFSTR_DARWIN_USER_CACHE_FOLDER: i32 = 65538;
 
 /// Apple's `mergesort` takes items of at least half a pointer.
 const SMALLEST_MERGED_ITEM: usize = 4;
+
+/// `UTIME_NOW` and `UTIME_OMIT` in `tv_nsec`: the present time, and no change.
+const APPLE_UTIME_NOW: i64 = -1;
+const APPLE_UTIME_OMIT: i64 = -2;
+const APPLE_AT_SYMLINK_NOFOLLOW: i32 = 0x20;
 
 const FALLBACK_DEFAULT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
@@ -70,6 +76,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("link", libc::link as usize);
     registry.function("mkdtemp", libc::mkdtemp as usize);
     registry.function("futimes", ios_futimes as usize);
+    registry.function("futimens", ios_futimens as usize);
+    registry.function("utimensat", ios_utimensat as usize);
     registry.function("chflags", ios_noop_success as usize);
     registry.function("fchflags", ios_noop_success as usize);
 }
@@ -459,6 +467,53 @@ extern "C" fn ios_futimes(descriptor: i32, times: *const libc::timeval) -> i32 {
     };
     let pointer = specs.as_ref().map_or(std::ptr::null(), |pair| pair.as_ptr());
     unsafe { libc::futimens(descriptor, pointer) }
+}
+
+extern "C" fn ios_futimens(descriptor: i32, times: *const libc::timespec) -> i32 {
+    let times = host_file_times(times);
+    unsafe { libc::futimens(descriptor, times.as_ptr()) }
+}
+
+extern "C" fn ios_utimensat(
+    directory: i32,
+    path: *const libc::c_char,
+    times: *const libc::timespec,
+    flags: i32,
+) -> i32 {
+    if path.is_null() || flags & !APPLE_AT_SYMLINK_NOFOLLOW != 0 {
+        super::set_errno(if path.is_null() { libc::EFAULT } else { libc::EINVAL });
+        return -1;
+    }
+    let times = host_file_times(times);
+    let host_flags = match flags {
+        0 => 0,
+        _ => libc::AT_SYMLINK_NOFOLLOW,
+    };
+    unsafe {
+        let (directory, path) = io::host_place(io::host_directory(directory), path);
+        libc::utimensat(directory, path.as_ptr(), times.as_ptr(), host_flags)
+    }
+}
+
+/// The last-read and last-written times of a Darwin call (none given: now) in the system's form.
+fn host_file_times(times: *const libc::timespec) -> [libc::timespec; 2] {
+    let host = |time: libc::timespec| libc::timespec {
+        tv_sec: time.tv_sec,
+        tv_nsec: match time.tv_nsec {
+            APPLE_UTIME_NOW => libc::UTIME_NOW,
+            APPLE_UTIME_OMIT => libc::UTIME_OMIT,
+            nanoseconds => nanoseconds,
+        },
+    };
+    let now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: APPLE_UTIME_NOW,
+    };
+    let given = match times.is_null() {
+        true => [now, now],
+        false => unsafe { [*times, *times.add(1)] },
+    };
+    given.map(host)
 }
 
 extern "C" fn ios_noop_success() -> i32 {

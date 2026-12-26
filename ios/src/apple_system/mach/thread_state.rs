@@ -60,6 +60,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("thread_suspend", suspend::thread_suspend as usize);
     registry.function("thread_resume", suspend::thread_resume as usize);
     registry.function("thread_abort", thread_abort as usize);
+    // "Safely" leaves a half-done kernel call alone; ours only ever ends waits.
+    registry.function("thread_abort_safely", thread_abort as usize);
     registry.function("thread_get_state", suspend::thread_get_state as usize);
     registry.function("thread_set_state", suspend::thread_set_state as usize);
     registry.function("thread_info", thread_info as usize);
