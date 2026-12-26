@@ -8,18 +8,20 @@
 //! `crate::apple_objects::runtime`, `crate::apple_system::system_information`, and `crate::loader`.
 //!
 //! Main parts, in order: folder constants and caches, public `bundle_identifier`/`home`/
-//! `pick_localization` functions, `register`, resource/localization search helpers, and handlers.
+//! `register`, resource search, and Objective-C handlers.
 //!
 //! What each bundle reports from its `Info.plist` (Apple's frameworks included) is in
 //! `super::bundle_info`.
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use super::bundle_info::{
     bundle_identifier_method, framework_at, info_dictionary, info_for_bundle, object_for_info_key,
 };
+use super::bundle_languages::{language_folders, language_objects, ordered, resource_places, strings_table};
+use crate::apple::core_data::files::locale::language_preferences;
 use crate::apple::core_data::{collections, plist, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -80,17 +82,6 @@ pub fn home() -> String {
         base
     })
     .clone()
-}
-
-/// Selects the best localization from `offered` for English preferences, falling back to first.
-pub fn pick_localization(offered: &[String]) -> Option<String> {
-    let wanted = ["en", "English", "en_US", "en-US", "Base"];
-    wanted
-        .iter()
-        .find_map(|preferred| offered.iter().find(|candidate| candidate.as_str() == *preferred))
-        .or_else(|| offered.iter().find(|candidate| candidate.starts_with("en")))
-        .or_else(|| offered.first())
-        .cloned()
 }
 
 /// Returns the folder path list for an `NSSearchPathDirectory` constant.
@@ -283,32 +274,6 @@ pub(super) fn bundle_for_folder(mut text: String, fresh: Option<Id>) -> Option<I
     Some(object)
 }
 
-/// Lists and caches `<name>.lproj` folder stems under `place`.
-fn language_folders(place: &str) -> Arc<Vec<String>> {
-    static FOUND: OnceLock<Mutex<HashMap<String, Arc<Vec<String>>>>> = OnceLock::new();
-    let found = FOUND.get_or_init(Default::default);
-    if let Some(languages) = found.lock().unwrap().get(place) {
-        return languages.clone();
-    }
-    let languages: Vec<String> = std::fs::read_dir(place)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| {
-                    entry
-                        .ok()?
-                        .file_name()
-                        .to_str()?
-                        .strip_suffix(".lproj")
-                        .map(String::from)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let languages = Arc::new(languages);
-    found.lock().unwrap().insert(place.to_string(), languages.clone());
-    languages
-}
-
 /// Searches the bundle folder and its `.lproj` subfolders, preferring `~iphone`/`~ipad` variants.
 fn find_resource(this: Id, name: Id, kind: Id, folder: Id, localization: Id) -> Option<String> {
     let stem = string::get(name);
@@ -339,73 +304,11 @@ fn find_resource(this: Id, name: Id, kind: Id, folder: Id, localization: Id) -> 
         }
     };
     let files = [filename(&format!("~{device}")), filename("")];
-    let base = bundle_path_of(this);
-    let folder = string::get(folder);
-    let place = if folder.is_empty() {
-        base.clone()
-    } else {
-        format!("{base}/{folder}")
-    };
-    let languages = language_folders(&place);
-    let requested = Some(string::get(localization)).filter(|language| !language.is_empty());
-    let mut places = vec![place.clone()];
-    for language in
-        requested
-            .into_iter()
-            .chain(pick_localization(&languages))
-            .chain(["English".into(), "en".into(), "Base".into()])
-    {
-        let lproj = format!("{place}/{language}.lproj");
-        if !places.contains(&lproj) {
-            places.push(lproj);
-        }
-    }
+    let places = resource_places(this, &string::get(folder), &string::get(localization));
     places
         .iter()
         .flat_map(|folder_path| files.iter().map(move |file_name| format!("{folder_path}/{file_name}")))
         .find(|path| Path::new(path).exists())
-}
-
-/// Loads and caches `<table>.strings` from the chosen `.lproj`, `Base.lproj`, or bundle root.
-fn strings_table(base: &str, table: &str) -> Arc<HashMap<String, String>> {
-    type Tables = HashMap<(String, String), Arc<HashMap<String, String>>>;
-    static TABLES: OnceLock<Mutex<Tables>> = OnceLock::new();
-    let tables = TABLES.get_or_init(Default::default);
-    let wanted = (base.to_string(), table.to_string());
-    if let Some(found) = tables.lock().unwrap().get(&wanted) {
-        return found.clone();
-    }
-    let languages: Vec<String> = std::fs::read_dir(base)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| {
-                    entry
-                        .ok()?
-                        .file_name()
-                        .to_str()?
-                        .strip_suffix(".lproj")
-                        .map(String::from)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let folders = pick_localization(&languages)
-        .map(|language| format!("{base}/{language}.lproj"))
-        .into_iter()
-        .chain([format!("{base}/Base.lproj"), base.to_string()]);
-    let mut words = HashMap::new();
-    if let Some(plist::Value::Dict(entries)) = folders
-        .filter_map(|folder_path| std::fs::read(format!("{folder_path}/{table}.strings")).ok())
-        .find_map(|bytes| plist::parse_strings(&bytes))
-    {
-        words.extend(entries.into_iter().filter_map(|(key, entry_value)| match entry_value {
-            plist::Value::String(text) => Some((key, text)),
-            _ => None,
-        }));
-    }
-    let words = Arc::new(words);
-    tables.lock().unwrap().insert(wanted, words.clone());
-    words
 }
 
 extern "C" fn search_path_for_directories(directory: usize, _domains: usize, _expand: bool) -> Id {
@@ -554,7 +457,7 @@ extern "C" fn localized_string(this: Id, _: Sel, key: Id, value: Id, table: Id) 
         .filter(|table_name| !table_name.is_empty())
         .unwrap_or_else(|| "Localizable".into());
     if key != 0 {
-        if let Some(text) = strings_table(&bundle_path_of(this), &name).get(&string::get(key)) {
+        if let Some(text) = strings_table(this, &name).get(&string::get(key)) {
             return string::make(text);
         }
     }
@@ -565,68 +468,33 @@ extern "C" fn localized_string(this: Id, _: Sel, key: Id, value: Id, table: Id) 
     }
 }
 
-extern "C" fn preferred_localizations(_this: Id, _: Sel) -> Id {
-    collections::array_from(&[string::make("en")])
+extern "C" fn preferred_localizations(this: Id, _: Sel) -> Id {
+    let offered = language_folders(&bundle_path_of(this));
+    let choices = super::bundle_languages::bundle_order(this, &offered, "");
+    language_objects(if choices.is_empty() { language_preferences() } else { &choices })
 }
 
-/// Returns the sorted names of `<name>.lproj` folders in the bundle.
 extern "C" fn localizations(this: Id, _: Sel) -> Id {
-    let mut names: Vec<String> = std::fs::read_dir(bundle_path_of(this))
-        .map(|entries| {
-            entries
-                .filter_map(|entry| {
-                    entry
-                        .ok()?
-                        .file_name()
-                        .to_str()?
-                        .strip_suffix(".lproj")
-                        .map(String::from)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    names.sort();
-    collections::array_from(&names.iter().map(|name| string::make(name)).collect::<Vec<_>>())
+    language_objects(&language_folders(&bundle_path_of(this)))
 }
 
-extern "C" fn preferred_localizations_from(_: Class, _: Sel, offered: Id) -> Id {
+extern "C" fn preferred_localizations_from(class: Class, selector: Sel, offered: Id) -> Id {
+    preferred_localizations_for(class, selector, offered, 0)
+}
+
+extern "C" fn preferred_localizations_for(_: Class, _: Sel, offered: Id, preferences: Id) -> Id {
     let offered: Vec<String> = collections::array_items(offered).into_iter().map(string::get).collect();
-    let picked: Vec<Id> = pick_localization(&offered)
-        .into_iter()
-        .map(|language| string::make(&language))
-        .collect();
-    collections::array_from(&picked)
-}
-
-extern "C" fn preferred_localizations_for(class: Class, selector: Sel, offered: Id, _preferences: Id) -> Id {
-    preferred_localizations_from(class, selector, offered)
+    let preferences: Vec<String> = collections::array_items(preferences).into_iter().map(string::get).collect();
+    let wanted = if preferences.is_empty() { language_preferences() } else { &preferences };
+    language_objects(&ordered(&offered, wanted, ""))
 }
 
 /// Lists all matching resource paths in a bundle folder and its active (or requested) `.lproj` folder.
 fn matching_resource_paths(this: Id, kind: Id, folder: Id, localization: Id) -> Vec<Id> {
-    let base = bundle_path_of(this);
-    let folder = string::get(folder);
     let kind = string::get(kind);
     let kind = kind.trim_start_matches('.');
-    let place = |root: String| {
-        if folder.is_empty() {
-            root
-        } else {
-            format!("{root}/{folder}")
-        }
-    };
-    let mut places = vec![place(base.clone())];
-    let requested = Some(string::get(localization)).filter(|language| !language.is_empty());
-    let picked = requested.or_else(|| {
-        let languages: Vec<String> = collections::array_items(localizations(this, 0))
-            .into_iter()
-            .map(string::get)
-            .collect();
-        pick_localization(&languages)
-    });
-    if let Some(language) = picked {
-        places.push(place(format!("{base}/{language}.lproj")));
-    }
+    let places = resource_places(this, &string::get(folder), &string::get(localization));
+    let mut seen = std::collections::HashSet::new();
     let mut found = Vec::new();
     for place in places {
         let Ok(entries) = std::fs::read_dir(&place) else {
@@ -643,7 +511,7 @@ fn matching_resource_paths(this: Id, kind: Id, folder: Id, localization: Id) -> 
                     .strip_suffix(kind)
                     .and_then(|stem| stem.strip_suffix('.'))
                     .is_some_and(|stem| !stem.is_empty());
-            if matches && !name.ends_with(".lproj") {
+            if matches && !name.ends_with(".lproj") && seen.insert(name.clone()) {
                 found.push(string::make(&format!("{place}/{name}")));
             }
         }

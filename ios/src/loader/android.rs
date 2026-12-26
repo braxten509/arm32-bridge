@@ -49,7 +49,9 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeStart
     home_path: jstring,
     width: jint,
     height: jint,
+    focused: jboolean,
 ) -> jboolean {
+    crate::apple::services::app::set_launch_focus(focused != 0);
     let app = java_string(environment, app_path);
     let home = java_string(environment, home_path);
     let _ = std::fs::create_dir_all(&home);
@@ -343,7 +345,7 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeNotic
     super::report::notice_pipe()
 }
 
-/// Releases the Android window, silences sound, and moves the iOS app to the background.
+/// Releases the drawing surface before Android destroys it.
 #[no_mangle]
 pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativePause(
     _environment: *mut JNIEnv,
@@ -352,9 +354,39 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativePause
     crate::log!("phone app: left the game");
     crate::apple::graphics::eagl::release_window();
     release_native_window(NATIVE_WINDOW.swap(0, Ordering::SeqCst));
-    crate::apple::audio::sound::set_away(true);
-    crate::apple::services::system::on_app_paused();
-    crate::apple::services::app::change_state(true);
+}
+
+/// Applies activity visibility and window focus independently of the drawing surface.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeLifecycle(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    visible: jboolean,
+    focused: jboolean,
+) {
+    crate::apple::audio::sound::set_away(visible == 0);
+    if visible == 0 {
+        crate::apple::services::system::on_app_paused();
+    }
+    crate::apple::services::app::change_state(visible != 0, focused != 0);
+}
+
+/// Lets the iOS game save settings and finish its background tasks before Android exits.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativePrepareShutdown(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+) {
+    crate::apple::services::app::prepare_shutdown();
+}
+
+/// Delivers Android memory pressure to the game's main thread.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeMemoryWarning(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+) {
+    crate::apple::services::app::memory_warning();
 }
 
 /// Reports whether the game finished handling its last background state transition.
@@ -388,8 +420,6 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeResum
     let window = native_window(environment, surface);
     NATIVE_WINDOW.store(window, Ordering::SeqCst);
     crate::apple::graphics::eagl::attach_window(window);
-    crate::apple::audio::sound::set_away(false);
-    crate::apple::services::app::change_state(false);
 }
 
 /// Updates the stored window size used to map touch coordinates.

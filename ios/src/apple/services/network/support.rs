@@ -184,7 +184,7 @@ pub(super) fn release_block(block: usize) {
 ///
 /// Retains `queue` until the closure finishes or is disposed, and falls back to the default
 /// global queue when `queue` is 0.
-pub(super) fn dispatch_closure(queue: usize, work: impl FnOnce() + Send + 'static) {
+pub(crate) fn dispatch_closure(queue: usize, work: impl FnOnce() + Send + 'static) {
     let (target_queue, keep_queue) = if queue != 0 {
         counted::retain(queue);
         (queue, RetainedQueue(queue))
@@ -289,7 +289,7 @@ fn clean_up_error(object_id: Id) {
     runtime::object_finished(object_id);
 }
 
-fn allocate_closure_block(work: Box<dyn FnOnce() + Send>) -> usize {
+pub(crate) fn allocate_closure_block(work: Box<dyn FnOnce() + Send>) -> usize {
     extern "C" fn invoke_closure(block: *mut ClosureBlock) {
         let closure_slot = unsafe { (*block).closure };
         if !closure_slot.is_null() {

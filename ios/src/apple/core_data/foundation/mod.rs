@@ -14,6 +14,7 @@ mod bundle;
 mod bundle_extras;
 mod bundle_frameworks;
 mod bundle_info;
+mod bundle_languages;
 pub(crate) mod bundle_loading;
 mod bundle_search;
 mod cloud;
@@ -35,7 +36,7 @@ mod foundation_tests;
 use crate::apple::core_data::string;
 use crate::loader::symbols::{leak, Registry};
 
-pub use bundle::{bundle_identifier, home, pick_localization, search_paths_for_directory};
+pub use bundle::{bundle_identifier, home, search_paths_for_directory};
 pub use defaults::{global_setting, save_changed_defaults};
 pub use notifications::{forget_notification_observer, notification_registrations_naming, post};
 pub use process::UNCAUGHT_EXCEPTION_HANDLER;

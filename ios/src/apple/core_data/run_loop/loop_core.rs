@@ -93,6 +93,8 @@ pub enum Work {
     Queue(Box<dyn FnOnce() + Send>),
     /// Internal host callback for the main thread.
     Native(Box<dyn FnOnce() + Send>),
+    /// Host callback delivered only in one of the modes its source registered for.
+    Source(Vec<String>, Box<dyn FnOnce() + Send>),
     /// Objective-C message scheduled in specific run-loop modes (`None` means common modes).
     Message {
         target: Id,
@@ -495,7 +497,7 @@ pub(super) extern "C" fn cf_run_loop_run_in_mode(mode: Id, seconds: f64, return_
 
 fn runs_in(work: &Work, mode: &str) -> bool {
     match work {
-        Work::Message { modes: Some(modes), .. } => modes
+        Work::Message { modes: Some(modes), .. } | Work::Source(modes, _) => modes
             .iter()
             .any(|candidate| candidate == mode || (candidate == COMMON_MODES && is_common_mode(mode))),
         Work::Message { modes: None, .. } | Work::Block(_) | Work::Queue(_) => is_common_mode(mode),
@@ -533,7 +535,7 @@ fn run_work(work: Work) {
     match work {
         Work::Block(block) => as_main_queue(|| unsafe { mach::call_block(block) }),
         Work::Queue(work) => as_main_queue(work),
-        Work::Native(work) => work(),
+        Work::Native(work) | Work::Source(_, work) => work(),
         Work::Message {
             target,
             selector,

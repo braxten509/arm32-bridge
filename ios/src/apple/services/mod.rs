@@ -8,6 +8,7 @@
 //! `unavailable`, `uniform_type_facts`, `uniform_types`, and `user_activity`.
 
 pub mod app;
+pub(crate) mod background_tasks;
 mod contact_access;
 pub mod contacts;
 mod credentials;

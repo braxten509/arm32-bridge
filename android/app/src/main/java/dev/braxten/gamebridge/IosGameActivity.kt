@@ -10,11 +10,14 @@ import android.app.AlertDialog
 import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.Environment
 import android.os.Looper
 import android.os.MessageQueue
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -47,6 +50,7 @@ class IosGameActivity :
 
         /** Game screens open in this process (a new one may open as an old one closes). */
         private var screens = 0
+        private var visibleScreen: IosGameActivity? = null
 
         /** The game was told a call interrupted its sound and not yet that it ended (kept with
          * the game, not the screen: a new screen squares it with the phone's mode on resume). */
@@ -86,6 +90,20 @@ class IosGameActivity :
 
     /** True while this activity is between onResume and onPause. */
     private var resumed = false
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val confirmFocus = Runnable { sendLifecycle() }
+    private var switching = false
+    private val checkMemory =
+        object : Runnable {
+            override fun run() {
+                if (visibleScreen !== this@IosGameActivity) return
+                val info = android.app.ActivityManager.MemoryInfo()
+                getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(info)
+                if (info.lowMemory) warnMemory()
+                mainHandler.postDelayed(this, 30_000)
+            }
+        }
 
     /** True once the crash-report pipe has fired so closing after a crash never triggers auto-offline. */
     private var crashed = false
@@ -176,8 +194,14 @@ class IosGameActivity :
     private fun switchingGames(intent: android.content.Intent): Boolean {
         val app = appFolder(intent) ?: return false
         if (startedApp == null || startedApp == app) return false
-        startActivity(intent)
-        android.os.Process.killProcess(android.os.Process.myPid())
+        if (!switching) {
+            switching = true
+            nativePrepareShutdown()
+            endWhenSettled(SystemClock.elapsedRealtime() + 10_000) {
+                startActivity(intent)
+                android.os.Process.killProcess(android.os.Process.myPid())
+            }
+        }
         return true
     }
 
@@ -225,13 +249,14 @@ class IosGameActivity :
             )
         }
         nativeSetVibrates(vibration.phoneVibrates)
-        if (!nativeStart(holder.surface, app, home, width, height)) {
+        if (!nativeStart(holder.surface, app, home, width, height, visibleScreen === this && hasWindowFocus())) {
             // The next game may need the other engine, and must not find anything of this one.
             finishAndRemoveTask()
             android.os.Process.killProcess(android.os.Process.myPid())
             return
         }
         startedApp = app
+        if (visibleScreen !== this) nativeLifecycle(false, false)
         syncSensors()
         watchForStop(name)
     }
@@ -304,43 +329,91 @@ class IosGameActivity :
         }
     }
 
-    /**
-     * Closing the game's window (swiped away in the recent apps) ends the game: the process
-     * would otherwise keep it, frozen in the background, until Game Bridge is closed. The game
-     * was told it is in the background when its window went; it ends once it has answered that
-     * (games save then), or after 10 seconds. Leaving with Home keeps it, so it goes on where it was.
-     */
+    /** Swiping the game away gives it a chance to finish saving before the process exits. */
     override fun onDestroy() {
         screens--
         sensors?.stop()
-        // A newer screen may have the controllers already.
         if (screens > 0) controllers?.stop() else controllers?.close()
         if (::vibration.isInitialized) vibration.close()
         super.onDestroy()
-        if (isFinishing && started) endWhenSettled(System.currentTimeMillis() + 10_000)
+        if (isFinishing && started && screens == 0 && !switching && !crashed) {
+            nativePrepareShutdown()
+            endWhenSettled(SystemClock.elapsedRealtime() + 10_000) {
+                if (screens == 0) finishGameProcess()
+            }
+        }
     }
 
-    private fun endWhenSettled(deadline: Long) {
-        android.os.Handler(mainLooper).postDelayed({
-            when {
-                // Opened again meanwhile: it goes on.
-                screens > 0 -> {}
-
-                nativeSettled() || System.currentTimeMillis() > deadline -> {
-                    if (!crashed && !OfflineIosHttp.hasActiveRequests()) {
-                        startedApp?.let { folder ->
-                            val homeFolder = File(filesDir, "ios/" + File(folder).nameWithoutExtension)
-                            OfflineBridge.tryAutoSwitchLocalVault(File(homeFolder, "gamebridge-offline"))
-                        }
-                    }
-                    android.os.Process.killProcess(android.os.Process.myPid())
-                }
-
-                else -> {
-                    endWhenSettled(deadline)
-                }
+    private fun endWhenSettled(
+        deadline: Long,
+        finish: () -> Unit,
+    ) {
+        when {
+            nativeSettled() -> finish()
+            SystemClock.elapsedRealtime() < deadline -> mainHandler.postDelayed({ endWhenSettled(deadline, finish) }, 250)
+            else -> {
+                // A hung game still owns its save callback. Let Android manage the process.
+                switching = false
             }
-        }, 250)
+        }
+    }
+
+    private fun finishGameProcess() {
+        if (!OfflineIosHttp.hasActiveRequests()) {
+            startedApp?.let { folder ->
+                val homeFolder = File(filesDir, "ios/" + File(folder).nameWithoutExtension)
+                OfflineBridge.tryAutoSwitchLocalVault(File(homeFolder, "gamebridge-offline"))
+            }
+        }
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
+
+    override fun onStart() {
+        super.onStart()
+        visibleScreen = this
+        sendLifecycle()
+        if (Build.VERSION.SDK_INT >= 34) mainHandler.postDelayed(checkMemory, 30_000)
+    }
+
+    override fun onStop() {
+        mainHandler.removeCallbacks(confirmFocus)
+        mainHandler.removeCallbacks(checkMemory)
+        if (visibleScreen === this) {
+            visibleScreen = null
+            if (started && !switching && !crashed) nativeLifecycle(false, false)
+        }
+        super.onStop()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Recheck after queued window events so a brief focus flicker stays invisible to the game.
+        mainHandler.removeCallbacks(confirmFocus)
+        mainHandler.post(confirmFocus)
+    }
+
+    private fun sendLifecycle() {
+        if (started && visibleScreen === this && !switching && !crashed) nativeLifecycle(true, hasWindowFocus())
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW &&
+            level < android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ) {
+            warnMemory()
+        }
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        warnMemory()
+    }
+
+    private fun warnMemory() {
+        if (started && visibleScreen === this && !crashed && !switching) nativeMemoryWarning()
     }
 
     // Android's video player lets go of its video while the app is away and,
@@ -429,9 +502,7 @@ class IosGameActivity :
         (started && controllers?.motion(event) == true) || super.dispatchGenericMotionEvent(event)
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        // The game pauses (told it is in the background, like on iOS) and
-        // lets go of the window before this returns; it carries on when the
-        // player comes back. Android may still close it while away.
+        // Android needs the drawing surface back even if the game is still visible.
         if (started && !away) {
             away = true
             syncSensors()
@@ -581,6 +652,15 @@ class IosGameActivity :
 
     private external fun nativeSettled(): Boolean
 
+    private external fun nativeLifecycle(
+        visible: Boolean,
+        focused: Boolean,
+    )
+
+    private external fun nativePrepareShutdown()
+
+    private external fun nativeMemoryWarning()
+
     private external fun nativeAudioInterruption(
         began: Boolean,
         shouldResume: Boolean,
@@ -592,6 +672,7 @@ class IosGameActivity :
         home: String,
         width: Int,
         height: Int,
+        focused: Boolean,
     ): Boolean
 
     private external fun nativeTouch(

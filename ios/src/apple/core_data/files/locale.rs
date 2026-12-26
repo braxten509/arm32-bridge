@@ -328,8 +328,35 @@ extern "C" fn current_locale(_class: Class, _selector: Sel) -> Id {
     *LOCALE.get_or_init(|| runtime::alloc_instance(runtime::class_named("NSLocale")))
 }
 
+/// The process-wide ordered language preferences, shared by locale and bundles.
+pub(crate) fn language_preferences() -> &'static [String] {
+    static PREFERENCES: OnceLock<Vec<String>> = OnceLock::new();
+    PREFERENCES.get_or_init(|| {
+        let mut found = Vec::new();
+        if let Ok(setting) = std::env::var("IOS_LANGUAGES") {
+            for language in setting.split(',').map(str::trim).filter(|language| !language.is_empty()) {
+                if !found.iter().any(|prior: &String| prior.eq_ignore_ascii_case(language)) {
+                    found.push(language.to_string());
+                }
+            }
+        }
+        if found.is_empty() {
+            found.push("en".into());
+        }
+        found
+    })
+}
+
+/// Normalizes tags and legacy Apple localization names for comparisons.
+pub(crate) fn localization_tag(name: &str) -> String {
+    if let Some((code, _, _)) = LANGUAGE_NAMES.iter().find(|(_, english, _)| english.eq_ignore_ascii_case(name)) {
+        return (*code).into();
+    }
+    name.replace('_', "-").to_ascii_lowercase()
+}
+
 extern "C" fn preferred_languages(_class: Class, _selector: Sel) -> Id {
-    collections::array_from(&[string::make("en")])
+    collections::array_from(&language_preferences().iter().map(|name| string::make(name)).collect::<Vec<_>>())
 }
 
 extern "C" fn locale_identifier(this: Id, _selector: Sel) -> Id {

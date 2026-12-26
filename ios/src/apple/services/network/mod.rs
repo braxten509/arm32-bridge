@@ -27,7 +27,7 @@ mod path_monitor;
 mod protocol_options;
 mod protocols;
 mod socket_helpers;
-mod support;
+pub(crate) mod support;
 
 use crate::loader::symbols::Registry;
 

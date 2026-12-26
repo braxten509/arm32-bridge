@@ -81,6 +81,8 @@ pub(crate) use layout::{display_tree, draws_itself};
 pub(in crate::apple::screens) use layout::{layout_wanted, set_needs_layout};
 pub use presentation::modal_transition_running;
 pub(crate) use responder::{first_responder_for, next_responder, pass_touch};
+#[cfg(target_os = "android")]
+pub(crate) use controller::warn_loaded_controllers;
 pub(crate) use scenes::{connect_launch_scene, scene_state_changed, uses_scenes};
 pub use screen::{display, reported_screen_points, screen_points};
 pub(crate) use screen::{place_upright, sdk_of_app, window_turn};

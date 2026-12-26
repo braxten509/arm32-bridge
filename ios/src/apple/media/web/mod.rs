@@ -10,6 +10,7 @@
 
 mod cfnetwork;
 mod connection;
+mod connection_schedule;
 mod cookies_and_cache;
 mod escape;
 mod ftp_stream;

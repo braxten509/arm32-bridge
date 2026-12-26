@@ -16,10 +16,11 @@ use arm32_bridge::iphone_32bit;
 use super::super::{alloc, cstring_permanent, free, function, main_image};
 use super::text::darwin_strerror;
 use super::{bionic, checked, forward, guest_export};
-use crate::apple_system::{extra, phone_models, system_information};
+use crate::apple_system::{extra, mach, phone_models, system_information};
 
 const DARWIN_EPERM: u32 = 1;
 const DARWIN_ENOENT: u32 = 2;
+const DARWIN_EFAULT: u32 = 14;
 const DARWIN_ENOMEM: u32 = 12;
 const DARWIN_EINVAL: u32 = 22;
 
@@ -29,7 +30,6 @@ const CPU_SUBTYPE_ARMV7: i32 = 9;
 const KINFO_PROC_SIZE: usize = 492;
 const UTSNAME_FIELD_SIZE: usize = 256;
 const RTLD_NOLOAD: u32 = 0x10;
-const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
 const IFADDRS_BLOCK_SIZE: u32 = 512;
 const IFADDRS_NODE_SIZE: u32 = 28;
@@ -156,30 +156,22 @@ pub(super) fn register() {
         })
         .unwrap(),
     );
-    // Apple's clock identifiers.
     function(
         "clock_gettime",
+        handler!(|uc, args| Ret::U32(read_clock(uc, args.u32(), args.u32(), false))).unwrap(),
+    );
+    function(
+        "clock_getres",
+        handler!(|uc, args| Ret::U32(read_clock(uc, args.u32(), args.u32(), true))).unwrap(),
+    );
+    function(
+        "clock_gettime_nsec_np",
         handler!(|uc, args| {
-            let (clock, out) = (args.u32(), args.u32());
-            let host = match clock {
-                0 => libc::CLOCK_REALTIME,
-                4 | 8 => libc::CLOCK_MONOTONIC_RAW, // MONOTONIC_RAW, UPTIME_RAW
-                5 | 9 => libc::CLOCK_MONOTONIC,     // their _APPROX forms
-                6 => libc::CLOCK_BOOTTIME,          // MONOTONIC: counts sleep too
-                12 => libc::CLOCK_PROCESS_CPUTIME_ID,
-                16 => libc::CLOCK_THREAD_CPUTIME_ID,
-                _ => {
-                    mem().write_u32(uc.get_data().errno_slot, DARWIN_EINVAL);
-                    return Ret::U32(u32::MAX);
-                }
+            let Some(clock) = mach::host_clock(args.u32()) else {
+                mem().write_u32(uc.get_data().errno_slot, DARWIN_EINVAL);
+                return Ret::U64(0);
             };
-            let mut now: libc::timespec = unsafe { std::mem::zeroed() };
-            if unsafe { libc::clock_gettime(host, &mut now) } != 0 {
-                return checked(uc, -1);
-            }
-            mem().write_u32(out, now.tv_sec as u32);
-            mem().write_u32(out + 4, now.tv_nsec as u32);
-            Ret::U32(0)
+            Ret::U64(mach::host_nanoseconds(clock))
         })
         .unwrap(),
     );
@@ -210,15 +202,15 @@ pub(super) fn register() {
         .unwrap(),
     );
     // Nanosecond ticks: mach_timebase_info reports 1/1.
-    function(
-        "mach_absolute_time",
-        handler!(|uc, args| {
-            let mut now: libc::timespec = unsafe { std::mem::zeroed() };
-            unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
-            Ret::U64(now.tv_sec as u64 * NANOS_PER_SECOND + now.tv_nsec as u64)
-        })
-        .unwrap(),
-    );
+    for name in ["mach_absolute_time", "mach_approximate_time"] {
+        function(name, handler!(|uc, args| Ret::U64(mach::now_nanos())).unwrap());
+    }
+    for name in ["mach_continuous_time", "mach_continuous_approximate_time"] {
+        function(
+            name,
+            handler!(|uc, args| Ret::U64(mach::host_nanoseconds(libc::CLOCK_BOOTTIME))).unwrap(),
+        );
+    }
     function(
         "mach_timebase_info",
         handler!(|uc, args| {
@@ -475,5 +467,35 @@ fn interface_list(out: u32) -> u32 {
         }
     }
     memory.write_u32(out, block);
+    0
+}
+
+/// Writes the guest's two 32-bit timespec fields using the shared Darwin clock table.
+fn read_clock(engine: &Uc, clock: u32, output: u32, resolution: bool) -> u32 {
+    let Some(host) = mach::host_clock(clock) else {
+        mem().write_u32(engine.get_data().errno_slot, DARWIN_EINVAL);
+        return u32::MAX;
+    };
+    if output == 0 {
+        if resolution {
+            return 0;
+        }
+        mem().write_u32(engine.get_data().errno_slot, DARWIN_EFAULT);
+        return u32::MAX;
+    }
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let result = unsafe {
+        if resolution {
+            libc::clock_getres(host, &mut time)
+        } else {
+            libc::clock_gettime(host, &mut time)
+        }
+    };
+    if result != 0 {
+        mem().write_u32(engine.get_data().errno_slot, DARWIN_EINVAL);
+        return u32::MAX;
+    }
+    mem().write_u32(output, time.tv_sec as u32);
+    mem().write_u32(output + 4, time.tv_nsec as u32);
     0
 }

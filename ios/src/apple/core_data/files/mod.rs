@@ -12,7 +12,7 @@ mod file_errors;
 mod file_handle;
 mod file_manager;
 mod file_manager_extras;
-mod locale;
+pub(crate) mod locale;
 mod locale_properties;
 mod standard_folders;
 mod stream_events;

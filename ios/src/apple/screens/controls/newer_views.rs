@@ -129,7 +129,7 @@ fn register_app() {
     methods(
         runtime::class_named("UIApplication"),
         &[
-            ("backgroundTimeRemaining", no_time_limit as usize),
+            ("backgroundTimeRemaining", background_time_remaining as usize),
             (
                 "beginBackgroundTaskWithName:expirationHandler:",
                 begin_named_task as usize,
@@ -240,8 +240,8 @@ extern "C" fn frames_per_second(_this: Id, _: Sel) -> isize {
 
 // ----- The app -----
 
-extern "C" fn no_time_limit(_this: Id, _: Sel) -> f64 {
-    f64::MAX
+extern "C" fn background_time_remaining(_this: Id, _: Sel) -> f64 {
+    crate::apple::services::background_tasks::time_remaining()
 }
 
 extern "C" fn begin_named_task(this: Id, _: Sel, _name: Id, handler: usize) -> usize {
