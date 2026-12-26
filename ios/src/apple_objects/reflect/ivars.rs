@@ -339,22 +339,10 @@ fn ownership(object: Id, ivar: usize, offset: usize) -> Ownership {
     }
 }
 
-/// Where `class`'s own fields start now.
-///
-/// The loader moves them up past a parent bigger than the game was built for, without rewriting
-/// the compiled start.
+/// Where `class`'s own fields start now (the loader keeps the compiled start up to date).
 fn field_start(class: Class) -> usize {
-    let compiled = unsafe { read::<u32>(class_read_only(class) + CLASS_RO_INSTANCE_START_OFFSET) } as usize;
-    let parent_size = {
-        let runtime = lock();
-        runtime
-            .classes
-            .get(&class)
-            .and_then(|record| runtime.classes.get(&record.superclass))
-            .map_or(0, |parent| parent.instance_size)
-    };
-    let moved = (parent_size.saturating_sub(compiled) + WORD_ALIGN_ROUND) & WORD_ALIGN_MASK;
-    (compiled + moved + WORD_ALIGN_ROUND) & WORD_ALIGN_MASK
+    let start = unsafe { read::<u32>(class_read_only(class) + CLASS_RO_INSTANCE_START_OFFSET) } as usize;
+    (start + WORD_ALIGN_ROUND) & WORD_ALIGN_MASK
 }
 
 /// Whether the zero-ended ARC layout string at `layout` marks the field `word` pointers in.

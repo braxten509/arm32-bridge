@@ -2,7 +2,8 @@
 //!
 //! Used by `super::heap` (dlmalloc), `super::io` (anonymous `mmap`), and `super::mach`
 //! (`vm_allocate`) because Unity tracks 4 GiB address ranges and fails past 16 GiB, while
-//! Android spreads system allocations over hundreds of GiB. Uses `libc` and `std::sync`.
+//! Android spreads system allocations over hundreds of GiB. Uses `super::free_runs`,
+//! `libc` and `std::sync`.
 //!
 //! The 12 GiB stretch is reserved once on a 4 GiB boundary with `PROT_NONE`, so unused
 //! pages consume no RAM. Free `(start, length)` runs are coalesced on release, and callers
@@ -14,9 +15,9 @@
 //! everything by itself.
 //!
 //! Main parts, in order: reservation constants, `Area` and signal-masking `Quiet` guard, `map_low`,
-//! public `contains`/`map`/`unmap`/`claim`/`first_used_part` entry points, free-run `join`, and unit tests.
+//! public `contains`/`map`/`unmap`/`claim`/`first_used_part` entry points, and unit tests.
 
-use std::collections::BTreeMap;
+use super::free_runs::FreeRuns;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -35,8 +36,7 @@ const LOW_TRIES: usize = 256;
 struct Area {
     start: usize,
     page: usize,
-    /// Free runs by start address; neighbours are always joined.
-    free: Mutex<BTreeMap<usize, usize>>,
+    free: Mutex<FreeRuns>,
 }
 
 fn area() -> Option<&'static Area> {
@@ -55,7 +55,7 @@ fn area() -> Option<&'static Area> {
         Some(Area {
             start,
             page,
-            free: Mutex::new(BTreeMap::from([(start, SIZE)])),
+            free: Mutex::new(FreeRuns::new(start, SIZE, page)?),
         })
     })
     .as_ref()
@@ -108,12 +108,21 @@ fn reserve(address: usize, length: usize) -> bool {
 /// The free runs, with every signal held back while they are locked: a thread
 /// that Mono's collector stops (thread_suspend uses a signal) must never sit on
 /// this lock while the collector maps pages itself.
-fn lock_free(area: &Area) -> (Quiet, MutexGuard<'_, BTreeMap<usize, usize>>) {
-    let quiet = Quiet::new();
-    (quiet, area.free.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+struct FreePages<'area> {
+    // Dropped first: the lock must be free again before a stop can come in.
+    runs: MutexGuard<'area, FreeRuns>,
+    _quiet: Quiet,
 }
 
-/// Signals held back until dropped (bound before the lock guard, so dropped after it).
+fn lock_free(area: &Area) -> FreePages<'_> {
+    let quiet = Quiet::new();
+    FreePages {
+        runs: area.free.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+        _quiet: quiet,
+    }
+}
+
+/// Signals held back until dropped (made before the lock guard, dropped after it).
 pub(crate) struct Quiet(libc::sigset_t);
 
 impl Quiet {
@@ -148,33 +157,21 @@ pub fn map(length: usize, protection: i32, align: usize) -> Option<usize> {
     if length == 0 || length > SIZE {
         return None;
     }
-    let address = {
-        let (_quiet, mut free) = lock_free(area);
-        let Some((run, run_length, address)) = free.iter().find_map(|(&run, &run_length)| {
-            let address = (run + align - 1) & !(align - 1);
-            (address + length <= run + run_length).then_some((run, run_length, address))
-        }) else {
-            static SAID: AtomicBool = AtomicBool::new(false);
-            if !SAID.swap(true, Ordering::Relaxed) {
-                crate::log!(
-                    "near memory: no room for {length} more bytes in the {} GiB stretch; using the system's",
-                    SIZE >> 30
-                );
-            }
-            return None;
-        };
-        free.remove(&run);
-        if address > run {
-            free.insert(run, address - run);
+    // On its own line, so that the lock is free before the message below.
+    let taken = lock_free(area).runs.take(length, align);
+    let Some(address) = taken else {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            crate::log!(
+                "near memory: no room for {length} more bytes in the {} GiB stretch; using the system's",
+                SIZE >> 30
+            );
         }
-        if address + length < run + run_length {
-            free.insert(address + length, run + run_length - address - length);
-        }
-        address
+        return None;
     };
     let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED;
     if unsafe { libc::mmap(address as *mut _, length, protection, flags, -1, 0) } == libc::MAP_FAILED {
-        join(&mut lock_free(area).1, address, length);
+        lock_free(area).runs.join(address, length);
         return None;
     }
     Some(address)
@@ -190,7 +187,7 @@ pub fn unmap(address: usize, length: usize) -> bool {
     let start = address & !(area.page - 1);
     let end = (address.saturating_add(length).saturating_add(area.page - 1) & !(area.page - 1)).min(area.start + SIZE);
     if end > start && reserve(start, end - start) {
-        join(&mut lock_free(area).1, start, end - start);
+        lock_free(area).runs.join(start, end - start);
     }
     true
 }
@@ -207,29 +204,7 @@ pub fn claim(address: usize, length: usize, overwrite: bool) -> bool {
     let Some(end) = end.filter(|&end| end <= area.start + SIZE) else {
         return false;
     };
-    let (_quiet, mut free) = lock_free(area);
-    let whole = free
-        .range(..=address)
-        .next_back()
-        .is_some_and(|(&run, &run_length)| run + run_length >= end);
-    if !whole && !overwrite {
-        return false;
-    }
-    let overlapping: Vec<(usize, usize)> = free
-        .range(..end)
-        .filter(|(&run, &run_length)| run + run_length > address)
-        .map(|(&run, &run_length)| (run, run_length))
-        .collect();
-    for (run, run_length) in overlapping {
-        free.remove(&run);
-        if address > run {
-            free.insert(run, address - run);
-        }
-        if end < run + run_length {
-            free.insert(end, run + run_length - end);
-        }
-    }
-    true
+    lock_free(area).runs.claim(address, end, overwrite)
 }
 
 /// The first stretch of pages inside `start..end` that is not free.
@@ -237,34 +212,7 @@ pub fn first_used_part(start: usize, end: usize) -> Option<(usize, usize)> {
     let Some(area) = area() else {
         return (start < end).then_some((start, end));
     };
-    let (_quiet, free) = lock_free(area);
-    let from = free
-        .range(..=start)
-        .next_back()
-        .map_or(start, |(&run, &run_length)| start.max(run + run_length));
-    if from >= end {
-        return None;
-    }
-    let to = free.range(from..end).next().map_or(end, |(&run, _)| run);
-    Some((from, to))
-}
-
-/// Adds a run of free pages, joined with any runs it touches or overlaps.
-fn join(free: &mut BTreeMap<usize, usize>, mut start: usize, mut length: usize) {
-    if let Some((&before, &before_length)) = free.range(..=start).next_back() {
-        if before + before_length >= start {
-            // Joins the run before (or lies inside it already: pages freed twice).
-            let end = (start + length).max(before + before_length);
-            start = before;
-            length = end - before;
-        }
-    }
-    // Swallows every run that starts inside or right after this one.
-    while let Some((&after, &after_length)) = free.range(start + 1..=start + length).next() {
-        free.remove(&after);
-        length = length.max(after + after_length - start);
-    }
-    free.insert(start, length);
+    lock_free(area).runs.first_used_part(start, end)
 }
 
 #[cfg(test)]
@@ -284,19 +232,5 @@ mod tests {
         unmap(again, 100_000);
         // A length near the top of the address space is refused, not wrapped.
         assert_eq!(map(usize::MAX - 8192, libc::PROT_READ, 0), None);
-    }
-
-    /// Pages given back twice, or inside or across free runs, keep every free
-    /// page listed once, in joined runs.
-    #[test]
-    fn free_runs_join_and_never_lose_pages() {
-        let mut free = BTreeMap::from([(0x10000, 0x10000), (0x40000, 0x10000)]);
-        join(&mut free, 0x10000, 0x1000);
-        join(&mut free, 0x18000, 0x1000);
-        assert_eq!(free, BTreeMap::from([(0x10000, 0x10000), (0x40000, 0x10000)]));
-        join(&mut free, 0x20000, 0x20000);
-        assert_eq!(free, BTreeMap::from([(0x10000, 0x40000)]));
-        join(&mut free, 0x8000, 0x60000);
-        assert_eq!(free, BTreeMap::from([(0x8000, 0x60000)]));
     }
 }

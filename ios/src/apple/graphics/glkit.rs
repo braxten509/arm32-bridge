@@ -226,16 +226,16 @@ fn register_textures_and_effects() {
 
 define_property!(glk_delegate, glk_set_delegate, "delegate", assign, 0);
 define_property!(glk_context, glk_set_context, "context", id, 0);
-define_property!(glk_color_format, glk_set_color_format, "drawableColorFormat", isize, 0);
-define_property!(glk_depth_format, glk_set_depth_format, "drawableDepthFormat", isize, 0);
+define_property!(glk_color_format, glk_set_color_format, "drawableColorFormat", i32, 0);
+define_property!(glk_depth_format, glk_set_depth_format, "drawableDepthFormat", i32, 0);
 define_property!(
     glk_stencil_format,
     glk_set_stencil_format,
     "drawableStencilFormat",
-    isize,
+    i32,
     0
 );
-define_property!(glk_multisample, glk_set_multisample, "drawableMultisample", isize, 0);
+define_property!(glk_multisample, glk_set_multisample, "drawableMultisample", i32, 0);
 define_property!(
     glk_enable_needs_display,
     glk_set_enable_needs_display,
@@ -255,14 +255,8 @@ define_property!(glk_frames_displayed, glk_set_frames_unused, "framesDisplayed",
 define_property!(glk_pause_resign, glk_set_pause_resign, "pauseOnResign", bool, true);
 define_property!(glk_resume_active, glk_set_resume_active, "resumeOnActive", bool, true);
 define_property!(effect_enabled, effect_set_enabled, "enabled", bool, false);
-define_property!(
-    effect_environment_mode,
-    effect_set_environment_mode,
-    "envMode",
-    isize,
-    1
-);
-define_property!(effect_lighting_type, effect_set_lighting_type, "lightingType", isize, 0);
+define_property!(effect_environment_mode, effect_set_environment_mode, "envMode", i32, 1);
+define_property!(effect_lighting_type, effect_set_lighting_type, "lightingType", i32, 0);
 define_property!(
     effect_two_sided,
     effect_set_two_sided,

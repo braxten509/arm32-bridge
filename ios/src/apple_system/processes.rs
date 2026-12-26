@@ -16,6 +16,9 @@ use crate::apple_system::set_host_errno;
 use crate::apple_system::user_accounts::MOBILE_ID;
 use crate::loader::symbols::{lasting_text, Registry};
 
+/// `CS_OPS_STATUS`, and `CS_VALID | CS_HARD | CS_KILL | CS_ENFORCEMENT`.
+const STATE_FLAGS: u32 = 0;
+const STORE_APP_FLAGS: u32 = 0x1301;
 const ACCOUNT_NAME: &str = "mobile";
 /// The system's first process, every app's parent.
 const FIRST_PROCESS: i32 = 1;
@@ -43,6 +46,7 @@ pub(super) fn register(registry: &mut Registry) {
         "gethostuuid": not_allowed, "getentropy": random_bytes, "sandbox_init": not_allowed, "brk": no_memory,
         "sbrk": no_memory, "crypt": no_text, "encrypt": succeed, "setkey": succeed, "ttyname": no_text,
         "ttyname_r": no_terminal_number, "proc_name": no_text, "proc_pidinfo": no_text, "proc_pidpath": no_text,
+        "csops": signing_facts, "getgrouplist": groups_of,
     );
 }
 
@@ -111,6 +115,19 @@ extern "C" fn set_group(process: i32, group: i32) -> i32 {
     }
 }
 
+/// `csops`: what the system knows of a program's signature. Only the state flags have an answer,
+/// those of any app from the store; the rest fails as for a program without them.
+unsafe extern "C" fn signing_facts(process: i32, operation: u32, out: *mut u32, size: usize) -> i32 {
+    if process != 0 && process != own_number() {
+        return failed(libc::ESRCH);
+    }
+    if operation != STATE_FLAGS || out.is_null() || size < size_of::<u32>() {
+        return failed(libc::EINVAL);
+    }
+    *out = STORE_APP_FLAGS;
+    0
+}
+
 extern "C" fn no_terminal() -> i32 {
     failed(libc::ENOTTY)
 }
@@ -126,6 +143,16 @@ unsafe extern "C" fn groups(room: i32, out: *mut u32) -> i32 {
         *out = MOBILE_ID;
     }
     1
+}
+
+/// The groups of a person: just `base`, the one the caller names itself.
+unsafe extern "C" fn groups_of(_name: *const c_char, base: i32, out: *mut i32, count: *mut i32) -> i32 {
+    if *count < 1 {
+        return -1;
+    }
+    *out = base;
+    *count = 1;
+    0
 }
 
 extern "C" fn account_name() -> usize {

@@ -18,7 +18,7 @@ TARGET=arm64-apple-ios13.0
 # Each comes after the ones it is built on.
 ORDER=(Darwin ObjectiveC CoreFoundation Dispatch CoreGraphics Foundation simd os QuartzCore
     CoreAudio CoreMedia Metal CoreImage UIKit GLKit ModelIO MetalKit SpriteKit SceneKit
-    AVFoundation CoreLocation CoreData GameplayKit MapKit MediaPlayer Photos ARKit)
+    AVFoundation CoreLocation CoreData GameplayKit MapKit MediaPlayer Photos ARKit Network)
 
 # The C headers the layers include: Swift's own, less the parts Xcode's compiler already has.
 prepare_shims() {

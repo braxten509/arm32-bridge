@@ -113,8 +113,8 @@ extern "C" fn ignore(signal: i32) -> i32 {
     if !known(signal) {
         return -1;
     }
-    if signals::is_timer_signal(signal) {
-        signals::timer_handler(signal, SIG_IGN);
+    if signals::has_host_handler(signal) {
+        signals::host_handler(signal, SIG_IGN);
     }
     0
 }
@@ -126,9 +126,9 @@ extern "C" fn set_handler(signal: i32, handler: usize) -> usize {
     }
     let holds = handler == SIG_HOLD;
     let mask = change(if holds { APPLE_SIG_BLOCK } else { APPLE_SIG_UNBLOCK }, bit(signal));
-    let before = match signals::is_timer_signal(signal) {
+    let before = match signals::has_host_handler(signal) {
         true if holds => signals::handler_of(signal),
-        true => signals::timer_handler(signal, handler),
+        true => signals::host_handler(signal, handler),
         false => 0,
     };
     if mask & bit(signal) != 0 {
@@ -215,5 +215,5 @@ extern "C" fn kill_group(group: i32, signal: i32) -> i32 {
         crate::apple_system::set_host_errno(libc::ESRCH);
         return -1;
     }
-    signals::kill(-group, signal)
+    crate::apple_system::signal_calls::kill(-group, signal)
 }

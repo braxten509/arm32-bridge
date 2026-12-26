@@ -8,6 +8,8 @@
 #define _SC_NPROCESSORS_CONF 57
 #define _SC_NPROCESSORS_ONLN 58
 #define _SC_PAGESIZE 29
+#define _PC_PATH_MAX 5
+#define _POSIX_VERSION 200112L
 
 __BEGIN_DECLS
 long sysconf(int);
@@ -21,5 +23,13 @@ int isatty(int);
 pid_t getpid(void);
 char *getcwd(char *, size_t);
 int unlink(const char *);
+int unlinkat(int, const char *, int);
+int chdir(const char *);
+int link(const char *, const char *);
+int symlink(const char *, const char *);
+ssize_t readlink(const char *__restrict, char *__restrict, size_t);
+int truncate(const char *, off_t);
+int ftruncate(int, off_t);
+long pathconf(const char *, int);
 __END_DECLS
 #endif

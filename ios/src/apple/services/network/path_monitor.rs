@@ -81,6 +81,9 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("nw_path_enumerate_interfaces", path_enumerate_interfaces as usize);
     registry.function("nw_path_uses_interface_type", path_uses_interface_type as usize);
     registry.function("nw_path_is_expensive", path_is_expensive as usize);
+    registry.function("nw_path_is_constrained", path_is_constrained as usize);
+    registry.function("nw_path_is_ultra_constrained", path_is_constrained as usize);
+    registry.function("nw_path_get_unsatisfied_reason", unsatisfied_reason as usize);
     registry.function("nw_path_has_ipv4", path_has_ipv4 as usize);
     registry.function("nw_path_has_ipv6", path_has_ipv6 as usize);
     registry.function("nw_path_has_dns", path_has_dns as usize);
@@ -312,6 +315,16 @@ extern "C" fn path_is_expensive(path: Id) -> bool {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&path)
         .is_some_and(|state| state.is_expensive)
+}
+
+/// Whether the person asked for little data to be used; the phone here never says so.
+extern "C" fn path_is_constrained(_path: Id) -> bool {
+    false
+}
+
+/// `nw_path_unsatisfied_reason_not_available`: nothing here is forbidden, only missing.
+extern "C" fn unsatisfied_reason(_path: Id) -> i32 {
+    0
 }
 
 extern "C" fn path_has_ipv4(path: Id) -> bool {

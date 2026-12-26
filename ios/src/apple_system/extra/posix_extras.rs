@@ -376,6 +376,13 @@ extern "C" fn ios_getrlimit(resource: i32, limit: *mut libc::rlimit) -> i32 {
     }
     let mut host_limit: libc::rlimit = unsafe { std::mem::zeroed() };
     let result = unsafe { libc::getrlimit(host as _, &mut host_limit) };
+    // The main thread's stack, which is a thread of our own on Android: engines count its lowest place from this.
+    if resource == DARWIN_RLIMIT_STACK {
+        if let Some((low, top)) = crate::apple_system::threads::main_stack() {
+            host_limit.rlim_cur = (top - low) as libc::rlim_t;
+            host_limit.rlim_max = host_limit.rlim_cur;
+        }
+    }
     if result == 0 {
         unsafe {
             (*limit).rlim_cur = rlimit_to_darwin(host_limit.rlim_cur) as libc::rlim_t;

@@ -137,7 +137,7 @@ define_property!(
 );
 // UIKit's private -setDrawMode: (a button's parts: 1 dimmed when disabled,
 // 2 darker when pressed); drawn as `image_view_drawn`.
-define_property!(image_view_draw_mode, image_view_set_draw_mode, "drawMode", isize, 0);
+define_property!(image_view_draw_mode, image_view_set_draw_mode, "drawMode", i32, 0);
 define_property!(
     image_view_animation_images,
     image_view_set_animation_images_kept,

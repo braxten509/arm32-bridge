@@ -41,6 +41,7 @@ pub(crate) mod regular_expressions;
 mod runes;
 mod scanning;
 mod standard_io;
+mod static_guards;
 mod streams;
 mod text_conversion;
 mod text_functions;
@@ -94,13 +95,10 @@ struct DivResult {
     remainder: i32,
 }
 
-// C++ one-time static set-up guards (64-bit guard word, first byte = done).
-static GUARD_HELD: parking::Reentrant = parking::Reentrant::new();
-
 pub mod parking {
     use std::sync::{Condvar, Mutex};
 
-    /// A lock the same thread may take again (C++ guards can nest).
+    /// A lock the same thread may take again (a call can come back while it is held).
     pub struct Reentrant {
         state: Mutex<(u64, u32)>,
         wake: Condvar,
@@ -227,9 +225,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("_Unwind_Resume", unwind_resume as usize);
     registry.function("__gxx_personality_v0", unwind_resume as usize);
     registry.function("__cxa_atexit", cxa_atexit as usize);
-    registry.function("__cxa_guard_acquire", cxa_guard_acquire as usize);
-    registry.function("__cxa_guard_release", cxa_guard_release as usize);
-    registry.function("__cxa_guard_abort", cxa_guard_abort as usize);
+    static_guards::register(registry);
     registry.function("arc4random", arc4random as usize);
     let mut guard = 0u64;
     unsafe { libc::getrandom(&mut guard as *mut u64 as *mut _, 8, 0) };
@@ -373,32 +369,6 @@ extern "C" fn unwind_resume() -> ! {
 
 extern "C" fn cxa_atexit(callback: usize, argument: usize, dso: usize) -> i32 {
     unsafe { __cxa_atexit(callback, argument, dso) }
-}
-
-fn guard_byte(guard: *mut u8) -> &'static std::sync::atomic::AtomicU8 {
-    unsafe { &*(guard as *const std::sync::atomic::AtomicU8) }
-}
-
-extern "C" fn cxa_guard_acquire(guard: *mut u8) -> i32 {
-    use std::sync::atomic::Ordering;
-    if guard_byte(guard).load(Ordering::Acquire) != 0 {
-        return 0;
-    }
-    GUARD_HELD.enter();
-    if guard_byte(guard).load(Ordering::Acquire) != 0 {
-        GUARD_HELD.exit();
-        return 0;
-    }
-    1
-}
-
-extern "C" fn cxa_guard_release(guard: *mut u8) {
-    guard_byte(guard).store(1, std::sync::atomic::Ordering::Release);
-    GUARD_HELD.exit();
-}
-
-extern "C" fn cxa_guard_abort(_guard: *mut u8) {
-    GUARD_HELD.exit();
 }
 
 extern "C" fn arc4random() -> u32 {

@@ -54,6 +54,14 @@ struct ExtendedInfo {
     name: [u8; THREAD_NAME_BYTES],
 }
 
+/// More threads than an iPhone lets an app have (one page of the list).
+const MOST_LISTED_THREADS: usize = 4096;
+const DIRECTORY_ROOM_BYTES: usize = 4096;
+
+/// What the system writes folder entries into; they start on 8 bytes.
+#[repr(align(8))]
+struct DirectoryRoom([u8; DIRECTORY_ROOM_BYTES]);
+
 /// Registers Mach thread enumeration, suspend/resume, abort, state, and info symbols.
 pub(super) fn register(registry: &mut Registry) {
     registry.function("task_threads", task_threads as usize);
@@ -72,21 +80,23 @@ extern "C" fn task_threads(_task: u32, list_out: *mut *mut u32, count_out: *mut 
     if list_out.is_null() || count_out.is_null() {
         return KERN_INVALID_ARGUMENT;
     }
-    let mut threads = live_thread_ids();
-    if threads.is_empty() {
-        threads.push(unsafe { libc::gettid() as u32 });
-    }
-    let bytes = (threads.len() * std::mem::size_of::<u32>()).max(std::mem::size_of::<u32>());
+    // Straight into the result's own pages: a garbage collector asks this while it has the other
+    // threads stopped, and one of those may be inside the allocator.
     let mut address = 0usize;
+    let bytes = MOST_LISTED_THREADS * std::mem::size_of::<u32>();
     let status = vm_allocate(0, &mut address, bytes, VM_FLAGS_ANYWHERE);
     if status != KERN_SUCCESS {
         return status;
     }
+    let threads = unsafe { std::slice::from_raw_parts_mut(address as *mut u32, MOST_LISTED_THREADS) };
+    let mut count = list_threads(threads);
+    if count == 0 {
+        threads[0] = unsafe { libc::gettid() as u32 };
+        count = 1;
+    }
     unsafe {
-        let target = address as *mut u32;
-        std::ptr::copy_nonoverlapping(threads.as_ptr(), target, threads.len());
-        *list_out = target;
-        *count_out = threads.len() as u32;
+        *list_out = address as *mut u32;
+        *count_out = count as u32;
     }
     KERN_SUCCESS
 }
@@ -209,20 +219,47 @@ extern "C" fn thread_info(target_thread: u32, flavor: i32, info_out: *mut u32, c
     }
 }
 
-fn live_thread_ids() -> Vec<u32> {
-    let mut ids = Vec::new();
-    if let Ok(entries) = std::fs::read_dir("/proc/self/task") {
-        for entry in entries.flatten() {
-            if let Some(id) = entry.file_name().to_str().and_then(|text| text.parse::<u32>().ok()) {
-                if !internal_threads::is_internal(id as i32) {
-                    ids.push(id);
-                }
+/// Fills `threads` with the numbers of the game's live threads, sorted, without using the allocator.
+/// Returns how many there are.
+fn list_threads(threads: &mut [u32]) -> usize {
+    let folder = unsafe {
+        libc::open(
+            c"/proc/self/task".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if folder < 0 {
+        return 0;
+    }
+    let mut count = 0;
+    let mut room = DirectoryRoom([0; DIRECTORY_ROOM_BYTES]);
+    loop {
+        let read = unsafe { libc::syscall(libc::SYS_getdents64, folder, room.0.as_mut_ptr(), room.0.len()) };
+        let Some(mut entries) = usize::try_from(read)
+            .ok()
+            .filter(|&read| read > 0)
+            .map(|read| &room.0[..read])
+        else {
+            break;
+        };
+        // Each entry: its number and place (8 bytes each), its size (2), its kind (1), its name.
+        while let Some(size) = entries
+            .get(16..18)
+            .map(|size| u16::from_ne_bytes([size[0], size[1]]) as usize)
+        {
+            let name = entries.get(19..size).unwrap_or_default();
+            let digits = name.iter().take_while(|letter| letter.is_ascii_digit());
+            let number = digits.fold(0u32, |number, digit| number * 10 + u32::from(digit - b'0'));
+            if number != 0 && !internal_threads::is_internal(number as i32) && count < threads.len() {
+                threads[count] = number;
+                count += 1;
             }
+            entries = entries.get(size.max(1)..).unwrap_or_default();
         }
     }
-    ids.sort_unstable();
-    ids.dedup();
-    ids
+    unsafe { libc::close(folder) };
+    threads[..count].sort_unstable();
+    count
 }
 
 fn thread_cpu_microseconds(thread_id: i32) -> (u64, u64) {

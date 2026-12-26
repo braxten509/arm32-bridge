@@ -11,7 +11,8 @@
 
 use super::cancellation::{blocking, forget_cancel, register_thread_end};
 use super::scheduling::{pthread_attr_setschedpolicy, HOST_SCHED_OTHER};
-use crate::apple_system::{host, suspend};
+use crate::apple_system::near::Quiet;
+use crate::apple_system::{host, signals, suspend};
 use crate::loader::symbols::Registry;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
@@ -44,6 +45,8 @@ struct ThreadStart {
     entry: usize,
     argument: usize,
     noted: Arc<(Mutex<bool>, Condvar)>,
+    /// A new thread holds back the same signals as the one that starts it.
+    blocked_signals: u32,
 }
 
 /// Forgets a detached thread's number when the thread ends (a joinable one keeps it until joined).
@@ -66,6 +69,14 @@ static JOINS: Mutex<Option<HashMap<usize, Arc<JoinState>>>> = Mutex::new(None);
 /// collide with the calling thread's own ID.
 static THREAD_IDS: Mutex<Option<HashMap<usize, u32>>> = Mutex::new(None);
 
+/// Works on the table of thread numbers, which a garbage collector asks while it has other threads
+/// stopped: none of those may have the lock then.
+fn with_thread_ids<R>(work: impl FnOnce(&mut HashMap<usize, u32>) -> R) -> R {
+    let _quiet = Quiet::new();
+    let mut table = THREAD_IDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    work(table.get_or_insert_with(Default::default))
+}
+
 /// Records the calling thread's Linux thread ID under its `pthread_t` and returns that ID.
 pub fn note_this_thread() -> u32 {
     thread_local! {
@@ -75,11 +86,7 @@ pub fn note_this_thread() -> u32 {
     let _ = AT_END.try_with(|_| ());
     let thread_id = unsafe { libc::gettid() as u32 };
     let current = unsafe { libc::pthread_self() } as usize;
-    THREAD_IDS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_or_insert_with(Default::default)
-        .insert(current, thread_id);
+    with_thread_ids(|table| table.insert(current, thread_id));
     thread_id
 }
 
@@ -93,7 +100,6 @@ pub(super) fn register(registry: &mut Registry) {
         pthread_attr_destroy,
         pthread_attr_getstacksize,
         pthread_equal,
-        pthread_kill,
         pthread_exit,
     );
     registry.function("pthread_self", ios_pthread_self as usize);
@@ -209,12 +215,10 @@ extern "C" fn pthread_from_mach_thread_number(number: u32) -> libc::pthread_t {
 
 /// The noted thread with this number, or 0.
 pub(super) fn thread_numbered(number: u32) -> libc::pthread_t {
-    THREAD_IDS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .and_then(|table| table.iter().find(|(_, &noted)| noted == number))
-        .map_or(0, |(&thread, _)| thread as libc::pthread_t)
+    with_thread_ids(|table| {
+        let noted = table.iter().find(|(_, &noted)| noted == number);
+        noted.map_or(0, |(&thread, _)| thread as libc::pthread_t)
+    })
 }
 
 /// `pthread_threadid_np`: the thread's system-wide number (the calling thread's
@@ -249,6 +253,7 @@ pub(super) extern "C" fn ios_pthread_create(
         entry,
         argument,
         noted: noted.clone(),
+        blocked_signals: signals::remembered_mask(),
     }));
     let mut result = unsafe { libc::pthread_create(thread, attributes, thread_entry, boxed as *mut _) };
     if result == libc::EPERM && !attributes.is_null() {
@@ -323,6 +328,14 @@ pub(super) fn stack_bounds(thread: libc::pthread_t) -> Option<(usize, usize)> {
     }
 }
 
+/// The main thread's stack, as [`stack_bounds`] answers it.
+pub(crate) fn main_stack() -> Option<(usize, usize)> {
+    match crate::apple::core_data::run_loop::main_thread_id() {
+        0 => None,
+        thread => stack_bounds(thread as libc::pthread_t),
+    }
+}
+
 fn is_detached(thread: libc::pthread_t) -> bool {
     unsafe {
         let mut attributes: libc::pthread_attr_t = std::mem::zeroed();
@@ -338,20 +351,15 @@ fn is_detached(thread: libc::pthread_t) -> bool {
 
 /// Drops `thread`'s number, unless a newer thread has the same handle by now.
 fn forget_thread_id(thread: libc::pthread_t, thread_id: u32) {
-    let mut table = THREAD_IDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(table) = table.as_mut() {
+    with_thread_ids(|table| {
         if table.get(&(thread as usize)) == Some(&thread_id) {
             table.remove(&(thread as usize));
         }
-    }
+    });
 }
 
 fn noted_thread_id(thread: libc::pthread_t) -> Option<u32> {
-    THREAD_IDS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .and_then(|table| table.get(&(thread as usize)).copied())
+    with_thread_ids(|table| table.get(&(thread as usize)).copied())
 }
 
 /// `pthread_self` that also notes the thread, so that a handle the game passes to
@@ -368,6 +376,7 @@ extern "C" fn ios_pthread_self() -> libc::pthread_t {
 
 extern "C" fn thread_entry(start: *mut libc::c_void) -> *mut libc::c_void {
     let start = unsafe { Box::from_raw(start as *mut ThreadStart) };
+    signals::remember_mask(start.blocked_signals);
     note_this_thread();
     let current = unsafe { libc::pthread_self() } as usize;
     forget_cancel(current);

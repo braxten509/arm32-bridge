@@ -173,6 +173,21 @@ macro_rules! define_property {
             $crate::apple::shared::properties::property_set(this, $key, value as u64);
         }
     };
+    // A C enum or int: the upper half of its register may hold anything.
+    ($get:ident, $set:ident, $key:literal, i32, $default:expr) => {
+        extern "C" fn $get(this: $crate::apple_objects::runtime::Id, _: $crate::apple_objects::runtime::Sel) -> i32 {
+            $crate::apple::shared::properties::property_get(this, $key)
+                .map(|value| value as i32)
+                .unwrap_or($default)
+        }
+        extern "C" fn $set(
+            this: $crate::apple_objects::runtime::Id,
+            _: $crate::apple_objects::runtime::Sel,
+            value: i32,
+        ) {
+            $crate::apple::shared::properties::property_set(this, $key, value as i64 as u64);
+        }
+    };
 }
 
 pub(crate) use define_property;

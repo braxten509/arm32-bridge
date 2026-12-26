@@ -89,18 +89,19 @@ pub(crate) fn suspend_signal() -> i32 {
     libc::SIGRTMIN() + 9
 }
 
-pub(super) fn wake(word: &AtomicU32) {
+pub(crate) fn wake(word: &AtomicU32) {
     wake_some(word, i32::MAX);
 }
 
-/// Wakes at most `threads` of those that sleep on `word`.
-pub(super) fn wake_some(word: &AtomicU32, threads: i32) {
-    unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), FUTEX_WAKE_PRIVATE, threads) };
+/// Wakes at most `threads` of those that sleep on `word`, and says how many it woke.
+pub(super) fn wake_some(word: &AtomicU32, threads: i32) -> i32 {
+    unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), FUTEX_WAKE_PRIVATE, threads) as i32 }
 }
 
-pub(super) fn wait_while(word: &AtomicU32, value: u32, timeout: Option<&libc::timespec>) {
+/// Sleeps while `word` is `value`. False, with the reason in `errno`, when nobody woke it.
+pub(crate) fn wait_while(word: &AtomicU32, value: u32, timeout: Option<&libc::timespec>) -> bool {
     let timeout = timeout.map_or(std::ptr::null(), |duration| duration as *const libc::timespec);
-    unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), FUTEX_WAIT_PRIVATE, value, timeout) };
+    unsafe { libc::syscall(libc::SYS_futex, word.as_ptr(), FUTEX_WAIT_PRIVATE, value, timeout) == 0 }
 }
 
 pub(super) fn alive(tid: i32) -> bool {

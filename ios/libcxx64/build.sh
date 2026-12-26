@@ -69,11 +69,11 @@ spawn() {
 
 # Left out: what the older runtime already defines for both libraries (new.cpp, new_handler.cpp,
 # new_helpers.cpp, stdexcept.cpp, typeinfo.cpp, exception.cpp; runtime/ and glue/ add the rest),
-# C++20 waiting atomics and barriers (Apple's private __ulock calls), and std::print.
-for source in "$LLVM"/libcxx/src/*.cpp "$LLVM"/libcxx/src/ryu/*.cpp "$HERE"/glue/*.cpp; do
+# and std::print.
+for source in "$LLVM"/libcxx/src/*.cpp "$LLVM"/libcxx/src/{ryu,filesystem}/*.cpp "$HERE"/glue/*.cpp; do
     case ${source##*/} in
     new.cpp | new_handler.cpp | new_helpers.cpp | stdexcept.cpp | typeinfo.cpp | exception.cpp) continue ;;
-    atomic.cpp | barrier.cpp | print.cpp) continue ;;
+    print.cpp) continue ;;
     esac
     name=${source##*/}
     spawn "$source" "$WORK/cxx_${name%.cpp}.o"

@@ -206,7 +206,7 @@ define_property!(
     location_heading_orientation,
     location_set_heading_orientation,
     "headingOrientation",
-    isize,
+    i32,
     0
 );
 

@@ -18,7 +18,7 @@ use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const DEFAULT_TIME_SCOPE_ALL_TIME: isize = 2;
-const DEFAULT_SHOW_EXISTING_MATCHES: isize = 1;
+const DEFAULT_SHOW_EXISTING_MATCHES: bool = true;
 const MAX_FRIEND_REQUEST_RECIPIENTS: usize = 1;
 
 /// Registers Game Center navigation controllers and `GKNotificationBanner`.
@@ -177,7 +177,7 @@ define_property!(
     show_existing_matches,
     set_show_existing_matches,
     "showExistingMatches",
-    isize,
+    bool,
     DEFAULT_SHOW_EXISTING_MATCHES
 );
 

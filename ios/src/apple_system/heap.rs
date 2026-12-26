@@ -498,7 +498,7 @@ mod tests {
             })
             .collect();
         let mut addresses: Vec<usize> = threads.into_iter().flat_map(|thread| thread.join().unwrap()).collect();
-        addresses.push(crate::apple_system::io::ios_mmap(
+        addresses.push(crate::apple_system::memory_maps::ios_mmap(
             0,
             1 << 20,
             libc::PROT_READ | libc::PROT_WRITE,

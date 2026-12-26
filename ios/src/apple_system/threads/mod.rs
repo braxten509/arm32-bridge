@@ -1,13 +1,14 @@
-//! Apple threads, locks, per-thread data, semaphores, deferred cancellation, atomics, jumps, signals.
+//! Apple threads, locks, per-thread data, semaphores, deferred cancellation, atomics, jumps.
 //!
 //! Used by `crate::apple_system::{io, mod, net}`, `crate::loader::run`, `crate::apple::core_data::run_loop`,
 //! and `threads_tests`. Uses `crate::apple_system::{host, host_errno, suspend}`,
 //! `crate::apple::graphics::pictures`, and `crate::loader::{report, symbols}`.
 //!
-//! Main parts, in order: job submodules (`atomics_and_signals`, `cancellation`, `lifecycle`,
+//! Main parts, in order: job submodules (`address_waits`, `atomics_and_jumps`, `cancellation`, `lifecycle`,
 //! `locks`, and the files for each newer family), public re-exports for cancellation points and thread tracking, tests, and `register`.
 
-mod atomics_and_signals;
+mod address_waits;
+mod atomics_and_jumps;
 mod attributes;
 mod cancellation;
 mod lifecycle;
@@ -29,6 +30,7 @@ mod threads_tests;
 use crate::loader::symbols::Registry;
 
 pub use cancellation::{blocking, cancel_point, cancel_waiting, ios_fsync, ios_read, ios_write, waiting};
+pub(crate) use lifecycle::main_stack;
 pub use lifecycle::note_this_thread;
 
 /// Registers all Apple thread, lock, cancellation, atomic, jump, and signal stand-ins.
@@ -36,7 +38,7 @@ pub fn register(registry: &mut Registry) {
     locks::register(registry);
     lifecycle::register(registry);
     cancellation::register(registry);
-    atomics_and_signals::register(registry);
+    atomics_and_jumps::register(registry);
     plain_atomics::register(registry);
     settings::register(registry);
     attributes::register(registry);
@@ -47,4 +49,5 @@ pub fn register(registry: &mut Registry) {
     scheduling::register(registry);
     specific_data::register(registry);
     unfair_lock::register(registry);
+    address_waits::register(registry);
 }

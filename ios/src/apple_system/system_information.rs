@@ -104,6 +104,9 @@ extern "C" fn ios_sysctlbyname(
     }
 }
 
+/// The highest entry number of `sysctl_name`.
+const LAST_ENTRY: i32 = 65;
+
 /// The name of a numeric sysctl entry `sysctl_value` knows.
 pub fn sysctl_name(parts: &[i32]) -> Option<&'static str> {
     match parts {
@@ -178,6 +181,25 @@ pub(crate) extern "C" fn ios_sysctl(
     -1
 }
 
+/// `sysctlnametomib`: the numbers of an entry, for the names that have fixed ones here.
+unsafe extern "C" fn numbers_of_name(name: *const libc::c_char, out: *mut i32, count: *mut usize) -> i32 {
+    let name = std::ffi::CStr::from_ptr(name).to_string_lossy();
+    let mut groups = [1, 6]
+        .into_iter()
+        .flat_map(|group| (1..=LAST_ENTRY).map(move |entry| [group, entry]));
+    let Some(parts) = groups.find(|parts| sysctl_name(parts) == Some(&*name)) else {
+        super::set_host_errno(libc::ENOENT);
+        return -1;
+    };
+    if *count < parts.len() {
+        super::set_host_errno(libc::ENOMEM);
+        return -1;
+    }
+    std::ptr::copy_nonoverlapping(parts.as_ptr(), out, parts.len());
+    *count = parts.len();
+    0
+}
+
 extern "C" fn ios_sysconf(name: i32) -> i64 {
     let host = match name {
         3 => libc::_SC_CLK_TCK,
@@ -224,6 +246,7 @@ extern "C" fn ios_gethostname(name: *mut libc::c_char, length: usize) -> i32 {
 }
 
 pub fn register(registry: &mut Registry) {
+    registry.function("sysctlnametomib", numbers_of_name as usize);
     registry.function("sysctlbyname", ios_sysctlbyname as usize);
     registry.function("sysctl", ios_sysctl as usize);
     registry.function("sysconf", ios_sysconf as usize);

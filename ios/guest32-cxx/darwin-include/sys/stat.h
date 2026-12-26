@@ -1,5 +1,6 @@
 /* Darwin armv7's struct stat (64-bit inode layout, 108 bytes; long long is
- * 4-aligned), as the C table's stat/fstat write it. */
+ * 4-aligned), as the C table's stat/fstat write it. For arm64 the same fields give its
+ * 144-byte layout. */
 #ifndef _GB_SYS_STAT_H
 #define _GB_SYS_STAT_H
 #include <sys/types.h>
@@ -31,11 +32,25 @@ struct stat {
 #define S_IFCHR 0020000
 #define S_IFDIR 0040000
 #define S_IFREG 0100000
+#define S_IFBLK 0060000
+#define S_IFLNK 0120000
+#define S_IFSOCK 0140000
 #define S_ISDIR(m) (((m) & S_IFMT) == S_IFDIR)
 #define S_ISREG(m) (((m) & S_IFMT) == S_IFREG)
+#define S_ISBLK(m) (((m) & S_IFMT) == S_IFBLK)
+#define S_ISCHR(m) (((m) & S_IFMT) == S_IFCHR)
+#define S_ISFIFO(m) (((m) & S_IFMT) == S_IFIFO)
+#define S_ISLNK(m) (((m) & S_IFMT) == S_IFLNK)
+#define S_ISSOCK(m) (((m) & S_IFMT) == S_IFSOCK)
 
 __BEGIN_DECLS
 int stat(const char *, struct stat *);
 int fstat(int, struct stat *);
+int lstat(const char *, struct stat *);
+int mkdir(const char *, mode_t);
+int chmod(const char *, mode_t);
+int fchmod(int, mode_t);
+int fchmodat(int, const char *, mode_t, int);
+int utimensat(int, const char *, const struct timespec *, int);
 __END_DECLS
 #endif

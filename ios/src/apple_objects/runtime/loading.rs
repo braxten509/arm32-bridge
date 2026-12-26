@@ -453,6 +453,9 @@ pub(super) unsafe fn begins_with_swift_count(read_only: usize) -> bool {
 }
 
 /// Slides a class's compiled ivar offset cells up by an 8-byte-aligned delta and returns it.
+///
+/// The new start and size go into the class's fixed part, as Apple's runtime writes them: Swift
+/// lays out a class whose fields it only knows at run time from the start that stands there.
 pub(super) unsafe fn slide_ivars(read_only: usize, gap: usize) -> usize {
     let delta = (gap + WORD_ALIGN_ROUND) & WORD_ALIGN_MASK;
     let ivars = read::<usize>(read_only + CLASS_RO_IVARS_OFFSET);
@@ -466,6 +469,10 @@ pub(super) unsafe fn slide_ivars(read_only: usize, gap: usize) -> usize {
                 std::ptr::write_unaligned(offset_cell as *mut u32, value + delta as u32);
             }
         }
+    }
+    for part in [CLASS_RO_INSTANCE_START_OFFSET, CLASS_RO_INSTANCE_SIZE_OFFSET] {
+        let value = read::<u32>(read_only + part);
+        std::ptr::write_unaligned((read_only + part) as *mut u32, value + delta as u32);
     }
     delta
 }
@@ -489,7 +496,7 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
         let meta = object.isa;
         let meta_read_only = (*(meta as *const ClassObject)).data & CLASS_DATA_MASK;
         let name = cstr(read::<usize>(read_only + CLASS_RO_NAME_OFFSET));
-        let mut instance_start = read::<u32>(read_only + CLASS_RO_INSTANCE_START_OFFSET) as usize;
+        let instance_start = read::<u32>(read_only + CLASS_RO_INSTANCE_START_OFFSET) as usize;
         let mut instance_size = read::<u32>(read_only + CLASS_RO_INSTANCE_SIZE_OFFSET) as usize;
         let super_size = runtime
             .classes
@@ -501,10 +508,8 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
             // game's fields up, as Apple's runtime does.
             let delta = slide_ivars(read_only, super_size - instance_start);
             crate::log!("class {name}: fields moved up by {delta} bytes for a bigger parent");
-            instance_start += delta;
             instance_size += delta;
         }
-        let _ = instance_start;
         let own_methods = |runtime: &mut Runtime, read_only: usize| -> Vec<(Sel, Imp)> {
             let list = read::<usize>(read_only + CLASS_RO_METHODS_OFFSET);
             let methods = method_list(runtime, list).into_iter();

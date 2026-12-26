@@ -272,7 +272,7 @@ impl Drop for Buffer {
             // The game's own memory, from our `malloc`.
             Ending::Free => heap::free(self.pointer as *mut libc::c_void),
             Ending::Unmap => {
-                crate::apple_system::io::ios_munmap(self.pointer, self.length);
+                crate::apple_system::memory_maps::ios_munmap(self.pointer, self.length);
             }
             Ending::Block { block, queue } => {
                 queues::send_copied(queue, block);

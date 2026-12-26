@@ -1,12 +1,11 @@
-//! Darwin signals a game can really use: masks, `kill`, interval timers, and timer signal handlers.
+//! Darwin's signals on the system's: numbers, masks, interval timers, and the handlers a game sets.
 //!
-//! Used by `super::register`, `super::signal_sets` and `super::threads` (`sigaction`, `signal` and `raise` pass the
-//! timer signals on to here). Uses `crate::loader::{report, symbols}` and the system's signals.
+//! Used by `super::register`, `super::signal_calls` (`sigaction`, `raise`, `pthread_kill` and the like) and
+//! `super::signal_sets`. Uses `crate::loader::symbols` and the system's signals.
 //!
 //! Signal numbers, sets and structures are Darwin's. Crash signals keep the layer's own handlers,
 //! which pass a fault in the game's own code on to the game's handler (.NET games turn a read of
-//! nothing into an error they catch). Timer handlers are installed for real, because an armed
-//! timer without one ends the game.
+//! nothing into an error they catch). The other signals' handlers are installed for real.
 //!
 //! Main parts, in order: Darwin numbers, structures, handler table, `register`, the entry points,
 //! handler delivery, and the signal number translations.
@@ -15,18 +14,17 @@ use crate::apple_system::host_errno;
 use crate::apple_system::mach::register_state::{
     read_context_registers, write_general_to_context, write_neon_to_context, GENERAL_REGISTER_COUNT, NEON_WORD_COUNT,
 };
-use crate::loader::report;
 use crate::loader::symbols::Registry;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
-const SIG_DFL: usize = 0;
-const SIG_IGN: usize = 1;
-const SIG_ERROR: usize = usize::MAX;
+pub(super) const SIG_DFL: usize = 0;
+pub(super) const SIG_IGN: usize = 1;
+pub(super) const SIG_ERROR: usize = usize::MAX;
 
 /// Darwin has signals 1 to 31.
 pub(super) const SIGNAL_COUNT: i32 = 32;
-const SIGQUIT: i32 = 3;
 const SIGILL: i32 = 4;
 const SIGTRAP: i32 = 5;
 const SIGABRT: i32 = 6;
@@ -34,26 +32,26 @@ const SIGFPE: i32 = 8;
 const SIGKILL: i32 = 9;
 const SIGBUS: i32 = 10;
 const SIGSEGV: i32 = 11;
-const SIGALRM: i32 = 14;
+const SIGSYS: i32 = 12;
+const SIGPIPE: i32 = 13;
 const SIGURG: i32 = 16;
 const SIGSTOP: i32 = 17;
 const SIGCONT: i32 = 19;
 const SIGCHLD: i32 = 20;
 const SIGIO: i32 = 23;
-const SIGVTALRM: i32 = 26;
-const SIGPROF: i32 = 27;
 const SIGWINCH: i32 = 28;
 const SIGINFO: i32 = 29;
-const SIGUSR1: i32 = 30;
 
-/// Signals whose blocking is only remembered: the bridge and Android's Java runtime need them.
+/// Signals whose blocking and handlers are only remembered: the bridge keeps the crash signals, and
+/// nothing here sends `SIGPIPE` (a closed socket answers with an error, as `SO_NOSIGPIPE` asks).
 pub(super) const HOST_OWNED: u32 =
-    bit(SIGQUIT) | bit(SIGILL) | bit(SIGTRAP) | bit(SIGABRT) | bit(SIGFPE) | bit(SIGBUS) | bit(SIGSEGV) | bit(SIGUSR1);
+    bit(SIGILL) | bit(SIGTRAP) | bit(SIGABRT) | bit(SIGFPE) | bit(SIGBUS) | bit(SIGSEGV) | bit(SIGSYS) | bit(SIGPIPE);
 
 pub(super) const APPLE_SIG_BLOCK: i32 = 1;
 pub(super) const APPLE_SIG_UNBLOCK: i32 = 2;
 pub(super) const APPLE_SIG_SETMASK: i32 = 3;
 
+const APPLE_SA_ONSTACK: i32 = 0x1;
 const APPLE_SA_RESTART: i32 = 0x2;
 const APPLE_SA_RESETHAND: i32 = 0x4;
 const APPLE_SA_NODEFER: i32 = 0x10;
@@ -121,18 +119,27 @@ thread_local! {
 pub(super) fn register(registry: &mut Registry) {
     registry.function("sigprocmask", change_mask as usize);
     registry.function("pthread_sigmask", thread_signal_mask as usize);
-    registry.function("kill", kill as usize);
     registry.function("setitimer", set_timer as usize);
     registry.function("getitimer", get_timer as usize);
 }
 
-/// Whether `sigaction`, `signal` and `raise` work for real on this Darwin signal.
-pub(crate) fn is_timer_signal(signal: i32) -> bool {
-    matches!(signal, SIGALRM | SIGVTALRM | SIGPROF)
+/// Whether a handler for this Darwin signal is installed for real.
+pub(crate) fn has_host_handler(signal: i32) -> bool {
+    (1..SIGNAL_COUNT).contains(&signal) && !is_fixed(signal) && bit(signal) & HOST_OWNED == 0
 }
 
-/// `sigaction` for a timer signal.
-pub(crate) fn timer_action(signal: i32, new: usize, old: *mut u8) -> i32 {
+/// Whether a Darwin signal can't have a handler.
+pub(super) fn is_fixed(signal: i32) -> bool {
+    matches!(signal, SIGKILL | SIGSTOP)
+}
+
+/// Whether an app without a handler for this signal goes on when it comes.
+pub(super) fn does_nothing_by_itself(signal: i32) -> bool {
+    matches!(signal, SIGURG | SIGCONT | SIGCHLD | SIGIO | SIGWINCH | SIGINFO)
+}
+
+/// `sigaction` for a signal with a handler for real.
+pub(crate) fn host_action(signal: i32, new: usize, old: *mut u8) -> i32 {
     let new = unsafe { (new as *const AppleAction).as_ref().copied() };
     let before = action_of(signal);
     if let Some(new) = new {
@@ -146,13 +153,8 @@ pub(crate) fn timer_action(signal: i32, new: usize, old: *mut u8) -> i32 {
     0
 }
 
-/// Whether a Darwin signal means a crash: its action is remembered for `hand_fault_to_game`.
-pub(crate) fn is_crash_signal(signal: i32) -> bool {
-    matches!(signal, SIGILL | SIGTRAP | SIGABRT | SIGFPE | SIGBUS | SIGSEGV)
-}
-
-/// `sigaction` for a crash signal.
-pub(crate) fn crash_action(signal: i32, new: usize, old: *mut u8) -> i32 {
+/// `sigaction` for a signal whose handler is only remembered.
+pub(crate) fn remembered_action(signal: i32, new: usize, old: *mut u8) -> i32 {
     let before = action_of(signal);
     if let Some(&new) = unsafe { (new as *const AppleAction).as_ref() } {
         remember(signal, new);
@@ -163,8 +165,8 @@ pub(crate) fn crash_action(signal: i32, new: usize, old: *mut u8) -> i32 {
     0
 }
 
-/// `signal` for a crash signal.
-pub(crate) fn crash_handler(signal: i32, handler: usize) -> usize {
+/// `signal` for a signal whose handler is only remembered.
+pub(crate) fn remembered_handler(signal: i32, handler: usize) -> usize {
     let before = action_of(signal).handler;
     remember(
         signal,
@@ -177,8 +179,8 @@ pub(crate) fn crash_handler(signal: i32, handler: usize) -> usize {
     before
 }
 
-/// `signal` for a timer signal: BSD's version restarts interrupted calls.
-pub(crate) fn timer_handler(signal: i32, handler: usize) -> usize {
+/// `signal` for a signal with a handler for real: BSD's version restarts interrupted calls.
+pub(crate) fn host_handler(signal: i32, handler: usize) -> usize {
     let before = action_of(signal).handler;
     let new = AppleAction {
         handler,
@@ -192,12 +194,49 @@ pub(crate) fn timer_handler(signal: i32, handler: usize) -> usize {
     }
 }
 
-/// `raise` for a timer signal.
-pub(crate) fn raise_timer_signal(signal: i32) -> i32 {
-    match host_signal(signal) {
-        Some(host) => unsafe { libc::raise(host) },
-        None => refused(libc::EINVAL),
+/// Calls the handler of a crash signal the game sends to its own thread; false when it has none.
+/// It gets no registers: nothing went wrong, and the thread goes on after it.
+pub(super) fn call_remembered_handler(signal: i32) -> bool {
+    if !(1..SIGNAL_COUNT).contains(&signal) || bit(signal) & HOST_OWNED == 0 {
+        return false;
     }
+    let action = action_of(signal);
+    if action.handler == SIG_DFL || action.handler == SIG_IGN {
+        return false;
+    }
+    if action.flags & APPLE_SA_RESETHAND != 0 {
+        HANDLERS[signal as usize].store(SIG_DFL, Ordering::SeqCst);
+    }
+    if action.flags & APPLE_SA_SIGINFO != 0 {
+        let mut registers: libc::ucontext_t = unsafe { std::mem::zeroed() };
+        let information = [signal as u64, sent_by_user(), 0, 0];
+        unsafe { call_with_context(action.handler, information, &mut registers) };
+    } else {
+        let handler: extern "C" fn(i32) = unsafe { std::mem::transmute(action.handler) };
+        handler(signal);
+    }
+    true
+}
+
+/// The `si_code` and `si_pid` of a signal the game sends itself.
+fn sent_by_user() -> u64 {
+    const SI_USER: u64 = 0x10001;
+    SI_USER | (unsafe { libc::getpid() } as u64) << 32
+}
+
+/// Whether the calling thread holds this signal back.
+pub(super) fn is_blocked(signal: i32) -> bool {
+    current_mask() & bit(signal) != 0
+}
+
+/// The signals this thread only believes it blocked, which a thread it starts takes over.
+pub(super) fn remembered_mask() -> u32 {
+    REMEMBERED.get()
+}
+
+/// Gives a new thread the mask of [`remembered_mask`].
+pub(super) fn remember_mask(mask: u32) {
+    REMEMBERED.set(mask);
 }
 
 /// `sigprocmask` on Darwin's 32-bit sets, for the calling thread.
@@ -219,14 +258,18 @@ extern "C" fn thread_signal_mask(how: i32, set: *const u32, old: *mut u32) -> i3
     result
 }
 
-fn update_mask(how: i32, set: *const u32, old: *mut u32) -> Result<(), i32> {
+/// The calling thread's mask as a Darwin set.
+fn current_mask() -> u32 {
     let mut host: libc::sigset_t = unsafe { std::mem::zeroed() };
     unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut host) };
-    let remembered = REMEMBERED.get();
-    let current = (1..SIGNAL_COUNT)
+    (1..SIGNAL_COUNT)
         .filter(|&signal| bit(signal) & HOST_OWNED == 0)
         .filter(|&signal| host_signal(signal).is_some_and(|number| unsafe { libc::sigismember(&host, number) } == 1))
-        .fold(remembered, |mask, signal| mask | bit(signal));
+        .fold(REMEMBERED.get(), |mask, signal| mask | bit(signal))
+}
+
+fn update_mask(how: i32, set: *const u32, old: *mut u32) -> Result<(), i32> {
+    let current = current_mask();
     if let Some(&given) = unsafe { set.as_ref() } {
         let given = given & !(bit(SIGKILL) | bit(SIGSTOP));
         let next = match how {
@@ -247,34 +290,6 @@ fn update_mask(how: i32, set: *const u32, old: *mut u32) -> Result<(), i32> {
         unsafe { *old = current };
     }
     Ok(())
-}
-
-/// An app may signal only itself; other processes are outside its sandbox.
-pub(super) extern "C" fn kill(process: i32, signal: i32) -> i32 {
-    if !(0..SIGNAL_COUNT).contains(&signal) {
-        return refused(libc::EINVAL);
-    }
-    let own = unsafe { libc::getpid() };
-    if process != own && process != 0 && process != -unsafe { libc::getpgrp() } {
-        // Signal 0 only asks whether the process is there.
-        let there = unsafe { libc::kill(process, 0) == 0 || *host_errno() == libc::EPERM };
-        return refused(if there { libc::EPERM } else { libc::ESRCH });
-    }
-    // A dispatch signal source listening for it hears it, whatever its handler does.
-    let heard = signal != 0 && crate::apple_system::sources::signal_raised(signal);
-    match signal {
-        // Signals that do nothing unless handled.
-        0 | SIGURG | SIGCONT | SIGCHLD | SIGIO | SIGWINCH | SIGINFO => 0,
-        _ if is_timer_signal(signal) => match host_signal(signal) {
-            Some(host) => unsafe { libc::kill(own, host) },
-            None => refused(libc::EINVAL),
-        },
-        _ if heard => 0,
-        _ => {
-            crate::log!("STOP: the game sent itself signal {signal}");
-            report::finish(1);
-        }
-    }
 }
 
 extern "C" fn set_timer(which: i32, new: *const AppleTimer, old: *mut AppleTimer) -> i32 {
@@ -346,7 +361,7 @@ fn action_of(signal: i32) -> AppleAction {
     }
 }
 
-/// The handler a timer signal has now.
+/// The handler a signal has now.
 pub(crate) fn handler_of(signal: i32) -> usize {
     action_of(signal).handler
 }
@@ -365,14 +380,27 @@ fn install(signal: i32, new: AppleAction) -> bool {
         refused(libc::EINVAL);
         return false;
     };
+    // What the system (or Android's Java runtime) had set, for when the game wants none of its own.
+    static BEFORE: [OnceLock<libc::sigaction>; SIGNAL_COUNT as usize] =
+        [const { OnceLock::new() }; SIGNAL_COUNT as usize];
+    let before = BEFORE[signal as usize].get_or_init(|| unsafe {
+        let mut before: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(host, std::ptr::null(), &mut before);
+        before
+    });
     remember(signal, new);
+    if new.handler == SIG_DFL {
+        return unsafe { libc::sigaction(host, before, std::ptr::null_mut()) == 0 };
+    }
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = match new.handler {
-        SIG_DFL => libc::SIG_DFL,
         SIG_IGN => libc::SIG_IGN,
         _ => deliver as *const () as usize,
     };
     action.sa_flags = libc::SA_SIGINFO;
+    if new.flags & APPLE_SA_ONSTACK != 0 {
+        action.sa_flags |= libc::SA_ONSTACK;
+    }
     if new.flags & APPLE_SA_RESTART != 0 {
         action.sa_flags |= libc::SA_RESTART;
     }
@@ -394,7 +422,7 @@ extern "C" fn deliver(host: i32, _info: *mut libc::siginfo_t, context: *mut libc
                 unsafe { libc::signal(host, libc::SIG_DFL) };
             }
             if action.flags & APPLE_SA_SIGINFO != 0 {
-                let information = [signal as u64, 0, 0, 0];
+                let information = [signal as u64, sent_by_user(), 0, 0];
                 unsafe { call_with_context(action.handler, information, context as *mut libc::ucontext_t) };
             } else {
                 let handler: extern "C" fn(i32) = unsafe { std::mem::transmute(action.handler) };
@@ -501,13 +529,20 @@ pub(crate) fn host_set(apple: u32) -> libc::sigset_t {
     set
 }
 
-/// The system's number for a Darwin signal (`SIGEMT` and `SIGINFO` have none).
+/// How far past `SIGRTMIN` the signals are that carry Darwin's `SIGQUIT`, `SIGEMT`, `SIGINFO` and `SIGUSR1`:
+/// Android's Java runtime needs two of the system's own, and the other two do not exist here.
+const SPARE_SIGNALS: [(i32, i32); 4] = [(3, 11), (7, 12), (SIGINFO, 13), (30, 10)];
+
+/// The system's number for a Darwin signal.
 pub(super) fn host_signal(apple: i32) -> Option<i32> {
+    if let Some((_, offset)) = SPARE_SIGNALS.iter().find(|&&(signal, _)| signal == apple) {
+        return Some(libc::SIGRTMIN() + offset);
+    }
     const HOST: [i32; SIGNAL_COUNT as usize] = [
         0,
         libc::SIGHUP,
         libc::SIGINT,
-        libc::SIGQUIT,
+        0,
         libc::SIGILL,
         libc::SIGTRAP,
         libc::SIGABRT,
@@ -534,7 +569,7 @@ pub(super) fn host_signal(apple: i32) -> Option<i32> {
         libc::SIGPROF,
         libc::SIGWINCH,
         0,
-        libc::SIGUSR1,
+        0,
         libc::SIGUSR2,
     ];
     let host = *HOST.get(usize::try_from(apple).ok()?)?;

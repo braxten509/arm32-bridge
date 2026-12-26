@@ -50,9 +50,13 @@ pub(super) fn register(registry: &mut Registry) {
     }
     registry.data("NSURLSessionTaskPriorityDefault", leak(DEFAULT_TASK_PRIORITY));
     registry.data("NSURLSessionTransferSizeUnknown", leak(TRANSFER_SIZE_UNKNOWN));
-    // Literal `@[]` and `@{}` load these: each is a variable holding the one empty object.
-    registry.data("__NSArray0__", leak(collections::array_from(&[])));
-    registry.data("__NSDictionary0__", leak(collections::dictionary_from(&[])));
+    // Literal `@[]` and `@{}` load these variables holding the one empty object. In a newer
+    // game's ready-made lists, the second names stand for the objects themselves.
+    let (list, map) = (collections::array_from(&[]), collections::dictionary_from(&[]));
+    registry.data("__NSArray0__", leak(list));
+    registry.data("__NSDictionary0__", leak(map));
+    registry.data("__NSArray0__struct", list);
+    registry.data("__NSDictionary0__struct", map);
 
     registry.function("NSPageSize", page_size as usize);
     registry.function("NSRoundDownToMultipleOfPageSize", round_down_to_page as usize);

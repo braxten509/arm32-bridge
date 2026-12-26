@@ -6,7 +6,7 @@
 //! zero must not stop the program: compiled C gets an unchecked answer, not a trap.
 //!
 //! Main parts, in order: the lock for large atomics, `register`, 128-bit division and
-//! conversion, the stack check, `__powidf2`, and `__atomic_load`.
+//! conversion, the stack check, `__powidf2`, complex numbers, and `__atomic_load`.
 
 use crate::loader::symbols::Registry;
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
@@ -33,6 +33,10 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("__multi3", multiply as usize);
     registry.function("__muloti4", multiply_checked as usize);
     registry.function("__powidf2", power_of_double as usize);
+    registry.function("__mulsc3", multiply_complex_floats as usize);
+    registry.function("__muldc3", multiply_complex as usize);
+    registry.function("__divsc3", divide_complex_floats as usize);
+    registry.function("__divdc3", divide_complex as usize);
     registry.function("__atomic_load", atomic_load as usize);
 }
 
@@ -130,6 +134,80 @@ extern "C" fn power_of_double(mut base: f64, mut exponent: i32) -> f64 {
         1.0 / result
     } else {
         result
+    }
+}
+
+/// A complex number of C, which travels in two number registers.
+#[repr(C)]
+struct Complex<Number> {
+    real: Number,
+    imaginary: Number,
+}
+
+/// The compiler works these out itself, and calls only when both parts came out as "not a number".
+extern "C" fn multiply_complex(real: f64, imaginary: f64, by_real: f64, by_imaginary: f64) -> Complex<f64> {
+    let has_infinity = |first: f64, second: f64| first.is_infinite() || second.is_infinite();
+    let answer = Complex {
+        real: real * by_real - imaginary * by_imaginary,
+        imaginary: real * by_imaginary + imaginary * by_real,
+    };
+    if !answer.real.is_nan() || !answer.imaginary.is_nan() {
+        return answer;
+    }
+    let (first_infinite, second_infinite) = (has_infinity(real, imaginary), has_infinity(by_real, by_imaginary));
+    if !first_infinite && !second_infinite {
+        return answer;
+    }
+    // C's rule: an infinite factor gives an infinite answer in that direction.
+    let settle = |part: f64, infinite: bool| match (infinite, part.is_infinite(), part.is_nan()) {
+        (true, true, _) => 1f64.copysign(part),
+        (true, false, _) | (false, _, true) => 0f64.copysign(part),
+        _ => part,
+    };
+    let (real, imaginary) = (settle(real, first_infinite), settle(imaginary, first_infinite));
+    let by_real = settle(by_real, second_infinite);
+    let by_imaginary = settle(by_imaginary, second_infinite);
+    Complex {
+        real: f64::INFINITY * (real * by_real - imaginary * by_imaginary),
+        imaginary: f64::INFINITY * (real * by_imaginary + imaginary * by_real),
+    }
+}
+
+extern "C" fn multiply_complex_floats(real: f32, imaginary: f32, by_real: f32, by_imaginary: f32) -> Complex<f32> {
+    let answer = multiply_complex(real.into(), imaginary.into(), by_real.into(), by_imaginary.into());
+    Complex {
+        real: answer.real as f32,
+        imaginary: answer.imaginary as f32,
+    }
+}
+
+/// Divides with the divisor scaled near 1 first, so that its square neither overflows nor vanishes.
+extern "C" fn divide_complex(real: f64, imaginary: f64, by_real: f64, by_imaginary: f64) -> Complex<f64> {
+    let largest = by_real.abs().max(by_imaginary.abs());
+    let scale = if largest.is_normal() {
+        largest.log2().floor().exp2()
+    } else {
+        1.0
+    };
+    let (by_real, by_imaginary) = (by_real / scale, by_imaginary / scale);
+    let square = by_real * by_real + by_imaginary * by_imaginary;
+    if square == 0.0 && (!real.is_nan() || !imaginary.is_nan()) {
+        return Complex {
+            real: f64::INFINITY.copysign(by_real) * real,
+            imaginary: f64::INFINITY.copysign(by_real) * imaginary,
+        };
+    }
+    Complex {
+        real: (real * by_real + imaginary * by_imaginary) / square / scale,
+        imaginary: (imaginary * by_real - real * by_imaginary) / square / scale,
+    }
+}
+
+extern "C" fn divide_complex_floats(real: f32, imaginary: f32, by_real: f32, by_imaginary: f32) -> Complex<f32> {
+    let answer = divide_complex(real.into(), imaginary.into(), by_real.into(), by_imaginary.into());
+    Complex {
+        real: answer.real as f32,
+        imaginary: answer.imaginary as f32,
     }
 }
 

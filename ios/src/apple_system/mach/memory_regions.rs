@@ -286,7 +286,7 @@ extern "C" fn remap(
             crate::log!("vm_remap: the system refused to map {bytes} bytes at {to:#x}");
             // Room that was free before is given back; replaced memory stays taken.
             if anywhere || flags & VM_FLAGS_OVERWRITE == 0 {
-                crate::apple_system::io::ios_munmap(address, length);
+                crate::apple_system::memory_maps::ios_munmap(address, length);
             }
             return KERN_FAILURE;
         }

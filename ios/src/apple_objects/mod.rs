@@ -76,12 +76,18 @@ pub fn register(registry: &mut Registry) {
     registry.function("objc_msgSendSuper", runtime::ios_objc_msgSendSuper as usize);
     registry.function("objc_autoreleasePoolPush", autorelease_pool_push as usize);
     registry.function("objc_autoreleasePoolPop", autorelease_pool_pop as usize);
+    // Swift's own names for the same.
+    registry.function("_objc_autoreleasePoolPush", autorelease_pool_push as usize);
+    registry.function("_objc_autoreleasePoolPop", autorelease_pool_pop as usize);
     registry.function("objc_getProperty", get_property as usize);
     registry.function("objc_setProperty", set_property as usize);
     registry.function("objc_setProperty_atomic", set_property_plain as usize);
     registry.function("objc_setProperty_nonatomic", set_property_plain as usize);
     registry.function("objc_setProperty_atomic_copy", set_property_copy as usize);
     registry.function("objc_setProperty_nonatomic_copy", set_property_copy as usize);
+    registry.function("objc_copyCppObjectAtomic", copy_cxx_object as usize);
+    registry.function("objc_getCppObjectAtomic", copy_cxx_object as usize);
+    registry.function("objc_setCppObjectAtomic", copy_cxx_object as usize);
     registry.function("objc_copyStruct", copy_struct as usize);
     registry.function("objc_sync_enter", sync_enter as usize);
     registry.function("objc_sync_exit", sync_exit as usize);
@@ -184,6 +190,13 @@ fn struct_lock(address: usize) -> &'static Mutex<()> {
 
 /// objc_copyStruct: one of `destination` or `source` is the property; with
 /// `atomic` the copy cannot be seen half done.
+/// Copies a C++ object behind a property with the class's own copying, one thread at a time.
+extern "C" fn copy_cxx_object(destination: usize, source: usize, copy: extern "C" fn(usize, usize)) {
+    static COPYING: Mutex<()> = Mutex::new(());
+    let _held = COPYING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    copy(destination, source);
+}
+
 extern "C" fn copy_struct(destination: *mut u8, source: *const u8, size: usize, atomic: bool, _strong: bool) {
     if !atomic {
         unsafe { std::ptr::copy(source, destination, size) };

@@ -463,7 +463,8 @@ fn stack(uc: &Uc, thread: u32) -> (u32, u32) {
         let size = if data.id == 1 {
             runtime::MAIN_STACK_SIZE
         } else {
-            runtime::THREAD_STACK_SIZE
+            // The size the game asked for, or that of the stack it brought itself.
+            threads::guest_stack(thread).map_or(runtime::THREAD_STACK_SIZE, |(_, size)| size)
         };
         return (data.stack_top, size);
     }

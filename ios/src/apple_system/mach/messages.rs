@@ -76,6 +76,8 @@ pub(super) struct MachMessageHeader {
 pub(super) fn register(registry: &mut Registry) {
     registry.function("mach_msg", mach_message as usize);
     registry.function("mach_msg_overwrite", mach_message_overwrite as usize);
+    registry.function("mach_msg_server", serve as usize);
+    registry.function("mach_msg_server_once", serve_once as usize);
 }
 
 /// Builds `msgh_bits` from remote and local port dispositions.
@@ -95,6 +97,46 @@ pub(super) fn send_and_receive(request: &[u8], reply_port: u32, timeout: Duratio
         return Err(send_status);
     }
     receive_message_bytes(reply_port, Some(Instant::now() + timeout))
+}
+
+/// Lets a function of the game answer one message.
+extern "C" fn serve_once(answer: extern "C" fn(*mut u8, *mut u8) -> i32, largest: u32, port: u32, options: u32) -> i32 {
+    // Room for Apple's longest receipt after a message, which its senders may ask for.
+    const TRAILER_ROOM: usize = 68;
+    const NO_REPLY: i32 = -305;
+    const RESULT_OFFSET: usize = 32;
+    const COMPLEX: u32 = 1 << 31;
+    let words = (largest as usize + TRAILER_ROOM).max(RESULT_OFFSET + 4).div_ceil(8);
+    let (mut request, mut reply) = (vec![0u64; words], vec![0u64; words]);
+    let size = (words * 8) as u32;
+    let request_start = request.as_mut_ptr().cast::<u8>();
+    let reply_start = reply.as_mut_ptr().cast::<u8>();
+    let options = options & !(MACH_SEND_MESSAGE | MACH_RECEIVE_MESSAGE);
+    let status = mach_message(request_start, MACH_RECEIVE_MESSAGE | options, 0, size, port, 0, 0);
+    if status != MACH_MESSAGE_SUCCESS {
+        return status;
+    }
+    answer(request_start, reply_start);
+    // SAFETY: the reply holds at least a header and the result's word.
+    let (header, result) = unsafe {
+        let result = reply_start.add(RESULT_OFFSET).cast::<i32>().read();
+        (*reply_start.cast::<MachMessageHeader>(), result)
+    };
+    let silent = header.bits & COMPLEX == 0 && result == NO_REPLY;
+    if silent || header.remote_port == 0 {
+        return MACH_MESSAGE_SUCCESS;
+    }
+    mach_message(reply_start, MACH_SEND_MESSAGE, header.size, 0, 0, 0, 0)
+}
+
+/// The same for as long as messages can be taken in.
+extern "C" fn serve(answer: extern "C" fn(*mut u8, *mut u8) -> i32, largest: u32, port: u32, options: u32) -> i32 {
+    loop {
+        let status = serve_once(answer, largest, port, options);
+        if status != MACH_MESSAGE_SUCCESS {
+            return status;
+        }
+    }
 }
 
 extern "C" fn mach_message(
@@ -228,7 +270,7 @@ fn enqueue_message_bytes(bytes: &[u8]) -> i32 {
         }
     }
     let hub = port_hub();
-    let mut table = hub.table.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut table = hub.lock();
     let Some(record) = table.entries.get_mut(&destination) else {
         return MACH_SEND_INVALID_DEST;
     };
@@ -236,7 +278,7 @@ fn enqueue_message_bytes(bytes: &[u8]) -> i32 {
         return MACH_SEND_INVALID_DEST;
     }
     record.queue.push_back(copy);
-    hub.wake.notify_all();
+    hub.announce();
     MACH_MESSAGE_SUCCESS
 }
 
@@ -322,7 +364,7 @@ fn receive_message_bytes(receive_name: u32, deadline: Option<Instant>) -> Result
         return Err(MACH_RECEIVE_INVALID_NAME);
     }
     let hub = port_hub();
-    let mut table = hub.table.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut table = hub.lock();
     if !table
         .entries
         .get(&receive_name)
@@ -352,14 +394,10 @@ fn receive_message_bytes(receive_name: u32, deadline: Option<Instant>) -> Result
                 if remaining.is_zero() {
                     return Err(MACH_RECEIVE_TIMED_OUT);
                 }
-                table = hub
-                    .wake
-                    .wait_timeout(table, remaining)
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .0;
+                table = hub.wait(table, Some(remaining));
             }
             None => {
-                table = hub.wake.wait(table).unwrap_or_else(|poisoned| poisoned.into_inner());
+                table = hub.wait(table, None);
             }
         }
     }
@@ -393,7 +431,7 @@ fn take_message(receive: &Receive) -> Received {
     }
     let thread_id = unsafe { libc::gettid() as u32 };
     let hub = port_hub();
-    let mut table = hub.table.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut table = hub.lock();
     if !table
         .entries
         .get(&receive.port)
@@ -433,14 +471,10 @@ fn take_message(receive: &Receive) -> Received {
                 if remaining.is_zero() {
                     break Received::Failed(MACH_RECEIVE_TIMED_OUT);
                 }
-                table = hub
-                    .wake
-                    .wait_timeout(table, remaining)
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .0;
+                table = hub.wait(table, Some(remaining));
             }
             None => {
-                table = hub.wake.wait(table).unwrap_or_else(|poisoned| poisoned.into_inner());
+                table = hub.wait(table, None);
             }
         }
     };

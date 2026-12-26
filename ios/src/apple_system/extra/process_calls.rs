@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use gamebridge_offline::socket_http;
 
 use crate::apple_system::{
-    file_calls, host_errno, io, mach, net, priority, system_information, threads, user_accounts,
+    file_calls, host_errno, io, mach, memory_maps, net, priority, system_information, threads, user_accounts,
 };
 use crate::loader::report;
 use crate::loader::symbols::Registry;
@@ -185,7 +185,7 @@ unsafe extern "C" fn ios_syscall_impl(number: i32, arguments: *const u64) -> Sys
         DARWIN_SYS_GETPPID => libc::getppid() as isize,
         DARWIN_SYS_DUP => ios_dup(argument(0) as i32) as isize,
         DARWIN_SYS_IOCTL => net::ios_ioctl_handler(argument(0) as i32, argument(1), arguments.add(2)) as isize,
-        DARWIN_SYS_MUNMAP => io::ios_munmap(argument(0) as usize, argument(1) as usize) as isize,
+        DARWIN_SYS_MUNMAP => memory_maps::ios_munmap(argument(0) as usize, argument(1) as usize) as isize,
         DARWIN_SYS_MPROTECT => libc::mprotect(
             argument(0) as *mut libc::c_void,
             argument(1) as usize,
@@ -211,7 +211,7 @@ unsafe extern "C" fn ios_syscall_impl(number: i32, arguments: *const u64) -> Sys
                 argument(3) as libc::off_t,
             )
         }),
-        DARWIN_SYS_MMAP => io::ios_mmap(
+        DARWIN_SYS_MMAP => memory_maps::ios_mmap(
             argument(0) as usize,
             argument(1) as usize,
             argument(2) as i32,

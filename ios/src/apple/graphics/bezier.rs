@@ -264,8 +264,8 @@ define_property!(
     DEFAULT_LINE_WIDTH
 );
 define_property!(bezier_even_odd, bezier_set_even_odd, "usesEvenOdd", bool, false);
-define_property!(bezier_cap, bezier_set_cap, "lineCap", isize, 0);
-define_property!(bezier_join, bezier_set_join, "lineJoin", isize, 0);
+define_property!(bezier_cap, bezier_set_cap, "lineCap", i32, 0);
+define_property!(bezier_join, bezier_set_join, "lineJoin", i32, 0);
 define_property!(bezier_miter, bezier_set_miter, "miterLimit", f64, DEFAULT_MITER_LIMIT);
 define_property!(bezier_flatness, bezier_set_flatness, "flatness", f64, DEFAULT_FLATNESS);
 

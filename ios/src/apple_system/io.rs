@@ -8,6 +8,7 @@
 //! `stat` and directory readers, path and `mmap` wrappers, and `register`. What the device and the
 //! system say about themselves (`sysctl` and friends) is in `super::system_information`.
 
+use super::memory_maps::{ios_mmap, ios_mprotect, ios_munmap};
 use crate::loader::output;
 use crate::loader::symbols::{leak, Registry};
 use std::cell::Cell;
@@ -272,13 +273,11 @@ pub(crate) unsafe extern "C" fn ios_fcntl_impl(fd: i32, command: i32, va: *const
             }
         }
         libc::F_SETFL => libc::fcntl(fd, libc::F_SETFL, open_flags(arg as i32 & !3)),
-        // F_NOCACHE (48), F_RDAHEAD (45), F_FULLFSYNC (51): hints only.
-        45 | 48 | 51 => 0,
-        _ => {
+        _ => super::file_control::control(fd, command, arg as usize).unwrap_or_else(|| {
             crate::log!("fcntl command {command} not translated, refusing");
             *super::host_errno() = libc::EINVAL;
             -1
-        }
+        }),
     }
 }
 
@@ -424,46 +423,6 @@ extern "C" fn ios_mkstemp(template: *mut libc::c_char) -> i32 {
     unsafe { libc::mkstemp(template) }
 }
 
-// ----- mmap -----
-
-pub(crate) extern "C" fn ios_mmap(
-    address: usize,
-    length: usize,
-    protection: i32,
-    apple_flags: i32,
-    fd: i32,
-    offset: i64,
-) -> usize {
-    let mut flags = apple_flags & (libc::MAP_SHARED | libc::MAP_PRIVATE | libc::MAP_FIXED);
-    if apple_flags & 0x1000 != 0 {
-        flags |= libc::MAP_ANONYMOUS;
-    }
-    let protection = protection & (libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC);
-    // Plain memory goes in the near stretch, with the game's malloc blocks.
-    if flags & (libc::MAP_ANONYMOUS | libc::MAP_FIXED) == libc::MAP_ANONYMOUS && flags & libc::MAP_SHARED == 0 {
-        if let Some(address) = super::near::map(length, protection, 0) {
-            return address;
-        }
-    }
-    unsafe {
-        libc::mmap(
-            address as *mut _,
-            length,
-            protection,
-            flags,
-            if flags & libc::MAP_ANONYMOUS != 0 { -1 } else { fd },
-            offset,
-        ) as usize
-    }
-}
-
-pub(crate) extern "C" fn ios_munmap(address: usize, length: usize) -> i32 {
-    if super::near::unmap(address, length) {
-        return 0;
-    }
-    unsafe { libc::munmap(address as *mut _, length) }
-}
-
 pub(crate) extern "C" fn ios_close(descriptor: i32) -> i32 {
     gamebridge_offline::socket_http::close_offline_socket(descriptor);
     unsafe { libc::close(descriptor) }
@@ -520,7 +479,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("mkstemp", ios_mkstemp as usize);
     registry.function("mmap", ios_mmap as usize);
     registry.function("munmap", ios_munmap as usize);
-    registry.function("mprotect", libc::mprotect as usize);
+    registry.function("mprotect", ios_mprotect as usize);
     registry.function("close", ios_close as usize);
     registry.function("lseek", libc::lseek as usize);
     registry.function("fflush", libc::fflush as usize);

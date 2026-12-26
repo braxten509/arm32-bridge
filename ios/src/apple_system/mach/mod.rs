@@ -26,6 +26,7 @@ mod internal_threads;
 mod kernel;
 mod legacy_loader;
 mod loaded_images;
+mod loader_facts;
 mod memory_mapping;
 mod memory_regions;
 mod messages;

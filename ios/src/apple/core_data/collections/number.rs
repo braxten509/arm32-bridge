@@ -14,8 +14,9 @@
 
 use std::cmp::Ordering;
 use std::ffi::c_char;
+use std::sync::OnceLock;
 
-use super::{classes, return_self_copy, PAYLOAD_OFFSET, SECOND_WORD_OFFSET};
+use super::{classes, isa, literals, return_self_copy, PAYLOAD_OFFSET, SECOND_WORD_OFFSET};
 use crate::apple::core_data::numbers::decimal::NsDecimal;
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, methods};
@@ -26,6 +27,9 @@ const KIND_FLOAT: usize = 1;
 const KIND_BOOL: usize = 2;
 /// An `NSDecimalNumber` holding an exact `NSDecimal` (3 and 4 are `NSValue`'s kinds).
 const KIND_DECIMAL: usize = 5;
+/// The kind words of a `float` and a `double`.
+pub(super) const FLOAT_WORD: usize = KIND_FLOAT | (b'f' as usize) << TYPE_CODE_SHIFT;
+pub(super) const DOUBLE_WORD: usize = KIND_FLOAT | (b'd' as usize) << TYPE_CODE_SHIFT;
 const KIND_MASK: usize = 0xFF;
 const TYPE_CODE_SHIFT: usize = 8;
 const CF_NUMBER_HASH_FACTOR: i32 = 0x9E37_79B1u32 as i32;
@@ -51,9 +55,12 @@ pub fn number_int(value: i64) -> Id {
     number(KIND_INT, value as u64)
 }
 
-/// Allocates a boolean `NSNumber` (also used for `kCFBooleanTrue` and `kCFBooleanFalse`).
+/// The one boolean `NSNumber` for yes, or the one for no: `kCFBooleanTrue` and `kCFBooleanFalse`.
+///
+/// Games compare a number with these two by address to tell a boolean from a 1 or a 0.
 pub fn number_bool(value: bool) -> Id {
-    number(KIND_BOOL, value as u64)
+    static BOTH: OnceLock<[Id; 2]> = OnceLock::new();
+    BOTH.get_or_init(|| [number(KIND_BOOL, 0), number(KIND_BOOL, 1)])[usize::from(value)]
 }
 
 /// Allocates a double-precision floating-point `NSNumber`.
@@ -221,6 +228,11 @@ pub(super) fn register_methods(number_class: Class) {
     );
 }
 
+/// The kind word of a whole number of the C type `code`.
+pub(super) fn whole_word(code: u8) -> usize {
+    KIND_INT | (code as usize) << TYPE_CODE_SHIFT
+}
+
 /// Allocates a number of `kind` remembering its original C Objective-C type byte `code`.
 fn typed_number(kind: usize, code: u8, bits: u64) -> Id {
     number(kind | (code as usize) << TYPE_CODE_SHIFT, bits)
@@ -236,7 +248,19 @@ fn unsigned_code(value: u64) -> u8 {
 }
 
 fn raw_kind(object: Id) -> usize {
-    unsafe { *((object + PAYLOAD_OFFSET) as *const usize) & KIND_MASK }
+    words(object).0 & KIND_MASK
+}
+
+/// A number's two words: its kind with its type code, and its value's bits.
+fn words(object: Id) -> (usize, u64) {
+    let own = || unsafe {
+        let words = (object + PAYLOAD_OFFSET) as *const usize;
+        (*words, *(words.add(1) as *const u64))
+    };
+    if isa(object) == classes().number {
+        return own();
+    }
+    literals::number_words(object).unwrap_or_else(own)
 }
 
 /// The kind and bits a number reads as; a decimal reads as an integer when it is one exactly.
@@ -249,12 +273,12 @@ fn number_parts(object: Id) -> (usize, u64) {
             None => (KIND_FLOAT, value.to_f64().to_bits()),
         };
     }
-    (kind, unsafe { *((object + SECOND_WORD_OFFSET) as *const u64) })
+    (kind, words(object).1)
 }
 
 /// Returns the original C type encoding character reported by `-objCType`.
 fn number_code(object: Id) -> u8 {
-    match unsafe { *((object + PAYLOAD_OFFSET) as *const usize) } >> TYPE_CODE_SHIFT & KIND_MASK {
+    match words(object).0 >> TYPE_CODE_SHIFT & KIND_MASK {
         0 => match number_parts(object).0 {
             KIND_FLOAT => b'd',
             KIND_BOOL => b'c',

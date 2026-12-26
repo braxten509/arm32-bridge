@@ -40,6 +40,7 @@ F objc_exception_rethrow
 F objc_exception_throw
 F __objc_personality_v0
 F objc_terminate
+F _Unwind_Backtrace
 F _Unwind_DeleteException
 F _Unwind_GetCFA
 F _Unwind_GetDataRelBase

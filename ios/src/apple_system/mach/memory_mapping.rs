@@ -1,7 +1,7 @@
 //! Extended Mach virtual memory calls: `mach_vm_*`, `vm_write`, `vm_copy`, `vm_map`, and memory entries.
 //!
 //! Used by `super::register` and `super::kernel` (`vm_read_overwrite`). Uses `super::{kernel,
-//! memory_regions, ports}`, `crate::apple_system::{io, near}`, `crate::loader::{load, symbols}`,
+//! memory_regions, ports}`, `crate::apple_system::{memory_maps, near}`, `crate::loader::{load, symbols}`,
 //! and Linux `memfd_create` / `mmap` / `process_vm_readv` / `process_vm_writev`.
 //!
 //! `mach_make_memory_entry_64` creates a shared backing descriptor (via `memfd_create` or an
@@ -14,7 +14,7 @@
 use super::kernel::{vm_allocate, vm_deallocate, vm_protect, APPLE_PAGE_SIZE, KERN_SUCCESS};
 use super::memory_regions::{host_page_size, pieces_of, reserve_at};
 use super::ports::{self, MemoryEntry, MACH_PORT_NULL};
-use crate::apple_system::{io, near};
+use crate::apple_system::{memory_maps, near};
 use crate::loader::symbols::Registry;
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -306,7 +306,7 @@ extern "C" fn vm_map(
     if let Some(memory) = &entry {
         if copy == 0 && protection & !memory.maximum_protection != 0 {
             if anywhere || !overwrite {
-                io::ios_munmap(address, length);
+                memory_maps::ios_munmap(address, length);
             }
             return KERN_PROTECTION_FAILURE;
         }
@@ -338,7 +338,7 @@ extern "C" fn vm_map(
     };
     if mapped == libc::MAP_FAILED {
         if anywhere || !overwrite {
-            io::ios_munmap(address, length);
+            memory_maps::ios_munmap(address, length);
         }
         return KERN_FAILURE;
     }

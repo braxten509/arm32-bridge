@@ -52,6 +52,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("host_statistics64", host_statistics64 as usize);
     registry.function("host_get_clock_service", host_get_clock_service as usize);
     registry.function("clock_get_time", clock_get_time as usize);
+    registry.function("clock_sleep", clock_sleep as usize);
     registry.function("clock_gettime_nsec_np", clock_nanoseconds as usize);
 }
 
@@ -151,6 +152,27 @@ extern "C" fn clock_get_time(service: u32, out: *mut MachTimespec) -> i32 {
             nanoseconds: (nanoseconds % NANOSECONDS_PER_SECOND) as i32,
         })
     };
+    KERN_SUCCESS
+}
+
+/// `clock_sleep`: until a time of that clock, or for a time (`relative`); then tells the time.
+extern "C" fn clock_sleep(service: u32, relative: i32, time: MachTimespec, woke_at: *mut MachTimespec) -> i32 {
+    let mut now = MachTimespec {
+        seconds: 0,
+        nanoseconds: 0,
+    };
+    let status = clock_get_time(service, &mut now);
+    if status != KERN_SUCCESS {
+        return status;
+    }
+    let nanoseconds = |time: MachTimespec| {
+        u64::from(time.seconds) * NANOSECONDS_PER_SECOND + u64::try_from(time.nanoseconds).unwrap_or(0)
+    };
+    let wait = nanoseconds(time).saturating_sub(if relative != 0 { 0 } else { nanoseconds(now) });
+    std::thread::sleep(std::time::Duration::from_nanos(wait));
+    if !woke_at.is_null() {
+        clock_get_time(service, woke_at);
+    }
     KERN_SUCCESS
 }
 

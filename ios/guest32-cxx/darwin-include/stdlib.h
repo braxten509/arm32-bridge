@@ -33,6 +33,7 @@ div_t div(int, int);
 ldiv_t ldiv(long, long);
 lldiv_t lldiv(long long, long long);
 int atoi(const char *);
+char *realpath(const char *__restrict, char *__restrict);
 long atol(const char *);
 long long atoll(const char *);
 double atof(const char *);

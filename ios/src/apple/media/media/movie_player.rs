@@ -147,7 +147,7 @@ extern "C" fn movie_set_control_mode(this: Id, _: Sel, mode: isize) {
     property_set(this, "movieControlMode", mode as u64);
 }
 
-extern "C" fn movie_set_use_app_session(this: Id, _: Sel, enabled: isize) {
+extern "C" fn movie_set_use_app_session(this: Id, _: Sel, enabled: u8) {
     property_set(this, "useApplicationAudioSession", u64::from(enabled != 0));
 }
 

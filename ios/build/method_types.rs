@@ -6,6 +6,7 @@
 //!
 //! Each generated entry is `(class name or "", is class method, selector, types)`. Shared helper functions
 //! serving multiple selectors are left untyped because their Rust parameter types are intentionally loose.
+//! `build/known_types.txt` names the types of those, and of the few our Rust types would give wrongly.
 //!
 //! Main parts, in order: source-folder and word-hint constants, `generate` (scans sources and writes the
 //! generated table), and private helpers that convert Rust types into Objective-C type encodings.
@@ -15,6 +16,10 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::source_scan::{self, Registration, Signature};
+
+/// The types an iPhone answers for our methods where our Rust types do not say them. A line is
+/// `-` or `+`, the selector, the types, and the classes.
+const KNOWN_TYPES: &str = "build/known_types.txt";
 
 const SOURCE_FOLDERS: &[&str] = &["src/apple", "src/apple_objects"];
 
@@ -69,7 +74,12 @@ pub fn generate() {
     println!("cargo:rerun-if-changed=build/source_scan.rs");
     println!("cargo:rerun-if-changed=build/source_scope.rs");
     println!("cargo:rerun-if-changed=build/class_parameters.rs");
-    let mut entries: Vec<(String, bool, String, String)> = Vec::new();
+    println!("cargo:rerun-if-changed={KNOWN_TYPES}");
+    let mut entries = known_types();
+    let known: HashSet<(String, bool, String)> = entries
+        .iter()
+        .map(|(class_name, is_class_method, selector, _)| (class_name.clone(), *is_class_method, selector.clone()))
+        .collect();
     let mut files = Vec::new();
     for folder in SOURCE_FOLDERS {
         collect_rust_files(Path::new(folder), &mut files);
@@ -128,6 +138,10 @@ pub fn generate() {
     }
     for (file, ((file_name, _), registered)) in sources.iter().zip(found).enumerate() {
         for registration in registered {
+            let class_name = registration.class_name.clone().unwrap_or_default();
+            if known.contains(&(class_name, registration.is_class_method, registration.selector.clone())) {
+                continue;
+            }
             let place = owner_of(file, &registration.function);
             let dedicated = selectors_of.get(&place).is_some_and(|selectors| selectors.len() == 1);
             let signature = place.0.and_then(|owner| per_file[owner].get(&place.1).cloned());
@@ -163,6 +177,26 @@ pub fn generate() {
     output.push_str("];\n");
     let target = Path::new(&std::env::var("OUT_DIR").unwrap()).join("method_types.rs");
     std::fs::write(target, output).unwrap();
+}
+
+/// The entries of [`KNOWN_TYPES`].
+fn known_types() -> Vec<(String, bool, String, String)> {
+    let text = std::fs::read_to_string(KNOWN_TYPES).unwrap();
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split(' ');
+        let mut word = || words.next().unwrap_or_else(|| panic!("{KNOWN_TYPES}: {line}"));
+        let (sign, selector, types) = (word(), word(), word());
+        entries.extend(words.map(|class_name| {
+            (
+                class_name.to_string(),
+                sign == "+",
+                selector.to_string(),
+                types.to_string(),
+            )
+        }));
+    }
+    entries
 }
 
 /// Whether a `use` line of `text` brings in `name`, or everything there is.

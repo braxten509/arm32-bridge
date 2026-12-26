@@ -10,8 +10,15 @@
 #define O_CREAT 0x0200
 #define O_TRUNC 0x0400
 #define O_EXCL 0x0800
+#define O_NOFOLLOW 0x0100
+#define O_DIRECTORY 0x100000
+#define O_CLOEXEC 0x1000000
+#define AT_FDCWD (-2)
+#define AT_SYMLINK_NOFOLLOW 0x0020
+#define AT_REMOVEDIR 0x0080
 
 __BEGIN_DECLS
 int open(const char *, int, ...);
+int openat(int, const char *, int, ...);
 __END_DECLS
 #endif

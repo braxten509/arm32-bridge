@@ -350,6 +350,59 @@ index df50b1a..bdffc6a 100644
    }
  }
  
+diff --git a/stdlib/public/Darwin/Network/NWPath.swift b/stdlib/public/Darwin/Network/NWPath.swift
+index 000552a..e76df30 100644
+--- a/stdlib/public/Darwin/Network/NWPath.swift
++++ b/stdlib/public/Darwin/Network/NWPath.swift
+@@ -142,6 +142,19 @@ public struct NWPath : Equatable, CustomDebugStringConvertible {
+ 	/// Cellular interfaces are considered expensive. WiFi hotspots from an iOS device are considered expensive. Other
+ 	/// interfaces may appear as expensive in the future.
+ 	public let isExpensive : Bool
++	/// Whether the person asked for little data to be used (iOS 13).
++	public let isConstrained : Bool
++
++	/// Why there is no usable route (iOS 14.2).
++	public enum UnsatisfiedReason {
++		case notAvailable
++		case cellularDenied
++		case wifiDenied
++		case localNetworkDenied
++		case vpnInactive
++	}
++
++	public let unsatisfiedReason: NWPath.UnsatisfiedReason
+ 	public let supportsIPv4 : Bool
+ 	public let supportsIPv6 : Bool
+ 	public let supportsDNS : Bool
+@@ -181,6 +194,19 @@ public struct NWPath : Equatable, CustomDebugStringConvertible {
+ 				self.status = .unsatisfied
+ 			}
+ 			self.isExpensive = nw_path_is_expensive(path)
++			self.isConstrained = nw_path_is_constrained(path)
++			switch (nw_path_get_unsatisfied_reason(path)) {
++			case Network.nw_path_unsatisfied_reason_cellular_denied:
++				self.unsatisfiedReason = .cellularDenied
++			case Network.nw_path_unsatisfied_reason_wifi_denied:
++				self.unsatisfiedReason = .wifiDenied
++			case Network.nw_path_unsatisfied_reason_local_network_denied:
++				self.unsatisfiedReason = .localNetworkDenied
++			case Network.nw_path_unsatisfied_reason_vpn_inactive:
++				self.unsatisfiedReason = .vpnInactive
++			default:
++				self.unsatisfiedReason = .notAvailable
++			}
+ 			self.supportsDNS = nw_path_has_dns(path)
+ 			self.supportsIPv4 = nw_path_has_ipv4(path)
+ 			self.supportsIPv6 = nw_path_has_ipv6(path)
+@@ -199,6 +225,8 @@ public struct NWPath : Equatable, CustomDebugStringConvertible {
+ 		} else {
+ 			self.status = .unsatisfied
+ 			self.isExpensive = false
++			self.isConstrained = false
++			self.unsatisfiedReason = .notAvailable
+ 			self.supportsDNS = false
+ 			self.supportsIPv4 = false
+ 			self.supportsIPv6 = false
 diff --git a/stdlib/public/Platform/Platform.swift b/stdlib/public/Platform/Platform.swift
 index f5e54c7..9921b80 100644
 --- a/stdlib/public/Platform/Platform.swift

@@ -8,7 +8,7 @@ the same libraries from the pinned public sources.
 |---|---|
 | `libswiftCore`, `libswiftSwiftOnoneSupport`, `libswift_Concurrency` (`async`, actors) | Swift 6.4.4 |
 | `libswift_StringProcessing`, `libswift_RegexParser`, `libswiftRegexBuilder`, `libswiftSynchronization`, `libswiftObservation` | Swift 6.4.4 |
-| the 27 layers over Apple's frameworks, such as `libswiftFoundation` and `libswiftUIKit` | Swift 5.2.5, the last release that has them |
+| the 28 layers over Apple's frameworks, such as `libswiftFoundation` and `libswiftUIKit` | Swift 5.2.5, the last release that has them |
 
 | File | What |
 |---|---|

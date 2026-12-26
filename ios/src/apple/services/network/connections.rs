@@ -9,7 +9,7 @@
 //! `crate::apple_objects::runtime`, `crate::apple_system::mach`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: connection state constants, shared `ConnectionInner` and queue types,
-//! `register`, inbound-connection builders for listeners, and all 18 `nw_connection_*` C entry
+//! `register`, inbound-connection builders for listeners, and the `nw_connection_*` C entry
 //! points.
 
 use std::collections::{HashMap, VecDeque};
@@ -124,11 +124,12 @@ fn connections() -> &'static Mutex<HashMap<Id, Arc<ConnectionInner>>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Registers all 18 `nw_connection_*` C entry points.
+/// Registers the `nw_connection_*` C entry points.
 pub(super) fn register(registry: &mut Registry) {
     CONNECTION_CLASS.set(define_network_class("OS_nw_connection")).ok();
 
     registry.function("nw_connection_create", connection_create as usize);
+    registry.function("nw_connection_get_maximum_datagram_size", largest_datagram as usize);
     registry.function("nw_connection_copy_endpoint", connection_copy_endpoint as usize);
     registry.function("nw_connection_copy_current_path", connection_copy_current_path as usize);
     registry.function(
@@ -514,6 +515,13 @@ extern "C" fn connection_restart(connection: Id) {
         }
         inner.wake();
     }
+}
+
+/// What fits a usual 1500-byte network packet after the IPv6 and UDP headers.
+extern "C" fn largest_datagram(_connection: Id) -> u32 {
+    const PACKET: u32 = 1500;
+    const HEADERS: u32 = 40 + 8;
+    PACKET - HEADERS
 }
 
 extern "C" fn connection_cancel(connection: Id) {

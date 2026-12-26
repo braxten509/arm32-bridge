@@ -10,5 +10,6 @@ struct timezone;
 
 __BEGIN_DECLS
 int gettimeofday(struct timeval *__restrict, void *__restrict);
+int utimes(const char *, const struct timeval *);
 __END_DECLS
 #endif

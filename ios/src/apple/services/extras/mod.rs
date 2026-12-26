@@ -82,8 +82,15 @@ pub fn register(registry: &mut Registry) {
     registry.function("NSStringFromProtocol", string_from_protocol as usize);
     registry.function("NSStringFromRange", string_from_range as usize);
     registry.function("NSRangeFromString", range_from_string as usize);
-    registry.data("kCFBooleanTrue", leak(collections::number_bool(true)));
-    registry.data("kCFBooleanFalse", leak(collections::number_bool(false)));
+    for (name, object, value) in [
+        ("kCFBooleanTrue", "__kCFBooleanTrue", true),
+        ("kCFBooleanFalse", "__kCFBooleanFalse", false),
+    ] {
+        let boolean = collections::number_bool(value);
+        registry.data(name, leak(boolean));
+        // A literal `@YES` in a newer game points at the object itself.
+        registry.data(object, boolean);
+    }
     registry.data("kCFAllocatorDefault", leak(0usize));
 }
 

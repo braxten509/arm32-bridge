@@ -8,8 +8,10 @@
 //! stand-ins, and private Mach host and task query implementations.
 
 use super::host::host_nanoseconds;
+use super::loader_facts;
 use super::memory_mapping::safe_read_overwrite;
-use crate::apple_system::{io, near, phone_models};
+use super::memory_regions::{pieces_of, reserve_at};
+use crate::apple_system::{memory_maps, phone_models};
 use crate::loader::symbols::{leak, Registry};
 
 pub(super) const KERN_SUCCESS: i32 = 0;
@@ -24,6 +26,8 @@ const HOST_VM_INFO_FLAVOR: i32 = 2;
 const HOST_VM_INFO_MAX_WORDS: usize = 15;
 const TASK_BASIC_INFO_64_FLAVOR: i32 = 5;
 const TASK_BASIC_INFO_64_ALT_FLAVOR: i32 = 18;
+const TASK_LOADER_INFO_FLAVOR: i32 = 17;
+const TASK_LOADER_INFO_BYTES: usize = 20;
 const TASK_VM_INFO_FLAVOR: i32 = 22;
 /// The 64-bit words of `task_vm_info` up to `limit_bytes_remaining`, the last one filled in.
 const TASK_VM_INFO_WORDS: usize = 43;
@@ -33,7 +37,12 @@ const TASK_VM_INFO_IN_USE: [usize; 5] = [2, 3, 6, 7, 18];
 const TASK_VM_INFO_LEFT: usize = 42;
 const MACH_TASK_BASIC_INFO_FLAVOR: i32 = 20;
 const TASK_BASIC_INFO_MIN_BYTES: usize = 24;
+const KERN_INVALID_ARGUMENT: i32 = 4;
 const VM_FLAGS_ANYWHERE: i32 = 1;
+const VM_FLAGS_OVERWRITE: i32 = 0x4000;
+const READ_AND_WRITE: i32 = libc::PROT_READ | libc::PROT_WRITE;
+/// Darwin's `MAP_PRIVATE | MAP_ANON`.
+const APPLE_MAP_PRIVATE_ANONYMOUS: i32 = 0x1002;
 const VM_PROTECTION_MASK: i32 = 7;
 pub(super) const MACH_TASK_SELF_PORT: u32 = 0x103;
 const MACH_HOST_SELF_PORT: u32 = 0x203;
@@ -128,43 +137,39 @@ pub(crate) fn wall_time(nanoseconds: u64, delta: i64) -> u64 {
     total.wrapping_neg() as u64
 }
 
-/// Allocates 16 KiB-aligned anonymous memory, preferring the near address range when movable.
+/// Fresh memory in whole 16 KiB pages. At a fixed place it takes the room of other memory only with
+/// `VM_FLAGS_OVERWRITE`.
 pub(crate) extern "C" fn vm_allocate(_task: u32, address: *mut usize, size: usize, flags: i32) -> i32 {
-    unsafe {
-        let fixed = flags & VM_FLAGS_ANYWHERE == 0;
-        if !fixed {
-            if let Some(near_address) = near::map(size, libc::PROT_READ | libc::PROT_WRITE, APPLE_PAGE_SIZE) {
-                *address = near_address;
-                return KERN_SUCCESS;
-            }
-        }
-        let requested = if fixed { *address } else { 0 };
-        let extra = if fixed { 0 } else { APPLE_PAGE_SIZE };
-        let raw = libc::mmap(
-            requested as *mut _,
-            size + extra,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | if fixed { libc::MAP_FIXED } else { 0 },
-            -1,
-            0,
-        );
-        if raw == libc::MAP_FAILED {
+    let Some(asked) = (unsafe { address.as_mut() }) else {
+        return KERN_INVALID_ARGUMENT;
+    };
+    if size == 0 {
+        *asked = 0;
+        return KERN_SUCCESS;
+    }
+    if flags & VM_FLAGS_ANYWHERE != 0 {
+        let place = memory_maps::ios_mmap(0, size, READ_AND_WRITE, APPLE_MAP_PRIVATE_ANONYMOUS, -1, 0);
+        if place == libc::MAP_FAILED as usize {
             return KERN_NO_SPACE;
         }
-        let raw_address = raw as usize;
-        let alignment_mask = APPLE_PAGE_SIZE - 1;
-        let aligned = (raw_address + alignment_mask) & !alignment_mask;
-        if !fixed {
-            if aligned > raw_address {
-                libc::munmap(raw_address as *mut _, aligned - raw_address);
-            }
-            let tail = raw_address + size + extra - (aligned + size);
-            if tail > 0 {
-                libc::munmap((aligned + size) as *mut _, tail);
-            }
-        }
-        *address = aligned;
+        *asked = place;
+        return KERN_SUCCESS;
     }
+    let start = *asked & !(APPLE_PAGE_SIZE - 1);
+    let Some(end) = asked
+        .checked_add(size)
+        .and_then(|end| end.checked_next_multiple_of(APPLE_PAGE_SIZE))
+    else {
+        return KERN_NO_SPACE;
+    };
+    if !reserve_at(start, end - start, flags & VM_FLAGS_OVERWRITE != 0) {
+        return KERN_NO_SPACE;
+    }
+    let host_flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED;
+    if unsafe { libc::mmap(start as *mut _, end - start, READ_AND_WRITE, host_flags, -1, 0) } == libc::MAP_FAILED {
+        return KERN_NO_SPACE;
+    }
+    *asked = start;
     KERN_SUCCESS
 }
 
@@ -285,6 +290,14 @@ extern "C" fn task_info(_task: u32, flavor: i32, info: *mut u8, count: *mut u32)
                 std::ptr::copy_nonoverlapping(fields.as_ptr() as *const u8, info, given);
                 *count = (given / std::mem::size_of::<u32>()) as u32;
             }
+            // TASK_DYLD_INFO: an address and a size, then 1 for "64-bit".
+            TASK_LOADER_INFO_FLAVOR if bytes >= TASK_LOADER_INFO_BYTES => {
+                let (address, size) = loader_facts::address_and_size();
+                (info as *mut u64).write_unaligned(address as u64);
+                (info.add(8) as *mut u64).write_unaligned(size as u64);
+                (info.add(16) as *mut u32).write_unaligned(1);
+                *count = (TASK_LOADER_INFO_BYTES / size_of::<u32>()) as u32;
+            }
             _ => {
                 crate::log!("task_info flavor {flavor}: not known");
                 return KERN_FAILURE;
@@ -295,12 +308,38 @@ extern "C" fn task_info(_task: u32, flavor: i32, info: *mut u8, count: *mut u32)
 }
 
 pub(super) extern "C" fn vm_deallocate(_task: u32, address: usize, size: usize) -> i32 {
-    io::ios_munmap(address, size);
+    memory_maps::ios_munmap(address, size);
     KERN_SUCCESS
 }
 
-pub(super) extern "C" fn vm_protect(_task: u32, address: usize, size: usize, _set_max: i32, protection: i32) -> i32 {
-    if unsafe { libc::mprotect(address as *mut _, size, protection & VM_PROTECTION_MASK) } == 0 {
+/// Changes what every page the range touches may be used for. `maximum` sets the most they may ever
+/// be used for instead, which takes away only what is beyond it.
+pub(super) extern "C" fn vm_protect(_task: u32, address: usize, size: usize, maximum: i32, protection: i32) -> i32 {
+    let protection = protection & VM_PROTECTION_MASK;
+    if maximum != 0 && protection == VM_PROTECTION_MASK {
+        return KERN_SUCCESS;
+    }
+    // A smaller page of the system's that starts past an iPhone's page is protected by itself.
+    let page = memory_maps::host_page_bytes();
+    let start = address & !(page - 1);
+    let end = address.saturating_add(size);
+    let end = if start.is_multiple_of(APPLE_PAGE_SIZE) {
+        start + memory_maps::whole_pages(start, end - start)
+    } else {
+        end
+    };
+    let protect = |start: usize, end: usize, protection: i32| unsafe {
+        libc::mprotect(start as *mut _, end - start, protection) == 0
+    };
+    let done = if maximum == 0 {
+        protect(start, end, protection)
+    } else {
+        pieces_of(start, end)
+            .iter()
+            .filter(|piece| piece.protection & !protection != 0)
+            .all(|piece| protect(piece.start, piece.end, piece.protection & protection))
+    };
+    if done {
         KERN_SUCCESS
     } else {
         KERN_FAILURE

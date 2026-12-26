@@ -17,6 +17,7 @@ use arm32_bridge::handler;
 
 use super::system::{apple_status_flags, host_open_flags};
 use super::{data_address, function};
+use crate::apple_system::file_control;
 use crate::apple_system::net::{self, AddressEntry, Hints};
 
 const APPLE_SOL_SOCKET: i32 = 0xFFFF;
@@ -28,10 +29,6 @@ const FCNTL_GET_FD: i32 = 1;
 const FCNTL_SET_FD: i32 = 2;
 const FCNTL_GET_FLAGS: i32 = 3;
 const FCNTL_SET_FLAGS: i32 = 4;
-const FCNTL_READ_AHEAD: i32 = 45;
-const FCNTL_NO_CACHE: i32 = 48;
-const FCNTL_FULL_FSYNC: i32 = 51;
-const FCNTL_DUP_FD_CLOEXEC: i32 = 67;
 
 /// Apple 32-bit `struct addrinfo` size: flags, family, socktype, protocol, addrlen, canonname, addr, next.
 const ADDRINFO_SIZE: u32 = 32;
@@ -273,13 +270,13 @@ fn control() {
         handler!(|uc, args| {
             let (descriptor, command) = (args.i32(), args.i32());
             let argument = args.u32();
+            let wide = |argument: u32| match file_control::takes_address(command) {
+                true => host_pointer(argument) as usize,
+                false => argument as usize,
+            };
             match command {
                 FCNTL_GET_FD | FCNTL_SET_FD | FCNTL_DUP_FD => {
                     let result = unsafe { libc::fcntl(descriptor, command, argument as i32) };
-                    finish(uc, result as i64, host_errno())
-                }
-                FCNTL_DUP_FD_CLOEXEC => {
-                    let result = unsafe { libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, argument as i32) };
                     finish(uc, result as i64, host_errno())
                 }
                 FCNTL_GET_FLAGS => {
@@ -294,13 +291,14 @@ fn control() {
                     let result = unsafe { libc::fcntl(descriptor, libc::F_SETFL, host_open_flags(argument)) };
                     finish(uc, result as i64, host_errno())
                 }
-                // F_RDAHEAD, F_NOCACHE, F_FULLFSYNC: advisory I/O hints.
-                FCNTL_READ_AHEAD | FCNTL_NO_CACHE | FCNTL_FULL_FSYNC => Ret::U32(0),
-                _ => {
-                    crate::log!("32-bit fcntl command {command} not translated, refusing");
-                    mem().write_u32(uc.get_data().errno_slot, darwin_errno(libc::EINVAL) as u32);
-                    Ret::U32(u32::MAX)
-                }
+                _ => match unsafe { file_control::control(descriptor, command, wide(argument)) } {
+                    Some(result) => finish(uc, result as i64, host_errno()),
+                    None => {
+                        crate::log!("32-bit fcntl command {command} not translated, refusing");
+                        mem().write_u32(uc.get_data().errno_slot, darwin_errno(libc::EINVAL) as u32);
+                        Ret::U32(u32::MAX)
+                    }
+                },
             }
         })
         .unwrap(),
