@@ -525,22 +525,24 @@ pub fn replace(old: Id, new: Id) {
 
 /// Pushes a tracked host object or 32-bit game object into the innermost autorelease pool.
 pub fn autorelease(object: Id) -> Id {
-    if is_tracked(object) {
-        POOL.with(|pool| pool.borrow_mut().push(object));
-    } else {
-        root_autorelease(object);
+    match self_counted::autorelease(object) {
+        Ok(result) => result,
+        Err(custom_release) => pool_object(object, custom_release),
     }
-    object
 }
 
-/// `NSObject`'s own autorelease: a class that counts for itself gets its `-release` when the pool
-/// drains, a 32-bit game object too.
-pub fn root_autorelease(object: Id) {
-    if self_counted::counts_itself(object) {
+/// Default autorelease used by NSObject, including a subclass's call to super.
+pub fn root_autorelease(object: Id) -> Id {
+    pool_object(object, self_counted::counts_itself(object))
+}
+
+fn pool_object(object: Id, custom_release: bool) -> Id {
+    if custom_release || is_tracked(object) {
         POOL.with(|pool| pool.borrow_mut().push(object));
     } else {
         game_autorelease(object);
     }
+    object
 }
 
 /// Pushes one reference to a heap block into the innermost pool, released when it drains.

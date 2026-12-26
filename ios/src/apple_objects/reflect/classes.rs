@@ -98,8 +98,8 @@ pub(super) extern "C" fn is_meta_class(class: Class) -> bool {
 
 /// class_respondsToSelector: whether instances of the class (class methods
 /// for a metaclass) answer the selector, inherited ones included.
-extern "C" fn class_responds_to_selector(class: Class, selector: Sel) -> bool {
-    class != 0 && selector != 0 && lock().lookup(class, selector).is_some()
+extern "C-unwind" fn class_responds_to_selector(class: Class, selector: Sel) -> bool {
+    crate::apple_objects::forward::resolve_method(class, selector)
 }
 
 pub(super) extern "C" fn get_meta_class(raw_name: *const libc::c_char) -> Class {

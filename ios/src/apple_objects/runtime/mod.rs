@@ -134,6 +134,10 @@ pub struct Runtime {
     method_owner: HashMap<usize, (Class, Sel)>,
     /// The type strings of methods that categories added or replaced.
     category_types: HashMap<(Class, Sel), usize>,
+    /// Game-installed reference counting on runtime or framework classes.
+    counting_overrides: HashSet<(Class, Sel)>,
+    /// Bytes added to loaded classes' compiled ivar offsets.
+    pub(crate) ivar_slides: HashMap<Class, usize>,
 }
 
 /// Apple's method_t { SEL name; const char *types; IMP imp; }: the Method
@@ -195,7 +199,26 @@ impl Runtime {
         // A class that gains a method may now answer selectors whose resolver
         // said no: forget its refusals with its methods (Apple clears the
         // class's method cache, refusals included).
-        self.resolutions_refused.retain(|&(owner, _)| owner != class);
+        if ["resolveInstanceMethod:", "resolveClassMethod:"]
+            .iter()
+            .any(|name| self.selector(name) == Some(selector))
+        {
+            self.resolutions_refused.clear();
+        } else {
+            self.resolutions_refused.retain(|&(owner, _)| owner != class);
+        }
+    }
+
+    /// Installs an implementation supplied by a game or a loaded category.
+    pub fn add_game_method(&mut self, class: Class, selector: Sel, implementation: Imp) {
+        self.add_method(class, selector, implementation);
+        if ["retain", "release", "retainWeakReference", "autorelease"]
+            .iter()
+            .any(|name| self.selector(name) == Some(selector))
+        {
+            self.counting_overrides.insert((class, selector));
+            self.refresh_counting(class);
+        }
     }
 
     /// Whether `class`'s resolver already said no for `selector` and added nothing.
@@ -252,7 +275,7 @@ impl Runtime {
     pub fn set_method_imp(&mut self, method: usize, implementation: Imp) -> Imp {
         let old = unsafe { (*(method as *const MethodObject)).imp };
         match self.method_owner.get(&method).copied() {
-            Some((class, selector)) => self.add_method(class, selector, implementation),
+            Some((class, selector)) => self.add_game_method(class, selector, implementation),
             None => unsafe { (*(method as *mut MethodObject)).imp = implementation },
         }
         old
@@ -293,19 +316,24 @@ impl Runtime {
 
     /// Tells `counted` how a class counts references, once it and its parent are recorded.
     pub(super) fn note_counting(&mut self, class: Class) {
-        let [retain, release, retain_weakly] = ["retain", "release", "retainWeakReference"].map(|name| self.sel(name));
-        self_counted::note_selectors(retain, release, retain_weakly);
+        let [retain, release, retain_weakly, autorelease] =
+            ["retain", "release", "retainWeakReference", "autorelease"].map(|name| self.sel(name));
+        self_counted::note_selectors(retain, release, retain_weakly, autorelease);
         let Some(record) = self.classes.get(&class) else {
             return;
         };
-        let own = |selector: Sel| match record.from_game {
-            true => record.methods.get(&selector).copied().unwrap_or(0),
-            false => 0,
+        let own = |selector: Sel| {
+            if record.from_game || self.counting_overrides.contains(&(class, selector)) {
+                record.methods.get(&selector).copied().unwrap_or(0)
+            } else {
+                0
+            }
         };
         let methods = self_counted::OwnMethods {
             retain: own(retain),
             release: own(release),
             retain_weakly: own(retain_weakly),
+            autorelease: own(autorelease),
         };
         self_counted::note_class(class, record.superclass, methods);
         game_objects::note_class(class, record.superclass, record.from_game, record.meta);
@@ -336,7 +364,12 @@ impl Runtime {
         }
         let meta = record.partner;
         self.classes.remove(&meta);
-        self_counted::note_class(class, 0, self_counted::OwnMethods::default());
+        for disposed in [class, meta] {
+            self_counted::note_class(disposed, 0, self_counted::OwnMethods::default());
+        }
+        self.ivar_slides.remove(&class);
+        self.counting_overrides
+            .retain(|&(owner, _)| owner != class && owner != meta);
         self.method_objects
             .retain(|&(owner, _), _| owner != class && owner != meta);
         self.method_owner
@@ -515,6 +548,7 @@ impl Runtime {
             },
         );
         self.note_counting(class);
+        self.note_counting(meta);
     }
 
     pub fn class_of(&self, object: Id) -> Class {

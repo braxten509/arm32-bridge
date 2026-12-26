@@ -117,6 +117,7 @@ fn resolver_that_says_no_still_resolves_when_it_added_the_method() {
     let class = forwarding_class("H64FwdResolverNo", "NSObject");
     class_methods(class, &[("resolveInstanceMethod:", add_and_say_no as usize)]);
     let object = runtime::alloc_instance(class);
+    assert!(runtime::send(object, "respondsToSelector:", &[runtime::sel("fwdAddedAnyway")]) != 0);
     assert_eq!(runtime::send(object, "fwdAddedAnyway", &[]), 42);
 }
 

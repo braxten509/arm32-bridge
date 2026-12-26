@@ -32,8 +32,7 @@ const CLASS_RO_PROTOCOLS_OFFSET: usize = 40;
 const CLASS_RO_IVARS_OFFSET: usize = 48;
 /// The field `SWIFT_HEAPOBJECT_NON_OBJC_MEMBERS` declares in the open-source Swift runtime.
 const SWIFT_COUNT_FIELD: &str = "refCounts";
-const WORD_ALIGN_ROUND: usize = 7;
-const WORD_ALIGN_MASK: usize = !7;
+const IVAR_ALIGNMENT_OFFSET: usize = 24;
 const METACLASS_INSTANCE_SIZE: usize = 40;
 const PROTOCOL_NAME_OFFSET: usize = 8;
 const PROTOCOL_INCLUDED_OFFSET: usize = 16;
@@ -411,7 +410,7 @@ pub(super) unsafe fn method_list(runtime: &mut Runtime, list: usize) -> Vec<(Sel
 /// Adds a category's methods to `class`. They replace the class's own, type strings too.
 unsafe fn add_category_methods(runtime: &mut Runtime, class: Class, list: usize) {
     for (selector, implementation, types) in method_list(runtime, list) {
-        runtime.add_method(class, selector, implementation);
+        runtime.add_game_method(class, selector, implementation);
         runtime.declare_category_types(class, selector, types);
     }
 }
@@ -452,19 +451,40 @@ pub(super) unsafe fn begins_with_swift_count(read_only: usize) -> bool {
     name != 0 && cstr(name) == SWIFT_COUNT_FIELD
 }
 
-/// Slides a class's compiled ivar offset cells up by an 8-byte-aligned delta and returns it.
-pub(super) unsafe fn slide_ivars(read_only: usize, gap: usize) -> usize {
-    let delta = (gap + WORD_ALIGN_ROUND) & WORD_ALIGN_MASK;
+/// Computes the smallest slide that keeps every named ivar aligned.
+unsafe fn ivar_slide(read_only: usize, gap: usize) -> usize {
+    let alignment = ivar_entries(read_only)
+        .filter(|&entry| read::<usize>(entry) != 0)
+        .map(|entry| match read::<u32>(entry + IVAR_ALIGNMENT_OFFSET) {
+            u32::MAX => POINTER_BYTES,
+            shift => 1usize.checked_shl(shift).unwrap_or(1),
+        })
+        .max()
+        .unwrap_or(1);
+    gap.div_ceil(alignment) * alignment
+}
+
+unsafe fn ivar_entries(read_only: usize) -> impl Iterator<Item = usize> {
     let ivars = read::<usize>(read_only + CLASS_RO_IVARS_OFFSET);
-    if ivars != 0 {
-        let entry_size = read::<u32>(ivars) as usize;
-        let count = read::<u32>(ivars + LIST_COUNT_OFFSET) as usize;
-        for index in 0..count {
-            let offset_cell = read::<usize>(ivars + LIST_HEADER_BYTES + index * entry_size);
-            if offset_cell != 0 {
-                let value = read::<u32>(offset_cell);
-                std::ptr::write_unaligned(offset_cell as *mut u32, value + delta as u32);
-            }
+    let (entry_size, count) = if ivars == 0 {
+        (0, 0)
+    } else {
+        (
+            read::<u32>(ivars) as usize,
+            read::<u32>(ivars + LIST_COUNT_OFFSET) as usize,
+        )
+    };
+    (0..count).map(move |index| ivars + LIST_HEADER_BYTES + index * entry_size)
+}
+
+/// Slides the compiled ivar offset cells, leaving the read-only layout intact.
+pub(super) unsafe fn slide_ivars(read_only: usize, gap: usize) -> usize {
+    let delta = ivar_slide(read_only, gap);
+    for entry in ivar_entries(read_only) {
+        let offset_cell = read::<usize>(entry);
+        if offset_cell != 0 {
+            let value = read::<u32>(offset_cell);
+            std::ptr::write_unaligned(offset_cell as *mut u32, value + delta as u32);
         }
     }
     delta
@@ -489,7 +509,7 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
         let meta = object.isa;
         let meta_read_only = (*(meta as *const ClassObject)).data & CLASS_DATA_MASK;
         let name = cstr(read::<usize>(read_only + CLASS_RO_NAME_OFFSET));
-        let mut instance_start = read::<u32>(read_only + CLASS_RO_INSTANCE_START_OFFSET) as usize;
+        let instance_start = read::<u32>(read_only + CLASS_RO_INSTANCE_START_OFFSET) as usize;
         let mut instance_size = read::<u32>(read_only + CLASS_RO_INSTANCE_SIZE_OFFSET) as usize;
         let super_size = runtime
             .classes
@@ -501,10 +521,9 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
             // game's fields up, as Apple's runtime does.
             let delta = slide_ivars(read_only, super_size - instance_start);
             crate::log!("class {name}: fields moved up by {delta} bytes for a bigger parent");
-            instance_start += delta;
+            runtime.ivar_slides.insert(class, delta);
             instance_size += delta;
         }
-        let _ = instance_start;
         let own_methods = |runtime: &mut Runtime, read_only: usize| -> Vec<(Sel, Imp)> {
             let list = read::<usize>(read_only + CLASS_RO_METHODS_OFFSET);
             let methods = method_list(runtime, list).into_iter();
@@ -561,6 +580,7 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
             },
         );
         runtime.note_counting(class);
+        runtime.note_counting(meta);
         // Swift names some of its classes only when somebody asks.
         if name.is_empty() {
             return Ok(());

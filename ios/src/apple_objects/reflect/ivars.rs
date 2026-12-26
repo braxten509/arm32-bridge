@@ -344,16 +344,9 @@ fn ownership(object: Id, ivar: usize, offset: usize) -> Ownership {
 /// The loader moves them up past a parent bigger than the game was built for, without rewriting
 /// the compiled start.
 fn field_start(class: Class) -> usize {
-    let compiled = unsafe { read::<u32>(class_read_only(class) + CLASS_RO_INSTANCE_START_OFFSET) } as usize;
-    let parent_size = {
-        let runtime = lock();
-        runtime
-            .classes
-            .get(&class)
-            .and_then(|record| runtime.classes.get(&record.superclass))
-            .map_or(0, |parent| parent.instance_size)
-    };
-    let moved = (parent_size.saturating_sub(compiled) + WORD_ALIGN_ROUND) & WORD_ALIGN_MASK;
+    let read_only = class_read_only(class);
+    let compiled = unsafe { read::<u32>(read_only + CLASS_RO_INSTANCE_START_OFFSET) } as usize;
+    let moved = lock().ivar_slides.get(&class).copied().unwrap_or(0);
     (compiled + moved + WORD_ALIGN_ROUND) & WORD_ALIGN_MASK
 }
 

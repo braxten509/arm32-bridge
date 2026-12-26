@@ -175,6 +175,7 @@ pub fn register(registry: &mut Registry) {
         retain: block_retain_method as usize,
         release: block_release_method as usize,
         retain_weakly: block_retain_weakly_method as usize,
+        autorelease: 0,
     };
     self_counted::note_blocks(malloc, own);
     registry.data("_NSConcreteStackBlock", stack);

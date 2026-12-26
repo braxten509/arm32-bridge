@@ -13,6 +13,7 @@
 
 mod block_signatures;
 mod blocks;
+mod bound_method;
 mod guest_send;
 mod host_dispatch;
 mod lanes;
@@ -55,6 +56,7 @@ use super::classes::GuestClasses;
 pub(crate) use block_signatures::fallback_block_signature;
 pub use blocks::{in_wrapper_scope, set_block_owner};
 pub(crate) use blocks::{set_wrapper_fallback_signature, wrapper_guest};
+pub(super) use bound_method::call_bound_method;
 pub(crate) use guest_send::throw_in_guest;
 pub use guest_send::{allow_jump, send_from_guest, take_jump, take_pending_throw};
 pub use host_dispatch::{dispatch_from_host, forward_host_message};
@@ -93,6 +95,10 @@ pub trait GuestSide: Sync {
     fn guest_address(&self, host: usize) -> Option<u32>;
     /// The guest address of the runtime function `name` (`objc_msgSend`, ...).
     fn function_address(&self, name: &str) -> u32;
+    /// The address of a stand-in for one saved framework implementation.
+    fn bound_method_address(&self, name: &str) -> u32 {
+        self.function_address(name)
+    }
     /// Runs guest code at `implementation` (bit 0 = Thumb) with argument words; `r0 | r1 << 32`.
     fn call(&self, implementation: u32, words: &[u32]) -> Result<u64, String>;
     /// Runs `wait` without this thread holding the guest lock (so other
@@ -138,6 +144,8 @@ pub struct Bridge {
     /// bridge in the process may have a block at the same guest address).
     pub(super) id: usize,
     pub classes: GuestClasses,
+    bound_methods: Vec<bound_method::BoundMethod>,
+    bound_addresses: HashMap<(usize, usize, usize), usize>,
     pub(super) to_host: HashMap<u32, usize>,
     pub(super) to_guest: HashMap<usize, u32>,
     /// Host objects whose guest form was checked (`guest_object`): the
@@ -191,6 +199,8 @@ impl Bridge {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             framework_initializers,
             classes,
+            bound_methods: Vec::new(),
+            bound_addresses: HashMap::default(),
             to_host: HashMap::default(),
             to_guest: HashMap::default(),
             checked: HashMap::default(),

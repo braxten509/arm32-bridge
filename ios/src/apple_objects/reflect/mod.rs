@@ -107,18 +107,23 @@ pub(super) fn paired_class(class: Class) -> Class {
     }
 }
 
-pub(super) extern "C" fn get_instance_method(class: Class, selector: Sel) -> usize {
+pub(super) extern "C-unwind" fn get_instance_method(class: Class, selector: Sel) -> usize {
     if class == 0 || selector == 0 {
         return 0;
     }
     let mut runtime = lock();
-    match runtime.owner_of(class, selector) {
-        Some(owner) => runtime.method_object(owner, selector, 0),
-        None => 0,
+    if let Some(owner) = runtime.owner_of(class, selector) {
+        return runtime.method_object(owner, selector, 0);
     }
+    drop(runtime);
+    super::forward::resolve_method(class, selector);
+    let mut runtime = lock();
+    runtime
+        .owner_of(class, selector)
+        .map_or(0, |owner| runtime.method_object(owner, selector, 0))
 }
 
-pub(super) extern "C" fn get_class_method(class: Class, selector: Sel) -> usize {
+pub(super) extern "C-unwind" fn get_class_method(class: Class, selector: Sel) -> usize {
     if class == 0 {
         return 0;
     }
@@ -144,7 +149,7 @@ pub(super) extern "C" fn add_method(class: Class, selector: Sel, implementation:
         Some(record) if !record.methods.contains_key(&selector) => {}
         _ => return false,
     }
-    runtime.add_method(class, selector, implementation);
+    runtime.add_game_method(class, selector, implementation);
     runtime.method_object(class, selector, copy_type_string(types));
     true
 }
@@ -159,7 +164,7 @@ pub(super) extern "C" fn replace_method(class: Class, selector: Sel, implementat
         return 0;
     };
     let old = record.methods.get(&selector).copied();
-    runtime.add_method(class, selector, implementation);
+    runtime.add_game_method(class, selector, implementation);
     if old.is_none() {
         runtime.method_object(class, selector, copy_type_string(types));
     }
@@ -179,7 +184,7 @@ pub(super) extern "C" fn method_exchange_implementations(first: usize, second: u
 
 /// The code a message would run; `_objc_msgForward` when there is none, after the class's
 /// resolver had its chance to add one. As on Apple, +initialize runs first (it may add methods).
-pub(crate) extern "C" fn get_method_implementation(class: Class, selector: Sel) -> Imp {
+pub(crate) extern "C-unwind" fn get_method_implementation(class: Class, selector: Sel) -> Imp {
     if class == 0 || selector == 0 {
         return 0;
     }

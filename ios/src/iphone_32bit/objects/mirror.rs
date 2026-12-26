@@ -11,7 +11,7 @@
 //! Main parts, in order: assembly trampoline and host-call stubs, types and statics, public
 //! dispatch/call/mirror API, the assembly dispatch entry, and unit tests.
 
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use rustc_hash::FxHashMap;
 
@@ -22,7 +22,7 @@ use super::convert::{HostArgs, HostFrame, HostRet};
 
 const DEFAULT_HOST_INSTANCE_SIZE: usize = 8;
 
-type Dispatch = Box<dyn Fn(&mut HostFrame) + Send + Sync>;
+type Dispatch = dyn Fn(&mut HostFrame) + Send + Sync;
 
 #[repr(C)]
 struct HostCall {
@@ -37,7 +37,7 @@ struct HostCall {
 /// Tests that install a dispatch hook hold this, so they do not swap each other's hook.
 #[cfg(test)]
 pub(crate) static DISPATCH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static DISPATCH: RwLock<Option<Dispatch>> = RwLock::new(None);
+static DISPATCH: RwLock<Option<Arc<Dispatch>>> = RwLock::new(None);
 /// Host class or metaclass -> `(guest class, is metaclass)`.
 static MIRRORS: RwLock<Option<FxHashMap<usize, (u32, bool)>>> = RwLock::new(None);
 
@@ -128,8 +128,8 @@ pub fn trampoline_address() -> usize {
 
 /// Installs what the trampoline runs: it gets the saved registers and fills
 /// in `frame.ret` (or the `x8` buffer).
-pub fn set_dispatch(hook: Dispatch) {
-    *DISPATCH.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(hook);
+pub fn set_dispatch(hook: Box<Dispatch>) {
+    *DISPATCH.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::from(hook));
 }
 
 /// Calls a host function with the given registers and stack slots.
@@ -207,8 +207,8 @@ pub fn add_mirror_method(host_class: usize, selector: &str) {
 #[no_mangle]
 extern "C" fn ios_guest32_dispatch(frame: *mut HostFrame) {
     let frame = unsafe { &mut *frame };
-    let guard = DISPATCH.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-    match guard.as_ref() {
+    let hook = DISPATCH.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    match hook {
         Some(hook) => hook(frame),
         None => {
             let selector = unsafe { runtime::cstr(frame.x[1] as usize) };

@@ -133,7 +133,7 @@ pub fn raise(exception: Id) {
 pub fn throw(exception: Id) -> ! {
     match lookup("objc_exception_throw") {
         Some((address, _)) => {
-            let throw_function: extern "C" fn(Id) -> ! = unsafe { std::mem::transmute(address) };
+            let throw_function: extern "C-unwind" fn(Id) -> ! = unsafe { std::mem::transmute(address) };
             throw_function(exception)
         }
         None => uncaught(exception),
@@ -256,7 +256,7 @@ extern "C" fn exception_copy(this: Id, _: Sel, _zone: usize) -> Id {
 }
 
 /// Throws the exception the same way Objective-C `@throw` does.
-extern "C" fn exception_raise(this: Id, _: Sel) {
+extern "C-unwind" fn exception_raise(this: Id, _: Sel) {
     raise(this);
 }
 

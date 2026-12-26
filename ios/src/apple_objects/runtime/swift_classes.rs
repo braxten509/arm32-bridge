@@ -142,7 +142,9 @@ fn realize_swift_inner(runtime: &mut Runtime, class: Class, previously: Class, d
             .map(|record| record.instance_size)
             .unwrap_or(0);
         if !already_realized && superclass != 0 && super_size > instance_start && !begins_with_swift_count(read_only) {
-            instance_size += slide_ivars(read_only, super_size - instance_start);
+            let delta = slide_ivars(read_only, super_size - instance_start);
+            runtime.ivar_slides.insert(class, delta);
+            instance_size += delta;
         }
         instance_size = instance_size.max(MIN_CLASS_INSTANCE_SIZE);
         let methods: Vec<(Sel, Imp)> = method_list(runtime, read::<usize>(read_only + CLASS_RO_METHODS_OFFSET))
@@ -251,6 +253,7 @@ fn update_existing_class(
         runtime.by_name.insert(name, class);
     }
     runtime.note_counting(class);
+    runtime.note_counting(meta);
     runtime.invalidate_caches(class, meta);
 }
 
@@ -333,6 +336,7 @@ fn insert_new_class(
         }
     }
     runtime.note_counting(class);
+    runtime.note_counting(meta);
     runtime.invalidate_caches(class, meta);
     record_image_class(class);
 }
@@ -370,6 +374,13 @@ impl Runtime {
         // The classes below it have new ancestors too: nearest first, since each asks its parent.
         self.chain_done.clear();
         self.resolutions_refused.clear();
+        self.refresh_counting(class);
+        self.refresh_counting(meta);
+        before
+    }
+
+    /// Updates inherited reference counting in superclass order.
+    pub(super) fn refresh_counting(&mut self, class: Class) {
         let mut below: Vec<(usize, Class)> = self
             .classes
             .keys()
@@ -380,6 +391,5 @@ impl Runtime {
         for (_, other) in below {
             self.note_counting(other);
         }
-        before
     }
 }

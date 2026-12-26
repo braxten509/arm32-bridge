@@ -20,14 +20,14 @@ pub(crate) use class_parameters::resolve;
 
 const OPEN_BRACKETS: &[u8] = b"([{";
 const CLOSE_BRACKETS: &[u8] = b")]}";
-const EXTERN_FUNCTION_KEY: &str = "extern \"C\" fn ";
+const EXTERN_FUNCTION_KEY: &str = "extern \"C";
 const MACRO_RULES_KEY: &str = "macro_rules!";
 const VARIADIC_MACRO_KEY: &str = "variadic!(";
 const CLASS_BINDING_MARKERS: &[&str] = &["define_class(", "class_named(", "view_class("];
 const REGISTRATION_CALLS: &[(&str, bool)] = &[("methods(", false), ("class_methods(", true)];
 const OBJECT_CLOSURE_CALLS: &[(&str, bool)] = &[("m(\"", false), ("c(\"", true)];
 
-/// A Rust `extern "C" fn` signature parsed from source text.
+/// A Rust C ABI function signature parsed from source text.
 #[derive(Clone)]
 pub struct Signature {
     /// `(name, Rust type)` of each parameter.
@@ -53,13 +53,20 @@ pub fn expand_with_macros(text: &str, shared_macros: &MacroList) -> String {
     expand_macro_list(text, &macros)
 }
 
-/// Every `extern "C" fn` in the text, plus the variadic trampolines (their
+/// Every C or C-unwind function in the text, plus the variadic trampolines (their
 /// fixed arguments are those of the function they jump to, minus the list).
 pub fn signatures(text: &str) -> HashMap<String, Signature> {
     let mut found = HashMap::new();
     let mut offset = 0;
     while let Some(index) = text[offset..].find(EXTERN_FUNCTION_KEY) {
-        let name_start = offset + index + EXTERN_FUNCTION_KEY.len();
+        offset += index + EXTERN_FUNCTION_KEY.len();
+        let Some(after_abi) = text[offset..]
+            .strip_prefix("\" fn ")
+            .or_else(|| text[offset..].strip_prefix("-unwind\" fn "))
+        else {
+            continue;
+        };
+        let name_start = text.len() - after_abi.len();
         offset = name_start;
         let Some(paren_index) = text[name_start..].find('(').map(|relative| relative + name_start) else {
             break;

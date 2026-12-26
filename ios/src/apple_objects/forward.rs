@@ -100,32 +100,7 @@ impl Forwarding for HostMessage {
     }
 
     fn resolve(&self) -> Result<(), String> {
-        let (start, meta, nonmeta) = {
-            let runtime = lock();
-            match runtime.classes.get(&self.start) {
-                Some(record) => (self.start, record.meta, record.partner),
-                None => return Ok(()),
-            }
-        };
-        if lock().resolution_refused(start, self.selector) {
-            return Ok(());
-        }
-        if meta {
-            // The class object answers +resolveClassMethod:.
-            if runtime::responds(nonmeta, "resolveClassMethod:") {
-                runtime::send(nonmeta, "resolveClassMethod:", &[self.selector]);
-            }
-            // objc4 then sends +resolveInstanceMethod: to the metaclass and
-            // looks again (the metaclass's class methods are the root's).
-            if lock().lookup(start, self.selector).is_none() && runtime::responds(start, "resolveInstanceMethod:") {
-                runtime::send(start, "resolveInstanceMethod:", &[self.selector]);
-            }
-        } else if runtime::responds(start, "resolveInstanceMethod:") {
-            runtime::send(start, "resolveInstanceMethod:", &[self.selector]);
-        }
-        if lock().lookup(start, self.selector).is_none() {
-            lock().refuse_resolution(start, self.selector);
-        }
+        resolve_method(self.start, self.selector);
         Ok(())
     }
 
@@ -146,17 +121,64 @@ impl Forwarding for HostMessage {
     }
 }
 
-/// Step 1 alone, for `class_getMethodImplementation`: the class's resolver may add the method.
-pub(crate) fn resolve_method(class: Class, selector: Sel) {
-    let message = HostMessage {
-        receiver: 0,
-        isa: class,
-        start: class,
-        selector,
-    };
-    if let Err(error) = message.resolve() {
-        crate::log!("resolving {}: {error}", lock().sel_name(selector));
+/// Gives the class's resolver a chance to install a missing method.
+pub(crate) fn resolve_method(class: Class, selector: Sel) -> bool {
+    if class == 0 || selector == 0 {
+        return false;
     }
+    let mut state = lock();
+    if state.lookup(class, selector).is_some() {
+        return true;
+    }
+    if state.resolution_refused(class, selector) {
+        return false;
+    }
+    let Some(record) = state.classes.get(&class) else {
+        return false;
+    };
+    let first = record.meta.then_some(record.partner);
+    let class_isa = state.class_of(class);
+    let class_resolver = first.and_then(|_| resolver_for(&mut state, class, "resolveClassMethod:"));
+    let instance_resolver = resolver_for(&mut state, class_isa, "resolveInstanceMethod:");
+    if class_resolver.is_none() && instance_resolver.is_none() {
+        return false;
+    }
+
+    drop(state);
+    if let (Some(receiver), Some((command, resolve))) = (first, class_resolver) {
+        resolve(receiver, command, selector);
+        if lock().lookup(class, selector).is_some() {
+            return true;
+        }
+    }
+    // The class resolver may have changed the fallback resolver.
+    let instance_resolver = if class_resolver.is_some() {
+        resolver_for(&mut lock(), class_isa, "resolveInstanceMethod:")
+    } else {
+        instance_resolver
+    };
+    if let Some((command, resolve)) = instance_resolver {
+        resolve(class, command, selector);
+    }
+    let mut state = lock();
+    let found = state.lookup(class, selector).is_some();
+    if !found {
+        state.refuse_resolution(class, selector);
+    }
+    found
+}
+
+type Resolver = extern "C-unwind" fn(Class, Sel, Sel) -> bool;
+
+fn resolver_for(state: &mut runtime::Runtime, isa: Class, name: &str) -> Option<(Sel, Resolver)> {
+    let selector = state.selector(name)?;
+    let implementation = state.lookup(isa, selector)?;
+    if implementation == crate::apple::shared::object::resolve_nothing as *const () as Imp {
+        return None;
+    }
+    Some((selector, unsafe {
+        std::mem::transmute::<Imp, Resolver>(implementation)
+    }))
 }
 
 /// Apple's forwarding steps, in order.
@@ -272,7 +294,7 @@ pub(crate) fn after_miss(receiver: &mut Id, start: Class, selector: Sel, caller:
 }
 
 /// Step 4 as a method: the message's own registers come in.
-extern "C" fn unrecognized(receiver: Id, selector: Sel) -> usize {
+extern "C-unwind" fn unrecognized(receiver: Id, selector: Sel) -> usize {
     runtime::send(receiver, "doesNotRecognizeSelector:", &[selector]);
     0
 }
@@ -282,7 +304,11 @@ std::arch::global_asm!(
     ".globl ios_objc_forward",
     ".p2align 2",
     "ios_objc_forward:",
+    ".cfi_startproc",
     "stp x29, x30, [sp, #-208]!",
+    ".cfi_def_cfa_offset 208",
+    ".cfi_offset x29, -208",
+    ".cfi_offset x30, -200",
     "mov x29, sp",
     "add x9, sp, #16",
     "stp x0, x1, [x9, #0]",
@@ -307,7 +333,11 @@ std::arch::global_asm!(
     "ldp d0, d1, [x9, #160]",
     "ldp d2, d3, [x9, #176]",
     "ldp x29, x30, [sp], #208",
+    ".cfi_def_cfa_offset 0",
+    ".cfi_restore x29",
+    ".cfi_restore x30",
     "ret",
+    ".cfi_endproc",
 );
 
 extern "C" {
@@ -317,7 +347,7 @@ extern "C" {
 /// Step 3 with the message's registers: the NSInvocation, -forwardInvocation:,
 /// and the invocation's result in the result registers.
 #[no_mangle]
-extern "C" fn ios_objc_forward_invocation(frame: *mut Frame) {
+extern "C-unwind" fn ios_objc_forward_invocation(frame: *mut Frame) {
     let frame = unsafe { &mut *frame };
     let (receiver, selector) = (frame.x[0] as Id, frame.x[1] as Sel);
     let pending = PENDING

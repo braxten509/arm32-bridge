@@ -12,7 +12,7 @@
 //! host and game call helpers.
 
 use std::cell::Cell;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use arm32_bridge::engine::runtime as engine_runtime;
 
@@ -23,7 +23,7 @@ use crate::iphone_32bit::apple as guest_apple;
 use crate::iphone_32bit::game_fixes;
 
 use super::super::classes::{CachedSend, HostSend, Lookup, Super};
-use super::super::convert::{self, CallPlan, GuestRet};
+use super::super::convert::{self, CallPlan, GuestRet, HostCallOptions};
 use super::super::encoding::{Signature, Ty};
 use super::super::{forward, functions, mirror};
 use super::block_signatures::fallback_block_signature;
@@ -369,7 +369,6 @@ fn send_unobserved(
                 functions::object_dying(&functions::Ctx { bridge, g: guest }, receiver)?;
                 state = lock(bridge);
             }
-            let mark = wrapper_mark();
             let (signature, options) = host_signature(&state, host_receiver, (&class, meta), &name)?;
             // A plain message (no block to move, no bytes to copy, not a
             // dealloc or super call): remembered for `call_remembered_host`.
@@ -394,116 +393,147 @@ fn send_unobserved(
                     state.classes.remember_host_send(isa, selector, send);
                 }
             }
-            // The host may keep a block argument: stack blocks move to the heap first.
-            let mut replaced: Vec<(u32, u32)> = Vec::new();
-            let block_arguments: Vec<(usize, u32)> = signature
-                .args
-                .iter()
-                .zip(signature.guest_arg_words())
-                .enumerate()
-                .filter(|(_, (kind, _))| **kind == Ty::Block)
-                .map(|(argument_index, (_, at))| (argument_index, at))
-                .collect();
-            if !block_arguments.is_empty() {
-                let stack_isa = state.special_isa(Special::StackBlock);
-                drop(state);
-                let context = functions::Ctx { bridge, g: guest };
-                for &(_, at) in &block_arguments {
-                    let block = get(at);
-                    if block != 0 && stack_isa.is_some_and(|isa| u32_at(guest, block) == isa) {
-                        replaced.push((at, functions::block_copy(&context, block)?));
-                    }
-                }
-                state = lock(bridge);
-            }
-            let get = |i: u32| {
-                replaced
-                    .iter()
-                    .find(|entry| entry.0 == i)
-                    .map(|entry| entry.1)
-                    .unwrap_or_else(|| get(i))
-            };
-            let call = convert::prepare_host_call(
+            call_host_message(
+                bridge,
+                state,
+                guest,
+                receiver,
+                &class,
+                &name,
+                implementation,
                 &signature,
                 options,
                 &get,
-                &mut Session {
-                    bridge: &mut state,
-                    guest,
-                },
-            )?;
-            for (argument_index, at) in block_arguments {
-                let block = get(at);
-                if block != 0 {
-                    if let Some(fallback) = fallback_block_signature(&class, &name, argument_index) {
-                        set_guest_fallback_signature(state.id, mark, block, fallback);
-                    }
-                }
-            }
-            let host_receiver = call.args.x[0] as usize;
-            drop(state);
-            // An exception the host method raises is thrown in the game once it returns.
-            let (mut host_ret, raised) = exception::catching(|| mirror::call_host(implementation, &call.args));
-            // What the call let go of for the last time deallocs before the game goes on.
-            counted::dealloc_pending();
-            // `-bytes` / `-mutableBytes`: data bytes live in guest memory (`apple::core_data::data`)
-            // and pass as they are; bytes in host memory get a guest copy
-            // (writes through a `mutableBytes` copy would not reach the host object).
-            // `-length` first, unlocked: a game subclass may answer it in guest code.
-            let pointer = host_ret.x[0] as usize;
-            let in_host = pointer != 0 && guest.guest_address(pointer).is_none();
-            let host_bytes = matches!(name.as_str(), "bytes" | "mutableBytes") && in_host;
-            let length = if host_bytes {
-                runtime::send(host_receiver, "length", &[])
-            } else {
-                0
-            };
-            // A `host-bytes` result (`-decodeBytesForKey:returnedLength:`): the
-            // count is in the out-parameter; each call gets its own copy, kept
-            // until the receiver is finished with (see `release_host_copies`).
-            let counted_length = (options.host_bytes && in_host).then(|| call.first_out_value().unwrap_or(0) as usize);
-            let mut state = lock(bridge);
-            if host_bytes {
-                let copy = state.guest_buffer(guest, host_receiver, length as u32);
-                guest.write(copy, unsafe {
-                    std::slice::from_raw_parts(pointer as *const u8, length)
-                });
-                host_ret.x[0] = guest.host_address(copy) as u64;
-            }
-            if let Some(length) = counted_length {
-                let copy = guest.alloc(length.max(1) as u32);
-                guest.write(copy, unsafe {
-                    std::slice::from_raw_parts(pointer as *const u8, length)
-                });
-                state.kept_copies.entry(host_receiver).or_default().push(copy);
-                host_ret.x[0] = guest.host_address(copy) as u64;
-            }
-            let result = convert::finish_host_call(
-                call,
-                &host_ret,
-                &mut Session {
-                    bridge: &mut state,
-                    guest,
-                },
-            )?;
-            if game_dealloc {
-                state.forget(guest, receiver);
-            }
-            if let Some(exception_object) = raised {
-                let guest_exception = state.guest_object(guest, exception_object)?;
-                set_pending_throw(guest_exception);
-            }
-            drop(state);
-            construct_pending(bridge, guest)?;
-            // The heap copies made above: a host wrapper holds its own reference.
-            let context = functions::Ctx { bridge, g: guest };
-            for (_, copy) in replaced {
-                functions::block_release(&context, copy)?;
-            }
-            end_wrapper_scope(guest, mark)?;
-            Ok(result)
+                game_dealloc,
+            )
         }
     }
+}
+
+/// Calls an already selected host implementation with the guest's original words.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn call_host_message<'a>(
+    bridge: &'a Mutex<Bridge>,
+    mut state: MutexGuard<'a, Bridge>,
+    guest: &dyn GuestSide,
+    receiver: u32,
+    class: &str,
+    name: &str,
+    implementation: usize,
+    signature: &Signature,
+    options: HostCallOptions,
+    get: &dyn Fn(u32) -> u32,
+    game_dealloc: bool,
+) -> Result<GuestRet, String> {
+    let mark = wrapper_mark();
+    // The host may keep a block argument: stack blocks move to the heap first.
+    let mut replaced: Vec<(u32, u32)> = Vec::new();
+    let block_arguments: Vec<(usize, u32)> = signature
+        .args
+        .iter()
+        .zip(signature.guest_arg_words())
+        .enumerate()
+        .filter(|(_, (kind, _))| **kind == Ty::Block)
+        .map(|(argument_index, (_, at))| (argument_index, at))
+        .collect();
+    if !block_arguments.is_empty() {
+        let stack_isa = state.special_isa(Special::StackBlock);
+        drop(state);
+        let context = functions::Ctx { bridge, g: guest };
+        for &(_, at) in &block_arguments {
+            let block = get(at);
+            if block != 0 && stack_isa.is_some_and(|isa| u32_at(guest, block) == isa) {
+                replaced.push((at, functions::block_copy(&context, block)?));
+            }
+        }
+        state = lock(bridge);
+    }
+    let get = |i: u32| {
+        replaced
+            .iter()
+            .find(|entry| entry.0 == i)
+            .map(|entry| entry.1)
+            .unwrap_or_else(|| get(i))
+    };
+    let call = convert::prepare_host_call(
+        signature,
+        options,
+        &get,
+        &mut Session {
+            bridge: &mut state,
+            guest,
+        },
+    )?;
+    for (argument_index, at) in block_arguments {
+        let block = get(at);
+        if block != 0 {
+            if let Some(fallback) = fallback_block_signature(class, name, argument_index) {
+                set_guest_fallback_signature(state.id, mark, block, fallback);
+            }
+        }
+    }
+    let host_receiver = call.args.x[0] as usize;
+    drop(state);
+    // An exception the host method raises is thrown in the game once it returns.
+    let (mut host_ret, raised) = exception::catching(|| mirror::call_host(implementation, &call.args));
+    // What the call let go of for the last time deallocs before the game goes on.
+    counted::dealloc_pending();
+    // `-bytes` / `-mutableBytes`: data bytes live in guest memory (`apple::core_data::data`)
+    // and pass as they are; bytes in host memory get a guest copy
+    // (writes through a `mutableBytes` copy would not reach the host object).
+    // `-length` first, unlocked: a game subclass may answer it in guest code.
+    let pointer = host_ret.x[0] as usize;
+    let in_host = pointer != 0 && guest.guest_address(pointer).is_none();
+    let host_bytes = matches!(name, "bytes" | "mutableBytes") && in_host;
+    let length = if host_bytes {
+        runtime::send(host_receiver, "length", &[])
+    } else {
+        0
+    };
+    // A `host-bytes` result (`-decodeBytesForKey:returnedLength:`): the
+    // count is in the out-parameter; each call gets its own copy, kept
+    // until the receiver is finished with (see `release_host_copies`).
+    let counted_length = (options.host_bytes && in_host).then(|| call.first_out_value().unwrap_or(0) as usize);
+    let mut state = lock(bridge);
+    if host_bytes {
+        let copy = state.guest_buffer(guest, host_receiver, length as u32);
+        guest.write(copy, unsafe {
+            std::slice::from_raw_parts(pointer as *const u8, length)
+        });
+        host_ret.x[0] = guest.host_address(copy) as u64;
+    }
+    if let Some(length) = counted_length {
+        let copy = guest.alloc(length.max(1) as u32);
+        guest.write(copy, unsafe {
+            std::slice::from_raw_parts(pointer as *const u8, length)
+        });
+        state.kept_copies.entry(host_receiver).or_default().push(copy);
+        host_ret.x[0] = guest.host_address(copy) as u64;
+    }
+    let result = convert::finish_host_call(
+        call,
+        &host_ret,
+        &mut Session {
+            bridge: &mut state,
+            guest,
+        },
+    )?;
+    if game_dealloc {
+        state.forget(guest, receiver);
+    }
+    if let Some(exception_object) = raised {
+        let guest_exception = state.guest_object(guest, exception_object)?;
+        set_pending_throw(guest_exception);
+    }
+    drop(state);
+    construct_pending(bridge, guest)?;
+    // The heap copies made above: a host wrapper holds its own reference.
+    let context = functions::Ctx { bridge, g: guest };
+    for (_, copy) in replaced {
+        functions::block_release(&context, copy)?;
+    }
+    end_wrapper_scope(guest, mark)?;
+    Ok(result)
 }
 
 /// A message `remember_host_send` kept, to the host method `implementation`:

@@ -43,8 +43,12 @@ std::arch::global_asm!(
     ".globl ios_objc_msgSend",
     ".p2align 2",
     "ios_objc_msgSend:",
+    ".cfi_startproc",
     "cbz x0, 9f",
     "stp x29, x30, [sp, #-224]!",
+    ".cfi_def_cfa_offset 224",
+    ".cfi_offset x29, -224",
+    ".cfi_offset x30, -216",
     "mov x29, sp",
     "stp x0, x1, [sp, #16]",
     "stp x2, x3, [sp, #32]",
@@ -70,6 +74,9 @@ std::arch::global_asm!(
     "ldp x2, x3, [sp, #32]",
     "ldp x0, x1, [sp, #16]",
     "ldp x29, x30, [sp], #224",
+    ".cfi_def_cfa_offset 0",
+    ".cfi_restore x29",
+    ".cfi_restore x30",
     "br x16",
     "9:",
     "mov x1, #0",
@@ -78,10 +85,12 @@ std::arch::global_asm!(
     "movi d2, #0",
     "movi d3, #0",
     "ret",
+    ".cfi_endproc",
     // objc_msgSendSuper2(struct { id receiver; Class current; } *, SEL, ...)
     ".globl ios_objc_msgSendSuper2",
     ".p2align 2",
     "ios_objc_msgSendSuper2:",
+    ".cfi_startproc",
     "mov x9, #1",
     "b 8f",
     ".globl ios_objc_msgSendSuper",
@@ -90,6 +99,9 @@ std::arch::global_asm!(
     "mov x9, #0",
     "8:",
     "stp x29, x30, [sp, #-224]!",
+    ".cfi_def_cfa_offset 224",
+    ".cfi_offset x29, -224",
+    ".cfi_offset x30, -216",
     "mov x29, sp",
     "stp x0, x1, [sp, #16]",
     "stp x2, x3, [sp, #32]",
@@ -116,7 +128,11 @@ std::arch::global_asm!(
     "ldp x2, x3, [sp, #32]",
     "ldp x0, x1, [sp, #16]",
     "ldp x29, x30, [sp], #224",
+    ".cfi_def_cfa_offset 0",
+    ".cfi_restore x29",
+    ".cfi_restore x30",
     "br x16",
+    ".cfi_endproc",
     // A setter of an observed key, sent by objc_msgSend (see observed_setter
     // below): -willChangeValueForKey:, the setter with the caller's
     // registers, -didChangeValueForKey:, the setter's result registers back.
@@ -259,7 +275,7 @@ pub(crate) fn find_method(receiver: &mut Id, selector: Sel, caller: usize) -> Im
 }
 
 #[no_mangle]
-extern "C" fn ios_objc_lookup(receiver: Id, selector: Sel, caller: usize, saved_receiver: *mut Id) -> Imp {
+extern "C-unwind" fn ios_objc_lookup(receiver: Id, selector: Sel, caller: usize, saved_receiver: *mut Id) -> Imp {
     let mut receiver = receiver;
     let implementation = find_method(&mut receiver, selector, caller);
     unsafe { *saved_receiver = receiver };
@@ -267,7 +283,7 @@ extern "C" fn ios_objc_lookup(receiver: Id, selector: Sel, caller: usize, saved_
 }
 
 #[no_mangle]
-extern "C" fn ios_objc_lookup_super(
+extern "C-unwind" fn ios_objc_lookup_super(
     pair: *const [usize; 2],
     selector: Sel,
     second_form: usize,
@@ -417,7 +433,7 @@ fn call_with_words(implementation: Imp, receiver: Id, selector: Sel, arguments: 
     let mut words = [0usize; MAX_WORD_ARGUMENTS];
     words[..arguments.len()].copy_from_slice(arguments);
     unsafe {
-        std::mem::transmute::<Imp, extern "C" fn(Id, Sel, usize, usize, usize, usize, usize, usize) -> usize>(
+        std::mem::transmute::<Imp, extern "C-unwind" fn(Id, Sel, usize, usize, usize, usize, usize, usize) -> usize>(
             implementation,
         )(
             receiver, selector, words[0], words[1], words[2], words[3], words[4], words[5],
