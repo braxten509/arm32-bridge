@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Swift's open libraries for the iPhone, on a Mac with Xcode, into $OUT (37 files).
+# Builds Swift's open libraries for the iPhone, on a Mac with Xcode, into $OUT (40 files).
 # See README.md. `build.rs` packs them into Game Bridge.
 #
 #   build.sh           everything

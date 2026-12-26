@@ -19,7 +19,8 @@ TARGET=arm64-apple-ios13.0
 # Each comes after the ones it is built on.
 ORDER=(Darwin ObjectiveC CoreFoundation Combine Dispatch CoreGraphics Foundation simd os QuartzCore
     CoreAudio CoreMedia Metal CoreImage UIKit GLKit ModelIO MetalKit SpriteKit SceneKit
-    AVFoundation CoreLocation CoreData GameplayKit MapKit MediaPlayer Photos ARKit Network)
+    AVFoundation CoreLocation CoreData GameplayKit MapKit MediaPlayer Photos ARKit Network
+    SwiftUI _SpriteKit_SwiftUI _SceneKit_SwiftUI)
 
 # The C headers the layers include: Swift's own, less the parts Xcode's compiler already has.
 prepare_shims() {
@@ -90,6 +91,14 @@ collect_links() {
     LINKS=(-lswiftCore)
     case $layer in Dispatch | Foundation) LINKS+=(-Xlinker -needed-lswiftCombine) ;; esac
     [ "$layer" = Combine ] && return
+    if [ "$folder" != "$SOURCE/Darwin/$layer" ] && [ "$layer" != Darwin ]; then
+        LINKS+=(-L "$CACHE/build/Observation" -L "$CACHE/build/core/Concurrency" -Xlinker -needed-lswiftObservation
+            -Xlinker -needed-lswift_Concurrency)
+        while read -r needed; do
+            [ -e "$OUT/libraries/libswift$needed.dylib" ] && LINKS+=(-Xlinker "-needed-lswift$needed")
+        done < <(sed -n 's/^import \([A-Za-z]*\)$/\1/p' "$folder"/*.swift | sort -u)
+        return
+    fi
     for needed in $(sed -n 's/^ *SWIFT_MODULE_DEPENDS\(_IOS\)\{0,1\} \([^#]*\).*/\2/p' "$folder/CMakeLists.txt" |
         tr ' ' '\n' | sort -u); do
         [ "$needed" != "$layer" ] && [ -e "$OUT/libraries/libswift$needed.dylib" ] || continue
@@ -106,7 +115,11 @@ build_layer() {
     local own=(-import-underlying-module)
     [ "$layer" = Darwin ] && folder=$SOURCE/Platform
     # Apple's side of Combine is not C, so there is nothing below it.
-    [ "$layer" = Combine ] && folder=$HERE/combine own=()
+    case $layer in
+        Combine) folder=$HERE/combine own=() ;;
+        SwiftUI) folder=$HERE/swiftui own=(-package-name swiftui) ;;
+        _*) folder=$HERE/swiftui/$(tr '[:upper:]' '[:lower:]' <<<"${layer:1}") own=() ;;
+    esac
     rm -rf "$work"
     mkdir -p "$work"
     collect_swift "$layer" "$folder" "$work"

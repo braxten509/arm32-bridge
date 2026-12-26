@@ -81,6 +81,8 @@ pub(crate) fn layer_over(path: &str) -> Option<String> {
         Some(_) => return None,
         None => path.strip_prefix("/System/Library/")?.rsplit('/').next()?,
     };
+    // Since iOS 18 Apple keeps SwiftUI in two parts; ours is one.
+    let name = if name == "SwiftUICore" { "SwiftUI" } else { name };
     let layer = format!("{APPLE_FOLDER}libswift{name}.dylib");
     have(&layer).then_some(layer)
 }
