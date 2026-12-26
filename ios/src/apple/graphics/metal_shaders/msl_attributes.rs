@@ -44,6 +44,8 @@ impl Parser<'_> {
                             }
                             TokenKind::Comma => text.push(','),
                             TokenKind::Plus => text.push('+'),
+                            TokenKind::LBracket => text.push('['),
+                            TokenKind::RBracket => text.push(']'),
                             TokenKind::ColonColon => text.push_str("::"),
                             _ => {}
                         }
@@ -59,7 +61,8 @@ impl Parser<'_> {
         Ok(attributes)
     }
 
-    /// An attribute index: a number, a named constant, or a sum of them.
+    /// An attribute index: a number, a named constant, a place in a constant list (Unity's
+    /// `color(xlt_remap_o[0])`), or a sum of them.
     fn attribute_index(&self, name: &str, argument: Option<&str>) -> Result<u32, String> {
         let text = argument.unwrap_or_default();
         let mut total = 0i64;
@@ -79,6 +82,8 @@ impl Parser<'_> {
             "front_facing" => MslAttribute::FrontFacing,
             "vertex_id" => MslAttribute::VertexId,
             "instance_id" => MslAttribute::InstanceId,
+            "base_vertex" => MslAttribute::BaseVertex,
+            "base_instance" => MslAttribute::BaseInstance,
             "stage_in" => MslAttribute::StageIn,
             "flat" => MslAttribute::Flat,
             "attribute" => MslAttribute::Attribute(index()?),

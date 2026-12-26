@@ -83,7 +83,8 @@ pub(crate) fn tokenize(source: &str) -> Result<Vec<Token>, String> {
             index += 1;
             continue;
         }
-        if current.is_ascii_whitespace() {
+        // Unity's clear shader ends with a zero byte, which Apple's compiler skips like a space.
+        if current.is_ascii_whitespace() || current == 0 {
             index += 1;
             continue;
         }

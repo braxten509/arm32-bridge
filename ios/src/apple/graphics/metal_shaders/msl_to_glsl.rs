@@ -16,7 +16,7 @@ use super::msl_statements::{is_boolean, ReturnStyle, Writer};
 use super::msl_types::{AddressSpace, MslAttribute, MslFunction, MslParameter, MslProgram, MslStruct};
 use super::{
     ResourceBinding, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction, VertexAttribute, FIRST_INSTANCE,
-    GRID_GUARD_LINE, STORAGE_START,
+    FIRST_VERTEX, GRID_GUARD_LINE, STORAGE_START,
 };
 
 /// Vectors in the largest uniform block every GLES 3 device accepts (16 KB).
@@ -78,8 +78,10 @@ fn translate_entry(
     if stage == ShaderStage::Compute {
         start.insert_str(0, &format!("    {GRID_GUARD_LINE}\n"));
     }
-    if start.contains(FIRST_INSTANCE) || writer.output.contains(FIRST_INSTANCE) {
-        let _ = writeln!(interface.declarations, "uniform highp int {FIRST_INSTANCE};");
+    for first in [FIRST_INSTANCE, FIRST_VERTEX] {
+        if start.contains(first) || writer.output.contains(first) {
+            let _ = writeln!(interface.declarations, "uniform highp int {first};");
+        }
     }
     let resources = declare_resources(&translator, &mut interface.bindings)?;
     let structs: String = translator
@@ -200,6 +202,8 @@ fn bind_parameter(
             MslAttribute::VertexId => "gl_VertexID",
             // Metal counts copies from the first one asked for, OpenGL from zero.
             MslAttribute::InstanceId => "(gl_InstanceID + first_instance)",
+            MslAttribute::BaseVertex => FIRST_VERTEX,
+            MslAttribute::BaseInstance => FIRST_INSTANCE,
             MslAttribute::FrontFacing => "gl_FrontFacing",
             MslAttribute::PointCoord => "gl_PointCoord",
             MslAttribute::Position => "gl_FragCoord",
@@ -222,7 +226,11 @@ fn bind_parameter(
         } else {
             builtin.to_string()
         };
-        translator.declare(name, Term::value(format!("{}({source})", shape.glsl()), shape));
+        // A variable of its own, since a shader may change what it was given, as Unity's do.
+        let variable = identifier(name);
+        let declared = shape.declare(&variable);
+        let _ = writeln!(interface.prologue, "    {declared} = {}({source});", shape.glsl());
+        translator.declare(name, Term::variable(variable, shape));
         return Ok(());
     }
     let location = attributes.iter().find_map(|attribute| match attribute {

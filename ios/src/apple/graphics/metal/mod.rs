@@ -20,6 +20,7 @@ mod commands;
 mod compute_encoder;
 mod constants;
 mod device;
+mod device_answers;
 mod draws_from_buffers;
 mod flat_pictures;
 mod function_constants;
@@ -223,6 +224,7 @@ pub fn register(registry: &mut Registry) {
     buffers::register();
     texture_descriptor::register();
     textures::register();
+    device_answers::register();
     texture_loader::register();
     samplers_sync::register();
     pipeline_descriptors::register();

@@ -27,6 +27,7 @@ mod request;
 mod response;
 mod service_text_records;
 mod session;
+mod session_delivery;
 mod session_metrics;
 mod session_settings;
 mod socket_stream;

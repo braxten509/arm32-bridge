@@ -10,7 +10,7 @@
 //!
 //! Then the ARM64 loader (`load`, `linked_sdk`, `images`, `library_search`, `swift_libraries`,
 //! `swift_addresses`, `mapping`, `binding`, `system_symbols`, `start_up`, `program_loader_image`,
-//! `thread_variables`, `address_names`).
+//! `thread_storage_reads`, `thread_variables`, `keep_registers`, `address_names`).
 //!
 //! Last the runtime glue (`symbols`, `trap`, `run`, `translator_link`, `output`, `varargs`, `cxx`,
 //! `cxx_newer`), and
@@ -38,6 +38,8 @@ mod cxx_newer_fallbacks;
 #[cfg(target_arch = "aarch64")]
 pub mod images;
 #[cfg(target_arch = "aarch64")]
+mod keep_registers;
+#[cfg(target_arch = "aarch64")]
 mod library_search;
 #[cfg(target_arch = "aarch64")]
 pub mod linked_sdk;
@@ -63,6 +65,8 @@ pub(crate) use swift_libraries::{is_our_swift, layer_over};
 pub mod symbols;
 #[cfg(target_arch = "aarch64")]
 pub mod system_symbols;
+#[cfg(target_arch = "aarch64")]
+mod thread_storage_reads;
 #[cfg(target_arch = "aarch64")]
 pub mod thread_variables;
 #[cfg(target_arch = "aarch64")]

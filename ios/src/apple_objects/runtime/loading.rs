@@ -247,25 +247,42 @@ pub fn add_protocols(class: Class, protocols: &[usize]) {
     }
 }
 
+/// Whether `class` or one of its parents follows `protocol`, as `conformsToProtocol:` tells.
 pub fn conforms(class: Class, protocol: usize) -> bool {
+    if protocol == 0 {
+        return false;
+    }
     let runtime = lock();
     let target = unsafe { cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET)) };
     let mut current = class;
-    while current != 0 {
-        let Some(record) = runtime.classes.get(&current) else {
-            break;
-        };
-        for &adopted in &record.protocols {
-            if protocol_matches(adopted, &target, 0) {
-                return true;
-            }
-        }
-        if !record.meta && class_protocols::built_in_follows(&record.name, &target) {
+    while let Some(record) = runtime.classes.get(&current) {
+        if declares(record, &target) {
             return true;
         }
         current = record.superclass;
     }
     false
+}
+
+/// Whether `class` itself says it follows `protocol`, as `class_conformsToProtocol` tells: what
+/// its parents follow doesn't count. Firebase replaces a method once per class found this way.
+pub fn conforms_itself(class: Class, protocol: usize) -> bool {
+    if protocol == 0 {
+        return false;
+    }
+    let target = unsafe { cstr(read::<usize>(protocol + PROTOCOL_NAME_OFFSET)) };
+    lock()
+        .classes
+        .get(&class)
+        .is_some_and(|record| declares(record, &target))
+}
+
+fn declares(record: &super::ClassRec, protocol: &str) -> bool {
+    record
+        .protocols
+        .iter()
+        .any(|&adopted| protocol_matches(adopted, protocol, 0))
+        || (!record.meta && class_protocols::built_in_follows(&record.name, protocol))
 }
 
 pub fn protocol_matches(protocol: usize, target: &str, depth: usize) -> bool {

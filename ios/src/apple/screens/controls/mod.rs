@@ -19,6 +19,7 @@ mod appearance_proxy;
 mod auto_layout;
 mod bar_layout;
 mod bars;
+mod browser_names;
 mod button_layout;
 mod buttons;
 mod collection_layout;
@@ -149,6 +150,7 @@ pub fn register(registry: &mut Registry) {
     search_bar::register();
     newer_views::register();
     web_kit_calls::register();
+    browser_names::register();
     appearance_proxy::register();
     tables::register();
     collections::register(registry);

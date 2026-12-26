@@ -12,6 +12,7 @@
 
 mod bundle;
 mod bundle_extras;
+mod bundle_frameworks;
 mod bundle_info;
 pub(crate) mod bundle_loading;
 mod bundle_search;

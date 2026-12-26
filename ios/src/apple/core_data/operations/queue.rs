@@ -139,7 +139,10 @@ pub(super) fn schedule(queue_object: Id) {
             // Retain across `-start` because finishing inside `-start` releases the queue's retain.
             counted::retain(chosen);
             let before = CURRENT.with(|cell| cell.replace(queue_object));
+            // Every operation has a pool of its own, as Apple's do.
+            let pool = counted::pool_push();
             runtime::send(chosen, "start", &[]);
+            counted::pool_pop(pool);
             CURRENT.with(|cell| cell.set(before));
             if !finished_now(chosen) {
                 watch(chosen);
