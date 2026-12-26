@@ -8,35 +8,46 @@
 
 use jni_sys::*;
 use std::ffi::CString;
+use std::path::Path;
 
 use super::android::current_java_environment;
+use crate::apple::media::web::session_transfer::{self, Failure, Limits};
 
 /// Runs a live HTTP/HTTPS request through `IosGameActivity.performLiveHttp` in Record mode.
-pub(crate) fn perform_live_http(request: &gamebridge_offline::Request) -> Option<gamebridge_offline::Response> {
+pub(crate) fn perform_live_http(
+    request: &gamebridge_offline::Request,
+    limits: Limits,
+    destination: Option<&Path>,
+    task: usize,
+) -> Result<gamebridge_offline::Response, Failure> {
+    let method_text = CString::new(request.method.as_str()).map_err(|_| Failure::Connect)?;
+    let url_text = CString::new(format_request_url(request)).map_err(|_| Failure::Connect)?;
+    let header_block = request
+        .headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let headers_text = CString::new(header_block).map_err(|_| Failure::Connect)?;
+    let destination = destination
+        .map(|path| CString::new(path.as_os_str().as_encoded_bytes()))
+        .transpose()
+        .map_err(|_| Failure::CreateFile)?;
     unsafe {
-        let (environment, activity) = current_java_environment()?;
+        let (environment, activity) = current_java_environment().ok_or(Failure::Connect)?;
         let functions = &**environment;
         let class = (functions.GetObjectClass.unwrap())(environment, activity);
         let method = (functions.GetMethodID.unwrap())(
             environment,
             class,
             c"performLiveHttp".as_ptr(),
-            c"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)[B".as_ptr(),
+            c"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[BIILjava/lang/String;J)[B".as_ptr(),
         );
         (functions.DeleteLocalRef.unwrap())(environment, class);
         if method.is_null() {
             (functions.ExceptionClear.unwrap())(environment);
-            return None;
+            return Err(Failure::Connect);
         }
-        let method_text = CString::new(request.method.as_str()).ok()?;
-        let url_text = CString::new(format_request_url(request)).ok()?;
-        let header_block: String = request
-            .headers
-            .iter()
-            .map(|(name, value)| format!("{name}: {value}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let headers_text = CString::new(header_block).ok()?;
         let java_method = (functions.NewStringUTF.unwrap())(environment, method_text.as_ptr());
         let java_url = (functions.NewStringUTF.unwrap())(environment, url_text.as_ptr());
         let java_headers = (functions.NewStringUTF.unwrap())(environment, headers_text.as_ptr());
@@ -55,25 +66,37 @@ pub(crate) fn perform_live_http(request: &gamebridge_offline::Request) -> Option
             }
             array
         };
+        let java_path = destination.as_ref().map_or(std::ptr::null_mut(), |path| {
+            (functions.NewStringUTF.unwrap())(environment, path.as_ptr())
+        });
         let arguments = [
             jvalue { l: java_method },
             jvalue { l: java_url },
             jvalue { l: java_headers },
             jvalue { l: java_body },
+            jvalue {
+                i: limits.idle.as_millis().clamp(1, i32::MAX as u128) as jint,
+            },
+            jvalue {
+                i: limits.resource.as_millis().clamp(1, i32::MAX as u128) as jint,
+            },
+            jvalue { l: java_path },
+            jvalue { j: task as jlong },
         ];
         let result_object = (functions.CallObjectMethodA.unwrap())(environment, activity, method, arguments.as_ptr());
         (functions.DeleteLocalRef.unwrap())(environment, java_method);
         (functions.DeleteLocalRef.unwrap())(environment, java_url);
         (functions.DeleteLocalRef.unwrap())(environment, java_headers);
+        (functions.DeleteLocalRef.unwrap())(environment, java_path);
         if !java_body.is_null() {
             (functions.DeleteLocalRef.unwrap())(environment, java_body);
         }
         if (functions.ExceptionCheck.unwrap())(environment) != 0 {
             (functions.ExceptionClear.unwrap())(environment);
-            return None;
+            return Err(Failure::Connect);
         }
         if result_object.is_null() {
-            return None;
+            return Err(Failure::Connect);
         }
         let byte_array = result_object as jbyteArray;
         let length = (functions.GetArrayLength.unwrap())(environment, byte_array).max(0) as usize;
@@ -88,7 +111,15 @@ pub(crate) fn perform_live_http(request: &gamebridge_offline::Request) -> Option
             );
         }
         (functions.DeleteLocalRef.unwrap())(environment, result_object);
-        decode_live_http_envelope(&bytes)
+        match bytes
+            .get(..4)
+            .and_then(|value| value.try_into().ok())
+            .map(i32::from_be_bytes)
+        {
+            Some(-1001) => Err(Failure::Timeout),
+            Some(-3003) => Err(Failure::WriteFile),
+            _ => decode_live_http_envelope(&bytes).ok_or(Failure::Connect),
+        }
     }
 }
 
@@ -135,4 +166,18 @@ fn format_request_url(request: &gamebridge_offline::Request) -> String {
     } else {
         format!("{scheme}://{}:{}{}", request.host, request.port, request.uri)
     }
+}
+
+/// Reports download bytes already written by Android, and returns false after cancellation.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeDownloadProgress(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    task: jlong,
+    count: jlong,
+    total: jlong,
+    expected: jlong,
+) -> jboolean {
+    session_transfer::android_progress(task as usize, count as u64, total as u64, u64::try_from(expected).ok())
+        as jboolean
 }

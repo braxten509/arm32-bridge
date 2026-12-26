@@ -134,7 +134,9 @@ system! {
     eglQueryContext(display: usize, context: usize, attribute: i32, value: *mut i32) -> u32;
     glGetError() -> Enum;
     glGetIntegerv(name: Enum, out: *mut i32);
+    glGetInteger64v(name: Enum, out: *mut i64);
     glGetString(name: Enum) -> *const u8;
+    glGetStringi(name: Enum, index: u32) -> *const u8;
     glIsEnabled(capability: Enum) -> u8;
     glEnable(capability: Enum);
     glDisable(capability: Enum);

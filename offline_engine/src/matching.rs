@@ -150,6 +150,7 @@ fn materialize_response(vault: &Vault, request: &Request, entry: &VaultEntry) ->
         headers: entry.headers.clone(),
         body,
         blob_path: None,
+        url: None,
     };
     reconcile_encoding(request, &mut response, &entry.original_encoding);
     Some(apply_conditional_and_range(request, response))

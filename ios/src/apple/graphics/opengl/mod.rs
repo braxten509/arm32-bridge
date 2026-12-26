@@ -11,6 +11,7 @@
 //! extension helpers, and `register` for installing translated and alias OpenGL ES symbols.
 
 mod constants;
+mod errors;
 pub mod es1;
 mod extensions;
 mod framebuffers;
@@ -37,7 +38,9 @@ pub use constants::{
     UNPACK_ROW_LENGTH, UNPACK_SKIP_PIXELS, UNPACK_SKIP_ROWS, UNSIGNED_BYTE, VERTEX_ARRAY_BINDING, VERTEX_SHADER,
     VIEWPORT,
 };
+pub(crate) use errors::check_operation;
 pub use extensions::{extension_names, standard_name, system_has_extension};
+pub(crate) use framebuffers::glBindVertexArray as bind_vertex_array_for_context;
 pub use framebuffers::{
     framebuffer_function, glBindFramebuffer, glBindRenderbuffer, glBlendEquation, glBlendEquationSeparate,
     glBlendFuncSeparate, glCheckFramebufferStatus, glDeleteFramebuffers, glDeleteRenderbuffers,
@@ -58,7 +61,7 @@ pub use library::{
     glTexParameteri, glTexParameteriv, glTexSubImage2D, glUniform1i, glUniform4fv, glUnmapBuffer, glUseProgram,
     glViewport, gles1_library, gles_library, required, Enum,
 };
-pub use shaders::{check_errors, move_global_initializers};
+pub use shaders::move_global_initializers;
 pub(crate) use textures::upload_compressed;
 
 /// Registers translated OpenGL ES functions, Apple/OES/EXT aliases, and ES 1 extension entry points.
@@ -78,8 +81,14 @@ pub fn register(registry: &mut Registry) {
             registry.function(apple, found);
         }
     }
+    registry.function("glGetError", errors::game_error as usize);
+    registry.function("glGetStringi", extensions::get_string_indexed as usize);
     registry.function("glGetString", extensions::get_string as usize);
     registry.function("glGetIntegerv", extensions::get_integerv as usize);
+    registry.function("glGetInteger64v", extensions::get_integer_sixty_four as usize);
+    registry.function("glGetFloatv", extensions::get_float as usize);
+    registry.function("glGetBooleanv", extensions::get_boolean as usize);
+    registry.function("glDeleteRenderbuffers", framebuffers::delete_renderbuffers as usize);
     registry.function("glRenderbufferStorage", framebuffers::renderbuffer_storage as usize);
     registry.function(
         "glFramebufferRenderbuffer",

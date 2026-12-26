@@ -73,16 +73,19 @@ fn register_route_classes() {
     add_missing_methods(
         port,
         &[
-            ("portType", port_speaker_name as usize),
-            ("portName", port_speaker_name as usize),
-            ("UID", port_speaker_name as usize),
+            ("portType", super::audio_route::port_type as usize),
+            ("portName", super::audio_route::port_name as usize),
+            ("UID", super::audio_route::port_identifier as usize),
             ("channels", empty_array as usize),
         ],
     );
     let route = define_class("AVAudioSessionRouteDescription", "NSObject", 8);
     add_missing_methods(
         route,
-        &[("inputs", empty_array as usize), ("outputs", route_outputs as usize)],
+        &[
+            ("inputs", empty_array as usize),
+            ("outputs", super::audio_route::route_outputs as usize),
+        ],
     );
 }
 
@@ -100,7 +103,7 @@ fn register_audio_session_extras() {
                 "currentHardwareOutputNumberOfChannels",
                 session_output_channels as usize,
             ),
-            ("currentRoute", session_current_route as usize),
+            ("currentRoute", super::audio_route::current_route as usize),
             ("inputDataSource", stubs::return_nil as usize),
             ("inputDataSources", empty_array as usize),
             ("inputGain", zero_float as usize),
@@ -286,29 +289,12 @@ extern "C" fn empty_array(_: Id, _: Sel) -> Id {
     collections::array_autoreleased(&[])
 }
 
-extern "C" fn port_speaker_name(_: Id, _: Sel) -> Id {
-    string::make("Speaker")
-}
-
-extern "C" fn route_outputs(_: Id, _: Sel) -> Id {
-    let port = counted::autorelease(runtime::alloc_instance(runtime::class_named(
-        "AVAudioSessionPortDescription",
-    )));
-    collections::array_autoreleased(&[port])
-}
-
 extern "C" fn session_category_options(this: Id, _: Sel) -> usize {
     property_get(this, "categoryOptions").unwrap_or(0) as usize
 }
 
 extern "C" fn session_output_channels(_: Id, _: Sel) -> isize {
     DEFAULT_OUTPUT_CHANNELS
-}
-
-extern "C" fn session_current_route(_: Id, _: Sel) -> Id {
-    counted::autorelease(runtime::alloc_instance(runtime::class_named(
-        "AVAudioSessionRouteDescription",
-    )))
 }
 
 extern "C" fn session_mode(this: Id, _: Sel) -> Id {

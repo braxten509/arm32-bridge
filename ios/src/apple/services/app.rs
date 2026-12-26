@@ -12,11 +12,9 @@
 //! (`settled`, `change_state`, `register`), private UIApplication/pool/block entry points,
 //! launch helpers, and lifecycle unit tests.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use super::game_center;
+use super::{background_tasks, game_center};
 use crate::apple::core_data::foundation;
 use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
@@ -44,7 +42,6 @@ const STATE_INACTIVE: usize = 1;
 /// `UIApplicationStateBackground`.
 const STATE_BACKGROUND: usize = 2;
 
-const STATE_CHANGE_TIMEOUT_SECONDS: u64 = 2;
 const BACKGROUND_SETTLE_MAX_STEPS: usize = 60;
 const BACKGROUND_SETTLE_MIN_STEPS: usize = 20;
 const BACKGROUND_SETTLE_STEP_SECONDS: f64 = 0.5;
@@ -53,85 +50,141 @@ const NANOSECONDS_PER_SECOND: f64 = 1e9;
 /// UIApplicationState: 0 active, 1 inactive, 2 background.
 pub static STATE: AtomicUsize = AtomicUsize::new(STATE_ACTIVE);
 
+/// The delegate's message and the notification for an app that is in front and in use.
+const BECAME_ACTIVE: (&str, &str) = (
+    "applicationDidBecomeActive:",
+    "UIApplicationDidBecomeActiveNotification",
+);
+
 static APPLICATION: AtomicUsize = AtomicUsize::new(0);
 static DELEGATE: AtomicUsize = AtomicUsize::new(0);
 
-/// Changes of state the game hasn't finished answering (on its own thread;
-/// `change_state` stops waiting after two seconds).
 static UNANSWERED: AtomicUsize = AtomicUsize::new(0);
+static LAUNCHED: AtomicBool = AtomicBool::new(false);
+static LAUNCH_FOCUSED: AtomicBool = AtomicBool::new(true);
 
-/// Reports whether the game has finished answering every state transition.
-///
-/// Going to the background is when games save their progress.
-pub fn settled() -> bool {
-    UNANSWERED.load(Ordering::SeqCst) == 0
+/// Records initial focus before UIApplicationMain can run on the game thread.
+#[cfg(target_os = "android")]
+pub(crate) fn set_launch_focus(focused: bool) {
+    LAUNCH_FOCUSED.store(focused, Ordering::Release);
 }
 
-/// Sends iOS background or foreground lifecycle messages to the app delegate.
-///
-/// Runs on the main thread like iOS and waits up to two seconds for the game
-/// to finish answering.
-pub fn change_state(to_background: bool) {
-    let steps: &[(&str, &str, usize)] = if to_background {
-        &[
-            (
-                "applicationWillResignActive:",
-                "UIApplicationWillResignActiveNotification",
-                STATE_INACTIVE,
-            ),
-            (
-                "applicationDidEnterBackground:",
-                "UIApplicationDidEnterBackgroundNotification",
-                STATE_BACKGROUND,
-            ),
-        ]
+/// Reports whether lifecycle callbacks and the accompanying settings save have finished.
+pub fn settled() -> bool {
+    UNANSWERED.load(Ordering::Acquire) == 0
+}
+
+/// Queues a transition from the host without blocking its UI thread.
+pub fn change_state(visible: bool, focused: bool) {
+    let target = match (visible, focused) {
+        (false, _) => STATE_BACKGROUND,
+        (true, false) => STATE_INACTIVE,
+        (true, true) => STATE_ACTIVE,
+    };
+    enqueue(move || transition(target));
+}
+
+fn enqueue(work: impl FnOnce() + Send + 'static) {
+    UNANSWERED.fetch_add(1, Ordering::AcqRel);
+    run_loop::post(run_loop::Work::Native(Box::new(move || {
+        work();
+        UNANSWERED.fetch_sub(1, Ordering::AcqRel);
+    })));
+}
+
+fn transition(target: usize) {
+    let current = STATE.load(Ordering::Acquire);
+    if current == target {
+        return;
+    }
+    if current == STATE_ACTIVE {
+        announce(
+            "applicationWillResignActive:",
+            "UIApplicationWillResignActiveNotification",
+            STATE_INACTIVE,
+        );
+    }
+    if target == STATE_BACKGROUND {
+        background_tasks::enter_background();
+        announce(
+            "applicationDidEnterBackground:",
+            "UIApplicationDidEnterBackgroundNotification",
+            STATE_BACKGROUND,
+        );
     } else {
-        &[
-            (
+        if current == STATE_BACKGROUND {
+            background_tasks::enter_foreground();
+            announce(
                 "applicationWillEnterForeground:",
                 "UIApplicationWillEnterForegroundNotification",
                 STATE_INACTIVE,
-            ),
-            (
-                "applicationDidBecomeActive:",
-                "UIApplicationDidBecomeActiveNotification",
-                STATE_ACTIVE,
-            ),
-        ]
-    };
-    let done = Arc::new((Mutex::new(false), Condvar::new()));
-    let signal = done.clone();
-    UNANSWERED.fetch_add(1, Ordering::SeqCst);
-    run_loop::post(run_loop::Work::Native(Box::new(move || {
-        let app = APPLICATION.load(Ordering::Relaxed);
-        let delegate_object = DELEGATE.load(Ordering::Relaxed);
-        for &(method, notification, state) in steps {
-            // iOS changes the state just before "did" messages and just
-            // after "will" ones.
-            if method.contains("Did") {
-                STATE.store(state, Ordering::SeqCst);
-            }
-            // A scene-based app hears its scene delegate instead of the app delegate.
-            if !views::scene_state_changed(method) && delegate_object != 0 && runtime::responds(delegate_object, method)
-            {
-                crate::log!("calling {method}");
-                runtime::send(delegate_object, method, &[app]);
-            }
-            foundation::post(notification, app, 0);
-            STATE.store(state, Ordering::SeqCst);
+            );
         }
-        if !to_background {
-            // Game Center asks its sign-in handler again, queued after these
-            // messages and whatever work they queued.
+        if target == STATE_ACTIVE {
+            announce(BECAME_ACTIVE.0, BECAME_ACTIVE.1, STATE_ACTIVE);
             game_center::ask_authenticate_handler_again();
         }
-        UNANSWERED.fetch_sub(1, Ordering::SeqCst);
-        *signal.0.lock().unwrap() = true;
-        signal.1.notify_all();
+    }
+}
+
+fn announce(method: &str, notification: &str, state: usize) {
+    let app = APPLICATION.load(Ordering::Relaxed);
+    announce_to(app, DELEGATE.load(Ordering::Relaxed), method, notification, state);
+}
+
+/// Tells the delegate, then posts the notification. As on the iPhone, a "will" message still finds the
+/// state it leaves, and a "did" message the new one; an app with scenes hears its scene delegate instead.
+fn announce_to(app: Id, delegate: Id, method: &str, notification: &str, state: usize) {
+    let did = method.contains("Did");
+    if did {
+        STATE.store(state, Ordering::Release);
+    }
+    if !views::scene_state_changed(method) && delegate != 0 && runtime::responds(delegate, method) {
+        crate::log!("calling {method}");
+        runtime::send(delegate, method, &[app]);
+    }
+    foundation::post(notification, app, 0);
+    if !did {
+        STATE.store(state, Ordering::Release);
+    }
+}
+
+/// Gives the game its last background callback and expires outstanding work before a host exit.
+#[cfg(target_os = "android")]
+pub(crate) fn prepare_shutdown() {
+    enqueue(|| {
+        transition(STATE_BACKGROUND);
+        background_tasks::expire();
+        foundation::save_changed_defaults();
+    });
+}
+
+/// Queues a memory warning for a launched game that is still visible.
+#[cfg(target_os = "android")]
+pub(crate) fn memory_warning() {
+    if !LAUNCHED.load(Ordering::Acquire) {
+        return;
+    }
+    run_loop::post(run_loop::Work::Native(Box::new(|| {
+        if STATE.load(Ordering::Acquire) == STATE_BACKGROUND {
+            return;
+        }
+        static LAST: AtomicUsize = AtomicUsize::new(0);
+        let now = (crate::apple_system::mach::host_nanoseconds(libc::CLOCK_BOOTTIME) / 1_000_000_000) as usize;
+        let previous = LAST.load(Ordering::Relaxed);
+        if previous != 0 && now.saturating_sub(previous) < 30 {
+            return;
+        }
+        LAST.store(now.max(1), Ordering::Relaxed);
+        let app = APPLICATION.load(Ordering::Relaxed);
+        let delegate = DELEGATE.load(Ordering::Relaxed);
+        let method = "applicationDidReceiveMemoryWarning:";
+        if delegate != 0 && runtime::responds(delegate, method) {
+            runtime::send(delegate, method, &[app]);
+        }
+        views::warn_loaded_controllers();
+        foundation::post("UIApplicationDidReceiveMemoryWarningNotification", app, 0);
     })));
-    let (finished, wake) = &*done;
-    let guard = finished.lock().unwrap();
-    let _ = wake.wait_timeout_while(guard, Duration::from_secs(STATE_CHANGE_TIMEOUT_SECONDS), |done| !*done);
 }
 
 /// Registers UIApplication, UIResponder, NSAutoreleasePool, NSBlock classes, and UIApplicationMain.
@@ -283,6 +336,9 @@ extern "C" fn ui_application_main(_argc: i32, _argv: usize, principal: Id, deleg
     let pool = counted::pool_mark();
     finish_launching(app, delegate_object, &class_name, storyboard_window);
     counted::pool_drain(pool);
+    LAUNCHED.store(true, Ordering::Release);
+    // As on the iPhone, after what the game put on the main queue while it launched.
+    enqueue(become_active);
     let seconds: f64 = std::env::var("IOS_RUN_SECONDS")
         .ok()
         .and_then(|text| text.parse().ok())
@@ -298,7 +354,7 @@ extern "C" fn ui_application_main(_argc: i32, _argv: usize, principal: Id, deleg
         // (games save then), so a later run can start from the saved game.
         if std::env::var_os("IOS_HOME_AT_END").is_some() {
             crate::log!("going to the background (IOS_HOME_AT_END)");
-            std::thread::spawn(|| change_state(true));
+            change_state(false, false);
             let start = monotonic_seconds();
             // Until the game has answered (or 30 s on a slow PC run), and at
             // least 10 s: games often save on their next update, not in the call.
@@ -327,7 +383,7 @@ extern "C" fn ui_application_main(_argc: i32, _argv: usize, principal: Id, deleg
 /// Creates the application object in the inactive state, matching iOS launch.
 ///
 /// The app stays inactive while the main nib or storyboard loads until
-/// `finish_launching` marks it active.
+/// `become_active` runs.
 fn make_app(app_class: Class) -> Id {
     STATE.store(STATE_INACTIVE, Ordering::SeqCst);
     runtime::send(runtime::send(app_class, "alloc", &[]), "init", &[])
@@ -336,7 +392,7 @@ fn make_app(app_class: Class) -> Id {
 /// Sends delegate launch messages after the main nib or storyboard loads.
 ///
 /// Delivers willFinish, didFinish (or legacy applicationDidFinishLaunching:),
-/// shows the window, then marks the app active before applicationDidBecomeActive:.
+/// shows the window and draws it. `become_active` comes after what the game put on the main queue.
 fn finish_launching(app: Id, delegate_object: Id, class_name: &str, storyboard_window: Id) {
     STATE.store(STATE_INACTIVE, Ordering::SeqCst);
     for name in [
@@ -374,14 +430,16 @@ fn finish_launching(app: Id, delegate_object: Id, class_name: &str, storyboard_w
         // The scene delegate class could not be found after all: the classic window instead.
         storyboard::show_main_window(delegate_object, storyboard::load_main_interface(delegate_object));
     }
-    STATE.store(STATE_ACTIVE, Ordering::SeqCst);
-    if scene_based {
-        views::scene_state_changed("applicationDidBecomeActive:");
-    } else if runtime::responds(delegate_object, "applicationDidBecomeActive:") {
-        crate::log!("calling -[{class_name} applicationDidBecomeActive:]");
-        runtime::send(delegate_object, "applicationDidBecomeActive:", &[app]);
+    // The first picture is laid out and drawn before the app becomes active.
+    views::layout_pass();
+    views::display_pass();
+}
+
+/// Makes a launched app active, unless the phone shows something over it or the player already left.
+fn become_active() {
+    if LAUNCH_FOCUSED.load(Ordering::Acquire) && STATE.load(Ordering::Acquire) == STATE_INACTIVE {
+        announce(BECAME_ACTIVE.0, BECAME_ACTIVE.1, STATE_ACTIVE);
     }
-    foundation::post("UIApplicationDidBecomeActiveNotification", app, 0);
 }
 
 #[cfg(test)]
@@ -435,6 +493,8 @@ mod tests {
             "inactive while the main nib or storyboard loads"
         );
         finish_launching(app, delegate_object, "AppTestLaunchDelegate", 0);
+        assert_eq!(STATE.load(Ordering::SeqCst), STATE_INACTIVE);
+        announce_to(app, delegate_object, BECAME_ACTIVE.0, BECAME_ACTIVE.1, STATE_ACTIVE);
         assert_eq!(
             *SEEN.lock().unwrap(),
             [

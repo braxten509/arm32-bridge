@@ -107,8 +107,6 @@ static SESSION_PROPERTIES: Mutex<Option<HashMap<u32, Vec<u8>>>> = Mutex::new(Non
 /// Whether the audio session is currently between interruption begin and end.
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 static SESSION: OnceLock<Id> = OnceLock::new();
-static SPEAKER_ROUTE: OnceLock<Id> = OnceLock::new();
-static ROUTE_DESCRIPTION: OnceLock<Id> = OnceLock::new();
 
 /// Registers the C `AudioSession*` functions, `AVAudioSession`, and session string constants.
 pub(super) fn register(registry: &mut Registry) {
@@ -202,6 +200,7 @@ pub(super) fn register(registry: &mut Registry) {
 /// Delivered on the main run loop, matching iOS. When ending an interruption, `should_resume`
 /// tells the game whether playback may resume automatically.
 pub fn audio_interruption(began: bool, should_resume: bool) {
+    crate::apple::audio::sound::set_interrupted(began);
     crate::log!("sound: interruption {}", if began { "began" } else { "ended" });
     run_loop::post(run_loop::Work::Native(Box::new(move || {
         interrupt_now(began, should_resume)
@@ -266,25 +265,6 @@ pub(super) extern "C" fn audio_session_initialize(_run_loop: usize, _mode: usize
     0
 }
 
-fn speaker_route_object() -> Id {
-    *SPEAKER_ROUTE.get_or_init(|| string::make("Speaker"))
-}
-
-fn route_description_object() -> Id {
-    *ROUTE_DESCRIPTION.get_or_init(|| {
-        let output_entry = collections::dictionary_from(&[(
-            string::make("RouteDetailedDescription_PortType"),
-            string::make("Speaker"),
-        )]);
-        let outputs = collections::array_from(&[output_entry]);
-        let inputs = collections::array_from(&[]);
-        collections::dictionary_from(&[
-            (string::make("RouteDetailedDescription_Inputs"), inputs),
-            (string::make("RouteDetailedDescription_Outputs"), outputs),
-        ])
-    })
-}
-
 fn session_property_size(property_id: u32) -> Option<usize> {
     if let Some(length) = SESSION_PROPERTIES
         .lock()
@@ -320,8 +300,8 @@ fn session_property_bytes(property_id: u32) -> Option<Vec<u8>> {
         b"cvol" | b"igsv" => DEFAULT_OUTPUT_VOLUME.to_le_bytes().to_vec(),
         b"acat" => four_byte_code(b"ambi").to_le_bytes().to_vec(),
         b"mode" => four_byte_code(b"dflt").to_le_bytes().to_vec(),
-        b"rout" => speaker_route_object().to_le_bytes().to_vec(),
-        b"rdes" => route_description_object().to_le_bytes().to_vec(),
+        b"rout" => super::audio_route::legacy_name().to_le_bytes().to_vec(),
+        b"rdes" => super::audio_route::legacy_description().to_le_bytes().to_vec(),
         _ => return None,
     })
 }
@@ -379,6 +359,20 @@ extern "C" fn audio_session_add_property_listener(property_id: u32, listener: us
     0
 }
 
+pub(super) fn notify_route_listeners(info: Id) {
+    let property = four_byte_code(b"roch");
+    let listeners = PROPERTY_LISTENERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|table| table.get(&property).cloned())
+        .unwrap_or_default();
+    for (listener, context) in listeners {
+        let callback: extern "C" fn(usize, u32, u32, *const Id) = unsafe { std::mem::transmute(listener) };
+        callback(context, property, std::mem::size_of::<Id>() as u32, &info);
+    }
+}
+
 extern "C" fn audio_session_remove_property_listener(property_id: u32) -> i32 {
     if let Some(table) = PROPERTY_LISTENERS
         .lock()
@@ -414,7 +408,7 @@ extern "C" fn audio_session_set_active_with_flags(_active: u8, _flags: u32) -> i
     0
 }
 
-extern "C" fn session_shared(_class: Class, _selector: Sel) -> Id {
+pub(super) extern "C" fn session_shared(_class: Class, _selector: Sel) -> Id {
     *SESSION.get_or_init(|| runtime::alloc_instance(runtime::class_named("AVAudioSession")))
 }
 
@@ -511,7 +505,7 @@ extern "C" fn yes_with_options_error(_this: Id, _selector: Sel, _value: usize, _
 }
 
 extern "C" fn sample_rate(_this: Id, _selector: Sel) -> f64 {
-    DEFAULT_SAMPLE_RATE_HZ
+    crate::apple::audio::sound::output_rate() as f64
 }
 
 extern "C" fn io_buffer_duration(_this: Id, _selector: Sel) -> f64 {

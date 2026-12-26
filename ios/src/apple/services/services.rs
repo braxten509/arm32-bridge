@@ -14,7 +14,6 @@ use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::{leak, leak_cstr, Registry};
 
-const REACHABILITY_WORDS: usize = 4;
 const IFADDRS_WORDS: usize = 7;
 const SOCKADDR_DL_BYTES: usize = 20;
 const AF_LINK_FAMILY: u8 = 18;
@@ -29,52 +28,12 @@ const SOCKADDR_DATA_OFFSET: usize = 8;
 
 /// Registers SystemConfiguration reachability and BSD interface query symbols.
 pub fn register(registry: &mut Registry) {
-    registry.function("SCNetworkReachabilityCreateWithName", reachability_create as usize);
-    registry.function("SCNetworkReachabilityCreateWithAddress", reachability_create as usize);
-    registry.function("SCNetworkReachabilityGetFlags", reachability_get_flags as usize);
-    registry.function("SCNetworkReachabilitySetCallback", reachability_true_three as usize);
-    registry.function(
-        "SCNetworkReachabilityScheduleWithRunLoop",
-        reachability_true_three as usize,
-    );
-    registry.function(
-        "SCNetworkReachabilityUnscheduleFromRunLoop",
-        reachability_true_three as usize,
-    );
-    registry.function("SCNetworkReachabilitySetDispatchQueue", reachability_true_two as usize);
+    super::reachability::register(registry);
     registry.function("CNCopySupportedInterfaces", copy_supported_interfaces as usize);
     registry.function("CNCopyCurrentNetworkInfo", copy_current_network_info as usize);
     registry.function("getifaddrs", getifaddrs as usize);
     registry.function("freeifaddrs", freeifaddrs as usize);
     registry.function("link_ntoa", link_ntoa as usize);
-}
-
-// ----- network reachability: always "not reachable" -----
-
-extern "C" fn reachability_create(_allocator: usize, _target: usize) -> usize {
-    leak([0usize; REACHABILITY_WORDS])
-}
-
-const REACHABILITY_FLAG_REACHABLE: u32 = 0x2;
-
-extern "C" fn reachability_get_flags(_target: usize, flags: *mut u32) -> bool {
-    if !flags.is_null() {
-        let value = if gamebridge_offline::is_global_active() {
-            REACHABILITY_FLAG_REACHABLE
-        } else {
-            0
-        };
-        unsafe { *flags = value };
-    }
-    true
-}
-
-extern "C" fn reachability_true_two(_first: usize, _second: usize) -> bool {
-    true
-}
-
-extern "C" fn reachability_true_three(_first: usize, _second: usize, _third: usize) -> bool {
-    true
 }
 
 /// Returns a retained array holding the single Wi-Fi interface name (`en0`).

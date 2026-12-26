@@ -13,6 +13,8 @@
 use gamebridge_offline::http::{effective_port, split_url};
 use gamebridge_offline::{answer_global, global_mode, record_global_exchange, OfflineMode, Request, Response};
 
+use super::conversation::{converse, Jar};
+use super::session_transfer::Failure;
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::services::extras;
 use crate::apple_objects::runtime::{self, Id};
@@ -121,17 +123,39 @@ fn body_from_stream(stream: Id) -> Vec<u8> {
 /// Builds an `NSHTTPURLResponse` and uncompressed body bytes matching iOS automatic gzip decoding.
 pub(crate) fn build_ns_http_response(url_object: Id, response: &Response) -> (Id, Vec<u8>) {
     let body = response.unpacked_body();
-    let mut pairs = Vec::new();
+    (response_object(url_object, response, Some(body.len() as u64)), body)
+}
+
+/// Constructs HTTP metadata independently of the body so downloads can stay on disk.
+pub(super) fn response_object(url_object: Id, response: &Response, length: Option<u64>) -> Id {
+    let url_object = match &response.url {
+        Some(url) => runtime::send(runtime::class_named("NSURL"), "URLWithString:", &[string::make(url)]),
+        None => url_object,
+    };
+    let mut fields: Vec<(&String, String)> = Vec::new();
     for (name, value) in &response.headers {
         if name.eq_ignore_ascii_case("Transfer-Encoding") || name.eq_ignore_ascii_case("Content-Length") {
             continue;
         }
-        pairs.push((string::make(name), string::make(value)));
+        // Several of one name become one, as on Apple.
+        match fields.iter_mut().find(|(known, _)| known.eq_ignore_ascii_case(name)) {
+            Some((_, values)) => {
+                values.push_str(", ");
+                values.push_str(value);
+            }
+            None => fields.push((name, value.clone())),
+        }
     }
-    pairs.push((string::make("Content-Length"), string::make(&body.len().to_string())));
+    let mut pairs: Vec<(Id, Id)> = fields
+        .iter()
+        .map(|(name, value)| (string::make(name), string::make(value)))
+        .collect();
+    if let Some(length) = length {
+        pairs.push((string::make("Content-Length"), string::make(&length.to_string())));
+    }
     let header_dict = collections::dictionary_from(&pairs);
     let response_object = runtime::alloc_instance(runtime::class_named("NSHTTPURLResponse"));
-    let initialized = runtime::send(
+    runtime::send(
         response_object,
         "initWithURL:statusCode:HTTPVersion:headerFields:",
         &[
@@ -140,8 +164,7 @@ pub(crate) fn build_ns_http_response(url_object: Id, response: &Response) -> (Id
             string::make("HTTP/1.1"),
             header_dict,
         ],
-    );
-    (initialized, body)
+    )
 }
 
 /// Runs `request` through the shared offline engine (Record or Offline Play); returns `None` in Off mode.
@@ -150,7 +173,8 @@ pub(crate) fn execute_http(request: &Request) -> Option<Response> {
         OfflineMode::Off => None,
         OfflineMode::Offline => answer_global(request),
         OfflineMode::Record => {
-            let live = perform_live(request)?;
+            let once = |asked: &Request| perform_live(asked).ok_or(Failure::Connect);
+            let live = converse(request, Jar::shared(), once).ok()?;
             let _ = record_global_exchange(request, &live);
             Some(live)
         }
@@ -188,7 +212,7 @@ pub(crate) fn fetch_url_bytes(url_text: &str) -> Option<Vec<u8>> {
 
 #[cfg(target_os = "android")]
 fn perform_live(request: &Request) -> Option<Response> {
-    crate::loader::android_http::perform_live_http(request)
+    crate::loader::android_http::perform_live_http(request, super::session_transfer::Limits::legacy(), None, 0).ok()
 }
 
 #[cfg(not(target_os = "android"))]

@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use super::audio_file::{self, four, Asbd, Parsed, FLAG_NON_INTERLEAVED, LPCM};
-use super::audio_queue::{read_pcm, write_pcm, Decoder};
+use super::audio_queue::{read_pcm, write_pcm};
 use super::extended_audio_file::{convert, ExtendedFile, BUFFER_LIST_FIRST, BUFFER_SIZE, FILES};
 use crate::apple::core_data::string;
 use crate::apple_objects::runtime::{self, Id};
@@ -105,6 +105,8 @@ extern "C" fn create_with_url(
         audio_file::pcm(format.rate, format.channels, 16, false, false)
     };
     let entry = ExtendedFile {
+        source: format,
+        packet_table: None,
         rate: file_format.rate,
         channels: file_format.channels,
         decoded: Vec::new(),
@@ -135,25 +137,27 @@ extern "C" fn wrap_audio_file_id(audio_file_id: usize, for_writing: u8, out_file
     if audio_file_id == 0 || out_file.is_null() {
         return PARAMETER;
     }
-    let Some((_file_type, format, raw_data)) = audio_file::snapshot_file(audio_file_id) else {
+    let Some(file) = audio_file::snapshot_file(audio_file_id) else {
         return PARAMETER;
     };
-    let rate = format.rate.max(44100.0);
-    let channels = format.channels.max(1);
-    let mut decoded = Vec::new();
-    if for_writing == 0 && !raw_data.is_empty() {
-        if format.format == LPCM {
-            read_pcm(&raw_data, &format, &mut decoded);
-        } else if let Ok(mut decoder) = Decoder::new(&format, &[]) {
-            decoder.decode(&raw_data, format.frames_per_packet.max(1), &mut decoded);
+    let format = file.format;
+    let (rate, decoded) = if for_writing != 0 {
+        (format.rate, Vec::new())
+    } else {
+        match super::extended_audio_file::decode_parsed(&file) {
+            Ok(decoded) => decoded,
+            Err(_) => return FORMAT_UNSUPPORTED,
         }
-    }
+    };
+    let channels = format.channels.max(1);
     let client = if format.format == LPCM {
         format
     } else {
         audio_file::pcm(rate, channels, 16, false, false)
     };
     let entry = ExtendedFile {
+        source: format,
+        packet_table: Some((file.valid_frames(), file.priming, file.remainder)),
         rate,
         channels,
         converted: decoded.clone(),

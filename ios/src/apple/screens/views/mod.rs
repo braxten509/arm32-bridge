@@ -69,6 +69,8 @@ pub use color::color;
 #[cfg(test)]
 pub(crate) use controller::controller_transition;
 pub(crate) use controller::load_default_view;
+#[cfg(target_os = "android")]
+pub(crate) use controller::warn_loaded_controllers;
 #[cfg(test)]
 pub(crate) use device::reset_orientation_for_tests;
 pub(crate) use device::{built_for_ios6, reported_system_version, update_orientation_from_gravity};

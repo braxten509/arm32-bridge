@@ -104,6 +104,8 @@ URLProtocolDidFinishLoading:	v@:@
 URLQueryAllowedCharacterSet	@@:
 URLRelativeToURL:	@@:@
 URLRequest	@@:
+URLSession:downloadTask:didWriteData:totalBytesWritten:totalBytesExpectedToWrite:	v@:@@qqq
+URLSession:taskIsWaitingForConnectivity:	v@:@@
 URLUserAllowedCharacterSet	@@:
 URLWithDataRepresentation:relativeToURL:	@@:@@
 URLWithString:	@@:@

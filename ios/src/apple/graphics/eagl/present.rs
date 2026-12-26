@@ -13,13 +13,11 @@
 //! registration and `presentRenderbuffer:` handler, and private arbitration and gap-timing helpers.
 
 use super::capture::{layer_turn, turn_for_picture};
-use super::context::{hidden_surface, state_of, WINDOW_OWNER};
-use super::display::{
-    egl, eglGetCurrentSurface, eglGetError, eglMakeCurrent, eglSwapBuffers, Egl, Surface, EGL_DRAW, SHOWN_SURFACE,
-    WINDOW_SURFACE,
-};
+use super::context::{current_context_id, make_hidden_current, state_of};
+use super::display::{egl, eglGetCurrentSurface, eglGetError, eglMakeCurrent, eglSwapBuffers, Egl, Surface, EGL_DRAW};
 use super::present_es1::present_es1;
 use super::present_es3::present_es3;
+use super::window::{lock_window, window_for_present};
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::frame_slots::{FrameSlots, FrameSources};
 use crate::apple::graphics::{frame_power, layers, opengl, pictures};
@@ -35,8 +33,6 @@ const INITIAL_LOGGED_FRAMES: usize = 3;
 const DEFAULT_MARK_EVERY: usize = 300;
 const MILLISECONDS_PER_SECOND: f64 = 1000.0;
 
-/// Maps each `(context, renderbuffer)` pair to its `CAEAGLLayer` from `renderbufferStorage:fromDrawable:`.
-static BUFFER_LAYERS: Mutex<Vec<((usize, u32), Id)>> = Mutex::new(Vec::new());
 /// Arbitrates which active renderbuffer's frames reach the shared window.
 static SOURCES: Mutex<FrameSources> = Mutex::new(FrameSources::new());
 /// Pacing state for deferred main-thread swaps when two drawers share the window.
@@ -65,14 +61,16 @@ pub fn show_waiting_frame() -> Option<f64> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
         .and_then(|slots| slots.due_at())?;
-    let window = WINDOW_SURFACE.load(Ordering::SeqCst);
+    let egl = egl();
+    let lease = lock_window();
+    let window = lease.surface;
     if window == 0 || unsafe { eglGetCurrentSurface(EGL_DRAW) } != window {
         // No window, or it moved to another context: the next frame takes its place.
         frame_wait(|slots| slots.forget());
         return None;
     }
     if frame_wait(|slots| slots.due(run_loop::media_time())) {
-        unsafe { eglSwapBuffers(egl().display, window) };
+        unsafe { eglSwapBuffers(egl.display, window) };
     }
     frame_wait(|slots| slots.due_at())
 }
@@ -132,21 +130,6 @@ pub(crate) fn finish_metal_frame(frame: usize, width: i32, height: i32) {
     }
 }
 
-pub(super) fn remember_buffer_layer(context: Id, renderbuffer: u32, layer: Id) {
-    let mut stored = BUFFER_LAYERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    stored.retain(|(buffer, _)| *buffer != (context, renderbuffer));
-    stored.push(((context, renderbuffer), layer));
-}
-
-pub(super) fn find_buffer_for_layer(layer: Id) -> Option<(Id, u32)> {
-    BUFFER_LAYERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .find(|(_, found)| *found == layer)
-        .map(|&(buffer, _)| buffer)
-}
-
 pub(super) fn forget_waiting_frame() {
     frame_wait(|slots| slots.forget());
 }
@@ -156,11 +139,19 @@ pub(super) fn clear_last_frame_time() {
 }
 
 /// Swaps the drawn frame immediately, or defers it when two main-thread drawers share the window.
-pub(super) unsafe fn show_frame(egl: &Egl, window: Surface) {
-    let main = run_loop::is_main_thread();
-    if frame_wait(|slots| slots.after_draw(run_loop::media_time(), main)) {
+pub(super) unsafe fn show_frame(egl: &Egl, window: Surface, keep_window: bool) {
+    if frame_wait(|slots| slots.after_draw(run_loop::media_time(), keep_window)) {
         unsafe { eglSwapBuffers(egl.display, window) };
     }
+}
+
+pub(super) struct PresentFrame<'a> {
+    pub(super) frame: usize,
+    pub(super) window: Surface,
+    pub(super) renderbuffer: u32,
+    pub(super) drawable: &'a std::sync::Arc<super::drawables::Drawable>,
+    pub(super) turn: Option<(f64, f64, f64, f64)>,
+    pub(super) keep_window: bool,
 }
 
 /// Decides whether a GL view's frames should reach the screen based on picture-list commits.
@@ -172,13 +163,21 @@ pub(super) fn frames_show(in_window: bool, committed: Option<bool>) -> bool {
 }
 
 /// `presentRenderbuffer:`: blits or draws the bound renderbuffer to the host window (or PNG dump).
-pub(super) extern "C" fn present(this: Id, _: Sel, _target: opengl::Enum) -> bool {
+pub(super) extern "C" fn present(this: Id, _: Sel, target: opengl::Enum) -> bool {
+    if target != opengl::RENDERBUFFER || this != current_context_id() {
+        return false;
+    }
     // An older screen's buffer still drawing while a newer one has the
     // window: its frame stays off the screen, as its layer would be fading
     // out behind the new one on an iPhone.
     let mut renderbuffer = 0;
     unsafe { opengl::glGetIntegerv(opengl::RENDERBUFFER_BINDING, &mut renderbuffer) };
-    let (source, on_screen) = frame_source((this, renderbuffer as u32));
+    let renderbuffer = renderbuffer as u32;
+    let Some(drawable) = state_of(this).lock().unwrap().drawables.get(renderbuffer) else {
+        return false;
+    };
+    let (source, on_screen) = frame_source((this, renderbuffer), drawable.layer);
+    let turn = turn_for_picture(layer_turn(drawable.layer), drawable.size);
     {
         let mut sources = SOURCES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let before = sources.front();
@@ -192,15 +191,19 @@ pub(super) extern "C" fn present(this: Id, _: Sel, _target: opengl::Enum) -> boo
     }
     let egl = egl();
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut lease = window_for_present();
     let mut state = state_of(this).lock().unwrap();
-    let (width, height) = state.size;
-    let window = WINDOW_SURFACE.load(Ordering::SeqCst);
+    let (width, height) = drawable.size;
+    let window = lease.as_ref().map_or(0, |lease| lease.surface);
+    let keep_window = lease
+        .as_ref()
+        .is_some_and(|lease| !lease.shared && run_loop::is_main_thread());
     let current = unsafe { eglGetCurrentSurface(EGL_DRAW) };
     if window != 0 && current != window {
         // A context without the window shows a frame: it takes the window
         // over (rare: games show frames from their screen context), or the
         // app came back with a new window.
-        WINDOW_OWNER.store(this, Ordering::SeqCst);
+
         // A context's first surface sets its viewport and scissor box to the
         // surface's size (EGL); the game's own ones stay.
         let (mut viewport, mut scissor) = ([0; 4], [0; 4]);
@@ -223,22 +226,6 @@ pub(super) extern "C" fn present(this: Id, _: Sel, _target: opengl::Enum) -> boo
             opengl::glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
             opengl::glScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
         }
-    } else if egl.has_window
-        && window == 0
-        && WINDOW_OWNER.load(Ordering::SeqCst) == this
-        && current != 0
-        && current != state.pbuffer
-    {
-        // The app went away: let go of the old window.
-        let hidden = if egl.surfaceless {
-            0
-        } else {
-            hidden_surface(egl, &mut state)
-        };
-        unsafe { eglMakeCurrent(egl.display, hidden, hidden, state.egl) };
-    }
-    if WINDOW_OWNER.load(Ordering::SeqCst) == this {
-        SHOWN_SURFACE.store(unsafe { eglGetCurrentSurface(EGL_DRAW) }, Ordering::SeqCst);
     }
     if frame <= INITIAL_LOGGED_FRAMES {
         // OpenGL ES 1 has one framebuffer binding (the same number as ES 3's draw one).
@@ -251,7 +238,8 @@ pub(super) extern "C" fn present(this: Id, _: Sel, _target: opengl::Enum) -> boo
         let mut bound = 0;
         unsafe { opengl::glGetIntegerv(opengl::DRAW_FRAMEBUFFER_BINDING, &mut bound) };
         crate::log!(
-            "graphics: frame {frame}: the game's framebuffer {bound} is {}",
+            "graphics: frame {frame}: the game's framebuffer {bound} (drawable format {:#x}) is {}",
+            drawable.format,
             if status == opengl::FRAMEBUFFER_COMPLETE {
                 "complete".to_string()
             } else {
@@ -267,14 +255,34 @@ pub(super) extern "C" fn present(this: Id, _: Sel, _target: opengl::Enum) -> boo
     {
         unsafe { eglSwapBuffers(egl.display, window) };
     }
-    let turn = turn_for_picture(layer_turn(state.drawable), state.size);
+    let presented = PresentFrame {
+        frame,
+        window,
+        renderbuffer,
+        drawable: &drawable,
+        turn,
+        keep_window,
+    };
     if state.es1 {
-        unsafe { present_es1(egl, &mut state, frame, window, turn) };
+        unsafe { present_es1(egl, &mut state, presented) };
     } else {
-        unsafe { present_es3(egl, &mut state, frame, window, turn) };
+        unsafe { present_es3(egl, &mut state, presented) };
+    }
+    if let Some(lease) = lease.as_mut() {
+        if keep_window {
+            lease.main_bound = true;
+        } else if !unsafe { make_hidden_current(egl, &mut state) } {
+            // Stop offering a window that this driver could not detach.
+            crate::log!("graphics: couldn't release the window after a frame");
+            if run_loop::is_main_thread() {
+                lease.main_bound = true;
+            }
+        } else if run_loop::is_main_thread() {
+            lease.main_bound = false;
+        }
     }
     drop(state);
-    opengl::check_errors(&format!("in frame {frame}"));
+    drop(lease);
     let slow_frames = note_frame_gap(frame);
     // Test switch IOS_FRAME_MARK_EVERY: these lines more often, for test taps
     // timed by frame without saving pictures (which is slow on the PC).
@@ -307,16 +315,10 @@ pub(super) extern "C" fn present(this: Id, _: Sel, _target: opengl::Enum) -> boo
 /// Identifies the `FrameSources` key for `buffer` and whether its layer is currently on screen.
 ///
 /// Two renderbuffers alternating on the same `CAEAGLLayer` share one source key `(layer, 0)`.
-fn frame_source(buffer: (usize, u32)) -> ((usize, u32), bool) {
-    let layer = BUFFER_LAYERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .find(|(stored, _)| *stored == buffer)
-        .map(|&(_, layer)| layer);
-    let view = layer.map_or(0, layers::view_of);
-    let shown = view == 0 || frames_show(views::window_of(view) != 0, layer.and_then(pictures::gl_committed));
-    (layer.map_or(buffer, |layer| (layer, 0)), shown)
+fn frame_source(buffer: (usize, u32), layer: Id) -> ((usize, u32), bool) {
+    let view = layers::view_of(layer);
+    let shown = view == 0 || frames_show(views::window_of(view) != 0, pictures::gl_committed(layer));
+    (if layer == 0 { buffer } else { (layer, 0) }, shown)
 }
 
 fn frame_wait<ResultValue>(action: impl FnOnce(&mut FrameSlots) -> ResultValue) -> ResultValue {

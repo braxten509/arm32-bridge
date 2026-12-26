@@ -114,7 +114,7 @@ pub(super) fn advertise_descriptor_snapshot(descriptor: Id) -> Option<AdvertiseD
         .cloned()
 }
 
-fn allocate_interface(index: u32, name: &str, interface_type: i32) -> Id {
+pub(super) fn allocate_interface(index: u32, name: &str, interface_type: i32) -> Id {
     let Some(&class) = INTERFACE_CLASS.get() else {
         return 0;
     };

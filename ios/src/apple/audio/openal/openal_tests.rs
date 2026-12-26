@@ -10,22 +10,35 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::buffers::{al_gen_buffers, al_is_buffer, convert};
-use super::context::{alc_create_context, alc_destroy_context, device};
+use super::context::{alc_close_device, alc_create_context, alc_destroy_context, alc_open_device};
 use super::mixer::{distance_gain, mix_source};
 use super::sources::{al_gen_sources, al_is_source, play, processed};
+use super::with_devices;
 use super::{Listener, Samples, Source, AL_FORMAT_MONO8, AL_FORMAT_STEREO16, AL_INVERSE_DISTANCE_CLAMPED, AL_STOPPED};
 
-/// Destroying a context removes its sources and buffers so a new context starts empty.
+/// A replacement context can still use the device's buffers, but owns its own sources.
 #[test]
-fn destroyed_context_takes_its_sources_and_buffers() {
-    let context = alc_create_context(device(), std::ptr::null());
+fn destroying_one_context_keeps_the_other_context_and_device_buffers() {
+    let device = alc_open_device(std::ptr::null());
+    let first = alc_create_context(device, std::ptr::null());
+    let second = alc_create_context(device, std::ptr::null());
+    assert_ne!(first, second);
+    // Set the current context without starting hardware output.
+    with_devices(|state| state.current = first);
     let (mut buffer, mut source) = (0u32, 0u32);
     al_gen_buffers(1, &mut buffer);
     al_gen_sources(1, &mut source);
     assert_eq!((al_is_buffer(buffer), al_is_source(source)), (1, 1));
-    alc_destroy_context(context);
-    assert_ne!(alc_create_context(device(), std::ptr::null()), 0);
-    assert_eq!((al_is_buffer(buffer), al_is_source(source)), (0, 0));
+    with_devices(|state| state.current = second);
+    let mut other_source = 0;
+    al_gen_sources(1, &mut other_source);
+    alc_destroy_context(first);
+    assert_eq!(
+        (al_is_buffer(buffer), al_is_source(source), al_is_source(other_source)),
+        (1, 0, 1)
+    );
+    alc_destroy_context(second);
+    assert_eq!(alc_close_device(device), 1);
 }
 
 #[test]

@@ -35,8 +35,6 @@ const BACKGROUND_REFRESH_AVAILABLE: isize = 2;
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
 const IGNORING_TIMEOUT_SECONDS: f64 = 3.0;
-const BACKGROUND_TASK_ID: usize = 1;
-const BACKGROUND_TASK_INVALID: usize = 0;
 
 static IGNORING: Mutex<(usize, Option<Instant>)> = Mutex::new((0, None));
 
@@ -136,7 +134,7 @@ pub(super) fn register(registry: &mut Registry) {
                 "beginBackgroundTaskWithExpirationHandler:",
                 app_begin_background_task as usize,
             ),
-            ("endBackgroundTask:", ignore_integer as usize),
+            ("endBackgroundTask:", app_end_background_task as usize),
             (
                 "registerUserNotificationSettings:",
                 controls::app_register_user_notification_settings as usize,
@@ -163,7 +161,10 @@ pub(super) fn register(registry: &mut Registry) {
             ("isIgnoringInteractionEvents", is_ignoring_interaction as usize),
         ],
     );
-    registry.data("UIBackgroundTaskInvalid", leak(BACKGROUND_TASK_INVALID));
+    registry.data(
+        "UIBackgroundTaskInvalid",
+        leak(crate::apple::services::background_tasks::INVALID),
+    );
     registry.data("UIApplicationBackgroundFetchIntervalMinimum", leak(0.0f64));
     registry.data("UIApplicationBackgroundFetchIntervalNever", leak(f64::MAX));
     registry.data(
@@ -265,8 +266,12 @@ extern "C" fn app_status_bar_frame(_this: Id, _selector: Sel) -> Rect {
     Rect::default()
 }
 
-extern "C" fn app_begin_background_task(_this: Id, _selector: Sel, _handler: usize) -> usize {
-    BACKGROUND_TASK_ID
+extern "C" fn app_begin_background_task(_this: Id, _selector: Sel, handler: usize) -> usize {
+    crate::apple::services::background_tasks::begin(handler)
+}
+
+extern "C" fn app_end_background_task(_this: Id, _selector: Sel, task: usize) {
+    crate::apple::services::background_tasks::end(task);
 }
 
 extern "C" fn app_open_url(_this: Id, _selector: Sel, url: Id) -> bool {

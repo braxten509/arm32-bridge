@@ -9,8 +9,7 @@
 //! `last_frame_image`, sibling rotation/capture helpers (`quarter_turn`, `present_corners`,
 //! `turn_for_picture`, `layer_turn`, `save_frame_if_asked`), and private readback/rotation logic.
 
-use super::context::{state_of, this_thread};
-use super::present::find_buffer_for_layer;
+use super::context::{current_context_id, state_of};
 use crate::apple::graphics::{drawing, layers, metal, opengl, png};
 use crate::apple::screens::views;
 use crate::apple_objects::runtime::Id;
@@ -41,19 +40,27 @@ pub fn last_frame_image(layer: Id) -> Option<Id> {
     if let Some(bitmap) = metal::shown_frame(layer) {
         return Some(drawing::make_image(bitmap));
     }
-    let (context, renderbuffer) = find_buffer_for_layer(layer)?;
-    let (width, height, es1, framebuffer) = {
+    let context = current_context_id();
+    if context == 0 {
+        return None;
+    }
+    let (drawable, es1, framebuffer, storage) = {
         let state = state_of(context)
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.present_source != renderbuffer || state.owner != this_thread() {
-            return None;
-        }
-        if state.present_framebuffer == 0 || state.size.0 <= 0 || state.size.1 <= 0 {
-            return None;
-        }
-        (state.size.0, state.size.1, state.es1, state.present_framebuffer)
+        let drawable = state.drawables.get(state.present_source)?;
+        (
+            drawable,
+            state.es1,
+            state.present_framebuffer,
+            state.present_storage.clone(),
+        )
     };
+    if drawable.layer != layer || framebuffer == 0 || !std::ptr::eq(storage.as_ptr(), std::sync::Arc::as_ptr(&drawable))
+    {
+        return None;
+    }
+    let (width, height) = drawable.size;
     let pixels = if es1 {
         unsafe {
             let mut previous = 0;

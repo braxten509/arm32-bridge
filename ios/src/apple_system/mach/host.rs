@@ -195,22 +195,16 @@ pub(crate) fn host_clock(apple: u32) -> Option<libc::clockid_t> {
 /// Apple's monotonic clock goes on while the phone sleeps; its "uptime" clock does not and
 /// matches `mach_absolute_time`. Returns 0 with `EINVAL` for an unknown clock.
 extern "C" fn clock_nanoseconds(clock: u32) -> u64 {
-    match clock {
-        APPLE_CLOCK_REALTIME => wall_nanos(),
-        APPLE_CLOCK_MONOTONIC | APPLE_CLOCK_MONOTONIC_RAW | APPLE_CLOCK_MONOTONIC_RAW_APPROXIMATE => {
-            host_nanoseconds(libc::CLOCK_BOOTTIME)
-        }
-        APPLE_CLOCK_UPTIME_RAW | APPLE_CLOCK_UPTIME_RAW_APPROXIMATE => now_nanos(),
-        APPLE_CLOCK_PROCESS_PROCESSOR_TIME => host_nanoseconds(libc::CLOCK_PROCESS_CPUTIME_ID),
-        APPLE_CLOCK_THREAD_PROCESSOR_TIME => host_nanoseconds(libc::CLOCK_THREAD_CPUTIME_ID),
-        _ => {
+    host_clock(clock).map_or_else(
+        || {
             unsafe { *crate::apple_system::host_errno() = libc::EINVAL };
             0
-        }
-    }
+        },
+        host_nanoseconds,
+    )
 }
 
-pub(super) fn host_nanoseconds(clock: libc::clockid_t) -> u64 {
+pub(crate) fn host_nanoseconds(clock: libc::clockid_t) -> u64 {
     let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     unsafe { libc::clock_gettime(clock, &mut time) };
     time.tv_sec as u64 * NANOSECONDS_PER_SECOND + time.tv_nsec as u64

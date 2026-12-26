@@ -9,6 +9,7 @@
 //! functions, and sibling `egl()` singleton accessor.
 
 use super::present;
+use super::window::{lock_window, replace_window};
 use crate::apple::graphics::opengl::{system, Enum};
 use crate::loader::report;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -33,14 +34,7 @@ const EGL_PLATFORM_SURFACELESS_MESA: Enum = 0x31DD;
 const EGL_EXTENSIONS: i32 = 0x3055;
 pub(super) const EGL_DRAW: i32 = 0x3059;
 
-const WINDOW_RELEASE_ATTEMPTS: usize = 50;
-const WINDOW_RELEASE_POLL_MS: u64 = 10;
-
-static WINDOW: AtomicUsize = AtomicUsize::new(0);
-/// The active window surface frames are shown in; `0` while the app is backgrounded or headless.
-pub(super) static WINDOW_SURFACE: AtomicUsize = AtomicUsize::new(0);
-/// The surface the window's owning context last drew with, used to detect release.
-pub(super) static SHOWN_SURFACE: AtomicUsize = AtomicUsize::new(0);
+static NATIVE_WINDOW: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) type Display = usize;
 pub(super) type Config = usize;
@@ -100,40 +94,14 @@ pub(crate) fn shared_egl() -> SharedEgl {
     }
 }
 
-/// Returns the active Android native window EGL surface (`0` when headless or backgrounded).
-pub(crate) fn window_surface() -> Surface {
-    WINDOW_SURFACE.load(Ordering::SeqCst)
-}
-
-/// Records the EGL surface most recently bound to the window for safe background release.
-pub(crate) fn set_shown_surface(surface: Surface) {
-    SHOWN_SURFACE.store(surface, Ordering::SeqCst);
-}
-
 /// Returns the host EGL context current on this thread (`0` if none).
 pub fn current_egl_context() -> usize {
     unsafe { eglGetCurrentContext() }
 }
 
-/// Detaches the native window surface when the app moves into the background.
-///
-/// Waits up to half a second for the drawing thread to release the old window surface before
-/// destroying it so Android can reclaim the native window cleanly.
+/// Retires the window after the last ongoing presentation has finished.
 pub fn release_window() {
-    let old = WINDOW_SURFACE.swap(0, Ordering::SeqCst);
-    present::forget_waiting_frame();
-    if old == 0 {
-        return;
-    }
-    for _ in 0..WINDOW_RELEASE_ATTEMPTS {
-        if SHOWN_SURFACE.load(Ordering::SeqCst) != old {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(WINDOW_RELEASE_POLL_MS));
-    }
-    // Freed now, or (if still current on the drawing thread) once it moves.
-    unsafe { eglDestroySurface(egl().display, old) };
-    crate::log!("graphics: window let go");
+    replace_window(0);
 }
 
 /// Attaches a fresh Android native window surface so subsequent frames present into it.
@@ -150,13 +118,18 @@ pub fn attach_window(window: usize) {
         return;
     }
     present::clear_last_frame_time();
-    WINDOW_SURFACE.store(surface, Ordering::SeqCst);
+    replace_window(surface);
     crate::log!("graphics: window back");
 }
 
 /// Records the Android `ANativeWindow` pointer handed over before the game starts.
 pub fn set_native_window(window: usize) {
-    WINDOW.store(window, Ordering::SeqCst);
+    NATIVE_WINDOW.store(window, Ordering::SeqCst);
+}
+
+/// Called while the window lock is held, including during lazy EGL initialization.
+pub(super) fn clear_native_window() {
+    NATIVE_WINDOW.store(0, Ordering::SeqCst);
 }
 
 /// Replaces the window surface with a headless pbuffer of `width` x `height` for tests.
@@ -180,18 +153,16 @@ pub fn use_test_window(width: i32, height: i32) {
     } else {
         0
     };
-    let old = WINDOW_SURFACE.swap(surface, Ordering::SeqCst);
-    if old != 0 {
-        // Freed once no context has it current.
-        unsafe { eglDestroySurface(egl.display, old) };
-    }
+    replace_window(surface);
 }
 
 /// Initializes and returns the shared host EGL display and configs.
 pub(super) fn egl() -> &'static Egl {
     static EGL: OnceLock<Egl> = OnceLock::new();
     EGL.get_or_init(|| unsafe {
-        let window = WINDOW.load(Ordering::SeqCst);
+        let mut active = lock_window();
+        let window = NATIVE_WINDOW.load(Ordering::SeqCst);
+        let has_window = cfg!(target_os = "android") || window != 0;
         let mut display = 0;
         if window == 0 && !cfg!(target_os = "android") {
             // PC tests: Mesa's display that needs no screen.
@@ -214,7 +185,7 @@ pub(super) fn egl() -> &'static Egl {
             .any(|extension| extension == "EGL_KHR_surfaceless_context");
         // With a window, contexts that don't show anything (loading threads)
         // get a small private surface, so the same setting must allow both.
-        let choices: &[i32] = if window != 0 {
+        let choices: &[i32] = if has_window {
             &[EGL_WINDOW_BIT | EGL_PBUFFER_BIT, EGL_WINDOW_BIT]
         } else {
             &[EGL_PBUFFER_BIT]
@@ -248,7 +219,7 @@ pub(super) fn egl() -> &'static Egl {
         // context then draws into the same window.
         let both = choose(EGL_OPENGL_ES3_BIT | EGL_OPENGL_ES_BIT);
         let chosen = both.or_else(|| choose(EGL_OPENGL_ES3_BIT));
-        let no_config = window == 0 && surfaceless && extensions.contains("EGL_KHR_no_config_context");
+        let no_config = !has_window && surfaceless && extensions.contains("EGL_KHR_no_config_context");
         if chosen.is_none() && !no_config {
             crate::log!("STOP: graphics: no OpenGL ES 3 setting fits (EGL {major}.{minor})");
             report::finish(1);
@@ -270,12 +241,13 @@ pub(super) fn egl() -> &'static Egl {
             "graphics: EGL {major}.{minor} ready ({})",
             if window != 0 { "window" } else { "no window" }
         );
-        WINDOW_SURFACE.store(surface, Ordering::SeqCst);
+        active.surface = surface;
+        active.display = display;
         Egl {
             display,
             config,
             es1_config,
-            has_window: window != 0,
+            has_window,
             surfaceless,
         }
     })

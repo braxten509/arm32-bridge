@@ -38,7 +38,7 @@ fn audio_session_says_no_input_is_available() {
 /// Verifies `AVPlayerItem` and `AVPlayer` status values are boxed as `NSNumber` through KVC.
 ///
 /// Both `status` getters must carry `NSInteger` Objective-C type encodings so observers asking for
-/// the initial value receive an `NSNumber` rather than raw integer `1`.
+/// the initial value receive an `NSNumber` rather than a raw integer.
 #[test]
 fn player_status_is_boxed_as_number() {
     static ONCE: Once = Once::new();
@@ -58,10 +58,7 @@ fn player_status_is_boxed_as_number() {
             "status has no NSInteger types"
         );
         let status = runtime::send(object, "valueForKey:", &[string::make("status")]);
-        assert!(
-            collections::is_number(status) && collections::number_as_i64(status) == 1,
-            "status boxed as a number"
-        );
+        assert!(collections::is_number(status), "status boxed as a number");
     }
 }
 

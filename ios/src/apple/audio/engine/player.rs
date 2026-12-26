@@ -74,6 +74,7 @@ pub struct Player {
     row: VecDeque<Piece>,
     /// Handlers of pieces that ended, waiting to be told.
     pub done: Vec<Handler>,
+    pub rendered: Vec<(Handler, usize)>,
 }
 
 impl Player {
@@ -165,7 +166,9 @@ impl Player {
                 if piece.loops && piece.frames > 0 {
                     piece.place = 0;
                 } else if let Some(piece) = self.row.pop_front() {
-                    self.done.extend(piece.handler);
+                    if let Some(handler) = piece.handler {
+                        self.rendered.push((handler, made));
+                    }
                 }
             }
         }

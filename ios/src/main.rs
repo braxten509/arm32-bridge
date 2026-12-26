@@ -1,9 +1,10 @@
 //! Command-line runner for inspecting Mach-O fixups and launching 64-bit iOS app bundles.
 //!
 //! Used by PC test scripts (`ios/tools/run-pc.sh`, `ios/tools/check-fixups.sh`) and developer
-//! runs under QEMU. Uses `gamebridge_ios::loader::{macho, run, trap}`.
+//! runs under QEMU. Uses `gamebridge_ios::loader::{macho, run, trap}`
+//! and `gamebridge_offline` (web access, off by default).
 //!
-//! Main parts, in order: usage message, `main` argument dispatch, `run` launcher, and
+//! Main parts, in order: usage message, `main` argument dispatch, `go_online`, `run` launcher, and
 //! `print_fixups` Mach-O inspector.
 
 use std::process::ExitCode;
@@ -29,8 +30,29 @@ fn main() -> ExitCode {
 #[cfg(target_arch = "aarch64")]
 const LIST_VARIABLE: &str = "IOS_MISSING_LIST";
 
+/// Set to a folder to let the game reach the internet on the PC; what it fetches is kept there.
+#[cfg(target_arch = "aarch64")]
+const WEB_VARIABLE: &str = "IOS_WEB_FOLDER";
+
+#[cfg(target_arch = "aarch64")]
+fn go_online(folder: std::path::PathBuf) -> Result<(), String> {
+    gamebridge_offline::init_global(gamebridge_offline::EngineOptions {
+        files_folder: folder,
+        library_folder: None,
+        apk_path: None,
+        build_id: String::new(),
+    })?;
+    gamebridge_offline::set_global_mode(gamebridge_offline::OfflineMode::Record)
+}
+
 #[cfg(target_arch = "aarch64")]
 fn run(app: &str, keep_going: bool) -> ExitCode {
+    if let Some(folder) = std::env::var_os(WEB_VARIABLE) {
+        if let Err(error) = go_online(folder.into()) {
+            eprintln!("can't go online: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
     if let Some(file) = std::env::var_os(LIST_VARIABLE) {
         let game = std::path::Path::new(app).file_stem().unwrap_or_default();
         arm32_bridge::engine::missing_list::keep_in(file.as_ref(), &game.to_string_lossy());

@@ -21,6 +21,7 @@ pub mod matching;
 pub mod native_http;
 pub mod pack;
 pub mod privacy;
+pub mod response_reader;
 pub mod socket_http;
 pub mod storm8;
 pub mod vault;

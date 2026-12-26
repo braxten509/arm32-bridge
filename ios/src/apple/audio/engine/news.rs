@@ -7,14 +7,16 @@
 //! Main parts, in order: `Handler` (a kept block), `Listening` (whether a tap is on), `News`, `tell`, and the thread that calls.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use super::buffers::make_buffer;
 use super::formats::{make_format, standard};
 use super::times::{make_time, Moment};
+use crate::apple::audio::sound::Presentation;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
@@ -56,6 +58,14 @@ impl Handler {
         unsafe { (*(self.block as *const BlockHeader)).invoke }
     }
 
+    pub fn consumed(&self) -> bool {
+        self.word == Some(0)
+    }
+
+    fn played_back(&self) -> bool {
+        self.word == Some(2)
+    }
+
     fn call(&self) {
         match self.word {
             Some(word) => {
@@ -72,47 +82,58 @@ impl Handler {
 
 impl Drop for Handler {
     fn drop(&mut self) {
-        block_release(self.block as *mut BlockHeader);
+        if self.block != 0 {
+            block_release(self.block as *mut BlockHeader);
+        }
     }
 }
 
-/// Whether a tap is still wanted, and the lock held while its block is called.
+/// Whether a tap is still wanted and whether its callback has begun.
 pub struct Listening {
-    on: AtomicBool,
-    calling: Mutex<()>,
+    state: AtomicUsize,
 }
 
+const TAP_ON: usize = 1;
+const TAP_CALLING: usize = 2;
+
 impl Default for Listening {
-    fn default() -> Listening {
-        Listening {
-            on: AtomicBool::new(true),
-            calling: Mutex::new(()),
+    fn default() -> Self {
+        Self {
+            state: AtomicUsize::new(TAP_ON),
         }
     }
 }
 
 impl Listening {
-    /// Ends a tap. Once this returns, its block is not called any more, unless the block itself is
-    /// what waits for this thread.
+    /// Stops new delivery, and gives any callback already in progress a chance to finish.
     pub fn end(&self) {
-        /// How long a call that is under way is waited for, and how often it is looked at.
-        const LOOKS: usize = 200;
-        const BETWEEN_LOOKS: Duration = Duration::from_millis(1);
-        self.on.store(false, Ordering::SeqCst);
-        if TELLING.get() {
+        let state = self.state.fetch_and(!TAP_ON, Ordering::AcqRel);
+        if state & TAP_CALLING == 0 || TELLING.get() {
             return;
         }
-        for _ in 0..LOOKS {
-            if self.calling.try_lock().is_ok() {
+        for _ in 0..200 {
+            if self.state.load(Ordering::Acquire) & TAP_CALLING == 0 {
                 return;
             }
-            std::thread::sleep(BETWEEN_LOOKS);
+            std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    fn begin(&self) -> bool {
+        self.state
+            .compare_exchange(TAP_ON, TAP_ON | TAP_CALLING, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    fn finish(&self) {
+        self.state.fetch_and(!TAP_CALLING, Ordering::Release);
     }
 }
 
 pub enum News {
     Ended(Handler),
+    Rendered(Handler, usize),
+    Played(Handler, Presentation),
     Heard {
         tap: Handler,
         listening: Arc<Listening>,
@@ -125,9 +146,24 @@ pub enum News {
     },
 }
 
+impl News {
+    pub fn mark_rendered(&mut self, presentation: Option<Presentation>) {
+        let Self::Rendered(handler, _) = self else { return };
+        if let Some(presentation) = presentation.filter(|_| handler.played_back()) {
+            // Move the copied block into the presentation queue without copying it again.
+            let Self::Rendered(handler, _) =
+                std::mem::replace(self, Self::Rendered(Handler { block: 0, word: None }, 0))
+            else {
+                return;
+            };
+            *self = Self::Played(handler, presentation);
+        }
+    }
+}
+
 /// Passes news on to the game, soon and in order, without waiting.
 pub fn tell(news: Vec<News>) {
-    static SENDER: OnceLock<Mutex<Sender<News>>> = OnceLock::new();
+    static SENDER: OnceLock<Sender<News>> = OnceLock::new();
     if news.is_empty() {
         return;
     }
@@ -137,12 +173,11 @@ pub fn tell(news: Vec<News>) {
             .name("ios-sound-news".into())
             .spawn(move || {
                 TELLING.set(true);
-                receiver.iter().for_each(pass_on);
+                deliver(receiver);
             })
             .expect("sound news thread");
-        Mutex::new(sender)
+        sender
     });
-    let sender = sender.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     for item in news {
         if let News::Heard { format, .. } = &item {
             if WAITING.load(Ordering::Relaxed) >= MOST_WAITING {
@@ -156,10 +191,37 @@ pub fn tell(news: Vec<News>) {
     }
 }
 
+fn deliver(receiver: Receiver<News>) {
+    let mut waiting = VecDeque::new();
+    loop {
+        let item = if waiting.is_empty() {
+            receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            receiver.recv_timeout(Duration::from_millis(5))
+        };
+        match item {
+            Ok(News::Played(handler, presentation)) => waiting.push_back((handler, presentation)),
+            Ok(other) => pass_on(other),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        let count = waiting.len();
+        for _ in 0..count {
+            if let Some((handler, presentation)) = waiting.pop_front() {
+                if presentation.reached() {
+                    pass_on(News::Ended(handler));
+                } else {
+                    waiting.push_back((handler, presentation));
+                }
+            }
+        }
+    }
+}
+
 fn pass_on(news: News) {
     let mark = counted::pool_mark();
     match news {
-        News::Ended(handler) => handler.call(),
+        News::Ended(handler) | News::Rendered(handler, _) | News::Played(handler, _) => handler.call(),
         News::Heard {
             tap,
             listening,
@@ -170,17 +232,14 @@ fn pass_on(news: News) {
             moment,
         } => {
             WAITING.fetch_sub(1, Ordering::Relaxed);
-            let _calling = listening
-                .calling
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if listening.on.load(Ordering::SeqCst) {
+            if listening.begin() {
                 let code: extern "C" fn(usize, Id, Id) = unsafe { std::mem::transmute(tap.code()) };
                 let shape = match format {
                     0 => make_format(standard(rate, channels as u32)),
                     known => known,
                 };
                 code(tap.block(), make_buffer(shape, channels, &samples), make_time(moment));
+                listening.finish();
             }
             counted::release(format);
         }

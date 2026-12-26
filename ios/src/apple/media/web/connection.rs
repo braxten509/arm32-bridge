@@ -16,12 +16,12 @@ use std::sync::OnceLock;
 
 use gamebridge_offline::{global_mode, OfflineMode, Response};
 
-use super::super::media::make_callback;
+use super::connection_schedule as schedule;
 use super::request::request_url;
 use super::transport::{
     build_ns_http_response, execute_http, extract_ns_url_request, fetch_request_object, offline_error,
 };
-use crate::apple::core_data::{collections, data, run_loop, string};
+use crate::apple::core_data::{data, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple::shared::stubs::ignore_object;
@@ -70,8 +70,9 @@ pub(super) fn register() {
             ("currentRequest", connection_request as usize),
             ("originalRequest", connection_request as usize),
             ("cancel", connection_cancel as usize),
-            ("scheduleInRunLoop:forMode:", ignore_two_objects as usize),
-            ("unscheduleFromRunLoop:forMode:", ignore_two_objects as usize),
+            ("scheduleInRunLoop:forMode:", schedule::add as usize),
+            ("unscheduleFromRunLoop:forMode:", schedule::remove as usize),
+            ("setDelegateQueue:", schedule::set_queue as usize),
             (
                 "useCredential:forAuthenticationChallenge:",
                 connection_answer_challenge as usize,
@@ -91,15 +92,6 @@ pub(super) fn register() {
 
     let cookies = define_class("NSHTTPCookieStorage", "NSObject", 8);
     class_methods(cookies, &[("sharedHTTPCookieStorage", cookie_storage as usize)]);
-    methods(
-        cookies,
-        &[
-            ("cookies", no_cookies as usize),
-            ("cookiesForURL:", no_cookies_for as usize),
-            ("deleteCookie:", ignore_object as usize),
-            ("setCookie:", ignore_object as usize),
-        ],
-    );
 }
 
 // As Apple's NSURLConnectionInternal: -initWithInfo: retains the delegate and the connection
@@ -117,6 +109,7 @@ fn hold_delegate(connection: Id, delegate: Id) {
 
 /// Lets go of the delegate once so a second failure, completion, or cancel finds none.
 fn disconnect(connection: Id) {
+    schedule::finish(connection);
     let delegate = property_get(connection, "delegate").unwrap_or(0) as Id;
     if delegate != 0 {
         property_set(connection, "delegate", 0);
@@ -129,8 +122,7 @@ fn is_cancelled(connection: Id) -> bool {
     property_get(connection, "cancelled").unwrap_or(0) != 0 || property_get(connection, "delegate").unwrap_or(0) == 0
 }
 
-fn deliver_delegate_outcome(raw: usize) {
-    let outcome = unsafe { Box::from_raw(raw as *mut DelegateOutcome) };
+fn deliver_delegate_outcome(outcome: DelegateOutcome) {
     let connection = outcome.connection;
     if is_cancelled(connection) {
         return;
@@ -164,6 +156,9 @@ fn deliver_delegate_outcome(raw: usize) {
 }
 
 fn start_connection(connection: Id) {
+    if !schedule::start(connection) {
+        return;
+    }
     let request_object = property_get(connection, "request").unwrap_or(0) as Id;
     if super::url_protocol::try_start_protocol(
         connection,
@@ -175,7 +170,7 @@ fn start_connection(connection: Id) {
             if error_object != 0 {
                 crate::apple::shared::counted::keep(error_object);
             }
-            run_loop::post(run_loop::Work::Native(Box::new(move || {
+            schedule::deliver(connection, move || {
                 deliver_protocol_outcome(connection, response_object, body, error_object);
                 if response_object != 0 {
                     crate::apple::shared::counted::release(response_object);
@@ -183,57 +178,32 @@ fn start_connection(connection: Id) {
                 if error_object != 0 {
                     crate::apple::shared::counted::release(error_object);
                 }
-            })));
+            });
         }),
     ) {
         return;
     }
-    if global_mode() == OfflineMode::Off {
-        let url = property_get(request_object, "url").unwrap_or(0) as Id;
-        crate::log!("web request {} refused: offline", string::describe(url));
-        let payload = Box::into_raw(Box::new(DelegateOutcome {
-            connection,
-            url_object: url,
-            response: None,
-        })) as usize;
-        run_loop::post(run_loop::Work::Block(make_callback(payload, deliver_delegate_outcome)));
-        return;
-    }
-
-    let extracted = extract_ns_url_request(request_object);
-    let Some((url_object, request)) = extracted else {
-        let payload = Box::into_raw(Box::new(DelegateOutcome {
-            connection,
-            url_object: 0,
-            response: None,
-        })) as usize;
-        run_loop::post(run_loop::Work::Block(make_callback(payload, deliver_delegate_outcome)));
-        return;
-    };
-
-    if global_mode() == OfflineMode::Record {
-        let _ = std::thread::Builder::new().name("ios-url-conn".into()).spawn(move || {
-            let response = execute_http(&request);
-            let payload = Box::into_raw(Box::new(DelegateOutcome {
+    let extracted = (global_mode() != OfflineMode::Off)
+        .then(|| extract_ns_url_request(request_object))
+        .flatten();
+    let worker = move || {
+        let (url_object, response) = extracted.map_or((0, None), |(url, request)| (url, execute_http(&request)));
+        schedule::deliver(connection, move || {
+            deliver_delegate_outcome(DelegateOutcome {
                 connection,
                 url_object,
                 response,
-            })) as usize;
-            run_loop::post(run_loop::Work::Block(make_callback(payload, deliver_delegate_outcome)));
+            });
         });
+    };
+    if global_mode() == OfflineMode::Record {
+        std::thread::spawn(worker);
     } else {
-        let response = execute_http(&request);
-        let payload = Box::into_raw(Box::new(DelegateOutcome {
-            connection,
-            url_object,
-            response,
-        })) as usize;
-        run_loop::post(run_loop::Work::Block(make_callback(payload, deliver_delegate_outcome)));
+        worker();
     }
 }
 
-fn deliver_async_handler(raw: usize) {
-    let outcome = unsafe { Box::from_raw(raw as *mut AsyncHandlerOutcome) };
+fn deliver_async_handler(outcome: AsyncHandlerOutcome) {
     let header = outcome.handler as *const BlockHeader;
     let invoke: extern "C" fn(usize, Id, Id, Id) = unsafe { std::mem::transmute((*header).invoke) };
     if let Some(response) = outcome.response {
@@ -358,48 +328,31 @@ extern "C" fn connection_send_sync(
     0
 }
 
-extern "C" fn connection_send_async(_class: Class, _selector: Sel, request: Id, _queue: Id, handler: usize) {
-    let copied_handler = block_copy(handler as *mut BlockHeader) as usize;
-    if global_mode() == OfflineMode::Off {
-        let url = request_url(request, 0);
-        crate::log!("web request {} refused: offline", string::describe(url));
-        let payload = Box::into_raw(Box::new(AsyncHandlerOutcome {
-            handler: copied_handler,
-            url_object: url,
-            response: None,
-        })) as usize;
-        run_loop::post(run_loop::Work::Block(make_callback(payload, deliver_async_handler)));
+extern "C" fn connection_send_async(_class: Class, _selector: Sel, request: Id, queue: Id, handler: usize) {
+    if handler == 0 {
         return;
     }
-
-    let Some((url_object, parsed_request)) = extract_ns_url_request(request) else {
-        let payload = Box::into_raw(Box::new(AsyncHandlerOutcome {
-            handler: copied_handler,
-            url_object: 0,
-            response: None,
-        })) as usize;
-        run_loop::post(run_loop::Work::Block(make_callback(payload, deliver_async_handler)));
-        return;
-    };
-
-    if global_mode() == OfflineMode::Record {
-        let _ = std::thread::Builder::new().name("ios-url-async".into()).spawn(move || {
-            let response = execute_http(&parsed_request);
-            let payload = Box::into_raw(Box::new(AsyncHandlerOutcome {
+    let copied_handler = block_copy(handler as *mut BlockHeader) as usize;
+    let queue = schedule::Held::new(queue);
+    let request_object = schedule::Held::new(request);
+    let extracted = (global_mode() != OfflineMode::Off)
+        .then(|| extract_ns_url_request(request))
+        .flatten();
+    let worker = move || {
+        let (url_object, response) = extracted.map_or((0, None), |(url, request)| (url, execute_http(&request)));
+        schedule::on_queue(queue.0, move || {
+            deliver_async_handler(AsyncHandlerOutcome {
                 handler: copied_handler,
                 url_object,
                 response,
-            })) as usize;
-            run_loop::post(run_loop::Work::Block(make_callback(payload, deliver_async_handler)));
+            });
+            drop(request_object);
         });
+    };
+    if global_mode() == OfflineMode::Record {
+        std::thread::spawn(worker);
     } else {
-        let response = execute_http(&parsed_request);
-        let payload = Box::into_raw(Box::new(AsyncHandlerOutcome {
-            handler: copied_handler,
-            url_object,
-            response,
-        })) as usize;
-        run_loop::post(run_loop::Work::Block(make_callback(payload, deliver_async_handler)));
+        worker();
     }
 }
 
@@ -410,20 +363,10 @@ extern "C" fn class_can_handle_request(_class: Class, _selector: Sel, request: I
     extract_ns_url_request(request).is_some()
 }
 
-extern "C" fn ignore_two_objects(_this: Id, _selector: Sel, _first: Id, _second: Id) {}
-
 /// Ignores challenge credentials because TLS verification runs in Android's native stack.
 extern "C" fn connection_answer_challenge(_this: Id, _selector: Sel, _credential: Id, _challenge: Id) {}
 
 extern "C" fn cookie_storage(_class: Class, _selector: Sel) -> Id {
     static STORAGE: OnceLock<Id> = OnceLock::new();
     *STORAGE.get_or_init(|| runtime::alloc_instance(runtime::class_named("NSHTTPCookieStorage")))
-}
-
-extern "C" fn no_cookies(_this: Id, _selector: Sel) -> Id {
-    collections::array_from(&[])
-}
-
-extern "C" fn no_cookies_for(_this: Id, _selector: Sel, _url: Id) -> Id {
-    collections::array_from(&[])
 }

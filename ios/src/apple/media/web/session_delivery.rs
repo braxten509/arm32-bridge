@@ -17,10 +17,10 @@ use std::sync::{Mutex, MutexGuard};
 
 use gamebridge_offline::{global_mode, OfflineMode, Request, Response};
 
-use super::super::media::make_callback;
+use super::session_transfer::{self, Download, Failure, Policy};
 use super::stream_task::{url_error, CANCELLED, CANNOT_CONNECT, NOT_CONNECTED};
-use super::transport::build_ns_http_response;
-use crate::apple::core_data::{data, foundation, string};
+use super::transport::{build_ns_http_response, response_object};
+use crate::apple::core_data::{data, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id};
@@ -48,6 +48,8 @@ pub(super) struct TaskRecord {
     pub(super) request_object: Id,
     pub(super) url_object: Id,
     pub(super) parsed_request: Option<Request>,
+    pub(super) policy: Policy,
+    pub(super) unreported_bytes: u64,
     pub(super) completion_handler: usize,
     pub(super) kind: TaskKind,
     pub(super) identifier: usize,
@@ -119,12 +121,7 @@ pub(super) type Work = Box<dyn FnOnce() + Send>;
 
 /// Runs `work` later on the session's queue, after everything already waiting there.
 pub(super) fn on_queue(session: Id, work: impl FnOnce() + Send + 'static) {
-    fn run(raw: usize) {
-        let work = unsafe { Box::from_raw(raw as *mut Work) };
-        work();
-    }
-    let raw = Box::into_raw(Box::new(Box::new(work) as Work)) as usize;
-    runtime::send(queue_of(session), "addOperationWithBlock:", &[make_callback(raw, run)]);
+    super::connection_schedule::on_queue(queue_of(session), work);
 }
 
 /// Runs `work` later on the queue of the task's session, once the task's earlier work is over.
@@ -293,9 +290,9 @@ fn give_data(task: Id) {
         record.state = TASK_STATE_RUNNING;
         record.bytes_received = body.len() as i64;
         let has_handler = record.completion_handler != 0;
-        Some((record.session, record.kind, record.identifier, has_handler, body))
+        Some((record.session, record.kind, has_handler, body))
     });
-    let Some(Some((session, kind, identifier, has_handler, body))) = waiting else {
+    let Some(Some((session, kind, has_handler, body))) = waiting else {
         return;
     };
     let delegate = if has_handler { 0 } else { delegate_of(session) };
@@ -312,41 +309,117 @@ fn give_data(task: Id) {
             end(task, 0, content);
             counted::release(content);
         }
-        TaskKind::Download => {
-            let path = save_download(identifier, &body);
-            let length = body.len();
-            if length != 0 {
-                tell(
-                    delegate,
-                    "URLSession:downloadTask:didWriteData:totalBytesWritten:totalBytesExpectedToWrite:",
-                    &[session, task, length, length, length],
-                );
+        TaskKind::Download => match session_transfer::save_protocol_download(&body) {
+            Ok(file) => {
+                let length = body.len();
+                if length != 0 {
+                    tell(delegate, DOWNLOAD_PROGRESS, &[session, task, length, length, length]);
+                }
+                finish_download(task, file);
             }
-            let address = runtime::send(
-                runtime::class_named("NSURL"),
-                "fileURLWithPath:",
-                &[string::make(&path)],
-            );
-            tell(
-                delegate,
-                "URLSession:downloadTask:didFinishDownloadingToURL:",
-                &[session, task, address],
-            );
-            end(task, 0, address);
-            // The game has moved the file by now if it wants to keep it, as Apple asks.
-            let _ = std::fs::remove_file(&path);
-        }
+            Err(error) => end(task, url_error(error.code()), 0),
+        },
     }
 }
 
-fn save_download(identifier: usize, body: &[u8]) -> String {
-    let folder = format!("{}/tmp", foundation::home());
-    let _ = std::fs::create_dir_all(&folder);
-    let path = format!("{folder}/gb-download-{identifier}.bin");
-    if let Err(error) = std::fs::write(&path, body) {
-        crate::log!("a finished download could not be saved: {error}");
+const DOWNLOAD_PROGRESS: &str = "URLSession:downloadTask:didWriteData:totalBytesWritten:totalBytesExpectedToWrite:";
+
+pub(super) fn cancelled(task: Id) -> bool {
+    with_task(task, |record| record.cancelled || record.state == TASK_STATE_COMPLETED).unwrap_or(true)
+}
+
+pub(super) fn waiting_for_connectivity(task: Id) {
+    tell_later(task, move || {
+        if let Some(session) = with_task(task, |record| record.session).filter(|_| !cancelled(task)) {
+            tell(
+                delegate_of(session),
+                "URLSession:taskIsWaitingForConnectivity:",
+                &[session, task],
+            );
+        }
+    });
+}
+
+pub(super) fn transfer_failed(task: Id, error: Failure) {
+    tell_later(task, move || {
+        if !cancelled(task) {
+            end(task, url_error(error.code()), 0);
+        }
+    });
+}
+
+/// Coalesces chunks when the game's delegate queue is busy.
+pub(super) fn download_progress(task: Id, count: u64, total: u64, expected: Option<u64>) {
+    let offered = with_task(task, |record| {
+        if record.cancelled || record.state == TASK_STATE_COMPLETED {
+            return false;
+        }
+        let offer = record.completion_handler == 0 && record.unreported_bytes == 0;
+        if record.completion_handler == 0 {
+            record.unreported_bytes = record.unreported_bytes.saturating_add(count);
+        }
+        record.bytes_received = total as i64;
+        record.bytes_expected = expected.map_or(-1, |length| length as i64);
+        offer
+    });
+    if offered == Some(true) {
+        tell_later(task, move || {
+            if let Some((session, count, total, expected)) = with_task(task, |record| {
+                (
+                    record.session,
+                    std::mem::take(&mut record.unreported_bytes),
+                    record.bytes_received,
+                    record.bytes_expected,
+                )
+            })
+            .filter(|_| !cancelled(task))
+            {
+                tell(
+                    delegate_of(session),
+                    DOWNLOAD_PROGRESS,
+                    &[session, task, count as usize, total as usize, expected as usize],
+                );
+            }
+        });
     }
-    path
+}
+
+pub(super) fn download_arrived(task: Id, response: Response, file: Download, length: u64) {
+    tell_later(task, move || {
+        let Some(address) = with_task(task, |record| record.url_object).filter(|_| !cancelled(task)) else {
+            return;
+        };
+        let response = response_object(address, &response, Some(length));
+        with_task(task, |record| {
+            record.response_object = response;
+            record.bytes_expected = length as i64;
+            record.bytes_received = length as i64;
+        });
+        finish_download(task, file);
+    });
+}
+
+fn finish_download(task: Id, file: Download) {
+    let Some((session, has_handler)) =
+        with_task(task, |record| (record.session, record.completion_handler != 0)).filter(|_| !cancelled(task))
+    else {
+        return;
+    };
+    let address = runtime::send(
+        runtime::class_named("NSURL"),
+        "fileURLWithPath:",
+        &[string::make(&file.path().to_string_lossy())],
+    );
+    if !has_handler {
+        tell(
+            delegate_of(session),
+            "URLSession:downloadTask:didFinishDownloadingToURL:",
+            &[session, task, address],
+        );
+    }
+    end(task, 0, address);
+    // The file remains valid through the delegate or completion handler.
+    drop(file);
 }
 
 // ----- The end of a task -----
@@ -365,6 +438,7 @@ pub(super) fn cancel(task: Id) {
     if stopped.flatten().is_none() {
         return;
     }
+    crate::apple::services::connectivity::wake_waiters();
     super::url_protocol::cancel_protocol(task);
     tell_later(task, move || end(task, url_error(CANCELLED), 0));
 }

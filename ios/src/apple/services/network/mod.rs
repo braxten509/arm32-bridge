@@ -23,11 +23,11 @@ mod interfaces;
 mod listener_worker;
 mod listeners;
 mod parameters;
-mod path_monitor;
+pub(super) mod path_monitor;
 mod protocol_options;
 mod protocols;
 mod socket_helpers;
-mod support;
+pub(crate) mod support;
 
 use crate::loader::symbols::Registry;
 

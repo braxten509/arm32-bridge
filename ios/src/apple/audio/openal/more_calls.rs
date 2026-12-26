@@ -167,7 +167,7 @@ unsafe extern "C" fn get_double_list(parameter: i32, out: *mut f64) {
 
 extern "C" fn doppler_velocity(value: f32) {
     if value > 0.0 {
-        with(|state| state.speed_of_sound = SPEED_OF_SOUND * value);
+        with(|state| state.context.speed_of_sound = SPEED_OF_SOUND * value);
     } else {
         with(|state| state.fail(AL_INVALID_VALUE));
     }

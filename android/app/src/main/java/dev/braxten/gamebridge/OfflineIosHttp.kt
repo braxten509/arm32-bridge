@@ -5,10 +5,14 @@
 
 package dev.braxten.gamebridge
 
+import android.os.SystemClock
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
+import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicInteger
@@ -18,19 +22,35 @@ import java.util.concurrent.atomic.AtomicInteger
  * headers, and body into a compact big-endian byte array for `ios/src/loader/android.rs`.
  */
 object OfflineIosHttp {
-    private const val CONNECT_TIMEOUT_MILLIS = 15_000
-    private const val READ_TIMEOUT_MILLIS = 20_000
     private const val MAX_BODY_BYTES = 64 * 1024 * 1024
     private val activeRequests = AtomicInteger(0)
 
     /** True while any live iPhone Record HTTP request is currently in flight. */
     fun hasActiveRequests(): Boolean = activeRequests.get() > 0
 
+    class Transfer(
+        val idleMillis: Int,
+        val resourceMillis: Int,
+        val destination: String?,
+        val progress: (Long, Long, Long) -> Boolean,
+    ) {
+        private val deadline = SystemClock.elapsedRealtime() + resourceMillis
+
+        fun timeout(): Int {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0) throw SocketTimeoutException()
+            return minOf(idleMillis.toLong(), remaining).toInt()
+        }
+    }
+
+    private class CannotWriteFile : IOException()
+
     fun perform(
         method: String,
         urlString: String,
         headerLines: String,
         body: ByteArray?,
+        transfer: Transfer,
     ): ByteArray? {
         activeRequests.incrementAndGet()
         var connection: HttpURLConnection? = null
@@ -41,9 +61,10 @@ object OfflineIosHttp {
             connection =
                 (parsed.openConnection() as HttpURLConnection).apply {
                     requestMethod = method.ifBlank { "GET" }
-                    instanceFollowRedirects = true
-                    connectTimeout = CONNECT_TIMEOUT_MILLIS
-                    readTimeout = READ_TIMEOUT_MILLIS
+                    // The game's side follows them itself, with the cookies on the way.
+                    instanceFollowRedirects = false
+                    connectTimeout = transfer.timeout()
+                    readTimeout = transfer.timeout()
                     useCaches = false
                     doInput = true
                 }
@@ -54,22 +75,69 @@ object OfflineIosHttp {
                 connection.outputStream.use { output -> output.write(body) }
             }
             val status = connection.responseCode
-            val stream =
-                if (status >= 400) {
-                    connection.errorStream ?: connection.inputStream
-                } else {
-                    connection.inputStream
-                }
-            val responseBody = if (method == "HEAD") ByteArray(0) else readBounded(stream) ?: return null
             val responseHeaders = collectResponseHeaders(connection)
+            val responseBody =
+                if (method == "HEAD") {
+                    ByteArray(0)
+                } else {
+                    val stream = if (status >= 400) connection.errorStream else connection.inputStream
+                    val destination = transfer.destination
+                    if (destination == null) {
+                        readBounded(stream, transfer) ?: return null
+                    } else {
+                        if (!download(stream, destination, connection.contentLengthLong, transfer)) return null
+                        ByteArray(0)
+                    }
+                }
+            transfer.timeout()
             encodeResponse(status, responseHeaders, responseBody)
-        } catch (_: Throwable) {
+        } catch (_: SocketTimeoutException) {
+            encodeResponse(-1001, emptyList(), ByteArray(0))
+        } catch (_: CannotWriteFile) {
+            encodeResponse(-3003, emptyList(), ByteArray(0))
+        } catch (_: IOException) {
+            null
+        } catch (_: IllegalArgumentException) {
             null
         } finally {
             connection?.disconnect()
             activeRequests.decrementAndGet()
         }
     }
+
+    private fun download(
+        input: InputStream?,
+        destination: String,
+        expected: Long,
+        transfer: Transfer,
+    ): Boolean {
+        if (input == null) return true
+        return input.use { stream ->
+            val output = fileOperation { File(destination).outputStream() }
+            try {
+                val chunk = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    transfer.timeout()
+                    val count = stream.read(chunk)
+                    if (count < 0) break
+                    fileOperation { output.write(chunk, 0, count) }
+                    total += count
+                    if (!transfer.progress(count.toLong(), total, expected)) return false
+                }
+                true
+            } finally {
+                fileOperation { output.close() }
+            }
+        }
+    }
+
+    private inline fun <T> fileOperation(action: () -> T): T =
+        try {
+            action()
+        } catch (_: IOException) {
+            throw CannotWriteFile()
+        }
 
     private fun applyRequestHeaders(
         connection: HttpURLConnection,
@@ -101,13 +169,17 @@ object OfflineIosHttp {
         return result
     }
 
-    private fun readBounded(input: InputStream?): ByteArray? {
+    private fun readBounded(
+        input: InputStream?,
+        transfer: Transfer,
+    ): ByteArray? {
         if (input == null) return ByteArray(0)
         return input.use { stream ->
             val output = ByteArrayOutputStream()
             val chunk = ByteArray(16 * 1024)
             var total = 0
             while (true) {
+                transfer.timeout()
                 val count = stream.read(chunk)
                 if (count < 0) break
                 total += count

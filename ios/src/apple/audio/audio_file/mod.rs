@@ -72,7 +72,7 @@ pub struct Packet {
 }
 
 /// An opened sound file: its container type, stream format, cookies, and audio packets.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Parsed {
     pub file_type: u32,
     pub format: Asbd,

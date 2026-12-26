@@ -443,6 +443,14 @@ impl Graph {
                 let until = |ticks: u64| ((ticks as f64 - host as f64) / TICKS_PER_SECOND * rate).round() as i64;
                 let block = player.render(frames, channels, now, &until);
                 self.news.extend(player.done.drain(..).map(News::Ended));
+                self.news.extend(player.rendered.drain(..).map(|(handler, offset)| {
+                    let offset = (offset as f64 * out_rate / rate).round() as usize;
+                    if handler.consumed() {
+                        News::Ended(handler)
+                    } else {
+                        News::Rendered(handler, offset)
+                    }
+                }));
                 block
             }
             Kind::Own { ready, .. } => {

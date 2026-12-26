@@ -6,6 +6,11 @@
 //! Main parts, in order: status/property constants, converter state table, `register()`,
 //! `AudioConverter*` C ABI entry points, and private sample-conversion helpers.
 
+#[path = "converter_input.rs"]
+mod converter_input;
+#[path = "converter_rate.rs"]
+mod converter_rate;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -17,6 +22,8 @@ use super::audio_format::{
 use super::audio_queue::{write_pcm, Decoder};
 use super::extended_audio_file::{BUFFER_LIST_FIRST, BUFFER_SIZE};
 use crate::loader::symbols::{leak, Registry};
+use converter_input::decode_callback_input;
+use converter_rate::ConverterRate;
 
 const PARAMETER_ERROR: i32 = -50;
 const UNSUPPORTED_FORMAT: i32 = four(b"fmt?") as i32;
@@ -63,6 +70,7 @@ struct ConverterState {
     output_layout: Vec<u8>,
     decoder: Option<Decoder>,
     buffered_samples: Vec<f32>,
+    rate_conversion: ConverterRate,
     sample_rate_quality: u32,
     sample_rate_complexity: u32,
     codec_quality: u32,
@@ -94,6 +102,7 @@ impl ConverterState {
             output_layout: Vec::new(),
             decoder: None,
             buffered_samples: Vec::new(),
+            rate_conversion: ConverterRate::default(),
             sample_rate_quality: DEFAULT_QUALITY,
             sample_rate_complexity: DEFAULT_COMPLEXITY,
             codec_quality: DEFAULT_QUALITY,
@@ -107,6 +116,7 @@ impl ConverterState {
     fn reset(&mut self) {
         self.decoder = None;
         self.buffered_samples.clear();
+        self.rate_conversion = ConverterRate::default();
     }
 
     fn max_output_packet_size(&self) -> u32 {
@@ -472,16 +482,18 @@ extern "C" fn converter_fill_complex_buffer(
         let state = converter.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         (state.source, state.destination, state.channel_map.clone())
     };
+    let wanted_frames = wanted_frames.min(output_list_capacity_frames(output_list, &destination));
     let dest_channels = destination.channels.max(1) as usize;
     let callback: ComplexInputCallback = unsafe { std::mem::transmute(input_proc) };
 
     loop {
-        let buffered_frames = converter
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .buffered_samples
-            .len()
-            / dest_channels;
+        let buffered_frames = {
+            let state = converter.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.rate_conversion.finished() {
+                break;
+            }
+            state.buffered_samples.len() / dest_channels
+        };
         if buffered_frames >= wanted_frames {
             break;
         }
@@ -520,9 +532,16 @@ extern "C" fn converter_fill_complex_buffer(
             return status;
         }
         if ask_packets == 0 {
+            let mut state = converter.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let ConverterState {
+                rate_conversion,
+                buffered_samples,
+                ..
+            } = &mut *state;
+            rate_conversion.finish(dest_channels, buffered_samples);
             break;
         }
-        let decoded = decode_callback_input(
+        let (rate, decoded) = decode_callback_input(
             &converter,
             &source,
             &destination,
@@ -534,70 +553,18 @@ extern "C" fn converter_fill_complex_buffer(
         if decoded.is_empty() {
             break;
         }
-        converter
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .buffered_samples
-            .extend_from_slice(&decoded);
+        let mut state = converter.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ConverterState {
+            rate_conversion,
+            buffered_samples,
+            ..
+        } = &mut *state;
+        rate_conversion.push(&decoded, dest_channels, rate / destination.rate, buffered_samples);
     }
 
     let produced = drain_converter_output(&converter, wanted_frames, &destination, output_list);
     unsafe { *io_output_packets = produced as u32 };
     0
-}
-
-fn decode_callback_input(
-    converter: &Arc<Mutex<ConverterState>>,
-    source: &Asbd,
-    destination: &Asbd,
-    channel_map: &[i32],
-    packet_count: u32,
-    input_list: *const u8,
-    packet_descriptions: *const u8,
-) -> Vec<f32> {
-    if source.format == LINEAR_PCM {
-        let Some(samples) = read_buffer_list(input_list, source, packet_count as usize) else {
-            return Vec::new();
-        };
-        return transform_samples(&samples, source, destination, channel_map);
-    }
-    let (data_pointer, byte_count) = unsafe {
-        let entry = input_list.add(BUFFER_LIST_FIRST);
-        (
-            *(entry.add(8) as *const *const u8),
-            *(entry.add(4) as *const u32) as usize,
-        )
-    };
-    if data_pointer.is_null() || byte_count == 0 {
-        return Vec::new();
-    }
-    let raw = unsafe { std::slice::from_raw_parts(data_pointer, byte_count) };
-    let mut state = converter.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if state.decoder.is_none() {
-        let Ok(decoder) = Decoder::new(source, &state.cookie) else {
-            return Vec::new();
-        };
-        state.decoder = Some(decoder);
-    }
-    let decoder = state.decoder.as_mut().unwrap();
-    let mut decoded = Vec::new();
-    if !packet_descriptions.is_null() {
-        for index in 0..packet_count as usize {
-            let entry = unsafe { packet_descriptions.add(index * PACKET_DESCRIPTION_SIZE) };
-            let offset = unsafe { (entry as *const i64).read_unaligned() }.max(0) as usize;
-            let frames = unsafe { (entry.add(8) as *const u32).read_unaligned() };
-            let size = unsafe { (entry.add(12) as *const u32).read_unaligned() } as usize;
-            if let Some(slice) = raw.get(offset..offset.saturating_add(size)) {
-                decoder.decode(slice, frames.max(source.frames_per_packet), &mut decoded);
-            }
-        }
-    } else {
-        decoder.decode(raw, source.frames_per_packet.max(1) * packet_count, &mut decoded);
-    }
-    let mut decoded_source = *source;
-    decoded_source.rate = decoder.rate;
-    drop(state);
-    transform_samples(&decoded, &decoded_source, destination, channel_map)
 }
 
 fn drain_converter_output(
@@ -608,20 +575,18 @@ fn drain_converter_output(
 ) -> usize {
     let dest_channels = destination.channels.max(1) as usize;
     let max_fit = output_list_capacity_frames(output_list, destination);
-    let take_frames = {
-        let state = converter.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        (state.buffered_samples.len() / dest_channels)
+    let (take_frames, samples) = {
+        let mut state = converter.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let take_frames = (state.buffered_samples.len() / dest_channels)
             .min(wanted_frames)
-            .min(max_fit)
+            .min(max_fit);
+        let samples: Vec<f32> = state.buffered_samples.drain(..take_frames * dest_channels).collect();
+        (take_frames, samples)
     };
     if take_frames == 0 {
         set_output_list_bytes(output_list, 0);
         return 0;
     }
-    let samples: Vec<f32> = {
-        let mut state = converter.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.buffered_samples.drain(..take_frames * dest_channels).collect()
-    };
     if write_buffer_list(output_list, destination, &samples) {
         take_frames
     } else {

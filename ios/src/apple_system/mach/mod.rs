@@ -60,7 +60,7 @@ pub(crate) use data_objects::nsdata_contents as dispatch_data_contents;
 pub(crate) use dispatch::TIMED_OUT;
 pub(crate) use dynamic_loader::find_symbol;
 pub(crate) use exception_delivery::{get_faulting_thread_state, set_faulting_thread_state, try_handle_mach_exception};
-pub(crate) use host::{host_clock, MachTimespec};
+pub(crate) use host::{host_clock, host_nanoseconds, MachTimespec};
 pub(crate) use kernel::{deadline_nanos, now_nanos, wall_nanos, wall_time};
 pub(crate) use object_classes::ObjectKind;
 pub(crate) use queue_context::is_in_turn_of;

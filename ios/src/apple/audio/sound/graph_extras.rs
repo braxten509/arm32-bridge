@@ -186,6 +186,9 @@ extern "C" fn graph_remove_node(graph: usize, node: i32) -> i32 {
         }
         state.nodes.remove(&node);
         state.units.remove(&unit_id);
+        state
+            .unit_connections
+            .retain(|(destination, _), (source, _)| *destination != unit_id && *source != unit_id);
         if let Some(order) = state.graph_nodes.get_mut(&graph) {
             order.retain(|&entry| entry != node);
         }

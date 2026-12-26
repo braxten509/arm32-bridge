@@ -79,6 +79,9 @@ impl Work {
 /// Saves everything a context has changed.
 pub(super) fn save(context: Id) -> Result<(), Id> {
     if work_of(context).all().is_empty() {
+        // Listeners hear of a save with nothing in it too.
+        foundation::post(WILL_SAVE, context, 0);
+        foundation::post(DID_SAVE, context, sets(&[]));
         return Ok(());
     }
     let parent = state().context(context).parent;

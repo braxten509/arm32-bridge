@@ -11,26 +11,29 @@
 
 use super::movie_player::movie_player_ended;
 use super::queue_player::announce_end;
-use crate::apple::core_data::collections;
 use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
 use crate::apple::media::video_assets::{asset_path, gather_then, is_ready};
 use crate::apple::screens::views;
-use crate::apple::shared::object::{self, class_methods, define_class, methods};
+use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
-use crate::apple::shared::stubs::{ignore_object, return_nothing};
+use crate::apple::shared::stubs::ignore_object;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::apple_system::mach::{self, BlockHeader, MALLOC_BLOCK_CLASS};
+use crate::apple_system::mach::{self, MALLOC_BLOCK_CLASS};
 use crate::loader::symbols::{leak, Registry};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+
+#[path = "video_playback.rs"]
+mod playback;
+pub(super) use playback::item_time_at_host;
+use playback::{cancel_seek, item_error, item_status, player_error, player_status, seek, set_status};
+pub use playback::{video_clock, video_prepared, video_seek_finished};
 
 const TIME_VALID: u32 = 1;
 const TIME_POSITIVE_INFINITY: u32 = 4;
 const TIME_NEGATIVE_INFINITY: u32 = 8;
 const TIME_INDEFINITE: u32 = 16;
-const DEFAULT_TIMESCALE: i32 = 600;
-const STATUS_READY_TO_PLAY: isize = 1;
 const BLOCK_IS_GLOBAL_FLAG: i32 = 1 << 28;
 const BOOL_BYTE_MASK: usize = 0xFF;
 /// Delay between repeated end-of-video notices when a looping movie is skipped headlessly.
@@ -44,11 +47,14 @@ static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 /// Hooks into the phone app's native video player overlay.
 pub struct VideoScreen {
     /// Shows a video from its start; returns `false` if playback cannot start.
-    pub show: fn(&str, u64) -> bool,
+    pub show: fn(&str, u64, i64) -> bool,
+    pub seek: fn(u64, u64, i64) -> bool,
     pub pause: fn(u64),
     pub resume: fn(u64),
     /// Takes the video off the screen.
     pub stop: fn(u64),
+    /// How loud the video is, from 0 to 1.
+    pub volume: fn(u64, f32),
 }
 
 /// `CMTime` ABI layout (24 bytes, returned indirectly through `x8` on arm64).
@@ -61,7 +67,6 @@ pub struct CmTime {
     epoch: i64,
 }
 
-#[cfg(test)]
 impl CmTime {
     pub(super) fn valid(value: i64, timescale: i32) -> Self {
         Self {
@@ -72,6 +77,7 @@ impl CmTime {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn seconds(self) -> f64 {
         cm_time_get_seconds(self)
     }
@@ -96,7 +102,7 @@ pub fn video_showing() -> bool {
 }
 
 /// Handles a completion or failure callback from the phone app for the video with `token`.
-pub fn video_ended(token: u64) {
+pub fn video_ended(token: u64, failed: bool) {
     let finished = {
         let mut active = showing();
         match *active {
@@ -108,9 +114,15 @@ pub fn video_ended(token: u64) {
         }
     };
     if let Some((player, item)) = finished {
-        // It really played, so the next one needs no pause before it.
-        property_set(item, "skipCount", 0);
-        tell_ended(player, item);
+        run_loop::post(run_loop::Work::Native(Box::new(move || {
+            cancel_seek(item, 0);
+            if failed {
+                set_status(item, Some("The platform could not play the media"));
+            } else {
+                property_set(item, "skipCount", 0);
+            }
+            tell_ended(player, item);
+        })));
     }
 }
 
@@ -221,7 +233,8 @@ pub(super) fn register(registry: &mut Registry) {
             ("initWithAsset:", item_init_with_asset as usize),
             ("initWithURL:", item_init_with_url as usize),
             ("asset", item_asset as usize),
-            ("status", ready_status as usize),
+            ("status", item_status as usize),
+            ("error", item_error as usize),
             ("currentTime", item_current_time as usize),
             ("seekToTime:", item_seek_to_time as usize),
             ("seekToTime:completionHandler:", item_seek_to_time_completion as usize),
@@ -235,8 +248,7 @@ pub(super) fn register(registry: &mut Registry) {
             ),
             ("seekToDate:", item_seek_to_date as usize),
             ("seekToDate:completionHandler:", item_seek_to_date_completion as usize),
-            ("cancelPendingSeeks", return_nothing as usize),
-            ("addObserver:forKeyPath:options:context:", item_add_observer as usize),
+            ("cancelPendingSeeks", cancel_seek as usize),
         ],
     );
     let player = define_class("AVPlayer", "NSObject", 8);
@@ -251,9 +263,13 @@ pub(super) fn register(registry: &mut Registry) {
             ("pause", player_pause as usize),
             ("rate", player_rate as usize),
             ("setRate:", player_set_rate as usize),
-            ("setVolume:", player_ignore_float as usize),
+            ("volume", player_volume as usize),
+            ("setVolume:", player_set_volume as usize),
+            ("isMuted", player_is_muted as usize),
+            ("setMuted:", player_set_muted as usize),
             ("setActionAtItemEnd:", player_set_action_at_end as usize),
-            ("status", ready_status as usize),
+            ("status", player_status as usize),
+            ("error", player_error as usize),
             ("currentTime", player_current_time as usize),
             ("seekToTime:", player_seek_to_time as usize),
             ("seekToTime:completionHandler:", player_seek_to_time_completion as usize),
@@ -286,52 +302,76 @@ extern "C" fn player_set_action_at_end(this: Id, _: Sel, action: isize) {
 /// Takes `player`'s video off the phone screen when the game stops or detaches it.
 pub(super) fn close_video_of(player: Id) {
     bump_skip_generation(player_item(player, 0));
-    let mut active = showing();
-    if let Some(current) = *active {
-        if current.player == player {
-            *active = None;
-            if let Some(screen) = VIDEO_SCREEN.get() {
-                (screen.stop)(current.token);
-            }
-            crate::log!("video closed");
+    let closed = {
+        let mut active = showing();
+        if active.is_some_and(|current| current.player == player) {
+            active.take()
+        } else {
+            None
+        }
+    };
+    if let Some(current) = closed {
+        cancel_seek(current.item, 0);
+        if let Some(screen) = VIDEO_SCREEN.get() {
+            (screen.stop)(current.token);
         }
     }
 }
 
 /// Shows or resumes the video at `path` for `player`, or skips it when no video screen exists.
 pub(super) fn show_video(player: Id, item: Id, path: &str) {
-    if let Some(screen) = VIDEO_SCREEN.get() {
-        let mut active = showing();
-        // Already this player's video: carry on where it is.
-        if let Some(current) = active.as_mut() {
-            if current.player == player && current.item == item {
-                if current.paused {
-                    current.paused = false;
-                    (screen.resume)(current.token);
-                }
-                property_set(player, "rate", 1f32.to_bits() as u64);
-                return;
-            }
-        }
-        let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
-        if let Some(old) = active.take() {
-            (screen.stop)(old.token);
-        }
-        if (screen.show)(path, token) {
-            *active = Some(Showing {
-                token,
-                player,
-                item,
-                paused: false,
-            });
-            property_set(player, "rate", 1f32.to_bits() as u64);
-            crate::log!("video {path} playing");
-            return;
-        }
-        drop(active);
-        crate::log!("video {path} could not be shown; telling the game it ended");
+    let path_exists = !path.is_empty() && (path.contains("://") || std::fs::File::open(path).is_ok());
+    if !path_exists {
+        set_status(item, Some("The media file could not be opened"));
+        cancel_seek(item, 0);
         tell_ended(player, item);
         return;
+    }
+    if let Some(screen) = VIDEO_SCREEN.get() {
+        let (token, old, resume) = {
+            let mut active = showing();
+            match active.as_mut() {
+                Some(current) if current.player == player && current.item == item => {
+                    let resume = std::mem::replace(&mut current.paused, false);
+                    (current.token, None, Some(resume))
+                }
+                _ => {
+                    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+                    (
+                        token,
+                        active.replace(Showing {
+                            token,
+                            player,
+                            item,
+                            paused: false,
+                        }),
+                        None,
+                    )
+                }
+            }
+        };
+        property_set(player, "rate", 1f32.to_bits() as u64);
+        if let Some(resume) = resume {
+            if resume {
+                (screen.resume)(token);
+            }
+        } else {
+            if let Some(old) = old {
+                cancel_seek(old.item, 0);
+                (screen.stop)(old.token);
+            }
+            let start = property_get(item, "positionMicros").unwrap_or(0) as i64 / 1000;
+            if (screen.show)(path, token, start) {
+                send_volume(player);
+            } else {
+                video_ended(token, true);
+            }
+        }
+        return;
+    }
+    match crate::apple::media::video_assets::file_tracks(path) {
+        Ok(tracks) if !tracks.is_empty() => set_status(item, None),
+        _ => set_status(item, Some("The media format could not be read")),
     }
     if property_get(item, "skipCount").unwrap_or(0) == 0 {
         crate::log!("video {path} skipped (no screen for videos here); telling the game it ended");
@@ -342,14 +382,18 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
 pub(super) fn pause_video_of(player: Id) {
     property_set(player, "rate", 0);
     bump_skip_generation(player_item(player, 0));
-    let mut active = showing();
-    if let Some(current) = active.as_mut() {
-        if current.player == player && !current.paused {
-            current.paused = true;
-            if let Some(screen) = VIDEO_SCREEN.get() {
-                (screen.pause)(current.token);
-            }
-        }
+    let token = {
+        let mut active = showing();
+        active
+            .as_mut()
+            .filter(|current| current.player == player && !current.paused)
+            .map(|current| {
+                current.paused = true;
+                current.token
+            })
+    };
+    if let (Some(token), Some(screen)) = (token, VIDEO_SCREEN.get()) {
+        (screen.pause)(token);
     }
 }
 
@@ -396,30 +440,6 @@ fn bump_skip_generation(item: Id) -> u64 {
     next
 }
 
-fn store_item_time(item: Id, time: CmTime) {
-    if item == 0 {
-        return;
-    }
-    property_set(item, "seekValue", time.value as u64);
-    property_set(item, "seekTimescale", time.timescale as u32 as u64);
-    property_set(item, "seekFlags", u64::from(time.flags));
-    property_set(item, "seekEpoch", time.epoch as u64);
-}
-
-fn finish_seek_later(completion: usize) {
-    if completion == 0 {
-        return;
-    }
-    let copied = mach::block_copy(completion as *mut BlockHeader) as usize;
-    let callback = make_callback(copied, |block| {
-        let header = block as *const BlockHeader;
-        let invoke: extern "C" fn(usize, u8) = unsafe { std::mem::transmute((*header).invoke) };
-        invoke(block, 1);
-        mach::block_release(block as *mut BlockHeader);
-    });
-    run_loop::post(run_loop::Work::Block(callback));
-}
-
 extern "C" fn asset_with_url(class: Class, _selector: Sel, url: Id, _options: Id) -> Id {
     let object = runtime::alloc_instance(class);
     property_set_held(object, "url", url);
@@ -428,12 +448,12 @@ extern "C" fn asset_with_url(class: Class, _selector: Sel, url: Id, _options: Id
 
 extern "C" fn item_with_asset(class: Class, _selector: Sel, asset: Id) -> Id {
     let object = runtime::alloc_instance(class);
-    property_set_held(object, "asset", asset);
-    object
+    item_init_with_asset(object, 0, asset)
 }
 
 extern "C" fn item_init_with_asset(this: Id, _selector: Sel, asset: Id) -> Id {
     property_set_held(this, "asset", asset);
+    playback::probe_item(this, asset);
     this
 }
 
@@ -448,11 +468,6 @@ extern "C" fn item_with_url(class: Class, selector: Sel, url: Id) -> Id {
 
 extern "C" fn item_asset(this: Id, _selector: Sel) -> Id {
     property_get(this, "asset").unwrap_or(0) as Id
-}
-
-/// Returns `AVPlayerItemStatusReadyToPlay` (`1`) for both `AVPlayerItem` and `AVPlayer`.
-extern "C" fn ready_status(_this: Id, _selector: Sel) -> isize {
-    STATUS_READY_TO_PLAY
 }
 
 extern "C" fn player_with_item(class: Class, _selector: Sel, item: Id) -> Id {
@@ -497,7 +512,7 @@ extern "C" fn player_play(this: Id, _selector: Sel) {
     }
     let path = asset_path(asset).unwrap_or_else(|| {
         let url = property_get(asset, "url").unwrap_or(0) as Id;
-        string::get(runtime::send(url, "path", &[]))
+        string::get(runtime::send(url, "absoluteString", &[]))
     });
     show_video(this, item, &path);
 }
@@ -518,25 +533,42 @@ extern "C" fn player_set_rate(this: Id, _selector: Sel, rate: f32) {
     }
 }
 
-extern "C" fn player_ignore_float(_this: Id, _selector: Sel, _value: f32) {}
+extern "C" fn player_volume(this: Id, _selector: Sel) -> f32 {
+    property_get(this, "volume").map_or(1.0, |bits| f32::from_bits(bits as u32))
+}
+
+extern "C" fn player_set_volume(this: Id, _selector: Sel, volume: f32) {
+    property_set(this, "volume", u64::from(volume.clamp(0.0, 1.0).to_bits()));
+    send_volume(this);
+}
+
+extern "C" fn player_is_muted(this: Id, _selector: Sel) -> bool {
+    property_get(this, "muted").unwrap_or(0) != 0
+}
+
+extern "C" fn player_set_muted(this: Id, _selector: Sel, muted: u8) {
+    property_set(this, "muted", u64::from(muted != 0));
+    send_volume(this);
+}
+
+/// Tells the phone how loud `player`'s video is, if it is the one on screen.
+fn send_volume(player: Id) {
+    let volume = if player_is_muted(player, 0) {
+        0.0
+    } else {
+        player_volume(player, 0)
+    };
+    let token = showing()
+        .as_ref()
+        .filter(|now| now.player == player)
+        .map(|now| now.token);
+    if let (Some(token), Some(screen)) = (token, VIDEO_SCREEN.get()) {
+        (screen.volume)(token, volume);
+    }
+}
 
 extern "C" fn item_current_time(this: Id, _selector: Sel) -> CmTime {
-    if this != 0 {
-        if let Some(flags) = property_get(this, "seekFlags") {
-            return CmTime {
-                value: property_get(this, "seekValue").unwrap_or(0) as i64,
-                timescale: property_get(this, "seekTimescale").unwrap_or(DEFAULT_TIMESCALE as u64) as u32 as i32,
-                flags: flags as u32,
-                epoch: property_get(this, "seekEpoch").unwrap_or(0) as i64,
-            };
-        }
-    }
-    CmTime {
-        value: 0,
-        timescale: DEFAULT_TIMESCALE,
-        flags: TIME_VALID,
-        epoch: 0,
-    }
+    playback::time_at(this, mach::now_nanos())
 }
 
 extern "C" fn player_current_time(this: Id, selector: Sel) -> CmTime {
@@ -544,12 +576,11 @@ extern "C" fn player_current_time(this: Id, selector: Sel) -> CmTime {
 }
 
 extern "C" fn item_seek_to_time(this: Id, _selector: Sel, time: CmTime) {
-    store_item_time(this, time);
+    seek(this, time, 0);
 }
 
 extern "C" fn item_seek_to_time_completion(this: Id, _selector: Sel, time: CmTime, completion: usize) {
-    store_item_time(this, time);
-    finish_seek_later(completion);
+    seek(this, time, completion);
 }
 
 extern "C" fn item_seek_to_time_tolerance(
@@ -559,7 +590,7 @@ extern "C" fn item_seek_to_time_tolerance(
     _tolerance_before: CmTime,
     _tolerance_after: CmTime,
 ) {
-    store_item_time(this, time);
+    seek(this, time, 0);
 }
 
 extern "C" fn item_seek_to_time_tolerance_completion(
@@ -570,26 +601,24 @@ extern "C" fn item_seek_to_time_tolerance_completion(
     _tolerance_after: CmTime,
     completion: usize,
 ) {
-    store_item_time(this, time);
-    finish_seek_later(completion);
+    seek(this, time, completion);
 }
 
 extern "C" fn item_seek_to_date(_this: Id, _selector: Sel, _date: Id) -> bool {
-    true
+    false
 }
 
 extern "C" fn item_seek_to_date_completion(_this: Id, _selector: Sel, _date: Id, completion: usize) -> bool {
-    finish_seek_later(completion);
-    true
+    seek(0, CmTime::valid(0, 1), completion);
+    false
 }
 
 extern "C" fn player_seek_to_time(this: Id, selector: Sel, time: CmTime) {
-    store_item_time(player_item(this, selector), time);
+    seek(player_item(this, selector), time, 0);
 }
 
 extern "C" fn player_seek_to_time_completion(this: Id, selector: Sel, time: CmTime, completion: usize) {
-    store_item_time(player_item(this, selector), time);
-    finish_seek_later(completion);
+    seek(player_item(this, selector), time, completion);
 }
 
 extern "C" fn player_seek_to_time_tolerance(
@@ -599,7 +628,7 @@ extern "C" fn player_seek_to_time_tolerance(
     _tolerance_before: CmTime,
     _tolerance_after: CmTime,
 ) {
-    store_item_time(player_item(this, selector), time);
+    seek(player_item(this, selector), time, 0);
 }
 
 extern "C" fn player_seek_to_time_tolerance_completion(
@@ -610,8 +639,7 @@ extern "C" fn player_seek_to_time_tolerance_completion(
     _tolerance_after: CmTime,
     completion: usize,
 ) {
-    store_item_time(player_item(this, selector), time);
-    finish_seek_later(completion);
+    seek(player_item(this, selector), time, completion);
 }
 
 /// Converts a `CMTime` to seconds, returning `NaN` for invalid or indefinite values.
@@ -645,25 +673,4 @@ extern "C" fn layer_with_player(class: Class, _selector: Sel, player: Id) -> Id 
     let object = runtime::alloc_instance(class);
     property_set(object, "player", player as u64);
     object
-}
-
-extern "C" fn item_add_observer(this: Id, selector: Sel, observer: Id, key: Id, options: usize, context: usize) {
-    let generic: extern "C" fn(Id, Sel, Id, Id, usize, usize) =
-        unsafe { std::mem::transmute(object_method("addObserver:forKeyPath:options:context:")) };
-    generic(this, selector, observer, key, options, context);
-    if string::get(key) == "status" {
-        let block = make_callback(this, |item| {
-            // AVPlayerItemStatusUnknown (0) to ReadyToPlay (1).
-            object::kvo_notify(item, "status", collections::number_int(0), collections::number_int(1));
-        });
-        run_loop::post(run_loop::Work::Block(block));
-    }
-}
-
-/// Looks up `NSObject`'s own instance method implementation, skipping subclass overrides.
-fn object_method(name: &str) -> usize {
-    let mut state = runtime::lock();
-    let selector = state.sel(name);
-    let root = state.by_name["NSObject"];
-    state.lookup(root, selector).expect("NSObject method")
 }

@@ -11,8 +11,8 @@
 
 use super::capture::{picture_area, present_corners, save_frame_if_asked};
 use super::context::State;
-use super::display::{eglQuerySurface, Egl, Surface, EGL_HEIGHT, EGL_WIDTH};
-use super::present::show_frame;
+use super::display::{eglQuerySurface, Egl, EGL_HEIGHT, EGL_WIDTH};
+use super::present::{show_frame, PresentFrame};
 use crate::apple::graphics::opengl::{self, es1, Enum};
 
 const QUAD_CORNERS: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
@@ -37,30 +37,34 @@ pub(super) struct Es1Features {
     cube_maps: bool,
     matrix_palette: bool,
     point_size_array: bool,
+    vertex_arrays: bool,
 }
 
 /// Saved fixed-function OpenGL ES 1 state modified while drawing the present quad.
 struct Es1Saved {
     viewport: [i32; 4],
+    vertex_array: u32,
     clear: [f32; 4],
     mask: [u8; 4],
     /// Switched-off capabilities that were active and must be re-enabled afterward.
-    enabled: Vec<Enum>,
+    enabled: u64,
     active_texture: i32,
     client_texture: i32,
     /// Per-unit enable bits for 2D textures, cube maps, and texture-coordinate arrays.
-    unit_two_dimensional: Vec<bool>,
-    unit_cube: Vec<bool>,
-    unit_coords: Vec<bool>,
+    unit_two_dimensional: u32,
+    unit_cube: u32,
+    unit_coords: u32,
     texture: i32,
     environment: i32,
+    texture_generation: bool,
     matrix_mode: i32,
     matrices: [[f32; 16]; 3],
     array_buffer: i32,
-    vertices: Option<ClientArray>,
+    vertices: ClientArray,
+    vertices_enabled: bool,
     coords: ClientArray,
     /// Extra client arrays disabled during quad draw (colors, normals, point sizes, palette).
-    other_arrays: Vec<Enum>,
+    other_arrays: u8,
 }
 
 /// Saved client-side or VBO-backed vertex array descriptor.
@@ -114,21 +118,27 @@ impl Es1Saved {
             opengl::glGetFloatv(opengl::COLOR_CLEAR_VALUE, clear.as_mut_ptr());
             let mut mask = [0u8; 4];
             opengl::glGetBooleanv(opengl::COLOR_WRITEMASK, mask.as_mut_ptr());
-            let mut capabilities = ES1_BASE_CAPABILITIES.to_vec();
-            capabilities.extend((0..features.clip_planes).map(|i| CLIP_PLANE0 + i));
-            if features.matrix_palette {
-                capabilities.push(MATRIX_PALETTE);
-            }
-            let enabled = capabilities.into_iter().filter(|&capability| on(capability)).collect();
+            let enabled = capabilities(features).enumerate().fold(0, |bits, (index, capability)| {
+                bits | (u64::from(on(capability)) << index)
+            });
+            let vertex_array = if features.vertex_arrays {
+                let name = get(opengl::VERTEX_ARRAY_BINDING) as u32;
+                if name != 0 {
+                    opengl::bind_vertex_array_for_context(0);
+                }
+                name
+            } else {
+                0
+            };
             let active_texture = get(ACTIVE_TEXTURE);
             let client_texture = get(CLIENT_ACTIVE_TEXTURE);
-            let (mut unit_two_dimensional, mut unit_cube, mut unit_coords) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut unit_two_dimensional, mut unit_cube, mut unit_coords) = (0, 0, 0);
             for unit in 0..features.texture_units {
                 glActiveTexture(TEXTURE0 + unit);
                 glClientActiveTexture(TEXTURE0 + unit);
-                unit_two_dimensional.push(on(TEXTURE_TWO_DIMENSIONAL));
-                unit_cube.push(features.cube_maps && on(TEXTURE_CUBE_MAP));
-                unit_coords.push(on(TEXTURE_COORD_ARRAY));
+                unit_two_dimensional |= u32::from(on(TEXTURE_TWO_DIMENSIONAL)) << unit;
+                unit_cube |= u32::from(features.cube_maps && on(TEXTURE_CUBE_MAP)) << unit;
+                unit_coords |= u32::from(on(TEXTURE_COORD_ARRAY)) << unit;
             }
             glActiveTexture(TEXTURE0);
             glClientActiveTexture(TEXTURE0);
@@ -146,15 +156,14 @@ impl Es1Saved {
                 opengl::glGetFloatv(name, matrix.as_mut_ptr());
             }
             let array_buffer = get(ARRAY_BUFFER_BINDING);
-            let vertices = on(VERTEX_ARRAY).then(|| {
-                ClientArray::save(
-                    VERTEX_ARRAY_SIZE,
-                    VERTEX_ARRAY_TYPE,
-                    VERTEX_ARRAY_STRIDE,
-                    VERTEX_ARRAY_POINTER,
-                    VERTEX_ARRAY_BUFFER_BINDING,
-                )
-            });
+            let vertices_enabled = on(VERTEX_ARRAY);
+            let vertices = ClientArray::save(
+                VERTEX_ARRAY_SIZE,
+                VERTEX_ARRAY_TYPE,
+                VERTEX_ARRAY_STRIDE,
+                VERTEX_ARRAY_POINTER,
+                VERTEX_ARRAY_BUFFER_BINDING,
+            );
             let coords = ClientArray::save(
                 TEXTURE_COORD_ARRAY_SIZE,
                 TEXTURE_COORD_ARRAY_TYPE,
@@ -162,16 +171,12 @@ impl Es1Saved {
                 TEXTURE_COORD_ARRAY_POINTER,
                 TEXTURE_COORD_ARRAY_BUFFER_BINDING,
             );
-            let mut arrays = vec![COLOR_ARRAY, NORMAL_ARRAY];
-            if features.point_size_array {
-                arrays.push(POINT_SIZE_ARRAY);
-            }
-            if features.matrix_palette {
-                arrays.extend([MATRIX_INDEX_ARRAY, WEIGHT_ARRAY]);
-            }
-            let other_arrays = arrays.into_iter().filter(|&array| on(array)).collect();
-            let mut saved = Es1Saved {
+            let other_arrays = extra_arrays(features)
+                .enumerate()
+                .fold(0, |bits, (index, array)| bits | (u8::from(on(array)) << index));
+            Es1Saved {
                 viewport,
+                vertex_array,
                 clear,
                 mask,
                 enabled,
@@ -182,18 +187,15 @@ impl Es1Saved {
                 unit_coords,
                 texture,
                 environment,
+                texture_generation: features.cube_maps && on(TEXTURE_GEN_COORDINATES),
                 matrix_mode,
                 matrices,
                 array_buffer,
                 vertices,
+                vertices_enabled,
                 coords,
                 other_arrays,
-            };
-            // Unit 0's coordinate generation: set back with the capabilities (on unit 0).
-            if features.cube_maps && on(TEXTURE_GEN_COORDINATES) {
-                saved.enabled.push(TEXTURE_GEN_COORDINATES);
             }
-            saved
         }
     }
 
@@ -203,11 +205,18 @@ impl Es1Saved {
             // Unit 0 first (the texture matrix and generation are its own).
             glActiveTexture(TEXTURE0);
             glClientActiveTexture(TEXTURE0);
-            for &capability in &self.enabled {
-                opengl::glEnable(capability);
+            for (index, capability) in capabilities(features).enumerate() {
+                if self.enabled & (1 << index) != 0 {
+                    opengl::glEnable(capability);
+                }
             }
-            for &array in &self.other_arrays {
-                glEnableClientState(array);
+            if self.texture_generation {
+                opengl::glEnable(TEXTURE_GEN_COORDINATES);
+            }
+            for (index, array) in extra_arrays(features).enumerate() {
+                if self.other_arrays & (1 << index) != 0 {
+                    glEnableClientState(array);
+                }
             }
             glMatrixMode(TEXTURE);
             glLoadMatrixf(self.matrices[2].as_ptr());
@@ -222,15 +231,15 @@ impl Es1Saved {
                 opengl::glBindBuffer(ARRAY_BUFFER, array.buffer as u32);
                 set(array.size, array.kind as Enum, array.stride, array.pointer);
             };
-            match &self.vertices {
-                Some(vertices) => set_array(vertices, glVertexPointer),
-                None => glDisableClientState(VERTEX_ARRAY),
+            set_array(&self.vertices, glVertexPointer);
+            if !self.vertices_enabled {
+                glDisableClientState(VERTEX_ARRAY);
             }
             set_array(&self.coords, glTexCoordPointer);
             opengl::glBindBuffer(ARRAY_BUFFER, self.array_buffer as u32);
-            for unit in 0..features.texture_units as usize {
-                glActiveTexture(TEXTURE0 + unit as u32);
-                glClientActiveTexture(TEXTURE0 + unit as u32);
+            for unit in 0..features.texture_units {
+                glActiveTexture(TEXTURE0 + unit);
+                glClientActiveTexture(TEXTURE0 + unit);
                 let set = |on: bool, capability: Enum| {
                     if on {
                         opengl::glEnable(capability);
@@ -238,15 +247,18 @@ impl Es1Saved {
                         opengl::glDisable(capability);
                     }
                 };
-                set(self.unit_two_dimensional[unit], TEXTURE_TWO_DIMENSIONAL);
-                if features.cube_maps && self.unit_cube[unit] {
+                set(self.unit_two_dimensional & (1 << unit) != 0, TEXTURE_TWO_DIMENSIONAL);
+                if features.cube_maps && self.unit_cube & (1 << unit) != 0 {
                     opengl::glEnable(TEXTURE_CUBE_MAP);
                 }
-                if self.unit_coords[unit] {
+                if self.unit_coords & (1 << unit) != 0 {
                     glEnableClientState(TEXTURE_COORD_ARRAY);
                 } else {
                     glDisableClientState(TEXTURE_COORD_ARRAY);
                 }
+            }
+            if self.vertex_array != 0 {
+                opengl::bind_vertex_array_for_context(self.vertex_array);
             }
             glActiveTexture(self.active_texture as Enum);
             glClientActiveTexture(self.client_texture as Enum);
@@ -258,32 +270,35 @@ impl Es1Saved {
 }
 
 /// Presents an OpenGL ES 1 renderbuffer to the window (or saves a PNG when headless).
-pub(super) unsafe fn present_es1(
-    egl: &Egl,
-    state: &mut State,
-    frame: usize,
-    window: Surface,
-    turn: Option<(f64, f64, f64, f64)>,
-) {
+pub(super) unsafe fn present_es1(egl: &Egl, state: &mut State, presented: PresentFrame<'_>) {
+    let PresentFrame {
+        frame,
+        window,
+        renderbuffer,
+        drawable,
+        turn,
+        keep_window,
+    } = presented;
     use es1::*;
-    let (width, height) = state.size;
+    let (width, height) = drawable.size;
     unsafe {
-        let mut renderbuffer = 0;
-        opengl::glGetIntegerv(opengl::RENDERBUFFER_BINDING, &mut renderbuffer);
         let mut framebuffer = 0;
         opengl::glGetIntegerv(FRAMEBUFFER_BINDING, &mut framebuffer);
         if state.present_framebuffer == 0 {
             opengl::glGenFramebuffers(1, &mut state.present_framebuffer);
         }
         opengl::glBindFramebuffer(opengl::FRAMEBUFFER, state.present_framebuffer);
-        if state.present_source != renderbuffer as u32 {
+        if state.present_source != renderbuffer
+            || !std::ptr::eq(state.present_storage.as_ptr(), std::sync::Arc::as_ptr(drawable))
+        {
             opengl::glFramebufferRenderbuffer(
                 opengl::FRAMEBUFFER,
                 opengl::COLOR_ATTACHMENT0,
                 opengl::RENDERBUFFER,
-                renderbuffer as u32,
+                renderbuffer,
             );
-            state.present_source = renderbuffer as u32;
+            state.present_source = renderbuffer;
+            state.present_storage = std::sync::Arc::downgrade(drawable);
         }
         if window != 0 {
             let features = *state.es1_features.get_or_insert_with(|| es1_features());
@@ -293,7 +308,7 @@ pub(super) unsafe fn present_es1(
             eglQuerySurface(egl.display, window, EGL_HEIGHT, &mut window_height);
             draw_es1_frame(state, &features, (width, height), (window_width, window_height), turn);
             saved.restore(&features);
-            show_frame(egl, window);
+            show_frame(egl, window, keep_window);
         } else if !egl.has_window {
             save_frame_if_asked(frame, width, height, true, turn);
         }
@@ -308,12 +323,33 @@ unsafe fn es1_features() -> Es1Features {
         value.max(0) as u32
     };
     Es1Features {
-        texture_units: get(es1::MAX_TEXTURE_UNITS).max(1),
-        clip_planes: get(es1::MAX_CLIP_PLANES),
+        texture_units: get(es1::MAX_TEXTURE_UNITS).clamp(1, 32),
+        clip_planes: get(es1::MAX_CLIP_PLANES).min(6),
         cube_maps: opengl::system_has_extension("GL_OES_texture_cube_map"),
         matrix_palette: opengl::system_has_extension("GL_OES_matrix_palette"),
         point_size_array: opengl::system_has_extension("GL_OES_point_size_array"),
+        vertex_arrays: opengl::system_has_extension("GL_OES_vertex_array_object"),
     }
+}
+
+fn capabilities(features: &Es1Features) -> impl Iterator<Item = Enum> {
+    ES1_BASE_CAPABILITIES
+        .into_iter()
+        .chain((0..features.clip_planes).map(|plane| es1::CLIP_PLANE0 + plane))
+        .chain(features.matrix_palette.then_some(es1::MATRIX_PALETTE))
+}
+
+fn extra_arrays(features: &Es1Features) -> impl Iterator<Item = Enum> {
+    [es1::COLOR_ARRAY, es1::NORMAL_ARRAY]
+        .into_iter()
+        .chain(features.point_size_array.then_some(es1::POINT_SIZE_ARRAY))
+        .chain(
+            features
+                .matrix_palette
+                .then_some([es1::MATRIX_INDEX_ARRAY, es1::WEIGHT_ARRAY])
+                .into_iter()
+                .flatten(),
+        )
 }
 
 /// Copies the bound ES 1 framebuffer into a texture and draws it over framebuffer 0 as one quad.

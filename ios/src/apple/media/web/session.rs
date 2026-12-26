@@ -11,16 +11,15 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
-use gamebridge_offline::{global_mode, OfflineMode};
-
 use super::session_delivery::{
     add_task, answer_arrived, cancel, close_when_done, open_tasks, protocol_answered, queue_of, set_queue, with_task,
     TaskKind, TaskRecord, TASK_STATE_COMPLETED, TASK_STATE_RUNNING, TASK_STATE_SUSPENDED,
 };
-use super::transport::{execute_http, extract_ns_url_request};
+use super::transport::extract_ns_url_request;
+use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
+use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, BlockHeader};
 
@@ -33,7 +32,7 @@ pub(super) fn register() {
         config,
         &[
             ("defaultSessionConfiguration", config_default as usize),
-            ("ephemeralSessionConfiguration", config_default as usize),
+            ("ephemeralSessionConfiguration", config_ephemeral as usize),
             (
                 "backgroundSessionConfigurationWithIdentifier:",
                 config_background as usize,
@@ -150,6 +149,14 @@ extern "C" fn config_default(class: Class, _selector: Sel) -> Id {
     configuration
 }
 
+/// Keeps its cookies to itself.
+extern "C" fn config_ephemeral(class: Class, selector: Sel) -> Id {
+    let configuration = config_default(class, selector);
+    let storage = runtime::alloc_instance(runtime::class_named("NSHTTPCookieStorage"));
+    runtime::send(configuration, "setHTTPCookieStorage:", &[storage]);
+    configuration
+}
+
 extern "C" fn config_background(class: Class, selector: Sel, identifier: Id) -> Id {
     let configuration = config_default(class, selector);
     runtime::send(configuration, "setIdentifier:", &[identifier]);
@@ -157,7 +164,15 @@ extern "C" fn config_background(class: Class, selector: Sel, identifier: Id) -> 
 }
 
 extern "C" fn config_copy(this: Id, _selector: Sel, _zone: usize) -> Id {
-    this
+    let copy = runtime::alloc_instance(runtime::class_named("NSURLSessionConfiguration"));
+    super::session_settings::copy_configuration(this, copy);
+    for key in ["requestTimeout", "resourceTimeout", "cachePolicy"] {
+        if let Some(value) = property_get(this, key) {
+            property_set(copy, key, value);
+        }
+    }
+    crate::apple::shared::properties::property_set_object(copy, "headers", config_headers(this, 0));
+    copy
 }
 
 extern "C" fn session_shared(class: Class, _selector: Sel) -> Id {
@@ -177,7 +192,12 @@ extern "C" fn session_with_config(class: Class, selector: Sel, config: Id) -> Id
 
 extern "C" fn session_with_config_delegate(class: Class, _selector: Sel, config: Id, delegate: Id, queue: Id) -> Id {
     let instance = runtime::alloc_instance(class);
-    property_set_held(instance, "configuration", config);
+    let config = if config == 0 {
+        config_default(runtime::class_named("NSURLSessionConfiguration"), 0)
+    } else {
+        runtime::send(config, "copy", &[])
+    };
+    property_set(instance, "configuration", config as u64);
     property_set(instance, "delegate", delegate as u64);
     if delegate != 0 {
         runtime::send(delegate, "retain", &[]);
@@ -187,7 +207,13 @@ extern "C" fn session_with_config_delegate(class: Class, _selector: Sel, config:
 }
 
 extern "C" fn session_configuration(this: Id, _selector: Sel) -> Id {
-    property_get(this, "configuration").unwrap_or(0) as Id
+    let config = configuration_of(this);
+    let copy = runtime::send(config, "copy", &[]);
+    counted::autorelease(copy)
+}
+
+fn configuration_of(session: Id) -> Id {
+    property_get(session, "configuration").unwrap_or(0) as Id
 }
 
 extern "C" fn session_delegate(this: Id, _selector: Sel) -> Id {
@@ -232,6 +258,25 @@ fn create_task(session: Id, request_object: Id, handler: usize, kind: TaskKind) 
     create_task_of(class_name, session, request_object, handler, kind)
 }
 
+/// Adds what the session sends with every request; the request's own headers go first.
+fn add_configured_headers(request: &mut gamebridge_offline::Request, configuration: Id) {
+    let extra = if configuration == 0 {
+        0
+    } else {
+        config_headers(configuration, 0)
+    };
+    if extra == 0 {
+        return;
+    }
+    for (name, value) in collections::dictionary_pairs(extra) {
+        let name = string::get(name);
+        let known = request.headers.iter().any(|(own, _)| own.eq_ignore_ascii_case(&name));
+        if !name.is_empty() && !known {
+            request.headers.push((name, string::get(value)));
+        }
+    }
+}
+
 pub(super) fn create_task_of(class_name: &str, session: Id, request_object: Id, handler: usize, kind: TaskKind) -> Id {
     let task_id = runtime::alloc_instance(runtime::class_named(class_name));
     let copied_handler = if handler == 0 {
@@ -241,7 +286,10 @@ pub(super) fn create_task_of(class_name: &str, session: Id, request_object: Id, 
     };
     let extracted = extract_ns_url_request(request_object);
     let (url_object, parsed_request) = match extracted {
-        Some((url, request)) => (url, Some(request)),
+        Some((url, mut request)) => {
+            add_configured_headers(&mut request, configuration_of(session));
+            (url, Some(request))
+        }
         None => (0, None),
     };
     let identifier = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
@@ -251,6 +299,14 @@ pub(super) fn create_task_of(class_name: &str, session: Id, request_object: Id, 
             counted::keep(object);
         }
     }
+    let config = configuration_of(session);
+    let policy = super::session_transfer::Policy::new(
+        config_request_timeout(config, 0),
+        config_resource_timeout(config, 0),
+        super::request::explicit_timeout(request_object),
+        runtime::send(config, "waitsForConnectivity", &[]) & 0xFF != 0,
+        super::conversation::Jar::of(config, request_object),
+    );
     add_task(
         task_id,
         TaskRecord {
@@ -258,6 +314,8 @@ pub(super) fn create_task_of(class_name: &str, session: Id, request_object: Id, 
             request_object,
             url_object,
             parsed_request,
+            policy,
+            unreported_bytes: 0,
             completion_handler: copied_handler,
             kind,
             identifier,
@@ -319,9 +377,14 @@ extern "C" fn task_resume(this: Id, _selector: Sel) {
         }
         record.started = true;
         record.state = TASK_STATE_RUNNING;
-        Some((record.request_object, record.parsed_request.clone()))
+        Some((
+            record.request_object,
+            record.parsed_request.clone(),
+            record.kind,
+            record.policy,
+        ))
     });
-    let Some(Some((request_object, request_to_run))) = to_run else {
+    let Some(Some((request_object, request_to_run, kind, policy))) = to_run else {
         return;
     };
     super::session_metrics::note_start(this);
@@ -339,13 +402,7 @@ extern "C" fn task_resume(this: Id, _selector: Sel) {
         return;
     };
 
-    if global_mode() == OfflineMode::Record {
-        let _ = std::thread::Builder::new()
-            .name("ios-url-session".into())
-            .spawn(move || answer_arrived(this, execute_http(&parsed_request)));
-    } else {
-        answer_arrived(this, execute_http(&parsed_request));
-    }
+    super::session_transfer::start(this, kind, parsed_request, policy);
 }
 
 extern "C" fn task_cancel(this: Id, _selector: Sel) {

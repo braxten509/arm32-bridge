@@ -59,10 +59,21 @@ pub fn make(engine: Id, frames: usize, manual: bool) -> Option<Block> {
     for want in with_graph(|graph| graph.wants(engine, frames)) {
         call_source(engine, want, host);
     }
-    let (block, news) = with_graph(|graph| match graph.is_making(engine, manual) {
+    let (block, mut news) = with_graph(|graph| match graph.is_making(engine, manual) {
         true => graph.make(engine, frames, host),
         false => (None, Vec::new()),
     });
+    for item in &mut news {
+        if let news::News::Rendered(_, offset) = item {
+            let deadline = (!manual).then(|| {
+                super::super::sound::Presentation::for_frame(
+                    (*offset).min(frames),
+                    super::super::sound::output_rate() as f64,
+                )
+            });
+            item.mark_rendered(deadline);
+        }
+    }
     news::tell(news);
     block
 }

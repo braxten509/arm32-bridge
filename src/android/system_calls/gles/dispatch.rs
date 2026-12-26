@@ -9,6 +9,7 @@
 use std::ffi::c_void;
 
 use super::super::gles_generated;
+use super::errors::{game_error, host_supplies_capabilities};
 use super::{
     array_pointer, bind_vertex_array, buffer_bound_to, element_buffer, forget_vertex_arrays, guest_pointer,
     guest_pointer_or_offset, index_pointer, map_into_copy, remember_mapping, unmap, upload, with_bindings, with_group,
@@ -24,6 +25,7 @@ const GL_EXTENSION_COUNT: u32 = 0x821D;
 
 pub(super) fn handler(name: &str) -> Option<Handler> {
     match name {
+        "glGetError" => handler!(|uc, _args| Ret::U32(game_error())),
         "glBindBuffer" => handler!(|uc, args| {
             let (target, buffer) = (args.u32(), args.u32());
             with_bindings(|bindings| {
@@ -176,7 +178,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
                 return Ret::U32(0);
             }
             let raw = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy().into_owned();
-            let filtered = if which == GL_EXTENSIONS {
+            let filtered = if which == GL_EXTENSIONS && !host_supplies_capabilities() {
                 filter_extension_string(&raw)
             } else {
                 raw
@@ -189,7 +191,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "glGetIntegerv" => handler!(|uc, args| {
             let (parameter, output) = (args.u32(), args.u32());
-            if parameter == GL_EXTENSION_COUNT {
+            if parameter == GL_EXTENSION_COUNT && !host_supplies_capabilities() {
                 if let Some(extensions) = supported_extensions_for_context() {
                     if output != 0 {
                         mem().write_u32(output, extensions.len() as u32);
@@ -202,7 +204,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "glGetInteger64v" => handler!(|uc, args| {
             let (parameter, output) = (args.u32(), args.u32());
-            if parameter == GL_EXTENSION_COUNT {
+            if parameter == GL_EXTENSION_COUNT && !host_supplies_capabilities() {
                 if let Some(extensions) = supported_extensions_for_context() {
                     if output != 0 {
                         mem().write_u64(output, extensions.len() as u64);
@@ -215,7 +217,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "glGetFloatv" => handler!(|uc, args| {
             let (parameter, output) = (args.u32(), args.u32());
-            if parameter == GL_EXTENSION_COUNT {
+            if parameter == GL_EXTENSION_COUNT && !host_supplies_capabilities() {
                 if let Some(extensions) = supported_extensions_for_context() {
                     if output != 0 {
                         mem().write_u32(output, (extensions.len() as f32).to_bits());
@@ -228,7 +230,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         }),
         "glGetBooleanv" => handler!(|uc, args| {
             let (parameter, output) = (args.u32(), args.u32());
-            if parameter == GL_EXTENSION_COUNT {
+            if parameter == GL_EXTENSION_COUNT && !host_supplies_capabilities() {
                 if let Some(extensions) = supported_extensions_for_context() {
                     if output != 0 {
                         mem().write_u8(output, u8::from(!extensions.is_empty()));
@@ -313,7 +315,7 @@ pub(super) fn handler(name: &str) -> Option<Handler> {
         "glUnmapBuffer" => handler!(|uc, args| Ret::U32(unmap(args.u32()))),
         "glGetStringi" => handler!(|uc, args| {
             let (which, index) = (args.u32(), args.u32());
-            if which == GL_EXTENSIONS {
+            if which == GL_EXTENSIONS && !host_supplies_capabilities() {
                 let Some(extensions) = supported_extensions_for_context() else {
                     let _ = unsafe { host!("glGetStringi", fn(u32, u32) -> *const libc::c_char)(which, index) };
                     return Ret::U32(0);

@@ -281,6 +281,7 @@ impl EglContextGuard {
         if state.context == 0 {
             return None;
         }
+        eagl::detach_window_for_metal();
         let previous_context = unsafe { eglGetCurrentContext() };
         let previous_display = unsafe { opengl::eglGetCurrentDisplay() };
         let previous_draw = unsafe { eglGetCurrentSurface(EGL_DRAW) };

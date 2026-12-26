@@ -8,14 +8,13 @@ package dev.braxten.gamebridge
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.pm.ActivityInfo
-import android.graphics.Color
-import android.media.AudioManager
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
 import android.os.Looper
 import android.os.MessageQueue
 import android.os.ParcelFileDescriptor
-import android.view.Gravity
+import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -25,7 +24,6 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
-import android.widget.VideoView
 import java.io.File
 
 /**
@@ -47,27 +45,29 @@ class IosGameActivity :
 
         /** Game screens open in this process (a new one may open as an old one closes). */
         private var screens = 0
-
-        /** The game was told a call interrupted its sound and not yet that it ended (kept with
-         * the game, not the screen: a new screen squares it with the phone's mode on resume). */
-        private var callInterrupted = false
+        private var visibleScreen: IosGameActivity? = null
+        private var network: IosNetwork? = null
     }
 
     private val started get() = startedApp != null
+    private val audioSession: IosAudioSession by lazy {
+        IosAudioSession(
+            this,
+            { began, resume ->
+                nativeAudioInterruption(began, resume)
+                video.mute(began)
+            },
+            ::nativeAudioRoute,
+        )
+    }
     private lateinit var root: FrameLayout
 
-    /** The game's video on screen (over the game, black around it), or null. */
-    private var video: FrameLayout? = null
-    private var videoPlayer: VideoView? = null
-
-    /** The game's number for the video on screen (0: none). */
-    private var videoToken = 0L
-
-    /** The game asked to hold the video (it is paused until the game resumes it). */
-    private var videoHeld = false
-
-    /** Where the video was when the player left (ms), or -1. */
-    private var videoLeftAt = -1
+    /** The game's video, over the game and under its pictures. */
+    private val video: IosVideo by lazy {
+        IosVideo(this, audioSession, root, { pictures.bringToFront() }, videoNews)
+    }
+    private val videoNews =
+        IosVideo.News(::nativeVideoPrepared, ::nativeVideoClock, ::nativeVideoSeekFinished, ::nativeVideoEnded)
 
     /** The game's UIKit pictures, drawn over the game and its video. */
     private lateinit var pictures: IosPicturesView
@@ -86,6 +86,11 @@ class IosGameActivity :
 
     /** True while this activity is between onResume and onPause. */
     private var resumed = false
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val confirmFocus = Runnable { sendLifecycle() }
+    private var switching = false
+    private val memoryWatch = IosMemoryWatch(this, mainHandler) { warnMemory() }
 
     /** True once the crash-report pipe has fired so closing after a crash never triggers auto-offline. */
     private var crashed = false
@@ -183,8 +188,14 @@ class IosGameActivity :
     private fun switchingGames(intent: android.content.Intent): Boolean {
         val app = appFolder(intent) ?: return false
         if (startedApp == null || startedApp == app) return false
-        startActivity(intent)
-        android.os.Process.killProcess(android.os.Process.myPid())
+        if (!switching) {
+            switching = true
+            nativePrepareShutdown()
+            endWhenSettled(SystemClock.elapsedRealtime() + 10_000) {
+                startActivity(intent)
+                android.os.Process.killProcess(android.os.Process.myPid())
+            }
+        }
         return true
     }
 
@@ -232,13 +243,23 @@ class IosGameActivity :
             )
         }
         nativeSetVibrates(vibration.phoneVibrates)
-        if (!nativeStart(holder.surface, app, home, width, height)) {
+        val gameNetwork =
+            IosNetwork(
+                applicationContext,
+                File(home, "gamebridge-offline"),
+                ::nativeConnectivity,
+                ::nativeNetworkModeChanged,
+            )
+        nativeConnectivity(gameNetwork.current())
+        if (!nativeStart(holder.surface, app, home, width, height, visibleScreen === this && hasWindowFocus())) {
             // The next game may need the other engine, and must not find anything of this one.
             finishAndRemoveTask()
             android.os.Process.killProcess(android.os.Process.myPid())
             return
         }
         startedApp = app
+        network = gameNetwork.also { it.start() }
+        if (visibleScreen !== this) nativeLifecycle(false, false)
         syncSensors()
         watchForStop(name)
     }
@@ -295,7 +316,7 @@ class IosGameActivity :
             // 1: the report was saved, 2: it couldn't be.
             crashed = true
             val saved = runCatching { java.io.FileInputStream(descriptor).read() }.getOrDefault(-1) == 1
-            closeVideo()
+            video.close()
             AlertDialog
                 .Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("$name stopped")
@@ -311,92 +332,109 @@ class IosGameActivity :
         }
     }
 
-    /**
-     * Closing the game's window (swiped away in the recent apps) ends the game: the process
-     * would otherwise keep it, frozen in the background, until Game Bridge is closed. The game
-     * was told it is in the background when its window went; it ends once it has answered that
-     * (games save then), or after 10 seconds. Leaving with Home keeps it, so it goes on where it was.
-     */
+    /** Swiping the game away gives it a chance to finish saving before the process exits. */
     override fun onDestroy() {
         screens--
         sensors?.stop()
-        // A newer screen may have the controllers already.
         if (screens > 0) controllers?.stop() else controllers?.close()
         if (::vibration.isInitialized) vibration.close()
         super.onDestroy()
-        if (isFinishing && started) endWhenSettled(System.currentTimeMillis() + 10_000)
-    }
-
-    private fun endWhenSettled(deadline: Long) {
-        android.os.Handler(mainLooper).postDelayed({
-            when {
-                // Opened again meanwhile: it goes on.
-                screens > 0 -> {}
-
-                nativeSettled() || System.currentTimeMillis() > deadline -> {
-                    if (!crashed && !OfflineIosHttp.hasActiveRequests()) {
-                        startedApp?.let { folder ->
-                            val homeFolder = File(filesDir, "ios/" + File(folder).nameWithoutExtension)
-                            OfflineBridge.tryAutoSwitchLocalVault(File(homeFolder, "gamebridge-offline"))
-                        }
-                    }
-                    android.os.Process.killProcess(android.os.Process.myPid())
-                }
-
-                else -> {
-                    endWhenSettled(deadline)
-                }
+        if (isFinishing && started && screens == 0 && !switching && !crashed) {
+            nativePrepareShutdown()
+            endWhenSettled(SystemClock.elapsedRealtime() + 10_000) {
+                if (screens == 0) finishGameProcess()
             }
-        }, 250)
+        }
     }
 
-    // Android's video player lets go of its video while the app is away and,
-    // back again, loads it paused at the start; so its place is kept here,
-    // and it goes on from there unless the game is holding it.
+    private fun endWhenSettled(
+        deadline: Long,
+        finish: () -> Unit,
+    ) {
+        when {
+            nativeSettled() -> {
+                finish()
+            }
+
+            SystemClock.elapsedRealtime() < deadline -> {
+                mainHandler.postDelayed({ endWhenSettled(deadline, finish) }, 250)
+            }
+
+            else -> {
+                // A hung game still owns its save callback. Let Android manage the process.
+                switching = false
+            }
+        }
+    }
+
+    private fun finishGameProcess() {
+        if (!OfflineIosHttp.hasActiveRequests()) {
+            startedApp?.let { folder ->
+                val homeFolder = File(filesDir, "ios/" + File(folder).nameWithoutExtension)
+                OfflineBridge.tryAutoSwitchLocalVault(File(homeFolder, "gamebridge-offline"))
+            }
+        }
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
+
+    override fun onStart() {
+        super.onStart()
+        visibleScreen = this
+        sendLifecycle()
+        memoryWatch.start()
+    }
+
+    override fun onStop() {
+        mainHandler.removeCallbacks(confirmFocus)
+        memoryWatch.stop()
+        if (visibleScreen === this) {
+            visibleScreen = null
+            if (started && !switching && !crashed) nativeLifecycle(false, false)
+        }
+        super.onStop()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Recheck after queued window events so a brief focus flicker stays invisible to the game.
+        mainHandler.removeCallbacks(confirmFocus)
+        mainHandler.post(confirmFocus)
+    }
+
+    private fun sendLifecycle() {
+        if (started && visibleScreen === this && !switching && !crashed) nativeLifecycle(true, hasWindowFocus())
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        memoryWatch.told(level)
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        warnMemory()
+    }
+
+    private fun warnMemory() {
+        if (started && visibleScreen === this && !crashed && !switching) nativeMemoryWarning()
+    }
+
     override fun onPause() {
         resumed = false
         syncSensors()
         super.onPause()
-        videoPlayer?.let { videoLeftAt = it.currentPosition }
-        stopWatchingCalls()
+        if (started) video.leave()
+        audioSession.stopWatching()
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
         syncSensors()
-        watchCalls()
-        val player = videoPlayer ?: return
-        if (videoLeftAt > 0) player.seekTo(videoLeftAt)
-        videoLeftAt = -1
-        if (!videoHeld) player.start()
-    }
-
-    // A phone call (ringing, or in a call or voice chat) interrupts the game's
-    // sound as it does on an iPhone: the game hears the interruption begin
-    // and, once the call is over, end with "may resume". Watched only while
-    // the game is on screen (leaving the game is not an interruption on iOS);
-    // a call that ended while away is told on return.
-    private val modeListener = AudioManager.OnModeChangedListener { mode -> callModeChanged(mode) }
-
-    private fun watchCalls() {
-        val audio = getSystemService(AudioManager::class.java) ?: return
-        audio.addOnModeChangedListener(mainExecutor, modeListener)
-        callModeChanged(audio.mode)
-    }
-
-    private fun stopWatchingCalls() {
-        getSystemService(AudioManager::class.java)?.removeOnModeChangedListener(modeListener)
-    }
-
-    private fun callModeChanged(mode: Int) {
-        if (!started) return
-        val inCall =
-            mode == AudioManager.MODE_RINGTONE || mode == AudioManager.MODE_IN_CALL ||
-                mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_CALL_SCREENING
-        if (inCall == callInterrupted) return
-        callInterrupted = inCall
-        nativeAudioInterruption(inCall, !inCall)
+        audioSession.startWatching()
+        if (started) video.comeBack()
     }
 
     /** The game feels the phone's motion and controllers, and can vibrate, only while it is on screen. */
@@ -436,9 +474,7 @@ class IosGameActivity :
         (started && controllers?.motion(event) == true) || super.dispatchGenericMotionEvent(event)
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        // The game pauses (told it is in the background, like on iOS) and
-        // lets go of the window before this returns; it carries on when the
-        // player comes back. Android may still close it while away.
+        // Android needs the drawing surface back even if the game is still visible.
         if (started && !away) {
             away = true
             syncSensors()
@@ -456,40 +492,9 @@ class IosGameActivity :
     fun playVideo(
         path: String,
         token: Long,
+        milliseconds: Long,
     ) {
-        runOnUiThread {
-            closeVideo()
-            // Touches pass through to onTouchEvent, so the game can skip it.
-            val frame = FrameLayout(this)
-            frame.setBackgroundColor(Color.BLACK)
-            val player = VideoView(this)
-            player.setZOrderMediaOverlay(true)
-            val ended = {
-                if (videoToken == token) closeVideo()
-                nativeVideoEnded(token)
-            }
-            player.setOnCompletionListener { ended() }
-            player.setOnErrorListener { _, _, _ ->
-                ended()
-                true
-            }
-            frame.addView(
-                player,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    Gravity.CENTER,
-                ),
-            )
-            root.addView(frame)
-            // The game's pictures in front of its video stay in front.
-            pictures.bringToFront()
-            video = frame
-            videoPlayer = player
-            videoToken = token
-            player.setVideoPath(path)
-            player.start()
-        }
+        runOnUiThread { video.play(path, token, milliseconds) }
     }
 
     /** Called by the game (any thread): the UIKit pictures to draw (IosPicturesView.show). */
@@ -521,39 +526,37 @@ class IosGameActivity :
     /** Called by the game (any thread): hold the video where it is. */
     @Suppress("unused")
     fun pauseVideo(token: Long) {
-        runOnUiThread {
-            if (videoToken == token) {
-                videoHeld = true
-                videoPlayer?.pause()
-            }
-        }
+        runOnUiThread { video.hold(token, true) }
     }
 
     /** Called by the game (any thread): go on from where it was held. */
     @Suppress("unused")
     fun resumeVideo(token: Long) {
-        runOnUiThread {
-            if (videoToken == token) {
-                videoHeld = false
-                videoPlayer?.start()
-            }
-        }
+        runOnUiThread { video.hold(token, false) }
     }
 
     /** Called by the game (any thread): take the video off the screen. */
     @Suppress("unused")
     fun stopVideo(token: Long) {
-        runOnUiThread { if (videoToken == token) closeVideo() }
+        runOnUiThread { video.stop(token) }
     }
 
-    private fun closeVideo() {
-        videoPlayer?.stopPlayback()
-        video?.let { root.removeView(it) }
-        video = null
-        videoPlayer = null
-        videoToken = 0
-        videoHeld = false
-        videoLeftAt = -1
+    @Suppress("unused")
+    fun seekVideo(
+        token: Long,
+        number: Long,
+        milliseconds: Long,
+    ) {
+        runOnUiThread { video.seek(token, number, milliseconds) }
+    }
+
+    /** Called by the game (any thread): how loud its video is, 0 to 1. */
+    @Suppress("unused")
+    fun videoVolume(
+        token: Long,
+        volume: Float,
+    ) {
+        runOnUiThread { video.loudness(token, volume) }
     }
 
     /** Called by the iOS offline layer only in Record mode to fetch a live HTTP/HTTPS request. */
@@ -563,11 +566,65 @@ class IosGameActivity :
         urlString: String,
         headerLines: String,
         body: ByteArray?,
-    ): ByteArray? = OfflineIosHttp.perform(method, urlString, headerLines, body)
+        idleMillis: Int,
+        resourceMillis: Int,
+        destination: String?,
+        task: Long,
+    ): ByteArray? {
+        val transfer =
+            OfflineIosHttp.Transfer(idleMillis, resourceMillis, destination) { count, total, expected ->
+                nativeDownloadProgress(task, count, total, expected)
+            }
+        return OfflineIosHttp.perform(method, urlString, headerLines, body, transfer)
+    }
 
-    private external fun nativeVideoEnded(token: Long)
+    private external fun nativeDownloadProgress(
+        task: Long,
+        count: Long,
+        total: Long,
+        expected: Long,
+    ): Boolean
+
+    private external fun nativeVideoEnded(
+        token: Long,
+        failed: Boolean,
+    )
+
+    private external fun nativeVideoPrepared(token: Long)
+
+    private external fun nativeVideoSeekFinished(
+        token: Long,
+        number: Long,
+        finished: Boolean,
+    )
+
+    private external fun nativeVideoClock(
+        token: Long,
+        micros: Long,
+        host: Long,
+        rate: Float,
+    )
 
     private external fun nativeSettled(): Boolean
+
+    private external fun nativeLifecycle(
+        visible: Boolean,
+        focused: Boolean,
+    )
+
+    private external fun nativePrepareShutdown()
+
+    private external fun nativeMemoryWarning()
+
+    private external fun nativeConnectivity(transport: Int)
+
+    private external fun nativeNetworkModeChanged()
+
+    private external fun nativeAudioRoute(
+        kind: Int,
+        device: Int,
+        reason: Int,
+    )
 
     private external fun nativeAudioInterruption(
         began: Boolean,
@@ -580,6 +637,7 @@ class IosGameActivity :
         home: String,
         width: Int,
         height: Int,
+        focused: Boolean,
     ): Boolean
 
     private external fun nativeTouch(

@@ -37,6 +37,8 @@ pub struct Response {
     pub body: Vec<u8>,
     /// Optional content-addressed file on disk when the body is kept out of memory until read.
     pub blob_path: Option<PathBuf>,
+    /// The address that answered, when the server sent the question on to another one.
+    pub url: Option<String>,
 }
 
 impl Request {
@@ -124,6 +126,7 @@ impl Response {
             headers: vec![("Content-Type".into(), content_type.into())],
             body,
             blob_path: None,
+            url: None,
         }
     }
 
@@ -140,6 +143,7 @@ impl Response {
             headers: vec![("Content-Type".into(), "text/plain".into())],
             body: b"not in the offline vault".to_vec(),
             blob_path: None,
+            url: None,
         }
     }
 
@@ -151,6 +155,7 @@ impl Response {
             headers,
             body,
             blob_path: None,
+            url: None,
         }
     }
 
@@ -253,6 +258,7 @@ impl Response {
             headers,
             body,
             blob_path: None,
+            url: None,
         })
     }
 }
@@ -571,6 +577,7 @@ pub fn apply_conditional_and_range(request: &Request, mut response: Response) ->
             headers: vec![("Content-Range".into(), format!("bytes */{total}"))],
             body: Vec::new(),
             blob_path: None,
+            url: None,
         },
         None => response,
     }

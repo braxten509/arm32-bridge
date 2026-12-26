@@ -27,6 +27,7 @@ const ASBD_SIZE: usize = 40;
 const FILE_DATA_FORMAT: u32 = four(b"ffmt");
 const CLIENT_DATA_FORMAT: u32 = four(b"cfmt");
 const FILE_LENGTH_FRAMES: u32 = four(b"#frm");
+const PACKET_TABLE_INFO: u32 = four(b"pnfo");
 const FILE_NOT_FOUND: i32 = -43;
 const PARAMETER: i32 = -50;
 const BAD_PROPERTY_SIZE: i32 = four(b"!siz") as i32;
@@ -36,6 +37,8 @@ const FORMAT_UNSUPPORTED: i32 = four(b"fmt?") as i32;
 pub(super) static FILES: Mutex<Option<HashMap<usize, ExtendedFile>>> = Mutex::new(None);
 
 pub(super) struct ExtendedFile {
+    pub(super) source: Asbd,
+    pub(super) packet_table: Option<(u64, u32, u32)>,
     pub(super) rate: f64,
     pub(super) channels: u32,
     /// The file's sound, interleaved.
@@ -128,6 +131,39 @@ impl ExtendedFile {
         };
         (count, blocks)
     }
+}
+
+/// Decodes a parsed AudioFile using the codec cookie and each packet's own boundary.
+pub(super) fn decode_parsed(file: &audio_file::Parsed) -> Result<(f64, Vec<f32>), String> {
+    use super::audio_queue::Decoder;
+
+    let mut decoder = Decoder::new(&file.format, &file.cookie)?;
+    let mut samples = Vec::new();
+    if decoder.joins_packets() {
+        decoder.decode(
+            &file.data,
+            file.total_frames().min(u64::from(u32::MAX)) as u32,
+            &mut samples,
+        );
+    } else {
+        for index in 0..file.packet_count() {
+            if let Some(packet) = file.packet(index) {
+                let end = packet.offset.saturating_add(packet.size as usize);
+                if let Some(data) = file.data.get(packet.offset..end) {
+                    decoder.decode(data, packet.frames, &mut samples);
+                }
+            }
+        }
+    }
+    let channels = file.format.channels.max(1) as usize;
+    let actual = samples.len() / channels;
+    let leading = file.priming as usize;
+    let valid = file.valid_frames() as usize;
+    if file.total_frames() > 0 && actual >= leading.saturating_add(valid) {
+        samples.truncate((leading + valid) * channels);
+        samples.drain(..leading * channels);
+    }
+    Ok((decoder.rate, samples))
 }
 
 /// Every frame of a sound file as interleaved floats: `(rate, channels, samples)`.
@@ -282,10 +318,21 @@ extern "C" fn open_url(url: Id, out: *mut usize) -> i32 {
         return PARAMETER;
     }
     let path = string::get(runtime::send(url, "path", &[]));
-    match decode_all(&path) {
+    let parsed = audio_file::parse_path(&path).ok();
+    let decoded = parsed.as_ref().and_then(|file| {
+        let (rate, samples) = decode_parsed(file).ok()?;
+        Some((rate, file.format.channels, samples))
+    });
+    match decoded.map_or_else(|| decode_all(&path), Ok) {
         Ok((rate, channels, decoded)) => {
             let client = file_format(rate, channels);
+            let source = parsed.as_ref().map_or(client, |file| file.format);
+            let packet_table = parsed
+                .as_ref()
+                .map(|file| (file.valid_frames(), file.priming, file.remainder));
             let file = ExtendedFile {
+                source,
+                packet_table,
                 rate,
                 channels,
                 converted: decoded.clone(),
@@ -327,7 +374,18 @@ extern "C" fn get_property(id: usize, property: u32, size: *mut u32, out: *mut u
         return PARAMETER;
     }
     let value: Option<Result<Vec<u8>, i32>> = with_file(id, |file| match property {
-        FILE_DATA_FORMAT => Ok(asbd_bytes(&file_format(file.rate, file.channels)).to_vec()),
+        FILE_DATA_FORMAT => Ok(asbd_bytes(&file.source).to_vec()),
+        PACKET_TABLE_INFO => file
+            .packet_table
+            .map(|(frames, leading, trailing)| {
+                [
+                    (frames as i64).to_ne_bytes().as_slice(),
+                    &(leading as i32).to_ne_bytes(),
+                    &(trailing as i32).to_ne_bytes(),
+                ]
+                .concat()
+            })
+            .ok_or(UNKNOWN_PROPERTY),
         CLIENT_DATA_FORMAT => Ok(asbd_bytes(&file.client).to_vec()),
         FILE_LENGTH_FRAMES => Ok(((file.decoded.len() / file.channels.max(1) as usize) as i64)
             .to_le_bytes()
@@ -451,6 +509,8 @@ mod tests {
         assert_eq!(out.len(), 8);
         assert_eq!(&out[..4], &[0.0, 0.0, 0.5, 0.5]);
         let mut file = ExtendedFile {
+            source: file_format(100.0, 2),
+            packet_table: None,
             rate: 100.0,
             channels: 2,
             decoded: vec![0.5, -0.5, 1.0, -1.0],
@@ -473,6 +533,8 @@ mod tests {
     fn add(rate: f64, channels: u32, decoded: Vec<f32>) -> usize {
         let client = file_format(rate, channels);
         let file = ExtendedFile {
+            source: client,
+            packet_table: None,
             rate,
             channels,
             converted: decoded.clone(),

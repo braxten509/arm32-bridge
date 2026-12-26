@@ -40,12 +40,14 @@ fn mixer_plays_game_callback_panned_and_resampled() {
         0,
         0,
     ];
+    let mut toned = 0;
+    new_graph(&mut toned);
     let mut node = 0;
-    assert_eq!(graph_add_node(0, description.as_ptr(), &mut node), 0);
+    assert_eq!(graph_add_node(toned, description.as_ptr(), &mut node), 0);
     let mut unit = 0;
-    graph_node_info(0, node, std::ptr::null_mut(), &mut unit);
+    graph_node_info(toned, node, std::ptr::null_mut(), &mut unit);
     let callback = [tone as usize, 0];
-    graph_set_node_input_callback(0, node, 3, callback.as_ptr());
+    graph_set_node_input_callback(toned, node, 3, callback.as_ptr());
     let mut format = [0u8; 40];
     format[..8].copy_from_slice(&22050f64.to_ne_bytes());
     for (i, field) in [u32::from_be_bytes(*b"lpcm"), 0xC, 2, 1, 2, 1, 16, 0]
@@ -57,7 +59,7 @@ fn mixer_plays_game_callback_panned_and_resampled() {
     unit_set_property(unit, STREAM_FORMAT, INPUT_SCOPE, 3, format.as_ptr(), 40);
     unit_set_parameter(unit, 5, INPUT_SCOPE, 3, 1.0, 0);
     unit_set_parameter(unit, 3, INPUT_SCOPE, 3, 0.0, 0);
-    with_graph(|state| state.running.insert(0, true));
+    with_graph(|state| state.running.insert(toned, true));
     let mut out = vec![0f32; 4410 * 2];
     // This graph's mixer only: the full mix also pulls in other
     // subsystems' audio, which other tests run in parallel.

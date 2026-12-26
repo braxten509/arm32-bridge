@@ -8,6 +8,8 @@
 //! `unavailable`, `uniform_type_facts`, `uniform_types`, and `user_activity`.
 
 pub mod app;
+pub(crate) mod background_tasks;
+pub(crate) mod connectivity;
 mod contact_access;
 pub mod contacts;
 mod credentials;
@@ -23,6 +25,7 @@ pub mod network;
 pub mod newer;
 pub mod older_calls;
 pub mod paths;
+pub(crate) mod reachability;
 #[allow(clippy::module_inception)]
 pub mod services;
 pub mod small_classes;

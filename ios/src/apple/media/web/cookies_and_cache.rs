@@ -6,12 +6,14 @@
 //! Uses `crate::apple::core_data::{collections, string}`, `crate::apple::services::extras`,
 //! `crate::apple::shared::{counted, object, properties}`, and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: policy constants and global cookie list, `register`, cookie parsing
+//! Main parts, in order: policy constants and global cookie list, `register`, matching
 //! helpers, `NSHTTPCookie` methods, and `NSHTTPCookieStorage` methods.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
+use super::cookie_lines::{domain_allows_origin, folder_of, parse_set_cookie_line, separate_cookies};
 use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
@@ -26,7 +28,10 @@ const ACCEPT_POLICY_NEVER: usize = 1;
 /// `NSHTTPCookieAcceptPolicyOnlyFromMainDocumentDomain`.
 const ACCEPT_POLICY_MAIN_DOMAIN: usize = 2;
 
-static COOKIES: Mutex<Vec<Id>> = Mutex::new(Vec::new());
+type Jars = Option<HashMap<Id, Vec<Id>>>;
+
+/// The cookies of every storage: the shared one's, and those private sessions keep to themselves.
+static COOKIES: Mutex<Jars> = Mutex::new(None);
 static COOKIE_POLICY: AtomicUsize = AtomicUsize::new(ACCEPT_POLICY_ALWAYS);
 
 /// Registers `NSHTTPCookie`, `NSCachedURLResponse`, `NSURLProtocol`, and storage/cache methods.
@@ -109,21 +114,6 @@ fn cookie_identity(cookie: Id) -> (String, String, String) {
     )
 }
 
-fn domain_allows_origin(cookie_domain: &str, origin_host: &str) -> bool {
-    let domain = cookie_domain.trim_start_matches('.').to_ascii_lowercase();
-    let host = origin_host.to_ascii_lowercase();
-    if domain.is_empty() || host.is_empty() {
-        return false;
-    }
-    if host == domain {
-        return true;
-    }
-    if !domain.contains('.') {
-        return false;
-    }
-    host.ends_with(&domain) && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
-}
-
 fn cookie_is_host_only(cookie: Id) -> bool {
     let flag = cookie_property(cookie, "HostOnly");
     if flag != 0 {
@@ -160,9 +150,17 @@ fn cookie_is_expired(cookie: Id, now: f64) -> bool {
     function(expires, selector) <= now
 }
 
-fn snapshot_cookies() -> Vec<Id> {
-    let guard = COOKIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let list = guard.clone();
+fn jars() -> MutexGuard<'static, Jars> {
+    COOKIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn snapshot_cookies(storage: Id) -> Vec<Id> {
+    let guard = jars();
+    let list = guard
+        .as_ref()
+        .and_then(|jars| jars.get(&storage))
+        .cloned()
+        .unwrap_or_default();
     for &cookie in &list {
         if cookie != 0 {
             counted::keep(cookie);
@@ -188,78 +186,7 @@ fn path_matches(cookie_path: &str, request_path: &str) -> bool {
         || (path.starts_with(cookie_path) && (cookie_path.ends_with('/') || path.as_bytes()[cookie_path.len()] == b'/'))
 }
 
-fn parse_set_cookie_line(line: &str, default_domain: &str, default_path: &str) -> Option<Id> {
-    let mut parts = line.split(';');
-    let first = parts.next()?.trim();
-    let (raw_name, raw_value) = first.split_once('=')?;
-    let name = raw_name.trim();
-    if name.is_empty() {
-        return None;
-    }
-    let value = raw_value.trim();
-    let mut domain = default_domain.to_ascii_lowercase();
-    let mut explicit_domain = false;
-    let mut path = default_path.to_string();
-    let mut secure = false;
-    let mut http_only = false;
-    let mut max_age: Option<f64> = None;
-    for attribute in parts {
-        let trimmed = attribute.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        match trimmed.split_once('=') {
-            Some((key, entry_value)) => match key.trim().to_ascii_lowercase().as_str() {
-                "domain" if !entry_value.trim().is_empty() => {
-                    let candidate = entry_value.trim().to_ascii_lowercase();
-                    if !default_domain.is_empty() && !domain_allows_origin(&candidate, default_domain) {
-                        return None;
-                    }
-                    domain = if candidate.starts_with('.') {
-                        candidate
-                    } else {
-                        format!(".{candidate}")
-                    };
-                    explicit_domain = true;
-                }
-                "path" if !entry_value.trim().is_empty() => path = entry_value.trim().to_string(),
-                "max-age" => max_age = entry_value.trim().parse::<f64>().ok(),
-                _ => {}
-            },
-            None => match trimmed.to_ascii_lowercase().as_str() {
-                "secure" => secure = true,
-                "httponly" => http_only = true,
-                _ => {}
-            },
-        }
-    }
-    let mut pairs = vec![
-        (string::make("Name"), string::make(name)),
-        (string::make("Value"), string::make(value)),
-        (string::make("Domain"), string::make(&domain)),
-        (string::make("Path"), string::make(&path)),
-        (
-            string::make("HostOnly"),
-            string::make(if explicit_domain { "FALSE" } else { "TRUE" }),
-        ),
-    ];
-    if secure {
-        pairs.push((string::make("Secure"), string::make("TRUE")));
-    }
-    if http_only {
-        pairs.push((string::make("HttpOnly"), string::make("TRUE")));
-    }
-    if let Some(seconds) = max_age {
-        pairs.push((
-            string::make("Expires"),
-            extras::date(extras::now_since_2001() + seconds),
-        ));
-    }
-    let map = collections::dictionary_from(&pairs);
-    Some(cookie_with_properties(runtime::class_named("NSHTTPCookie"), 0, map))
-}
-
-extern "C" fn cookie_with_properties(class: Class, selector: Sel, properties: Id) -> Id {
+pub(super) extern "C" fn cookie_with_properties(class: Class, selector: Sel, properties: Id) -> Id {
     let instance = cookie_init_properties(runtime::alloc_instance(class), selector, properties);
     if instance == 0 {
         0
@@ -309,34 +236,25 @@ extern "C" fn cookies_from_headers(_: Class, _: Sel, headers: Id, url: Id) -> Id
     if headers == 0 {
         return collections::array_from(&[]);
     }
-    let default_domain = if url == 0 {
-        String::new()
-    } else {
-        string::get(runtime::send(url, "host", &[]))
-    };
-    let default_path = if url == 0 {
-        "/".to_string()
-    } else {
-        let raw = string::get(runtime::send(url, "path", &[]));
-        if raw.is_empty() {
-            "/".to_string()
-        } else {
-            raw
-        }
+    let (host, path) = match url {
+        0 => (String::new(), String::new()),
+        url => (
+            string::get(runtime::send(url, "host", &[])),
+            string::get(runtime::send(url, "path", &[])),
+        ),
     };
     let mut found = Vec::new();
     for (key, value) in collections::dictionary_pairs(headers) {
         if string::get(key).eq_ignore_ascii_case("set-cookie") {
             let header_text = string::get(value);
-            if let Some(cookie) = parse_set_cookie_line(&header_text, &default_domain, &default_path) {
-                found.push(cookie);
-            }
+            let lines = separate_cookies(&header_text).into_iter();
+            found.extend(lines.filter_map(|line| parse_set_cookie_line(line, &host, folder_of(&path))));
         }
     }
     collections::array_from(&found)
 }
 
-extern "C" fn request_headers_for_cookies(_: Class, _: Sel, cookies: Id) -> Id {
+pub(super) extern "C" fn request_headers_for_cookies(_: Class, _: Sel, cookies: Id) -> Id {
     let parts: Vec<String> = collections::array_items(cookies)
         .into_iter()
         .map(|cookie| {
@@ -477,9 +395,9 @@ extern "C" fn cookie_description(this: Id, _: Sel) -> Id {
     ))
 }
 
-extern "C" fn storage_cookies(_this: Id, _: Sel) -> Id {
+extern "C" fn storage_cookies(this: Id, _: Sel) -> Id {
     let now = extras::now_since_2001();
-    let list = snapshot_cookies();
+    let list = snapshot_cookies(this);
     let live: Vec<Id> = list
         .iter()
         .copied()
@@ -490,7 +408,7 @@ extern "C" fn storage_cookies(_this: Id, _: Sel) -> Id {
     result
 }
 
-extern "C" fn storage_cookies_for_url(_this: Id, _: Sel, url: Id) -> Id {
+pub(super) extern "C" fn storage_cookies_for_url(this: Id, _: Sel, url: Id) -> Id {
     if url == 0 {
         return collections::array_from(&[]);
     }
@@ -498,7 +416,7 @@ extern "C" fn storage_cookies_for_url(_this: Id, _: Sel, url: Id) -> Id {
     let path = string::get(runtime::send(url, "path", &[]));
     let secure = string::get(runtime::send(url, "scheme", &[])).eq_ignore_ascii_case("https");
     let now = extras::now_since_2001();
-    let list = snapshot_cookies();
+    let list = snapshot_cookies(this);
     let matched: Vec<Id> = list
         .iter()
         .copied()
@@ -514,15 +432,16 @@ extern "C" fn storage_cookies_for_url(_this: Id, _: Sel, url: Id) -> Id {
     result
 }
 
-extern "C" fn storage_set_cookie(_this: Id, _: Sel, cookie: Id) {
+pub(super) extern "C" fn storage_set_cookie(this: Id, _: Sel, cookie: Id) {
     if cookie == 0 || COOKIE_POLICY.load(Ordering::Relaxed) == ACCEPT_POLICY_NEVER {
         return;
     }
     let expired = cookie_is_expired(cookie, extras::now_since_2001());
     let target = cookie_identity(cookie);
-    let mut guard = COOKIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = jars();
+    let jar = guard.get_or_insert_with(HashMap::new).entry(this).or_default();
     let mut removed = Vec::new();
-    guard.retain(|&existing| {
+    jar.retain(|&existing| {
         if cookie_identity(existing) == target {
             removed.push(existing);
             false
@@ -532,20 +451,21 @@ extern "C" fn storage_set_cookie(_this: Id, _: Sel, cookie: Id) {
     });
     if !expired {
         counted::keep(cookie);
-        guard.push(cookie);
+        jar.push(cookie);
     }
     drop(guard);
     release_all(removed);
 }
 
-extern "C" fn storage_delete_cookie(_this: Id, _: Sel, cookie: Id) {
+extern "C" fn storage_delete_cookie(this: Id, _: Sel, cookie: Id) {
     if cookie == 0 {
         return;
     }
     let target = cookie_identity(cookie);
-    let mut guard = COOKIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = jars();
+    let jar = guard.get_or_insert_with(HashMap::new).entry(this).or_default();
     let mut removed = Vec::new();
-    guard.retain(|&existing| {
+    jar.retain(|&existing| {
         if cookie_identity(existing) == target {
             removed.push(existing);
             false

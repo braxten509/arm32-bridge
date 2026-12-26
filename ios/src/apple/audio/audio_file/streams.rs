@@ -302,14 +302,15 @@ pub(super) fn parse_mp4_from(source: Box<dyn symphonia::core::io::MediaSource>, 
         });
         parsed.data.extend_from_slice(&packet.data);
     }
-    // Every packet holds the same number of frames but the last.
-    if parsed
-        .packets
-        .iter()
-        .rev()
-        .skip(1)
-        .any(|packet| packet.frames != frames)
-    {
+    // AAC packets decode to whole blocks even when the final sample duration is shorter.
+    if parsed.format.format == four(b"aac ") {
+        if let Some(last) = parsed.packets.last_mut() {
+            parsed.remainder = frames.saturating_sub(last.frames);
+            last.frames = last.frames.max(frames);
+        }
+    }
+    // A shorter ALAC packet really does decode to fewer samples.
+    if parsed.packets.iter().any(|packet| packet.frames != frames) {
         parsed.format.frames_per_packet = 0;
     }
     Ok(parsed)

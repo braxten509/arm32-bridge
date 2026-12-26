@@ -172,31 +172,23 @@ extern "C" fn init_with_settings(this: Id, _: Sel, settings: Id) -> Id {
 }
 
 /// The attached item's current time; `kCMTimeInvalid` with no item.
-fn item_time(output: Id) -> CmTime {
-    let Some(item) = property_get(output, ITEM).filter(|&item| item != 0) else {
+extern "C" fn item_time_for_host_time(this: Id, _: Sel, host_time: f64) -> CmTime {
+    if !host_time.is_finite() || host_time < 0.0 {
+        return CmTime::INVALID;
+    }
+    item_time_for_machine_time(this, 0, (host_time * 1e9) as i64)
+}
+
+extern "C" fn item_time_for_machine_time(this: Id, _: Sel, machine_time: i64) -> CmTime {
+    let Some(item) = property_get(this, ITEM).filter(|&item| item != 0) else {
         return CmTime::INVALID;
     };
-    let selector = runtime::sel("currentTime");
-    match runtime::imp_for(item as Id, selector) {
-        Some(implementation) => {
-            let current: extern "C" fn(Id, Sel) -> CmTime = unsafe { std::mem::transmute(implementation) };
-            current(item as Id, selector)
-        }
-        None => CmTime::INVALID,
-    }
-}
-
-extern "C" fn item_time_for_host_time(this: Id, _: Sel, _host_time: f64) -> CmTime {
-    item_time(this)
-}
-
-extern "C" fn item_time_for_machine_time(this: Id, _: Sel, _machine_time: i64) -> CmTime {
-    item_time(this)
+    super::video_player::item_time_at_host(item as Id, machine_time.max(0) as u64)
 }
 
 /// The picture to show now, as a pixel buffer to let go of; `None` when it was handed out before.
 pub fn newest_video_frame(output: Id) -> Option<Id> {
-    let time = item_time(output);
+    let time = item_time_for_machine_time(output, 0, crate::apple_system::mach::now_nanos() as i64);
     let buffer = has_new_buffer(output, 0, time).then(|| copy_buffer(output, 0, time, std::ptr::null_mut()))?;
     (buffer != 0).then_some(buffer)
 }

@@ -10,7 +10,9 @@
 //! Main parts, in order: version and constant-name tables, public `register` (simple wrappers,
 //! custom out-pointer/range handlers, and data constants), and private conversion helpers.
 
-use arm32_bridge::engine::runtime::{mem, ArgSource, Ret};
+use std::sync::Arc;
+
+use arm32_bridge::engine::runtime::{self, mem, ArgSource, Ret};
 use arm32_bridge::handler;
 
 use crate::apple::core_data::core_foundation::{is_raw_dictionary_keys, is_raw_dictionary_values, CFRange};
@@ -19,8 +21,8 @@ use crate::apple::graphics::animation;
 use super::core_foundation_collections::{guest_item_to_host, host_item_to_guest, write_guest_words};
 
 use super::{
-    host_fn, host_functions, object_to_guest, object_to_host, register_all, Bool, CStr, Handle, Long, Obj, Ptr, Word,
-    F64, I32, U32,
+    host_fn, host_functions, object_to_guest, object_to_host, register_all, Bool, CStr, Long, Obj, Ptr, Word, F64, I32,
+    U32,
 };
 
 const CF_NUMBER_SINT32: isize = 3;
@@ -224,14 +226,14 @@ pub fn register() {
         "CFBitVectorGetBitAtIndex" => fn(vector: Obj, index: Long) -> U32;
         "CFBitVectorSetBitAtIndex" => fn(vector: Obj, index: Long, value: U32);
         "NSSearchPathForDirectoriesInDomains" => fn(directory: Word, domains: Word, expand: Bool) -> Obj;
-        // SystemConfiguration: the layer reports no network and never calls the callback.
-        "SCNetworkReachabilityCreateWithName" => fn(allocator: Ptr, name: Ptr) -> Handle;
-        "SCNetworkReachabilityCreateWithAddress" => fn(allocator: Ptr, address: Ptr) -> Handle;
-        "SCNetworkReachabilityGetFlags" => fn(target: Handle, flags: Ptr) -> Bool;
-        "SCNetworkReachabilitySetCallback" => fn(target: Handle, callout: Word, context: Ptr) -> Bool;
-        "SCNetworkReachabilityScheduleWithRunLoop" => fn(target: Handle, run_loop: Obj, mode: Obj) -> Bool;
-        "SCNetworkReachabilityUnscheduleFromRunLoop" => fn(target: Handle, run_loop: Obj, mode: Obj) -> Bool;
-        "SCNetworkReachabilitySetDispatchQueue" => fn(target: Handle, queue: Word) -> Bool;
+        // SystemConfiguration uses CF objects and an explicit bridge for guest callbacks.
+        "SCNetworkReachabilityCreateWithName" => fn(allocator: Ptr, name: Ptr) -> Obj;
+        "SCNetworkReachabilityCreateWithAddress" => fn(allocator: Ptr, address: Ptr) -> Obj;
+        "SCNetworkReachabilityCreateWithAddressPair" => fn(allocator: Ptr, local: Ptr, remote: Ptr) -> Obj;
+        "SCNetworkReachabilityGetFlags" => fn(target: Obj, flags: Ptr) -> Bool;
+        "SCNetworkReachabilityScheduleWithRunLoop" => fn(target: Obj, run_loop: Obj, mode: Obj) -> Bool;
+        "SCNetworkReachabilityUnscheduleFromRunLoop" => fn(target: Obj, run_loop: Obj, mode: Obj) -> Bool;
+        "SCNetworkReachabilitySetDispatchQueue" => fn(target: Obj, queue: Obj) -> Bool;
     });
     super::super::function(
         "NSStringFromRange",
@@ -263,6 +265,36 @@ pub fn register() {
             };
             let range = unsafe { parse_range(text) };
             Ret::U64(u64::from(range.location as u32) | (u64::from(range.length as u32) << 32))
+        })
+        .unwrap(),
+    );
+    super::super::function(
+        "SCNetworkReachabilitySetCallback",
+        handler!(|engine, args| {
+            let target = object_to_host(args.u32());
+            let function = args.u32();
+            let context = args.u32();
+            let mut info = 0;
+            let mut release = 0;
+            if function != 0 && context != 0 {
+                if mem().read_u32(context) != 0 {
+                    return Ret::U32(0);
+                }
+                info = mem().read_u32(context + 4);
+                let retain = mem().read_u32(context + 8);
+                release = mem().read_u32(context + 12);
+                if retain != 0 {
+                    info = runtime::call_guest(engine, retain, &[info]).unwrap_or(0) as u32;
+                }
+            }
+            let callback = (function != 0).then(|| {
+                let context = GuestReachabilityContext { info, release };
+                Arc::new(move |target, flags| {
+                    context.invoke(function, object_to_guest(target), flags);
+                }) as Arc<dyn Fn(usize, u32) + Send + Sync>
+            });
+            let set = crate::apple::services::reachability::set_callback(target, callback);
+            Ret::U32(u32::from(set))
         })
         .unwrap(),
     );
@@ -484,4 +516,28 @@ fn write_objects(out: u32, objects: &[usize]) {
             mem().write_u32(out + i as u32 * 4, object_to_guest(*object));
         }
     }
+}
+
+struct GuestReachabilityContext {
+    info: u32,
+    release: u32,
+}
+
+impl GuestReachabilityContext {
+    fn invoke(&self, function: u32, target: u32, flags: u32) {
+        guest_call(function, &[target, flags, self.info]);
+    }
+}
+
+impl Drop for GuestReachabilityContext {
+    fn drop(&mut self) {
+        if self.release != 0 {
+            guest_call(self.release, &[self.info]);
+        }
+    }
+}
+
+fn guest_call(function: u32, arguments: &[u32]) {
+    let _locked = runtime::hold_gil();
+    let _ = runtime::call_guest(runtime::engine(), function, arguments);
 }

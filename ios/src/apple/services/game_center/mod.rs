@@ -11,6 +11,7 @@
 //! `register`, shared error/callback helpers, and common offline completion stubs.
 
 mod matches;
+mod newer_leaderboards;
 mod player;
 mod screens;
 mod voice;
@@ -51,6 +52,7 @@ pub fn register(registry: &mut Registry) {
         registry.data(name, leak(string::make(name)));
     }
     player::register();
+    newer_leaderboards::register();
     screens::register();
     matches::register();
     voice::register();
@@ -78,15 +80,17 @@ pub(super) fn not_signed_in_error() -> Id {
     )
 }
 
-/// Queues a GameKit completion block on the main run loop with up to three object arguments.
+/// Queues a GameKit completion block on the main run loop with up to four object arguments.
 ///
 /// Blocks taking fewer parameters ignore trailing arguments under the C ABI.
-pub(super) fn answer_later(handler: usize, arguments: [Id; 3]) {
+pub(super) fn answer_later<const COUNT: usize>(handler: usize, given: [Id; COUNT]) {
     if handler == 0 {
         return;
     }
+    let mut arguments = [0; 4];
+    arguments[..COUNT].copy_from_slice(&given);
     let handler = mach::block_copy(handler as *mut _) as usize;
-    static PENDING: Mutex<Vec<(usize, [Id; 3])>> = Mutex::new(Vec::new());
+    static PENDING: Mutex<Vec<(usize, [Id; 4])>> = Mutex::new(Vec::new());
     PENDING.lock().unwrap().push((handler, arguments));
     let block = media::make_callback(handler, |handler| {
         let arguments = {
@@ -98,8 +102,8 @@ pub(super) fn answer_later(handler: usize, arguments: [Id; 3]) {
             pending.remove(index).1
         };
         let header = handler as *const mach::BlockHeader;
-        let invoke: extern "C" fn(usize, Id, Id, Id) = unsafe { std::mem::transmute((*header).invoke) };
-        invoke(handler, arguments[0], arguments[1], arguments[2]);
+        let invoke: extern "C" fn(usize, Id, Id, Id, Id) = unsafe { std::mem::transmute((*header).invoke) };
+        invoke(handler, arguments[0], arguments[1], arguments[2], arguments[3]);
         // The answer's own copy goes once it has run.
         release_block(handler);
     });

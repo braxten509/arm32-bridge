@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use super::bundle::{bundle_identifier, home};
+use super::notifications;
 use crate::apple::core_data::{collections, data, plist, run_loop, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -259,6 +260,13 @@ fn defaults_set(this: Id, key: Id, value: Id) {
         }
         defaults_changed();
     });
+    tell_change(this);
+}
+
+/// Apple tells of every setting written, even one that stays the same. The lock is free by now:
+/// a listener often reads its settings again.
+fn tell_change(defaults: Id) {
+    notifications::post("NSUserDefaultsDidChangeNotification", defaults, 0);
 }
 
 fn defaults_changed() {
@@ -467,6 +475,7 @@ extern "C" fn defaults_register(this: Id, _: Sel, values: Id) {
         let registered = with_instance_defaults(this, |defaults| defaults.registered);
         runtime::send(registered, "addEntriesFromDictionary:", &[values]);
     });
+    tell_change(this);
 }
 
 fn write_plist_atomic(values: Id, path: &str) -> bool {

@@ -12,6 +12,8 @@
 //! helpers, `register`, transition helpers, and `UIViewController` Objective-C methods.
 
 use std::collections::HashMap;
+#[cfg(target_os = "android")]
+use std::collections::HashSet;
 use std::sync::Mutex;
 
 use super::animations::{animate_with, view_timing};
@@ -39,6 +41,28 @@ const TRANSITION_OPTION_SHIFT: usize = 20;
 const TRANSITION_OPTION_MASK: usize = 7;
 
 static CONTROLLER_CHILDREN: Mutex<Option<HashMap<Id, Vec<Id>>>> = Mutex::new(None);
+
+#[cfg(target_os = "android")]
+static LOADED_CONTROLLERS: Mutex<Option<HashSet<Id>>> = Mutex::new(None);
+
+/// Takes a live snapshot so one controller's warning can release another safely.
+#[cfg(target_os = "android")]
+pub(crate) fn warn_loaded_controllers() {
+    let controllers: Vec<_> = LOADED_CONTROLLERS
+        .lock()
+        .unwrap_or_else(|closed| closed.into_inner())
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|&controller| counted::try_retain_live(controller) == Some(true))
+        .collect();
+    for controller in controllers {
+        if property_get(controller, "view").is_some_and(|view| view != 0) {
+            runtime::send(controller, "didReceiveMemoryWarning", &[]);
+        }
+        counted::release(controller);
+    }
+}
 
 /// Creates a default full-screen autoresizing `UIView` and assigns it to `controller`.
 pub(crate) fn load_default_view(controller: Id) {
@@ -302,6 +326,16 @@ pub(super) extern "C" fn controller_set_view(this: Id, _selector: Sel, view: Id)
     property_set(this, "view", view as u64);
     if view != 0 {
         property_set(view, "viewController", this as u64);
+    }
+    #[cfg(target_os = "android")]
+    {
+        let mut loaded = LOADED_CONTROLLERS.lock().unwrap_or_else(|closed| closed.into_inner());
+        let loaded = loaded.get_or_insert_with(HashSet::new);
+        if view == 0 {
+            loaded.remove(&this);
+        } else {
+            loaded.insert(this);
+        }
     }
     counted::release(old);
 }

@@ -322,10 +322,15 @@ impl OfflineEngine {
         if response.status >= 500 || response.status == 206 || response.status == 304 {
             return Ok(false);
         }
-        let body = response.materialized_body();
-        if body.len() as u64 > MAX_SINGLE_CRAWL_BYTES {
+        let length = if let Some(path) = response.blob_path.as_ref().filter(|_| response.body.is_empty()) {
+            std::fs::metadata(path).map_err(|error| error.to_string())?.len()
+        } else {
+            response.body.len() as u64
+        };
+        if length > MAX_SINGLE_CRAWL_BYTES {
             return Ok(false);
         }
+        let body = response.materialized_body();
 
         let build_id = self
             .config

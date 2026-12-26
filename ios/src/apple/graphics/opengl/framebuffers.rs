@@ -10,15 +10,15 @@
 
 use super::constants::{
     ATTACHMENT_OBJECT_NAME, ATTACHMENT_OBJECT_TYPE, ATTACHMENT_TEXTURE_LEVEL, BUFFER_SIZE, COLOR_ATTACHMENT0,
-    COLOR_BUFFER_BIT, DRAW_FRAMEBUFFER, DRAW_FRAMEBUFFER_BINDING, EGL_CONTEXT_CLIENT_VERSION, FRAMEBUFFER,
-    FRAMEBUFFER_COMPLETE, MAP_WRITE_BIT, MAX_SAMPLES, NEAREST, READ_FRAMEBUFFER, RENDERBUFFER, RENDERBUFFER_BINDING,
-    RENDERBUFFER_HEIGHT, RENDERBUFFER_WIDTH, RENDERER, TEXTURE, TEXTURE_BINDING_TWO_DIMENSIONAL, TEXTURE_HEIGHT,
-    TEXTURE_TWO_DIMENSIONAL, TEXTURE_WIDTH,
+    COLOR_BUFFER_BIT, DRAW_FRAMEBUFFER, EGL_CONTEXT_CLIENT_VERSION, FRAMEBUFFER, FRAMEBUFFER_COMPLETE, MAP_WRITE_BIT,
+    MAX_SAMPLES, NEAREST, READ_FRAMEBUFFER, RENDERBUFFER, RENDERBUFFER_BINDING, RENDERBUFFER_HEIGHT,
+    RENDERBUFFER_WIDTH, RENDERER, TEXTURE, TEXTURE_BINDING_TWO_DIMENSIONAL, TEXTURE_HEIGHT, TEXTURE_TWO_DIMENSIONAL,
+    TEXTURE_WIDTH,
 };
 use super::extensions::system_has_extension;
 use super::library::{
     eglGetCurrentContext, eglGetCurrentDisplay, eglQueryContext, glBindTexture, glBlitFramebuffer,
-    glGetBufferParameteriv, glGetError, glGetIntegerv, glGetString, glGetTexLevelParameteriv, glInvalidateFramebuffer,
+    glGetBufferParameteriv, glGetIntegerv, glGetString, glGetTexLevelParameteriv, glInvalidateFramebuffer,
     glMapBufferRange, glRenderbufferStorageMultisample, required, system_extension_function, Enum,
 };
 use crate::apple::graphics::eagl;
@@ -71,6 +71,20 @@ framebuffer_system! {
     glBlendEquation(mode: Enum);
     glBlendEquationSeparate(rgb: Enum, alpha: Enum);
     glBlendFuncSeparate(source_rgb: Enum, destination_rgb: Enum, source_alpha: Enum, destination_alpha: Enum);
+    glBindVertexArray(vertex_array: u32);
+    glGenVertexArrays(count: i32, out: *mut u32);
+    glDeleteVertexArrays(count: i32, names: *const u32);
+    glIsVertexArray(vertex_array: u32) -> u8;
+    glUnmapBuffer(target: Enum) -> u8;
+    glGetBufferPointerv(target: Enum, name: Enum, out: *mut usize);
+}
+
+/// Forgets drawable metadata before the driver can reuse a renderbuffer name.
+pub(super) extern "C" fn delete_renderbuffers(count: i32, names: *const u32) {
+    if count > 0 && !names.is_null() {
+        eagl::delete_renderbuffers(unsafe { std::slice::from_raw_parts(names, count as usize) });
+    }
+    unsafe { glDeleteRenderbuffers(count, names) };
 }
 
 /// Resolves the host address for a framebuffer function in the current context.
@@ -82,21 +96,25 @@ pub fn framebuffer_function(name: &'static str) -> usize {
 }
 
 pub(super) extern "C" fn storage_multisample_apple(target: Enum, samples: i32, format: Enum, width: i32, height: i32) {
-    let mut most = 0;
-    unsafe {
-        glGetIntegerv(MAX_SAMPLES, &mut most);
-        glRenderbufferStorageMultisample(target, samples.min(most), format, width, height);
+    if eagl::current_is_es1() {
+        super::errors::report_error(0x0502); // GL_INVALID_OPERATION
+        return;
     }
+    let mut most = 0;
+    unsafe { glGetIntegerv(MAX_SAMPLES, &mut most) };
+    eagl::replace_storage(target, || unsafe {
+        glRenderbufferStorageMultisample(target, samples.min(most), format, width, height);
+    });
     trace_setup(format_args!(
         "multisampled renderbuffer {format:#x} {width}x{height}, {samples} samples (chip max {most})"
     ));
-    after(format_args!("glRenderbufferStorageMultisampleAPPLE"));
 }
 
 pub(super) extern "C" fn renderbuffer_storage(target: Enum, format: Enum, width: i32, height: i32) {
-    unsafe { glRenderbufferStorage(target, format, width, height) };
+    eagl::replace_storage(target, || unsafe {
+        glRenderbufferStorage(target, format, width, height)
+    });
     trace_setup(format_args!("renderbuffer {format:#x} {width}x{height}"));
-    after(format_args!("glRenderbufferStorage {format:#x}"));
 }
 
 pub(super) extern "C" fn framebuffer_renderbuffer(
@@ -105,23 +123,10 @@ pub(super) extern "C" fn framebuffer_renderbuffer(
     renderbuffer_target: Enum,
     renderbuffer: u32,
 ) {
-    let earlier = unsafe { glGetError() };
-    if earlier != 0 {
-        crate::log!("graphics: GL error {earlier:#x} was already waiting before glFramebufferRenderbuffer");
-    }
     unsafe { glFramebufferRenderbuffer(target, attachment, renderbuffer_target, renderbuffer) };
     trace_setup(format_args!(
         "framebuffer attachment {attachment:#x} = renderbuffer {renderbuffer}"
     ));
-    let error = unsafe { glGetError() };
-    if error != 0 {
-        let mut bound = 0;
-        unsafe { glGetIntegerv(DRAW_FRAMEBUFFER_BINDING, &mut bound) };
-        crate::log!(
-            "graphics: GL error {error:#x} after glFramebufferRenderbuffer (target {target:#x}, framebuffer {bound} bound, context {:#x})",
-            unsafe { eglGetCurrentContext() }
-        );
-    }
 }
 
 pub(super) extern "C" fn framebuffer_texture_two_dimensional(
@@ -135,7 +140,6 @@ pub(super) extern "C" fn framebuffer_texture_two_dimensional(
     trace_setup(format_args!(
         "framebuffer attachment {attachment:#x} = texture {texture} level {level}"
     ));
-    after(format_args!("glFramebufferTexture2D"));
 }
 
 #[inline(never)]
@@ -198,6 +202,10 @@ pub(super) extern "C" fn check_framebuffer_status(target: Enum) -> Enum {
 ///
 /// The active scissor box limits the blit, matching Apple's extension behavior.
 pub(super) extern "C" fn resolve_multisample_apple() {
+    if eagl::current_is_es1() {
+        super::errors::report_error(0x0502); // GL_INVALID_OPERATION
+        return;
+    }
     match attachment_size(DRAW_FRAMEBUFFER) {
         Some((width, height)) => unsafe {
             glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, COLOR_BUFFER_BIT, NEAREST);
@@ -323,13 +331,6 @@ fn trace_setup(text: std::fmt::Arguments) {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     if COUNT.fetch_add(1, Ordering::Relaxed) < MAX_SETUP_LOGS {
         crate::log!("graphics: {text}");
-    }
-}
-
-fn after(what: std::fmt::Arguments) {
-    let error = unsafe { glGetError() };
-    if error != 0 {
-        crate::log!("graphics: GL error {error:#x} after {what}");
     }
 }
 

@@ -263,3 +263,8 @@ extern "C" fn request_method(this: Id, _selector: Sel) -> Id {
 extern "C" fn request_set_method(this: Id, _selector: Sel, method: Id) {
     property_set_held(this, "method", method);
 }
+
+/// A timeout actually set on the request overrides its session's request timeout.
+pub(super) fn explicit_timeout(request: Id) -> Option<f64> {
+    property_get(request, "timeout").map(f64::from_bits)
+}

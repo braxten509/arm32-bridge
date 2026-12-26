@@ -8,7 +8,6 @@
 //! setters, parameter getters and setters, and private format/decibel helpers.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::four_cc;
 use super::graph::{
@@ -17,7 +16,7 @@ use super::graph::{
     MAXIMUM_FRAMES_PER_SLICE, MAX_CHANNELS, OUTPUT_IS_SILENCE, OUTPUT_SCOPE, PARAMETER_ERROR, SET_RENDER_CALLBACK,
     STREAM_FORMAT,
 };
-use super::graph_render::MAX_RENDER_BYTES;
+use super::graph_render::{render_unit, MAX_RENDER_BYTES};
 
 const ASBD_SIZE: u32 = 40;
 
@@ -27,12 +26,11 @@ thread_local! {
 
 /// `AudioUnitRender(unit, *flags, timeStamp, bus, frames, list)`.
 ///
-/// The only on-demand unit pull supported here is microphone input, which always produces silence
-/// as on an iPhone without microphone permission.
+/// Pulls the unit output. Microphone input produces silence.
 pub(super) extern "C" fn unit_render(
     unit: usize,
     flags: *mut u32,
-    _stamp: *const u8,
+    stamp: *const u8,
     bus: u32,
     frames: u32,
     list: *mut u8,
@@ -43,12 +41,25 @@ pub(super) extern "C" fn unit_render(
     if list.is_null() {
         return PARAMETER_ERROR;
     }
-    static TOLD: AtomicBool = AtomicBool::new(false);
-    if (kind != Kind::Output || bus != 1) && !TOLD.swap(true, Ordering::Relaxed) {
-        crate::log!("AudioUnitRender: rendering a unit's output on demand isn't supported; it gives silence");
+    let microphone = kind == Kind::Output && bus == 1;
+    let frames = frames as usize;
+    if frames as u64 > MAX_RENDER_BYTES / 8 {
+        return PARAMETER_ERROR;
+    }
+    let mut samples = vec![0.0; if microphone { 0 } else { frames * 2 }];
+    if !microphone {
+        let time = if stamp.is_null() {
+            0.0
+        } else {
+            unsafe { stamp.cast::<f64>().read_unaligned() }
+        };
+        render_unit(unit, &mut samples, 44100.0, time);
     }
     unsafe {
         let count = *(list as *const u32) as usize;
+        if count > MAX_CHANNELS {
+            return PARAMETER_ERROR;
+        }
         // Buffers the caller asked the unit to supply: sized all at once, so
         // growing the scratch never moves memory already handed out.
         let wants: Vec<(usize, usize)> = (0..count)
@@ -56,7 +67,7 @@ pub(super) extern "C" fn unit_render(
             .map(|buffer_index| {
                 let entry = list.add(8 + 16 * buffer_index);
                 let channels = (*(entry as *const u32)).max(1) as u64;
-                let asked = (u64::from(frames) * channels * 4).min(MAX_RENDER_BYTES);
+                let asked = (frames as u64 * channels * 4).min(MAX_RENDER_BYTES);
                 (
                     buffer_index,
                     asked
@@ -85,10 +96,32 @@ pub(super) extern "C" fn unit_render(
         for buffer_index in 0..count {
             let entry = list.add(8 + 16 * buffer_index);
             let data = *(entry.add(8) as *const usize) as *mut u8;
-            std::ptr::write_bytes(data, 0, (*(entry.add(4) as *const u32)) as usize);
+            let capacity = (*(entry.add(4) as *const u32)) as usize;
+            let channels = (*(entry as *const u32)).clamp(1, MAX_CHANNELS as u32) as usize;
+            let copied = frames.min(capacity / (4 * channels));
+            for frame in 0..copied {
+                for channel in 0..channels {
+                    let side = if count > 1 { buffer_index } else { channel };
+                    let value = if microphone || side > 1 {
+                        0.0
+                    } else if count == 1 && channels == 1 {
+                        (samples[frame * 2] + samples[frame * 2 + 1]) * 0.5
+                    } else {
+                        samples[frame * 2 + side]
+                    };
+                    data.cast::<f32>()
+                        .add(frame * channels + channel)
+                        .write_unaligned(value);
+                }
+            }
+            *(entry.add(4) as *mut u32) = (copied * 4 * channels) as u32;
         }
         if !flags.is_null() {
-            *flags |= OUTPUT_IS_SILENCE;
+            if samples.iter().all(|&sample| sample == 0.0) {
+                *flags |= OUTPUT_IS_SILENCE;
+            } else {
+                *flags &= !OUTPUT_IS_SILENCE;
+            }
         }
     }
     0
@@ -104,6 +137,27 @@ pub(super) extern "C" fn unit_set_property(
     size: u32,
 ) -> i32 {
     match id {
+        // AudioUnitConnection: source unit, source output, destination input.
+        1 if scope == INPUT_SCOPE && !data.is_null() && size >= 16 => {
+            let (source, output, input) = unsafe {
+                (
+                    data.cast::<usize>().read_unaligned(),
+                    data.add(8).cast::<u32>().read_unaligned(),
+                    data.add(12).cast::<u32>().read_unaligned(),
+                )
+            };
+            with_graph(|state| {
+                if !state.units.contains_key(&unit) || (source != 0 && !state.units.contains_key(&source)) {
+                    return INVALID_PROPERTY;
+                }
+                if source == 0 {
+                    state.unit_connections.remove(&(unit, input));
+                } else {
+                    state.unit_connections.insert((unit, input), (source, output));
+                }
+                0
+            })
+        }
         STREAM_FORMAT if scope == INPUT_SCOPE && !data.is_null() && size >= ASBD_SIZE => {
             let rate = unsafe { *(data as *const f64) };
             let words = unsafe { std::slice::from_raw_parts(data.add(8) as *const u32, 7) };

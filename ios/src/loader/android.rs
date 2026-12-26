@@ -49,7 +49,9 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeStart
     home_path: jstring,
     width: jint,
     height: jint,
+    focused: jboolean,
 ) -> jboolean {
+    crate::apple::services::app::set_launch_focus(focused != 0);
     let app = java_string(environment, app_path);
     let home = java_string(environment, home_path);
     let _ = std::fs::create_dir_all(&home);
@@ -64,6 +66,7 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeStart
     if gamebridge_offline::try_auto_switch_global_offline(false).unwrap_or(false) {
         crate::log!("offline: auto-switched iPhone game to Offline Play on launch");
     }
+    crate::apple::services::connectivity::update(None);
     if std::env::var_os("IOS_LOG_FILE").is_none() {
         // Each start writes a new log; the one before is kept beside it.
         let _ = std::fs::rename(format!("{home}/ios-run.log"), format!("{home}/ios-run.prev.log"));
@@ -103,12 +106,7 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeStart
     if (functions.GetJavaVM.unwrap())(environment, &mut virtual_machine) == 0 {
         let activity = (functions.NewGlobalRef.unwrap())(environment, activity_object);
         *JAVA.lock().unwrap() = Some((virtual_machine as usize, activity as usize));
-        crate::apple::media::media::set_video_screen(crate::apple::media::media::VideoScreen {
-            show: show_video,
-            pause: pause_video,
-            resume: resume_video,
-            stop: stop_video,
-        });
+        super::android_video::register();
         crate::apple::graphics::pictures::set_picture_screen(crate::apple::graphics::pictures::PictureScreen {
             show: show_pictures,
             says_when_up: true,
@@ -334,6 +332,18 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeAudioInterru
     crate::apple::media::media::audio_interruption(began != 0, should_resume != 0);
 }
 
+/// Reports Android's selected output device for game audio.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeAudioRoute(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    kind: jint,
+    device: jint,
+    reason: jint,
+) {
+    crate::apple::media::media::audio_route_changed(kind as u32, device as u32, reason as u32);
+}
+
 /// Returns the readable end of the game-stopped notification pipe, or `-1`.
 #[no_mangle]
 pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeNoticeFd(
@@ -343,7 +353,7 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeNotic
     super::report::notice_pipe()
 }
 
-/// Releases the Android window, silences sound, and moves the iOS app to the background.
+/// Releases the drawing surface before Android destroys it.
 #[no_mangle]
 pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativePause(
     _environment: *mut JNIEnv,
@@ -352,9 +362,67 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativePause
     crate::log!("phone app: left the game");
     crate::apple::graphics::eagl::release_window();
     release_native_window(NATIVE_WINDOW.swap(0, Ordering::SeqCst));
-    crate::apple::audio::sound::set_away(true);
-    crate::apple::services::system::on_app_paused();
-    crate::apple::services::app::change_state(true);
+}
+
+/// Applies activity visibility and window focus independently of the drawing surface.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeLifecycle(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    visible: jboolean,
+    focused: jboolean,
+) {
+    crate::apple::audio::sound::set_away(visible == 0);
+    if visible == 0 {
+        crate::apple::services::system::on_app_paused();
+    }
+    crate::apple::services::app::change_state(visible != 0, focused != 0);
+}
+
+/// Lets the iOS game save settings and finish its background tasks before Android exits.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativePrepareShutdown(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+) {
+    crate::apple::services::app::prepare_shutdown();
+}
+
+/// Receives the current Android default network from ConnectivityManager.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeConnectivity(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+    transport: jint,
+) {
+    use crate::apple::services::connectivity::{self, Path};
+    connectivity::update(Some(match transport {
+        1 => Path::Wifi,
+        2 => Path::Cellular,
+        3 => Path::Wired,
+        4 => Path::Other,
+        _ => Path::Unavailable,
+    }));
+}
+
+/// Reloads the game's changed network setting.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeNetworkModeChanged(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+) {
+    if gamebridge_offline::reload_global().is_ok() {
+        crate::apple::services::connectivity::update(None);
+    }
+}
+
+/// Delivers Android memory pressure to the game's main thread.
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeMemoryWarning(
+    _environment: *mut JNIEnv,
+    _activity: jobject,
+) {
+    crate::apple::services::app::memory_warning();
 }
 
 /// Reports whether the game finished handling its last background state transition.
@@ -388,8 +456,6 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeResum
     let window = native_window(environment, surface);
     NATIVE_WINDOW.store(window, Ordering::SeqCst);
     crate::apple::graphics::eagl::attach_window(window);
-    crate::apple::audio::sound::set_away(false);
-    crate::apple::services::app::change_state(false);
 }
 
 /// Updates the stored window size used to map touch coordinates.
@@ -448,16 +514,6 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeTouch
             .collect()
     };
     touch::deliver(finger, phase, sample(f64::from(x), f64::from(y), time as f64), history);
-}
-
-/// Notifies the iOS video layer that playback for `token` ended or failed.
-#[no_mangle]
-pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeVideoEnded(
-    _environment: *mut JNIEnv,
-    _activity: jobject,
-    token: jlong,
-) {
-    crate::apple::media::media::video_ended(token as u64);
 }
 
 pub(super) unsafe fn java_string(environment: *mut JNIEnv, value: jstring) -> String {
@@ -541,26 +597,6 @@ pub(super) unsafe fn call_activity(name: &CStr, signature: &CStr, arguments: &[j
     true
 }
 
-fn show_video(path: &str, token: u64) -> bool {
-    unsafe {
-        let Some((environment, _)) = current_java_environment() else {
-            return false;
-        };
-        let Ok(text) = std::ffi::CString::new(path) else {
-            return false;
-        };
-        let functions = &**environment;
-        let string = (functions.NewStringUTF.unwrap())(environment, text.as_ptr());
-        let shown = call_activity(
-            c"playVideo",
-            c"(Ljava/lang/String;J)V",
-            &[jvalue { l: string }, jvalue { j: token as jlong }],
-        );
-        (functions.DeleteLocalRef.unwrap())(environment, string);
-        shown
-    }
-}
-
 /// Hands an encoded UIKit picture list to the phone app from a dedicated sender thread.
 ///
 /// Building a Java string for a large picture list took ~0.5 ms on the game's main GL thread,
@@ -633,22 +669,4 @@ fn show_pictures_now(list: &str, number: u64) {
         );
         (functions.DeleteLocalRef.unwrap())(environment, string);
     }
-}
-
-fn video_call(name: &CStr, token: u64) {
-    unsafe {
-        call_activity(name, c"(J)V", &[jvalue { j: token as jlong }]);
-    }
-}
-
-fn pause_video(token: u64) {
-    video_call(c"pauseVideo", token);
-}
-
-fn resume_video(token: u64) {
-    video_call(c"resumeVideo", token);
-}
-
-fn stop_video(token: u64) {
-    video_call(c"stopVideo", token);
 }

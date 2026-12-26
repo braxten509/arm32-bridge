@@ -22,6 +22,7 @@ macro_rules! host {
 }
 
 mod dispatch;
+mod errors;
 mod extensions;
 mod textures;
 
@@ -80,6 +81,7 @@ pub(super) struct Bindings {
     pub(super) element_buffers: HashMap<u32, u32>,
     /// Filtered `GL_EXTENSIONS` list cached per context for `glGetStringi` / `GL_NUM_EXTENSIONS`.
     pub(super) extensions: Option<Vec<String>>,
+    pub(super) errors: std::collections::VecDeque<u32>,
 }
 
 /// What contexts sharing objects share.
@@ -322,7 +324,7 @@ pub fn check_error(name: &str, registers: &[u32]) {
             log::line(&format!("[gl error] {name}({object}) failed: {text}"));
         }
     }
-    let error = unsafe { host!("glGetError", fn() -> u32)() };
+    let error = errors::capture_error();
     if error == 0 {
         return;
     }
@@ -427,6 +429,9 @@ pub(super) fn map_into_copy(
     allow_read_fallback: bool,
 ) -> Option<u32> {
     if access & (GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT) == 0 {
+        if allow_read_fallback {
+            errors::preserve_errors();
+        }
         let current = unsafe {
             host!("glMapBufferRange", fn(u32, isize, isize, u32) -> *mut c_void)(
                 target,
@@ -440,7 +445,7 @@ pub(super) fn map_into_copy(
                 return None;
             }
             // A GLES2-only context can't read buffers back; drop the error that left.
-            unsafe { host!("glGetError", fn() -> u32)() };
+            errors::drop_probe_errors();
             let copy = runtime::heap().malloc(length.max(1));
             if copy == 0 {
                 return None;

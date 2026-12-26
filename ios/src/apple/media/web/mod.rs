@@ -10,6 +10,9 @@
 
 mod cfnetwork;
 mod connection;
+mod connection_schedule;
+mod conversation;
+mod cookie_lines;
 mod cookies_and_cache;
 mod escape;
 mod ftp_stream;
@@ -30,6 +33,7 @@ mod session;
 mod session_delivery;
 mod session_metrics;
 mod session_settings;
+pub(crate) mod session_transfer;
 mod socket_stream;
 mod status_texts;
 mod stream_methods;

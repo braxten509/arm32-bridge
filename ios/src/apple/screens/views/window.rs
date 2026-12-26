@@ -22,7 +22,7 @@ use super::layout::{lay_out_tree, set_needs_layout};
 use super::presentation::close_presented;
 use super::screen::{main_screen, place_upright};
 use super::view::{view_set_hidden, view_state};
-use crate::apple::core_data::{changes, string};
+use crate::apple::core_data::{changes, foundation, string};
 use crate::apple::graphics::pictures;
 use crate::apple::screens::controls;
 use crate::apple::shared::counted;
@@ -343,8 +343,12 @@ fn show(this: Id, becomes_key: bool) {
     }
     drop(list);
     set_needs_layout(this);
+    let was_visible = said_visible(this, true);
     property_set(this, "hidden", 0);
     crate::log!("window {this:#x} shown");
+    if !was_visible {
+        foundation::post("UIWindowDidBecomeVisibleNotification", this, 0);
+    }
     if becomes_key || key_window() == 0 {
         runtime::send(this, "makeKeyWindow", &[]);
     }
@@ -369,7 +373,27 @@ fn show(this: Id, becomes_key: bool) {
 }
 
 pub(super) extern "C" fn window_make_key(this: Id, _selector: Sel) {
-    *KEY_WINDOW.lock().unwrap() = this;
+    let before = std::mem::replace(&mut *KEY_WINDOW.lock().unwrap(), this);
+    if before == this {
+        return;
+    }
+    if before != 0 {
+        runtime::send(before, "resignKeyWindow", &[]);
+        foundation::post("UIWindowDidResignKeyNotification", before, 0);
+    }
+    if this != 0 {
+        runtime::send(this, "becomeKeyWindow", &[]);
+        foundation::post("UIWindowDidBecomeKeyNotification", this, 0);
+    }
+}
+
+/// Remembers whether games were told that `window` can be seen; returns what they were told before.
+fn said_visible(window: Id, now: bool) -> bool {
+    let before = property_get(window, "saidVisible").unwrap_or(0) != 0;
+    if before != now {
+        property_set(window, "saidVisible", u64::from(now));
+    }
+    before
 }
 
 /// Sets and retains the window's root view controller, swapping its view when the window is shown.
@@ -484,6 +508,21 @@ extern "C" fn window_set_hidden(this: Id, selector: Sel, hidden: u8) {
     view_set_hidden(this, selector, hidden);
     disappeared(leaving);
     appeared(arriving);
+    let shown = hidden == 0;
+    if this == overlay() || said_visible(this, shown) == shown {
+        return;
+    }
+    if shown {
+        return foundation::post("UIWindowDidBecomeVisibleNotification", this, 0);
+    }
+    if key_window() == this {
+        let next = windows()
+            .into_iter()
+            .rev()
+            .find(|&window| window != this && property_get(window, "hidden").unwrap_or(0) == 0);
+        window_make_key(next.unwrap_or(0), 0);
+    }
+    foundation::post("UIWindowDidBecomeHiddenNotification", this, 0);
 }
 
 extern "C" fn window_is_key(this: Id, _selector: Sel) -> bool {

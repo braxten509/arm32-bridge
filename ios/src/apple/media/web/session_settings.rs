@@ -15,7 +15,7 @@ use crate::apple::shared::counted;
 use crate::apple::shared::done_blocks::DoneBlock;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::property_set_object;
-use crate::apple::shared::stored_settings::{stored_settings, Setting};
+use crate::apple::shared::stored_settings::{copy_settings, stored_settings, Setting};
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 
 const UPLOAD_TASK: &str = "NSURLSessionUploadTask";
@@ -93,6 +93,10 @@ pub(super) fn register() {
         runtime::class_named("NSURLSessionDownloadTask"),
         &[("cancelByProducingResumeData:", cancel_without_resume_data as usize)],
     );
+}
+
+pub(super) fn copy_configuration(source: Id, destination: Id) {
+    copy_settings(source, destination, CONFIGURATION);
 }
 
 /// Gives a new configuration the shared stores Apple's starts with.

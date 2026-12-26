@@ -13,10 +13,11 @@
 
 use super::display::{
     egl, eglCreateContext, eglCreatePbufferSurface, eglDestroyContext, eglDestroySurface, eglGetError, eglMakeCurrent,
-    Config, Context, Egl, Surface, EGL_CONTEXT_CLIENT_VERSION, EGL_HEIGHT, EGL_NONE, EGL_WIDTH, WINDOW_SURFACE,
+    Config, Context, Egl, Surface, EGL_CONTEXT_CLIENT_VERSION, EGL_HEIGHT, EGL_NONE, EGL_WIDTH,
 };
-use super::present::remember_buffer_layer;
+use super::drawables::{Drawable, Drawables};
 use super::present_es1::Es1Features;
+use super::window::lock_window;
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::graphics::opengl::{self, Enum};
@@ -40,16 +41,9 @@ static CONTEXT_CREATED: OnceLock<fn(usize, usize)> = OnceLock::new();
 /// Observer notified when a context's EGL handle is destroyed on final release.
 static CONTEXT_DESTROYED: OnceLock<fn(usize)> = OnceLock::new();
 
-/// First context made current (the game's screen context), which owns the window surface.
-///
-/// Loading-thread contexts receive a private pbuffer instead so the screen context never moves
-/// between surfaces, which loses bound renderbuffers on some Android emulator drivers.
-pub(super) static WINDOW_OWNER: AtomicUsize = AtomicUsize::new(0);
-
 thread_local! {
     static CURRENT: Cell<Id> = const { Cell::new(0) };
-    /// Whether this thread's current context is an OpenGL ES 1 context.
-    static CURRENT_ES1: Cell<bool> = const { Cell::new(false) };
+    static CURRENT_API: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Per-`EAGLContext` EGL handle, presentation resources, thread owner, and bound drawable.
@@ -65,19 +59,20 @@ pub(super) struct State {
     /// Internal framebuffer bound for reading the presented renderbuffer.
     pub(super) present_framebuffer: u32,
     pub(super) present_source: u32,
+    pub(super) present_storage: std::sync::Weak<Drawable>,
     /// OpenGL ES 1 presentation texture, its allocated size, and cached ES 1 driver features.
     pub(super) present_texture: u32,
     pub(super) present_texture_size: (i32, i32),
     pub(super) es1_features: Option<Es1Features>,
-    pub(super) size: (i32, i32),
+    pub(super) drawables: Arc<Drawables>,
+    pub(super) errors: std::collections::VecDeque<Enum>,
+    pub(super) api: usize,
     /// Thread currently owning this context (`0` = none).
     pub(super) owner: u64,
     /// Retained peer context: the one the sharegroup was made for.
     pub(super) share_with: Id,
     /// Retained `EAGLSharegroup` (its `GROUP_CONTEXT` is the context it was made for).
     pub(super) group: Id,
-    /// Retained `CAEAGLLayer` passed to `renderbufferStorage:fromDrawable:`.
-    pub(super) drawable: Id,
     /// OpenGL ES 2/3 rotated-presentation texture, framebuffer, shader, and vertex array.
     pub(super) turn_texture: u32,
     pub(super) turn_texture_size: (i32, i32),
@@ -108,13 +103,19 @@ pub fn set_context_destroyed_observer(observer: fn(usize)) {
 
 /// Reports whether this thread's current `EAGLContext` is an OpenGL ES 1 context.
 pub fn current_is_es1() -> bool {
-    CURRENT_ES1.with(|cell| cell.get())
+    current_api() == 1
 }
 
 /// Sets a context's recorded screen-memory dimensions in tests, as `renderbufferStorage:fromDrawable:` does.
 #[cfg(test)]
 pub fn set_drawable_size(context: Id, width: i32, height: i32) {
-    state_of(context).lock().unwrap().size = (width, height);
+    let mut name = 0;
+    unsafe { opengl::glGetIntegerv(opengl::RENDERBUFFER_BINDING, &mut name) };
+    state_of(context)
+        .lock()
+        .unwrap()
+        .drawables
+        .set(name as u32, Drawable::new(0, (width, height), opengl::RGBA8));
 }
 
 /// Returns or creates the context's private 1x1 pbuffer surface.
@@ -176,9 +177,11 @@ pub(super) extern "C" fn init_with_api_sharegroup(this: Id, _: Sel, api: usize, 
         0 => 0,
         group => property_get(group, GROUP_CONTEXT).unwrap_or(0) as Id,
     };
-    let share = match peer {
-        0 => 0,
-        peer => state_of(peer).lock().unwrap().egl,
+    let (share, drawables) = if peer == 0 {
+        (0, Arc::default())
+    } else {
+        let state = state_of(peer).lock().unwrap();
+        (state.egl, state.drawables.clone())
     };
     let attributes = [EGL_CONTEXT_CLIENT_VERSION, if api == 1 { 1 } else { 3 }, EGL_NONE];
     let context = unsafe { eglCreateContext(egl.display, config, share, attributes.as_ptr()) };
@@ -194,12 +197,16 @@ pub(super) extern "C" fn init_with_api_sharegroup(this: Id, _: Sel, api: usize, 
     if peer == 0 {
         property_set(group, GROUP_CONTEXT, this as u64);
     }
+    // The group lock keeps the peer alive while taking an internal reference.
+    let peer = if peer == 0 { 0 } else { counted::root_retain(peer) };
     {
         let mut state = state_of(this).lock().unwrap();
         state.egl = context;
         state.config = config;
         state.es1 = api == 1;
-        state.share_with = counted::retain(peer);
+        state.api = api;
+        state.drawables = drawables;
+        state.share_with = peer;
         state.group = group;
     }
     drop(members);
@@ -240,6 +247,7 @@ pub(super) extern "C" fn set_current(_: Class, _: Sel, context: Id) -> bool {
         );
     }
     if context == 0 {
+        let mut window = lock_window();
         if unsafe { eglMakeCurrent(egl.display, 0, 0, 0) } == 0 {
             crate::log!(
                 "graphics: this thread's context can't be let go (EGL error {:#x})",
@@ -247,10 +255,15 @@ pub(super) extern "C" fn set_current(_: Class, _: Sel, context: Id) -> bool {
             );
             return false;
         }
+        if run_loop::is_main_thread() && window.main_bound {
+            window.main_bound = false;
+            super::present::forget_waiting_frame();
+        }
         if previous != 0 {
             state_of(previous).lock().unwrap().owner = 0;
         }
-        set_current_record(0, false);
+        drop(window);
+        set_current_record(0, 0);
         counted::release(previous);
         return true;
     }
@@ -263,24 +276,36 @@ pub(super) extern "C" fn set_current(_: Class, _: Sel, context: Id) -> bool {
         counted::release(context);
         return false;
     }
-    let (ok, es1) = unsafe {
+    let (ok, api) = unsafe {
+        let mut window = lock_window();
         let mut state = state_of(context).lock().unwrap();
-        let surface = surface_for(egl, context, &mut state);
-        let mut ok = eglMakeCurrent(egl.display, surface, surface, state.egl);
-        // Many Android EGL drivers advertise EGL_KHR_surfaceless_context only for ES 2/3 and
-        // reject ES 1 with EGL_BAD_MATCH (0x3009); fall back to the context's 1x1 pbuffer.
-        if ok == 0 && state.es1 && surface == 0 {
-            let pbuffer = hidden_surface(egl, &mut state);
-            if pbuffer != 0 {
-                ok = eglMakeCurrent(egl.display, pbuffer, pbuffer, state.egl);
+        let main = run_loop::is_main_thread();
+        // Keep the first screen binding on the main thread. Other contexts keep
+        // their private surface until they actually present.
+        let surface = if egl.has_window && main && !window.shared && (!window.main_bound || previous == context) {
+            window.surface
+        } else {
+            0
+        };
+        let bound_window = surface != 0 && eglMakeCurrent(egl.display, surface, surface, state.egl) != 0;
+        let ok = bound_window || make_hidden_current(egl, &mut state);
+        if ok {
+            state.owner = me;
+            if main {
+                if window.main_bound && (!bound_window || previous != context) {
+                    super::present::forget_waiting_frame();
+                }
+                window.main_bound = bound_window;
             }
         }
-        if ok != 0 {
-            state.owner = me;
+        let api = state.api;
+        drop(state);
+        if ok && previous != 0 && previous != context {
+            state_of(previous).lock().unwrap().owner = 0;
         }
-        (ok, state.es1)
+        (ok, api)
     };
-    if ok == 0 {
+    if !ok {
         crate::log!(
             "graphics: context {context:#x} can't be made current on this thread (EGL error {:#x})",
             unsafe { eglGetError() }
@@ -288,27 +313,59 @@ pub(super) extern "C" fn set_current(_: Class, _: Sel, context: Id) -> bool {
         counted::release(context);
         return false;
     }
-    if previous != 0 && previous != context {
-        state_of(previous).lock().unwrap().owner = 0;
-    }
-    set_current_record(context, es1);
+    set_current_record(context, api);
     // Already held when it was current here before.
     counted::release(if previous == context { context } else { previous });
     true
 }
 
 pub(super) extern "C" fn current(_: Class, _: Sel) -> Id {
-    CURRENT.with(|cell| cell.get())
+    current_context_id()
+}
+
+pub(super) fn current_context_id() -> Id {
+    CURRENT.with(Cell::get)
+}
+
+/// Returns the requested EAGL API, or zero when there is no current EAGL context.
+pub(crate) fn current_api() -> usize {
+    CURRENT_API.with(Cell::get)
+}
+
+pub(crate) fn save_error(error: Enum) {
+    let context = current_context_id();
+    if context != 0 {
+        state_of(context).lock().unwrap().errors.push_back(error);
+    }
+}
+
+pub(crate) fn next_error() -> Option<Enum> {
+    let context = current_context_id();
+    (context != 0)
+        .then(|| state_of(context).lock().unwrap().errors.pop_front())
+        .flatten()
 }
 
 /// `renderbufferStorage:fromDrawable:`: allocates the bound renderbuffer to the layer's pixel size.
 pub(super) extern "C" fn storage_from_drawable(this: Id, _: Sel, target: Enum, layer: Id) -> bool {
+    if target != opengl::RENDERBUFFER || this != current_context_id() {
+        return false;
+    }
+    let mut name = 0;
+    unsafe { opengl::glGetIntegerv(opengl::RENDERBUFFER_BINDING, &mut name) };
+    if name == 0 {
+        return false;
+    }
+    let drawables = state_of(this).lock().unwrap().drawables.clone();
+    if layer == 0 {
+        drawables.remove(name as u32);
+        return true;
+    }
     let bounds = send_rect(layer, "bounds");
     let scale = send_f64(layer, "contentsScale").max(1.0);
     let width = (bounds.size.width * scale).round() as i32;
     let height = (bounds.size.height * scale).round() as i32;
     if width <= 0 || height <= 0 {
-        crate::log!("graphics: layer {layer:#x} has no size; no drawing memory given");
         return false;
     }
     let properties = runtime::send(layer, "drawableProperties", &[]);
@@ -322,25 +379,19 @@ pub(super) extern "C" fn storage_from_drawable(this: Id, _: Sel, target: Enum, l
     } else {
         opengl::RGBA8
     };
-    unsafe { opengl::glRenderbufferStorage(target, format, width, height) };
-    {
-        let mut state = state_of(this).lock().unwrap();
-        state.size = (width, height);
-        // The layer is remembered (kept alive) so presenting can see how it
-        // is turned on screen; an old one is let go.
-        if state.drawable != layer {
-            counted::release(state.drawable);
-            state.drawable = counted::retain(layer);
-        }
+    // A drawable callback may have switched the current context or renderbuffer.
+    let mut bound = 0;
+    if this != current_context_id() {
+        return false;
     }
-    let mut renderbuffer = 0;
-    unsafe { opengl::glGetIntegerv(opengl::RENDERBUFFER_BINDING, &mut renderbuffer) };
-    remember_buffer_layer(this, renderbuffer as u32, layer);
-    crate::log!(
-        "graphics: screen memory {width}x{height} ({})",
-        if format == opengl::RGB565 { "16-bit" } else { "32-bit" }
-    );
-    opengl::check_errors("after giving the screen memory");
+    unsafe { opengl::glGetIntegerv(opengl::RENDERBUFFER_BINDING, &mut bound) };
+    if bound != name
+        || !opengl::check_operation(|| unsafe { opengl::glRenderbufferStorage(target, format, width, height) })
+    {
+        return false;
+    }
+    drawables.set(name as u32, Drawable::new(layer, (width, height), format));
+    crate::log!("graphics: screen memory {width}x{height} (GL format {format:#x})");
     true
 }
 
@@ -360,43 +411,39 @@ pub(super) extern "C" fn retain_count(this: Id, _: Sel) -> usize {
     counted::count(this).unwrap_or(1)
 }
 
-/// Chooses the EGL surface to bind when making `context` current.
-fn surface_for(egl: &Egl, context: Id, state: &mut State) -> Surface {
-    if egl.has_window {
-        let owner = match WINDOW_OWNER.compare_exchange(0, context, Ordering::SeqCst, Ordering::SeqCst) {
-            Ok(_) => context,
-            Err(existing) => existing,
-        };
-        let window = WINDOW_SURFACE.load(Ordering::SeqCst);
-        if owner == context && window != 0 {
-            return window;
-        }
+/// Keeps the current context and all its GL objects while releasing the window.
+pub(super) unsafe fn make_hidden_current(egl: &Egl, state: &mut State) -> bool {
+    if egl.surfaceless && unsafe { eglMakeCurrent(egl.display, 0, 0, state.egl) } != 0 {
+        return true;
     }
-    if egl.surfaceless {
-        return 0;
-    }
-    hidden_surface(egl, state)
+    // Many drivers advertise surfaceless support only for their ES 2/3 contexts.
+    let pbuffer = hidden_surface(egl, state);
+    pbuffer != 0 && unsafe { eglMakeCurrent(egl.display, pbuffer, pbuffer, state.egl) } != 0
 }
 
-fn set_current_record(context: Id, es1: bool) {
+pub(super) fn detach_current_window() -> bool {
+    let context = current_context_id();
+    context != 0 && unsafe { make_hidden_current(egl(), &mut state_of(context).lock().unwrap()) }
+}
+
+fn set_current_record(context: Id, api: usize) {
     CURRENT.with(|cell| cell.set(context));
-    CURRENT_ES1.with(|cell| cell.set(es1));
+    CURRENT_API.with(|cell| cell.set(api));
 }
 
 /// Destroys the EGL context and private pbuffer when the `EAGLContext`'s final reference drops.
 fn free_context(this: Id) {
     let members = lock_groups();
-    let (context, pbuffer, share_with, group, drawable) = {
+    let (context, pbuffer, share_with, group, drawables) = {
         let mut state = state_of(this).lock().unwrap();
         (
             std::mem::take(&mut state.egl),
             std::mem::take(&mut state.pbuffer),
             std::mem::take(&mut state.share_with),
             std::mem::take(&mut state.group),
-            std::mem::take(&mut state.drawable),
+            std::mem::take(&mut state.drawables),
         )
     };
-    let _ = WINDOW_OWNER.compare_exchange(this, 0, Ordering::SeqCst, Ordering::SeqCst);
     let egl = egl();
     if context != 0 {
         if unsafe { eglDestroyContext(egl.display, context) } != 0 {
@@ -418,8 +465,10 @@ fn free_context(this: Id) {
     }
     drop(members);
     counted::release(group);
-    counted::release(share_with);
-    counted::release(drawable);
+    if share_with != 0 {
+        counted::root_release(share_with);
+    }
+    drop(drawables);
 }
 
 /// Asks the main run loop to unbind `context` so a worker engine thread can claim it in EGL.
@@ -437,12 +486,17 @@ fn take_from_main_thread(context: Id, holder: u64) -> bool {
         if *status == Handoff::GivenUp {
             return;
         }
-        if CURRENT.with(|cell| cell.get()) == context {
-            if unsafe { eglMakeCurrent(egl().display, 0, 0, 0) } != 0 {
-                set_current_record(0, false);
+        let mut release_context = false;
+        if current_context_id() == context {
+            let egl = egl();
+            let mut window = lock_window();
+            if unsafe { eglMakeCurrent(egl.display, 0, 0, 0) } != 0 {
+                window.main_bound = false;
+                super::present::forget_waiting_frame();
+                set_current_record(0, 0);
                 state_of(context).lock().unwrap().owner = 0;
                 // This thread's reference (the asking thread holds its own).
-                counted::release(context);
+                release_context = true;
             }
         } else {
             // Not really current here any more: the record was out of date.
@@ -453,6 +507,10 @@ fn take_from_main_thread(context: Id, holder: u64) -> bool {
         }
         *status = Handoff::Done;
         signal.1.notify_all();
+        drop(status);
+        if release_context {
+            counted::release(context);
+        }
     })));
     let mut status = handoff.0.lock().unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(HANDOFF_TIMEOUT_SECONDS);

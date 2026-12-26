@@ -193,7 +193,6 @@ const CLOUD: &[Described] = &[
                 "saveSubscription:completionHandler:",
                 TellElsewhere(1, &[NIL, NOT_SIGNED_IN]),
             ),
-            ("addOperation:", Nothing),
         ],
         ..BARE
     },
@@ -221,7 +220,6 @@ const CLOUD: &[Described] = &[
                 "requestApplicationPermission:completionHandler:",
                 TellElsewhere(1, &[Told::Whole(DENIED), NOT_SIGNED_IN]),
             ),
-            ("addOperation:", Nothing),
         ],
         ..BARE
     },

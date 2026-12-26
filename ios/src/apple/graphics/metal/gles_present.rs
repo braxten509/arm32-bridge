@@ -54,12 +54,12 @@ pub(super) fn present_drawable_texture(state: &mut GlesState, request: &PresentR
     let width = request.width.max(1) as i32;
     let height = request.height.max(1) as i32;
     let turn = eagl::turn_for_picture(eagl::layer_turn(request.layer), (width, height));
-    let window = eagl::window_surface();
+    let lease = eagl::window_for_present();
+    let window = lease.as_ref().map_or(0, |lease| lease.surface);
 
     if window != 0 {
         let ok = unsafe { eglMakeCurrent(state.egl.display, window, window, state.context) };
         if ok != 0 {
-            eagl::set_shown_surface(window);
             unsafe {
                 let (mut window_width, mut window_height) = (0, 0);
                 eglQuerySurface(state.egl.display, window, EGL_WIDTH, &mut window_width);
@@ -110,7 +110,6 @@ pub(super) fn present_drawable_texture(state: &mut GlesState, request: &PresentR
                 eglSwapBuffers(state.egl.display, window);
                 let offscreen = state.offscreen_surface();
                 let _ = eglMakeCurrent(state.egl.display, offscreen, offscreen, state.context);
-                eagl::set_shown_surface(offscreen);
             }
         }
     } else if !state.egl.has_window {
@@ -127,6 +126,7 @@ pub(super) fn present_drawable_texture(state: &mut GlesState, request: &PresentR
             opengl::glBindFramebuffer(opengl::READ_FRAMEBUFFER, 0);
         }
     }
+    drop(lease);
     eagl::finish_metal_frame(frame, width, height);
 }
 

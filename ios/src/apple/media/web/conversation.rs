@@ -1,0 +1,209 @@
+//! Asks a web server one question as an iPhone does.
+//!
+//! It goes with the cookies kept for that server and the headers an iPhone adds, follows answers to
+//! other addresses, and keeps the cookies every answer sets.
+//!
+//! Used by `super::{session_transfer, transport}` around their single live request. Uses
+//! `super::cookie_lines` and `gamebridge_offline`.
+//!
+//! Main parts, in order: `Jar` (which cookies a session sends and keeps), `converse`, the headers an
+//! iPhone adds by itself, and the next request after an answer that points elsewhere.
+
+use gamebridge_offline::http::{effective_port, split_url};
+use gamebridge_offline::{Request, Response};
+
+use super::cookie_lines::{cookies_to_send, keep_cookies};
+use super::session_transfer::Failure;
+use crate::apple::core_data::{string, system_version};
+use crate::apple::shared::counted;
+use crate::apple_objects::runtime::{self, Id};
+
+/// Apple gives up after this many answers that point elsewhere.
+const MOST_REDIRECTS: usize = 20;
+/// `NSHTTPCookieAcceptPolicyNever`.
+const NEVER_ACCEPT: usize = 1;
+
+/// The cookies one question may use.
+#[derive(Clone, Copy)]
+pub(crate) struct Jar {
+    /// An `NSHTTPCookieStorage`, or 0 for none. Storages never end.
+    storage: Id,
+    sends: bool,
+    keeps: bool,
+}
+
+impl Jar {
+    /// The one all of a game's plain questions share.
+    pub(super) fn shared() -> Self {
+        let class = runtime::class_named("NSHTTPCookieStorage");
+        Self {
+            storage: runtime::send(class, "sharedHTTPCookieStorage", &[]),
+            sends: true,
+            keeps: true,
+        }
+    }
+
+    /// What a session's configuration and the request itself allow.
+    pub(super) fn of(configuration: Id, request: Id) -> Self {
+        let yes = |object: Id, message: &str| object == 0 || runtime::send(object, message, &[]) & 0xFF != 0;
+        if configuration == 0 {
+            return Self::shared();
+        }
+        let handles = yes(request, "HTTPShouldHandleCookies");
+        Self {
+            storage: runtime::send(configuration, "HTTPCookieStorage", &[]),
+            sends: handles && yes(configuration, "HTTPShouldSetCookies"),
+            keeps: handles && runtime::send(configuration, "HTTPCookieAcceptPolicy", &[]) != NEVER_ACCEPT,
+        }
+    }
+}
+
+/// Asks with `once` until an answer points nowhere else. The answer says where it came from.
+pub(super) fn converse(
+    request: &Request,
+    jar: Jar,
+    once: impl Fn(&Request) -> Result<Response, Failure>,
+) -> Result<Response, Failure> {
+    let own_cookies = request
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("Cookie"));
+    let mut current = request.clone();
+    in_pool(|| add_usual_headers(&mut current));
+    for step in 0..=MOST_REDIRECTS {
+        let address = address_of(&current);
+        let mut asked = current.clone();
+        if jar.sends && jar.storage != 0 && !own_cookies {
+            if let Some(cookies) = in_pool(|| cookies_to_send(jar.storage, &address)) {
+                asked.headers.push(("Cookie".into(), cookies));
+            }
+        }
+        let mut answer = once(&asked)?;
+        if jar.keeps && jar.storage != 0 {
+            in_pool(|| keep_cookies(jar.storage, &address, &answer.headers));
+        }
+        match in_pool(|| next_request(&current, &address, &answer)) {
+            Some(next) => current = next,
+            None => {
+                answer.url = (step > 0).then_some(address);
+                return Ok(answer);
+            }
+        }
+    }
+    Err(Failure::TooManyRedirects)
+}
+
+/// The headers an iPhone adds to a question that doesn't have them: some servers refuse without.
+fn add_usual_headers(request: &mut Request) {
+    let has = |request: &Request, name: &str| request.headers.iter().any(|(own, _)| own.eq_ignore_ascii_case(name));
+    for (name, value) in [("Accept", "*/*"), ("Accept-Language", "en-US,en;q=0.9")] {
+        if !has(request, name) {
+            request.headers.push((name.into(), value.into()));
+        }
+    }
+    if !has(request, "User-Agent") {
+        request.headers.push(("User-Agent".into(), game_and_system()));
+    }
+}
+
+/// `Game/12 CFNetwork/1410.0.3 Darwin/22.6.0`, with the numbers of the iPhone the game is told it runs on.
+fn game_and_system() -> String {
+    /// The web part's version of each Darwin.
+    const WEB_VERSIONS: [(u32, &str); 13] = [
+        (11, "548.1.4"),
+        (13, "609.1.4"),
+        (14, "711.3.18"),
+        (15, "758.5.3"),
+        (16, "811.5.4"),
+        (17, "897.15"),
+        (18, "978.0.7"),
+        (19, "1121.2.2"),
+        (20, "1240.0.4"),
+        (21, "1335.0.3"),
+        (22, "1410.0.3"),
+        (23, "1490.0.4"),
+        (24, "1568.100.1"),
+    ];
+    let bundle = runtime::send(runtime::class_named("NSBundle"), "mainBundle", &[]);
+    let fact = |key: &str| {
+        let value = runtime::send(bundle, "objectForInfoDictionaryKey:", &[string::make(key)]);
+        if value == 0 {
+            String::new()
+        } else {
+            string::get(value)
+        }
+    };
+    let name: String = fact("CFBundleName")
+        .bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' => char::from(byte).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect();
+    let version = Some(fact("CFBundleVersion")).filter(|version| !version.is_empty());
+    let darwin = system_version::darwin_release();
+    let major: u32 = darwin.split('.').next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    let newest_known = WEB_VERSIONS.iter().rev().find(|&&(from, _)| from <= major);
+    let web = newest_known.unwrap_or(&WEB_VERSIONS[0]).1;
+    match version {
+        Some(version) => format!("{name}/{version} CFNetwork/{web} Darwin/{darwin}"),
+        None => format!("{name} (unknown version) CFNetwork/{web} Darwin/{darwin}"),
+    }
+}
+
+fn in_pool<Answer>(work: impl FnOnce() -> Answer) -> Answer {
+    let mark = counted::pool_mark();
+    let answer = work();
+    counted::pool_drain(mark);
+    answer
+}
+
+fn address_of(request: &Request) -> String {
+    let usual = effective_port(&request.scheme, 0);
+    let port = match request.port == usual {
+        true => String::new(),
+        false => format!(":{}", request.port),
+    };
+    format!("{}://{}{port}{}", request.scheme, request.host, request.uri)
+}
+
+/// Where the answer sends the game on to, if it does.
+fn next_request(asked: &Request, address: &str, answer: &Response) -> Option<Request> {
+    if !matches!(answer.status, 301 | 302 | 303 | 307 | 308) {
+        return None;
+    }
+    let place = answer.header("Location").filter(|place| !place.is_empty())?;
+    let class = runtime::class_named("NSURL");
+    let base = runtime::send(class, "URLWithString:", &[string::make(address)]);
+    let next = runtime::send(class, "URLWithString:relativeToURL:", &[string::make(place), base]);
+    let text = string::get(runtime::send(next, "absoluteString", &[]));
+    let (scheme, host, port, uri) = split_url(&text)?;
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return None;
+    }
+    let mut request = asked.clone();
+    // As every browser does: a form isn't sent twice, except where the server says to.
+    let forgets_body = match answer.status {
+        303 => asked.method != "HEAD",
+        301 | 302 => asked.method == "POST",
+        _ => false,
+    };
+    if forgets_body {
+        request.method = "GET".into();
+        request.body.clear();
+        request
+            .headers
+            .retain(|(name, _)| !name.to_ascii_lowercase().starts_with("content-"));
+    }
+    if !host.eq_ignore_ascii_case(&asked.host) {
+        // Meant for the first server only.
+        request
+            .headers
+            .retain(|(name, _)| !name.eq_ignore_ascii_case("Authorization") && !name.eq_ignore_ascii_case("Host"));
+    }
+    request.port = effective_port(&scheme, port);
+    request.scheme = scheme;
+    request.host = host;
+    request.uri = uri;
+    Some(request)
+}

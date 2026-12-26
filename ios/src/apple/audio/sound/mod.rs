@@ -22,7 +22,6 @@ mod sound_tests;
 
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::loader::symbols::Registry;
@@ -30,42 +29,51 @@ use crate::loader::symbols::Registry;
 #[cfg(test)]
 pub(crate) use graph_render::render_input;
 pub(crate) use graph_render::{pan_gains, Stream, MAX_RENDER_BYTES};
+pub(super) use presentation::Presentation;
+mod presentation;
 
 const DEFAULT_OUTPUT_RATE: u32 = 44100;
 const SILENT_DEVICE_FRAMES: usize = 512;
 
 pub(super) static OUT_RATE: AtomicU32 = AtomicU32::new(DEFAULT_OUTPUT_RATE);
 static STARTED: AtomicBool = AtomicBool::new(false);
-/// Held while audio queues are mixed.
-static QUEUE_MIXING: Mutex<()> = Mutex::new(());
-
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 /// Returns the active stereo output sample rate in Hz.
 pub fn output_rate() -> u32 {
     OUT_RATE.load(Ordering::Relaxed)
 }
 
-/// Waits for the output thread to finish mixing audio queues if a mix pass is in progress.
-pub fn wait_for_mix() {
-    drop(QUEUE_MIXING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-}
-
 /// Fills `out` (stereo, interleaved) with all playing graphs, music, system sounds, queues, OpenAL, and sound engines.
 pub fn mix(out: &mut [f32], rate: u32) {
     out.fill(0.0);
+    if is_interrupted() {
+        return;
+    }
     let frames = out.len() / 2;
     graph_render::mix_graph(out, frames, rate as f64);
     music_player::mix_music(out, frames, rate as f64);
     system_sounds::mix_system_sounds(out, frames, rate as f64);
-    {
-        let _mixing = QUEUE_MIXING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        super::audio_queue::mix(out, frames, rate as f64);
-    }
+    super::audio_queue::mix(out, frames, rate as f64);
     super::openal::mix(out, frames, rate as f64);
     super::engine::mix(out, frames, rate as f64);
+    if is_interrupted() {
+        out.fill(0.0);
+        return;
+    }
     for sample in out.iter_mut() {
         // A sound gone wrong must not reach the speaker, nor may "not a number".
         *sample = if sample.is_nan() { 0.0 } else { sample.clamp(-1.0, 1.0) };
     }
+}
+
+pub(crate) fn set_interrupted(interrupted: bool) {
+    INTERRUPTED.store(interrupted, Ordering::Release);
+    #[cfg(target_os = "android")]
+    aaudio::wake_owner();
+}
+
+pub(super) fn is_interrupted() -> bool {
+    INTERRUPTED.load(Ordering::Acquire)
 }
 
 /// Starts the single output stream once (AAudio on Android, or a timed host pull thread).
@@ -77,7 +85,7 @@ pub fn start() {
     }
     // A test that saves the sound to a file plays nothing out loud.
     #[cfg(target_os = "android")]
-    if std::env::var_os("IOS_SOUND_FILE").is_none() && aaudio::open() {
+    if std::env::var_os("IOS_SOUND_FILE").is_none() && aaudio::start() {
         return;
     }
     std::thread::Builder::new()
@@ -89,13 +97,7 @@ pub fn start() {
 /// Closes Android audio output while backgrounded (`away == true`) and reopens it on return.
 pub fn set_away(away: bool) {
     #[cfg(target_os = "android")]
-    if STARTED.load(Ordering::SeqCst) && std::env::var_os("IOS_SOUND_FILE").is_none() {
-        if away {
-            aaudio::close();
-        } else if !aaudio::is_open() {
-            aaudio::open();
-        }
-    }
+    aaudio::set_away(away);
     let _ = away;
 }
 

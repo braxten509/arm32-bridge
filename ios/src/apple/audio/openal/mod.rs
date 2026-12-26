@@ -102,7 +102,7 @@ pub(super) const ALC_INVALID_DEVICE: i32 = 0xA001;
 pub(super) const ALC_INVALID_CONTEXT: i32 = 0xA002;
 pub(super) const ALC_INVALID_ENUM: i32 = 0xA003;
 
-pub(super) static STATE: Mutex<Option<State>> = Mutex::new(None);
+pub(super) static STATE: Mutex<Option<Devices>> = Mutex::new(None);
 
 /// Samples of one OpenAL buffer stored as floats (interleaved when stereo).
 pub(super) struct Samples {
@@ -175,28 +175,72 @@ pub(super) struct Listener {
     pub(super) gain: f32,
 }
 
-pub(super) struct State {
+#[derive(Default)]
+pub(super) struct Devices {
+    pub(super) devices: HashMap<usize, Device>,
+    pub(super) current: usize,
+    without_context: Context,
+    unused_device: Device,
+}
+
+#[derive(Default)]
+pub(super) struct Device {
+    pub(super) contexts: HashMap<usize, Context>,
     pub(super) buffers: HashMap<u32, Arc<Samples>>,
+}
+
+pub(super) struct Context {
+    pub(super) suspended: bool,
     pub(super) sources: HashMap<u32, Source>,
     pub(super) listener: Listener,
     pub(super) distance_model: i32,
     pub(super) doppler: f32,
     pub(super) speed_of_sound: f32,
-    pub(super) next_name: u32,
     pub(super) error: i32,
 }
 
-impl State {
+impl Default for Context {
+    fn default() -> Self {
+        Self {
+            suspended: false,
+            sources: HashMap::new(),
+            listener: Listener {
+                position: [0.0; 3],
+                velocity: [0.0; 3],
+                at: [0.0, 0.0, -1.0],
+                up: [0.0, 1.0, 0.0],
+                gain: 1.0,
+            },
+            distance_model: AL_INVERSE_DISTANCE_CLAMPED,
+            doppler: 1.0,
+            speed_of_sound: 343.3,
+            error: AL_NO_ERROR,
+        }
+    }
+}
+
+pub(super) struct State<'a> {
+    pub(super) buffers: &'a mut HashMap<u32, Arc<Samples>>,
+    pub(super) context: &'a mut Context,
+    other_contexts: &'a HashMap<usize, Context>,
+}
+
+impl State<'_> {
     pub(super) fn fail(&mut self, error: i32) {
-        if self.error == AL_NO_ERROR {
-            self.error = error;
+        if self.context.error == AL_NO_ERROR {
+            self.context.error = error;
         }
     }
 
     pub(super) fn new_name(&mut self) -> u32 {
-        let name = self.next_name;
-        self.next_name += 1;
-        name
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(super) fn buffer_attached(&self, name: u32) -> bool {
+        std::iter::once(&*self.context)
+            .chain(self.other_contexts.values())
+            .any(|context| context.sources.values().any(|source| source.queue.contains(&name)))
     }
 }
 
@@ -207,31 +251,41 @@ pub fn register(registry: &mut Registry) {
     }
 }
 
-pub(super) fn with<Output>(work: impl FnOnce(&mut State) -> Output) -> Output {
+pub(super) fn with_devices<Output>(work: impl FnOnce(&mut Devices) -> Output) -> Output {
     let mut guard = STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let state = guard.get_or_insert_with(|| State {
-        buffers: HashMap::new(),
-        sources: HashMap::new(),
-        listener: Listener {
-            position: [0.0; 3],
-            velocity: [0.0; 3],
-            at: [0.0, 0.0, -1.0],
-            up: [0.0, 1.0, 0.0],
-            gain: 1.0,
-        },
-        distance_model: AL_INVERSE_DISTANCE_CLAMPED,
-        doppler: 1.0,
-        speed_of_sound: 343.3,
-        next_name: 1,
-        error: AL_NO_ERROR,
-    });
-    work(state)
+    work(guard.get_or_insert_with(Devices::default))
+}
+
+pub(super) fn with<Output>(work: impl FnOnce(&mut State<'_>) -> Output) -> Output {
+    with_devices(|state| {
+        let current = state.current;
+        if let Some(device) = state
+            .devices
+            .values_mut()
+            .find(|device| device.contexts.contains_key(&current))
+        {
+            if let Some(mut context) = device.contexts.remove(&current) {
+                let result = work(&mut State {
+                    buffers: &mut device.buffers,
+                    context: &mut context,
+                    other_contexts: &device.contexts,
+                });
+                device.contexts.insert(current, context);
+                return result;
+            }
+        }
+        work(&mut State {
+            buffers: &mut state.unused_device.buffers,
+            context: &mut state.without_context,
+            other_contexts: &state.unused_device.contexts,
+        })
+    })
 }
 
 /// Runs `work` on a source by name, or records `AL_INVALID_NAME`.
 pub(super) fn with_source(name: u32, work: impl FnOnce(&mut Source, &HashMap<u32, Arc<Samples>>)) {
-    with(|state| match state.sources.get_mut(&name) {
-        Some(source) => work(source, &state.buffers),
+    with(|state| match state.context.sources.get_mut(&name) {
+        Some(source) => work(source, state.buffers),
         None => state.fail(AL_INVALID_NAME),
     })
 }
@@ -294,8 +348,8 @@ pub(super) fn functions() -> Vec<(&'static str, usize)> {
         ("alcCreateContext", context::alc_create_context as usize),
         ("alcMakeContextCurrent", context::alc_make_context_current as usize),
         ("alcDestroyContext", context::alc_destroy_context as usize),
-        ("alcProcessContext", context::alc_nothing as usize),
-        ("alcSuspendContext", context::alc_nothing as usize),
+        ("alcProcessContext", context::alc_process_context as usize),
+        ("alcSuspendContext", context::alc_suspend_context as usize),
         ("alcGetCurrentContext", context::alc_get_current_context as usize),
         ("alcGetContextsDevice", context::alc_get_contexts_device as usize),
         ("alcGetError", context::alc_get_error as usize),
