@@ -8,12 +8,14 @@
 //! `apple_objects::runtime`.
 //!
 //! Main parts, in order: iOS 7 and iOS 6 appearance constants, test look override, `alert_draw`,
+//! `keep_on_screen`,
 //! shared view/label builders, and iOS 6 glossy button and box rendering.
 
 use super::alerts::{alert_update_first_other, with_buttons};
 use super::control::TOUCH_UP_INSIDE;
 use super::fonts::{font, text_size, BOLD_FONT, SYSTEM_FONT};
 use super::helpers::{colored, get_id, new_view_named, set_frame, text_of};
+use super::scroll::scroll_resize_content;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{glossy_image, Gloss};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
@@ -26,6 +28,10 @@ const ALERT_MARGIN: f64 = 16.0;
 const ALERT_BUTTON_HEIGHT: f64 = 44.0;
 const ALERT_FIELD_HEIGHT: f64 = 24.0;
 const ALERT_MAX_SHEET_WIDTH: f64 = 400.0;
+/// The room kept above and below a box that is higher than the screen.
+const ALERT_SCREEN_MARGIN: f64 = 8.0;
+/// How much of its buttons such a box always shows: one and a half, so that a player sees there are more.
+const ALERT_LEAST_BUTTONS: f64 = 1.5 * ALERT_BUTTON_HEIGHT;
 const EDITING_CHANGED: usize = 1 << 17;
 const EDITING_DID_END_ON_EXIT: usize = 1 << 19;
 
@@ -200,7 +206,11 @@ pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
         made.push(button);
     }
     let rows = if side_by_side { 1 } else { made.len() };
-    let height = y + rows as f64 * ALERT_BUTTON_HEIGHT;
+    let whole = y + rows as f64 * ALERT_BUTTON_HEIGHT;
+    let [text_shown, height] = keep_on_screen(panel, width, [y, whole], area.height, ALERT_LEAST_BUTTONS);
+    if height < whole {
+        add_view(panel, "UIView", Rect::new(0.0, text_shown, width, 0.5), Some(LINE));
+    }
     let top = if sheet {
         area.height - height - 8.0
     } else {
@@ -212,6 +222,40 @@ pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
     );
     finish_alert_attach(this, window, sheet, &made, &fields);
     true
+}
+
+/// Puts the text and the buttons of a box higher than the screen in two parts that scroll.
+///
+/// `parts` are where the buttons start and where they end. As Apple measures it: the text gets the room it
+/// needs, but the buttons keep at least `least_buttons`. A box that fits stays as it is. Gives where the
+/// buttons start and end now.
+fn keep_on_screen(panel: Id, width: f64, parts: [f64; 2], screen_height: f64, least_buttons: f64) -> [f64; 2] {
+    let [text_height, whole] = parts;
+    let most = screen_height - 2.0 * ALERT_SCREEN_MARGIN;
+    if whole <= most {
+        return parts;
+    }
+    let buttons_height = whole - text_height;
+    let text_shown = text_height.min(most - buttons_height.min(least_buttons));
+    let children = view_state(panel).subviews.clone();
+    let scrolled = |top: f64, shown: f64, holds: f64| {
+        let part = add_view(panel, "UIScrollView", Rect::new(0.0, top, width, shown), None);
+        scroll_resize_content(part, runtime::sel("setContentSize:"), Size { width, height: holds });
+        part
+    };
+    let text_part = scrolled(0.0, text_shown, text_height);
+    let button_part = scrolled(text_shown, most - text_shown, buttons_height);
+    for child in children {
+        let mut frame = view_state(child).frame;
+        let is_button_part = frame.origin.y >= text_height;
+        if is_button_part {
+            frame.origin.y -= text_height;
+            set_frame(child, frame);
+        }
+        let part = if is_button_part { button_part } else { text_part };
+        runtime::send(part, "addSubview:", &[child]);
+    }
+    [text_shown, most]
 }
 
 fn wire_alert_field(this: Id, field: Id) {
@@ -400,6 +444,7 @@ fn ios6_alert_draw(this: Id, sheet: bool, window: Id, area: Size) {
         y += IOS6_FIELD_HEIGHT;
     }
     y += if y > 16.0 { 14.0 } else { 0.0 };
+    let text_end = y;
 
     let buttons = with_buttons(this, |buttons| buttons.clone());
     let side_by_side = !sheet && buttons.titles.len() == 2;
@@ -464,6 +509,8 @@ fn ios6_alert_draw(this: Id, sheet: bool, window: Id, area: Size) {
         let rows = if side_by_side { 1 } else { made.len() } as f64;
         y + rows * IOS6_BUTTON_HEIGHT + (rows - 1.0).max(0.0) * IOS6_BUTTON_GAP + 15.0
     };
+    // Older boxes show as many buttons as they can: they take up to half of the screen.
+    let [_, height] = keep_on_screen(panel, width, [text_end, height], area.height, area.height / 2.0);
     let look = if sheet { IOS6_SHEET_BOX } else { IOS6_ALERT_BOX };
     runtime::send(panel, "setImage:", &[glossy_image(width, height, &look)]);
     let top = if sheet {
