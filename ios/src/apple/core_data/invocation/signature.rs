@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use super::encoding::{parse_signature_in, Layout, Signature};
 use super::{INSTANCE_SIZE, STATE_OFFSET};
+use crate::apple::shared::described;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, lock, Class, ClassObject, Id, Sel};
 
@@ -82,9 +83,12 @@ pub fn method_types(class: Class, selector: Sel) -> Option<String> {
             return ours
                 .exact
                 .get(&(class_name.as_str(), meta, name.as_str()))
-                .copied()
-                .or_else(|| ours.by_selector.get(&(meta, name.as_str())).copied().flatten())
-                .map(String::from);
+                .map(|types| types.to_string())
+                .or_else(|| described::wide_encoding(current, selector))
+                .or_else(|| {
+                    let types = ours.by_selector.get(&(meta, name.as_str())).copied().flatten()?;
+                    Some(types.to_string())
+                });
         }
         if superclass == 0 {
             return None;

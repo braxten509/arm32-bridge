@@ -253,6 +253,7 @@ fn make_bar_button(item: Id, bar: Id) -> (Id, f64) {
     let tint = button_tint(item, bar);
     let color = if wished_color != 0 { wished_color } else { tint };
     let (button, measured) = bar_button(picture, &title, font, color, tint);
+    property_set(button, "barItem", item as u64);
     let explicit_width = get_float(item, "width", 0.0);
     let width = if explicit_width > 0.0 { explicit_width } else { measured };
     runtime::send(button, "setEnabled:", &[usize::from(get_flag(item, "enabled", true))]);

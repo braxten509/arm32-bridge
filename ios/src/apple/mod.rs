@@ -126,6 +126,7 @@ pub fn register(registry: &mut Registry) {
     services::refused_functions::register(registry);
     services::user_activity::register(registry);
     services::item_providers::register(registry);
+    services::accessibility::register(registry);
     services::everyday::register();
     services::haptics::register(registry);
     services::game_controller::register(registry);

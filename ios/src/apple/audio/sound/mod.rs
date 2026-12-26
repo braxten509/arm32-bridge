@@ -2,7 +2,7 @@
 //!
 //! Used by `fw::register`, `loader::android` (`set_away`), `audio_queue`, `openal`, and
 //! `guest32::fw::audio`. Uses `graph`, `unit_controls`, `graph_render`, `music_decode`,
-//! `music_player`, `system_sounds`, `aaudio` on Android, `audio_queue::mix`, and `openal::mix`.
+//! `music_player`, `system_sounds`, `tone`, `aaudio` on Android, `audio_queue::mix`, and `openal::mix`.
 //!
 //! Main parts, in order: submodules and crate-internal re-exports, output stream statics, public
 //! mixer/device/registration functions, `four_cc()` and `wav_header()`, and the host device loop.
@@ -15,6 +15,7 @@ mod graph_render;
 pub(super) mod music_decode;
 mod music_player;
 mod system_sounds;
+pub(crate) mod tone;
 mod unit_controls;
 
 #[cfg(test)]
@@ -58,6 +59,7 @@ pub fn mix(out: &mut [f32], rate: u32) {
     graph_render::mix_graph(out, frames, rate as f64);
     music_player::mix_music(out, frames, rate as f64);
     system_sounds::mix_system_sounds(out, frames, rate as f64);
+    tone::mix_tone(out, rate as f64);
     super::audio_queue::mix(out, frames, rate as f64);
     super::openal::mix(out, frames, rate as f64);
     super::engine::mix(out, frames, rate as f64);

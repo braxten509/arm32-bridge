@@ -13,6 +13,9 @@
 //! lookup, getters and setters, answers, and makers.
 
 mod screens;
+mod types;
+
+pub use types::{encoding, wide_encoding};
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -222,42 +225,6 @@ fn accessors(name: &str, kind: Kind) -> Vec<(String, usize)> {
         names.push((format!("is{}", capitalized(name)), getter));
     }
     names
-}
-
-/// How a 32-bit game passes and gets the values of a described method (its type encoding), and whether a
-/// number in it is a C `float`; None for methods no table here has.
-pub fn encoding(class: Class, selector: Sel) -> Option<(String, bool)> {
-    let known = PROPERTIES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((_, kind)) = known.as_ref().and_then(|known| nearest(known, class, selector)) {
-        let letter = match kind {
-            Kind::Strong | Kind::Copied | Kind::Weak | Kind::Text(_) => "@",
-            Kind::Flag(_) => "c",
-            Kind::Whole(_) => "i",
-            Kind::Real(_) | Kind::Single(_) => "f",
-            Kind::Pair(_) => "{CGPoint=ff}",
-        };
-        let sets = lock().sel_name(selector).ends_with(':');
-        let text = if sets {
-            format!("v@:{letter}")
-        } else {
-            format!("{letter}@:")
-        };
-        return Some((text, matches!(kind, Kind::Single(_))));
-    }
-    drop(known);
-    let known = ANSWERS.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let answer = known.as_ref().and_then(|known| nearest(known, class, selector))?;
-    if lock().sel_name(selector).contains(':') {
-        return None;
-    }
-    let letter = match answer {
-        Answer::Nothing | Answer::Whole(_) => "i",
-        Answer::Real(_) | Answer::Single(_) => "f",
-        Answer::NoPlace => "{CGRect={CGPoint=ff}{CGSize=ff}}",
-        Answer::Set(..) | Answer::Close(..) | Answer::Leave(..) => "v",
-        _ => "@",
-    };
-    Some((format!("{letter}@:"), matches!(answer, Answer::Single(_))))
 }
 
 /// What the class itself or the nearest one it builds on has under `selector`.

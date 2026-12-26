@@ -54,7 +54,7 @@ pub(super) fn convert(converter: Id, name: &str, value: f64) -> f64 {
 }
 
 /// `-encodeDouble:forKey:` on a coder.
-pub(in crate::apple::core_data) fn encode_double(coder: Id, value: f64, key: &str) {
+pub(crate) fn encode_double(coder: Id, value: f64, key: &str) {
     let selector = runtime::sel("encodeDouble:forKey:");
     if let Some(implementation) = runtime::imp_for(coder, selector) {
         let method: extern "C" fn(Id, Sel, f64, Id) = unsafe { std::mem::transmute(implementation) };
@@ -63,7 +63,7 @@ pub(in crate::apple::core_data) fn encode_double(coder: Id, value: f64, key: &st
 }
 
 /// `-decodeDoubleForKey:` on a coder.
-pub(in crate::apple::core_data) fn decode_double(coder: Id, key: &str) -> f64 {
+pub(crate) fn decode_double(coder: Id, key: &str) -> f64 {
     let selector = runtime::sel("decodeDoubleForKey:");
     match runtime::imp_for(coder, selector) {
         Some(implementation) => {

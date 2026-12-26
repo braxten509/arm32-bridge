@@ -12,6 +12,8 @@ mod menus;
 mod pictures;
 mod saved_pictures;
 mod screen_settings;
+mod symbol_effects;
+mod symbol_motion;
 mod symbols;
 mod system_colors;
 mod text_editing;
@@ -36,6 +38,8 @@ pub fn register() {
     button_looks::register();
     menus::register();
     pictures::register();
+    symbol_effects::register();
+    symbol_motion::register();
     screen_settings::register();
     control_settings::register();
 }
