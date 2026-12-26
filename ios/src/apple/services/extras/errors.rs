@@ -12,7 +12,7 @@
 use std::sync::OnceLock;
 
 use super::error_providers;
-use super::error_texts::{words_for, words_for_file, FileDetails, Words};
+use super::error_texts::{words_for, words_for_file, words_for_value, FileDetails, Words};
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -132,8 +132,24 @@ fn info_text(error: Id, key: &str) -> Id {
 /// Apple's words for an error that carries none of its own.
 fn words_of(error: Id) -> Words {
     let (domain, code) = (domain_of(error), code_of(error));
-    let path = info_text(error, "NSFilePath");
-    if domain == "NSCocoaErrorDomain" && path != 0 {
+    if domain != "NSCocoaErrorDomain" {
+        return words_for(&domain, code);
+    }
+    let value = info_text(error, "NSInvalidValue");
+    if value != 0 {
+        if let Some(words) = words_for_value(code, &string::describe(value)) {
+            return words;
+        }
+    }
+    let address = match info_text(error, "NSURL") {
+        address if address != 0 && runtime::is_kind_of(address, runtime::class_named("NSURL")) => address,
+        _ => 0,
+    };
+    let path = match info_text(error, "NSFilePath") {
+        0 if address != 0 => runtime::send(address, "path", &[]),
+        path => path,
+    };
+    if path != 0 {
         let text = |object: Id| (object != 0).then(|| string::get(object));
         let encoding = info_text(error, "NSStringEncoding");
         let details = FileDetails {
@@ -150,6 +166,10 @@ fn words_of(error: Id) -> Words {
                     "localizedNameOfStringEncoding:",
                     &[collections::number_as_i64(number) as usize],
                 ),
+            }),
+            scheme: text(match address {
+                0 => 0,
+                address => runtime::send(address, "scheme", &[]),
             }),
         };
         if let Some(words) = words_for_file(code, &details) {
@@ -225,7 +245,10 @@ extern "C" fn error_failure_reason(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn error_recovery_suggestion(this: Id, _: Sel) -> Id {
-    info_text(this, "NSLocalizedRecoverySuggestion")
+    match info_text(this, "NSLocalizedRecoverySuggestion") {
+        0 => words_of(this).advice.map_or(0, |advice| string::make(&advice)),
+        own => own,
+    }
 }
 
 extern "C" fn error_recovery_options(this: Id, _: Sel) -> Id {

@@ -80,6 +80,9 @@ fn predicate_formats_parse_and_evaluate() {
     check("missing == nil", &[], true);
     check("TRUEPREDICATE", &[], true);
     check("SELF.level < 10.5", &[], true);
+    check("tags[LAST] == 'earth' AND tags[SIZE] == 2", &[], true);
+    check("SELF['pet']['kind'] == 'Dragon'", &[], true);
+    check("level + 1 << 2 == 32 AND level & 3 == 3", &[], true);
     assert_eq!(from_format("level ==", [].as_ptr()), 0, "a broken format gives nil");
 
     // Verify comparison and compound sub-expressions read back through Objective-C getters.

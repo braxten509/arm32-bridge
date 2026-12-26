@@ -10,7 +10,7 @@
 //! `NSURLCache` handlers, and `NSURLProtocol` handlers.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use super::url_cache_entries::{self, cached_data, cached_response, request_cache_key};
 use crate::apple::core_data::{data, string};
@@ -110,9 +110,31 @@ pub(super) fn register() {
 /// Attempts to handle `request` through the most recently registered `NSURLProtocol` subclass.
 ///
 /// Tracks the active protocol atomically under `owner` so cancellation, completion, and redirects
-/// never double-release or cancel a superseded redirect instance.
+/// never double-release or cancel a superseded redirect instance. A file on this phone, or an address
+/// that holds its own content, is answered right here when no such class wants it.
 pub(super) fn try_start_protocol(owner: Id, request: Id, on_done: ProtocolCallback) -> bool {
-    start_protocol_with_depth(owner, 0, request, 0, on_done)
+    let shared = Arc::new(Mutex::new(Some(on_done)));
+    let of_game = shared.clone();
+    let tell = move |shared: &Mutex<Option<ProtocolCallback>>, response, body, error| {
+        let waiting = shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        if let Some(done) = waiting {
+            done(response, body, error);
+        }
+    };
+    if start_protocol_with_depth(
+        owner,
+        0,
+        request,
+        0,
+        Box::new(move |response, body, error| tell(&of_game, response, body, error)),
+    ) {
+        return true;
+    }
+    let Some((response, body, error)) = super::local_address::answer(request) else {
+        return false;
+    };
+    tell(&shared, response, body, error);
+    true
 }
 
 fn clear_starting(owner: Id, replacing: Id) -> bool {

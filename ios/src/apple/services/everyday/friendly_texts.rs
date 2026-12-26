@@ -1,17 +1,17 @@
-//! Texts for people from plain values: file sizes, "5 minutes ago", lists, spans of dates, and names.
+//! Texts for people from plain values: file sizes, "5 minutes ago", lists, and spans of dates.
 //!
-//! Used by `super::register`: `NSByteCountFormatter`, `NSRelativeDateTimeFormatter`, `NSListFormatter`,
-//! `NSDateIntervalFormatter`, `NSPersonNameComponents` and its formatter. Uses
+//! Used by `super::register`: `NSByteCountFormatter`, `NSRelativeDateTimeFormatter`, `NSListFormatter`
+//! and `NSDateIntervalFormatter`. Uses
 //! `crate::apple::shared::described` for their settings, and `crate::apple::services::extras` for dates.
 //!
 //! All texts are in American English.
 //!
-//! Main parts, in order: the tables and `register`, file sizes, times from now, lists, date spans, names.
+//! Main parts, in order: the tables and `register`, file sizes, times from now, lists, date spans.
 
 use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
-use crate::apple::shared::described::Kind::{self, Copied, Flag, Strong};
+use crate::apple::shared::described::Kind::{self, Copied, Flag};
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -95,25 +95,6 @@ const CLASSES: &[Described] = &[
         ],
         ..BARE
     },
-    Described {
-        name: "NSPersonNameComponents",
-        parent: "NSObject",
-        properties: &[
-            ("namePrefix", Copied),
-            ("givenName", Copied),
-            ("middleName", Copied),
-            ("familyName", Copied),
-            ("nameSuffix", Copied),
-            ("nickname", Copied),
-            ("phoneticRepresentation", Strong),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "NSPersonNameComponentsFormatter",
-        properties: &[("style", Kind::Whole(0)), ("phonetic", Flag(false))],
-        ..BARE
-    },
 ];
 
 pub(super) fn register() {
@@ -147,21 +128,6 @@ pub(super) fn register() {
     methods(
         runtime::class_named("NSDateIntervalFormatter"),
         &[("stringFromDate:toDate:", from_to as usize)],
-    );
-    let names = runtime::class_named("NSPersonNameComponentsFormatter");
-    class_methods(
-        names,
-        &[(
-            "localizedStringFromPersonNameComponents:style:options:",
-            name_in_style as usize,
-        )],
-    );
-    methods(
-        names,
-        &[
-            ("stringFromPersonNameComponents:", full_name as usize),
-            ("stringForObjectValue:", full_name as usize),
-        ],
     );
 }
 
@@ -365,50 +331,4 @@ extern "C" fn from_to(this: Id, _: Sel, from: Id, to: Id) -> Id {
     } else {
         text(&format!("{first} \u{2013} {second}"))
     }
-}
-
-// ----- Names -----
-
-/// `NSPersonNameComponentsFormatterStyleShort`, `…Long` and `…Abbreviated`.
-const SHORT_NAME: usize = 1;
-const LONG_NAME: usize = 3;
-const INITIALS: usize = 4;
-
-fn name_text(name: Id, style: usize) -> String {
-    let part = |key: &str| match runtime::send(name, key, &[]) {
-        0 => String::new(),
-        value => string::get(value),
-    };
-    let keys: &[&str] = match style {
-        SHORT_NAME => {
-            let nickname = part("nickname");
-            if !nickname.is_empty() {
-                return nickname;
-            }
-            &["givenName"]
-        }
-        LONG_NAME => &["namePrefix", "givenName", "middleName", "familyName", "nameSuffix"],
-        _ => &["givenName", "familyName"],
-    };
-    let parts: Vec<String> = keys
-        .iter()
-        .map(|key| part(key))
-        .filter(|part| !part.is_empty())
-        .collect();
-    if style == INITIALS {
-        parts.iter().filter_map(|part| part.chars().next()).collect()
-    } else {
-        parts.join(" ")
-    }
-}
-
-extern "C" fn name_in_style(_: Class, _: Sel, name: Id, style: usize, _options: usize) -> Id {
-    text(&name_text(name, style))
-}
-
-extern "C" fn full_name(this: Id, _: Sel, name: Id) -> Id {
-    if name == 0 {
-        return 0;
-    }
-    text(&name_text(name, whole(this, "style")))
 }

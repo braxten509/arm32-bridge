@@ -384,7 +384,7 @@ extern "C" fn cxa_atexit(callback: usize, argument: usize, dso: usize) -> i32 {
     unsafe { __cxa_atexit(callback, argument, dso) }
 }
 
-extern "C" fn arc4random() -> u32 {
+pub extern "C" fn arc4random() -> u32 {
     let mut value = 0u32;
     unsafe { libc::getrandom(&mut value as *mut u32 as *mut _, 4, 0) };
     value

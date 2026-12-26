@@ -8,6 +8,7 @@
 //! characters a link may not hold), `resolved` (a link relative to another), and `file_text`.
 
 use super::url_grammar::{encode, valid, Part};
+use super::url_host_names::encoded_host;
 
 /// A link's pieces as written: scheme, authority, path, query, fragment (RFC 3986 appendix B).
 #[derive(Clone, Copy)]
@@ -215,7 +216,7 @@ fn cleaned_authority(authority: &str) -> Option<String> {
     if place.chars().any(wrong) || port.is_some_and(|(_, port)| !is_port(port)) {
         return None;
     }
-    let place = cleaned_piece(place, Part::Host, ":[]");
+    let place = cleaned_piece(&encoded_host(place)?, Part::Host, ":[]");
     Some(match account {
         Some(account) => format!("{account}@{place}"),
         None => place,

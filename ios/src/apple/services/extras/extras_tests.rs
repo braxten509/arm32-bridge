@@ -67,6 +67,10 @@ fn relative_links_resolve_against_their_base() {
             "{reference:?}"
         );
     }
+    // A server name with foreign letters travels in its ASCII form (RFC 3492).
+    let foreign = runtime::send(class, "URLWithString:", &[string::make("https://m\u{fc}nchen.de/")]);
+    let host = string::get(runtime::send(foreign, "host", &[]));
+    assert_eq!(host, "xn--mnchen-3ya.de");
     let host_only = runtime::send(class, "URLWithString:", &[string::make("https://app.example.com")]);
     let link = runtime::send(
         runtime::alloc_instance(class),

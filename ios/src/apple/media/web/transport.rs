@@ -190,6 +190,14 @@ pub(crate) fn fetch_request_object(request_object: Id) -> Option<(Id, Response)>
 
 /// Fetches a GET URL string through the shared offline engine and returns its materialized body.
 pub(crate) fn fetch_url_bytes(url_text: &str) -> Option<Vec<u8>> {
+    if url_text
+        .get(..5)
+        .is_some_and(|start| start.eq_ignore_ascii_case("data:"))
+    {
+        return super::local_address::read_data(url_text)
+            .ok()
+            .map(|content| content.bytes);
+    }
     if global_mode() == OfflineMode::Off {
         return None;
     }

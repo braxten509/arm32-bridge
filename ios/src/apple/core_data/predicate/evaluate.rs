@@ -14,7 +14,7 @@ use super::functions::worked_out;
 use super::{
     expression_of, predicate_of, Expression, Predicate, ALL, AND, ANY, BEGINS_WITH, BETWEEN, CASE_INSENSITIVE,
     CONTAINS, DIACRITIC_INSENSITIVE, DIRECT, ENDS_WITH, EQUAL, GREATER, GREATER_OR_EQUAL, IN, LESS, LESS_OR_EQUAL,
-    LIKE, MATCHES, NOT_EQUAL, OR,
+    LIKE, LOCALE_SENSITIVE, MATCHES, NOT_EQUAL, OR,
 };
 use crate::apple::core_data::{collections, exception, regex, string};
 use crate::apple::services::extras;
@@ -37,6 +37,13 @@ pub fn compare_values(left: Id, right: Id, options: usize) -> Option<Ordering> {
         return x.partial_cmp(&y);
     }
     if string::is_string(left) && string::is_string(right) {
+        if options & LOCALE_SENSITIVE != 0 {
+            let compare = match options & CASE_INSENSITIVE {
+                0 => "localizedCompare:",
+                _ => "localizedCaseInsensitiveCompare:",
+            };
+            return Some((runtime::send(left, compare, &[right]) as isize).cmp(&0));
+        }
         let order = string::compare::compare(&string::units(left), &string::units(right), string_options(options));
         return Some(order.cmp(&0));
     }
@@ -121,6 +128,11 @@ pub(super) fn arithmetic(symbol: &str, left: Id, right: Id) -> Id {
             "-" => first.checked_sub(second),
             "*" => first.checked_mul(second),
             "/" => first.checked_div(second),
+            "&" => Some(first & second),
+            "|" => Some(first | second),
+            "^" => Some(first ^ second),
+            "<<" => Some(first.wrapping_shl(second as u32)),
+            ">>" => Some(first.wrapping_shr(second as u32)),
             _ => None,
         };
         if let Some(whole) = whole {
@@ -157,6 +169,9 @@ pub(super) fn members(value: Id) -> Option<Vec<Id>> {
                 .collect(),
         );
     }
+    if runtime::is_kind_of(value, runtime::class_named("NSOrderedSet")) {
+        return Some(collections::array_items(runtime::send(value, "array", &[])));
+    }
     let set = runtime::class_named("NSSet");
     if set != 0 && runtime::send(value, "isKindOfClass:", &[set]) & 0xFF != 0 {
         return Some(collections::array_items(runtime::send(value, "allObjects", &[])));
@@ -165,7 +180,7 @@ pub(super) fn members(value: Id) -> Option<Vec<Id>> {
 }
 
 /// Folds case and accents as `[c]` and `[d]` ask.
-fn fold(text: &str, options: usize) -> String {
+pub(super) fn fold(text: &str, options: usize) -> String {
     let units: Vec<u16> = text.encode_utf16().collect();
     String::from_utf16_lossy(&string::casing::folded(&units, string_options(options)))
 }

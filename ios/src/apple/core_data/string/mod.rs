@@ -20,7 +20,7 @@ mod encoding;
 mod encoding_extras;
 mod formatting;
 mod operations;
-mod operations_extras;
+pub(crate) mod operations_extras;
 mod other_storage;
 mod parsing;
 mod paths;

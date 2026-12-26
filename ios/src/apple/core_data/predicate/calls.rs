@@ -1,15 +1,14 @@
 //! Function calls, subqueries, and keys of a variable in predicate format strings.
 //!
-//! Used by `super::format`'s parser. Uses `super::functions` for the names Apple knows and
-//! `crate::apple::core_data::{collections, string}`.
+//! Used by `super::format`'s parser. Uses `super::functions` for the names Apple knows
+//! and `super::lookups` for the calls with a grammar of their own.
 //!
 //! Main parts, in order: `Parser::key_of` for `$thing.name`, `Parser::call` for `sum(…)` and
 //! `SUBQUERY(…)`, and `Parser::arguments`.
 
 use super::format::Parser;
-use super::functions::{for_list, known_function, KEY_PATH_FUNCTION};
+use super::functions::{for_list, known_function, sign_of, KEY_PATH_FUNCTION};
 use super::{make_expression, Expression};
-use crate::apple::core_data::string;
 use crate::apple_objects::runtime::Id;
 
 impl Parser<'_> {
@@ -30,7 +29,7 @@ impl Parser<'_> {
         self.index = start + path.chars().count();
         make_expression(Expression::Function {
             name: KEY_PATH_FUNCTION,
-            arguments: vec![left, make_expression(Expression::Constant(string::make(&path)))],
+            arguments: vec![left, make_expression(Expression::KeyPathPart(path))],
         })
     }
 
@@ -39,10 +38,19 @@ impl Parser<'_> {
         if name.eq_ignore_ascii_case("SUBQUERY") {
             return self.subquery();
         }
+        match name.to_ascii_uppercase().as_str() {
+            "CAST" => return self.conversion(),
+            "TERNARY" => return self.choice(),
+            "FUNCTION" => return self.method_call(),
+            _ => {}
+        }
         let start = self.index;
         self.index += 1;
         let arguments = self.arguments()?;
-        let Some(known) = known_function(&name.to_ascii_lowercase()) else {
+        if let (Some(symbol), &[left, right]) = (sign_of(name), &arguments[..]) {
+            return Ok(make_expression(Expression::Arithmetic { symbol, left, right }));
+        }
+        let Some(known) = known_function(name) else {
             self.index = start;
             return self.fail("function name expected");
         };
@@ -59,7 +67,7 @@ impl Parser<'_> {
     }
 
     /// What stands between the brackets of a call, up to and with the closing one.
-    fn arguments(&mut self) -> Result<Vec<Id>, String> {
+    pub(super) fn arguments(&mut self) -> Result<Vec<Id>, String> {
         let mut list = Vec::new();
         if self.symbol(")") {
             return Ok(list);
@@ -96,6 +104,6 @@ impl Parser<'_> {
             variable,
             predicate,
         });
-        Ok(self.key_of(made))
+        Ok(made)
     }
 }

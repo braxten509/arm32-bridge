@@ -122,6 +122,10 @@ fn resource_value_for(this: Id, key_name: &str) -> Option<Id> {
         "NSURLIsRegularFileKey" => Some(collections::number_bool(metadata.is_file())),
         "NSURLIsSymbolicLinkKey" => Some(collections::number_bool(metadata.file_type().is_symlink())),
         "NSURLFileSizeKey" => Some(collections::number_int(metadata.len() as i64)),
+        "NSURLDirectoryEntryCountKey" => {
+            let inside = std::fs::read_dir(path).ok()?.count();
+            Some(collections::number_int(inside as i64))
+        }
         "NSURLContentModificationDateKey" => metadata.modified().ok().map(to_date),
         "NSURLCreationDateKey" => metadata.created().or_else(|_| metadata.modified()).ok().map(to_date),
         "NSURLNameKey" | "NSURLLocalizedNameKey" => path.file_name().map(|name| string::make(&name.to_string_lossy())),

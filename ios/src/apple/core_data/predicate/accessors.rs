@@ -9,13 +9,14 @@
 
 use super::evaluate::value_of;
 use super::format::{expression_with_arguments, expression_with_array};
-use super::functions::KEY_PATH_FUNCTION;
+use super::functions::{CONVERSION_FUNCTION, ITEM_FUNCTION, KEY_PATH_FUNCTION};
 use super::{
     expression_of, fill_predicate, make_expression, make_predicate, predicate_of, return_self, Expression, Predicate,
-    SetMix, AGGREGATE_TYPE, ALL, AND, ANY, BEGINS_WITH, BETWEEN, BLOCK_TYPE, CASE_INSENSITIVE, CONSTANT_TYPE, CONTAINS,
-    DIACRITIC_INSENSITIVE, DIFFERENCE_TYPE, ENDS_WITH, EQUAL, EVALUATED_OBJECT_TYPE, FUNCTION_TYPE, GREATER,
-    GREATER_OR_EQUAL, IN, INTERSECTION_TYPE, KEY_PATH_TYPE, LESS, LESS_OR_EQUAL, LIKE, MATCHES, NOT, NOT_EQUAL, OR,
-    SUBQUERY_TYPE, UNION_TYPE, VARIABLE_TYPE,
+    SetMix, AGGREGATE_TYPE, ALL, AND, ANY, ANY_KEY_TYPE, BEGINS_WITH, BETWEEN, BLOCK_TYPE, CASE_INSENSITIVE,
+    CHOICE_TYPE, CONSTANT_TYPE, CONTAINS, DIACRITIC_INSENSITIVE, DIFFERENCE_TYPE, ENDS_WITH, EQUAL,
+    EVALUATED_OBJECT_TYPE, FUNCTION_TYPE, GREATER, GREATER_OR_EQUAL, IN, INTERSECTION_TYPE, KEY_PATH_PART_TYPE,
+    KEY_PATH_TYPE, LESS, LESS_OR_EQUAL, LIKE, LOCALE_SENSITIVE, MATCHES, NORMALIZED, NOT, NOT_EQUAL, OR, PLACE_TYPE,
+    SETTING_TYPE, SUBQUERY_TYPE, UNION_TYPE, VARIABLE_TYPE,
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, methods};
@@ -144,12 +145,17 @@ pub(super) fn predicate_text(predicate_id: Id) -> String {
                 BETWEEN => "BETWEEN",
                 _ => "?",
             };
-            let flags = match *options & 3 {
-                0 => "",
-                CASE_INSENSITIVE => "[c]",
-                DIACRITIC_INSENSITIVE => "[d]",
-                _ => "[cd]",
-            };
+            let flags: String = [
+                (CASE_INSENSITIVE, 'c'),
+                (DIACRITIC_INSENSITIVE, 'd'),
+                (NORMALIZED, 'n'),
+                (LOCALE_SENSITIVE, 'l'),
+            ]
+            .iter()
+            .filter(|(flag, _)| *options & flag != 0)
+            .map(|(_, letter)| *letter)
+            .collect();
+            let flags = if flags.is_empty() { flags } else { format!("[{flags}]") };
             let prefix = match *modifier {
                 ANY => "ANY ",
                 ALL => "ALL ",
@@ -180,18 +186,47 @@ fn expression_text(expression_id: Id) -> String {
         Some(Expression::Constant(value)) => string::describe(*value),
         Some(Expression::Evaluated) => "SELF".into(),
         Some(Expression::Variable(name)) => format!("${name}"),
-        Some(Expression::KeyPath(path)) => path.clone(),
+        Some(Expression::KeyPath(path) | Expression::KeyPathPart(path)) => path.clone(),
+        Some(Expression::Place(place)) => (*place).into(),
+        Some(Expression::AnyKey) => "ANYKEY".into(),
+        Some(Expression::Setting { name, value }) => format!("${name} := {}", expression_text(*value)),
+        Some(Expression::Choice {
+            predicate,
+            when_true,
+            when_false,
+        }) => format!(
+            "TERNARY({}, {}, {})",
+            predicate_text(*predicate),
+            expression_text(*when_true),
+            expression_text(*when_false)
+        ),
+        Some(Expression::Call {
+            target,
+            method,
+            arguments,
+        }) => {
+            let target = expression_text(*target);
+            match arguments.is_empty() {
+                true => format!("FUNCTION({target}, {method:?})"),
+                false => format!("FUNCTION({target}, {method:?} , {})", texts(arguments)),
+            }
+        }
         Some(Expression::Arithmetic { symbol, left, right }) => {
             format!("{} {symbol} {}", side_text(*left), side_text(*right))
         }
         Some(Expression::Aggregate(list)) => format!("{{{}}}", texts(list)),
         Some(Expression::Function { name, arguments }) if arguments.is_empty() => format!("{name}()"),
-        Some(Expression::Function { name, arguments }) if *name == KEY_PATH_FUNCTION => {
-            let path = expression_of(arguments[1]).and_then(|path| match path {
-                Expression::Constant(path) => Some(string::get(*path)),
-                _ => None,
-            });
-            format!("{}.{}", expression_text(arguments[0]), path.unwrap_or_default())
+        Some(Expression::Function { name, arguments }) if arguments.len() == 2 => {
+            let (first, second) = (expression_text(arguments[0]), expression_text(arguments[1]));
+            match *name {
+                KEY_PATH_FUNCTION => format!("{first}.{second}"),
+                ITEM_FUNCTION => format!("{first}[{second}]"),
+                CONVERSION_FUNCTION => format!("CAST({first}, {second})"),
+                _ => format!("{name}({first}, {second})"),
+            }
+        }
+        Some(Expression::Function { name, arguments }) if *name == "onesComplement:" => {
+            format!("~{}", side_text(arguments[0]))
         }
         Some(Expression::Function { name, arguments }) => format!("{name}({})", texts(arguments)),
         Some(Expression::Block { block, arguments }) => format!("BLOCK({block:#x}, {})", texts(arguments)),
@@ -355,8 +390,13 @@ extern "C" fn expression_type(this: Id, _selector: Sel) -> usize {
         Some(Expression::Evaluated) => EVALUATED_OBJECT_TYPE,
         Some(Expression::Variable(_)) => VARIABLE_TYPE,
         Some(Expression::KeyPath(_)) => KEY_PATH_TYPE,
+        Some(Expression::KeyPathPart(_)) => KEY_PATH_PART_TYPE,
+        Some(Expression::Place(_)) => PLACE_TYPE,
+        Some(Expression::Setting { .. }) => SETTING_TYPE,
+        Some(Expression::AnyKey) => ANY_KEY_TYPE,
+        Some(Expression::Choice { .. }) => CHOICE_TYPE,
         Some(Expression::Aggregate(_)) => AGGREGATE_TYPE,
-        Some(Expression::Arithmetic { .. } | Expression::Function { .. }) => FUNCTION_TYPE,
+        Some(Expression::Arithmetic { .. } | Expression::Function { .. } | Expression::Call { .. }) => FUNCTION_TYPE,
         Some(Expression::Block { .. }) => BLOCK_TYPE,
         Some(Expression::Subquery { .. }) => SUBQUERY_TYPE,
         Some(Expression::Sets { mix, .. }) => match mix {

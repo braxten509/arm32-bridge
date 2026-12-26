@@ -13,6 +13,7 @@
 use std::sync::OnceLock;
 
 use super::url_grammar::{decode, encode, split, valid, Link, Part};
+use super::url_host_names::encoded_host as sendable_host;
 use super::url_text::cleaned;
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string::{self, Range};
@@ -60,6 +61,10 @@ fn register_components() {
         &[
             ("componentsWithString:", components_with_string as usize),
             (
+                "componentsWithString:encodingInvalidCharacters:",
+                components_with_encoding as usize,
+            ),
+            (
                 "componentsWithURL:resolvingAgainstBaseURL:",
                 components_with_url as usize,
             ),
@@ -70,6 +75,7 @@ fn register_components() {
         &[
             ("init", components_init as usize),
             ("initWithString:", init_with_string as usize),
+            ("initWithString:encodingInvalidCharacters:", init_with_encoding as usize),
             ("initWithURL:resolvingAgainstBaseURL:", init_with_url as usize),
             ("URL", url as usize),
             ("URLRelativeToURL:", url_relative as usize),
@@ -168,11 +174,18 @@ extern "C" fn components_init(this: Id, _: Sel) -> Id {
     this
 }
 
-extern "C" fn init_with_string(this: Id, _: Sel, text: Id) -> Id {
+extern "C" fn init_with_string(this: Id, selector: Sel, text: Id) -> Id {
+    init_with_encoding(this, selector, text, 1)
+}
+
+/// `encodes` 0 refuses a text with characters a link may not hold instead of encoding them.
+extern "C" fn init_with_encoding(this: Id, _: Sel, text: Id, encodes: u8) -> Id {
     if text == 0 {
         return 0;
     }
-    match cleaned(&string::get(text)).as_deref().and_then(split) {
+    let text = string::get(text);
+    let cleaned = cleaned(&text).filter(|cleaned| encodes != 0 || *cleaned == text);
+    match cleaned.as_deref().and_then(split) {
         Some(link) => {
             fill(this, &link);
             this
@@ -191,6 +204,10 @@ extern "C" fn init_with_url(this: Id, selector: Sel, url: Id, _resolving: u8) ->
 
 extern "C" fn components_with_string(class: Class, selector: Sel, text: Id) -> Id {
     init_with_string(runtime::alloc_instance(class), selector, text)
+}
+
+extern "C" fn components_with_encoding(class: Class, selector: Sel, text: Id, encodes: u8) -> Id {
+    init_with_encoding(runtime::alloc_instance(class), selector, text, encodes)
 }
 
 extern "C" fn components_with_url(class: Class, selector: Sel, url: Id, resolving: u8) -> Id {
@@ -267,7 +284,13 @@ fn decoded(this: Id, key: &'static str) -> Id {
 }
 
 fn set_decoded(this: Id, key: &'static str, part: Part, value: Id) {
-    let encoded = (value != 0).then(|| encode(part, &string::get(value)));
+    let encoded = (value != 0).then(|| {
+        let text = string::get(value);
+        match part {
+            Part::Host => encode(part, &sendable_host(&text).unwrap_or(text)),
+            _ => encode(part, &text),
+        }
+    });
     keep(this, key, encoded.as_deref());
 }
 

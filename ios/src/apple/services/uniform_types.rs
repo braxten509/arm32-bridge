@@ -160,6 +160,14 @@ pub(super) extern "C" fn tag_for_identifier(identifier: Id, class: Id) -> Id {
     }
 }
 
+/// How a server names files with this ending, or nothing when the ending isn't known.
+pub(crate) fn mime_type_of_ending(ending: &str) -> Option<&'static str> {
+    let kind = TYPES
+        .iter()
+        .find(|kind| kind.extensions.iter().any(|known| known.eq_ignore_ascii_case(ending)))?;
+    kind.mime_types.first().copied()
+}
+
 pub(super) fn tags_of(kind: &Declared, class: &str) -> &'static [&'static str] {
     match class {
         EXTENSION_CLASS => kind.extensions,

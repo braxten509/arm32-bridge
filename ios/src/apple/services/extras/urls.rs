@@ -49,6 +49,10 @@ pub(super) fn register() {
         &[
             ("initWithString:", url_init_with_string as usize),
             ("initWithString:relativeToURL:", url_init_with_string_relative as usize),
+            (
+                "initWithString:encodingInvalidCharacters:",
+                url_with_string_encoding as usize,
+            ),
             ("encodeWithCoder:", url_encode as usize),
             ("initWithCoder:", url_decode as usize),
             ("initWithScheme:host:path:", url_init_scheme_host_path as usize),

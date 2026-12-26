@@ -9,6 +9,7 @@
 //! Main parts, in order: submodule declarations and public re-exports, `NSNull` singleton,
 //! `register`, and Objective-C class/selector name C functions.
 
+mod cocoa_error_texts;
 mod dates;
 mod error_providers;
 mod error_texts;
@@ -18,6 +19,7 @@ mod url_components;
 mod url_extras;
 mod url_file_links;
 mod url_grammar;
+mod url_host_names;
 mod url_text;
 mod urls;
 mod uuids;

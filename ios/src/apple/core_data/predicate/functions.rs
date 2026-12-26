@@ -7,16 +7,18 @@
 //! Main parts, in order: `register`, the constructors, `worked_out`, number and list functions, and
 //! the property getters.
 
-use super::evaluate::{arithmetic, compare_values, evaluate, key_path_value, members, value_of};
-use super::{expression_of, make_expression, Expression, SetMix};
+use super::evaluate::{arithmetic, compare_values, evaluate, fold, key_path_value, members, value_of};
+use super::lookups::{call_method, converted, item_of};
+use super::{expression_of, make_expression, Expression, SetMix, CASE_INSENSITIVE, DIACRITIC_INSENSITIVE};
 use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
-use crate::apple::shared::object::{class_methods, methods};
+use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::libc::arc4random;
 use crate::apple_system::mach::{block_copy, BlockHeader};
 
 /// The functions Apple names, besides those on two numbers in `TWO_NUMBERS`.
-const OTHER_FUNCTIONS: [&str; 22] = [
+const OTHER_FUNCTIONS: [&str; 30] = [
     "sum:",
     "count:",
     "min:",
@@ -39,6 +41,14 @@ const OTHER_FUNCTIONS: [&str; 22] = [
     "lowercase:",
     "onesComplement:",
     "noindex:",
+    "random",
+    "randomn:",
+    "canonical:",
+    "length:",
+    "distanceToLocation:fromLocation:",
+    KEY_PATH_FUNCTION,
+    ITEM_FUNCTION,
+    CONVERSION_FUNCTION,
 ];
 /// The functions of one list, which may also be written out as several arguments.
 const OF_LISTS: [&str; 8] = [
@@ -46,22 +56,45 @@ const OF_LISTS: [&str; 8] = [
 ];
 /// How `$thing.name` in a format string is kept: as a call that looks the keys up in the first argument.
 pub(super) const KEY_PATH_FUNCTION: &str = "valueForKeyPath:";
+/// How `list[index]` is kept.
+pub(super) const ITEM_FUNCTION: &str = "objectFrom:withIndex:";
+/// How `CAST(value, 'Class')` is kept.
+pub(super) const CONVERSION_FUNCTION: &str = "castObject:toType:";
 /// Functions that are the same as a sign between two numbers.
-const TWO_NUMBERS: [(&str, &str); 5] = [
+const TWO_NUMBERS: [(&str, &str); 10] = [
     ("add:to:", "+"),
     ("from:subtract:", "-"),
     ("multiply:by:", "*"),
     ("divide:by:", "/"),
     ("raise:toPower:", "**"),
+    ("bitwiseAnd:with:", "&"),
+    ("bitwiseOr:with:", "|"),
+    ("bitwiseXor:with:", "^"),
+    ("leftshift:by:", "<<"),
+    ("rightshift:by:", ">>"),
 ];
+
+const DISTANCE: &str = "distanceFromLocation:";
+/// The class Apple's own functions belong to.
+const HELPER_CLASS: &str = "_NSPredicateUtilities";
 
 /// Registers the constructors and getters on `NSExpression`.
 pub(super) fn register(class: Class) {
+    define_class(HELPER_CLASS, "NSObject", 8);
     class_methods(
         class,
         &[
             ("expressionForAggregate:", for_aggregate as usize),
             ("expressionForFunction:arguments:", for_function as usize),
+            (
+                "expressionForFunction:selectorName:arguments:",
+                for_method_call as usize,
+            ),
+            (
+                "expressionForConditional:trueExpression:falseExpression:",
+                for_choice as usize,
+            ),
+            ("expressionForAnyKey", for_any_key as usize),
             ("expressionForBlock:arguments:", for_block as usize),
             ("expressionForUnionSet:with:", for_union as usize),
             ("expressionForIntersectSet:with:", for_intersection as usize),
@@ -76,7 +109,11 @@ pub(super) fn register(class: Class) {
         class,
         &[
             ("function", function_name as usize),
+            ("operand", function_operand as usize),
             ("arguments", function_arguments as usize),
+            ("trueExpression", when_true as usize),
+            ("falseExpression", when_false as usize),
+            ("expressionBlock", inner_block as usize),
             ("collection", inner_collection as usize),
             ("predicate", inner_predicate as usize),
             ("leftExpression", first_side as usize),
@@ -109,6 +146,34 @@ extern "C" fn for_function(_: Class, _: Sel, name: Id, arguments: Id) -> Id {
     }
 }
 
+extern "C" fn for_method_call(_: Class, _: Sel, target: Id, method: Id, arguments: Id) -> Id {
+    make_expression(Expression::Call {
+        target,
+        method: string::get(method),
+        arguments: members(arguments).unwrap_or_default(),
+    })
+}
+
+extern "C" fn for_choice(_: Class, _: Sel, predicate: Id, when_true: Id, when_false: Id) -> Id {
+    make_expression(Expression::Choice {
+        predicate,
+        when_true,
+        when_false,
+    })
+}
+
+extern "C" fn for_any_key(_: Class, _: Sel) -> Id {
+    make_expression(Expression::AnyKey)
+}
+
+/// The sign that means the same as the function called `name`.
+pub(super) fn sign_of(name: &str) -> Option<&'static str> {
+    TWO_NUMBERS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map(|(_, sign)| *sign)
+}
+
 /// The full name of a function called `name` in a format string.
 pub(super) fn known_function(name: &str) -> Option<&'static str> {
     OTHER_FUNCTIONS
@@ -118,6 +183,7 @@ pub(super) fn known_function(name: &str) -> Option<&'static str> {
                 .split(':')
                 .next()
                 .is_some_and(|start| start.eq_ignore_ascii_case(name))
+                || **known == name
         })
         .copied()
 }
@@ -161,6 +227,43 @@ extern "C" fn for_subquery(_: Class, _: Sel, collection: Id, variable: Id, predi
 pub(super) fn worked_out(expression: &Expression, object: Id, variables: Id) -> Id {
     let value = |item: Id| value_of(item, object, variables);
     match expression {
+        Expression::Function { name, arguments } if *name == ITEM_FUNCTION => {
+            let place = match expression_of(arguments[1]) {
+                Some(Expression::Place(place)) => Some(*place),
+                _ => None,
+            };
+            item_of(value(arguments[0]), place, value(arguments[1]))
+        }
+        Expression::KeyPathPart(path) => string::make(path),
+        Expression::Place(place) => string::make(place),
+        Expression::AnyKey => {
+            let reason = "Cannot evaluate an ANYKEY predicate in memory.  This predicate is for Spotlight use only.";
+            collections::raise_named("NSInvalidArgumentException", reason.into());
+            0
+        }
+        Expression::Setting { name, value: new } => {
+            let new = value(*new);
+            if new != 0 && runtime::responds(variables, "setObject:forKey:") {
+                runtime::send(variables, "setObject:forKey:", &[new, string::make(name)]);
+            }
+            new
+        }
+        Expression::Choice {
+            predicate,
+            when_true,
+            when_false,
+        } => value(match evaluate(*predicate, object, variables) {
+            true => *when_true,
+            false => *when_false,
+        }),
+        Expression::Call {
+            target,
+            method,
+            arguments,
+        } => {
+            let values: Vec<Id> = arguments.iter().map(|&item| value(item)).collect();
+            call_method(value(*target), method, &values)
+        }
         Expression::Function { name, arguments } => {
             let values: Vec<Id> = arguments.iter().map(|&item| value(item)).collect();
             call_function(name, &values)
@@ -226,6 +329,22 @@ fn call_function(name: &str, values: &[Id]) -> Id {
                 "lowercaseString"
             };
             runtime::send(text, selector, &[])
+        }
+        (CONVERSION_FUNCTION, &[value, kind]) => converted(value, kind),
+        ("random", _) => collections::number_float(f64::from(arc4random()) / (f64::from(u32::MAX) + 1.0)),
+        ("randomn:", &[limit]) if collections::is_number(limit) => {
+            let limit = collections::number_as_i64(limit).max(1);
+            collections::number_int(i64::from(arc4random()) % limit)
+        }
+        ("length:", &[text]) if string::is_string(text) => collections::number_int(string::units(text).len() as i64),
+        ("canonical:", &[text]) if string::is_string(text) => {
+            let ignored = CASE_INSENSITIVE | DIACRITIC_INSENSITIVE;
+            string::make(&fold(&string::get(text), ignored))
+        }
+        ("distanceToLocation:fromLocation:", &[place, from]) if runtime::responds(place, DISTANCE) => {
+            let imp = runtime::imp_for(place, runtime::sel(DISTANCE)).unwrap_or(0);
+            let distance: extern "C" fn(Id, Sel, Id) -> f64 = unsafe { std::mem::transmute(imp) };
+            collections::number_float(distance(place, runtime::sel(DISTANCE), from))
         }
         ("onesComplement:", &[value]) if collections::is_number(value) => {
             collections::number_int(!collections::number_as_i64(value))
@@ -324,11 +443,53 @@ pub(super) fn name_of(expression: &Expression) -> Option<&'static str> {
 }
 
 extern "C" fn function_name(this: Id, _: Sel) -> Id {
+    if let Some(Expression::Call { method, .. }) = expression_of(this) {
+        return string::make(method);
+    }
     expression_of(this).and_then(name_of).map_or(0, string::make)
+}
+
+/// Whom the function is sent to; Apple's own functions belong to a helper class.
+extern "C" fn function_operand(this: Id, _: Sel) -> Id {
+    match expression_of(this) {
+        Some(Expression::Call { target, .. }) => *target,
+        Some(Expression::Function { name, arguments }) if *name == KEY_PATH_FUNCTION && arguments.len() == 2 => {
+            arguments[0]
+        }
+        Some(Expression::Function { .. } | Expression::Arithmetic { .. }) => {
+            make_expression(Expression::Constant(runtime::class_named(HELPER_CLASS)))
+        }
+        _ => 0,
+    }
+}
+
+extern "C" fn when_true(this: Id, _: Sel) -> Id {
+    match expression_of(this) {
+        Some(Expression::Choice { when_true, .. }) => *when_true,
+        _ => 0,
+    }
+}
+
+extern "C" fn when_false(this: Id, _: Sel) -> Id {
+    match expression_of(this) {
+        Some(Expression::Choice { when_false, .. }) => *when_false,
+        _ => 0,
+    }
+}
+
+extern "C" fn inner_block(this: Id, _: Sel) -> usize {
+    match expression_of(this) {
+        Some(Expression::Block { block, .. }) => *block,
+        _ => 0,
+    }
 }
 
 extern "C" fn function_arguments(this: Id, _: Sel) -> Id {
     match expression_of(this) {
+        Some(Expression::Function { name, arguments }) if *name == KEY_PATH_FUNCTION && arguments.len() == 2 => {
+            collections::array_from(&arguments[1..])
+        }
+        Some(Expression::Call { arguments, .. }) => collections::array_from(arguments),
         Some(Expression::Function { arguments, .. } | Expression::Block { arguments, .. }) => {
             collections::array_from(arguments)
         }
@@ -347,7 +508,7 @@ extern "C" fn inner_collection(this: Id, _: Sel) -> Id {
 
 extern "C" fn inner_predicate(this: Id, _: Sel) -> Id {
     match expression_of(this) {
-        Some(Expression::Subquery { predicate, .. }) => *predicate,
+        Some(Expression::Subquery { predicate, .. } | Expression::Choice { predicate, .. }) => *predicate,
         _ => 0,
     }
 }

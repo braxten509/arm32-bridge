@@ -6,6 +6,8 @@
 
 mod file_access;
 mod friendly_texts;
+mod names;
+mod names_reading;
 mod setting_classes;
 mod setting_screens;
 mod speech;
@@ -17,6 +19,7 @@ pub fn register() {
     setting_screens::register();
     file_access::register();
     friendly_texts::register();
+    names::register();
     speech::register();
     undo::register();
 }

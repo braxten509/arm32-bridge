@@ -19,7 +19,8 @@ use gamebridge_offline::{global_mode, OfflineMode, Response};
 use super::connection_schedule as schedule;
 use super::request::request_url;
 use super::transport::{
-    build_ns_http_response, execute_http, extract_ns_url_request, fetch_request_object, offline_error,
+    build_ns_http_response, execute_http, extract_ns_url_request, extract_url_string, fetch_request_object,
+    offline_error,
 };
 use crate::apple::core_data::{data, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -303,6 +304,17 @@ extern "C" fn connection_send_sync(
     response_out: *mut Id,
     error_out: *mut Id,
 ) -> Id {
+    if let Some((response, body, error)) = super::local_address::answer(request) {
+        unsafe {
+            if !response_out.is_null() {
+                *response_out = response;
+            }
+            if !error_out.is_null() {
+                *error_out = error;
+            }
+        }
+        return if error == 0 { data::make(&body) } else { 0 };
+    }
     if let Some((url_object, response)) = fetch_request_object(request) {
         let (ns_response, body) = build_ns_http_response(url_object, &response);
         unsafe {
@@ -357,6 +369,10 @@ extern "C" fn connection_send_async(_class: Class, _selector: Sel, request: Id, 
 }
 
 extern "C" fn class_can_handle_request(_class: Class, _selector: Sel, request: Id) -> bool {
+    let address = request_url(request, 0);
+    if extract_url_string(address).is_some_and(|address| super::local_address::is_local(&address)) {
+        return true;
+    }
     if !gamebridge_offline::is_global_active() {
         return false;
     }

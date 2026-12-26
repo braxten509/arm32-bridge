@@ -78,7 +78,11 @@ pub(super) fn register() {
             ("allowsCellularAccess", Setting::Flag(true)),
             ("allowsExpensiveNetworkAccess", Setting::Flag(true)),
             ("allowsConstrainedNetworkAccess", Setting::Flag(true)),
+            ("allowsUltraConstrainedNetworkAccess", Setting::Flag(false)),
             ("assumesHTTP3Capable", Setting::Flag(false)),
+            ("allowsPersistentDNS", Setting::Flag(false)),
+            ("requiresDNSSECValidation", Setting::Flag(false)),
+            ("cookiePartitionIdentifier", Setting::Copied),
             ("attribution", Setting::Integer(0)),
         ],
     );
@@ -164,12 +168,16 @@ fn copy_request(this: Id, class_name: &str) -> Id {
         "allowsCellularAccess",
         "allowsExpensiveNetworkAccess",
         "allowsConstrainedNetworkAccess",
+        "allowsUltraConstrainedNetworkAccess",
         "assumesHTTP3Capable",
+        "allowsPersistentDNS",
+        "requiresDNSSECValidation",
+        "cookiePartitionIdentifier",
         "attribution",
     ] {
         match (property_get(this, key), key) {
             // Kept by the copy too: the original lets go of its own when it is changed.
-            (Some(value), "body" | "mainDocumentURL" | "HTTPBodyStream") => {
+            (Some(value), "body" | "mainDocumentURL" | "HTTPBodyStream" | "cookiePartitionIdentifier") => {
                 property_set_object(object, key, value as Id)
             }
             (Some(value), _) => property_set(object, key, value),

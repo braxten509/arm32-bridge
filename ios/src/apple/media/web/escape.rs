@@ -56,8 +56,8 @@ fn escape(text: &str, keep: &str) -> String {
     output
 }
 
-/// Undoes percent escapes; `None` when a `%` starts no escape or the bytes aren't UTF-8.
-fn unescape(text: &str) -> Option<String> {
+/// Undoes percent escapes; `None` when a `%` starts no escape.
+pub(super) fn plain_bytes(text: &str) -> Option<Vec<u8>> {
     let digit = |byte: Option<&u8>| (*byte? as char).to_digit(HEX_RADIX);
     let bytes = text.as_bytes();
     let mut output = Vec::with_capacity(bytes.len());
@@ -72,7 +72,12 @@ fn unescape(text: &str) -> Option<String> {
             i += 1;
         }
     }
-    String::from_utf8(output).ok()
+    Some(output)
+}
+
+/// Undoes percent escapes; `None` for a broken one, or when the bytes aren't UTF-8.
+fn unescape(text: &str) -> Option<String> {
+    String::from_utf8(plain_bytes(text)?).ok()
 }
 
 /// The unescaped text as an `NSString`, or nil for a broken escape.

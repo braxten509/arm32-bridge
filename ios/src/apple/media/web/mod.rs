@@ -18,6 +18,7 @@ mod escape;
 mod ftp_stream;
 mod http_authentication;
 mod http_message;
+mod local_address;
 mod net_service;
 mod network_constants;
 mod network_diagnostics;

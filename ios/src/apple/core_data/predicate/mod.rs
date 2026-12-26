@@ -8,7 +8,7 @@
 //! `crate::loader::symbols`.
 //!
 //! Main parts, in order: job submodules (`accessors`, `evaluate`, `format`,
-//! `functions`, `sort`), companion
+//! `functions`, `lookups`, `sort`), companion
 //! tests, public re-exports, operator/type constants, AST storage types, `register`, and shared
 //! instance allocation helpers.
 
@@ -17,6 +17,7 @@ mod calls;
 mod evaluate;
 mod format;
 mod functions;
+mod lookups;
 mod sort;
 
 #[cfg(test)]
@@ -56,6 +57,8 @@ pub(super) const ANY: usize = 2;
 // `NSComparisonPredicateOptions` bit flags.
 pub(super) const CASE_INSENSITIVE: usize = 1;
 pub(super) const DIACRITIC_INSENSITIVE: usize = 2;
+pub(super) const NORMALIZED: usize = 4;
+pub(super) const LOCALE_SENSITIVE: usize = 8;
 
 // `NSCompoundPredicateType` values.
 pub(super) const NOT: usize = 0;
@@ -72,8 +75,13 @@ pub(super) const UNION_TYPE: usize = 5;
 pub(super) const INTERSECTION_TYPE: usize = 6;
 pub(super) const DIFFERENCE_TYPE: usize = 7;
 pub(super) const SUBQUERY_TYPE: usize = 13;
+pub(super) const KEY_PATH_PART_TYPE: usize = 10;
+pub(super) const PLACE_TYPE: usize = 11;
+pub(super) const SETTING_TYPE: usize = 12;
 pub(super) const AGGREGATE_TYPE: usize = 14;
+pub(super) const ANY_KEY_TYPE: usize = 15;
 pub(super) const BLOCK_TYPE: usize = 19;
+pub(super) const CHOICE_TYPE: usize = 20;
 
 /// Instance size (`isa` plus boxed Rust payload pointer) shared by predicate/expression/sort classes.
 const OBJECT_INSTANCE_SIZE: usize = 16;
@@ -104,8 +112,29 @@ pub(super) enum Expression {
     Evaluated,
     Variable(String),
     KeyPath(String),
+    /// The keys after a dot, which only mean something to the value before it.
+    KeyPathPart(String),
+    /// `FIRST`, `LAST` or `SIZE` between the brackets of a lookup.
+    Place(&'static str),
+    AnyKey,
+    /// `$name := value`.
+    Setting {
+        name: String,
+        value: Id,
+    },
+    Choice {
+        predicate: Id,
+        when_true: Id,
+        when_false: Id,
+    },
+    /// A message to the target's value.
+    Call {
+        target: Id,
+        method: String,
+        arguments: Vec<Id>,
+    },
     Aggregate(Vec<Id>),
-    /// Two numbers joined by `+`, `-`, `*`, `/` or `**`.
+    /// Two numbers joined by `+`, `-`, `*`, `/`, `**` or one of the signs that work on bits.
     Arithmetic {
         symbol: &'static str,
         left: Id,
@@ -156,6 +185,9 @@ pub fn register(_registry: &mut Registry) {
     let comparison = define_class("NSComparisonPredicate", "NSPredicate", OBJECT_INSTANCE_SIZE);
     let compound = define_class("NSCompoundPredicate", "NSPredicate", OBJECT_INSTANCE_SIZE);
     let expression = define_class("NSExpression", "NSObject", OBJECT_INSTANCE_SIZE);
+    for name in EXPRESSION_CLASSES {
+        define_class(name, "NSExpression", OBJECT_INSTANCE_SIZE);
+    }
     let sort_class = define_class("NSSortDescriptor", "NSObject", OBJECT_INSTANCE_SIZE);
     CLASSES
         .set(Classes {
@@ -185,6 +217,11 @@ pub(super) fn expression_of(object: Id) -> Option<&'static Expression> {
     unsafe { (*((object + PAYLOAD_OFFSET) as *const *const Expression)).as_ref() }
 }
 
+/// Whether `object` is an `NSExpression`, which a format takes as it is.
+pub(super) fn expression_of_kind(object: Id) -> bool {
+    runtime::is_kind_of(object, classes().expression)
+}
+
 pub(super) fn make_predicate(value: Predicate) -> Id {
     let class = match value {
         Predicate::Value(_) | Predicate::Block(_) => classes().predicate,
@@ -205,8 +242,52 @@ pub(super) fn fill_predicate(object: Id, value: Predicate) -> Id {
     object
 }
 
+/// Apple's own subclass for each kind of expression.
+const EXPRESSION_CLASSES: [&str; 14] = [
+    "NSConstantValueExpression",
+    "NSSelfExpression",
+    "NSVariableExpression",
+    "NSKeyPathExpression",
+    "NSKeyPathSpecifierExpression",
+    "NSSymbolicExpression",
+    "NSAnyKeyExpression",
+    "NSVariableAssignmentExpression",
+    "NSTernaryExpression",
+    "NSFunctionExpression",
+    "NSAggregateExpression",
+    "NSBlockExpression",
+    "NSSetExpression",
+    "NSSubqueryExpression",
+];
+
+fn class_of_kind(value: &Expression) -> Class {
+    let place = match value {
+        Expression::Constant(_) => 0,
+        Expression::Evaluated => 1,
+        Expression::Variable(_) => 2,
+        Expression::KeyPath(_) => 3,
+        Expression::KeyPathPart(_) => 4,
+        Expression::Place(_) => 5,
+        Expression::AnyKey => 6,
+        Expression::Setting { .. } => 7,
+        Expression::Choice { .. } => 8,
+        Expression::Call { .. } | Expression::Arithmetic { .. } | Expression::Function { .. } => 9,
+        Expression::Aggregate(_) => 10,
+        Expression::Block { .. } => 11,
+        Expression::Sets { .. } => 12,
+        Expression::Subquery { .. } => 13,
+    };
+    static CLASSES: OnceLock<Vec<Class>> = OnceLock::new();
+    CLASSES.get_or_init(|| {
+        EXPRESSION_CLASSES
+            .iter()
+            .map(|name| runtime::class_named(name))
+            .collect()
+    })[place]
+}
+
 pub(super) fn make_expression(value: Expression) -> Id {
-    let object = runtime::alloc_instance(classes().expression);
+    let object = runtime::alloc_instance(class_of_kind(&value));
     match &value {
         Expression::Constant(item) => counted::keep(*item),
         Expression::Aggregate(list)
@@ -219,6 +300,18 @@ pub(super) fn make_expression(value: Expression) -> Id {
             predicate: right,
             ..
         } => [left, right].iter().for_each(|&&item| counted::keep(item)),
+        Expression::Setting { value, .. } => counted::keep(*value),
+        Expression::Choice {
+            predicate,
+            when_true,
+            when_false,
+        } => [predicate, when_true, when_false]
+            .iter()
+            .for_each(|&&item| counted::keep(item)),
+        Expression::Call { target, arguments, .. } => {
+            counted::keep(*target);
+            arguments.iter().for_each(|&item| counted::keep(item));
+        }
         _ => {}
     }
     unsafe { *((object + PAYLOAD_OFFSET) as *mut *mut Expression) = Box::into_raw(Box::new(value)) };

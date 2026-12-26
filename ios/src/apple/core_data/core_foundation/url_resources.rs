@@ -135,6 +135,10 @@ pub(super) fn compute_resource_property(path: &str, key: &str) -> Option<Id> {
         "NSURLFileAllocatedSizeKey" | "NSURLTotalFileAllocatedSizeKey" => {
             collections::number_int((metadata.blocks() * 512) as i64)
         }
+        "NSURLDirectoryEntryCountKey" => {
+            let inside = std::fs::read_dir(logical_path).ok()?.count();
+            collections::number_int(inside as i64)
+        }
         "NSURLLinkCountKey" => collections::number_int(metadata.nlink() as i64),
         "NSURLParentDirectoryURLKey" => logical_path
             .parent()

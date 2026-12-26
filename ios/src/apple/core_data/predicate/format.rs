@@ -11,7 +11,7 @@
 use super::{
     make_expression, make_predicate, Expression, Predicate, ALL, AND, ANY, BEGINS_WITH, BETWEEN, CASE_INSENSITIVE,
     CONTAINS, DIACRITIC_INSENSITIVE, DIRECT, ENDS_WITH, EQUAL, GREATER, GREATER_OR_EQUAL, IN, LESS, LESS_OR_EQUAL,
-    LIKE, MATCHES, NOT, NOT_EQUAL, OR,
+    LIKE, LOCALE_SENSITIVE, MATCHES, NORMALIZED, NOT, NOT_EQUAL, OR,
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::class_methods;
@@ -80,7 +80,7 @@ impl Parser<'_> {
     }
 
     /// Consumes `word` case-insensitively if it appears as the next whole word.
-    fn keyword(&mut self, word: &str) -> bool {
+    pub(super) fn keyword(&mut self, word: &str) -> bool {
         self.skip_space();
         let found = self.word_at(self.index);
         if found.eq_ignore_ascii_case(word) {
@@ -249,7 +249,8 @@ impl Parser<'_> {
             match character {
                 'c' | 'C' => options |= CASE_INSENSITIVE,
                 'd' | 'D' => options |= DIACRITIC_INSENSITIVE,
-                'n' | 'N' => options |= 4,
+                'n' | 'N' => options |= NORMALIZED,
+                'l' | 'L' => options |= LOCALE_SENSITIVE,
                 ']' => return options,
                 _ => break,
             }
@@ -258,9 +259,9 @@ impl Parser<'_> {
         0
     }
 
-    /// An expression, where `+` and `-` bind loosest and `**` tightest; equals go left to right.
+    /// An expression, where the signs for bits bind loosest and `**` tightest; equals go left to right.
     pub(super) fn expression(&mut self) -> Result<Id, String> {
-        self.arithmetic(&[&["+", "-"], &["*", "/"], &["**"]])
+        self.arithmetic(&[&["&", "|", "^", "<<", ">>"], &["+", "-"], &["*", "/"], &["**"]])
     }
 
     fn arithmetic(&mut self, levels: &[&[&'static str]]) -> Result<Id, String> {
@@ -268,14 +269,27 @@ impl Parser<'_> {
             return self.operand();
         };
         let mut left = self.arithmetic(tighter)?;
-        while let Some(&symbol) = symbols.iter().find(|symbol| self.symbol(symbol)) {
+        while let Some(&symbol) = symbols.iter().find(|symbol| self.sign(symbol)) {
             let right = self.arithmetic(tighter)?;
             left = make_expression(Expression::Arithmetic { symbol, left, right });
         }
         Ok(left)
     }
 
+    /// A sign between two values; `&&` and `||` join predicates instead.
+    fn sign(&mut self, symbol: &str) -> bool {
+        if matches!(symbol, "&" | "|") && self.peek_symbol(&symbol.repeat(2)) {
+            return false;
+        }
+        self.symbol(symbol)
+    }
+
     fn operand(&mut self) -> Result<Id, String> {
+        let value = self.simple_operand()?;
+        self.suffixes(value)
+    }
+
+    fn simple_operand(&mut self) -> Result<Id, String> {
         self.skip_space();
         let Some(character) = self.peek() else {
             return self.fail("value expected");
@@ -293,8 +307,7 @@ impl Parser<'_> {
             self.index += 1;
             let name = self.word_at(self.index);
             self.index += name.chars().count();
-            let variable = make_expression(Expression::Variable(name));
-            return Ok(self.key_of(variable));
+            return self.variable(name);
         }
         if character.is_ascii_digit()
             || ((character == '-' || character == '+')
@@ -305,6 +318,24 @@ impl Parser<'_> {
             || character == '.'
         {
             return self.number();
+        }
+        if character == '-' {
+            self.index += 1;
+            let right = self.simple_operand()?;
+            let left = make_expression(Expression::Constant(collections::number_int(0)));
+            return Ok(make_expression(Expression::Arithmetic {
+                symbol: "-",
+                left,
+                right,
+            }));
+        }
+        if character == '~' {
+            self.index += 1;
+            let value = self.simple_operand()?;
+            return Ok(make_expression(Expression::Function {
+                name: "onesComplement:",
+                arguments: vec![value],
+            }));
         }
         if character == '(' {
             self.index += 1;
@@ -326,6 +357,7 @@ impl Parser<'_> {
         {
             self.index += 1;
         }
+        self.rest_of_function_name();
         let word: String = self.characters[start..self.index].iter().collect();
         if word.is_empty() {
             return self.fail("value expected");
@@ -338,6 +370,7 @@ impl Parser<'_> {
                 "TRUE" | "YES" => return Ok(make_expression(Expression::Constant(collections::number_bool(true)))),
                 "FALSE" | "NO" => return Ok(make_expression(Expression::Constant(collections::number_bool(false)))),
                 "NIL" | "NULL" => return Ok(make_expression(Expression::Constant(0))),
+                "ANYKEY" => return Ok(make_expression(Expression::AnyKey)),
                 "SELF" => return Ok(make_expression(Expression::Evaluated)),
                 _ => {}
             }
@@ -346,6 +379,18 @@ impl Parser<'_> {
             }
         }
         Ok(make_expression(Expression::KeyPath(word)))
+    }
+
+    /// Goes past the rest of a name written in full, like `add:to:` in `add:to:(1, 2)`.
+    fn rest_of_function_name(&mut self) {
+        let rest = &self.characters[self.index..];
+        let length = rest
+            .iter()
+            .take_while(|next| next.is_alphanumeric() || **next == ':')
+            .count();
+        if length > 0 && rest[length - 1] == ':' && rest.get(length) == Some(&'(') {
+            self.index += length;
+        }
     }
 
     fn format_argument(&mut self) -> Result<Id, String> {
@@ -366,7 +411,10 @@ impl Parser<'_> {
         self.index += 1;
         let word = self.next_word();
         Ok(match conversion {
-            '@' => make_expression(Expression::Constant(word as Id)),
+            '@' => match super::expression_of_kind(word as Id) {
+                true => word as Id,
+                false => make_expression(Expression::Constant(word as Id)),
+            },
             'K' => make_expression(Expression::KeyPath(string::get(word as Id))),
             'd' | 'i' | 'c' => {
                 let value = if longs > 0 { word as i64 } else { word as i32 as i64 };
@@ -551,7 +599,14 @@ fn parse_expression(format: Id, arguments: FormatArguments<'_>) -> Id {
         arguments,
         next_argument: 0,
     };
-    parser.expression().unwrap_or_else(|error| {
+    let made = parser.expression().and_then(|made| {
+        parser.skip_space();
+        match parser.index == parser.characters.len() {
+            true => Ok(made),
+            false => parser.fail("unexpected text"),
+        }
+    });
+    made.unwrap_or_else(|error| {
         crate::log!("NSExpression: can't read the format: {error}; nil");
         0
     })
