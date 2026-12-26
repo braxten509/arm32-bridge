@@ -29,6 +29,7 @@ const IOS6_MAX_SDK_MAJOR: u32 = 6;
 const IOS6_VERSION: &str = "6.1";
 /// What newer apps are told, unless they need a later one (Infinity Blade II checks for iOS 8).
 const USUAL_VERSION: &str = "8.2";
+const SCENES_VERSION: &str = "13.0";
 const IDIOM_PHONE: isize = 0;
 const IDIOM_PAD: isize = 1;
 const BATTERY_STATE_FULL: isize = 3;
@@ -159,7 +160,9 @@ pub(super) fn register() {
 /// Returns the iOS version reported to the app based on its build SDK.
 ///
 /// Apps built with the iOS 6 SDK or older get `"6.1"` so they follow their iOS 6 code paths;
-/// newer apps get `"8.2"`, or the oldest iOS they say they run on when that is later.
+/// newer apps get `"8.2"`, or the oldest iOS they say they run on when that is later. An app that
+/// starts with scenes gets at least iOS 13, which brought them: on an older one it would start itself
+/// from its app delegate too, and so twice.
 pub(super) fn system_version_for(info: Option<&plist::Value>) -> String {
     let sdk = plist_text(info, "DTSDKName")
         .and_then(sdk_major)
@@ -168,9 +171,11 @@ pub(super) fn system_version_for(info: Option<&plist::Value>) -> String {
         return IOS6_VERSION.to_string();
     }
     let numbers = |version: &str| -> Vec<u32> { version.split('.').map_while(|part| part.parse().ok()).collect() };
+    let has_scenes = info.is_some_and(|info| info.get("UIApplicationSceneManifest").is_some());
+    let usual = if has_scenes { SCENES_VERSION } else { USUAL_VERSION };
     plist_text(info, "MinimumOSVersion")
-        .filter(|oldest| numbers(oldest) > numbers(USUAL_VERSION))
-        .unwrap_or(USUAL_VERSION)
+        .filter(|oldest| numbers(oldest) > numbers(usual))
+        .unwrap_or(usual)
         .to_string()
 }
 

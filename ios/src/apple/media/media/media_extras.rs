@@ -12,9 +12,6 @@
 //! missing-selector installers, `AVAudioSession` extras, `AVPlayer` extras, and
 //! `MPMoviePlayerController` extras.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
-
 use super::video_player::CmTime;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::Size;
@@ -24,7 +21,6 @@ use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
 const DEFAULT_SAMPLE_RATE_HZ: f64 = 44_100.0;
 const DEFAULT_IO_BUFFER_SECONDS: f64 = 0.0116;
@@ -32,8 +28,6 @@ const DEFAULT_OUTPUT_CHANNELS: isize = 2;
 /// `MPMovieMediaTypeMaskVideo | MPMovieMediaTypeMaskAudio`.
 const DEFAULT_MOVIE_MEDIA_TYPES: usize = 3;
 const UNKNOWN_PLAYBACK_TIME: f64 = -1.0;
-
-static TIME_OBSERVERS: Mutex<Option<HashMap<Id, usize>>> = Mutex::new(None);
 
 /// Registers missing iOS 6.1 selectors on `AVAudioSession`, `AVPlayer`, and `MPMoviePlayerController`.
 pub(super) fn register() {
@@ -128,8 +122,6 @@ fn register_audio_session_extras() {
 }
 
 fn register_av_player_extras() {
-    let observer = define_class("_GBAVPlayerTimeObserver", "NSObject", 8);
-    counted::count_class(observer);
     let player = runtime::class_named("AVPlayer");
     if player == 0 {
         return;
@@ -140,15 +132,6 @@ fn register_av_player_extras() {
         &[
             ("initWithURL:", player_init_with_url as usize),
             ("actionAtItemEnd", player_action_at_end as usize),
-            (
-                "addBoundaryTimeObserverForTimes:queue:usingBlock:",
-                player_add_boundary_observer as usize,
-            ),
-            (
-                "addPeriodicTimeObserverForInterval:queue:usingBlock:",
-                player_add_periodic_observer as usize,
-            ),
-            ("removeTimeObserver:", player_remove_observer as usize),
             ("allowsAirPlayVideo", player_allows_airplay as usize),
             ("setAllowsAirPlayVideo:", player_set_allows_airplay as usize),
             ("allowsExternalPlayback", player_allows_external as usize),
@@ -358,54 +341,6 @@ extern "C" fn player_init_with_url(this: Id, _: Sel, url: Id) -> Id {
 
 extern "C" fn player_action_at_end(this: Id, _: Sel) -> isize {
     property_get(this, "actionAtItemEnd").unwrap_or(0) as isize
-}
-
-fn release_observer_token(token: Id) {
-    let removed = TIME_OBSERVERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_mut()
-        .and_then(|table| table.remove(&token));
-    if let Some(copied) = removed {
-        if copied != 0 {
-            block_release(copied as *mut BlockHeader);
-        }
-    }
-}
-
-fn record_time_observer(block: usize) -> Id {
-    let token = runtime::alloc_instance(runtime::class_named("_GBAVPlayerTimeObserver"));
-    counted::track(token, release_observer_token);
-    let copied = if block == 0 {
-        0
-    } else {
-        block_copy(block as *mut BlockHeader) as usize
-    };
-    let replaced = TIME_OBSERVERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .insert(token, copied);
-    if let Some(old) = replaced {
-        if old != 0 {
-            block_release(old as *mut BlockHeader);
-        }
-    }
-    counted::autorelease(token)
-}
-
-extern "C" fn player_add_periodic_observer(_: Id, _: Sel, _interval: CmTime, _queue: usize, block: usize) -> Id {
-    record_time_observer(block)
-}
-
-extern "C" fn player_add_boundary_observer(_: Id, _: Sel, _times: Id, _queue: usize, block: usize) -> Id {
-    record_time_observer(block)
-}
-
-extern "C" fn player_remove_observer(_: Id, _: Sel, token: Id) {
-    if token != 0 {
-        release_observer_token(token);
-    }
 }
 
 extern "C" fn player_external_gravity(this: Id, _: Sel) -> Id {

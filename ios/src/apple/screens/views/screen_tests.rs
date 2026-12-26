@@ -244,6 +244,12 @@ fn old_apps_are_told_the_ios_they_were_made_for() {
     assert_eq!(system_version_for(Some(&screen_info("iphoneos5.0", &[]))), "6.1");
     assert_eq!(system_version_for(Some(&screen_info("iphoneos8.2", &[]))), "8.2");
     assert_eq!(system_version_for(None), "8.2");
+    // Scenes came with iOS 13: told of an older one, such an app would start itself twice.
+    let Value::Dict(mut entries) = screen_info("iphoneos17.0", &[]) else {
+        unreachable!()
+    };
+    entries.push(("UIApplicationSceneManifest".into(), Value::Dict(vec![])));
+    assert_eq!(system_version_for(Some(&Value::Dict(entries))), "13.0");
 }
 
 /// Legacy landscape windows stay upright while the screen turns them; newer and portrait windows do not.

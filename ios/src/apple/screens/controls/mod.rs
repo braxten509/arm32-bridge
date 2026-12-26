@@ -72,6 +72,7 @@ mod web_kit_calls;
 mod web_kit_scripts;
 mod web_kit_settings;
 mod web_kit_store;
+mod web_loading;
 mod web_views;
 mod wheel_motion;
 mod wheel_picker;
@@ -145,6 +146,7 @@ pub fn register(registry: &mut Registry) {
     scroll::register();
     text_inputs::register_text_view();
     web_views::register();
+    web_loading::register();
     web_kit_settings::register(registry);
     bars::register();
     navigation::register();

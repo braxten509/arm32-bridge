@@ -63,6 +63,10 @@ const ASKED_AS_ARRAY: &[&str] = &[
     "indexesOfObjectsAtIndexes:options:passingTest:",
     "indexesOfObjectsPassingTest:",
     "indexesOfObjectsWithOptions:passingTest:",
+    "objectsAtIndexes:",
+    "sortedArrayUsingComparator:",
+    "sortedArrayUsingDescriptors:",
+    "sortedArrayWithOptions:usingComparator:",
 ];
 
 /// Changes a mutable ordered set makes as a mutable array does.

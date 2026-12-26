@@ -15,6 +15,7 @@ use super::session_delivery::{
     add_task, answer_arrived, cancel, close_when_done, open_tasks, protocol_answered, queue_of, set_queue, with_task,
     TaskKind, TaskRecord, TASK_STATE_COMPLETED, TASK_STATE_RUNNING, TASK_STATE_SUSPENDED,
 };
+use super::session_progress::change;
 use super::transport::extract_ns_url_request;
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
@@ -110,8 +111,6 @@ pub(super) fn register() {
             ("currentRequest", task_request as usize),
             ("response", task_response as usize),
             ("error", task_error as usize),
-            ("countOfBytesReceived", task_bytes_received as usize),
-            ("countOfBytesExpectedToReceive", task_bytes_expected as usize),
         ],
     );
     let _ = define_class("NSURLSessionDataTask", "NSURLSessionTask", 8);
@@ -325,7 +324,7 @@ pub(super) fn create_task_of(class_name: &str, session: Id, request_object: Id, 
             response_object: 0,
             error_object: 0,
             bytes_received: 0,
-            bytes_expected: -1,
+            bytes_expected: 0,
             waiting_body: None,
             told: false,
             news: VecDeque::new(),
@@ -368,7 +367,7 @@ extern "C" fn session_download_task_request_handler(this: Id, _selector: Sel, re
 }
 
 extern "C" fn task_resume(this: Id, _selector: Sel) {
-    let to_run = with_task(this, |record| {
+    let to_run = change(this, &["state"], |record| {
         if record.started && record.state == TASK_STATE_SUSPENDED {
             record.state = TASK_STATE_RUNNING;
         }
@@ -410,7 +409,7 @@ extern "C" fn task_cancel(this: Id, _selector: Sel) {
 }
 
 extern "C" fn task_suspend(this: Id, _selector: Sel) {
-    with_task(this, |record| {
+    change(this, &["state"], |record| {
         if record.state == TASK_STATE_RUNNING {
             record.state = TASK_STATE_SUSPENDED;
         }
@@ -435,12 +434,4 @@ extern "C" fn task_response(this: Id, _selector: Sel) -> Id {
 
 extern "C" fn task_error(this: Id, _selector: Sel) -> Id {
     with_task(this, |record| record.error_object).unwrap_or(0)
-}
-
-extern "C" fn task_bytes_received(this: Id, _selector: Sel) -> i64 {
-    with_task(this, |record| record.bytes_received).unwrap_or(0)
-}
-
-extern "C" fn task_bytes_expected(this: Id, _selector: Sel) -> i64 {
-    with_task(this, |record| record.bytes_expected).unwrap_or(-1)
 }

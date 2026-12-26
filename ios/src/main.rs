@@ -1,7 +1,7 @@
 //! Command-line runner for inspecting Mach-O fixups and launching 64-bit iOS app bundles.
 //!
 //! Used by PC test scripts (`ios/tools/run-pc.sh`, `ios/tools/check-fixups.sh`) and developer
-//! runs under QEMU. Uses `gamebridge_ios::loader::{macho, run, trap}`
+//! runs under QEMU. Uses `gamebridge_ios::loader::{macho, pretend_video, run, trap}`
 //! and `gamebridge_offline` (web access, off by default).
 //!
 //! Main parts, in order: usage message, `main` argument dispatch, `go_online`, `run` launcher, and
@@ -34,6 +34,10 @@ const LIST_VARIABLE: &str = "IOS_MISSING_LIST";
 #[cfg(target_arch = "aarch64")]
 const WEB_VARIABLE: &str = "IOS_WEB_FOLDER";
 
+/// How many seconds every video lasts on the PC, which shows none; without it they are skipped.
+#[cfg(target_arch = "aarch64")]
+const VIDEO_VARIABLE: &str = "IOS_VIDEO_SECONDS";
+
 #[cfg(target_arch = "aarch64")]
 fn go_online(folder: std::path::PathBuf) -> Result<(), String> {
     gamebridge_offline::init_global(gamebridge_offline::EngineOptions {
@@ -52,6 +56,10 @@ fn run(app: &str, keep_going: bool) -> ExitCode {
             eprintln!("can't go online: {error}");
             return ExitCode::FAILURE;
         }
+    }
+    let length = std::env::var(VIDEO_VARIABLE).ok();
+    if let Some(length) = length.and_then(|length| length.parse().ok()) {
+        gamebridge_ios::loader::pretend_video::register(length);
     }
     if let Some(file) = std::env::var_os(LIST_VARIABLE) {
         let game = std::path::Path::new(app).file_stem().unwrap_or_default();

@@ -5,7 +5,7 @@
 //! H.264/HEVC video tracks decode for real while camera capture reports iOS-standard unavailability.
 //!
 //! Main parts, in order: job submodules (`audio_mix`, `camera`, `capture_extras`, `compositions`,
-//! `game_fed`, `reader`, `tracks`, `video_reader`), companion tests (`video_assets_tests`), shared
+//! `game_fed`, `later_answers`, `reader`, `tracks`, `video_reader`), companion tests (`video_assets_tests`), shared
 //! error/media constants, and `register`.
 
 mod audio_mix;
@@ -13,6 +13,7 @@ mod camera;
 mod capture_extras;
 pub(crate) mod compositions;
 mod game_fed;
+mod later_answers;
 mod reader;
 mod tracks;
 mod video_reader;
@@ -43,6 +44,7 @@ pub fn register(registry: &mut Registry) {
     reader::register();
     camera::register(registry);
     capture_extras::register();
+    later_answers::register();
 
     // Apple's own texts for these names.
     for (name, value) in [

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use super::graph_render::{pan_gains, Stream};
 use super::music_decode::{decode_packet, open, seek_opened, Opened, Source};
-use super::start;
+use super::{soon_free, start};
 use crate::apple::core_data::collections;
 use crate::apple::core_data::data;
 use crate::apple::core_data::run_loop;
@@ -140,7 +140,7 @@ impl Player {
 
     /// Mixes into `out`; returns `true` when the track just reached its end.
     pub(super) fn mix_into(&self, out: &mut [f32], frames: usize, out_rate: f64) -> bool {
-        let Ok(queue) = self.queue.try_lock() else {
+        let Some(queue) = soon_free(&self.queue) else {
             return false;
         };
         self.mix_queue(queue, out, frames, out_rate)
@@ -201,7 +201,9 @@ impl Player {
 
     /// Brings the volume the given seconds closer to where it is faded to.
     fn fade_by(&self, seconds: f64) {
-        let Ok(mut fade) = self.fade.try_lock() else { return };
+        let Some(mut fade) = soon_free(&self.fade) else {
+            return;
+        };
         let Some((goal, left)) = *fade else { return };
         let volume = f32::from_bits(self.volume.load(Ordering::Relaxed));
         let share = if left > seconds { (seconds / left) as f32 } else { 1.0 };
@@ -342,7 +344,7 @@ impl Player {
 
 /// Mixes all currently playing `AVAudioPlayer` instances into `out`.
 pub(super) fn mix_music(out: &mut [f32], frames: usize, out_rate: f64) {
-    let Ok(guard) = PLAYERS.try_lock() else { return };
+    let Some(guard) = soon_free(&PLAYERS) else { return };
     let playing: Vec<(Id, Arc<Player>)> = match guard.as_ref() {
         Some(players) => players
             .iter()

@@ -12,10 +12,10 @@ use std::sync::Arc;
 
 use super::super::{audio_file, audio_queue};
 use super::graph::{
-    graph_add_node, graph_dispose, graph_node_info, graph_set_node_input_callback, graph_start, new_graph, with_graph,
-    DEFAULT_MAX_FRAMES, INPUT_SCOPE, MAXIMUM_FRAMES_PER_SLICE, STREAM_FORMAT,
+    graph_add_node, graph_dispose, graph_node_info, graph_set_node_input_callback, new_graph, DEFAULT_MAX_FRAMES,
+    INPUT_SCOPE, MAXIMUM_FRAMES_PER_SLICE, STREAM_FORMAT,
 };
-use super::graph_render::mix_graph;
+use super::graph_render::render_unit;
 use super::music_decode::{decode_packet, open, Opened, Source};
 use super::music_player::{Player, DECODER_MOVED};
 use super::system_sounds::{play_system_source, retire, SOUNDING};
@@ -59,15 +59,13 @@ fn mixer_plays_game_callback_panned_and_resampled() {
     unit_set_property(unit, STREAM_FORMAT, INPUT_SCOPE, 3, format.as_ptr(), 40);
     unit_set_parameter(unit, 5, INPUT_SCOPE, 3, 1.0, 0);
     unit_set_parameter(unit, 3, INPUT_SCOPE, 3, 0.0, 0);
-    with_graph(|state| state.running.insert(toned, true));
     let mut out = vec![0f32; 4410 * 2];
-    // This graph's mixer only: the full mix also pulls in other
-    // subsystems' audio, which other tests run in parallel.
-    let render = |out: &mut [f32]| {
+    // Asked for by hand, not started: the sound card's thread leaves such a graph to this test.
+    let render = |unit: usize, out: &mut [f32]| {
         out.fill(0.0);
-        mix_graph(out, 4410, 44100.0);
+        render_unit(unit, out, 44100.0, 0.0);
     };
-    render(&mut out);
+    render(unit, &mut out);
     let (left, right) = (energy(&out, 0), energy(&out, 1));
     assert!(
         left > 100.0 && (left - right).abs() < left * 0.01,
@@ -78,7 +76,7 @@ fn mixer_plays_game_callback_panned_and_resampled() {
     assert!(most > 0 && most <= DEFAULT_MAX_FRAMES, "{most} frames in one call");
     // Hard right: the left side goes quiet.
     unit_set_parameter(unit, 0, INPUT_SCOPE, 3, 90.0, 0);
-    render(&mut out);
+    render(unit, &mut out);
     let (left, right) = (energy(&out, 0), energy(&out, 1));
     assert!(left < right * 0.01, "hard right: {left} {right}");
     // 22050 Hz played at 44100: the tone keeps its pitch (441 Hz = 100 output frames a cycle).
@@ -92,7 +90,7 @@ fn mixer_plays_game_callback_panned_and_resampled() {
     assert!((43..=45).contains(&crossings), "{crossings} cycles in 0.1 s");
     // Disabled: silence.
     unit_set_parameter(unit, 5, INPUT_SCOPE, 3, 0.0, 0);
-    render(&mut out);
+    render(unit, &mut out);
     assert_eq!(energy(&out, 1), 0.0);
     // A callback that disposes of its own graph is not called again.
     let mut graph = 0;
@@ -113,8 +111,7 @@ fn mixer_plays_game_callback_panned_and_resampled() {
         &slice as *const u32 as *const u8,
         4,
     );
-    graph_start(graph);
-    render(&mut out);
+    render(own, &mut out);
     assert_eq!(
         DISPOSING_CALLS.load(Ordering::Relaxed),
         1,

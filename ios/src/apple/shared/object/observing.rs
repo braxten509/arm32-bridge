@@ -104,6 +104,9 @@ static OBSERVING: Mutex<Observing> = Mutex::new(Observing {
 /// Total active KVO registrations so message dispatch skips locking at zero.
 static OBSERVER_COUNT: AtomicUsize = AtomicUsize::new(0);
 
+/// Keys a class and those made from it tell of inside their own setters.
+static TOLD_BY_CLASS: Mutex<Vec<(Class, &'static [&'static str])>> = Mutex::new(Vec::new());
+
 thread_local! {
     /// Pending `-willChangeValueForKey:` changes on this thread (matches Apple's per-thread stack).
     static PENDING: RefCell<Vec<PendingChange>> = const { RefCell::new(Vec::new()) };
@@ -298,6 +301,20 @@ pub fn did_change(object: Id, key: &str) {
     }
 }
 
+/// Runs `change` between the two halves of telling who watches `key`; hold no lock around this.
+pub fn changing<R>(object: Id, key: &str, change: impl FnOnce() -> R) -> R {
+    will_change(object, key);
+    let result = change();
+    did_change(object, key);
+    result
+}
+
+/// `class` tells of these keys inside its own setters, so its setters aren't told about again.
+pub fn tells_itself(class: Class, keys: &'static [&'static str]) {
+    let mut told = TOLD_BY_CLASS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    told.push((class, keys));
+}
+
 /// Announces a framework-initiated value change on `object` for `key` (Prior, then final change).
 pub fn kvo_notify(object: Id, key: &str, old: Id, new: Id) {
     let watchers = observers_of(object, key);
@@ -401,8 +418,16 @@ pub(super) extern "C" fn did_change_values_at(this: Id, selector: Sel, _kind: us
     did_change_value_for_key(this, selector, key);
 }
 
-pub(super) extern "C" fn automatically_notifies(_class: Class, _: Sel, _key: Id) -> bool {
-    true
+pub(super) extern "C" fn automatically_notifies(class: Class, _: Sel, key: Id) -> bool {
+    let key = crate::apple::core_data::string::get(key);
+    let told = TOLD_BY_CLASS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let owners: Vec<Class> = told
+        .iter()
+        .filter(|(_, keys)| keys.contains(&key.as_str()))
+        .map(|&(owner, _)| owner)
+        .collect();
+    drop(told);
+    owners.is_empty() || !owners.into_iter().any(|owner| lock().is_subclass(class, owner))
 }
 
 /// `+keyPathsForValuesAffectingValueForKey:` forwards to `+keyPathsForValuesAffecting<Key>` if defined.

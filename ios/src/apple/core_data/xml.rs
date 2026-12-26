@@ -1,7 +1,7 @@
 //! Reading an XML document into a list of what is met in it: elements, text, comments.
 //!
-//! Used by `super::xml_parser` (`NSXMLParser`). `super::xml_push` (libxml2's push parser) uses
-//! `reference_character` and `windows_1252`. Uses nothing else of this project.
+//! Used by `super::xml_parser` (`NSXMLParser`). Uses nothing else of this
+//! project.
 //!
 //! Main parts, in order: `Event`, `Met` and `Fault`, `read`, entities, `document_text` (the
 //! encodings), and unit tests.
@@ -90,7 +90,7 @@ fn decode(text: &str) -> String {
 }
 
 /// The character of `&name;`: one of XML's five names, or `#n` or `#xn`.
-pub(super) fn reference_character(name: &str) -> Option<char> {
+fn reference_character(name: &str) -> Option<char> {
     match name {
         "amp" => Some('&'),
         "lt" => Some('<'),
@@ -371,7 +371,7 @@ pub(super) fn document_text(bytes: &[u8]) -> String {
 }
 
 /// Converts one Windows-1252 byte to its Unicode scalar value.
-pub(super) fn windows_1252(byte: u8) -> char {
+fn windows_1252(byte: u8) -> char {
     match byte {
         0x80..=0x9F => char::from_u32(WINDOWS_1252_HIGH[(byte - 0x80) as usize] as u32).unwrap_or('\u{FFFD}'),
         _ => byte as char,

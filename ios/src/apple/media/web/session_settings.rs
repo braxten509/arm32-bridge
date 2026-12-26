@@ -51,6 +51,7 @@ const CONFIGURATION: &[(&str, Setting)] = &[
 
 const TASK: &[(&str, Setting)] = &[
     ("taskDescription", Setting::Copied),
+    ("delegate", Setting::Object),
     ("earliestBeginDate", Setting::Copied),
     ("countOfBytesClientExpectsToSend", Setting::Integer(-1)),
     ("countOfBytesClientExpectsToReceive", Setting::Integer(-1)),

@@ -17,13 +17,15 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
-use crate::apple::shared::object::{class_methods, define_class, did_change, methods, will_change};
+use crate::apple::shared::object::{class_methods, define_class, did_change, kvo_notify, methods, will_change};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, dispatch_async, dispatch_get_global_queue, BlockHeader};
 use crate::loader::symbols::{leak, Registry};
 
 const INSTANCE_SIZE: usize = 8;
 const FRACTION: &str = "fractionCompleted";
+const FINISHED: &str = "finished";
+const DESCRIPTION: &str = "localizedDescription";
 const COMPLETED: &str = "completedUnitCount";
 const PERCENT: f64 = 100.0;
 /// The `userInfo` keys behind the file and speed properties.
@@ -293,12 +295,20 @@ fn changing(this: Id, change: impl FnOnce()) {
         }
         chain.push(parent);
     }
+    let before: Vec<bool> = chain.iter().map(|&progress| finished(progress)).collect();
     for &progress in &chain {
+        will_change(progress, DESCRIPTION);
         will_change(progress, FRACTION);
     }
     change();
-    for &progress in chain.iter().rev() {
+    for (&progress, was_finished) in chain.iter().zip(before).rev() {
+        let is_finished = finished(progress);
+        if is_finished != was_finished {
+            let [old, new] = [was_finished, is_finished].map(collections::number_bool);
+            kvo_notify(progress, FINISHED, old, new);
+        }
         did_change(progress, FRACTION);
+        did_change(progress, DESCRIPTION);
     }
 }
 

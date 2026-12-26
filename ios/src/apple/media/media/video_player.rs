@@ -17,7 +17,6 @@ use crate::apple::media::video_assets::{asset_path, gather_then, is_ready};
 use crate::apple::screens::views;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
-use crate::apple::shared::stubs::ignore_object;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{self, MALLOC_BLOCK_CLASS};
 use crate::loader::symbols::{leak, Registry};
@@ -26,8 +25,10 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 #[path = "video_playback.rs"]
 mod playback;
+#[path = "video_watching.rs"]
+pub(super) mod watching;
 pub(super) use playback::item_time_at_host;
-use playback::{cancel_seek, item_error, item_status, player_error, player_status, seek, set_status};
+use playback::{cancel_seek, item_error, item_status, seek, set_status};
 pub use playback::{video_clock, video_prepared, video_seek_finished};
 
 const TIME_VALID: u32 = 1;
@@ -224,6 +225,10 @@ pub(super) fn register(registry: &mut Registry) {
         item,
         &[
             ("playerItemWithAsset:", item_with_asset as usize),
+            (
+                "playerItemWithAsset:automaticallyLoadedAssetKeys:",
+                item_with_asset as usize,
+            ),
             ("playerItemWithURL:", item_with_url as usize),
         ],
     );
@@ -231,6 +236,10 @@ pub(super) fn register(registry: &mut Registry) {
         item,
         &[
             ("initWithAsset:", item_init_with_asset as usize),
+            (
+                "initWithAsset:automaticallyLoadedAssetKeys:",
+                item_init_with_asset as usize,
+            ),
             ("initWithURL:", item_init_with_url as usize),
             ("asset", item_asset as usize),
             ("status", item_status as usize),
@@ -268,8 +277,7 @@ pub(super) fn register(registry: &mut Registry) {
             ("isMuted", player_is_muted as usize),
             ("setMuted:", player_set_muted as usize),
             ("setActionAtItemEnd:", player_set_action_at_end as usize),
-            ("status", player_status as usize),
-            ("error", player_error as usize),
+            ("playImmediatelyAtRate:", player_set_rate as usize),
             ("currentTime", player_current_time as usize),
             ("seekToTime:", player_seek_to_time as usize),
             ("seekToTime:completionHandler:", player_seek_to_time_completion as usize),
@@ -283,16 +291,7 @@ pub(super) fn register(registry: &mut Registry) {
             ),
         ],
     );
-    let player_layer = define_class("AVPlayerLayer", "CALayer", 8);
-    class_methods(player_layer, &[("playerLayerWithPlayer:", layer_with_player as usize)]);
-    methods(
-        player_layer,
-        &[
-            ("setVideoGravity:", ignore_object as usize),
-            ("setPlayer:", layer_set_player as usize),
-            ("player", layer_player as usize),
-        ],
-    );
+    watching::register();
 }
 
 extern "C" fn player_set_action_at_end(this: Id, _: Sel, action: isize) {
@@ -320,6 +319,7 @@ pub(super) fn close_video_of(player: Id) {
 
 /// Shows or resumes the video at `path` for `player`, or skips it when no video screen exists.
 pub(super) fn show_video(player: Id, item: Id, path: &str) {
+    watching::set_rate(player, 1.0);
     let path_exists = !path.is_empty() && (path.contains("://") || std::fs::File::open(path).is_ok());
     if !path_exists {
         set_status(item, Some("The media file could not be opened"));
@@ -350,7 +350,7 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
                 }
             }
         };
-        property_set(player, "rate", 1f32.to_bits() as u64);
+        watching::settle(player);
         if let Some(resume) = resume {
             if resume {
                 (screen.resume)(token);
@@ -380,7 +380,8 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
 }
 
 pub(super) fn pause_video_of(player: Id) {
-    property_set(player, "rate", 0);
+    watching::set_rate(player, 0.0);
+    watching::settle(player);
     bump_skip_generation(player_item(player, 0));
     let token = {
         let mut active = showing();
@@ -405,7 +406,6 @@ fn tell_ended(player: Id, item: Id) {
     if property_get(player, "moviePlayer").is_some() {
         return movie_player_ended(player);
     }
-    property_set(player, "rate", 0);
     let prior_skips = property_get(item, "skipCount").unwrap_or(0);
     property_set(item, "skipCount", prior_skips.saturating_add(1));
     let generation = bump_skip_generation(item);
@@ -414,7 +414,7 @@ fn tell_ended(player: Id, item: Id) {
             REPEATED_VIDEO_SKIP_DELAY_SECONDS,
             Box::new(move || {
                 if property_get(item, "skipGeneration").unwrap_or(0) == generation {
-                    announce_end(player, item);
+                    end(player, item);
                 }
             }),
         );
@@ -425,10 +425,18 @@ fn tell_ended(player: Id, item: Id) {
     let block = make_callback(ended, |data| {
         let Ended(player, item, expected) = *unsafe { Box::from_raw(data as *mut Ended) };
         if property_get(item, "skipGeneration").unwrap_or(0) == expected {
-            announce_end(player, item);
+            end(player, item);
         }
     });
     run_loop::post(run_loop::Work::Block(block));
+}
+
+/// The video stopped by itself: the player's rate falls, the game hears of the end, then of the pause.
+fn end(player: Id, item: Id) {
+    watching::reach_end(player, item);
+    watching::set_rate(player, 0.0);
+    announce_end(player, item);
+    watching::settle(player);
 }
 
 fn bump_skip_generation(item: Id) -> u64 {
@@ -453,7 +461,6 @@ extern "C" fn item_with_asset(class: Class, _selector: Sel, asset: Id) -> Id {
 
 extern "C" fn item_init_with_asset(this: Id, _selector: Sel, asset: Id) -> Id {
     property_set_held(this, "asset", asset);
-    playback::probe_item(this, asset);
     this
 }
 
@@ -472,12 +479,11 @@ extern "C" fn item_asset(this: Id, _selector: Sel) -> Id {
 
 extern "C" fn player_with_item(class: Class, _selector: Sel, item: Id) -> Id {
     let object = runtime::alloc_instance(class);
-    property_set_held(object, "item", item);
-    object
+    player_init_with_item(object, 0, item)
 }
 
 extern "C" fn player_init_with_item(this: Id, _selector: Sel, item: Id) -> Id {
-    property_set_held(this, "item", item);
+    watching::give(this, item);
     this
 }
 
@@ -488,20 +494,26 @@ extern "C" fn player_item(this: Id, _selector: Sel) -> Id {
 extern "C" fn player_replace_item(this: Id, _selector: Sel, item: Id) {
     if player_item(this, 0) != item {
         close_video_of(this);
+        watching::give(this, item);
+        // A player that plays goes on with what it is given.
+        if item != 0 && player_rate(this, 0) != 0.0 {
+            player_play(this, 0);
+        }
     }
-    property_set_held(this, "item", item);
 }
 
 extern "C" fn player_play(this: Id, _selector: Sel) {
     let item = player_item(this, 0);
     if item == 0 {
-        return;
+        watching::set_rate(this, 1.0);
+        return watching::settle(this);
     }
     let asset = property_get(item, "asset").unwrap_or(0) as Id;
     if !is_ready(asset) {
         // The film comes from the game itself: shown once it is here, unless the game stopped it before.
         let asked = bump_skip_generation(item);
-        property_set(this, "rate", u64::from(1f32.to_bits()));
+        watching::set_rate(this, 1.0);
+        watching::settle(this);
         return gather_then(asset, move || {
             run_loop::post(run_loop::Work::Native(Box::new(move || {
                 if property_get(item, "skipGeneration") == Some(asked) {
@@ -655,22 +667,4 @@ extern "C" fn cm_time_get_seconds(time: CmTime) -> f64 {
     } else {
         time.value as f64 / time.timescale as f64
     }
-}
-
-extern "C" fn layer_set_player(this: Id, _selector: Sel, player: Id) {
-    let old = property_get(this, "player").unwrap_or(0) as Id;
-    if old != 0 && old != player {
-        close_video_of(old);
-    }
-    property_set(this, "player", player as u64);
-}
-
-extern "C" fn layer_player(this: Id, _selector: Sel) -> Id {
-    property_get(this, "player").unwrap_or(0) as Id
-}
-
-extern "C" fn layer_with_player(class: Class, _selector: Sel, player: Id) -> Id {
-    let object = runtime::alloc_instance(class);
-    property_set(object, "player", player as u64);
-    object
 }

@@ -466,7 +466,7 @@ extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
     }
     let left = font_attributes(this, 0);
     let right = font_attributes(other, 0);
-    runtime::send(left, "isEqual:", &[right]) != 0
+    runtime::send(left, "isEqual:", &[right]) & 0xFF != 0
 }
 
 extern "C" fn hash(this: Id, _: Sel) -> usize {

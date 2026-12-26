@@ -23,6 +23,7 @@ pub mod export_trie;
 pub mod macho;
 mod macho_checks;
 mod opcode_fixups;
+pub mod pretend_video;
 pub mod report;
 
 #[cfg(target_arch = "aarch64")]

@@ -148,7 +148,7 @@ extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
     } else if left_color == 0 || right_color == 0 {
         false
     } else {
-        runtime::send(left_color, "isEqual:", &[right_color]) != 0
+        runtime::send(left_color, "isEqual:", &[right_color]) & 0xFF != 0
     }
 }
 

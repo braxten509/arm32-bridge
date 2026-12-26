@@ -26,6 +26,7 @@ const PLAIN_WORDS: &[&str] = &[
     "typename",
     "inline",
     "struct",
+    "enum",
 ];
 /// `spvUnsafeArray` is the array SPIRV-Cross writes into every shader that copies one.
 const ARRAY_TYPES: &[&str] = &["array", "metal::array", "spvUnsafeArray"];

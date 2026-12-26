@@ -1,7 +1,7 @@
 //! Later additions to values, dates, identifiers, errors, places, texts, cookies and packed data.
 //!
 //! Used by `super::register`. Uses `core_data::{collections, data, string}`, `graphics::geometry`,
-//! `shared::{object, counted}`, `miniz_oxide` and `apple_objects::runtime`.
+//! `shared::{object, counted}`, `apple_system::libc::packing` and `apple_objects::runtime`.
 //!
 //! Main parts, in order: `register`, boxed numbers, small answers, texts, cookies, and packing data.
 
@@ -12,12 +12,10 @@ use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::libc::packing;
 
 const VECTOR_TYPE: &str = "{CGVector=dd}";
 const DIRECTIONAL_TYPE: &str = "{NSDirectionalEdgeInsets=dddd}";
-/// `NSDataCompressionAlgorithmZlib`.
-const ZLIB: isize = 3;
-const COMPRESSION_LEVEL: u8 = 5;
 /// `NSCompressionFailedError` and `NSDecompressionFailedError`.
 const COMPRESSION_FAILED: isize = 5376;
 const DECOMPRESSION_FAILED: isize = 5377;
@@ -258,17 +256,15 @@ extern "C" fn cookies_for_task(this: Id, _: Sel, task: Id, completion: usize) {
 
 // ----- Packing data -----
 
-/// Only the zlib way is known here; Apple's own ways need Apple's code.
 fn work(this: Id, algorithm: isize, packs: bool, error: *mut Id) -> Option<Vec<u8>> {
     let bytes = data::bytes(this);
-    let made = if algorithm != ZLIB {
-        crate::log!("packed data of kind {algorithm} can't be read or written here");
-        None
-    } else if packs {
-        Some(miniz_oxide::deflate::compress_to_vec(&bytes, COMPRESSION_LEVEL))
-    } else {
-        miniz_oxide::inflate::decompress_to_vec(&bytes).ok()
-    };
+    let made = packing::way_of_data(algorithm).and_then(|way| {
+        if packs {
+            packing::pack(way, &bytes)
+        } else {
+            packing::unpack(way, &bytes, None)
+        }
+    });
     if made.is_some() {
         return made;
     }

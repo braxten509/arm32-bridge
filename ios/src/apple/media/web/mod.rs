@@ -32,6 +32,7 @@ mod service_text_records;
 mod session;
 mod session_delivery;
 mod session_metrics;
+mod session_progress;
 mod session_settings;
 pub(crate) mod session_transfer;
 mod socket_stream;
@@ -93,6 +94,7 @@ pub fn register(registry: &mut Registry) {
     connection::register();
     session::register();
     session_metrics::register();
+    session_progress::register();
     session_settings::register();
     stream_task::register();
     response::register();

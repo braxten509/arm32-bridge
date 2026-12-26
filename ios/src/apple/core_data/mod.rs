@@ -55,5 +55,5 @@ mod text_storage;
 pub mod unicode;
 pub mod workers;
 pub(crate) mod xml;
+pub mod xml_library;
 pub mod xml_parser;
-pub mod xml_push;

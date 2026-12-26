@@ -26,6 +26,8 @@ use super::observing::{
 };
 use super::{capitalized, exception_named, is_kind_of, methods};
 
+/// Room for the largest structure a value holds, a `CATransform3D`, twice over.
+const LARGEST_STRUCT_WORDS: usize = 32;
 /// Index of the first user argument in Objective-C method type encodings (`ret, self, _cmd, arg0`).
 const SETTER_ARGUMENT_INDEX: usize = 3;
 /// Bitmask extracting an Objective-C `BOOL` byte from a register return value.
@@ -277,10 +279,7 @@ fn boxed_result(receiver: Id, selector: Sel) -> Id {
                 .replace("{_NSRange=QQ}", RANGE_TYPE);
             match host.as_str() {
                 POINT_TYPE | SIZE_TYPE | RECT_TYPE | TRANSFORM_TYPE | RANGE_TYPE => call(&host),
-                _ => {
-                    crate::log!("valueForKey: a {code} result can't be boxed; nil");
-                    0
-                }
+                _ => boxed_struct(receiver, selector),
             }
         }
         _ => match word() {
@@ -289,6 +288,50 @@ fn boxed_result(receiver: Id, selector: Sel) -> Id {
             object => object as Id,
         },
     }
+}
+
+/// An invocation of `receiver`'s method, for structures that no plain call here knows, and its signature.
+fn invocation_of(receiver: Id, selector: Sel) -> Option<(Id, Id)> {
+    let signature = runtime::send(receiver, "methodSignatureForSelector:", &[selector]);
+    if signature == 0 {
+        return None;
+    }
+    let invocation = runtime::send(
+        runtime::class_named("NSInvocation"),
+        "invocationWithMethodSignature:",
+        &[signature],
+    );
+    runtime::send(invocation, "setTarget:", &[receiver]);
+    runtime::send(invocation, "setSelector:", &[selector]);
+    Some((invocation, signature))
+}
+
+fn boxed_struct(receiver: Id, selector: Sel) -> Id {
+    let Some((invocation, signature)) = invocation_of(receiver, selector) else {
+        return 0;
+    };
+    let mut bytes = vec![0u64; runtime::send(signature, "methodReturnLength", &[]).div_ceil(8)];
+    runtime::send(invocation, "invoke", &[]);
+    runtime::send(invocation, "getReturnValue:", &[bytes.as_mut_ptr() as usize]);
+    runtime::send(
+        runtime::class_named("NSValue"),
+        "valueWithBytes:objCType:",
+        &[
+            bytes.as_ptr() as usize,
+            runtime::send(signature, "methodReturnType", &[]),
+        ],
+    )
+}
+
+fn give_struct(receiver: Id, selector: Sel, value: Id) {
+    let Some((invocation, _)) = invocation_of(receiver, selector) else {
+        return;
+    };
+    let mut bytes = [0u64; LARGEST_STRUCT_WORDS];
+    runtime::send(value, "getValue:", &[bytes.as_mut_ptr() as usize]);
+    // After the object and the selector.
+    runtime::send(invocation, "setArgument:atIndex:", &[bytes.as_ptr() as usize, 2]);
+    runtime::send(invocation, "invoke", &[]);
 }
 
 /// Finds a getter selector in Apple's KVC order: `get<Key>`, `<key>`, `is<Key>`, `_<key>`.
@@ -399,7 +442,7 @@ fn call_setter(receiver: Id, selector: Sel, value: Id, key: Id) {
                     selector,
                     value_struct(value),
                 ),
-                _ => crate::log!("setValue:forKey: a {code} argument can't be unboxed; ignored"),
+                _ => give_struct(receiver, selector, value),
             },
             _ => std::mem::transmute::<usize, extern "C" fn(Id, Sel, Id)>(implementation)(receiver, selector, value),
         }

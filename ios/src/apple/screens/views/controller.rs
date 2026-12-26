@@ -26,7 +26,7 @@ use crate::apple::core_data::{collections, run_loop};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::storyboard;
 use crate::apple::shared::counted;
-use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::object::{changing, class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple::shared::stubs::{
     ignore_bool, ignore_integer, ignore_object, return_nil, return_nothing, return_true,
@@ -364,7 +364,9 @@ pub(super) extern "C" fn controller_add_child(this: Id, _selector: Sel, child: I
         all.entry(this).or_default().push(child);
         left
     };
-    property_set(child, "parentController", this as u64);
+    changing(child, "parentViewController", || {
+        property_set(child, "parentController", this as u64)
+    });
     (0..left).for_each(|_| counted::release(child));
 }
 
@@ -381,7 +383,9 @@ pub(super) extern "C" fn controller_remove_from_parent(this: Id, _selector: Sel)
             left = take_child(children, this);
         }
     }
-    property_set(this, "parentController", 0);
+    changing(this, "parentViewController", || {
+        property_set(this, "parentController", 0)
+    });
     (0..left).for_each(|_| counted::release(this));
 }
 

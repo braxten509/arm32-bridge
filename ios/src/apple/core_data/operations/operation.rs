@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use super::{queue, INSTANCE_SIZE, POLL, STATE_OFFSET};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
-use crate::apple::shared::object::{self, class_methods, define_class, methods};
+use crate::apple::shared::object::{self, changing, class_methods, define_class, methods};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, call_block, BlockHeader};
@@ -23,6 +23,8 @@ use crate::loader::translator_link::waiting;
 const SLOWEST_POLL: Duration = Duration::from_secs(1);
 const DEFAULT_RETAIN_COUNT: usize = 1;
 const QUALITY_OF_SERVICE_DEFAULT: isize = -1;
+const EXECUTING_KEYS: [&str; 2] = ["executing", "isExecuting"];
+const FINISHED_KEYS: [&str; 2] = ["finished", "isFinished"];
 const DEFAULT_THREAD_PRIORITY: f64 = 0.5;
 
 static BLOCK_OPERATION_CLASS: OnceLock<Class> = OnceLock::new();
@@ -311,14 +313,9 @@ pub(super) extern "C" fn operation_set_completion_block(this: Id, _: Sel, block:
     }
 }
 
-/// Announces KVO `willChangeValueForKey:` / `didChangeValueForKey:` around a state change.
-///
-/// Must be called without `STATE` held because observers may read operation properties.
-fn changing<R>(target: Id, key: &str, change: impl FnOnce() -> R) -> R {
-    object::will_change(target, key);
-    let result = change();
-    object::did_change(target, key);
-    result
+/// Changes what the operation is doing; Apple tells of both names, `executing` and `isExecuting`.
+fn stepping<R>(target: Id, [plain, asked]: [&str; 2], change: impl FnOnce() -> R) -> R {
+    changing(target, plain, || changing(target, asked, change))
 }
 
 extern "C" fn operation_init(this: Id, _: Sel) -> Id {
@@ -349,11 +346,11 @@ extern "C" fn operation_start(this: Id, _: Sel) {
             return;
         }
         Some(false) => {
-            changing(this, "isExecuting", || with_state(|| operation(this).executing = true));
+            stepping(this, EXECUTING_KEYS, || with_state(|| operation(this).executing = true));
             runtime::send(this, "main", &[]);
-            changing(this, "isFinished", || changing(this, "isExecuting", finish));
+            stepping(this, FINISHED_KEYS, || stepping(this, EXECUTING_KEYS, finish));
         }
-        Some(true) => changing(this, "isFinished", finish),
+        Some(true) => stepping(this, FINISHED_KEYS, finish),
     }
     finished_now(this);
 }

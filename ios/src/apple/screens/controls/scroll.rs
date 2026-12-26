@@ -18,7 +18,7 @@ use super::scroll_drag;
 use super::scroll_motion::{self, SlideEnd};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views::{screen_points, send_rect, view_state};
-use crate::apple::shared::object::methods;
+use crate::apple::shared::object::{changing, methods, tells_itself};
 use crate::apple::shared::properties::{define_property, property_get};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -26,6 +26,7 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 /// Bit flags for the axes a scroll view can scroll along.
 pub(super) const AXIS_HORIZONTAL: u8 = 1;
 pub(super) const AXIS_VERTICAL: u8 = 2;
+const CONTENT_OFFSET: &str = "contentOffset";
 const MAX_ANCESTOR_DEPTH: usize = 256;
 
 #[cfg(test)]
@@ -60,6 +61,7 @@ pub(crate) fn set_test_tracking(enabled: Option<bool>) {
 /// Registers the `UIScrollView` class and its geometry, gesture, and deceleration properties.
 pub(super) fn register() {
     let scroll = view_class("UIScrollView", "UIView");
+    tells_itself(scroll, &[CONTENT_OFFSET]);
     methods(
         scroll,
         &[
@@ -318,14 +320,12 @@ extern "C" fn scroll_set_content_offset(this: Id, _: Sel, value: Point) {
     if state.bounds_origin == value {
         return;
     }
-    send_rect(
-        this,
-        "setBounds:",
-        Rect {
-            origin: value,
-            size: state.frame.size,
-        },
-    );
+    let bounds = Rect {
+        origin: value,
+        size: state.frame.size,
+    };
+    // Slides, drags and scrolling to a place all end up here, and Apple tells of each.
+    changing(this, CONTENT_OFFSET, || send_rect(this, "setBounds:", bounds));
     runtime::send(this, "setNeedsLayout", &[]);
     tell(get_id(this, "delegate"), "scrollViewDidScroll:", &[this]);
 }

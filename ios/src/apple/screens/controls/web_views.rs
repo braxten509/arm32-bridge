@@ -1,29 +1,24 @@
-//! `UIWebView` offline stand-in reporting load failure through `UIWebViewDelegate`.
+//! `UIWebView` and `WKWebView`: their settings, and a page shown as plain text.
 //!
-//! Used by `super::register` during UIKit control setup so games opening an in-app web page
-//! receive standard offline/unavailable error callbacks instead of hanging forever.
+//! Used by `super::register` during UIKit control setup, and by `super::web_loading`, which
+//! loads the pages and tells the game how that goes.
 //!
-//! Uses `super::helpers`, `core_data::string`, `graphics::geometry`, `services::extras`,
-//! `shared::{object, properties, stubs}`, and `apple_objects::runtime`.
+//! Uses `super::{helpers, web_loading, browser_names}`, `core_data::string`,
+//! `graphics::geometry`, `shared::{object, properties, stubs}`, and `apple_objects::runtime`.
 //!
-//! Main parts, in order: navigation/error constants, `register`, property accessors, and
+//! Main parts, in order: `register`, property accessors, showing a page as text, and
 //! `UIWebView` load/scroll-view methods.
 
 use super::browser_names;
-use super::helpers::{frame_of, get_id, later, new_view_named, set_frame, super_init_frame, tell, text_of, view_class};
+use super::helpers::{frame_of, get_id, new_view_named, set_frame, super_init_frame, text_of, view_class};
+use super::web_loading;
 use crate::apple::core_data::{data, string};
 use crate::apple::graphics::geometry::{Point, Rect};
-use crate::apple::services::extras;
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{
-    define_property, property_get, property_set, property_set_held, property_set_object,
-};
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
-const NAVIGATION_TYPE_OTHER: usize = 5;
-const URL_ERROR_NOT_CONNECTED: isize = -1009;
-const URL_ERROR_RESOURCE_UNAVAILABLE: isize = -1008;
 const WEB_TEXT_PADDING: f64 = 12.0;
 
 /// Registers the `UIWebView` class and its loading, navigation, and configuration methods.
@@ -36,20 +31,17 @@ pub(super) fn register() {
             ("delegate", web_delegate as usize),
             ("setDelegate:", web_set_delegate as usize),
             ("request", web_request as usize),
-            ("loadRequest:", web_load_request as usize),
             ("loadHTMLString:baseURL:", web_load_html as usize),
             ("loadData:MIMEType:textEncodingName:baseURL:", web_load_data as usize),
             ("stringByEvaluatingJavaScriptFromString:", run_script as usize),
             ("scalesPageToFit", web_scales as usize),
             ("setScalesPageToFit:", web_set_scales as usize),
             ("scrollView", web_scroll_view as usize),
-            ("isLoading", stubs::return_false as usize),
             ("canGoBack", stubs::return_false as usize),
             ("canGoForward", stubs::return_false as usize),
             ("goBack", stubs::return_nothing as usize),
             ("goForward", stubs::return_nothing as usize),
             ("reload", stubs::return_nothing as usize),
-            ("stopLoading", stubs::return_nothing as usize),
             ("dataDetectorTypes", web_data_detectors as usize),
             ("setDataDetectorTypes:", web_set_data_detectors as usize),
             ("detectsPhoneNumbers", web_detects_phone as usize),
@@ -84,11 +76,7 @@ pub(super) fn register() {
             ("initWithFrame:configuration:", wk_init_with_configuration as usize),
             ("navigationDelegate", web_delegate as usize),
             ("setNavigationDelegate:", web_set_delegate as usize),
-            ("loadRequest:", wk_load_request as usize),
             ("scrollView", web_scroll_view as usize),
-            ("URL", wk_current_url as usize),
-            ("isLoading", stubs::return_false as usize),
-            ("stopLoading", stubs::return_nothing as usize),
         ],
     );
     crate::apple::shared::object::define_class("WKWebViewConfiguration", "NSObject", 8);
@@ -199,9 +187,10 @@ fn html_to_plain_text(html: &str) -> String {
         .to_string()
 }
 
-fn show_local_html(view: Id, request: Id, html: String) {
-    property_set_object(view, "lastHtml", string::make(&html));
-    let plain = html_to_plain_text(&html);
+/// Shows a page as plain text.
+pub(super) fn show_page(view: Id, html: &str) {
+    property_set_object(view, "lastHtml", string::make(html));
+    let plain = html_to_plain_text(html);
     let bounds = frame_of(view).size;
     let label_frame = Rect::new(
         WEB_TEXT_PADDING,
@@ -223,78 +212,6 @@ fn show_local_html(view: Id, request: Id, html: String) {
         }
     };
     runtime::send(label, "setText:", &[string::make(&plain)]);
-    later(move || {
-        let delegate = get_id(view, "delegate");
-        if request != 0 {
-            if let Some(answer) = tell(
-                delegate,
-                "webView:shouldStartLoadWithRequest:navigationType:",
-                &[view, request, NAVIGATION_TYPE_OTHER],
-            ) {
-                if answer & 0xFF == 0 {
-                    return;
-                }
-            }
-        }
-        tell(delegate, "webViewDidStartLoad:", &[view]);
-        tell(delegate, "webViewDidFinishLoad:", &[view]);
-    });
-}
-
-/// Posts start-load and offline/unavailable failure delegate callbacks for `view`.
-fn web_fail(view: Id, request: Id, address: String) {
-    let network = address.starts_with("http:") || address.starts_with("https:");
-    later(move || {
-        let delegate = get_id(view, "delegate");
-        if request != 0 {
-            if let Some(answer) = tell(
-                delegate,
-                "webView:shouldStartLoadWithRequest:navigationType:",
-                &[view, request, NAVIGATION_TYPE_OTHER],
-            ) {
-                if answer & 0xFF == 0 {
-                    return;
-                }
-            }
-        }
-        crate::log!("web view {view:#x}: page \"{address}\" can't be shown here; telling the game it failed to load");
-        tell(delegate, "webViewDidStartLoad:", &[view]);
-        let error = if network {
-            extras::error(
-                "NSURLErrorDomain",
-                URL_ERROR_NOT_CONNECTED,
-                "The Internet connection appears to be offline.",
-            )
-        } else {
-            extras::error(
-                "NSURLErrorDomain",
-                URL_ERROR_RESOURCE_UNAVAILABLE,
-                "The requested resource is unavailable.",
-            )
-        };
-        tell(delegate, "webView:didFailLoadWithError:", &[view, error]);
-    });
-}
-
-extern "C" fn web_load_request(this: Id, _: Sel, request: Id) {
-    property_set_held(this, "request", request);
-    let url = runtime::send(request, "URL", &[]);
-    let address = text_of(runtime::send(url, "absoluteString", &[]));
-    if url != 0 && runtime::send(url, "isFileURL", &[]) & 0xFF != 0 {
-        let path = text_of(runtime::send(url, "path", &[]));
-        if let Ok(bytes) = std::fs::read(&path) {
-            show_local_html(this, request, String::from_utf8_lossy(&bytes).into_owned());
-            return;
-        }
-    }
-    if gamebridge_offline::is_global_active() && (address.starts_with("http://") || address.starts_with("https://")) {
-        if let Some((_, response)) = crate::apple::media::web::fetch_request_object(request) {
-            let body = String::from_utf8_lossy(&response.unpacked_body()).into_owned();
-            show_local_html(this, request, body);
-            return;
-        }
-    }
-    web_fail(this, request, address);
 }
 
 /// Keeps a copy of the configuration, as WebKit does, for `-configuration`.
@@ -307,50 +224,13 @@ extern "C" fn wk_init_with_configuration(this: Id, _: Sel, frame: Rect, configur
     this
 }
 
-extern "C" fn wk_load_request(this: Id, _: Sel, request: Id) -> Id {
-    property_set_held(this, "request", request);
-    let url = runtime::send(request, "URL", &[]);
-    let address = text_of(runtime::send(url, "absoluteString", &[]));
-    let fetched = gamebridge_offline::is_global_active()
-        && (address.starts_with("http://") || address.starts_with("https://"))
-        && crate::apple::media::web::fetch_request_object(request).is_some();
-    later(move || {
-        let delegate = get_id(this, "delegate");
-        if fetched {
-            tell(delegate, "webView:didCommitNavigation:", &[this, 0]);
-            tell(delegate, "webView:didFinishNavigation:", &[this, 0]);
-        } else {
-            let error = extras::error(
-                "NSURLErrorDomain",
-                URL_ERROR_NOT_CONNECTED,
-                "The Internet connection appears to be offline.",
-            );
-            tell(
-                delegate,
-                "webView:didFailProvisionalNavigation:withError:",
-                &[this, 0, error],
-            );
-        }
-    });
-    0
-}
-
-extern "C" fn wk_current_url(this: Id, _: Sel) -> Id {
-    let request = get_id(this, "request");
-    if request == 0 {
-        0
-    } else {
-        runtime::send(request, "URL", &[])
-    }
-}
-
 extern "C" fn web_load_html(this: Id, _: Sel, html: Id, _base: Id) {
-    show_local_html(this, 0, text_of(html));
+    web_loading::load_text(this, &text_of(html));
 }
 
 extern "C" fn web_load_data(this: Id, _: Sel, payload: Id, _mime: Id, _encoding: Id, _base: Id) {
     let bytes = if payload == 0 { Vec::new() } else { data::bytes(payload) };
-    show_local_html(this, 0, String::from_utf8_lossy(&bytes).into_owned());
+    web_loading::load_text(this, &String::from_utf8_lossy(&bytes));
 }
 
 extern "C" fn web_scroll_view(this: Id, _: Sel) -> Id {

@@ -17,6 +17,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use gamebridge_offline::{global_mode, OfflineMode, Request, Response};
 
+use super::session_progress::{self, change};
 use super::session_transfer::{self, Download, Failure, Policy};
 use super::stream_task::{url_error, CANCELLED, CANNOT_CONNECT, NOT_CONNECTED};
 use super::transport::{build_ns_http_response, response_object};
@@ -32,6 +33,11 @@ pub(super) const TASK_STATE_CANCELING: usize = 2;
 pub(super) const TASK_STATE_COMPLETED: usize = 3;
 
 const QUEUE_KEY: &str = "delegateQueue";
+const DATA_CAME: &str = "URLSession:dataTask:didReceiveData:";
+const DOWNLOADED: &str = "URLSession:downloadTask:didFinishDownloadingToURL:";
+const ENDED: &str = "URLSession:task:didCompleteWithError:";
+const WAITS: &str = "URLSession:taskIsWaitingForConnectivity:";
+const BODY_SENT: &str = "URLSession:task:didSendBodyData:totalBytesSent:totalBytesExpectedToSend:";
 const RESPONSE_MESSAGE: &str = "URLSession:dataTask:didReceiveResponse:completionHandler:";
 /// `NSURLSessionResponseCancel`.
 const ANSWER_CANCEL: isize = 0;
@@ -149,6 +155,16 @@ fn tell_next(task: Id) {
     }
 }
 
+/// Who hears `message` about `task`: its own delegate if that one listens, or else the session's.
+fn listener(session: Id, task: Id, message: &str) -> Id {
+    let own = property_get(task, "delegate").unwrap_or(0) as Id;
+    if own != 0 && runtime::responds(own, message) {
+        own
+    } else {
+        delegate_of(session)
+    }
+}
+
 fn delegate_of(session: Id) -> Id {
     property_get(session, "delegate").unwrap_or(0) as Id
 }
@@ -197,7 +213,8 @@ pub(super) fn protocol_answered(task: Id, response: Id, body: Vec<u8>, error: Id
 /// Tells about the response first. The game may stop the task there, or let its data come.
 fn tell_response(task: Id, response: Id, body: Vec<u8>, error: Id) {
     let length = body.len() as i64;
-    let running = with_task(task, |record| {
+    let keys = ["state", "response", "countOfBytesExpectedToReceive"];
+    let running = change(task, &keys, |record| {
         if record.cancelled {
             return None;
         }
@@ -221,23 +238,24 @@ fn tell_response(task: Id, response: Id, body: Vec<u8>, error: Id) {
         end(task, error, 0);
         return;
     }
-    let delegate = delegate_of(session);
-    if has_handler || delegate == 0 {
+    session_progress::show(task);
+    if has_handler {
         give_data(task);
         return;
     }
     if sent != 0 {
         tell(
-            delegate,
-            "URLSession:task:didSendBodyData:totalBytesSent:totalBytesExpectedToSend:",
+            listener(session, task, BODY_SENT),
+            BODY_SENT,
             &[session, task, sent, sent, sent],
         );
     }
+    let delegate = listener(session, task, RESPONSE_MESSAGE);
     // A 32-bit game can't call a block of ours yet, so it isn't asked: its data just comes.
     let can_answer = crate::loader::try_loaded().is_some();
-    if kind == TaskKind::Data && can_answer && runtime::responds(delegate, RESPONSE_MESSAGE) {
+    if kind == TaskKind::Data && can_answer && delegate != 0 && runtime::responds(delegate, RESPONSE_MESSAGE) {
         // Apple's task counts as held back until the game answers.
-        with_task(task, |record| {
+        change(task, &["state"], |record| {
             if !record.cancelled {
                 record.state = TASK_STATE_SUSPENDED;
             }
@@ -282,7 +300,7 @@ fn response_choice(task: Id) -> usize {
 
 /// Hands over what came, once, and ends the task.
 fn give_data(task: Id) {
-    let waiting = with_task(task, |record| {
+    let waiting = change(task, &["state", "countOfBytesReceived"], |record| {
         if record.cancelled {
             return None;
         }
@@ -295,16 +313,12 @@ fn give_data(task: Id) {
     let Some(Some((session, kind, has_handler, body))) = waiting else {
         return;
     };
-    let delegate = if has_handler { 0 } else { delegate_of(session) };
+    session_progress::show(task);
     match kind {
         TaskKind::Data => {
             let content = data::make(&body);
-            if !body.is_empty() {
-                tell(
-                    delegate,
-                    "URLSession:dataTask:didReceiveData:",
-                    &[session, task, content],
-                );
+            if !body.is_empty() && !has_handler {
+                tell(listener(session, task, DATA_CAME), DATA_CAME, &[session, task, content]);
             }
             end(task, 0, content);
             counted::release(content);
@@ -312,8 +326,12 @@ fn give_data(task: Id) {
         TaskKind::Download => match session_transfer::save_protocol_download(&body) {
             Ok(file) => {
                 let length = body.len();
-                if length != 0 {
-                    tell(delegate, DOWNLOAD_PROGRESS, &[session, task, length, length, length]);
+                if length != 0 && !has_handler {
+                    tell(
+                        listener(session, task, DOWNLOAD_PROGRESS),
+                        DOWNLOAD_PROGRESS,
+                        &[session, task, length, length, length],
+                    );
                 }
                 finish_download(task, file);
             }
@@ -331,11 +349,7 @@ pub(super) fn cancelled(task: Id) -> bool {
 pub(super) fn waiting_for_connectivity(task: Id) {
     tell_later(task, move || {
         if let Some(session) = with_task(task, |record| record.session).filter(|_| !cancelled(task)) {
-            tell(
-                delegate_of(session),
-                "URLSession:taskIsWaitingForConnectivity:",
-                &[session, task],
-            );
+            tell(listener(session, task, WAITS), WAITS, &[session, task]);
         }
     });
 }
@@ -350,7 +364,8 @@ pub(super) fn transfer_failed(task: Id, error: Failure) {
 
 /// Coalesces chunks when the game's delegate queue is busy.
 pub(super) fn download_progress(task: Id, count: u64, total: u64, expected: Option<u64>) {
-    let offered = with_task(task, |record| {
+    let keys = ["countOfBytesExpectedToReceive", "countOfBytesReceived"];
+    let offered = change(task, &keys, |record| {
         if record.cancelled || record.state == TASK_STATE_COMPLETED {
             return false;
         }
@@ -362,6 +377,7 @@ pub(super) fn download_progress(task: Id, count: u64, total: u64, expected: Opti
         record.bytes_expected = expected.map_or(-1, |length| length as i64);
         offer
     });
+    session_progress::show(task);
     if offered == Some(true) {
         tell_later(task, move || {
             if let Some((session, count, total, expected)) = with_task(task, |record| {
@@ -375,7 +391,7 @@ pub(super) fn download_progress(task: Id, count: u64, total: u64, expected: Opti
             .filter(|_| !cancelled(task))
             {
                 tell(
-                    delegate_of(session),
+                    listener(session, task, DOWNLOAD_PROGRESS),
                     DOWNLOAD_PROGRESS,
                     &[session, task, count as usize, total as usize, expected as usize],
                 );
@@ -390,11 +406,13 @@ pub(super) fn download_arrived(task: Id, response: Response, file: Download, len
             return;
         };
         let response = response_object(address, &response, Some(length));
-        with_task(task, |record| {
+        let keys = ["response", "countOfBytesExpectedToReceive", "countOfBytesReceived"];
+        change(task, &keys, |record| {
             record.response_object = response;
             record.bytes_expected = length as i64;
             record.bytes_received = length as i64;
         });
+        session_progress::show(task);
         finish_download(task, file);
     });
 }
@@ -412,8 +430,8 @@ fn finish_download(task: Id, file: Download) {
     );
     if !has_handler {
         tell(
-            delegate_of(session),
-            "URLSession:downloadTask:didFinishDownloadingToURL:",
+            listener(session, task, DOWNLOADED),
+            DOWNLOADED,
             &[session, task, address],
         );
     }
@@ -426,7 +444,7 @@ fn finish_download(task: Id, file: Download) {
 
 /// Stops a task; the game hears of it as an error, on the session's queue.
 pub(super) fn cancel(task: Id) {
-    let stopped = with_task(task, |record| {
+    let stopped = change(task, &["state"], |record| {
         if record.cancelled || record.state == TASK_STATE_COMPLETED {
             return None;
         }
@@ -445,7 +463,7 @@ pub(super) fn cancel(task: Id) {
 
 /// Ends a task once: its handler hears of it, or else the session's delegate.
 fn end(task: Id, error: Id, content: Id) {
-    let ended = with_task(task, |record| {
+    let ended = change(task, &["error", "state"], |record| {
         // A task stopped while its data was handed over still ends as stopped.
         if record.state == TASK_STATE_COMPLETED || (record.cancelled && error == 0) {
             return None;
@@ -459,6 +477,7 @@ fn end(task: Id, error: Id, content: Id) {
     let Some(Some((session, handler, response))) = ended else {
         return;
     };
+    session_progress::show(task);
     super::session_metrics::report(session, task);
     if handler != 0 {
         let header = handler as *const BlockHeader;
@@ -466,11 +485,7 @@ fn end(task: Id, error: Id, content: Id) {
         invoke(handler, content, response, error);
         block_release(handler as *mut BlockHeader);
     } else {
-        tell(
-            delegate_of(session),
-            "URLSession:task:didCompleteWithError:",
-            &[session, task, error],
-        );
+        tell(listener(session, task, ENDED), ENDED, &[session, task, error]);
     }
     with_task(task, |record| record.told = true);
     close_if_done(session);

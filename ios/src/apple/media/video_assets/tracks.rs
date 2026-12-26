@@ -390,7 +390,7 @@ extern "C" fn asset_tracks_with_type(this: Id, _selector: Sel, media: Id) -> Id 
         .into_iter()
         .filter(|&track| track_of(track).is_some_and(|(_, info)| info.media == wanted))
         .collect();
-    collections::array_from(&list)
+    collections::array_autoreleased(&list)
 }
 
 extern "C" fn asset_track_with_id(this: Id, _selector: Sel, id: i32) -> Id {

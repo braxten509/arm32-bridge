@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use super::run_loop;
-use crate::apple::shared::object::{define_class, methods};
+use crate::apple::shared::object::{changing, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::symbols::Registry;
@@ -150,9 +150,9 @@ extern "C" fn get_progress(this: Id, _: Sel) -> f32 {
 /// Updates progress immediately and slides the drawn fill when `animated` is true.
 extern "C" fn set_progress_animated(this: Id, selector: Sel, value: f32, animated: bool) {
     if animated {
-        slide_to(this, value, run_loop::media_time());
+        changing(this, "progress", || slide_to(this, value, run_loop::media_time()));
     } else {
-        set_progress(this, selector, value);
+        changing(this, "progress", || set_progress(this, selector, value));
     }
 }
 

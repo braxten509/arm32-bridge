@@ -13,7 +13,9 @@ mod cloud_operations;
 mod games;
 mod lists;
 mod rarer;
+mod small_settings;
 mod sound;
+mod waited_for;
 
 use crate::apple::shared::described::Answer::{EmptyList, Nothing, Part, Tell, Whole as Number};
 use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Text, Weak, Whole};
@@ -150,4 +152,6 @@ pub fn register() {
     absent_media::register();
     absent_people::register();
     cloud_operations::register();
+    waited_for::register();
+    small_settings::register();
 }

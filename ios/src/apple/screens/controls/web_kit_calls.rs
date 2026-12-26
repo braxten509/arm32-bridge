@@ -3,7 +3,7 @@
 //! No web engine runs here. A script, but for the browser name's, is answered with the error WebKit
 //! gives when it can't run one, so the app takes its own way out instead of waiting for an answer.
 //!
-//! Used by `super::register`. Uses `super::web_views` through its methods, `super::helpers`
+//! Used by `super::register`. Uses `super::web_loading`, `super::helpers`
 //! (`later`), `crate::apple::{core_data::string, services::extras}`,
 //! `crate::apple::shared::{object, stored_settings, stubs}`, `crate::apple_objects::runtime` and
 //! `crate::apple_system::mach` blocks.
@@ -12,7 +12,8 @@
 
 use super::browser_names;
 use super::helpers::later;
-use crate::apple::core_data::{collections, string};
+use super::web_loading;
+use crate::apple::core_data::{collections, data, string};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
@@ -54,7 +55,6 @@ pub(super) fn register() {
             ("canGoBack", stubs::return_false as usize),
             ("canGoForward", stubs::return_false as usize),
             ("hasOnlySecureContent", stubs::return_false as usize),
-            ("estimatedProgress", progress as usize),
         ],
     );
     stored_settings(
@@ -124,33 +124,20 @@ extern "C" fn call_async(this: Id, selector: Sel, script: Id, _arguments: Id, _f
 
 // ----- Loading -----
 
-/// All loads end the way a plain request does; the address is what the view then reports.
-fn load(web: Id, address: Id) -> Id {
-    let address = match address {
-        0 => {
-            let blank = string::make("about:blank");
-            runtime::send(runtime::class_named("NSURL"), "URLWithString:", &[blank])
-        }
-        address => address,
-    };
-    let request = runtime::send(runtime::class_named("NSURLRequest"), "requestWithURL:", &[address]);
-    runtime::send(web, "loadRequest:", &[request])
-}
-
 extern "C" fn load_file(this: Id, _: Sel, address: Id, _folder: Id) -> Id {
-    load(this, address)
+    let request = runtime::send(runtime::class_named("NSURLRequest"), "requestWithURL:", &[address]);
+    runtime::send(this, "loadRequest:", &[request])
 }
 
-extern "C" fn load_text(this: Id, _: Sel, _text: Id, base: Id) -> Id {
-    load(this, base)
+extern "C" fn load_text(this: Id, _: Sel, text: Id, base: Id) -> Id {
+    web_loading::load_own(this, string::get(text), base);
+    0
 }
 
-extern "C" fn load_data(this: Id, _: Sel, _data: Id, _kind: Id, _encoding: Id, base: Id) -> Id {
-    load(this, base)
-}
-
-extern "C" fn progress(_this: Id, _: Sel) -> f64 {
-    1.0
+extern "C" fn load_data(this: Id, _: Sel, payload: Id, _kind: Id, _encoding: Id, base: Id) -> Id {
+    let bytes = if payload == 0 { Vec::new() } else { data::bytes(payload) };
+    web_loading::load_own(this, String::from_utf8_lossy(&bytes).into_owned(), base);
+    0
 }
 
 // ----- Scheme handlers -----

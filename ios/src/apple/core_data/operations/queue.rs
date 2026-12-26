@@ -18,7 +18,7 @@ use super::operation::{
 use super::{INSTANCE_SIZE, NO_LIMIT, STATE_OFFSET};
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::shared::counted;
-use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::object::{changing, class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::translator_link::waiting;
 
@@ -93,7 +93,9 @@ pub(super) fn all_queues() -> Vec<Id> {
 }
 
 pub(super) fn remove_running(queue_object: Id, target: Id) {
-    with_queue(queue_object, |state| state.running.retain(|&item| item != target));
+    counting(queue_object, || {
+        with_queue(queue_object, |state| state.running.retain(|&item| item != target))
+    });
     QUEUE_CHANGED.notify_all();
 }
 
@@ -268,6 +270,11 @@ fn make_main_queue(class: Class) -> Id {
     object
 }
 
+/// Runs `change`, telling whoever watches how many operations the queue has.
+fn counting(this: Id, change: impl FnOnce()) {
+    changing(this, "operations", || changing(this, "operationCount", change));
+}
+
 fn add_operation(this: Id, target: Id) -> bool {
     if target == 0 {
         return false;
@@ -281,7 +288,7 @@ fn add_operation(this: Id, target: Id) -> bool {
     with_state(|| operation::operation(target).queue = this);
     // The queue retains each operation until it finishes, matching Apple.
     counted::retain(target);
-    with_queue(this, |state| state.waiting.push_back(target));
+    counting(this, || with_queue(this, |state| state.waiting.push_back(target)));
     true
 }
 

@@ -9,18 +9,18 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use super::{showing, CmTime, VIDEO_SCREEN};
-use crate::apple::core_data::{collections, run_loop};
+use super::{showing, watching, CmTime, VIDEO_SCREEN};
+use crate::apple::core_data::run_loop;
 use crate::apple::media::{core_video, video_assets};
 use crate::apple::services::extras;
 use crate::apple::shared::{
-    counted, object,
+    counted,
     properties::{property_get, property_set, property_set_held},
 };
 use crate::apple_objects::runtime::{Id, Sel};
 use crate::apple_system::mach::{self, BlockHeader};
 
-const READY: isize = 1;
+pub(super) const READY: isize = 1;
 const FAILED: isize = 2;
 const MEDIA_TIMESCALE: i32 = 1_000_000;
 static NEXT_SEEK: AtomicU64 = AtomicU64::new(1);
@@ -95,12 +95,7 @@ pub(super) fn set_status(item: Id, failure: Option<&str>) {
         property_set_held(item, "loadError", 0);
     }
     property_set(item, "loadStatus", status as u64);
-    object::kvo_notify(
-        item,
-        "status",
-        collections::number_int(old as i64),
-        collections::number_int(status as i64),
-    );
+    watching::tell_status(item, old);
 }
 
 pub(super) extern "C" fn item_status(item: Id, _: Sel) -> isize {
@@ -109,14 +104,6 @@ pub(super) extern "C" fn item_status(item: Id, _: Sel) -> isize {
 
 pub(super) extern "C" fn item_error(item: Id, _: Sel) -> Id {
     property_get(item, "loadError").unwrap_or(0) as Id
-}
-
-pub(super) extern "C" fn player_status(player: Id, selector: Sel) -> isize {
-    item_status(super::player_item(player, selector), selector)
-}
-
-pub(super) extern "C" fn player_error(player: Id, selector: Sel) -> Id {
-    item_error(super::player_item(player, selector), selector)
 }
 
 fn remember_time(item: Id, time: CmTime) {

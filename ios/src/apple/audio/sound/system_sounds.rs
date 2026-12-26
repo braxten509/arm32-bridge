@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use super::music_decode::{open, Source};
 use super::music_player::Player;
-use super::start;
+use super::{soon_free, start};
 use crate::apple::core_data::{run_loop, string};
 use crate::apple::services::haptics::output::{self, Touch};
 use crate::apple_objects::runtime::{self, Id};
@@ -156,7 +156,7 @@ fn run_later(block: usize) {
 /// Mixes the currently active system sound into `out`, retiring it once it finishes.
 pub(super) fn mix_system_sounds(out: &mut [f32], frames: usize, out_rate: f64) {
     let finished_id = {
-        let Ok(mut sounding) = SOUNDING.try_lock() else {
+        let Some(mut sounding) = soon_free(&SOUNDING) else {
             return;
         };
         let Some((sound_id, player)) = sounding.as_ref() else {

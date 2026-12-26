@@ -44,6 +44,14 @@ impl DoneBlock {
         })
     }
 
+    /// The same with other objects than it was made with; whoever calls this keeps them alive meanwhile.
+    pub fn give(mut self, objects: &[Id]) {
+        for (place, &object) in self.arguments.iter_mut().zip(objects) {
+            *place = object;
+        }
+        self.call();
+    }
+
     /// Calls the block here and now, then lets go of everything.
     pub fn call(self) {
         let invoke = unsafe { (*(self.block as *const BlockHeader)).invoke };

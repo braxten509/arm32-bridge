@@ -33,9 +33,11 @@ mod dates;
 mod digits;
 mod error_messages;
 mod format;
+mod lz4_blocks;
 mod maths;
 mod maths_more;
 mod numbers_and_lists;
+pub(crate) mod packing;
 pub(crate) mod random_numbers;
 pub(crate) mod regular_expressions;
 mod runes;
@@ -255,6 +257,7 @@ pub fn register(registry: &mut Registry) {
     unique_identifiers::register(registry);
     regular_expressions::register(registry);
     availability::register(registry);
+    packing::register(registry);
 }
 
 /// Second names of functions; called when every other C function is registered.

@@ -14,7 +14,8 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 use super::bundle::{bundle_identifier, home};
 use super::notifications;
 use crate::apple::core_data::{collections, data, plist, run_loop, string};
-use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::counted;
+use crate::apple::shared::object::{class_methods, define_class, kvo_active, kvo_notify, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::libc::parking::Reentrant;
 
@@ -231,8 +232,32 @@ fn global_domain() -> Id {
     collections::dictionary_from(&settings)
 }
 
-/// Stores an immutable property-list deep copy of `value` for `key`, rejecting non-plist values.
+/// Stores a setting; who watches it hears only when it really became another one, as on iOS.
 fn defaults_set(this: Id, key: Id, value: Id) {
+    if kvo_active() && string::is_string(key) {
+        let old = defaults_get(this, key);
+        // The store may let go of it, and who watches is told of it afterwards.
+        let old = if old == 0 {
+            0
+        } else {
+            counted::autorelease(counted::retain(old))
+        };
+        store(this, key, value);
+        let new = defaults_get(this, key);
+        if !same(old, new) {
+            kvo_notify(this, &string::get(key), old, new);
+        }
+    } else {
+        store(this, key, value);
+    }
+}
+
+fn same(one: Id, other: Id) -> bool {
+    one == other || (one != 0 && other != 0 && runtime::send(one, "isEqual:", &[other]) & 0xFF != 0)
+}
+
+/// Stores an immutable property-list deep copy of `value` for `key`, rejecting non-plist values.
+fn store(this: Id, key: Id, value: Id) {
     let copy = if value == 0 {
         0
     } else {
@@ -435,7 +460,7 @@ extern "C" fn defaults_set_url(this: Id, _: Sel, url: Id, key: Id) {
         defaults_set(this, key, 0);
         return;
     }
-    let is_file = runtime::send(url, "isFileURL", &[]) != 0;
+    let is_file = runtime::send(url, "isFileURL", &[]) & 0xFF != 0;
     let stored = if is_file {
         runtime::send(url, "path", &[])
     } else {
@@ -455,15 +480,15 @@ extern "C" fn defaults_set_bool(this: Id, _: Sel, value: u8, key: Id) {
 }
 
 extern "C" fn defaults_set_integer(this: Id, _: Sel, value: isize, key: Id) {
-    defaults_set(this, key, collections::number_int(value as i64));
+    defaults_set(this, key, counted::autorelease(collections::number_int(value as i64)));
 }
 
 extern "C" fn defaults_set_float(this: Id, _: Sel, value: f32, key: Id) {
-    defaults_set(this, key, collections::number_float(value as f64));
+    defaults_set(this, key, counted::autorelease(collections::number_float(value as f64)));
 }
 
 extern "C" fn defaults_set_double(this: Id, _: Sel, value: f64, key: Id) {
-    defaults_set(this, key, collections::number_float(value));
+    defaults_set(this, key, counted::autorelease(collections::number_float(value)));
 }
 
 extern "C" fn defaults_remove(this: Id, _: Sel, key: Id) {

@@ -76,7 +76,12 @@ OTHER_PARTS = (
         "https://github.com/llvm/llvm-project",
         (CXX_SOURCES / "llvm-19.1.7/libcxx/LICENSE.TXT",),
     ),
-    ("libxml2 (MIT)", "https://github.com/touchHLE/libxml2-dylib", ("vendor/guest_libxml2/COPYING.libxml2",)),
+    ("libxml2 for 64-bit games (MIT)", "https://gitlab.gnome.org/GNOME/libxml2", ("vendor/libxml2/Copyright",)),
+    (
+        "libxml2 for 32-bit games (MIT)",
+        "https://github.com/touchHLE/libxml2-dylib",
+        ("vendor/guest_libxml2/COPYING.libxml2",),
+    ),
 )
 
 LIBSTDCXX = """\

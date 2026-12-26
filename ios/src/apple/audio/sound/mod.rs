@@ -22,6 +22,7 @@ mod sound_tests;
 
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use crate::loader::symbols::Registry;
@@ -38,6 +39,10 @@ const SILENT_DEVICE_FRAMES: usize = 512;
 pub(super) static OUT_RATE: AtomicU32 = AtomicU32::new(DEFAULT_OUTPUT_RATE);
 static STARTED: AtomicBool = AtomicBool::new(false);
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+/// How long the sound thread may wait for a lock, well inside the time one turn of it has.
+const LONGEST_WAIT: Duration = Duration::from_millis(1);
+const SHORT_WAIT: Duration = Duration::from_micros(30);
+
 /// Returns the active stereo output sample rate in Hz.
 pub fn output_rate() -> u32 {
     OUT_RATE.load(Ordering::Relaxed)
@@ -63,6 +68,20 @@ pub fn mix(out: &mut [f32], rate: u32) {
     for sample in out.iter_mut() {
         // A sound gone wrong must not reach the speaker, nor may "not a number".
         *sample = if sample.is_nan() { 0.0 } else { sample.clamp(-1.0, 1.0) };
+    }
+}
+
+/// Takes `lock` for the sound thread, which may wait only a moment: a game asking for the time or
+/// the volume holds it far shorter than that, and giving up at once would leave a gap in the music.
+fn soon_free<T>(lock: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    let begun = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) if begun.elapsed() < LONGEST_WAIT => std::thread::sleep(SHORT_WAIT),
+            Err(TryLockError::WouldBlock) => return None,
+        }
     }
 }
 

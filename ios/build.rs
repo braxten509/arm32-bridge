@@ -5,6 +5,8 @@
 //! `build/cxx_newer.rs` for the 64-bit libc++ (`ios/libcxx64/`), joined into the same object, and
 //! `ios/guest32-cxx/build.sh` for the 32-bit C++ runtime. `build/swift_libraries.rs` packs Swift's libraries.
 //!
+//! `build/xml_library.rs` builds libxml2.
+//!
 //! Every 64-bit C++ runtime object is joined into one and localized so nothing collides with the host C++
 //! library or unwinder. Only `gamebridge_cxxrt_exports` (built from `ios/cxxrt/exports.txt`, produced by
 //! `ios/tools/cxxrt-exports.sh`, and libc++'s names), `gamebridge_unwind_add_image` and libc++'s
@@ -24,6 +26,8 @@ mod method_types;
 mod source_scan;
 #[path = "build/swift_libraries.rs"]
 mod swift_libraries;
+#[path = "build/xml_library.rs"]
+mod xml_library;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -80,6 +84,7 @@ fn main() {
         guest_libraries::build();
     }
     let ios_folder = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    xml_library::build(&ios_folder.join("../vendor"));
     let root = ios_folder.join("cxxrt");
     let output_folder = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("cxxrt");
     std::fs::create_dir_all(&output_folder).unwrap();

@@ -117,9 +117,7 @@ fn go_on(player: Id, plays: bool) {
     counted::retain(next);
     set_waiting(player, &items);
     runtime::send(player, "replaceCurrentItemWithPlayerItem:", &[next]);
-    if next == 0 {
-        property_set(player, "rate", 0);
-    } else if plays {
+    if next != 0 && plays {
         runtime::send(player, "play", &[]);
     }
     counted::release(next);
