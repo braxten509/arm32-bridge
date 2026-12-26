@@ -64,6 +64,7 @@ pub(super) fn register() {
             ("isShareable", no as usize),
             ("isSparse", no as usize),
             ("isAliasable", no as usize),
+            ("makeAliasable", keep_apart as usize),
         ],
     );
 }
@@ -75,6 +76,9 @@ extern "C" fn no(_this: Id, _: Sel) -> bool {
 extern "C" fn nothing(_this: Id, _: Sel) -> Id {
     0
 }
+
+/// A texture may let a later one use its memory; here every texture keeps its own.
+extern "C" fn keep_apart(_this: Id, _: Sel) {}
 
 extern "C" fn supports_amplification(_this: Id, _: Sel, count: usize) -> bool {
     count == 1

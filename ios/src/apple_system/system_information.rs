@@ -29,7 +29,7 @@ pub fn sysctl_value(name: &str) -> Option<Vec<u8>> {
         }
         "hw.model" => [phone_models::this_phone().board.as_bytes(), b"\0"].concat(),
         "kern.osversion" => [system_version::build_version().as_bytes(), b"\0"].concat(),
-        "kern.osrelease" => b"14.0.0\0".to_vec(),
+        "kern.osrelease" => [system_version::darwin_release().as_bytes(), b"\0"].concat(),
         "kern.ostype" => b"Darwin\0".to_vec(),
         "kern.boottime" => boot_time().to_vec(),
         "kern.bootsessionuuid" => {

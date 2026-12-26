@@ -69,6 +69,8 @@ pub(super) fn register_notifications() {
             ("setTimeZone:", notification_set_time_zone as usize),
             ("alertBody", notification_alert_body as usize),
             ("setAlertBody:", notification_set_alert_body as usize),
+            ("alertTitle", notification_alert_title as usize),
+            ("setAlertTitle:", notification_set_alert_title as usize),
             ("alertAction", notification_alert_action as usize),
             ("setAlertAction:", notification_set_alert_action as usize),
             ("soundName", notification_sound_name as usize),
@@ -294,6 +296,13 @@ extern "C" fn ignore_bool_integer(_this: Id, _selector: Sel, _first: u8, _second
 define_property!(notification_fire_date, notification_set_fire_date, "fireDate", id, 0);
 define_property!(notification_time_zone, notification_set_time_zone, "timeZone", id, 0);
 define_property!(notification_alert_body, notification_set_alert_body, "alertBody", id, 0);
+define_property!(
+    notification_alert_title,
+    notification_set_alert_title,
+    "alertTitle",
+    id,
+    0
+);
 define_property!(
     notification_alert_action,
     notification_set_alert_action,

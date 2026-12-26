@@ -187,6 +187,13 @@ fn send_unobserved(
                     r1: 0,
                 });
             }
+            // An ad service's class: nothing is done, as if it were nil.
+            if state.ad_services.contains(&receiver) {
+                return Ok(GuestRet {
+                    r0: if stret { words(0) } else { 0 },
+                    r1: 0,
+                });
+            }
             let isa = u32_at(guest, receiver);
             start = isa;
             if state.special(isa).is_some_and(Special::is_block) {

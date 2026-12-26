@@ -162,5 +162,7 @@ The engine for 64-bit iPhone games is a separate program without Unicorn. It can
 ([Apache 2.0 with Swift's runtime exception](ios/swift_libraries/license.txt), changes listed in
 [their README](ios/swift_libraries/README.md)), which you build yourself; none are in this repository. As built, it
 is shared under [GPL version 3](docs/licenses/gpl_3.txt), because the Apache license doesn't go together with version 2.
+Its script engine is a patched copy of rquickjs-sys with QuickJS (MIT) in `vendor/rquickjs-sys`, changes listed in its
+ARM32-BRIDGE.md.
 
 The app's **Licenses** link lists every part and its license (made by `tools/collect_licenses.py`).

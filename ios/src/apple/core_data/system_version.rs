@@ -21,6 +21,14 @@ const PRODUCT_COPYRIGHT: &str = "1983-2023 Apple Inc.";
 const IOS6_VERSION: &str = "6.1";
 const IOS6_BUILD_VERSION: &str = "10B141";
 const DEFAULT_BUILD_VERSION: &str = "12D508";
+/// The build of the first release of each later iOS, from iOS 9 on.
+const LATER_BUILD_VERSIONS: &[&str] = &[
+    "13A344", "14A403", "15A372", "16A366", "17A577", "18A373", "19A346", "20A362", "21A329", "22A3354",
+];
+const FIRST_LATER_MAJOR: isize = 9;
+/// A Darwin release is this much ahead of its iOS (iOS 8 is Darwin 14).
+const DARWIN_AHEAD: isize = 6;
+const OLDEST_DARWIN: isize = 14;
 
 const VERSION_KEY_CONSTANTS: &[(&str, &str, &str)] = &[
     (
@@ -63,10 +71,17 @@ pub fn version_string() -> &'static str {
 /// Returns the iOS build identifier matching [`version_string`] and `kern.osversion`.
 pub fn build_version() -> &'static str {
     if version_string() == IOS6_VERSION {
-        IOS6_BUILD_VERSION
-    } else {
-        DEFAULT_BUILD_VERSION
+        return IOS6_BUILD_VERSION;
     }
+    match usize::try_from(parsed_version().0 - FIRST_LATER_MAJOR) {
+        Ok(later) => LATER_BUILD_VERSIONS[later.min(LATER_BUILD_VERSIONS.len() - 1)],
+        Err(_) => DEFAULT_BUILD_VERSION,
+    }
+}
+
+/// Returns the release of Darwin, the system under iOS, that goes with [`version_string`].
+pub fn darwin_release() -> String {
+    format!("{}.0.0", (parsed_version().0 + DARWIN_AHEAD).max(OLDEST_DARWIN))
 }
 
 /// Parses [`version_string`] into `(major, minor, patch)` version numbers.

@@ -9,6 +9,7 @@
 //! `Runtime` tables, `Runtime` class/selector/method operations, lock and subclass helpers,
 //! class lookup/placeholders, object-finished listeners, and instance allocation.
 
+mod ad_services;
 mod class_protocols;
 mod diagnostics;
 mod dispatch;
@@ -33,6 +34,7 @@ use crate::apple::shared::{game_objects, self_counted};
 use crate::apple_system::heap;
 use crate::loader::symbols::{leak, leak_cstr};
 
+pub(crate) use ad_services::AdServices;
 pub(crate) use diagnostics::{message_trace_on, traced_message_text};
 pub use diagnostics::{missing_methods, note_missing_method};
 pub(crate) use dispatch::{ensure_initialized, find_method};
@@ -43,7 +45,7 @@ pub use loading::{
 };
 pub use members::{construct_members, destruct_members};
 pub(crate) use method_lists::compiled_methods;
-pub use swift_classes::realize_swift_class;
+pub use swift_classes::{realize_swift_class, swift_class_named};
 
 const MAX_SUPERCLASS_DEPTH: usize = 256;
 const CLASS_DATA_MASK: usize = !7;
@@ -599,20 +601,6 @@ pub fn sel(name: &str) -> Sel {
 
 pub fn class_named(name: &str) -> Class {
     lock().by_name.get(name).copied().unwrap_or(0)
-}
-
-/// The Swift class `name`, whatever part of the program (Swift calls them modules) it is in; 0 for none.
-pub fn swift_class_named(name: &str) -> Class {
-    let ending = format!("{}{name}", name.len());
-    let runtime = lock();
-    let found = runtime.by_name.iter().find(|(full, _)| {
-        let module = full.strip_prefix("_TtC").and_then(|rest| rest.strip_suffix(&ending));
-        module.is_some_and(|module| {
-            let own = module.trim_start_matches(|letter: char| letter.is_ascii_digit());
-            module[..module.len() - own.len()].parse() == Ok(own.len())
-        })
-    });
-    found.map_or(0, |(_, &class)| class)
 }
 
 /// One of our real (not placeholder) classes, or its metaclass.

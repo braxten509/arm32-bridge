@@ -328,3 +328,14 @@ Known differences:
 - 2026-12-25: gzip answers are unpacked before a game sees them (`Response::unpacked_body`); `WKWebView` knows its
   browser name (`controls/browser_names.rs`).
 - 2026-12-25: Arrow Quest needs its server: it plays only with Offline Play on "Record" (which goes online).
+- 2026-12-26: ad services are skipped in every iPhone game, never supported (owner's rule): each class of theirs answers
+  nothing (`apple_objects/runtime/ad_services.rs`, for 32-bit games `objects/bridge`). To add one, name a class only it has
+  and how its classes begin. `IOS_KEEP_ADS=1` leaves them working, to compare. Games copy the answers without a look, so
+  `strlen`, `strcpy` and `strdup` take a missing text as empty (64-bit games; not done for 32-bit ones).
+- 2026-12-26: a game is told a system version it can run on: 6.1 if built with the iOS 6 kit or older, else 8.2 or the
+  least it asks for, whichever is newer (`views/device.rs`, `core_data/system_version.rs`).
+- 2026-12-26: the script engine is a patched copy in `vendor/rquickjs-sys` (long text patterns).
+- 2026-12-26: shaders of newer Unity versions use function constants (`metal_shaders/msl_constants.rs`); a film can be
+  played through a composition (`video_assets/compositions.rs`), and its sound is never handed to the game.
+- 2026-12-26: Shadow Fight 2, 3 and 4 start and show their first screens on "Record"; their terms were not accepted in
+  tests, so nothing after them is checked.

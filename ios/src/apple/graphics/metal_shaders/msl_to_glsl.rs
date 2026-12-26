@@ -9,6 +9,7 @@
 
 use std::fmt::Write as _;
 
+use super::air_values::literal_of_bytes;
 use super::glsl_memory::{Offset, Words};
 use super::glsl_shapes::{header, identifier, stage_prefix, struct_declaration, Shape, TextureShape};
 use super::msl_scope::{BufferUse, Term, TextureUse, Translator};
@@ -22,6 +23,8 @@ use super::{
 /// Vectors in the largest uniform block every GLES 3 device accepts (16 KB).
 const LARGEST_UNIFORM_VECTORS: u64 = 1024;
 const VECTOR_BYTES: u64 = 16;
+/// The most color targets a Metal pass has.
+const COLOR_TARGETS: u32 = 8;
 
 /// The declarations and reflection collected from the signature.
 #[derive(Default)]
@@ -108,7 +111,7 @@ fn translate_entry(
         shared_buffers: Vec::new(),
         outputs_depth,
         corner_varyings: interface.corner_varyings,
-        constants: Vec::new(),
+        constants: program.constants.iter().map(|item| item.constant.clone()).collect(),
     })
 }
 
@@ -120,6 +123,13 @@ fn global_constants(translator: &mut Translator<'_>) -> Result<String, String> {
         translator.declare(&sampler.name, Term::Sampler(Some(choice)));
     }
     let mut output = String::new();
+    for item in &program.constants {
+        let shape = translator.resolve(&item.value_type)?;
+        let value = literal_of_bytes(&shape, item.given.as_deref().unwrap_or_default());
+        let name = identifier(&item.constant.name);
+        let _ = writeln!(output, "const {} = {value};", shape.declare(&name));
+        translator.declare(&item.constant.name, Term::value(name, shape));
+    }
     for global in &program.globals {
         let Some(initializer) = &global.initializer else {
             continue;
@@ -473,11 +483,13 @@ fn declare_outputs(
 
 fn color_output(declarations: &mut String, location: u32, shape: &Shape) -> String {
     let name = format!("frag_color_{location}");
-    let _ = writeln!(
-        declarations,
-        "layout(location = {location}) out {};",
-        shape.declare(&name)
-    );
+    let declared = shape.declare(&name);
+    // A game sends an output nobody wants to a target no pass can have.
+    let _ = if location < COLOR_TARGETS {
+        writeln!(declarations, "layout(location = {location}) out {declared};")
+    } else {
+        writeln!(declarations, "{declared};")
+    };
     name
 }
 

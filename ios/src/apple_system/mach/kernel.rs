@@ -24,6 +24,13 @@ const HOST_VM_INFO_FLAVOR: i32 = 2;
 const HOST_VM_INFO_MAX_WORDS: usize = 15;
 const TASK_BASIC_INFO_64_FLAVOR: i32 = 5;
 const TASK_BASIC_INFO_64_ALT_FLAVOR: i32 = 18;
+const TASK_VM_INFO_FLAVOR: i32 = 22;
+/// The 64-bit words of `task_vm_info` up to `limit_bytes_remaining`, the last one filled in.
+const TASK_VM_INFO_WORDS: usize = 43;
+/// Its fields for memory in use: resident, its peak, internal, its peak, and `phys_footprint`.
+const TASK_VM_INFO_IN_USE: [usize; 5] = [2, 3, 6, 7, 18];
+/// Its field for what the app may still take, `limit_bytes_remaining`.
+const TASK_VM_INFO_LEFT: usize = 42;
 const MACH_TASK_BASIC_INFO_FLAVOR: i32 = 20;
 const TASK_BASIC_INFO_MIN_BYTES: usize = 24;
 const VM_FLAGS_ANYWHERE: i32 = 1;
@@ -263,6 +270,20 @@ extern "C" fn task_info(_task: u32, flavor: i32, info: *mut u8, count: *mut u32)
                 *(info as *mut u64) = phone_models::memory_bytes();
                 *(info.add(8) as *mut u64) = resident;
                 *(info.add(16) as *mut u64) = resident;
+            }
+            // TASK_VM_INFO: as many of the fields as the caller has room for.
+            TASK_VM_INFO_FLAVOR if bytes >= TASK_BASIC_INFO_MIN_BYTES => {
+                let mut fields = [0u64; TASK_VM_INFO_WORDS];
+                fields[0] = phone_models::memory_bytes();
+                // Two 32-bit fields: the number of regions, then the page size.
+                fields[1] = (APPLE_PAGE_SIZE as u64) << 32;
+                for resident_field in TASK_VM_INFO_IN_USE {
+                    fields[resident_field] = resident;
+                }
+                fields[TASK_VM_INFO_LEFT] = u64::from(page_counts()[0]) * APPLE_PAGE_SIZE as u64;
+                let given = bytes.min(std::mem::size_of_val(&fields));
+                std::ptr::copy_nonoverlapping(fields.as_ptr() as *const u8, info, given);
+                *count = (given / std::mem::size_of::<u32>()) as u32;
             }
             _ => {
                 crate::log!("task_info flavor {flavor}: not known");

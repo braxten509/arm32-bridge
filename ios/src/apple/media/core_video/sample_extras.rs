@@ -25,6 +25,8 @@ const SAMPLE_PARAMETER_MISSING: i32 = -12731;
 const SAMPLE_ARRAY_TOO_SMALL: i32 = -12737;
 const SAMPLE_INVALIDATED: i32 = -12744;
 const FORMAT_PARAMETER_WRONG: i32 = -12710;
+/// `kMTAudioProcessingTapInvalidArgument`.
+const TAP_WRONG: i32 = -12780;
 const FLAG_NOT_INTERLEAVED: u32 = 1 << 5;
 
 /// `CMSampleTimingInfo`.
@@ -56,6 +58,11 @@ pub(super) fn register(registry: &mut Registry) {
         ("CMAudioFormatDescriptionCreate", audio_description as usize),
         ("CMAudioFormatDescriptionGetMagicCookie", nothing_held as usize),
         ("CMAudioFormatDescriptionGetChannelLayout", nothing_held as usize),
+        (
+            "CMAudioFormatDescriptionGetRichestDecodableFormat",
+            no_richer_format as usize,
+        ),
+        ("MTAudioProcessingTapCreate", no_sound_tap as usize),
         (
             "CMVideoFormatDescriptionCreateForImageBuffer",
             description_of_image as usize,
@@ -122,6 +129,19 @@ extern "C" fn block_type() -> usize {
 
 extern "C" fn description_type() -> usize {
     type_ids::register(runtime::class_named("CMFormatDescription"))
+}
+
+/// A film's sound here has only its plain format, never a list of layered ones.
+extern "C" fn no_richer_format(_description: Id) -> usize {
+    0
+}
+
+/// Refuses to hand a film's sound to the game, so the player keeps playing it.
+unsafe extern "C" fn no_sound_tap(_allocator: Id, _callbacks: usize, _flags: u32, tap: *mut usize) -> i32 {
+    if !tap.is_null() {
+        *tap = 0;
+    }
+    TAP_WRONG
 }
 
 /// Tells the size of what isn't kept: zero bytes at no address.
