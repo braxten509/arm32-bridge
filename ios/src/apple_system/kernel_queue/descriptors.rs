@@ -66,12 +66,17 @@ pub(crate) extern "C" fn open() -> i32 {
     if descriptor < 0 {
         return descriptor;
     }
+    let saved = host_error();
     let table = table.get_or_insert_with(Table::default);
+    // Host library calls can close a descriptor without going through our shim.
+    // A new descriptor must never inherit the old queue or its watches.
+    table.forget(descriptor);
     table.next_identifier += 1;
     let identifier = table.next_identifier;
     table.handles.insert(descriptor, identifier);
     table.queues.insert(identifier, Queue::new(poller));
     ANY_QUEUE.store(true, Ordering::Release);
+    set_host_errno(saved);
     descriptor
 }
 
@@ -100,7 +105,10 @@ pub(crate) fn duplicate(source: i32, work: impl FnOnce() -> i32) -> i32 {
     let (_quiet, mut table) = locked();
     let result = work();
     if let Some(table) = table.as_mut().filter(|_| result >= 0) {
+        let saved = host_error();
+        table.forget(result);
         table.copy_handle(source, result);
+        set_host_errno(saved);
     }
     result
 }

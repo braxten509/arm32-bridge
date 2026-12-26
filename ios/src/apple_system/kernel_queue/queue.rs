@@ -137,8 +137,8 @@ impl FileWatch {
                 filter.observed = ready;
             }
         }
-        // Linux returns both currently ready directions even when only one woke
-        // epoll. When a direction changed, avoid replaying its stable sibling.
+        // A shared epoll watch reports both ready directions without saying
+        // which woke it. Use changes in readiness to distinguish them when possible.
         for (index, filter) in [&mut self.read, &mut self.write].into_iter().enumerate() {
             if let Some(filter) = filter {
                 let edge = filter.record.event.event.flags & CLEAR != 0;
@@ -252,7 +252,12 @@ impl Queue {
             })
         } else {
             let mut filter = original.ok_or(libc::ENOENT)?;
+            let was_enabled = filter.record.enabled;
             filter.record.toggle(flags);
+            // An already-enabled edge must not be replayed by another EV_ENABLE.
+            if flags & DELETE == 0 && filter.record.enabled == was_enabled {
+                return Ok(());
+            }
             filter.record.pending = false;
             filter.observed = None;
             (flags & DELETE == 0).then_some(filter)
@@ -446,6 +451,7 @@ impl Queue {
         }
         let mut event = filter.record.event;
         let ready = sources::readiness(descriptor, kind, key.1, mask);
+        filter.observed = Some(ready);
         event.event.flags |= ready.flags | if socket_error != 0 { super::END_OF_FILE } else { 0 };
         event.event.data = ready.data;
         event.event.filter_flags = socket_error;
