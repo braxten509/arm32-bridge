@@ -172,6 +172,14 @@ pub(crate) fn cast(opcode: u64, source: &Shape, target: &Shape, value: &str) -> 
     })
 }
 
+/// The bits of a value of one type as another type of the same size.
+pub(crate) fn same_bits(source: &Shape, target: &Shape, value: &str) -> Result<String, String> {
+    if source.glsl() == target.glsl() {
+        return Ok(value.to_string());
+    }
+    cast(CAST_BITCAST, source, target, value)
+}
+
 /// The same bits seen as lanes of another size.
 pub(crate) fn rearranged(source: &Shape, target: &Shape, value: &str) -> String {
     let (Some(from), Some(to)) = (source.base(), target.base()) else {

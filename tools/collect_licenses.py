@@ -67,6 +67,11 @@ OTHER_PARTS = (
         ("ios/swift_libraries/license.txt",),
     ),
     (
+        "OpenCombine, changed for Game Bridge (MIT)",
+        "https://github.com/OpenCombine/OpenCombine; our changes are in the source, ios/swift_libraries",
+        ("ios/swift_libraries/combine/license.txt",),
+    ),
+    (
         "libc++, libc++abi, libunwind and compiler-rt (Apache 2.0 with the LLVM exception)",
         "https://github.com/llvm/llvm-project",
         (CXX_SOURCES / "llvm-19.1.7/libcxx/LICENSE.TXT",),

@@ -1,4 +1,4 @@
-//! CoreFoundation `CFRunLoop` mode/run/block management and `CFRunLoopObserver` functions.
+//! CoreFoundation `CFRunLoop` mode/run/block management.
 //!
 //! Used by `super::register` at startup and integrated with `core_data::run_loop` and
 //! `super::run_loop_sources` for observer, source, and timer registration per mode.
@@ -7,65 +7,36 @@
 //! `crate::apple::services::extras`, `crate::apple::shared::{counted, object, type_ids}`,
 //! `crate::apple_objects::runtime`, `crate::apple_system::mach`, and `crate::loader::symbols`.
 //!
-//! Main parts, in order: `CFRunLoopObserverContext`, observer/loop state tables, `register`,
-//! `CFRunLoop*` mode/run/block calls, and `CFRunLoopObserver*` C entry points.
+//! Main parts, in order: the loop state table, `register`, and `CFRunLoop*` mode/run/block calls.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
+use super::run_loop_observers::note_added;
 use super::run_loop_sources::{cf_run_loop_source_signal, next_timer_fire_date_for, schedule_timer_wakeup, sources};
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::services::extras;
-use crate::apple::shared::{counted, object, type_ids};
-use crate::apple_objects::runtime::{self, Class, Id};
-use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
+use crate::apple::shared::{counted, type_ids};
+use crate::apple_objects::runtime::{self, Id};
+use crate::apple_system::mach::{block_copy, BlockHeader};
 use crate::loader::symbols::Registry;
 
-const OBJECT_INSTANCE_SIZE: usize = 8;
 const DEFAULT_MODE_NAME: &str = "kCFRunLoopDefaultMode";
 const COMMON_MODES_NAME: &str = "kCFRunLoopCommonModes";
 const RUN_LOOP_SLICE_SECONDS: f64 = 0.01;
 
-/// C ABI layout of `CFRunLoopObserverContext`.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct CFRunLoopObserverContext {
-    pub version: isize,
-    pub info: usize,
-    pub retain: Option<extern "C" fn(usize) -> usize>,
-    pub release: Option<extern "C" fn(usize)>,
-    pub copy_description: Option<extern "C" fn(usize) -> Id>,
-}
-
-struct ObserverState {
-    activities: usize,
-    repeats: bool,
-    order: isize,
-    callout: Option<extern "C" fn(Id, usize, usize)>,
-    block: usize,
-    context: CFRunLoopObserverContext,
-    valid: bool,
-}
-
 #[derive(Default)]
-struct RunLoopExtras {
+pub(super) struct RunLoopExtras {
     common_modes: HashSet<String>,
-    observers: HashMap<String, Vec<Id>>,
+    pub(super) observers: HashMap<String, Vec<Id>>,
     sources: HashMap<String, Vec<Id>>,
     timers: HashMap<String, Vec<Id>>,
     stopped: bool,
 }
 
 static RUN_LOOP_TYPE_ID: OnceLock<usize> = OnceLock::new();
-static OBSERVER_CLASS: OnceLock<Class> = OnceLock::new();
-static OBSERVER_TYPE_ID: OnceLock<usize> = OnceLock::new();
 
-fn observers() -> &'static Mutex<HashMap<Id, ObserverState>> {
-    static TABLE: OnceLock<Mutex<HashMap<Id, ObserverState>>> = OnceLock::new();
-    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn loop_extras() -> &'static Mutex<HashMap<Id, RunLoopExtras>> {
+pub(super) fn loop_extras() -> &'static Mutex<HashMap<Id, RunLoopExtras>> {
     static TABLE: OnceLock<Mutex<HashMap<Id, RunLoopExtras>>> = OnceLock::new();
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -76,10 +47,6 @@ pub(super) fn register(registry: &mut Registry) {
     if run_loop_class != 0 {
         RUN_LOOP_TYPE_ID.set(type_ids::register(run_loop_class)).ok();
     }
-    let observer_class = object::define_class("__CFRunLoopObserver", "NSObject", OBJECT_INSTANCE_SIZE);
-    let observer_type_id = type_ids::bind_counted_class(observer_class);
-    OBSERVER_CLASS.set(observer_class).ok();
-    OBSERVER_TYPE_ID.set(observer_type_id).ok();
 
     registry.function("CFRunLoopAddCommonMode", cf_run_loop_add_common_mode as usize);
     registry.function("CFRunLoopAddObserver", cf_run_loop_add_observer as usize);
@@ -103,22 +70,6 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CFRunLoopRun", cf_run_loop_run as usize);
     registry.function("CFRunLoopStop", cf_run_loop_stop as usize);
     registry.function("CFRunLoopWakeUp", cf_run_loop_wake_up as usize);
-
-    registry.function("CFRunLoopObserverCreate", cf_run_loop_observer_create as usize);
-    registry.function(
-        "CFRunLoopObserverCreateWithHandler",
-        cf_run_loop_observer_create_with_handler as usize,
-    );
-    registry.function("CFRunLoopObserverDoesRepeat", cf_run_loop_observer_does_repeat as usize);
-    registry.function(
-        "CFRunLoopObserverGetActivities",
-        cf_run_loop_observer_get_activities as usize,
-    );
-    registry.function("CFRunLoopObserverGetContext", cf_run_loop_observer_get_context as usize);
-    registry.function("CFRunLoopObserverGetOrder", cf_run_loop_observer_get_order as usize);
-    registry.function("CFRunLoopObserverGetTypeID", cf_run_loop_observer_get_type_id as usize);
-    registry.function("CFRunLoopObserverInvalidate", cf_run_loop_observer_invalidate as usize);
-    registry.function("CFRunLoopObserverIsValid", cf_run_loop_observer_is_valid as usize);
 }
 
 fn mode_key(mode: Id) -> String {
@@ -127,23 +78,6 @@ fn mode_key(mode: Id) -> String {
     } else {
         string::get(mode)
     }
-}
-
-fn clean_up_observer(object_id: Id) {
-    let removed = observers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(&object_id);
-    if let Some(state) = removed {
-        let _ = state.callout;
-        if let Some(release) = state.context.release {
-            release(state.context.info);
-        }
-        if state.block != 0 {
-            block_release(state.block as *mut BlockHeader);
-        }
-    }
-    runtime::object_finished(object_id);
 }
 
 extern "C" fn cf_run_loop_get_type_id() -> usize {
@@ -163,7 +97,7 @@ extern "C" fn cf_run_loop_add_common_mode(run_loop_id: Id, mode: Id) {
         .insert(mode_key(mode));
 }
 
-extern "C" fn cf_run_loop_add_observer(run_loop_id: Id, observer: Id, mode: Id) {
+pub(super) extern "C" fn cf_run_loop_add_observer(run_loop_id: Id, observer: Id, mode: Id) {
     if run_loop_id == 0 || observer == 0 {
         return;
     }
@@ -173,6 +107,7 @@ extern "C" fn cf_run_loop_add_observer(run_loop_id: Id, observer: Id, mode: Id) 
     if !list.contains(&observer) {
         list.push(observer);
         counted::retain(observer);
+        note_added();
     }
 }
 
@@ -435,138 +370,4 @@ extern "C" fn cf_run_loop_stop(run_loop_id: Id) {
 
 extern "C" fn cf_run_loop_wake_up(run_loop_id: Id) {
     run_loop::post_to_object(run_loop_id, run_loop::Work::Native(Box::new(|| {})));
-}
-
-extern "C" fn cf_run_loop_observer_get_type_id() -> usize {
-    *OBSERVER_TYPE_ID.get().unwrap_or(&0)
-}
-
-extern "C" fn cf_run_loop_observer_create(
-    _allocator: usize,
-    activities: usize,
-    repeats: bool,
-    order: isize,
-    callout: Option<extern "C" fn(Id, usize, usize)>,
-    context: *const CFRunLoopObserverContext,
-) -> Id {
-    let Some(&class) = OBSERVER_CLASS.get() else {
-        return 0;
-    };
-    let mut stored = if context.is_null() {
-        CFRunLoopObserverContext::default()
-    } else {
-        unsafe { *context }
-    };
-    if let Some(retain) = stored.retain {
-        stored.info = retain(stored.info);
-    }
-    let object_id = runtime::alloc_instance(class);
-    observers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(
-            object_id,
-            ObserverState {
-                activities,
-                repeats,
-                order,
-                callout,
-                block: 0,
-                context: stored,
-                valid: true,
-            },
-        );
-    counted::track(object_id, clean_up_observer);
-    object_id
-}
-
-extern "C" fn cf_run_loop_observer_create_with_handler(
-    _allocator: usize,
-    activities: usize,
-    repeats: bool,
-    order: isize,
-    block: usize,
-) -> Id {
-    let Some(&class) = OBSERVER_CLASS.get() else {
-        return 0;
-    };
-    let copied = if block != 0 {
-        block_copy(block as *mut BlockHeader) as usize
-    } else {
-        0
-    };
-    let object_id = runtime::alloc_instance(class);
-    observers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(
-            object_id,
-            ObserverState {
-                activities,
-                repeats,
-                order,
-                callout: None,
-                block: copied,
-                context: CFRunLoopObserverContext::default(),
-                valid: true,
-            },
-        );
-    counted::track(object_id, clean_up_observer);
-    object_id
-}
-
-extern "C" fn cf_run_loop_observer_does_repeat(observer: Id) -> bool {
-    observers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&observer)
-        .is_some_and(|state| state.repeats)
-}
-
-extern "C" fn cf_run_loop_observer_get_activities(observer: Id) -> usize {
-    observers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&observer)
-        .map_or(0, |state| state.activities)
-}
-
-extern "C" fn cf_run_loop_observer_get_context(observer: Id, context: *mut CFRunLoopObserverContext) {
-    if context.is_null() {
-        return;
-    }
-    if let Some(stored) = observers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&observer)
-        .map(|state| state.context)
-    {
-        unsafe { *context = stored };
-    }
-}
-
-extern "C" fn cf_run_loop_observer_get_order(observer: Id) -> isize {
-    observers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&observer)
-        .map_or(0, |state| state.order)
-}
-
-extern "C" fn cf_run_loop_observer_invalidate(observer: Id) {
-    if let Some(state) = observers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_mut(&observer)
-    {
-        state.valid = false;
-    }
-}
-
-extern "C" fn cf_run_loop_observer_is_valid(observer: Id) -> bool {
-    observers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&observer)
-        .is_some_and(|state| state.valid)
 }

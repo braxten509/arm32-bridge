@@ -96,7 +96,7 @@ pub use alerts::Buttons;
 pub(in crate::apple::screens) use auto_layout::{adopt_rules, bounds_of, place_by_rules, set_strengths};
 pub(crate) use auto_layout::{
     ended, geometry_changed, joined, leaving, offset_changed, own_size_changed, place_children, refresh,
-    register_layout, LayoutNotes,
+    register_layout, take_own_size, LayoutNotes,
 };
 pub use button_layout::button_press_pictures;
 pub(crate) use button_layout::{button_title_view, is_system_button_picture};

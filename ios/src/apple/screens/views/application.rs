@@ -137,7 +137,6 @@ pub(super) fn register(registry: &mut Registry) {
                 app_begin_background_task as usize,
             ),
             ("endBackgroundTask:", ignore_integer as usize),
-            ("registerForRemoteNotificationTypes:", ignore_integer as usize),
             (
                 "registerUserNotificationSettings:",
                 controls::app_register_user_notification_settings as usize,
@@ -146,7 +145,6 @@ pub(super) fn register(registry: &mut Registry) {
                 "currentUserNotificationSettings",
                 controls::app_current_notification_settings as usize,
             ),
-            ("registerForRemoteNotifications", return_nothing as usize),
             ("unregisterForRemoteNotifications", return_nothing as usize),
             ("isRegisteredForRemoteNotifications", return_false as usize),
             ("enabledRemoteNotificationTypes", no_notification_types as usize),

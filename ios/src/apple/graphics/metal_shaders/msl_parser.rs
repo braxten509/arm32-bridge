@@ -44,47 +44,60 @@ pub(crate) fn parse_program(tokens: &[Token], given: &ConstantValues) -> Result<
     };
     let mut program = MslProgram::default();
 
+    let mut first_failure = None;
     while !parser.at_eof() {
-        if parser.eat(&TokenKind::Semicolon) {
-            continue;
-        }
-        if parser.peek_ident("using") {
-            parser.parse_using(&mut program)?;
-            continue;
-        }
-        if parser.peek_ident("static_assert") || parser.peek().kind == TokenKind::Text {
+        let start = parser.cursor;
+        if let Err(reason) = parser.parse_item(&mut program) {
+            // One item that can't be read must not take the others with it.
+            crate::log!("Metal shader source: a part left out: {reason}");
+            first_failure.get_or_insert(reason);
+            parser.cursor = start;
+            parser.reset_depth();
             parser.skip_item();
-            continue;
         }
-        if parser.peek_ident("template") {
-            parser.parse_template(&mut program);
-            continue;
-        }
-        if parser.peek_ident("typedef") {
-            parser.parse_typedef(&mut program)?;
-            continue;
-        }
-        if parser.peek_ident("struct") {
-            parser.parse_struct_item(&mut program)?;
-            continue;
-        }
-        if parser.looks_like_sampler() {
-            let sampler = parser.parse_sampler()?;
-            program.samplers.push(sampler);
-            continue;
-        }
-        if parser.peek_ident("enum") {
-            parser.parse_enum(&mut program)?;
-            parser.eat(&TokenKind::Semicolon);
-            continue;
-        }
-        parser.parse_function_or_global(&mut program)?;
     }
-
-    Ok(program)
+    match first_failure {
+        Some(reason) if program.functions.is_empty() => Err(reason),
+        _ => Ok(program),
+    }
 }
 
 impl<'a> Parser<'a> {
+    /// Reads the next declaration of the file.
+    fn parse_item(&mut self, program: &mut MslProgram) -> Result<(), String> {
+        if self.eat(&TokenKind::Semicolon) {
+            return Ok(());
+        }
+        if self.peek_ident("static_assert") || self.peek().kind == TokenKind::Text {
+            self.skip_item();
+            return Ok(());
+        }
+        if self.peek_ident("template") {
+            self.parse_template(program);
+            return Ok(());
+        }
+        if self.peek_ident("using") {
+            return self.parse_using(program);
+        }
+        if self.peek_ident("typedef") {
+            return self.parse_typedef(program);
+        }
+        if self.peek_ident("struct") {
+            return self.parse_struct_item(program);
+        }
+        if self.looks_like_sampler() {
+            let sampler = self.parse_sampler()?;
+            program.samplers.push(sampler);
+            return Ok(());
+        }
+        if self.peek_ident("enum") {
+            self.parse_enum(program)?;
+            self.eat(&TokenKind::Semicolon);
+            return Ok(());
+        }
+        self.parse_function_or_global(program)
+    }
+
     pub(super) fn peek(&self) -> &Token {
         self.tokens
             .get(self.cursor)

@@ -22,6 +22,7 @@ use super::{
     is_common_mode, mode_name, runtime_send_f64, thread, timer, COMMON_MODES, DEFAULT_MODE, INSTANCE_SIZE,
     STATE_OFFSET, TRACKING_MODE,
 };
+use crate::apple::core_data::core_foundation::{tell_observers, Activity};
 use crate::apple::core_data::{changes, collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -368,6 +369,11 @@ pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: 
     #[cfg(test)]
     let main = main || run_loop.test_main.load(Ordering::Relaxed);
     let mut running_mode = mode;
+    // An app's own calls at fixed points of the turn.
+    let tell = |mode: &str, activity: Activity| main_work(main, || tell_observers(mode, activity));
+    // A run without any time only looks around: it never comes to wait.
+    let never_waits = until.is_some_and(|end| end <= now());
+    tell(mode, Activity::Entry);
     loop {
         // Switch default-mode main turns to tracking mode while a scroll view is tracking.
         let turn_mode = if main && mode == DEFAULT_MODE && crate::apple::screens::controls::tracking() {
@@ -382,6 +388,8 @@ pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: 
         if main {
             main_work(main, crate::apple::graphics::eagl::show_waiting_frame);
         }
+        tell(turn_mode, Activity::BeforeTimers);
+        tell(turn_mode, Activity::BeforeSources);
         // Main-queue blocks queued from this point onward wait for the next turn after commit.
         let marker = run_loop.queued.load(Ordering::SeqCst);
         loop {
@@ -409,6 +417,11 @@ pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: 
                 (Some(first), Some(second)) => Some(first.min(second)),
                 (first, second) => first.or(second),
             };
+        }
+        if !never_waits {
+            tell(turn_mode, Activity::BeforeWaiting);
+        }
+        if main {
             // Lay out dirty views once per turn before drawing, matching CA's BeforeWaiting commit.
             main_work(main, crate::apple::screens::views::layout_pass);
         }
@@ -417,6 +430,7 @@ pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: 
             if main {
                 main_work(main, counted::dealloc_pending);
             }
+            tell(turn_mode, Activity::Exit);
             return true;
         }
         let pictures = std::ptr::eq(run_loop, &MAIN_LOOP) && crate::apple::graphics::pictures::active();
@@ -438,6 +452,7 @@ pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: 
         let current = now();
         if let Some(end) = until {
             if current >= end {
+                tell(turn_mode, Activity::Exit);
                 return handled;
             }
         }
@@ -466,7 +481,10 @@ pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: 
             #[cfg(test)]
             crate::apple::shared::test_gate::about_to_block();
             waiting(|| drop(run_loop.wake.wait_timeout(guard, Duration::from_secs_f64(seconds))));
+        } else {
+            drop(guard);
         }
+        tell(turn_mode, Activity::AfterWaiting);
     }
 }
 
@@ -594,7 +612,7 @@ fn main_run_loop() -> Id {
     *MAIN_RUN_LOOP.get_or_init(|| run_loop_object(&MAIN_LOOP))
 }
 
-fn current_run_loop() -> Id {
+pub(in crate::apple::core_data) fn current_run_loop() -> Id {
     run_loop_of_thread(thread::thread_current(0, 0))
 }
 

@@ -20,7 +20,7 @@ use crate::apple::core_data::{collections, run_loop};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// `UIAlertControllerStyleActionSheet`; 1 is an alert.
@@ -53,6 +53,12 @@ pub(super) fn register() {
             ("setPreferredAction:", set_preferred_action as usize),
             ("addTextFieldWithConfigurationHandler:", add_text_field as usize),
             ("textFields", text_fields as usize),
+            ("contentViewController", content_controller as usize),
+            ("setContentViewController:", set_content_controller as usize),
+            ("attributedTitle", attributed_title as usize),
+            ("setAttributedTitle:", set_attributed_title as usize),
+            ("attributedMessage", attributed_message as usize),
+            ("setAttributedMessage:", set_attributed_message as usize),
             ("popoverPresentationController", no_popover as usize),
             ("gamebridgeShowOverlay", show as usize),
             ("gamebridgeHideOverlay", hide as usize),
@@ -84,7 +90,15 @@ extern "C" fn alert_with(class: Class, _: Sel, title: Id, message: Id, style: is
 
 fn clean_up(this: Id) {
     runtime::send(this, "setView:", &[0]);
-    for key in ["title", "message", "alertActions", "textFields"] {
+    for key in [
+        "title",
+        "message",
+        "alertActions",
+        "textFields",
+        "contentViewController",
+        "attributedTitle",
+        "attributedMessage",
+    ] {
         property_set_object(this, key, 0);
     }
 }
@@ -179,6 +193,33 @@ extern "C" fn text_fields(this: Id, _: Sel) -> Id {
     }
 }
 
+// Apple's own keys that many apps set through `setValue:forKey:`: a screen of the app inside the box, and styled text.
+define_property!(
+    content_controller,
+    keep_content_controller,
+    "contentViewController",
+    id,
+    0
+);
+define_property!(attributed_title, keep_attributed_title, "attributedTitle", id, 0);
+define_property!(attributed_message, keep_attributed_message, "attributedMessage", id, 0);
+
+extern "C" fn set_content_controller(this: Id, selector: Sel, controller: Id) {
+    keep_content_controller(this, selector, controller);
+    redraw(this);
+}
+
+/// The box shows the words of styled text, without the style.
+extern "C" fn set_attributed_title(this: Id, selector: Sel, text: Id) {
+    keep_attributed_title(this, selector, text);
+    set_title(this, selector, runtime::send(text, "string", &[]));
+}
+
+extern "C" fn set_attributed_message(this: Id, selector: Sel, text: Id) {
+    keep_attributed_message(this, selector, text);
+    set_message(this, selector, runtime::send(text, "string", &[]));
+}
+
 extern "C" fn no_popover(_this: Id, _: Sel) -> Id {
     0
 }
@@ -225,6 +266,7 @@ fn draw(this: Id) {
     property_set(view, "title", get_id(this, "title") as u64);
     property_set(view, "message", get_id(this, "message") as u64);
     property_set(view, "textFields", get_id(this, "textFields") as u64);
+    property_set(view, "contentController", content_controller(this, 0) as u64);
     property_set_object(view, "alertOrder", collections::array_from(&order));
     let sheet = preferred_style(this, 0) == SHEET;
     crate::log!(

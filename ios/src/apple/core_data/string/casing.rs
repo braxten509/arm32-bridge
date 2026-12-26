@@ -8,7 +8,7 @@
 //!
 //! Main parts, in order: `register_methods`, the case handlers, folding, and the Unicode forms.
 
-use super::{compare, get, make, make_units, units};
+use super::{compare, get, hand_out, hand_out_units, units};
 use crate::apple::core_data::text_rules::{self, Form};
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{Class, Id, Sel};
@@ -61,11 +61,11 @@ pub(crate) fn folded(text: &[u16], options: usize) -> Vec<u16> {
 }
 
 extern "C" fn lowercase(this: Id, _: Sel) -> Id {
-    make(&get(this).to_lowercase())
+    hand_out(&get(this).to_lowercase())
 }
 
 extern "C" fn uppercase(this: Id, _: Sel) -> Id {
-    make(&get(this).to_uppercase())
+    hand_out(&get(this).to_uppercase())
 }
 
 /// Starts every run of letters with a capital; apostrophes and accents don't end a run.
@@ -86,7 +86,7 @@ extern "C" fn capitalized(this: Id, _: Sel) -> Id {
         output.extend(lower.chars().skip(first.to_lowercase().count()));
         rest = &rest[end..];
     }
-    make(&output)
+    hand_out(&output)
 }
 
 fn is_cased(character: char) -> bool {
@@ -148,21 +148,21 @@ fn drop_accents(text: &[u16]) -> Vec<u16> {
 }
 
 extern "C" fn folding_with_options(this: Id, _: Sel, options: usize, _locale: Id) -> Id {
-    make_units(folded(&units(this), options))
+    hand_out_units(folded(&units(this), options))
 }
 
 extern "C" fn composed(this: Id, _: Sel) -> Id {
-    make_units(text_rules::normalized(&units(this), Form::Composed))
+    hand_out_units(text_rules::normalized(&units(this), Form::Composed))
 }
 
 extern "C" fn decomposed(this: Id, _: Sel) -> Id {
-    make_units(text_rules::normalized(&units(this), Form::Decomposed))
+    hand_out_units(text_rules::normalized(&units(this), Form::Decomposed))
 }
 
 extern "C" fn compatibility_composed(this: Id, _: Sel) -> Id {
-    make_units(text_rules::normalized(&units(this), Form::CompatibilityComposed))
+    hand_out_units(text_rules::normalized(&units(this), Form::CompatibilityComposed))
 }
 
 extern "C" fn compatibility_decomposed(this: Id, _: Sel) -> Id {
-    make_units(text_rules::normalized(&units(this), Form::CompatibilityDecomposed))
+    hand_out_units(text_rules::normalized(&units(this), Form::CompatibilityDecomposed))
 }

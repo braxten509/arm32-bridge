@@ -13,6 +13,7 @@
 use std::cell::RefCell;
 
 use super::{creation, make, CLASSES};
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Class, Id};
 use crate::loader::images;
 
@@ -70,5 +71,6 @@ pub(super) fn replace_by_message(object: Id, value: &[u16]) -> bool {
     super::set(text, value.to_vec());
     let length = runtime::send(object, "length", &[]);
     runtime::send(object, REPLACE, &[0, length, text]);
+    counted::release(text);
     true
 }

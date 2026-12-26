@@ -8,7 +8,7 @@
 //! Main parts, in order: `register_methods`, path component helpers, extension helpers, and
 //! path-form queries.
 
-use super::{get, make, raise_argument};
+use super::{get, hand_out, make, raise_argument};
 use crate::apple::core_data::{collections, foundation, plist};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{Class, Id, Sel};
@@ -78,11 +78,11 @@ extern "C" fn path_with_components(_: Class, _: Sel, components: Id) -> Id {
         .flat_map(|part| part.split('/'))
         .filter(|piece| !piece.is_empty())
         .collect();
-    make(&format!("{}{}", if absolute { "/" } else { "" }, inner.join("/")))
+    hand_out(&format!("{}{}", if absolute { "/" } else { "" }, inner.join("/")))
 }
 
 extern "C" fn by_appending_path_component(this: Id, _: Sel, other: Id) -> Id {
-    make(&tidy(&match (get(this), get(other)) {
+    hand_out(&tidy(&match (get(this), get(other)) {
         (base, tail) if base.is_empty() => tail,
         (base, tail) => format!("{base}/{tail}"),
     }))
@@ -100,38 +100,38 @@ extern "C" fn by_appending_path_extension(this: Id, _: Sel, other: Id) -> Id {
             crate::log!("cannot append extension '{extension}' to path '{path}'");
             0
         }
-        _ if extension.is_empty() => make(&path),
-        _ => make(&format!("{path}.{extension}")),
+        _ if extension.is_empty() => hand_out(&path),
+        _ => hand_out(&format!("{path}.{extension}")),
     }
 }
 
 extern "C" fn last_path_component(this: Id, _: Sel) -> Id {
     let path = tidy(&get(this));
     match path.rsplit('/').next() {
-        Some("") | None => make(&path),
-        Some(name) => make(name),
+        Some("") | None => hand_out(&path),
+        Some(name) => hand_out(name),
     }
 }
 
 extern "C" fn by_deleting_last_path_component(this: Id, _: Sel) -> Id {
     let path = tidy(&get(this));
     match path.rfind('/') {
-        Some(0) => make("/"),
-        Some(index) => make(&path[..index]),
-        None => make(""),
+        Some(0) => hand_out("/"),
+        Some(index) => hand_out(&path[..index]),
+        None => hand_out(""),
     }
 }
 
 extern "C" fn path_extension(this: Id, _: Sel) -> Id {
     let path = tidy(&get(this));
-    make(extension_start(&path).map_or("", |start| &path[start..]))
+    hand_out(extension_start(&path).map_or("", |start| &path[start..]))
 }
 
 extern "C" fn by_deleting_path_extension(this: Id, _: Sel) -> Id {
     let path = tidy(&get(this));
     match extension_start(&path) {
-        Some(start) => make(&path[..start - 1]),
-        None => make(&path),
+        Some(start) => hand_out(&path[..start - 1]),
+        None => hand_out(&path),
     }
 }
 
@@ -186,11 +186,11 @@ fn standardize_text(path: &str) -> String {
 }
 
 extern "C" fn by_standardizing_path(this: Id, _: Sel) -> Id {
-    make(&standardize_text(&get(this)))
+    hand_out(&standardize_text(&get(this)))
 }
 
 extern "C" fn by_expanding_tilde(this: Id, _: Sel) -> Id {
-    make(&expand_tilde_text(&get(this)))
+    hand_out(&expand_tilde_text(&get(this)))
 }
 
 extern "C" fn by_abbreviating_tilde(this: Id, _: Sel) -> Id {
@@ -198,19 +198,19 @@ extern "C" fn by_abbreviating_tilde(this: Id, _: Sel) -> Id {
     let home = home_folder();
     let trimmed_home = home.trim_end_matches('/');
     if value == trimmed_home || value == format!("{trimmed_home}/") {
-        make("~")
+        hand_out("~")
     } else if let Some(rest) = value.strip_prefix(&format!("{trimmed_home}/")) {
-        make(&format!("~/{rest}"))
+        hand_out(&format!("~/{rest}"))
     } else {
-        make(&value)
+        hand_out(&value)
     }
 }
 
 extern "C" fn by_resolving_symlinks(this: Id, _: Sel) -> Id {
     let standardized = standardize_text(&get(this));
     match std::fs::canonicalize(&standardized) {
-        Ok(resolved) => make(&resolved.to_string_lossy()),
-        Err(_) => make(&standardized),
+        Ok(resolved) => hand_out(&resolved.to_string_lossy()),
+        Err(_) => hand_out(&standardized),
     }
 }
 

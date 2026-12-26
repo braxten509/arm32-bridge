@@ -100,6 +100,21 @@ pub(crate) struct Token {
     pub(crate) line: usize,
 }
 
+/// The place after the round brackets that begin at `index`.
+fn after_brackets(bytes: &[u8], mut index: usize) -> usize {
+    let mut depth = 0usize;
+    while let Some(&byte) = bytes.get(index) {
+        index += 1;
+        match byte {
+            b'(' => depth += 1,
+            b')' if depth <= 1 => break,
+            b')' => depth -= 1,
+            _ => {}
+        }
+    }
+    index
+}
+
 /// Tokenizes preprocessed MSL source text into a vector ending with `TokenKind::Eof`.
 pub(crate) fn tokenize(source: &str) -> Result<Vec<Token>, String> {
     let bytes = source.as_bytes();
@@ -124,6 +139,11 @@ pub(crate) fn tokenize(source: &str) -> Result<Vec<Token>, String> {
             index += 1;
             while index < bytes.len() && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_') {
                 index += 1;
+            }
+            // Hints for Apple's compiler, such as `__attribute__((packed))`, change nothing here.
+            if &source[start..index] == "__attribute__" {
+                index = after_brackets(bytes, index);
+                continue;
             }
             tokens.push(Token {
                 kind: TokenKind::Ident(source[start..index].to_string()),

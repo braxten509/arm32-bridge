@@ -6,13 +6,14 @@
 #   core     Swift 6.4.4: the standard library and its async part (Apache 2.0 with runtime exception)
 #   swift-experimental-string-processing   Swift 6.4.4: text searching (the folder name is Swift's own)
 #   layers   Swift 5.2.5: the last release whose sources hold Swift's layers over Apple's frameworks
+#   combine  OpenCombine: an open rebuild of Apple's Combine (MIT)
 set -euo pipefail
 # Clear any Git hook variables (such as GIT_DIR from pre-commit) so git -C talks to our copies alone.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=${SWIFT_LIBRARIES_CACHE:-$HOME/.cache/gamebridge/swift-build}
-URL=https://github.com/swiftlang/swift
+SWIFT=https://github.com/swiftlang/swift
 # The checksums their makers publish.
 CMAKE_SUM=3be85f5b999e327b1ac7d804cbc9acd767059e9f603c42ec2765f6ab68fbd367
 NINJA_SUM=da7797794153629aca5570ef7c813342d0be214ba84632af886856e8f0063dd9
@@ -20,14 +21,14 @@ CMAKE=https://github.com/Kitware/CMake/releases/download/v4.1.2/cmake-4.1.2-maco
 NINJA=https://github.com/ninja-build/ninja/releases/download/v1.13.1/ninja-mac.zip
 mkdir -p "$CACHE"
 
-# fetch NAME COMMIT FOLDER...: a checkout of only these folders, with NAME.patch applied.
+# fetch NAME LINK COMMIT FOLDER...: a checkout of only these folders, with NAME.patch applied.
 fetch() {
-    local source=$CACHE/$1 commit=$2 patch=$HERE/$1.patch
-    shift 2
+    local source=$CACHE/$1 link=$2 commit=$3 patch=$HERE/$1.patch
+    shift 3
     if [ ! -d "$source/.git" ]; then
         rm -rf "$source.partial"
         git init -q "$source.partial"
-        git -C "$source.partial" remote add origin "$URL"
+        git -C "$source.partial" remote add origin "$link"
         git -C "$source.partial" fetch -q --depth 1 --filter=blob:none origin "$commit"
         mv "$source.partial" "$source"
     fi
@@ -41,10 +42,11 @@ fetch() {
     fi
 }
 
-fetch core 92e53ed5986fdf5c873876b5fb2ea6e0e4143eda \
+fetch core "$SWIFT" 92e53ed5986fdf5c873876b5fb2ea6e0e4143eda \
     stdlib Runtimes include cmake utils lib/Demangling lib/Threading
-fetch layers 71d85a7c28eed8f46241649a723ddf23989139c6 \
+fetch layers "$SWIFT" 71d85a7c28eed8f46241649a723ddf23989139c6 \
     stdlib/public/Darwin stdlib/public/Platform stdlib/public/SwiftShims stdlib/public/runtime utils
+fetch combine https://github.com/OpenCombine/OpenCombine 1c6f02c7ed8140c0ba7a783aaddb6e0685a0037b Sources
 
 SEARCHING=$CACHE/swift-experimental-string-processing
 SEARCHING_COMMIT=1aff0639198e4dd7845c16d24f9700f77b975609

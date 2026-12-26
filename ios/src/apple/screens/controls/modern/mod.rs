@@ -6,7 +6,7 @@
 //! Main parts, in order: the parts, `list`, and `register`.
 
 mod actions;
-mod button_looks;
+pub(super) mod button_looks;
 mod control_settings;
 mod menus;
 mod pictures;

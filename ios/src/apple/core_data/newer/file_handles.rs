@@ -1,31 +1,25 @@
 //! `NSFileHandle`'s newer methods, which give an error back instead of raising an exception.
 //!
 //! Used by `super::register`. Uses `core_data::exception` to catch what the older methods raise,
-//! `services::extras`, `shared::{object, counted, properties}` and `apple_objects::runtime`.
+//! `services::extras`, `shared::{object, counted, properties}`, `apple_system::mach` and `apple_objects::runtime`.
 //!
-//! Main parts, in order: `register`, trying an older method, the newer ones, and reading in the background.
+//! Main parts, in order: `register`, trying an older method, the newer ones, reading in the
+//! background, and the blocks a game wants called whenever a file can be read or written.
 
 use crate::apple::core_data::{exception, string};
 use crate::apple::screens::controls::later;
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
-use crate::apple::shared::described::Kind::Copied;
-use crate::apple::shared::described::{extend, Described, BARE};
 use crate::apple::shared::object::methods;
+use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::apple_system::mach;
 
 /// `NSFileReadUnknownError` and `NSFileWriteUnknownError`.
 const READ_FAILED: isize = 256;
 const WRITE_FAILED: isize = 512;
 
-const HANDLERS: &[Described] = &[Described {
-    name: "NSFileHandle",
-    properties: &[("readabilityHandler", Copied), ("writeabilityHandler", Copied)],
-    ..BARE
-}];
-
 pub(super) fn register() {
-    extend(HANDLERS);
     methods(
         runtime::class_named("NSFileHandle"),
         &[
@@ -38,6 +32,10 @@ pub(super) fn register() {
             ("truncateAtOffset:error:", truncate as usize),
             ("synchronizeAndReturnError:", synchronize as usize),
             ("closeAndReturnError:", close as usize),
+            ("readabilityHandler", readable_handler as usize),
+            ("setReadabilityHandler:", set_readable_handler as usize),
+            ("writeabilityHandler", writable_handler as usize),
+            ("setWriteabilityHandler:", set_writable_handler as usize),
             ("readInBackgroundAndNotify", read_and_notify as usize),
             ("readInBackgroundAndNotifyForModes:", read_and_notify_for as usize),
             ("waitForDataInBackgroundAndNotify", wait_and_notify as usize),
@@ -165,4 +163,67 @@ extern "C" fn wait_and_notify(this: Id, _: Sel) {
 
 extern "C" fn wait_and_notify_for(this: Id, _: Sel, _modes: Id) {
     tell_later(this, false);
+}
+
+// ----- Blocks called whenever the file can be read or written -----
+
+const READABLE: &str = "readabilityHandler";
+const WRITABLE: &str = "writeabilityHandler";
+
+/// Keeps a copy of the block and calls it on a thread of its own for as long as it stays set.
+fn set_handler(this: Id, key: &'static str, events: i16, handler: usize) {
+    let copy = if handler == 0 {
+        0
+    } else {
+        mach::block_copy(handler as *mut _) as Id
+    };
+    property_set_object(this, key, copy);
+    counted::release_extra_copy(copy);
+    if copy == 0 {
+        return;
+    }
+    counted::retain(this);
+    counted::retain(copy);
+    std::thread::spawn(move || {
+        while property_get(this, key) == Some(copy as u64) && wait_for(this, events) {
+            if property_get(this, key) == Some(copy as u64) {
+                let pool = counted::pool_mark();
+                // SAFETY: our own copy of the game's block, which takes the file handle.
+                let invoke: extern "C" fn(Id, Id) =
+                    unsafe { std::mem::transmute((*(copy as *const mach::BlockHeader)).invoke) };
+                invoke(copy, this);
+                counted::pool_drain(pool);
+            }
+        }
+        counted::release(copy);
+        counted::release(this);
+    });
+}
+
+/// Waits until the file can be read or written, or came to its end; `false` once it is closed.
+fn wait_for(this: Id, events: i16) -> bool {
+    let descriptor = runtime::send(this, "fileDescriptor", &[]) as i32;
+    let mut wanted = libc::pollfd {
+        fd: descriptor,
+        events,
+        revents: 0,
+    };
+    // SAFETY: one entry of ours.
+    descriptor >= 0 && unsafe { libc::poll(&mut wanted, 1, -1) } > 0 && wanted.revents & libc::POLLNVAL == 0
+}
+
+extern "C" fn readable_handler(this: Id, _: Sel) -> Id {
+    property_get(this, READABLE).unwrap_or(0) as Id
+}
+
+extern "C" fn set_readable_handler(this: Id, _: Sel, handler: usize) {
+    set_handler(this, READABLE, libc::POLLIN, handler);
+}
+
+extern "C" fn writable_handler(this: Id, _: Sel) -> Id {
+    property_get(this, WRITABLE).unwrap_or(0) as Id
+}
+
+extern "C" fn set_writable_handler(this: Id, _: Sel, handler: usize) {
+    set_handler(this, WRITABLE, libc::POLLOUT, handler);
 }

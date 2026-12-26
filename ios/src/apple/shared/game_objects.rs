@@ -8,12 +8,13 @@
 //! keep and release objects many thousands of times a second.
 //!
 //! Main parts, in order: the layout of a number, the table of game classes, starting and
-//! ending an object's number, and reading and changing it.
+//! ending an object's number, reading and changing it, and the marks `super::sweeper` sets.
 
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::Once;
 
 use super::counted::{add_class, has_class, is_plausible_object};
+use super::sweeper::is_swept_class;
 use crate::apple_objects::runtime::Id;
 use crate::apple_system::heap;
 
@@ -83,7 +84,7 @@ pub fn counts_from_birth() -> bool {
 /// nothing is left of what was noted about an earlier object.
 pub fn begin_object(object: Id, class: usize) {
     super::counted::forget_ending(object);
-    if counts_from_birth() && is_game_class(class) {
+    if counts_from_birth() && (is_game_class(class) || is_swept_class(class)) {
         watch_game_object(object);
     } else {
         end_object(object);
@@ -193,9 +194,11 @@ pub(super) fn take_holder(object: Id) -> Release {
 /// Whether an object that waited for its `-dealloc` still has no holder. One kept again
 /// meanwhile stops waiting.
 pub(super) fn still_ended(object: Id) -> bool {
-    let Some(number) = number_of(object) else {
-        return false;
-    };
+    number_of(object).is_some_and(stops_waiting_if_held)
+}
+
+/// Clears the mark of a waiting object that is held again. Says whether it still waits.
+fn stops_waiting_if_held(number: &AtomicU16) -> bool {
     let changed = number.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
         (value & COUNT_MASK > NO_HOLDERS).then_some(value & !NOTED)
     });
@@ -209,6 +212,50 @@ fn number_of(object: Id) -> Option<&'static AtomicU16> {
         return None;
     }
     let number = heap::object_number(object, false)?;
-    let counted = number.load(Ordering::Relaxed) & COUNT_MASK != 0;
-    (counted && is_game_class(unsafe { *(object as *const usize) })).then_some(number)
+    if number.load(Ordering::Relaxed) & COUNT_MASK == 0 {
+        return None;
+    }
+    let class = unsafe { *(object as *const usize) };
+    (is_game_class(class) || is_swept_class(class)).then_some(number)
+}
+
+/// Whether this is a counted object of Apple's that `super::sweeper` frees.
+pub(super) fn is_swept(object: Id) -> bool {
+    // SAFETY: `number_of` gives a number only for real objects, which start with their class.
+    number_of(object).is_some() && is_swept_class(unsafe { *(object as *const usize) })
+}
+
+// ----- Objects without holders that `super::sweeper` looks for -----
+
+/// What is left of an object that ended elsewhere: its block may be used again once nothing names it.
+pub(super) fn note_unheld(object: Id) {
+    if let Some(number) = heap::object_number(object, true) {
+        number.store(NO_HOLDERS | NOTED, Ordering::Release);
+    }
+}
+
+/// Whether nobody holds the object, as when it was offered to the sweeper.
+pub(super) fn is_unheld(object: Id) -> bool {
+    heap::object_number(object, false).is_some_and(stops_waiting_if_held)
+}
+
+/// The search for this object begins: nothing named it yet.
+pub(super) fn begin_search(object: Id) {
+    if let Some(number) = heap::object_number(object, false) {
+        number.fetch_and(!NAMED, Ordering::AcqRel);
+    }
+}
+
+/// This word stands somewhere in memory. If it is an object that is searched for, it is still known.
+pub(super) fn note_found(word: usize) {
+    if let Some(number) = heap::object_number(word, false) {
+        if number.load(Ordering::Relaxed) == NO_HOLDERS | NOTED {
+            number.fetch_or(NAMED, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Whether the search found it.
+pub(super) fn was_found(object: Id) -> bool {
+    heap::object_number(object, false).is_none_or(|number| number.load(Ordering::Acquire) & NAMED != 0)
 }

@@ -108,7 +108,7 @@ blending; compressed 3D textures need a chip that has them.
 - [x] Compare with Apple: all 297 answers of four Swift programs match (`programs/swift_*.swift` in the oracle folder)
 - [x] Review, full check, commit
 
-Known differences: SwiftUI and Combine are closed and missing; Swift-only calls Apple's frameworks gained after Swift 5.2 are
+Known differences: SwiftUI is closed and missing (Combine comes from OpenCombine); Swift-only calls Apple's frameworks gained after Swift 5.2 are
 missing (`FormatStyle`, `Locale.Currency`; Swift's open `swift-foundation` could give some); a game's own copy of the async
 library is replaced by ours, because our clock counts nanoseconds; text transforms that change letters between alphabets
 leave the text as it is; a change to a watched list or set is told as a whole new list; `NSOrderedCollectionDifference`

@@ -30,7 +30,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
 // times more there.
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use crate::apple::shared::{game_objects, self_counted};
+use crate::apple::shared::{game_objects, object_tally, self_counted};
 use crate::apple_system::heap;
 use crate::loader::symbols::{leak, leak_cstr};
 
@@ -693,6 +693,7 @@ pub fn allocate_instance(class: Class, extra: usize) -> Id {
     }
     unsafe { *(object as *mut usize) = class };
     game_objects::begin_object(object, class);
+    object_tally::note(class);
     // As on Apple, every allocation runs the constructors of the C++ instance variables.
     if constructs && !construct_members(class, object) {
         heap::free(object as *mut libc::c_void);

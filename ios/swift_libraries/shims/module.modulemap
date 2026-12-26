@@ -5,3 +5,8 @@ module MathsShims {
 module DrawingShims {
   header "drawing_shims.h"
 }
+
+module COpenCombineHelpers {
+    header "COpenCombineHelpers.h"
+    export *
+}

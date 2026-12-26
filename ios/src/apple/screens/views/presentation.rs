@@ -20,7 +20,10 @@ use super::hierarchy::{attach, window_of};
 use super::screen::{place_upright, screen_points, window_turn};
 use super::transitions::add_view_transition;
 use super::view::{view_center, view_layer, view_set_center, view_state};
-use super::window::{did_appear, did_disappear, key_window, put_on_screen, take_out, will_appear, will_disappear};
+use super::window::{
+    appeared_at_once, did_appear, did_disappear, disappeared_at_once, key_window, put_on_screen, take_out, will_appear,
+    will_disappear,
+};
 use crate::apple::core_data::{run_loop, string};
 use crate::apple::graphics::animation::{self, Value};
 use crate::apple::graphics::geometry::{self, Point, IDENTITY};
@@ -113,6 +116,24 @@ pub(super) fn complete_after(seconds: f64, completion: usize) {
     }
 }
 
+/// Marks a screen shown: told at once after a transition, else when the turn is done.
+fn shown(controller: Id, animated: bool) {
+    if animated {
+        did_appear(controller, true);
+    } else {
+        appeared_at_once(controller);
+    }
+}
+
+/// Marks a screen gone: told at once after a transition, else when the turn is done.
+fn gone(controller: Id, animated: bool) {
+    if animated {
+        did_disappear(controller, true);
+    } else {
+        disappeared_at_once(controller);
+    }
+}
+
 /// Presents `controller` full-screen over `presenter` in the active window.
 ///
 /// When animated, slides or transitions the new view over the presenter's view and defers
@@ -140,8 +161,9 @@ pub(super) fn show_presented(presenter: Id, controller: Id, animated: bool) -> f
     if view == 0 {
         return 0.0;
     }
-    let showing = will_appear(controller, animated);
+    property_set(controller, "beingPresented", 1);
     let hiding = covered != 0 && will_disappear(presenter, animated);
+    let showing = will_appear(controller, animated);
     // It fills the screen as the root's view does (turned in an old app's
     // upright window).
     place_upright(window, view);
@@ -154,11 +176,11 @@ pub(super) fn show_presented(presenter: Id, controller: Id, animated: bool) -> f
         if covered != 0 && view_state(covered).superview == window {
             take_out(covered);
         }
-        if hiding {
-            did_disappear(presenter, animated);
-        }
         if showing {
-            did_appear(controller, animated);
+            shown(controller, animated);
+        }
+        if hiding {
+            gone(presenter, animated);
         }
     };
     if !animated {
@@ -416,6 +438,7 @@ fn hide_presented(controller: Id, bottom: Id, uncovered: Id, animated: bool, res
     let view = property_get(controller, "view").unwrap_or(0) as Id;
     let covered = property_get(bottom, "coveredView").unwrap_or(0) as Id;
     property_set(bottom, "coveredView", 0);
+    property_set(controller, "beingDismissed", 1);
     let hiding = will_disappear(controller, animated);
     let showing = restore && covered != 0 && will_appear(uncovered, animated);
     if restore && covered != 0 && view_state(covered).superview != window {
@@ -443,11 +466,11 @@ fn hide_presented(controller: Id, bottom: Id, uncovered: Id, animated: bool, res
             // Back where it was, for a later presentation.
             view_set_center(view, 0, center);
         }
-        if hiding {
-            did_disappear(controller, animated);
-        }
         if showing {
-            did_appear(uncovered, animated);
+            shown(uncovered, animated);
+        }
+        if hiding {
+            gone(controller, animated);
         }
     };
     if seconds > 0.0 {

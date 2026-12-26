@@ -10,7 +10,7 @@
 //! Main parts, in order: search/enumeration constants, `register_methods`, comparison and prefix
 //! helpers, line/paragraph and composed-character range functions, and enumeration.
 
-use super::{compare, make_units, operations, units, Range};
+use super::{compare, hand_out_units, operations, units, Range};
 use crate::apple::core_data::core_foundation::string_transforms::cf_string_transform;
 use crate::apple::core_data::text_rules::{self, Order};
 use crate::apple::shared::object::methods;
@@ -174,7 +174,7 @@ extern "C" fn range_of_string_locale(this: Id, _: Sel, other: Id, options: usize
 extern "C" fn common_prefix(this: Id, _: Sel, other: Id, options: usize) -> Id {
     let mut first = units(this);
     first.truncate(compare::common_prefix(&first, &units(other), options));
-    make_units(first)
+    hand_out_units(first)
 }
 
 fn break_width(units: &[u16], index: usize, paragraph_only: bool) -> usize {
@@ -421,7 +421,7 @@ extern "C" fn enumerate_substrings(this: Id, _: Sel, range: Range, options: usiz
             0
         } else {
             let slice_end = substring_range.location + substring_range.length;
-            make_units(all[substring_range.location..slice_end].to_vec())
+            hand_out_units(all[substring_range.location..slice_end].to_vec())
         };
         invoke(block, substring, substring_range, enclosing_range, &mut stop);
         if stop != 0 {

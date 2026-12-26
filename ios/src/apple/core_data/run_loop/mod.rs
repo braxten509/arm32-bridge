@@ -38,6 +38,7 @@ pub(crate) use clock::lead_with_extra;
 pub use clock::{animation_time, media_time, set_animation_lead};
 #[cfg(test)]
 pub use clock::{hold_media_time, with_animation_lead};
+pub(super) use loop_core::current_run_loop;
 pub use loop_core::{
     is_main_thread, is_main_thread_id, main_thread_id, mark_main_thread, post, post_after, post_to, post_to_object,
     run_main_loop, this_threads_loop, wake_main, Loop, Work,

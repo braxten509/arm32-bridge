@@ -20,6 +20,14 @@ const READ_SAMPLER: u32 = u32::MAX;
 /// The most words of unknown kind that one copy may move.
 const MOST_COPIED_WORDS: u32 = 1024;
 
+/// Whether it is a function with two answers, which come under several names, as in
+/// `___metal_frexp_float_pthreadint32`.
+pub(crate) fn gives_two_values(name: &str) -> bool {
+    ["sincos", "modf", "frexp"]
+        .iter()
+        .any(|function| name.contains(function))
+}
+
 /// Lowers one call; `result_id` is the value it defines, if any.
 pub(crate) fn emit_call(
     emitter: &mut Emitter<'_>,
@@ -57,11 +65,7 @@ pub(crate) fn emit_call(
     if name.starts_with("llvm.memset.") {
         return clear_memory(emitter, arguments);
     }
-    // Two-valued functions come under several names, as in `___metal_frexp_float_pthreadint32`.
-    if ["sincos", "modf", "frexp"]
-        .iter()
-        .any(|function| name.contains(function))
-    {
+    if gives_two_values(name) {
         return two_values(emitter, result_id, name, arguments);
     }
     let Some(rest) = name.strip_prefix("air.").or_else(|| name.strip_prefix("llvm.")) else {

@@ -2,7 +2,7 @@
 //!
 //! Used by `crate::apple_objects` ARC hooks, `crate::apple::shared::{object, properties}`,
 //! `crate::apple_system::mach`, framework picture/audio classes, and the 32-bit bridge. Uses
-//! `crate::apple_objects::runtime`, `crate::apple_system::mach`, `super::{object, properties, self_counted}`,
+//! `crate::apple_objects::runtime`, `crate::apple_system::mach`, `super::{object, properties, self_counted, sweeper}`,
 //! and `crate::fw`.
 //!
 //! Host objects that hold large buffers (images, contexts) or active playback (`AVAudioPlayer`)
@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use crate::apple::shared::game_objects::{self, Release};
 pub use crate::apple::shared::game_objects::{count_game_class, game_count, watch_game_object};
-use crate::apple::shared::{properties, self_counted};
+use crate::apple::shared::{properties, self_counted, sweeper};
 use crate::apple_objects::runtime::Id;
 use crate::apple_system::heap;
 use crate::apple_system::mach::{block_drop, BlockHeader};
@@ -204,9 +204,9 @@ pub fn keep(object: Id) {
 
 /// Gives up what `copy` handed over, once a holder has kept the copy itself.
 ///
-/// Only for blocks: the copy of anything else may be the same object, with nothing handed over.
+/// Only for blocks and texts: the copy of anything else may be the same object, with nothing handed over.
 pub fn release_extra_copy(copy: Id) {
-    if self_counted::is_block(copy) {
+    if self_counted::is_block(copy) || game_objects::is_swept(copy) {
         release(copy);
     }
 }
@@ -214,20 +214,16 @@ pub fn release_extra_copy(copy: Id) {
 /// Gives up what a `-copyWithZone:` handed over, once a holder has kept the copy itself. A copy that is the same
 /// object may have handed over nothing.
 pub fn release_new_copy(original: Id, copy: Id) {
-    if self_counted::is_block(copy) {
+    if self_counted::is_block(copy) || game_objects::is_swept(copy) {
         release(copy);
     } else if copy != original {
         game_release(copy);
     }
 }
 
-/// Gives up what a collection kept: a 32-bit game's object or a block. Anything else stays.
+/// Gives up what a collection kept with `keep`.
 pub fn let_go_from_collection(object: Id) {
-    if self_counted::is_block(object) {
-        release(object);
-    } else {
-        game_release(object);
-    }
+    release(object);
 }
 
 /// Gives up one reference to any object (see `retain`), for our own code.
@@ -305,6 +301,8 @@ pub fn root_release(object: Id) {
         if frees {
             crate::apple_objects::runtime::object_finished(object);
             heap::free(object as *mut libc::c_void);
+        } else {
+            sweeper::offer_remainder(object);
         }
     }
 }
@@ -379,6 +377,10 @@ pub fn game_release(object: Id) {
         Release::Left(count) => count_trace(object, "release", count),
         Release::Ended => {
             count_trace(object, "release", 0);
+            // SAFETY: a counted object, which starts with its class.
+            if sweeper::is_swept_class(unsafe { *(object as *const usize) }) {
+                return sweeper::offer(object);
+            }
             TO_DEALLOC.with(|queue| queue.borrow_mut().push_back(object));
         }
     }
@@ -726,6 +728,16 @@ fn finish(object: Id, entry: Option<Entry>) {
     crate::apple_objects::remove_associated(object);
     if let Some(entry) = entry {
         (entry.clean_up)(object);
+    }
+    properties::forget(object);
+}
+
+/// Ends an object that `sweeper` found to be unused.
+pub(super) fn finish_swept(object: Id, clean_up: Option<fn(Id)>) {
+    clear_weak(object);
+    crate::apple_objects::remove_associated(object);
+    if let Some(clean_up) = clean_up {
+        clean_up(object);
     }
     properties::forget(object);
 }

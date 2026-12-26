@@ -16,6 +16,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use super::appearance_queue::{forget, tell_later, Told};
 use super::hierarchy::{attach, detach, tell_window_move, window_of};
 use super::layout::{lay_out_tree, set_needs_layout};
 use super::presentation::close_presented;
@@ -132,17 +133,35 @@ pub(super) fn will_appear(controller: Id, animated: bool) -> bool {
         return false;
     }
     property_set(controller, "appearing", 1);
+    forget(controller, Told::Disappeared);
     tell_appearance(controller, "viewWillAppear:", animated);
     true
 }
 
-/// Marks `controller` appeared, lays out its window first as UIKit does, and sends `-viewDidAppear:`.
-pub(super) fn did_appear(controller: Id, animated: bool) {
+/// Marks `controller` appeared and reports whether it still has to be told.
+fn mark_appeared(controller: Id) -> bool {
     property_set(controller, "appearing", 0);
-    if property_get(controller, "appeared") == Some(1) {
-        return;
-    }
+    let news = property_get(controller, "appeared") != Some(1);
     property_set(controller, "appeared", 1);
+    news
+}
+
+/// Marks `controller` appeared and tells it, at the end of a transition.
+pub(super) fn did_appear(controller: Id, animated: bool) {
+    if mark_appeared(controller) {
+        tell_did_appear(controller, animated);
+    }
+}
+
+/// Marks `controller` appeared, which was shown at once; it is told when the turn is done.
+pub(super) fn appeared_at_once(controller: Id) {
+    if mark_appeared(controller) {
+        tell_later(controller, Told::Appeared);
+    }
+}
+
+/// Lays out `controller`'s window first as UIKit does, and sends `-viewDidAppear:`.
+pub(super) fn tell_did_appear(controller: Id, animated: bool) {
     // As UIKit, the view is laid out before viewDidAppear: (SpellCraft adds
     // its drawer in -viewDidLayoutSubviews and opens a tutorial box in
     // -viewDidAppear:; laid out later, the drawer covered the box).
@@ -153,6 +172,8 @@ pub(super) fn did_appear(controller: Id, animated: bool) {
         }
     }
     tell_appearance(controller, "viewDidAppear:", animated);
+    property_set(controller, "beingPresented", 0);
+    property_set(controller, "movingIn", 0);
     // Tests tap on this line (IOS_TAPS "on=screen shown: <class>"), once it is drawn.
     pictures::on_next_draw(format!("screen shown: {}", string::describe_class_of(controller)));
 }
@@ -166,17 +187,39 @@ pub(super) fn will_disappear(controller: Id, animated: bool) -> bool {
         return false;
     }
     property_set(controller, "disappearing", 1);
+    forget(controller, Told::Appeared);
     tell_appearance(controller, "viewWillDisappear:", animated);
     true
 }
 
-pub(super) fn did_disappear(controller: Id, animated: bool) {
+/// Marks `controller` gone and reports whether it still has to be told.
+fn mark_disappeared(controller: Id) -> bool {
     property_set(controller, "disappearing", 0);
-    if property_get(controller, "appeared") != Some(1) {
-        return;
+    let news = property_get(controller, "appeared") == Some(1);
+    if news {
+        property_set(controller, "appeared", 0);
     }
-    property_set(controller, "appeared", 0);
+    news
+}
+
+/// Marks `controller` gone and tells it, at the end of a transition.
+pub(super) fn did_disappear(controller: Id, animated: bool) {
+    if mark_disappeared(controller) {
+        tell_did_disappear(controller, animated);
+    }
+}
+
+/// Marks `controller` gone, which left at once; it is told when the turn is done.
+pub(super) fn disappeared_at_once(controller: Id) {
+    if mark_disappeared(controller) {
+        tell_later(controller, Told::Disappeared);
+    }
+}
+
+pub(super) fn tell_did_disappear(controller: Id, animated: bool) {
     tell_appearance(controller, "viewDidDisappear:", animated);
+    property_set(controller, "beingDismissed", 0);
+    property_set(controller, "movingOut", 0);
 }
 
 /// Reports whether `view` lives inside a shown window.
@@ -231,9 +274,7 @@ pub(super) fn appearing(view: Id) -> Vec<Id> {
 }
 
 pub(super) fn appeared(controllers: Vec<Id>) {
-    for controller in controllers {
-        did_appear(controller, false);
-    }
+    controllers.into_iter().for_each(appeared_at_once);
 }
 
 /// Sends `-viewWillDisappear:` to controllers leaving the screen with `view` and returns those notified.
@@ -245,9 +286,7 @@ pub(super) fn disappearing(view: Id) -> Vec<Id> {
 }
 
 pub(super) fn disappeared(controllers: Vec<Id>) {
-    for controller in controllers {
-        did_disappear(controller, false);
-    }
+    controllers.into_iter().for_each(disappeared_at_once);
 }
 
 /// Removes `view` from its superview while delivering UIKit move and appearance callbacks.
@@ -259,14 +298,14 @@ pub(super) fn take_out(view: Id) {
     let window = window_of(parent);
     runtime::send(parent, "willRemoveSubview:", &[view]);
     runtime::send(view, "willMoveToSuperview:", &[0]);
-    if window != 0 {
-        tell_window_move(view, Some(0));
-    }
     let leaving = if on_screen(view) {
         disappearing(view)
     } else {
         Vec::new()
     };
+    if window != 0 {
+        tell_window_move(view, Some(0));
+    }
     controls::leaving(view);
     detach(view);
     if window != 0 {
@@ -292,14 +331,11 @@ pub(super) extern "C" fn window_make_key_and_visible(this: Id, _selector: Sel) {
 fn show(this: Id, becomes_key: bool) {
     let was_shown = on_screen(this);
     let root = property_get(this, "rootViewController").unwrap_or(0) as Id;
-    if !was_shown && root != 0 {
-        let view = runtime::send(root, "view", &[]);
-        if view != 0 && view_state(view).superview != this {
-            place_upright(this, view);
-            attach(this, view, None);
-        }
-        put_on_screen(root);
-    }
+    let root_view = if !was_shown && root != 0 {
+        runtime::send(root, "view", &[])
+    } else {
+        0
+    };
     let mut list = WINDOWS.lock().unwrap();
     if !list.contains(&this) {
         list.push(this);
@@ -312,12 +348,23 @@ fn show(this: Id, becomes_key: bool) {
     if becomes_key || key_window() == 0 {
         runtime::send(this, "makeKeyWindow", &[]);
     }
+    let joins = root_view != 0 && view_state(root_view).superview != this;
+    if joins {
+        place_upright(this, root_view);
+    }
+    // As UIKit: viewWillAppear comes before the view is in the window.
     let showing_root = will_appear(root, false);
+    if joins {
+        attach(this, root_view, None);
+    }
+    if !was_shown {
+        put_on_screen(root);
+    }
     // The other controllers whose views are in the window come on screen with it.
     let arriving = if was_shown { Vec::new() } else { appearing(this) };
     appeared(arriving);
     if showing_root {
-        did_appear(root, false);
+        appeared_at_once(root);
     }
 }
 
@@ -344,7 +391,7 @@ pub(super) extern "C" fn window_set_root_controller(this: Id, _selector: Sel, co
             take_out(view);
         }
         if hiding {
-            did_disappear(old, false);
+            disappeared_at_once(old);
         }
     }
     // As UIKit (0x3c95e): the new root's view joins the window only while it
@@ -359,7 +406,7 @@ pub(super) extern "C" fn window_set_root_controller(this: Id, _selector: Sel, co
         }
         put_on_screen(controller);
         if showing {
-            did_appear(controller, false);
+            appeared_at_once(controller);
         }
     }
     counted::release(old);

@@ -15,7 +15,7 @@ use super::encoding::{
     init_with_contents_used, write_to_file_encoding, NS_ASCII, NS_ISO_LATIN1, NS_MAC_ROMAN, NS_UTF16, NS_UTF16_LE,
     NS_UTF32, NS_UTF32_LE, NS_UTF8, NS_WINDOWS_LATIN1,
 };
-use super::{make, make_in, make_units, string_class_for, units, Range};
+use super::{hand_out, make, make_units, new_for, units, Range};
 use crate::apple::core_data::files::{file_error, give, Doing};
 use crate::apple::core_data::{collections, data};
 use crate::apple::shared::counted;
@@ -158,7 +158,7 @@ extern "C" fn localized_name_of_encoding(_class: Class, _: Sel, encoding: usize)
         NS_UTF32 | NS_UTF32_LE => "Unicode (UTF-32)",
         _ => "Unicode",
     };
-    make(label)
+    hand_out(label)
 }
 
 extern "C" fn init_with_contents_file(this: Id, selector: Sel, path: Id) -> Id {
@@ -197,15 +197,15 @@ extern "C" fn init_with_contents_url_used(this: Id, selector: Sel, url: Id, used
 }
 
 extern "C" fn with_contents_url(class: Class, selector: Sel, url: Id) -> Id {
-    init_with_contents_url(make_in(string_class_for(class), ""), selector, url)
+    init_with_contents_url(new_for(class), selector, url)
 }
 
 extern "C" fn with_contents_url_encoding(class: Class, selector: Sel, url: Id, encoding: usize, error: *mut Id) -> Id {
-    init_with_contents_url_encoding(make_in(string_class_for(class), ""), selector, url, encoding, error)
+    init_with_contents_url_encoding(new_for(class), selector, url, encoding, error)
 }
 
 extern "C" fn with_contents_url_used(class: Class, selector: Sel, url: Id, used: *mut usize, error: *mut Id) -> Id {
-    init_with_contents_url_used(make_in(string_class_for(class), ""), selector, url, used, error)
+    init_with_contents_url_used(new_for(class), selector, url, used, error)
 }
 
 extern "C" fn write_to_url_encoding(

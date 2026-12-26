@@ -1,8 +1,8 @@
 //! AIR memory instructions: local arrays, globals, element pointers, loads and stores.
 //!
 //! Used by `air_instructions.rs` and `air_intrinsics.rs`. A pointer is either a path into a GLSL
-//! variable or a byte position in a Metal buffer. Uses `air_metadata`, `air_values`, `bitcode_model`,
-//! `glsl_memory` and `glsl_shapes`.
+//! variable or a byte position in a Metal buffer. Uses `air_metadata`, `air_operators`,
+//! `air_values`, `bitcode_model`, `glsl_memory` and `glsl_shapes`.
 //!
 //! Main parts, in order: `alloca`, `pointer`, `element_pointer`, `load`, `store`, `store_text`, and private
 //! helpers for globals and index steps.
@@ -10,6 +10,7 @@
 use std::fmt::Write as _;
 
 use super::air_metadata::function_constant;
+use super::air_operators::same_bits;
 use super::air_values::{literal_of_bytes, Emitter, Operand, Pointer};
 use super::bitcode_model::{AirConstant, AirGlobalValue, AirType};
 use super::glsl_shapes::Shape;
@@ -82,7 +83,10 @@ pub(crate) fn load(emitter: &mut Emitter<'_>, address: usize, shape: &Shape) -> 
             touch(emitter, buffer, offset.constant, offset.dynamic.is_some(), shape);
             Ok(emitter.buffers[buffer].words.load(shape, &offset))
         }
-        Pointer::Variable { path, shape: held } => variable_path(&path, &held, shape),
+        Pointer::Variable { path, shape: held } => {
+            let (place, held) = variable_path(&path, &held, shape);
+            same_bits(held, shape, &place).map_err(|_| read_as(held, shape))
+        }
     }
 }
 
@@ -110,8 +114,9 @@ pub(crate) fn store_text(emitter: &mut Emitter<'_>, address: usize, shape: &Shap
             }
         }
         Pointer::Variable { path, shape: held } => {
-            let target = variable_path(&path, &held, shape)?;
-            emitter.line(&format!("{target} = {value};"));
+            let (place, held) = variable_path(&path, &held, shape);
+            let value = same_bits(shape, held, value).map_err(|_| read_as(held, shape))?;
+            emitter.line(&format!("{place} = {value};"));
         }
     }
     Ok(())
@@ -124,19 +129,22 @@ fn touch(emitter: &mut Emitter<'_>, buffer: usize, start: u64, dynamic: bool, sh
     entry.indexed_at_run_time |= dynamic;
 }
 
-/// Picks the part of a variable that has the wanted shape, looking into first members.
-fn variable_path(path: &str, held: &Shape, wanted: &Shape) -> Result<String, String> {
-    if held.glsl() == wanted.glsl() {
-        return Ok(path.to_string());
-    }
+/// Picks the part of a variable that has the wanted shape, looking into first members; else the
+/// innermost first part, which may hold the same bits as another type.
+fn variable_path<'held>(path: &str, held: &'held Shape, wanted: &Shape) -> (String, &'held Shape) {
     match held {
+        _ if held.glsl() == wanted.glsl() => (path.to_string(), held),
         Shape::Array(element, _) => variable_path(&format!("{path}[0]"), element, wanted),
         Shape::Struct(shape) => {
             let (name, field) = &shape.fields[0];
             variable_path(&format!("{path}.{name}"), field, wanted)
         }
-        _ => Err(format!("memory of type {} is read as {}", held.glsl(), wanted.glsl())),
+        _ => (path.to_string(), held),
     }
+}
+
+fn read_as(held: &Shape, wanted: &Shape) -> String {
+    format!("memory of type {} is read as {}", held.glsl(), wanted.glsl())
 }
 
 /// Declares a module global once and returns a pointer to it.

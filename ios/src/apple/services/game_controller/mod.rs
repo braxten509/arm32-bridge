@@ -219,7 +219,7 @@ pub(super) fn main_queue_handle() -> Id {
 }
 
 /// Dispatches `work` onto `queue`, falling back to the main run loop when `queue` is `0`.
-pub(super) fn dispatch_on_queue(queue: Id, work: Box<dyn FnOnce() + Send>) {
+pub(in crate::apple::services) fn dispatch_on_queue(queue: Id, work: Box<dyn FnOnce() + Send>) {
     let target = if queue == 0 { main_queue_handle() } else { queue };
     if target == 0 {
         run_loop::post(Work::Native(work));

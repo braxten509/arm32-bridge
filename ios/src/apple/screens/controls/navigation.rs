@@ -4,7 +4,7 @@
 //! or setting root navigation controllers (`gamebridgeShown`).
 //!
 //! Uses `super::{bars, helpers}`, `core_data::{collections, string}`, `graphics::geometry`,
-//! `screens::views`, `shared::{counted, object, properties, stubs}`, and `apple_objects::runtime`.
+//! `screens::views`, `shared::{counted, object, properties}`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: `register`, `UIViewController` extra property/method handlers, and
 //! `UINavigationController` view hosting, stack push/pop, bar, and delegate handlers.
@@ -20,7 +20,6 @@ use crate::apple::screens::views::{load_default_view, screen_points, view_state}
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
-use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// Registers `UIViewController` extras and the `UINavigationController` class.
@@ -46,10 +45,10 @@ pub(super) fn register() {
             ("setContentSizeForViewInPopover:", controller_set_popover_size as usize),
             ("preferredContentSize", controller_popover_size as usize),
             ("setPreferredContentSize:", controller_set_popover_size as usize),
-            ("isBeingPresented", stubs::return_false as usize),
-            ("isBeingDismissed", stubs::return_false as usize),
-            ("isMovingToParentViewController", stubs::return_false as usize),
-            ("isMovingFromParentViewController", stubs::return_false as usize),
+            ("isBeingPresented", being_presented as usize),
+            ("isBeingDismissed", being_dismissed as usize),
+            ("isMovingToParentViewController", moving_in as usize),
+            ("isMovingFromParentViewController", moving_out as usize),
         ],
     );
 
@@ -123,6 +122,23 @@ pair_property!(
     "popoverSize.h"
 );
 define_property!(nav_delegate, nav_set_delegate, "delegate", assign, 0);
+
+// Why a screen comes or goes, for the four appearance calls; `views` clears them after the last one.
+extern "C" fn being_presented(this: Id, _: Sel) -> bool {
+    get_flag(this, "beingPresented", false)
+}
+
+extern "C" fn being_dismissed(this: Id, _: Sel) -> bool {
+    get_flag(this, "beingDismissed", false)
+}
+
+extern "C" fn moving_in(this: Id, _: Sel) -> bool {
+    get_flag(this, "movingIn", false)
+}
+
+extern "C" fn moving_out(this: Id, _: Sel) -> bool {
+    get_flag(this, "movingOut", false)
+}
 
 extern "C" fn controller_navigation_item(this: Id, _: Sel) -> Id {
     if let Some(item) = property_get(this, "navigationItem") {
@@ -327,6 +343,7 @@ fn nav_set_stack(this: Id, list: &[Id], animated: bool) {
         .filter(|controller| get_id(*controller, "parentController") != this)
         .collect();
     for &controller in &removed {
+        property_set(controller, "movingOut", 1);
         if get_id(controller, "parentController") == this {
             runtime::send(controller, "willMoveToParentViewController:", &[0]);
         }
@@ -335,6 +352,7 @@ fn nav_set_stack(this: Id, list: &[Id], animated: bool) {
         property_set(controller, "navigationController", this as u64);
     }
     for &controller in &added {
+        property_set(controller, "movingIn", 1);
         runtime::send(this, "addChildViewController:", &[controller]);
     }
     property_set(this, "viewControllers", collections::array_from(list) as u64);

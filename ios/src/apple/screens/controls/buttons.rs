@@ -18,6 +18,7 @@ use super::control::{
 use super::helpers::{
     class_is, copied, frame_of, get_flag, get_id, insets_property, new_view, send_point, set_frame, view_class,
 };
+use super::modern::button_looks::button_state_changed;
 use crate::apple::graphics::drawing::{glow_image, symbol_picture, SIDE_PER_POINT};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
@@ -254,6 +255,7 @@ insets_property!(
 );
 
 fn lay_out_again(this: Id) {
+    button_state_changed(this);
     own_size_changed(this);
     runtime::send(this, "setNeedsLayout", &[]);
 }

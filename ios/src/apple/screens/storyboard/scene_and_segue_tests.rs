@@ -256,10 +256,10 @@ fn segue_prepares_and_presents_its_destination_in_the_window() {
             told,
             [
                 (source, "prepareForSegue:sender:".to_string()),
-                (destination, "viewWillAppear: YES".to_string()),
                 (source, "viewWillDisappear: YES".to_string()),
-                (source, "viewDidDisappear: YES".to_string()),
+                (destination, "viewWillAppear: YES".to_string()),
                 (destination, "viewDidAppear: YES".to_string()),
+                (source, "viewDidDisappear: YES".to_string()),
             ],
             "performSegueWithIdentifier: doesn't ask shouldPerformSegueWithIdentifier:sender:"
         );
@@ -277,8 +277,8 @@ fn segue_prepares_and_presents_its_destination_in_the_window() {
             [
                 (destination, "viewWillDisappear: NO".to_string()),
                 (source, "viewWillAppear: NO".to_string()),
-                (destination, "viewDidDisappear: NO".to_string()),
                 (source, "viewDidAppear: NO".to_string()),
+                (destination, "viewDidDisappear: NO".to_string()),
             ]
         );
 

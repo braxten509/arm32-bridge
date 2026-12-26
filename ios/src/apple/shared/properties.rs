@@ -24,16 +24,27 @@ static PROPERTIES: Mutex<Option<Table>> = Mutex::new(None);
 #[derive(Default)]
 struct Table {
     /// `(object, key)` to the value, and whether `property_set_object` stored it (a reference held).
-    values: FxHashMap<(Id, &'static str), (u64, bool)>,
-    keys: FxHashMap<Id, Vec<&'static str>>,
+    values: FxHashMap<(Owner, &'static str), (u64, bool)>,
+    keys: FxHashMap<Owner, Vec<&'static str>>,
+}
+
+/// The object that has a property, with its address turned around: its own properties are no
+/// sign that something still uses it (`super::sweeper` looks for addresses).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Owner(usize);
+
+impl Owner {
+    fn of(object: Id) -> Owner {
+        Owner(!object)
+    }
 }
 
 impl Table {
     /// Stores one value and gives the one it replaced.
     fn insert(&mut self, object: Id, key: &'static str, value: u64, retained: bool) -> Option<u64> {
-        let previous = self.values.insert((object, key), (value, retained));
+        let previous = self.values.insert((Owner::of(object), key), (value, retained));
         if previous.is_none() {
-            self.keys.entry(object).or_default().push(key);
+            self.keys.entry(Owner::of(object)).or_default().push(key);
         }
         previous.map(|(value, _)| value)
     }
@@ -198,7 +209,7 @@ pub fn property_get(object: Id, key: &'static str) -> Option<u64> {
         .lock()
         .unwrap()
         .as_ref()
-        .and_then(|table| table.values.get(&(object, key)).map(|&(value, _)| value))
+        .and_then(|table| table.values.get(&(Owner::of(object), key)).map(|&(value, _)| value))
         // As Apple's weak properties, one that names an ended object reads nil.
         .map(|value| unless_ended(value as Id) as u64)
 }
@@ -236,7 +247,7 @@ pub fn property_set_held(object: Id, key: &'static str, value: Id) {
 /// The object a property holds a reference to, if it does.
 fn kept_value(object: Id, key: &'static str) -> Option<Id> {
     let properties = PROPERTIES.lock().unwrap();
-    let &(value, retained) = properties.as_ref()?.values.get(&(object, key))?;
+    let &(value, retained) = properties.as_ref()?.values.get(&(Owner::of(object), key))?;
     retained.then_some(value as Id)
 }
 
@@ -267,8 +278,8 @@ pub fn property_set_object(object: Id, key: &'static str, value: Id) {
 pub fn forget(object: Id) {
     let mut released = Vec::new();
     if let Some(table) = PROPERTIES.lock().unwrap().as_mut() {
-        for key in table.keys.remove(&object).unwrap_or_default() {
-            if let Some((value, true)) = table.values.remove(&(object, key)) {
+        for key in table.keys.remove(&Owner::of(object)).unwrap_or_default() {
+            if let Some((value, true)) = table.values.remove(&(Owner::of(object), key)) {
                 released.push(value);
             }
         }

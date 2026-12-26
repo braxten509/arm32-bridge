@@ -10,8 +10,9 @@
 //! Main parts, in order: constants, sibling `register_methods`, `is_equal` and replacing, then the
 //! comparison, slice, search and splitting handlers.
 
-use super::{compare, make_units, raise_argument, units, Range};
+use super::{compare, hand_out_units, make_units, raise_argument, units, Range};
 use crate::apple::core_data::{collections, regex, scanner};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
@@ -202,7 +203,7 @@ extern "C" fn by_appending_string(this: Id, _: Sel, other: Id) -> Id {
     }
     let mut value = units(this);
     value.extend(units(other));
-    make_units(value)
+    hand_out_units(value)
 }
 
 /// Raises for a range past the end of a string, with the name and words Apple uses.
@@ -228,7 +229,7 @@ extern "C" fn substring_from(this: Id, _: Sel, index: usize) -> Id {
         index_out_of_bounds("substringFromIndex:", index, value.len());
         return 0;
     }
-    make_units(value[index..].to_vec())
+    hand_out_units(value[index..].to_vec())
 }
 
 extern "C" fn substring_to(this: Id, _: Sel, index: usize) -> Id {
@@ -238,7 +239,7 @@ extern "C" fn substring_to(this: Id, _: Sel, index: usize) -> Id {
         return 0;
     }
     value.truncate(index);
-    make_units(value)
+    hand_out_units(value)
 }
 
 extern "C" fn substring_with_range(this: Id, _: Sel, range: Range) -> Id {
@@ -248,7 +249,7 @@ extern "C" fn substring_with_range(this: Id, _: Sel, range: Range) -> Id {
         out_of_bounds("substringWithRange:", range, value.len());
         return 0;
     }
-    make_units(value[range.location..end].to_vec())
+    hand_out_units(value[range.location..end].to_vec())
 }
 
 /// Truncates to `length` or pads by repeating `pad` starting at offset `start`.
@@ -268,7 +269,7 @@ extern "C" fn padding(this: Id, _: Sel, length: usize, pad: Id, start: usize) ->
             at = (at + 1) % pad_units.len();
         }
     }
-    make_units(value)
+    hand_out_units(value)
 }
 
 extern "C" fn replacing_range(this: Id, _: Sel, range: Range, with: Id) -> Id {
@@ -279,7 +280,7 @@ extern "C" fn replacing_range(this: Id, _: Sel, range: Range, with: Id) -> Id {
         return this;
     }
     value.splice(range.location..end, units(with));
-    make_units(value)
+    hand_out_units(value)
 }
 
 /// Invokes `block(line, &stop)` for each line; a trailing line break produces no empty final line.
@@ -300,7 +301,7 @@ extern "C" fn enumerate_lines(this: Id, _: Sel, block: usize) {
             i += 1;
             continue;
         }
-        invoke(block, make_units(value[start..i].to_vec()), &mut stop);
+        invoke(block, hand_out_units(value[start..i].to_vec()), &mut stop);
         if stop != 0 {
             return;
         }
@@ -308,7 +309,7 @@ extern "C" fn enumerate_lines(this: Id, _: Sel, block: usize) {
         start = i;
     }
     if start < value.len() {
-        invoke(block, make_units(value[start..].to_vec()), &mut stop);
+        invoke(block, hand_out_units(value[start..].to_vec()), &mut stop);
     }
 }
 
@@ -337,7 +338,10 @@ extern "C" fn components_separated_by_string(this: Id, _: Sel, separator: Id) ->
         start = place.location + place.length;
     }
     parts.push(make_units(value[start..].to_vec()));
-    collections::array_from(&parts)
+    let array = collections::array_from(&parts);
+    // The array keeps them now.
+    parts.into_iter().for_each(counted::release);
+    array
 }
 
 extern "C" fn by_replacing_occurrences(this: Id, selector: Sel, target: Id, replacement: Id) -> Id {
@@ -357,7 +361,7 @@ extern "C" fn by_replacing_occurrences_options(
         return this;
     }
     let (updated, _) = replace_occurrences_in_units(&units(this), &units(target), &units(replacement), options, range);
-    make_units(updated)
+    hand_out_units(updated)
 }
 
 /// Removes characters belonging to `characters` from both ends without dropping other characters.
@@ -366,5 +370,5 @@ extern "C" fn by_trimming(this: Id, _: Sel, characters: Id) -> Id {
         raise_argument("*** -[__NSCFString stringByTrimmingCharactersInSet:]: nil argument");
         return this;
     }
-    make_units(scanner::trim(&units(this), &scanner::set(characters)))
+    hand_out_units(scanner::trim(&units(this), &scanner::set(characters)))
 }

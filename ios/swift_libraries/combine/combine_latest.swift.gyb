@@ -1,0 +1,82 @@
+// `Publishers.CombineLatest` to `CombineLatest4`: the newest value of each publisher, together.
+//
+// Built into our Combine by `build_layers.sh`, as OpenCombine lacks them; `gyb` writes the three
+// sizes out. Uses `LatestSubscription` of `joining.swift`.
+//
+// Main parts, in order: the publishers, `combineLatest` of every publisher, and comparing them.
+%{
+letters = "ABCD"
+def sized(number):
+    return "CombineLatest" if number == 2 else "CombineLatest%d" % number
+def plain(names):
+    return ", ".join(names)
+def bound(names):
+    return ", ".join(name + ": Publisher" for name in names)
+def fail_alike(first, names):
+    return ", ".join("%s.Failure == %s.Failure" % (first, name) for name in names)
+}%
+
+extension Publishers {
+% for number in range(2, 5):
+%   names = letters[:number]
+%   fields = [name.lower() for name in names]
+
+    public struct ${sized(number)}<${bound(names)}>: Publisher
+        where ${fail_alike("A", names[1:])}
+    {
+        public typealias Output = (${plain(name + ".Output" for name in names)})
+        public typealias Failure = A.Failure
+
+%   for name in names:
+        public let ${name.lower()}: ${name}
+%   end
+
+        public init(${", ".join("_ %s: %s" % (name.lower(), name) for name in names)}) {
+%   for field in fields:
+            self.${field} = ${field}
+%   end
+        }
+
+        public func receive<Downstream: Subscriber>(subscriber: Downstream)
+            where Downstream.Input == Output, Downstream.Failure == Failure
+        {
+            let joined = LatestSubscription(downstream: subscriber, count: ${number}) { values in
+                (${plain("values[%d]! as! %s.Output" % (index, name) for index, name in enumerate(names))})
+            }
+            subscriber.receive(subscription: joined)
+%   for index, field in enumerate(fields):
+            joined.add(${field}, at: ${index})
+%   end
+        }
+    }
+% end
+}
+
+extension Publisher {
+% for number in range(2, 5):
+%   others = ["P", "Q", "R"][:number - 1]
+%   fields = ["publisher%d" % (index + 1) for index in range(number - 1)] if number > 2 else ["other"]
+%   listed = ", ".join("_ %s: %s" % pair for pair in zip(fields, others))
+    public func combineLatest<${bound(others)}>(${listed})
+        -> Publishers.${sized(number)}<${plain(["Self"] + others)}>
+        where ${fail_alike("Self", others)}
+    {
+        return .init(${plain(["self"] + fields)})
+    }
+
+    public func combineLatest<${bound(others)}, Result>(
+        ${listed},
+        _ transform: @escaping (${plain(["Output"] + [name + ".Output" for name in others])}) -> Result
+    ) -> Publishers.Map<Publishers.${sized(number)}<${plain(["Self"] + others)}>, Result>
+        where ${fail_alike("Self", others)}
+    {
+        return combineLatest(${plain(fields)}).map(transform)
+    }
+
+% end
+}
+
+% for number in range(2, 5):
+extension Publishers.${sized(number)}: Equatable
+    where ${", ".join(name + ": Equatable" for name in letters[:number])} {}
+% end

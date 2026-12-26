@@ -5,9 +5,10 @@
 //! `crate::apple::screens::views` and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: `Busy`, `refresh`, `update_rules` (asking views for their rules),
-//! `place_children`, and `set_place`.
+//! `place_children`, `take_own_size`, and `set_place`.
 
 use super::super::helpers::call_rect;
+use super::guides::bounds_of;
 use super::holding::{in_use, top_of};
 use super::{solve, LayoutNotes};
 use crate::apple::graphics::geometry::{Point, Rect, IDENTITY};
@@ -97,6 +98,25 @@ fn put_in_place(view: Id) {
     if let Some(place) = view_state(view).automatic.place.filter(|_| !is_in_place(view)) {
         set_place(view, place);
     }
+}
+
+/// Gives a view the size its rules ask for while it stays around the middle it has. Apple does this
+/// for the view that is asked to lay out at once; moving it is up to the view around it.
+pub(crate) fn take_own_size(view: Id) {
+    let state = view_state(view);
+    let Some(place) = state.automatic.place.filter(|_| state.automatic.placed_by_rules) else {
+        return;
+    };
+    let size = bounds_of(view).size;
+    if (size.width - place.size.width).abs() < SAME_PLACE && (size.height - place.size.height).abs() < SAME_PLACE {
+        return;
+    }
+    let _moving = Busy::new(view, |notes| &mut notes.moving);
+    let bounds = Rect {
+        origin: state.bounds_origin,
+        size: place.size,
+    };
+    call_rect(view, "setBounds:", bounds);
 }
 
 /// Whether the view is where the rules put it, or no rule places it.

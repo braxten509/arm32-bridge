@@ -20,7 +20,7 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{glossy_image, Gloss};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views::{built_for_ios6, key_window, place_upright, view_state};
-use crate::apple::shared::properties::property_set;
+use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Id};
 
 const ALERT_WIDTH: f64 = 270.0;
@@ -152,6 +152,7 @@ pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
         wire_alert_field(this, field);
         y += ALERT_FIELD_HEIGHT;
     }
+    y += add_content(this, panel, y, width);
     if y > 0.0 {
         y += 20.0;
     }
@@ -289,6 +290,19 @@ fn add_view(parent: Id, class: &str, frame: Rect, background: Option<[f64; 4]>) 
     }
     runtime::send(parent, "addSubview:", &[view]);
     view
+}
+
+/// Adds the view of the controller an app put into the box, as high as it prefers, and returns its height.
+fn add_content(this: Id, panel: Id, y: f64, width: f64) -> f64 {
+    let controller = get_id(this, "contentController");
+    if controller == 0 {
+        return 0.0;
+    }
+    let view = runtime::send(controller, "view", &[]);
+    let height = property_get(controller, "popoverSize.h").map_or(0.0, f64::from_bits);
+    set_frame(view, Rect::new(0.0, y, width, height));
+    runtime::send(panel, "addSubview:", &[view]);
+    height
 }
 
 /// Adds a centered multi-line `UILabel` of `text` at `y` and returns its height.

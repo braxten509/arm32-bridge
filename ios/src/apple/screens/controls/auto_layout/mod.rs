@@ -32,7 +32,7 @@ pub(in crate::apple::screens) use guides::{bounds_of, margins_of};
 pub(in crate::apple::screens) use holding::{adopt_rules, layout_changed, place_by_rules};
 pub(crate) use holding::{ended, geometry_changed, joined, leaving, offset_changed, own_size_changed};
 pub(in crate::apple::screens) use own_sizes::set_strengths;
-pub(crate) use passes::{place_children, refresh};
+pub(crate) use passes::{place_children, refresh, take_own_size};
 
 use crate::apple::graphics::geometry::Rect;
 use crate::apple_objects::runtime::Id;

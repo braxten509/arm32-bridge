@@ -11,7 +11,8 @@
 //! Main parts, in order: assembly variadic trampolines, public `format_object`, sibling
 //! `register_methods`, and the `#[no_mangle]` formatting implementations.
 
-use super::{get, make, make_in, set, string_class_for, units};
+use super::{get, hand_out, make_in, set, string_class_for, units};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{Class, Id, Sel};
 use crate::loader::varargs;
@@ -56,7 +57,7 @@ pub(super) fn register_methods(string: Class, mutable: Class) {
 
 #[no_mangle]
 extern "C" fn ios_string_with_format_impl(class: Class, _: Sel, format: Id, arguments: *const u64) -> Id {
-    make_in(string_class_for(class), &format_object(format, arguments))
+    counted::autorelease(make_in(string_class_for(class), &format_object(format, arguments)))
 }
 
 #[no_mangle]
@@ -76,7 +77,7 @@ extern "C" fn ios_append_format_impl(this: Id, _: Sel, format: Id, arguments: *c
 extern "C" fn ios_by_appending_format_impl(this: Id, _: Sel, format: Id, arguments: *const u64) -> Id {
     let mut value = get(this);
     value.push_str(&format_object(format, arguments));
-    make(&value)
+    hand_out(&value)
 }
 
 #[no_mangle]

@@ -291,7 +291,14 @@ extern "C" fn location_set_delegate(this: Id, _: Sel, delegate_object: Id) {
         return;
     }
     later_for_manager(this, move || {
-        if get_id(this, "delegate") == delegate_object {
+        if get_id(this, "delegate") != delegate_object {
+            return;
+        }
+        // Newer iPhones send the new message to those who know it, and the old one to the others.
+        let new_message = "locationManagerDidChangeAuthorization:";
+        if runtime::responds(delegate_object, new_message) {
+            tell(delegate_object, new_message, &[this]);
+        } else {
             tell(
                 delegate_object,
                 "locationManager:didChangeAuthorizationStatus:",

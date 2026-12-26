@@ -30,6 +30,8 @@ use super::{capitalized, exception_named, is_kind_of, methods};
 const SETTER_ARGUMENT_INDEX: usize = 3;
 /// Bitmask extracting an Objective-C `BOOL` byte from a register return value.
 const BOOL_BYTE_MASK: usize = 0xFF;
+/// How the classes of UIKit, WebKit, AVFoundation, MediaPlayer and Core Animation begin.
+const HIDING_KITS: [&str; 6] = ["UI", "_UI", "WK", "AV", "MP", "CA"];
 /// The first page of memory is never used, so a result this small can't be an object.
 const LAST_NUMBER: u64 = 4095;
 /// Largest whole-number magnitude boxed as an integer before falling back to float for `@sum`.
@@ -155,12 +157,43 @@ pub(super) extern "C" fn dictionary_with_values_for_keys(this: Id, _: Sel, keys:
 }
 
 pub(super) extern "C" fn value_for_undefined_key(this: Id, _: Sel, key: Id) -> Id {
-    raise_unknown_key(this, "valueForUndefinedKey:", key);
+    if !hides_keys(this, key) {
+        raise_unknown_key(this, "valueForUndefinedKey:", key);
+    }
     0
 }
 
 pub(super) extern "C" fn set_value_for_undefined_key(this: Id, _: Sel, _value: Id, key: Id) {
-    raise_unknown_key(this, "setValue:forUndefinedKey:", key);
+    if !hides_keys(this, key) {
+        raise_unknown_key(this, "setValue:forUndefinedKey:", key);
+    }
+}
+
+/// Reports whether `this` is one of the screen and media objects whose Apple versions hold more keys than are public.
+///
+/// Apps do use such keys (`allowFileAccessFromFileURLs`, `_placeholderLabel`), and ran with them on an iPhone. So one
+/// we lack is left out with a line in the log, where raising would end a game that works on Apple's.
+fn hides_keys(this: Id, key: Id) -> bool {
+    let kit_class = first_kit_class(this).unwrap_or_default();
+    let hides = HIDING_KITS.iter().any(|kit| kit_class.starts_with(kit));
+    if hides {
+        let key = crate::apple::core_data::string::get(key);
+        crate::log!("key {key} of {kit_class} is not here; left out");
+    }
+    hides
+}
+
+/// The name of the nearest class of `object` that is ours and not the game's.
+fn first_kit_class(object: Id) -> Option<String> {
+    let runtime = lock();
+    let mut class = runtime.class_of(object);
+    loop {
+        let record = runtime.classes.get(&class)?;
+        if !record.from_game {
+            return Some(record.name.clone());
+        }
+        class = record.superclass;
+    }
 }
 
 /// `NSObject`'s `-setNilValueForKey:` raises `NSInvalidArgumentException`.

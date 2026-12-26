@@ -8,14 +8,16 @@ the same libraries from the pinned public sources.
 |---|---|
 | `libswiftCore`, `libswiftSwiftOnoneSupport`, `libswift_Concurrency` (`async`, actors) | Swift 6.4.4 |
 | `libswift_StringProcessing`, `libswift_RegexParser`, `libswiftRegexBuilder`, `libswiftSynchronization`, `libswiftObservation` | Swift 6.4.4 |
+| `libswiftCombine` | OpenCombine, an open rebuild of Apple's Combine, with the parts it lacks (`combine/`) |
 | the 28 layers over Apple's frameworks, such as `libswiftFoundation` and `libswiftUIKit` | Swift 5.2.5, the last release that has them |
 
 | File | What |
 |---|---|
 | `build.sh` | builds everything on a Mac with Xcode, into `~/.cache/gamebridge/swift-libraries` |
-| `fetch.sh` | gets the pinned sources and build tools, and applies the two patches |
+| `fetch.sh` | gets the pinned sources and build tools, and applies the three patches |
 | `build_layers.sh` | builds the layers |
-| `core.patch`, `layers.patch` | our small changes |
+| `core.patch`, `layers.patch`, `combine.patch` | our changes |
+| `combine/` | the parts of Combine that OpenCombine lacks, and its license (MIT) |
 | `shims/` | C functions the changed layers call |
 | `license.txt` | Swift's license: Apache 2.0 with the runtime library exception |
 
@@ -39,6 +41,8 @@ library goes into Git. `IOS_SWIFT_LIBRARIES=folder` uses another folder, for a b
   still answers to its old name, also in the CoreGraphics layer. The drawing calls Xcode's kit no
   longer gives come from `shims/`. An empty `NSDictionary` becomes an empty Swift one at once: today's core
   gives no storage to fill for it.
+- `combine.patch`: the names and layout of OpenCombine's types become those apps built with Apple's Combine
+  look for. The schedulers and publishers of Dispatch and Foundation come from the layers, which already had them.
 - The layers are linked with every Apple name left open. Game Bridge finds those when it loads them.
 
 The loader (`ios/src/loader/swift_libraries.rs`) goes by the folders an app names, as an iPhone does:
@@ -48,5 +52,5 @@ the layers inside Apple's frameworks (`Foundation.framework/Foundation`); the lo
 
 ## Not here
 
-SwiftUI and Combine are closed. The layers are as they were in Swift 5.2, so newer Swift-only calls
+SwiftUI is closed and has no open rebuild. The layers are as they were in Swift 5.2, so newer Swift-only calls
 of Apple's frameworks are missing, such as Foundation's `FormatStyle`.

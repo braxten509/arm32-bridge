@@ -14,6 +14,7 @@
 
 mod air_corners;
 mod air_held;
+mod air_inline;
 mod air_instructions;
 mod air_intrinsics;
 mod air_math;
@@ -254,9 +255,21 @@ fn translate_entry(
     air_to_glsl::translate_air_entry(&module, &entry.name, entry.stage, constants)
 }
 
+/// The types Metal itself declares for draws and dispatches whose sizes lie in a buffer (on one line, so the
+/// numbers of the game's lines stay).
+const INDIRECT_ARGUMENTS: &str = "struct MTLDispatchThreadgroupsIndirectArguments { uint threadgroupsPerGrid[3]; }; \
+    struct MTLStageInRegionIndirectArguments { uint stageInOrigin[3]; uint stageInSize[3]; }; \
+    struct MTLDrawPrimitivesIndirectArguments { \
+    uint vertexCount; uint instanceCount; uint vertexStart; uint baseInstance; }; \
+    struct MTLDrawIndexedPrimitivesIndirectArguments { \
+    uint indexCount; uint instanceCount; uint indexStart; int baseVertex; uint baseInstance; }; ";
+
 /// Parses Metal Shading Language (MSL) source code and translates all entry points.
 pub fn compile_msl(source: &str, defines: &[(String, String)]) -> Result<ShaderLibrary, String> {
-    let preprocessed = msl_preprocess::preprocess_msl(source, defines)?;
+    let mut preprocessed = msl_preprocess::preprocess_msl(source, defines)?;
+    if preprocessed.contains("IndirectArguments") {
+        preprocessed.insert_str(0, INDIRECT_ARGUMENTS);
+    }
     let tokens = msl_lexer::tokenize(&preprocessed)?;
     let program = msl_parser::parse_program(&tokens, &ConstantValues::default())?;
     let mut library = collect_library(msl_to_glsl::translate_program(&program)?.into_iter())?;

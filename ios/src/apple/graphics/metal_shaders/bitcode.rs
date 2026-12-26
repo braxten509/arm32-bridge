@@ -2,13 +2,14 @@
 //!
 //! Used by `compile_metallib` in `metal_shaders/mod.rs` to decode top-level LLVM module sections
 //! into an `AirModule`, handing metadata to `bitcode_metadata.rs` and function bodies to
-//! `bitcode_functions.rs`. Uses `bitcode_reader` and `bitcode_model`.
+//! `bitcode_functions.rs`. Uses `air_inline`, `bitcode_reader` and `bitcode_model`.
 //!
 //! Main parts, in order: LLVM block and record codes, `decode_bitcode`, the shared constant and
 //! signed-VBR helpers, and private decoders for string tables, types, globals and symbol tables.
 
 use std::collections::HashMap;
 
+use super::air_inline::inline_calls;
 use super::bitcode_functions::decode_function_body;
 use super::bitcode_metadata::decode_metadata;
 use super::bitcode_model::{AirConstant, AirFunction, AirGlobal, AirGlobalValue, AirModule, AirType};
@@ -133,7 +134,7 @@ pub(crate) fn decode_bitcode(bytes: &[u8]) -> Result<AirModule, String> {
     for (body, function_index) in bodies.zip(defined) {
         decode_function_body(body, function_index, version >= 1, &mut module)?;
     }
-
+    inline_calls(&mut module);
     Ok(module)
 }
 

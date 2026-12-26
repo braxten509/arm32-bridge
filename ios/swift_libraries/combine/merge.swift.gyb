@@ -1,0 +1,117 @@
+// `Publishers.Merge` to `Merge8` and `MergeMany`: several publishers as one.
+//
+// Built into our Combine by `build_layers.sh`, as OpenCombine lacks them; `gyb` writes the seven
+// sizes out. Uses `MergedSubscription` of `joining.swift`.
+//
+// Main parts, in order: the publishers, `merge` of every publisher, and comparing them.
+%{
+letters = "ABCDEFGH"
+def sized(number):
+    return "Merge" if number == 2 else "Merge%d" % number
+def plain(names):
+    return ", ".join(names)
+def bound(names):
+    return ", ".join(name + ": Publisher" for name in names)
+def alike(first, names):
+    return ", ".join("%s.Output == %s.Output, %s.Failure == %s.Failure" % (first, name, first, name) for name in names)
+}%
+
+extension Publishers {
+% for number in range(2, 9):
+%   names = letters[:number]
+%   fields = [name.lower() for name in names]
+
+    public struct ${sized(number)}<${bound(names)}>: Publisher
+        where ${alike("A", names[1:])}
+    {
+        public typealias Output = A.Output
+        public typealias Failure = A.Failure
+
+%   for name in names:
+        public let ${name.lower()}: ${name}
+%   end
+
+        public init(${", ".join("_ %s: %s" % (name.lower(), name) for name in names)}) {
+%   for field in fields:
+            self.${field} = ${field}
+%   end
+        }
+
+        public func receive<Downstream: Subscriber>(subscriber: Downstream)
+            where Downstream.Input == Output, Downstream.Failure == Failure
+        {
+            let joined = MergedSubscription(downstream: subscriber, count: ${number})
+            subscriber.receive(subscription: joined)
+%   for index, field in enumerate(fields):
+            joined.add(${field}, at: ${index})
+%   end
+        }
+%   for more in range(1, 9 - number):
+%     others = ["Z", "Y", "X", "W", "V", "U"][:more]
+
+        public func merge<${bound(others)}>(${", ".join(("with %s: %s" if index == 0 else "_ %s: %s") % (name.lower(), name) for index, name in enumerate(others))})
+            -> ${sized(number + more)}<${plain(list(names) + others)}>
+            where ${alike("A", others)}
+        {
+            return .init(${plain(fields + [name.lower() for name in others])})
+        }
+%   end
+    }
+% end
+
+    public struct MergeMany<Upstream: Publisher>: Publisher {
+        public typealias Output = Upstream.Output
+        public typealias Failure = Upstream.Failure
+
+        public let publishers: [Upstream]
+
+        public init(_ upstream: Upstream...) {
+            publishers = upstream
+        }
+
+        public init<Upstreams: Swift.Sequence>(_ upstream: Upstreams) where Upstreams.Element == Upstream {
+            publishers = Array(upstream)
+        }
+
+        public func receive<Downstream: Subscriber>(subscriber: Downstream)
+            where Downstream.Input == Output, Downstream.Failure == Failure
+        {
+            guard !publishers.isEmpty else {
+                subscriber.receive(subscription: Subscriptions.empty)
+                subscriber.receive(completion: .finished)
+                return
+            }
+            let joined = MergedSubscription(downstream: subscriber, count: publishers.count)
+            subscriber.receive(subscription: joined)
+            for (index, publisher) in publishers.enumerated() {
+                joined.add(publisher, at: index)
+            }
+        }
+
+        public func merge(with other: Upstream) -> MergeMany<Upstream> {
+            return MergeMany(publishers + [other])
+        }
+    }
+}
+
+extension Publisher {
+% for number in range(2, 9):
+%   others = letters[1:number]
+    public func merge<${bound(others)}>(${", ".join(("with %s: %s" if index == 0 else "_ %s: %s") % (name.lower(), name) for index, name in enumerate(others))})
+        -> Publishers.${sized(number)}<${plain(["Self"] + list(others))}>
+        where ${alike("Self", others)}
+    {
+        return .init(${plain(["self"] + [name.lower() for name in others])})
+    }
+
+% end
+    public func merge(with other: Self) -> Publishers.MergeMany<Self> {
+        return Publishers.MergeMany([self, other])
+    }
+}
+
+% for number in range(2, 9):
+extension Publishers.${sized(number)}: Equatable
+    where ${", ".join(name + ": Equatable" for name in letters[:number])} {}
+% end
+extension Publishers.MergeMany: Equatable where Upstream: Equatable {}

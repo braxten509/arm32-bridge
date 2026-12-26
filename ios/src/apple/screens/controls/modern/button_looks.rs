@@ -1,6 +1,7 @@
 //! `UIButtonConfiguration`: the look of a button said all at once, as iOS 15 has it.
 //!
-//! Used by `super::register`. Uses `super::actions`, `controls::helpers` and `shared::{described, object, properties}`.
+//! Used by `super::register`, and by `controls::buttons` when a button's state changes. Uses
+//! `super::actions`, `controls::helpers`, `shared::{described, object, properties}` and `apple_system::mach`.
 //!
 //! The configuration is only a table; giving it to a button sets the button's older properties from it.
 //!
@@ -8,6 +9,7 @@
 
 use super::actions::take_primary;
 use crate::apple::graphics::drawing;
+use crate::apple::screens::controls::helpers::later;
 use crate::apple::screens::controls::Insets;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::{Itself, Part};
@@ -16,6 +18,7 @@ use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::mach::{block_copy, BlockHeader};
 
 const TABLE: &[Described] = &[
     Described {
@@ -71,6 +74,9 @@ const TABLE: &[Described] = &[
 
 /// Under which name a configuration keeps how it is filled.
 const FILLING: &str = "gamebridgeFilling";
+const UPDATE_HANDLER: &str = "configurationUpdateHandler";
+/// Set while the app's block is still to be called.
+const UPDATE_WAITS: &str = "gamebridgeUpdateWaits";
 const PLAIN: u64 = 0;
 const TINTED: u64 = 1;
 const GRAY: u64 = 2;
@@ -121,7 +127,8 @@ pub(super) fn register() {
         &[
             ("configuration", configuration_of as usize),
             ("setConfiguration:", set_configuration as usize),
-            ("setNeedsUpdateConfiguration", update as usize),
+            ("setNeedsUpdateConfiguration", ask_the_app as usize),
+            ("setConfigurationUpdateHandler:", set_update_handler as usize),
             ("updateConfiguration", update as usize),
         ],
     );
@@ -209,6 +216,43 @@ extern "C" fn set_configuration(this: Id, selector: Sel, configuration: Id) {
 
 fn held(object: Id, key: &'static str) -> Id {
     property_get(object, key).unwrap_or(0) as Id
+}
+
+/// The app's own block that chooses the looks for each state of the button.
+extern "C" fn set_update_handler(this: Id, selector: Sel, handler: usize) {
+    let own = if handler == 0 {
+        0
+    } else {
+        block_copy(handler as *mut BlockHeader) as usize
+    };
+    property_set_object(this, UPDATE_HANDLER, own);
+    counted::release(own);
+    ask_the_app(this, selector);
+}
+
+extern "C" fn ask_the_app(this: Id, selector: Sel) {
+    update(this, selector);
+    button_state_changed(this);
+}
+
+/// Has the app's block choose the looks later in this turn, once however often it is asked for.
+pub(in crate::apple::screens::controls) fn button_state_changed(button: Id) {
+    if held(button, UPDATE_HANDLER) == 0 || property_get(button, UPDATE_WAITS) == Some(1) {
+        return;
+    }
+    property_set(button, UPDATE_WAITS, 1);
+    counted::keep(button);
+    later(move || {
+        property_set(button, UPDATE_WAITS, 0);
+        let handler = held(button, UPDATE_HANDLER);
+        if handler != 0 {
+            // SAFETY: a `void (^)(UIButton *)` of the app, held by the button.
+            let invoke: extern "C" fn(usize, Id) =
+                unsafe { std::mem::transmute((*(handler as *const BlockHeader)).invoke) };
+            invoke(handler, button);
+        }
+        counted::release(button);
+    });
 }
 
 /// Gives the button the older properties that make it look as its configuration says.

@@ -1,0 +1,901 @@
+diff --git a/Sources/OpenCombine/AnyPublisher.swift b/Sources/OpenCombine/AnyPublisher.swift
+index d638227..938f3ec 100644
+--- a/Sources/OpenCombine/AnyPublisher.swift
++++ b/Sources/OpenCombine/AnyPublisher.swift
+@@ -64,2 +64,3 @@ extension Publisher {
+ /// `AnyPublisher`.
++@frozen
+ public struct AnyPublisher<Output, Failure: Error>
+@@ -82,3 +83,3 @@ public struct AnyPublisher<Output, Failure: Error>
+         } else {
+-            box = PublisherBox(base: publisher)
++            box = PublisherBox(publisher)
+         }
+@@ -115,2 +116,3 @@ extension AnyPublisher: Publisher {
+ @usableFromInline
++@_fixed_layout
+ internal class PublisherBoxBase<Output, Failure: Error>: Publisher {
+@@ -129,2 +131,3 @@ internal class PublisherBoxBase<Output, Failure: Error>: Publisher {
+ @usableFromInline
++@_fixed_layout
+ internal final class PublisherBox<PublisherType: Publisher>
+@@ -136,3 +139,3 @@ internal final class PublisherBox<PublisherType: Publisher>
+     @inlinable
+-    internal init(base: PublisherType) {
++    internal init(_ base: PublisherType) {
+         self.base = base
+diff --git a/Sources/OpenCombine/AnySubscriber.swift b/Sources/OpenCombine/AnySubscriber.swift
+index e2ef8ad..04c66c0 100644
+--- a/Sources/OpenCombine/AnySubscriber.swift
++++ b/Sources/OpenCombine/AnySubscriber.swift
+@@ -13,2 +13,3 @@
+ /// `Subscriber` directly.
++@frozen
+ public struct AnySubscriber<Input, Failure: Error>: Subscriber,
+@@ -44,3 +45,3 @@ public struct AnySubscriber<Input, Failure: Error>: Subscriber,
+     @inlinable
+-    public init<Subscriber: OpenCombine.Subscriber>(_ subscriber: Subscriber)
++    public init<Subscriber: Combine.Subscriber>(_ subscriber: Subscriber)
+         where Input == Subscriber.Input, Failure == Subscriber.Failure
+@@ -78,3 +79,3 @@ public struct AnySubscriber<Input, Failure: Error>: Subscriber,
+ 
+-    public init<Subject: OpenCombine.Subject>(_ subject: Subject)
++    public init<Subject: Combine.Subject>(_ subject: Subject)
+         where Input == Subject.Output, Failure == Subject.Failure
+@@ -133,2 +134,3 @@ public struct AnySubscriber<Input, Failure: Error>: Subscriber,
+ @usableFromInline
++@_fixed_layout
+ internal class AnySubscriberBase<Input, Failure: Error>: Subscriber {
+@@ -160,2 +162,3 @@ internal class AnySubscriberBase<Input, Failure: Error>: Subscriber {
+ @usableFromInline
++@_fixed_layout
+ internal final class AnySubscriberBox<Base: Subscriber>
+@@ -191,2 +194,3 @@ internal final class AnySubscriberBox<Base: Subscriber>
+ @usableFromInline
++@_fixed_layout
+ internal final class ClosureBasedAnySubscriber<Input, Failure: Error>
+diff --git a/Sources/OpenCombine/CombineIdentifier.swift b/Sources/OpenCombine/CombineIdentifier.swift
+index 2dac9a4..47639ac 100644
+--- a/Sources/OpenCombine/CombineIdentifier.swift
++++ b/Sources/OpenCombine/CombineIdentifier.swift
+@@ -31,2 +31,4 @@ public struct CombineIdentifier: Hashable, CustomStringConvertible {
+ 
++    public var value: UInt64 { return rawValue }
++
+     /// Creates a unique Combine identifier.
+diff --git a/Sources/OpenCombine/GENERATED-RootProtocols.swift b/Sources/OpenCombine/GENERATED-RootProtocols.swift
+index 486222b..2ff67c4 100644
+--- a/Sources/OpenCombine/GENERATED-RootProtocols.swift
++++ b/Sources/OpenCombine/GENERATED-RootProtocols.swift
+@@ -69,3 +69,3 @@ public protocol Publisher<Output, Failure> {
+     ///   attaching, the subscriber can start to receive values.
+-    func receive<Subscriber: OpenCombine.Subscriber>(subscriber: Subscriber)
++    func receive<Subscriber: Combine.Subscriber>(subscriber: Subscriber)
+         where Failure == Subscriber.Failure, Output == Subscriber.Input
+@@ -275,3 +275,3 @@ public protocol Publisher {
+     ///   attaching, the subscriber can start to receive values.
+-    func receive<Subscriber: OpenCombine.Subscriber>(subscriber: Subscriber)
++    func receive<Subscriber: Combine.Subscriber>(subscriber: Subscriber)
+         where Failure == Subscriber.Failure, Output == Subscriber.Input
+diff --git a/Sources/OpenCombine/Helpers/SubscriberTap.swift b/Sources/OpenCombine/Helpers/SubscriberTap.swift
+index 63e0c0c..d1a2bbc 100644
+--- a/Sources/OpenCombine/Helpers/SubscriberTap.swift
++++ b/Sources/OpenCombine/Helpers/SubscriberTap.swift
+@@ -11,4 +11,4 @@ internal protocol SubscriberTapMarker {
+ 
+-internal struct SubscriberTap<Subscriber: OpenCombine.Subscriber>
+-: OpenCombine.Subscriber,
++internal struct SubscriberTap<Subscriber: Combine.Subscriber>
++: Combine.Subscriber,
+   CustomStringConvertible,
+diff --git a/Sources/OpenCombine/ImmediateScheduler.swift b/Sources/OpenCombine/ImmediateScheduler.swift
+index 3bb9848..a6e6725 100644
+--- a/Sources/OpenCombine/ImmediateScheduler.swift
++++ b/Sources/OpenCombine/ImmediateScheduler.swift
+@@ -56,3 +56,2 @@ public struct ImmediateScheduler: Scheduler {
+             /// Creates an immediate scheduler time interval from the given time interval.
+-            @inlinable
+             public init(_ value: Int) {
+@@ -63,3 +62,2 @@ public struct ImmediateScheduler: Scheduler {
+             /// value.
+-            @inlinable
+             public init(integerLiteral value: Int) {
+@@ -70,3 +68,2 @@ public struct ImmediateScheduler: Scheduler {
+             /// value.
+-            @inlinable
+             public init(floatLiteral value: Double) {
+@@ -79,3 +76,2 @@ public struct ImmediateScheduler: Scheduler {
+             /// `nil`.
+-            @inlinable
+             public init?<BinaryIntegerType: BinaryInteger>(
+@@ -89,3 +85,2 @@ public struct ImmediateScheduler: Scheduler {
+ 
+-            @inlinable
+             public static func < (lhs: Stride, rhs: Stride) -> Bool {
+@@ -94,3 +89,2 @@ public struct ImmediateScheduler: Scheduler {
+ 
+-            @inlinable
+             public static func * (lhs: Stride, rhs: Stride) -> Stride {
+@@ -99,3 +93,2 @@ public struct ImmediateScheduler: Scheduler {
+ 
+-            @inlinable
+             public static func + (lhs: Stride, rhs: Stride) -> Stride {
+@@ -104,3 +97,2 @@ public struct ImmediateScheduler: Scheduler {
+ 
+-            @inlinable
+             public static func - (lhs: Stride, rhs: Stride) -> Stride {
+@@ -109,3 +101,2 @@ public struct ImmediateScheduler: Scheduler {
+ 
+-            @inlinable
+             public static func -= (lhs: inout Stride, rhs: Stride) {
+@@ -144,3 +135,2 @@ public struct ImmediateScheduler: Scheduler {
+     /// Performs the action at the next possible opportunity.
+-    @inlinable
+     public func schedule(options: SchedulerOptions?, _ action: @escaping () -> Void) {
+diff --git a/Sources/OpenCombine/PassthroughSubject.swift b/Sources/OpenCombine/PassthroughSubject.swift
+index e71417e..011e02d 100644
+--- a/Sources/OpenCombine/PassthroughSubject.swift
++++ b/Sources/OpenCombine/PassthroughSubject.swift
+@@ -49,3 +49,3 @@ public final class PassthroughSubject<Output, Failure: Error>: Subject {
+ 
+-    public func receive<Downstream: Subscriber>(subscriber: Downstream)
++    public func receive<Downstream: Subscriber>(subscriber: __owned Downstream)
+         where Output == Downstream.Input, Failure == Downstream.Failure
+diff --git a/Sources/OpenCombine/Published.swift b/Sources/OpenCombine/Published.swift
+index f1d4927..f69c35b 100644
+--- a/Sources/OpenCombine/Published.swift
++++ b/Sources/OpenCombine/Published.swift
+@@ -86,3 +86,3 @@ public struct Published<Value> {
+     /// A publisher for properties marked with the `@Published` attribute.
+-    public struct Publisher: OpenCombine.Publisher {
++    public struct Publisher: Combine.Publisher {
+ 
+diff --git a/Sources/OpenCombine/Publisher+Subscribe.swift b/Sources/OpenCombine/Publisher+Subscribe.swift
+index 6d4252a..d856ac6 100644
+--- a/Sources/OpenCombine/Publisher+Subscribe.swift
++++ b/Sources/OpenCombine/Publisher+Subscribe.swift
+@@ -19,3 +19,3 @@ extension Publisher {
+     ///       the subscriber can start to receive values.
+-    public func subscribe<Subscriber: OpenCombine.Subscriber>(_ subscriber: Subscriber)
++    public func subscribe<Subscriber: Combine.Subscriber>(_ subscriber: Subscriber)
+         where Failure == Subscriber.Failure, Output == Subscriber.Input
+@@ -43,3 +43,3 @@ extension Publisher {
+     /// - Parameter subject: The subject to attach to this publisher.
+-    public func subscribe<Subject: OpenCombine.Subject>(
++    public func subscribe<Subject: Combine.Subject>(
+         _ subject: Subject
+diff --git a/Sources/OpenCombine/Publishers/GENERATED-Publishers.Encode.swift b/Sources/OpenCombine/Publishers/GENERATED-Publishers.Encode.swift
+index d0faf94..5271a7b 100644
+--- a/Sources/OpenCombine/Publishers/GENERATED-Publishers.Encode.swift
++++ b/Sources/OpenCombine/Publishers/GENERATED-Publishers.Encode.swift
+@@ -13,3 +13,3 @@
+ 
+-extension Publisher {
++extension Publisher where Output: Encodable {
+ 
+@@ -65,2 +65,5 @@ extension Publisher {
+     }
++}
++
++extension Publisher {
+ 
+diff --git a/Sources/OpenCombine/Publishers/Just.swift b/Sources/OpenCombine/Publishers/Just.swift
+index d42507f..232d01c 100644
+--- a/Sources/OpenCombine/Publishers/Just.swift
++++ b/Sources/OpenCombine/Publishers/Just.swift
+@@ -67,3 +67,3 @@ extension Just {
+         _ predicate: (Output) throws -> Bool
+-    ) -> Result<Bool, Error>.OCombine.Publisher {
++    ) -> Result<Bool, Error>.Publisher {
+         return .init(Result { try predicate(output) })
+@@ -77,3 +77,3 @@ extension Just {
+         where predicate: (Output) throws -> Bool
+-    ) -> Result<Bool, Error>.OCombine.Publisher {
++    ) -> Result<Bool, Error>.Publisher {
+         return .init(Result { try predicate(output) })
+@@ -101,3 +101,3 @@ extension Just {
+ 
+-    public func dropFirst(_ count: Int = 1) -> Optional<Output>.OCombine.Publisher {
++    public func dropFirst(_ count: Int = 1) -> Optional<Output>.Publisher {
+         precondition(count >= 0, "count must not be negative")
+@@ -108,3 +108,3 @@ extension Just {
+         while predicate: (Output) -> Bool
+-    ) -> Optional<Output>.OCombine.Publisher {
++    ) -> Optional<Output>.Publisher {
+         return .init(predicate(output) ? nil : output)
+@@ -118,3 +118,3 @@ extension Just {
+         where predicate: (Output) -> Bool
+-    ) -> Optional<Output>.OCombine.Publisher {
++    ) -> Optional<Output>.Publisher {
+         return .init(predicate(output) ? output : nil)
+@@ -128,3 +128,3 @@ extension Just {
+         where predicate: (Output) -> Bool
+-    ) -> Optional<Output>.OCombine.Publisher {
++    ) -> Optional<Output>.Publisher {
+         return .init(predicate(output) ? output : nil)
+@@ -144,3 +144,3 @@ extension Just {
+         _ transform: (Output) throws -> ElementOfResult
+-    ) -> Result<ElementOfResult, Error>.OCombine.Publisher {
++    ) -> Result<ElementOfResult, Error>.Publisher {
+         return .init(Result { try transform(output) })
+@@ -150,3 +150,3 @@ extension Just {
+         _ transform: (Output) -> ElementOfResult?
+-    ) -> Optional<ElementOfResult>.OCombine.Publisher {
++    ) -> Optional<ElementOfResult>.Publisher {
+         return .init(transform(output))
+@@ -156,3 +156,3 @@ extension Just {
+         _ isIncluded: (Output) -> Bool
+-    ) -> Optional<Output>.OCombine.Publisher {
++    ) -> Optional<Output>.Publisher {
+         return .init(isIncluded(output) ? output : nil)
+@@ -160,3 +160,3 @@ extension Just {
+ 
+-    public func output(at index: Int) -> Optional<Output>.OCombine.Publisher {
++    public func output(at index: Int) -> Optional<Output>.Publisher {
+         precondition(index >= 0, "index must not be negative")
+@@ -167,3 +167,3 @@ extension Just {
+         in range: RangeExpression
+-    ) -> Optional<Output>.OCombine.Publisher where RangeExpression.Bound == Int {
++    ) -> Optional<Output>.Publisher where RangeExpression.Bound == Int {
+         // TODO: Broken in Apple's Combine? (FB6169621)
+@@ -178,3 +178,3 @@ extension Just {
+ 
+-    public func prefix(_ maxLength: Int) -> Optional<Output>.OCombine.Publisher {
++    public func prefix(_ maxLength: Int) -> Optional<Output>.Publisher {
+         precondition(maxLength >= 0, "maxLength must not be negative")
+@@ -185,3 +185,3 @@ extension Just {
+         while predicate: (Output) -> Bool
+-    ) -> Optional<Output>.OCombine.Publisher {
++    ) -> Optional<Output>.Publisher {
+         return .init(predicate(output) ? output : nil)
+@@ -191,3 +191,3 @@ extension Just {
+         to failureType: Failure.Type
+-    ) -> Result<Output, Failure>.OCombine.Publisher {
++    ) -> Result<Output, Failure>.Publisher {
+         return .init(output)
+@@ -197,3 +197,3 @@ extension Just {
+         _ transform: (Never) -> Failure
+-    ) -> Result<Output, Failure>.OCombine.Publisher {
++    ) -> Result<Output, Failure>.Publisher {
+         return .init(output)
+@@ -209,3 +209,3 @@ extension Just {
+         by predicate: (Output, Output) throws -> Bool
+-    ) -> Result<Output, Error>.OCombine.Publisher {
++    ) -> Result<Output, Error>.Publisher {
+         return .init(Result { try _ = predicate(output, output); return output })
+@@ -228,3 +228,3 @@ extension Just {
+         _ nextPartialResult: (Accumulator, Output) -> Accumulator
+-    ) -> Result<Accumulator, Never>.OCombine.Publisher {
++    ) -> Result<Accumulator, Never>.Publisher {
+         return .init(nextPartialResult(initialResult, output))
+@@ -235,3 +235,3 @@ extension Just {
+         _ nextPartialResult: (Accumulator, Output) throws -> Accumulator
+-    ) -> Result<Accumulator, Error>.OCombine.Publisher {
++    ) -> Result<Accumulator, Error>.Publisher {
+         return .init(Result { try nextPartialResult(initialResult, output) })
+@@ -242,3 +242,3 @@ extension Just {
+         _ nextPartialResult: (ElementOfResult, Output) -> ElementOfResult
+-    ) -> Result<ElementOfResult, Never>.OCombine.Publisher {
++    ) -> Result<ElementOfResult, Never>.Publisher {
+         return .init(nextPartialResult(initialResult, output))
+@@ -249,3 +249,3 @@ extension Just {
+         _ nextPartialResult: (ElementOfResult, Output) throws -> ElementOfResult
+-    ) -> Result<ElementOfResult, Error>.OCombine.Publisher {
++    ) -> Result<ElementOfResult, Error>.Publisher {
+         return .init(Result { try nextPartialResult(initialResult, output) })
+diff --git a/Sources/OpenCombine/Publishers/Optional.Publisher.swift b/Sources/OpenCombine/Publishers/Optional.Publisher.swift
+index 7b88039..18a8856 100644
+--- a/Sources/OpenCombine/Publishers/Optional.Publisher.swift
++++ b/Sources/OpenCombine/Publishers/Optional.Publisher.swift
+@@ -9,27 +9,2 @@ extension Optional {
+ 
+-    /// A namespace for disambiguation when both OpenCombine and Combine are imported.
+-    ///
+-    /// Combine extends `Optional` with a nested type `Publisher`.
+-    /// If you import both OpenCombine and Combine (either explicitly or implicitly,
+-    /// e. g. when importing Foundation), you will not be able to write
+-    /// `Optional<Int>.Publisher`, because Swift is unable to understand
+-    /// which `Publisher` you're referring to.
+-    ///
+-    /// So you have to write `Optional<Int>.OCombine.Publisher`.
+-    ///
+-    /// This bug is tracked [here](https://bugs.swift.org/browse/SR-11183).
+-    ///
+-    /// You can omit this whenever Combine is not available (e. g. on Linux).
+-    public struct OCombine {
+-
+-        fileprivate let optional: Optional
+-
+-        fileprivate init(_ optional: Optional) {
+-            self.optional = optional
+-        }
+-
+-        public var publisher: Publisher {
+-            return Publisher(optional)
+-        }
+-
+         /// The type of a Combine publisher that publishes the value of a Swift optional
+@@ -41,3 +16,3 @@ extension Optional {
+         /// if `output` is `nil`.
+-        public struct Publisher: OpenCombine.Publisher {
++        public struct Publisher: Combine.Publisher {
+ 
+@@ -81,17 +56,3 @@ extension Optional {
+         }
+-    }
+-
+-    public var ocombine: OCombine {
+-        return .init(self)
+-    }
+ 
+-#if !canImport(Combine)
+-    /// The type of a Combine publisher that publishes the value of a Swift optional
+-    /// instance to each subscriber exactly once, if the instance has any value at
+-    /// all.
+-    ///
+-    /// In contrast with the `Just` publisher, which always produces a single value,
+-    /// this publisher might not send any values and instead finish normally,
+-    /// if `output` is `nil`.
+-    public typealias Publisher = OCombine.Publisher
+ 
+@@ -100,6 +61,5 @@ extension Optional {
+     }
+-#endif
+ }
+ 
+-extension Optional.OCombine {
++extension Optional {
+     private final class Inner<Downstream: Subscriber>
+@@ -143,7 +103,7 @@ extension Optional.OCombine {
+ 
+-extension Optional.OCombine.Publisher: Equatable where Wrapped: Equatable {}
++extension Optional.Publisher: Equatable where Wrapped: Equatable {}
+ 
+-extension Optional.OCombine.Publisher where Wrapped: Equatable {
++extension Optional.Publisher where Wrapped: Equatable {
+ 
+-    public func contains(_ output: Output) -> Optional<Bool>.OCombine.Publisher {
++    public func contains(_ output: Output) -> Optional<Bool>.Publisher {
+         return .init(self.output.map { $0 == output })
+@@ -151,3 +111,3 @@ extension Optional.OCombine.Publisher where Wrapped: Equatable {
+ 
+-    public func removeDuplicates() -> Optional<Wrapped>.OCombine.Publisher {
++    public func removeDuplicates() -> Optional<Wrapped>.Publisher {
+         return self
+@@ -156,5 +116,5 @@ extension Optional.OCombine.Publisher where Wrapped: Equatable {
+ 
+-extension Optional.OCombine.Publisher where Wrapped: Comparable {
++extension Optional.Publisher where Wrapped: Comparable {
+ 
+-    public func min() -> Optional<Wrapped>.OCombine.Publisher {
++    public func min() -> Optional<Wrapped>.Publisher {
+         return self
+@@ -162,3 +122,3 @@ extension Optional.OCombine.Publisher where Wrapped: Comparable {
+ 
+-    public func max() -> Optional<Wrapped>.OCombine.Publisher {
++    public func max() -> Optional<Wrapped>.Publisher {
+         return self
+@@ -167,3 +127,3 @@ extension Optional.OCombine.Publisher where Wrapped: Comparable {
+ 
+-extension Optional.OCombine.Publisher {
++extension Optional.Publisher {
+ 
+@@ -171,3 +131,3 @@ extension Optional.OCombine.Publisher {
+         _ predicate: (Output) -> Bool
+-    ) -> Optional<Bool>.OCombine.Publisher {
++    ) -> Optional<Bool>.Publisher {
+         return .init(self.output.map(predicate))
+@@ -175,3 +135,3 @@ extension Optional.OCombine.Publisher {
+ 
+-    public func collect() -> Optional<[Output]>.OCombine.Publisher {
++    public func collect() -> Optional<[Output]>.Publisher {
+         return .init(self.output.map { [$0] } ?? [])
+@@ -181,3 +141,3 @@ extension Optional.OCombine.Publisher {
+         _ transform: (Output) -> ElementOfResult?
+-    ) -> Optional<ElementOfResult>.OCombine.Publisher {
++    ) -> Optional<ElementOfResult>.Publisher {
+         return .init(self.output.flatMap(transform))
+@@ -187,3 +147,3 @@ extension Optional.OCombine.Publisher {
+         by areInIncreasingOrder: (Output, Output) -> Bool
+-    ) -> Optional<Output>.OCombine.Publisher {
++    ) -> Optional<Output>.Publisher {
+         return self
+@@ -193,3 +153,3 @@ extension Optional.OCombine.Publisher {
+         by areInIncreasingOrder: (Output, Output) -> Bool
+-    ) -> Optional<Output>.OCombine.Publisher {
++    ) -> Optional<Output>.Publisher {
+         return self
+@@ -199,3 +159,3 @@ extension Optional.OCombine.Publisher {
+         where predicate: (Output) -> Bool
+-    ) -> Optional<Bool>.OCombine.Publisher {
++    ) -> Optional<Bool>.Publisher {
+         return .init(self.output.map(predicate))
+@@ -203,3 +163,3 @@ extension Optional.OCombine.Publisher {
+ 
+-    public func count() -> Optional<Int>.OCombine.Publisher {
++    public func count() -> Optional<Int>.Publisher {
+         return .init(self.output.map { _ in 1 })
+@@ -207,3 +167,3 @@ extension Optional.OCombine.Publisher {
+ 
+-    public func dropFirst(_ count: Int = 1) -> Optional<Output>.OCombine.Publisher {
++    public func dropFirst(_ count: Int = 1) -> Optional<Output>.Publisher {
+         precondition(count >= 0, "count must not be negative")
+@@ -214,3 +174,3 @@ extension Optional.OCombine.Publisher {
+         while predicate: (Output) -> Bool
+-    ) -> Optional<Output>.OCombine.Publisher {
++    ) -> Optional<Output>.Publisher {
+         return .init(self.output.flatMap { predicate($0) ? nil : $0 })
+@@ -218,3 +178,3 @@ extension Optional.OCombine.Publisher {
+ 
+-    public func first() -> Optional<Output>.OCombine.Publisher {
++    public func first() -> Optional<Output>.Publisher {
+         return self
+@@ -224,3 +184,3 @@ extension Optional.OCombine.Publisher {
+         where predicate: (Output) -> Bool
+-    ) -> Optional<Output>.OCombine.Publisher {
++    ) -> Optional<Output>.Publisher {
+         return .init(output.flatMap { predicate($0) ? $0 : nil })
+@@ -228,3 +188,3 @@ extension Optional.OCombine.Publisher {
+ 
+-    public func last() -> Optional<Output>.OCombine.Publisher {
++    public func last() -> Optional<Output>.Publisher {
+         return self
+@@ -234,3 +194,3 @@ extension Optional.OCombine.Publisher {
+         where predicate: (Output) -> Bool
+-    ) -> Optional<Output>.OCombine.Publisher {
++    ) -> Optional<Output>.Publisher {
+         return .init(output.flatMap { predicate($0) ? $0 : nil })
+@@ -240,3 +200,3 @@ extension Optional.OCombine.Publisher {
+         _ isIncluded: (Output) -> Bool
+-    ) -> Optional<Output>.OCombine.Publisher {
++    ) -> Optional<Output>.Publisher {
+         return .init(output.flatMap { isIncluded($0) ? $0 : nil })
+@@ -250,3 +210,3 @@ extension Optional.OCombine.Publisher {
+         _ transform: (Output) -> ElementOfResult
+-    ) -> Optional<ElementOfResult>.OCombine.Publisher {
++    ) -> Optional<ElementOfResult>.Publisher {
+         return .init(output.map(transform))
+@@ -254,3 +214,3 @@ extension Optional.OCombine.Publisher {
+ 
+-    public func output(at index: Int) -> Optional<Output>.OCombine.Publisher {
++    public func output(at index: Int) -> Optional<Output>.Publisher {
+         precondition(index >= 0, "index must not be negative")
+@@ -261,3 +221,3 @@ extension Optional.OCombine.Publisher {
+         in range: RangeExpression
+-    ) -> Optional<Output>.OCombine.Publisher where RangeExpression.Bound == Int {
++    ) -> Optional<Output>.Publisher where RangeExpression.Bound == Int {
+         let range = range.relative(to: 0 ..< Int.max)
+@@ -272,3 +232,3 @@ extension Optional.OCombine.Publisher {
+ 
+-    public func prefix(_ maxLength: Int) -> Optional<Output>.OCombine.Publisher {
++    public func prefix(_ maxLength: Int) -> Optional<Output>.Publisher {
+         precondition(maxLength >= 0, "maxLength must not be negative")
+@@ -279,3 +239,3 @@ extension Optional.OCombine.Publisher {
+         while predicate: (Output) -> Bool
+-    ) -> Optional<Output>.OCombine.Publisher {
++    ) -> Optional<Output>.Publisher {
+         return .init(output.flatMap { predicate($0) ? $0 : nil })
+@@ -286,3 +246,3 @@ extension Optional.OCombine.Publisher {
+         _ nextPartialResult: (Accumulator, Output) -> Accumulator
+-    ) -> Optional<Accumulator>.OCombine.Publisher {
++    ) -> Optional<Accumulator>.Publisher {
+         return .init(output.map { nextPartialResult(initialResult, $0) })
+@@ -293,3 +253,3 @@ extension Optional.OCombine.Publisher {
+         _ nextPartialResult: (ElementOfResult, Output) -> ElementOfResult
+-    ) -> Optional<ElementOfResult>.OCombine.Publisher {
++    ) -> Optional<ElementOfResult>.Publisher {
+         return .init(output.map { nextPartialResult(initialResult, $0) })
+@@ -299,3 +259,3 @@ extension Optional.OCombine.Publisher {
+         by predicate: (Output, Output) -> Bool
+-    ) -> Optional<Output>.OCombine.Publisher {
++    ) -> Optional<Output>.Publisher {
+         return self
+@@ -303,3 +263,3 @@ extension Optional.OCombine.Publisher {
+ 
+-    public func replaceError(with output: Output) -> Optional<Output>.OCombine.Publisher {
++    public func replaceError(with output: Output) -> Optional<Output>.Publisher {
+         return self
+@@ -311,3 +271,3 @@ extension Optional.OCombine.Publisher {
+ 
+-    public func retry(_ times: Int) -> Optional<Output>.OCombine.Publisher {
++    public func retry(_ times: Int) -> Optional<Output>.Publisher {
+         return self
+diff --git a/Sources/OpenCombine/Publishers/Publishers.MapError.swift b/Sources/OpenCombine/Publishers/Publishers.MapError.swift
+index 578fc64..97c44cd 100644
+--- a/Sources/OpenCombine/Publishers/Publishers.MapError.swift
++++ b/Sources/OpenCombine/Publishers/Publishers.MapError.swift
+@@ -23,2 +23,6 @@ extension Publishers {
+         public init(upstream: Upstream, _ map: @escaping (Upstream.Failure) -> Failure) {
++            self.init(upstream: upstream, transform: map)
++        }
++
++        public init(upstream: Upstream, transform map: @escaping (Upstream.Failure) -> Failure) {
+             self.upstream = upstream
+@@ -89,3 +93,3 @@ extension Publisher {
+     {
+-        return Publishers.MapError(upstream: self, transform)
++        return Publishers.MapError(upstream: self, transform: transform)
+     }
+diff --git a/Sources/OpenCombine/Publishers/Publishers.Sequence.swift b/Sources/OpenCombine/Publishers/Publishers.Sequence.swift
+index c825fc0..06118ba 100644
+--- a/Sources/OpenCombine/Publishers/Publishers.Sequence.swift
++++ b/Sources/OpenCombine/Publishers/Publishers.Sequence.swift
+@@ -148,3 +148,3 @@ extension Publishers.Sequence where Failure == Never {
+         by areInIncreasingOrder: (Elements.Element, Elements.Element) -> Bool
+-    ) -> Optional<Elements.Element>.OCombine.Publisher {
++    ) -> Optional<Elements.Element>.Publisher {
+         return .init(sequence.min(by: areInIncreasingOrder))
+@@ -154,3 +154,3 @@ extension Publishers.Sequence where Failure == Never {
+         by areInIncreasingOrder: (Elements.Element, Elements.Element) -> Bool
+-    ) -> Optional<Elements.Element>.OCombine.Publisher {
++    ) -> Optional<Elements.Element>.Publisher {
+         return .init(sequence.max(by: areInIncreasingOrder))
+@@ -160,3 +160,3 @@ extension Publishers.Sequence where Failure == Never {
+         where predicate: (Elements.Element) -> Bool
+-    ) -> Optional<Elements.Element>.OCombine.Publisher {
++    ) -> Optional<Elements.Element>.Publisher {
+         return .init(sequence.first(where: predicate))
+@@ -169,3 +169,3 @@ extension Publishers.Sequence {
+         _ predicate: (Elements.Element) -> Bool
+-    ) -> Result<Bool, Failure>.OCombine.Publisher {
++    ) -> Result<Bool, Failure>.Publisher {
+         return .init(sequence.allSatisfy(predicate))
+@@ -175,3 +175,3 @@ extension Publishers.Sequence {
+         _ predicate: (Elements.Element) throws -> Bool
+-    ) -> Result<Bool, Error>.OCombine.Publisher {
++    ) -> Result<Bool, Error>.Publisher {
+         return .init(Result { try sequence.allSatisfy(predicate) })
+@@ -179,3 +179,3 @@ extension Publishers.Sequence {
+ 
+-    public func collect() -> Result<[Elements.Element], Failure>.OCombine.Publisher {
++    public func collect() -> Result<[Elements.Element], Failure>.Publisher {
+         return .init(Array(sequence))
+@@ -191,3 +191,3 @@ extension Publishers.Sequence {
+         where predicate: (Elements.Element) -> Bool
+-    ) -> Result<Bool, Failure>.OCombine.Publisher {
++    ) -> Result<Bool, Failure>.Publisher {
+         return .init(sequence.contains(where: predicate))
+@@ -197,3 +197,3 @@ extension Publishers.Sequence {
+         where predicate: (Elements.Element) throws -> Bool
+-    ) -> Result<Bool, Error>.OCombine.Publisher {
++    ) -> Result<Bool, Error>.Publisher {
+         return .init(Result { try sequence.contains(where: predicate) })
+@@ -244,3 +244,3 @@ extension Publishers.Sequence {
+         _ nextPartialResult: @escaping (Accumulator, Elements.Element) -> Accumulator
+-    ) -> Result<Accumulator, Failure>.OCombine.Publisher {
++    ) -> Result<Accumulator, Failure>.Publisher {
+         return .init(sequence.reduce(initialResult, nextPartialResult))
+@@ -252,3 +252,3 @@ extension Publishers.Sequence {
+             @escaping (Accumulator, Elements.Element) throws -> Accumulator
+-    ) -> Result<Accumulator, Error>.OCombine.Publisher {
++    ) -> Result<Accumulator, Error>.Publisher {
+         return .init(Result { try sequence.reduce(initialResult, nextPartialResult) })
+@@ -297,3 +297,3 @@ extension Publishers.Sequence where Elements.Element: Equatable {
+         _ output: Elements.Element
+-    ) -> Result<Bool, Failure>.OCombine.Publisher {
++    ) -> Result<Bool, Failure>.Publisher {
+         return .init(sequence.contains(output))
+@@ -304,3 +304,3 @@ extension Publishers.Sequence where Failure == Never, Elements.Element: Comparab
+ 
+-    public func min() -> Optional<Elements.Element>.OCombine.Publisher {
++    public func min() -> Optional<Elements.Element>.Publisher {
+         return .init(sequence.min())
+@@ -308,3 +308,3 @@ extension Publishers.Sequence where Failure == Never, Elements.Element: Comparab
+ 
+-    public func max() -> Optional<Elements.Element>.OCombine.Publisher {
++    public func max() -> Optional<Elements.Element>.Publisher {
+         return .init(sequence.max())
+@@ -315,3 +315,3 @@ extension Publishers.Sequence where Elements: Collection, Failure == Never {
+ 
+-    public func first() -> Optional<Elements.Element>.OCombine.Publisher {
++    public func first() -> Optional<Elements.Element>.Publisher {
+         return .init(sequence.first)
+@@ -321,3 +321,3 @@ extension Publishers.Sequence where Elements: Collection, Failure == Never {
+         at index: Elements.Index
+-    ) -> Optional<Elements.Element>.OCombine.Publisher {
++    ) -> Optional<Elements.Element>.Publisher {
+         return .init(sequence.indices.contains(index) ? sequence[index] : nil)
+@@ -328,3 +328,3 @@ extension Publishers.Sequence where Elements: Collection {
+ 
+-    public func count() -> Result<Int, Failure>.OCombine.Publisher {
++    public func count() -> Result<Int, Failure>.Publisher {
+         return .init(sequence.count)
+@@ -341,3 +341,3 @@ extension Publishers.Sequence where Elements: BidirectionalCollection, Failure =
+ 
+-    public func last() -> Optional<Elements.Element>.OCombine.Publisher {
++    public func last() -> Optional<Elements.Element>.Publisher {
+         return .init(sequence.last)
+@@ -347,3 +347,3 @@ extension Publishers.Sequence where Elements: BidirectionalCollection, Failure =
+         where predicate: (Elements.Element) -> Bool
+-    ) -> Optional<Elements.Element>.OCombine.Publisher {
++    ) -> Optional<Elements.Element>.Publisher {
+         return .init(sequence.last(where: predicate))
+@@ -356,3 +356,3 @@ extension Publishers.Sequence where Elements: RandomAccessCollection, Failure ==
+         at index: Elements.Index
+-    ) -> Optional<Elements.Element>.OCombine.Publisher {
++    ) -> Optional<Elements.Element>.Publisher {
+         return .init(sequence.indices.contains(index) ? sequence[index] : nil)
+@@ -373,3 +373,3 @@ extension Publishers.Sequence where Elements: RandomAccessCollection {
+ 
+-    public func count() -> Result<Int, Failure>.OCombine.Publisher {
++    public func count() -> Result<Int, Failure>.Publisher {
+         return .init(sequence.count)
+diff --git a/Sources/OpenCombine/Publishers/Publishers.Zip.swift b/Sources/OpenCombine/Publishers/Publishers.Zip.swift
+index a72a26d..4438fa2 100644
+--- a/Sources/OpenCombine/Publishers/Publishers.Zip.swift
++++ b/Sources/OpenCombine/Publishers/Publishers.Zip.swift
+@@ -720 +720,6 @@ extension ChildSubscriber: Subscriber {
+ }
++
++extension Publishers.Zip: Equatable where UpstreamA: Equatable, UpstreamB: Equatable {}
++extension Publishers.Zip3: Equatable where UpstreamA: Equatable, UpstreamB: Equatable, UpstreamC: Equatable {}
++extension Publishers.Zip4: Equatable
++    where UpstreamA: Equatable, UpstreamB: Equatable, UpstreamC: Equatable, UpstreamD: Equatable {}
+diff --git a/Sources/OpenCombine/Publishers/Result.Publisher.swift b/Sources/OpenCombine/Publishers/Result.Publisher.swift
+index 8ccaa2b..99e02a6 100644
+--- a/Sources/OpenCombine/Publishers/Result.Publisher.swift
++++ b/Sources/OpenCombine/Publishers/Result.Publisher.swift
+@@ -9,27 +9,2 @@ extension Result {
+ 
+-    /// A namespace for disambiguation when both OpenCombine and Combine are imported.
+-    ///
+-    /// Combine extends `Result` with a nested type `Publisher`.
+-    /// If you import both OpenCombine and Combine (either explicitly or implicitly,
+-    /// e. g. when importing Foundation), you will not be able
+-    /// to write `Result<Int, Error>.Publisher`,
+-    /// because Swift is unable to understand which `Publisher` you're referring to.
+-    ///
+-    /// So you have to write `Result<Int, Error>.OCombine.Publisher`.
+-    ///
+-    /// This bug is tracked [here](https://bugs.swift.org/browse/SR-11183).
+-    ///
+-    /// You can omit this whenever Combine is not available (e. g. on Linux).
+-    public struct OCombine {
+-
+-        fileprivate let result: Result
+-
+-        fileprivate init(_ result: Result) {
+-            self.result = result
+-        }
+-
+-        public var publisher: Publisher {
+-            return Publisher(result)
+-        }
+-
+         /// A publisher that publishes an output to each subscriber exactly once then
+@@ -44,3 +19,3 @@ extension Result {
+         /// always sends one value (unless it terminates with an error).
+-        public struct Publisher: OpenCombine.Publisher {
++        public struct Publisher: Combine.Publisher {
+ 
+@@ -92,20 +67,3 @@ extension Result {
+         }
+-    }
+-
+-    public var ocombine: OCombine {
+-        return OCombine(self)
+-    }
+ 
+-#if !canImport(Combine)
+-    /// A publisher that publishes an output to each subscriber exactly once then
+-    /// finishes, or fails immediately without producing any elements.
+-    ///
+-    /// If `result` is `.success`, then `Once` waits until it receives a request for
+-    /// at least 1 value before sending the output. If `result` is `.failure`, then `Once`
+-    /// sends the failure immediately upon subscription.
+-    ///
+-    /// In contrast with `Just`, a `Once` publisher can terminate with an error instead of
+-    /// sending a value. In contrast with `Optional`, a `Once` publisher always sends one
+-    /// value (unless it terminates with an error).
+-    public typealias Publisher = OCombine.Publisher
+ 
+@@ -114,6 +72,5 @@ extension Result {
+     }
+-#endif
+ }
+ 
+-extension Result.OCombine {
++extension Result {
+     private final class Inner<Downstream: Subscriber>
+@@ -157,3 +114,3 @@ extension Result.OCombine {
+ 
+-extension Result.OCombine.Publisher: Equatable
++extension Result.Publisher: Equatable
+     where Output: Equatable, Failure: Equatable
+@@ -162,5 +119,5 @@ extension Result.OCombine.Publisher: Equatable
+ 
+-extension Result.OCombine.Publisher where Output: Equatable {
++extension Result.Publisher where Output: Equatable {
+ 
+-    public func contains(_ output: Output) -> Result<Bool, Failure>.OCombine.Publisher {
++    public func contains(_ output: Output) -> Result<Bool, Failure>.Publisher {
+         return .init(result.map { $0 == output })
+@@ -168,3 +125,3 @@ extension Result.OCombine.Publisher where Output: Equatable {
+ 
+-    public func removeDuplicates() -> Result<Output, Failure>.OCombine.Publisher {
++    public func removeDuplicates() -> Result<Output, Failure>.Publisher {
+         return self
+@@ -173,5 +130,5 @@ extension Result.OCombine.Publisher where Output: Equatable {
+ 
+-extension Result.OCombine.Publisher where Output: Comparable {
++extension Result.Publisher where Output: Comparable {
+ 
+-    public func min() -> Result<Output, Failure>.OCombine.Publisher {
++    public func min() -> Result<Output, Failure>.Publisher {
+         return self
+@@ -179,3 +136,3 @@ extension Result.OCombine.Publisher where Output: Comparable {
+ 
+-    public func max() -> Result<Output, Failure>.OCombine.Publisher {
++    public func max() -> Result<Output, Failure>.Publisher {
+         return self
+@@ -184,3 +141,3 @@ extension Result.OCombine.Publisher where Output: Comparable {
+ 
+-extension Result.OCombine.Publisher {
++extension Result.Publisher {
+ 
+@@ -188,3 +145,3 @@ extension Result.OCombine.Publisher {
+         _ predicate: (Output) -> Bool
+-    ) -> Result<Bool, Failure>.OCombine.Publisher {
++    ) -> Result<Bool, Failure>.Publisher {
+         return .init(result.map(predicate))
+@@ -194,3 +151,3 @@ extension Result.OCombine.Publisher {
+         _ predicate: (Output) throws -> Bool
+-    ) -> Result<Bool, Error>.OCombine.Publisher {
++    ) -> Result<Bool, Error>.Publisher {
+         return .init(result.tryMap(predicate))
+@@ -200,3 +157,3 @@ extension Result.OCombine.Publisher {
+         where predicate: (Output) -> Bool
+-    ) -> Result<Bool, Failure>.OCombine.Publisher {
++    ) -> Result<Bool, Failure>.Publisher {
+         return .init(result.map(predicate))
+@@ -206,3 +163,3 @@ extension Result.OCombine.Publisher {
+         where predicate: (Output) throws -> Bool
+-    ) -> Result<Bool, Error>.OCombine.Publisher {
++    ) -> Result<Bool, Error>.Publisher {
+         return .init(result.tryMap(predicate))
+@@ -210,3 +167,3 @@ extension Result.OCombine.Publisher {
+ 
+-    public func collect() -> Result<[Output], Failure>.OCombine.Publisher {
++    public func collect() -> Result<[Output], Failure>.Publisher {
+         return .init(result.map { [$0] })
+@@ -216,3 +173,3 @@ extension Result.OCombine.Publisher {
+         by areInIncreasingOrder: (Output, Output) -> Bool
+-    ) -> Result<Output, Failure>.OCombine.Publisher {
++    ) -> Result<Output, Failure>.Publisher {
+         return self
+@@ -222,3 +179,3 @@ extension Result.OCombine.Publisher {
+         by areInIncreasingOrder: (Output, Output) throws -> Bool
+-    ) -> Result<Output, Error>.OCombine.Publisher {
++    ) -> Result<Output, Error>.Publisher {
+         return .init(result.tryMap { _ = try areInIncreasingOrder($0, $0); return $0 })
+@@ -228,3 +185,3 @@ extension Result.OCombine.Publisher {
+         by areInIncreasingOrder: (Output, Output
+-    ) -> Bool) -> Result<Output, Failure>.OCombine.Publisher {
++    ) -> Bool) -> Result<Output, Failure>.Publisher {
+         return self
+@@ -234,3 +191,3 @@ extension Result.OCombine.Publisher {
+         by areInIncreasingOrder: (Output, Output) throws -> Bool
+-    ) -> Result<Output, Error>.OCombine.Publisher {
++    ) -> Result<Output, Error>.Publisher {
+         return .init(result.tryMap { _ = try areInIncreasingOrder($0, $0); return $0 })
+@@ -238,3 +195,3 @@ extension Result.OCombine.Publisher {
+ 
+-    public func count() -> Result<Int, Failure>.OCombine.Publisher {
++    public func count() -> Result<Int, Failure>.Publisher {
+         return .init(result.map { _ in 1 })
+@@ -242,3 +199,3 @@ extension Result.OCombine.Publisher {
+ 
+-    public func first() -> Result<Output, Failure>.OCombine.Publisher {
++    public func first() -> Result<Output, Failure>.Publisher {
+         return self
+@@ -246,3 +203,3 @@ extension Result.OCombine.Publisher {
+ 
+-    public func last() -> Result<Output, Failure>.OCombine.Publisher {
++    public func last() -> Result<Output, Failure>.Publisher {
+         return self
+@@ -256,3 +213,3 @@ extension Result.OCombine.Publisher {
+         _ transform: (Output) -> ElementOfResult
+-    ) -> Result<ElementOfResult, Failure>.OCombine.Publisher {
++    ) -> Result<ElementOfResult, Failure>.Publisher {
+         return .init(result.map(transform))
+@@ -262,3 +219,3 @@ extension Result.OCombine.Publisher {
+         _ transform: (Output) throws -> ElementOfResult
+-    ) -> Result<ElementOfResult, Error>.OCombine.Publisher {
++    ) -> Result<ElementOfResult, Error>.Publisher {
+         return .init(result.tryMap(transform))
+@@ -268,3 +225,3 @@ extension Result.OCombine.Publisher {
+         _ transform: (Failure) -> TransformedFailure
+-    ) -> Result<Output, TransformedFailure>.OCombine.Publisher {
++    ) -> Result<Output, TransformedFailure>.Publisher {
+         return .init(result.mapError(transform))
+@@ -274,3 +231,3 @@ extension Result.OCombine.Publisher {
+         by predicate: (Output, Output) -> Bool
+-    ) -> Result<Output, Failure>.OCombine.Publisher {
++    ) -> Result<Output, Failure>.Publisher {
+         return self
+@@ -280,3 +237,3 @@ extension Result.OCombine.Publisher {
+         by predicate: (Output, Output) throws -> Bool
+-    ) -> Result<Output, Error>.OCombine.Publisher {
++    ) -> Result<Output, Error>.Publisher {
+         return .init(result.tryMap { _ = try predicate($0, $0); return $0 })
+@@ -286,3 +243,3 @@ extension Result.OCombine.Publisher {
+         with output: Output
+-    ) -> Result<Output, Never>.OCombine.Publisher {
++    ) -> Result<Output, Never>.Publisher {
+         return .init(.success(result.unwrapOr(output)))
+@@ -292,3 +249,3 @@ extension Result.OCombine.Publisher {
+         with output: Output
+-    ) -> Result<Output, Failure>.OCombine.Publisher {
++    ) -> Result<Output, Failure>.Publisher {
+         return self
+@@ -296,3 +253,3 @@ extension Result.OCombine.Publisher {
+ 
+-    public func retry(_ times: Int) -> Result<Output, Failure>.OCombine.Publisher {
++    public func retry(_ times: Int) -> Result<Output, Failure>.Publisher {
+         return self
+@@ -303,3 +260,3 @@ extension Result.OCombine.Publisher {
+         _ nextPartialResult: (Accumulator, Output) -> Accumulator
+-    ) -> Result<Accumulator, Failure>.OCombine.Publisher {
++    ) -> Result<Accumulator, Failure>.Publisher {
+         return .init(result.map { nextPartialResult(initialResult, $0) })
+@@ -310,3 +267,3 @@ extension Result.OCombine.Publisher {
+         _ nextPartialResult: (Accumulator, Output) throws -> Accumulator
+-    ) -> Result<Accumulator, Error>.OCombine.Publisher{
++    ) -> Result<Accumulator, Error>.Publisher{
+         return .init(result.tryMap { try nextPartialResult(initialResult, $0) })
+@@ -317,3 +274,3 @@ extension Result.OCombine.Publisher {
+         _ nextPartialResult: (ElementOfResult, Output) -> ElementOfResult
+-    ) -> Result<ElementOfResult, Failure>.OCombine.Publisher {
++    ) -> Result<ElementOfResult, Failure>.Publisher {
+         return .init(result.map { nextPartialResult(initialResult, $0) })
+@@ -324,3 +281,3 @@ extension Result.OCombine.Publisher {
+         _ nextPartialResult: (ElementOfResult, Output) throws -> ElementOfResult
+-    ) -> Result<ElementOfResult, Error>.OCombine.Publisher {
++    ) -> Result<ElementOfResult, Error>.Publisher {
+         return .init(result.tryMap { try nextPartialResult(initialResult, $0) })
+@@ -329,3 +286,3 @@ extension Result.OCombine.Publisher {
+ 
+-extension Result.OCombine.Publisher where Failure == Never {
++extension Result.Publisher where Failure == Never {
+ 
+@@ -333,3 +290,3 @@ extension Result.OCombine.Publisher where Failure == Never {
+         to failureType: Failure.Type
+-    ) -> Result<Output, Failure>.OCombine.Publisher {
++    ) -> Result<Output, Failure>.Publisher {
+         return .init(result.success)
+diff --git a/Sources/OpenCombine/RootProtocols.swift.gyb b/Sources/OpenCombine/RootProtocols.swift.gyb
+index ccda79c..8d5da07 100644
+--- a/Sources/OpenCombine/RootProtocols.swift.gyb
++++ b/Sources/OpenCombine/RootProtocols.swift.gyb
+@@ -68,3 +68,3 @@ public protocol Publisher${'<Output, Failure>' if primary_associated_types_suppo
+     ///   attaching, the subscriber can start to receive values.
+-    func receive<Subscriber: OpenCombine.Subscriber>(subscriber: Subscriber)
++    func receive<Subscriber: Combine.Subscriber>(subscriber: Subscriber)
+         where Failure == Subscriber.Failure, Output == Subscriber.Input
+diff --git a/Sources/OpenCombine/Subscribers/Subscribers.Completion.swift b/Sources/OpenCombine/Subscribers/Subscribers.Completion.swift
+index 12ca91c..4777755 100644
+--- a/Sources/OpenCombine/Subscribers/Subscribers.Completion.swift
++++ b/Sources/OpenCombine/Subscribers/Subscribers.Completion.swift
+@@ -15,3 +15,3 @@ extension Subscribers {
+     /// normal completion or an error.
+-    public enum Completion<Failure: Error> {
++    @frozen public enum Completion<Failure: Error> {
+ 
+diff --git a/Sources/OpenCombine/Subscribers/Subscribers.Demand.swift b/Sources/OpenCombine/Subscribers/Subscribers.Demand.swift
+index 9641c63..7e116fe 100644
+--- a/Sources/OpenCombine/Subscribers/Subscribers.Demand.swift
++++ b/Sources/OpenCombine/Subscribers/Subscribers.Demand.swift
+@@ -17,3 +17,3 @@ extension Subscribers {
+     /// the subscription.
+-    public struct Demand: Equatable,
++    @frozen public struct Demand: Equatable,
+                           Comparable,
+diff --git a/Sources/OpenCombine/Subscriptions.swift b/Sources/OpenCombine/Subscriptions.swift
+index 3e164b3..10cb45b 100644
+--- a/Sources/OpenCombine/Subscriptions.swift
++++ b/Sources/OpenCombine/Subscriptions.swift
+@@ -16,3 +16,3 @@ extension Subscriptions {
+     /// and cancellation.
+-    public static let empty: Subscription = _EmptySubscription.singleton
++    public static var empty: Subscription { return _EmptySubscription.singleton }
+ }

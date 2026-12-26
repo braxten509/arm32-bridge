@@ -159,7 +159,8 @@ The bridge, the converter and the engine for 32-bit iPhone games are built with
 listed in its ARM32-BRIDGE.md), so those programs as built are shared under GPL version 2.
 
 The engine for 64-bit iPhone games is a separate program without Unicorn. It can carry Swift's open libraries
-([Apache 2.0 with Swift's runtime exception](ios/swift_libraries/license.txt), changes listed in
+([Apache 2.0 with Swift's runtime exception](ios/swift_libraries/license.txt)) and OpenCombine
+([MIT](ios/swift_libraries/combine/license.txt), changes to both listed in
 [their README](ios/swift_libraries/README.md)), which you build yourself; none are in this repository. As built, it
 is shared under [GPL version 3](docs/licenses/gpl_3.txt), because the Apache license doesn't go together with version 2.
 Its script engine is a patched copy of rquickjs-sys with QuickJS (MIT) in `vendor/rquickjs-sys`, changes listed in its

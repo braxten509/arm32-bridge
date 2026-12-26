@@ -286,5 +286,7 @@ extern "C" fn view_set_needs_layout(this: Id, _selector: Sel) {
 }
 
 extern "C" fn view_layout_if_needed(this: Id, _selector: Sel) {
+    controls::refresh(this);
+    controls::take_own_size(this);
     lay_out_tree(this, 0);
 }

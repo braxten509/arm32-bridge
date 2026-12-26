@@ -24,6 +24,8 @@ pub mod game_objects;
 pub mod handler_blocks;
 pub mod held;
 pub mod object;
+pub mod object_tally;
+mod process_memory;
 pub mod properties;
 pub mod sdk_constants;
 #[cfg(test)]
@@ -31,6 +33,7 @@ mod sdk_constants_tests;
 pub mod self_counted;
 pub mod stored_settings;
 pub mod stubs;
+pub mod sweeper;
 #[cfg(test)]
 pub mod test_gate;
 pub mod type_ids;

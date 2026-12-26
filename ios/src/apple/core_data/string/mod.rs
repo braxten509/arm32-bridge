@@ -34,6 +34,7 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::apple::core_data::collections;
 use crate::apple::shared::object::define_class;
+use crate::apple::shared::{counted, sweeper};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::loader::symbols::Registry;
 
@@ -96,6 +97,9 @@ pub fn register(registry: &mut Registry) {
     let constant = define_class("__NSCFConstantString", "NSString", CONSTANT_STRING_INSTANCE_SIZE);
     CLASSES.set([string, mutable, constant]).ok();
     registry.data("__CFConstantStringClassReference", constant);
+
+    sweeper::sweep_class(string, clean_up);
+    sweeper::sweep_class(mutable, clean_up);
 
     casing::register_methods(string);
     creation::register_methods(string, mutable);
@@ -218,6 +222,32 @@ pub(crate) fn make_units(units: Vec<u16>) -> Id {
     let object = make_in(string_class(), "");
     unsafe { (*text(object)).units = units };
     object
+}
+
+/// A new text for a game to use, which goes with its pool unless the game keeps it.
+pub(crate) fn hand_out(value: &str) -> Id {
+    counted::autorelease(make(value))
+}
+
+/// The same from UTF-16 units.
+pub(crate) fn hand_out_units(units: Vec<u16>) -> Id {
+    counted::autorelease(make_units(units))
+}
+
+/// An empty text of a class for a `+stringWith...` method to fill, which goes with the pool.
+fn new_for(class: Class) -> Id {
+    counted::autorelease(make_in(string_class_for(class), ""))
+}
+
+/// What a text that nobody uses any more holds.
+fn clean_up(object: Id) {
+    // SAFETY: the word is the text's own, and nobody else knows the object.
+    unsafe {
+        let slot = (object + PAYLOAD_OFFSET) as *mut *mut Text;
+        if !(*slot).is_null() {
+            drop(Box::from_raw(std::mem::replace(&mut *slot, std::ptr::null_mut())));
+        }
+    }
 }
 
 /// Raises `NSInvalidArgumentException`, as Apple does for nil text and places outside a text.

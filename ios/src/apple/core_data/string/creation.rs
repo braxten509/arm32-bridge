@@ -12,10 +12,11 @@
 use super::encoding::{decode, NS_MAC_ROMAN};
 use super::operations::replace_occurrences_in_units;
 use super::{
-    cf_hash, constant_class, make_in, mutable_class, other_storage, raise_argument, set, string_class,
+    cf_hash, constant_class, make_in, mutable_class, new_for, other_storage, raise_argument, set, string_class,
     string_class_for, text, units, Range,
 };
 use crate::apple::core_data::data;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{lock, Class, Id, Sel};
 
@@ -109,11 +110,11 @@ extern "C" fn string_with_utf8(class: Class, selector: Sel, bytes: usize) -> Id 
     } else {
         string_class_for(class)
     };
-    init_with_utf8(make_in(class, ""), selector, bytes)
+    init_with_utf8(counted::autorelease(make_in(class, "")), selector, bytes)
 }
 
 extern "C" fn string_with_string(class: Class, selector: Sel, other: Id) -> Id {
-    init_with_string(make_in(string_class_for(class), ""), selector, other)
+    init_with_string(new_for(class), selector, other)
 }
 
 extern "C" fn init_with_string(this: Id, _: Sel, other: Id) -> Id {
@@ -126,7 +127,7 @@ extern "C" fn init_with_string(this: Id, _: Sel, other: Id) -> Id {
 }
 
 extern "C" fn empty_string(class: Class, _: Sel) -> Id {
-    make_in(string_class_for(class), "")
+    new_for(class)
 }
 
 extern "C" fn init_empty(this: Id, _: Sel) -> Id {
@@ -155,7 +156,7 @@ extern "C" fn init_with_characters(this: Id, _: Sel, characters: *const u16, len
 }
 
 extern "C" fn string_with_characters(class: Class, selector: Sel, characters: *const u16, length: usize) -> Id {
-    let object = make_in(string_class_for(class), "");
+    let object = new_for(class);
     init_with_characters(object, selector, characters, length)
 }
 
@@ -212,12 +213,12 @@ extern "C" fn string_with_legacy_cstring(class: Class, selector: Sel, bytes: usi
     if bytes == 0 {
         return 0;
     }
-    let object = make_in(string_class_for(class), "");
+    let object = new_for(class);
     init_with_legacy_cstring(object, selector, bytes)
 }
 
 extern "C" fn string_with_legacy_cstring_length(class: Class, selector: Sel, bytes: *const u8, length: usize) -> Id {
-    let object = make_in(string_class_for(class), "");
+    let object = new_for(class);
     init_with_legacy_cstring_length(object, selector, bytes, length)
 }
 
@@ -261,7 +262,7 @@ extern "C" fn hash(this: Id, _: Sel) -> usize {
 extern "C" fn copy_with_zone(this: Id, _: Sel, _zone: usize) -> Id {
     let class = lock().class_of(this);
     if class == string_class() || class == constant_class() {
-        return this;
+        return counted::retain(this);
     }
     let object = make_in(string_class(), "");
     set(object, units(this));

@@ -11,18 +11,19 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 CACHE=$1
 shift
 SOURCE=$CACHE/layers/stdlib/public
+COMBINE=$CACHE/combine/Sources
 CORE=$CACHE/core
 OUT=$CACHE/build/layers
 SDK=$(xcrun -sdk iphoneos --show-sdk-path)
 TARGET=arm64-apple-ios13.0
 # Each comes after the ones it is built on.
-ORDER=(Darwin ObjectiveC CoreFoundation Dispatch CoreGraphics Foundation simd os QuartzCore
+ORDER=(Darwin ObjectiveC CoreFoundation Combine Dispatch CoreGraphics Foundation simd os QuartzCore
     CoreAudio CoreMedia Metal CoreImage UIKit GLKit ModelIO MetalKit SpriteKit SceneKit
     AVFoundation CoreLocation CoreData GameplayKit MapKit MediaPlayer Photos ARKit Network)
 
 # The C headers the layers include: Swift's own, less the parts Xcode's compiler already has.
 prepare_shims() {
-    cp "$SOURCE"/SwiftShims/*.h "$HERE"/shims/*.h "$OUT/shims/"
+    cp "$SOURCE"/SwiftShims/*.h "$HERE"/shims/*.h "$COMBINE"/COpenCombineHelpers/include/*.h "$OUT/shims/"
     awk '/^module (SwiftShims|SwiftOverlayShims|_SwiftOSOverlayShims|_SwiftXPCOverlayShims) /{skip=1}
         !skip{print} /^}/{skip=0}' "$SOURCE/SwiftShims/module.modulemap" |
         cat - "$HERE/shims/module.modulemap" >"$OUT/shims/module.modulemap"
@@ -58,6 +59,7 @@ collect_swift() {
         python3 "$CORE/utils/gyb.py" --line-directive "" -DCMAKE_SIZEOF_VOID_P=8 -o "$made" "$file"
         SWIFT_FILES+=("$made")
     done
+    [ "$layer" = Combine ] && SWIFT_FILES+=("$COMBINE"/OpenCombine/{,*/}*.swift)
     for file in "$folder"/*.swift; do
         [ "$(basename "$file")" = msvcrt.swift ] || SWIFT_FILES+=("$file")
     done
@@ -65,11 +67,14 @@ collect_swift() {
 
 # Fills OBJECTS with a layer's compiled C and Objective-C files.
 compile_others() {
-    local layer=$1 folder=$2 work=$3 file
+    local layer=$1 folder=$2 work=$3 file sources
+    # Not in the line above: the old bash of a Mac reads `local x=(*)` in its own way.
+    sources=("$folder"/*.{mm,m,c})
+    [ "$layer" = Combine ] && sources=("$COMBINE"/COpenCombineHelpers/*.cpp)
     OBJECTS=()
-    for file in "$folder"/*.{mm,m,c}; do
+    for file in "${sources[@]}"; do
         local standard=()
-        [[ $file = *.mm ]] && standard=(-std=gnu++20)
+        [[ $file = *.mm || $file = *.cpp ]] && standard=(-std=gnu++20)
         xcrun clang "${standard[@]}" -target "$TARGET" -isysroot "$SDK" -O2 -w -fno-objc-arc \
             -DSWIFT_OBJC_INTEROP=1 -DSWIFT_TARGET_LIBRARY_NAME="swift$layer" -I "$folder" \
             -I "$CORE/include" -I "$CORE/stdlib/include" -I "$CORE/stdlib/public/SwiftShims" \
@@ -83,6 +88,8 @@ compile_others() {
 collect_links() {
     local layer=$1 folder=$2 needed
     LINKS=(-lswiftCore)
+    case $layer in Dispatch | Foundation) LINKS+=(-Xlinker -needed-lswiftCombine) ;; esac
+    [ "$layer" = Combine ] && return
     for needed in $(sed -n 's/^ *SWIFT_MODULE_DEPENDS\(_IOS\)\{0,1\} \([^#]*\).*/\2/p' "$folder/CMakeLists.txt" |
         tr ' ' '\n' | sort -u); do
         [ "$needed" != "$layer" ] && [ -e "$OUT/libraries/libswift$needed.dylib" ] || continue
@@ -96,14 +103,17 @@ collect_links() {
 
 build_layer() {
     local layer=$1 folder=$SOURCE/Darwin/$1 work=$OUT/work/$1
+    local own=(-import-underlying-module)
     [ "$layer" = Darwin ] && folder=$SOURCE/Platform
+    # Apple's side of Combine is not C, so there is nothing below it.
+    [ "$layer" = Combine ] && folder=$HERE/combine own=()
     rm -rf "$work"
     mkdir -p "$work"
     collect_swift "$layer" "$folder" "$work"
     compile_others "$layer" "$folder" "$work"
     collect_links "$layer" "$folder"
     xcrun swiftc -target "$TARGET" -sdk "$SDK" -O -wmo -swift-version 5 -enable-library-evolution \
-        -module-name "$layer" -import-underlying-module -parse-as-library -suppress-warnings \
+        -module-name "$layer" "${own[@]}" -parse-as-library -suppress-warnings \
         -I "$OUT/modules" -Xcc -isystem -Xcc "$OUT/shims" -module-link-name "swift$layer" \
         -Xfrontend -disable-availability-checking -Xfrontend -disable-all-autolinking \
         -Xfrontend -disable-objc-attr-requires-foundation-module \

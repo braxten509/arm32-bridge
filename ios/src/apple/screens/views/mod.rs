@@ -12,6 +12,7 @@
 
 mod accelerometer;
 mod animations;
+mod appearance_queue;
 mod application;
 mod color;
 mod color_parts;

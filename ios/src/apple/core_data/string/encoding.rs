@@ -13,7 +13,7 @@
 use std::ffi::CString;
 use std::sync::Mutex;
 
-use super::{casing, compare, get, make_in, other_storage, set, string_class_for, text, units};
+use super::{casing, compare, get, new_for, other_storage, set, text, units};
 use crate::apple::core_data::files::{encoding_error, file_error, give, save, Doing};
 use crate::apple::core_data::{core_foundation, data, text_rules};
 use crate::apple::services::paths;
@@ -247,7 +247,7 @@ extern "C" fn init_with_cstring(this: Id, _: Sel, bytes: usize, encoding: usize)
 }
 
 extern "C" fn string_with_cstring(class: Class, selector: Sel, bytes: usize, encoding: usize) -> Id {
-    let object = make_in(string_class_for(class), "");
+    let object = new_for(class);
     init_with_cstring(object, selector, bytes, encoding)
 }
 
@@ -319,11 +319,11 @@ pub(super) extern "C" fn init_with_contents_encoding(
 }
 
 extern "C" fn with_contents_used(class: Class, selector: Sel, path: Id, used: *mut usize, error: *mut Id) -> Id {
-    init_with_contents_used(make_in(string_class_for(class), ""), selector, path, used, error)
+    init_with_contents_used(new_for(class), selector, path, used, error)
 }
 
 extern "C" fn with_contents_encoding(class: Class, selector: Sel, path: Id, encoding: usize, error: *mut Id) -> Id {
-    init_with_contents_encoding(make_in(string_class_for(class), ""), selector, path, encoding, error)
+    init_with_contents_encoding(new_for(class), selector, path, encoding, error)
 }
 
 extern "C" fn with_contents(class: Class, selector: Sel, path: Id) -> Id {
