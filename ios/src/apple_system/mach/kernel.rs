@@ -2,14 +2,14 @@
 //!
 //! Used by `super::register`, `super::{dispatch, exceptions, exception_server, memory_mapping,
 //! thread_state}`, `super::mach_tests`, `crate::apple_system::{groups, heap, timers}`. Uses
-//! `crate::apple_system::{io, near}`, `super::memory_mapping`, and `crate::loader::symbols`.
+//! `crate::apple_system::{io, near, phone_models}`, `super::memory_mapping`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: Mach constants, `register`, clock and deadline helpers, virtual memory
 //! stand-ins, and private Mach host and task query implementations.
 
 use super::host::host_nanoseconds;
 use super::memory_mapping::safe_read_overwrite;
-use crate::apple_system::{io, near};
+use crate::apple_system::{io, near, phone_models};
 use crate::loader::symbols::{leak, Registry};
 
 pub(super) const KERN_SUCCESS: i32 = 0;
@@ -20,7 +20,6 @@ const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 const BYTES_PER_KIBIBYTE: u64 = 1024;
 const HOST_PAGE_BYTES: u64 = 4096;
 pub(crate) const APPLE_PAGE_SIZE: usize = 16384;
-const REPORTED_MEMORY_BYTES: u64 = 1 << 30;
 const HOST_VM_INFO_FLAVOR: i32 = 2;
 const HOST_VM_INFO_MAX_WORDS: usize = 15;
 const TASK_BASIC_INFO_64_FLAVOR: i32 = 5;
@@ -216,7 +215,7 @@ fn read_memory_info(key: &str) -> u64 {
 /// Free, active, inactive and wired page counts of the simulated device.
 pub(super) fn page_counts() -> [u32; 4] {
     let page = APPLE_PAGE_SIZE as u64;
-    let total = REPORTED_MEMORY_BYTES;
+    let total = phone_models::memory_bytes();
     let available = read_memory_info("MemAvailable:").min(total / 2);
     let free_pages = (available / page) as u32;
     let used_pages = ((total - available) / page) as u32;
@@ -256,12 +255,12 @@ extern "C" fn task_info(_task: u32, flavor: i32, info: *mut u8, count: *mut u32)
         match flavor {
             // TASK_BASIC_INFO_64 (5) on 64-bit: suspend_count i32, virtual u64, resident u64.
             TASK_BASIC_INFO_64_FLAVOR | TASK_BASIC_INFO_64_ALT_FLAVOR if bytes >= TASK_BASIC_INFO_MIN_BYTES => {
-                *(info.add(8) as *mut u64) = REPORTED_MEMORY_BYTES;
+                *(info.add(8) as *mut u64) = phone_models::memory_bytes();
                 *(info.add(16) as *mut u64) = resident;
             }
             // MACH_TASK_BASIC_INFO (20): virtual u64, resident u64, resident max u64.
             MACH_TASK_BASIC_INFO_FLAVOR if bytes >= TASK_BASIC_INFO_MIN_BYTES => {
-                *(info as *mut u64) = REPORTED_MEMORY_BYTES;
+                *(info as *mut u64) = phone_models::memory_bytes();
                 *(info.add(8) as *mut u64) = resident;
                 *(info.add(16) as *mut u64) = resident;
             }
