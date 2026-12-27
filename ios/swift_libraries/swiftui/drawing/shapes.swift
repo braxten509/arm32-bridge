@@ -140,7 +140,7 @@ public struct Rectangle: InsettableShape {
     nonisolated public func path(in rect: CGRect) -> Path { return Path(rect) }
     nonisolated public var layoutDirectionBehavior: LayoutDirectionBehavior { return .fixed }
     nonisolated public func inset(by amount: CGFloat) -> some InsettableShape {
-        return InsetOutline(base: self, amount: amount)
+        return _Inset(amount: amount)
     }
 }
 
@@ -150,7 +150,7 @@ public struct Ellipse: InsettableShape {
     nonisolated public func path(in rect: CGRect) -> Path { return Path(ellipseIn: rect) }
     nonisolated public var layoutDirectionBehavior: LayoutDirectionBehavior { return .fixed }
     nonisolated public func inset(by amount: CGFloat) -> some InsettableShape {
-        return InsetOutline(base: self, amount: amount)
+        return _Inset(amount: amount)
     }
 }
 
@@ -167,7 +167,7 @@ public struct Circle: InsettableShape {
         return CGSize(width: side, height: side)
     }
     nonisolated public func inset(by amount: CGFloat) -> some InsettableShape {
-        return InsetOutline(base: self, amount: amount)
+        return _Inset(amount: amount)
     }
 }
 
@@ -180,7 +180,7 @@ public struct Capsule: InsettableShape {
     }
     nonisolated public var layoutDirectionBehavior: LayoutDirectionBehavior { return .fixed }
     nonisolated public func inset(by amount: CGFloat) -> some InsettableShape {
-        return InsetOutline(base: self, amount: amount)
+        return _Inset(amount: _Inset._makeInset(amount, style: style))
     }
 }
 
@@ -201,11 +201,7 @@ public struct RoundedRectangle: InsettableShape {
     }
     nonisolated public var layoutDirectionBehavior: LayoutDirectionBehavior { return .fixed }
     nonisolated public func inset(by amount: CGFloat) -> some InsettableShape {
-        return InsetOutline(base: self, amount: amount) { shape, inset in
-            return RoundedRectangle(
-                cornerSize: CGSize(width: shape.cornerSize.width - inset, height: shape.cornerSize.height - inset),
-                style: shape.style)
-        }
+        return _Inset(base: self, amount: amount)
     }
     nonisolated public var animatableData: CGSize.AnimatableData {
         get { return cornerSize.animatableData }
@@ -236,13 +232,7 @@ public struct UnevenRoundedRectangle: InsettableShape {
     }
 
     nonisolated public func inset(by amount: CGFloat) -> some InsettableShape {
-        return InsetOutline(base: self, amount: amount) { shape, inset in
-            let corners = shape.cornerRadii
-            return UnevenRoundedRectangle(
-                topLeadingRadius: corners.topLeading - inset, bottomLeadingRadius: corners.bottomLeading - inset,
-                bottomTrailingRadius: corners.bottomTrailing - inset, topTrailingRadius: corners.topTrailing - inset,
-                style: shape.style)
-        }
+        return _Inset(base: self, amount: amount)
     }
 
     nonisolated public var animatableData: RectangleCornerRadii.AnimatableData {
@@ -253,29 +243,4 @@ public struct UnevenRoundedRectangle: InsettableShape {
 
 extension Path: Shape {
     nonisolated public func path(in _: CGRect) -> Path { return self }
-}
-
-private struct InsetOutline<Base: Shape>: InsettableShape {
-    var base: Base
-    var amount: CGFloat
-    var adjust: @Sendable (Base, CGFloat) -> Base = { base, _ in base }
-
-    nonisolated static var role: ShapeRole { return Base.role }
-    nonisolated var layoutDirectionBehavior: LayoutDirectionBehavior { return base.layoutDirectionBehavior }
-
-    nonisolated func path(in rect: CGRect) -> Path {
-        let width = rect.size.width - amount * 2
-        let height = rect.size.height - amount * 2
-        guard width >= 0, height >= 0 else { return Path() }
-        return adjust(base, amount).path(in: CGRect(rect.left + amount, rect.top + amount, width, height))
-    }
-
-    nonisolated func inset(by amount: CGFloat) -> Self {
-        return Self(base: base, amount: self.amount + amount, adjust: adjust)
-    }
-
-    nonisolated var animatableData: AnimatablePair<Base.AnimatableData, CGFloat> {
-        get { return .init(base.animatableData, amount) }
-        set { (base.animatableData, amount) = (newValue.first, newValue.second) }
-    }
 }

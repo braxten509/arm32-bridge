@@ -197,7 +197,9 @@ nonisolated public struct ColorPicker<Label: View>: View {
         (title, value, self.supportsOpacity) = (label(), .swift(selection), supportsOpacity)
     }
 
-    nonisolated public init(selection: Binding<CGColor>, supportsOpacity: Bool = true, @ViewBuilder label: () -> Label) {
+    nonisolated public init(
+        selection: Binding<CGColor>, supportsOpacity: Bool = true, @ViewBuilder label: () -> Label
+    ) {
         (title, value, self.supportsOpacity) = (label(), .graphics(selection), supportsOpacity)
     }
 

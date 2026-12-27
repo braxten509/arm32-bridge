@@ -58,6 +58,8 @@ extension ModifiedContent: TableRowContent where Content: TableRowContent, Modif
     public typealias TableRowValue = Content.TableRowValue
     public typealias TableRowBody = Never
 
+    @MainActor @preconcurrency public var tableRowBody: Never { return fatalError("A modified row has no body") }
+
     nonisolated public static func _makeRows(content: _GraphValue<Self>, inputs: _TableRowInputs) -> _TableRowOutputs {
         return Modifier._makeRows(modifier: _GraphValue(content.value.modifier), inputs: inputs) { _, changed in
             makeTableRows(content.value.content, changed)
@@ -99,7 +101,9 @@ public struct _ContextMenuTableRowModifier<MenuItems: View>: _TableRowContentMod
     let menuItems: MenuItems
 
     public var body: some _TableRowContentModifier {
-        return DecoratedTableCells { view, _ in view /* NEXT: .contextMenu { menuItems } */ }
+        return DecoratedTableCells { view, _ in
+            AnyView(view.modifier(TableContextMenu(menu: AnyView(menuItems), preview: nil)))
+        }
     }
 }
 
@@ -109,7 +113,9 @@ public struct _ContextMenuPreviewTableRowModifier<MenuItems: View, Preview: View
     let preview: Preview
 
     public var body: some _TableRowContentModifier {
-        return DecoratedTableCells { view, _ in view /* NEXT: .contextMenu { menuItems } preview: { preview } */ }
+        return DecoratedTableCells { view, _ in
+            AnyView(view.modifier(TableContextMenu(menu: AnyView(menuItems), preview: AnyView(preview))))
+        }
     }
 }
 

@@ -43,7 +43,8 @@ extension DatePicker {
     }
 
     nonisolated public init(
-        selection: Binding<Date>, in range: ClosedRange<Date>, displayedComponents: Components = [.hourAndMinute, .date],
+        selection: Binding<Date>, in range: ClosedRange<Date>,
+        displayedComponents: Components = [.hourAndMinute, .date],
         @ViewBuilder label: () -> Label
     ) {
         self.init(selection: selection, minimum: range.lowerBound, maximum: range.upperBound,
@@ -51,7 +52,8 @@ extension DatePicker {
     }
 
     nonisolated public init(
-        selection: Binding<Date>, in range: PartialRangeFrom<Date>, displayedComponents: Components = [.hourAndMinute, .date],
+        selection: Binding<Date>, in range: PartialRangeFrom<Date>,
+        displayedComponents: Components = [.hourAndMinute, .date],
         @ViewBuilder label: () -> Label
     ) {
         self.init(selection: selection, minimum: range.lowerBound, maximum: nil,
@@ -59,7 +61,8 @@ extension DatePicker {
     }
 
     nonisolated public init(
-        selection: Binding<Date>, in range: PartialRangeThrough<Date>, displayedComponents: Components = [.hourAndMinute, .date],
+        selection: Binding<Date>, in range: PartialRangeThrough<Date>,
+        displayedComponents: Components = [.hourAndMinute, .date],
         @ViewBuilder label: () -> Label
     ) {
         self.init(selection: selection, minimum: nil, maximum: range.upperBound,

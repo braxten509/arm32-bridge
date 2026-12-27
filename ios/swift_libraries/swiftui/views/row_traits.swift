@@ -91,3 +91,9 @@ package struct ItemProviderTraitKey: _ViewTraitKey {
     @inlinable
     package static var defaultValue: Value { return nil }
 }
+
+@usableFromInline
+package struct OnMoveClipBackgroundTraitKey: _ViewTraitKey {
+    @inlinable
+    package static var defaultValue: Bool { return false }
+}

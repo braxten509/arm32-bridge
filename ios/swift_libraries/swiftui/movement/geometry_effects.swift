@@ -60,6 +60,13 @@ public struct ProjectionTransform {
         return back
     }
 
+    @usableFromInline
+    package func dot(
+        _ first: (CGFloat, CGFloat, CGFloat), _ second: (CGFloat, CGFloat, CGFloat)
+    ) -> CGFloat {
+        return first.0 * second.0 + first.1 * second.1 + first.2 * second.2
+    }
+
     @inlinable
     public func concatenating(_ next: ProjectionTransform) -> ProjectionTransform {
         var both = ProjectionTransform()

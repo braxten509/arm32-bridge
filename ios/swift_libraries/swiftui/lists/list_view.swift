@@ -12,6 +12,14 @@ enum ListSelection<Value: Hashable> {
     case single(Binding<Value?>)
     case multiple(Binding<Set<Value>>)
 
+    var menuIdentities: Set<AnyHashable> {
+        switch self {
+        case .none: return []
+        case let .single(binding): return Set(binding.wrappedValue.map { [AnyHashable($0)] } ?? [])
+        case let .multiple(binding): return Set(binding.wrappedValue.map { AnyHashable($0) })
+        }
+    }
+
     func contains(_ value: Value) -> Bool {
         switch self {
         case .none: return false
@@ -129,11 +137,13 @@ private nonisolated struct ListRows<Value: Hashable>: View {
                         row, key, value.style, inputs, selected: identity.map(value.selection.contains) ?? false,
                         action: action, editing: editing)
                     return onMain {
-                        let swiping = listSwiping(decorated, key, inputs)
+                        let contextual = listSelectionMenu(
+                            decorated, key, inputs, identity: identity, selection: value.selection)
+                        let swiping = listSwiping(contextual, key, inputs)
                         return editing ? listMoving(swiping, key, inputs, handle: false) : swiping
                     }
                 }
-                let item = lines.item(lineStyle, rows, inputs, isMarking: true, estimate: 44)
+                let item = lines.item(lineStyle, applySectionMargins(rows), inputs, isMarking: true, estimate: 44)
                 return [listIndex(entries, item: item, inputs: inputs)]
             }, preferences: made.preferences)
     }

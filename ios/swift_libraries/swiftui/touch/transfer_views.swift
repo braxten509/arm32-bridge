@@ -12,7 +12,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 public enum DropOperation: Hashable, Sendable {
-    case cancel, forbidden, copy, move
+    case cancel, forbidden, copy, move, delete, alias
 }
 
 public struct DropProposal: Sendable {
@@ -22,6 +22,11 @@ public struct DropProposal: Sendable {
     public init(operation: DropOperation) {
         self.operation = operation
         operationOutsideApplication = nil
+    }
+
+    public init(withinApplication: DropOperation, outsideApplication: DropOperation) {
+        operation = withinApplication
+        operationOutsideApplication = outsideApplication
     }
 }
 
@@ -64,7 +69,7 @@ extension DropDelegate {
     public func dropExited(info: DropInfo) {}
 }
 
-private struct DropHandler {
+struct DropHandler {
     var accepts: (DropInfo) -> Bool
     var targeted: (DropInfo, Bool) -> Void
     var proposal: (DropInfo) -> DropProposal?
@@ -79,16 +84,24 @@ private final class TransferPartsView: PartsView, UIDragInteractionDelegate, UID
     var pasteProviders: (([NSItemProvider]) -> Void)?
     private lazy var dragInteraction = UIDragInteraction(delegate: self)
     private lazy var dropInteraction = UIDropInteraction(delegate: self)
+    var dragSource: (() -> [(AnyHashable, NSItemProvider)])?
+    var dragOptions = DragConfiguration()
+    var dragUpdate: ((DragSession) -> Void)?
+    var dropOptions: ((DropSession) -> DropConfiguration)?
+    var dropUpdate: ((DropSession) -> Void)?
+    var receiveItems: (([NSItemProvider], DropSession, @escaping () -> Void) -> Void)?
+    private var dropResults: [ObjectIdentifier: (operation: DropOperation, limit: Int?)] = [:]
+    private var acceptedDrops: Set<ObjectIdentifier> = []
     private var hasDrag = false
     private var hasDrop = false
 
     func configure() {
-        if provider != nil && !hasDrag {
+        if (provider != nil || dragSource != nil) && !hasDrag {
             dragInteraction.isEnabled = true
             addInteraction(dragInteraction)
             hasDrag = true
         }
-        if drop != nil && !hasDrop {
+        if (drop != nil || receiveItems != nil) && !hasDrop {
             addInteraction(dropInteraction)
             hasDrop = true
         }
@@ -105,6 +118,12 @@ private final class TransferPartsView: PartsView, UIDragInteractionDelegate, UID
     }
 
     func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
+        if let dragSource {
+            let payload = dragSource()
+            session.localContext = payload.map { $0.0 }
+            if !payload.isEmpty { reportDrag(session, .initial) }
+            return payload.map { UIDragItem(itemProvider: $0.1) }
+        }
         guard let provider = provider?() else { return [] }
         return [UIDragItem(itemProvider: provider)]
     }
@@ -113,11 +132,64 @@ private final class TransferPartsView: PartsView, UIDragInteractionDelegate, UID
         _ interaction: UIDragInteraction, previewForLifting item: UIDragItem, session: UIDragSession
     ) -> UITargetedDragPreview? {
         guard let preview = preview?() else { return nil }
-        if preview.bounds.size == .zero { preview.frame = bounds }
+        if preview.bounds.size == .zero {
+            let measured = preview.sizeThatFits(bounds.size)
+            preview.frame = CGRect(origin: .zero, size: measured == .zero ? bounds.size : measured)
+            preview.layoutIfNeeded()
+        }
         let center = CGPoint(x: bounds.size.width / 2, y: bounds.size.height / 2)
         return UITargetedDragPreview(
             view: preview, parameters: UIDragPreviewParameters(),
             target: UIDragPreviewTarget(container: self, center: center))
+    }
+
+    private func reportDrag(_ session: UIDragSession, _ phase: DragSession.Phase) {
+        let ids = session.localContext as? [AnyHashable] ?? []
+        dragUpdate?(DragSession(id: .init(identity: ObjectIdentifier(session)), phase: phase,
+                                draggedItemIndex: 0, location: session.location(in: self), itemIDs: ids))
+    }
+
+    func dragInteraction(_ interaction: UIDragInteraction, sessionWillBegin session: UIDragSession) {
+        reportDrag(session, .active)
+    }
+
+    func dragInteraction(_ interaction: UIDragInteraction, sessionDidMove session: UIDragSession) {
+        reportDrag(session, .active)
+    }
+
+    func dragInteraction(
+        _ interaction: UIDragInteraction, session: UIDragSession, willEndWith operation: UIDropOperation
+    ) {
+        reportDrag(session, .ending(DropOperation(operation)))
+    }
+
+    func dragInteraction(
+        _ interaction: UIDragInteraction, session: UIDragSession, didEndWith operation: UIDropOperation
+    ) {
+        reportDrag(session, .ended(DropOperation(operation)))
+        reportDrag(session, .dataTransferCompleted)
+    }
+
+    func dragInteraction(_ interaction: UIDragInteraction, sessionAllowsMoveOperation session: UIDragSession) -> Bool {
+        return dragOptions.operationsWithinApp.allowMove || dragOptions.operationsOutsideApp.allowMove
+    }
+
+    func dragInteraction(
+        _ interaction: UIDragInteraction, sessionIsRestrictedToDraggingApplication session: UIDragSession
+    ) -> Bool {
+        let options = dragOptions.operationsOutsideApp
+        return !options.allowCopy && !options.allowMove && !options.allowAlias && !options.allowDelete
+    }
+
+    private func dropSession(_ session: UIDropSession, _ phase: DropSession.Phase) -> DropSession {
+        let local = session.localDragSession.map { drag in
+            DropSession.LocalSession(itemIDs: drag.localContext as? [AnyHashable] ?? [])
+        }
+        let location = session.location(in: self)
+        return DropSession(id: .init(identity: ObjectIdentifier(session)), phase: phase, localSession: local,
+                           itemsCount: session.items.count, suggestedOperations: session.allowsMoveOperation
+                               ? [.copy, .move] : [.copy], size: bounds.size, location: location,
+                           reorderPlace: reorderPlace(under: self, at: location))
     }
 
     private func info(_ session: UIDropSession) -> DropInfo {
@@ -125,41 +197,71 @@ private final class TransferPartsView: PartsView, UIDragInteractionDelegate, UID
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
-        return drop?.accepts(info(session)) ?? false
+        return receiveItems != nil ? !session.items.isEmpty : (drop?.accepts(info(session)) ?? false)
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: UIDropSession) {
         drop?.targeted(info(session), true)
+        dropUpdate?(dropSession(session, .entering))
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) {
         drop?.targeted(info(session), false)
+        dropUpdate?(dropSession(session, .exiting))
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
         drop?.targeted(info(session), false)
+        let identity = ObjectIdentifier(session)
+        let result = dropResults.removeValue(forKey: identity)
+        let operation = acceptedDrops.remove(identity) != nil ? (result?.operation ?? .copy) : .cancel
+        dropUpdate?(dropSession(session, .ended(operation)))
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
-        switch drop?.proposal(info(session))?.operation ?? .copy {
+        let phase = dropSession(session, .active)
+        dropUpdate?(phase)
+        let configured = dropOptions?(phase)
+        let proposal = drop?.proposal(info(session))
+        let legacyOperation = phase.localSession == nil ? proposal?.operationOutsideApplication : nil
+        let operation = configured?.operation ?? legacyOperation ?? proposal?.operation ?? .copy
+        dropResults[ObjectIdentifier(session)] = (operation, configured?.acceptedItemCount)
+        switch operation {
         case .cancel: return UIDropProposal(operation: .cancel)
         case .forbidden: return UIDropProposal(operation: .forbidden)
-        case .copy: return UIDropProposal(operation: .copy)
+        case .copy, .alias: return UIDropProposal(operation: .copy)
+        case .delete: return UIDropProposal(operation: .forbidden)
         case .move: return UIDropProposal(operation: session.localDragSession == nil ? .copy : .move)
         }
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
-        _ = drop?.receive(info(session))
+        if let receiveItems {
+            let identity = ObjectIdentifier(session)
+            let result = dropResults[identity]
+            let operation = result?.operation ?? .copy
+            let providers = info(session).providers
+            let accepted = Array(providers.prefix(max(0, result?.limit ?? providers.count)))
+            guard !accepted.isEmpty else { return }
+            acceptedDrops.insert(identity)
+            let completed = dropSession(session, .dataTransferCompleted)
+            receiveItems(accepted, dropSession(session, .ended(operation))) { [dropUpdate] in
+                dropUpdate?(completed)
+            }
+        } else {
+            _ = drop?.receive(info(session))
+        }
     }
 }
 
-private struct TransferModifier: ViewModifier {
+struct TransferModifier: ViewModifier {
     var provider: (() -> NSItemProvider?)?
     var preview: (() -> UIView)?
     var drop: DropHandler?
     var copy: (() -> [NSItemProvider])?
     var paste: (([NSItemProvider]) -> Void)?
+    var dragSource: ((EnvironmentValues) -> [(AnyHashable, NSItemProvider)])?
+    var receiveItems: (([NSItemProvider], DropSession, @escaping () -> Void) -> Void)?
     typealias Body = Never
 
     nonisolated static func _makeView(
@@ -175,6 +277,13 @@ private struct TransferModifier: ViewModifier {
                     view.provider = value.provider
                     view.preview = value.preview
                     view.drop = value.drop
+                    let environment = inputs.environment
+                    view.dragSource = value.dragSource.map { source in { source(environment) } }
+                    view.dragOptions = environment[DragConfigurationSetting.self]
+                    view.dragUpdate = environment[DragUpdateSetting.self]
+                    view.dropOptions = environment[DropConfigurationSetting.self]
+                    view.dropUpdate = environment[DropUpdateSetting.self]
+                    view.receiveItems = value.receiveItems
                     view.copyProviders = value.copy
                     view.pasteProviders = value.paste
                     view.configure()

@@ -136,21 +136,20 @@ extension EnvironmentValues {
 
 extension View {
     nonisolated public func foregroundStyle<Style: ShapeStyle>(_ style: Style) -> some View {
-        return environment(\.drawingForeground, [AnyShapeStyle(style)])
+        return modifier(_ForegroundStyleModifier(style: style))
     }
     nonisolated public func foregroundStyle<Primary: ShapeStyle, Secondary: ShapeStyle>(
         _ primary: Primary, _ secondary: Secondary
     ) -> some View {
-        return environment(\.drawingForeground, [AnyShapeStyle(primary), AnyShapeStyle(secondary)])
+        return modifier(_ForegroundStyleModifier2(primary: primary, secondary: secondary))
     }
     nonisolated public func foregroundStyle<Primary: ShapeStyle, Secondary: ShapeStyle, Tertiary: ShapeStyle>(
         _ primary: Primary, _ secondary: Secondary, _ tertiary: Tertiary
     ) -> some View {
-        return environment(
-            \.drawingForeground, [AnyShapeStyle(primary), AnyShapeStyle(secondary), AnyShapeStyle(tertiary)])
+        return modifier(_ForegroundStyleModifier3(primary: primary, secondary: secondary, tertiary: tertiary))
     }
     nonisolated public func foregroundColor(_ color: Color?) -> some View {
-        return environment(\.drawingForeground, color.map { [AnyShapeStyle($0)] } ?? [])
+        return modifier(_ForegroundColorModifier(color: color))
     }
     nonisolated public func backgroundStyle<Style: ShapeStyle>(_ style: Style) -> some View {
         return environment(\.drawingBackground, AnyShapeStyle(style))
@@ -167,36 +166,36 @@ extension View {
     nonisolated public func background<Style: ShapeStyle>(
         _ style: Style, ignoresSafeAreaEdges edges: Edge.Set = .all
     ) -> some View {
-        return background { Rectangle().fill(style).ignoresSafeArea(edges: edges) }
+        return modifier(_BackgroundStyleModifier(style: style, ignoresSafeAreaEdges: edges))
     }
     nonisolated public func overlay<Style: ShapeStyle>(
         _ style: Style, ignoresSafeAreaEdges edges: Edge.Set = .all
     ) -> some View {
-        return overlay { Rectangle().fill(style).ignoresSafeArea(edges: edges) }
+        return modifier(_OverlayStyleModifier(style: style, ignoresSafeAreaEdges: edges))
     }
     nonisolated public func background<Style: ShapeStyle, Bounds: Shape>(
         _ style: Style, in shape: Bounds, fillStyle: FillStyle = FillStyle()
     ) -> some View {
-        return background { shape.fill(style, style: fillStyle) }
+        return modifier(_BackgroundShapeModifier(style: style, shape: shape, fillStyle: fillStyle))
     }
     nonisolated public func background<Style: ShapeStyle, Bounds: InsettableShape>(
         _ style: Style, in shape: Bounds, fillStyle: FillStyle = FillStyle()
     ) -> some View {
-        return background { shape.fill(style, style: fillStyle) }
+        return modifier(_InsettableBackgroundShapeModifier(style: style, shape: shape, fillStyle: fillStyle))
     }
     nonisolated public func background<Bounds: Shape>(
         in shape: Bounds, fillStyle: FillStyle = FillStyle()
     ) -> some View {
-        return background { shape.fill(BackgroundStyle(), style: fillStyle) }
+        return background(BackgroundStyle(), in: shape, fillStyle: fillStyle)
     }
     nonisolated public func background<Bounds: InsettableShape>(
         in shape: Bounds, fillStyle: FillStyle = FillStyle()
     ) -> some View {
-        return background { shape.fill(BackgroundStyle(), style: fillStyle) }
+        return background(BackgroundStyle(), in: shape, fillStyle: fillStyle)
     }
     nonisolated public func overlay<Style: ShapeStyle, Bounds: Shape>(
         _ style: Style, in shape: Bounds, fillStyle: FillStyle = FillStyle()
     ) -> some View {
-        return overlay { shape.fill(style, style: fillStyle) }
+        return modifier(_OverlayShapeModifier(style: style, shape: shape, fillStyle: fillStyle))
     }
 }

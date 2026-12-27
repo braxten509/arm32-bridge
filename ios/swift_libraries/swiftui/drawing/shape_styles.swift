@@ -57,39 +57,49 @@ extension ShapeStyle {
     public static func _makeView<Content: Shape>(
         view: _GraphValue<_ShapeView<Content, Self>>, inputs: _ViewInputs
     ) -> _ViewOutputs {
-        return onMain {
-            let drawing = inputs.node.kept["shape view"] as? OutlineView ?? OutlineView()
-            inputs.node.kept["shape view"] = drawing
-            let content = moved(view.value.shape, inputs, "shape")
-            var paint = view.value.style.paint(in: inputs.environment)
-            if let color = paint.color {
-                paint.color = moved(color, inputs, "paint color")
-            }
-            paint.opacity = moved(OpacityValue(amount: paint.opacity), inputs, "paint opacity").amount
-            drawing.update = { [weak drawing] bounds in
-                let path: Path
-                if let relative = content as? any ContainerDrawingShape,
-                    let container = inputs.environment.drawingContainer, container.spot.isKnown, let drawing
-                {
-                    let outer = container.spot.onScreen(CGRect(origin: .zero, size: container.spot.rectangle.size))
-                    path = relative.path(
-                        in: bounds, container: container, containerBounds: drawing.convert(outer, from: nil))
-                } else {
-                    path = content.path(in: bounds)
-                }
-                if case let .mirrors(direction) = content.layoutDirectionBehavior,
-                    direction == inputs.environment.layoutDirection
-                {
-                    return path.applying(.init(stretching: -1, 1).then(.init(moving: bounds.left + bounds.right, 0)))
-                }
-                return path
-            }
-            drawing.paint = paint
-            drawing.fill = view.value.fillStyle
-            drawing.refresh()
-            return _ViewOutputs { [.showing(drawing, inputs, size: content.sizeThatFits(_:))] }
-        }
+        return makeShapeDrawing(view, inputs)
     }
+}
+
+nonisolated func makeShapeDrawing<Outline: Shape, Style: ShapeStyle>(
+    _ view: _GraphValue<_ShapeView<Outline, Style>>, _ inputs: _ViewInputs
+) -> _ViewOutputs {
+    return onMain {
+        let drawing = inputs.node.kept["shape view"] as? OutlineView ?? OutlineView()
+        inputs.node.kept["shape view"] = drawing
+        let content = moved(view.value.shape, inputs, "shape")
+        var paint = view.value.style.paint(in: inputs.environment)
+        if let color = paint.color {
+            paint.color = moved(color, inputs, "paint color")
+        }
+        paint.opacity = moved(OpacityValue(amount: paint.opacity), inputs, "paint opacity").amount
+        drawing.update = { [weak drawing] bounds in
+            let path: Path
+            if let relative = content as? any ContainerDrawingShape,
+                let container = inputs.environment.drawingContainer, container.spot.isKnown, let drawing
+            {
+                let outer = container.spot.onScreen(CGRect(origin: .zero, size: container.spot.rectangle.size))
+                path = relative.path(
+                    in: bounds, container: container, containerBounds: drawing.convert(outer, from: nil))
+            } else {
+                path = content.path(in: bounds)
+            }
+            if case let .mirrors(direction) = content.layoutDirectionBehavior,
+                direction == inputs.environment.layoutDirection
+            {
+                return path.applying(.init(stretching: -1, 1).then(.init(moving: bounds.left + bounds.right, 0)))
+            }
+            return path
+        }
+        drawing.paint = paint
+        drawing.fill = view.value.fillStyle
+        drawing.refresh()
+        return _ViewOutputs { [.showing(drawing, inputs, size: content.sizeThatFits(_:))] }
+    }
+}
+
+extension ShapeStyle where Self: View, Body == _ShapeView<Rectangle, Self> {
+    public var body: _ShapeView<Rectangle, Self> { return _ShapeView(shape: Rectangle(), style: self) }
 }
 
 extension ShapeStyle where Resolved == Never {
@@ -285,7 +295,8 @@ public struct BackgroundStyle: ShapeStyle {
             style._apply(to: &shape)
             shape.environment = environment
         } else {
-            Color(uiColor: .systemBackground)._apply(to: &shape)
+            let layers: [UIColor] = [.systemBackground, .secondarySystemBackground, .tertiarySystemBackground]
+            Color(uiColor: layers[min(environment[BackgroundLayerKey.self], 2)])._apply(to: &shape)
         }
     }
 }
@@ -391,30 +402,17 @@ public struct ShadowStyle: Equatable, @unchecked Sendable {
     }
 }
 
-private struct AdjustedShapeStyle<Base: ShapeStyle>: ShapeStyle, @unchecked Sendable {
-    let base: Base
-    let adjust: (inout _ShapeStyle_Shape) -> Void
-    func _apply(to shape: inout _ShapeStyle_Shape) {
-        base._apply(to: &shape)
-        adjust(&shape)
-    }
-}
-
 extension ShapeStyle {
     public func opacity(_ opacity: Double) -> some ShapeStyle {
-        return AdjustedShapeStyle(base: self) { $0.paint.opacity *= opacity }
+        return _OpacityShapeStyle(style: self, opacity: Float(opacity))
     }
     public func blendMode(_ mode: BlendMode) -> some ShapeStyle {
-        return AdjustedShapeStyle(base: self) { $0.paint.mode = mode }
+        return _BlendModeShapeStyle(style: self, blendMode: mode)
     }
     public func `in`(_ rect: CGRect) -> some ShapeStyle {
-        return AdjustedShapeStyle(base: self) { $0.paint.rectangle = rect }
+        return _AnchoredShapeStyle(style: self, bounds: rect)
     }
     public func shadow(_ style: ShadowStyle) -> some ShapeStyle {
-        return AdjustedShapeStyle(base: self) {
-            var style = style
-            style.environment = $0.environment
-            $0.paint.shadow = style
-        }
+        return _ShadowShapeStyle(style: self, shadowStyle: style)
     }
 }

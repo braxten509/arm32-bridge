@@ -85,7 +85,9 @@ import UIKit
                             let progress = Progress(totalUnitCount: 1)
                             let settings = DocumentReadConfiguration(contentType: kind(for: url, preferred: type))
                             let reader = document.reader(configuration: settings)
-                            let snapshot = try await reader.read(from: url, progress: progress.subprogress(assigningCount: 1))
+                            let snapshot = try await reader.read(
+                                from: url, progress: progress.subprogress(assigningCount: 1)
+                            )
                             try await document.apply(snapshot: snapshot, previous: nil)
                         }
                     #endif
@@ -110,7 +112,9 @@ import UIKit
         }
 
         private func kind(for url: URL, preferred: UTType?) -> UTType {
-            return preferred ?? UTType(filenameExtension: url.pathExtension) ?? Document.readableContentTypes.first ?? .data
+            return preferred ?? UTType(
+                filenameExtension: url.pathExtension
+            ) ?? Document.readableContentTypes.first ?? .data
         }
     }
 

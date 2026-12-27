@@ -39,41 +39,47 @@ nonisolated public struct ProgressView<Label: View, CurrentValueLabel: View>: Vi
 }
 
 extension ProgressView where CurrentValueLabel == EmptyView {
+    nonisolated public init() where Label == EmptyView {
+        self.init(label: nil, current: nil, source: .fixed(nil))
+    }
+
     nonisolated public init(@ViewBuilder label: () -> Label) {
         self.init(label: label(), current: nil, source: .fixed(nil))
     }
 
-    nonisolated public init<Value: BinaryFloatingPoint>(
-        value: Value?, total: Value = 1, @ViewBuilder label: () -> Label
-    ) {
-        self.init(label: label(), current: nil, source: .fixed(fraction(value, total: total)))
+    nonisolated public init(_ title: LocalizedStringKey) where Label == Text {
+        self.init { Text(title) }
+    }
+
+    @_disfavoredOverload nonisolated public init<Title: StringProtocol>(_ title: Title) where Label == Text {
+        self.init { Text(title) }
     }
 }
 
-extension ProgressView where Label == EmptyView, CurrentValueLabel == EmptyView {
-    nonisolated public init() { self.init(label: nil, current: nil, source: .fixed(nil)) }
-
-    nonisolated public init(_ progress: Progress) {
+extension ProgressView {
+    nonisolated public init(_ progress: Progress) where Label == EmptyView, CurrentValueLabel == EmptyView {
         self.init(label: nil, current: nil, source: .observed(progress))
     }
 
-    nonisolated public init<Value: BinaryFloatingPoint>(value: Value?, total: Value = 1) {
+    nonisolated public init<Value: BinaryFloatingPoint>(value: Value?, total: Value = 1)
+    where Label == EmptyView, CurrentValueLabel == EmptyView {
         self.init(label: nil, current: nil, source: .fixed(fraction(value, total: total)))
     }
-}
 
-extension ProgressView where Label == Text, CurrentValueLabel == EmptyView {
-    nonisolated public init(_ title: LocalizedStringKey) { self.init { Text(title) } }
+    nonisolated public init<Value: BinaryFloatingPoint>(
+        value: Value?, total: Value = 1, @ViewBuilder label: () -> Label
+    ) where CurrentValueLabel == EmptyView {
+        self.init(label: label(), current: nil, source: .fixed(fraction(value, total: total)))
+    }
 
-    @_disfavoredOverload nonisolated public init<Title: StringProtocol>(_ title: Title) { self.init { Text(title) } }
-
-    nonisolated public init<Value: BinaryFloatingPoint>(_ title: LocalizedStringKey, value: Value?, total: Value = 1) {
+    nonisolated public init<Value: BinaryFloatingPoint>(_ title: LocalizedStringKey, value: Value?, total: Value = 1)
+    where Label == Text, CurrentValueLabel == EmptyView {
         self.init(value: value, total: total) { Text(title) }
     }
 
     @_disfavoredOverload nonisolated public init<Title: StringProtocol, Value: BinaryFloatingPoint>(
         _ title: Title, value: Value?, total: Value = 1
-    ) {
+    ) where Label == Text, CurrentValueLabel == EmptyView {
         self.init(value: value, total: total) { Text(title) }
     }
 }
@@ -94,10 +100,10 @@ extension ProgressView where Label == EmptyView, CurrentValueLabel == DefaultDat
     }
 }
 
-extension ProgressView
-where Label == ProgressViewStyleConfiguration.Label,
-      CurrentValueLabel == ProgressViewStyleConfiguration.CurrentValueLabel {
-    nonisolated public init(_ configuration: ProgressViewStyleConfiguration) {
+extension ProgressView {
+    nonisolated public init(_ configuration: ProgressViewStyleConfiguration)
+    where Label == ProgressViewStyleConfiguration.Label,
+          CurrentValueLabel == ProgressViewStyleConfiguration.CurrentValueLabel {
         self.init(label: configuration.label, current: configuration.currentValueLabel,
                   source: .fixed(configuration.fractionCompleted))
     }

@@ -46,6 +46,8 @@ extension TableRowContent where TableRowBody == Never {
 }
 
 extension Never: TableRowContent {
+    @MainActor @preconcurrency public var tableRowBody: Never { return fatalError("Never has no table row body") }
+
     public typealias TableRowValue = Never
     public typealias TableRowBody = Never
 
@@ -142,6 +144,10 @@ extension ForEach: TableRowContent where Content: TableRowContent {
         return _TableRowOutputs(made: .joined(made))
     }
 
+    nonisolated public static func _tableRowCount(inputs: _TableRowInputs) -> Int? {
+        return Content._tableRowCount(inputs: inputs) == 0 ? 0 : nil
+    }
+
     nonisolated public static func _containsOutlineSymbol(inputs: _TableRowInputs) -> Bool {
         return Content._containsOutlineSymbol(inputs: inputs)
     }
@@ -152,7 +158,8 @@ extension ForEach: DynamicTableRowContent where Content: TableRowContent {}
 extension ForEach where Content: TableRowContent {
     @_disfavoredOverload
     nonisolated public init<Value: Identifiable>(
-        _ data: Data, id: KeyPath<Data.Element, ID>, @TableRowBuilder<Value> content: @escaping (Data.Element) -> Content
+        _ data: Data, id: KeyPath<Data.Element, ID>,
+        @TableRowBuilder<Value> content: @escaping (Data.Element) -> Content
     ) where Value == Content.TableRowValue {
         self = .create(data, id: id, content: content)
     }

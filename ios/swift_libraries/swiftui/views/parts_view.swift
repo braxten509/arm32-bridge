@@ -142,6 +142,16 @@ final class HostingView: PartsView {
     /// The parts to show, asked anew for each layout.
     var items: () -> [Item] = { [] }
     var direction = LayoutDirection.leftToRight
+    var usesContainerSafeArea = true {
+        didSet { updates.arrangeSoon() }
+    }
+    var measuresIntrinsicSize = false
+    var didArrange: (() -> Void)?
+    var shortcuts: () -> [InstalledShortcut] = { [] }
+
+    override var canBecomeFirstResponder: Bool { return !shortcuts().isEmpty }
+    override var keyCommands: [UIKeyCommand]? { return shortcutCommands(shortcuts()) }
+
     weak var controller: UIViewController?
     /// The highest node of what it shows.
     weak var top: Node?
@@ -163,6 +173,11 @@ final class HostingView: PartsView {
         if laidOutSize != bounds.size {
             updates.arrangeNow { arrangeAll() }
         }
+    }
+
+    override var intrinsicContentSize: CGSize {
+        guard measuresIntrinsicSize else { return super.intrinsicContentSize }
+        return layered(items(), .center).size(.unspecified)
     }
 
     /// Whether it was on the screen and is not now. One that never was works as if it were there.
@@ -198,7 +213,7 @@ final class HostingView: PartsView {
         laidOutSize = bounds.size
         updates.arranging {
             arrange {
-                let (whole, covered) = (layered(items(), .center), safeAreaInsets)
+                let (whole, covered) = (layered(items(), .center), usesContainerSafeArea ? safeAreaInsets : .zero)
                 let free = CGRect(
                     covered.left, covered.top, bounds.size.width - covered.left - covered.right,
                     bounds.size.height - covered.top - covered.bottom)
@@ -209,6 +224,7 @@ final class HostingView: PartsView {
                     self)
             }
         }
+        didArrange?()
     }
 }
 

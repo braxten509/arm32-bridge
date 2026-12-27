@@ -19,7 +19,9 @@ extension NavigationPage {
         outputs.preference(NavigationChromeKey.self).forEach { $0(&current) }
         chrome = current
         navigationItem.title = current.removed.contains(.title) ? nil : current.title
-        if #available(iOS 26.0, *) { navigationItem.perform(NSSelectorFromString("setSubtitle:"), with: current.subtitle) }
+        if #available(iOS 26.0, *) {
+            navigationItem.perform(NSSelectorFromString("setSubtitle:"), with: current.subtitle)
+        }
         switch current.displayMode {
         case .large: navigationItem.largeTitleDisplayMode = .always
         case .inline, .inlineLarge: navigationItem.largeTitleDisplayMode = .never
@@ -158,7 +160,9 @@ extension NavigationPage {
                     field.inputAccessoryView = keyboardBar
                     if field.isFirstResponder { field.reloadInputViews() }
                 }
-            } else if let text = view as? UITextView, text.inputAccessoryView === bar || text.inputAccessoryView == nil {
+            } else if let text = view as? UITextView,
+                text.inputAccessoryView === bar || text.inputAccessoryView == nil
+            {
                 if text.inputAccessoryView !== keyboardBar {
                     text.inputAccessoryView = keyboardBar
                     if text.isFirstResponder { text.reloadInputViews() }
@@ -351,6 +355,8 @@ private func dress(_ appearance: UIBarAppearance, _ settings: NavigationBarSetti
     appearance.configureWithDefaultBackground()
     if let paint = settings.background {
         if let material = paint.material { appearance.backgroundEffect = UIBlurEffect(style: material) }
-        if let color = paint.color { appearance.backgroundColor = color.uiColor.withAlphaComponent(CGFloat(paint.opacity)) }
+        if let color = paint.color {
+            appearance.backgroundColor = color.uiColor.withAlphaComponent(CGFloat(paint.opacity))
+        }
     }
 }

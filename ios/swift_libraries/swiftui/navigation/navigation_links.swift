@@ -54,7 +54,9 @@ nonisolated public struct NavigationLink<Label: View, Destination: View>: View {
     }
 
     public var body: some View {
-        return NavigationLinkLabel(label: label, value: value, destination: destination.map(AnyView.init), active: active)
+        return NavigationLinkLabel(
+            label: label, value: value, destination: destination.map(AnyView.init), active: active
+        )
     }
 
     public func isDetailLink(_ isDetailLink: Bool) -> some View {

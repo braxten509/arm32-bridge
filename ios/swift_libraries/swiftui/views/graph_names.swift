@@ -6,6 +6,7 @@
 // Main parts, in order: a value's place in the tree, what a view is made from and gives, the
 // same for scenes and properties, and the names of parts we never call.
 
+import AttributeGraph
 import CoreGraphics
 
 /// A value on its way into a node.
@@ -16,6 +17,12 @@ public struct _GraphValue<Value>: Equatable {
 
     public subscript<Part>(keyPath: KeyPath<Value, Part>) -> _GraphValue<Part> {
         return _GraphValue<Part>(value[keyPath: keyPath])
+    }
+
+    public subscript<Part>(offset project: (inout Value) -> PointerOffset<Value, Part>) -> _GraphValue<Part> {
+        var root = value
+        let offset = project(&root)
+        return _GraphValue<Part>(offset.read(from: &root))
     }
 
     public static func == (first: _GraphValue<Value>, second: _GraphValue<Value>) -> Bool {
@@ -43,6 +50,7 @@ struct Surroundings {
     var settingChanges: [(inout EnvironmentValues) -> Void]?
     /// What programs say of the next section inside.
     var sectionValues: [SectionValues] = []
+    var preferenceTypes: PreferenceTypes?
     /// The scrolled view around, if there is one.
     var scrolled: ScrolledArea?
     /// Those above that want to know which scrolled views there are below.
@@ -132,6 +140,8 @@ public struct _ViewListCountInputs {}
 
 public struct _GraphInputs {
     var environment: EnvironmentValues
+    /// The modifier's own place, for those that keep something from one time to the next.
+    var node: Node?
 }
 
 public struct _DynamicPropertyBuffer {}
@@ -157,7 +167,8 @@ public struct _PlatformViewRepresentableLayoutOptions: OptionSet {
 
 public struct _IdentifiedViewProxy {
     public var identifier: AnyHashable
-    public var boundingRect: CGRect { return .zero }
+    var bounds: () -> CGRect = { .zero }
+    public var boundingRect: CGRect { return bounds() }
 }
 
 public enum _IdentifiedViewTree {

@@ -98,6 +98,8 @@ extension NavigationViewStyle where Self == ColumnNavigationViewStyle {
 
 extension View {
     nonisolated public func navigationViewStyle<Style: NavigationViewStyle>(_ style: Style) -> some View {
-        return environment(\.[setting: SettingKind<NavigationViewStyleKey>()], { AnyView(style._body(configuration: $0)) })
+        return environment(
+            \.[setting: SettingKind<NavigationViewStyleKey>()], { AnyView(style._body(configuration: $0)) }
+        )
     }
 }

@@ -25,7 +25,8 @@ public enum AttributedTextFormatting {
 
         public static func buildBlock<S: AttributeScope>() -> EmptyDefinition<S> { EmptyDefinition() }
 
-        public static func buildBlock<F: AttributedTextFormattingDefinition, each D: AttributedTextFormattingDefinition>(
+        public static func buildBlock<F: AttributedTextFormattingDefinition,
+        each D: AttributedTextFormattingDefinition>(
             _ first: F, _ definition: repeat each D
         ) -> TupleDefinition<F.Scope, F, repeat each D> {
             TupleDefinition(definition: first, repeat each definition)

@@ -98,12 +98,12 @@ func presentationLabelPart<Part>(_ type: Part.Type, in value: Any, depth: Int = 
     return nil
 }
 
-private struct DialogButtonsKey: PreferenceKey {
+struct DialogButtonsKey: PreferenceKey {
     static let defaultValue: [Alert.Button] = []
     static func reduce(value: inout Value, nextValue: () -> Value) { value += nextValue() }
 }
 
-private struct PresentedDialogButtonStyle: PrimitiveButtonStyle {
+struct PresentedDialogButtonStyle: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let label = presentationLabelPart(Text.self, in: configuration.label) ?? Text("")
         let style: UIAlertAction.Style
@@ -144,7 +144,8 @@ nonisolated struct PresentationDialog: ViewModifier {
         }
         let delivery = DeliveredPresentation {
             guard let description = modifier.value.description else { return nil }
-            return PresentationRequest(identity: description.identity, clear: description.clear, build: { delivery, owner in
+            return PresentationRequest(identity: description.identity, clear: description.clear, build: { delivery,
+            owner in
                 let title = description.title?._resolveText(in: environment)
                 let message = description.message?._resolveText(in: environment)
                 let alert = UIAlertController(

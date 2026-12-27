@@ -12,16 +12,21 @@ CACHE=$1
 shift
 SOURCE=$CACHE/layers/stdlib/public
 COMBINE=$CACHE/combine/Sources
+SYSTEM=$CACHE/system/Sources
+FOUNDATION=$CACHE/foundation/Sources
 CORE=$CACHE/core
 OUT=$CACHE/build/layers
 SDK=$(xcrun -sdk iphoneos --show-sdk-path)
 TARGET=arm64-apple-ios13.0
 # Each comes after the ones it is built on.
-ORDER=(Darwin ObjectiveC CoreFoundation Combine Dispatch CoreGraphics Foundation simd os QuartzCore
-    CoreAudio CoreMedia Metal CoreImage UniformTypeIdentifiers CoreText Accessibility Symbols
-    CoreTransferable UIKit GLKit ModelIO MetalKit SpriteKit SceneKit
-    AVFoundation CoreLocation CoreData GameplayKit MapKit MediaPlayer Photos ARKit Network
-    SwiftUI _SpriteKit_SwiftUI _SceneKit_SwiftUI _QuickLook_SwiftUI)
+ORDER=(Darwin ObjectiveC CoreFoundation Combine Dispatch System XPC Foundation CoreGraphics simd os QuartzCore
+    Compression OSLog NaturalLanguage CryptoKit AppleArchive Accelerate
+    CoreAudio CoreVideo CoreMedia Metal CoreImage UniformTypeIdentifiers CoreText Accessibility Symbols Spatial
+    CoreTransferable DeveloperToolsSupport UIKit GLKit ModelIO MetalKit SpriteKit SceneKit
+    AVFAudio VideoToolbox AVFoundation AVKit CoreMIDI CoreLocation CoreData GameplayKit MapKit MediaPlayer
+    Photos ARKit Network CallKit CoreMotion Contacts StoreKit DataDetection PassKit AuthenticationServices
+    GameController GameKit PhotosUI WebKit
+    SwiftUI TouchController GameSave _SpriteKit_SwiftUI _SceneKit_SwiftUI _QuickLook_SwiftUI)
 
 # Our own files for a framework: a whole layer of ours, or what we add to one of Swift's.
 own_folder() {
@@ -59,9 +64,15 @@ prepare_darwin_parts() {
 list_swift() {
     local layer=$1 folder=$2
     if [ "$layer" = SwiftUI ]; then
-        find "$folder" -mindepth 2 -name '*.swift' ! -path '*_swiftui/*' ! -path '*/developer_tools_support/*' | sort
+        find "$folder" -mindepth 2 -name '*.swift' ! -path '*_swiftui/*' | sort
+    elif [ "$layer" = System ]; then
+        # swift-system's ring of waiting file calls is for Linux alone.
+        find "$folder" -name '*.swift' ! -path '*/IORing/*' | sort
     else
-        find "$folder" -maxdepth 1 -name '*.swift' ! -name msvcrt.swift | sort
+        # The open Foundation has newer ones of these three.
+        find "$folder" -maxdepth 1 -name '*.swift' ! -name msvcrt.swift ! -path '*/Foundation/JSONEncoder.swift' \
+            ! -path '*/Foundation/PlistEncoder.swift' ! -path '*/Foundation/ContiguousBytes.swift' | sort
+        [ "$layer" = Foundation ] && sed "s|^|$FOUNDATION/|" "$HERE/foundation/open_files.txt"
         if [ "$folder" != "$(own_folder "$layer")" ] && [ -d "$(own_folder "$layer")" ]; then
             find "$(own_folder "$layer")" -name '*.swift' | sort
         fi
@@ -98,15 +109,20 @@ collect_swift() {
 # Fills OBJECTS with a layer's compiled C and Objective-C files.
 compile_others() {
     local layer=$1 folder=$2 work=$3 file sources
+    local includes=(-I "$folder")
     # Not in the line above: the old bash of a Mac reads `local x=(*)` in its own way.
     sources=("$folder"/*.{mm,m,c})
     [ "$layer" = Combine ] && sources=("$COMBINE"/COpenCombineHelpers/*.cpp)
+    if [ "$layer" = System ]; then
+        sources=("$SYSTEM"/CSystem/shims.c)
+        includes+=(-I "$SYSTEM/CSystem/include")
+    fi
     OBJECTS=()
     for file in "${sources[@]}"; do
         local standard=()
         [[ $file = *.mm || $file = *.cpp ]] && standard=(-std=gnu++20)
         xcrun clang "${standard[@]}" -target "$TARGET" -isysroot "$SDK" -O2 -w -fno-objc-arc \
-            -DSWIFT_OBJC_INTEROP=1 -DSWIFT_TARGET_LIBRARY_NAME="swift$layer" -I "$folder" \
+            -DSWIFT_OBJC_INTEROP=1 -DSWIFT_TARGET_LIBRARY_NAME="swift$layer" "${includes[@]}" \
             -I "$CORE/include" -I "$CORE/stdlib/include" -I "$CORE/stdlib/public/SwiftShims" \
             -I "$CACHE/build/core/include" -I "$OUT/shims" -c "$file" -o "$work/$(basename "$file").o"
         OBJECTS+=("$work/$(basename "$file").o")
@@ -149,16 +165,41 @@ collect_links() {
     link_imports "$layer" "$folder"
 }
 
-# Preview declarations use their own module name. Link that module into our SwiftUI library.
-build_preview_module() {
+# Graph value types keep their own module name in SwiftUI's exported signatures.
+build_attribute_graph_module() {
     local work=$1
     xcrun swiftc -target "$TARGET" -sdk "$SDK" -O -wmo -swift-version 5 -enable-library-evolution \
-        -module-name DeveloperToolsSupport -parse-as-library -suppress-warnings -I "$OUT/modules" \
-        -Xcc -isystem -Xcc "$OUT/shims" -Xfrontend -disable-availability-checking \
+        -module-name AttributeGraph -parse-as-library -I "$OUT/modules" \
         -Xfrontend -disable-all-autolinking -emit-module \
-        -emit-module-path "$OUT/modules/DeveloperToolsSupport.swiftmodule" -c -o "$work/preview.o" \
-        "$HERE"/swiftui/developer_tools_support/*.swift || return
-    OBJECTS+=("$work/preview.o")
+        -emit-module-path "$OUT/modules/AttributeGraph.swiftmodule" -c -o "$work/attribute_graph.o" \
+        "$HERE/frameworks/attribute_graph/graph_values.swift" || return
+    OBJECTS+=("$work/attribute_graph.o")
+}
+
+# Fills `own` with how the open Foundation is compiled together with the old layer.
+prepare_foundation() {
+    local parts=$CACHE/build/foundation markdown=$CACHE/markdown headers=$CACHE/icu/icuSources/include
+    bash "$HERE/foundation/build_parts.sh" "$CACHE" || return
+    own+=(-package-name foundation -D FOUNDATION_LAYER -I "$parts/modules"
+        -enable-experimental-feature Lifetimes -enable-upcoming-feature InferSendableFromCaptures
+        -Xcc "-fmodule-map-file=$headers/_foundation_unicode/module.modulemap" -Xcc -DU_DISABLE_RENAMING=1
+        -Xcc "-fmodule-map-file=$markdown/src/include/module.modulemap"
+        -Xcc "-fmodule-map-file=$markdown/extensions/include/module.modulemap"
+        -Xcc -DCMARK_GFM_STATIC_DEFINE -Xcc -DCMARK_GFM_EXTENSIONS_STATIC_DEFINE)
+    local folder
+    for folder in "$headers" "$FOUNDATION/_FoundationCShims/include" "$markdown/src/include" "$markdown/extensions/include"; do
+        own+=(-Xcc -I -Xcc "$folder")
+    done
+}
+
+# Adds what the open Foundation stands on to OBJECTS and LINKS.
+link_foundation() {
+    local parts=$CACHE/build/foundation name
+    OBJECTS+=("$parts"/objects/*.o "$parts"/markdown/*.o "$OUT/libraries/libswift_FoundationICU.dylib")
+    for name in _StringProcessing Synchronization _Concurrency; do LINKS+=(-Xlinker "-needed-lswift$name"); done
+    LINKS+=(-L "$CACHE/build/StringProcessing/_StringProcessing" -L "$CACHE/build/Synchronization"
+        -L "$CACHE/build/core/Concurrency"
+        "$(dirname "$(xcrun -f swiftc)")/../lib/swift/iphoneos/libswiftCompatibilityConcurrency.a")
 }
 
 build_layer() {
@@ -169,7 +210,24 @@ build_layer() {
     # Apple's side of Combine is not C, so there is nothing below it.
     case $layer in
         Combine) folder=$HERE/combine own=() ;;
+        Foundation) prepare_foundation || return ;;
+        # Its calls on raw bytes say how long what they lend out lasts.
+        CryptoKit) own=(-enable-experimental-feature Lifetimes) ;;
         SwiftUI) folder=$HERE/swiftui own=(-package-name swiftui) ;;
+        # Our own are whole; Swift 5.2's older ones would name the same things twice.
+        Compression | NaturalLanguage | Accelerate | UIKit | CallKit | Contacts) folder=$(own_folder "$layer") ;;
+        System)
+            folder=$SYSTEM/System
+            own=(-swift-version 6 -package-name swift-system -D SYSTEM_PACKAGE_DARWIN -I "$SYSTEM/CSystem/include"
+                -enable-experimental-feature Lifetimes -enable-upcoming-feature MemberImportVisibility)
+            local version
+            for version in 0.0.1 0.0.2 0.0.3 1.1.0 1.1.1 1.2.0 1.2.1 1.3.0 1.3.1 1.3.2 1.4.0 1.7.0 1.9.0 199; do
+                own+=(-enable-experimental-feature "AvailabilityMacro=System $version:iOS 8.0")
+            done ;;
+        # The keys of encrypted archives are CryptoKit's, so CryptoKit must come first in ORDER.
+        AppleArchive) [ ! -e "$OUT/modules/CryptoKit.swiftmodule" ] || own+=(-D HAS_CRYPTO_KIT) ;;
+        # XPC's RawSpan values need lifetime rules that are still being tried out.
+        XPC) folder=$(own_folder "$layer") own+=(-enable-experimental-feature Lifetimes) ;;
         _*) folder=$HERE/swiftui/$(tr '[:upper:]' '[:lower:]' <<<"${layer:1}") own=() ;;
     esac
     rm -rf "$work"
@@ -177,7 +235,7 @@ build_layer() {
     collect_swift "$layer" "$folder" "$work"
     compile_others "$layer" "$folder" "$work"
     if [ "$layer" = SwiftUI ]; then
-        build_preview_module "$work" || return
+        build_attribute_graph_module "$work" || return
         local sort_probe=$work/foundation_sort.swift
         printf '%s\n' 'import Foundation' 'let sort: Foundation.SortDescriptor<Int>? = nil' >"$sort_probe"
         if xcrun swiftc -target "$TARGET" -sdk "$SDK" -I "$OUT/modules" \
@@ -187,6 +245,7 @@ build_layer() {
         fi
     fi
     collect_links "$layer" "$folder"
+    [ "$layer" = Foundation ] && link_foundation
     xcrun swiftc -target "$TARGET" -sdk "$SDK" -O -wmo -swift-version 5 -enable-library-evolution \
         -module-name "$layer" "${own[@]}" -parse-as-library -suppress-warnings \
         -I "$OUT/modules" -Xcc -isystem -Xcc "$OUT/shims" -module-link-name "swift$layer" \

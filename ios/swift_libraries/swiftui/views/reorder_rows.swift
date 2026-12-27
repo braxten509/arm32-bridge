@@ -28,6 +28,24 @@ private final class ReorderContainerState {
     var move: ([ReorderLocation], ReorderLocation, ReorderLocation?) -> Void = { _, _, _ in }
 }
 
+/// Where a drop at a point of this view would put rows: ahead of a row, or past the last one.
+///
+/// The row is the deepest one under the point; its lower half means ahead of the row that follows it.
+@MainActor func reorderPlace(under view: UIView, at point: CGPoint) -> (before: Any?, collection: AnyHashable)? {
+    for child in view.subviews.reversed() where !child.isHidden {
+        if let found = reorderPlace(under: child, at: child.convert(point, from: view)) { return found }
+    }
+    guard view.bounds.contains(point) else { return nil }
+    for interaction in view.interactions {
+        guard let drop = interaction as? UIDropInteraction, let row = drop.delegate as? ReorderInteraction,
+            row.container.enabled
+        else { continue }
+        let after = point.y > view.bounds.middle.y
+        return (after ? row.following?.element : row.location.element, row.location.collection)
+    }
+    return nil
+}
+
 private struct ReorderContainerKey: EnvironmentKey {
     static let defaultValue: ReorderContainerState? = nil
 }
@@ -105,12 +123,17 @@ private nonisolated struct ReorderableRows<Content: DynamicViewContent>: Dynamic
                 return grouped(item, inputs, "reorder view \(key)") { view in
                     onMain {
                         let storageKey = "reorder drag \(key)"
-                        if let interaction = inputs.node.kept[storageKey] as? ReorderInteraction {
+                        let interaction: ReorderInteraction
+                        if let kept = inputs.node.kept[storageKey] as? ReorderInteraction {
+                            interaction = kept
                             interaction.location = location
                             interaction.container = container
                         } else {
-                            inputs.node.kept[storageKey] = ReorderInteraction(location, container, for: view)
+                            interaction = ReorderInteraction(location, container, for: view)
+                            inputs.node.kept[storageKey] = interaction
                         }
+                        interaction.following = index + 1 < elements.count
+                            ? ReorderLocation(element: elements[index + 1], collection: value.collection) : nil
                     }
                 }
             }

@@ -516,3 +516,46 @@ extension SceneStorage {
     }
 
 }
+
+
+extension AppStorage {
+    public init(wrappedValue: Value = TabViewCustomization(), _ key: String, store: UserDefaults? = nil)
+    where Value == TabViewCustomization {
+        self.init(customization: wrappedValue, key, store: store)
+    }
+
+    public init<RowValue: Identifiable>(
+        wrappedValue: Value = TableColumnCustomization<RowValue>(), _ key: String, store: UserDefaults? = nil
+    ) where Value == TableColumnCustomization<RowValue> {
+        self.init(customization: wrappedValue, key, store: store)
+    }
+
+    private init(customization: Value, _ key: String, store: UserDefaults?) where Value: Codable {
+        self.init(key, value: customization, store: store, decode: decodeCustomization, encode: encodeCustomization)
+    }
+}
+
+extension SceneStorage {
+    public init<RowValue: Identifiable>(
+        wrappedValue: Value = TableColumnCustomization<RowValue>(), _ key: String
+    ) where Value == TableColumnCustomization<RowValue> {
+        self.init(key, value: wrappedValue, decode: decodeCustomization, encode: encodeCustomization)
+    }
+
+    public init(wrappedValue: Value = TabViewCustomization(), _ key: String, store: UserDefaults? = nil)
+    where Value == TabViewCustomization {
+        self.init(key, value: wrappedValue,
+                  decode: { decodeCustomization(store ?? $0, $1) },
+                  encode: { encodeCustomization(store ?? $0, $1, $2) })
+    }
+}
+
+private func decodeCustomization<Value: Decodable>(_ store: UserDefaults, _ key: String) -> Value? {
+    guard let data = store.data(forKey: key) else { return nil }
+    return try? JSONDecoder().decode(Value.self, from: data)
+}
+
+private func encodeCustomization<Value: Encodable>(_ store: UserDefaults, _ key: String, _ value: Value) {
+    guard let data = try? JSONEncoder().encode(value) else { return }
+    store.set(data, forKey: key)
+}

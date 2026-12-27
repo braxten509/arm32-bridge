@@ -238,7 +238,8 @@
         }
     }
 
-    extension ShareLink where PreviewImage == Never, PreviewIcon == Never, Label == DefaultShareLinkLabel, Data.Element == URL {
+    extension ShareLink where PreviewImage == Never, PreviewIcon == Never, Label == DefaultShareLinkLabel,
+    Data.Element == URL {
         nonisolated public init(
             _ title: Text,
             items: Data,
@@ -292,7 +293,8 @@
         }
     }
 
-    extension ShareLink where PreviewImage == Never, PreviewIcon == Never, Label == DefaultShareLinkLabel, Data.Element == String {
+    extension ShareLink where PreviewImage == Never, PreviewIcon == Never, Label == DefaultShareLinkLabel,
+    Data.Element == String {
         nonisolated public init(
             _ title: Text,
             items: Data,

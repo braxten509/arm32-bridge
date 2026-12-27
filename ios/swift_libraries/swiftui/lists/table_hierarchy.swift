@@ -84,7 +84,8 @@ extension OutlineGroup where ID == Data.Element.ID, Parent: TableRowContent, Par
     }
 
     public init<Element>(
-        _ root: Element, children: KeyPath<Element, Data?>, @TableRowBuilder<Element> content: @escaping (Element) -> Leaf
+        _ root: Element, children: KeyPath<Element, Data?>,
+        @TableRowBuilder<Element> content: @escaping (Element) -> Leaf
     ) where Element == Data.Element {
         self.init(root, id: \.id, children: children, content: content)
     }
@@ -135,7 +136,9 @@ private nonisolated struct TableOutlineRows<Leaf: TableRowContent, ID: Hashable>
 
     static func _makeRows(content: _GraphValue<Self>, inputs: _TableRowInputs) -> _TableRowOutputs {
         let outline = content.value
-        let rows = OutlineRows(roots: outline.roots, identify: outline.identify, children: outline.children) { element in
+        let rows = OutlineRows(
+            roots: outline.roots, identify: outline.identify, children: outline.children
+        ) { element in
             TableRowBridge(row: outline.leaf(element), cell: inputs.cell)
         }
         return _TableRowOutputs(made: make(rows, "outline", inputs.view))
@@ -193,7 +196,7 @@ where Parent: TableRowContent, Content: TableRowContent, Footer: TableRowContent
     }
 }
 
-extension Section {
+extension Section where Parent: TableRowContent, Content: TableRowContent {
     nonisolated public init<Value, Header>(
         isExpanded: Binding<Bool>, @TableRowBuilder<Value> content: () -> Content, @ViewBuilder header: () -> Header
     ) where Parent == TableHeaderRowContent<Value, Header>, Footer == EmptyTableRowContent<Value>,

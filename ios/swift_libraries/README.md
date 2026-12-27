@@ -8,17 +8,25 @@ the same libraries from the pinned public sources.
 |---|---|
 | `libswiftCore`, `libswiftSwiftOnoneSupport`, `libswift_Concurrency` (`async`, actors) | Swift 6.4.4 |
 | `libswift_StringProcessing`, `libswift_RegexParser`, `libswiftRegexBuilder`, `libswiftSynchronization`, `libswiftObservation` | Swift 6.4.4 |
+| `libswiftDistributed` | Swift 6.4.4 |
+| `libswiftSystem` | apple/swift-system 1.9.1 (Apache 2.0 with the runtime library exception) |
 | `libswiftCombine` | OpenCombine, an open rebuild of Apple's Combine, with the parts it lacks (`combine/`) |
+| `libswiftFoundation` | the layer of Swift 5.2.5, everything newer from apple/swift-foundation 6.4.4 with swift-collections 1.1.6, ICU 76 and swift-cmark, and our own parts (`foundation/`, `frameworks/foundation/`) |
 | `libswiftSwiftUI`, `libswift_SpriteKit_SwiftUI`, `libswift_SceneKit_SwiftUI`, `libswift_QuickLook_SwiftUI` | our own SwiftUI, on top of UIKit (`swiftui/`) |
-| the 28 layers over Apple's frameworks, such as `libswiftFoundation` and `libswiftUIKit` | Swift 5.2.5, the last release that has them |
+| the layers over Apple's frameworks that Swift 5.2.5 still had, such as `libswiftUIKit` and `libswiftMetal` | Swift 5.2.5, with what came later written by us (`frameworks/`) |
+| the layers it never had, such as `libswiftCryptoKit`, `libswiftGameKit` and `libswiftNaturalLanguage` | our own (`frameworks/`) |
+
+The full list, in the order they are built, is `ORDER` in `build_layers.sh`.
 
 | File | What |
 |---|---|
 | `build.sh` | builds everything on a Mac with Xcode, into `~/.cache/gamebridge/swift-libraries` |
-| `fetch.sh` | gets the pinned sources and build tools, and applies the three patches |
+| `fetch.sh` | gets the pinned sources and build tools, and applies the patches |
 | `build_layers.sh` | builds the layers |
-| `core.patch`, `layers.patch`, `combine.patch` | our changes |
+| `core.patch`, `layers.patch`, `foundation.patch`, `combine.patch` | our changes |
 | `combine/` | the parts of Combine that OpenCombine lacks, and its license (MIT) |
+| `foundation/` | which files of swift-foundation are used, how ICU and its data are built |
+| `frameworks/` | our own files for a framework: a whole layer, or what we add to one of Swift's |
 | `swiftui/` | our own SwiftUI: Apple's is closed and has no open rebuild |
 | `shims/` | C functions the changed layers call |
 | `license.txt` | Swift's license: Apache 2.0 with the runtime library exception |
@@ -52,7 +60,14 @@ an app that looks in `/usr/lib/swift` first gets ours, even if it brings a copy 
 The async library is always ours: only that one knows our clock. Games built for iOS 16 and later look for
 the layers inside Apple's frameworks (`Foundation.framework/Foundation`); the loader looks in ours then.
 
+## Foundation
+
+Swift 5.2's layer holds the types whose layout old apps were built with; swift-foundation brings what came after them,
+such as `FormatStyle`, `AttributedString`, `Regex` parsing of dates and `Predicate`. Both are built into one library.
+Dates, numbers and texts of every language come from ICU, whose data `icu_data.py` cuts down to what Foundation asks
+for. Together that makes the app about 10 MB bigger.
+
 ## Not here
 
-The layers are as they were in Swift 5.2, so newer Swift-only calls
-of Apple's frameworks are missing, such as Foundation's `FormatStyle`.
+- What needs Apple's servers or closed models answers as a phone without them does: no error in the app, but no result.
+- Swift calls for ads and tracking are left out on purpose.

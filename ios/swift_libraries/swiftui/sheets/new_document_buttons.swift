@@ -16,7 +16,12 @@ import Foundation
         let source: DocumentCreationSource?
         let prepare: () async throws -> URL?
 
-        init(label: Label, type: UTType?, source: DocumentCreationSource?, prepare: @escaping () async throws -> URL? = { nil }) {
+        init(
+            label: Label,
+            type: UTType?,
+            source: DocumentCreationSource?,
+            prepare: @escaping () async throws -> URL? = { nil }
+        ) {
             self.label = label
             self.type = type
             self.source = source
@@ -201,7 +206,9 @@ import Foundation
         )
         {
             self.init(
-                label: Text(verbatim: String(localized: title)), type: contentType, source: source, prepare: prepareDocumentURL)
+                label: Text(verbatim: String(localized: title)), type: contentType, source: source,
+                prepare: prepareDocumentURL
+            )
         }
 
         nonisolated public init(

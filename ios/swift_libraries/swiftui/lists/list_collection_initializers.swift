@@ -53,7 +53,9 @@ extension List {
         selection: Binding<Set<SelectionValue>>?,
         @ViewBuilder rowContent: @escaping (Int) -> RowContent
     ) where Content == ForEach<Range<Int>, Int, HStack<RowContent>>, RowContent : View {
-        let rows = ForEach<Range<Int>, Int, HStack<RowContent>>.create(data, content: { element in HStack { rowContent(element) } })
+        let rows = ForEach<Range<Int>, Int, HStack<RowContent>>.create(
+            data, content: { element in HStack { rowContent(element) } }
+        )
         self.init(selection.map(ListSelection.multiple) ?? .none, content: rows)
     }
 
@@ -63,7 +65,9 @@ extension List {
         selection: Binding<SelectionValue>,
         @ViewBuilder rowContent: @escaping (Int) -> RowContent
     ) where Content == ForEach<Range<Int>, Int, HStack<RowContent>>, RowContent : View {
-        let rows = ForEach<Range<Int>, Int, HStack<RowContent>>.create(data, content: { element in HStack { rowContent(element) } })
+        let rows = ForEach<Range<Int>, Int, HStack<RowContent>>.create(
+            data, content: { element in HStack { rowContent(element) } }
+        )
         self.init(.single(Binding(selection)), content: rows)
     }
 
@@ -154,7 +158,9 @@ extension List {
         selection: Binding<SelectionValue?>?,
         @ViewBuilder rowContent: @escaping (Int) -> RowContent
     ) where Content == ForEach<Range<Int>, Int, HStack<RowContent>>, RowContent : View {
-        let rows = ForEach<Range<Int>, Int, HStack<RowContent>>.create(data, content: { element in HStack { rowContent(element) } })
+        let rows = ForEach<Range<Int>, Int, HStack<RowContent>>.create(
+            data, content: { element in HStack { rowContent(element) } }
+        )
         self.init(selection.map(ListSelection.single) ?? .none, content: rows)
     }
 }
@@ -191,7 +197,9 @@ extension List where SelectionValue == Never {
         @ViewBuilder rowContent: @escaping (Data.Element) -> RowContent
     ) where Content == ForEach<Data, Data.Element.ID, HStack<RowContent>>, Data : RandomAccessCollection, RowContent
         : View, Data.Element : Identifiable {
-        self.init(.none, content: ForEach.create(data, id: \.id, content: { element in HStack { rowContent(element) } }))
+        self.init(
+            .none, content: ForEach.create(data, id: \.id, content: { element in HStack { rowContent(element) } })
+        )
     }
 
     @usableFromInline
@@ -211,7 +219,9 @@ extension List where SelectionValue == Never {
         _ data: Range<Int>,
         @ViewBuilder rowContent: @escaping (Int) -> RowContent
     ) where Content == ForEach<Range<Int>, Int, HStack<RowContent>>, RowContent : View {
-        let rows = ForEach<Range<Int>, Int, HStack<RowContent>>.create(data, content: { element in HStack { rowContent(element) } })
+        let rows = ForEach<Range<Int>, Int, HStack<RowContent>>.create(
+            data, content: { element in HStack { rowContent(element) } }
+        )
         self.init(.none, content: rows)
     }
 }

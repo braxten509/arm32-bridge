@@ -66,7 +66,7 @@ public struct EmptyVisualEffect: VisualEffect {
     }
 }
 
-extension ModifiedContent: Animatable where Content: VisualEffect, Modifier: VisualEffect {
+extension ModifiedContent: Animatable where Content: Animatable, Modifier: Animatable {
     public var animatableData: AnimatablePair<Content.AnimatableData, Modifier.AnimatableData> {
         get { return .init(content.animatableData, modifier.animatableData) }
         set { (content.animatableData, modifier.animatableData) = (newValue.first, newValue.second) }

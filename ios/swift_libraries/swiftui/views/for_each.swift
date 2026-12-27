@@ -50,9 +50,16 @@ extension ForEach: View where Content: View {
     nonisolated public static func _makeView(
         view: _GraphValue<ForEach<Data, ID, Content>>, inputs: _ViewInputs
     ) -> _ViewOutputs {
-        let list = view.value
-        guard let late = list.data as? any LateData else { return comings(list.views(of: list.data, inputs), inputs) }
-        return list.late(late, inputs)
+        return makePlacedRows(view.value, inputs) { _, _, rows in rows }
+    }
+
+    nonisolated static func makePlacedRows(
+        _ list: Self, _ inputs: _ViewInputs, arrange: @escaping (Data, _ViewInputs, [_ViewOutputs]) -> [_ViewOutputs]
+    ) -> _ViewOutputs {
+        guard let late = list.data as? any LateData else {
+            return comings(arrange(list.data, inputs, list.views(of: list.data, inputs)), inputs)
+        }
+        return list.late(late, inputs, arrange)
     }
 
     nonisolated private func views(of data: Data, _ inputs: _ViewInputs) -> [_ViewOutputs] {
@@ -69,7 +76,9 @@ extension ForEach: View where Content: View {
     }
 
     /// The same for data that is only known now, and that may be other data at a later layout.
-    nonisolated private func late<Late: LateData>(_ late: Late, _ inputs: _ViewInputs) -> _ViewOutputs {
+    nonisolated private func late<Late: LateData>(
+        _ late: Late, _ inputs: _ViewInputs, _ arrange: @escaping (Data, _ViewInputs, [_ViewOutputs]) -> [_ViewOutputs]
+    ) -> _ViewOutputs {
         let filled = late.filled(inputs)
         let list = inputs.at(inputs.node.child("list", Data.self))
         list.node.environment = inputs.environment
@@ -79,7 +88,9 @@ extension ForEach: View where Content: View {
             let now = filled()
             guard isFirst || now.keys != keys, let data = now.data as? Data else { return }
             keys = now.keys
-            made = node.remaking { comings(views(of: data, list), list) }
+            made = node.remaking {
+                return comings(arrange(data, list, views(of: data, list)), list)
+            }
         }
         refresh(true)
         return _ViewOutputs(

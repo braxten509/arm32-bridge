@@ -39,11 +39,7 @@ extension _VariadicView_ViewRoot {
     nonisolated public static func _makeView(
         root: _GraphValue<Self>, inputs: _ViewInputs, body: (_Graph, _ViewInputs) -> _ViewListOutputs
     ) -> _ViewOutputs {
-        return onMain {
-            picking(inputs, { inputs in body(_Graph(), inputs).made }) { views in
-                root.value.body(children: _VariadicView_Children(views: views))
-            }
-        }
+        return makeVariadicBody(root, inputs, body)
     }
 
     nonisolated public static func _makeViewList(
@@ -63,6 +59,44 @@ extension _VariadicView_ViewRoot where Body == Never {
 
 public protocol _VariadicView_UnaryViewRoot: _VariadicView_ViewRoot {}
 public protocol _VariadicView_MultiViewRoot: _VariadicView_ViewRoot {}
+
+private func makeVariadicBody<Root: _VariadicView_ViewRoot>(
+    _ root: _GraphValue<Root>, _ inputs: _ViewInputs, _ body: (_Graph, _ViewInputs) -> _ViewListOutputs
+) -> _ViewOutputs {
+    return onMain {
+        picking(inputs, { inputs in body(_Graph(), inputs).made }) { views in
+            root.value.body(children: _VariadicView_Children(views: views))
+        }
+    }
+}
+
+extension _VariadicView_UnaryViewRoot {
+    nonisolated public static func _makeViewList(
+        root: _GraphValue<Self>, inputs: _ViewListInputs,
+        body: @escaping (_Graph, _ViewListInputs) -> _ViewListOutputs
+    ) -> _ViewListOutputs {
+        return _ViewListOutputs(
+            made: _makeView(root: root, inputs: inputs.inputs) { body($0, _ViewListInputs(inputs: $1)) })
+    }
+
+    nonisolated public static func _viewListCount(
+        inputs: _ViewListCountInputs, body: (_ViewListCountInputs) -> Int?
+    ) -> Int? { return 1 }
+}
+
+extension _VariadicView_MultiViewRoot {
+    nonisolated public static func _makeView(
+        root: _GraphValue<Self>, inputs: _ViewInputs, body: (_Graph, _ViewInputs) -> _ViewListOutputs
+    ) -> _ViewOutputs {
+        return makeVariadicBody(root, inputs, body)
+    }
+
+    nonisolated public static func _viewListCount(
+        inputs: _ViewListCountInputs, body: (_ViewListCountInputs) -> Int?
+    ) -> Int? {
+        return Body.self == Never.self ? nil : Body._viewListCount(inputs: inputs)
+    }
+}
 
 public enum _VariadicView {
     public typealias Root = _VariadicView_Root
@@ -98,14 +132,31 @@ extension _VariadicView.Tree: View where Root: _VariadicView_ViewRoot, Content: 
     ) -> _ViewOutputs {
         let tree = view.value
         return Root._makeView(root: _GraphValue(tree.root), inputs: inputs) { _, inputs in
-            var inputs = inputs
-            inputs.around.isListed = true
-            // A root that takes the views one by one has them made when it shows them.
-            inputs.around.isLazy = inputs.around.gatherer == inputs.node.number
-            if !inputs.around.isLazy { inputs.around.settingChanges = nil }
-            inputs.around.sectionValues = []
-            return _ViewListOutputs(made: make(tree.content, "content", inputs))
+            tree.makeChildren(inputs)
         }
+    }
+
+    nonisolated public static func _makeViewList(
+        view: _GraphValue<Self>, inputs: _ViewListInputs
+    ) -> _ViewListOutputs {
+        let tree = view.value
+        return Root._makeViewList(root: _GraphValue(tree.root), inputs: inputs) { _, inputs in
+            tree.makeChildren(inputs.inputs)
+        }
+    }
+
+    nonisolated public static func _viewListCount(inputs: _ViewListCountInputs) -> Int? {
+        return Root._viewListCount(inputs: inputs, body: Content._viewListCount)
+    }
+
+    nonisolated private func makeChildren(_ inputs: _ViewInputs) -> _ViewListOutputs {
+        var inputs = inputs
+        inputs.around.isListed = true
+        // A root that takes the views one by one has them made when it shows them.
+        inputs.around.isLazy = inputs.around.gatherer == inputs.node.number
+        if !inputs.around.isLazy { inputs.around.settingChanges = nil }
+        inputs.around.sectionValues = []
+        return _ViewListOutputs(made: make(content, "content", inputs))
     }
 }
 

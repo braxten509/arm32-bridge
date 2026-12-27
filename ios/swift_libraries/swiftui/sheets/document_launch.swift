@@ -16,8 +16,12 @@ import CoreGraphics
         public var titleViewFrame: CGRect
     }
 
+    private struct DocumentLaunchTitleSetting: EnvironmentKey { static let defaultValue: Text? = nil }
+    private struct DocumentLaunchSubtitleSetting: EnvironmentKey { static let defaultValue: Text? = nil }
+
     nonisolated struct DocumentLaunchDesign {
-        let title: Text?
+        var title: Text?
+        var subtitle: Text? = nil
         let actions: AnyView
         let background: AnyView
         let behind: ((DocumentLaunchGeometryProxy) -> AnyView)?
@@ -42,7 +46,12 @@ import CoreGraphics
         typealias Body = Never
 
         nonisolated static func _makeScene(scene: _GraphValue<Self>, inputs: _SceneInputs) -> _SceneOutputs {
-            onMain { RunningApp.current?.documentLaunchDesign.write(scene.value.design, Transaction()) }
+            onMain {
+                var design = scene.value.design
+                design.title = inputs.environment[DocumentLaunchTitleSetting.self] ?? design.title
+                design.subtitle = inputs.environment[DocumentLaunchSubtitleSetting.self] ?? design.subtitle
+                RunningApp.current?.documentLaunchDesign.write(design, Transaction())
+            }
             return _SceneOutputs()
         }
     }
@@ -68,10 +77,15 @@ import CoreGraphics
         let types: [UTType]
         let open: (URL) -> Opened
 
+        @Environment(\.[setting: SettingKind<DocumentLaunchTitleSetting>()]) private var projectTitle
+        @Environment(\.[setting: SettingKind<DocumentLaunchSubtitleSetting>()]) private var subtitle
+
         @State private var isBrowsing = false
         @State private var pickerError: String?
         @State private var opened: URL?
         @State private var titleFrame = CGRect.zero
+        @State private var titleOverride: Text?
+        @State private var subtitleOverride: Text?
 
         var body: some View {
             if let opened {
@@ -94,6 +108,8 @@ import CoreGraphics
                         design.inFront?(dimensions)
                     }
                     .onPreferenceChange(DocumentLaunchTitleFrame.self) { titleFrame = $0 }
+                    .onPreferenceChange(LaunchTitleKey.self) { titleOverride = $0 }
+                    .onPreferenceChange(LaunchSubtitleKey.self) { subtitleOverride = $0 }
                 }
                 .fileImporter(isPresented: $isBrowsing, allowedContentTypes: types) { result in
                     switch result {
@@ -116,8 +132,13 @@ import CoreGraphics
         }
 
         private var title: some View {
-            return (design.title ?? Text(verbatim: applicationName))
-                .font(.largeTitle.bold())
+            return VStack(spacing: 8) {
+                (titleOverride ?? projectTitle ?? design.title ?? Text(verbatim: applicationName))
+                    .font(.largeTitle.bold())
+                if let subtitle = subtitleOverride ?? subtitle ?? design.subtitle {
+                    subtitle.font(.title3).foregroundStyle(.secondary)
+                }
+            }
                 .multilineTextAlignment(.center)
                 .background {
                     GeometryReader { geometry in
@@ -131,6 +152,47 @@ import CoreGraphics
             return Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
                 ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? ""
         }
+    }
+
+    extension Scene {
+        nonisolated public func documentLaunchTitle(_ text: Text) -> some Scene {
+            return modifier(_EnvironmentKeyWritingModifier(
+                keyPath: \.[setting: SettingKind<DocumentLaunchTitleSetting>()], value: text))
+        }
+
+        nonisolated public func documentLaunchTitle(_ text: LocalizedStringKey) -> some Scene {
+            return documentLaunchTitle(Text(text))
+        }
+
+        @_disfavoredOverload
+        nonisolated public func documentLaunchTitle(_ text: LocalizedStringResource) -> some Scene {
+            return documentLaunchTitle(Text(text))
+        }
+
+        @_disfavoredOverload
+        nonisolated public func documentLaunchTitle<S: StringProtocol>(_ text: S) -> some Scene {
+            return documentLaunchTitle(Text(text))
+        }
+
+        nonisolated public func documentLaunchSubtitle(_ text: Text) -> some Scene {
+            return modifier(_EnvironmentKeyWritingModifier(
+                keyPath: \.[setting: SettingKind<DocumentLaunchSubtitleSetting>()], value: text))
+        }
+
+        nonisolated public func documentLaunchSubtitle(_ text: LocalizedStringKey) -> some Scene {
+            return documentLaunchSubtitle(Text(text))
+        }
+
+        @_disfavoredOverload
+        nonisolated public func documentLaunchSubtitle(_ text: LocalizedStringResource) -> some Scene {
+            return documentLaunchSubtitle(Text(text))
+        }
+
+        @_disfavoredOverload
+        nonisolated public func documentLaunchSubtitle<S: StringProtocol>(_ text: S) -> some Scene {
+            return documentLaunchSubtitle(Text(text))
+        }
+
     }
 
     private struct DocumentLaunchTitleFrame: PreferenceKey {

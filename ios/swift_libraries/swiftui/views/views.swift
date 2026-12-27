@@ -196,6 +196,9 @@ public struct _ConditionalContent<TrueContent, FalseContent> {
         case falseContent(FalseContent)
     }
     public let storage: Storage
+
+    init(_ storage: Storage) { self.storage = storage }
+    init(storage: Storage) { self.init(storage) }
 }
 
 extension _ConditionalContent: View where TrueContent: View, FalseContent: View {

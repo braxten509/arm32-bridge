@@ -9,14 +9,15 @@ import CoreGraphics
 import Foundation
 
 private func pairedGesture<Value>(
-    inputs: _GestureInputs, threshold: Double, measure: @escaping (CGVector, CGVector) -> Double,
+    inputs: _GestureInputs, threshold: Double, kinds: GestureInputKinds,
+    measure: @escaping (CGVector, CGVector) -> Double,
     value: @escaping (Date, Double, Double, UnitPoint, CGPoint) -> Value
 ) -> _GestureOutputs<Value> {
     var start: (vector: CGVector, anchor: UnitPoint, point: CGPoint)?
     var previous: (amount: Double, time: TimeInterval)?
     var last: Value?
     return _GestureOutputs { sample in
-        if sample.phase == .cancelled { return .failed }
+        guard sample.phase != .cancelled, kinds.contains(sample.kind) else { return .failed }
         if sample.phase == .clock { return .waiting }
         if sample.phase == .ended {
             if let last { return .ended(last) }
@@ -50,10 +51,16 @@ nonisolated public struct MagnifyGesture: Gesture {
     public var minimumScaleDelta: CGFloat
     public typealias Body = Never
     public init(minimumScaleDelta: CGFloat = 0.01) { self.minimumScaleDelta = minimumScaleDelta }
+    private var inputKinds = GestureInputKinds.all
+
+    public init(minimumScaleDelta: CGFloat = 0.01, inputKinds: GestureInputKinds = .all) {
+        self.minimumScaleDelta = minimumScaleDelta
+        self.inputKinds = inputKinds
+    }
 
     public static func _makeGesture(gesture: _GraphValue<Self>, inputs: _GestureInputs) -> _GestureOutputs<Value> {
         return pairedGesture(
-            inputs: inputs, threshold: Double(gesture.value.minimumScaleDelta),
+            inputs: inputs, threshold: Double(gesture.value.minimumScaleDelta), kinds: gesture.value.inputKinds,
             measure: { initial, now in
                 let before = (initial.dx * initial.dx + initial.dy * initial.dy).squareRoot()
                 let after = (now.dx * now.dx + now.dy * now.dy).squareRoot()
@@ -89,10 +96,16 @@ nonisolated public struct RotateGesture: Gesture {
     public var minimumAngleDelta: Angle
     public typealias Body = Never
     public init(minimumAngleDelta: Angle = .degrees(1)) { self.minimumAngleDelta = minimumAngleDelta }
+    private var inputKinds = GestureInputKinds.all
+
+    public init(minimumAngleDelta: Angle = .degrees(1), inputKinds: GestureInputKinds = .all) {
+        self.minimumAngleDelta = minimumAngleDelta
+        self.inputKinds = inputKinds
+    }
 
     public static func _makeGesture(gesture: _GraphValue<Self>, inputs: _GestureInputs) -> _GestureOutputs<Value> {
         return pairedGesture(
-            inputs: inputs, threshold: abs(gesture.value.minimumAngleDelta.radians),
+            inputs: inputs, threshold: abs(gesture.value.minimumAngleDelta.radians), kinds: gesture.value.inputKinds,
             measure: { old, now in
                 let cross = old.dx * now.dy - old.dy * now.dx
                 let dot = old.dx * now.dx + old.dy * now.dy

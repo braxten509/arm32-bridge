@@ -62,6 +62,15 @@ public protocol _ScrollableContentProvider {
     var scrollableContent: ScrollableContent { get }
     associatedtype Root: View
     func root(scrollView: _ScrollView<Self>.Main) -> Root
+    func decelerationTarget(
+        contentOffset: CGPoint, originalContentOffset: CGPoint, velocity: _Velocity<CGSize>, size: CGSize
+    ) -> CGPoint?
+}
+
+extension _ScrollableContentProvider {
+    public func decelerationTarget(
+        contentOffset: CGPoint, originalContentOffset: CGPoint, velocity: _Velocity<CGSize>, size: CGSize
+    ) -> CGPoint? { return nil }
 }
 
 extension _ScrollableContentProvider where Root == _ScrollViewRoot<Self> {
@@ -77,19 +86,44 @@ nonisolated public struct _ScrollViewRoot<Provider: _ScrollableContentProvider>:
 
 nonisolated public struct _ScrollView<Provider: _ScrollableContentProvider>: View {
     public var contentProvider: Provider
+    public var config: _ScrollViewConfig
 
-    public init(contentProvider: Provider) { self.contentProvider = contentProvider }
+    nonisolated public init(contentProvider: Provider) {
+        self.init(contentProvider: contentProvider, config: .init())
+    }
 
-    nonisolated public var body: some View { contentProvider.root(scrollView: Main(provider: contentProvider)) }
+    nonisolated public init(contentProvider: Provider, config: _ScrollViewConfig = _ScrollViewConfig()) {
+        (self.contentProvider, self.config) = (contentProvider, config)
+    }
+
+    nonisolated public var body: some View {
+        contentProvider.root(scrollView: Main(provider: contentProvider, config: config))
+    }
 
     nonisolated public struct Main: View {
         let provider: Provider
+        let config: _ScrollViewConfig
         public typealias Body = Never
 
         public static func _makeView(view: _GraphValue<Self>, inputs: _ViewInputs) -> _ViewOutputs {
             onMain {
-                let content = view.value.provider.scrollableContent
-                return make(ScrollView { content }, "scrollable content", inputs)
+                let (provider, config) = (view.value.provider, view.value.config)
+                let axes: Axis.Set = config.alwaysBounceHorizontal
+                    ? (config.alwaysBounceVertical ? [.horizontal, .vertical] : .horizontal)
+                    : .vertical
+                let legacy = LegacyScroll(config: config, decelerationTarget: provider.decelerationTarget)
+                let content = ScrolledContent(
+                    axes: axes, content: provider.scrollableContent, legacy: legacy
+                ) { settings in
+                    settings.isEnabled = settings.isEnabled && config.isScrollEnabled
+                    settings.contentMargins = config.contentInsets
+                    settings.indicatorMargins = config.indicatorInsets
+                    settings.horizontalIndicator = config.showsHorizontalIndicator ? .visible : .hidden
+                    settings.verticalIndicator = config.showsVerticalIndicator ? .visible : .hidden
+                    if config.alwaysBounceHorizontal { settings.horizontalBounce = .always }
+                    if config.alwaysBounceVertical { settings.verticalBounce = .always }
+                }
+                return make(content, "scrollable content", inputs)
             }
         }
     }

@@ -62,9 +62,10 @@ public struct KeyPress: Sendable, CustomDebugStringConvertible {
     public var debugDescription: String { return "KeyPress(\(key.character), \(phase.rawValue))" }
 }
 
-public struct KeyboardShortcut: Sendable {
-    public struct Localization: Sendable {
+public struct KeyboardShortcut: Hashable, Sendable {
+    public struct Localization: Hashable, Sendable {
         fileprivate let mode: Int
+        var mirrors: Bool { return mode == 0 }
         public static let automatic = Self(mode: 0)
         public static let withoutMirroring = Self(mode: 1)
         public static let custom = Self(mode: 2)
@@ -85,6 +86,19 @@ public struct KeyboardShortcut: Sendable {
         self.modifiers = modifiers
         self.localization = localization
     }
+
+    public static func == (lhs: KeyboardShortcut, rhs: KeyboardShortcut) -> Bool {
+        return lhs.key == rhs.key && lhs.modifiers.rawValue == rhs.modifiers.rawValue
+            && lhs.localization == rhs.localization
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(key)
+        hasher.combine(modifiers.rawValue)
+        hasher.combine(localization)
+    }
+
+    public var hashValue: Int { return hashed(self) }
 }
 
 final class KeyInputPartsView: PartsView {

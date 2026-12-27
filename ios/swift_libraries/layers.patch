@@ -510,3 +510,404 @@ index f5e54c7..9921b80 100644
  }
  #elseif os(Linux)
  public var environ: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?> {
+diff --git a/stdlib/public/Darwin/Foundation/Calendar.swift b/stdlib/public/Darwin/Foundation/Calendar.swift
+index 8ea8159..65bcb10 100644
+--- a/stdlib/public/Darwin/Foundation/Calendar.swift
++++ b/stdlib/public/Darwin/Foundation/Calendar.swift
+@@ -23,7 +23,7 @@ public struct Calendar : Hashable, Equatable, ReferenceConvertible, _MutableBoxi
+     internal var _handle: _MutableHandle<NSCalendar>
+ 
+     /// Calendar supports many different kinds of calendars. Each is identified by an identifier here.
+-    public enum Identifier {
++    public enum Identifier : Codable {
+         /// The common calendar in Europe, the Western Hemisphere, and elsewhere.
+         case gregorian
+         
+@@ -48,6 +48,17 @@ public struct Calendar : Hashable, Equatable, ReferenceConvertible, _MutableBoxi
+         /// The Islamic Umm al-Qura calendar used in Saudi Arabia. This is based on astronomical calculation, instead of tabular behavior.
+         @available(macOS 10.10, iOS 8.0, *)
+         case islamicUmmAlQura
++        case bangla
++        case gujarati
++        case kannada
++        case malayalam
++        case marathi
++        case odia
++        case tamil
++        case telugu
++        case vikram
++        case dangi
++        case vietnamese
+         
+     }
+     
+@@ -73,6 +84,9 @@ public struct Calendar : Hashable, Equatable, ReferenceConvertible, _MutableBoxi
+         case nanosecond
+         case calendar
+         case timeZone
++        case isLeapMonth
++        case isRepeatedDay
++        case dayOfYear
+     }
+     
+     /// Returns the user's current calendar.
+@@ -961,7 +975,10 @@ public struct Calendar : Hashable, Equatable, ReferenceConvertible, _MutableBoxi
+              .yearForWeekOfYear : .yearForWeekOfYear,
+              .nanosecond : .nanosecond,
+              .calendar : .calendar,
+-             .timeZone : .timeZone]
++             .timeZone : .timeZone,
++             .isLeapMonth : NSCalendar.Unit(rawValue: 1 << 30),
++             .isRepeatedDay : NSCalendar.Unit(rawValue: 1 << 31),
++             .dayOfYear : NSCalendar.Unit(rawValue: 1 << 16)]
+         
+         var result = NSCalendar.Unit()
+         for u in units {
+@@ -971,83 +988,11 @@ public struct Calendar : Hashable, Equatable, ReferenceConvertible, _MutableBoxi
+     }
+     
+     internal static func _toNSCalendarIdentifier(_ identifier : Identifier) -> NSCalendar.Identifier {
+-        if #available(macOS 10.10, iOS 8.0, *) {
+-            let identifierMap : [Identifier : NSCalendar.Identifier] =
+-                [.gregorian : .gregorian,
+-                 .buddhist : .buddhist,
+-                 .chinese : .chinese,
+-                 .coptic : .coptic,
+-                 .ethiopicAmeteMihret : .ethiopicAmeteMihret,
+-                 .ethiopicAmeteAlem : .ethiopicAmeteAlem,
+-                 .hebrew : .hebrew,
+-                 .iso8601 : .ISO8601,
+-                 .indian : .indian,
+-                 .islamic : .islamic,
+-                 .islamicCivil : .islamicCivil,
+-                 .japanese : .japanese,
+-                 .persian : .persian,
+-                 .republicOfChina : .republicOfChina,
+-                 .islamicTabular : .islamicTabular,
+-                 .islamicUmmAlQura : .islamicUmmAlQura]
+-            return identifierMap[identifier]!
+-        } else {
+-            let identifierMap : [Identifier : NSCalendar.Identifier] =
+-                [.gregorian : .gregorian,
+-                 .buddhist : .buddhist,
+-                 .chinese : .chinese,
+-                 .coptic : .coptic,
+-                 .ethiopicAmeteMihret : .ethiopicAmeteMihret,
+-                 .ethiopicAmeteAlem : .ethiopicAmeteAlem,
+-                 .hebrew : .hebrew,
+-                 .iso8601 : .ISO8601,
+-                 .indian : .indian,
+-                 .islamic : .islamic,
+-                 .islamicCivil : .islamicCivil,
+-                 .japanese : .japanese,
+-                 .persian : .persian,
+-                 .republicOfChina : .republicOfChina]
+-            return identifierMap[identifier]!
+-        }
++        return NSCalendar.Identifier(rawValue: identifier.cfCalendarIdentifier)
+     }
+     
+     internal static func _fromNSCalendarIdentifier(_ identifier : NSCalendar.Identifier) -> Identifier {
+-        if #available(macOS 10.10, iOS 8.0, *) {
+-            let identifierMap : [NSCalendar.Identifier : Identifier] =
+-                [.gregorian : .gregorian,
+-                 .buddhist : .buddhist,
+-                 .chinese : .chinese,
+-                 .coptic : .coptic,
+-                 .ethiopicAmeteMihret : .ethiopicAmeteMihret,
+-                 .ethiopicAmeteAlem : .ethiopicAmeteAlem,
+-                 .hebrew : .hebrew,
+-                 .ISO8601 : .iso8601,
+-                 .indian : .indian,
+-                 .islamic : .islamic,
+-                 .islamicCivil : .islamicCivil,
+-                 .japanese : .japanese,
+-                 .persian : .persian,
+-                 .republicOfChina : .republicOfChina,
+-                 .islamicTabular : .islamicTabular,
+-                 .islamicUmmAlQura : .islamicUmmAlQura]
+-            return identifierMap[identifier]!
+-        } else {
+-            let identifierMap : [NSCalendar.Identifier : Identifier] =
+-                [.gregorian : .gregorian,
+-                 .buddhist : .buddhist,
+-                 .chinese : .chinese,
+-                 .coptic : .coptic,
+-                 .ethiopicAmeteMihret : .ethiopicAmeteMihret,
+-                 .ethiopicAmeteAlem : .ethiopicAmeteAlem,
+-                 .hebrew : .hebrew,
+-                 .ISO8601 : .iso8601,
+-                 .indian : .indian,
+-                 .islamic : .islamic,
+-                 .islamicCivil : .islamicCivil,
+-                 .japanese : .japanese,
+-                 .persian : .persian,
+-                 .republicOfChina : .republicOfChina]
+-            return identifierMap[identifier]!
+-        }
++        return Identifier(identifierString: identifier.rawValue) ?? .gregorian
+     }
+ 
+     public static func ==(lhs: Calendar, rhs: Calendar) -> Bool {
+diff --git a/stdlib/public/Darwin/Foundation/DateComponents.swift b/stdlib/public/Darwin/Foundation/DateComponents.swift
+index e7b8015..124cc90 100644
+--- a/stdlib/public/Darwin/Foundation/DateComponents.swift
++++ b/stdlib/public/Darwin/Foundation/DateComponents.swift
+@@ -25,7 +25,7 @@ public struct DateComponents : ReferenceConvertible, Hashable, Equatable, _Mutab
+     internal var _handle: _MutableHandle<NSDateComponents>
+ 
+     /// Initialize a `DateComponents`, optionally specifying values for its fields.
+-    public init(calendar: Calendar? = nil,
++    @_disfavoredOverload public init(calendar: Calendar? = nil,
+          timeZone: TimeZone? = nil,
+          era: Int? = nil,
+          year: Int? = nil,
+@@ -61,6 +61,45 @@ public struct DateComponents : ReferenceConvertible, Hashable, Equatable, _Mutab
+     }
+ 
+     
++    /// Initialize a `DateComponents`, optionally specifying values for its fields.
++    public init(calendar: Calendar? = nil,
++         timeZone: TimeZone? = nil,
++         era: Int? = nil,
++         year: Int? = nil,
++         month: Int? = nil,
++         day: Int? = nil,
++         hour: Int? = nil,
++         minute: Int? = nil,
++         second: Int? = nil,
++         nanosecond: Int? = nil,
++         weekday: Int? = nil,
++         weekdayOrdinal: Int? = nil,
++         quarter: Int? = nil,
++         weekOfMonth: Int? = nil,
++         weekOfYear: Int? = nil,
++         yearForWeekOfYear: Int? = nil,
++         dayOfYear: Int? = nil) {
++        _handle = _MutableHandle(adoptingReference: NSDateComponents())
++        if let _calendar = calendar { self.calendar = _calendar }
++        if let _timeZone = timeZone { self.timeZone = _timeZone }
++        if let _era = era { self.era = _era }
++        if let _year = year { self.year = _year }
++        if let _month = month { self.month = _month }
++        if let _day = day { self.day = _day }
++        if let _hour = hour { self.hour = _hour }
++        if let _minute = minute { self.minute = _minute }
++        if let _second = second { self.second = _second }
++        if let _nanosecond = nanosecond { self.nanosecond = _nanosecond }
++        if let _weekday = weekday { self.weekday = _weekday }
++        if let _weekdayOrdinal = weekdayOrdinal { self.weekdayOrdinal = _weekdayOrdinal }
++        if let _quarter = quarter { self.quarter = _quarter }
++        if let _weekOfMonth = weekOfMonth { self.weekOfMonth = _weekOfMonth }
++        if let _weekOfYear = weekOfYear { self.weekOfYear = _weekOfYear }
++        if let _yearForWeekOfYear = yearForWeekOfYear { self.yearForWeekOfYear = _yearForWeekOfYear }
++        if let _dayOfYear = dayOfYear { self.dayOfYear = _dayOfYear }
++    }
++
++    
+     // MARK: - Properties
+     
+     /// Translate from the NSDateComponentUndefined value into a proper Swift optional
+@@ -202,6 +241,18 @@ public struct DateComponents : ReferenceConvertible, Hashable, Equatable, _Mutab
+         }
+     }
+     
++    /// The day of the year, counted from 1.
++    public var dayOfYear: Int? {
++        get { return _handle.map { _getter($0.dayOfYear) } }
++        set { _applyMutation { $0.dayOfYear = DateComponents._setter(newValue) } }
++    }
++
++    /// Whether these components stand for a day that comes twice.
++    public var isRepeatedDay: Bool? {
++        get { return _handle.map { $0.isRepeatedDay } }
++        set { _applyMutation { $0.isRepeatedDay = newValue ?? false } }
++    }
++
+     /// Returns a `Date` calculated from the current components using the `calendar` property.
+     public var date: Date? {
+         if let d = _handle.map({$0.date}) {
+@@ -310,6 +361,7 @@ extension DateComponents : CustomStringConvertible, CustomDebugStringConvertible
+         if let r = weekOfMonth { c.append((label: "weekOfMonth", value: r)) }
+         if let r = weekOfYear { c.append((label: "weekOfYear", value: r)) }
+         if let r = yearForWeekOfYear { c.append((label: "yearForWeekOfYear", value: r)) }
++        if let r = dayOfYear { c.append((label: "dayOfYear", value: r)) }
+         if let r = isLeapMonth { c.append((label: "isLeapMonth", value: r)) }
+         return Mirror(self, children: c, displayStyle: Mirror.DisplayStyle.struct)
+     }
+@@ -371,6 +423,9 @@ extension DateComponents : Codable {
+         case weekOfMonth
+         case weekOfYear
+         case yearForWeekOfYear
++        case dayOfYear
++        case isLeapMonth
++        case isRepeatedDay
+     }
+ 
+     public init(from decoder: Decoder) throws {
+@@ -392,6 +447,7 @@ extension DateComponents : Codable {
+         let weekOfMonth       = try container.decodeIfPresent(Int.self, forKey: .weekOfMonth)
+         let weekOfYear        = try container.decodeIfPresent(Int.self, forKey: .weekOfYear)
+         let yearForWeekOfYear = try container.decodeIfPresent(Int.self, forKey: .yearForWeekOfYear)
++        let dayOfYear         = try container.decodeIfPresent(Int.self, forKey: .dayOfYear)
+ 
+         self.init(calendar: calendar,
+                   timeZone: timeZone,
+@@ -408,7 +464,10 @@ extension DateComponents : Codable {
+                   quarter: quarter,
+                   weekOfMonth: weekOfMonth,
+                   weekOfYear: weekOfYear,
+-                  yearForWeekOfYear: yearForWeekOfYear)
++                  yearForWeekOfYear: yearForWeekOfYear,
++                  dayOfYear: dayOfYear)
++        if let leap = try container.decodeIfPresent(Bool.self, forKey: .isLeapMonth), leap { self.isLeapMonth = leap }
++        if let twice = try container.decodeIfPresent(Bool.self, forKey: .isRepeatedDay), twice { self.isRepeatedDay = twice }
+     }
+ 
+     public func encode(to encoder: Encoder) throws {
+@@ -429,5 +488,8 @@ extension DateComponents : Codable {
+         try container.encodeIfPresent(self.weekOfMonth, forKey: .weekOfMonth)
+         try container.encodeIfPresent(self.weekOfYear, forKey: .weekOfYear)
+         try container.encodeIfPresent(self.yearForWeekOfYear, forKey: .yearForWeekOfYear)
++        try container.encodeIfPresent(self.dayOfYear, forKey: .dayOfYear)
++        if self.isLeapMonth == true { try container.encode(true, forKey: .isLeapMonth) }
++        if self.isRepeatedDay == true { try container.encode(true, forKey: .isRepeatedDay) }
+     }
+ }
+diff --git a/stdlib/public/Darwin/Foundation/Decimal.swift b/stdlib/public/Darwin/Foundation/Decimal.swift
+index dd7c009..811ae2b 100644
+--- a/stdlib/public/Darwin/Foundation/Decimal.swift
++++ b/stdlib/public/Darwin/Foundation/Decimal.swift
+@@ -26,7 +26,7 @@ public func pow(_ x: Decimal, _ y: Int) -> Decimal {
+ }
+ 
+ extension Decimal : Hashable, Comparable {
+-    private subscript(index: UInt32) -> UInt16 {
++    subscript(index: UInt32) -> UInt16 {
+         get {
+             switch index {
+             case 0: return _mantissa.0
+diff --git a/stdlib/public/Darwin/Foundation/Locale.swift b/stdlib/public/Darwin/Foundation/Locale.swift
+index 0fa46ef..f70b757 100644
+--- a/stdlib/public/Darwin/Foundation/Locale.swift
++++ b/stdlib/public/Darwin/Foundation/Locale.swift
+@@ -442,11 +442,11 @@ extension Locale : CustomDebugStringConvertible, CustomStringConvertible, Custom
+     }
+     
+     public var description: String {
+-        return "\(identifier) (\(_kindDescription))"
++        return "\(identifier) (\(_kindDescription == "fixed" ? "fixed \(identifier)" : _kindDescription))"
+     }
+     
+     public var debugDescription : String {
+-        return "\(identifier) (\(_kindDescription))"
++        return "\(identifier) (\(_kindDescription == "fixed" ? "fixed \(identifier)" : _kindDescription))"
+     }
+ }
+ 
+@@ -486,16 +486,29 @@ extension NSLocale : _HasCustomAnyHashableRepresentation {
+ extension Locale : Codable {
+     private enum CodingKeys : Int, CodingKey {
+         case identifier
++        case current
++    }
++
++    /// Which kind of locale was stored.
++    private enum Current : Int, Codable {
++        case fixed
++        case current
++        case autoupdatingCurrent
+     }
+ 
+     public init(from decoder: Decoder) throws {
+         let container = try decoder.container(keyedBy: CodingKeys.self)
+-        let identifier = try container.decode(String.self, forKey: .identifier)
+-        self.init(identifier: identifier)
++        switch try container.decodeIfPresent(Current.self, forKey: .current) {
++        case .autoupdatingCurrent: self = .autoupdatingCurrent
++        case .current: self = .current
++        case .fixed, nil: self.init(identifier: try container.decode(String.self, forKey: .identifier))
++        }
+     }
+ 
+     public func encode(to encoder: Encoder) throws {
+         var container = encoder.container(keyedBy: CodingKeys.self)
+-        try container.encode(self.identifier, forKey: .identifier)
++        try container.encode(identifier, forKey: .identifier)
++        let kind: Current = self == .autoupdatingCurrent ? .autoupdatingCurrent : self == .current ? .current : .fixed
++        try container.encode(kind, forKey: .current)
+     }
+ }
+diff --git a/stdlib/public/Darwin/Foundation/NSCoder.swift b/stdlib/public/Darwin/Foundation/NSCoder.swift
+index df8aef0..b5f4047 100644
+--- a/stdlib/public/Darwin/Foundation/NSCoder.swift
++++ b/stdlib/public/Darwin/Foundation/NSCoder.swift
+@@ -137,8 +137,7 @@ extension NSKeyedArchiver {
+   @nonobjc
+   @available(macOS 10.11, iOS 9.0, *)
+   public func encodeEncodable<T : Encodable>(_ value: T, forKey key: String) throws {
+-    let plistEncoder = PropertyListEncoder()
+-    let plist = try plistEncoder.encodeToTopLevelContainer(value)
++    let plist = try __PlistDictionaryEncoder.encodeToTopLevelContainer(value)
+     self.encode(plist, forKey: key)
+   }
+ }
+diff --git a/stdlib/public/Darwin/Foundation/URL.swift b/stdlib/public/Darwin/Foundation/URL.swift
+index aa3c59d..5ad6917 100644
+--- a/stdlib/public/Darwin/Foundation/URL.swift
++++ b/stdlib/public/Darwin/Foundation/URL.swift
+@@ -67,7 +67,7 @@ public struct URLResourceValues {
+         _keys.insert(key)
+         _values[key] = newValue as NSURL?
+     }
+-    private mutating func _set(_ key : URLResourceKey, newValue : Bool?) {
++    mutating func _set(_ key : URLResourceKey, newValue : Bool?) {
+         _keys.insert(key)
+         if let value = newValue {
+             _values[key] = NSNumber(value: value)
+diff --git a/stdlib/public/Darwin/Foundation/Foundation.swift b/stdlib/public/Darwin/Foundation/Foundation.swift
+--- a/stdlib/public/Darwin/Foundation/Foundation.swift
++++ b/stdlib/public/Darwin/Foundation/Foundation.swift
+@@ -12,7 +12,6 @@
+ 
+ @_exported import Foundation // Clang module
+ import CoreFoundation
+-import CoreGraphics
+ 
+ //===----------------------------------------------------------------------===//
+ // NSObject
+diff --git a/stdlib/public/Darwin/Foundation/NSGeometry.swift b/stdlib/public/Darwin/Foundation/NSGeometry.swift
+--- a/stdlib/public/Darwin/Foundation/NSGeometry.swift
++++ b/stdlib/public/Darwin/Foundation/NSGeometry.swift
+@@ -11,7 +11,6 @@
+ //===----------------------------------------------------------------------===//
+ 
+ @_exported import Foundation // Clang module
+-import CoreGraphics
+ 
+ 
+ #if os(macOS)
+diff --git a/stdlib/public/Darwin/Foundation/NSNumber.swift b/stdlib/public/Darwin/Foundation/NSNumber.swift
+--- a/stdlib/public/Darwin/Foundation/NSNumber.swift
++++ b/stdlib/public/Darwin/Foundation/NSNumber.swift
+@@ -11,7 +11,7 @@
+ //===----------------------------------------------------------------------===//
+ 
+ @_exported import Foundation // Clang module
+-import CoreGraphics
++import CoreFoundation
+ 
+ extension Int8 : _ObjectiveCBridgeable {
+     @available(swift, deprecated: 4, renamed: "init(truncating:)")
+diff --git a/stdlib/public/Darwin/Foundation/NSValue.swift.gyb b/stdlib/public/Darwin/Foundation/NSValue.swift.gyb
+--- a/stdlib/public/Darwin/Foundation/NSValue.swift.gyb
++++ b/stdlib/public/Darwin/Foundation/NSValue.swift.gyb
+@@ -14,7 +14,7 @@
+ from gyb_foundation_support import ObjectiveCBridgeableImplementationForNSValue
+ }%
+ 
+-import CoreGraphics
++import CoreFoundation
+ 
+ ${ ObjectiveCBridgeableImplementationForNSValue("NSRange") }
+ ${ ObjectiveCBridgeableImplementationForNSValue("CGRect") }

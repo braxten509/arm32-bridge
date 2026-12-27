@@ -229,13 +229,17 @@ extension View {
         return navigationBarBackground(visibility, bars)
     }
 
-    nonisolated private func navigationBarBackground(_ visibility: Visibility, _ bars: [ToolbarPlacement]) -> some View {
+    nonisolated private func navigationBarBackground(
+        _ visibility: Visibility, _ bars: [ToolbarPlacement]
+    ) -> some View {
         return modifier(NavigationChromeModifier { chrome, _ in
             chrome.change(bars) { $0.backgroundVisibility = visibility }
         })
     }
 
-    nonisolated public func toolbarColorScheme(_ colorScheme: ColorScheme?, for bars: ToolbarPlacement...) -> some View {
+    nonisolated public func toolbarColorScheme(
+        _ colorScheme: ColorScheme?, for bars: ToolbarPlacement...
+    ) -> some View {
         return modifier(NavigationChromeModifier { chrome, _ in chrome.change(bars) { $0.scheme = colorScheme } })
     }
 

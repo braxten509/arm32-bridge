@@ -138,23 +138,41 @@ extension Section: View where Parent: View, Content: View, Footer: View {
         view: _GraphValue<Section<Parent, Content, Footer>>, inputs: _ViewInputs
     ) -> _ViewOutputs {
         let section = view.value
-        let mark = inputs.node.kept["mark"] as? SectionMark ?? SectionMark(inputs.node.number)
-        inputs.node.kept["mark"] = mark
-        (mark.values, mark.isExpanded) = (inputs.around.sectionValues, section.isExpanded)
-        var inside = inputs
-        inside.around.sectionValues = []
-        func part<Part: View>(_ view: Part, _ role: SectionRole) -> _ViewOutputs {
-            let made = listed(view, role, inside)
-            let place = SectionPlace(mark: mark, role: role)
-            return _ViewOutputs(entries: { made.entries().placed(in: place) }, preferences: made.preferences)
+        // The actions of a section stand as its last rows, and are not those of a section inside it.
+        let actions = inputs.environment[SectionActionsKey.self]
+        var inputs = inputs
+        if actions != nil { inputs.environment[SectionActionsKey.self] = nil }
+        return makeViewListSection(section.header, section.footer, inputs, isExpanded: section.isExpanded) {
+            let content = listed(section.content, SectionRole.content, $0)
+            guard let actions else { return content }
+            return .joined([content, listed(actions, "actions", $0)])
         }
-        let header = part(section.header, .header).changing { $0.saying(IsSectionHeaderTraitKey.self) }
-        let footer = part(section.footer, .footer).changing { $0.saying(IsSectionFooterTraitKey.self) }
-        let content = part(section.content, .content).changing { $0.saying(IsSectionedTraitKey.self) }
-        return .joined([header, content, footer])
     }
 
     nonisolated public static func _viewListCount(inputs: _ViewListCountInputs) -> Int? { return nil }
+}
+
+func makeViewListSection<Header: View, Footer: View>(
+    _ header: Header, _ footer: Footer, _ inputs: _ViewInputs, isExpanded: Binding<Bool>? = nil,
+    content: (_ViewInputs) -> _ViewOutputs
+) -> _ViewOutputs {
+    let mark = inputs.node.kept["mark"] as? SectionMark ?? SectionMark(inputs.node.number)
+    inputs.node.kept["mark"] = mark
+    (mark.values, mark.isExpanded) = (inputs.around.sectionValues, isExpanded)
+    var inside = inputs
+    inside.around.sectionValues = []
+    func part(_ made: _ViewOutputs, _ role: SectionRole) -> _ViewOutputs {
+        let place = SectionPlace(mark: mark, role: role)
+        return _ViewOutputs(entries: { made.entries().placed(in: place) }, preferences: made.preferences)
+    }
+    let first = part(listed(header, SectionRole.header, inside), .header).changing {
+        $0.saying(IsSectionHeaderTraitKey.self)
+    }
+    let middle = part(content(inside), .content).changing { $0.saying(IsSectionedTraitKey.self) }
+    let last = part(listed(footer, SectionRole.footer, inside), .footer).changing {
+        $0.saying(IsSectionFooterTraitKey.self)
+    }
+    return .joined([first, middle, last])
 }
 
 extension Section: ListShaped { static var isList: Bool { return true } }
@@ -223,4 +241,12 @@ extension Section where Parent == Text, Content: View, Footer == EmptyView {
     public init<Title: StringProtocol>(
         _ title: Title, isExpanded: Binding<Bool>, @ViewBuilder content: () -> Content
     ) { self = .create(isExpanded: isExpanded, content: content(), header: Text(title), footer: EmptyView()) }
+}
+
+private struct SectionActionsKey: EnvironmentKey { static let defaultValue: AnyView? = nil }
+
+extension View {
+    nonisolated public func sectionActions<Actions: View>(@ViewBuilder content: () -> Actions) -> some View {
+        return environment(\.[setting: SettingKind<SectionActionsKey>()], AnyView(content()))
+    }
 }

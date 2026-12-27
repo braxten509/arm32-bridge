@@ -18,7 +18,7 @@ extension _AnimatableView {
 }
 
 /// What `made` gives, for a modifier in a list of views.
-private func listOutputs(
+func listOutputs(
     _ inputs: _ViewListInputs, _ body: @escaping (_Graph, _ViewListInputs) -> _ViewListOutputs,
     _ made: (_ViewInputs, @escaping (_Graph, _ViewInputs) -> _ViewOutputs) -> _ViewOutputs
 ) -> _ViewListOutputs {
@@ -57,7 +57,7 @@ extension ViewModifier where Self: _GraphInputsModifier, Body == Never {
     nonisolated public static func _makeView(
         modifier: _GraphValue<Self>, inputs: _ViewInputs, body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
     ) -> _ViewOutputs {
-        var handed = _GraphInputs(environment: inputs.environment)
+        var handed = _GraphInputs(environment: inputs.environment, node: inputs.node)
         _makeInputs(modifier: modifier, inputs: &handed)
         var inside = inputs
         inside.environment = handed.environment
@@ -80,7 +80,7 @@ extension _SceneModifier where Self: _GraphInputsModifier, Body == Never {
     nonisolated public static func _makeScene(
         modifier: _GraphValue<Self>, inputs: _SceneInputs, body: @escaping (_Graph, _SceneInputs) -> _SceneOutputs
     ) -> _SceneOutputs {
-        var handed = _GraphInputs(environment: inputs.environment)
+        var handed = _GraphInputs(environment: inputs.environment, node: inputs.node)
         _makeInputs(modifier: modifier, inputs: &handed)
         var inside = inputs
         inside.environment = handed.environment

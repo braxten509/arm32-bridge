@@ -163,15 +163,19 @@ import UIKit
         }
 
         func activityViewController(
-            _ activityViewController: UIActivityViewController, itemForActivityType activityType: UIActivity.ActivityType?
+            _ activityViewController: UIActivityViewController,
+            itemForActivityType activityType: UIActivity.ActivityType?
         ) -> Any? { return item }
 
         func activityViewController(
-            _ activityViewController: UIActivityViewController, subjectForActivityType activityType: UIActivity.ActivityType?
+            _ activityViewController: UIActivityViewController,
+            subjectForActivityType activityType: UIActivity.ActivityType?
         ) -> String { return subject }
 
         #if canImport(LinkPresentation)
-            func activityViewControllerLinkMetadata(_ activityViewController: UIActivityViewController) -> LPLinkMetadata? {
+            func activityViewControllerLinkMetadata(
+                _ activityViewController: UIActivityViewController
+            ) -> LPLinkMetadata? {
                 return metadata
             }
         #endif

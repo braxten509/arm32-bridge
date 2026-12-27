@@ -38,8 +38,12 @@ public struct VariableColorSymbolEffect: SymbolEffect {
     public var nonReversing: VariableColorSymbolEffect { VariableColorSymbolEffect(look.setting(\.isReversing, false)) }
     public var cumulative: VariableColorSymbolEffect { VariableColorSymbolEffect(look.setting(\.isCumulative, true)) }
     public var iterative: VariableColorSymbolEffect { VariableColorSymbolEffect(look.setting(\.isCumulative, false)) }
-    public var hideInactiveLayers: VariableColorSymbolEffect { VariableColorSymbolEffect(look.setting(\.hidesInactiveLayers, true)) }
-    public var dimInactiveLayers: VariableColorSymbolEffect { VariableColorSymbolEffect(look.setting(\.hidesInactiveLayers, false)) }
+    public var hideInactiveLayers: VariableColorSymbolEffect {
+        VariableColorSymbolEffect(look.setting(\.hidesInactiveLayers, true))
+    }
+    public var dimInactiveLayers: VariableColorSymbolEffect {
+        VariableColorSymbolEffect(look.setting(\.hidesInactiveLayers, false))
+    }
     public var configuration: SymbolEffectConfiguration { SymbolEffectConfiguration(look) }
 }
 

@@ -98,6 +98,14 @@ extension CGSize {
 // MARK: Pages
 
 public struct PagingScrollTargetBehavior: ScrollTargetBehavior {
+
+    public static func _makeInputs(_ behavior: _GraphValue<Self>, inputs: inout _ViewInputs) {
+        inputs.environment.scroll.target = behavior.value
+    }
+    /// It needs no settings of its own.
+    public func _updateEnvironment(
+        _ environment: inout EnvironmentValues, context: _ScrollTargetBehaviorEnvironmentContext
+    ) {}
     private let pageCount: Int?
     public init() { pageCount = nil }
     @usableFromInline
@@ -133,6 +141,14 @@ extension ScrollTargetBehavior where Self == PagingScrollTargetBehavior {
 // MARK: Views
 
 public struct ViewAlignedScrollTargetBehavior: ScrollTargetBehavior {
+
+    public static func _makeInputs(_ behavior: _GraphValue<Self>, inputs: inout _ViewInputs) {
+        inputs.environment.scroll.target = behavior.value
+    }
+    /// It needs no settings of its own.
+    public func _updateEnvironment(
+        _ environment: inout EnvironmentValues, context: _ScrollTargetBehaviorEnvironmentContext
+    ) {}
     /// How many views one swipe may pass.
     public struct LimitBehavior {
         fileprivate enum Kind {

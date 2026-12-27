@@ -101,7 +101,9 @@ extension Group: TabContent where Content: TabContent {
     public var body: Self { return self }
     public var _identifiedView: Content._IdentifiedView { return content._identifiedView }
 
-    nonisolated public init(@TabContentBuilder<TabValue> content: () -> Content) { self.init(_content: content()) }
+    public init<Value: Hashable>(@TabContentBuilder<Value> content: () -> Content) where Value == Content.TabValue {
+        self.init(_content: content())
+    }
 }
 
 extension ForEach: TabContent where Content: TabContent {
@@ -113,15 +115,18 @@ extension ForEach: TabContent where Content: TabContent {
             identifier: identifier, isNamed: isNamed)
     }
 
-    nonisolated public init(
-        _ data: Data, id: KeyPath<Data.Element, ID>, @TabContentBuilder<TabValue> content: @escaping (Data.Element) -> Content
-    ) {
+    nonisolated public init<Value: Hashable>(
+        _ data: Data, id: KeyPath<Data.Element, ID>,
+        @TabContentBuilder<Value> content: @escaping (Data.Element) -> Content
+    ) where Value == Content.TabValue {
         self = .create(data, id: id, content: content)
     }
 }
 
 extension ForEach where Content: TabContent, Data.Element: Identifiable, ID == Data.Element.ID {
-    nonisolated public init(_ data: Data, @TabContentBuilder<TabValue> content: @escaping (Data.Element) -> Content) {
+    public init<Value: Hashable>(
+        _ data: Data, @TabContentBuilder<Value> content: @escaping (Data.Element) -> Content
+    ) where Value == Content.TabValue {
         self = .create(data, content: content)
     }
 }
@@ -187,7 +192,8 @@ public struct TabSection<Header, Content, Footer, SelectionValue> {
     }
 }
 
-extension TabSection: TabContent where Header: View, Content: TabContent, Footer: View, SelectionValue == Content.TabValue {
+extension TabSection: TabContent where Header: View, Content: TabContent, Footer: View,
+SelectionValue == Content.TabValue {
     public typealias TabValue = Content.TabValue
     public var body: Self { return self }
     public var _identifiedView: some View {

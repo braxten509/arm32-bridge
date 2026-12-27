@@ -289,23 +289,3 @@ private nonisolated struct SearchCompletionLabel<Label: View>: View {
         } label: { label }
     }
 }
-
-public struct SearchUnavailableContent {
-    public nonisolated struct Label: View {
-        public init() {}
-        public var body: some View { return SwiftUI.Label("No Results", systemImage: "magnifyingglass") }
-    }
-
-    public nonisolated struct Description: View {
-        let text: String?
-        public init(text: String? = nil) { self.text = text }
-        public var body: some View {
-            return Text(text.map { "No results for “\($0)”." } ?? "Try a new search.")
-        }
-    }
-
-    public nonisolated struct Actions: View {
-        public init() {}
-        public var body: some View { return EmptyView() }
-    }
-}

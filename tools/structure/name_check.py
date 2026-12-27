@@ -161,6 +161,10 @@ def _joined_lines(lines: list[str]) -> list[tuple[int, str, int]]:
     return joined
 
 
+SWIFT_PREFIX = r"(?:@[A-Za-z_]\w*(?:\([^)]*\))?\s+|nonisolated(?:\([^)]*\))?\s+|prefix\s+|indirect\s+)*"
+SWIFT_ATTRIBUTES_ONLY = re.compile(r"^\s*(?:@[A-Za-z_]\w*(?:\([^)]*\))?\s*)+$")
+
+
 def declared_names(path: Path, language: Language) -> list[tuple[int, str]]:
     """Every name the file makes, as (line number, name) pairs."""
     if language.family == "none":
@@ -170,6 +174,9 @@ def declared_names(path: Path, language: Language) -> list[tuple[int, str]]:
     name_first = language.family in NAME_FIRST
     found = []
     extern_depth: int | None = None
+    public_protocol_depth: int | None = None
+    pending_protocol_depth: int | None = None
+    pending_usable_from_inline = False
     # Programs look these up by the names Apple gave them.
     fixed_by_apple = language.family == "swift" and "swift_libraries" in path.parts
     for number, line, depth in _joined_lines(lines):
@@ -183,8 +190,41 @@ def declared_names(path: Path, language: Language) -> list[tuple[int, str]]:
                 if line.count("{") > line.count("}"):
                     extern_depth = depth
                 continue
-        if fixed_by_apple and re.match(r"\s*(?:@\S+\s+|nonisolated\s+|prefix\s+)*(?:public|package)\b", line):
-            continue
+        if fixed_by_apple:
+            if public_protocol_depth is not None:
+                if depth <= public_protocol_depth:
+                    public_protocol_depth = None
+                else:
+                    continue
+            if pending_protocol_depth is not None:
+                if line.count("{") > line.count("}"):
+                    public_protocol_depth = pending_protocol_depth
+                    pending_protocol_depth = None
+                elif "{" in line:
+                    pending_protocol_depth = None
+                continue
+            if pending_usable_from_inline:
+                if not line.strip() or SWIFT_ATTRIBUTES_ONLY.match(line):
+                    continue
+                pending_usable_from_inline = False
+                if re.match(r"\s*" + SWIFT_PREFIX + r"public\s+protocol\b", line):
+                    if line.count("{") > line.count("}"):
+                        public_protocol_depth = depth
+                    elif "{" not in line:
+                        pending_protocol_depth = depth
+                continue
+            if re.match(r"\s*" + SWIFT_PREFIX + r"public\s+protocol\b", line):
+                if line.count("{") > line.count("}"):
+                    public_protocol_depth = depth
+                elif "{" not in line:
+                    pending_protocol_depth = depth
+                continue
+            if re.match(r"\s*" + SWIFT_PREFIX + r"(?:public|package)\b", line):
+                continue
+            if re.search(r"@usableFromInline\b", line):
+                if SWIFT_ATTRIBUTES_ONLY.match(line):
+                    pending_usable_from_inline = True
+                continue
         for pattern in patterns:
             if depth > 0 and pattern.pattern.startswith("^"):
                 continue

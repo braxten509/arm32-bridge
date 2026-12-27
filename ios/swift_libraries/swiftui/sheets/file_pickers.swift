@@ -71,7 +71,9 @@ import UIKit
                 return PresentationRequest(
                     identity: identity, clear: { value.isPresented.wrappedValue = false },
                     build: { delivery, _ in
-                        let callbacks = PickerCallbacks(delivery: delivery, complete: value.complete, cancel: value.cancel)
+                        let callbacks = PickerCallbacks(
+                            delivery: delivery, complete: value.complete, cancel: value.cancel
+                        )
                         delivery.keptDelegate = callbacks
                         let controller = value.makePicker(callbacks)
                         if let picker = controller as? UIDocumentPickerViewController {

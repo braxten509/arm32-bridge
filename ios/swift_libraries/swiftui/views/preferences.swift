@@ -44,6 +44,19 @@ extension PreferenceKey where Value: ExpressibleByNilLiteral {
     public static var defaultValue: Value { return nil }
 }
 
+final class PreferenceTypes {
+    private var registered: [ObjectIdentifier: any PreferenceKey.Type] = [:]
+
+    func remember<Key: PreferenceKey>(_ key: Key.Type) {
+        registered[ObjectIdentifier(key)] = key
+    }
+
+    func matches<Detached: _Detachable>(_ identifier: ObjectIdentifier, _ detachable: Detached.Type) -> Bool {
+        guard let key = registered[identifier] else { return false }
+        return Detached.matches(key: key)
+    }
+}
+
 extension _ViewOutputs {
     func preference<Key: PreferenceKey>(_ key: Key.Type) -> Key.Value { return Key.whole(preferences(.init(key))) }
 
@@ -68,6 +81,7 @@ nonisolated public struct _PreferenceWritingModifier<Key: PreferenceKey>: ViewMo
         modifier: _GraphValue<_PreferenceWritingModifier<Key>>, inputs: _ViewInputs,
         body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
     ) -> _ViewOutputs {
+        inputs.around.preferenceTypes?.remember(Key.self)
         let value = Kept(value: modifier.value.value)
         return body(_Graph(), inputs).telling(Key.self) { _ in [value] }
     }
@@ -86,6 +100,7 @@ nonisolated public struct _PreferenceTransformModifier<Key: PreferenceKey>: View
         modifier: _GraphValue<_PreferenceTransformModifier<Key>>, inputs: _ViewInputs,
         body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
     ) -> _ViewOutputs {
+        inputs.around.preferenceTypes?.remember(Key.self)
         let transform = modifier.value.transform
         return body(_Graph(), inputs).telling(Key.self) {
             var whole = Key.whole($0)
@@ -106,6 +121,7 @@ nonisolated public struct _PreferenceActionModifier<Key: PreferenceKey>: ViewMod
         modifier: _GraphValue<_PreferenceActionModifier<Key>>, inputs: _ViewInputs,
         body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
     ) -> _ViewOutputs {
+        inputs.around.preferenceTypes?.remember(Key.self)
         let (action, node) = (modifier.value.action, inputs.node)
         let made = body(_Graph(), inputs)
         node.updates.watch(node) { [unowned node] in
@@ -151,10 +167,15 @@ nonisolated public struct _DelayedPreferenceView<Key: PreferenceKey, Content: Vi
     @inlinable
     nonisolated public init(transform: @escaping (_PreferenceValue<Key>) -> Content) { self.transform = transform }
 
+    nonisolated public init(key: Key.Type, transform: @escaping (_PreferenceValue<Key>) -> Content) {
+        self.transform = transform
+    }
+
     public static func _makeView(
         view: _GraphValue<_DelayedPreferenceView<Key, Content>>, inputs: _ViewInputs
     ) -> _ViewOutputs {
         let node = inputs.node
+        inputs.around.preferenceTypes?.remember(Key.self)
         let source = node.kept["source"] as? PreferenceSource<Key> ?? PreferenceSource()
         node.kept["source"] = source
         let made = make(node.reading { view.value.transform(_PreferenceValue(source: source)) }, 0, inputs)
@@ -281,5 +302,19 @@ extension View {
         _ key: Key.Type, alignment: Alignment = .center, @ViewBuilder _ transform: @escaping (Key.Value) -> Shown
     ) -> some View {
         return modifier(_BackgroundPreferenceModifier<Key, Shown>(alignment: alignment, transform: transform))
+    }
+}
+
+extension View {
+    nonisolated public func overlayPreferenceValue<Key: PreferenceKey, Shown: View>(
+        _ key: Key.Type = Key.self, @ViewBuilder _ transform: @escaping (Key.Value) -> Shown
+    ) -> some View {
+        return overlayPreferenceValue(key, alignment: .center, transform)
+    }
+
+    nonisolated public func backgroundPreferenceValue<Key: PreferenceKey, Shown: View>(
+        _ key: Key.Type = Key.self, @ViewBuilder _ transform: @escaping (Key.Value) -> Shown
+    ) -> some View {
+        return backgroundPreferenceValue(key, alignment: .center, transform)
     }
 }

@@ -27,7 +27,7 @@ public struct GestureInputKinds: OptionSet {
     public static let all: Self = [.directTouch, .indirectTouch, .pencil, .pointer]
 }
 
-public struct ContentShapeKinds: OptionSet {
+public struct ContentShapeKinds: OptionSet, Sendable {
     public let rawValue: Int
     public init(rawValue: Int) { self.rawValue = rawValue }
     public static let interaction = Self(rawValue: 1)
@@ -35,17 +35,22 @@ public struct ContentShapeKinds: OptionSet {
     public static let contextMenuPreview = Self(rawValue: 4)
     public static let hoverEffect = Self(rawValue: 8)
     public static let accessibility = Self(rawValue: 16)
+    public static let focusEffect = Self(rawValue: 32)
+    @usableFromInline static let windowDragPreventionUnderTitlebar = Self(rawValue: 64)
 }
 
-private struct HitTestingModifier: ViewModifier {
-    let enabled: Bool
-    typealias Body = Never
+@frozen
+nonisolated public struct _AllowsHitTestingModifier: ViewModifier, Equatable {
+    public var allowsHitTesting: Bool
+    public typealias Body = Never
 
-    nonisolated static func _makeView(
+    nonisolated public init(allowsHitTesting: Bool) { self.allowsHitTesting = allowsHitTesting }
+
+    nonisolated public static func _makeView(
         modifier: _GraphValue<Self>, inputs: _ViewInputs, body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
     ) -> _ViewOutputs {
         return body(_Graph(), inputs).changing { item in
-            item.looking { look, _ in look.isTouchable = look.isTouchable && modifier.value.enabled }
+            item.looking { look, _ in look.isTouchable = look.isTouchable && modifier.value.allowsHitTesting }
         }
     }
 }
@@ -121,7 +126,7 @@ private struct GestureModifier<Kind: Gesture>: ViewModifier {
 
 extension View {
     nonisolated public func allowsHitTesting(_ enabled: Bool) -> some View {
-        return modifier(HitTestingModifier(enabled: enabled))
+        return modifier(_AllowsHitTestingModifier(allowsHitTesting: enabled))
     }
 
     nonisolated public func gesture<T: Gesture>(_ gesture: T, including mask: GestureMask = .all) -> some View {

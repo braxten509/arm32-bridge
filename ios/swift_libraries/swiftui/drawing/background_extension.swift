@@ -82,12 +82,15 @@ private struct BackgroundExtension: ViewModifier {
     }
 }
 
-private struct TurnedByLanguage: ViewModifier {
-    let behavior: LayoutDirectionBehavior
-    typealias Body = Never
+@frozen
+nonisolated public struct _LayoutDirectionBehaviorEffect: ViewModifier {
+    public var behavior: LayoutDirectionBehavior
+    public typealias Body = Never
+    @inlinable
+    nonisolated public init(behavior: LayoutDirectionBehavior) { self.behavior = behavior }
 
-    nonisolated static func _makeView(
-        modifier: _GraphValue<TurnedByLanguage>, inputs: _ViewInputs,
+    public static func _makeView(
+        modifier: _GraphValue<_LayoutDirectionBehaviorEffect>, inputs: _ViewInputs,
         body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
     ) -> _ViewOutputs {
         var isTurned = false
@@ -110,7 +113,7 @@ extension View {
     }
 
     nonisolated public func layoutDirectionBehavior(_ behavior: LayoutDirectionBehavior) -> some View {
-        return modifier(TurnedByLanguage(behavior: behavior))
+        return modifier(_LayoutDirectionBehaviorEffect(behavior: behavior))
     }
 
     /// Keeps clear of the window's own controls in its corners; a phone has none there.

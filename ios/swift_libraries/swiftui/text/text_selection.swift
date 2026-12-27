@@ -57,7 +57,7 @@ extension EnvironmentValues {
         get { self[TextSelectabilityKey.self] }
         set { self[TextSelectabilityKey.self] = newValue }
     }
-    var textSelectionAffinity: TextSelectionAffinity {
+    public var textSelectionAffinity: TextSelectionAffinity {
         get { self[TextAffinityKey.self] }
         set { self[TextAffinityKey.self] = newValue }
     }

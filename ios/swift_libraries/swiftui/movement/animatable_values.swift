@@ -71,6 +71,11 @@ public struct AnimatablePair<First: VectorArithmetic, Second: VectorArithmetic>:
         self.second = second
     }
 
+    public subscript() -> (First, Second) {
+        get { return (first, second) }
+        set { (first, second) = newValue }
+    }
+
     public static var zero: AnimatablePair { return .init(.zero, .zero) }
     public static func += (one: inout AnimatablePair, other: AnimatablePair) {
         one.first += other.first

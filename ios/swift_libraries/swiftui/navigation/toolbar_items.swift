@@ -70,7 +70,9 @@ extension ToolbarContent where Body == Never {
 }
 
 extension Never: ToolbarContent, CustomizableToolbarContent {
-    nonisolated public static func _makeToolbar(content: _GraphValue<Never>, inputs: _ToolbarInputs) -> _ToolbarOutputs {
+    nonisolated public static func _makeToolbar(
+        content: _GraphValue<Never>, inputs: _ToolbarInputs
+    ) -> _ToolbarOutputs {
         switch content.value {}
     }
 }
@@ -128,7 +130,9 @@ extension ToolbarItem: CustomizableToolbarContent where ID == String {
         self.init(identity: id, placement: placement, visible: showsByDefault, content: content())
     }
 
-    nonisolated public init(id: String, placement: ToolbarItemPlacement = .automatic, @ViewBuilder content: () -> Content) {
+    nonisolated public init(
+        id: String, placement: ToolbarItemPlacement = .automatic, @ViewBuilder content: () -> Content
+    ) {
         self.init(id: id, placement: placement, showsByDefault: true, content: content)
     }
 }
@@ -183,7 +187,9 @@ nonisolated public struct ToolbarSpacer: ToolbarContent, CustomizableToolbarCont
 
     public static func _makeToolbar(content: _GraphValue<Self>, inputs: _ToolbarInputs) -> _ToolbarOutputs {
         let spacer = content.value
-        return _ToolbarOutputs(items: [NavigationToolbarItem(placement: spacer.placement, kind: .spacer(spacer.sizing))])
+        return _ToolbarOutputs(
+            items: [NavigationToolbarItem(placement: spacer.placement, kind: .spacer(spacer.sizing))]
+        )
     }
 }
 

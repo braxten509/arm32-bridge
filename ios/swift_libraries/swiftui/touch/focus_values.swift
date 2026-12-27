@@ -285,8 +285,16 @@ extension View {
         return focusedSceneValue(FocusedValues.model(Model.self), object)
     }
 
+    nonisolated public func focusedObject<Model: ObservableObject>(_ object: Model) -> some View {
+        return focusedValue(FocusedValues.model(Model.self), object)
+    }
+
     nonisolated public func focusedObject<Model: ObservableObject>(_ object: Model?) -> some View {
         return focusedValue(FocusedValues.model(Model.self), object)
+    }
+
+    nonisolated public func focusedSceneObject<Model: ObservableObject>(_ object: Model) -> some View {
+        return focusedSceneValue(FocusedValues.model(Model.self), object)
     }
 
     nonisolated public func focusedSceneObject<Model: ObservableObject>(_ object: Model?) -> some View {

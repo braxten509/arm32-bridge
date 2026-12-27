@@ -326,7 +326,8 @@ extension View {
     ) -> some View {
         let shown = isPresented.wrappedValue
         return presentDialog(
-            title: titleVisibility == .visible ? Text(verbatim: String(title)) : nil, identity: shown ? AnyHashable(true) : nil,
+            title: titleVisibility == .visible ? Text(verbatim: String(title)) : nil,
+            identity: shown ? AnyHashable(true) : nil,
             isSheet: true, actions: shown ? actions() : nil, message: nil as EmptyView?,
             clear: { isPresented.wrappedValue = false })
     }
@@ -340,7 +341,8 @@ extension View {
     ) -> some View {
         let shown = isPresented.wrappedValue
         return presentDialog(
-            title: titleVisibility == .visible ? Text(verbatim: String(title)) : nil, identity: shown ? AnyHashable(true) : nil,
+            title: titleVisibility == .visible ? Text(verbatim: String(title)) : nil,
+            identity: shown ? AnyHashable(true) : nil,
             isSheet: true, actions: shown ? actions() : nil, message: shown ? message() : nil,
             clear: { isPresented.wrappedValue = false })
     }
@@ -412,7 +414,8 @@ extension View {
     ) -> some View {
         let current = isPresented.wrappedValue ? data : nil
         return presentDialog(
-            title: titleVisibility == .visible ? Text(verbatim: String(title)) : nil, identity: current.map { _ in AnyHashable(true) },
+            title: titleVisibility == .visible ? Text(verbatim: String(title)) : nil,
+            identity: current.map { _ in AnyHashable(true) },
             isSheet: true, actions: current.map(actions), message: nil as EmptyView?,
             clear: { isPresented.wrappedValue = false })
     }
@@ -427,7 +430,8 @@ extension View {
     ) -> some View {
         let current = isPresented.wrappedValue ? data : nil
         return presentDialog(
-            title: titleVisibility == .visible ? Text(verbatim: String(title)) : nil, identity: current.map { _ in AnyHashable(true) },
+            title: titleVisibility == .visible ? Text(verbatim: String(title)) : nil,
+            identity: current.map { _ in AnyHashable(true) },
             isSheet: true, actions: current.map(actions), message: current.map(message),
             clear: { isPresented.wrappedValue = false })
     }
@@ -494,7 +498,8 @@ extension View {
     ) -> some View {
         let current = item.wrappedValue
         return presentDialog(
-            title: titleVisibility == .visible ? Text(verbatim: String(title)) : nil, identity: current.map { _ in AnyHashable(true) },
+            title: titleVisibility == .visible ? Text(verbatim: String(title)) : nil,
+            identity: current.map { _ in AnyHashable(true) },
             isSheet: true, actions: current.map(actions), message: nil as EmptyView?,
             clear: { item.wrappedValue = nil })
     }
@@ -508,7 +513,8 @@ extension View {
     ) -> some View {
         let current = item.wrappedValue
         return presentDialog(
-            title: titleVisibility == .visible ? Text(verbatim: String(title)) : nil, identity: current.map { _ in AnyHashable(true) },
+            title: titleVisibility == .visible ? Text(verbatim: String(title)) : nil,
+            identity: current.map { _ in AnyHashable(true) },
             isSheet: true, actions: current.map(actions), message: current.map(message),
             clear: { item.wrappedValue = nil })
     }
@@ -521,7 +527,8 @@ extension View {
     ) -> some View {
         let current = item.wrappedValue
         return presentDialog(
-            title: titleVisibility == .visible ? Text(verbatim: String(localized: title)) : nil, identity: current.map { _ in AnyHashable(true) },
+            title: titleVisibility == .visible ? Text(verbatim: String(localized: title)) : nil,
+            identity: current.map { _ in AnyHashable(true) },
             isSheet: true, actions: current.map(actions), message: nil as EmptyView?,
             clear: { item.wrappedValue = nil })
     }
@@ -535,7 +542,8 @@ extension View {
     ) -> some View {
         let current = item.wrappedValue
         return presentDialog(
-            title: titleVisibility == .visible ? Text(verbatim: String(localized: title)) : nil, identity: current.map { _ in AnyHashable(true) },
+            title: titleVisibility == .visible ? Text(verbatim: String(localized: title)) : nil,
+            identity: current.map { _ in AnyHashable(true) },
             isSheet: true, actions: current.map(actions), message: current.map(message),
             clear: { item.wrappedValue = nil })
     }

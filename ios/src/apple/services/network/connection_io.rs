@@ -158,12 +158,20 @@ pub(super) fn connect_ip_socket(
     set_nonblocking(descriptor, true);
     apply_socket_options(descriptor, domain, is_udp, parameters);
 
-    if let Some(EndpointKind::Address { apple_sockaddr, .. }) = &parameters.local_endpoint {
-        if let Some(local_address) = apple_bytes_to_socket_address(apple_sockaddr) {
-            if let Err(code) = bind_socket_address(descriptor, local_address, parameters.reuse_local_address) {
-                unsafe { libc::close(descriptor) };
-                return Err(code);
-            }
+    let local_bind = match &parameters.local_endpoint {
+        Some(EndpointKind::Address { apple_sockaddr, .. }) => apple_bytes_to_socket_address(apple_sockaddr),
+        Some(EndpointKind::Host { hostname, port }) if hostname.as_bytes().is_empty() && *port != 0 => {
+            Some(match target_address {
+                SocketAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), *port),
+                SocketAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), *port),
+            })
+        }
+        _ => None,
+    };
+    if let Some(local_address) = local_bind {
+        if let Err(code) = bind_socket_address(descriptor, local_address, parameters.reuse_local_address) {
+            unsafe { libc::close(descriptor) };
+            return Err(code);
         }
     }
 

@@ -34,7 +34,7 @@ extension EnvironmentValues {
         set { self[ListRowSpacingKey.self] = newValue }
     }
 
-    var listSectionSpacing: ListSectionSpacing? {
+    public var listSectionSpacing: ListSectionSpacing? {
         get { self[ListSectionSpacingKey.self] }
         set { self[ListSectionSpacingKey.self] = newValue }
     }
@@ -200,7 +200,9 @@ extension View {
             separator: ListSeparators(edges: edges, visibility: nil, tint: color)))
     }
 
-    nonisolated public func listSectionSeparator(_ visibility: Visibility, edges: VerticalEdge.Set = .all) -> some View {
+    nonisolated public func listSectionSeparator(
+        _ visibility: Visibility, edges: VerticalEdge.Set = .all
+    ) -> some View {
         return modifier(SeparatorModifier<SectionSeparators>(
             separator: ListSeparators(edges: edges, visibility: visibility, tint: nil)))
     }

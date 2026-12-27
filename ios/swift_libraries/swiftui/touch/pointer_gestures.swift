@@ -195,9 +195,7 @@ extension View {
     }
 
     nonisolated public func onHover(perform action: @escaping (Bool) -> Void) -> some View {
-        return onContinuousHover(coordinateSpace: CoordinateSpace.local) { phase in
-            if case .active = phase { action(true) } else { action(false) }
-        }
+        return modifier(_HoverRegionModifier(action))
     }
 
     @_disfavoredOverload
@@ -211,5 +209,28 @@ extension View {
         coordinateSpace: some CoordinateSpaceProtocol = .local, perform action: @escaping (HoverPhase) -> Void
     ) -> some View {
         return onContinuousHover(coordinateSpace: coordinateSpace.coordinateSpace, perform: action)
+    }
+}
+
+
+@frozen nonisolated public struct _HoverRegionModifier: ViewModifier {
+    @usableFromInline let callback: (Bool) -> Void
+    public typealias Body = Never
+
+    @usableFromInline init(_ callback: @escaping (Bool) -> Void) { self.callback = callback }
+
+    public static func _makeView(
+        modifier: _GraphValue<Self>, inputs: _ViewInputs, body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
+    ) -> _ViewOutputs {
+        let callback = modifier.value.callback
+        var previous = false
+        let hover = HoverModifier(space: .local, action: { phase in
+            let active: Bool
+            if case .active = phase { active = true } else { active = false }
+            guard active != previous else { return }
+            previous = active
+            callback(active)
+        })
+        return HoverModifier._makeView(modifier: _GraphValue(hover), inputs: inputs, body: body)
     }
 }

@@ -119,3 +119,42 @@ extension View {
         return environment(\.speech.spells, value)
     }
 }
+
+
+extension EnvironmentValues {
+    public var _accessibilityDifferentiateWithoutColor: Bool { return accessibilityDifferentiateWithoutColor }
+    public var _accessibilityInvertColors: Bool { return accessibilityInvertColors }
+    public var _accessibilityLargeContentViewerEnabled: Bool { return accessibilityLargeContentViewerEnabled }
+    public var _accessibilityQuickActionsEnabled: Bool { return accessibilityQuickActionsEnabled }
+    public var _accessibilityReduceMotion: Bool { return accessibilityReduceMotion }
+    public var _accessibilityReduceTransparency: Bool { return accessibilityReduceTransparency }
+}
+
+@frozen nonisolated public struct _AccessibilityIgnoresInvertColorsViewModifier: ViewModifier {
+    @usableFromInline let active: Bool
+    public typealias Body = Never
+
+    @usableFromInline init(active: Bool) { self.active = active }
+
+    public static func _makeView(
+        modifier: _GraphValue<Self>, inputs: _ViewInputs, body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
+    ) -> _ViewOutputs {
+        let description = AccessibilityDescription(changes: [{
+            $0.accessibilityIgnoresInvertColors = modifier.value.active
+        }])
+        return AccessibilityAttachmentModifier._makeView(
+            modifier: _GraphValue(AccessibilityAttachmentModifier(description: description)),
+            inputs: inputs, body: body)
+    }
+}
+
+
+extension UIAccessibilityContrast {
+    public init(_ colorSchemeContrast: ColorSchemeContrast?) {
+        switch colorSchemeContrast {
+        case .standard?: self = .normal
+        case .increased?: self = .high
+        case nil: self = .unspecified
+        }
+    }
+}

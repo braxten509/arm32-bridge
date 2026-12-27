@@ -90,7 +90,7 @@ extension CGRect {
 
 extension Item {
     /// The same part, reaching to the end of all room along `edges` where it touches what is covered.
-    func reaching(_ edges: Edge.Set) -> Item {
+    func reaching(_ edges: Edge.Set, _ alignment: Alignment = .center) -> Item {
         return placed { [self] whole, look, host, place in
             guard let room = look.room else { return place(whole, look, host) }
             let insets = room.insets(of: whole.rectangle).only(edges)
@@ -98,7 +98,7 @@ extension Item {
             look.room = room.ignoring(edges)
             guard insets != EdgeInsets() else { return place(whole, look, host) }
             let reached = whole.rectangle.inset(by: -insets)
-            place(aligned(self, ProposedViewSize(reached.size), in: reached, .center), look, host)
+            place(aligned(self, ProposedViewSize(reached.size), in: reached, alignment), look, host)
         }
     }
 
@@ -172,7 +172,40 @@ nonisolated public struct _SafeAreaRegionsIgnoringLayout: ViewModifier {
     }
 }
 
+@frozen
+nonisolated public struct _AligningSafeAreaRegionsIgnoringLayout2: ViewModifier, Animatable {
+    @usableFromInline
+    internal var regions: SafeAreaRegions
+    @usableFromInline
+    internal var edges: Edge.Set
+    @usableFromInline
+    internal var explicitAlignment: Alignment?
+    public typealias AnimatableData = EmptyAnimatableData
+    public typealias Body = Never
+    @inlinable
+    nonisolated package init(regions: SafeAreaRegions, edges: Edge.Set, alignment: Alignment?) {
+        self.regions = regions
+        self.edges = edges
+        self.explicitAlignment = alignment
+    }
+    public static func _makeView(
+        modifier: _GraphValue<_AligningSafeAreaRegionsIgnoringLayout2>, inputs: _ViewInputs,
+        body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
+    ) -> _ViewOutputs {
+        let edges = modifier.value.regions.contains(.container) ? modifier.value.edges : []
+        let alignment = modifier.value.explicitAlignment ?? .center
+        return body(_Graph(), inputs).changing { $0.reaching(edges, alignment) }
+    }
+}
+
 extension View {
+    @inlinable
+    nonisolated public func ignoresSafeArea(
+        _ regions: SafeAreaRegions = .all, edges: Edge.Set = .all, alignment: Alignment?
+    ) -> some View {
+        return modifier(_AligningSafeAreaRegionsIgnoringLayout2(regions: regions, edges: edges, alignment: alignment))
+    }
+
     @inlinable
     nonisolated public func edgesIgnoringSafeArea(_ edges: Edge.Set) -> some View {
         return modifier(_SafeAreaIgnoringLayout(edges: edges))

@@ -110,6 +110,28 @@ final class TouchDelivery {
         var sample = TouchSample(
             phase: phase, position: point, time: Date().timeIntervalSinceReferenceDate,
             tapCount: first.tapCount, kind: kind, modifiers: modifiers, separation: separation)
+        sample.contacts = touches.map { touch in
+            let contactPhase: SpatialEventCollection.Event.Phase
+            switch touch.phase {
+            case .ended: contactPhase = .ended
+            case .cancelled: contactPhase = .cancelled
+            default: contactPhase = .active
+            }
+            let kind: SpatialEventCollection.Event.Kind
+            switch touch.type.rawValue {
+            case 2: kind = .pencil
+            case 3: kind = .pointer
+            default: kind = .touch
+            }
+            var pose: SpatialEventCollection.Event.InputDevicePose?
+            if kind == .pencil {
+                pose = .init(altitude: .radians(Double(touch.altitudeAngle)),
+                             azimuth: .radians(Double(touch.azimuthAngle(in: host))))
+            }
+            return .init(id: .init(number: ObjectIdentifier(touch)), timestamp: touch.timestamp,
+                         kind: kind, location: touch.location(in: host), phase: contactPhase,
+                         modifierKeys: modifiers, inputDevicePose: pose)
+        }
         if firstContact && phase == .began {
             let areas = host.touchAreas.reversed().filter { !$0.node.isGone && $0.contains(point) }
             let high = areas.first { $0.priority == .high }
