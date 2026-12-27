@@ -32,12 +32,14 @@ struct Current {
     owner: Id,
     region: Id,
     view: Id,
+    invalidated: bool,
 }
 
 static CURRENT: Mutex<Current> = Mutex::new(Current {
     owner: 0,
     region: 0,
     view: 0,
+    invalidated: false,
 });
 
 fn current() -> MutexGuard<'static, Current> {
@@ -113,12 +115,11 @@ extern "C" fn set_enabled(this: Id, _: Sel, value: u8) {
     }
 }
 
-/// Forgets the region, so the next move asks for it again.
+/// Marks the active region stale so the next move asks for it again while keeping cleanup state.
 extern "C" fn invalidate(this: Id, _: Sel) {
     let mut current = current();
     if current.owner == this {
-        counted::release(std::mem::take(&mut current.region));
-        current.owner = 0;
+        current.invalidated = true;
     }
 }
 
@@ -196,9 +197,25 @@ pub(super) fn moved(view: Id, point: Point, modifiers: usize) {
     if region == 0 {
         return leave();
     }
-    let same = {
+    let previous = {
         let current = current();
-        current.owner == owner && same_region(current.region, region)
+        if current.owner == owner && !current.invalidated && current.region != 0 {
+            Some(counted::retain(current.region))
+        } else {
+            None
+        }
+    };
+    let same = if let Some(previous_region) = previous {
+        let equal = same_region(previous_region, region);
+        counted::release(previous_region);
+        if equal {
+            let current = current();
+            current.owner == owner && !current.invalidated && current.region == previous_region
+        } else {
+            false
+        }
+    } else {
+        false
     };
     if same {
         cursor::moved(point);
@@ -210,6 +227,7 @@ pub(super) fn moved(view: Id, point: Point, modifiers: usize) {
         let mut current = current();
         current.owner = owner;
         current.region = region;
+        current.invalidated = false;
     }
     if !is_button {
         tell_region(owner, "pointerInteraction:willEnterRegion:animator:", region);
@@ -340,6 +358,7 @@ fn look_of(effect: Id, view: Id) -> Look {
 pub(super) fn leave() {
     let (owner, region, view) = {
         let mut current = current();
+        current.invalidated = false;
         (
             std::mem::take(&mut current.owner),
             std::mem::take(&mut current.region),

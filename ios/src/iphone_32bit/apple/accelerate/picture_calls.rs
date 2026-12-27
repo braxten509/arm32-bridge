@@ -25,7 +25,6 @@ pub(super) fn register() {
             "vImageSelectChannels_ARGB8888" "vImageSelectChannels_ARGBFFFF";
         "BBBpii" 'i': "vImagePremultipliedAlphaBlendWithPermute_ARGB8888"
             "vImagePremultipliedAlphaBlendWithPermute_RGBA8888";
-        "BBfBBi" 'i': "vImagePremultipliedConstAlphaBlend_PlanarF";
         "BBhi" 'i': "vImageGamma_Planar8toPlanarF" "vImageGamma_PlanarF" "vImageGamma_PlanarFtoPlanar8";
         "BBi" 'i': "vImageByteSwap_Planar16U" "vImageClipToAlpha_ARGB8888" "vImageClipToAlpha_ARGBFFFF"
             "vImageClipToAlpha_RGBA8888" "vImageClipToAlpha_RGBAFFFF" "vImageContrastStretch_ARGB8888"
@@ -36,7 +35,6 @@ pub(super) fn register() {
             "vImageUnpremultiplyData_ARGB16U" "vImageUnpremultiplyData_ARGB8888" "vImageUnpremultiplyData_ARGBFFFF"
             "vImageUnpremultiplyData_RGBA16F" "vImageUnpremultiplyData_RGBA16U" "vImageUnpremultiplyData_RGBA8888"
             "vImageUnpremultiplyData_RGBAFFFF";
-        "BBiBBi" 'i': "vImagePremultipliedConstAlphaBlend_Planar8";
         "BBiii" 'i': "vImageEndsInContrastStretch_Planar8";
         "BBli" 'i': "vImageExtractChannel_ARGB16F" "vImageExtractChannel_ARGB16U" "vImageExtractChannel_ARGB8888"
             "vImageExtractChannel_ARGBFFFF";
@@ -89,8 +87,6 @@ pub(super) fn register() {
         "BBwwwpiiipi" 'i': "vImageConvolve_ARGB16S" "vImageConvolve_ARGB16U" "vImageConvolve_ARGB8888";
         "BBwwwpiipi" 'i': "vImageConvolveFloatKernel_ARGB8888" "vImageConvolve_ARGB16F" "vImageConvolve_ARGBFFFF"
             "vImageConvolve_ARGBFFFF_wrapper";
-        "BBwwwpiippi" 'i': "vImageConvolveMultiKernel_ARGBFFFF";
-        "BBwwwpiipppi" 'i': "vImageConvolveMultiKernel_ARGB8888";
         "BBwwwpipiffi" 'i': "vImageSepConvolve_PlanarF";
         "BBwwwpipifii" 'i': "vImageSepConvolve_Planar16F" "vImageSepConvolve_Planar16U" "vImageSepConvolve_Planar8";
         "BBwwwpipifpi" 'i': "vImageSepConvolve_ARGB16F" "vImageSepConvolve_ARGB8888" "vImageSepConvolve_ARGBFFFF";
@@ -100,7 +96,9 @@ pub(super) fn register() {
         "BBwwwppiiiipii" 'i': "vImageRichardsonLucyDeConvolve_ARGBFFFF";
         "BBwwwwwi" 'i': "vImageMax_ARGB8888" "vImageMax_ARGBFFFF" "vImageMax_Planar8" "vImageMax_PlanarF"
             "vImageMin_ARGB8888" "vImageMin_ARGBFFFF" "vImageMin_Planar8" "vImageMin_PlanarF";
+        "BfBBBi" 'i': "vImagePremultipliedConstAlphaBlend_PlanarF";
         "BfBBi" 'i': "vImagePremultipliedConstAlphaBlend_ARGBFFFF";
+        "BiBBBi" 'i': "vImagePremultipliedConstAlphaBlend_Planar8";
         "BiBBi" 'i': "vImagePremultipliedConstAlphaBlend_ARGB8888";
         "Bpi" 'i': "vImageBufferFill_ARGB16F" "vImageBufferFill_ARGB16S" "vImageBufferFill_ARGB16U"
             "vImageBufferFill_ARGB8888" "vImageBufferFill_ARGBFFFF" "vImageBufferFill_CbCr16F"

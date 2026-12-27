@@ -6,6 +6,7 @@
 //! Main parts, in order: `Entry`, the `bridged!` table builder, the `by_name!` and `host!` macros of the
 //! hand bridges, `Frame` with one step for each argument letter, `call`, and handing back results.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Mutex;
@@ -21,6 +22,27 @@ use super::super::{handle_to_guest, handle_to_host, host_address, no_host_functi
 const REGISTERS: usize = 8;
 /// The longest list of codes a converter or a format hands back.
 const LONGEST_LIST: usize = 32;
+
+thread_local! {
+    /// The guest engine running on this thread while a bridged Accelerate call is active.
+    static CURRENT_ENGINE: Cell<*mut Uc> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+/// Restores `CURRENT_ENGINE` when the bridged host call returns or unwinds.
+struct EngineGuard {
+    previous: *mut Uc,
+}
+
+impl Drop for EngineGuard {
+    fn drop(&mut self) {
+        CURRENT_ENGINE.with(|cell| cell.set(self.previous));
+    }
+}
+
+/// The active guest engine for callbacks invoked from inside a bridged Accelerate call.
+pub(super) fn current_engine() -> *mut Uc {
+    CURRENT_ENGINE.with(Cell::get)
+}
 
 /// One bridged function.
 ///
@@ -198,6 +220,9 @@ pub(super) fn call(uc: &mut Uc, args: &mut Args, entry: &Entry) -> Ret {
     for kind in entry.arguments.bytes() {
         frame.take(kind, args);
     }
+    let _guard = EngineGuard {
+        previous: CURRENT_ENGINE.with(|cell| cell.replace(uc as *mut Uc)),
+    };
     let result = call_host(address, &frame.host);
     for (guest, copy) in frame.outputs {
         mem().write_u32(guest, frame.copies[copy][0] as u32);

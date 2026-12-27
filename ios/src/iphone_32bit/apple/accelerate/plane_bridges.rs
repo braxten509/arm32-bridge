@@ -209,9 +209,94 @@ fn table(uc: &mut Uc, args: &mut Args, name: &str) -> Ret {
     Ret::U32(status as u32)
 }
 
+/// `vImageConvolveMultiKernel_ARGB8888` and `vImageConvolveMultiKernel_ARGBFFFF`, whose
+/// `kernels` argument is a list of four guest pointers.
+fn multi_kernel(uc: &mut Uc, args: &mut Args, name: &str) -> Ret {
+    let (source, target, temporary) = (args.u32(), args.u32(), args.u32());
+    let (offset_x, offset_y, kernels) = (args.u32(), args.u32(), args.u32());
+    let (height, width) = (args.u32(), args.u32());
+    let whole = name.ends_with("ARGB8888");
+    let divisors = if whole { args.u32() } else { 0 };
+    let (biases, background, flags) = (args.u32(), args.u32(), args.u32());
+    let from = (source != 0).then(|| HostBuffer::read(source));
+    let to = (target != 0).then(|| HostBuffer::read(target));
+    let host_kernels = (kernels != 0).then(|| pointer_list(kernels, 4));
+    let from_pointer = from.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
+    let to_pointer = to.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
+    let kernels_pointer = host_kernels.as_ref().map_or(std::ptr::null(), Vec::as_ptr);
+    let (temporary, offset_x, offset_y) = (pointer(temporary), u64::from(offset_x), u64::from(offset_y));
+    let (divisors, biases, background) = (pointer(divisors), pointer(biases), pointer(background));
+    let status = if whole {
+        type Whole = unsafe extern "C" fn(
+            *const HostBuffer,
+            *const HostBuffer,
+            u64,
+            u64,
+            u64,
+            *const u64,
+            u32,
+            u32,
+            u64,
+            u64,
+            u64,
+            u32,
+        ) -> i64;
+        let run = host!(uc, name, Whole);
+        unsafe {
+            run(
+                from_pointer,
+                to_pointer,
+                temporary,
+                offset_x,
+                offset_y,
+                kernels_pointer,
+                height,
+                width,
+                divisors,
+                biases,
+                background,
+                flags,
+            )
+        }
+    } else {
+        type Real = unsafe extern "C" fn(
+            *const HostBuffer,
+            *const HostBuffer,
+            u64,
+            u64,
+            u64,
+            *const u64,
+            u32,
+            u32,
+            u64,
+            u64,
+            u32,
+        ) -> i64;
+        let run = host!(uc, name, Real);
+        unsafe {
+            run(
+                from_pointer,
+                to_pointer,
+                temporary,
+                offset_x,
+                offset_y,
+                kernels_pointer,
+                height,
+                width,
+                biases,
+                background,
+                flags,
+            )
+        }
+    };
+    Ret::U32(status as u32)
+}
+
 /// Registers the list-taking picture calls.
 pub(super) fn register() {
     register_all(by_name! {
+        "vImageConvolveMultiKernel_ARGB8888" => multi_kernel,
+        "vImageConvolveMultiKernel_ARGBFFFF" => multi_kernel,
         "vImageMatrixMultiply_Planar8" => matrix,
         "vImageMatrixMultiply_Planar16S" => matrix,
         "vImageMatrixMultiply_PlanarF" => matrix,

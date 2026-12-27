@@ -249,13 +249,7 @@ fn ask_fields(animator: Id, everything: &mut [(Id, Behavior)]) {
 /// Moves everything on by a frame, shows it and tells the game.
 fn go_on(animator: Id) {
     let mut everything = everything_of(animator);
-    meet_items(animator, &everything);
-    ask_fields(animator, &mut everything);
-    let around = match everything.iter().any(has_edges) {
-        true => ask::<Rect>(reference_view(animator, 0), "bounds"),
-        false => None,
-    };
-    // What the game hears about stays until it was told, even when it lets go of it meanwhile.
+    // What the game hears about stays until it was told, even when callbacks remove it meanwhile.
     let mut held: Vec<Id> = Vec::new();
     for (behavior, state) in &everything {
         held.push(*behavior);
@@ -265,6 +259,13 @@ fn go_on(animator: Id) {
         }
     }
     held.iter().for_each(|&object| counted::keep(object));
+    meet_items(animator, &everything);
+    ask_fields(animator, &mut everything);
+    everything.retain(|(behavior, _)| behaviors::read(*behavior, |state| state.animator) == animator);
+    let around = match everything.iter().any(has_edges) {
+        true => ask::<Rect>(reference_view(animator, 0), "bounds"),
+        false => None,
+    };
     let now = run_loop::media_time();
     let (things, touching, before, layout, rests) = with(animator, |state| {
         let frame = match state.last.replace(now) {

@@ -291,10 +291,16 @@ extern "C" fn pinched(this: Id, _: Sel, gesture: Id) {
     let header = provider as *const BlockHeader;
     // The block takes the interaction and a `CGPoint`, which arrives in two number registers.
     let invoke: extern "C" fn(usize, Id, f64, f64) -> Id = unsafe { std::mem::transmute((*header).invoke) };
-    let at = crate::apple::screens::touch::point_in_view(
-        get_id(this, "view"),
-        crate::apple::graphics::geometry::Point::default(),
-    );
+    let view = get_id(this, "view");
+    let selector = runtime::sel("locationInView:");
+    let at = if let Some(implementation) = runtime::imp_for(gesture, selector) {
+        // SAFETY: `-[UIGestureRecognizer locationInView:]` takes a view and returns a `CGPoint`.
+        let location: extern "C" fn(Id, Sel, Id) -> crate::apple::graphics::geometry::Point =
+            unsafe { std::mem::transmute(implementation) };
+        location(gesture, selector, view)
+    } else {
+        crate::apple::graphics::geometry::Point::default()
+    };
     if invoke(provider, this, at.x, at.y) != 0 {
         refuse(get_id(this, "errorHandler"));
     }

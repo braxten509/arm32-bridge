@@ -7,6 +7,7 @@
 //! Main parts, in order: timing constants and hover state, `register`, `UISpringLoadedInteraction`,
 //! context and defaults, control `springLoaded` support, and drag-hover tracking.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use crate::apple::core_data::{collections, run_loop};
@@ -48,9 +49,11 @@ struct ActiveHover {
     context: Id,
     started_at: f64,
     state: usize,
+    generation: u64,
 }
 
 static ACTIVE_HOVER: Mutex<Option<ActiveHover>> = Mutex::new(None);
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Registers `UISpringLoadedInteraction`, its context/defaults, and control `springLoaded` properties.
 pub(super) fn register() {
@@ -97,7 +100,7 @@ pub(super) fn hover(window: Id, finger: Point) {
             cancel();
         } else {
             update_context_point(active.context, finger);
-            advance(active);
+            advance(active.generation);
             return;
         }
     }
@@ -337,38 +340,64 @@ fn begin_hover(interaction: Id, finger: Point) {
         counted::release(context);
         return;
     }
+    let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
     let active = ActiveHover {
         interaction: counted::retain(interaction),
         context,
         started_at: run_loop::media_time(),
         state: STATE_POSSIBLE,
+        generation,
     };
     *ACTIVE_HOVER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(active);
     notify_effect(interaction, context);
+    run_loop::post_after(ACTIVATING_SECONDS, Box::new(move || advance(generation)));
+    run_loop::post_after(ACTIVATED_SECONDS, Box::new(move || advance(generation)));
 }
 
-fn advance(mut active: ActiveHover) {
-    let elapsed = run_loop::media_time() - active.started_at;
-    if active.state == STATE_POSSIBLE && elapsed >= ACTIVATING_SECONDS {
-        active.state = STATE_ACTIVATING;
-        property_set(active.context, "springState", STATE_ACTIVATING as u64);
-        *ACTIVE_HOVER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(active);
-        notify_effect(active.interaction, active.context);
-    } else if active.state == STATE_ACTIVATING && elapsed >= ACTIVATED_SECONDS {
-        let removed = ACTIVE_HOVER
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
-        if let Some(done) = removed {
-            property_set(done.context, "springState", STATE_ACTIVATED as u64);
-            notify_effect(done.interaction, done.context);
-            fire_handler(done.interaction, done.context);
-            property_set(done.context, "springState", STATE_INACTIVE as u64);
-            notify_effect(done.interaction, done.context);
-            notify_behavior_finished(done.interaction);
-            counted::release(done.context);
-            counted::release(done.interaction);
+fn advance(generation: u64) {
+    let now = run_loop::media_time();
+    let activating = {
+        let mut guard = ACTIVE_HOVER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(active) = guard.as_mut() {
+            if active.generation == generation
+                && active.state == STATE_POSSIBLE
+                && now - active.started_at >= ACTIVATING_SECONDS
+            {
+                active.state = STATE_ACTIVATING;
+                Some((active.interaction, active.context))
+            } else {
+                None
+            }
+        } else {
+            None
         }
+    };
+    if let Some((interaction, context)) = activating {
+        property_set(context, "springState", STATE_ACTIVATING as u64);
+        notify_effect(interaction, context);
+    }
+    let done = {
+        let mut guard = ACTIVE_HOVER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ready = guard.is_some_and(|active| {
+            active.generation == generation
+                && active.state == STATE_ACTIVATING
+                && now - active.started_at >= ACTIVATED_SECONDS
+        });
+        if ready {
+            guard.take()
+        } else {
+            None
+        }
+    };
+    if let Some(done) = done {
+        property_set(done.context, "springState", STATE_ACTIVATED as u64);
+        notify_effect(done.interaction, done.context);
+        fire_handler(done.interaction, done.context);
+        property_set(done.context, "springState", STATE_INACTIVE as u64);
+        notify_effect(done.interaction, done.context);
+        notify_behavior_finished(done.interaction);
+        counted::release(done.context);
+        counted::release(done.interaction);
     }
 }
 

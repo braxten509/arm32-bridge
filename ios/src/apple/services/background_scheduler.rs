@@ -215,6 +215,9 @@ extern "C" fn register_handler(_this: Id, _: Sel, identifier: Id, queue: usize, 
     if block == 0 || !permitted(&pattern) || scheduler.handlers.iter().any(|known| known.pattern == pattern) {
         return false;
     }
+    if queue != 0 {
+        counted::retain(queue);
+    }
     let block = runtime::send(block, "copy", &[]);
     scheduler.handlers.push(Handler { pattern, queue, block });
     true

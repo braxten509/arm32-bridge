@@ -33,20 +33,20 @@ const LAYOUT_CHANGED: u32 = 1001;
 const ANNOUNCEMENT: u32 = 1008;
 const PAGE_SCROLLED: u32 = 1009;
 
-/// Each switch's notification.
+/// Each switch's notification string, matching Apple's exported constant values.
 const NOTICES: [(u32, &str); 9] = [
-    (VOICE_OVER, "UIAccessibilityVoiceOverStatusDidChangeNotification"),
+    (VOICE_OVER, "UIAccessibilityVoiceOverTouchStatusChanged"),
     (BOLD_TEXT, "UIAccessibilityBoldTextStatusDidChangeNotification"),
-    (INVERT_COLORS, "UIAccessibilityInvertColorsStatusDidChangeNotification"),
+    (INVERT_COLORS, "UIAccessibilityInvertColorsChanged"),
     (GRAYSCALE, "UIAccessibilityGrayscaleStatusDidChangeNotification"),
     (REDUCE_MOTION, "UIAccessibilityReduceMotionStatusDidChangeNotification"),
-    (CAPTIONS, "UIAccessibilityClosedCaptioningStatusDidChangeNotification"),
-    (MONO_AUDIO, "UIAccessibilityMonoAudioStatusDidChangeNotification"),
+    (CAPTIONS, "UIAccessibilityClosedCaptioningChanged"),
+    (MONO_AUDIO, "UIAccessibilityMonoAudioStatusChanged"),
     (
         DARKER_COLORS,
         "UIAccessibilityDarkerSystemColorsStatusDidChangeNotification",
     ),
-    (PINNED, "UIAccessibilityGuidedAccessStatusDidChangeNotification"),
+    (PINNED, "UIAccessibilityGuidedAccessStateChanged"),
 ];
 
 static SWITCHES: AtomicU32 = AtomicU32::new(0);

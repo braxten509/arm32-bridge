@@ -394,15 +394,23 @@ extern "C" fn activity_chosen(overlay: Id, _: Sel, button: Id) {
     runtime::send(activity, "prepareWithActivityItems:", &[resolved]);
     let custom_controller = runtime::send(activity, "activityViewController", &[]);
     if custom_controller != 0 {
-        hide_overlay(controller, 0);
-        property_set_object(controller, "runningActivityController", custom_controller);
         let presenter = property_get(controller, "presenting").unwrap_or(0) as Id;
+        if presenter != 0 {
+            runtime::send(controller, "dismissViewControllerAnimated:completion:", &[0, 0]);
+        } else {
+            hide_overlay(controller, 0);
+        }
+        property_set_object(controller, "runningActivityController", custom_controller);
         let host = if presenter != 0 { presenter } else { controller };
         runtime::send(
             host,
             "presentViewController:animated:completion:",
             &[custom_controller, 1, 0],
         );
+        if property_get(custom_controller, "presenting").unwrap_or(0) == 0 {
+            property_set_object(controller, "runningActivityController", 0);
+            activity_finished(activity, false);
+        }
     } else {
         runtime::send(activity, "performActivity", &[]);
     }

@@ -238,8 +238,8 @@ extern "C" fn blend_planar_premultiplied<S: Sample, const WHITE: u32>(
 
 extern "C" fn blend_planar_constant<S: Sample, const WHITE: u32, const PREMULTIPLIED: bool>(
     top: *const Buffer,
-    top_alpha: *const Buffer,
     constant: S,
+    top_alpha: *const Buffer,
     bottom: *const Buffer,
     target: *const Buffer,
     flags: u32,

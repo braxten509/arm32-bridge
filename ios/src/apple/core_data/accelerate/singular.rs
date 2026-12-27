@@ -70,25 +70,61 @@ fn decompose_tall(mut work: Dense) -> Parts {
     order.sort_by(|&first, &second| lengths[second].total_cmp(&lengths[first]));
     let mut left = Dense::zero(work.rows, count);
     let mut sorted_right = Dense::zero(count, count);
-    let smallest = order.first().map_or(0.0, |&step| lengths[step] * 1e-13);
-    let mut full = 0;
+    let mut present = vec![false; count];
     for (place, &step) in order.iter().enumerate() {
-        if lengths[step] > smallest {
-            for row in 0..work.rows {
-                left[(row, place)] = work[(row, step)] / lengths[step];
-            }
-            full = place + 1;
-        }
         for row in 0..count {
             sorted_right[(row, place)] = right[(row, step)];
         }
+        if lengths[step] > 0.0 {
+            let mut column: Vec<f64> = (0..work.rows).map(|row| work[(row, step)] / lengths[step]).collect();
+            // Re-orthogonalize against accepted columns so tiny nonzero singular values keep their sign.
+            for _ in 0..2 {
+                for (earlier, &accepted) in present.iter().enumerate().take(place) {
+                    if accepted {
+                        let share = inner(left.column(earlier), &column);
+                        for (value, &other) in column.iter_mut().zip(left.column(earlier)) {
+                            *value -= share * other;
+                        }
+                    }
+                }
+            }
+            let residual = inner(&column, &column).sqrt();
+            if residual > 0.5 {
+                for (row, value) in column.into_iter().enumerate() {
+                    left[(row, place)] = value / residual;
+                }
+                present[place] = true;
+            }
+        }
     }
     // Columns of zero singular values still have to be unit vectors at right angles to the rest.
-    let left = if full < count {
-        completed(&left, full, count)
-    } else {
-        left
-    };
+    for place in 0..count {
+        if present[place] {
+            continue;
+        }
+        for axis in 0..work.rows {
+            let mut candidate = vec![0.0; work.rows];
+            candidate[axis] = 1.0;
+            for _ in 0..2 {
+                for (other_place, &accepted) in present.iter().enumerate() {
+                    if accepted {
+                        let share = inner(left.column(other_place), &candidate);
+                        for (value, &other) in candidate.iter_mut().zip(left.column(other_place)) {
+                            *value -= share * other;
+                        }
+                    }
+                }
+            }
+            let length = inner(&candidate, &candidate).sqrt();
+            if length > 0.5 / (work.rows as f64).sqrt() {
+                for (row, value) in candidate.into_iter().enumerate() {
+                    left[(row, place)] = value / length;
+                }
+                present[place] = true;
+                break;
+            }
+        }
+    }
     Parts {
         left,
         values: order.iter().map(|&step| lengths[step]).collect(),
@@ -195,11 +231,13 @@ extern "C" fn decomposition<T: Real>(
             (6, leading >= rows.max(1)),
             (
                 9,
-                left_leading >= 1 && (!matches!(left_job, b'A' | b'S') || left_leading >= rows),
+                left_leading >= 1 && (!matches!(left_job, b'A' | b'S') || left_leading >= rows.max(1)),
             ),
             (
                 11,
-                right_leading >= 1 && (right_job != b'A' || right_leading >= columns),
+                right_leading >= 1
+                    && (right_job != b'A' || right_leading >= columns.max(1))
+                    && (right_job != b'S' || right_leading >= rows.min(columns).max(1)),
             ),
         ];
         let size = rows.min(columns).max(0) as usize;
@@ -267,8 +305,18 @@ extern "C" fn decomposition_divided<T: Real>(
             (2, rows >= 0),
             (3, columns >= 0),
             (5, leading >= rows.max(1)),
-            (8, left_leading >= 1),
-            (10, right_leading >= 1),
+            (
+                8,
+                left_leading >= 1
+                    && (!(matches!(job, b'A' | b'S') || (job == b'O' && rows < columns))
+                        || left_leading >= rows.max(1)),
+            ),
+            (
+                10,
+                right_leading >= 1
+                    && (!(job == b'A' || (job == b'O' && rows >= columns)) || right_leading >= columns.max(1))
+                    && (job != b'S' || right_leading >= rows.min(columns).max(1)),
+            ),
         ];
         let (size, longest) = (rows.min(columns).max(0) as usize, rows.max(columns).max(1) as usize);
         let best = 4 * size * size + 7 * size + longest;
