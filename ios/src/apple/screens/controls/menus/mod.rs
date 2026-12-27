@@ -15,6 +15,7 @@ mod edits;
 mod elements;
 mod lists;
 mod panel;
+mod peek;
 mod previews;
 mod showing;
 mod text_commands;
@@ -128,4 +129,5 @@ pub(super) fn register() {
     edit_menu::register();
     text_commands::register();
     builder::register();
+    peek::register();
 }

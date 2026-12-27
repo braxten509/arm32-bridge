@@ -33,6 +33,7 @@ fn now() -> u64 {
 }
 
 pub(super) fn enter_background() {
+    super::background_scheduler::entered_background();
     let deadline = now().saturating_add(BUDGET_SECONDS * NANOS_PER_SECOND);
     TASKS.lock().unwrap_or_else(|closed| closed.into_inner()).deadline = Some(deadline);
     run_loop::post_after(
@@ -47,6 +48,7 @@ pub(super) fn enter_background() {
 }
 
 pub(super) fn enter_foreground() {
+    super::background_scheduler::entered_foreground();
     let deadline = TASKS
         .lock()
         .unwrap_or_else(|closed| closed.into_inner())

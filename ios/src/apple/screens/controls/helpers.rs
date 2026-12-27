@@ -236,7 +236,7 @@ pub(super) fn new_view(class: Class, frame: Rect) -> Id {
 }
 
 /// Allocates and initializes a view of the named class with `frame`.
-pub(super) fn new_view_named(class: &str, frame: Rect) -> Id {
+pub(in crate::apple::screens) fn new_view_named(class: &str, frame: Rect) -> Id {
     new_view(runtime::class_named(class), frame)
 }
 

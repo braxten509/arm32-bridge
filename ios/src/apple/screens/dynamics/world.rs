@@ -12,18 +12,18 @@ use std::f64::consts::TAU;
 
 use super::attachments::{Attachment, Hold};
 use super::behaviors::{Behavior, Kind};
+use super::fields::{Field, Pulled};
 use super::forces::{Push, Snap};
+pub(super) use super::things::{place_of, still_body, Thing};
 use super::traits::{self, Traits, USUAL};
-use super::{ask, sound, sound_point};
-use crate::apple::graphics::drawing;
-use crate::apple::graphics::geometry::{Point, Rect, Size, Transform, IDENTITY};
-use crate::apple::graphics::sprite_kit::rigid_bodies::bodies::{Body, Masks};
+use crate::apple::graphics::geometry::{Point, Rect, Size};
+use crate::apple::graphics::sprite_kit::rigid_bodies::bodies::Body;
 use crate::apple::graphics::sprite_kit::rigid_bodies::joints::{Held, Joint, Kind as JointKind};
-use crate::apple::graphics::sprite_kit::rigid_bodies::shapes::{Extent, SKIN};
+use crate::apple::graphics::sprite_kit::rigid_bodies::shapes::SKIN;
 use crate::apple::graphics::sprite_kit::rigid_bodies::solver::{step, Memory};
-use crate::apple::graphics::sprite_kit::rigid_bodies::vectors::{cross, Place, Turn};
-use crate::apple::graphics::sprite_kit::{metres, solid_of, BodyShape, Vector, PIXELS_PER_METER};
-use crate::apple_objects::runtime::{self, Id};
+use crate::apple::graphics::sprite_kit::rigid_bodies::vectors::cross;
+use crate::apple::graphics::sprite_kit::{metres, BodyShape, Vector, PIXELS_PER_METER};
+use crate::apple_objects::runtime::Id;
 
 /// How much faster gravity of 1 makes things every second, in points a second.
 const GRAVITY: f64 = 1000.0;
@@ -35,220 +35,8 @@ const SNAP_SWINGS: f64 = 2.5;
 const LEAST_SNAP_DAMPING: f64 = 0.2;
 /// So many behaviors can keep their collisions apart.
 const MOST_COLLISIONS: usize = 16;
-
-/// `UIDynamicItemCollisionBoundsType`.
-const BOUNDS_ELLIPSE: usize = 1;
-const BOUNDS_PATH: usize = 2;
-const ELLIPSE_CORNERS: usize = 24;
-
-/// Where an item is, and how far it is turned.
-pub(super) fn place_of(item: Id) -> (Point, f64) {
-    let middle = ask::<Point>(item, "center").map_or(Point { x: 0.0, y: 0.0 }, sound_point);
-    let turned = ask::<Transform>(item, "transform").unwrap_or(IDENTITY);
-    (middle, sound(turned.b.atan2(turned.a)))
-}
-
-/// An item between two frames. Places and speeds are in metres.
-#[derive(Clone)]
-pub(super) struct Thing {
-    pub(super) item: Id,
-    shape: BodyShape,
-    /// Its transform when the animator met it, and how far it was turned.
-    first: Transform,
-    first_angle: f64,
-    middle: Vector,
-    angle: f64,
-    velocity: Vector,
-    spin: f64,
-    resting: bool,
-    calm_for: f64,
-    leaned_on: Vec<usize>,
-    was_moved: bool,
-    /// Whether it was ever turned since the animator met it.
-    has_turned: bool,
-}
-
-impl Thing {
-    /// Asks an item where it is and what it looks like.
-    pub(super) fn of(item: Id) -> Thing {
-        let (middle, angle) = place_of(item);
-        Thing {
-            item,
-            shape: shape_of(item),
-            first: ask::<Transform>(item, "transform").unwrap_or(IDENTITY),
-            first_angle: angle,
-            middle: metres(middle.x, middle.y),
-            angle,
-            velocity: Vector::default(),
-            spin: 0.0,
-            resting: false,
-            calm_for: 0.0,
-            leaned_on: Vec::new(),
-            was_moved: false,
-            has_turned: false,
-        }
-    }
-
-    /// The game moved it: it is somewhere else now, and as fast as before.
-    pub(super) fn moved_to(&mut self, found: Thing) {
-        *self = Thing {
-            velocity: self.velocity,
-            spin: self.spin,
-            was_moved: true,
-            ..found
-        };
-    }
-
-    pub(super) fn wake(&mut self) {
-        self.resting = false;
-        self.calm_for = 0.0;
-    }
-
-    pub(super) fn is_awake(&self) -> bool {
-        !self.resting
-    }
-
-    pub(super) fn center(&self) -> Point {
-        let at = self.middle * PIXELS_PER_METER;
-        Point { x: at.x, y: at.y }
-    }
-
-    /// Its transform now; `None` when it never turned.
-    pub(super) fn turned(&self) -> Option<Transform> {
-        let by = self.angle - self.first_angle;
-        let (sine, cosine) = by.sin_cos();
-        let first = self.first;
-        self.has_turned.then_some(Transform {
-            a: first.a * cosine - first.b * sine,
-            b: first.a * sine + first.b * cosine,
-            c: first.c * cosine - first.d * sine,
-            d: first.c * sine + first.d * cosine,
-            ..first
-        })
-    }
-
-    /// Points and turns a second.
-    pub(super) fn speeds(&self) -> (Vector, f64) {
-        (self.velocity * PIXELS_PER_METER, self.spin)
-    }
-
-    fn body(&self) -> Body {
-        let place = Place {
-            turn: Turn::by(self.angle),
-            origin: self.middle,
-        };
-        let own_middle = self.shape.weight.middle;
-        Body {
-            velocity: self.velocity,
-            spin: self.spin,
-            resting: self.resting,
-            calm_for: self.calm_for,
-            touched: self.leaned_on.clone(),
-            was_moved: self.was_moved,
-            own_middle,
-            middle: place.apply(own_middle),
-            angle: self.angle,
-            place,
-            ..still_body(self.item, &self.shape)
-        }
-    }
-}
-
-/// An item's shape for bumping; it weighs as much as it looks.
-///
-/// The physics keeps bodies apart by a skin on each, so the shape is that much smaller: items rest right on things.
-fn shape_of(item: Id) -> BodyShape {
-    let size = ask::<Rect>(item, "bounds").map_or(
-        Size {
-            width: 0.0,
-            height: 0.0,
-        },
-        |bounds| bounds.size,
-    );
-    let kind = ask::<usize>(item, "collisionBoundsType").unwrap_or(0);
-    if kind == BOUNDS_PATH {
-        let path = runtime::send(item, "collisionBoundingPath", &[]);
-        if path != 0 {
-            return solid_of(drawing::path_points(runtime::send(path, "CGPath", &[])));
-        }
-    }
-    // Circles have no skin: their edge is where they end.
-    let is_round = kind == BOUNDS_ELLIPSE && is_circle(size);
-    let smaller = |side: f64| if is_round { side.abs() } else { without_skin(side) };
-    let slim = Size {
-        width: smaller(size.width),
-        height: smaller(size.height),
-    };
-    BodyShape {
-        pieces: outline(kind, slim).pieces,
-        weight: outline(kind, size).weight,
-    }
-}
-
-fn is_circle(size: Size) -> bool {
-    (size.width - size.height).abs() < 1.0
-}
-
-fn without_skin(side: f64) -> f64 {
-    (side.abs() - 2.0 * SKIN * PIXELS_PER_METER).max(side.abs() / 2.0)
-}
-
-fn outline(kind: usize, size: Size) -> BodyShape {
-    let middle = Point { x: 0.0, y: 0.0 };
-    if kind != BOUNDS_ELLIPSE {
-        return BodyShape::rectangle(size, middle);
-    }
-    if is_circle(size) {
-        return BodyShape::circle(size.width / 2.0, middle);
-    }
-    let corners = (0..ELLIPSE_CORNERS).map(|index| {
-        let (sine, cosine) = (TAU * index as f64 / ELLIPSE_CORNERS as f64).sin_cos();
-        Point {
-            x: cosine * size.width / 2.0,
-            y: sine * size.height / 2.0,
-        }
-    });
-    solid_of(vec![corners.collect()])
-}
-
-/// A body that nothing moves.
-fn still_body(key: usize, shape: &BodyShape) -> Body {
-    Body {
-        key,
-        pieces: shape.pieces.clone(),
-        masks: Masks {
-            category: 0,
-            collides: 0,
-            hears: 0,
-        },
-        own_middle: Vector::default(),
-        middle: Vector::default(),
-        angle: 0.0,
-        velocity: Vector::default(),
-        spin: 0.0,
-        moves: false,
-        inverse_mass: 0.0,
-        inverse_inertia: 0.0,
-        pull: Vector::default(),
-        twist: 0.0,
-        linear_damping: 0.0,
-        angular_damping: 0.0,
-        friction: USUAL.friction,
-        bounce: 0.0,
-        precise: false,
-        resting: false,
-        calm_for: 0.0,
-        was_moved: false,
-        touched: Vec::new(),
-        place: Place {
-            turn: Turn::by(0.0),
-            origin: Vector::default(),
-        },
-        corners: Vec::new(),
-        extents: Vec::new(),
-        extent: Extent::NOTHING,
-    }
-}
+/// A field pulling harder than this, in metres a second each second, keeps its items from resting.
+const WAKING_PULL: f64 = 0.01;
 
 /// What touches what, for a collision behavior: an item, and another item or the wall with this key and name.
 #[derive(Clone, Copy, Debug)]
@@ -287,8 +75,12 @@ pub(super) struct World {
     meeting: Vec<(Id, Vec<Id>)>,
     /// The bodies that are drawn to a point.
     snaps: Vec<(usize, Snap)>,
-    /// How each body is pulled without its snaps.
+    /// How each body is pulled without its fields and snaps.
     pulls: Vec<(Vector, f64)>,
+    /// The fields and the bodies each acts on.
+    fields: Vec<(Field, Vec<usize>)>,
+    /// By body.
+    charges: Vec<f64>,
 }
 
 /// Makes the world of a frame. `around` is what the reference view shows, for walls at its edges.
@@ -305,6 +97,8 @@ pub(super) fn gather(things: &[Thing], behaviors: &[(Id, Behavior)], around: Opt
         meeting: Vec::new(),
         snaps: Vec::new(),
         pulls: Vec::new(),
+        fields: Vec::new(),
+        charges: vec![0.0; things.len()],
     };
     let known = |behavior: &Behavior| -> Vec<usize> {
         behavior
@@ -333,6 +127,7 @@ pub(super) fn gather(things: &[Thing], behaviors: &[(Id, Behavior)], around: Opt
                 .snaps
                 .extend(members.first().map(|&member| (member, snap.clone()))),
             Kind::Attachment(attachment) => world.hang(attachment, &members),
+            Kind::Field(field) => world.fields.push((field.clone(), members)),
             Kind::Collision(_) => {}
         }
     }
@@ -358,8 +153,10 @@ impl World {
             }
         }
         let usual = USUAL;
-        for ((thing, traits), body) in things.iter().zip(&found).zip(&mut self.bodies) {
+        for (((thing, traits), body), charge) in things.iter().zip(&found).zip(&mut self.bodies).zip(&mut self.charges)
+        {
             let traits = traits.as_ref().unwrap_or(&usual);
+            *charge = traits.charge;
             let square_points = thing.shape.weight.area * PIXELS_PER_METER * PIXELS_PER_METER;
             let mass = square_points * traits.density / SQUARE_AREA;
             let inertia = thing.shape.weight.inertia(mass, false);
@@ -548,12 +345,39 @@ impl World {
         }
     }
 
+    /// Works out anew what pulls the bodies that fields and snaps act on, which changes as they move.
+    fn pull_again(&mut self, small: f64, time: f64) {
+        let snapped = self.snaps.iter().map(|(member, _)| member);
+        for &member in self.fields.iter().flat_map(|(_, members)| members).chain(snapped) {
+            let body = &mut self.bodies[member];
+            (body.pull, body.twist) = self.pulls[member];
+        }
+        for (field, members) in &self.fields {
+            for &member in members {
+                let body = &mut self.bodies[member];
+                if body.inverse_mass <= 0.0 {
+                    continue;
+                }
+                let pulled = Pulled {
+                    item: body.key,
+                    at: body.place.origin,
+                    velocity: body.velocity,
+                    mass: 1.0 / body.inverse_mass,
+                    charge: self.charges[member],
+                    seconds: small,
+                };
+                let pull = field.pull(&pulled, time);
+                if pull.x.hypot(pull.y) > WAKING_PULL {
+                    body.wake();
+                }
+                body.pull += pull;
+            }
+        }
+        self.pull_snaps();
+    }
+
     /// Pulls what snaps towards its point, like a spring, and turns it upright.
     fn pull_snaps(&mut self) {
-        for (member, _) in &self.snaps {
-            let body = &mut self.bodies[*member];
-            (body.pull, body.twist) = self.pulls[*member];
-        }
         for (member, snap) in &self.snaps {
             let body = &mut self.bodies[*member];
             if body.resting {
@@ -574,10 +398,10 @@ impl World {
     }
 
     /// Goes on by `steps` steps of `small` seconds, and tells what touched on the way.
-    pub(super) fn go_on(&mut self, memory: &mut Memory, steps: usize, small: f64) -> Vec<Touch> {
+    pub(super) fn go_on(&mut self, memory: &mut Memory, steps: usize, small: f64, time: f64) -> Vec<Touch> {
         let mut found: Vec<Touch> = Vec::new();
-        for _ in 0..steps {
-            self.pull_snaps();
+        for passed in 0..steps {
+            self.pull_again(small, time + passed as f64 * small);
             for touching in step(&mut self.bodies, &mut self.joints, memory, small) {
                 if !touching.heard {
                     continue;
@@ -626,7 +450,11 @@ impl World {
 
     /// Puts what became of the bodies into the things they were made of.
     pub(super) fn put_back(self, things: &mut [Thing]) {
-        for (thing, body) in things.iter_mut().zip(self.bodies) {
+        for ((thing, body), charge) in things.iter_mut().zip(self.bodies).zip(self.charges) {
+            thing.charge = charge;
+            if body.inverse_mass > 0.0 {
+                thing.mass = 1.0 / body.inverse_mass;
+            }
             thing.middle = body.place.origin;
             thing.angle = body.angle;
             thing.has_turned |= body.angle != thing.first_angle;

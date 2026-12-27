@@ -77,6 +77,7 @@ pub fn register(registry: &mut Registry) {
     graphics::scene_kit::register(registry);
     core_data::files::register(registry);
     services::services::register(registry);
+    services::background_scheduler::register(registry);
     services::network::register(registry);
     media::web::register(registry);
     media::javascript::register(registry);
@@ -137,6 +138,7 @@ pub fn register(registry: &mut Registry) {
     core_data::saved_objects::register(registry);
     services::newer::register();
     screens::controls::modern::register();
+    screens::register_late(registry);
     screens::traits::register_owners();
     services::system::register_careful_classes();
     shared::object::register_kind_questions();

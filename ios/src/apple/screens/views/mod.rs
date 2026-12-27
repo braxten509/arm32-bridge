@@ -35,6 +35,7 @@ mod scenes;
 mod screen;
 mod timing_parameters;
 mod transitions;
+mod update_link;
 mod updates;
 mod view;
 mod window;
@@ -91,7 +92,7 @@ pub(crate) use responder::{first_responder_for, key_target, next_responder, pass
 pub(crate) use scenes::{connect_launch_scene, scene_state_changed, uses_scenes};
 pub(crate) use screen::wants_dark;
 pub use screen::{display, reported_screen_points, screen_points};
-pub(crate) use screen::{place_upright, sdk_of_app, window_turn};
+pub(crate) use screen::{place_upright, sdk_of_app, turn_interface, window_turn};
 pub(crate) use transitions::add_view_transition;
 pub(in crate::apple::screens) use view::view_state_raw;
 pub(crate) use view::{content_scale, send_rect, view_frame};
@@ -118,6 +119,7 @@ pub fn register(registry: &mut Registry) {
     window::register(registry);
     controller::register();
     updates::register();
+    update_link::register();
     layer::register();
     color::register();
     super::traits::register_colors();

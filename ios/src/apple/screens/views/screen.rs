@@ -11,6 +11,7 @@
 //! Main parts, in order: screen constants and types, public screen-size and turning helpers,
 //! internal geometry/orientation/launch-image helpers, Objective-C methods, and `register`.
 
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::OnceLock;
 
 use super::view::{send_point, send_rect, send_transform, view_state};
@@ -66,6 +67,8 @@ const ORIENTATION_LANDSCAPE_RIGHT: isize = 3;
 const ORIENTATION_LANDSCAPE_LEFT: isize = 4;
 
 static MAIN_SCREEN: OnceLock<Id> = OnceLock::new();
+/// The way a program asked the interface to face since it started; 0 is the way it started.
+static TURNED: AtomicIsize = AtomicIsize::new(0);
 
 /// Interface orientation and supported-orientations bitmask derived from `Info.plist`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -302,7 +305,30 @@ pub(super) fn geometry_for(screen: (f64, f64, f64), info: Option<&plist::Value>)
 
 pub(super) fn current_geometry() -> Geometry {
     static GEOMETRY: OnceLock<Geometry> = OnceLock::new();
-    *GEOMETRY.get_or_init(|| geometry_for(raw_screen_points(), app_info().or_else(no_game_info)))
+    let start = *GEOMETRY.get_or_init(|| geometry_for(raw_screen_points(), app_info().or_else(no_game_info)));
+    turned(start, TURNED.load(Ordering::Relaxed))
+}
+
+/// The same screen facing another way: turning between upright and sideways swaps its sides.
+fn turned(start: Geometry, orientation: isize) -> Geometry {
+    if orientation == 0 {
+        return start;
+    }
+    let upright = |way| matches!(way, ORIENTATION_PORTRAIT | ORIENTATION_PORTRAIT_UPSIDE_DOWN);
+    let mut now = start;
+    now.interface.orientation = orientation;
+    if upright(orientation) != upright(start.interface.orientation) {
+        now.oriented = (start.oriented.1, start.oriented.0, start.oriented.2);
+        if !start.legacy {
+            now.reported = (start.reported.1, start.reported.0, start.reported.2);
+        }
+    }
+    now
+}
+
+/// Makes the interface face another way from now on (`UIInterfaceOrientation` 1 to 4).
+pub(crate) fn turn_interface(orientation: isize) {
+    TURNED.store(orientation, Ordering::Relaxed);
 }
 
 /// Unit tests run with no game loaded; they stand for a landscape game, as most of them were written for.

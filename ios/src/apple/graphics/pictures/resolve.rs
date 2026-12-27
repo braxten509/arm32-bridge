@@ -399,7 +399,7 @@ fn finish_group(
     if !effects.behind.is_empty() {
         let (wide, high, _) = views::screen_points();
         let screen = Rect::new(0.0, 0.0, wide, high);
-        let behind = drawing::backdrop_picture(start, &out[first..], screen, scale);
+        let behind = drawing::backdrop_picture(start, &out[first..], mask, screen, scale);
         out.extend(behind);
     }
     if effects.blend == 0 {

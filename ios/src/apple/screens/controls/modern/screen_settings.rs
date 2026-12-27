@@ -118,8 +118,6 @@ const CONTROLLERS: &[Described] = &[
             ("updateFocusIfNeeded", Nothing),
             ("setNeedsUserInterfaceAppearanceUpdate", Nothing),
             ("preferredUserInterfaceStyle", Nothing),
-            ("registerForPreviewingWithDelegate:sourceView:", Nothing),
-            ("unregisterForPreviewingWithContext:", Nothing),
             ("previewActionItems", EmptyList),
         ],
         ..BARE

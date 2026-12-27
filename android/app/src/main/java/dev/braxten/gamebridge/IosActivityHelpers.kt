@@ -1,0 +1,84 @@
+// Display refresh-rate selection and crash-notice pipe watcher helpers for IosGameActivity.
+// Used by IosGameActivity. Uses Android Display, Looper MessageQueue, AlertDialog, and ParcelFileDescriptor.
+// Main parts, in order: fastest display mode helpers and crash stop-pipe monitoring.
+
+package dev.braxten.gamebridge
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.os.Looper
+import android.os.MessageQueue
+import android.os.ParcelFileDescriptor
+import java.io.File
+
+private fun plistInfo(folder: File) = runCatching { Plist.read(File(folder, "Info.plist")) as? Map<*, *> }.getOrNull()
+
+/** The game's CFBundleIdentifier, else its folder's name (as its card's). */
+internal fun iosGameId(folder: File): String =
+    (plistInfo(folder)?.get("CFBundleIdentifier") as? String)?.takeIf { it.isNotBlank() } ?: folder.name
+
+/** The name the user gave the game, else the one in its Info.plist, else its folder's. */
+internal fun iosGameName(
+    context: Context,
+    folder: File,
+): String {
+    val details = plistInfo(folder)
+
+    fun text(key: String) = (details?.get(key) as? String)?.takeIf { it.isNotBlank() }
+    return IphoneGames.customName(context, iosGameId(folder))
+        ?: text("CFBundleDisplayName") ?: text("CFBundleName") ?: folder.nameWithoutExtension
+}
+
+/** Screen rules read from a game's Info.plist, or defaults when missing. */
+internal fun iosScreenRules(folderPath: String?): IphoneScreen.Rules {
+    @Suppress("UNCHECKED_CAST")
+    val info = folderPath?.let { plistInfo(File(it)) } as? Map<String, Any?> ?: emptyMap()
+    return IphoneScreen.rules(info)
+}
+
+/** Maps a game's requested screen orientation to an Android ActivityInfo orientation constant. */
+internal fun iosActivityOrientation(request: IphoneScreen.Request): Int =
+    when (request) {
+        IphoneScreen.Request.FIXED_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        IphoneScreen.Request.FIXED_PORTRAIT_UPSIDE_DOWN -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+        IphoneScreen.Request.SENSOR_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        IphoneScreen.Request.FIXED_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        IphoneScreen.Request.FIXED_REVERSE_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+        IphoneScreen.Request.SENSOR_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+
+/**
+ * Watches the native crash-notice file descriptor and displays a dialog when the game stops by mistake.
+ */
+internal fun watchIosStopPipe(
+    activity: Activity,
+    name: String,
+    descriptorNumber: Int,
+    onCrash: () -> Unit,
+): ParcelFileDescriptor? {
+    if (descriptorNumber < 0) return null
+    val pipe = ParcelFileDescriptor.adoptFd(descriptorNumber)
+    Looper.getMainLooper().queue.addOnFileDescriptorEventListener(
+        pipe.fileDescriptor,
+        MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT,
+    ) { descriptor, _ ->
+        // 1: the report was saved, 2: it couldn't be.
+        onCrash()
+        val saved = runCatching { java.io.FileInputStream(descriptor).read() }.getOrDefault(-1) == 1
+        AlertDialog
+            .Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("$name stopped")
+            .setMessage(
+                "Something went wrong in the game. Your progress up to its last save is kept." +
+                    if (saved) " A report was saved in Download/Game Bridge/logs." else "",
+            ).setCancelable(false)
+            .setPositiveButton("OK") { _, _ ->
+                activity.finishAndRemoveTask()
+                android.os.Process.killProcess(android.os.Process.myPid())
+            }.show()
+        0
+    }
+    return pipe
+}

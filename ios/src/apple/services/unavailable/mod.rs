@@ -21,7 +21,6 @@ mod notification_items;
 mod notifications;
 mod owed_answers;
 mod safari;
-mod sharing;
 mod sign_in;
 mod social_and_telephony;
 
@@ -49,7 +48,6 @@ pub fn register(registry: &mut Registry) {
     notifications::register();
     owed_answers::register();
     safari::register();
-    sharing::register();
     sign_in::register(registry);
     social_and_telephony::register(registry);
 }

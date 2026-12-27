@@ -152,11 +152,17 @@ fn placed(file: String, area: Rect, size: (usize, usize), scale: f64, like: &Pic
     }
 }
 
-/// What is below a layer, changed by its `behind` filters and cut to its bounds.
+/// What is below a layer, changed by its `behind` filters and cut to its bounds and its mask.
 ///
 /// `start` is the group's mark, `screen` the area that has anything at all: past it the last colours go on,
 /// so that a blur doesn't grow dark at the screen's edges.
-pub fn backdrop_picture(start: &Picture, below: &[Picture], screen: Rect, scale: f64) -> Option<Picture> {
+pub fn backdrop_picture(
+    start: &Picture,
+    below: &[Picture],
+    mask: &[Picture],
+    screen: Rect,
+    scale: f64,
+) -> Option<Picture> {
     let group = start.group.as_deref()?;
     let bounds = projected_box(&group_projective(group), group.bounds);
     let shown = meet(meet(bounds, start.clip), screen);
@@ -181,7 +187,7 @@ pub fn backdrop_picture(start: &Picture, below: &[Picture], screen: Rect, scale:
     }
     let key = format!(
         "behind {:032x}",
-        fingerprint(&(scale, wide, filters, &below, on_screen))
+        fingerprint(&(scale, wide, filters, &below, (&mask.to_vec(), on_screen)))
     );
     let size = (pixels(wide.size.width, scale), pixels(wide.size.height, scale));
     let file = made(key, || {
@@ -193,6 +199,12 @@ pub fn backdrop_picture(start: &Picture, below: &[Picture], screen: Rect, scale:
                 for (pixel, share) in all.iter_mut().zip(whole) {
                     *pixel = pixel.map(|value| (value / share.max(0.01)).min(1.0));
                 }
+            }
+        }
+        if !mask.is_empty() {
+            let (shape, _) = flattened(mask, wide, scale)?;
+            for (pixel, inside) in all.iter_mut().zip(shape) {
+                *pixel = pixel.map(|value| value * inside[3]);
             }
         }
         let bytes = encode_png(size.0, size.1, &straight_bytes(&all), true)?;

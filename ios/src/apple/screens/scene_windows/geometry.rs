@@ -1,0 +1,306 @@
+//! `UIWindowSceneGeometry`, the geometry preferences, and what a program may ask of them.
+//!
+//! Used by `super::register`, `super::turning` and `loader::android`. Uses `super::turning`,
+//! `screens::{controls, views}`, `services::extras`, `core_data::{run_loop, string}`, `shared` and
+//! `apple_objects::runtime`.
+//!
+//! Main parts, in order: the phone hook, `register`, the geometry object, requests, the orientation
+//! lock, and the preference classes.
+
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::OnceLock;
+
+use super::turning;
+use crate::apple::core_data::{run_loop, string};
+use crate::apple::graphics::geometry::{Point, Rect, Size};
+use crate::apple::screens::controls::call_block_later_releasing;
+use crate::apple::screens::views::screen_points;
+use crate::apple::services::extras;
+use crate::apple::shared::asking::ask;
+use crate::apple::shared::described::Answer::Fill;
+use crate::apple::shared::described::Kind::Whole;
+use crate::apple::shared::described::{describe, Described, BARE};
+use crate::apple::shared::object::{define_class, methods};
+use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple_objects::runtime::{self, Id, Sel};
+
+/// `UISceneErrorCodeGeometryRequestUnsupported` and `…Denied`.
+const UNSUPPORTED: isize = 100;
+const DENIED: isize = 101;
+/// What the phone is told for "stay as you are" and "as the game was started".
+const STAY: i32 = 0;
+const AS_STARTED: i32 = -1;
+const RECT_KEYS: [&str; 4] = ["frameX", "frameY", "frameWidth", "frameHeight"];
+const PHONE_PREFERENCES: &str = "UIWindowSceneGeometryPreferencesIOS";
+
+static TURN_SCREEN: OnceLock<fn(i32)> = OnceLock::new();
+/// What the phone was last told about which way to face.
+static TOLD: AtomicI32 = AtomicI32::new(AS_STARTED);
+static LOCKED: AtomicBool = AtomicBool::new(false);
+
+/// How the platform turns its screen.
+pub fn set_turn_screen(turn: fn(i32)) {
+    let _ = TURN_SCREEN.set(turn);
+}
+
+pub(super) fn tell_screen(orientation: i32) {
+    TOLD.store(orientation, Ordering::Relaxed);
+    if let Some(turn) = TURN_SCREEN.get() {
+        turn(orientation);
+    }
+}
+
+const PREFERENCES: &[Described] = &[
+    Described {
+        name: "UIWindowSceneGeometryPreferences",
+        ..BARE
+    },
+    Described {
+        name: PHONE_PREFERENCES,
+        parent: "UIWindowSceneGeometryPreferences",
+        properties: &[("interfaceOrientations", Whole(0))],
+        of_object: &[("initWithInterfaceOrientations:", Fill(&["interfaceOrientations"]))],
+        ..BARE
+    },
+    Described {
+        name: "UIWindowSceneGeometryPreferencesMac",
+        parent: "UIWindowSceneGeometryPreferences",
+        ..BARE
+    },
+    Described {
+        name: "UIWindowSceneGeometryPreferencesVision",
+        parent: "UIWindowSceneGeometryPreferences",
+        properties: &[("resizingRestrictions", Whole(0))],
+        ..BARE
+    },
+];
+
+pub(super) fn register() {
+    describe(PREFERENCES);
+    register_places();
+    let geometry = define_class("UIWindowSceneGeometry", "NSObject", 8);
+    methods(
+        geometry,
+        &[
+            ("systemFrame", system_frame as usize),
+            ("coordinateSpace", coordinate_space as usize),
+            ("interfaceOrientation", interface_orientation as usize),
+            ("isInteractivelyResizing", not_resizing as usize),
+            ("isInterfaceOrientationLocked", is_locked as usize),
+            ("interfaceOrientationLocked", is_locked as usize),
+            ("copyWithZone:", same as usize),
+        ],
+    );
+    methods(
+        runtime::class_named("UIWindowScene"),
+        &[
+            ("effectiveGeometry", effective_geometry as usize),
+            ("isInterfaceOrientationLocked", scene_locked as usize),
+            ("requestGeometryUpdateWithPreferences:errorHandler:", request as usize),
+        ],
+    );
+    methods(
+        runtime::class_named("UIViewController"),
+        &[
+            ("prefersInterfaceOrientationLocked", not_resizing as usize),
+            (
+                "setNeedsUpdateOfPrefersInterfaceOrientationLocked",
+                update_lock as usize,
+            ),
+            (
+                "setNeedsUpdateOfSupportedInterfaceOrientations",
+                update_supported as usize,
+            ),
+        ],
+    );
+}
+
+// ----- The geometry -----
+
+/// A new record of how the scene sits on the screen now.
+fn made_now() -> Id {
+    let geometry = runtime::send(runtime::class_named("UIWindowSceneGeometry"), "alloc", &[]);
+    let geometry = runtime::send(geometry, "init", &[]);
+    let (width, height, _) = screen_points();
+    for (key, value) in RECT_KEYS.into_iter().zip([0.0, 0.0, width, height]) {
+        property_set(geometry, key, f64::to_bits(value));
+    }
+    property_set(geometry, "orientation", turning::current() as u64);
+    property_set(geometry, "locked", u64::from(LOCKED.load(Ordering::Relaxed)));
+    geometry
+}
+
+extern "C" fn effective_geometry(this: Id, _: Sel) -> Id {
+    match property_get(this, "effectiveGeometry") {
+        Some(geometry) if geometry != 0 => geometry as Id,
+        _ => {
+            let geometry = made_now();
+            property_set_object(this, "effectiveGeometry", geometry);
+            runtime::send(geometry, "release", &[]);
+            geometry
+        }
+    }
+}
+
+/// Runs `change` between the notices key-value observers of the scene's geometry get.
+pub(super) fn changing(scene: Id, change: impl FnOnce()) {
+    let key = string::make("effectiveGeometry");
+    effective_geometry(scene, 0);
+    runtime::send(scene, "willChangeValueForKey:", &[key]);
+    change();
+    let geometry = made_now();
+    property_set_object(scene, "effectiveGeometry", geometry);
+    runtime::send(geometry, "release", &[]);
+    runtime::send(scene, "didChangeValueForKey:", &[key]);
+}
+
+extern "C" fn system_frame(this: Id, _: Sel) -> Rect {
+    let [x, y, width, height] = RECT_KEYS.map(|key| property_get(this, key).map_or(0.0, f64::from_bits));
+    Rect::new(x, y, width, height)
+}
+
+extern "C" fn coordinate_space(_this: Id, _: Sel) -> Id {
+    runtime::send(runtime::class_named("UIScreen"), "mainScreen", &[])
+}
+
+extern "C" fn interface_orientation(this: Id, _: Sel) -> isize {
+    property_get(this, "orientation").unwrap_or(0) as isize
+}
+
+extern "C" fn not_resizing(_this: Id, _: Sel) -> bool {
+    false
+}
+
+extern "C" fn is_locked(this: Id, _: Sel) -> bool {
+    property_get(this, "locked").unwrap_or(0) != 0
+}
+
+extern "C" fn scene_locked(_this: Id, _: Sel) -> bool {
+    LOCKED.load(Ordering::Relaxed)
+}
+
+extern "C" fn same(this: Id, _: Sel, _zone: Id) -> Id {
+    runtime::send(this, "retain", &[])
+}
+
+// ----- Requests -----
+
+fn refuse(handler: usize, code: isize, why: &str) {
+    if handler != 0 {
+        let error = extras::error("UISceneErrorDomain", code, why);
+        call_block_later_releasing(handler, [error, 0, 0], vec![error]);
+    }
+}
+
+extern "C" fn request(this: Id, _: Sel, preferences: Id, handler: usize) {
+    if preferences == 0 {
+        return;
+    }
+    let phone = runtime::class_named(PHONE_PREFERENCES);
+    if runtime::send(preferences, "isKindOfClass:", &[phone]) & 0xFF == 0 {
+        return refuse(handler, UNSUPPORTED, "An iPhone's windows can't be sized or placed");
+    }
+    let wanted = runtime::send(preferences, "interfaceOrientations", &[]);
+    if wanted == 0 {
+        return;
+    }
+    match turning::pick(wanted & turning::allowed()) {
+        Some(orientation) => run_loop::post(run_loop::Work::Native(Box::new(move || {
+            turning::turn(this, orientation);
+        }))),
+        None => refuse(handler, DENIED, "None of the requested orientations are supported"),
+    }
+}
+
+/// The view controller on top may now allow other ways: turn if this one isn't among them.
+extern "C" fn update_supported(_this: Id, _: Sel) {
+    let allowed = turning::allowed();
+    if allowed & (1 << turning::current()) != 0 {
+        return;
+    }
+    if let Some(orientation) = turning::pick(allowed) {
+        let app = runtime::send(runtime::class_named("UIApplication"), "sharedApplication", &[]);
+        let scene = runtime::send(runtime::send(app, "connectedScenes", &[]), "anyObject", &[]);
+        turning::turn(scene, orientation);
+    }
+}
+
+// ----- The orientation lock -----
+
+extern "C" fn update_lock(this: Id, _: Sel) {
+    let wanted = ask::<bool>(this, "prefersInterfaceOrientationLocked");
+    if LOCKED.load(Ordering::Relaxed) == wanted {
+        return;
+    }
+    let app = runtime::send(runtime::class_named("UIApplication"), "sharedApplication", &[]);
+    let scene = runtime::send(runtime::send(app, "connectedScenes", &[]), "anyObject", &[]);
+    changing(scene, || {
+        LOCKED.store(wanted, Ordering::Relaxed);
+        let before = TOLD.load(Ordering::Relaxed);
+        if let Some(turn) = TURN_SCREEN.get() {
+            turn(if wanted { STAY } else { before });
+        }
+    });
+}
+
+// ----- Preferences for other kinds of device -----
+
+/// The Mac's frame and Vision's sizes: kept and given back; an iPhone refuses the request itself.
+fn register_places() {
+    methods(
+        runtime::class_named("UIWindowSceneGeometryPreferencesMac"),
+        &[
+            ("initWithSystemFrame:", init_with_frame as usize),
+            ("systemFrame", system_frame as usize),
+            ("setSystemFrame:", set_frame as usize),
+        ],
+    );
+    methods(
+        runtime::class_named("UIWindowSceneGeometryPreferencesVision"),
+        &[
+            ("initWithSize:", init_with_size as usize),
+            ("size", size_of::<0> as usize),
+            ("setSize:", set_size_of::<0> as usize),
+            ("minimumSize", size_of::<1> as usize),
+            ("setMinimumSize:", set_size_of::<1> as usize),
+            ("maximumSize", size_of::<2> as usize),
+            ("setMaximumSize:", set_size_of::<2> as usize),
+        ],
+    );
+}
+
+const SIZE_KEYS: [[&str; 2]; 3] = [
+    ["sizeWidth", "sizeHeight"],
+    ["minimumWidth", "minimumHeight"],
+    ["maximumWidth", "maximumHeight"],
+];
+
+extern "C" fn set_frame(this: Id, _: Sel, frame: Rect) {
+    let Rect { origin, size } = frame;
+    let Point { x, y } = origin;
+    let Size { width, height } = size;
+    for (key, value) in RECT_KEYS.into_iter().zip([x, y, width, height]) {
+        property_set(this, key, value.to_bits());
+    }
+}
+
+extern "C" fn init_with_frame(this: Id, selector: Sel, frame: Rect) -> Id {
+    set_frame(this, selector, frame);
+    this
+}
+
+extern "C" fn size_of<const WHICH: usize>(this: Id, _: Sel) -> Size {
+    let [width, height] = SIZE_KEYS[WHICH].map(|key| property_get(this, key).map_or(0.0, f64::from_bits));
+    Size { width, height }
+}
+
+extern "C" fn set_size_of<const WHICH: usize>(this: Id, _: Sel, size: Size) {
+    for (key, value) in SIZE_KEYS[WHICH].into_iter().zip([size.width, size.height]) {
+        property_set(this, key, value.to_bits());
+    }
+}
+
+extern "C" fn init_with_size(this: Id, selector: Sel, size: Size) -> Id {
+    set_size_of::<0>(this, selector, size);
+    this
+}

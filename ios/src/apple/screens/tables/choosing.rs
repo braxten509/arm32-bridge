@@ -36,6 +36,11 @@ pub(super) extern "C" fn table_deselect(this: Id, _: Sel, path: Id, _animated: u
     show_selection(this);
 }
 
+/// Return or a controller's A button on the focused row does what a tap would.
+pub(super) extern "C" fn choose_focused(this: Id, _: Sel, path: Id) {
+    tap_row(this, path);
+}
+
 /// Handles a row tap through `willSelect`, deselection callbacks, selection update, and `didSelect`.
 pub(super) fn tap_row(table: Id, path: Id) {
     let (may, many) = match flag(table, "editing", false) {

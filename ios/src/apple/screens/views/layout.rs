@@ -61,6 +61,7 @@ pub fn layout_pass() {
             lay_out_tree(window, 0);
         }
     }
+    controls::surfaces::settle();
 }
 
 /// Runs the display pass over all shown windows so marked views draw into their layers.

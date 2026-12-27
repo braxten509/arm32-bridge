@@ -3,7 +3,7 @@
 //! Used by `super::register` through `super::pictures`. Uses `super::symbol_looks`, `graphics::drawing` for the
 //! pictures, `core_data::string`, `shared::properties` and `apple_objects::runtime`.
 //!
-//! Main parts, in order: `named`, `with_configuration`, and `is_symbol`.
+//! Main parts, in order: `named`, `variable`, `with_configuration`, and `is_symbol`.
 
 use super::saved_pictures::BASELINE;
 use super::symbol_looks;

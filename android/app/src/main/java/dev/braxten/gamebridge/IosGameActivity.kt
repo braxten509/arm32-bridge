@@ -6,13 +6,11 @@
 package dev.braxten.gamebridge
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.os.MessageQueue
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.InputDevice
@@ -100,25 +98,16 @@ class IosGameActivity :
     private var stopPipe: ParcelFileDescriptor? = null
     private lateinit var screenRules: IphoneScreen.Rules
 
+    /** How the screen was asked to face when the game started. */
+    private var launchOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
     override fun onCreate(savedInstanceState: Bundle?) {
         screens++
         super.onCreate(savedInstanceState)
         if (switchingGames(intent)) return
-        val info =
-            appFolder(
-                intent,
-            )?.let { runCatching { Plist.read(File(it, "Info.plist")) as? Map<*, *> }.getOrNull() }
-        @Suppress("UNCHECKED_CAST")
-        screenRules = IphoneScreen.rules(info as? Map<String, Any?> ?: emptyMap())
-        requestedOrientation =
-            when (screenRules.request) {
-                IphoneScreen.Request.FIXED_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                IphoneScreen.Request.FIXED_PORTRAIT_UPSIDE_DOWN -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
-                IphoneScreen.Request.SENSOR_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                IphoneScreen.Request.FIXED_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                IphoneScreen.Request.FIXED_REVERSE_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
-                IphoneScreen.Request.SENSOR_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            }
+        screenRules = iosScreenRules(appFolder(intent))
+        requestedOrientation = iosActivityOrientation(screenRules.request)
+        launchOrientation = requestedOrientation
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val view = SurfaceView(this)
         view.holder.addCallback(this)
@@ -234,6 +223,7 @@ class IosGameActivity :
         // The settings on in its card's Settings… (saved, so they hold after a restart).
         nativeSetSettings(GameSettings.env(filesDir, gameId(File(app))))
         nativeSetScreenRate(topScreenRate())
+        nativeAccessibility(iosAccessibilitySwitches(this))
         sensors?.let {
             nativeSetSensors(
                 it.hasAccelerometer,
@@ -265,51 +255,16 @@ class IosGameActivity :
         watchForStop(name)
     }
 
-    private fun info(folder: File) = runCatching { Plist.read(File(folder, "Info.plist")) as? Map<*, *> }.getOrNull()
+    private fun gameId(folder: File): String = iosGameId(folder)
 
-    /** The game's CFBundleIdentifier, else its folder's name (as its card's). */
-    private fun gameId(folder: File): String =
-        (info(folder)?.get("CFBundleIdentifier") as? String)?.takeIf { it.isNotBlank() } ?: folder.name
+    private fun gameName(folder: File): String = iosGameName(this, folder)
 
-    /** The name the user gave the game, else the one in its Info.plist, else its folder's. */
-    private fun gameName(folder: File): String {
-        val info = info(folder)
-
-        fun text(key: String) = (info?.get(key) as? String)?.takeIf { it.isNotBlank() }
-        return IphoneGames.customName(this, gameId(folder))
-            ?: text("CFBundleDisplayName") ?: text("CFBundleName") ?: folder.nameWithoutExtension
-    }
-
-    /**
-     * When the game stops by mistake, the iPhone layer saves a report and
-     * sends a byte down a pipe; this shows a message over the game, and the
-     * process ends when the player closes it.
-     */
     private fun watchForStop(name: String) {
-        val fd = nativeNoticeFd()
-        if (fd < 0) return
-        val pipe = ParcelFileDescriptor.adoptFd(fd).also { stopPipe = it }
-        Looper.getMainLooper().queue.addOnFileDescriptorEventListener(
-            pipe.fileDescriptor,
-            MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT,
-        ) { descriptor, _ ->
-            // 1: the report was saved, 2: it couldn't be.
-            crashed = true
-            val saved = runCatching { java.io.FileInputStream(descriptor).read() }.getOrDefault(-1) == 1
-            video.close()
-            AlertDialog
-                .Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("$name stopped")
-                .setMessage(
-                    "Something went wrong in the game. Your progress up to its last save is kept." +
-                        if (saved) " A report was saved in Download/Game Bridge/logs." else "",
-                ).setCancelable(false)
-                .setPositiveButton("OK") { _, _ ->
-                    finishAndRemoveTask()
-                    android.os.Process.killProcess(android.os.Process.myPid())
-                }.show()
-            0
-        }
+        stopPipe =
+            watchIosStopPipe(this, name, nativeNoticeFd()) {
+                crashed = true
+                video.close()
+            }
     }
 
     /** Swiping the game away gives it a chance to finish saving before the process exits. */
@@ -412,6 +367,7 @@ class IosGameActivity :
     override fun onResume() {
         super.onResume()
         resumed = true
+        if (started) nativeAccessibility(iosAccessibilitySwitches(this))
         syncSensors()
         audioSession.startWatching()
         if (started) video.comeBack()
@@ -447,12 +403,17 @@ class IosGameActivity :
         }
 
     // Before anything on screen sees them, so a controller never moves Android's own focus or goes back.
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        (started && (controllers?.key(event) == true || forwardIosKey(event))) ||
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // The program's focus system hears the keys too; they still go where they always did.
+        if (started && event.action == KeyEvent.ACTION_DOWN) forwardIosFocusKey(event, ::nativeFocusKey)
+        return (started && (controllers?.key(event) == true || forwardIosKey(event))) ||
             super.dispatchKeyEvent(event)
+    }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
-        (started && controllers?.motion(event) == true) || super.dispatchGenericMotionEvent(event)
+        (started && controllers?.motion(event) == true) ||
+            (started && forwardIosHover(event, ::nativeMouse)) ||
+            super.dispatchGenericMotionEvent(event)
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         // Android needs the drawing surface back even if the game is still visible.
@@ -464,8 +425,29 @@ class IosGameActivity :
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (started) forwardIosTouches(event, ::nativeTouch)
+        if (started) {
+            forwardIosMouseButton(event, ::nativeMouse)
+            forwardIosTouches(event, ::nativeTouch)
+        }
         return true
+    }
+
+    /** A program asked for the screen to face this way: 1 to 4 as iOS counts, 0 to stay put, -1 as launched. */
+    @Suppress("unused")
+    fun turnScreen(orientation: Int) {
+        runOnUiThread { requestedOrientation = iosOrientationFor(orientation, launchOrientation) }
+    }
+
+    /** Called by the game (any thread): have Android's screen reader announce words. */
+    @Suppress("unused")
+    fun announce(words: String) {
+        runOnUiThread { announceIosWords(root, words) }
+    }
+
+    /** Called by the game (any thread): the icon of a mouse pointer (IosMouse.showIosPointer). */
+    @Suppress("unused")
+    fun pointerLooks(icon: Int) {
+        runOnUiThread { showIosPointer(root, icon) }
     }
 
     /** Called by the game (any thread): show a video file over the game. */
@@ -639,6 +621,17 @@ class IosGameActivity :
         time: Long,
         history: DoubleArray?,
         isLast: Boolean,
+    )
+
+    private external fun nativeAccessibility(switches: Int)
+
+    private external fun nativeFocusKey(key: Int)
+
+    private external fun nativeMouse(
+        phase: Int,
+        x: Float,
+        y: Float,
+        modifiers: Int,
     )
 
     private external fun nativeControllerJoined(

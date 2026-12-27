@@ -1,20 +1,23 @@
-//! `UIVisualEffectView` with `UIBlurEffect` and `UIVibrancyEffect`.
+//! `UIVisualEffectView` with `UIBlurEffect`, `UIVibrancyEffect` and the glass effects.
 //!
-//! Used by `super::register`. Uses `super::{control_parts, helpers}`, `graphics::{geometry, layers}`,
+//! Used by `super::register`. Uses `super::{control_parts, helpers, surfaces}`, `graphics::{geometry, layers}`,
 //! `shared`, and `apple_objects::runtime`.
 //!
-//! Main parts, in order: the styles' looks, `register`, the effects, and the view.
+//! Main parts, in order: the styles' looks, `register`, the effects, vibrancy, and the view.
 //!
-//! Vibrancy changes nothing about how its content is drawn. Over a game's own GL or Metal picture only the
-//! tint shows, as that picture is put on the screen apart from the views.
+//! Vibrancy keeps only the shape of its content and gives it one colour that mixes with what is behind. Over a
+//! game's own GL or Metal picture only the tint shows, as that picture is put on the screen apart from the views.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use super::control_parts::view_init;
 use super::helpers::{call_rect, frame_of, get_id, new_view_named, view_class, OBJECT_INSTANCE_SIZE};
+use super::surfaces::glass;
+use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::graphics::layers::{show_material, Material};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -65,6 +68,8 @@ const TO_LIGHT: isize = 5;
 const TO_DARK: isize = 10;
 /// `UIUserInterfaceStyleDark`.
 const DARK_INTERFACE: usize = 2;
+/// How solid each `UIVibrancyEffectStyle` draws: label to quaternary label, the three fills, the separator.
+const VIBRANCY_ALPHAS: [f64; 8] = [1.0, 0.6, 0.3, 0.18, 0.36, 0.26, 0.18, 0.3];
 
 /// Registers the effect classes and `UIVisualEffectView`.
 pub(super) fn register() {
@@ -84,6 +89,11 @@ pub(super) fn register() {
             ("widgetPrimaryVibrancyEffect", widget_vibrancy as usize),
             ("widgetSecondaryVibrancyEffect", widget_vibrancy as usize),
             ("notificationCenterVibrancyEffect", widget_vibrancy as usize),
+            ("widgetEffectForVibrancyStyle:", widget_vibrancy_style as usize),
+            (
+                "notificationCenterVibrancyEffectForVibrancyStyle:",
+                widget_vibrancy_style as usize,
+            ),
         ],
     );
     let view = view_class("UIVisualEffectView", "UIView");
@@ -109,32 +119,42 @@ extern "C" fn copy_plain(this: Id, _: Sel) -> Id {
     runtime::send(this, "retain", &[])
 }
 
-/// One effect object per class and style: effects never change.
-fn shared_effect(class: &'static str, style: isize) -> Id {
-    static MADE: Mutex<BTreeMap<(&str, isize), usize>> = Mutex::new(BTreeMap::new());
-    if let Some(&made) = MADE.lock().unwrap().get(&(class, style)) {
+/// One effect object per class, style and vibrancy style: effects never change.
+fn shared_effect(class: &'static str, style: isize, vibrancy: isize) -> Id {
+    static MADE: Mutex<BTreeMap<(&str, isize, isize), usize>> = Mutex::new(BTreeMap::new());
+    let key = (class, style, vibrancy);
+    if let Some(&made) = MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&key) {
         return made as Id;
     }
     let effect = runtime::send(runtime::send(runtime::class_named(class), "alloc", &[]), "init", &[]);
     property_set(effect, "effectStyle", style as u64);
-    *MADE.lock().unwrap().entry((class, style)).or_insert(effect as usize) as Id
+    property_set(effect, "vibrancyStyle", vibrancy as u64);
+    let mut made = MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *made.entry(key).or_insert(effect as usize) as Id
 }
 
 extern "C" fn blur_with_style(_: Class, _: Sel, style: isize) -> Id {
-    shared_effect("UIBlurEffect", style)
+    shared_effect("UIBlurEffect", style, 0)
+}
+
+fn blur_style_of(blur: Id) -> isize {
+    property_get(blur, "effectStyle").map_or(REGULAR_STYLE, |style| style as isize)
 }
 
 extern "C" fn vibrancy_for_blur(_: Class, _: Sel, blur: Id) -> Id {
-    let style = property_get(blur, "effectStyle").map_or(REGULAR_STYLE, |style| style as isize);
-    shared_effect("UIVibrancyEffect", style)
+    shared_effect("UIVibrancyEffect", blur_style_of(blur), 0)
 }
 
-extern "C" fn vibrancy_for_blur_style(this: Class, selector: Sel, blur: Id, _vibrancy: isize) -> Id {
-    vibrancy_for_blur(this, selector, blur)
+extern "C" fn vibrancy_for_blur_style(_: Class, _: Sel, blur: Id, vibrancy: isize) -> Id {
+    shared_effect("UIVibrancyEffect", blur_style_of(blur), vibrancy)
 }
 
 extern "C" fn widget_vibrancy(_: Class, _: Sel) -> Id {
-    shared_effect("UIVibrancyEffect", REGULAR_STYLE)
+    shared_effect("UIVibrancyEffect", REGULAR_STYLE, 0)
+}
+
+extern "C" fn widget_vibrancy_style(_: Class, _: Sel, vibrancy: isize) -> Id {
+    shared_effect("UIVibrancyEffect", REGULAR_STYLE, vibrancy)
 }
 
 /// The view's content view, made the first time.
@@ -156,12 +176,15 @@ extern "C" fn effect_of(this: Id, _: Sel) -> Id {
     get_id(this, "effect")
 }
 
+/// Whether `view` is shown in the dark look.
+pub(super) fn is_dark(view: Id) -> bool {
+    let traits = runtime::send(view, "traitCollection", &[]);
+    runtime::send(traits, "userInterfaceStyle", &[]) == DARK_INTERFACE
+}
+
 /// The look of a style on `view`.
 fn look_of(style: isize, view: Id) -> &'static Look {
-    let is_dark = {
-        let traits = runtime::send(view, "traitCollection", &[]);
-        runtime::send(traits, "userInterfaceStyle", &[]) == DARK_INTERFACE
-    };
+    let is_dark = is_dark(view);
     let style = match style {
         REGULAR_STYLE if !is_dark => LIGHT_STYLE,
         PROMINENT_STYLE if !is_dark => EXTRA_LIGHT_STYLE,
@@ -172,14 +195,78 @@ fn look_of(style: isize, view: Id) -> &'static Look {
     find(style).or_else(|| find(DARK_STYLE)).unwrap_or(&LOOKS[0])
 }
 
+// ----- Vibrancy -----
+
+/// Whether a blur style is shown dark on `view`.
+fn is_dark_style(style: isize, view: Id) -> bool {
+    let number = look_of(style, view).0;
+    number == DARK_STYLE || number > TO_DARK + 5
+}
+
+/// Gives the content one colour in its own shape, mixed with what is behind it.
+fn tint_vibrantly(content: Id, effect: Id, dark: bool) {
+    let layer = runtime::send(content, "layer", &[]);
+    if effect == 0 {
+        runtime::send(layer, "setFilters:", &[0]);
+        runtime::send(layer, "setCompositingFilter:", &[0]);
+        return;
+    }
+    let vibrancy = property_get(effect, "vibrancyStyle").unwrap_or(0) as usize;
+    let alpha = VIBRANCY_ALPHAS.get(vibrancy).copied().unwrap_or(1.0);
+    let level = if dark { 1.0 } else { 0.0 };
+    let number = |value: f64| counted::autorelease(collections::number_float(value));
+    // Red, green, blue and alpha rows: every colour becomes the level, the alpha is scaled.
+    let mut table = [0.0; 20];
+    for row in 0..3 {
+        table[row * 5 + 4] = level;
+    }
+    table[18] = alpha;
+    let values: Vec<Id> = table.iter().map(|&value| number(value)).collect();
+    let filter_class = runtime::class_named("CAFilter");
+    let filter = runtime::send(filter_class, "filterWithType:", &[string::hand_out("colorMatrix")]);
+    let matrix = collections::array_autoreleased(&values);
+    runtime::send(
+        filter,
+        "setValue:forKey:",
+        &[matrix, string::hand_out("inputColorMatrix")],
+    );
+    let filters = collections::array_autoreleased(&[filter]);
+    runtime::send(layer, "setFilters:", &[filters]);
+    let mixing = if dark { "plusL" } else { "plusD" };
+    runtime::send(layer, "setCompositingFilter:", &[string::hand_out(mixing)]);
+}
+
 extern "C" fn set_effect(this: Id, _: Sel, effect: Id) {
-    property_set_object(this, "effect", effect);
+    // Apple's property copies, so a glass effect changed later shows only when set again.
+    let copy = match effect {
+        0 => 0,
+        effect => runtime::send(effect, "copy", &[]),
+    };
+    property_set_object(this, "effect", copy);
+    counted::release(copy);
+    if copy != 0 {
+        content_view(this, 0);
+    }
     show_effect(this);
 }
 
 fn show_effect(view: Id) {
     let effect = get_id(view, "effect");
     let layer = runtime::send(view, "layer", &[]);
+    let is_vibrancy = effect != 0 && runtime::is_kind_of(effect, runtime::class_named("UIVibrancyEffect"));
+    let content = get_id(view, "effectContent");
+    if content != 0 {
+        let dark = is_vibrancy && is_dark_style(blur_style_of(effect), view);
+        tint_vibrantly(content, if is_vibrancy { effect } else { 0 }, dark);
+    }
+    if glass::is_glass(effect) {
+        return glass::show(view, effect, is_dark(view));
+    }
+    glass::remove(view);
+    if glass::is_container(effect) {
+        show_material(layer, None);
+        return glass::start_merging(view);
+    }
     if effect == 0 || !runtime::is_kind_of(effect, runtime::class_named("UIBlurEffect")) {
         return show_material(layer, None);
     }

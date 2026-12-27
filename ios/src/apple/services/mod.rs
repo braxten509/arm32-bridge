@@ -3,12 +3,13 @@
 //! Used by `fw::register`, `loader::android`, and Apple frameworks needing app state, device
 //! paths, or system settings. Uses `apple::shared`, `apple_objects`, `apple_system`, and `loader`.
 //!
-//! Main parts, in order: `accessibility`, `app`, `contacts`, `contact_access`, `credentials`, `extras`, `file_kinds`, `game_center`, `game_controller`,
+//! Main parts, in order: `accessibility`, `app`, `background_scheduler`, `contacts`, `contact_access`, `credentials`, `extras`, `file_kinds`, `game_center`, `game_controller`,
 //! `gameplay_kit`, `haptics`, `item_providers`, `map_math`, `network`, `newer`, `paths`, `services`, `small_classes`, `store_kit`, `system`,
 //! `unavailable`, and `user_activity`.
 
 pub mod accessibility;
 pub mod app;
+pub(crate) mod background_scheduler;
 pub(crate) mod background_tasks;
 pub(crate) mod connectivity;
 mod contact_access;

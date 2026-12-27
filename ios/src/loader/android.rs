@@ -113,6 +113,7 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeStart
             says_when_up: true,
         });
         crate::apple::screens::typing::set_keyboard_screen(show_keyboard);
+        super::android_pointing::install_callbacks();
     }
     crate::log!("phone app: starting {app} ({width}x{height} window)");
     crate::log!(
@@ -528,6 +529,14 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeTouch
         history,
         is_last != 0,
     );
+}
+
+/// Current Android surface dimensions in physical pixels.
+pub(super) fn window_size() -> (i32, i32) {
+    (
+        WINDOW_WIDTH.load(Ordering::Relaxed) as i32,
+        WINDOW_HEIGHT.load(Ordering::Relaxed) as i32,
+    )
 }
 
 pub(super) unsafe fn java_string(environment: *mut JNIEnv, value: jstring) -> String {

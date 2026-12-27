@@ -11,7 +11,7 @@ use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::{Close, EmptyList, Fill, Nothing, Real as Number, Shared};
 use crate::apple::shared::described::Answer::{Sent, Whole as Says};
-use crate::apple::shared::described::Kind::{Copied, Flag, Pair, Real, Strong, Weak, Whole};
+use crate::apple::shared::described::Kind::{Copied, Flag, Pair, Strong, Weak, Whole};
 use crate::apple::shared::described::Told::Whole as Hears;
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::methods;
@@ -66,20 +66,6 @@ const CLASSES: &[Described] = &[
             ),
         ],
         ..BARE
-    },
-    Described {
-        name: "UIVideoEditorController",
-        parent: "UINavigationController",
-        properties: &[
-            ("videoPath", Copied),
-            ("videoMaximumDuration", Real(600.0)),
-            ("videoQuality", Whole(2)),
-        ],
-        of_class: &[("canEditVideoAtPath:", Says(0))],
-        of_object: &[(
-            "gamebridgeAnswerShown",
-            Close("delegate", "videoEditorControllerDidCancel:", Hears(0)),
-        )],
     },
     Described {
         name: "UISearchDisplayController",

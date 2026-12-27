@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use super::behaviors::{self, Behavior, Kind};
+use super::fields;
 use super::world::{gather, Other, Thing, Touch};
 use super::{ask, INSTANCE_SIZE};
 use crate::apple::core_data::{collections, run_loop};
@@ -223,10 +224,33 @@ fn has_edges((_, behavior): &(Id, Behavior)) -> bool {
     matches!(&behavior.kind, Kind::Collision(collision) if collision.around.is_some())
 }
 
+/// Asks the program's own fields what force they want on each item, before anything moves.
+fn ask_fields(animator: Id, everything: &mut [(Id, Behavior)]) {
+    let asks = |(_, behavior): &(Id, Behavior)| matches!(&behavior.kind, Kind::Field(field) if field.is_asked());
+    if !everything.iter().any(asks) {
+        return;
+    }
+    let things = with(animator, |state| state.things.clone());
+    for (behavior, state) in everything {
+        let Behavior { kind, items, .. } = state;
+        let Kind::Field(field) = kind else {
+            continue;
+        };
+        if !field.is_asked() {
+            continue;
+        }
+        for thing in things.iter().filter(|thing| items.contains(&thing.item)) {
+            let force = fields::ask_block(*behavior, &thing.pulled(1.0 / STEPS_PER_SECOND));
+            field.said.push((thing.item, force));
+        }
+    }
+}
+
 /// Moves everything on by a frame, shows it and tells the game.
 fn go_on(animator: Id) {
-    let everything = everything_of(animator);
+    let mut everything = everything_of(animator);
     meet_items(animator, &everything);
+    ask_fields(animator, &mut everything);
     let around = match everything.iter().any(has_edges) {
         true => ask::<Rect>(reference_view(animator, 0), "bounds"),
         false => None,
@@ -249,7 +273,7 @@ fn go_on(animator: Id) {
         };
         let steps = (frame * STEPS_PER_SECOND).round().max(1.0);
         let mut world = gather(&state.things, &everything, around);
-        let touching = world.go_on(&mut state.memory, steps as usize, frame / steps);
+        let touching = world.go_on(&mut state.memory, steps as usize, frame / steps, state.elapsed);
         let awake: Vec<bool> = state.things.iter().map(Thing::is_awake).collect();
         world.put_back(&mut state.things);
         state.elapsed += frame;

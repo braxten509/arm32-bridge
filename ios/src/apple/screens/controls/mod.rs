@@ -11,12 +11,14 @@
 //! re-exports, and `register` in class-inheritance order.
 
 mod accessibility;
+mod activities;
 mod alert_actions;
 mod alert_controller;
 mod alert_drawing;
 mod alert_room;
 mod alerts;
 mod appearance_proxy;
+mod attribution;
 mod auto_layout;
 mod bar_appearances;
 mod bar_items;
@@ -37,21 +39,21 @@ mod data_asset;
 mod date_picker;
 mod date_wheels;
 mod diffable;
+mod document_interaction;
 mod document_screens;
 mod documents;
 pub(super) mod drag_and_drop;
 mod dynamic_type;
 mod field_looks;
 mod find;
-mod focus_and_attribution;
 mod font_descriptor;
 mod font_metrics;
 mod fonts;
 mod formatting;
 mod haptics;
 mod helpers;
+mod image_assets;
 pub(crate) mod input_views;
-mod keyboard_and_pointer;
 mod keyboard_dismissal;
 mod labels;
 mod list_cells;
@@ -89,6 +91,7 @@ mod spelling;
 mod spinners;
 mod stack_view;
 mod steppers;
+pub(crate) mod surfaces;
 pub(super) mod swipe_actions;
 mod switches;
 mod tables;
@@ -97,6 +100,7 @@ mod text_drag;
 mod text_inputs;
 mod text_kit;
 mod text_protocol;
+mod video_editor;
 mod view_extras;
 pub(crate) mod virtual_pad;
 mod visual_effects;
@@ -146,7 +150,7 @@ pub use fonts::{font, font_name_and_size, system_font, text_size};
 pub(crate) use formatting::dismiss as end_formatting;
 pub use helpers::{call_block_later, call_block_later_releasing, later, not_drawn, tell, Insets};
 pub(crate) use helpers::{colored as color_of, relayout_holding_stack};
-pub(in crate::apple::screens) use helpers::{get_id, object_dealloc};
+pub(in crate::apple::screens) use helpers::{get_id, new_view_named, object_dealloc};
 pub(crate) use labels::label_draws_plainly;
 pub use labels::label_look;
 pub(crate) use menus::offer as offer_text_commands;
@@ -236,13 +240,21 @@ pub fn register(registry: &mut Registry) {
     wheel_picker::register();
     stack_view::register(registry);
     visual_effects::register();
+    surfaces::register();
     motion_effects::register();
     haptics::register();
     font_metrics::register();
     alert_actions::register();
     alert_controller::register();
     data_asset::register();
-    focus_and_attribution::register();
-    keyboard_and_pointer::register();
+    attribution::register();
     input_views::register();
+}
+
+/// Registers what adds to the classes of later systems, which have to be there first.
+pub(crate) fn register_late() {
+    image_assets::register();
+    activities::register();
+    document_interaction::register();
+    video_editor::register();
 }

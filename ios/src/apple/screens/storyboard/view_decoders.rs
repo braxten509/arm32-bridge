@@ -74,7 +74,9 @@ fn encode_double(coder: Id, key: &str, value: f64) {
 }
 
 extern "C" fn color_encode(this: Id, _: Sel, coder: Id) {
-    let parts = unsafe { *((this + COLOR_PARTS_OFFSET) as *const [f64; 4]) };
+    let resolved = runtime::send(this, "CGColor", &[]);
+    let source = if resolved != 0 { resolved } else { this };
+    let parts = unsafe { *((source + COLOR_PARTS_OFFSET) as *const [f64; 4]) };
     for (key, part) in ["UIRed", "UIGreen", "UIBlue", "UIAlpha"].into_iter().zip(parts) {
         encode_double(coder, key, part);
     }

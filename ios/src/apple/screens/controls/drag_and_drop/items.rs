@@ -103,27 +103,19 @@ extern "C" fn preview_with(this: Id, _: Sel, view: Id, parameters: Id) -> Id {
     this
 }
 
-/// A link is dragged as its words on a white plate.
-fn link_preview(class: Class, title: Id) -> Id {
-    let label = runtime::send(runtime::class_named("UILabel"), "new", &[]);
-    counted::autorelease(label);
-    runtime::send(label, "setText:", &[title]);
-    let white = runtime::send(runtime::class_named("UIColor"), "systemBackgroundColor", &[]);
-    runtime::send(label, "setBackgroundColor:", &[white]);
-    runtime::send(label, "sizeToFit", &[]);
+/// A link is dragged as its card preview view.
+fn link_preview(class: Class, title: Id, link: Id) -> Id {
+    let card = super::url_preview::make_url_view(title, link);
     let made = runtime::send(class, "alloc", &[]);
-    counted::autorelease(runtime::send(made, "initWithView:", &[label]))
+    counted::autorelease(runtime::send(made, "initWithView:", &[card]))
 }
 
 extern "C" fn preview_of_link(class: Class, _: Sel, link: Id) -> Id {
-    link_preview(class, runtime::send(link, "absoluteString", &[]))
+    link_preview(class, 0, link)
 }
 
-extern "C" fn preview_with_title(class: Class, selector: Sel, link: Id, title: Id) -> Id {
-    match title {
-        0 => preview_of_link(class, selector, link),
-        title => link_preview(class, title),
-    }
+extern "C" fn preview_with_title(class: Class, _: Sel, link: Id, title: Id) -> Id {
+    link_preview(class, title, link)
 }
 
 // ----- Proposals -----

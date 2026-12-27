@@ -18,6 +18,8 @@ mod items;
 mod landing;
 mod lists;
 mod session;
+mod spring_loading;
+mod url_preview;
 
 pub(in crate::apple::screens) use lists::extra_cell;
 
@@ -30,6 +32,8 @@ pub(super) fn register() {
     interactions::register();
     landing::register();
     lists::register();
+    spring_loading::register();
+    url_preview::register();
 }
 
 /// Calls a block with one object, right now.

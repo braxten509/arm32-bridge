@@ -35,6 +35,7 @@ pub(super) fn register() {
             ("touchesCancelled:withEvent:", cancelled as usize),
             ("isEditing", is_editing as usize),
             ("setEditing:", set_editing as usize),
+            ("_chooseFocused:", choose_focused as usize),
         ],
     );
 }
@@ -270,6 +271,11 @@ fn tap(this: Id, path: &[usize]) {
         let message = "collectionView:performPrimaryActionForItemAtIndexPath:";
         tell_delegate(this, message, &[path_id(path)]);
     }
+}
+
+/// Return or a controller's A button on the focused item does what a tap would.
+extern "C" fn choose_focused(this: Id, _: Sel, path: Id) {
+    tap(this, &path_of(path));
 }
 
 /// Outside of editing a tap also does what the item is for, if the delegate has something.

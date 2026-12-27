@@ -30,10 +30,6 @@ const APPLICATION_ROLE: &str = "UIWindowSceneSessionRoleApplication";
 /// The one session's identifier, the same on every launch as on a real device.
 const SESSION_IDENTIFIER: &str = "5B1E6A40-7C2D-4F19-9E0B-3A8D2C51F6E4";
 const CONFIGURATION_METHOD: &str = "application:configurationForConnectingSceneSession:options:";
-const ERROR_DOMAIN: &str = "UISceneErrorDomain";
-/// `UISceneErrorCodeMultipleScenesNotSupported` and `UISceneErrorCodeGeometryRequestDenied`.
-const MULTIPLE_SCENES_UNSUPPORTED: isize = 0;
-const GEOMETRY_DENIED: isize = 101;
 const INSTANCE_SIZE: usize = 8;
 /// Constants whose values are their own names.
 const NAMED_CONSTANTS: [&str; 9] = [
@@ -74,10 +70,6 @@ pub(super) fn register(registry: &mut Registry) {
             ("connectedScenes", connected_scenes as usize),
             ("openSessions", open_sessions as usize),
             ("supportsMultipleScenes", stubs::return_false as usize),
-            (
-                "requestSceneSessionActivation:userActivity:options:errorHandler:",
-                request_activation as usize,
-            ),
         ],
     );
 }
@@ -107,24 +99,6 @@ fn register_scene_classes() {
             ("keyWindow", scene_key_window as usize),
             ("interfaceOrientation", orientation as usize),
             ("sizeRestrictions", stubs::return_nil as usize),
-            (
-                "requestGeometryUpdateWithPreferences:errorHandler:",
-                request_geometry as usize,
-            ),
-        ],
-    );
-    define_class("UIWindowSceneGeometryPreferences", "NSObject", INSTANCE_SIZE);
-    let phone = define_class(
-        "UIWindowSceneGeometryPreferencesIOS",
-        "UIWindowSceneGeometryPreferences",
-        INSTANCE_SIZE,
-    );
-    methods(
-        phone,
-        &[
-            ("initWithInterfaceOrientations:", preferences_init as usize),
-            ("interfaceOrientations", preferred_orientations as usize),
-            ("setInterfaceOrientations:", set_preferred_orientations as usize),
         ],
     );
 }
@@ -388,23 +362,6 @@ extern "C" fn open_sessions(_this: Id, _: Sel) -> Id {
     extras::set_from(&[session()])
 }
 
-/// Calls a `void (^)(NSError *)` handler on a later turn of the main loop.
-fn answer_with_error(handler: usize, code: isize, description: &str) {
-    if handler == 0 {
-        return;
-    }
-    let error = extras::error_in(string::make(ERROR_DOMAIN), code, description);
-    crate::apple::screens::controls::call_block_later(handler, [error, 0, 0]);
-}
-
-extern "C" fn request_activation(_this: Id, _: Sel, _session: Id, _activity: Id, _options: Id, handler: usize) {
-    answer_with_error(
-        handler,
-        MULTIPLE_SCENES_UNSUPPORTED,
-        "Multiple scenes are not supported",
-    );
-}
-
 extern "C" fn window_init(this: Id, _: Sel, scene: Id) -> Id {
     let screen = runtime::send(runtime::class_named("UIScreen"), "mainScreen", &[]);
     let selector = runtime::sel("bounds");
@@ -503,33 +460,6 @@ extern "C" fn scene_key_window(this: Id, _: Sel) -> Id {
 extern "C" fn orientation(_this: Id, _: Sel) -> isize {
     let app = runtime::send(runtime::class_named("UIApplication"), "sharedApplication", &[]);
     runtime::send(app, "statusBarOrientation", &[]) as isize
-}
-
-/// The screen cannot be turned on request: asking for the way it already faces succeeds.
-extern "C" fn request_geometry(this: Id, selector: Sel, preferences: Id, handler: usize) {
-    let wanted = property_get(preferences, "orientations").unwrap_or(0);
-    let now = orientation(this, selector);
-    if preferences == 0 || wanted & (1 << now) != 0 {
-        return;
-    }
-    answer_with_error(
-        handler,
-        GEOMETRY_DENIED,
-        "None of the requested orientations are available",
-    );
-}
-
-extern "C" fn preferences_init(this: Id, _: Sel, mask: u64) -> Id {
-    property_set(this, "orientations", mask);
-    this
-}
-
-extern "C" fn preferred_orientations(this: Id, _: Sel) -> u64 {
-    property_get(this, "orientations").unwrap_or(0)
-}
-
-extern "C" fn set_preferred_orientations(this: Id, _: Sel, mask: u64) {
-    property_set(this, "orientations", mask);
 }
 
 // ----- Session and configuration -----

@@ -4,14 +4,19 @@
 //! for the physics itself, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: `animator` (the clock, and what the game hears), `attachments`, `behaviors` (what all
-//! behaviors share), `collisions`, `forces` (gravity, pushes and snaps), `traits` (how heavy or bouncy something is),
-//! `world` (screen elements as solid bodies), and the helpers they share.
+//! behaviors share), `collisions`, `fields`, `forces` (gravity, pushes and snaps), `groups` (items moving as one),
+//! `regions` (where fields reach), `traits` (how heavy or bouncy something is), `world` (screen elements as solid
+//! bodies), and the helpers they share.
 
 mod animator;
 mod attachments;
 mod behaviors;
 mod collisions;
+mod fields;
 mod forces;
+mod groups;
+mod regions;
+mod things;
 mod traits;
 mod world;
 
@@ -28,6 +33,9 @@ pub fn register(registry: &mut Registry) {
     collisions::register();
     attachments::register(registry);
     traits::register();
+    regions::register();
+    fields::register();
+    groups::register();
     animator::register();
 }
 

@@ -276,6 +276,7 @@ pub fn register(_: &mut Registry) {
                 choosing::table_select as usize,
             ),
             ("deselectRowAtIndexPath:animated:", choosing::table_deselect as usize),
+            ("_chooseFocused:", choosing::choose_focused as usize),
         ],
     );
     cells::register();

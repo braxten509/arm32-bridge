@@ -271,6 +271,7 @@ fn taker(session: Id, window: Id, finger: Point) -> Id {
 }
 
 fn look_below(session: Id, window: Id, finger: Point) {
+    super::spring_loading::hover(window, finger);
     let over = taker(session, window, finger);
     let old = carried().map_or(0, |now| now.over);
     if old != over {
@@ -319,6 +320,7 @@ pub(super) fn give_up(from: Id) {
 }
 
 fn end(may_drop: bool) {
+    super::spring_loading::cancel();
     let now = CARRIED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
     let Some(now) = now else {
         return;

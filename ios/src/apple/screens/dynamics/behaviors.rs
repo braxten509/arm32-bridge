@@ -1,6 +1,6 @@
 //! What all behaviors of screen elements share: their items, the behaviors they consist of, and their action.
 //!
-//! Used by every other file of `super`. Uses `super::{animator, attachments, collisions, forces, traits}` for what each
+//! Used by every other file of `super`. Uses `super::{animator, attachments, collisions, fields, forces, traits}` for what each
 //! kind keeps, `crate::apple::core_data::collections`, `crate::apple::shared` and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: `Kind` and `Behavior`, the table of behaviors with `read` and `change`, `family` (a behavior
@@ -12,6 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 use super::animator;
 use super::attachments::Attachment;
 use super::collisions::Collision;
+use super::fields::Field;
 use super::forces::{Arrow, Push, Snap, DOWN};
 use super::traits::Traits;
 use super::INSTANCE_SIZE;
@@ -33,6 +34,7 @@ pub(super) enum Kind {
     Collision(Collision),
     Attachment(Attachment),
     Traits(Traits),
+    Field(Field),
 }
 
 #[derive(Clone, Default)]
@@ -53,13 +55,14 @@ fn table() -> MutexGuard<'static, Table> {
 
 /// The first state of a behavior the game made: its class says what it does.
 fn first_state(behavior: Id) -> Behavior {
-    let kinds: [(&str, fn() -> Kind); 6] = [
+    let kinds: [(&str, fn() -> Kind); 7] = [
         ("UIGravityBehavior", || Kind::Gravity(DOWN)),
         ("UIPushBehavior", || Kind::Push(Push::default())),
         ("UISnapBehavior", || Kind::Snap(Snap::default())),
         ("UICollisionBehavior", || Kind::Collision(Collision::default())),
         ("UIAttachmentBehavior", || Kind::Attachment(Attachment::default())),
         ("UIDynamicItemBehavior", || Kind::Traits(Traits::default())),
+        ("UIFieldBehavior", || Kind::Field(Field::default())),
     ];
     let runtime_state = runtime::lock();
     let class = runtime_state.class_of(behavior);
@@ -120,11 +123,12 @@ pub(super) fn belong_to(behavior: Id, animator: Id) {
 fn forget(object: Id) {
     let gone = table().as_mut().and_then(|all| all.remove(&object));
     let Some(gone) = gone else { return };
-    let paths = match gone.kind {
+    let own = match gone.kind {
         Kind::Collision(collision) => collision.held(),
+        Kind::Field(field) => vec![field.region],
         _ => Vec::new(),
     };
-    for held in gone.items.into_iter().chain(gone.children).chain(paths) {
+    for held in gone.items.into_iter().chain(gone.children).chain(own) {
         counted::release(held);
     }
     handler_blocks::set(object, ACTION, 0);

@@ -85,18 +85,6 @@ const MENUS: &[Described] = &[
         of_object: &[("initWithDelegate:", Fill(&["delegate"]))],
         ..BARE
     },
-    Described {
-        name: "UIPreviewAction",
-        properties: &[("title", Copied), ("style", Number(0)), ("handler", Copied)],
-        of_class: &[("actionWithTitle:style:handler:", Make(&["title", "style", "handler"]))],
-        ..BARE
-    },
-    Described {
-        name: "UIPreviewInteraction",
-        properties: &[("delegate", Weak), ("view", Weak)],
-        of_object: &[("initWithView:", Fill(&["view"])), ("cancelInteraction", Nothing)],
-        ..BARE
-    },
 ];
 
 /// What a screen reader would read; none runs here.
@@ -203,29 +191,6 @@ const PICKERS: &[Described] = &[
             ("initWithURL:inMode:", Itself),
             ("addOptionWithTitle:image:order:handler:", Nothing),
             (SHOWN, Leave("delegate", &[], &["documentMenuWasCancelled:"])),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "UIDocumentInteractionController",
-        properties: &[
-            ("URL", Strong),
-            ("UTI", Copied),
-            ("name", Copied),
-            ("annotation", Strong),
-            ("delegate", Weak),
-        ],
-        of_class: &[("interactionControllerWithURL:", Make(&["URL"]))],
-        of_object: &[
-            ("icons", EmptyList),
-            ("gestureRecognizers", EmptyList),
-            ("presentPreviewAnimated:", Whole(NO)),
-            ("presentOptionsMenuFromBarButtonItem:animated:", Whole(NO)),
-            ("presentOpenInMenuFromBarButtonItem:animated:", Whole(NO)),
-            ("presentOptionsMenuFromRect:inView:animated:", Whole(NO)),
-            ("presentOpenInMenuFromRect:inView:animated:", Whole(NO)),
-            ("dismissPreviewAnimated:", Nothing),
-            ("dismissMenuAnimated:", Nothing),
         ],
         ..BARE
     },

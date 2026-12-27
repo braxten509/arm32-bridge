@@ -16,7 +16,6 @@ use crate::apple::shared::described::Told::{self, Failure};
 use crate::apple::shared::described::{describe, Described, Kind, BARE};
 
 const NO: isize = 0;
-const YES: isize = 1;
 const NIL: Told = Told::Whole(0);
 /// What most of these frameworks count as "the player said no".
 const DENIED: isize = 2;
@@ -317,41 +316,6 @@ const SEARCH: &[Described] = &[
         of_object: &[
             ("initWithIntent:response:", Fill(&["intent", "intentResponse"])),
             ("donateInteractionWithCompletion:", TellElsewhere(0, &[NIL])),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "BGTaskScheduler",
-        of_class: &[("sharedScheduler", Shared)],
-        of_object: &[
-            ("registerForTaskWithIdentifier:usingQueue:launchHandler:", Whole(YES)),
-            ("submitTaskRequest:error:", Whole(YES)),
-            ("cancelTaskRequestWithIdentifier:", Nothing),
-            ("cancelAllTaskRequests", Nothing),
-            (
-                "getPendingTaskRequestsWithCompletionHandler:",
-                Tell(0, &[Told::EmptyList]),
-            ),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "BGTaskRequest",
-        properties: &[("identifier", Copied), ("earliestBeginDate", Copied)],
-        of_object: &[("initWithIdentifier:", Fill(&["identifier"]))],
-        ..BARE
-    },
-    Described {
-        name: "BGAppRefreshTaskRequest",
-        parent: "BGTaskRequest",
-        ..BARE
-    },
-    Described {
-        name: "BGProcessingTaskRequest",
-        parent: "BGTaskRequest",
-        properties: &[
-            ("requiresNetworkConnectivity", Flag(false)),
-            ("requiresExternalPower", Flag(false)),
         ],
         ..BARE
     },

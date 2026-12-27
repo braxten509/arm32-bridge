@@ -23,7 +23,7 @@ pub(super) struct Traits {
     pub(super) density: f64,
     pub(super) resistance: f64,
     pub(super) angular_resistance: f64,
-    charge: f64,
+    pub(super) charge: f64,
     pub(super) is_anchored: bool,
     pub(super) turns: bool,
     /// What the game added since the last frame.

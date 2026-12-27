@@ -172,6 +172,8 @@ const LISTS: &[Described] = &[
             ("insetsContentViewsToSafeArea", Flag(true)),
             ("remembersLastFocusedIndexPath", Flag(false)),
             ("selectionFollowsFocus", Flag(false)),
+            ("allowsFocus", Flag(true)),
+            ("allowsFocusDuringEditing", Flag(false)),
             ("fillerRowHeight", Kind::Real(0.0)),
             ("separatorInsetReference", Kind::Whole(0)),
             ("selfSizingInvalidation", Kind::Whole(1)),

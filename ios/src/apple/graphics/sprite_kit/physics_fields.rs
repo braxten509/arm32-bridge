@@ -199,24 +199,26 @@ impl Field {
             Kind::LinearGravity => self.way * strength,
             // The body has this speed at once, whatever the strength.
             Kind::Velocity => (self.way - velocity) * (1.0 / body.seconds),
-            Kind::Noise => self.swirl(body.at) * (strength * lighter),
-            Kind::Turbulence => self.swirl(body.at) * (strength * speed * speed),
+            Kind::Noise => swirl_at(body.at - self.origin, self.smoothness, self.time) * (strength * lighter),
+            Kind::Turbulence => {
+                swirl_at(body.at - self.origin, self.smoothness, self.time) * (strength * speed * speed)
+            }
             Kind::Spring => out * (-strength * lighter),
             Kind::Electric => out * (strength * body.charge * lighter),
             Kind::Magnetic => vector(velocity.y, -velocity.x) * (strength * body.charge * lighter),
         })
     }
+}
 
-    /// A direction that changes smoothly from place to place and with time: the slope of a pattern.
-    fn swirl(&self, at: Vector) -> Vector {
-        const NEAR: f64 = 1e-4;
-        let (x, y) = (at.x - self.origin.x, at.y - self.origin.y);
-        let size = swirl_size(self.smoothness);
-        let (x, y, time) = (x / size, y / size, self.time * 2.0 / size);
-        let here = pattern([x, y, time]);
-        let slope = |x: f64, y: f64| (pattern([x, y, time]) - here) * (STRONG / NEAR);
-        vector(slope(x + NEAR, y), slope(x, y + NEAR))
-    }
+/// A direction that changes smoothly from place to place and with time: the slope of a pattern. `at` is
+/// measured from the field's middle, in metres.
+pub(crate) fn swirl_at(at: Vector, smoothness: f64, time: f64) -> Vector {
+    const NEAR: f64 = 1e-4;
+    let size = swirl_size(smoothness);
+    let (x, y, time) = (at.x / size, at.y / size, time * 2.0 / size);
+    let here = pattern([x, y, time]);
+    let slope = |x: f64, y: f64| (pattern([x, y, time]) - here) * (STRONG / NEAR);
+    vector(slope(x + NEAR, y), slope(x, y + NEAR))
 }
 
 /// The size for a smoothness between the measured ones.

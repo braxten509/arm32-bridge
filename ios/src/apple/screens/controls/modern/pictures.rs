@@ -46,6 +46,10 @@ pub(super) fn register() {
                 "systemImageNamed:variableValue:withConfiguration:",
                 system_named_part as usize,
             ),
+            (
+                "imageNamed:inBundle:variableValue:withConfiguration:",
+                named_variable as usize,
+            ),
         ],
     );
     methods(
@@ -91,6 +95,12 @@ extern "C" fn system_named_for(_: Class, _: Sel, name: Id, _traits: Id) -> Id {
 
 extern "C" fn system_named_part(_: Class, _: Sel, name: Id, value: f64, configuration: Id) -> Id {
     symbols::named(name, configuration, Some(value))
+}
+
+/// A picture of the app's own: its pieces are one picture here, so it shows whole.
+extern "C" fn named_variable(class: Class, _: Sel, name: Id, bundle: Id, _value: f64, configuration: Id) -> Id {
+    let arguments = [name, bundle, configuration];
+    runtime::send(class, "imageNamed:inBundle:withConfiguration:", &arguments)
 }
 
 extern "C" fn is_symbol(this: Id, _: Sel) -> bool {

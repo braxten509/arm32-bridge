@@ -85,6 +85,8 @@ mod android_controllers;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub mod android_http;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
+mod android_pointing;
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod android_print;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod android_video;
