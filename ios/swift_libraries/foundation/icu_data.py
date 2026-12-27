@@ -34,7 +34,9 @@ for part in range(4):
 places = [struct.unpack_from("<II", data, header + 4 + 8 * number) for number in range(count)]
 ends = [place for _, place in places[1:]] + [len(data) - header]
 kept = []
-for (name_place, place), end in zip(places, ends, strict=True):
+# By number: the Python that comes with Xcode doesn't know zip's `strict` yet.
+for number, (name_place, place) in enumerate(places):
+    end = ends[number]
     name = bytes(data[header + name_place : data.index(0, header + name_place)])
     inner = name.decode().split("/", 1)[1]
     if inner.startswith(LEFT_OUT) or inner.endswith(".cnv"):

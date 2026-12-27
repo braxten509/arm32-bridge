@@ -39,6 +39,7 @@ build_core() {
 }
 
 # Builds one supplemental library (StringProcessing, Synchronization, Observation, or Distributed).
+# Xcode's helper libraries for older iPhones are not linked in: Distributed would ask for them.
 build_extra() {
     local cmake=$CACHE/cmake/CMake.app/Contents/bin/cmake name=$1
     "$cmake" -G Ninja -S "$RUNTIMES/Supplemental/$name" -B "$CACHE/build/$name" \
@@ -48,7 +49,7 @@ build_extra() {
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
         -DBUILD_SHARED_LIBS=ON -DSwiftCore_DIR="$BUILD/cmake/SwiftCore" \
         -DCMAKE_CXX_FLAGS="-I$BUILD/include" \
-        -DCMAKE_Swift_FLAGS="-Xfrontend -disable-availability-checking" \
+        -DCMAKE_Swift_FLAGS="-Xfrontend -disable-availability-checking -runtime-compatibility-version none" \
         -DCMAKE_DISABLE_FIND_PACKAGE_SwiftSwiftDirectRuntime=ON
     "$CACHE/ninja" -C "$CACHE/build/$name"
 }
