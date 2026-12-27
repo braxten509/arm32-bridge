@@ -226,12 +226,12 @@ pub fn animate_view_keys(layer: Id, key: &str, values: &[Value], times: &[f64], 
         "keyTimes",
         list(times.iter().map(|&time| boxed_value(Value::Number(time))).collect()),
     );
-    hold(animation, "calculationMode", string::make(mode));
+    hold(animation, "calculationMode", string::hand_out(mode));
     set_number(animation, "duration", timing.duration);
     let begin = layers::local_time(layer, timing.asked) + timing.delay;
     set_number(animation, "beginTime", begin);
     if timing.delay > 0.0 {
-        hold(animation, "fillMode", string::make("backwards"));
+        hold(animation, "fillMode", string::hand_out("backwards"));
     }
     set_number(animation, "repeatCount", timing.repeat_count);
     set_number(animation, "autoreverses", timing.autoreverses as u8 as f64);

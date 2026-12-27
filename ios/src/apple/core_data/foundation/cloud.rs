@@ -381,7 +381,7 @@ extern "C" fn version_add_unavailable(
 ) -> Id {
     if !error_out.is_null() {
         unsafe {
-            *error_out = extras::error(
+            *error_out = extras::error_autoreleased(
                 "NSCocoaErrorDomain",
                 FILE_ERROR_CODE,
                 "file versions are unavailable offline",
@@ -483,7 +483,8 @@ extern "C" fn version_replace_item(this: Id, _: Sel, destination: Id, _options: 
         Err(io_error) => {
             if !error_out.is_null() {
                 unsafe {
-                    *error_out = extras::error("NSCocoaErrorDomain", FILE_ERROR_CODE, &io_error.to_string());
+                    *error_out =
+                        extras::error_autoreleased("NSCocoaErrorDomain", FILE_ERROR_CODE, &io_error.to_string());
                 }
             }
             0

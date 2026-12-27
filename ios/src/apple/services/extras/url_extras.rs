@@ -3,7 +3,7 @@
 //! Companion module called by `super::urls::register` so `urls.rs` stays under the file-size
 //! limit while exposing Apple's iOS 6.1 `NSURL` resource and bookmark selectors.
 //!
-//! Uses `super::{error, urls}`, `crate::apple::core_data::{collections, data, files, string}`,
+//! Uses `super::{error_autoreleased, urls}`, `crate::apple::core_data::{collections, data, files, string}`,
 //! `crate::apple::shared::{counted, object, stubs}`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: epoch/error constants and resource cache, `register`, filesystem resource
@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
-use super::error;
+use super::error_autoreleased;
 use super::urls::{url, url_is_file, url_path, url_text};
 use crate::apple::core_data::files::{self, file_facts};
 use crate::apple::core_data::{collections, data, string};
@@ -86,7 +86,7 @@ extern "C" fn url_copy_file_text(this: Id, _: Sel, out: usize, room: usize) -> b
 
 fn missing_error(error_out: *mut Id, message: &str) {
     if !error_out.is_null() {
-        unsafe { *error_out = error("NSCocoaErrorDomain", FILE_NO_SUCH_FILE_ERROR, message) };
+        unsafe { *error_out = error_autoreleased("NSCocoaErrorDomain", FILE_NO_SUCH_FILE_ERROR, message) };
     }
 }
 

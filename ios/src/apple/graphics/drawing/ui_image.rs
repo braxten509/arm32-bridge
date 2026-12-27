@@ -488,7 +488,7 @@ fn tell_not_saved(picture: Id, target: Id, selector: Sel, context: usize) {
     // Retain what was to be saved until the completion callback finishes.
     counted::retain(picture);
     run_loop::post(run_loop::Work::Native(Box::new(move || {
-        let error = extras::error("ALAssetsLibraryErrorDomain", -3311, "User denied access");
+        let error = extras::error_autoreleased("ALAssetsLibraryErrorDomain", -3311, "User denied access");
         let name = lock().sel_name(selector);
         if runtime::responds(target, &name) {
             runtime::send(target, &name, &[picture, error, context]);

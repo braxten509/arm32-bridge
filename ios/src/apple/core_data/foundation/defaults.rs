@@ -226,7 +226,7 @@ pub fn global_setting(key: Id) -> Id {
 /// All settings of the phone itself, as the global domain holds them.
 fn global_domain() -> Id {
     let settings = [LANGUAGES_KEY, REGION_KEY].map(|name| {
-        let key = string::make(name);
+        let key = string::hand_out(name);
         (key, global_setting(key))
     });
     collections::dictionary_from(&settings)

@@ -11,7 +11,7 @@ use crate::apple::shared::counted;
 use crate::apple::shared::described::Kind::{Flag, Real, Weak};
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_new};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const CONTAINERS: &str = "textContainers";
@@ -130,7 +130,7 @@ fn containers(this: Id) -> Vec<Id> {
 }
 
 fn keep_containers(this: Id, list: &[Id]) {
-    property_set_object(this, CONTAINERS, collections::array_from(list));
+    property_set_new(this, CONTAINERS, collections::array_from(list));
     layout_again(this);
 }
 

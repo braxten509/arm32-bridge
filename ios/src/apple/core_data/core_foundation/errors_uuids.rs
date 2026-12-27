@@ -4,7 +4,7 @@
 //! functions (complementing `services::extras::uuids`).
 //!
 //! Uses `crate::apple::core_data::{collections, string}`, `crate::apple::services::extras`,
-//! `crate::apple::shared::type_ids`, `crate::apple_objects::runtime`, and
+//! `crate::apple::shared::{counted, type_ids}`, `crate::apple_objects::runtime`, and
 //! `crate::loader::symbols`.
 //!
 //! Main parts, in order: UUID layout constants and constant-UUID cache, `register`, `CFError*`
@@ -15,7 +15,7 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
-use crate::apple::shared::type_ids;
+use crate::apple::shared::{counted, type_ids};
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
 
@@ -76,12 +76,13 @@ extern "C" fn cf_error_get_type_id() -> usize {
     *ERROR_TYPE_ID.get().unwrap_or(&0)
 }
 
+/// The error is the caller's to release, as everything a `Create` call gives.
 extern "C" fn cf_error_create(_allocator: usize, domain: Id, code: isize, user_info: Id) -> Id {
-    runtime::send(
+    counted::retain(runtime::send(
         runtime::class_named("NSError"),
         "errorWithDomain:code:userInfo:",
         &[domain, code as usize, user_info],
-    )
+    ))
 }
 
 extern "C" fn cf_error_create_with_keys_and_values(
@@ -100,7 +101,10 @@ extern "C" fn cf_error_create_with_keys_and_values(
             .collect();
         collections::dictionary_from(&pairs)
     };
-    cf_error_create(0, domain, code, user_info)
+    let error = cf_error_create(0, domain, code, user_info);
+    // The error holds the dictionary now.
+    counted::release(user_info);
+    error
 }
 
 extern "C" fn cf_error_get_domain(error: Id) -> Id {

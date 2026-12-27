@@ -365,7 +365,7 @@ extern "C" fn camera_contains_node(this: Id, _selector: Sel, candidate: Id) -> b
 extern "C" fn camera_contained_node_set(this: Id, _selector: Sel) -> Id {
     let scene = scene_of(this);
     if scene == 0 {
-        return extras::set_from(&[]);
+        return extras::set_autoreleased(&[]);
     }
     let all_nodes = {
         let guard = NODES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -385,5 +385,5 @@ extern "C" fn camera_contained_node_set(this: Id, _selector: Sel) -> Id {
         .into_iter()
         .filter(|&candidate| candidate != this && node_in_camera_view(this, candidate))
         .collect();
-    extras::set_from(&visible)
+    extras::set_autoreleased(&visible)
 }

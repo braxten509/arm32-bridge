@@ -13,7 +13,7 @@
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::services::extras;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_new, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const INSTANCE_SIZE: usize = 8;
@@ -158,7 +158,7 @@ fn collect(task: Id) -> Id {
         property_set_object(transaction, "metricsRequestEnd", start_date);
         property_set_object(transaction, "metricsResponseStart", end_date);
         property_set_object(transaction, "metricsResponseEnd", end_date);
-        property_set_object(transaction, "metricsProtocol", string::make(PROTOCOL_NAME));
+        property_set_object(transaction, "metricsProtocol", string::hand_out(PROTOCOL_NAME));
         property_set(transaction, "metricsBodySent", sent);
         property_set(transaction, "metricsBodyReceived", received);
     }
@@ -169,7 +169,7 @@ fn collect(task: Id) -> Id {
         &[start_date, end_date],
     );
     let metrics = runtime::alloc_instance(runtime::class_named("NSURLSessionTaskMetrics"));
-    property_set_object(metrics, "metricsTransactions", collections::array_from(&[transaction]));
-    property_set_object(metrics, "metricsInterval", interval);
+    property_set_new(metrics, "metricsTransactions", collections::array_from(&[transaction]));
+    property_set_new(metrics, "metricsInterval", interval);
     metrics
 }

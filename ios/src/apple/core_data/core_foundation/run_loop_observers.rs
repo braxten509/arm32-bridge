@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use super::run_loop_control::loop_extras;
-use crate::apple::core_data::run_loop::{current_run_loop, is_common_mode};
+use crate::apple::core_data::run_loop::{current_run_loop, is_loop_common_mode};
 use crate::apple::shared::{counted, object, type_ids};
 use crate::apple_objects::runtime::{self, Class, Id};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
@@ -96,6 +96,15 @@ pub(super) fn note_added() {
     ANY_ADDED.store(true, Ordering::Relaxed);
 }
 
+/// Runs `change` if `observer` is still valid, with no invalidation able to come in between.
+/// The observers' table is locked before the loops' table wherever both are needed.
+pub(super) fn while_valid(observer: Id, change: impl FnOnce()) {
+    let table = observers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if table.get(&observer).is_some_and(|state| state.valid) {
+        change();
+    }
+}
+
 /// Calls the current loop's observers that wait for `activity` in `mode`, lowest order first.
 pub(in crate::apple::core_data) fn tell_observers(mode: &str, activity: Activity) {
     if !ANY_ADDED.load(Ordering::Relaxed) {
@@ -108,7 +117,7 @@ pub(in crate::apple::core_data) fn tell_observers(mode: &str, activity: Activity
         .get(&run_loop)
         .into_iter()
         .flat_map(|entry| &entry.observers)
-        .filter(|(added, _)| *added == mode || (*added == COMMON_MODES_NAME && is_common_mode(mode)))
+        .filter(|(added, _)| *added == mode || (*added == COMMON_MODES_NAME && is_loop_common_mode(run_loop, mode)))
         .flat_map(|(_, list)| list.iter().copied())
         .collect();
     if listed.is_empty() {
@@ -300,21 +309,19 @@ extern "C" fn cf_run_loop_observer_get_order(observer: Id) -> isize {
 
 /// Ends an observer and takes it out of every loop it was added to.
 extern "C" fn cf_run_loop_observer_invalidate(observer: Id) {
-    if let Some(state) = observers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_mut(&observer)
-    {
-        state.valid = false;
-    }
     let mut held = 0;
-    let mut table = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    for list in table.values_mut().flat_map(|entry| entry.observers.values_mut()) {
-        let before = list.len();
-        list.retain(|&item| item != observer);
-        held += before - list.len();
+    {
+        let mut states = observers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(state) = states.get_mut(&observer) {
+            state.valid = false;
+        }
+        let mut table = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for list in table.values_mut().flat_map(|entry| entry.observers.values_mut()) {
+            let before = list.len();
+            list.retain(|&item| item != observer);
+            held += before - list.len();
+        }
     }
-    drop(table);
     (0..held).for_each(|_| counted::release(observer));
 }
 

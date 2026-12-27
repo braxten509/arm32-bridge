@@ -4,8 +4,9 @@
 //! `super::super::{saved_classes, secure_archives}` and the game's own classes.
 //!
 //! Main parts, in order: `validate_class`, `mapped_class` (names the game gave), the delegate's
-//! answer, and `decode_custom`, which makes the object.
+//! answer, `decode_custom`, which makes the object, and the methods that name classes.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use super::{
@@ -14,36 +15,34 @@ use super::{
 };
 use crate::apple::core_data::{collections, plist::Value, string};
 use crate::apple::shared::counted;
-use crate::apple::shared::game_objects::is_game_class;
-use crate::apple_objects::runtime::{self, Class, Id};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// Reports whether a careful reader may make a `class`, and ends the reading if not.
 ///
-/// As on Apple, text, numbers and data are always let through, and a game's class must be one of those
-/// asked for. A class of ours inside a list that was asked for is let through where Apple ends the
-/// reading: it is safe to make, and the save stays readable.
+/// As on Apple, plist scalars (`NSString`, `NSNumber`, `NSData`) are always permitted while all
+/// other decoded classes (including nested collection items) must match the caller's allowed set
+/// and support secure coding.
 pub(super) fn validate_class(coder: Id, class: Class) -> bool {
     if !super::super::secure_archives::requires_secure_coding(coder) {
         return true;
     }
     let Some(state) = reader_of(coder) else { return true };
-    let (allowed, inside_list) = {
+    let allowed = {
         let reader = guard(state);
-        let Some((allowed, open_before)) = reader.allowed_classes.last() else {
-            return true;
-        };
-        (allowed.clone(), reader.open.len() > *open_before)
+        reader
+            .allowed_classes
+            .last()
+            .map(|(allowed, _)| allowed.clone())
+            .unwrap_or_default()
     };
-    let from_game = is_game_class(class);
     let matches = {
         let always = ["NSString", "NSNumber", "NSData"].map(runtime::class_named);
         let runtime = runtime::lock();
         class != 0
-            && (inside_list && !from_game
-                || allowed
-                    .iter()
-                    .chain(&always)
-                    .any(|&wanted| wanted != 0 && runtime.is_subclass(class, wanted)))
+            && allowed
+                .iter()
+                .chain(&always)
+                .any(|&wanted| wanted != 0 && runtime.is_subclass(class, wanted))
     };
     if !matches || !super::super::secure_archives::supports_secure_coding(class) {
         fail_read(
@@ -68,11 +67,11 @@ fn delegate_class(coder: Id, state: &Mutex<Reader>, name: &str, names: &[String]
     if !runtime::responds(delegate, selector) {
         return 0;
     }
-    let names: Vec<_> = names.iter().map(|name| string::make(name)).collect();
+    let names: Vec<_> = names.iter().map(|name| string::hand_out(name)).collect();
     runtime::send(
         delegate,
         selector,
-        &[coder, string::make(name), collections::array_from(&names)],
+        &[coder, string::hand_out(name), collections::array_from(&names)],
     )
 }
 
@@ -149,10 +148,7 @@ pub(super) fn decode_custom(coder: Id, state: &Mutex<Reader>, number: u64, class
     let mut made = if let Some(maker) = maker {
         maker(coder)
     } else if found == 0 {
-        // Apple raises NSInvalidUnarchiveOperationException. The class is most likely one we lack, so
-        // the rest of the save is still read.
-        crate::log!("NSKeyedUnarchiver: no class {name} here; nil");
-        0
+        fail_read(coder, &format!("cannot decode object of class ({name})"))
     } else if !validate_class(coder, found) {
         0
     } else {
@@ -208,4 +204,54 @@ fn class_names(entry: &Value, key: &str) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+pub(super) extern "C" fn class_set_class(_: Class, _: Sel, target_class: Class, coded_name: Id) {
+    if coded_name == 0 {
+        return;
+    }
+    let name = string::get(coded_name);
+    let mut table = guard(&GLOBAL_CLASS_MAP);
+    let map = table.get_or_insert_with(HashMap::new);
+    if target_class == 0 {
+        map.remove(&name);
+    } else {
+        map.insert(name, target_class);
+    }
+}
+
+pub(super) extern "C" fn class_get_class(_: Class, _: Sel, coded_name: Id) -> Class {
+    if coded_name == 0 {
+        return 0;
+    }
+    let name = string::get(coded_name);
+    guard(&GLOBAL_CLASS_MAP)
+        .as_ref()
+        .and_then(|map| map.get(&name).copied())
+        .unwrap_or(0)
+}
+
+pub(super) extern "C" fn instance_set_class(this: Id, _: Sel, target_class: Class, coded_name: Id) {
+    if coded_name == 0 {
+        return;
+    }
+    if let Some(state) = reader_of(this) {
+        let name = string::get(coded_name);
+        let mut reader = guard(state);
+        if target_class == 0 {
+            reader.class_map.remove(&name);
+        } else {
+            reader.class_map.insert(name, target_class);
+        }
+    }
+}
+
+pub(super) extern "C" fn instance_get_class(this: Id, _: Sel, coded_name: Id) -> Class {
+    if coded_name == 0 {
+        return 0;
+    }
+    let name = string::get(coded_name);
+    reader_of(this)
+        .and_then(|state| guard(state).class_map.get(&name).copied())
+        .unwrap_or(0)
 }

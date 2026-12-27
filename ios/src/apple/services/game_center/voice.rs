@@ -79,7 +79,7 @@ extern "C" fn default_voice_service(_: Class, _: Sel) -> Id {
 extern "C" fn voice_start(_this: Id, _: Sel, _participant: Id, error: *mut Id) -> bool {
     if !error.is_null() {
         unsafe {
-            *error = extras::error(
+            *error = extras::error_autoreleased(
                 "GKVoiceChatServiceErrorDomain",
                 VOICE_CHAT_UNAVAILABLE_CODE,
                 "Voice chat is not available.",

@@ -10,6 +10,7 @@
 //! `mask_owner`), `register`, shared `hold_path` helper, and Objective-C appearance methods.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use super::super::drawing;
@@ -33,6 +34,8 @@ const OPAQUE_BLACK: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// Maps each `CGPath` to the layers holding it (shape paths and shadow paths) so in-place edits mark them dirty.
 static PATH_HOLDERS: Mutex<Option<HashMap<Id, Vec<(Id, &'static str)>>>> = Mutex::new(None);
+/// Avoids locking `PATH_HOLDERS` on every `CGPath` point edit when no layer references a path.
+static HAS_PATH_HOLDERS: AtomicBool = AtomicBool::new(false);
 
 /// Maps a mask layer back to the layer that owns it so mask edits invalidate the owner in `pictures`.
 static MASK_OWNERS: Mutex<Option<HashMap<Id, Id>>> = Mutex::new(None);
@@ -52,6 +55,9 @@ pub struct Looks {
 
 /// Returns the layers currently referencing `path` as a shape path or shadow path.
 pub fn path_holders(path: Id) -> Vec<Id> {
+    if !HAS_PATH_HOLDERS.load(Ordering::Acquire) {
+        return Vec::new();
+    }
     PATH_HOLDERS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -262,6 +268,7 @@ pub(super) fn hold_path(layer: Id, key: &'static str, path: Id) {
     if path != 0 {
         holders.entry(path).or_default().push((layer, key));
     }
+    HAS_PATH_HOLDERS.store(!holders.is_empty(), Ordering::Release);
 }
 
 pub(super) extern "C" fn layer_opacity(this: Id, _: Sel) -> f32 {

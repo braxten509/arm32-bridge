@@ -12,9 +12,9 @@
 
 use super::table::{find, Entry, Table};
 use super::{answers, COLLECTION_INSTANCE_SIZE, PAYLOAD_OFFSET};
-use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::stored_settings::{stored_setting, stored_settings, Setting};
+use crate::apple::shared::{counted, sweeper};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::libc::parking::Reentrant;
 
@@ -73,6 +73,7 @@ impl Contents {
 
 pub(super) fn register() {
     let cache = define_class("NSCache", "NSObject", COLLECTION_INSTANCE_SIZE);
+    sweeper::sweep_releasing_class(cache, clean_up_cache);
     methods(
         cache,
         &[
@@ -95,6 +96,28 @@ pub(super) fn register() {
             ("evictsObjectsWithDiscardedContent", Setting::Flag(true)),
         ],
     );
+}
+
+fn clean_up_cache(this: Id) {
+    CACHE_LOCK.enter();
+    let slot = (this + PAYLOAD_OFFSET) as *mut *mut Contents;
+    let pointer = unsafe { std::mem::replace(&mut *slot, std::ptr::null_mut()) };
+    CACHE_LOCK.exit();
+    if !pointer.is_null() {
+        let contents = unsafe { Box::from_raw(pointer) };
+        let delegate = stored_setting(this, "delegate").unwrap_or(0) as Id;
+        let tells = delegate != 0 && answers(delegate, "cache:willEvictObject:");
+        for entry in contents.entries.iter() {
+            if tells {
+                runtime::send(delegate, "cache:willEvictObject:", &[this, entry.value]);
+            }
+            if answers(entry.value, "discardContentIfPossible") {
+                runtime::send(entry.value, "discardContentIfPossible", &[]);
+            }
+            counted::release(entry.key);
+            counted::release(entry.value);
+        }
+    }
 }
 
 /// Works on a cache under the lock. What the work puts in its list has left the cache: the
@@ -120,6 +143,9 @@ fn change<T>(this: Id, work: impl FnOnce(*mut Contents, &mut Vec<Kept>) -> T) ->
     for entry in gone {
         if tells {
             runtime::send(delegate, "cache:willEvictObject:", &[this, entry.value]);
+        }
+        if answers(entry.value, "discardContentIfPossible") {
+            runtime::send(entry.value, "discardContentIfPossible", &[]);
         }
         counted::release(entry.key);
         counted::release(entry.value);

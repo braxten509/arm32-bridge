@@ -19,7 +19,7 @@ use crate::apple::services::extras;
 use crate::apple::shared::handler_blocks;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{
-    define_property, property_get, property_set, property_set_held, property_set_object,
+    define_property, property_get, property_set, property_set_held, property_set_new, property_set_object,
 };
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
@@ -159,11 +159,11 @@ pub(super) fn configure_element(
     let name_object = string::make(&shown_name(name));
     let symbol_object = if symbol.is_empty() { 0 } else { string::make(symbol) };
     property_set_object(element, KEY_LOCALIZED_NAME, name_object);
-    property_set_object(element, KEY_UNMAPPED_LOCALIZED_NAME, name_object);
+    property_set_new(element, KEY_UNMAPPED_LOCALIZED_NAME, name_object);
     property_set_object(element, KEY_SF_SYMBOLS_NAME, symbol_object);
-    property_set_object(element, KEY_UNMAPPED_SF_SYMBOLS_NAME, symbol_object);
-    let alias_strings: Vec<Id> = aliases.iter().map(|alias| string::make(alias)).collect();
-    property_set_object(element, KEY_ALIASES, extras::set_from(&alias_strings));
+    property_set_new(element, KEY_UNMAPPED_SF_SYMBOLS_NAME, symbol_object);
+    let alias_strings: Vec<Id> = aliases.iter().map(|alias| string::hand_out(alias)).collect();
+    property_set_new(element, KEY_ALIASES, extras::set_from(&alias_strings));
 }
 
 /// The name a player reads for the input `name`, such as "A Button" for "Button A".
@@ -459,7 +459,7 @@ extern "C" fn element_aliases(this: Id, _: Sel) -> Id {
     if stored != 0 {
         stored
     } else {
-        extras::set_from(&[])
+        extras::set_autoreleased(&[])
     }
 }
 

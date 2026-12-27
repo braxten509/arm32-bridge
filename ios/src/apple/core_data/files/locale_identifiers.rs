@@ -105,22 +105,28 @@ extern "C" fn available_locale_identifiers(_class: Class, _selector: Sel) -> Id 
         }
     }
     identifiers.sort();
-    let items: Vec<Id> = identifiers.iter().map(|code| string::make(code)).collect();
+    let items: Vec<Id> = identifiers.iter().map(|code| string::hand_out(code)).collect();
     collections::array_from(&items)
 }
 
 extern "C" fn iso_language_codes(_class: Class, _selector: Sel) -> Id {
-    let items: Vec<Id> = LANGUAGE_NAMES.iter().map(|&(code, _, _)| string::make(code)).collect();
+    let items: Vec<Id> = LANGUAGE_NAMES
+        .iter()
+        .map(|&(code, _, _)| string::hand_out(code))
+        .collect();
     collections::array_from(&items)
 }
 
 extern "C" fn iso_country_codes(_class: Class, _selector: Sel) -> Id {
-    let items: Vec<Id> = COUNTRY_NAMES.iter().map(|&(code, _)| string::make(code)).collect();
+    let items: Vec<Id> = COUNTRY_NAMES.iter().map(|&(code, _)| string::hand_out(code)).collect();
     collections::array_from(&items)
 }
 
 extern "C" fn iso_currency_codes(_class: Class, _selector: Sel) -> Id {
-    let items: Vec<Id> = CURRENCY_NAMES.iter().map(|&(code, _, _)| string::make(code)).collect();
+    let items: Vec<Id> = CURRENCY_NAMES
+        .iter()
+        .map(|&(code, _, _)| string::hand_out(code))
+        .collect();
     collections::array_from(&items)
 }
 
@@ -146,16 +152,22 @@ extern "C" fn components_from_locale_identifier(_class: Class, _selector: Sel, r
     let (language, script, country) = locale_parts(&text);
     let mut pairs = Vec::new();
     if !language.is_empty() {
-        pairs.push((string::make("kCFLocaleLanguageCodeKey"), string::make(&language)));
+        pairs.push((
+            string::hand_out("kCFLocaleLanguageCodeKey"),
+            string::hand_out(&language),
+        ));
     }
     if let Some(script_code) = script {
         pairs.push((
-            string::make("kCFLocaleScriptCodeKey"),
-            string::make(&titlecase_script(&script_code)),
+            string::hand_out("kCFLocaleScriptCodeKey"),
+            string::hand_out(&titlecase_script(&script_code)),
         ));
     }
     if let Some(country_code) = country {
-        pairs.push((string::make("kCFLocaleCountryCodeKey"), string::make(&country_code)));
+        pairs.push((
+            string::hand_out("kCFLocaleCountryCodeKey"),
+            string::hand_out(&country_code),
+        ));
     }
     if let Some((_, keywords)) = text.split_once('@') {
         for entry in keywords.split(';') {
@@ -167,7 +179,7 @@ extern "C" fn components_from_locale_identifier(_class: Class, _selector: Sel, r
                     other => other,
                 };
                 if !mapped.is_empty() && !value.trim().is_empty() {
-                    pairs.push((string::make(mapped), string::make(value.trim())));
+                    pairs.push((string::hand_out(mapped), string::hand_out(value.trim())));
                 }
             }
         }

@@ -1,9 +1,9 @@
-//! Per-thread run loops (`NSRunLoop` / `CFRunLoop`), work queues, turn commits, and wakeups.
+//! Per-thread run loops (`NSRunLoop` / `CFRunLoop`), their queues, turn commits, and wakeups.
 //!
 //! Used by `super::{clock, perform, thread, timer, register}`, `crate::apple_system::mach`,
 //! `crate::loader::{java_text, run}`, and UIKit modules (`animation`, `gestures`, `typing`, `uikit`).
 //!
-//! Uses `super::{clock, thread, timer}`, `crate::apple::core_data::{changes, string}`,
+//! Uses `super::{clock, loop_work, thread, timer}`, `crate::apple::core_data::{changes, string}`,
 //! `crate::apple::shared::{counted, object}`, `crate::apple_objects::runtime`,
 //! `crate::apple_system::mach`, `crate::fw::{animation, controls, eagl, pictures, uikit}`, and
 //! `crate::loader::symbols`.
@@ -11,23 +11,24 @@
 //! Main parts, in order: run-loop constants and statics, `Work` and `Loop` types, public posting
 //! and loop-driving functions, `register`, internal turn/mode helpers, and ObjC/CF handlers.
 
-use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use super::clock::now;
+#[cfg(test)]
+pub(super) use super::loop_work::take_due;
+use super::loop_work::{discard, is_cancelled, next_due, run_queued, run_woken, runs_in, runs_now, Part};
+pub(super) use super::loop_work::{message, Later, MAIN_LATER};
 use super::{
-    is_common_mode, mode_name, running, thread, timer, COMMON_MODES, DEFAULT_MODE, INSTANCE_SIZE, STATE_OFFSET,
-    TRACKING_MODE,
+    is_common_mode, mode_name, running, thread, timer, DEFAULT_MODE, INSTANCE_SIZE, STATE_OFFSET, TRACKING_MODE,
 };
 use crate::apple::core_data::core_foundation::{tell_observers, Activity};
 use crate::apple::core_data::{changes, collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
-use crate::apple_system::mach;
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{self, Registry};
 use crate::loader::translator_link::waiting;
 
@@ -40,42 +41,11 @@ pub(super) static MAIN_LOOP: Loop = Loop::new();
 static MAIN_THREAD: AtomicU64 = AtomicU64::new(0);
 static MAIN_RUN_LOOP: OnceLock<Id> = OnceLock::new();
 
-/// Native work run once its time has come.
-pub(super) type LaterWork = Box<dyn FnOnce() + Send>;
-
-/// One piece of work waiting on the main loop, and the monotonic time it is due.
-pub(super) struct Later {
-    pub(super) at: f64,
-    pub(super) work: LaterWork,
-    /// The thread that asked for it, so a test can bring its own work forward and no one else's.
-    #[cfg(test)]
-    pub(super) asked_by: std::thread::ThreadId,
-}
-
-impl Later {
-    pub(super) fn new(at: f64, work: LaterWork) -> Later {
-        Later {
-            at,
-            work,
-            #[cfg(test)]
-            asked_by: std::thread::current().id(),
-        }
-    }
-}
-
-/// Delayed native work scheduled for the main thread.
-pub(super) static MAIN_LATER: Mutex<Vec<Later>> = Mutex::new(Vec::new());
-
 /// Mapping of non-main `NSThread` IDs to their lazily created `NSRunLoop` objects.
 static THREAD_RUN_LOOPS: Mutex<Vec<(Id, Id)>> = Mutex::new(Vec::new());
 
 /// Cached `NSString` mode objects for non-exported run-loop modes (pointer-comparable).
 static MODE_OBJECTS: Mutex<Vec<(String, Id)>> = Mutex::new(Vec::new());
-
-thread_local! {
-    /// Whether a main-queue block is currently executing (`main_q_is_draining` in libdispatch).
-    static MAIN_QUEUE_DRAINING: Cell<bool> = const { Cell::new(false) };
-}
 
 #[cfg(test)]
 thread_local! {
@@ -93,6 +63,9 @@ pub enum Work {
     Native(Box<dyn FnOnce() + Send>),
     /// Host callback delivered only in one of the modes its source registered for.
     Source(Vec<String>, Box<dyn FnOnce() + Send>),
+    /// A signalled `CFRunLoopSource`'s turn. The flag is cleared when the source is invalidated; the
+    /// answer says whether its callback ran.
+    Signal(Arc<AtomicBool>, Box<dyn FnOnce() -> bool + Send>),
     /// Objective-C message scheduled in specific run-loop modes (`None` means common modes).
     Message {
         target: Id,
@@ -106,9 +79,9 @@ pub enum Work {
 /// Per-thread run loop holding queued work, scheduled timers, active mode, and wakeup condvar.
 pub struct Loop {
     /// Queued work paired with a monotonically increasing sequence number.
-    queue: Mutex<VecDeque<(u64, Work)>>,
+    pub(super) queue: Mutex<VecDeque<(u64, Work)>>,
     /// Sequence number of the most recently queued work item.
-    queued: AtomicU64,
+    pub(super) queued: AtomicU64,
     pub(super) timers: Mutex<Vec<Id>>,
     wake: Condvar,
     /// Set once its thread has run this loop (the main loop always counts as running).
@@ -121,6 +94,8 @@ pub struct Loop {
     pub(super) ports: AtomicUsize,
     /// Currently active run-loop mode (`None` when idle outside a run).
     pub(super) mode: Mutex<Option<String>>,
+    /// Extra modes added via `CFRunLoopAddCommonMode`.
+    common_modes: Mutex<Vec<String>>,
     /// Test-only flag letting a private loop exercise main-loop scroll-tracking mode switching.
     #[cfg(test)]
     test_main: AtomicBool,
@@ -138,9 +113,21 @@ impl Loop {
             stopped: AtomicBool::new(false),
             ports: AtomicUsize::new(0),
             mode: Mutex::new(None),
+            common_modes: Mutex::new(Vec::new()),
             #[cfg(test)]
             test_main: AtomicBool::new(false),
         }
+    }
+
+    /// Reports whether `mode` belongs to this loop's common modes.
+    pub(super) fn has_common_mode(&self, mode: &str) -> bool {
+        is_common_mode(mode)
+            || self
+                .common_modes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .any(|entry| entry == mode)
     }
 
     /// Marks this loop as acting like the main loop for isolated scroll-tracking tests.
@@ -169,9 +156,18 @@ impl Loop {
 
     /// Whether no work, timer or port is left.
     pub(super) fn is_idle(&self) -> bool {
-        self.queue.lock().unwrap().is_empty()
+        self.queue.lock().unwrap().iter().all(|(_, work)| is_cancelled(work))
             && self.timers.lock().unwrap().is_empty()
             && self.ports.load(Ordering::Relaxed) == 0
+    }
+
+    /// Whether any queued work can run in `mode`.
+    pub(super) fn has_queued_in_mode(&self, mode: &str) -> bool {
+        self.queue
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, work)| !is_cancelled(work) && runs_in(work, mode))
     }
 
     pub(super) fn notify(&self) {
@@ -283,28 +279,6 @@ pub(super) fn all_loops() -> Vec<&'static Loop> {
     loops
 }
 
-/// Builds a [`Work::Message`], retaining receiver and argument until it runs or is discarded.
-pub(super) fn message(
-    target: Id,
-    selector: Sel,
-    argument: Id,
-    done: Option<Arc<(Mutex<bool>, Condvar)>>,
-    modes: Option<Vec<String>>,
-) -> Work {
-    for object in [target, argument] {
-        if object != 0 {
-            runtime::send(object, "retain", &[]);
-        }
-    }
-    Work::Message {
-        target,
-        selector,
-        argument,
-        done,
-        modes,
-    }
-}
-
 /// Marks a finishing thread's run loop ended, discarding queued work and invalidating its timers.
 ///
 /// If the thread never created a run loop, one is created and marked ended immediately under the
@@ -353,10 +327,35 @@ pub(super) fn current_loop() -> &'static Loop {
     loop_of(current_run_loop())
 }
 
+/// Registers `mode` as a common mode on `run_loop_id`.
+pub(in crate::apple::core_data) fn add_common_mode(run_loop_id: Id, mode: &str) {
+    if run_loop_id == 0 {
+        return;
+    }
+    let mut list = loop_of(run_loop_id)
+        .common_modes
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !list.iter().any(|entry| entry == mode) {
+        list.push(mode.to_string());
+    }
+}
+
+/// Reports whether `mode` is in `run_loop_id`'s common modes.
+pub(in crate::apple::core_data) fn is_loop_common_mode(run_loop_id: Id, mode: &str) -> bool {
+    if run_loop_id == 0 {
+        is_common_mode(mode)
+    } else {
+        loop_of(run_loop_id).has_common_mode(mode)
+    }
+}
+
 /// How a run of a loop came to its end.
 pub(super) enum End {
-    /// Its time was over, or its loop had nothing left; `handled` says whether it did anything.
+    /// Its time was over; `handled` says whether it did anything.
     TimedOut { handled: bool },
+    /// Its loop, or the mode it ran, had nothing left to wait for.
+    Emptied { handled: bool },
     /// `CFRunLoopStop` ended it.
     Stopped,
     /// It did one round of work and was asked for no more.
@@ -367,7 +366,7 @@ pub(super) enum End {
 pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: bool, mode: &str) -> bool {
     loop {
         match run_turns(run_loop, until, once, mode, None) {
-            End::TimedOut { handled } => return handled,
+            End::TimedOut { handled } | End::Emptied { handled } => return handled,
             End::Handled => return true,
             End::Stopped if once => return true,
             End::Stopped => {}
@@ -377,7 +376,8 @@ pub(super) fn run_loop_until(run_loop: &'static Loop, until: Option<f64>, once: 
 
 /// Runs `run_loop`'s queued work and due timers in `mode` until `until`, a stop, or one handled round (`once`).
 ///
-/// With `leaves_empty`, the loop's own object, it also ends when nothing is left to wait for.
+/// With `leaves_empty`, the loop's own object, it also ends when nothing is left to wait for: in the
+/// whole loop for a common mode, else in `mode` alone.
 pub(super) fn run_turns(
     run_loop: &'static Loop,
     until: Option<f64>,
@@ -430,35 +430,11 @@ pub(super) fn run_turns(
         }
         tell(turn_mode, Activity::BeforeTimers);
         tell(turn_mode, Activity::BeforeSources);
-        // Main-queue blocks queued from this point onward wait for the next turn after commit.
-        let marker = run_loop.queued.load(Ordering::SeqCst);
-        loop {
-            let ran = main_work(main, || {
-                let work = {
-                    let mut queue = run_loop.queue.lock().unwrap();
-                    queue
-                        .iter()
-                        .position(|(number, work)| runs_now(*number, work, turn_mode, marker))
-                        .and_then(|index| queue.remove(index))
-                };
-                work.map(|(_, work)| run_work(work)).is_some()
-            });
-            if !ran {
-                break;
-            }
-            handled = true;
-        }
-        let (fired, mut next_timer) = main_work(main, || timer::fire_due_timers(run_loop, turn_mode));
-        handled |= fired > 0;
-        if main {
-            let (ran, next_later) = main_work(main, run_due_later);
-            handled |= ran;
-            next_timer = match (next_timer, next_later) {
-                (Some(first), Some(second)) => Some(first.min(second)),
-                (first, second) => first.or(second),
-            };
-        }
-        if !never_waits {
+        // Only a run that never waits has its timers and main-queue blocks here; else they follow the wait.
+        if never_waits {
+            handled |= run_woken(run_loop, turn_mode, main, Part::Everything);
+        } else {
+            handled |= run_queued(run_loop, turn_mode, main, Part::Sources);
             tell(turn_mode, Activity::BeforeWaiting);
         }
         if main {
@@ -491,21 +467,19 @@ pub(super) fn run_turns(
             main_work(main, counted::dealloc_pending);
         }
         let current = now();
-        if let Some(end) = until {
-            if current >= end {
-                tell(turn_mode, Activity::Exit);
-                return End::TimedOut { handled };
-            }
+        if never_waits {
+            tell(turn_mode, Activity::Exit);
+            return End::TimedOut { handled };
         }
         if run_loop.stopped.swap(false, Ordering::SeqCst) {
             tell(turn_mode, Activity::Exit);
             return End::Stopped;
         }
-        if leaves_empty.is_some_and(|object| running::is_empty(run_loop, object)) {
+        if leaves_empty.is_some_and(|object| running::has_nothing_left(run_loop, object, mode)) {
             tell(turn_mode, Activity::Exit);
-            return End::TimedOut { handled };
+            return End::Emptied { handled };
         }
-        let mut wait_until = next_timer.unwrap_or(current + MAX_IDLE_WAIT_SECONDS);
+        let mut wait_until = next_due(run_loop, turn_mode, main).unwrap_or(current + MAX_IDLE_WAIT_SECONDS);
         let marks = changes::elsewhere();
         if pictures {
             wait_until = wait_until.min(current + crate::apple::graphics::pictures::gap());
@@ -535,6 +509,29 @@ pub(super) fn run_turns(
             drop(guard);
         }
         tell(turn_mode, Activity::AfterWaiting);
+        handled |= run_woken(run_loop, turn_mode, main, Part::Woken);
+        let end = if once && handled {
+            End::Handled
+        } else if until.is_some_and(|end| now() >= end) {
+            End::TimedOut { handled }
+        } else if run_loop.stopped.swap(false, Ordering::SeqCst) {
+            End::Stopped
+        } else if leaves_empty.is_some_and(|object| running::has_nothing_left(run_loop, object, mode)) {
+            End::Emptied { handled }
+        } else {
+            continue;
+        };
+        // The next run may be far off, so what the work changed is laid out and let go of here.
+        if main {
+            main_work(main, crate::apple::screens::views::layout_pass);
+            main_work(main, crate::apple::screens::views::display_pass);
+        }
+        counted::pool_drain(pool);
+        if main {
+            main_work(main, counted::dealloc_pending);
+        }
+        tell(turn_mode, Activity::Exit);
+        return end;
     }
 }
 
@@ -549,95 +546,6 @@ pub(super) extern "C" fn run_loop_current_mode(this: Id, _: Sel) -> Id {
 
 pub(super) extern "C" fn run_loop_add_timer(this: Id, _: Sel, timer_object: Id, mode: Id) {
     timer::schedule(timer_object, loop_of(this), &mode_name(mode));
-}
-
-fn runs_in(work: &Work, mode: &str) -> bool {
-    match work {
-        Work::Message { modes: Some(modes), .. } | Work::Source(modes, _) => modes
-            .iter()
-            .any(|candidate| candidate == mode || (candidate == COMMON_MODES && is_common_mode(mode))),
-        Work::Message { modes: None, .. } | Work::Block(_) | Work::Queue(_) => is_common_mode(mode),
-        Work::Native(_) => true,
-    }
-}
-
-/// Reports whether `work` with sequence `number` may execute during a drain marked at `marker`.
-fn runs_now(number: u64, work: &Work, mode: &str, marker: u64) -> bool {
-    let main_queue = matches!(work, Work::Block(_) | Work::Queue(_));
-    runs_in(work, mode) && !(main_queue && (number > marker || MAIN_QUEUE_DRAINING.with(|flag| flag.get())))
-}
-
-/// Runs due delayed main-loop work and returns whether any ran plus the next due timestamp.
-fn run_due_later() -> (bool, Option<f64>) {
-    let due = take_due(&mut MAIN_LATER.lock().unwrap(), now());
-    let ran = !due.is_empty();
-    for work in due {
-        work();
-    }
-    (
-        ran,
-        MAIN_LATER.lock().unwrap().iter().map(|later| later.at).reduce(f64::min),
-    )
-}
-
-/// Takes the delayed work whose time has come by `current`, earliest first.
-pub(super) fn take_due(list: &mut Vec<Later>, current: f64) -> Vec<LaterWork> {
-    list.sort_by(|first, second| first.at.total_cmp(&second.at));
-    let count = list.iter().take_while(|later| later.at <= current).count();
-    list.drain(..count).map(|later| later.work).collect()
-}
-
-fn run_work(work: Work) {
-    match work {
-        Work::Block(block) => as_main_queue(|| unsafe { mach::call_block(block) }),
-        Work::Queue(work) => as_main_queue(work),
-        Work::Native(work) | Work::Source(_, work) => work(),
-        Work::Message {
-            target,
-            selector,
-            argument,
-            done,
-            ..
-        } => {
-            let name = lock().sel_name(selector);
-            runtime::send(target, &name, &[argument]);
-            message_over(target, argument, done);
-        }
-    }
-}
-
-/// Runs a main-queue block while marking the main dispatch queue as draining on this thread.
-fn as_main_queue(work: impl FnOnce()) {
-    struct Draining(bool);
-    impl Drop for Draining {
-        fn drop(&mut self) {
-            MAIN_QUEUE_DRAINING.with(|flag| flag.set(self.0));
-        }
-    }
-    let _draining = Draining(MAIN_QUEUE_DRAINING.with(|flag| flag.replace(true)));
-    work();
-}
-
-/// Releases retained message operands and signals any caller waiting on `waitUntilDone:YES`.
-fn message_over(target: Id, argument: Id, done: Option<Arc<(Mutex<bool>, Condvar)>>) {
-    for object in [target, argument] {
-        if object != 0 {
-            runtime::send(object, "release", &[]);
-        }
-    }
-    if let Some(done) = done {
-        *done.0.lock().unwrap() = true;
-        done.1.notify_all();
-    }
-}
-
-fn discard(work: Work) {
-    if let Work::Message {
-        target, argument, done, ..
-    } = work
-    {
-        message_over(target, argument, done);
-    }
 }
 
 /// Serializes main-loop work across parallel unit test threads while allowing same-thread nesting.
@@ -688,7 +596,7 @@ extern "C" fn run_loop_get_cf(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn run_loop_perform_block(this: Id, _: Sel, block: usize) {
-    let modes = collections::array_from(&[string::make(DEFAULT_MODE)]);
+    let modes = collections::array_from(&[string::hand_out(DEFAULT_MODE)]);
     run_loop_perform_in_modes(this, 0, modes, block);
 }
 

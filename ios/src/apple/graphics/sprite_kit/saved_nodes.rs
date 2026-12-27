@@ -15,13 +15,13 @@ use std::sync::{Arc, Mutex};
 use super::action::action_spec;
 use super::bridge::class_is;
 use super::keyframes::track_of;
-use super::node::{ensure_node, node_add_child, node_set_constraints, node_set_physics_body, with_node_mut};
+use super::node::{ensure_node, node_add_child, node_set_constraints, node_set_physics_body, read_node, with_node_mut};
 use super::node_actions::attach_action;
 use super::physics::{make_body, with_body_mut, PIXELS_PER_METER};
 use super::physics_shapes::{body_with_bodies, polygon_body, BodyShape};
 use super::physics_world::WORLDS;
 use super::scene::ensure_scene_state;
-use super::state::{TextureState, EMITTERS, LABELS, SCENES, SHAPES, SPRITES, TEXTURES};
+use super::state::{NodeState, TextureState, EMITTERS, LABELS, SCENES, SHAPES, SPRITES, TEXTURES};
 use super::texture::{sub_texture_from, texture_size, texture_with_image_named};
 use super::texture_atlas::texture_of_atlas;
 use super::{saved_tiles, Vector};
@@ -42,10 +42,68 @@ const BOX: i64 = 2;
 pub(super) fn register() {
     methods(
         runtime::class_named("SKNode"),
-        &[("initWithCoder:", node_init_with_coder as usize)],
+        &[
+            ("initWithCoder:", node_init_with_coder as usize),
+            ("encodeWithCoder:", node_encode_with_coder as usize),
+        ],
     );
     make_saved(&["SKTexture"], make_texture);
     make_saved(&["PKPhysicsBody", "SKPhysicsBody"], make_saved_body);
+}
+
+fn encode_object(coder: Id, key: &str, value: Id) {
+    runtime::send(coder, "encodeObject:forKey:", &[value, string::hand_out(key)]);
+}
+
+pub(super) fn encode_float(coder: Id, key: &str, value: f32) {
+    let selector = runtime::sel("encodeFloat:forKey:");
+    if let Some(implementation) = runtime::imp_for(coder, selector) {
+        let function: extern "C" fn(Id, Sel, f32, Id) = unsafe { std::mem::transmute(implementation) };
+        function(coder, selector, value, string::hand_out(key));
+    }
+}
+
+/// Encodes base `SKNode` properties into `coder` using Apple's SpriteKit archive keys.
+pub(super) fn encode_node(this: Id, coder: Id) {
+    let state = read_node(this, Clone::clone, NodeState::default());
+    let point_value = counted::autorelease(collections::value_with(collections::POINT_TYPE, &state.position));
+    let children = runtime::send(
+        runtime::class_named("NSMutableArray"),
+        "arrayWithArray:",
+        &[counted::autorelease(collections::array_from(&state.children))],
+    );
+    let attributes = runtime::send(runtime::class_named("NSDictionary"), "dictionary", &[]);
+    let (x_rotation, y_rotation) = state.tilt.map_or((0.0, 0.0), |[x, y]| (x, y));
+    encode_object(coder, "_version", collections::number_int(51_005_001));
+    encode_object(coder, "_position", point_value);
+    encode_object(coder, "_zPosition", collections::number_float(state.z_position));
+    encode_object(coder, "_zRotation", collections::number_float(state.z_rotation));
+    encode_object(coder, "_xRotation", collections::number_float(x_rotation));
+    encode_object(coder, "_yRotation", collections::number_float(y_rotation));
+    encode_object(coder, "_xScale", collections::number_float(state.x_scale));
+    encode_object(coder, "_yScale", collections::number_float(state.y_scale));
+    encode_object(coder, "_opacity", collections::number_float(state.alpha));
+    encode_object(coder, "_hidden", collections::number_bool(state.hidden));
+    encode_object(coder, "_paused", collections::number_bool(state.paused));
+    encode_object(coder, "_skcPaused", collections::number_bool(state.paused));
+    encode_object(coder, "_name", state.name.as_deref().map_or(0, string::hand_out));
+    encode_object(coder, "_children", children);
+    encode_object(coder, "_actions", 0);
+    encode_object(coder, "_keyedActions", 0);
+    encode_object(coder, "_userData", state.user_data);
+    encode_object(coder, "_attributeValues", attributes);
+    encode_object(coder, "_constraints", 0);
+    encode_object(coder, "_reachConstraints", 0);
+    encode_object(coder, "_PKPhysicsBody", state.physics_body);
+    encode_object(
+        coder,
+        "_originalClass",
+        string::hand_out(&string::describe_class_of(this)),
+    );
+}
+
+extern "C" fn node_encode_with_coder(this: Id, _: Sel, coder: Id) {
+    encode_node(this, coder);
 }
 
 /// Changes what one of the kit's tables keeps of an object.

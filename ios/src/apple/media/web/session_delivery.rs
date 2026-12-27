@@ -1,8 +1,8 @@
 //! Telling a game how its `NSURLSession` tasks go, in Apple's order and on the session's own queue.
 //!
 //! Used by `super::session`, which makes, starts and stops the tasks. Everything a game hears
-//! runs on the session's `delegateQueue`: the queue the game gave, or else one of the session's
-//! own that runs one thing at a time, never on the main thread.
+//! runs on the queue the game gave, or else on a serial operation queue of the session's own,
+//! one thing at a time and never on the main thread.
 //!
 //! Uses `super::{session_metrics, stream_task, transport, url_protocol}`, `make_callback`,
 //! `crate::apple::core_data`, `crate::apple::shared`, `crate::apple_objects::runtime` and
@@ -21,7 +21,7 @@ use super::session_progress::{self, change};
 use super::session_transfer::{self, Download, Failure, Policy};
 use super::stream_task::{url_error, CANCELLED, CANNOT_CONNECT, NOT_CONNECTED};
 use super::transport::{build_ns_http_response, response_object};
-use crate::apple::core_data::{data, string};
+use crate::apple::core_data::{data, operations, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id};
@@ -33,6 +33,7 @@ pub(super) const TASK_STATE_CANCELING: usize = 2;
 pub(super) const TASK_STATE_COMPLETED: usize = 3;
 
 const QUEUE_KEY: &str = "delegateQueue";
+const OWN_QUEUE_KEY: &str = "ownsDelegateQueue";
 const DATA_CAME: &str = "URLSession:dataTask:didReceiveData:";
 const DOWNLOADED: &str = "URLSession:downloadTask:didFinishDownloadingToURL:";
 const ENDED: &str = "URLSession:task:didCompleteWithError:";
@@ -114,20 +115,41 @@ pub(super) fn set_queue(session: Id, queue: Id) {
         property_set_object(session, QUEUE_KEY, queue);
         return;
     }
+    property_set(session, OWN_QUEUE_KEY, 1);
+    make_own_queue(session);
+}
+
+fn make_own_queue(session: Id) -> Id {
     let own = runtime::send(runtime::class_named("NSOperationQueue"), "new", &[]);
     runtime::send(own, "setMaxConcurrentOperationCount:", &[1]);
     property_set_object(session, QUEUE_KEY, own);
+    // The session holds its queue from here on.
+    counted::release(own);
+    own
 }
 
 pub(super) fn queue_of(session: Id) -> Id {
-    property_get(session, QUEUE_KEY).unwrap_or(0) as Id
+    match property_get(session, QUEUE_KEY).unwrap_or(0) as Id {
+        0 if property_get(session, OWN_QUEUE_KEY) == Some(1) => make_own_queue(session),
+        queue => queue,
+    }
 }
 
 pub(super) type Work = Box<dyn FnOnce() + Send>;
 
 /// Runs `work` later on the session's queue, after everything already waiting there.
+///
+/// A session made without a delegate queue has a serial queue of its own, which `delegateQueue`
+/// answers, so that what an app adds there is in order with the session's callbacks.
+///
+/// During those callbacks `+[NSOperationQueue currentQueue]` is `nil`, as Apple's recorded answer says.
 pub(super) fn on_queue(session: Id, work: impl FnOnce() + Send + 'static) {
-    super::connection_schedule::on_queue(queue_of(session), work);
+    let queue = queue_of(session);
+    if property_get(session, OWN_QUEUE_KEY) == Some(1) {
+        super::connection_schedule::on_queue(queue, move || operations::without_current_queue(work));
+    } else {
+        super::connection_schedule::on_queue(queue, work);
+    }
 }
 
 /// Runs `work` later on the queue of the task's session, once the task's earlier work is over.
@@ -519,11 +541,15 @@ fn close_if_done(session: Id) {
     }
     on_queue(session, move || {
         let delegate = delegate_of(session);
-        if delegate == 0 {
-            return;
+        if delegate != 0 {
+            property_set(session, "delegate", 0);
+            tell(delegate, "URLSession:didBecomeInvalidWithError:", &[session, 0]);
+            runtime::send(delegate, "release", &[]);
         }
-        property_set(session, "delegate", 0);
-        tell(delegate, "URLSession:didBecomeInvalidWithError:", &[session, 0]);
-        runtime::send(delegate, "release", &[]);
+        // Nothing more runs on a queue of the session's own: let go of it, as the session itself
+        // is never freed here. The running work holds it until it is over.
+        if property_get(session, OWN_QUEUE_KEY) == Some(1) {
+            property_set_object(session, QUEUE_KEY, 0);
+        }
     });
 }

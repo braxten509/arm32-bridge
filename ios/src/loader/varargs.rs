@@ -226,7 +226,8 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, kind: Kind, info: Option<&Local
             i += digits + 1;
         }
         let mut spec = vec![b'%'];
-        while i < fmt.len() && b"-+ #0'".contains(&fmt[i]) {
+        let flag_bytes: &[u8] = if objects { b"-+ #0" } else { b"-+ #0'" };
+        while i < fmt.len() && flag_bytes.contains(&fmt[i]) {
             spec.push(fmt[i]);
             i += 1;
         }
@@ -260,7 +261,9 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, kind: Kind, info: Option<&Local
         if i >= fmt.len() {
             break;
         }
-        // The old capitals mean "long", except that `NSString`'s `%D` stays 32 bits wide.
+        // The old capitals mean "long", except that `NSString`'s `%D` stays 32 bits wide
+        // and `%U` sign-extends a 32-bit argument to 64-bit unsigned.
+        let sign_extended_unsigned = objects && fmt[i] == b'U';
         let (conversion, capital) = match fmt[i] {
             b'D' => (b'd', !objects),
             b'U' => (b'u', true),
@@ -315,6 +318,7 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, kind: Kind, info: Option<&Local
                 let value: u64 = match length.as_str() {
                     "hh" => raw as u8 as u64,
                     "h" => raw as u16 as u64,
+                    _ if sign_extended_unsigned => raw as i32 as i64 as u64,
                     _ if long => raw,
                     _ => raw as u32 as u64,
                 };
@@ -424,7 +428,9 @@ fn format_in_locale(fmt: &[u8], args: &mut Args, kind: Kind, info: Option<&Local
                 });
             }
             other => {
-                out.push(b'%');
+                if !objects {
+                    out.push(b'%');
+                }
                 out.push(other);
             }
         }

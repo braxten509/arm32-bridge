@@ -24,7 +24,9 @@ use crate::apple::services::{extras, haptics};
 use crate::apple::shared::counted;
 use crate::apple::shared::handler_blocks;
 use crate::apple::shared::object::{class_methods, define_class, methods, register_empty_protocol};
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{
+    define_property, property_get, property_set, property_set_new, property_set_object,
+};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
@@ -153,7 +155,7 @@ pub fn connect_controller(new: &NewController) -> Id {
     if let Some(device) = new.felt_device {
         let haptics = runtime::alloc_instance(runtime::class_named("GCDeviceHaptics"));
         property_set(haptics, KEY_FELT_DEVICE, i64::from(device) as u64);
-        property_set_object(controller, KEY_HAPTICS, haptics);
+        property_set_new(controller, KEY_HAPTICS, haptics);
     }
     let previous_current = {
         let mut guard = registry();
@@ -285,8 +287,8 @@ fn populate_controller(controller: Id, vendor_name: &str, product_category: &str
     if property_get(controller, KEY_MICRO_GAMEPAD).unwrap_or(0) != 0 {
         return;
     }
-    property_set_object(controller, KEY_VENDOR_NAME, string::make(vendor_name));
-    property_set_object(controller, KEY_PRODUCT_CATEGORY, string::make(product_category));
+    property_set_new(controller, KEY_VENDOR_NAME, string::make(vendor_name));
+    property_set_new(controller, KEY_PRODUCT_CATEGORY, string::make(product_category));
     property_set(controller, KEY_ATTACHED, 0);
     property_set(controller, KEY_SNAPSHOT, u64::from(snapshot));
     if extended {
@@ -300,7 +302,7 @@ fn populate_controller(controller: Id, vendor_name: &str, product_category: &str
     // The one drawn on the screen has none.
     if !is_drawn_on_screen(controller) {
         let battery = runtime::alloc_instance(runtime::class_named("GCDeviceBattery"));
-        property_set_object(controller, KEY_BATTERY, battery);
+        property_set_new(controller, KEY_BATTERY, battery);
     }
 }
 
@@ -333,8 +335,8 @@ extern "C" fn battery_state(_this: Id, _: Sel) -> isize {
 extern "C" fn haptics_supported_localities(_this: Id, _: Sel) -> Id {
     static LOCALITIES: OnceLock<Id> = OnceLock::new();
     *LOCALITIES.get_or_init(|| {
-        let names: Vec<Id> = SUPPORTED_LOCALITIES.iter().map(|name| string::make(name)).collect();
-        extras::set_from(&names)
+        let names: Vec<Id> = SUPPORTED_LOCALITIES.iter().map(|name| string::hand_out(name)).collect();
+        extras::set_autoreleased(&names)
     })
 }
 

@@ -13,7 +13,9 @@
 //! `runtime_send_f64`).
 
 mod clock;
+mod display_link;
 mod loop_core;
+mod loop_work;
 mod perform;
 mod port;
 mod running;
@@ -22,6 +24,7 @@ mod test_turns;
 mod thread;
 mod timer;
 mod timer_blocks;
+pub(in crate::apple::core_data) mod timer_bridge;
 
 #[cfg(test)]
 mod loop_tests;
@@ -39,7 +42,9 @@ pub(crate) use clock::lead_with_extra;
 pub use clock::{animation_time, media_time, set_animation_lead};
 #[cfg(test)]
 pub use clock::{hold_media_time, with_animation_lead};
+pub(crate) use display_link::refresh_seconds;
 pub(super) use loop_core::current_run_loop;
+pub(in crate::apple::core_data) use loop_core::{add_common_mode, is_loop_common_mode};
 pub use loop_core::{
     is_main_thread, is_main_thread_id, main_thread_id, mark_main_thread, post, post_after, post_to, post_to_object,
     run_main_loop, this_threads_loop, wake_main, Loop, Work,
@@ -50,7 +55,6 @@ pub use test_turns::{
     as_main, main_turn, run_main_loop_after, run_main_loop_briefly, run_main_loop_until, run_this_threads_loop_briefly,
     run_this_threads_loop_in, run_this_threads_loop_once,
 };
-pub(crate) use timer::refresh_seconds;
 pub use timer::{asked_at_once, timers_fired, timers_holding, Timer, TimerState};
 
 pub(super) const DEFAULT_MODE: &str = "kCFRunLoopDefaultMode";

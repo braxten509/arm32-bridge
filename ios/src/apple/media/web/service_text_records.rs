@@ -30,7 +30,7 @@ pub(super) extern "C" fn create_dictionary_with_record(_allocator: usize, record
             Some(bytes) => data::make(&bytes),
             None => data::make(&[]),
         };
-        pairs.push((string::make(&key), value_data));
+        pairs.push((string::hand_out(&key), value_data));
     }
     let dictionary = collections::dictionary_from(&pairs);
     for &(_, value_data) in &pairs {

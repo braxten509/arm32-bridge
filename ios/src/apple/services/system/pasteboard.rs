@@ -45,7 +45,7 @@ static BOARDS: Mutex<Option<HashMap<String, Id>>> = Mutex::new(None);
 /// Registers the `UIPasteboard` class, its methods, and the named lists of kinds.
 pub(super) fn register(registry: &mut Registry) {
     for (name, kinds) in KIND_LISTS {
-        let kinds: Vec<Id> = kinds.iter().map(|kind| string::make(kind)).collect();
+        let kinds: Vec<Id> = kinds.iter().map(|kind| string::hand_out(kind)).collect();
         registry.data(name, leak(collections::array_from(&kinds)));
     }
     let pasteboard = define_class("UIPasteboard", "NSObject", 8);
@@ -169,8 +169,8 @@ fn first_value(this: Id, kind: Option<&str>) -> Id {
 }
 
 fn single(kind: &str, value: Id) -> Id {
-    let entry = collections::dictionary_from(&[(string::make(kind), value)]);
-    collections::array_from(&[entry])
+    let entry = collections::dictionary_from(&[(string::hand_out(kind), value)]);
+    collections::array_from(&[crate::apple::shared::counted::autorelease(entry)])
 }
 
 extern "C" fn pasteboard_general(class: Class, _: Sel) -> Id {

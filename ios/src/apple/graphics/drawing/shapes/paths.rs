@@ -171,28 +171,24 @@ pub fn path_bounds(path: Id) -> Rect {
     let Some(state_lock) = path_state(path) else {
         return Rect::default();
     };
-    let outline = state_lock
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    let points: Vec<(f64, f64)> = outline
-        .figures
-        .iter()
-        .flat_map(|figure| figure.points.iter().copied())
-        .collect();
-    if points.is_empty() {
+    let outline = state_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut x0 = f64::INFINITY;
+    let mut x1 = f64::NEG_INFINITY;
+    let mut y0 = f64::INFINITY;
+    let mut y1 = f64::NEG_INFINITY;
+    let mut any = false;
+    for figure in &outline.figures {
+        for &(x, y) in &figure.points {
+            x0 = x0.min(x);
+            x1 = x1.max(x);
+            y0 = y0.min(y);
+            y1 = y1.max(y);
+            any = true;
+        }
+    }
+    if !any {
         return Rect::default();
     }
-    let (x0, x1) = points
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), point| {
-            (low.min(point.0), high.max(point.0))
-        });
-    let (y0, y1) = points
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), point| {
-            (low.min(point.1), high.max(point.1))
-        });
     Rect::new(x0, y0, x1 - x0, y1 - y0)
 }
 
@@ -278,16 +274,22 @@ pub fn path_contains(path: Id, point: Point, even_odd: bool) -> bool {
     let Some(state_lock) = path_state(path) else {
         return false;
     };
-    let edges = state_lock
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .edges();
+    let outline = state_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut winding = 0;
-    for ((x0, y0), (x1, y1)) in edges {
-        if (y0 <= point.y && point.y < y1) || (y1 <= point.y && point.y < y0) {
-            let x = x0 + (point.y - y0) * (x1 - x0) / (y1 - y0);
-            if x > point.x {
-                winding += if y1 > y0 { 1 } else { -1 };
+    for figure in &outline.figures {
+        let count = figure.points.len();
+        if count < 2 {
+            continue;
+        }
+        let mut previous = figure.points[count - 1];
+        for &current in &figure.points {
+            let ((x0, y0), (x1, y1)) = (previous, current);
+            previous = current;
+            if (y0 <= point.y && point.y < y1) || (y1 <= point.y && point.y < y0) {
+                let x = x0 + (point.y - y0) * (x1 - x0) / (y1 - y0);
+                if x > point.x {
+                    winding += if y1 > y0 { 1 } else { -1 };
+                }
             }
         }
     }

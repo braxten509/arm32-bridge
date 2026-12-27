@@ -20,6 +20,7 @@ use super::{Vector, OBJECT_INSTANCE_SIZE, TIMING_LINEAR};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::Point;
 use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::{counted, sweeper};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// Behavioral payload of an `SKAction`.
@@ -175,6 +176,7 @@ pub(super) fn cleanup_action(object: Id) {
 /// Registers `SKAction` and all factory/property methods.
 pub(super) fn register() {
     let action_class = define_class("SKAction", "NSObject", OBJECT_INSTANCE_SIZE);
+    sweeper::sweep_releasing_class(action_class, cleanup_action);
     attach_protocols(action_class, &["NSCopying", "NSCoding"]);
     class_methods(
         action_class,
@@ -242,7 +244,7 @@ pub(super) fn register() {
     );
 }
 
-pub(super) fn make_action(spec: ActionSpec) -> Id {
+pub(super) fn make_action_owned(spec: ActionSpec) -> Id {
     let instance = runtime::alloc_instance(runtime::class_named("SKAction"));
     ACTIONS
         .lock()
@@ -250,6 +252,10 @@ pub(super) fn make_action(spec: ActionSpec) -> Id {
         .get_or_insert_with(HashMap::new)
         .insert(instance, spec);
     instance
+}
+
+pub(super) fn make_action(spec: ActionSpec) -> Id {
+    counted::autorelease(make_action_owned(spec))
 }
 
 extern "C" fn action_move_by_xy(_class: Class, _selector: Sel, delta_x: f64, delta_y: f64, duration: f64) -> Id {
@@ -598,7 +604,7 @@ extern "C" fn action_reversed(this: Id, _selector: Sel) -> Id {
 
 extern "C" fn action_copy_with_zone(this: Id, _selector: Sel, _zone: usize) -> Id {
     match action_spec(this) {
-        Some(spec) => make_action(spec),
-        None => make_action(ActionSpec::new(ActionKind::Wait { duration_range: 0.0 }, 0.0)),
+        Some(spec) => make_action_owned(spec),
+        None => make_action_owned(ActionSpec::new(ActionKind::Wait { duration_range: 0.0 }, 0.0)),
     }
 }

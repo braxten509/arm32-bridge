@@ -11,7 +11,7 @@
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_copy, property_set_object};
 use crate::apple::shared::stubs::return_nothing;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use std::sync::Mutex;
@@ -118,7 +118,7 @@ fn keep_copy(this: Id, key: &'static str, value: Id) {
     } else {
         runtime::send(value, "copy", &[])
     };
-    property_set_object(this, key, copied);
+    property_set_copy(this, key, value, copied);
 }
 
 extern "C" fn response_init(this: Id, _selector: Sel, url: Id, mime: Id, length: isize, encoding: Id) -> Id {
@@ -164,12 +164,13 @@ extern "C" fn response_suggested_filename(this: Id, _selector: Sel) -> Id {
 extern "C" fn http_response_init(this: Id, _selector: Sel, url: Id, status: isize, _version: Id, headers: Id) -> Id {
     keep_copy(this, "URL", url);
     property_set(this, "statusCode", status as u64);
-    let headers = if headers == 0 {
+    let given = headers;
+    let headers = if given == 0 {
         collections::dictionary_from(&[])
     } else {
-        runtime::send(headers, "copy", &[])
+        runtime::send(given, "copy", &[])
     };
-    property_set_object(this, "allHeaderFields", headers);
+    property_set_copy(this, "allHeaderFields", given, headers);
     let content_type = collections::dictionary_pairs(headers)
         .into_iter()
         .find(|(key, _)| string::get(*key).eq_ignore_ascii_case("Content-Type"))
@@ -177,14 +178,14 @@ extern "C" fn http_response_init(this: Id, _selector: Sel, url: Id, status: isiz
     if let Some(content_type) = content_type {
         let mut parts = content_type.split(';');
         let mime = parts.next().unwrap_or("").trim().to_string();
-        property_set_object(this, "MIMEType", string::make(&mime));
+        property_set_object(this, "MIMEType", string::hand_out(&mime));
         let charset = parts.find_map(|part| {
             part.trim()
                 .strip_prefix("charset=")
                 .map(|value| value.trim_matches('"').to_string())
         });
         if let Some(charset) = charset {
-            property_set_object(this, "textEncodingName", string::make(&charset));
+            property_set_object(this, "textEncodingName", string::hand_out(&charset));
         }
     }
     if let Some(length) = collections::dictionary_pairs(headers)

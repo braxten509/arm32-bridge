@@ -249,7 +249,7 @@ impl Codec for Switching {
             };
             let (wanted, code, letters) = match found {
                 Some(found) => found,
-                None if loosely => (Set::Ascii, back, vec![b'?'; letter.len_utf16()]),
+                None if loosely => (Set::Ascii, back, vec![b'?']),
                 None => return None,
             };
             if wanted == Set::Latin {

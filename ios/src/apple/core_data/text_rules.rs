@@ -1,16 +1,18 @@
-//! The Unicode rules our own text code follows: accents, case, digits, alphabetical order, breaks.
+//! The Unicode rules our own text code follows: accents, case, digits, order, breaks, scripts.
 //!
-//! Used by the `string` modules (comparing, searching, casing, cutting into characters). Uses the
-//! host's ICU through `super::unicode::HostIcu`, the same library an iPhone's text code uses.
+//! Used by the `string` modules (comparing, searching, casing, cutting into characters) and by
+//! `core_foundation::string_transforms`. Uses the host's ICU through `super::unicode::HostIcu`, the
+//! same library an iPhone's text code uses.
 //!
 //! Without the host's library every rule falls back to what plain Rust knows, so text still works
 //! but accents and alphabetical order are only approximate.
 //!
 //! Main parts, in order: ICU's constants and function types, the forms of `normalized`, the public
-//! rules, and the search for the host's functions.
+//! rules, the search for the host's functions, and ICU's transforms.
 
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use super::unicode::{HostIcu, DEFAULT_LOCALE};
 
@@ -30,6 +32,8 @@ const WORD_STATUS: i32 = 100;
 const LONGEST_FORM: usize = 32;
 /// `U_BUFFER_OVERFLOW_ERROR`: the output has too little room; the answer says how much it takes.
 const TOO_LITTLE_ROOM: i32 = 15;
+/// The most a transform may grow a text: a character written out by name takes some hundred units.
+const MOST_GROWTH: usize = 256;
 
 type FoldCase = unsafe extern "C" fn(*mut u16, i32, *const u16, i32, u32, *mut i32) -> i32;
 type TitleCase = unsafe extern "C" fn(*mut u16, i32, *const u16, i32, *mut c_void, *const c_char, *mut i32) -> i32;
@@ -44,6 +48,8 @@ type CompareInOrder = unsafe extern "C" fn(*const c_void, *const u16, i32, *cons
 type OpenBreaker = unsafe extern "C" fn(i32, *const c_char, *const u16, i32, *mut i32) -> *mut c_void;
 type NextBreak = unsafe extern "C" fn(*mut c_void) -> i32;
 type CloseBreaker = unsafe extern "C" fn(*mut c_void);
+type OpenTransform = unsafe extern "C" fn(*const u16, i32, i32, *const u16, i32, *mut c_void, *mut i32) -> *mut c_void;
+type RunTransform = unsafe extern "C" fn(*const c_void, *mut u16, *mut i32, i32, i32, *mut i32, *mut i32);
 
 /// How `normalized` writes accented and look-alike characters.
 #[derive(Clone, Copy)]
@@ -360,4 +366,90 @@ fn open_order(host: &HostIcu, attributes: &[i32]) -> Option<usize> {
         unsafe { set_attribute(collator, attribute, ATTRIBUTE_ON, &mut status) };
     }
     Some(collator as usize)
+}
+
+/// ICU's transforms: how to open and run one, and those opened so far by name and direction.
+struct Transforms {
+    open: OpenTransform,
+    run: RunTransform,
+    opened: Mutex<HashMap<(String, bool), usize>>,
+}
+
+fn transforms() -> Option<&'static Transforms> {
+    static TRANSFORMS: OnceLock<Option<Transforms>> = OnceLock::new();
+    let found = TRANSFORMS.get_or_init(|| {
+        let host = HostIcu::shared()?;
+        // Each address is the C function of that name, whose type ICU's headers give.
+        unsafe {
+            Some(Transforms {
+                open: std::mem::transmute::<usize, OpenTransform>(host.address("utrans_openU")?),
+                run: std::mem::transmute::<usize, RunTransform>(host.address("utrans_transUChars")?),
+                opened: Mutex::new(HashMap::new()),
+            })
+        }
+    });
+    found.as_ref()
+}
+
+/// Whether the host's library can change text from one script or form to another.
+pub fn has_transforms() -> bool {
+    transforms().is_some()
+}
+
+/// Changes text as ICU's transform of this name does (`Any-Latin`, `NFD; [:Mn:] Remove; NFC`), or
+/// the other way round. `None` when ICU knows no such transform.
+pub fn transformed(units: &[u16], name: &str, reverse: bool) -> Option<Vec<u16>> {
+    let transforms = transforms()?;
+    let mut opened = transforms
+        .opened
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let key = (name.to_string(), reverse);
+    let transform = match opened.get(&key) {
+        Some(&transform) => transform,
+        None => {
+            let name: Vec<u16> = name.encode_utf16().collect();
+            let mut status = 0;
+            let transform = unsafe {
+                (transforms.open)(
+                    name.as_ptr(),
+                    i32::try_from(name.len()).ok()?,
+                    i32::from(reverse),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null_mut(),
+                    &mut status,
+                )
+            };
+            if transform.is_null() || status > 0 {
+                return None;
+            }
+            opened.insert(key, transform as usize);
+            transform as usize
+        }
+    };
+    let length = i32::try_from(units.len()).ok()?;
+    let mut room = units.len() * 4 + LONGEST_FORM;
+    loop {
+        // ICU changes the text where it lies, so each try starts from a fresh copy.
+        let mut output = units.to_vec();
+        output.resize(room, 0);
+        let (mut new_length, mut limit, mut status) = (length, length, 0);
+        unsafe {
+            (transforms.run)(
+                transform as *const c_void,
+                output.as_mut_ptr(),
+                &mut new_length,
+                i32::try_from(room).ok()?,
+                0,
+                &mut limit,
+                &mut status,
+            )
+        };
+        if status == TOO_LITTLE_ROOM && room <= units.len() * MOST_GROWTH + LONGEST_FORM {
+            room *= 4;
+            continue;
+        }
+        return finish(output, new_length, status);
+    }
 }

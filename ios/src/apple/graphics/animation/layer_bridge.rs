@@ -77,7 +77,7 @@ extern "C" fn layer_animation_keys(this: Id, _: Sel) -> Id {
     let keys: Vec<Id> = running()
         .iter()
         .filter(|entry| entry.layer == this)
-        .filter_map(|entry| entry.key.as_deref().map(string::make))
+        .filter_map(|entry| entry.key.as_deref().map(string::hand_out))
         .collect();
     if keys.is_empty() {
         0

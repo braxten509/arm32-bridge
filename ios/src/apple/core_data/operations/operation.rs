@@ -195,9 +195,7 @@ pub(super) fn finished_now(target: Id) -> bool {
     drop(STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
     FINISHED.notify_all();
     // Operations waiting on this one as a dependency may be ready now.
-    for queue_object in queue::all_queues() {
-        queue::schedule(queue_object);
-    }
+    queue::schedule_all();
     if completion != 0 {
         // Retain the operation across completion, matching Apple's completion dispatch.
         counted::retain(target);
@@ -364,9 +362,7 @@ extern "C" fn operation_did_change(this: Id, _: Sel, key: Id) {
             finished_now(this);
         }
         "isReady" => {
-            for queue_object in queue::all_queues() {
-                queue::schedule(queue_object);
-            }
+            queue::schedule_all();
         }
         _ => {}
     }
@@ -383,9 +379,7 @@ extern "C" fn operation_cancel(this: Id, _: Sel) {
         })
     });
     if first {
-        for queue_object in queue::all_queues() {
-            queue::schedule(queue_object);
-        }
+        queue::schedule_all();
     }
 }
 
@@ -450,9 +444,7 @@ extern "C" fn operation_remove_dependency(this: Id, _: Sel, other: Id) {
         before - list.len()
     });
     (0..removed).for_each(|_| counted::release(other));
-    for queue_object in queue::all_queues() {
-        queue::schedule(queue_object);
-    }
+    queue::schedule_all();
 }
 
 extern "C" fn operation_dependencies(this: Id, _: Sel) -> Id {

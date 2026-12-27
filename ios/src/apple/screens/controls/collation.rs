@@ -68,9 +68,9 @@ extern "C" fn collation_current(_: Class, _: Sel) -> Id {
 extern "C" fn collation_titles(_this: Id, _: Sel) -> Id {
     *COLLATION_TITLES.get_or_init(|| {
         let mut titles: Vec<Id> = (b'A'..=b'Z')
-            .map(|letter| string::make(std::str::from_utf8(&[letter]).unwrap()))
+            .map(|letter| string::hand_out(std::str::from_utf8(&[letter]).unwrap()))
             .collect();
-        titles.push(string::make("#"));
+        titles.push(string::hand_out("#"));
         collections::array_from(&titles)
     })
 }

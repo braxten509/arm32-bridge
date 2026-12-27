@@ -612,7 +612,7 @@ extern "C" fn animation_keys(this: Id, _: Sel) -> Id {
         .filter(|entry| entry.target == this)
         .filter_map(|entry| entry.key.clone())
         .collect();
-    let keys: Vec<Id> = keys.iter().map(|key| string::make(key)).collect();
+    let keys: Vec<Id> = keys.iter().map(|key| string::hand_out(key)).collect();
     collections::array_from(&keys)
 }
 

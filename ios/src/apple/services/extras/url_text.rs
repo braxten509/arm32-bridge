@@ -131,6 +131,9 @@ impl<'a> Pieces<'a> {
     /// Without the path's last step. Like Apple's, a path without one goes up through `..`.
     pub(super) fn deleting_last(&self) -> String {
         let trimmed = self.path.strip_suffix('/').unwrap_or(self.path);
+        if trimmed == "." {
+            return self.with_path("../");
+        }
         let last = trimmed.rsplit('/').next().unwrap_or("");
         if last.is_empty() || last == ".." {
             let between = if self.path.is_empty() || self.path.ends_with('/') {

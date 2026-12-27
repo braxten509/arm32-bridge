@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use super::helpers::{copied, get_id, text_of, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_new, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const PAGE_WORLD: &str = "gamebridge.page";
@@ -105,7 +105,7 @@ fn world(key: &str, name: Option<&str>) -> Id {
     let class = runtime::class_named("WKContentWorld");
     let made = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
     if let Some(name) = name {
-        property_set_object(made, "worldName", string::make(name));
+        property_set_new(made, "worldName", string::make(name));
     }
     *WORLDS.lock().unwrap().entry(key.to_string()).or_insert(made)
 }
@@ -161,7 +161,7 @@ extern "C" fn add_user_script(this: Id, _: Sel, script: Id) {
     }
     let mut scripts = collections::array_items(get_id(this, "userScripts"));
     scripts.push(script);
-    property_set_object(this, "userScripts", collections::array_from(&scripts));
+    property_set_new(this, "userScripts", collections::array_from(&scripts));
 }
 
 extern "C" fn remove_all_user_scripts(this: Id, _: Sel) {

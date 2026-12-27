@@ -75,7 +75,15 @@ object!(indicator, set_indicator, "selectionIndicatorImage", false);
 object!(shadow, set_shadow, "shadowImage", false);
 whole!(style, set_style, "barStyle", 0);
 whole!(positioning, set_positioning, "itemPositioning", 0);
-whole!(translucent, set_translucent, "translucent", 1);
+
+extern "C" fn translucent(this: Id, _: Sel) -> bool {
+    property_get(this, "translucent").is_none_or(|value| value != 0)
+}
+
+extern "C" fn set_translucent(this: Id, _: Sel, value: u8) {
+    property_set(this, "translucent", u64::from(value != 0));
+    redraw(this);
+}
 
 extern "C" fn item_width(this: Id, _: Sel) -> f64 {
     get_float(this, "itemWidth", 0.0)

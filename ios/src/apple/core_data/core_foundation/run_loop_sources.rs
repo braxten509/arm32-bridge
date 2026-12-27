@@ -1,27 +1,32 @@
-//! CoreFoundation `CFRunLoopSource` and `CFRunLoopTimer` objects and scheduling helpers.
+//! CoreFoundation `CFRunLoopSource` and toll-free bridged `CFRunLoopTimer` entry points.
 //!
 //! Used by `super::register`, `super::run_loop_control`, `super::ports`, `super::file_security`,
 //! and `super::sockets` to create, signal, fire, and invalidate sources and timers.
 //!
-//! Uses `crate::apple::core_data::run_loop`, `crate::apple::services::extras`,
+//! Uses `super::run_loop_control`, `crate::apple::core_data::{run_loop, string}`,
 //! `crate::apple::shared::{counted, object, type_ids}`, `crate::apple_objects::runtime`,
 //! `crate::apple_system::mach`, and `crate::loader::symbols`.
 //!
-//! Main parts, in order: context structs, `SourceState`/`TimerState` tables, `register`,
-//! sibling helpers, `CFRunLoopSource*` entry points, and `CFRunLoopTimer*` entry points.
+//! Main parts, in order: context structs, `SourceState` table, `register`, sibling helpers,
+//! `CFRunLoopSource*` entry points (with a loop's add and remove of sources, and the `schedule`
+//! and `cancel` calls they owe), and bridged `CFRunLoopTimer*` entry points.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::ThreadId;
 
-use crate::apple::core_data::run_loop;
-use crate::apple::services::extras;
+use super::run_loop_control::{loop_extras, mode_key, remove_source_everywhere};
+use crate::apple::core_data::run_loop::timer_bridge::{self, CfTimer};
+use crate::apple::core_data::{run_loop, string};
 use crate::apple::shared::{counted, object, type_ids};
 use crate::apple_objects::runtime::{self, Class, Id};
-use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
+use crate::apple_system::mach::{block_copy, BlockHeader};
 use crate::loader::symbols::Registry;
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
-const FAR_FUTURE_FIRE_DATE: f64 = 1.0e12;
+/// Matches `run_loop::INSTANCE_SIZE` so `__CFRunLoopTimer` shares `NSTimer`'s layout.
+const TIMER_INSTANCE_SIZE: usize = 16;
 
 /// C ABI layout of `CFRunLoopSourceContext` (version 0).
 #[repr(C)]
@@ -52,22 +57,36 @@ pub struct CFRunLoopTimerContext {
 
 pub(super) struct SourceState {
     order: isize,
-    pub(super) context: CFRunLoopSourceContext,
+    context: CFRunLoopSourceContext,
     valid: bool,
-    pub(super) signaled: bool,
-    pub(super) scheduled_loops: Vec<(Id, String)>,
+    signaled: bool,
+    scheduled_loops: Vec<(Id, String)>,
+    /// Cleared on invalidation, so that a signal still queued on a loop counts for nothing.
+    live: Arc<AtomicBool>,
+    /// The `schedule` and `cancel` calls still to be made, oldest first.
+    owed: VecDeque<Owed>,
+    /// The thread making them now.
+    telling: Option<ThreadId>,
 }
 
-struct TimerState {
-    fire_date: f64,
-    interval: f64,
-    order: isize,
-    callout: Option<extern "C" fn(Id, usize)>,
-    block: usize,
-    context: CFRunLoopTimerContext,
-    valid: bool,
-    schedule_count: usize,
-    generation: u64,
+/// One `schedule` or `cancel` call the app is owed. It holds the source until it is made.
+struct Owed {
+    callback: extern "C" fn(usize, Id, Id),
+    run_loop_id: Id,
+    mode: String,
+}
+
+impl SourceState {
+    fn owe(&mut self, source: Id, callback: Option<extern "C" fn(usize, Id, Id)>, run_loop_id: Id, mode: String) {
+        if let Some(callback) = callback {
+            counted::retain(source);
+            self.owed.push_back(Owed {
+                callback,
+                run_loop_id,
+                mode,
+            });
+        }
+    }
 }
 
 static SOURCE_CLASS: OnceLock<Class> = OnceLock::new();
@@ -75,25 +94,29 @@ static SOURCE_TYPE_ID: OnceLock<usize> = OnceLock::new();
 static TIMER_CLASS: OnceLock<Class> = OnceLock::new();
 static TIMER_TYPE_ID: OnceLock<usize> = OnceLock::new();
 
-pub(super) fn sources() -> &'static Mutex<HashMap<Id, SourceState>> {
+/// Locked before the loops' table wherever both are needed.
+fn sources() -> &'static Mutex<HashMap<Id, SourceState>> {
     static TABLE: OnceLock<Mutex<HashMap<Id, SourceState>>> = OnceLock::new();
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn timers() -> &'static Mutex<HashMap<Id, TimerState>> {
-    static TABLE: OnceLock<Mutex<HashMap<Id, TimerState>>> = OnceLock::new();
-    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Registers `__CFRunLoopSource`, `__CFRunLoopTimer`, and their C entry points.
+/// Registers `__CFRunLoopSource`, bridged `__CFRunLoopTimer`, and their C entry points.
 pub(super) fn register(registry: &mut Registry) {
     let source_class = object::define_class("__CFRunLoopSource", "NSObject", OBJECT_INSTANCE_SIZE);
     let source_type_id = type_ids::bind_counted_class(source_class);
     SOURCE_CLASS.set(source_class).ok();
     SOURCE_TYPE_ID.set(source_type_id).ok();
 
-    let timer_class = object::define_class("__CFRunLoopTimer", "NSObject", OBJECT_INSTANCE_SIZE);
-    let timer_type_id = type_ids::bind_counted_class(timer_class);
+    let ns_timer_class = runtime::class_named("NSTimer");
+    let timer_class = object::define_class("__CFRunLoopTimer", "NSTimer", TIMER_INSTANCE_SIZE);
+    let timer_type_id = if ns_timer_class != 0 {
+        let shared_type_id = type_ids::register(ns_timer_class);
+        type_ids::bind_counted_class(timer_class);
+        type_ids::register_fixed(timer_class, shared_type_id);
+        shared_type_id
+    } else {
+        type_ids::bind_counted_class(timer_class)
+    };
     TIMER_CLASS.set(timer_class).ok();
     TIMER_TYPE_ID.set(timer_type_id).ok();
 
@@ -118,6 +141,7 @@ pub(super) fn register(registry: &mut Registry) {
         cf_run_loop_timer_get_next_fire_date as usize,
     );
     registry.function("CFRunLoopTimerGetOrder", cf_run_loop_timer_get_order as usize);
+    registry.function("CFRunLoopTimerGetTolerance", cf_run_loop_timer_get_tolerance as usize);
     registry.function("CFRunLoopTimerGetTypeID", cf_run_loop_timer_get_type_id as usize);
     registry.function("CFRunLoopTimerInvalidate", cf_run_loop_timer_invalidate as usize);
     registry.function("CFRunLoopTimerIsValid", cf_run_loop_timer_is_valid as usize);
@@ -125,6 +149,7 @@ pub(super) fn register(registry: &mut Registry) {
         "CFRunLoopTimerSetNextFireDate",
         cf_run_loop_timer_set_next_fire_date as usize,
     );
+    registry.function("CFRunLoopTimerSetTolerance", cf_run_loop_timer_set_tolerance as usize);
 }
 
 /// Helper creating a simple version-0 `CFRunLoopSource` for ports, file descriptors, and sockets.
@@ -138,92 +163,12 @@ pub(super) fn create_simple_source(order: isize, info: usize, perform: Option<ex
     cf_run_loop_source_create(0, order, &context)
 }
 
-pub(super) fn next_timer_fire_date_for(timer_ids: &[Id]) -> f64 {
-    let table = timers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    timer_ids
+/// Whether any of these sources can still fire: one that was invalidated cannot.
+pub(super) fn any_live_source(source_ids: &[Id]) -> bool {
+    let table = sources().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    source_ids
         .iter()
-        .filter_map(|id| table.get(id).filter(|state| state.valid).map(|state| state.fire_date))
-        .fold(FAR_FUTURE_FIRE_DATE, f64::min)
-}
-
-pub(super) fn schedule_timer_wakeup(_run_loop_id: Id, timer_id: Id) {
-    let next = {
-        let mut table = timers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        table.get_mut(&timer_id).and_then(|state| {
-            state.schedule_count += 1;
-            if state.valid && state.schedule_count == 1 {
-                state.generation = state.generation.wrapping_add(1);
-                Some((state.fire_date, state.generation))
-            } else {
-                None
-            }
-        })
-    };
-    if let Some((fire_date, expected_generation)) = next {
-        post_timer_wakeup(timer_id, fire_date, expected_generation);
-    }
-}
-
-pub(super) fn unschedule_timer_wakeup(timer_id: Id) {
-    if let Some(state) = timers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_mut(&timer_id)
-    {
-        state.schedule_count = state.schedule_count.saturating_sub(1);
-        if state.schedule_count == 0 {
-            state.generation = state.generation.wrapping_add(1);
-        }
-    }
-}
-
-fn post_timer_wakeup(timer_id: Id, fire_date: f64, expected_generation: u64) {
-    let delay = (fire_date - extras::now_since_2001()).max(0.0);
-    counted::retain(timer_id);
-    run_loop::post_after(
-        delay,
-        Box::new(move || {
-            let invocation = {
-                let mut table = timers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                table.get_mut(&timer_id).and_then(|state| {
-                    if !state.valid || state.schedule_count == 0 || state.generation != expected_generation {
-                        return None;
-                    }
-                    let callout = state.callout;
-                    let block = state.block;
-                    let info = state.context.info;
-                    if state.interval > 0.0 {
-                        state.fire_date = extras::now_since_2001() + state.interval;
-                    } else {
-                        state.valid = false;
-                    }
-                    Some((callout, block, info, state.valid && state.interval > 0.0))
-                })
-            };
-            if let Some((callout, block, info, repeat)) = invocation {
-                if let Some(callback) = callout {
-                    callback(timer_id, info);
-                } else if block != 0 {
-                    let header = block as *const BlockHeader;
-                    let invoke: extern "C" fn(usize, Id) = unsafe { std::mem::transmute((*header).invoke) };
-                    invoke(block, timer_id);
-                }
-                if repeat {
-                    let follow_up = {
-                        let table = timers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                        table.get(&timer_id).and_then(|state| {
-                            (state.valid && state.schedule_count > 0 && state.generation == expected_generation)
-                                .then_some((state.fire_date, state.generation))
-                        })
-                    };
-                    if let Some((next_fire_date, next_generation)) = follow_up {
-                        post_timer_wakeup(timer_id, next_fire_date, next_generation);
-                    }
-                }
-            }
-            counted::release(timer_id);
-        }),
-    );
+        .any(|id| !matches!(table.get(id), Some(state) if !state.valid))
 }
 
 fn clean_up_source(object_id: Id) {
@@ -234,22 +179,6 @@ fn clean_up_source(object_id: Id) {
     if let Some(state) = removed {
         if let Some(release) = state.context.release {
             release(state.context.info);
-        }
-    }
-    runtime::object_finished(object_id);
-}
-
-fn clean_up_timer(object_id: Id) {
-    let removed = timers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(&object_id);
-    if let Some(state) = removed {
-        if let Some(release) = state.context.release {
-            release(state.context.info);
-        }
-        if state.block != 0 {
-            block_release(state.block as *mut BlockHeader);
         }
     }
     runtime::object_finished(object_id);
@@ -283,6 +212,9 @@ extern "C" fn cf_run_loop_source_create(_allocator: usize, order: isize, context
                 valid: true,
                 signaled: false,
                 scheduled_loops: Vec::new(),
+                live: Arc::new(AtomicBool::new(true)),
+                owed: VecDeque::new(),
+                telling: None,
             },
         );
     counted::track(object_id, clean_up_source);
@@ -311,15 +243,134 @@ extern "C" fn cf_run_loop_source_get_order(source: Id) -> isize {
         .map_or(0, |state| state.order)
 }
 
-extern "C" fn cf_run_loop_source_invalidate(source: Id) {
-    if let Some(state) = sources()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_mut(&source)
-    {
-        state.valid = false;
-        state.signaled = false;
+/// Makes the owed `schedule` and `cancel` calls, in order and with no lock held. A thread that finds
+/// another one at it leaves its calls to that one; a callback that changes its own source makes the
+/// new calls at once.
+fn tell_owed(source: Id) {
+    let here = std::thread::current().id();
+    let lock_sources = || sources().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = {
+        let mut table = lock_sources();
+        let Some(state) = table.get_mut(&source) else {
+            return;
+        };
+        if state.telling.is_some_and(|thread| thread != here) {
+            return;
+        }
+        state.telling.replace(here)
+    };
+    counted::retain(source);
+    loop {
+        // Found empty and handed back under one lock, so that no call is left behind.
+        let next = lock_sources().get_mut(&source).and_then(|state| {
+            let next = state.owed.pop_front().map(|owed| (owed, state.context.info));
+            if next.is_none() {
+                state.telling = before;
+            }
+            next
+        });
+        let Some((owed, info)) = next else {
+            break;
+        };
+        (owed.callback)(info, owed.run_loop_id, string::hand_out(&owed.mode));
+        counted::release(source);
     }
+    counted::release(source);
+}
+
+/// `CFRunLoopAddSource`: an invalid source is not added.
+pub(super) extern "C" fn cf_run_loop_add_source(run_loop_id: Id, source: Id, mode: Id) {
+    if run_loop_id == 0 || source == 0 {
+        return;
+    }
+    let key = mode_key(mode);
+    let signaled = {
+        let mut table = sources().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = table.get_mut(&source);
+        if state.as_ref().is_some_and(|state| !state.valid) {
+            return;
+        }
+        {
+            let mut loops = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let list = loops
+                .entry(run_loop_id)
+                .or_default()
+                .sources
+                .entry(key.clone())
+                .or_default();
+            if list.contains(&source) {
+                return;
+            }
+            list.push(source);
+        }
+        counted::retain(source);
+        state.is_some_and(|state| {
+            state.scheduled_loops.push((run_loop_id, key.clone()));
+            state.owe(source, state.context.schedule, run_loop_id, key);
+            state.signaled
+        })
+    };
+    tell_owed(source);
+    if signaled {
+        cf_run_loop_source_signal(source);
+    }
+}
+
+pub(super) extern "C" fn cf_run_loop_remove_source(run_loop_id: Id, source: Id, mode: Id) {
+    if run_loop_id == 0 || source == 0 {
+        return;
+    }
+    let key = mode_key(mode);
+    {
+        let mut table = sources().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let removed = {
+            let mut loops = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            loops
+                .get_mut(&run_loop_id)
+                .and_then(|entry| entry.sources.get_mut(&key))
+                .is_some_and(|list| {
+                    let before = list.len();
+                    list.retain(|&item| item != source);
+                    list.len() != before
+                })
+        };
+        if !removed {
+            return;
+        }
+        if let Some(state) = table.get_mut(&source) {
+            state
+                .scheduled_loops
+                .retain(|(saved_loop, saved_mode)| !(*saved_loop == run_loop_id && *saved_mode == key));
+            state.owe(source, state.context.cancel, run_loop_id, key);
+        }
+    }
+    tell_owed(source);
+    // The mode's hold.
+    counted::release(source);
+}
+
+extern "C" fn cf_run_loop_source_invalidate(source: Id) {
+    if source == 0 {
+        return;
+    }
+    counted::retain(source);
+    {
+        let mut table = sources().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(state) = table.get_mut(&source).filter(|state| state.valid) {
+            state.valid = false;
+            state.signaled = false;
+            state.scheduled_loops.clear();
+            state.live.store(false, Ordering::SeqCst);
+            // Still locked, so that an add on another thread waits and then finds the source invalid.
+            for (run_loop_id, mode_name) in remove_source_everywhere(source) {
+                state.owe(source, state.context.cancel, run_loop_id, mode_name);
+                // The mode's hold; the one taken above keeps this from being the last.
+                counted::release(source);
+            }
+        }
+    }
+    tell_owed(source);
+    counted::release(source);
 }
 
 extern "C" fn cf_run_loop_source_is_valid(source: Id) -> bool {
@@ -340,32 +391,38 @@ pub(super) extern "C" fn cf_run_loop_source_signal(source: Id) {
             return;
         }
         state.signaled = true;
-        state
-            .scheduled_loops
-            .first()
-            .map(|&(run_loop_id, _)| (run_loop_id, state.context.perform, state.context.info))
+        state.scheduled_loops.first().map(|&(run_loop_id, _)| {
+            let live = state.live.clone();
+            (run_loop_id, state.context.perform, state.context.info, live)
+        })
     };
-    if let Some((run_loop_id, Some(perform), info)) = target {
+    if let Some((run_loop_id, Some(perform), info, live)) = target {
         counted::retain(source);
         run_loop::post_to_object(
             run_loop_id,
-            run_loop::Work::Native(Box::new(move || {
-                let run_now = {
-                    let mut table = sources().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    table.get_mut(&source).is_some_and(|state| {
-                        let ready = state.valid && state.signaled;
-                        state.signaled = false;
-                        ready
-                    })
-                };
-                if run_now {
-                    perform(info);
-                }
-                counted::release(source);
-            })),
+            run_loop::Work::Signal(
+                live,
+                Box::new(move || {
+                    let run_now = {
+                        let mut table = sources().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        table.get_mut(&source).is_some_and(|state| {
+                            let ready = state.valid && state.signaled;
+                            state.signaled = false;
+                            ready
+                        })
+                    };
+                    if run_now {
+                        perform(info);
+                    }
+                    counted::release(source);
+                    run_now
+                }),
+            ),
         );
     }
 }
+
+// ----- Bridged CFRunLoopTimer / NSTimer entry points -----
 
 extern "C" fn cf_run_loop_timer_get_type_id() -> usize {
     *TIMER_TYPE_ID.get().unwrap_or(&0)
@@ -391,23 +448,17 @@ extern "C" fn cf_run_loop_timer_create(
     if let Some(retain) = stored.retain {
         stored.info = retain(stored.info);
     }
-    let object_id = runtime::alloc_instance(class);
-    timers().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(
-        object_id,
-        TimerState {
-            fire_date,
-            interval: interval.max(0.0),
-            order,
-            callout,
-            block: 0,
-            context: stored,
-            valid: true,
-            schedule_count: 0,
-            generation: 0,
-        },
-    );
-    counted::track(object_id, clean_up_timer);
-    object_id
+    let cf = CfTimer {
+        order,
+        callout,
+        block: 0,
+        version: stored.version,
+        info: stored.info,
+        retain: stored.retain,
+        release: stored.release,
+        copy_description: stored.copy_description,
+    };
+    timer_bridge::create_cf_timer(class, fire_date, interval, cf)
 }
 
 extern "C" fn cf_run_loop_timer_create_with_handler(
@@ -426,100 +477,63 @@ extern "C" fn cf_run_loop_timer_create_with_handler(
     } else {
         0
     };
-    let object_id = runtime::alloc_instance(class);
-    timers().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(
-        object_id,
-        TimerState {
-            fire_date,
-            interval: interval.max(0.0),
-            order,
-            callout: None,
-            block: copied,
-            context: CFRunLoopTimerContext::default(),
-            valid: true,
-            schedule_count: 0,
-            generation: 0,
-        },
-    );
-    counted::track(object_id, clean_up_timer);
-    object_id
+    let cf = CfTimer {
+        order,
+        block: copied,
+        ..CfTimer::default()
+    };
+    timer_bridge::create_cf_timer(class, fire_date, interval, cf)
 }
 
 extern "C" fn cf_run_loop_timer_does_repeat(timer: Id) -> bool {
-    timers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&timer)
-        .is_some_and(|state| state.interval > 0.0)
+    timer_bridge::does_repeat(timer)
 }
 
 extern "C" fn cf_run_loop_timer_get_context(timer: Id, context: *mut CFRunLoopTimerContext) {
     if context.is_null() {
         return;
     }
-    if let Some(stored) = timers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&timer)
-        .map(|state| state.context)
-    {
-        unsafe { *context = stored };
+    if let Some(cf) = timer_bridge::cf_state(timer) {
+        unsafe {
+            *context = CFRunLoopTimerContext {
+                version: cf.version,
+                info: cf.info,
+                retain: cf.retain,
+                release: cf.release,
+                copy_description: cf.copy_description,
+            };
+        }
     }
 }
 
 extern "C" fn cf_run_loop_timer_get_interval(timer: Id) -> f64 {
-    timers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&timer)
-        .map_or(0.0, |state| state.interval)
+    timer_bridge::interval(timer)
 }
 
 extern "C" fn cf_run_loop_timer_get_next_fire_date(timer: Id) -> f64 {
-    timers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&timer)
-        .map_or(0.0, |state| state.fire_date)
+    timer_bridge::next_fire_date(timer)
 }
 
 extern "C" fn cf_run_loop_timer_get_order(timer: Id) -> isize {
-    timers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&timer)
-        .map_or(0, |state| state.order)
+    timer_bridge::order(timer)
+}
+
+extern "C" fn cf_run_loop_timer_get_tolerance(timer: Id) -> f64 {
+    timer_bridge::tolerance(timer)
+}
+
+extern "C" fn cf_run_loop_timer_set_tolerance(timer: Id, tolerance: f64) {
+    timer_bridge::set_tolerance(timer, tolerance);
 }
 
 extern "C" fn cf_run_loop_timer_invalidate(timer: Id) {
-    if let Some(state) = timers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_mut(&timer)
-    {
-        state.valid = false;
-        state.generation = state.generation.wrapping_add(1);
-    }
+    timer_bridge::invalidate_timer(timer);
 }
 
 extern "C" fn cf_run_loop_timer_is_valid(timer: Id) -> bool {
-    timers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&timer)
-        .is_some_and(|state| state.valid)
+    timer_bridge::is_valid(timer)
 }
 
 extern "C" fn cf_run_loop_timer_set_next_fire_date(timer: Id, fire_date: f64) {
-    let reschedule = {
-        let mut table = timers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        table.get_mut(&timer).and_then(|state| {
-            state.fire_date = fire_date;
-            state.generation = state.generation.wrapping_add(1);
-            (state.valid && state.schedule_count > 0).then_some((state.fire_date, state.generation))
-        })
-    };
-    if let Some((next_fire_date, next_generation)) = reschedule {
-        post_timer_wakeup(timer, next_fire_date, next_generation);
-    }
+    timer_bridge::set_next_fire_date(timer, fire_date);
 }

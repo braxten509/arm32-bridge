@@ -325,7 +325,7 @@ fn instantiate_nib(name: &str, bundle: Id, owner: Id, external_objects: Id) -> V
     let options = if external_objects == 0 {
         0
     } else {
-        collections::dictionary_from(&[(string::make("UINibExternalObjects"), external_objects)])
+        collections::dictionary_from(&[(string::hand_out("UINibExternalObjects"), external_objects)])
     };
     collections::array_items(runtime::send(nib, "instantiateWithOwner:options:", &[owner, options]))
 }
@@ -483,7 +483,7 @@ pub(super) fn controller_with_action(
             property_set(scene, key, value as u64);
         }
     }
-    let external = collections::dictionary_from(&[(string::make("UIStoryboardPlaceholder"), this)]);
+    let external = collections::dictionary_from(&[(string::hand_out("UIStoryboardPlaceholder"), this)]);
     let name = format!("{folder}/{}", string::get(nib_name));
     let objects = instantiate_nib(&name, get_id(this, "bundle"), scene, external);
     let controller = match get_id(scene, "sceneViewController") {

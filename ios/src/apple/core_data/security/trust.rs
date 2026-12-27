@@ -420,9 +420,9 @@ extern "C" fn sec_trust_copy_info(trust: Id) -> Id {
     let date = extras::date_from_unix_seconds(evaluation.evaluated_unix_seconds);
     let result_number = collections::number_int(i64::from(evaluation.result));
     let dictionary = collections::dictionary_from(&[
-        (string::make("ExtendedValidation"), extended_validation),
-        (string::make("TrustEvaluationDate"), date),
-        (string::make("TrustResultValue"), result_number),
+        (string::hand_out("ExtendedValidation"), extended_validation),
+        (string::hand_out("TrustEvaluationDate"), date),
+        (string::hand_out("TrustResultValue"), result_number),
     ]);
     counted::release(extended_validation);
     counted::release(date);

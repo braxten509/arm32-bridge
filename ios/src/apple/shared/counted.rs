@@ -19,6 +19,7 @@ use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use super::release_turns;
 use crate::apple::shared::game_objects::{self, Release};
 pub use crate::apple::shared::game_objects::{count_game_class, game_count, watch_game_object};
 use crate::apple::shared::{properties, self_counted, sweeper};
@@ -208,10 +209,13 @@ pub fn release_extra_copy(copy: Id) {
     }
 }
 
-/// Gives up what a `-copyWithZone:` handed over, once a holder has kept the copy itself. A copy that is the same
-/// object may have handed over nothing.
+/// Gives up what a `-copyWithZone:` handed over, once a holder has kept the copy itself.
 pub fn release_new_copy(original: Id, copy: Id) {
-    if self_counted::is_block(copy) || game_objects::is_swept(copy) {
+    if self_counted::is_block(copy)
+        || game_objects::is_swept(copy)
+        || counted_class(copy)
+        || (is_plausible_object(copy) && game_objects::is_game_class(unsafe { *(copy as *const usize) }))
+    {
         release(copy);
     } else if copy != original {
         game_release(copy);
@@ -232,6 +236,12 @@ pub fn release(object: Id) {
 }
 
 fn let_go(object: Id) {
+    if !release_turns::note(object) {
+        let_go_now(object);
+    }
+}
+
+fn let_go_now(object: Id) {
     if !self_counted::release(object) {
         root_release(object);
     }
@@ -724,11 +734,14 @@ fn weak() -> MutexGuard<'static, Option<HashMap<Id, Vec<usize>>>> {
 /// go, its clean-up runs (if it was counted), and its stored properties are dropped.
 fn finish(object: Id, entry: Option<Entry>) {
     clear_weak(object);
-    crate::apple_objects::remove_associated(object);
-    if let Some(entry) = entry {
-        (entry.clean_up)(object);
-    }
-    properties::forget(object);
+    let clean_up = || {
+        crate::apple_objects::remove_associated(object);
+        if let Some(entry) = entry {
+            (entry.clean_up)(object);
+        }
+        properties::forget(object);
+    };
+    release_turns::in_turn(clean_up, let_go_now);
 }
 
 /// Ends an object that `sweeper` found to be unused.
@@ -739,6 +752,20 @@ pub(super) fn finish_swept(object: Id, clean_up: Option<fn(Id)>) {
         clean_up(object);
     }
     properties::forget(object);
+}
+
+/// Drops a swept container's contents as soon as its last holder lets go.
+pub(super) fn finish_releasing(object: Id, clean_up: Option<fn(Id)>) {
+    clear_weak(object);
+    let clean_up = || {
+        crate::apple_objects::remove_associated(object);
+        if let Some(clean_up) = clean_up {
+            clean_up(object);
+        }
+        properties::forget(object);
+        crate::apple_objects::runtime::object_finished(object);
+    };
+    release_turns::in_turn(clean_up, let_go_now);
 }
 
 fn ending() -> MutexGuard<'static, Option<HashSet<Id>>> {

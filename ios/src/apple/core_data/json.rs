@@ -165,10 +165,13 @@ extern "C" fn json_object_with_data(_: Class, _: Sel, bytes: Id, options: usize,
         Err(failure) => failure,
     };
     if !error.is_null() {
-        let mut details = vec![(string::make("NSDebugDescription"), string::make(&failure.reason))];
+        let mut details = vec![(
+            string::hand_out("NSDebugDescription"),
+            string::hand_out(&failure.reason),
+        )];
         if let Some(position) = failure.position {
             details.push((
-                string::make("NSJSONSerializationErrorIndex"),
+                string::hand_out("NSJSONSerializationErrorIndex"),
                 collections::number_int(position as i64),
             ));
         }
@@ -176,9 +179,9 @@ extern "C" fn json_object_with_data(_: Class, _: Sel, bytes: Id, options: usize,
             runtime::class_named("NSError"),
             "errorWithDomain:code:userInfo:",
             &[
-                string::make("NSCocoaErrorDomain"),
+                string::hand_out("NSCocoaErrorDomain"),
                 COCOA_READ_CORRUPT_ERROR as usize,
-                collections::dictionary_from(&details),
+                counted::autorelease(collections::dictionary_from(&details)),
             ],
         );
         unsafe { *error = made };

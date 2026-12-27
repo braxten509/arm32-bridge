@@ -13,7 +13,7 @@
 
 use std::cmp::Ordering;
 
-use super::array::{array_from, array_items, items, our_list, put_back, remove_where};
+use super::array::{array_from, array_items, items, note_mutation, our_list, put_back, remove_where};
 use super::array_operations::array_with_contents_of_file;
 use super::index_set::{index_set, indexes};
 use super::{
@@ -492,10 +492,13 @@ extern "C" fn array_insert_at_indexes(this: Id, _: Sel, objects: Id, set: Id) {
         return nil_entry("-[NSMutableArray insertObjects:atIndexes:]");
     }
     if our_list(this) {
-        keep_all(&incoming);
-        let list = items(this);
-        for (item, index) in incoming.into_iter().zip(positions) {
-            list.insert(index, item);
+        if !incoming.is_empty() {
+            keep_all(&incoming);
+            let list = items(this);
+            for (item, index) in incoming.into_iter().zip(positions) {
+                list.insert(index, item);
+            }
+            note_mutation(this);
         }
     } else {
         for (item, index) in incoming.into_iter().zip(positions) {
@@ -554,6 +557,7 @@ extern "C" fn array_replace_range_with_range(
     if our_list(this) {
         keep_all(&replacement);
         let removed: Vec<Id> = items(this).splice(start..end, replacement).collect();
+        note_mutation(this);
         let_go_all(&removed);
     } else {
         for index in (start..end).rev() {

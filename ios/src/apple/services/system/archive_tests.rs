@@ -12,7 +12,7 @@ use std::sync::{Once, OnceLock};
 
 use super::super::extras;
 use super::archiver::archive;
-use super::unarchiver::unarchive;
+use super::unarchiver::{unarchive, unarchive_quietly};
 use super::MAX_DEPTH;
 use crate::apple::core_data::collections;
 use crate::apple::core_data::data;
@@ -184,7 +184,7 @@ fn keyed_archives_with_container_loops_and_deep_nesting() {
         ("$top".into(), Value::Dict(vec![("root".into(), Value::Uid(root))])),
         ("$version".into(), Value::Integer(100_000)),
     ]);
-    assert!(unarchive(&hand_archive).is_none());
+    assert!(unarchive_quietly(&hand_archive).is_none());
 }
 
 fn implementation_of(object: Id, name: &str) -> usize {

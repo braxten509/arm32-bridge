@@ -3,7 +3,7 @@
 //! Covers `CAAnimation`, `CAPropertyAnimation`, `CABasicAnimation`, `CAKeyframeAnimation`,
 //! `CAAnimationGroup`, and `CATransition`. Used by `super::register`, `super::{program, query,
 //! running, timing}`, and tests. Uses sibling `super::super::layers`, `crate::apple::core_data::string`,
-//! `crate::apple::shared::{object, properties, stubs}`, and `crate::apple_objects::runtime`.
+//! `crate::apple::shared::{counted, object, properties, stubs}`, and `crate::apple_objects::runtime`.
 //!
 //! Animation properties store numbers as `f64` bits via `number`/`set_number` and retain/copy objects
 //! via `hold` so copying an animation duplicates every configured key cleanly.
@@ -13,6 +13,7 @@
 
 use super::super::layers::{self, Kind};
 use crate::apple::core_data::string;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple::shared::stubs::return_false_for_object;
@@ -295,6 +296,9 @@ pub(crate) fn hold(animation: Id, key: &'static str, value: Id) {
         value
     };
     property_set_object(animation, key, stored);
+    if value != 0 && copied {
+        counted::release_new_copy(value, stored);
+    }
 }
 
 pub(super) fn is_group(animation: Id) -> bool {

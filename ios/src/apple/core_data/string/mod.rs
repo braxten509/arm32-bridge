@@ -44,7 +44,9 @@ use crate::loader::symbols::Registry;
 
 pub use encoding::encode;
 pub use formatting::format_object;
+pub(crate) use operations::with_changes;
 pub(crate) use operations_extras::character_bounds;
+pub(crate) use other_storage::changed_by_own_method;
 pub(crate) use plural_rules::category as plural_category;
 pub use plurals::{argument_codes, make_localized};
 
@@ -60,10 +62,10 @@ const CONSTANT_UTF16_FLAG: u64 = 0x10;
 const LONG_HASH_THRESHOLD: usize = 96;
 const HASH_EDGE_WINDOW: usize = 32;
 const HASH_MIDDLE_HALF: usize = 16;
-const HASH_STEP_MULTIPLIER: u32 = 257;
-const HASH_GROUP_MULTIPLIER: u32 = 67_503_105;
-const HASH_FIRST_MULTIPLIER: u32 = 16_974_593;
-const HASH_SECOND_MULTIPLIER: u32 = 66_049;
+const HASH_STEP_MULTIPLIER: u64 = 257;
+const HASH_GROUP_MULTIPLIER: u64 = 67_503_105;
+const HASH_FIRST_MULTIPLIER: u64 = 16_974_593;
+const HASH_SECOND_MULTIPLIER: u64 = 66_049;
 
 static CLASSES: OnceLock<[Class; 3]> = OnceLock::new();
 static CONSTANT_TEXT: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
@@ -119,12 +121,71 @@ pub fn register(registry: &mut Registry) {
 
 /// Reports whether `object` is an instance of `NSString` or any subclass.
 pub fn is_string(object: Id) -> bool {
-    if object == 0 || CLASSES.get().is_none() {
+    if object == 0 {
         return false;
     }
+    let Some(ours) = CLASSES.get() else {
+        return false;
+    };
+    let class = unsafe { *(object as *const Class) };
+    if ours.contains(&class) {
+        return true;
+    }
     let runtime_state = lock();
-    let class = runtime_state.class_of(object);
-    runtime_state.is_subclass(class, string_class())
+    runtime_state.is_subclass(class, ours[0])
+}
+
+/// Reports whether `object` is an instance of one of our exact string classes (not a subclass).
+#[inline]
+pub(crate) fn is_plain_string(object: Id) -> bool {
+    if object == 0 {
+        return false;
+    }
+    let Some(ours) = CLASSES.get() else {
+        return false;
+    };
+    let class = unsafe { *(object as *const Class) };
+    ours.contains(&class)
+}
+
+/// Reports whether `object` is one of our exact immutable string classes (`NSString` or constant).
+#[inline]
+pub(crate) fn is_immutable_plain_string(object: Id) -> bool {
+    if object == 0 {
+        return false;
+    }
+    let Some(ours) = CLASSES.get() else {
+        return false;
+    };
+    let class = unsafe { *(object as *const Class) };
+    class == ours[0] || class == ours[2]
+}
+
+/// Reports whether `object` is an exact instance of `NSMutableString` (not a subclass).
+#[inline]
+pub(crate) fn is_plain_mutable_string(object: Id) -> bool {
+    if object == 0 {
+        return false;
+    }
+    let Some(ours) = CLASSES.get() else {
+        return false;
+    };
+    unsafe { *(object as *const Class) == ours[1] }
+}
+
+/// Direct UTF-16 equality for two exact instances of our own string classes.
+#[inline]
+pub(crate) fn plain_strings_equal(first: Id, second: Id) -> bool {
+    if first == second {
+        return true;
+    }
+    unsafe { (*text(first)).units == (*text(second)).units }
+}
+
+/// Direct `__CFStringHash` for an exact instance of one of our own string classes.
+#[inline]
+pub(crate) fn cf_hash_plain(object: Id) -> u64 {
+    cf_hash_units(unsafe { &(*text(object)).units })
 }
 
 /// Returns the mutable `Text` storage behind one of our string objects or a compiled-in constant.
@@ -230,6 +291,152 @@ pub(crate) fn make_units(units: Vec<u16>) -> Id {
     object
 }
 
+/// Returns the UTF-16 unit length of a string without copying its contents.
+pub(crate) fn units_len(object: Id) -> usize {
+    if object == 0 {
+        return 0;
+    }
+    if other_storage::keeps_our_text(object) {
+        return unsafe { (*text(object)).units.len() };
+    }
+    runtime::send(object, "length", &[])
+}
+
+/// Borrows a string's UTF-16 units directly when it uses our storage, avoiding copies.
+/// `read` must run no app code; `with_several` reads more than one string.
+pub(crate) fn with_units<Result>(object: Id, read: impl FnOnce(&[u16]) -> Result) -> Result {
+    if object == 0 {
+        return read(&[]);
+    }
+    if other_storage::keeps_our_text(object) {
+        return read(unsafe { &(*text(object)).units });
+    }
+    let owned = other_storage::units_by_message(object);
+    read(&owned)
+}
+
+/// Reads several strings at once. Asking a class for its own text runs app code, which may
+/// change another of them, so then every one is copied, in the order given, before `read`.
+pub(crate) fn with_several<const COUNT: usize, Result>(
+    objects: [Id; COUNT],
+    read: impl FnOnce([&[u16]; COUNT]) -> Result,
+) -> Result {
+    let ours = |object: &Id| *object == 0 || other_storage::keeps_our_text(*object);
+    if objects.iter().all(ours) {
+        read(objects.map(|object| match object {
+            0 => &[][..],
+            // SAFETY: our own strings are read without running anything that could move them.
+            _ => unsafe { &*text(object) }.units.as_slice(),
+        }))
+    } else {
+        let copies = objects.map(units);
+        read(std::array::from_fn(|index| copies[index].as_slice()))
+    }
+}
+
+/// Reports whether two strings hold identical UTF-16 units without lossy decoding.
+pub(crate) fn units_equal(first: Id, second: Id) -> bool {
+    if first == second {
+        return true;
+    }
+    with_several([first, second], |[left, right]| left == right)
+}
+
+/// Copies a UTF-16 subslice of `object`, preserving unpaired surrogates.
+pub(crate) fn slice_units(object: Id, start: usize, end: usize) -> Vec<u16> {
+    with_units(object, |slice| {
+        let clamped_end = end.min(slice.len());
+        let clamped_start = start.min(clamped_end);
+        slice[clamped_start..clamped_end].to_vec()
+    })
+}
+
+/// Edits a string's UTF-16 buffer in place when it uses our storage.
+pub(crate) fn mutate_units_in_place(object: Id, edit: impl FnOnce(&mut Vec<u16>)) {
+    if object == 0 {
+        return;
+    }
+    if !other_storage::keeps_our_text(object) {
+        let mut owned = other_storage::units_by_message(object);
+        edit(&mut owned);
+        set(object, owned);
+        return;
+    }
+    unsafe {
+        let storage = text(object);
+        edit(&mut (*storage).units);
+        (*storage).utf8 = None;
+    }
+}
+
+/// Appends `other`'s UTF-16 units onto `object` in place, safely handling self-append.
+pub(crate) fn append_units_in_place(object: Id, other: Id) {
+    if object == 0 || other == 0 {
+        return;
+    }
+    if object == other {
+        mutate_units_in_place(object, |buffer| {
+            let count = buffer.len();
+            buffer.extend_from_within(0..count);
+        });
+        return;
+    }
+    if other_storage::keeps_our_text(object) && other_storage::keeps_our_text(other) {
+        unsafe {
+            let target = text(object);
+            let source = text(other);
+            (*target).units.extend_from_slice(&(*source).units);
+            (*target).utf8 = None;
+        }
+        return;
+    }
+    let appended = units(other);
+    mutate_units_in_place(object, |buffer| buffer.extend_from_slice(&appended));
+}
+
+/// Replaces `start..end` in `object` with `other`'s UTF-16 units in place.
+pub(crate) fn replace_units_in_place(object: Id, start: usize, end: usize, other: Id) {
+    if object == 0 {
+        return;
+    }
+    if other == 0 {
+        mutate_units_in_place(object, |buffer| {
+            let clamped_end = end.min(buffer.len());
+            let clamped_start = start.min(clamped_end);
+            buffer.drain(clamped_start..clamped_end);
+        });
+        return;
+    }
+    if object == other {
+        let copy = units(other);
+        mutate_units_in_place(object, |buffer| {
+            let clamped_end = end.min(buffer.len());
+            let clamped_start = start.min(clamped_end);
+            buffer.splice(clamped_start..clamped_end, copy);
+        });
+        return;
+    }
+    if other_storage::keeps_our_text(object) && other_storage::keeps_our_text(other) {
+        unsafe {
+            let target = text(object);
+            let source = text(other);
+            let clamped_end = end.min((*target).units.len());
+            let clamped_start = start.min(clamped_end);
+            (*target)
+                .units
+                .splice(clamped_start..clamped_end, (*source).units.iter().copied());
+            (*target).utf8 = None;
+        }
+        return;
+    }
+    let replacement = units(other);
+    mutate_units_in_place(object, |buffer| {
+        let clamped_end = end.min(buffer.len());
+        let clamped_start = start.min(clamped_end);
+        buffer.splice(clamped_start..clamped_end, replacement);
+    });
+}
+
 /// A new text for a game to use, which goes with its pool unless the game keeps it.
 pub(crate) fn hand_out(value: &str) -> Id {
     counted::autorelease(make(value))
@@ -306,7 +513,7 @@ pub fn plain_units_memo(object: Id, memo: &mut Vec<(usize, bool)>) -> Option<*co
 ///
 /// Strings longer than 96 characters hash only their first 32, middle 32, and last 32 units so cost
 /// stays bounded and dictionary enumeration order matches Apple's `CFBasicHash`.
-pub fn cf_hash(object: Id) -> u32 {
+pub fn cf_hash(object: Id) -> u64 {
     if object != 0 && other_storage::keeps_our_text(object) {
         // SAFETY: the text belongs to the object, which stays as long as this call.
         return cf_hash_units(unsafe { &(*text(object)).units });
@@ -315,9 +522,9 @@ pub fn cf_hash(object: Id) -> u32 {
 }
 
 /// The same hash over UTF-16 units already in hand (`CFStringHashCString` and friends).
-pub(crate) fn cf_hash_units(units: &[u16]) -> u32 {
+pub(crate) fn cf_hash_units(units: &[u16]) -> u64 {
     let length = units.len();
-    let mut hash = length as u32;
+    let mut hash = length as u64;
     if length > LONG_HASH_THRESHOLD {
         let middle = length / 2;
         for part in [
@@ -330,7 +537,7 @@ pub(crate) fn cf_hash_units(units: &[u16]) -> u32 {
     } else {
         hash = hash_fours(hash, &units[..length - length % 4]);
         for &unit in &units[length - length % 4..] {
-            hash = hash.wrapping_mul(HASH_STEP_MULTIPLIER).wrapping_add(unit as u32);
+            hash = hash.wrapping_mul(HASH_STEP_MULTIPLIER).wrapping_add(unit as u64);
         }
     }
     hash.wrapping_add(hash << (length & 31))
@@ -401,14 +608,14 @@ pub(crate) fn units(object: Id) -> Vec<u16> {
 }
 
 /// Hashes groups of four UTF-16 code units, continuing from `hash`.
-fn hash_fours(mut hash: u32, units: &[u16]) -> u32 {
+fn hash_fours(mut hash: u64, units: &[u16]) -> u64 {
     for group in units.chunks_exact(4) {
         hash = hash
             .wrapping_mul(HASH_GROUP_MULTIPLIER)
-            .wrapping_add((group[0] as u32).wrapping_mul(HASH_FIRST_MULTIPLIER))
-            .wrapping_add((group[1] as u32).wrapping_mul(HASH_SECOND_MULTIPLIER))
-            .wrapping_add((group[2] as u32).wrapping_mul(HASH_STEP_MULTIPLIER))
-            .wrapping_add(group[3] as u32);
+            .wrapping_add((group[0] as u64).wrapping_mul(HASH_FIRST_MULTIPLIER))
+            .wrapping_add((group[1] as u64).wrapping_mul(HASH_SECOND_MULTIPLIER))
+            .wrapping_add((group[2] as u64).wrapping_mul(HASH_STEP_MULTIPLIER))
+            .wrapping_add(group[3] as u64);
     }
     hash
 }

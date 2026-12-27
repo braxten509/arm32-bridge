@@ -225,7 +225,7 @@ extern "C" fn library_function_names(this: Id, _: Sel) -> Id {
             let entries = state.library.functions.iter().map(|function| &function.name);
             entries
                 .chain(&state.library.visible)
-                .map(|name| string::make(name))
+                .map(|name| string::hand_out(name))
                 .collect()
         })
         .unwrap_or_default();
@@ -384,7 +384,7 @@ extern "C" fn function_vertex_attributes(this: Id, _: Sel) -> Id {
                 .iter()
                 .map(|attribute| {
                     let item = alloc_tracked("MTLVertexAttribute");
-                    property_set_object(item, "name", string::make(&attribute.name));
+                    property_set_object(item, "name", string::hand_out(&attribute.name));
                     property_set(item, "attributeIndex", attribute.location as u64);
                     let data_type = match (attribute.is_integer, attribute.components) {
                         (false, 1) => 3,

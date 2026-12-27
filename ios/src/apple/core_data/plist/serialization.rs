@@ -80,7 +80,7 @@ extern "C" fn serialize(_: Class, _: Sel, list: Id, format: usize, _options: usi
     to_data(list, format).unwrap_or_else(|| {
         put(
             error,
-            extras::error(
+            extras::error_autoreleased(
                 "NSCocoaErrorDomain",
                 COCOA_WRITE_STREAM_ERROR,
                 "The property list can't be written.",
@@ -108,7 +108,7 @@ extern "C" fn deserialize(
     from_data(source_data, format).unwrap_or_else(|| {
         put(
             error,
-            extras::error(
+            extras::error_autoreleased(
                 "NSCocoaErrorDomain",
                 COCOA_READ_CORRUPT_ERROR,
                 "The data couldn't be read because it isn't in the correct format.",

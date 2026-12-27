@@ -102,7 +102,7 @@ fn url_to_path(url: Id) -> String {
 
 fn write_error(out: *mut Id, message: &str) {
     if !out.is_null() {
-        unsafe { *out = extras::error("NSCocoaErrorDomain", 256, message) };
+        unsafe { *out = extras::error_autoreleased("NSCocoaErrorDomain", 256, message) };
     }
 }
 

@@ -24,8 +24,8 @@ use super::state::{NodeState, NODES};
 use super::OBJECT_INSTANCE_SIZE;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{self, Point, Rect, IDENTITY};
-use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::{counted, sweeper};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 
@@ -89,6 +89,7 @@ fn node_ended(node: Id) {
 pub(super) fn register() {
     runtime::on_object_finished(node_ended);
     let node_class = define_class("SKNode", "UIResponder", OBJECT_INSTANCE_SIZE);
+    sweeper::sweep_releasing_class(node_class, |_| {});
     attach_protocols(node_class, &["NSCopying", "NSCoding"]);
     class_methods(node_class, &[("node", node_factory as usize)]);
     methods(
@@ -175,7 +176,7 @@ pub(super) fn read_node<ResultType>(
 
 extern "C" fn node_factory(class: Class, _selector: Sel) -> Id {
     let allocated = runtime::alloc_instance(class);
-    runtime::send(allocated, "init", &[])
+    counted::autorelease(runtime::send(allocated, "init", &[]))
 }
 
 extern "C" fn node_init(this: Id, _selector: Sel) -> Id {
@@ -316,7 +317,16 @@ extern "C" fn node_user_data(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn node_set_user_data(this: Id, _selector: Sel, user_data: Id) {
-    with_node_mut(this, |state| state.user_data = user_data);
+    if user_data != 0 {
+        counted::keep(user_data);
+    }
+    let mut previous = 0;
+    with_node_mut(this, |state| {
+        previous = std::mem::replace(&mut state.user_data, user_data);
+    });
+    if previous != 0 {
+        counted::release(previous);
+    }
 }
 
 extern "C" fn node_parent(this: Id, _selector: Sel) -> Id {

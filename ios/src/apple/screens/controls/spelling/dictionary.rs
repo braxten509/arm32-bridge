@@ -83,16 +83,23 @@ impl Language {
 
     /// Letters with marks, as in "naïve", are also right where the list has the word without them.
     pub(super) fn knows(&self, word: &str) -> bool {
-        self.dictionary()
-            .is_none_or(|words| words.check(word) || (!word.is_ascii() && words.check(&without_marks(word))))
+        if matches!(word.to_ascii_lowercase().as_str(), "ok" | "lol") {
+            return true;
+        }
+        self.dictionary().is_none_or(|words| {
+            words.check(word)
+                || (word.chars().count() <= 3 && words.check(&word.to_uppercase()))
+                || (!word.is_ascii() && words.check(&without_marks(word)))
+        })
     }
 
-    /// Words that may have been meant, the likeliest first.
+    /// Words that may have been meant, the likeliest first, excluding the input word itself.
     pub(super) fn guesses(&self, word: &str) -> Vec<String> {
         let mut found = Vec::new();
         if let Some(words) = self.dictionary() {
             words.suggest(word, &mut found);
         }
+        found.retain(|guess| !guess.eq_ignore_ascii_case(word));
         // What the library finds, with the nearest words first.
         found.sort_by_key(|guess| strangeness(word, guess));
         found

@@ -23,7 +23,14 @@ const CLOSE_BRACKETS: &[u8] = b")]}";
 const EXTERN_FUNCTION_KEY: &str = "extern \"C";
 const MACRO_RULES_KEY: &str = "macro_rules!";
 const VARIADIC_MACRO_KEY: &str = "variadic!(";
-const CLASS_BINDING_MARKERS: &[&str] = &["define_class(", "class_named(", "view_class("];
+const CLASS_BINDING_MARKERS: &[&str] = &[
+    "define_class(",
+    "define_metal_class(",
+    "define_network_class(",
+    "define_counted_class(",
+    "class_named(",
+    "view_class(",
+];
 const REGISTRATION_CALLS: &[(&str, bool)] = &[("methods(", false), ("class_methods(", true)];
 const OBJECT_CLOSURE_CALLS: &[(&str, bool)] = &[("m(\"", false), ("c(\"", true)];
 

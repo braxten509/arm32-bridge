@@ -148,8 +148,8 @@ extern "C" fn load_and_return_error(this: Id, _: Sel, error: *mut Id) -> bool {
     match bundle_loading::load(this) {
         Ok(classes) => {
             if let Some(classes) = classes {
-                let key = string::make("NSLoadedClasses");
-                let info = collections::dictionary_from(&[(key, collections::array_from(&classes))]);
+                let key = string::hand_out("NSLoadedClasses");
+                let info = collections::dictionary_from(&[(key, collections::array_autoreleased(&classes))]);
                 post("NSBundleDidLoadNotification", this, info);
             }
             true

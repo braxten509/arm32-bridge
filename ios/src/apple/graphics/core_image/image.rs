@@ -391,9 +391,12 @@ extern "C" fn properties(this: Id, _: Sel) -> Id {
         return collections::dictionary_from(&[]);
     };
     collections::dictionary_from(&[
-        (string::make("PixelWidth"), collections::number_int(bitmap.width as i64)),
         (
-            string::make("PixelHeight"),
+            string::hand_out("PixelWidth"),
+            collections::number_int(bitmap.width as i64),
+        ),
+        (
+            string::hand_out("PixelHeight"),
             collections::number_int(bitmap.height as i64),
         ),
     ])

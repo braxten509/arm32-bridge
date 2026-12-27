@@ -12,11 +12,14 @@ const DECLARATION_SCAN_LIMIT: usize = 200;
 // Codes of `NSXMLParserErrorDomain`, which are libxml2's.
 const NO_DOCUMENT: isize = 4;
 const AFTER_THE_END: isize = 5;
+const UNDECLARED_ENTITY: isize = 26;
 const VALUE_WITHOUT_QUOTES: isize = 39;
 const ATTRIBUTE_WITHOUT_VALUE: isize = 41;
+const ATTRIBUTE_REDEFINED: isize = 42;
 const COMMENT_NOT_FINISHED: isize = 45;
 const INSTRUCTION_NOT_FINISHED: isize = 47;
 const DATA_NOT_FINISHED: isize = 63;
+const RESERVED_XML_NAME: isize = 64;
 const NAME_MISSING: isize = 68;
 const MARK_NOT_FINISHED: isize = 73;
 const WRONG_END_TAG: isize = 76;
@@ -63,30 +66,40 @@ pub(super) struct Fault {
 }
 
 /// Text with XML's entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&#n;`, `&#xn;`) decoded.
-fn decode(text: &str) -> String {
+///
+/// Rejects bare `&` (code 68) and undeclared named entities (code 26), returning any text decoded
+/// before the fault so callers can emit it first.
+fn decode_strict(text: &str) -> Result<String, (String, isize, String)> {
     let mut output = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(offset) = rest.find('&') {
         output.push_str(&rest[..offset]);
         rest = &rest[offset..];
-        let Some(end) = rest.find(';').filter(|&end| end < MAX_ENTITY_LENGTH) else {
-            output.push('&');
-            rest = &rest[1..];
-            continue;
+        let after_amp = &rest[1..];
+        let Some(end) = after_amp.find(';') else {
+            return Err((output, NAME_MISSING, "unterminated entity reference".to_string()));
         };
-        match reference_character(&rest[1..end]) {
+        let entity = &after_amp[..end];
+        if entity.is_empty() || entity.contains(char::is_whitespace) || entity.len() >= MAX_ENTITY_LENGTH {
+            return Err((output, NAME_MISSING, "invalid entity reference".to_string()));
+        }
+        match reference_character(entity) {
             Some(letter) => {
                 output.push(letter);
-                rest = &rest[end + 1..];
+                rest = &after_amp[end + 1..];
             }
             None => {
-                output.push('&');
-                rest = &rest[1..];
+                let code = if entity.starts_with('#') {
+                    NAME_MISSING
+                } else {
+                    UNDECLARED_ENTITY
+                };
+                return Err((output, code, format!("undeclared entity &{entity};")));
             }
         }
     }
     output.push_str(rest);
-    output
+    Ok(output)
 }
 
 /// The character of `&name;`: one of XML's five names, or `#n` or `#xn`.
@@ -176,15 +189,23 @@ impl<'all> Reader<'all> {
             return self.text_piece(&rest[..rest.find('<').unwrap_or(rest.len())]);
         }
         if rest.starts_with("<?") {
+            let start = self.position;
             let inner = self.between("<?", "?>", INSTRUCTION_NOT_FINISHED)?;
             let (target, data) = inner.split_once(char::is_whitespace).unwrap_or((inner, ""));
-            // The declaration is no instruction.
-            if !target.eq_ignore_ascii_case("xml") {
-                self.met(Event::Instruction {
-                    target: target.to_string(),
-                    data: data.trim_start().to_string(),
-                });
+            // The declaration is no instruction, and must sit at byte 0 of the document.
+            if target.eq_ignore_ascii_case("xml") {
+                if start != 0 {
+                    return self.fail(
+                        RESERVED_XML_NAME,
+                        "XML declaration allowed only at the start of the document",
+                    );
+                }
+                return Ok(());
             }
+            self.met(Event::Instruction {
+                target: target.to_string(),
+                data: data.trim_start().to_string(),
+            });
             return Ok(());
         }
         if rest.starts_with("<!--") {
@@ -229,7 +250,15 @@ impl<'all> Reader<'all> {
         }
         self.pass(piece.len());
         if !self.open.is_empty() {
-            self.met(Event::Text(decode(piece)));
+            match decode_strict(piece) {
+                Ok(decoded) => self.met(Event::Text(decoded)),
+                Err((prefix, code, reason)) => {
+                    if !prefix.is_empty() {
+                        self.met(Event::Text(prefix));
+                    }
+                    return self.fail(code, &reason);
+                }
+            }
         }
         Ok(())
     }
@@ -292,7 +321,15 @@ impl<'all> Reader<'all> {
             let Some((value, after)) = value[1..].split_once(quote) else {
                 return self.fail(VALUE_WITHOUT_QUOTES, "an unclosed attribute value");
             };
-            attributes.push((key.trim().to_string(), decode(value)));
+            let key = key.trim().to_string();
+            if attributes.iter().any(|(existing, _)| existing == &key) {
+                return self.fail(ATTRIBUTE_REDEFINED, &format!("duplicate attribute {key}"));
+            }
+            let decoded = match decode_strict(value) {
+                Ok(decoded) => decoded,
+                Err((_, code, reason)) => return self.fail(code, &reason),
+            };
+            attributes.push((key, decoded));
             rest = after.trim_start();
         }
         Ok(attributes)

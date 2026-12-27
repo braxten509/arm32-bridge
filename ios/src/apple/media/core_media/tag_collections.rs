@@ -347,8 +347,11 @@ extern "C" fn copy_dictionary(collection: Id, _allocator: usize) -> Id {
     let Some(tags) = tags_of(collection) else {
         return 0;
     };
-    let entries: Vec<Id> = tags.iter().map(Tag::dictionary).collect();
-    collections::dictionary_from(&[(string::make("tags"), collections::array_from(&entries))])
+    let entries: Vec<Id> = tags
+        .iter()
+        .map(|tag| crate::apple::shared::counted::autorelease(tag.dictionary()))
+        .collect();
+    collections::dictionary_from(&[(string::hand_out("tags"), collections::array_autoreleased(&entries))])
 }
 
 unsafe extern "C" fn create_from_dictionary(dictionary: Id, _allocator: usize, out: *mut Id) -> i32 {

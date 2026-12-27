@@ -267,9 +267,9 @@ pub(super) fn update(next: Id, heading: usize) {
 }
 
 fn notify(name: &str, context: Id, coordinator: Id) {
-    let mut pairs = vec![(string::make("UIFocusUpdateContextKey"), context)];
+    let mut pairs = vec![(string::hand_out("UIFocusUpdateContextKey"), context)];
     if coordinator != 0 {
-        pairs.push((string::make("UIFocusUpdateAnimationCoordinatorKey"), coordinator));
+        pairs.push((string::hand_out("UIFocusUpdateAnimationCoordinatorKey"), coordinator));
     }
     let info = collections::dictionary_from(&pairs);
     let system = runtime::send(

@@ -18,7 +18,7 @@ use super::format_pattern::{MONTHS, WEEKDAYS};
 use super::SINCE_1970;
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_copy};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const DEFAULT_FORMATTER_BEHAVIOR: usize = 1040;
@@ -123,7 +123,7 @@ pub(super) fn register(date_formatter: Class) {
 }
 
 fn string_array(items: &[&str]) -> Id {
-    let objects: Vec<Id> = items.iter().map(|item| string::make(item)).collect();
+    let objects: Vec<Id> = items.iter().map(|item| string::hand_out(item)).collect();
     collections::array_from(&objects)
 }
 
@@ -132,7 +132,7 @@ fn prefix_array(items: &[&str], count: usize) -> Id {
         .iter()
         .map(|item| {
             let short: String = item.chars().take(count).collect();
-            string::make(&short)
+            string::hand_out(&short)
         })
         .collect();
     collections::array_from(&objects)
@@ -151,7 +151,7 @@ fn store_copy(this: Id, key: &'static str, value: Id) {
     } else {
         runtime::send(value, "copy", &[])
     };
-    property_set_object(this, key, copied);
+    property_set_copy(this, key, value, copied);
 }
 
 macro_rules! symbol_property {
@@ -325,7 +325,7 @@ extern "C" fn get_object_value_range_error(
     }
     if !error_out.is_null() {
         unsafe {
-            *error_out = extras::error("NSCocoaErrorDomain", PARSE_ERROR_CODE, "invalid date format");
+            *error_out = extras::error_autoreleased("NSCocoaErrorDomain", PARSE_ERROR_CODE, "invalid date format");
         }
     }
     false

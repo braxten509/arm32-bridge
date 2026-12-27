@@ -11,7 +11,9 @@ use crate::apple::core_data::collections;
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object, stored_properties};
+use crate::apple::shared::properties::{
+    property_get, property_set, property_set_new, property_set_object, stored_properties,
+};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 // `NSTextCheckingType`; the others are in `detector`.
@@ -146,9 +148,9 @@ pub(super) fn make_result(expression: Id, ranges: Vec<Range>, item: Option<Item>
         Item::Address(parts) | Item::Transit(parts) => {
             let pairs: Vec<_> = parts
                 .iter()
-                .map(|(name, value)| (string::make(name), string::make(value)))
+                .map(|(name, value)| (string::hand_out(name), string::hand_out(value)))
                 .collect();
-            property_set_object(result, "components", collections::dictionary_from(&pairs));
+            property_set_new(result, "components", collections::dictionary_from(&pairs));
         }
     }
     result

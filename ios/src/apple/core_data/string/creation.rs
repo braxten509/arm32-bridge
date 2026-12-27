@@ -10,15 +10,16 @@
 //! copying/hashing/description, and mutable setters.
 
 use super::encoding::{decode, NS_MAC_ROMAN};
-use super::operations::replace_occurrences_in_units;
+use super::operations::{occurrence_changes, with_changes};
 use super::{
-    cf_hash, constant_class, make_in, mutable_class, new_for, other_storage, raise_argument, set, string_class,
-    string_class_for, text, units, Range,
+    append_units_in_place, cf_hash, changed_by_own_method, constant_class, make_in, mutable_class,
+    mutate_units_in_place, new_for, other_storage, raise_argument, set, string_class, string_class_for, text, units,
+    with_several, with_units, Range,
 };
 use crate::apple::core_data::data;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
-use crate::apple_objects::runtime::{lock, Class, Id, Sel};
+use crate::apple_objects::runtime::{Class, Id, Sel};
 
 pub(super) fn register_methods(string: Class, mutable: Class) {
     methods(
@@ -232,27 +233,34 @@ pub(super) extern "C" fn character_at(this: Id, _: Sel, index: usize) -> u32 {
     if let Some(&unit) = text.units.get(index) {
         return unit as u32;
     }
-    raise_argument("-[__NSCFString characterAtIndex:]: Range or index out of bounds");
+    let length = text.units.len();
+    raise_argument(&format!(
+        "-[__NSCFString characterAtIndex:]: Index {index} out of bounds; string length {length}"
+    ));
     0
 }
 
 extern "C" fn get_characters_range(this: Id, _: Sel, buffer: *mut u16, range: Range) {
-    let value = units(this);
-    let Range { location, length } = range;
-    let end = location.saturating_add(length);
-    if end > value.len() {
-        raise_argument("-[__NSCFString getCharacters:range:]: Range or index out of bounds");
-        return;
-    }
-    // An empty range may come with no buffer at all.
-    if length > 0 {
-        unsafe { std::ptr::copy_nonoverlapping(value[location..end].as_ptr(), buffer, length) };
-    }
+    with_units(this, |value| {
+        let Range { location, length } = range;
+        let end = location.saturating_add(length);
+        if end > value.len() {
+            raise_argument("-[__NSCFString getCharacters:range:]: Range or index out of bounds");
+            return;
+        }
+        // An empty range may come with no buffer at all.
+        if length > 0 {
+            unsafe { std::ptr::copy_nonoverlapping(value[location..end].as_ptr(), buffer, length) };
+        }
+    });
 }
 
 extern "C" fn get_characters(this: Id, _: Sel, buffer: *mut u16) {
-    let value = units(this);
-    unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), buffer, value.len()) };
+    with_units(this, |value| {
+        if !value.is_empty() {
+            unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), buffer, value.len()) };
+        }
+    });
 }
 
 extern "C" fn hash(this: Id, _: Sel) -> usize {
@@ -260,7 +268,7 @@ extern "C" fn hash(this: Id, _: Sel) -> usize {
 }
 
 extern "C" fn copy_with_zone(this: Id, _: Sel, _zone: usize) -> Id {
-    let class = lock().class_of(this);
+    let class = unsafe { *(this as *const Class) };
     if class == string_class() || class == constant_class() {
         return counted::retain(this);
     }
@@ -283,27 +291,79 @@ extern "C" fn append_string(this: Id, _: Sel, other: Id) {
     if other == 0 {
         return refuse_nil("-[__NSCFString appendString:]");
     }
-    let mut value = units(this);
-    value.extend(units(other));
-    set(this, value);
+    append_units_in_place(this, other);
 }
 
 extern "C" fn set_string(this: Id, _: Sel, other: Id) {
     if other == 0 {
         return refuse_nil("-[__NSCFString setString:]");
     }
+    if this == other {
+        return;
+    }
+    if other_storage::keeps_our_text(this) && other_storage::keeps_our_text(other) {
+        unsafe {
+            let target = text(this);
+            let source = text(other);
+            (*target).units.clear();
+            (*target).units.extend_from_slice(&(*source).units);
+            (*target).utf8 = None;
+        }
+        return;
+    }
     set(this, units(other));
 }
 
-/// Replaces a range of the text, or raises for `method` when the range isn't inside it.
-fn splice(this: Id, method: &str, range: Range, with: &[u16]) {
-    let mut value = units(this);
-    let end = range.location.saturating_add(range.length);
-    if end > value.len() {
-        return raise_argument(&format!("-[__NSCFString {method}]: Range or index out of bounds"));
+/// Replaces a range of the text in place, or raises for `method` when the range isn't inside it.
+fn splice_in_place(this: Id, method: &str, range: Range, with: Id) {
+    if with == 0 {
+        let mut out_of_bounds = false;
+        mutate_units_in_place(this, |value| {
+            let end = range.location.saturating_add(range.length);
+            if end > value.len() {
+                out_of_bounds = true;
+                return;
+            }
+            value.drain(range.location..end);
+        });
+        if out_of_bounds {
+            raise_argument(&format!("-[__NSCFString {method}]: Range or index out of bounds"));
+        }
+        return;
     }
-    value.splice(range.location..end, with.iter().copied());
-    set(this, value);
+    if this != with && other_storage::keeps_our_text(this) && other_storage::keeps_our_text(with) {
+        let out_of_bounds = unsafe {
+            let target = text(this);
+            let source = text(with);
+            let end = range.location.saturating_add(range.length);
+            if end > (*target).units.len() {
+                true
+            } else {
+                (*target)
+                    .units
+                    .splice(range.location..end, (*source).units.iter().copied());
+                (*target).utf8 = None;
+                false
+            }
+        };
+        if out_of_bounds {
+            raise_argument(&format!("-[__NSCFString {method}]: Range or index out of bounds"));
+        }
+        return;
+    }
+    let replacement = units(with);
+    let mut out_of_bounds = false;
+    mutate_units_in_place(this, |value| {
+        let end = range.location.saturating_add(range.length);
+        if end > value.len() {
+            out_of_bounds = true;
+            return;
+        }
+        value.splice(range.location..end, replacement.iter().copied());
+    });
+    if out_of_bounds {
+        raise_argument(&format!("-[__NSCFString {method}]: Range or index out of bounds"));
+    }
 }
 
 extern "C" fn insert_string(this: Id, _: Sel, other: Id, index: usize) {
@@ -314,18 +374,18 @@ extern "C" fn insert_string(this: Id, _: Sel, other: Id, index: usize) {
         location: index,
         length: 0,
     };
-    splice(this, "insertString:atIndex:", place, &units(other));
+    splice_in_place(this, "insertString:atIndex:", place, other);
 }
 
 extern "C" fn delete_characters(this: Id, _: Sel, range: Range) {
-    splice(this, "deleteCharactersInRange:", range, &[]);
+    splice_in_place(this, "deleteCharactersInRange:", range, 0);
 }
 
 pub(super) extern "C" fn replace_characters(this: Id, _: Sel, range: Range, other: Id) {
     if other == 0 {
         return refuse_nil("-[__NSCFString replaceCharactersInRange:withString:]");
     }
-    splice(this, "replaceCharactersInRange:withString:", range, &units(other));
+    splice_in_place(this, "replaceCharactersInRange:withString:", range, other);
 }
 
 extern "C" fn replace_occurrences(
@@ -340,10 +400,12 @@ extern "C" fn replace_occurrences(
         refuse_nil("-[__NSCFString replaceOccurrencesOfString:withString:options:range:]");
         return 0;
     }
-    let (updated, count) =
-        replace_occurrences_in_units(&units(this), &units(target), &units(replacement), options, range);
-    if count > 0 {
+    let changes = with_several([this, target, replacement], |[haystack, needle, sub]| {
+        occurrence_changes(haystack, needle, sub, options, range)
+    });
+    if !changes.is_empty() && !changed_by_own_method(this, &changes) {
+        let updated = with_units(this, |haystack| with_changes(haystack, &changes));
         set(this, updated);
     }
-    count
+    changes.len()
 }

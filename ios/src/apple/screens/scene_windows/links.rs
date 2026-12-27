@@ -108,7 +108,7 @@ extern "C" fn encode(this: Id, _: Sel, coder: Id) {
 extern "C" fn decode(this: Id, selector: Sel, coder: Id) -> Id {
     init(this, selector);
     for key in [CAN, PREFERS] {
-        let found = runtime::send(coder, "decodeObjectForKey:", &[string::make(key)]);
+        let found = runtime::send(coder, "decodeObjectForKey:", &[string::hand_out(key)]);
         if found != 0 {
             property_set_object(this, key, found);
         }

@@ -189,6 +189,9 @@ fn name_of(name: Id) -> Option<String> {
 
 fn register_observer(center: Id, target: Id, selector: Sel, name: Id, sender: Id, block: usize, queue: Id) {
     [target, sender].into_iter().for_each(note_named);
+    if queue != 0 {
+        counted::retain(queue);
+    }
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     OBSERVERS.lock().unwrap().add(Observer {
         token,
@@ -207,6 +210,10 @@ fn remove_observers_where(target: Id, gone: impl Fn(&Observer) -> bool) {
     let removed = OBSERVERS.lock().unwrap().remove(target, gone);
     for observer in removed.into_iter().filter(|observer| observer.block != 0) {
         block_release(observer.block as *mut _);
+        counted::release(observer.target);
+        if observer.queue != 0 {
+            counted::release(observer.queue);
+        }
     }
 }
 
@@ -265,11 +272,19 @@ fn deliver(center: Id, note: Id) {
             if !observers.all.contains_key(&observer.token) {
                 continue;
             }
-            (observer.block != 0).then(|| block_copy(observer.block as *mut _) as usize)
+            (observer.block != 0).then(|| {
+                if observer.queue != 0 {
+                    counted::retain(observer.queue);
+                }
+                block_copy(observer.block as *mut _) as usize
+            })
         };
         if let Some(block) = held {
             call_block_observer(block, observer.queue, note);
             block_release(block as *mut _);
+            if observer.queue != 0 {
+                counted::release(observer.queue);
+            }
         } else if !counted::is_ending(observer.target) {
             let selector_name = lock().sel_name(observer.selector);
             runtime::send(observer.target, &selector_name, &[note]);
@@ -333,8 +348,9 @@ extern "C" fn add_observer(this: Id, _: Sel, target: Id, selector: Sel, name: Id
 extern "C" fn add_observer_block(this: Id, _: Sel, name: Id, sender: Id, queue: Id, block: usize) -> Id {
     let block = block_copy(block as *mut _) as usize;
     let token = runtime::alloc_instance(runtime::class_named("NSObject"));
+    counted::retain(token);
     register_observer(this, token, 0, name, sender, block, queue);
-    token
+    counted::autorelease(token)
 }
 
 extern "C" fn remove_observer(this: Id, _: Sel, target: Id) {

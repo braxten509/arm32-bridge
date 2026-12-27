@@ -335,19 +335,19 @@ fn is_synchronous(options: Id) -> bool {
 fn result_info(request_id: i32, cancelled: bool) -> Id {
     let mut entries = vec![
         (
-            string::make("PHImageResultRequestIDKey"),
+            string::hand_out("PHImageResultRequestIDKey"),
             collections::number_int(request_id as i64),
         ),
         (
-            string::make("PHImageResultIsDegradedKey"),
+            string::hand_out("PHImageResultIsDegradedKey"),
             collections::number_bool(false),
         ),
     ];
     if cancelled {
-        entries.push((string::make("PHImageCancelledKey"), collections::number_bool(true)));
+        entries.push((string::hand_out("PHImageCancelledKey"), collections::number_bool(true)));
     } else {
-        let error = extras::error(PHOTOS_ERROR_DOMAIN, ACCESS_USER_DENIED, "User denied access");
-        entries.push((string::make("PHImageErrorKey"), error));
+        let error = extras::error_autoreleased(PHOTOS_ERROR_DOMAIN, ACCESS_USER_DENIED, "User denied access");
+        entries.push((string::hand_out("PHImageErrorKey"), error));
     }
     collections::dictionary_from(&entries)
 }

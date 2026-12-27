@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use super::encoding::{parse_signature_in, Layout, Signature};
 use super::{INSTANCE_SIZE, STATE_OFFSET};
-use crate::apple::shared::described;
 use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::{described, stored_settings};
 use crate::apple_objects::runtime::{self, lock, Class, ClassObject, Id, Sel};
 
 const MIN_SIGNATURE_PARTS: usize = 3;
@@ -85,6 +85,7 @@ pub fn method_types(class: Class, selector: Sel) -> Option<String> {
                 .get(&(class_name.as_str(), meta, name.as_str()))
                 .map(|types| types.to_string())
                 .or_else(|| described::wide_encoding(current, selector))
+                .or_else(|| stored_settings::wide_encoding(current, selector))
                 .or_else(|| {
                     let types = ours.by_selector.get(&(meta, name.as_str())).copied().flatten()?;
                     Some(types.to_string())
@@ -323,7 +324,7 @@ extern "C" fn signature_hash(this: Id, _: Sel) -> usize {
 }
 
 extern "C" fn signature_copy(this: Id, _: Sel, _zone: usize) -> Id {
-    this
+    crate::apple::shared::counted::retain(this)
 }
 
 extern "C" fn method_signature_for_selector(this: Id, _: Sel, selector: Sel) -> Id {

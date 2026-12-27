@@ -5,7 +5,7 @@
 //! resources, inspect Info.plist metadata, query localizations, and resolve exported symbols.
 //!
 //! Uses `super::urls`, `crate::apple::core_data::{collections, plist, string}`,
-//! `crate::apple::shared::type_ids`, `crate::apple_objects::runtime`, and
+//! `crate::apple::shared::{counted, type_ids}`, `crate::apple_objects::runtime`, and
 //! `crate::apple::core_data::foundation::bundle_loading`.
 //!
 //! Main parts, in order: architecture/package constants, `register`, bundle path/resource
@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 use super::urls::{file_path_of, make_file_url};
 use crate::apple::core_data::foundation::bundle_loading;
 use crate::apple::core_data::{collections, plist, string};
-use crate::apple::shared::type_ids;
+use crate::apple::shared::{counted, type_ids};
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
 
@@ -249,7 +249,7 @@ extern "C" fn cf_bundle_create_bundles_from_directory(_allocator: usize, directo
             let bundle = runtime::send(
                 runtime::class_named("NSBundle"),
                 "bundleWithPath:",
-                &[string::make(text)],
+                &[string::hand_out(text)],
             );
             (bundle != 0).then_some(bundle)
         })
@@ -438,7 +438,7 @@ fn succeeded(result: Result<(), bundle_loading::Failure>, error: *mut Id) -> boo
         Ok(()) => true,
         Err(failure) => {
             if !error.is_null() {
-                unsafe { *error = failure.error() };
+                unsafe { *error = counted::retain(failure.error()) };
             }
             false
         }

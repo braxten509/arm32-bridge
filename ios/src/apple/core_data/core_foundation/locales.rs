@@ -127,7 +127,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 fn string_array(items: &[&str]) -> Id {
-    let list: Vec<Id> = items.iter().map(|&entry| string::make(entry)).collect();
+    let list: Vec<Id> = items.iter().map(|&entry| string::hand_out(entry)).collect();
     collections::array_from(&list)
 }
 
@@ -229,24 +229,24 @@ extern "C" fn cf_locale_create_components(_allocator: usize, identifier: Id) -> 
     let mut pairs = Vec::new();
     if let Some(&language) = parts.first() {
         pairs.push((
-            string::make("kCFLocaleLanguageCodeKey"),
-            string::make(&language.to_lowercase()),
+            string::hand_out("kCFLocaleLanguageCodeKey"),
+            string::hand_out(&language.to_lowercase()),
         ));
     }
     if parts.len() == 2 {
         if parts[1].len() == 4 {
-            pairs.push((string::make("kCFLocaleScriptCodeKey"), string::make(parts[1])));
+            pairs.push((string::hand_out("kCFLocaleScriptCodeKey"), string::hand_out(parts[1])));
         } else {
             pairs.push((
-                string::make("kCFLocaleCountryCodeKey"),
-                string::make(&parts[1].to_uppercase()),
+                string::hand_out("kCFLocaleCountryCodeKey"),
+                string::hand_out(&parts[1].to_uppercase()),
             ));
         }
     } else if parts.len() >= 3 {
-        pairs.push((string::make("kCFLocaleScriptCodeKey"), string::make(parts[1])));
+        pairs.push((string::hand_out("kCFLocaleScriptCodeKey"), string::hand_out(parts[1])));
         pairs.push((
-            string::make("kCFLocaleCountryCodeKey"),
-            string::make(&parts[2].to_uppercase()),
+            string::hand_out("kCFLocaleCountryCodeKey"),
+            string::hand_out(&parts[2].to_uppercase()),
         ));
     }
     collections::dictionary_from(&pairs)

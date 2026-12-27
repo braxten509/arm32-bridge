@@ -123,7 +123,7 @@ extern "C" fn ios_dictionary_of_bindings_impl(names: Id, first: Id, rest: *const
             );
             return 0;
         }
-        pairs.push((string::make(name), value));
+        pairs.push((string::hand_out(name), value));
         value = arguments.next() as Id;
     }
     let made = collections::dictionary_from(&pairs);

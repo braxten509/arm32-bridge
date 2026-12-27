@@ -183,6 +183,7 @@ fn invocations_follow_the_arm64_rules() {
         arguments: vec![vec![0; 8]; 3],
         result: vec![0; 16],
         retained: false,
+        result_retained: false,
         copies: Vec::new(),
     };
     state.arguments[2][..8].copy_from_slice(&(caller.as_ptr() as usize).to_le_bytes());

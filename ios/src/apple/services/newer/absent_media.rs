@@ -356,9 +356,9 @@ fn tell_failure(output: Id, listener: Id, messages: &'static [&'static str], mid
     held.iter().for_each(|&object| counted::keep(object));
     let work = move || {
         let error = if denied {
-            extras::error(DOMAIN, -11852, "This app is not authorized to use the camera.")
+            extras::error_autoreleased(DOMAIN, -11852, "This app is not authorized to use the camera.")
         } else {
-            extras::error(DOMAIN, CANNOT, CANNOT_TEXT)
+            extras::error_autoreleased(DOMAIN, CANNOT, CANNOT_TEXT)
         };
         for message in messages {
             if runtime::responds(listener, message) {

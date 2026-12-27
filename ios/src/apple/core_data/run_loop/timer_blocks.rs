@@ -9,10 +9,10 @@
 
 use super::loop_core::current_loop;
 use super::timer::{make_timer, schedule, timer_init_with_fire_date};
+use super::timer_bridge;
 use super::DEFAULT_MODE;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple::shared::type_ids::bind_counted_class;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
@@ -23,6 +23,8 @@ const BLOCK_OFFSET: usize = 8;
 const FIRE: &str = "gamebridgeTimerFired:";
 
 /// Adds the block forms to `NSTimer`, and its tolerance, which is only remembered.
+///
+/// Both kinds of timer share the tolerance.
 pub(super) fn register(timer_class: Class) {
     let target = define_class(TARGET_CLASS, "NSObject", TARGET_INSTANCE_SIZE);
     bind_counted_class(target);
@@ -39,9 +41,20 @@ pub(super) fn register(timer_class: Class) {
     );
     methods(
         timer_class,
-        &[("initWithFireDate:interval:repeats:block:", init_with_block as usize)],
+        &[
+            ("initWithFireDate:interval:repeats:block:", init_with_block as usize),
+            ("tolerance", timer_tolerance as usize),
+            ("setTolerance:", timer_set_tolerance as usize),
+        ],
     );
-    stored_settings(timer_class, &[("tolerance", Setting::Number(0.0))]);
+}
+
+extern "C" fn timer_tolerance(this: Id, _: Sel) -> f64 {
+    timer_bridge::tolerance(this)
+}
+
+extern "C" fn timer_set_tolerance(this: Id, _: Sel, tolerance: f64) {
+    timer_bridge::set_tolerance(this, tolerance);
 }
 
 fn block_of(target: Id) -> usize {
@@ -74,7 +87,7 @@ extern "C" fn with_block(class: Class, _: Sel, interval: f64, repeats: u8, block
     let made = make_timer(class, interval, target, runtime::sel(FIRE), 0, repeats != 0);
     // The timer has its own hold on the target.
     counted::release(target);
-    made
+    counted::autorelease(made)
 }
 
 extern "C" fn scheduled_with_block(class: Class, selector: Sel, interval: f64, repeats: u8, block: usize) -> Id {

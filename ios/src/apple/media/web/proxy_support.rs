@@ -69,8 +69,11 @@ extern "C" fn cf_network_copy_system_proxy_settings() -> Id {
 }
 
 fn direct_proxy_list() -> Id {
-    let entry = collections::dictionary_from(&[(string::make("kCFProxyTypeKey"), string::make("kCFProxyTypeNone"))]);
-    collections::array_from(&[entry])
+    let entry = collections::dictionary_from(&[(
+        string::hand_out("kCFProxyTypeKey"),
+        string::hand_out("kCFProxyTypeNone"),
+    )]);
+    collections::array_from(&[crate::apple::shared::counted::autorelease(entry)])
 }
 
 extern "C" fn cf_network_copy_proxies_for_url(url: Id, proxy_settings: Id) -> Id {
@@ -107,13 +110,15 @@ extern "C" fn cf_network_copy_proxies_for_url(url: Id, proxy_settings: Id) -> Id
         if enabled {
             if let Some(host_text) = dictionary_string(proxy_settings, host_key) {
                 let mut pairs = vec![
-                    (string::make("kCFProxyTypeKey"), string::make(proxy_type)),
-                    (string::make("kCFProxyHostNameKey"), string::make(&host_text)),
+                    (string::hand_out("kCFProxyTypeKey"), string::hand_out(proxy_type)),
+                    (string::hand_out("kCFProxyHostNameKey"), string::hand_out(&host_text)),
                 ];
                 if let Some(port) = dictionary_int(proxy_settings, port_key) {
-                    pairs.push((string::make("kCFProxyPortNumberKey"), collections::number_int(port)));
+                    pairs.push((string::hand_out("kCFProxyPortNumberKey"), collections::number_int(port)));
                 }
-                proxies.push(collections::dictionary_from(&pairs));
+                proxies.push(crate::apple::shared::counted::autorelease(
+                    collections::dictionary_from(&pairs),
+                ));
             }
         }
     }
@@ -122,16 +127,18 @@ extern "C" fn cf_network_copy_proxies_for_url(url: Id, proxy_settings: Id) -> Id
             let url_object = runtime::send(
                 runtime::class_named("NSURL"),
                 "URLWithString:",
-                &[string::make(&pac_url)],
+                &[string::hand_out(&pac_url)],
             );
             let mut pairs = vec![(
-                string::make("kCFProxyTypeKey"),
-                string::make("kCFProxyTypeAutoConfigurationURL"),
+                string::hand_out("kCFProxyTypeKey"),
+                string::hand_out("kCFProxyTypeAutoConfigurationURL"),
             )];
             if url_object != 0 {
-                pairs.push((string::make("kCFProxyAutoConfigurationURLKey"), url_object));
+                pairs.push((string::hand_out("kCFProxyAutoConfigurationURLKey"), url_object));
             }
-            proxies.push(collections::dictionary_from(&pairs));
+            proxies.push(crate::apple::shared::counted::autorelease(
+                collections::dictionary_from(&pairs),
+            ));
         }
     }
     if proxies.is_empty() {
@@ -207,10 +214,11 @@ fn parse_pac_proxies(script_text: &str) -> Id {
                 let mut tokens = directive.split_whitespace();
                 let kind = tokens.next().unwrap_or("");
                 if kind == "DIRECT" {
-                    entries.push(collections::dictionary_from(&[(
-                        string::make("kCFProxyTypeKey"),
-                        string::make("kCFProxyTypeNone"),
-                    )]));
+                    let none = collections::dictionary_from(&[(
+                        string::hand_out("kCFProxyTypeKey"),
+                        string::hand_out("kCFProxyTypeNone"),
+                    )]);
+                    entries.push(crate::apple::shared::counted::autorelease(none));
                 } else if let Some(host_port) = tokens.next() {
                     let clean_host_port =
                         host_port.trim_matches(|character| matches!(character, '"' | '\'' | ';' | ')'));
@@ -225,13 +233,15 @@ fn parse_pac_proxies(script_text: &str) -> Id {
                     };
                     if !proxy_host.is_empty() {
                         let mut pairs = vec![
-                            (string::make("kCFProxyTypeKey"), string::make(proxy_type)),
-                            (string::make("kCFProxyHostNameKey"), string::make(proxy_host)),
+                            (string::hand_out("kCFProxyTypeKey"), string::hand_out(proxy_type)),
+                            (string::hand_out("kCFProxyHostNameKey"), string::hand_out(proxy_host)),
                         ];
                         if let Some(port) = proxy_port {
-                            pairs.push((string::make("kCFProxyPortNumberKey"), collections::number_int(port)));
+                            pairs.push((string::hand_out("kCFProxyPortNumberKey"), collections::number_int(port)));
                         }
-                        entries.push(collections::dictionary_from(&pairs));
+                        entries.push(crate::apple::shared::counted::autorelease(
+                            collections::dictionary_from(&pairs),
+                        ));
                     }
                 }
             }

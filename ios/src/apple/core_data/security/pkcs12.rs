@@ -411,13 +411,13 @@ fn build_import_items(bags: ExtractedBags) -> Vec<Id> {
         let key_id_object = data::make(&key_id_bytes);
 
         let mut pairs = vec![
-            (string::make("label"), label_object),
-            (string::make("keyid"), key_id_object),
-            (string::make("chain"), chain_array),
-            (string::make("identity"), identity_id),
+            (string::hand_out("label"), label_object),
+            (string::hand_out("keyid"), key_id_object),
+            (string::hand_out("chain"), chain_array),
+            (string::hand_out("identity"), identity_id),
         ];
         if trust_id != 0 {
-            pairs.push((string::make("trust"), trust_id));
+            pairs.push((string::hand_out("trust"), trust_id));
         }
         let dictionary = collections::dictionary_from(&pairs);
         counted::release(label_object);
@@ -427,7 +427,7 @@ fn build_import_items(bags: ExtractedBags) -> Vec<Id> {
         if trust_id != 0 {
             counted::release(trust_id);
         }
-        items.push(dictionary);
+        items.push(crate::apple::shared::counted::autorelease(dictionary));
     }
     for certificate_id in certificate_objects {
         counted::release(certificate_id);

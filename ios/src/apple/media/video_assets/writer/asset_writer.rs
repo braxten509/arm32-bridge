@@ -224,6 +224,14 @@ extern "C" fn writer_with_url(class: Class, _: Sel, url: Id, file_type: Id, erro
 }
 
 extern "C" fn writer_init_url(this: Id, _: Sel, url: Id, file_type: Id, error: *mut Id) -> Id {
+    if url == 0 {
+        collections::raise_named(
+            "NSInvalidArgumentException",
+            "*** -[AVAssetWriter initWithURL:fileType:error:] invalid parameter not satisfying: outputURL != nil"
+                .to_string(),
+        );
+        return 0;
+    }
     let Some(path) = url_file_path(url) else {
         set_out_error(error, "The output URL is not a local file path");
         return 0;

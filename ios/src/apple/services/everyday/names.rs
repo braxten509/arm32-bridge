@@ -330,11 +330,14 @@ extern "C" fn annotated_name(this: Id, _: Sel, name: Id) -> Id {
     let made = |class: &str| runtime::send(runtime::class_named(class), "alloc", &[]);
     let whole = runtime::send(made("NSMutableAttributedString"), "init", &[]);
     for (key, text) in pieces {
-        let marks = collections::dictionary_from(&[(string::make(PART_KEY), string::make(key))]);
+        let marks = counted::autorelease(collections::dictionary_from(&[(
+            string::hand_out(PART_KEY),
+            string::hand_out(key),
+        )]));
         let piece = runtime::send(
             made("NSAttributedString"),
             "initWithString:attributes:",
-            &[string::make(&text), marks],
+            &[string::hand_out(&text), marks],
         );
         runtime::send(whole, "appendAttributedString:", &[piece]);
         counted::release(piece);

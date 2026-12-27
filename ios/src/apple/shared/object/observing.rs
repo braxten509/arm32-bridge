@@ -439,7 +439,7 @@ pub(super) extern "C" fn key_paths_affecting(class: Class, _: Sel, key: Id) -> I
     if runtime::responds(class, &name) {
         return runtime::send(class, &name, &[]);
     }
-    crate::apple::services::extras::set_from(&[])
+    crate::apple::services::extras::set_autoreleased(&[])
 }
 
 fn observing() -> MutexGuard<'static, Observing> {

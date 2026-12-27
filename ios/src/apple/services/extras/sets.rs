@@ -13,11 +13,11 @@ use std::borrow::Cow;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::OnceLock;
 
-use crate::apple::core_data::collections::table::{find, table_in, Table};
+use crate::apple::core_data::collections::table::{find, find_with_mark, table_in, Table};
 use crate::apple::core_data::collections::{self, make_with_initializer};
-use crate::apple::core_data::{predicate, string};
-use crate::apple::shared::counted;
+use crate::apple::core_data::{core_foundation, predicate, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::{counted, sweeper};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 
@@ -26,6 +26,8 @@ const PAYLOAD_OFFSET: usize = 8;
 const INITIALIZER: &str = "initWithObjects:count:";
 const FAST_ENUMERATION_WORDS: usize = 8;
 
+static SET_CLASSES: OnceLock<[Class; 4]> = OnceLock::new();
+
 /// Creates a new `NSSet` containing the unique non-nil objects in `list`.
 pub fn set_from(list: &[Id]) -> Id {
     let set = runtime::alloc_instance(runtime::class_named("NSSet"));
@@ -33,6 +35,11 @@ pub fn set_from(list: &[Id]) -> Id {
         add(set, item);
     }
     set
+}
+
+/// A set of `list` for a method's answer: whoever wants to keep it holds it.
+pub fn set_autoreleased(list: &[Id]) -> Id {
+    counted::autorelease(set_from(list))
 }
 
 /// Creates a reference-counted `NSSet` subclass instance that releases its members and storage on cleanup.
@@ -45,7 +52,7 @@ pub fn counted_set_from(list: &[Id]) -> Id {
     set
 }
 
-fn end_counted_set(object: Id) {
+pub(super) fn end_counted_set(object: Id) {
     // SAFETY: `PAYLOAD_OFFSET` holds either null or a `Box<Table<Id>>` allocated by `table_in`.
     let slot = unsafe { AtomicPtr::from_ptr((object + PAYLOAD_OFFSET) as *mut *mut Table<Id>) };
     let pointer = slot.swap(std::ptr::null_mut(), Ordering::AcqRel);
@@ -61,7 +68,10 @@ fn end_counted_set(object: Id) {
 pub(super) fn register() {
     let set = define_class("NSSet", "NSObject", 16);
     let mutable = define_class("NSMutableSet", "NSSet", 16);
-    counted::count_class(define_class("_GBCountedSet", "NSSet", 16));
+    sweeper::sweep_releasing_class(set, end_counted_set);
+    sweeper::sweep_releasing_class(mutable, end_counted_set);
+    let counted_backing = define_class("_GBCountedSet", "NSSet", 16);
+    counted::count_class(counted_backing);
     class_methods(
         set,
         &[
@@ -130,7 +140,8 @@ pub(super) fn register() {
             ("filterUsingPredicate:", set_filter_predicate as usize),
         ],
     );
-    super::counted_sets::register();
+    let counted_set = super::counted_sets::register();
+    SET_CLASSES.set([set, mutable, counted_backing, counted_set]).ok();
 }
 
 // ----- NSSet / NSMutableSet: { isa, *mut Table<Id> } (equal items kept once) -----
@@ -146,15 +157,26 @@ fn shown(object: Id) -> &'static Table<Id> {
     unsafe { &*table_in(object + PAYLOAD_OFFSET) }
 }
 
+fn is_our_set(set: Id) -> bool {
+    if set == 0 {
+        return false;
+    }
+    let class = unsafe { *(set as *const Class) };
+    if SET_CLASSES.get().is_some_and(|ours| ours.contains(&class)) {
+        return true;
+    }
+    static ENUMERATOR: OnceLock<Sel> = OnceLock::new();
+    let selector = *ENUMERATOR.get_or_init(|| runtime::sel("objectEnumerator"));
+    runtime::imp_for(set, selector) == Some(set_enumerator as usize)
+}
+
 /// A set's members for reading. A class with storage of its own (Swift hands its sets over as
 /// such) is asked for them through `-objectEnumerator`, one of the methods it must have.
 fn members(set: Id) -> Cow<'static, Table<Id>> {
     if set == 0 {
         return Cow::Owned(Table::default());
     }
-    static ENUMERATOR: OnceLock<Sel> = OnceLock::new();
-    let selector = *ENUMERATOR.get_or_init(|| runtime::sel("objectEnumerator"));
-    if runtime::imp_for(set, selector) == Some(set_enumerator as usize) {
+    if is_our_set(set) {
         return Cow::Borrowed(shown(set));
     }
     let enumerator = runtime::send(set, "objectEnumerator", &[]);
@@ -171,11 +193,32 @@ pub(super) fn add(set: Id, item: Id) {
     if item == 0 {
         return;
     }
-    while find(shown(set), item).is_none() {
+    loop {
+        let (place, mark) = find_with_mark(shown(set), item);
+        if place.is_some() {
+            return;
+        }
         // Kept, as Apple's set retains (shared/counted.rs; never let go).
-        if Table::push(items(set), item) {
+        if Table::push_with_mark(items(set), item, mark) {
             counted::keep(item);
             return;
+        }
+    }
+}
+
+/// Inserts `item` if absent and returns `None`; if already present returns `Some(existing)`.
+pub(super) fn insert_or_existing(set: Id, item: Id) -> Option<Id> {
+    if item == 0 {
+        return None;
+    }
+    loop {
+        let (place, mark) = find_with_mark(shown(set), item);
+        if let Some(existing) = place.and_then(|place| shown(set).get(place).copied()) {
+            return Some(existing);
+        }
+        if Table::push_with_mark(items(set), item, mark) {
+            counted::keep(item);
+            return None;
         }
     }
 }
@@ -241,7 +284,7 @@ extern "C" fn ios_set_with_objects_impl(class: Class, _: Sel, first: Id, varargs
     for item in list {
         add(object, item);
     }
-    object
+    counted::autorelease(object)
 }
 
 #[no_mangle]
@@ -258,7 +301,7 @@ extern "C" fn set_empty(class: Class, _: Sel) -> Id {
     }
     let object = runtime::alloc_instance(class);
     items(object);
-    object
+    counted::autorelease(object)
 }
 
 extern "C" fn set_with_capacity(class: Class, selector: Sel, capacity: usize) -> Id {
@@ -281,7 +324,7 @@ extern "C" fn set_with_object(class: Class, _: Sel, item: Id) -> Id {
     }
     let object = runtime::alloc_instance(class);
     add(object, item);
-    object
+    counted::autorelease(object)
 }
 
 extern "C" fn set_with_array(class: Class, _: Sel, array: Id) -> Id {
@@ -294,7 +337,7 @@ extern "C" fn set_with_array(class: Class, _: Sel, array: Id) -> Id {
     for item in list {
         add(object, item);
     }
-    object
+    counted::autorelease(object)
 }
 
 extern "C" fn set_with_set(class: Class, selector: Sel, other: Id) -> Id {
@@ -345,15 +388,37 @@ pub(super) extern "C" fn set_remove_all(this: Id, _: Sel) {
     remove_where(this, |_| true);
 }
 
+fn set_next_item(set: Id, cursor: &mut usize) -> Option<Id> {
+    let item = shown(set).at_in_order(*cursor)?;
+    *cursor += 1;
+    Some(item)
+}
+
+fn set_mutations_address(set: Id) -> usize {
+    if is_our_set(set) {
+        shown(set).mutations_address()
+    } else {
+        0
+    }
+}
+
 extern "C" fn set_enumerator(this: Id, _: Sel) -> Id {
-    collections::enumerator(shown(this).in_order())
+    collections::enumerator_for(
+        this,
+        0,
+        set_next_item,
+        set_mutations_address,
+        core_foundation::is_raw_set(this),
+    )
 }
 
 /// An immutable set's copy is the set itself, as Apple's is.
 extern "C" fn set_copy(this: Id, _: Sel, _zone: usize) -> Id {
-    let immutable = runtime::class_named("NSSet");
-    if runtime::lock().class_of(this) == immutable {
-        return this;
+    if SET_CLASSES
+        .get()
+        .is_some_and(|ours| unsafe { *(this as *const Class) } == ours[0])
+    {
+        return counted::retain(this);
     }
     new_copy(this)
 }
@@ -373,8 +438,8 @@ extern "C" fn set_enumerate(
     length: usize,
 ) -> usize {
     let start = unsafe { (*state)[0] };
-    let part = members(this).part_in_order(start, length.max(1));
-    collections::hand_out(&part, state, buffer)
+    let part = members(this).part_in_order(start, length);
+    collections::hand_out_tracked(&part, state, buffer, set_mutations_address(this))
 }
 
 /// Copies every item into the caller's room; Swift reads bridged sets this way.
@@ -410,7 +475,7 @@ extern "C" fn set_with_objects_count(class: Class, _: Sel, list: *const Id, coun
     for index in 0..count {
         add(object, unsafe { *list.add(index) });
     }
-    object
+    counted::autorelease(object)
 }
 
 extern "C" fn set_add_from_array(this: Id, _: Sel, array: Id) {
@@ -546,10 +611,11 @@ extern "C" fn set_is_equal(this: Id, _: Sel, other: Id) -> bool {
     if other == 0 {
         return false;
     }
-    let set_class = runtime::class_named("NSSet");
-    let same_kind = {
+    let other_class = unsafe { *(other as *const Class) };
+    let same_kind = SET_CLASSES.get().is_some_and(|ours| ours.contains(&other_class)) || {
+        let set_class = runtime::class_named("NSSet");
         let runtime_state = runtime::lock();
-        runtime_state.is_subclass(runtime_state.class_of(other), set_class)
+        runtime_state.is_subclass(other_class, set_class)
     };
     if !same_kind {
         return false;

@@ -94,6 +94,24 @@ impl Sum {
         self
     }
 
+    /// Adds a single `(unknown, share)` term in place without allocating a merged vector.
+    fn add_term(&mut self, unknown: usize, share: f64) {
+        if share.abs() <= NOTHING {
+            return;
+        }
+        match self.shares.binary_search_by_key(&unknown, |&(known, _)| known) {
+            Ok(index) => {
+                let updated = self.shares[index].1 + share;
+                if updated.abs() <= NOTHING {
+                    self.shares.remove(index);
+                } else {
+                    self.shares[index].1 = updated;
+                }
+            }
+            Err(index) => self.shares.insert(index, (unknown, share)),
+        }
+    }
+
     /// Takes `unknown` out, giving back the share it had.
     fn take(&mut self, unknown: usize) -> f64 {
         match self.shares.binary_search_by_key(&unknown, |&(known, _)| known) {
@@ -123,6 +141,8 @@ pub(super) enum Relation {
 pub(super) struct Tableau {
     /// What each unknown is worked out from; `None` for one that counts as zero.
     rows: Vec<Option<Sum>>,
+    /// Which basic row indices mention each non-basic unknown (inverted column index).
+    columns: Vec<Vec<usize>>,
     /// Whether an unknown may be less than zero.
     free: Vec<bool>,
     /// What each strength of wish costs so far, strongest first.
@@ -135,6 +155,7 @@ impl Tableau {
     pub(super) fn new(unknowns: usize, strengths: usize) -> Tableau {
         Tableau {
             rows: vec![None; unknowns],
+            columns: vec![Vec::new(); unknowns],
             free: vec![true; unknowns],
             costs: vec![Sum::default(); strengths],
             steps: 0,
@@ -178,10 +199,10 @@ impl Tableau {
         row.shares.push((over, -1.0));
         row.shares.push((under, 1.0));
         if relation != Relation::AtLeast {
-            self.costs[level].add(&Sum::unknown(over), weight);
+            self.costs[level].add_term(over, weight);
         }
         if relation != Relation::AtMost {
-            self.costs[level].add(&Sum::unknown(under), weight);
+            self.costs[level].add_term(under, weight);
         }
         let unknown = match self.first_free(&row) {
             Some(unknown) => unknown,
@@ -209,8 +230,29 @@ impl Tableau {
     /// A new unknown that may not be less than zero.
     fn helper(&mut self) -> usize {
         self.rows.push(None);
+        self.columns.push(Vec::new());
         self.free.push(false);
         self.rows.len() - 1
+    }
+
+    fn note_row_in_columns(&mut self, row_index: usize) {
+        if let Some(row) = &self.rows[row_index] {
+            for &(column, _) in &row.shares {
+                let list = &mut self.columns[column];
+                if let Err(position) = list.binary_search(&row_index) {
+                    list.insert(position, row_index);
+                }
+            }
+        }
+    }
+
+    fn drop_row_from_columns(&mut self, row_index: usize, row: &Sum) {
+        for &(column, _) in &row.shares {
+            let list = &mut self.columns[column];
+            if let Ok(position) = list.binary_search(&row_index) {
+                list.remove(position);
+            }
+        }
     }
 
     /// `sum` with every unknown that has a row replaced by that row.
@@ -219,7 +261,7 @@ impl Tableau {
         for &(unknown, share) in &sum.shares {
             match &self.rows[unknown] {
                 Some(row) => result.add(row, share),
-                None => result.add(&Sum::unknown(unknown), share),
+                None => result.add_term(unknown, share),
             }
         }
         result
@@ -236,13 +278,21 @@ impl Tableau {
     fn solve_for(&mut self, mut row: Sum, unknown: usize) {
         let share = row.take(unknown);
         let row = row.times(-1.0 / share);
-        for other in self.rows.iter_mut().flatten() {
+        let affected = std::mem::take(&mut self.columns[unknown]);
+        for row_index in affected {
+            let Some(mut other) = self.rows[row_index].take() else {
+                continue;
+            };
+            self.drop_row_from_columns(row_index, &other);
             other.replace(unknown, &row);
+            self.rows[row_index] = Some(other);
+            self.note_row_in_columns(row_index);
         }
         for cost in &mut self.costs {
             cost.replace(unknown, &row);
         }
         self.rows[unknown] = Some(row);
+        self.note_row_in_columns(unknown);
     }
 
     /// Makes "row = 0" hold by bringing down how far it is off, and says whether that worked.
@@ -250,6 +300,7 @@ impl Tableau {
         let row = if row.constant < 0.0 { row.times(-1.0) } else { row };
         let off = self.helper();
         self.rows[off] = Some(row);
+        self.note_row_in_columns(off);
         loop {
             let shortest = self.rows[off].as_ref().and_then(|row| {
                 let down = row.shares.iter().find(|&&(_, share)| share < -NOTHING);
@@ -267,14 +318,21 @@ impl Tableau {
             return false;
         }
         if let Some(row) = self.rows[off].take() {
+            self.drop_row_from_columns(off, &row);
             if let Some(&(unknown, _)) = row.shares.first() {
                 let mut left = row;
                 left.constant = 0.0;
                 self.solve_for(left, unknown);
             }
         }
-        for sum in self.rows.iter_mut().flatten().chain(&mut self.costs) {
-            sum.take(off);
+        let mentioning = std::mem::take(&mut self.columns[off]);
+        for row_index in mentioning {
+            if let Some(other) = &mut self.rows[row_index] {
+                other.take(off);
+            }
+        }
+        for cost in &mut self.costs {
+            cost.take(off);
         }
         true
     }
@@ -297,10 +355,13 @@ impl Tableau {
             return false;
         }
         let mut leaving: Option<(usize, f64)> = None;
-        for (unknown, row) in self.rows.iter().enumerate() {
-            let Some(row) = row else { continue };
+        for &unknown in &self.columns[entering] {
+            if self.free[unknown] {
+                continue;
+            }
+            let Some(row) = &self.rows[unknown] else { continue };
             let share = row.share(entering);
-            if self.free[unknown] || share >= -NOTHING {
+            if share >= -NOTHING {
                 continue;
             }
             let room = -row.constant / share;
@@ -312,8 +373,9 @@ impl Tableau {
         let Some(mut row) = self.rows[leaving].take() else {
             return false;
         };
+        self.drop_row_from_columns(leaving, &row);
         // "leaving = row" is the same as "row - leaving = 0".
-        row.add(&Sum::unknown(leaving), -1.0);
+        row.add_term(leaving, -1.0);
         self.solve_for(row, entering);
         true
     }

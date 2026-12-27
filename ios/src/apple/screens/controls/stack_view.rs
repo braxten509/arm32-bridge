@@ -14,7 +14,7 @@ use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::views::view_state;
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_new};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 
@@ -73,7 +73,7 @@ fn arranged(this: Id) -> Vec<Id> {
 }
 
 fn keep_arranged(this: Id, views: &[Id]) {
-    property_set_object(this, "arranged", collections::array_from(views));
+    property_set_new(this, "arranged", collections::array_from(views));
     relayout(this);
 }
 

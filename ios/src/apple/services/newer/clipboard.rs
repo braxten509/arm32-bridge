@@ -65,7 +65,7 @@ fn list_of(values: &[Id]) -> Id {
 fn set_values(board: Id, kind: &str, values: &[Id]) {
     let items: Vec<Id> = values
         .iter()
-        .map(|value| counted::autorelease(collections::dictionary_from(&[(string::make(kind), *value)])))
+        .map(|value| counted::autorelease(collections::dictionary_from(&[(string::hand_out(kind), *value)])))
         .collect();
     runtime::send(board, "setItems:", &[list_of(&items)]);
 }

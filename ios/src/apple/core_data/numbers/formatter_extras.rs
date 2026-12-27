@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::super::string;
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_held, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_copy, property_set_held};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const DEFAULT_FORMATTER_BEHAVIOR: usize = 1040;
@@ -114,7 +114,7 @@ fn store_copy(this: Id, key: &'static str, value: Id) {
     } else {
         runtime::send(value, "copy", &[])
     };
-    property_set_object(this, key, copied);
+    property_set_copy(this, key, value, copied);
 }
 
 macro_rules! bool_property {
@@ -249,7 +249,7 @@ extern "C" fn get_object_value_range_error(
     }
     if !error_out.is_null() {
         unsafe {
-            *error_out = extras::error("NSCocoaErrorDomain", PARSE_ERROR_CODE, "invalid number format");
+            *error_out = extras::error_autoreleased("NSCocoaErrorDomain", PARSE_ERROR_CODE, "invalid number format");
         }
     }
     false

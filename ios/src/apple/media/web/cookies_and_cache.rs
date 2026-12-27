@@ -18,7 +18,7 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set_new};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// `NSHTTPCookieAcceptPolicyAlways`.
@@ -234,7 +234,7 @@ extern "C" fn cookie_init_properties(this: Id, _: Sel, properties: Id) -> Id {
             runtime::send(
                 copied,
                 "setObject:forKey:",
-                &[extras::date(seconds), string::make("Expires")],
+                &[extras::date(seconds), string::hand_out("Expires")],
             );
         }
     } else if raw_expires == 0 {
@@ -249,11 +249,11 @@ extern "C" fn cookie_init_properties(this: Id, _: Sel, properties: Id) -> Id {
             };
             if let Some(seconds) = parsed {
                 let end = extras::date(extras::now_since_2001() + seconds);
-                runtime::send(copied, "setObject:forKey:", &[end, string::make("Expires")]);
+                runtime::send(copied, "setObject:forKey:", &[end, string::hand_out("Expires")]);
             }
         }
     }
-    property_set_object(this, "properties", copied);
+    property_set_new(this, "properties", copied);
     this
 }
 
@@ -293,7 +293,7 @@ pub(super) extern "C" fn request_headers_for_cookies(_: Class, _: Sel, cookies: 
     if parts.is_empty() {
         collections::dictionary_from(&[])
     } else {
-        collections::dictionary_from(&[(string::make("Cookie"), string::make(&parts.join("; ")))])
+        collections::dictionary_from(&[(string::hand_out("Cookie"), string::hand_out(&parts.join("; ")))])
     }
 }
 

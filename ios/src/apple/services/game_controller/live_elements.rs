@@ -20,7 +20,7 @@ use super::INSTANCE_SIZE;
 use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
 use crate::apple::shared::object::{define_class, methods, register_empty_protocol};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_new, property_set_object};
 use crate::apple_objects::runtime::{self, Id};
 
 pub(super) use access::{update_live_axis, update_live_button, update_live_dpad};
@@ -227,7 +227,7 @@ pub(super) fn make_live_dpad(aliases: Id, localized_name: Id, symbol: Id, analog
     let down = make_button_input(element, aliases, localized_name, symbol, analog, 4);
     let left = make_button_input(element, aliases, localized_name, symbol, analog, 8);
 
-    property_set_object(element, KEY_XY_AXES, xy_axes);
+    property_set_new(element, KEY_XY_AXES, xy_axes);
     property_set_object(element, KEY_X_AXIS, x_axis);
     property_set_object(element, KEY_Y_AXIS, y_axis);
     property_set_object(element, KEY_UP, up);
@@ -292,7 +292,7 @@ pub(super) fn aliases_for(primary: &str, legacy: Id) -> Id {
             }
         }
     }
-    let made: Vec<Id> = names.iter().map(|name| string::make(name)).collect();
+    let made: Vec<Id> = names.iter().map(|name| string::hand_out(name)).collect();
     extras::set_from(&made)
 }
 

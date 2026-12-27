@@ -68,7 +68,7 @@ pub(super) fn bundle_order(bundle: Id, offered: &[String], requested: &str) -> V
 }
 
 pub(super) fn language_objects(names: &[String]) -> Id {
-    collections::array_from(&names.iter().map(|name| string::make(name)).collect::<Vec<_>>())
+    collections::array_from(&names.iter().map(|name| string::hand_out(name)).collect::<Vec<_>>())
 }
 
 /// Lists the localization directories once per bundle or resource directory.

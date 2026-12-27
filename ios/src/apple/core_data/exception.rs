@@ -252,7 +252,7 @@ extern "C" fn exception_call_stack(_this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn exception_copy(this: Id, _: Sel, _zone: usize) -> Id {
-    this
+    crate::apple::shared::counted::retain(this)
 }
 
 /// Throws the exception the same way Objective-C `@throw` does.

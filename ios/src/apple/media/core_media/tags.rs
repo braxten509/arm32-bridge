@@ -51,14 +51,14 @@ impl Tag {
         };
         collections::dictionary_from(&[
             (
-                string::make("category"),
+                string::hand_out("category"),
                 collections::number_int(i64::from(self.category)),
             ),
             (
-                string::make("flags"),
+                string::hand_out("flags"),
                 collections::number_int(i64::from(self.data_type)),
             ),
-            (string::make("value"), value),
+            (string::hand_out("value"), value),
         ])
     }
 

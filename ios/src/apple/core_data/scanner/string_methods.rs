@@ -105,12 +105,12 @@ extern "C" fn components_separated_by_set(this: Id, _: Sel, characters: Id) -> I
     while index < units.len() {
         let (inside, width) = member_at(&separators, &units, index);
         if inside {
-            parts.push(string::make(&String::from_utf16_lossy(&units[start..index])));
+            parts.push(string::hand_out(&String::from_utf16_lossy(&units[start..index])));
             start = index + width;
         }
         index += width;
     }
-    parts.push(string::make(&String::from_utf16_lossy(&units[start..])));
+    parts.push(string::hand_out(&String::from_utf16_lossy(&units[start..])));
     collections::array_from(&parts)
 }
 

@@ -18,7 +18,7 @@ use super::{
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_new, property_set_object};
 use crate::apple_objects::runtime::{Id, Sel};
 
 const KEY_PARAMETER_ID: &str = "chParameterId";
@@ -365,7 +365,7 @@ extern "C" fn parameter_curve_init(this: Id, _: Sel, parameter_id: Id, control_p
     } else {
         collections::array_from(&collections::array_items(control_points))
     };
-    property_set_object(this, KEY_CONTROL_POINTS, points_copy);
+    property_set_new(this, KEY_CONTROL_POINTS, points_copy);
     property_set(this, KEY_RELATIVE_TIME, relative_time.to_bits());
     this
 }
@@ -388,7 +388,7 @@ extern "C" fn event_init_continuous(
     } else {
         collections::array_from(&collections::array_items(parameters))
     };
-    property_set_object(this, KEY_EVENT_PARAMETERS, list);
+    property_set_new(this, KEY_EVENT_PARAMETERS, list);
     property_set(this, KEY_RELATIVE_TIME, relative_time.to_bits());
     property_set(this, KEY_DURATION, duration.max(0.0).to_bits());
     this

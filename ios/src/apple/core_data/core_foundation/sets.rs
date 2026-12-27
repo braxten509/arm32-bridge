@@ -16,7 +16,7 @@ use std::sync::{Mutex, OnceLock};
 use super::callbacks::{is_standard_six_callbacks, SixFieldCallBacks};
 use super::places::{Found, Places};
 use crate::apple::core_data::collections;
-use crate::apple::shared::{object, type_ids};
+use crate::apple::shared::{counted, object, type_ids};
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
 
@@ -103,8 +103,11 @@ fn create_set(values: &[usize], callbacks: *const SixFieldCallBacks, mutable: bo
         } else {
             runtime::class_named("NSSet")
         };
+        // The caller's own set, as a `Create` call gives.
         let array = collections::array_from(values);
-        return runtime::send(class, "setWithArray:", &[array]);
+        let set = runtime::send(runtime::send(class, "alloc", &[]), "initWithArray:", &[array]);
+        counted::release(array);
+        return set;
     }
     let table = if callbacks.is_null() {
         empty_six()
@@ -184,7 +187,7 @@ extern "C" fn cf_set_create_copy(_allocator: usize, set: Id) -> Id {
 
 extern "C" fn cf_set_create_mutable_copy(_allocator: usize, _capacity: isize, set: Id) -> Id {
     if set == 0 {
-        return runtime::send(runtime::class_named("NSMutableSet"), "set", &[]);
+        return runtime::send(runtime::class_named("NSMutableSet"), "new", &[]);
     }
     let custom = custom_sets()
         .lock()

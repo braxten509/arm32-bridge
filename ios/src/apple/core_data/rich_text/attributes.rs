@@ -209,7 +209,7 @@ fn measures(paragraph: &Paragraph) -> [(&'static str, f64); 11] {
 }
 
 /// What attributes look like; text without a font is written in the usual one.
-pub(in crate::apple::core_data) fn look_of(pairs: &Pairs) -> Look {
+pub(in crate::apple::core_data) fn look_of(pairs: &[(String, Id)]) -> Look {
     let find = |key: &str| pairs.iter().find(|(name, _)| name == key).map(|&(_, value)| value);
     let color = |key: &str| -> Option<Color> { find(key).and_then(rgba_if_color) };
     let whole = |key: &str| find(key).map(collections::number_as_i64);

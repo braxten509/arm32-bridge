@@ -149,6 +149,7 @@ pub fn define(_: &mut Registry) -> Class {
             ("accessInstanceVariablesDirectly", class_answer_yes as usize),
         ],
     );
+    super::sweeper::sweep_releasing_class(object_class, |_| {});
     object_class
 }
 

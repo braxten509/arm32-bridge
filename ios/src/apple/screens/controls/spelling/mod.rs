@@ -195,9 +195,22 @@ fn words_of(units: &[u16]) -> Vec<std::ops::Range<usize>> {
     words
 }
 
-/// Whether a word is one to check at all: not a number, nor part of a name with digits.
+/// Whether a word is one to check at all: not a number, not all-capitals (acronyms), nor digits.
 fn is_checked(word: &str) -> bool {
-    !word.chars().any(char::is_numeric)
+    if word.chars().any(char::is_numeric) {
+        return false;
+    }
+    let mut letters = 0usize;
+    let mut all_upper = true;
+    for character in word.chars() {
+        if character.is_alphabetic() {
+            letters += 1;
+            if character.is_lowercase() {
+                all_upper = false;
+            }
+        }
+    }
+    !(letters >= 2 && all_upper)
 }
 
 // ----- Checking -----

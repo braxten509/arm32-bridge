@@ -435,7 +435,7 @@ extern "C" fn atlas_texture_names(this: Id, _selector: Sel) -> Id {
         .map(|atlas| atlas.names.clone())
         .unwrap_or_default();
     names.sort();
-    let strings: Vec<Id> = names.iter().map(|name| string::make(name)).collect();
+    let strings: Vec<Id> = names.iter().map(|name| string::hand_out(name)).collect();
     collections::array_from(&strings)
 }
 

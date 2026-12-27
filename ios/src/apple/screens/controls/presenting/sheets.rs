@@ -22,7 +22,7 @@ use crate::apple::shared::asking::ask;
 use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong};
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_new};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach;
 
@@ -281,14 +281,14 @@ extern "C" fn selected(this: Id, _: Sel) -> Id {
 
 extern "C" fn set_selected(this: Id, _: Sel, name: Id) {
     let copy = if name == 0 { 0 } else { string::make(&string::get(name)) };
-    property_set_object(this, "selectedDetentIdentifier", copy);
+    property_set_new(this, "selectedDetentIdentifier", copy);
     settle(this, false);
 }
 
 /// Chooses a detent because the user pulled the sheet there, and tells.
 pub(super) fn choose(this: Id, name: &str) {
     let before = resting(this).0;
-    property_set_object(this, "selectedDetentIdentifier", string::make(name));
+    property_set_new(this, "selectedDetentIdentifier", string::make(name));
     if before != name {
         let message = "sheetPresentationControllerDidChangeSelectedDetentIdentifier:";
         tell(get_id(this, "delegate"), message, &[this]);

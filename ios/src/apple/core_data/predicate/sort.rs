@@ -171,15 +171,15 @@ extern "C" fn sort_init_comparator(this: Id, _selector: Sel, key: Id, ascending:
 }
 
 extern "C" fn sort_with(class: Class, _selector: Sel, key: Id, ascending: u8) -> Id {
-    set_sort(runtime::alloc_instance(class), key, ascending, 0, 0)
+    counted::autorelease(set_sort(runtime::alloc_instance(class), key, ascending, 0, 0))
 }
 
 extern "C" fn sort_with_selector(class: Class, _selector: Sel, key: Id, ascending: u8, selector: Sel) -> Id {
-    set_sort(runtime::alloc_instance(class), key, ascending, selector, 0)
+    counted::autorelease(set_sort(runtime::alloc_instance(class), key, ascending, selector, 0))
 }
 
 extern "C" fn sort_with_comparator(class: Class, _selector: Sel, key: Id, ascending: u8, comparator: usize) -> Id {
-    set_sort(runtime::alloc_instance(class), key, ascending, 0, comparator)
+    counted::autorelease(set_sort(runtime::alloc_instance(class), key, ascending, 0, comparator))
 }
 
 extern "C" fn sort_key(this: Id, _selector: Sel) -> Id {
@@ -197,7 +197,7 @@ extern "C" fn sort_selector(this: Id, _selector: Sel) -> Sel {
 /// `(key, ascending, YES, compare:)`; a block prints as its address.
 extern "C" fn sort_description(this: Id, _selector: Sel) -> Id {
     let Some(state) = sort_of(this) else {
-        return string::make("(null)");
+        return string::hand_out("(null)");
     };
     let direction = if state.ascending {
         "ascending, YES"
@@ -209,18 +209,18 @@ extern "C" fn sort_description(this: Id, _selector: Sel) -> Id {
         (0, selector) => lock().sel_name(selector),
         (block, _) => format!("<block: {block:#x}>"),
     };
-    string::make(&format!("({}, {direction}, {order})", string::describe(state.key)))
+    string::hand_out(&format!("({}, {direction}, {order})", string::describe(state.key)))
 }
 
 extern "C" fn sort_reversed(this: Id, _selector: Sel) -> Id {
     match sort_of(this) {
-        Some(state) => set_sort(
+        Some(state) => counted::autorelease(set_sort(
             runtime::alloc_instance(classes().sort),
             state.key,
             (!state.ascending) as u8,
             state.selector,
             state.comparator,
-        ),
+        )),
         None => this,
     }
 }
@@ -237,7 +237,7 @@ extern "C" fn sort_compare(this: Id, _selector: Sel, left: Id, right: Id) -> isi
 }
 
 extern "C" fn array_sorted_descriptors(this: Id, _selector: Sel, descriptors: Id) -> Id {
-    collections::array_from(&sorted_by(collections::array_items(this), descriptors))
+    collections::array_autoreleased(&sorted_by(collections::array_items(this), descriptors))
 }
 
 extern "C" fn array_sort_descriptors(this: Id, _selector: Sel, descriptors: Id) {
@@ -246,7 +246,7 @@ extern "C" fn array_sort_descriptors(this: Id, _selector: Sel, descriptors: Id) 
 }
 
 extern "C" fn set_sorted_descriptors(this: Id, _selector: Sel, descriptors: Id) -> Id {
-    collections::array_from(&sorted_by(
+    collections::array_autoreleased(&sorted_by(
         collections::array_items(runtime::send(this, "allObjects", &[])),
         descriptors,
     ))

@@ -372,9 +372,7 @@ extern "C" fn next_weekend(
     }
     let day = split_wall(wall_in(this, date)).0;
     let ahead = if options & SEARCH_BACKWARDS != 0 {
-        // From within a weekend, the one a week before.
-        let past = weekend_day(this, day).map_or(0, |into| into + 1);
-        (past..past + DAYS_PER_WEEK)
+        (1..=DAYS_PER_WEEK)
             .map(|back| -back)
             .find(|&back| weekend_day(this, day + back) == Some(0))
     } else {

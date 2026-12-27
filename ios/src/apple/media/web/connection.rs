@@ -2,7 +2,7 @@
 //!
 //! Used by `super::register` and tested by `super::web_tests`. Uses `super::request::request_url`,
 //! `super::transport`, `super::super::media::make_callback`, `crate::apple::core_data`,
-//! `crate::apple::shared::{object, properties, stubs}`, `crate::apple_objects::runtime`, and
+//! `crate::apple::shared::{counted, object, properties, stubs}`, `crate::apple_objects::runtime`, and
 //! `crate::apple_system::mach`.
 //!
 //! In `OfflineMode::Off`, every request fails with `NSURLErrorNotConnectedToInternet` (`-1009`)
@@ -23,6 +23,7 @@ use super::transport::{
     offline_error,
 };
 use crate::apple::core_data::{data, string};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple::shared::stubs::ignore_object;
@@ -134,6 +135,7 @@ fn deliver_delegate_outcome(outcome: DelegateOutcome) {
     }
     if let Some(response) = outcome.response {
         let (ns_response, body) = build_ns_http_response(outcome.url_object, &response);
+        let ns_response = counted::autorelease(ns_response);
         if runtime::responds(delegate, "connection:didReceiveResponse:") {
             runtime::send(delegate, "connection:didReceiveResponse:", &[connection, ns_response]);
         }
@@ -141,7 +143,7 @@ fn deliver_delegate_outcome(outcome: DelegateOutcome) {
             return;
         }
         if !body.is_empty() && runtime::responds(delegate, "connection:didReceiveData:") {
-            let chunk = data::make(&body);
+            let chunk = counted::autorelease(data::make(&body));
             runtime::send(delegate, "connection:didReceiveData:", &[connection, chunk]);
         }
         if is_cancelled(connection) {
@@ -151,7 +153,11 @@ fn deliver_delegate_outcome(outcome: DelegateOutcome) {
             runtime::send(delegate, "connectionDidFinishLoading:", &[connection]);
         }
     } else if runtime::responds(delegate, "connection:didFailWithError:") {
-        runtime::send(delegate, "connection:didFailWithError:", &[connection, offline_error()]);
+        runtime::send(
+            delegate,
+            "connection:didFailWithError:",
+            &[connection, counted::autorelease(offline_error())],
+        );
     }
     disconnect(connection);
 }
@@ -209,10 +215,10 @@ fn deliver_async_handler(outcome: AsyncHandlerOutcome) {
     let invoke: extern "C" fn(usize, Id, Id, Id) = unsafe { std::mem::transmute((*header).invoke) };
     if let Some(response) = outcome.response {
         let (ns_response, body) = build_ns_http_response(outcome.url_object, &response);
-        let ns_data = data::make(&body);
-        invoke(outcome.handler, ns_response, ns_data, 0);
+        let ns_data = counted::autorelease(data::make(&body));
+        invoke(outcome.handler, counted::autorelease(ns_response), ns_data, 0);
     } else {
-        invoke(outcome.handler, 0, 0, offline_error());
+        invoke(outcome.handler, 0, 0, counted::autorelease(offline_error()));
     }
     // NSURLConnection lets go of its copy once the handler has run.
     block_release(outcome.handler as *mut BlockHeader);
@@ -313,19 +319,23 @@ extern "C" fn connection_send_sync(
                 *error_out = error;
             }
         }
-        return if error == 0 { data::make(&body) } else { 0 };
+        return if error == 0 {
+            counted::autorelease(data::make(&body))
+        } else {
+            0
+        };
     }
     if let Some((url_object, response)) = fetch_request_object(request) {
         let (ns_response, body) = build_ns_http_response(url_object, &response);
         unsafe {
             if !response_out.is_null() {
-                *response_out = ns_response;
+                *response_out = counted::autorelease(ns_response);
             }
             if !error_out.is_null() {
                 *error_out = 0;
             }
         }
-        return data::make(&body);
+        return counted::autorelease(data::make(&body));
     }
     let url = request_url(request, 0);
     crate::log!("web request {} refused: offline", string::describe(url));
@@ -334,7 +344,7 @@ extern "C" fn connection_send_sync(
             *response_out = 0;
         }
         if !error_out.is_null() {
-            *error_out = offline_error();
+            *error_out = counted::autorelease(offline_error());
         }
     }
     0

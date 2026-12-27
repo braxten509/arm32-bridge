@@ -126,7 +126,7 @@ fn dict_to_map(dictionary: Id) -> HashMap<String, Id> {
 }
 
 fn map_to_dict(map: &HashMap<String, Id>) -> Id {
-    let pairs: Vec<(Id, Id)> = map.iter().map(|(key, &value)| (string::make(key), value)).collect();
+    let pairs: Vec<(Id, Id)> = map.iter().map(|(key, &value)| (string::hand_out(key), value)).collect();
     collections::dictionary_from(&pairs)
 }
 

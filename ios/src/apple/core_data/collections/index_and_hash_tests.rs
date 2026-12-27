@@ -168,10 +168,11 @@ fn string_hashes_are_apples_cfstring_hashes() {
 fn number_hashes_are_apples_cfnumber_hashes() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
-    let hash = |number: Id| runtime::send(number, "hash", &[]) as u32;
-    assert_eq!(hash(number_int(1)), 2654435761);
-    assert_eq!(hash(number_int(-1)), 2654435761);
-    assert_eq!(hash(number_float(1.5)), 3161387875);
+    let hash = |number: Id| runtime::send(number, "hash", &[]) as u64;
+    assert_eq!(hash(number_int(1)), 2_654_435_761);
+    assert_eq!(hash(number_int(-1)), 2_654_435_761);
+    // Apple's simulator tells this as -9223372031545904286.
+    assert_eq!(hash(number_float(1.5)), 9_223_372_042_163_647_330);
 }
 
 /// Checks that dictionaries and sets enumerate in Apple `CFBasicHash` bucket order across resizes.

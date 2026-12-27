@@ -67,7 +67,7 @@ pub(super) fn register() {
 }
 
 extern "C" fn modes(_: Id, _: Sel) -> Id {
-    let names: Vec<Id> = MODES.iter().map(|name| string::make(name)).collect();
+    let names: Vec<Id> = MODES.iter().map(|name| string::hand_out(name)).collect();
     counted::autorelease(collections::array_from(&names))
 }
 

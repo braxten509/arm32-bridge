@@ -20,7 +20,9 @@ use crate::apple::graphics::layers;
 use crate::apple::media::core_video::CmTime;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{
+    define_property, property_get, property_set, property_set_copy, property_set_new, property_set_object,
+};
 use crate::apple::shared::stubs::{return_false, return_nil};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -190,7 +192,7 @@ fn initialize_preview_layer(this: Id, session: Id) -> Id {
     layers::created(this);
     property_set_object(this, "session", session);
     if property_get(this, "videoGravity").unwrap_or(0) == 0 {
-        property_set_object(this, "videoGravity", string::make(DEFAULT_VIDEO_GRAVITY));
+        property_set_new(this, "videoGravity", string::make(DEFAULT_VIDEO_GRAVITY));
     }
     this
 }
@@ -229,7 +231,7 @@ extern "C" fn preview_set_video_gravity(this: Id, _selector: Sel, gravity: Id) {
     } else {
         runtime::send(gravity, "copy", &[])
     };
-    property_set_object(this, "videoGravity", copied);
+    property_set_copy(this, "videoGravity", gravity, copied);
 }
 
 extern "C" fn preview_device_point_for_point(this: Id, _selector: Sel, point: Point) -> Point {

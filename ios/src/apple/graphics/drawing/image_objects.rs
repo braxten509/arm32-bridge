@@ -20,7 +20,7 @@ use super::shapes;
 use crate::apple::graphics::image_files;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::Registry;
 
 static CLASSES: OnceLock<Classes> = OnceLock::new();
@@ -398,7 +398,7 @@ pub(super) extern "C" fn cf_style_release(object: Id) {
 pub(super) extern "C" fn nothing(_object: Id) {}
 
 fn has_class(object: Id, class: Class) -> bool {
-    object != 0 && lock().class_of(object) == class
+    object != 0 && unsafe { *(object as *const Class) } == class
 }
 
 fn make_picture(picture: ImageState) -> Id {

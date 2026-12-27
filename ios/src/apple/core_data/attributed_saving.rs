@@ -10,7 +10,7 @@ use super::attributed_documents::{
     option, DOCUMENT_TYPE_KEY, ENCODING_KEY, HTML_TYPE, PACKAGE_TEXT, PLAIN_TYPE, RICH_TEXT_TYPE,
     RICH_TEXT_WITH_FILES_TYPE,
 };
-use super::attributed_runs::{lookup_attribute, slice_runs};
+use super::attributed_runs::slice_stored_runs;
 use super::rich_text::{attributes, facts, web_writer, writer, Document, Piece};
 use crate::apple::core_data::files::give;
 use crate::apple::core_data::{attributed, collections, data, file_wrapper, string};
@@ -142,22 +142,22 @@ fn document(this: Id, range: string::Range, about: Id, folder: Id) -> Document {
     let end = range.location + range.length;
     let mut place = range.location;
     let mut pieces = Vec::new();
-    for run in slice_runs(&attributed::runs_of(this), range.location, end) {
-        let mut look = attributes::look_of(&run.attributes);
-        let attachment = lookup_attribute(&run.attributes, "NSAttachment").filter(|_| folder != 0);
+    for (run_length, attributes) in slice_stored_runs(this, range.location, end) {
+        let mut look = attributes::look_of(attributes.pairs());
+        let attachment = attributes.lookup("NSAttachment").filter(|_| folder != 0);
         if let Some(attachment) = attachment {
             let file = runtime::send(attachment, "fileWrapper", &[]);
             if file != 0 {
                 look.attachment = Some(string::get(file_wrapper::add_wrapper(folder, 0, file)));
             }
         }
-        let style = lookup_attribute(&run.attributes, "NSParagraphStyle");
+        let style = attributes.lookup("NSParagraphStyle");
         pieces.push(Piece {
-            text: String::from_utf16_lossy(&units[place..place + run.length]),
+            text: String::from_utf16_lossy(&units[place..place + run_length]),
             look,
             paragraph: style.map(attributes::paragraph_of),
         });
-        place += run.length;
+        place += run_length;
     }
     Document {
         pieces,

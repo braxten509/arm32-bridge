@@ -16,7 +16,7 @@ use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{invert, Rect};
 use crate::apple::screens::{touch, typing, views};
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_new, property_set_object};
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -324,7 +324,7 @@ extern "C" fn guides(this: Id, _: Sel) -> Id {
 fn change_guides(view: Id, change: impl FnOnce(&mut Vec<Id>)) {
     let mut list = collections::array_items(guides(view, 0));
     change(&mut list);
-    property_set_object(view, "layoutGuides", collections::array_from(&list));
+    property_set_new(view, "layoutGuides", collections::array_from(&list));
 }
 
 /// Adds a guide. One out of a screen file that stands for the safe area becomes the view's own.

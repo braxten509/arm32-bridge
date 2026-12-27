@@ -36,10 +36,10 @@ impl Key {
             .entries
             .iter()
             .filter(|(name, _)| name != "MetadataKeyLocalID")
-            .map(|(name, value)| (string::make(name), *value))
+            .map(|(name, value)| (string::hand_out(name), *value))
             .collect();
         pairs.push((
-            string::make("MetadataKeyLocalID"),
+            string::hand_out("MetadataKeyLocalID"),
             collections::number_int(i64::from(local_id)),
         ));
         collections::dictionary_from(&pairs)
@@ -156,7 +156,7 @@ unsafe fn describe(metadata_type: u32, keys: Option<Vec<Key>>, out: *mut Id) -> 
         .map(|(number, key)| (collections::number_int(i64::from(number)), key.dictionary(number)))
         .collect();
     let table = collections::dictionary_from(&table);
-    let extensions = collections::dictionary_from(&[(string::make(KEY_TABLE), table)]);
+    let extensions = collections::dictionary_from(&[(string::hand_out(KEY_TABLE), table)]);
     *out = make_description_part(METADATA, metadata_type, extensions);
     crate::apple::shared::counted::release(table);
     crate::apple::shared::counted::release(extensions);
@@ -247,7 +247,7 @@ extern "C" fn identifiers(description: Id) -> Id {
     }
     let names: Vec<Id> = keys_in(description)
         .iter()
-        .map(|key| string::make(&key.identifier()))
+        .map(|key| string::hand_out(&key.identifier()))
         .collect();
     crate::apple::shared::counted::autorelease(collections::array_from(&names))
 }

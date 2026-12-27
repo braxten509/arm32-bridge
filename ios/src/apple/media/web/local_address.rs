@@ -9,6 +9,7 @@ use super::escape::plain_bytes;
 use super::transport::extract_url_string;
 use crate::apple::core_data::{plist, string};
 use crate::apple::services::{extras, file_kinds};
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 use std::path::Path;
 
@@ -94,18 +95,19 @@ pub(super) fn answer(request: Id) -> Option<(Id, Vec<u8>, Id)> {
         read_file(&string::get(runtime::send(url, "path", &[])))
     };
     Some(match content {
-        Ok(content) => (response(url, &content), content.bytes, 0),
-        Err(code) => (0, Vec::new(), failure(code)),
+        // Both go straight to whoever asked, who holds them if it delivers them later.
+        Ok(content) => (counted::autorelease(response(url, &content)), content.bytes, 0),
+        Err(code) => (0, Vec::new(), counted::autorelease(failure(code))),
     })
 }
 
 fn response(url: Id, content: &Content) -> Id {
-    let encoding = content.text_encoding.as_deref().map_or(0, string::make);
+    let encoding = content.text_encoding.as_deref().map_or(0, string::hand_out);
     let object = runtime::alloc_instance(runtime::class_named("NSURLResponse"));
     runtime::send(
         object,
         "initWithURL:MIMEType:expectedContentLength:textEncodingName:",
-        &[url, string::make(&content.kind), content.bytes.len(), encoding],
+        &[url, string::hand_out(&content.kind), content.bytes.len(), encoding],
     )
 }
 

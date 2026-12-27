@@ -310,7 +310,7 @@ fn keyboard_info(begin: Rect, end: Rect) -> Id {
     let pairs: Vec<(Id, Id)> = entries
         .iter()
         .filter(|(_, value)| *value != 0)
-        .map(|&(key, value)| (string::make(key), value))
+        .map(|&(key, value)| (string::hand_out(key), value))
         .collect();
     collections::dictionary_from(&pairs)
 }

@@ -322,7 +322,7 @@ extern "C" fn sequence_get_info_dictionary(handle: usize) -> Id {
     let pairs: Vec<(Id, Id)> = state
         .info
         .iter()
-        .map(|(key, value)| (string::make(key), string::make(value)))
+        .map(|(key, value)| (string::hand_out(key), string::hand_out(value)))
         .collect();
     collections::dictionary_from(&pairs)
 }

@@ -18,7 +18,7 @@ use super::url_text::cleaned;
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set_new, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::Registry;
 
@@ -138,7 +138,7 @@ fn stored(this: Id, key: &'static str) -> Option<String> {
 }
 
 fn keep(this: Id, key: &'static str, value: Option<&str>) {
-    property_set_object(this, key, value.map_or(0, string::make));
+    property_set_new(this, key, value.map_or(0, string::make));
 }
 
 fn fill(this: Id, link: &Link) {
@@ -521,8 +521,8 @@ extern "C" fn item_init(this: Id, _: Sel, name: Id, value: Id) -> Id {
         0 => string::make(""),
         name => copied(name),
     };
-    property_set_object(this, NAME, name);
-    property_set_object(this, VALUE, copied(value));
+    property_set_new(this, NAME, name);
+    property_set_new(this, VALUE, copied(value));
     this
 }
 

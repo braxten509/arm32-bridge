@@ -120,6 +120,11 @@ fn unmark(pointer: *mut libc::c_void) -> bool {
     was_marked
 }
 
+/// Reports whether `address` points to the start of a live block allocated on the game heap.
+pub fn is_allocated_block(address: usize) -> bool {
+    is_block(address as *const libc::c_void)
+}
+
 fn is_block(pointer: *const libc::c_void) -> bool {
     if pointer.is_null() || pointer as usize & ((1 << QUANTUM_BITS) - 1) != 0 {
         return false;

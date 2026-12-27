@@ -17,6 +17,7 @@ use super::pointer_entries::{Entry, OPTION_STRONG_MEMORY, OPTION_WEAK_MEMORY};
 use super::{array_from, array_items, raise_named};
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::sweeper;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const INSTANCE_SIZE: usize = 8;
@@ -34,6 +35,7 @@ static ARRAYS: Mutex<Option<HashMap<Id, State>>> = Mutex::new(None);
 /// Registers `NSPointerArray`.
 pub(super) fn register() {
     let class = define_class("NSPointerArray", "NSObject", INSTANCE_SIZE);
+    sweeper::sweep_releasing_class(class, clean_up_pointer_array);
     class_methods(
         class,
         &[
@@ -62,6 +64,11 @@ pub(super) fn register() {
             ("initWithCoder:", decode as usize),
         ],
     );
+}
+
+fn clean_up_pointer_array(this: Id) {
+    let removed = table().as_mut().and_then(|map| map.remove(&this));
+    drop(removed);
 }
 
 fn table() -> MutexGuard<'static, Option<HashMap<Id, State>>> {

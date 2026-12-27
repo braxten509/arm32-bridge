@@ -111,7 +111,7 @@ fn algorithm_from_block_magic(magic: &[u8]) -> Option<u32> {
 
 /// Packs one block; unlike `packing`, blocks of the zlib kind have zlib's header and checksum around them.
 fn compress_block(algorithm: u32, bytes: &[u8]) -> Option<Vec<u8>> {
-    if algorithm == COMPRESSION_ZLIB {
+    if matches!(algorithm, COMPRESSION_ZLIB) {
         return Some(miniz_oxide::deflate::compress_to_vec_zlib(bytes, ZLIB_LEVEL));
     }
     compress_payload(algorithm, bytes)
@@ -126,7 +126,7 @@ fn decompress_block(algorithm: u32, packed: &[u8], expected_plain_size: usize) -
         return None;
     }
     let room = expected_plain_size.saturating_add(1);
-    if algorithm == COMPRESSION_ZLIB {
+    if matches!(algorithm, COMPRESSION_ZLIB) {
         if let Ok(unpacked) = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(packed, room) {
             return (unpacked.len() == expected_plain_size).then_some(unpacked);
         }

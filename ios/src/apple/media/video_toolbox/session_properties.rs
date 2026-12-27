@@ -213,8 +213,12 @@ unsafe extern "C" fn copy_supported(session_id: Id, out: *mut Id) -> i32 {
         return VT_INVALID_SESSION;
     }
     let facts = |name: &str| {
-        let status = collections::dictionary_from(&[(string::make("ReadWriteStatus"), string::make("ReadWrite"))]);
-        (string::make(name), status)
+        let status =
+            collections::dictionary_from(&[(string::hand_out("ReadWriteStatus"), string::hand_out("ReadWrite"))]);
+        (
+            string::hand_out(name),
+            crate::apple::shared::counted::autorelease(status),
+        )
     };
     *out = collections::dictionary_from(&[facts("RealTime"), facts("ThreadCount"), facts("PixelBufferPool")]);
     0
@@ -236,7 +240,7 @@ unsafe extern "C" fn copy_serializable(session_id: Id, _allocator: usize, out: *
     let pairs: Vec<(Id, Id)> = guard
         .properties
         .iter()
-        .map(|(name, &value)| (string::make(name), value))
+        .map(|(name, &value)| (string::hand_out(name), value))
         .collect();
     *out = collections::dictionary_from(&pairs);
     0

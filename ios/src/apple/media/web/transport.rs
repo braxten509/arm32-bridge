@@ -148,10 +148,13 @@ pub(super) fn response_object(url_object: Id, response: &Response, length: Optio
     }
     let mut pairs: Vec<(Id, Id)> = fields
         .iter()
-        .map(|(name, value)| (string::make(name), string::make(value)))
+        .map(|(name, value)| (string::hand_out(name), string::hand_out(value)))
         .collect();
     if let Some(length) = length {
-        pairs.push((string::make("Content-Length"), string::make(&length.to_string())));
+        pairs.push((
+            string::hand_out("Content-Length"),
+            string::hand_out(&length.to_string()),
+        ));
     }
     let header_dict = collections::dictionary_from(&pairs);
     let response_object = runtime::alloc_instance(runtime::class_named("NSHTTPURLResponse"));
@@ -161,7 +164,7 @@ pub(super) fn response_object(url_object: Id, response: &Response, length: Optio
         &[
             url_object,
             response.status as usize,
-            string::make("HTTP/1.1"),
+            string::hand_out("HTTP/1.1"),
             header_dict,
         ],
     )

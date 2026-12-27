@@ -113,6 +113,14 @@ pub(super) fn register(registry: &mut Registry) {
         is_accessibility_category as usize,
     );
     registry.function("UIContentSizeCategoryCompareToCategory", compare_categories as usize);
+    registry.function(
+        "UIFontWeightForImageSymbolWeight",
+        font_weight_for_symbol_weight as usize,
+    );
+    registry.function(
+        "UIImageSymbolWeightForFontWeight",
+        symbol_weight_for_font_weight as usize,
+    );
     class_methods(
         runtime::class_named("UIFont"),
         &[
@@ -138,6 +146,25 @@ extern "C" fn is_accessibility_category(category: Id) -> bool {
 /// `UIContentSizeCategoryCompareToCategory(left, right)`: an `NSComparisonResult`.
 extern "C" fn compare_categories(left: Id, right: Id) -> isize {
     category_rank(left).cmp(&category_rank(right)) as isize
+}
+
+/// `UIFontWeightForImageSymbolWeight(symbolWeight)`: maps 1..=9 to `UIFontWeight` values.
+extern "C" fn font_weight_for_symbol_weight(symbol_weight: isize) -> f64 {
+    match usize::try_from(symbol_weight) {
+        Ok(index) if (1..=FONT_WEIGHTS.len()).contains(&index) => f64::from(FONT_WEIGHTS[index - 1].1),
+        _ => 0.0,
+    }
+}
+
+/// `UIImageSymbolWeightForFontWeight(fontWeight)`: maps `UIFontWeight` thresholds to 0..=9.
+extern "C" fn symbol_weight_for_font_weight(font_weight: f64) -> isize {
+    let mut matched = 0isize;
+    for (index, (_, threshold, _)) in FONT_WEIGHTS.iter().enumerate() {
+        if font_weight >= f64::from(*threshold) {
+            matched = (index + 1) as isize;
+        }
+    }
+    matched
 }
 
 /// The category's place in Apple's order; nil and unknown strings count as unspecified.

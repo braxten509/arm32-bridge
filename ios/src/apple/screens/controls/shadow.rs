@@ -110,7 +110,7 @@ extern "C" fn init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
     set_float(this, KEY_OFFSET_HEIGHT, offset.height);
     set_float(this, KEY_BLUR_RADIUS, decode_double(coder, CODER_KEY_BLUR_RADIUS));
     if runtime::responds(coder, "decodeObjectForKey:") {
-        let color = runtime::send(coder, "decodeObjectForKey:", &[string::make(CODER_KEY_COLOR)]);
+        let color = runtime::send(coder, "decodeObjectForKey:", &[string::hand_out(CODER_KEY_COLOR)]);
         property_set_object(this, KEY_COLOR, color);
     }
     this
@@ -181,7 +181,7 @@ extern "C" fn description(this: Id, _: Sel) -> Id {
     }
     let usual = default_color();
     if color != 0 && runtime::send(color, "isEqual:", &[usual]) & 0xFF == 0 {
-        text.push_str(&format!(" color = {}", string::describe(color)));
+        text.push_str(&format!(" color = {{{}}}", string::describe(color)));
     }
     string::hand_out(&text)
 }

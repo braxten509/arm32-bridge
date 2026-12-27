@@ -10,7 +10,7 @@
 //! The settings are kept and read back; with no web engine behind them they change nothing. A
 //! snapshot shows what the web view draws here.
 
-use super::helpers::{call_block_later, copied, get_id, view_class, OBJECT_INSTANCE_SIZE};
+use super::helpers::{call_block_later_releasing, copied, get_id, view_class, OBJECT_INSTANCE_SIZE};
 use super::{web_kit_scripts, web_kit_store};
 use crate::apple::core_data::string;
 use crate::apple::graphics::drawing::layer_picture;
@@ -333,7 +333,7 @@ extern "C" fn take_snapshot(this: Id, _: Sel, configuration: Id, handler: usize)
     }
     if picture == 0 {
         let error = extras::error("WKErrorDomain", UNKNOWN_ERROR, "The snapshot has no size");
-        call_block_later(handler, [0, error, 0]);
+        call_block_later_releasing(handler, [0, error, 0], vec![error]);
     } else {
         // Kept until the handler has had it.
         runtime::send(picture, "retain", &[]);

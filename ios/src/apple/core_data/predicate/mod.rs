@@ -17,6 +17,7 @@ mod calls;
 mod evaluate;
 mod expression_formats;
 mod format;
+mod format_factory;
 mod functions;
 mod lookups;
 mod sort;
@@ -49,6 +50,8 @@ pub(super) const ENDS_WITH: usize = 9;
 pub(super) const IN: usize = 10;
 pub(super) const CONTAINS: usize = 99;
 pub(super) const BETWEEN: usize = 100;
+pub(super) const TOKEN_MATCHES: usize = 1000;
+pub(super) const UTI_CONFORMS_TO: usize = 2000;
 
 // `NSComparisonPredicateModifier` values.
 pub(super) const DIRECT: usize = 0;
@@ -336,5 +339,5 @@ pub(super) fn make_expression(value: Expression) -> Id {
 }
 
 pub(super) extern "C" fn return_self(this: Id, _selector: Sel, _zone: usize) -> Id {
-    this
+    counted::retain(this)
 }

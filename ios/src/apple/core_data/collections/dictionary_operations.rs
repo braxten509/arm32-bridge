@@ -280,7 +280,7 @@ extern "C" fn dictionary_enumerate_block_options(this: Id, selector: Sel, _optio
 
 extern "C" fn dictionary_keys_passing(this: Id, _: Sel, block: usize) -> Id {
     if block == 0 {
-        return extras::set_from(&[]);
+        return extras::set_autoreleased(&[]);
     }
     let header = block as *const BlockHeader;
     let invoke: extern "C" fn(usize, Id, Id, *mut u8) -> u8 = unsafe { std::mem::transmute((*header).invoke) };
@@ -294,7 +294,7 @@ extern "C" fn dictionary_keys_passing(this: Id, _: Sel, block: usize) -> Id {
             break;
         }
     }
-    extras::set_from(&matched)
+    extras::set_autoreleased(&matched)
 }
 
 extern "C" fn dictionary_keys_passing_options(this: Id, selector: Sel, _options: usize, block: usize) -> Id {

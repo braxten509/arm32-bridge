@@ -6,7 +6,7 @@
 //! Uses `super::error_texts`, `crate::apple::shared::{object, self_counted}`, `crate::apple_objects::runtime`, and
 //! `crate::fw::{collections, string}`.
 //!
-//! Main parts, in order: instance field offsets, public `error` and `error_in` constructors,
+//! Main parts, in order: instance field offsets, public `error`, `error_autoreleased` and `error_in` constructors,
 //! `register`, and Objective-C `NSError` methods.
 
 use std::sync::OnceLock;
@@ -16,7 +16,7 @@ use super::error_texts::{words_for, words_for_file, words_for_value, FileDetails
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::self_counted;
+use crate::apple::shared::{counted, self_counted, sweeper};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const DOMAIN_OFFSET: usize = 8;
@@ -26,7 +26,12 @@ const UNDERLYING_ERROR: &str = "NSUnderlyingError";
 
 /// Creates an `NSError` with a freshly created domain string, code, and localized description.
 pub fn error(domain: &str, code: isize, description: &str) -> Id {
-    error_in(string::make(domain), code, description)
+    error_in(string::hand_out(domain), code, description)
+}
+
+/// As `error`, for one handed straight out: whoever gets it holds it only if they keep it.
+pub fn error_autoreleased(domain: &str, code: isize, description: &str) -> Id {
+    counted::autorelease(error(domain, code, description))
 }
 
 /// Creates an `NSError` using an existing `domain` string object.
@@ -35,18 +40,32 @@ pub fn error(domain: &str, code: isize, description: &str) -> Id {
 /// error domains by pointer identity match them.
 pub fn error_in(domain: Id, code: isize, description: &str) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("NSError"));
-    let info = collections::dictionary_from(&[(string::make("NSLocalizedDescription"), string::make(description))]);
+    let info = collections::dictionary_from(&[(
+        string::hand_out("NSLocalizedDescription"),
+        string::hand_out(description),
+    )]);
+    unsafe {
+        *((object + DOMAIN_OFFSET) as *mut Id) = self_counted::hold(domain);
+        *((object + CODE_OFFSET) as *mut isize) = code;
+        // Made just now: the error takes over the one hold it has.
+        *((object + USER_INFO_OFFSET) as *mut Id) = info;
+    }
+    object
+}
+
+/// Puts the parts into a new error, which holds them.
+fn fill(object: Id, domain: Id, code: isize, info: Id) {
     unsafe {
         *((object + DOMAIN_OFFSET) as *mut Id) = self_counted::hold(domain);
         *((object + CODE_OFFSET) as *mut isize) = code;
         *((object + USER_INFO_OFFSET) as *mut Id) = self_counted::hold(info);
     }
-    object
 }
 
 /// Registers the `NSError` class and its methods.
 pub(super) fn register() {
     let error_class = define_class("NSError", "NSObject", 32);
+    sweeper::sweep_releasing_class(error_class, clean_up_error);
     class_methods(
         error_class,
         &[("errorWithDomain:code:userInfo:", error_with_domain as usize)],
@@ -65,30 +84,76 @@ pub(super) fn register() {
             ("recoveryAttempter", error_recovery_attempter as usize),
             ("helpAnchor", error_help_anchor as usize),
             ("description", error_description as usize),
+            ("copyWithZone:", error_copy as usize),
+            ("isEqual:", error_is_equal as usize),
+            ("hash", error_hash as usize),
         ],
     );
     error_providers::register(error_class);
 }
 
+fn clean_up_error(this: Id) {
+    let domain = unsafe { std::mem::replace(&mut *((this + DOMAIN_OFFSET) as *mut Id), 0) };
+    let info = unsafe { std::mem::replace(&mut *((this + USER_INFO_OFFSET) as *mut Id), 0) };
+    counted::release(domain);
+    counted::release(info);
+}
+
 // ----- NSError: { isa, domain, code, userInfo } -----
 
 extern "C" fn error_with_domain(_: Class, _: Sel, domain: Id, code: isize, info: Id) -> Id {
-    let object = runtime::alloc_instance(runtime::class_named("NSError"));
-    unsafe {
-        *((object + DOMAIN_OFFSET) as *mut Id) = self_counted::hold(domain);
-        *((object + CODE_OFFSET) as *mut isize) = code;
-        *((object + USER_INFO_OFFSET) as *mut Id) = self_counted::hold(info);
+    if domain == 0 {
+        collections::raise_named(
+            "NSInvalidArgumentException",
+            "Invalid domain=nil in -[NSError initWithDomain:code:userInfo:]".into(),
+        );
+        return 0;
     }
-    object
+    let object = runtime::alloc_instance(runtime::class_named("NSError"));
+    fill(object, domain, code, info);
+    counted::autorelease(object)
 }
 
 extern "C" fn error_init_with_domain(this: Id, _: Sel, domain: Id, code: isize, info: Id) -> Id {
-    unsafe {
-        *((this + DOMAIN_OFFSET) as *mut Id) = self_counted::hold(domain);
-        *((this + CODE_OFFSET) as *mut isize) = code;
-        *((this + USER_INFO_OFFSET) as *mut Id) = self_counted::hold(info);
+    if domain == 0 {
+        collections::raise_named(
+            "NSInvalidArgumentException",
+            "Invalid domain=nil in -[NSError initWithDomain:code:userInfo:]".into(),
+        );
+        return 0;
     }
+    fill(this, domain, code, info);
     this
+}
+
+/// A new error with the same class and parts, the caller's own, as Apple's. A subclass that keeps
+/// its parts itself (Swift's own errors) cannot be rebuilt from here and is retained instead.
+extern "C" fn error_copy(this: Id, _: Sel, _zone: usize) -> Id {
+    if runtime::imp_for(this, runtime::sel("domain")) != Some(error_domain as usize) {
+        return counted::retain(this);
+    }
+    // SAFETY: an object starts with its class.
+    let made = runtime::alloc_instance(unsafe { *(this as *const Class) });
+    let info = unsafe { *((this + USER_INFO_OFFSET) as *const Id) };
+    fill(made, error_domain(this, 0), error_code(this, 0), info);
+    made
+}
+
+extern "C" fn error_is_equal(this: Id, _: Sel, other: Id) -> bool {
+    if this == other {
+        return true;
+    }
+    if other == 0 || !runtime::is_kind_of(other, runtime::class_named("NSError")) {
+        return false;
+    }
+    let info = |error: Id| runtime::send(error, "userInfo", &[]);
+    code_of(this) == code_of(other)
+        && domain_of(this) == domain_of(other)
+        && runtime::send(info(this), "isEqual:", &[info(other)]) as u8 != 0
+}
+
+extern "C" fn error_hash(this: Id, _: Sel) -> usize {
+    runtime::send(runtime::send(this, "domain", &[]), "hash", &[]).wrapping_add(code_of(this) as usize)
 }
 
 extern "C" fn error_domain(this: Id, _: Sel) -> Id {

@@ -225,7 +225,7 @@ define_property!(
 define_property!(location_purpose, location_set_purpose, "purpose", assign, 0);
 
 fn denied_error() -> Id {
-    extras::error(
+    extras::error_autoreleased(
         "kCLErrorDomain",
         LOCATION_DENIED,
         "The operation couldn’t be completed. (kCLErrorDomain error 1.)",

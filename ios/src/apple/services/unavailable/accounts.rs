@@ -116,7 +116,7 @@ fn answer_no_access(handler: usize) {
     crate::log!("accounts: access asked for; no accounts here, answering 'not found'");
     let handler = mach::block_copy(handler as *mut _) as usize;
     let call = media::make_callback(handler, |handler| {
-        let error = extras::error(
+        let error = extras::error_autoreleased(
             ACCOUNTS_ERROR_DOMAIN,
             ACCOUNT_NOT_FOUND,
             "The operation couldn’t be completed. (com.apple.accounts error 6.)",

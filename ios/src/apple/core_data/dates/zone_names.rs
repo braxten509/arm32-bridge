@@ -31,7 +31,7 @@ struct Family {
     shown: Option<[&'static str; 3]>,
 }
 
-const FAMILIES: [Family; 24] = [
+const FAMILIES: [Family; 27] = [
     american("AST", -4, "Atlantic", ["AST", "ADT", "AT"]),
     american("EST", -5, "Eastern", ["EST", "EDT", "ET"]),
     american("CST", -6, "Central", ["CST", "CDT", "CT"]),
@@ -39,15 +39,18 @@ const FAMILIES: [Family; 24] = [
     american("PST", -8, "Pacific", ["PST", "PDT", "PT"]),
     american("AKST", -9, "Alaska", ["AKST", "AKDT", "AKT"]),
     american("HST", -10, "Hawaii-Aleutian", ["HST", "HDT", "HST"]),
+    other("CST", -5, "Cuba", "Daylight"),
     other("WET", 0, "Western European", "Summer"),
     other("CET", 1, "Central European", "Summer"),
     other("WAT", 1, "West Africa", "Summer"),
     other("EET", 2, "Eastern European", "Summer"),
     other("MSK", 3, "Moscow", "Summer"),
     other("PKT", 5, "Pakistan", "Summer"),
+    other("+06", 6, "Bangladesh", "Summer"),
     other("CST", 8, "China", "Daylight"),
     other("HKT", 8, "Hong Kong", "Summer"),
     other("PST", 8, "Philippine", "Summer"),
+    other("+08", 8, "Singapore", ""),
     other("AWST", 8, "Australian Western", "Daylight"),
     other("JST", 9, "Japan", "Daylight"),
     other("KST", 9, "Korean", "Daylight"),
@@ -59,7 +62,7 @@ const FAMILIES: [Family; 24] = [
 ];
 
 /// What the year-round short name calls a zone that is not named after its own city.
-const PLACES: [(&str, &str); 24] = [
+const PLACES: [(&str, &str); 28] = [
     ("Africa/Cairo", "Egypt"),
     ("Africa/Lagos", "Nigeria"),
     ("America/Havana", "Cuba"),
@@ -73,6 +76,8 @@ const PLACES: [(&str, &str); 24] = [
     ("Asia/Seoul", "South Korea"),
     ("Asia/Shanghai", "China mainland"),
     ("Asia/Tokyo", "Japan"),
+    ("BST", "Bangladesh"),
+    ("CET", "Belgium"),
     ("Europe/Athens", "Greece"),
     ("Europe/Berlin", "Germany"),
     ("Europe/Dublin", "Ireland"),
@@ -83,6 +88,8 @@ const PLACES: [(&str, &str); 24] = [
     ("Europe/Paris", "France"),
     ("Europe/Rome", "Italy"),
     ("Europe/Stockholm", "Sweden"),
+    ("IST", "India"),
+    ("JST", "Japan"),
     ("Pacific/Auckland", "New Zealand"),
 ];
 
@@ -161,6 +168,15 @@ pub fn name(zone: &str, data: &ZoneData, unix: i64, style: isize) -> String {
             DAYLIGHT => "British Summer Time".into(),
             _ => "United Kingdom Time".into(),
         },
+        STANDARD | DAYLIGHT | GENERIC if zone == "Europe/Dublin" => match style {
+            STANDARD => "GMT".into(),
+            DAYLIGHT => "Irish Standard Time".into(),
+            _ => "Ireland Time".into(),
+        },
+        STANDARD | DAYLIGHT | GENERIC if matches!(zone, "Pacific/Honolulu" | "HST") => match style {
+            GENERIC => "Honolulu Time".into(),
+            _ => long_offset(usual.offset),
+        },
         STANDARD => family.map_or_else(
             || long_offset(usual.offset),
             |family| format!("{} Standard Time", family.name),
@@ -170,17 +186,18 @@ pub fn name(zone: &str, data: &ZoneData, unix: i64, style: isize) -> String {
             _ => long_offset(summer.offset),
         },
         GENERIC => match family {
+            Some(family) if family.name == "Australian Eastern" => "Eastern Australia Time".into(),
             Some(family) if changes => format!("{} Time", family.name),
             Some(family) => format!("{} Standard Time", family.name),
             None => long_offset(usual.offset),
         },
         _ => match shown {
             Some(shown) => shown[if changes { 2 } else { 0 }].into(),
-            None if zone.contains('/') && !zone.starts_with("Etc/") => {
-                let place = PLACES.iter().find(|(name, _)| *name == zone);
-                format!("{} Time", place.map_or(city.as_str(), |found| found.1))
-            }
-            None => short_offset(usual.offset),
+            None => match PLACES.iter().find(|(name, _)| *name == zone) {
+                Some((_, place)) => format!("{place} Time"),
+                None if zone.contains('/') && !zone.starts_with("Etc/") => format!("{city} Time"),
+                None => short_offset(usual.offset),
+            },
         },
     }
 }

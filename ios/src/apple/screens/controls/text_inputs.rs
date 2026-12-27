@@ -19,7 +19,7 @@ use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::typing;
 use crate::apple::screens::views::{built_for_ios6, view_state};
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{define_property, property_get, property_set_object};
+use crate::apple::shared::properties::{define_property, property_get, property_set_new, property_set_object};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -247,7 +247,7 @@ extern "C" fn text_attributed_placeholder(this: Id, _: Sel) -> Id {
 extern "C" fn text_set_attributed_placeholder(this: Id, _: Sel, value: Id) {
     property_set_object(this, "attributedPlaceholder", value);
     if value != 0 {
-        property_set_object(this, "placeholder", string::make(&attributed::text(value)));
+        property_set_new(this, "placeholder", string::make(&attributed::text(value)));
     }
     own_size_changed(this);
 }

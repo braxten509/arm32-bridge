@@ -169,7 +169,7 @@ pub(super) fn movie_player_ended(player: Id) {
         }
         set_movie_state(player, MOVIE_STOPPED);
         let info = collections::dictionary_from(&[(
-            string::make("MPMoviePlayerPlaybackDidFinishReasonUserInfoKey"),
+            string::hand_out("MPMoviePlayerPlaybackDidFinishReasonUserInfoKey"),
             collections::number_int(0),
         )]);
         foundation::post("MPMoviePlayerPlaybackDidFinishNotification", player, info);

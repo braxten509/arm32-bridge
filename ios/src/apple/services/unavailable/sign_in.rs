@@ -9,7 +9,7 @@
 //! `SFAuthenticationErrorCanceledLogin`, later and on the main queue.
 
 use crate::apple::core_data::string;
-use crate::apple::screens::controls::call_block_later;
+use crate::apple::screens::controls::call_block_later_releasing;
 use crate::apple::services::extras;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
@@ -63,7 +63,7 @@ extern "C" fn start(this: Id, _: Sel) -> bool {
         return false;
     }
     let error = extras::error(ERROR_DOMAIN, CANCELED_LOGIN, "The sign-in was cancelled");
-    call_block_later(handler, [0, error, 0]);
+    call_block_later_releasing(handler, [0, error, 0], vec![error]);
     keep(this, 0);
     true
 }

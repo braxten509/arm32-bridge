@@ -10,7 +10,7 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set_object};
+use crate::apple::shared::properties::{define_property, property_get, property_set_new};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const INSTANCE_SIZE: usize = 8;
@@ -223,7 +223,7 @@ extern "C" fn set_own_pronoun(this: Id, _: Sel, pronoun: Id, language: Id, error
     if let Some(wrong) = wrong {
         if !error.is_null() {
             let text = format!("The value “{wrong}” is invalid.");
-            unsafe { *error = extras::error(COCOA_DOMAIN, VALIDATION_ERROR, &text) };
+            unsafe { *error = extras::error_autoreleased(COCOA_DOMAIN, VALIDATION_ERROR, &text) };
         }
         return false;
     }
@@ -240,7 +240,7 @@ extern "C" fn set_own_pronoun(this: Id, _: Sel, pronoun: Id, language: Id, error
     } else {
         collections::dictionary_from(&kept)
     };
-    property_set_object(this, "customPronouns", kept);
+    property_set_new(this, "customPronouns", kept);
     true
 }
 
@@ -278,7 +278,7 @@ extern "C" fn required_keys(class: Class, selector: Sel, language: Id) -> Id {
     } else {
         &[]
     };
-    collections::array_from(&names.iter().map(|(name, _)| string::make(name)).collect::<Vec<_>>())
+    collections::array_from(&names.iter().map(|(name, _)| string::hand_out(name)).collect::<Vec<_>>())
 }
 
 extern "C" fn automatic_rule(_: Class, _: Sel) -> Id {

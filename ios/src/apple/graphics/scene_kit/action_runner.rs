@@ -161,7 +161,7 @@ pub(super) extern "C" fn node_action_keys(this: Id, _: Sel) -> Id {
         let running = table.get(&this).into_iter().flatten();
         running.filter_map(|slot| slot.key.clone()).collect::<Vec<String>>()
     });
-    let keys: Vec<Id> = keys.iter().map(|key| string::make(key)).collect();
+    let keys: Vec<Id> = keys.iter().map(|key| string::hand_out(key)).collect();
     counted::autorelease(collections::array_from(&keys))
 }
 

@@ -1,7 +1,7 @@
 //! `NSRegularExpression`, on the `fancy_regex` library.
 //!
 //! Used by `crate::apple::register`, by `NSString`'s pattern searches (`first_range`,
-//! `replaced_units`) and by predicates (`compile`). Ranges are Apple's: UTF-16 positions.
+//! `replacement_changes`) and by predicates (`compile`). Ranges are Apple's: UTF-16 positions.
 //!
 //! Uses `apple_syntax` (Apple's way of writing patterns), `detector` and `results`, `crate::apple::core_data::{collections,
 //! string}`, `crate::apple::services::extras`, `crate::apple::shared::object`, and
@@ -70,6 +70,8 @@ enum LooksFor {
 /// The searched text as UTF-8, with a map back to UTF-16 positions.
 struct Searched {
     text: String,
+    /// When `Some(offset)`, every character in `text` is single-byte ASCII starting at UTF-16 `offset`.
+    ascii_start: Option<usize>,
     /// UTF-16 position of each character's first byte (indexed by byte), and of the end.
     utf16_at: Vec<usize>,
     /// The bytes to search in; what lies outside is only looked at, for look-around and anchors.
@@ -164,18 +166,18 @@ pub fn first_range(units: &[u16], pattern: &str, options: usize, matching: usize
     first
 }
 
-/// The text with every match in `range` replaced, and how many there were.
-pub fn replaced_units(
+/// What `NSRegularExpressionSearch` changes: each match in `range` with the text its template makes.
+pub fn replacement_changes(
     units: &[u16],
     pattern: &str,
     template: &[u16],
     options: usize,
     matching: usize,
     range: Range,
-) -> (Vec<u16>, usize) {
+) -> Vec<(Range, Vec<u16>)> {
     match compile_logged(pattern, options) {
-        Ok(regex) => replace_all(&LooksFor::Pattern(Box::new(regex)), units, template, matching, range),
-        Err(_) => (units.to_vec(), 0),
+        Ok(regex) => changes_of(&LooksFor::Pattern(Box::new(regex)), units, template, matching, range),
+        Err(_) => Vec::new(),
     }
 }
 
@@ -222,7 +224,23 @@ impl Searched {
         let whole =
             matching & MATCH_TRANSPARENT_BOUNDS != 0 && !(keeps_edges && apple_syntax::has_edge_anchor(regex.as_str()));
         let shown = if whole { 0..units.len() } else { start..end };
-        let text = String::from_utf16_lossy(&units[shown.clone()]);
+        let shown_slice = &units[shown.clone()];
+        if shown_slice.iter().all(|&unit| unit < 0x80) {
+            let mut raw = Vec::with_capacity(shown_slice.len());
+            raw.extend(shown_slice.iter().map(|&unit| unit as u8));
+            // SAFETY: every byte is strictly below 0x80, so it is valid ASCII UTF-8.
+            let text = unsafe { String::from_utf8_unchecked(raw) };
+            let bytes = (start - shown.start)..(end - shown.start);
+            return Searched {
+                text,
+                ascii_start: Some(shown.start),
+                utf16_at: Vec::new(),
+                bytes,
+                begins_text: keeps_edges || shown.start == 0,
+                ends_text: keeps_edges || shown.end == units.len(),
+            };
+        }
+        let text = String::from_utf16_lossy(shown_slice);
         let mut utf16_at = vec![0; text.len() + 1];
         let mut position = shown.start;
         let mut bytes = text.len()..text.len();
@@ -242,6 +260,7 @@ impl Searched {
         bytes.end = bytes.end.max(bytes.start);
         Searched {
             text,
+            ascii_start: None,
             utf16_at,
             bytes,
             begins_text: keeps_edges || shown.start == 0,
@@ -250,6 +269,12 @@ impl Searched {
     }
 
     fn range(&self, start: usize, end: usize) -> Range {
+        if let Some(offset) = self.ascii_start {
+            return Range {
+                location: offset + start,
+                length: end - start,
+            };
+        }
         Range {
             location: self.utf16_at[start],
             length: self.utf16_at[end] - self.utf16_at[start],
@@ -298,17 +323,26 @@ fn each_match(regex: &Regex, searched: &Searched, matching: usize, mut visit: im
 }
 
 fn replace_all(what: &LooksFor, units: &[u16], template: &[u16], matching: usize, range: Range) -> (Vec<u16>, usize) {
-    let mut output = Vec::with_capacity(units.len());
-    let (mut copied, mut count) = (0, 0);
+    let changes = changes_of(what, units, template, matching, range);
+    (string::with_changes(units, &changes), changes.len())
+}
+
+/// Each match in `range` with what the template makes of it, in rising order.
+fn changes_of(
+    what: &LooksFor,
+    units: &[u16],
+    template: &[u16],
+    matching: usize,
+    range: Range,
+) -> Vec<(Range, Vec<u16>)> {
+    let mut changes = Vec::new();
     each_found(what, units, matching, range, |ranges, _| {
-        output.extend_from_slice(&units[copied..ranges[0].location]);
-        expand_template(template, units, &ranges, 0, &mut output);
-        copied = ranges[0].location + ranges[0].length;
-        count += 1;
+        let mut made = Vec::new();
+        expand_template(template, units, &ranges, 0, &mut made);
+        changes.push((ranges[0], made));
         true
     });
-    output.extend_from_slice(&units[copied..]);
-    (output, count)
+    changes
 }
 
 /// Writes a replacement template: `$2` is a group's text, `\` makes the next character plain.
@@ -361,15 +395,12 @@ fn set_payload<T>(object: Id, value: T) {
     unsafe { *((object + PAYLOAD_OFFSET) as *mut *mut T) = Box::into_raw(Box::new(value)) };
 }
 
-fn units(object: Id) -> Vec<u16> {
-    string::get(object).encode_utf16().collect()
-}
-
 fn make_string(units: &[u16]) -> Id {
-    string::make(&String::from_utf16_lossy(units))
+    string::hand_out_units(units.to_vec())
 }
 
 /// The same for a method call: `visit` gets the ranges of each match, and what a detector found there.
+/// The text is read where it lies, so `visit` must run no app code.
 fn each_match_of(
     this: Id,
     text: Id,
@@ -378,7 +409,9 @@ fn each_match_of(
     visit: impl FnMut(Vec<Range>, Option<Item>) -> bool,
 ) {
     if let Some(expression) = payload::<Expression>(this) {
-        each_found(&expression.looks_for, &units(text), matching, range, visit);
+        string::with_units(text, |slice| {
+            each_found(&expression.looks_for, slice, matching, range, visit);
+        });
     }
 }
 
@@ -419,7 +452,9 @@ extern "C" fn init_with_pattern(this: Id, _: Sel, pattern: Id, options: usize, e
         }
         Err(problem) => {
             if !error.is_null() {
-                unsafe { *error = extras::error("NSCocoaErrorDomain", INVALID_PATTERN_ERROR_CODE, &problem) };
+                unsafe {
+                    *error = extras::error_autoreleased("NSCocoaErrorDomain", INVALID_PATTERN_ERROR_CODE, &problem)
+                };
             }
             0
         }
@@ -560,10 +595,14 @@ extern "C" fn enumerate_matches(this: Id, _: Sel, text: Id, matching: usize, ran
     let invoke: extern "C" fn(usize, Id, usize, *mut u8) =
         unsafe { std::mem::transmute((*(block as *const BlockHeader)).invoke) };
     let mut stop = 0u8;
-    each_match_of(this, text, matching, range, |ranges, item| {
-        invoke(block, make_result(this, ranges, item), 0, &mut stop);
-        stop == 0
-    });
+    if let Some(expression) = payload::<Expression>(this) {
+        // A copy: the block may change the very text being walked.
+        let walked = string::units(text);
+        each_found(&expression.looks_for, &walked, matching, range, |ranges, item| {
+            invoke(block, make_result(this, ranges, item), 0, &mut stop);
+            stop == 0
+        });
+    }
     if matching & MATCH_REPORT_COMPLETION != 0 && stop == 0 {
         invoke(block, 0, FLAG_COMPLETED, &mut stop);
     }
@@ -572,7 +611,10 @@ extern "C" fn enumerate_matches(this: Id, _: Sel, text: Id, matching: usize, ran
 extern "C" fn replacing_matches(this: Id, _: Sel, text: Id, matching: usize, range: Range, template: Id) -> Id {
     match payload::<Expression>(this) {
         Some(expression) => {
-            make_string(&replace_all(&expression.looks_for, &units(text), &units(template), matching, range).0)
+            let replaced = string::with_several([text, template], |[source, pattern]| {
+                replace_all(&expression.looks_for, source, pattern, matching, range).0
+            });
+            string::hand_out_units(replaced)
         }
         None => text,
     }
@@ -583,15 +625,21 @@ extern "C" fn replace_matches(this: Id, _: Sel, text: Id, matching: usize, range
     let Some(expression) = payload::<Expression>(this) else {
         return 0;
     };
-    let (updated, count) = replace_all(&expression.looks_for, &units(text), &units(template), matching, range);
-    if count > 0 {
-        runtime::send(text, "setString:", &[make_string(&updated)]);
+    let changes = string::with_several([text, template], |[source, pattern]| {
+        changes_of(&expression.looks_for, source, pattern, matching, range)
+    });
+    if !changes.is_empty() && !string::changed_by_own_method(text, &changes) {
+        let updated = string::with_units(text, |source| string::with_changes(source, &changes));
+        let replacement = make_string(&updated);
+        runtime::send(text, "setString:", &[replacement]);
     }
-    count
+    changes.len()
 }
 
 extern "C" fn replacement_for_result(_: Id, _: Sel, result: Id, text: Id, offset: isize, template: Id) -> Id {
     let mut output = Vec::new();
-    expand_template(&units(template), &units(text), ranges_of(result), offset, &mut output);
-    make_string(&output)
+    string::with_several([template, text], |[pattern, source]| {
+        expand_template(pattern, source, ranges_of(result), offset, &mut output);
+    });
+    string::hand_out_units(output)
 }

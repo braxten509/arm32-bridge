@@ -14,7 +14,9 @@ use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set_object};
+use crate::apple::shared::properties::{
+    define_property, property_get, property_set_copy, property_set_new, property_set_object,
+};
 use crate::apple::shared::stubs::return_nothing;
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
@@ -165,7 +167,7 @@ fn set_copy(this: Id, key: &'static str, value: Id) {
         0 => 0,
         value => runtime::send(value, "copy", &[]),
     };
-    property_set_object(this, key, copied);
+    property_set_copy(this, key, value, copied);
 }
 
 extern "C" fn add_entries(this: Id, selector: Sel, entries: Id) {
@@ -185,7 +187,7 @@ extern "C" fn add_entries(this: Id, selector: Sel, entries: Id) {
             None => pairs.push((key, value)),
         }
     }
-    property_set_object(this, USER_INFO, collections::dictionary_from(&pairs));
+    property_set_new(this, USER_INFO, collections::dictionary_from(&pairs));
 }
 
 /// Answers later, on the main thread, with no streams and a "connection unavailable" error.
@@ -195,7 +197,7 @@ extern "C" fn streams(_: Id, _: Sel, handler: usize) {
     }
     let held = block_copy(handler as *mut BlockHeader) as usize;
     run_loop::post(Work::Native(Box::new(move || {
-        let error = extras::error(
+        let error = extras::error_autoreleased(
             "NSCocoaErrorDomain",
             CONNECTION_UNAVAILABLE,
             "No device is asking to continue this activity.",

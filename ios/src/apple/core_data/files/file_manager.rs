@@ -90,7 +90,7 @@ pub(super) fn path_of(object: Id) -> String {
 pub(super) fn set_error(error: *mut Id, message: String) {
     crate::log!("file manager: {message}");
     if !error.is_null() {
-        unsafe { *error = extras::error("NSCocoaErrorDomain", FILE_ERROR_CODE, &message) };
+        unsafe { *error = extras::error_autoreleased("NSCocoaErrorDomain", FILE_ERROR_CODE, &message) };
     }
 }
 
@@ -129,37 +129,43 @@ pub(super) fn attributes_from_metadata(metadata: &std::fs::Metadata) -> Id {
     let created = timestamp(metadata.created().or_else(|_| metadata.modified()));
     collections::dictionary_from(&[
         (
-            string::make("NSFileSize"),
+            string::hand_out("NSFileSize"),
             collections::number_int(metadata.len() as i64),
         ),
-        (string::make("NSFileType"), string::make(kind)),
-        (string::make("NSFileModificationDate"), modified),
-        (string::make("NSFileCreationDate"), created),
+        (string::hand_out("NSFileType"), string::hand_out(kind)),
+        (string::hand_out("NSFileModificationDate"), modified),
+        (string::hand_out("NSFileCreationDate"), created),
         (
-            string::make("NSFilePosixPermissions"),
+            string::hand_out("NSFilePosixPermissions"),
             collections::number_int((metadata.permissions().mode() & 0o7777) as i64),
         ),
         (
-            string::make("NSFileOwnerAccountID"),
+            string::hand_out("NSFileOwnerAccountID"),
             collections::number_int(metadata.uid() as i64),
         ),
         (
-            string::make("NSFileGroupOwnerAccountID"),
+            string::hand_out("NSFileGroupOwnerAccountID"),
             collections::number_int(metadata.gid() as i64),
         ),
         // The account all apps run as on an iPhone.
-        (string::make("NSFileGroupOwnerAccountName"), string::make("mobile")),
-        (string::make("NSFileExtensionHidden"), collections::number_bool(false)),
         (
-            string::make("NSFileReferenceCount"),
+            string::hand_out("NSFileGroupOwnerAccountName"),
+            string::hand_out("mobile"),
+        ),
+        (
+            string::hand_out("NSFileExtensionHidden"),
+            collections::number_bool(false),
+        ),
+        (
+            string::hand_out("NSFileReferenceCount"),
             collections::number_int(metadata.nlink() as i64),
         ),
         (
-            string::make("NSFileSystemNumber"),
+            string::hand_out("NSFileSystemNumber"),
             collections::number_int(metadata.dev() as i64),
         ),
         (
-            string::make("NSFileSystemFileNumber"),
+            string::hand_out("NSFileSystemFileNumber"),
             collections::number_int(metadata.ino() as i64),
         ),
     ])
@@ -255,7 +261,7 @@ extern "C" fn contents_of_directory(_this: Id, _selector: Sel, path: Id, error: 
                 .map(|entry| entry.file_name().to_string_lossy().into_owned())
                 .collect();
             names.sort();
-            let list: Vec<Id> = names.iter().map(|name| string::make(name)).collect();
+            let list: Vec<Id> = names.iter().map(|name| string::hand_out(name)).collect();
             collections::array_from(&list)
         }
         Err(problem) => {
@@ -287,8 +293,8 @@ extern "C" fn attributes_of_file_system(_this: Id, _selector: Sel, path: Id, _er
         (FALLBACK_FREE_BYTES, FALLBACK_TOTAL_BYTES)
     };
     collections::dictionary_from(&[
-        (string::make("NSFileSystemFreeSize"), collections::number_int(free)),
-        (string::make("NSFileSystemSize"), collections::number_int(size)),
+        (string::hand_out("NSFileSystemFreeSize"), collections::number_int(free)),
+        (string::hand_out("NSFileSystemSize"), collections::number_int(size)),
     ])
 }
 

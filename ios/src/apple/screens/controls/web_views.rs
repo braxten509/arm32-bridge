@@ -15,7 +15,9 @@ use super::web_loading;
 use crate::apple::core_data::{data, string};
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{
+    define_property, property_get, property_set, property_set_copy, property_set_new, property_set_object,
+};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -187,7 +189,7 @@ fn html_to_plain_text(html: &str) -> String {
 
 /// Shows a page as plain text.
 pub(crate) fn show_page(view: Id, html: &str) {
-    property_set_object(view, "lastHtml", string::make(html));
+    property_set_new(view, "lastHtml", string::make(html));
     let plain = html_to_plain_text(html);
     let bounds = frame_of(view).size;
     let label_frame = Rect::new(
@@ -217,7 +219,7 @@ extern "C" fn wk_init_with_configuration(this: Id, _: Sel, frame: Rect, configur
     super_init_frame(this, "UIView", frame);
     if configuration != 0 {
         let copy = runtime::send(configuration, "copyWithZone:", &[0]);
-        property_set_object(this, "webConfiguration", copy);
+        property_set_copy(this, "webConfiguration", configuration, copy);
     }
     this
 }

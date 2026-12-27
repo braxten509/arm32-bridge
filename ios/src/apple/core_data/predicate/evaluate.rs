@@ -14,10 +14,12 @@ use super::functions::worked_out;
 use super::{
     expression_of, predicate_of, Expression, Predicate, ALL, AND, ANY, BEGINS_WITH, BETWEEN, CASE_INSENSITIVE,
     CONTAINS, DIACRITIC_INSENSITIVE, DIRECT, ENDS_WITH, EQUAL, GREATER, GREATER_OR_EQUAL, IN, LESS, LESS_OR_EQUAL,
-    LIKE, LOCALE_SENSITIVE, MATCHES, NOT_EQUAL, OR,
+    LIKE, LOCALE_SENSITIVE, MATCHES, NOT_EQUAL, OR, TOKEN_MATCHES, UTI_CONFORMS_TO,
 };
 use crate::apple::core_data::{collections, exception, regex, string};
 use crate::apple::services::extras;
+use crate::apple::services::file_kinds::is_under;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
@@ -92,7 +94,7 @@ pub(super) fn key_path_value(object: Id, path: &str) -> Id {
     if object == 0 {
         return 0;
     }
-    runtime::send(object, "valueForKeyPath:", &[string::make(path)])
+    runtime::send(object, "valueForKeyPath:", &[string::hand_out(path)])
 }
 
 pub(super) fn value_of(expression_id: Id, object: Id, variables: Id) -> Id {
@@ -100,8 +102,17 @@ pub(super) fn value_of(expression_id: Id, object: Id, variables: Id) -> Id {
         Some(Expression::Constant(value)) => *value,
         Some(Expression::Evaluated) => object,
         Some(Expression::KeyPath(path)) => key_path_value(object, path),
-        Some(Expression::Variable(name)) => collections::dictionary_named(variables, name),
-        Some(Expression::Aggregate(list)) => collections::array_from(
+        Some(Expression::Variable(name)) => {
+            if variables == 0 {
+                collections::raise_named(
+                    "NSInvalidArgumentException",
+                    format!("Can't get value for '{name}' in bindings (null)."),
+                );
+                return 0;
+            }
+            collections::dictionary_named(variables, name)
+        }
+        Some(Expression::Aggregate(list)) => collections::array_autoreleased(
             &list
                 .iter()
                 .map(|&item| value_of(item, object, variables))
@@ -110,6 +121,10 @@ pub(super) fn value_of(expression_id: Id, object: Id, variables: Id) -> Id {
         Some(Expression::Arithmetic { symbol, left, right }) => {
             let (left, right) = (value_of(*left, object, variables), value_of(*right, object, variables));
             if !collections::is_number(left) || !collections::is_number(right) {
+                collections::raise_named(
+                    "NSInvalidArgumentException",
+                    "incompatible parameters passed to mathematical function".into(),
+                );
                 return 0;
             }
             arithmetic(symbol, left, right)
@@ -136,17 +151,17 @@ pub(super) fn arithmetic(symbol: &str, left: Id, right: Id) -> Id {
             _ => None,
         };
         if let Some(whole) = whole {
-            return collections::number_int(whole);
+            return counted::autorelease(collections::number_int(whole));
         }
     }
     let (first, second) = (collections::number_as_f64(left), collections::number_as_f64(right));
-    collections::number_float(match symbol {
+    counted::autorelease(collections::number_float(match symbol {
         "+" => first + second,
         "-" => first - second,
         "*" => first * second,
         "/" => first / second,
         _ => first.powf(second),
-    })
+    }))
 }
 
 fn null_singleton() -> Id {
@@ -275,6 +290,11 @@ fn compare_one(left: Id, right: Id, operator: usize, options: usize) -> bool {
             }
             _ => false,
         },
+        UTI_CONFORMS_TO => matches!((text(left), text(right)), (Some(kind), Some(parent)) if is_under(&kind, &parent)),
+        // One of the words of the text is the whole of the other side.
+        TOKEN_MATCHES => {
+            matches!((text(left), text(right)), (Some(lhs), Some(rhs)) if lhs.split_whitespace().any(|word| word == rhs))
+        }
         _ => false,
     }
 }
@@ -343,7 +363,11 @@ pub(super) fn evaluate(predicate_id: Id, object: Id, variables: Id) -> bool {
             let raised = runtime::send(
                 runtime::class_named("NSException"),
                 "exceptionWithName:reason:userInfo:",
-                &[string::make("NSInvalidArgumentException"), string::make(reason), 0],
+                &[
+                    string::hand_out("NSInvalidArgumentException"),
+                    string::hand_out(reason),
+                    0,
+                ],
             );
             exception::raise(raised);
             false
@@ -364,7 +388,7 @@ extern "C" fn array_filtered(this: Id, _selector: Sel, predicate_id: Id) -> Id {
         .into_iter()
         .filter(|&item| matches(predicate_id, item))
         .collect();
-    collections::array_from(&kept)
+    collections::array_autoreleased(&kept)
 }
 
 extern "C" fn array_filter(this: Id, _selector: Sel, predicate_id: Id) {
@@ -377,9 +401,9 @@ extern "C" fn array_filter(this: Id, _selector: Sel, predicate_id: Id) {
 
 extern "C" fn set_filtered(this: Id, _selector: Sel, predicate_id: Id) -> Id {
     let all = collections::array_items(runtime::send(this, "allObjects", &[]));
-    extras::set_from(
+    counted::autorelease(extras::set_from(
         &all.into_iter()
             .filter(|&item| matches(predicate_id, item))
             .collect::<Vec<_>>(),
-    )
+    ))
 }

@@ -10,7 +10,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::attributed_runs::{pairs_from_dictionary, save_runs, AttributeRun};
+use super::attributed_runs::{save_runs, AttributeSet};
 use super::html_text::{self, TextStyle};
 use super::rich_text::{self, attributes, facts};
 use crate::apple::core_data::files::{file_error, give, Doing};
@@ -314,10 +314,10 @@ fn read_rich_text(this: Id, bytes: &[u8], package: Id) -> Read {
             }
         });
         text.push_str(&piece.text);
-        runs.push(AttributeRun {
-            length: piece.text.encode_utf16().count(),
-            attributes: attributes::attributes_of(&piece.look, style, attachment, &mut made),
-        });
+        runs.push((
+            piece.text.encode_utf16().count(),
+            AttributeSet::from_pairs(attributes::attributes_of(&piece.look, style, attachment, &mut made)),
+        ));
     }
     save_runs(this, &text, runs);
     // The runs hold their own references now.
@@ -433,10 +433,7 @@ fn store_plain(this: Id, text: &str, defaults: Id) {
     let runs = if length == 0 {
         Vec::new()
     } else {
-        vec![AttributeRun {
-            length,
-            attributes: pairs_from_dictionary(defaults),
-        }]
+        vec![(length, AttributeSet::from_dictionary(defaults))]
     };
     save_runs(this, text, runs);
 }
@@ -452,10 +449,10 @@ fn store_html(this: Id, html: &str) {
     let mut made = Vec::new();
     for piece in &document.pieces {
         text.push_str(&piece.text);
-        runs.push(AttributeRun {
-            length: piece.text.encode_utf16().count(),
-            attributes: attributes_of(&piece.style, &mut made),
-        });
+        runs.push((
+            piece.text.encode_utf16().count(),
+            AttributeSet::from_pairs(attributes_of(&piece.style, &mut made)),
+        ));
     }
     save_runs(this, &text, runs);
     // The runs hold their own references now.

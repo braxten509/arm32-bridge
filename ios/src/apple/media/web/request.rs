@@ -11,7 +11,7 @@ use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{
-    define_property, property_get, property_set, property_set_held, property_set_object,
+    define_property, property_get, property_set, property_set_copy, property_set_held, property_set_object,
 };
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -97,7 +97,7 @@ extern "C" fn request_body(this: Id, _: Sel) -> Id {
 extern "C" fn request_set_body(this: Id, _: Sel, body: Id) {
     let copied = if body == 0 { 0 } else { runtime::send(body, "copy", &[]) };
     property_set_object(this, "HTTPBodyStream", 0);
-    property_set_object(this, "body", copied);
+    property_set_copy(this, "body", body, copied);
 }
 
 extern "C" fn request_set_body_stream(this: Id, _: Sel, stream: Id) {
@@ -214,7 +214,10 @@ fn headers(this: Id) -> Vec<(String, Id)> {
 }
 
 fn set_headers(this: Id, list: &[(String, Id)]) {
-    let pairs: Vec<(Id, Id)> = list.iter().map(|(key, value)| (string::make(key), *value)).collect();
+    let pairs: Vec<(Id, Id)> = list
+        .iter()
+        .map(|(key, value)| (string::hand_out(key), *value))
+        .collect();
     property_set(this, "headers", collections::dictionary_from(&pairs) as u64);
 }
 

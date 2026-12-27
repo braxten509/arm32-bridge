@@ -206,7 +206,11 @@ extern "C" fn cf_url_set_resource_property_for_key(url: Id, key: Id, value: Id, 
             true
         }
         Err(problem) => {
-            files::give(error_out, files::file_error(files::Doing::Saving, &path, &problem));
+            // The caller releases a Core Foundation error.
+            if !error_out.is_null() {
+                let error = files::file_error(files::Doing::Saving, &path, &problem);
+                files::give(error_out, counted::retain(error));
+            }
             false
         }
     }

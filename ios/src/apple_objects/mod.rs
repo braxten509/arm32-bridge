@@ -283,9 +283,14 @@ extern "C" fn sync_exit(object: Id) -> i32 {
     0
 }
 
-extern "C" fn enumeration_mutation(object: Id) {
-    crate::log!("STOP: a list changed while the game was going through it ({object:#x})");
-    crate::loader::report::finish(1);
+extern "C-unwind" fn enumeration_mutation(object: Id) {
+    crate::apple::core_data::collections::raise_named(
+        "NSGenericException",
+        format!(
+            "Collection <{}: {object:#x}> was mutated while being enumerated.",
+            crate::apple::core_data::string::describe_class_of(object),
+        ),
+    );
 }
 
 extern "C" fn exception_throw(exception: Id) -> ! {

@@ -15,13 +15,14 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use super::bridge::{class_is, color_object_or_make};
+use super::bridge::{class_is, color_object_or_make, read_color};
 use super::node::with_node_mut;
 use super::pieces::{upright, Item, Piece, Quad, Source};
 use super::shading::Shade;
 use super::state::SpriteState;
 use super::texture::texture_state;
 use super::{BLEND_MODE_ALPHA, OBJECT_INSTANCE_SIZE};
+use crate::apple::core_data::string;
 use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::{Point, Rect, Transform};
 use crate::apple::graphics::metal::FlatShader;
@@ -29,7 +30,7 @@ use crate::apple::services::system::saved_entries::Saved;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
-use crate::apple_objects::runtime::{Id, Sel};
+use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// As many as Apple's documentation allows.
 const MOST_LIGHTS: usize = 8;
@@ -110,6 +111,7 @@ pub(super) fn register() {
         class,
         &[
             ("init", init as usize),
+            ("encodeWithCoder:", encode_light as usize),
             ("isEnabled", enabled as usize),
             ("setEnabled:", set_enabled as usize),
             ("lightColor", color as usize),
@@ -157,6 +159,37 @@ extern "C" fn category(this: Id, _: Sel) -> u32 {
 
 extern "C" fn set_category(this: Id, _: Sel, mask: u32) {
     property_set(this, "categoryBitMask", u64::from(mask));
+}
+
+/// Encodes `SKLightNode` state with Apple's SpriteKit archive keys.
+extern "C" fn encode_light(this: Id, _: Sel, coder: Id) {
+    super::saved_nodes::encode_node(this, coder);
+    runtime::send(
+        coder,
+        "encodeBool:forKey:",
+        &[usize::from(enabled(this, 0)), string::hand_out("enabled")],
+    );
+    runtime::send(
+        coder,
+        "encodeInteger:forKey:",
+        &[category(this, 0) as usize, string::hand_out("lightCategoryBitMask")],
+    );
+    super::saved_nodes::encode_float(coder, "lightDecay", falloff(this, 0) as f32);
+    for (key, value) in [
+        ("lightColor", color(this, 0)),
+        ("ambientColor", ambient_color(this, 0)),
+        ("shadowColor", shadow_color(this, 0)),
+    ] {
+        let [red, green, blue, alpha] = read_color(value, [0.0, 0.0, 0.0, 1.0]);
+        for (channel, component) in [
+            ("redComponent", red),
+            ("greenComponent", green),
+            ("blueComponent", blue),
+            ("alphaComponent", alpha),
+        ] {
+            super::saved_nodes::encode_float(coder, &format!("{key}.{channel}"), component as f32);
+        }
+    }
 }
 
 /// Takes over what the scene editor saved.

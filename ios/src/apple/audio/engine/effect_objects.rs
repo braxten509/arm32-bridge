@@ -11,7 +11,7 @@ use super::graph::{with_node, Kind};
 use super::node_objects::{add_mixing, add_single, double, flag, make_node, set_double, set_flag, MIXING};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_held};
+use crate::apple::shared::properties::{property_get, property_set, property_set_new};
 use crate::apple::shared::stubs;
 use crate::apple::shared::type_ids;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -231,7 +231,7 @@ extern "C" fn equalizer_init_with_bands(this: Id, _: Sel, count: usize) -> Id {
             band
         })
         .collect();
-    property_set_held(this, "bands", collections::array_from(&bands));
+    property_set_new(this, "bands", collections::array_from(&bands));
     this
 }
 

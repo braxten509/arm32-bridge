@@ -197,12 +197,12 @@ fn session() -> Id {
         0 => {
             let session = made(runtime::class_named("UISceneSession"));
             SESSION.store(session, Ordering::SeqCst);
-            let name = manifest_text("UISceneConfigurationName").map_or(0, |name| string::make(&name));
+            let name = manifest_text("UISceneConfigurationName").map_or(0, |name| string::hand_out(&name));
             let configuration = configuration_named(
                 runtime::class_named("UISceneConfiguration"),
                 0,
                 name,
-                string::make(APPLICATION_ROLE),
+                string::hand_out(APPLICATION_ROLE),
             );
             property_set_object(session, "configuration", configuration);
             session
@@ -357,12 +357,12 @@ pub(crate) fn scene_state_changed(application_method: &str) -> bool {
 // ----- Application and window -----
 
 extern "C" fn connected_scenes(_this: Id, _: Sel) -> Id {
-    extras::set_from(&[the_scene()])
+    extras::set_autoreleased(&[the_scene()])
 }
 
 extern "C" fn open_sessions(_this: Id, _: Sel) -> Id {
     the_scene();
-    extras::set_from(&[session()])
+    extras::set_autoreleased(&[session()])
 }
 
 extern "C" fn window_init(this: Id, _: Sel, scene: Id) -> Id {
@@ -515,5 +515,5 @@ define_property!(scene_class, set_scene_class, "sceneClass", assign, 0);
 define_property!(storyboard, set_storyboard, "storyboard", id, 0);
 
 extern "C" fn empty_set(_this: Id, _: Sel) -> Id {
-    extras::set_from(&[])
+    extras::set_autoreleased(&[])
 }

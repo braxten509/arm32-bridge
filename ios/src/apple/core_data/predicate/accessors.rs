@@ -15,7 +15,7 @@ use super::{
     CHOICE_TYPE, CONSTANT_TYPE, CONTAINS, DIACRITIC_INSENSITIVE, DIFFERENCE_TYPE, ENDS_WITH, EQUAL,
     EVALUATED_OBJECT_TYPE, FETCH_TYPE, FUNCTION_TYPE, GREATER, GREATER_OR_EQUAL, IN, INTERSECTION_TYPE,
     KEY_PATH_PART_TYPE, KEY_PATH_TYPE, LESS, LESS_OR_EQUAL, LIKE, LOCALE_SENSITIVE, MATCHES, NORMALIZED, NOT,
-    NOT_EQUAL, OR, PLACE_TYPE, SETTING_TYPE, SUBQUERY_TYPE, UNION_TYPE, VARIABLE_TYPE,
+    NOT_EQUAL, OR, PLACE_TYPE, SETTING_TYPE, SUBQUERY_TYPE, TOKEN_MATCHES, UNION_TYPE, UTI_CONFORMS_TO, VARIABLE_TYPE,
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, methods};
@@ -140,6 +140,8 @@ pub(super) fn predicate_text(predicate_id: Id) -> String {
                 IN => "IN",
                 CONTAINS => "CONTAINS",
                 BETWEEN => "BETWEEN",
+                TOKEN_MATCHES => "TOKENMATCHES",
+                UTI_CONFORMS_TO => "UTI-CONFORMS-TO",
                 _ => "?",
             };
             let flags: String = [
@@ -217,7 +219,7 @@ fn expression_text(expression_id: Id) -> String {
             let (first, second) = (expression_text(arguments[0]), expression_text(arguments[1]));
             match *name {
                 KEY_PATH_FUNCTION => format!("{first}.{second}"),
-                ITEM_FUNCTION => format!("{first}[{second}]"),
+                ITEM_FUNCTION => format!("{}[{second}]", side_text(arguments[0])),
                 CONVERSION_FUNCTION => format!("CAST({first}, {second})"),
                 _ => format!("{name}({first}, {second})"),
             }
@@ -316,7 +318,7 @@ extern "C" fn compound_type(this: Id, _selector: Sel) -> usize {
 
 extern "C" fn subpredicates(this: Id, _selector: Sel) -> Id {
     match predicate_of(this) {
-        Some(Predicate::Compound { subpredicates, .. }) => collections::array_from(subpredicates),
+        Some(Predicate::Compound { subpredicates, .. }) => collections::array_autoreleased(subpredicates),
         _ => 0,
     }
 }
@@ -418,21 +420,21 @@ extern "C" fn expression_type(this: Id, _selector: Sel) -> usize {
 extern "C" fn expression_constant(this: Id, _selector: Sel) -> Id {
     match expression_of(this) {
         Some(Expression::Constant(value)) => *value,
-        Some(Expression::Aggregate(list)) => collections::array_from(list),
+        Some(Expression::Aggregate(list)) => collections::array_autoreleased(list),
         _ => 0,
     }
 }
 
 extern "C" fn expression_key_path(this: Id, _selector: Sel) -> Id {
     match expression_of(this) {
-        Some(Expression::KeyPath(path)) => string::make(path),
+        Some(Expression::KeyPath(path)) => string::hand_out(path),
         _ => 0,
     }
 }
 
 extern "C" fn expression_variable(this: Id, _selector: Sel) -> Id {
     match expression_of(this) {
-        Some(Expression::Variable(name)) => string::make(name),
+        Some(Expression::Variable(name)) => string::hand_out(name),
         _ => 0,
     }
 }
@@ -458,9 +460,9 @@ extern "C" fn expression_for_variable(_class: Class, _selector: Sel, name: Id) -
 }
 
 extern "C" fn predicate_format(this: Id, _selector: Sel) -> Id {
-    string::make(&predicate_text(this))
+    string::hand_out(&predicate_text(this))
 }
 
 extern "C" fn expression_description(this: Id, _selector: Sel) -> Id {
-    string::make(&expression_text(this))
+    string::hand_out(&expression_text(this))
 }

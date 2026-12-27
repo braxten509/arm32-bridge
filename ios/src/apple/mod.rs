@@ -24,7 +24,6 @@ const IMMUTABLE_COPY_CLASSES: &[&str] = &[
     "NSURL",
     "NSUUID",
     "NSNull",
-    "NSError",
     "NSLocale",
     "UIColor",
     "UIImage",

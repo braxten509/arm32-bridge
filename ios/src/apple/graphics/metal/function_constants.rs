@@ -83,7 +83,7 @@ pub(super) fn constants_dictionary(constants: &[FunctionConstant]) -> Id {
     let pairs: Vec<(Id, Id)> = constants
         .iter()
         .map(|constant| {
-            let name = string::make(&constant.name);
+            let name = string::hand_out(&constant.name);
             let item = alloc_tracked("MTLFunctionConstant");
             property_set_object(item, "name", name);
             property_set(item, "type", type_number(&constant.type_name) as u64);

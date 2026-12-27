@@ -8,17 +8,19 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use super::sets::{add, remove, set_member, set_remove_all};
+use super::sets::{end_counted_set, insert_or_existing, remove, set_member, set_remove_all};
 use crate::apple::core_data::collections;
 use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::{counted, sweeper};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// Per-element multiplicities for `NSCountedSet` instances keyed by `(set_id, stored_item_id)`.
 static COUNTED_SET_COUNTS: Mutex<Option<HashMap<Id, HashMap<Id, usize>>>> = Mutex::new(None);
 
 /// Registers the `NSCountedSet` class and its Objective-C methods.
-pub(super) fn register() {
+pub(super) fn register() -> Class {
     let counted_set = define_class("NSCountedSet", "NSMutableSet", 16);
+    sweeper::sweep_releasing_class(counted_set, clean_up_counted_set);
     class_methods(
         counted_set,
         &[
@@ -38,10 +40,26 @@ pub(super) fn register() {
             ("removeAllObjects", counted_set_remove_all as usize),
         ],
     );
+    counted_set
+}
+
+fn clean_up_counted_set(this: Id) {
+    if let Some(map) = COUNTED_SET_COUNTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+    {
+        map.remove(&this);
+    }
+    end_counted_set(this);
 }
 
 extern "C" fn counted_set_with_array(class: Class, selector: Sel, array: Id) -> Id {
-    counted_set_init_with_array(runtime::alloc_instance(class), selector, array)
+    counted::autorelease(counted_set_init_with_array(
+        runtime::alloc_instance(class),
+        selector,
+        array,
+    ))
 }
 
 extern "C" fn counted_set_init_with_array(this: Id, _: Sel, array: Id) -> Id {
@@ -52,7 +70,12 @@ extern "C" fn counted_set_init_with_array(this: Id, _: Sel, array: Id) -> Id {
 }
 
 extern "C" fn counted_set_with_objects_count(class: Class, selector: Sel, list: *const Id, count: usize) -> Id {
-    counted_set_init_with_objects_count(runtime::alloc_instance(class), selector, list, count)
+    counted::autorelease(counted_set_init_with_objects_count(
+        runtime::alloc_instance(class),
+        selector,
+        list,
+        count,
+    ))
 }
 
 extern "C" fn counted_set_init_with_objects_count(this: Id, _: Sel, list: *const Id, count: usize) -> Id {
@@ -91,19 +114,18 @@ extern "C" fn counted_set_add(this: Id, _: Sel, item: Id) {
     if item == 0 {
         return;
     }
-    let stored = set_member(this, 0, item);
-    if stored == 0 {
-        add(this, item);
-    }
+    let existing = insert_or_existing(this, item);
     let mut guard = COUNTED_SET_COUNTS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let counts = guard.get_or_insert_with(HashMap::new).entry(this).or_default();
-    // One that came in another way is there once.
-    if stored == 0 {
-        counts.insert(item, 1);
-    } else {
-        *counts.entry(stored).or_insert(1) += 1;
+    match existing {
+        None => {
+            counts.insert(item, 1);
+        }
+        Some(stored) => {
+            *counts.entry(stored).or_insert(1) += 1;
+        }
     }
 }
 

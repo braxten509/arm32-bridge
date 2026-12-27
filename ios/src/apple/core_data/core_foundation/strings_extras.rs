@@ -199,7 +199,7 @@ extern "C" fn cf_string_create_copy(_allocator: usize, text: Id) -> Id {
 }
 
 extern "C" fn cf_string_create_mutable_copy(_allocator: usize, _max_length: isize, text: Id) -> Id {
-    let mutable = runtime::send(runtime::class_named("NSMutableString"), "string", &[]);
+    let mutable = runtime::send(runtime::class_named("NSMutableString"), "new", &[]);
     if text != 0 {
         runtime::send(mutable, "setString:", &[text]);
     }
@@ -213,7 +213,7 @@ extern "C" fn cf_string_create_mutable_external(
     _capacity: isize,
     _external_allocator: Id,
 ) -> Id {
-    let mutable = runtime::send(runtime::class_named("NSMutableString"), "string", &[]);
+    let mutable = runtime::send(runtime::class_named("NSMutableString"), "new", &[]);
     if !characters.is_null() && count > 0 {
         let slice = unsafe { std::slice::from_raw_parts(characters, count as usize) };
         set_mutable_units(mutable, slice);

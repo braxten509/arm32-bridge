@@ -391,10 +391,8 @@ extern "C" fn load_item(this: Id, _: Sel, kind: Id, options: Id, block: usize) {
     let wanted = kind_named(kind);
     let class = class_wanted(block);
     let offer = offer_for(this, &wanted);
-    let options = Owned::holding(match options {
-        0 => runtime::send(runtime::class_named("NSDictionary"), "dictionary", &[]),
-        options => options,
-    });
+    // Apple hands a load handler the options as they came, nil ones too.
+    let options = Owned::holding(options);
     let class_object = class.as_deref().map_or(0, runtime::class_named);
     let Some(done) = DoneBlock::new(block, &[]) else {
         return;

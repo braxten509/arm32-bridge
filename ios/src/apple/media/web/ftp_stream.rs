@@ -98,26 +98,32 @@ extern "C" fn cf_ftp_create_parsed_resource_listing(
     };
     if !parsed.is_null() {
         let mut pairs = vec![
-            (string::make("kCFFTPResourceName"), string::make(&entry.name)),
+            (string::hand_out("kCFFTPResourceName"), string::hand_out(&entry.name)),
             (
-                string::make("kCFFTPResourceType"),
+                string::hand_out("kCFFTPResourceType"),
                 collections::number_int(entry.resource_type),
             ),
-            (string::make("kCFFTPResourceSize"), collections::number_int(entry.size)),
-            (string::make("kCFFTPResourceMode"), collections::number_int(entry.mode)),
             (
-                string::make("kCFFTPResourceModDate"),
+                string::hand_out("kCFFTPResourceSize"),
+                collections::number_int(entry.size),
+            ),
+            (
+                string::hand_out("kCFFTPResourceMode"),
+                collections::number_int(entry.mode),
+            ),
+            (
+                string::hand_out("kCFFTPResourceModDate"),
                 extras::date(entry.modification_seconds),
             ),
         ];
         if !entry.owner.is_empty() {
-            pairs.push((string::make("kCFFTPResourceOwner"), string::make(&entry.owner)));
+            pairs.push((string::hand_out("kCFFTPResourceOwner"), string::hand_out(&entry.owner)));
         }
         if !entry.group.is_empty() {
-            pairs.push((string::make("kCFFTPResourceGroup"), string::make(&entry.group)));
+            pairs.push((string::hand_out("kCFFTPResourceGroup"), string::hand_out(&entry.group)));
         }
         if !entry.link.is_empty() {
-            pairs.push((string::make("kCFFTPResourceLink"), string::make(&entry.link)));
+            pairs.push((string::hand_out("kCFFTPResourceLink"), string::hand_out(&entry.link)));
         }
         let dictionary = collections::dictionary_from(&pairs);
         for &(key_object, value_object) in &pairs {

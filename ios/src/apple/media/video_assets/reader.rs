@@ -32,7 +32,7 @@ use crate::apple::core_data::string;
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_held};
+use crate::apple::shared::properties::{property_get, property_set, property_set_held, property_set_new};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::leak;
 use std::collections::HashMap;
@@ -111,7 +111,7 @@ fn reader_status(reader: Id) -> isize {
 fn fail(reader: Id, code: isize, text: &str) {
     crate::log!("AVAssetReader: {text}");
     property_set(reader, "status", STATUS_FAILED as u64);
-    property_set(reader, "error", extras::error(ERROR_DOMAIN, code, text) as u64);
+    property_set_new(reader, "error", extras::error(ERROR_DOMAIN, code, text));
 }
 
 extern "C" fn reader_with_asset(class: Class, selector: Sel, asset: Id, error: *mut Id) -> Id {
@@ -127,7 +127,7 @@ extern "C" fn reader_init(this: Id, _selector: Sel, asset: Id, error: *mut Id) -
     if !readable {
         if !error.is_null() {
             unsafe {
-                *error = extras::error(
+                *error = extras::error_autoreleased(
                     ERROR_DOMAIN,
                     ERROR_FILE_FAILED_TO_PARSE,
                     "The asset can't be read (not a local file this layer reads)",

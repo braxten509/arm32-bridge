@@ -380,7 +380,7 @@ extern "C" fn subpaths_of_directory(_this: Id, _: Sel, path: Id, error: *mut Id)
     let mut names = Vec::new();
     match collect_relative_subpaths(Path::new(&root), Path::new(&root), &mut names) {
         Ok(()) => {
-            let items: Vec<Id> = names.iter().map(|name| string::make(name)).collect();
+            let items: Vec<Id> = names.iter().map(|name| string::hand_out(name)).collect();
             collections::array_from(&items)
         }
         Err(problem) => {

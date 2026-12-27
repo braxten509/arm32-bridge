@@ -137,8 +137,8 @@ pub(super) fn available_descriptors() -> Vec<Id> {
     for (name, _) in all_available_fonts() {
         let family = name.split('-').next().unwrap_or(&name);
         let pairs = [
-            (string::make(KEY_FONT_NAME), string::make(&name)),
-            (string::make(KEY_FONT_FAMILY_NAME), string::make(family)),
+            (string::hand_out(KEY_FONT_NAME), string::hand_out(&name)),
+            (string::hand_out(KEY_FONT_FAMILY_NAME), string::hand_out(family)),
         ];
         results.push(make_descriptor_from_pairs(&pairs));
     }
@@ -243,10 +243,10 @@ extern "C" fn descriptor_get_type_id() -> usize {
 extern "C" fn descriptor_create_with_name_and_size(name: Id, size: f64) -> Id {
     let mut pairs = Vec::new();
     if name != 0 && string::is_string(name) {
-        pairs.push((string::make(KEY_FONT_NAME), name));
+        pairs.push((string::hand_out(KEY_FONT_NAME), name));
     }
     if size > 0.0 {
-        pairs.push((string::make(KEY_FONT_SIZE), collections::number_float(size)));
+        pairs.push((string::hand_out(KEY_FONT_SIZE), collections::number_float(size)));
     }
     make_descriptor_from_pairs(&pairs)
 }
@@ -274,8 +274,8 @@ extern "C" fn descriptor_create_copy_with_variation(original: Id, identifier: Id
     if identifier != 0 {
         variation_pairs.push((identifier, collections::number_float(value)));
     }
-    let variation_dictionary = collections::dictionary_from(&variation_pairs);
-    let addition = collections::dictionary_from(&[(string::make(KEY_FONT_VARIATION), variation_dictionary)]);
+    let variation_dictionary = counted::autorelease(collections::dictionary_from(&variation_pairs));
+    let addition = collections::dictionary_from(&[(string::hand_out(KEY_FONT_VARIATION), variation_dictionary)]);
     let pairs = merged_pairs(base, addition);
     make_descriptor_from_pairs(&pairs)
 }
@@ -290,13 +290,13 @@ extern "C" fn descriptor_create_copy_with_feature(original: Id, feature_type: Id
     };
     if feature_type != 0 && feature_selector != 0 {
         let entry = collections::dictionary_from(&[
-            (string::make(KEY_FEATURE_TYPE_ID), feature_type),
-            (string::make(KEY_FEATURE_SELECTOR_ID), feature_selector),
+            (string::hand_out(KEY_FEATURE_TYPE_ID), feature_type),
+            (string::hand_out(KEY_FEATURE_SELECTOR_ID), feature_selector),
         ]);
-        settings.push(entry);
+        settings.push(counted::autorelease(entry));
     }
-    let settings_array = collections::array_from(&settings);
-    let addition = collections::dictionary_from(&[(string::make(KEY_FONT_FEATURE_SETTINGS), settings_array)]);
+    let settings_array = collections::array_autoreleased(&settings);
+    let addition = collections::dictionary_from(&[(string::hand_out(KEY_FONT_FEATURE_SETTINGS), settings_array)]);
     let pairs = merged_pairs(base, addition);
     make_descriptor_from_pairs(&pairs)
 }
@@ -314,8 +314,8 @@ extern "C" fn descriptor_create_matching_descriptors(descriptor: Id, mandatory: 
     if matched.is_empty() && descriptor != 0 {
         if let Some(name) = dictionary_string(descriptor_attributes(descriptor).unwrap_or(0), KEY_FONT_NAME) {
             matched.push(make_descriptor_from_pairs(&[(
-                string::make(KEY_FONT_NAME),
-                string::make(&name),
+                string::hand_out(KEY_FONT_NAME),
+                string::hand_out(&name),
             )]));
         }
     }
@@ -353,8 +353,10 @@ extern "C" fn descriptor_match_with_progress(
         (pointer != 0).then(|| unsafe { std::mem::transmute(pointer) })
     };
     if let Some(callback) = invoke {
-        let info =
-            collections::dictionary_from(&[(string::make(KEY_MATCHING_PERCENTAGE), collections::number_float(0.0))]);
+        let info = collections::dictionary_from(&[(
+            string::hand_out(KEY_MATCHING_PERCENTAGE),
+            collections::number_float(0.0),
+        )]);
         if callback(progress_block, MATCHING_DID_BEGIN, info) == 0 {
             return true;
         }
@@ -366,15 +368,15 @@ extern "C" fn descriptor_match_with_progress(
         if let Some(callback) = invoke {
             let percentage = ((index + 1) as f64 / total as f64) * 100.0;
             let mut pairs = vec![
-                (string::make(KEY_MATCHING_SOURCE), query),
-                (string::make(KEY_MATCHING_DESCRIPTORS), matches),
+                (string::hand_out(KEY_MATCHING_SOURCE), query),
+                (string::hand_out(KEY_MATCHING_DESCRIPTORS), matches),
                 (
-                    string::make(KEY_MATCHING_PERCENTAGE),
+                    string::hand_out(KEY_MATCHING_PERCENTAGE),
                     collections::number_float(percentage),
                 ),
             ];
             if first != 0 {
-                pairs.push((string::make(KEY_MATCHING_RESULT), first));
+                pairs.push((string::hand_out(KEY_MATCHING_RESULT), first));
             }
             let info = collections::dictionary_from(&pairs);
             let keep_going = callback(progress_block, MATCHING_DID_MATCH, info) != 0;
@@ -387,8 +389,10 @@ extern "C" fn descriptor_match_with_progress(
         }
     }
     if let Some(callback) = invoke {
-        let info =
-            collections::dictionary_from(&[(string::make(KEY_MATCHING_PERCENTAGE), collections::number_float(100.0))]);
+        let info = collections::dictionary_from(&[(
+            string::hand_out(KEY_MATCHING_PERCENTAGE),
+            collections::number_float(100.0),
+        )]);
         let _ = callback(progress_block, MATCHING_DID_FINISH, info);
     }
     true

@@ -75,7 +75,7 @@ pub(super) fn register_methods(data_class: Class, mutable_data_class: Class) {
 fn offline_read_error(error: *mut Id) {
     give(
         error,
-        extras::error(
+        extras::error_autoreleased(
             "NSURLErrorDomain",
             URL_ERROR_NOT_CONNECTED,
             "The Internet connection appears to be offline.",
@@ -168,7 +168,7 @@ extern "C" fn data_write_to_url_options(this: Id, selector: Sel, url: Id, option
     if path == 0 {
         give(
             error,
-            extras::error(
+            extras::error_autoreleased(
                 "NSCocoaErrorDomain",
                 COCOA_WRITE_UNKNOWN_ERROR,
                 "The URL is not a writable file URL.",

@@ -11,7 +11,7 @@
 use super::helpers::{copied, get_id, text_of, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_new, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// `UIInterpolatingMotionEffectTypeTiltAlongVerticalAxis`.
@@ -127,7 +127,7 @@ extern "C" fn interpolated(this: Id, _: Sel, offset: Offset) -> Id {
         return collections::dictionary_from(&[]);
     };
     let value = low + (high - low) * (tilt.clamp(-1.0, 1.0) + 1.0) / 2.0;
-    collections::dictionary_from(&[(string::make(&path), collections::number_float(value))])
+    collections::dictionary_from(&[(string::hand_out(&path), collections::number_float(value))])
 }
 
 extern "C" fn grouped(this: Id, _: Sel) -> Id {
@@ -136,7 +136,7 @@ extern "C" fn grouped(this: Id, _: Sel) -> Id {
 
 extern "C" fn set_grouped(this: Id, _: Sel, list: Id) {
     let kept = collections::array_from(&collections::array_items(list));
-    property_set_object(this, "groupedEffects", kept);
+    property_set_new(this, "groupedEffects", kept);
 }
 
 /// Every grouped effect's values in one dictionary.
@@ -158,7 +158,7 @@ extern "C" fn view_effects(this: Id, _: Sel) -> Id {
 
 extern "C" fn set_view_effects(this: Id, _: Sel, list: Id) {
     let kept = collections::array_from(&collections::array_items(list));
-    property_set_object(this, "motionEffects", kept);
+    property_set_new(this, "motionEffects", kept);
 }
 
 extern "C" fn add(this: Id, _: Sel, effect: Id) {
@@ -167,11 +167,11 @@ extern "C" fn add(this: Id, _: Sel, effect: Id) {
     }
     let mut effects = collections::array_items(get_id(this, "motionEffects"));
     effects.push(effect);
-    property_set_object(this, "motionEffects", collections::array_from(&effects));
+    property_set_new(this, "motionEffects", collections::array_from(&effects));
 }
 
 extern "C" fn remove(this: Id, _: Sel, effect: Id) {
     let mut effects = collections::array_items(get_id(this, "motionEffects"));
     effects.retain(|&other| other != effect);
-    property_set_object(this, "motionEffects", collections::array_from(&effects));
+    property_set_new(this, "motionEffects", collections::array_from(&effects));
 }

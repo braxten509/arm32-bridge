@@ -238,14 +238,14 @@ extern "C" fn pixel_formats(_this: Id, _: Sel) -> Id {
 }
 
 fn attributes(width: isize, height: isize) -> Id {
-    let entry = |name: &str, value: Id| (string::make(name), value);
+    let entry = |name: &str, value: Id| (string::hand_out(name), value);
     let formats: Vec<Id> = PIXEL_FORMATS
         .map(|format| collections::number_int(i64::from(format)))
         .to_vec();
     crate::apple::shared::counted::autorelease(collections::dictionary_from(&[
         entry("Width", collections::number_int(width as i64)),
         entry("Height", collections::number_int(height as i64)),
-        entry("PixelFormatType", collections::array_from(&formats)),
+        entry("PixelFormatType", collections::array_autoreleased(&formats)),
     ]))
 }
 

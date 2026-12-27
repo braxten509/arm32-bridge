@@ -101,16 +101,22 @@ pub(crate) use view_frames::{forget_view, owned_picture, present_view, ViewFrame
 
 const METAL_INSTANCE_SIZE: usize = 8;
 
+/// Unsigned integer property type (`NSUInteger`) recognized unambiguously by `build/method_types.rs`.
+pub(super) type MetalUnsigned = usize;
+
 /// Defines a `usize` Objective-C getter/setter pair stored in the shared property table.
 macro_rules! define_usize_property {
     ($get:ident, $set:ident, $key:literal, $default:expr) => {
-        extern "C" fn $get(this: $crate::apple_objects::runtime::Id, _: $crate::apple_objects::runtime::Sel) -> usize {
+        extern "C" fn $get(
+            this: $crate::apple_objects::runtime::Id,
+            _: $crate::apple_objects::runtime::Sel,
+        ) -> $crate::apple::graphics::metal::MetalUnsigned {
             $crate::apple::shared::properties::property_get(this, $key).unwrap_or($default as u64) as usize
         }
         extern "C" fn $set(
             this: $crate::apple_objects::runtime::Id,
             _: $crate::apple_objects::runtime::Sel,
-            value: usize,
+            value: $crate::apple::graphics::metal::MetalUnsigned,
         ) {
             $crate::apple::shared::properties::property_set(this, $key, value as u64);
         }
@@ -339,13 +345,13 @@ extern "C" fn tracked_init(this: Id, _: Sel) -> Id {
 
 /// Builds an autoreleased `NSError` with `domain`, `code`, and `NSLocalizedDescriptionKey`.
 pub(super) fn make_error(domain: &str, code: isize, description: &str) -> Id {
-    let key = string::make("NSLocalizedDescription");
-    let value = string::make(description);
-    let user_info = collections::dictionary_from(&[(key, value)]);
+    let key = string::hand_out("NSLocalizedDescription");
+    let value = string::hand_out(description);
+    let user_info = counted::autorelease(collections::dictionary_from(&[(key, value)]));
     runtime::send(
         runtime::class_named("NSError"),
         "errorWithDomain:code:userInfo:",
-        &[string::make(domain), code as usize, user_info],
+        &[string::hand_out(domain), code as usize, user_info],
     )
 }
 

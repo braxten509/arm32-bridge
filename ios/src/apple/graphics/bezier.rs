@@ -19,10 +19,11 @@ use super::soft_corners::{soft_rectangle, Piece};
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
+use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
-const INSTANCE_SIZE: usize = 8;
+const INSTANCE_SIZE: usize = 16;
+const CG_PATH_OFFSET: usize = 8;
 const MOST_DASHES: usize = 4096;
 const DEFAULT_LINE_WIDTH: f64 = 1.0;
 const DEFAULT_MITER_LIMIT: f64 = 10.0;
@@ -108,16 +109,19 @@ pub fn register() {
     );
 }
 
-/// The path's `CGPath`, created on first use.
+/// The path's `CGPath`, stored directly in the instance slot and created on first use.
 fn path_of(this: Id) -> Id {
-    match property_get(this, "cgPath") {
-        Some(path) if path != 0 => path as Id,
-        _ => {
-            let path = drawing::new_path();
-            property_set(this, "cgPath", path as u64);
-            path
-        }
+    let slot = unsafe { *((this + CG_PATH_OFFSET) as *const Id) };
+    if slot != 0 {
+        return slot;
     }
+    let path = drawing::new_path();
+    unsafe { *((this + CG_PATH_OFFSET) as *mut Id) = path };
+    path
+}
+
+fn set_path_slot(this: Id, path: Id) {
+    unsafe { *((this + CG_PATH_OFFSET) as *mut Id) = path };
 }
 
 fn make(class: Class) -> Id {
@@ -172,7 +176,7 @@ extern "C" fn bezier_arc(class: Class, _: Sel, center: Point, radius: f64, start
 
 extern "C" fn bezier_with_cg_path(class: Class, _: Sel, path: Id) -> Id {
     let made = make(class);
-    property_set(made, "cgPath", drawing::path_copy(path) as u64);
+    set_path_slot(made, drawing::path_copy(path));
     made
 }
 
@@ -206,7 +210,7 @@ extern "C" fn bezier_close(this: Id, _: Sel) {
 }
 
 extern "C" fn bezier_remove_all(this: Id, _: Sel) {
-    property_set(this, "cgPath", drawing::new_path() as u64);
+    set_path_slot(this, drawing::new_path());
 }
 
 extern "C" fn bezier_append(this: Id, _: Sel, other: Id) {
@@ -229,7 +233,7 @@ extern "C" fn bezier_set_cg_path(this: Id, _: Sel, path: Id) {
     } else {
         drawing::path_copy(path)
     };
-    property_set_held(this, "cgPath", path);
+    set_path_slot(this, path);
 }
 
 extern "C" fn bezier_is_empty(this: Id, _: Sel) -> bool {
@@ -373,15 +377,15 @@ extern "C" fn bezier_reversed(this: Id, _: Sel) -> Id {
         "init",
         &[],
     );
-    property_set(made, "cgPath", drawing::path_reversed(path_of(this)) as u64);
+    set_path_slot(made, drawing::path_reversed(path_of(this)));
     counted::autorelease(made)
 }
 
 extern "C" fn bezier_copy(this: Id, _: Sel, _zone: usize) -> Id {
     // The class first: alloc_instance takes the runtime lock too.
-    let class = runtime::lock().class_of(this);
+    let class = unsafe { *(this as *const Class) };
     let copy = runtime::alloc_instance(class);
-    property_set(copy, "cgPath", drawing::path_copy(path_of(this)) as u64);
+    set_path_slot(copy, drawing::path_copy(path_of(this)));
     for key in [
         "lineWidth",
         "usesEvenOdd",

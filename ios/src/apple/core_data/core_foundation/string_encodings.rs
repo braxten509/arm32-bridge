@@ -123,11 +123,24 @@ extern "C" fn cf_string_append_pascal_string(text: Id, pascal: *const u8, encodi
 }
 
 extern "C" fn cf_string_convert_encoding_to_iana(encoding: u32) -> Id {
-    text_encodings::internet_name(encoding).map_or(0, string::make)
+    if let Some(name) = text_encodings::internet_name(encoding) {
+        return string::make(name);
+    }
+    // Apple computes ISO-8859-N names dynamically for any encoding in the 0x0200 family.
+    if encoding & 0x0F00 == 0x0200 && (encoding & 0xFF) != 0 {
+        return string::make(&format!("iso-8859-{}", encoding & 0xFF));
+    }
+    0
 }
 
 extern "C" fn cf_string_convert_encoding_to_windows_codepage(encoding: u32) -> u32 {
-    text_encodings::windows_page(encoding).unwrap_or(NO_WINDOWS_PAGE)
+    if let Some(page) = text_encodings::windows_page(encoding) {
+        return page;
+    }
+    if encoding & 0x0F00 == 0x0200 && (encoding & 0xFF) != 0 {
+        return 28_590 + (encoding & 0xFF);
+    }
+    NO_WINDOWS_PAGE
 }
 
 extern "C" fn cf_string_convert_windows_codepage_to_encoding(page: u32) -> u32 {

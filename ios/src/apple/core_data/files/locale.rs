@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set_copy};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// Language display-name table: `(code, English name, endonym)` for common game languages.
@@ -357,7 +357,7 @@ extern "C" fn preferred_languages(_class: Class, _selector: Sel) -> Id {
     collections::array_from(
         &language_preferences()
             .iter()
-            .map(|name| string::make(name))
+            .map(|name| string::hand_out(name))
             .collect::<Vec<_>>(),
     )
 }
@@ -432,12 +432,13 @@ extern "C" fn locale_display_name_for_key(this: Id, _selector: Sel, key: Id, val
 }
 
 extern "C" fn locale_init_with_identifier(this: Id, _selector: Sel, identifier: Id) -> Id {
+    let original = identifier;
     let identifier = if identifier == 0 {
         string::make("")
     } else {
         runtime::send(identifier, "copy", &[])
     };
-    property_set_object(this, "localeIdentifier", identifier);
+    property_set_copy(this, "localeIdentifier", original, identifier);
     this
 }
 

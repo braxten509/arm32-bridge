@@ -151,8 +151,8 @@ fn parts_of(seconds: i64, manner: &Manner) -> Vec<(usize, i64)> {
     let usual = if manner.style == POSITIONAL { CLOCK } else { 0 };
     let mut allowed: Vec<usize> = (0..UNITS.len())
         .filter(|&place| match manner.allowed {
-            // Weeks are only told when a game asks for them.
-            0 => place >= usual && place != WEEK,
+            // Default allowed units include weeks for non-positional styles.
+            0 => place >= usual,
             allowed if place == WEEK => allowed & (UNITS[WEEK].bit | WEEK_OF_YEAR) != 0,
             allowed => allowed & UNITS[place].bit != 0,
         })

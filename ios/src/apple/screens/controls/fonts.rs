@@ -240,8 +240,8 @@ extern "C" fn font_small_size(_: Class, _: Sel) -> f64 {
 }
 
 extern "C" fn font_family_names(_: Class, _: Sel) -> Id {
-    let mut names: Vec<Id> = families().into_iter().map(string::make).collect();
-    names.extend(own_fonts().iter().map(|(family, _)| string::make(family)));
+    let mut names: Vec<Id> = families().into_iter().map(string::hand_out).collect();
+    names.extend(own_fonts().iter().map(|(family, _)| string::hand_out(family)));
     collections::array_from(&names)
 }
 
@@ -270,7 +270,7 @@ extern "C" fn font_names_for_family(_: Class, _: Sel, family: Id) -> Id {
             names.push(name);
         }
     }
-    let names: Vec<Id> = names.iter().map(|name| string::make(name)).collect();
+    let names: Vec<Id> = names.iter().map(|name| string::hand_out(name)).collect();
     collections::array_from(&names)
 }
 

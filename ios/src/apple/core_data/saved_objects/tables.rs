@@ -108,17 +108,19 @@ pub(super) fn join_named(
     };
     // Both sides have to come to the same table.
     let named_after = if inverse.is_some() { (&mine).min(&theirs) } else { &mine };
-    let same = mine == theirs || inverse.is_none();
+    let self_link = mine == theirs;
     let column = format!("Z_{}{}", theirs.0, mine.1);
     Some(Join {
         table: format!("Z_{}{}", named_after.0, named_after.1),
-        mine: if same {
+        mine: if self_link {
+            column.clone()
+        } else if inverse.is_none() {
             "REFLEXIVE".into()
         } else {
             format!("Z_{}{}", mine.0, theirs.1)
         },
         order: format!("Z_FOK_{}", &column[2..]),
-        theirs: column,
+        theirs: if self_link { "REFLEXIVE".into() } else { column },
     })
 }
 
@@ -173,6 +175,9 @@ pub(super) fn create(database: &Database, model: &Model, names: &Names) -> Resul
         let table = table_of(&shape.name);
         let mut columns = vec!["Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, Z_OPT INTEGER".to_string()];
         let mut indexed = Vec::new();
+        if shape.kin.len() > 1 {
+            indexed.push("Z_ENT".to_string());
+        }
         for &place in &shape.kin {
             let own = model.shapes[place].fields.iter().filter(|field| field.owner == place);
             for field in own.filter(|field| field.saved()) {
@@ -194,6 +199,13 @@ pub(super) fn create(database: &Database, model: &Model, names: &Names) -> Resul
                     }
                     parts.push(format!("PRIMARY KEY ({}, {})", join.mine, join.theirs));
                     database.run(&format!("CREATE TABLE {} ({})", join.table, parts.join(", ")), &[])?;
+                    database.run(
+                        &format!(
+                            "CREATE INDEX {}_{}_INDEX ON {} ({}, {})",
+                            join.table, join.theirs, join.table, join.theirs, join.mine
+                        ),
+                        &[],
+                    )?;
                     joined.push(join.table);
                 }
                 let Some(name) = names.column(field) else {

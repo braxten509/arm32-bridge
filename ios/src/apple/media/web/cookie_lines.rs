@@ -95,23 +95,23 @@ pub(super) fn parse_set_cookie_line(line: &str, default_domain: &str, default_pa
         }
     }
     let mut pairs = vec![
-        (string::make("Name"), string::make(name)),
-        (string::make("Value"), string::make(value)),
-        (string::make("Domain"), string::make(&domain)),
-        (string::make("Path"), string::make(&path)),
+        (string::hand_out("Name"), string::hand_out(name)),
+        (string::hand_out("Value"), string::hand_out(value)),
+        (string::hand_out("Domain"), string::hand_out(&domain)),
+        (string::hand_out("Path"), string::hand_out(&path)),
         (
-            string::make("HostOnly"),
-            string::make(if explicit_domain { "FALSE" } else { "TRUE" }),
+            string::hand_out("HostOnly"),
+            string::hand_out(if explicit_domain { "FALSE" } else { "TRUE" }),
         ),
     ];
     if secure {
-        pairs.push((string::make("Secure"), string::make("TRUE")));
+        pairs.push((string::hand_out("Secure"), string::hand_out("TRUE")));
     }
     if http_only {
-        pairs.push((string::make("HttpOnly"), string::make("TRUE")));
+        pairs.push((string::hand_out("HttpOnly"), string::hand_out("TRUE")));
     }
     if let Some(end) = max_age.or(expires) {
-        pairs.push((string::make("Expires"), extras::date(end)));
+        pairs.push((string::hand_out("Expires"), extras::date(end)));
     }
     let map = collections::dictionary_from(&pairs);
     Some(cookie_with_properties(runtime::class_named("NSHTTPCookie"), 0, map))

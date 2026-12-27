@@ -4,20 +4,23 @@
 //! `super::paragraphs`, `super::text_storage`, and `super::text_attachment`), and
 //! attribute-name symbols, and by text-drawing code to read runs.
 //!
-//! Uses `super::{collections, attributed_documents, paragraphs, string}`,
-//! `crate::apple::shared::{object, properties}`, `crate::apple_objects::runtime`,
+//! Uses `super::{attributed_documents, attributed_runs, collections, paragraphs, string}`,
+//! `crate::apple::shared::{counted, object}`, `crate::apple_objects::runtime`,
 //! `crate::apple_system::mach::BlockHeader`, and `crate::loader::symbols`.
 //!
-//! Main parts, in order: attribute-name constants, `AttributeRun` storage table, public `register`
-//! and query helpers, run-splitting and merging helpers, and Objective-C method handlers.
+//! Main parts, in order: attribute-name constants, public `register` and query helpers, range
+//! checking and storage helpers, and Objective-C method handlers.
 
 use crate::apple::core_data::attributed_archives::{encode_with_coder, init_with_coder};
-use crate::apple::core_data::attributed_runs::{
-    attribute_run_at, dictionary_from_pairs, intersect_range, lookup_attribute, pairs_equal, pairs_from_dictionary,
-    remove_runs, run_at_index, runs_of as load_runs, save_runs, set_pair, slice_runs, splice_runs, values_equal,
-    AttributeRun,
+use crate::apple::core_data::attributed_backing::{
+    delete_characters, editing_noop, insert_attributed, replace_characters_attributed, set_attributed,
 };
-use crate::apple::core_data::collections;
+use crate::apple::core_data::attributed_runs::{
+    attribute_at_index, backing_mutable_string, backing_string, has_entry, intersect_range, pairs_from_dictionary,
+    raise_index_exception, raise_range_exception, register_backing_string, remove_runs, run_at_index, runs_snapshot,
+    save_units_and_runs, sets_equal, slice_stored_runs, splice_stored_runs, stored_length, update_stored_range,
+    values_equal, AttributeRun, AttributeSet,
+};
 use crate::apple::core_data::paragraphs;
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::core_data::text_attachment;
@@ -27,7 +30,7 @@ use crate::apple::screens::controls::{
 };
 use crate::apple::screens::views::{image_info, image_points};
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::property_get;
+use crate::apple::shared::{counted, sweeper};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 use crate::loader::symbols::{leak, Registry};
@@ -53,6 +56,9 @@ pub fn register(registry: &mut Registry) {
         "NSAttributedString",
         ATTRIBUTED_INSTANCE_SIZE,
     );
+    sweeper::sweep_releasing_class(class, |_| {});
+    sweeper::sweep_releasing_class(mutable, |_| {});
+    runtime::on_object_finished(remove_runs);
     class_methods(
         class,
         &[(
@@ -120,7 +126,7 @@ pub fn register(registry: &mut Registry) {
             ("mutableString", mutable_string as usize),
         ],
     );
-    super::attributed_runs::register_backing_string();
+    register_backing_string();
     paragraphs::register();
     super::attributed_documents::register(registry);
     super::attributed_saving::register();
@@ -135,9 +141,8 @@ pub fn register(registry: &mut Registry) {
 
 /// Returns the first value of attribute `name` (`"NSFont"`, `"NSColor"`, ...) in `text`, or 0.
 pub fn attribute(text: Id, name: &str) -> Id {
-    let runs = runs_of(text);
-    for run in runs {
-        if let Some(value) = lookup_attribute(&run.attributes, name) {
+    for run in runs_snapshot(text) {
+        if let Some(value) = run.attributes.lookup(name) {
             return value;
         }
     }
@@ -146,9 +151,17 @@ pub fn attribute(text: Id, name: &str) -> Id {
 
 /// Returns the plain text stored inside an attributed string.
 pub fn text(text: Id) -> String {
-    match property_get(text, "string") {
-        Some(stored) if stored != 0 => string::get(stored as Id),
-        _ => String::new(),
+    if text == 0 {
+        return String::new();
+    }
+    if has_entry(text) {
+        return string::get(backing_string(text));
+    }
+    let stored = runtime::send(text, "string", &[]);
+    if stored == 0 {
+        String::new()
+    } else {
+        string::get(stored)
     }
 }
 
@@ -200,51 +213,90 @@ pub(crate) fn attachment_look_for_font(attachment: Id, font_object: Id, font_spe
 }
 
 pub(super) fn runs_of(this: Id) -> Vec<AttributeRun> {
-    load_runs(this, text(this).encode_utf16().count())
+    if has_entry(this) {
+        return runs_snapshot(this);
+    }
+    if this == 0 {
+        return Vec::new();
+    }
+    let total = string::units_len(runtime::send(this, "string", &[]));
+    let mut runs = Vec::new();
+    let mut cursor = 0;
+    while cursor < total {
+        let mut range = Range { location: 0, length: 0 };
+        let dictionary = runtime::send(
+            this,
+            "attributesAtIndex:effectiveRange:",
+            &[cursor, std::ptr::from_mut(&mut range) as usize],
+        );
+        let end = range.location.saturating_add(range.length).clamp(cursor + 1, total);
+        runs.push(AttributeRun {
+            start: cursor,
+            length: end - cursor,
+            attributes: AttributeSet::from_dictionary(dictionary),
+        });
+        cursor = end;
+    }
+    runs
 }
 
 pub(super) fn store(this: Id, text_object: Id, attributes: Id) {
-    let plain = if text_object == 0 {
-        String::new()
-    } else {
-        string::get(text_object)
-    };
-    let units = plain.encode_utf16().count();
-    let runs = if units == 0 {
+    let units = if text_object == 0 {
         Vec::new()
     } else {
-        vec![AttributeRun {
-            length: units,
-            attributes: pairs_from_dictionary(attributes),
-        }]
+        string::units(text_object)
     };
-    save_runs(this, &plain, runs);
+    let count = units.len();
+    let runs = if count == 0 {
+        Vec::new()
+    } else {
+        vec![(count, AttributeSet::from_dictionary(attributes))]
+    };
+    save_units_and_runs(this, units, runs);
 }
 
-fn update_runs_in_range(this: Id, range: Range, mut edit: impl FnMut(&mut Vec<(String, Id)>)) {
-    let plain = text(this);
-    let total = plain.encode_utf16().count();
-    let start = range.location.min(total);
-    let end = range.location.saturating_add(range.length).min(total);
-    if start >= end {
-        return;
+pub(super) fn checked_range(this: Id, method: &str, range: Range) -> Option<(usize, usize)> {
+    let total = stored_length(this);
+    let Some(end) = range.location.checked_add(range.length) else {
+        raise_range_exception(method, range, total);
+        return None;
+    };
+    if end > total {
+        raise_range_exception(method, range, total);
+        return None;
     }
-    let current = runs_of(this);
-    let mut middle = slice_runs(&current, start, end);
-    for run in &mut middle {
-        edit(&mut run.attributes);
-    }
-    save_runs(this, &plain, splice_runs(&current, start, end, middle));
+    Some((range.location, end))
 }
 
-fn clamp_range(this: Id, limit: Range) -> Range {
-    let total = length(this, 0);
-    let end = limit.location.saturating_add(limit.length).min(total);
-    let start = limit.location.min(end);
-    Range {
-        location: start,
-        length: end - start,
+fn checked_index(this: Id, method: &str, index: usize) -> bool {
+    let total = stored_length(this);
+    if index >= total {
+        raise_index_exception(method, index, total);
+        return false;
     }
+    true
+}
+
+fn copy_into(this: Id, class: Class) -> Id {
+    let copy = runtime::send(class, "alloc", &[]);
+    init_with_attributed(copy, runtime::sel("initWithAttributedString:"), this)
+}
+
+pub(super) fn units_of_attributed(other: Id) -> Vec<u16> {
+    if other == 0 {
+        return Vec::new();
+    }
+    if has_entry(other) {
+        return string::units(backing_string(other));
+    }
+    string::units(runtime::send(other, "string", &[]))
+}
+
+pub(super) fn run_pairs_of(other: Id) -> Vec<(usize, AttributeSet)> {
+    runs_of(other)
+        .into_iter()
+        .map(|run| (run.length, run.attributes))
+        .collect()
 }
 
 extern "C" fn init(this: Id, _: Sel) -> Id {
@@ -266,7 +318,9 @@ extern "C" fn init_with_attributed(this: Id, _: Sel, other: Id) -> Id {
     if other == 0 {
         store(this, 0, 0);
     } else {
-        save_runs(this, &text(other), runs_of(other));
+        let units = units_of_attributed(other);
+        let runs = run_pairs_of(other);
+        save_units_and_runs(this, units, runs);
     }
     this
 }
@@ -276,84 +330,67 @@ extern "C" fn dealloc(this: Id, _: Sel) {
 }
 
 extern "C" fn get_string(this: Id, _: Sel) -> Id {
-    property_get(this, "string").unwrap_or(0) as Id
+    backing_string(this)
 }
 
 extern "C" fn length(this: Id, _: Sel) -> usize {
-    text(this).encode_utf16().count()
+    stored_length(this)
 }
 
 extern "C" fn attributes_at(this: Id, _: Sel, index: usize, range: *mut Range) -> Id {
-    let runs = runs_of(this);
-    if let Some((effective, pairs)) = run_at_index(&runs, index) {
-        if !range.is_null() {
-            unsafe { *range = effective };
-        }
-        return dictionary_from_pairs(pairs);
+    if !checked_index(this, "NSAttributedString attributesAtIndex:effectiveRange:", index) {
+        return 0;
     }
+    let Some((effective, attributes)) = run_at_index(this, index) else {
+        return 0;
+    };
     if !range.is_null() {
-        unsafe { *range = Range { location: 0, length: 0 } };
+        unsafe { *range = effective };
     }
-    collections::dictionary_from(&[])
+    attributes.handed_out_dictionary()
 }
 
 extern "C" fn attributes_at_longest(this: Id, _: Sel, index: usize, range: *mut Range, limit: Range) -> Id {
-    let runs = runs_of(this);
-    let clipped_limit = clamp_range(this, limit);
-    if let Some((effective, pairs)) = run_at_index(&runs, index) {
-        if !range.is_null() {
-            unsafe { *range = intersect_range(effective, clipped_limit) };
-        }
-        return dictionary_from_pairs(pairs);
+    let method = "NSAttributedString attributesAtIndex:longestEffectiveRange:inRange:";
+    if !checked_index(this, method, index) || checked_range(this, method, limit).is_none() {
+        return 0;
     }
+    let Some((effective, attributes)) = run_at_index(this, index) else {
+        return 0;
+    };
     if !range.is_null() {
-        unsafe {
-            *range = Range {
-                location: clipped_limit.location,
-                length: 0,
-            }
-        };
+        unsafe { *range = intersect_range(effective, limit) };
     }
-    collections::dictionary_from(&[])
+    attributes.handed_out_dictionary()
 }
 
 extern "C" fn attribute_at(this: Id, _: Sel, name: Id, index: usize, range: *mut Range) -> Id {
-    let runs = runs_of(this);
-    if let Some((effective, value)) = attribute_run_at(&runs, &string::get(name), index) {
-        if !range.is_null() {
-            unsafe { *range = effective };
-        }
-        return value;
+    if !checked_index(this, "NSAttributedString attribute:atIndex:effectiveRange:", index) {
+        return 0;
     }
+    let key = string::get(name);
+    let Some((effective, value)) = attribute_at_index(this, &key, index, None) else {
+        return 0;
+    };
     if !range.is_null() {
-        unsafe { *range = Range { location: 0, length: 0 } };
+        unsafe { *range = effective };
     }
-    0
+    value
 }
 
 extern "C" fn attribute_at_longest(this: Id, _: Sel, name: Id, index: usize, range: *mut Range, limit: Range) -> Id {
-    let runs = runs_of(this);
-    let clipped_limit = clamp_range(this, limit);
-    if let Some((effective, value)) = attribute_run_at(&runs, &string::get(name), index) {
-        if !range.is_null() {
-            unsafe { *range = intersect_range(effective, clipped_limit) };
-        }
-        return value;
+    let method = "NSAttributedString attribute:atIndex:longestEffectiveRange:inRange:";
+    if !checked_index(this, method, index) || checked_range(this, method, limit).is_none() {
+        return 0;
     }
+    let key = string::get(name);
+    let Some((effective, value)) = attribute_at_index(this, &key, index, Some(limit)) else {
+        return 0;
+    };
     if !range.is_null() {
-        unsafe {
-            *range = Range {
-                location: clipped_limit.location,
-                length: 0,
-            }
-        };
+        unsafe { *range = effective };
     }
-    0
-}
-
-fn copy_into(this: Id, class: Class) -> Id {
-    let copy = runtime::send(class, "alloc", &[]);
-    init_with_attributed(copy, runtime::sel("initWithAttributedString:"), this)
+    value
 }
 
 extern "C" fn copy_with_zone(this: Id, _: Sel, _zone: usize) -> Id {
@@ -365,7 +402,19 @@ extern "C" fn mutable_copy_with_zone(this: Id, _: Sel, _zone: usize) -> Id {
 }
 
 extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
-    if other == 0 || !runtime::responds(other, "attributesAtIndex:effectiveRange:") || text(this) != text(other) {
+    if this == other {
+        return true;
+    }
+    if other == 0 || !runtime::responds(other, "attributesAtIndex:effectiveRange:") {
+        return false;
+    }
+    let this_string = backing_string(this);
+    let other_string = if has_entry(other) {
+        backing_string(other)
+    } else {
+        runtime::send(other, "string", &[])
+    };
+    if !string::units_equal(this_string, other_string) {
         return false;
     }
     let (left, right) = (runs_of(this), runs_of(other));
@@ -373,133 +422,155 @@ extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
         && left
             .iter()
             .zip(right.iter())
-            .all(|(first, second)| first.length == second.length && pairs_equal(&first.attributes, &second.attributes))
+            .all(|(first, second)| first.length == second.length && sets_equal(&first.attributes, &second.attributes))
 }
 
 extern "C" fn hash(this: Id, _: Sel) -> usize {
-    text(this).len()
+    stored_length(this)
 }
 
 /// Each stretch of text followed by its attributes, like Apple's.
 extern "C" fn description(this: Id, _: Sel) -> Id {
-    let units: Vec<u16> = text(this).encode_utf16().collect();
+    let units = string::units(backing_string(this));
     let mut written = String::new();
-    let mut start = 0;
-    for run in runs_of(this) {
-        let end = (start + run.length).min(units.len());
+    for run in runs_snapshot(this) {
+        let end = run.end().min(units.len());
+        let start = run.start.min(end);
         written.push_str(&String::from_utf16_lossy(&units[start..end]));
-        written.push_str(&string::describe(dictionary_from_pairs(&run.attributes)));
-        start = end;
+        written.push_str(&string::describe(run.attributes.cached_dictionary()));
     }
-    string::make(&written)
+    string::hand_out(&written)
 }
 
 extern "C" fn add_attribute(this: Id, _: Sel, name: Id, value: Id, range: Range) {
-    if name == 0 || value == 0 {
+    let Some((start, end)) = checked_range(this, "NSMutableAttributedString addAttribute:value:range:", range) else {
+        return;
+    };
+    if name == 0 || value == 0 || start >= end {
         return;
     }
     let key = string::get(name);
-    update_runs_in_range(this, range, |pairs| set_pair(pairs, key.clone(), value));
+    update_stored_range(this, start, end, |set| set.with_added(&key, value));
 }
 
 extern "C" fn add_attributes(this: Id, _: Sel, attributes: Id, range: Range) {
+    let Some((start, end)) = checked_range(this, "NSMutableAttributedString addAttributes:range:", range) else {
+        return;
+    };
     let added = pairs_from_dictionary(attributes);
-    if added.is_empty() {
+    if added.is_empty() || start >= end {
         return;
     }
-    update_runs_in_range(this, range, |pairs| {
-        for (key, value) in &added {
-            set_pair(pairs, key.clone(), *value);
-        }
-    });
+    update_stored_range(this, start, end, |set| set.with_added_all(&added));
 }
 
 extern "C" fn set_attributes_range(this: Id, _: Sel, attributes: Id, range: Range) {
-    let replacement = pairs_from_dictionary(attributes);
-    update_runs_in_range(this, range, |pairs| *pairs = replacement.clone());
+    let Some((start, end)) = checked_range(this, "NSMutableAttributedString setAttributes:range:", range) else {
+        return;
+    };
+    if start >= end {
+        return;
+    }
+    let replacement = AttributeSet::from_dictionary(attributes);
+    splice_stored_runs(this, start, end, vec![(end - start, replacement)], end - start);
 }
 
 extern "C" fn remove_attribute(this: Id, _: Sel, name: Id, range: Range) {
-    if name == 0 {
+    let Some((start, end)) = checked_range(this, "NSMutableAttributedString removeAttribute:range:", range) else {
+        return;
+    };
+    if name == 0 || start >= end {
         return;
     }
     let key = string::get(name);
-    update_runs_in_range(this, range, |pairs| pairs.retain(|(existing, _)| existing != &key));
+    update_stored_range(this, start, end, |set| set.with_removed(&key));
 }
 
 extern "C" fn append(this: Id, _: Sel, other: Id) {
     if other == 0 {
         return;
     }
-    let joined = text(this) + &text(other);
-    let mut combined = runs_of(this);
-    combined.extend(runs_of(other));
-    save_runs(this, &joined, combined);
+    let total = stored_length(this);
+    let other_string = if has_entry(other) {
+        backing_string(other)
+    } else {
+        runtime::send(other, "string", &[])
+    };
+    let added_len = string::units_len(other_string);
+    let inserted = run_pairs_of(other);
+    let backing = backing_string(this);
+    string::append_units_in_place(backing, other_string);
+    splice_stored_runs(this, total, total, inserted, added_len);
 }
 
 extern "C" fn replace_characters(this: Id, _: Sel, range: Range, with: Id) {
-    let units: Vec<u16> = text(this).encode_utf16().collect();
-    let start = range.location.min(units.len());
-    let end = range.location.saturating_add(range.length).min(units.len());
-    let replacement = if with == 0 { String::new() } else { string::get(with) };
-    let replacement_units = replacement.encode_utf16().count();
-    let current = runs_of(this);
-    let inherited = if start < units.len() {
-        run_at_index(&current, start).map(|(_, pairs)| pairs.to_vec())
+    let Some((start, end)) = checked_range(
+        this,
+        "NSMutableAttributedString replaceCharactersInRange:withString:",
+        range,
+    ) else {
+        return;
+    };
+    let total = stored_length(this);
+    let inherited = if end > start {
+        run_at_index(this, start).map(|(_, set)| set)
     } else if start > 0 {
-        run_at_index(&current, start - 1).map(|(_, pairs)| pairs.to_vec())
+        run_at_index(this, start - 1).map(|(_, set)| set)
+    } else if total > 0 {
+        run_at_index(this, 0).map(|(_, set)| set)
     } else {
         None
     }
-    .unwrap_or_default();
-    let inserted = if replacement_units == 0 {
+    .unwrap_or_else(AttributeSet::empty);
+    let added_len = string::units_len(with);
+    let backing = backing_string(this);
+    string::replace_units_in_place(backing, start, end, with);
+    let inserted = if added_len == 0 {
         Vec::new()
     } else {
-        vec![AttributeRun {
-            length: replacement_units,
-            attributes: inherited,
-        }]
+        vec![(added_len, inherited)]
     };
-    let mut joined = String::from_utf16_lossy(&units[..start]);
-    joined += &replacement;
-    joined += &String::from_utf16_lossy(&units[end..]);
-    save_runs(this, &joined, splice_runs(&current, start, end, inserted));
+    splice_stored_runs(this, start, end, inserted, added_len);
 }
 
 extern "C" fn mutable_string(this: Id, _: Sel) -> Id {
-    super::attributed_runs::backing_mutable_string(this)
+    backing_mutable_string(this)
 }
 
 extern "C" fn attributed_substring(this: Id, _: Sel, range: Range) -> Id {
-    let units: Vec<u16> = text(this).encode_utf16().collect();
-    let end = range.location.saturating_add(range.length).min(units.len());
-    let start = range.location.min(end);
-    let slice = String::from_utf16_lossy(&units[start..end]);
+    let Some((start, end)) = checked_range(this, "NSAttributedString attributedSubstringFromRange:", range) else {
+        return 0;
+    };
+    let slice = string::slice_units(backing_string(this), start, end);
+    let runs = slice_stored_runs(this, start, end);
     let copy = runtime::alloc_instance(runtime::class_named("NSAttributedString"));
-    save_runs(copy, &slice, slice_runs(&runs_of(this), start, end));
-    copy
+    save_units_and_runs(copy, slice, runs);
+    counted::autorelease(copy)
 }
 
 extern "C" fn enumerate_attributes(this: Id, _: Sel, range: Range, options: usize, block: usize) {
-    if block == 0 {
+    let Some((start, end)) = checked_range(
+        this,
+        "NSAttributedString enumerateAttributesInRange:options:usingBlock:",
+        range,
+    ) else {
+        return;
+    };
+    if block == 0 || start >= end {
         return;
     }
-    let span = clamp_range(this, range);
-    if span.length == 0 {
-        return;
-    }
-    let sliced = slice_runs(&runs_of(this), span.location, span.location + span.length);
+    let sliced = slice_stored_runs(this, start, end);
     let mut entries = Vec::with_capacity(sliced.len());
-    let mut cursor = span.location;
-    for run in sliced {
+    let mut cursor = start;
+    for (run_length, set) in sliced {
         entries.push((
             Range {
                 location: cursor,
-                length: run.length,
+                length: run_length,
             },
-            dictionary_from_pairs(&run.attributes),
+            set,
         ));
-        cursor += run.length;
+        cursor += run_length;
     }
     if options & ENUMERATION_REVERSE != 0 {
         entries.reverse();
@@ -507,8 +578,8 @@ extern "C" fn enumerate_attributes(this: Id, _: Sel, range: Range, options: usiz
     let header = block as *const BlockHeader;
     let invoke: extern "C" fn(usize, Id, Range, *mut u8) = unsafe { std::mem::transmute((*header).invoke) };
     let mut stop = 0u8;
-    for (run_range, attributes) in entries {
-        invoke(block, attributes, run_range, &mut stop);
+    for (run_range, set) in entries {
+        invoke(block, set.handed_out_dictionary(), run_range, &mut stop);
         if stop != 0 {
             break;
         }
@@ -516,34 +587,39 @@ extern "C" fn enumerate_attributes(this: Id, _: Sel, range: Range, options: usiz
 }
 
 extern "C" fn enumerate_attribute(this: Id, _: Sel, name: Id, range: Range, options: usize, block: usize) {
-    if block == 0 {
+    let Some((start, end)) = checked_range(
+        this,
+        "NSAttributedString enumerateAttribute:inRange:options:usingBlock:",
+        range,
+    ) else {
         return;
-    }
-    let span = clamp_range(this, range);
-    if span.length == 0 {
+    };
+    if block == 0 || start >= end {
         return;
     }
     let key = string::get(name);
-    let sliced = slice_runs(&runs_of(this), span.location, span.location + span.length);
-    let mut entries: Vec<(Range, Id)> = Vec::new();
-    let mut cursor = span.location;
-    for run in sliced {
-        let value = lookup_attribute(&run.attributes, &key).unwrap_or(0);
+    let sliced = slice_stored_runs(this, start, end);
+    let mut entries: Vec<(Range, Id, Vec<AttributeSet>)> = Vec::new();
+    let mut cursor = start;
+    for (run_length, set) in sliced {
+        let value = set.lookup(&key).unwrap_or(0);
         if let Some(last) = entries.last_mut() {
             if values_equal(last.1, value) {
-                last.0.length += run.length;
-                cursor += run.length;
+                last.0.length += run_length;
+                last.2.push(set);
+                cursor += run_length;
                 continue;
             }
         }
         entries.push((
             Range {
                 location: cursor,
-                length: run.length,
+                length: run_length,
             },
             value,
+            vec![set],
         ));
-        cursor += run.length;
+        cursor += run_length;
     }
     if options & ENUMERATION_REVERSE != 0 {
         entries.reverse();
@@ -551,53 +627,10 @@ extern "C" fn enumerate_attribute(this: Id, _: Sel, name: Id, range: Range, opti
     let header = block as *const BlockHeader;
     let invoke: extern "C" fn(usize, Id, Range, *mut u8) = unsafe { std::mem::transmute((*header).invoke) };
     let mut stop = 0u8;
-    for (run_range, value) in entries {
+    for (run_range, value, _keep) in entries {
         invoke(block, value, run_range, &mut stop);
         if stop != 0 {
             break;
         }
     }
 }
-
-extern "C" fn insert_attributed(this: Id, _: Sel, other: Id, index: usize) {
-    if other == 0 {
-        return;
-    }
-    let units: Vec<u16> = text(this).encode_utf16().collect();
-    let at = index.min(units.len());
-    let mut joined = String::from_utf16_lossy(&units[..at]);
-    joined += &text(other);
-    joined += &String::from_utf16_lossy(&units[at..]);
-    let combined = splice_runs(&runs_of(this), at, at, runs_of(other));
-    save_runs(this, &joined, combined);
-}
-
-extern "C" fn delete_characters(this: Id, selector: Sel, range: Range) {
-    replace_characters(this, selector, range, string::make(""));
-}
-
-extern "C" fn replace_characters_attributed(this: Id, _: Sel, range: Range, other: Id) {
-    let units: Vec<u16> = text(this).encode_utf16().collect();
-    let start = range.location.min(units.len());
-    let end = range.location.saturating_add(range.length).min(units.len());
-    let (replacement, inserted) = if other == 0 {
-        (String::new(), Vec::new())
-    } else {
-        (text(other), runs_of(other))
-    };
-    let mut joined = String::from_utf16_lossy(&units[..start]);
-    joined += &replacement;
-    joined += &String::from_utf16_lossy(&units[end..]);
-    let combined = splice_runs(&runs_of(this), start, end, inserted);
-    save_runs(this, &joined, combined);
-}
-
-extern "C" fn set_attributed(this: Id, _: Sel, other: Id) {
-    if other == 0 {
-        store(this, 0, 0);
-    } else {
-        save_runs(this, &text(other), runs_of(other));
-    }
-}
-
-extern "C" fn editing_noop(_this: Id, _: Sel) {}

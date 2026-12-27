@@ -186,7 +186,7 @@ extern "C" fn image_destination_get_type_id() -> usize {
 extern "C" fn image_destination_copy_type_identifiers() -> Id {
     let items: Vec<Id> = DESTINATION_TYPES
         .iter()
-        .map(|identifier| string::make(identifier))
+        .map(|identifier| string::hand_out(identifier))
         .collect();
     collections::array_from(&items)
 }

@@ -3,17 +3,20 @@
 //! Used by `super::register` at startup and integrated with `core_data::run_loop` and
 //! `super::run_loop_sources` for observer, source, and timer registration per mode.
 //!
-//! Uses `super::run_loop_sources`, `crate::apple::core_data::{collections, run_loop, string}`,
-//! `crate::apple::services::extras`, `crate::apple::shared::{counted, object, type_ids}`,
-//! `crate::apple_objects::runtime`, `crate::apple_system::mach`, and `crate::loader::symbols`.
+//! Uses `super::{run_loop_observers, run_loop_sources}`,
+//! `crate::apple::core_data::{collections, run_loop, string}`,
+//! `crate::apple::shared::{counted, type_ids}`, `crate::apple_objects::runtime`,
+//! `crate::apple_system::mach`, and `crate::loader::symbols`.
 //!
-//! Main parts, in order: the loop state table, `register`, and `CFRunLoop*` mode/run/block calls.
+//! Main parts, in order: the loop state table, `register`, sibling helpers, and `CFRunLoop*`
+//! mode/run/block calls.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
-use super::run_loop_observers::note_added;
-use super::run_loop_sources::{cf_run_loop_source_signal, next_timer_fire_date_for, schedule_timer_wakeup, sources};
+use super::run_loop_observers::{note_added, while_valid};
+use super::run_loop_sources::{any_live_source, cf_run_loop_add_source, cf_run_loop_remove_source};
+use crate::apple::core_data::run_loop::timer_bridge;
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::shared::{counted, type_ids};
 use crate::apple_objects::runtime::{self, Id};
@@ -27,8 +30,7 @@ const COMMON_MODES_NAME: &str = "kCFRunLoopCommonModes";
 pub(super) struct RunLoopExtras {
     common_modes: HashSet<String>,
     pub(super) observers: HashMap<String, Vec<Id>>,
-    sources: HashMap<String, Vec<Id>>,
-    timers: HashMap<String, Vec<Id>>,
+    pub(super) sources: HashMap<String, Vec<Id>>,
 }
 
 static RUN_LOOP_TYPE_ID: OnceLock<usize> = OnceLock::new();
@@ -38,14 +40,61 @@ pub(super) fn loop_extras() -> &'static Mutex<HashMap<Id, RunLoopExtras>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Whether a loop has sources of its own, in any mode.
-pub(in crate::apple::core_data) fn has_sources(run_loop: Id) -> bool {
-    let table = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let extras = table.get(&run_loop);
-    extras.is_some_and(|extras| extras.sources.values().any(|list| !list.is_empty()))
+/// Removes `source` from every mode of every loop and returns each `(run_loop, mode)` it left.
+pub(super) fn remove_source_everywhere(source: Id) -> Vec<(Id, String)> {
+    let mut removed = Vec::new();
+    let mut table = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (&run_loop_id, extras) in table.iter_mut() {
+        for (mode_name, list) in extras.sources.iter_mut() {
+            let before = list.len();
+            list.retain(|&item| item != source);
+            if list.len() != before {
+                removed.push((run_loop_id, mode_name.clone()));
+            }
+        }
+    }
+    removed
 }
 
-/// Registers `CFRunLoop*` control calls and `CFRunLoopObserver*` C functions.
+/// Whether a loop has any sources that can still fire in `mode` (or common modes if it is one).
+///
+/// Timers (both `NSTimer` and `CFRunLoopTimer`) live on `run_loop::Loop` and are checked there.
+pub(in crate::apple::core_data) fn has_sources_or_timers_in(run_loop: Id, mode: &str) -> bool {
+    // Copied out so that only one table is locked at a time.
+    let source_ids: Vec<Id> = {
+        let table = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(extras) = table.get(&run_loop) else {
+            return false;
+        };
+        let matches_mode = |name: &String| {
+            name == mode
+                || (name == COMMON_MODES_NAME
+                    && (run_loop::is_loop_common_mode(run_loop, mode) || extras.common_modes.contains(mode)))
+        };
+        extras
+            .sources
+            .iter()
+            .filter(|(name, _)| matches_mode(name))
+            .flat_map(|(_, list)| list.iter().copied())
+            .collect()
+    };
+    any_live_source(&source_ids)
+}
+
+/// Whether a loop has sources of its own that can still fire, in any mode.
+pub(in crate::apple::core_data) fn has_sources(run_loop: Id) -> bool {
+    let source_ids: Vec<Id> = {
+        let table = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let lists = table
+            .get(&run_loop)
+            .into_iter()
+            .flat_map(|extras| extras.sources.values());
+        lists.flatten().copied().collect()
+    };
+    any_live_source(&source_ids)
+}
+
+/// Registers `CFRunLoop*` control calls.
 pub(super) fn register(registry: &mut Registry) {
     let run_loop_class = runtime::class_named("NSRunLoop");
     if run_loop_class != 0 {
@@ -74,7 +123,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CFRunLoopWakeUp", cf_run_loop_wake_up as usize);
 }
 
-fn mode_key(mode: Id) -> String {
+pub(super) fn mode_key(mode: Id) -> String {
     if mode == 0 {
         DEFAULT_MODE_NAME.to_string()
     } else {
@@ -90,13 +139,15 @@ extern "C" fn cf_run_loop_add_common_mode(run_loop_id: Id, mode: Id) {
     if run_loop_id == 0 || mode == 0 {
         return;
     }
+    let key = mode_key(mode);
+    run_loop::add_common_mode(run_loop_id, &key);
     loop_extras()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .entry(run_loop_id)
         .or_default()
         .common_modes
-        .insert(mode_key(mode));
+        .insert(key);
 }
 
 pub(super) extern "C" fn cf_run_loop_add_observer(run_loop_id: Id, observer: Id, mode: Id) {
@@ -104,13 +155,15 @@ pub(super) extern "C" fn cf_run_loop_add_observer(run_loop_id: Id, observer: Id,
         return;
     }
     let key = mode_key(mode);
-    let mut table = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let list = table.entry(run_loop_id).or_default().observers.entry(key).or_default();
-    if !list.contains(&observer) {
-        list.push(observer);
-        counted::retain(observer);
-        note_added();
-    }
+    while_valid(observer, || {
+        let mut table = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let list = table.entry(run_loop_id).or_default().observers.entry(key).or_default();
+        if !list.contains(&observer) {
+            list.push(observer);
+            counted::retain(observer);
+            note_added();
+        }
+    });
 }
 
 extern "C" fn cf_run_loop_remove_observer(run_loop_id: Id, observer: Id, mode: Id) {
@@ -144,81 +197,6 @@ extern "C" fn cf_run_loop_contains_observer(run_loop_id: Id, observer: Id, mode:
         .is_some_and(|list| list.contains(&observer))
 }
 
-extern "C" fn cf_run_loop_add_source(run_loop_id: Id, source: Id, mode: Id) {
-    if run_loop_id == 0 || source == 0 {
-        return;
-    }
-    let key = mode_key(mode);
-    let added = {
-        let mut table = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let list = table
-            .entry(run_loop_id)
-            .or_default()
-            .sources
-            .entry(key.clone())
-            .or_default();
-        if list.contains(&source) {
-            false
-        } else {
-            list.push(source);
-            true
-        }
-    };
-    if !added {
-        return;
-    }
-    counted::retain(source);
-    let schedule_call = {
-        let mut table = sources().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        table.get_mut(&source).map(|state| {
-            state.scheduled_loops.push((run_loop_id, key.clone()));
-            (state.context.schedule, state.context.info, state.signaled)
-        })
-    };
-    if let Some((schedule, info, signaled)) = schedule_call {
-        if let Some(callback) = schedule {
-            callback(info, run_loop_id, if mode != 0 { mode } else { string::make(&key) });
-        }
-        if signaled {
-            cf_run_loop_source_signal(source);
-        }
-    }
-}
-
-extern "C" fn cf_run_loop_remove_source(run_loop_id: Id, source: Id, mode: Id) {
-    if run_loop_id == 0 || source == 0 {
-        return;
-    }
-    let key = mode_key(mode);
-    let removed = {
-        let mut table = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        table
-            .get_mut(&run_loop_id)
-            .and_then(|entry| entry.sources.get_mut(&key))
-            .is_some_and(|list| {
-                let before = list.len();
-                list.retain(|&item| item != source);
-                list.len() != before
-            })
-    };
-    if !removed {
-        return;
-    }
-    let cancel_call = {
-        let mut table = sources().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        table.get_mut(&source).map(|state| {
-            state
-                .scheduled_loops
-                .retain(|(rl, saved_mode)| !(*rl == run_loop_id && *saved_mode == key));
-            (state.context.cancel, state.context.info)
-        })
-    };
-    if let Some((Some(cancel), info)) = cancel_call {
-        cancel(info, run_loop_id, if mode != 0 { mode } else { string::make(&key) });
-    }
-    counted::release(source);
-}
-
 extern "C" fn cf_run_loop_contains_source(run_loop_id: Id, source: Id, mode: Id) -> bool {
     let key = mode_key(mode);
     loop_extras()
@@ -230,56 +208,15 @@ extern "C" fn cf_run_loop_contains_source(run_loop_id: Id, source: Id, mode: Id)
 }
 
 extern "C" fn cf_run_loop_add_timer(run_loop_id: Id, timer: Id, mode: Id) {
-    if run_loop_id == 0 || timer == 0 {
-        return;
-    }
-    let key = mode_key(mode);
-    let added = {
-        let mut table = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let list = table.entry(run_loop_id).or_default().timers.entry(key).or_default();
-        if list.contains(&timer) {
-            false
-        } else {
-            list.push(timer);
-            true
-        }
-    };
-    if added {
-        counted::retain(timer);
-        schedule_timer_wakeup(run_loop_id, timer);
-    }
+    timer_bridge::add_timer(run_loop_id, timer, &mode_key(mode));
 }
 
 extern "C" fn cf_run_loop_remove_timer(run_loop_id: Id, timer: Id, mode: Id) {
-    if run_loop_id == 0 || timer == 0 {
-        return;
-    }
-    let key = mode_key(mode);
-    let removed = {
-        let mut table = loop_extras().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        table
-            .get_mut(&run_loop_id)
-            .and_then(|entry| entry.timers.get_mut(&key))
-            .is_some_and(|list| {
-                let before = list.len();
-                list.retain(|&item| item != timer);
-                list.len() != before
-            })
-    };
-    if removed {
-        super::run_loop_sources::unschedule_timer_wakeup(timer);
-        counted::release(timer);
-    }
+    timer_bridge::remove_timer(run_loop_id, timer, &mode_key(mode));
 }
 
 extern "C" fn cf_run_loop_contains_timer(run_loop_id: Id, timer: Id, mode: Id) -> bool {
-    let key = mode_key(mode);
-    loop_extras()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&run_loop_id)
-        .and_then(|entry| entry.timers.get(&key))
-        .is_some_and(|list| list.contains(&timer))
+    timer_bridge::contains_timer(run_loop_id, timer, &mode_key(mode))
 }
 
 extern "C" fn cf_run_loop_copy_all_modes(run_loop_id: Id) -> Id {
@@ -293,9 +230,9 @@ extern "C" fn cf_run_loop_copy_all_modes(run_loop_id: Id) -> Id {
         modes.extend(entry.common_modes.iter().cloned());
         modes.extend(entry.observers.keys().cloned());
         modes.extend(entry.sources.keys().cloned());
-        modes.extend(entry.timers.keys().cloned());
     }
-    let list: Vec<Id> = modes.into_iter().map(|mode| string::make(&mode)).collect();
+    modes.extend(timer_bridge::timer_modes(run_loop_id));
+    let list: Vec<Id> = modes.into_iter().map(|mode| string::hand_out(&mode)).collect();
     collections::array_from(&list)
 }
 
@@ -312,20 +249,7 @@ extern "C" fn cf_run_loop_copy_current_mode(run_loop_id: Id) -> Id {
 }
 
 extern "C" fn cf_run_loop_get_next_timer_fire_date(run_loop_id: Id, mode: Id) -> f64 {
-    let key = mode_key(mode);
-    let timer_ids = loop_extras()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&run_loop_id)
-        .and_then(|entry| {
-            entry
-                .timers
-                .get(&key)
-                .or_else(|| entry.timers.get(COMMON_MODES_NAME))
-                .cloned()
-        })
-        .unwrap_or_default();
-    next_timer_fire_date_for(&timer_ids)
+    timer_bridge::next_timer_fire_date(run_loop_id, &mode_key(mode))
 }
 
 extern "C" fn cf_run_loop_is_waiting(_run_loop_id: Id) -> bool {

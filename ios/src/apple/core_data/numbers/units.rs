@@ -12,7 +12,7 @@ use super::unit_table;
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_copy, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 pub(super) const INSTANCE_SIZE: usize = 8;
@@ -138,7 +138,7 @@ extern "C" fn init_with_symbol(this: Id, _: Sel, text: Id) -> Id {
         0 => string::make(""),
         text => runtime::send(text, "copy", &[]),
     };
-    property_set_object(this, SYMBOL, copied);
+    property_set_copy(this, SYMBOL, text, copied);
     this
 }
 

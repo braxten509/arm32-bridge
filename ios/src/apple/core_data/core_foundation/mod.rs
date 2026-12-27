@@ -87,7 +87,7 @@ pub(crate) use encodings::WINDOWS_LATIN1_HIGH;
 pub use encodings::{cf_encoding, cf_string_convert_encoding_to_ns as ns_number};
 pub use ports::CFPortContext;
 pub use read_streams::{CFStreamClientContext, CFStreamError};
-pub(super) use run_loop_control::has_sources;
+pub(super) use run_loop_control::{has_sources, has_sources_or_timers_in};
 pub use run_loop_observers::CFRunLoopObserverContext;
 pub(super) use run_loop_observers::{tell_observers, Activity};
 pub use run_loop_sources::{CFRunLoopSourceContext, CFRunLoopTimerContext};

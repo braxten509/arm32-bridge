@@ -498,10 +498,13 @@ extern "C" fn pool(session: Id) -> Id {
     };
     let create: extern "C" fn(usize, Id, Id, *mut Id) -> i32 = unsafe { std::mem::transmute(address) };
     let attributes = collections::dictionary_from(&[
-        (string::make("Width"), collections::number_int(session.width as i64)),
-        (string::make("Height"), collections::number_int(session.height as i64)),
+        (string::hand_out("Width"), collections::number_int(session.width as i64)),
         (
-            string::make("PixelFormatType"),
+            string::hand_out("Height"),
+            collections::number_int(session.height as i64),
+        ),
+        (
+            string::hand_out("PixelFormatType"),
             collections::number_int(i64::from(crate::apple::media::core_video::FORMAT_BGRA)),
         ),
     ]);
@@ -569,8 +572,12 @@ pub(super) fn supported_properties() -> Id {
     let pairs: Vec<(Id, Id)> = PROPERTIES
         .iter()
         .map(|name| {
-            let facts = collections::dictionary_from(&[(string::make("ReadWriteStatus"), string::make("ReadWrite"))]);
-            (string::make(name), facts)
+            let facts =
+                collections::dictionary_from(&[(string::hand_out("ReadWriteStatus"), string::hand_out("ReadWrite"))]);
+            (
+                string::hand_out(name),
+                crate::apple::shared::counted::autorelease(facts),
+            )
         })
         .collect();
     collections::dictionary_from(&pairs)
@@ -583,7 +590,7 @@ pub(super) fn serializable_properties(object: Id) -> Option<Id> {
     let pairs: Vec<(Id, Id)> = state
         .properties
         .iter()
-        .map(|(name, &value)| (string::make(name), value))
+        .map(|(name, &value)| (string::hand_out(name), value))
         .collect();
     Some(collections::dictionary_from(&pairs))
 }
@@ -601,11 +608,11 @@ unsafe extern "C" fn encoder_list(_options: Id, out: *mut Id) -> i32 {
             continue;
         }
         listed.push(collections::dictionary_from(&[
-            (string::make("CodecType"), collections::number_int(i64::from(codec))),
-            (string::make("EncoderID"), string::make(identifier)),
-            (string::make("EncoderName"), string::make(name)),
-            (string::make("DisplayName"), string::make(name)),
-            (string::make("CodecName"), string::make(name)),
+            (string::hand_out("CodecType"), collections::number_int(i64::from(codec))),
+            (string::hand_out("EncoderID"), string::hand_out(identifier)),
+            (string::hand_out("EncoderName"), string::hand_out(name)),
+            (string::hand_out("DisplayName"), string::hand_out(name)),
+            (string::hand_out("CodecName"), string::hand_out(name)),
         ]));
     }
     *out = collections::array_from(&listed);

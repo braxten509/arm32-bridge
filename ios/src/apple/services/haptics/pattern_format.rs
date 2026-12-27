@@ -113,20 +113,28 @@ pub(super) fn parse_ahap_dictionary(dictionary: Id) -> Result<PatternSpec, Strin
     Ok(spec)
 }
 
+/// A dictionary inside the pattern's, which holds it from then on.
+fn inner(pairs: &[(Id, Id)]) -> Id {
+    crate::apple::shared::counted::autorelease(collections::dictionary_from(pairs))
+}
+
 /// Serializes `spec` into an Apple AHAP `NSDictionary`.
 pub(super) fn export_ahap_dictionary(spec: &PatternSpec) -> Id {
     let mut entries = Vec::new();
     for event in &spec.events {
         let mut event_pairs = vec![
-            (string::make("EventType"), string::make(&event.event_type)),
-            (string::make("Time"), collections::number_float(event.relative_time)),
+            (string::hand_out("EventType"), string::hand_out(&event.event_type)),
+            (string::hand_out("Time"), collections::number_float(event.relative_time)),
         ];
         if event.duration > 0.0 {
-            event_pairs.push((string::make("EventDuration"), collections::number_float(event.duration)));
+            event_pairs.push((
+                string::hand_out("EventDuration"),
+                collections::number_float(event.duration),
+            ));
         }
         if let Some(path) = event.audio_resource_id.and_then(engine::audio_resource_path) {
             if !path.is_empty() {
-                event_pairs.push((string::make("EventWaveformPath"), string::make(&path)));
+                event_pairs.push((string::hand_out("EventWaveformPath"), string::hand_out(&path)));
             }
         }
         if !event.parameters.is_empty() {
@@ -134,67 +142,70 @@ pub(super) fn export_ahap_dictionary(spec: &PatternSpec) -> Id {
                 .parameters
                 .iter()
                 .map(|parameter| {
-                    collections::dictionary_from(&[
-                        (string::make("ParameterID"), string::make(&parameter.parameter_id)),
+                    inner(&[
                         (
-                            string::make("ParameterValue"),
+                            string::hand_out("ParameterID"),
+                            string::hand_out(&parameter.parameter_id),
+                        ),
+                        (
+                            string::hand_out("ParameterValue"),
                             collections::number_float(f64::from(parameter.value)),
                         ),
                     ])
                 })
                 .collect();
             event_pairs.push((
-                string::make("EventParameters"),
-                collections::array_from(&parameter_dicts),
+                string::hand_out("EventParameters"),
+                collections::array_autoreleased(&parameter_dicts),
             ));
         }
-        let event_dict = collections::dictionary_from(&event_pairs);
-        entries.push(collections::dictionary_from(&[(string::make("Event"), event_dict)]));
+        let event_dict = inner(&event_pairs);
+        entries.push(inner(&[(string::hand_out("Event"), event_dict)]));
     }
     for parameter in &spec.dynamic_parameters {
-        let parameter_dict = collections::dictionary_from(&[
-            (string::make("ParameterID"), string::make(&parameter.parameter_id)),
+        let parameter_dict = inner(&[
             (
-                string::make("ParameterValue"),
+                string::hand_out("ParameterID"),
+                string::hand_out(&parameter.parameter_id),
+            ),
+            (
+                string::hand_out("ParameterValue"),
                 collections::number_float(f64::from(parameter.value)),
             ),
-            (string::make("Time"), collections::number_float(parameter.relative_time)),
+            (
+                string::hand_out("Time"),
+                collections::number_float(parameter.relative_time),
+            ),
         ]);
-        entries.push(collections::dictionary_from(&[(
-            string::make("Parameter"),
-            parameter_dict,
-        )]));
+        entries.push(inner(&[(string::hand_out("Parameter"), parameter_dict)]));
     }
     for curve in &spec.parameter_curves {
         let point_dicts: Vec<Id> = curve
             .control_points
             .iter()
             .map(|point| {
-                collections::dictionary_from(&[
-                    (string::make("Time"), collections::number_float(point.relative_time)),
+                inner(&[
+                    (string::hand_out("Time"), collections::number_float(point.relative_time)),
                     (
-                        string::make("ParameterValue"),
+                        string::hand_out("ParameterValue"),
                         collections::number_float(f64::from(point.value)),
                     ),
                 ])
             })
             .collect();
-        let curve_dict = collections::dictionary_from(&[
-            (string::make("ParameterID"), string::make(&curve.parameter_id)),
-            (string::make("Time"), collections::number_float(curve.relative_time)),
+        let curve_dict = inner(&[
+            (string::hand_out("ParameterID"), string::hand_out(&curve.parameter_id)),
+            (string::hand_out("Time"), collections::number_float(curve.relative_time)),
             (
-                string::make("ParameterCurveControlPoints"),
-                collections::array_from(&point_dicts),
+                string::hand_out("ParameterCurveControlPoints"),
+                collections::array_autoreleased(&point_dicts),
             ),
         ]);
-        entries.push(collections::dictionary_from(&[(
-            string::make("ParameterCurve"),
-            curve_dict,
-        )]));
+        entries.push(inner(&[(string::hand_out("ParameterCurve"), curve_dict)]));
     }
     collections::dictionary_from(&[
-        (string::make("Version"), collections::number_float(AHAP_VERSION)),
-        (string::make("Pattern"), collections::array_from(&entries)),
+        (string::hand_out("Version"), collections::number_float(AHAP_VERSION)),
+        (string::hand_out("Pattern"), collections::array_autoreleased(&entries)),
     ])
 }
 

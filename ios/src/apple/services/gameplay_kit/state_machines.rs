@@ -7,6 +7,7 @@
 use super::{allocated, handed_over, keep_list, kept, list_of, make_plain, send_double, INSTANCE_SIZE};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::sweeper;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const STATES: &str = "gkStates";
@@ -28,6 +29,7 @@ pub(super) fn register() {
         ],
     );
     let machine = define_class("GKStateMachine", "NSObject", INSTANCE_SIZE);
+    sweeper::sweep_releasing_class(machine, |_| {});
     class_methods(machine, &[("stateMachineWithStates:", machine_with_states as usize)]);
     methods(
         machine,

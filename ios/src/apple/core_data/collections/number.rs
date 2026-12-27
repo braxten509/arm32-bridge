@@ -32,8 +32,8 @@ pub(super) const FLOAT_WORD: usize = KIND_FLOAT | (b'f' as usize) << TYPE_CODE_S
 pub(super) const DOUBLE_WORD: usize = KIND_FLOAT | (b'd' as usize) << TYPE_CODE_SHIFT;
 const KIND_MASK: usize = 0xFF;
 const TYPE_CODE_SHIFT: usize = 8;
-const CF_NUMBER_HASH_FACTOR: i32 = 0x9E37_79B1u32 as i32;
-const CF_NUMBER_HASH_MODULUS: f64 = 4_294_967_295.0;
+const CF_NUMBER_HASH_FACTOR: u64 = 2_654_435_761;
+const CF_NUMBER_HASH_MODULUS: f64 = (1u128 << 64) as f64;
 /// Where an `NSDecimalNumber` keeps its `NSDecimal`, after the two `NSNumber` words.
 const DECIMAL_OFFSET: usize = 24;
 const FLOAT_FORMAT_BUFFER_SIZE: usize = 64;
@@ -117,8 +117,34 @@ pub fn decimal_of(object: Id) -> NsDecimal {
 
 /// Reports whether `object` is an instance of `NSNumber` or any subclass.
 pub fn is_number(object: Id) -> bool {
+    if object == 0 {
+        return false;
+    }
+    let class = isa(object);
+    if class == classes().number || literals::is_constant_number(object) {
+        return true;
+    }
     let runtime_state = lock();
-    object != 0 && runtime_state.is_subclass(runtime_state.class_of(object), classes().number)
+    runtime_state.is_subclass(class, classes().number)
+}
+
+/// Reports whether `object` is an exact instance of our own `NSNumber` or constant literal classes.
+#[inline]
+pub(super) fn is_plain_number(object: Id) -> bool {
+    if object == 0 {
+        return false;
+    }
+    let class = isa(object);
+    class == classes().number || literals::is_constant_number(object)
+}
+
+/// Direct numeric equality for two exact instances of our own `NSNumber` classes.
+#[inline]
+pub(super) fn plain_numbers_equal(first: Id, second: Id) -> bool {
+    if first == second {
+        return true;
+    }
+    number_order(first, second) == Some(Ordering::Equal)
 }
 
 /// Reports whether `object` was created as a boolean (`CFBoolean`).
@@ -153,21 +179,20 @@ pub fn number_as_i64(object: Id) -> i64 {
     }
 }
 
-/// Hashes equivalent integer, boolean and floating-point values alike.
-pub(super) fn cf_number_hash(object: Id) -> u32 {
-    let whole_hash =
-        |magnitude: u128| ((magnitude % u32::MAX as u128) as u32).wrapping_mul(CF_NUMBER_HASH_FACTOR as u32);
+/// Hashes equivalent integer, boolean and floating-point values alike using 64-bit `CFHash`.
+pub(super) fn cf_number_hash(object: Id) -> u64 {
+    let whole_hash = |magnitude: u128| ((magnitude % u64::MAX as u128) as u64).wrapping_mul(CF_NUMBER_HASH_FACTOR);
     if let Some(integer) = exact_integer(object) {
         return whole_hash(integer.unsigned_abs());
     }
     let value = number_as_f64(object).abs();
-    if value.fract() == 0.0 && value < u128::MAX as f64 {
-        return whole_hash(value as u128);
+    if !value.is_finite() {
+        return 0;
     }
     let rounded = (value + 0.5).floor();
-    let fraction = ((value - rounded) * CF_NUMBER_HASH_MODULUS) as i64 as i32;
-    let whole = (rounded % CF_NUMBER_HASH_MODULUS) as i64 as i32;
-    whole.wrapping_mul(CF_NUMBER_HASH_FACTOR).wrapping_add(fraction) as u32
+    let fraction = ((value - rounded) * CF_NUMBER_HASH_MODULUS) as i64 as u64;
+    let whole = (rounded % CF_NUMBER_HASH_MODULUS) as u64;
+    whole.wrapping_mul(CF_NUMBER_HASH_FACTOR).wrapping_add(fraction)
 }
 
 fn exact_integer(object: Id) -> Option<i128> {

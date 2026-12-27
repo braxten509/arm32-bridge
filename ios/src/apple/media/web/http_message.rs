@@ -293,7 +293,7 @@ extern "C" fn cf_http_copy_headers(message: Id) -> Id {
     };
     let pairs: Vec<(Id, Id)> = headers
         .iter()
-        .map(|(name, value)| (string::make(name), string::make(value)))
+        .map(|(name, value)| (string::hand_out(name), string::hand_out(value)))
         .collect();
     collections::dictionary_from(&pairs)
 }

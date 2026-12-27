@@ -22,7 +22,7 @@ use crate::apple::screens::touch;
 use crate::apple::screens::views::{place_upright, set_overlay, view_state};
 use crate::apple::services::game_controller;
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_new};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const STICK_SIDE: f64 = 128.0;
@@ -255,7 +255,7 @@ fn add(pad: Id, name: &str, kind: Kind) -> Id {
         PART_VIEW,
         Rect::new(0.0, 0.0, size_of(kind).width, size_of(kind).height),
     );
-    property_set_object(view, NAME, string::make(name));
+    property_set_new(view, NAME, string::make(name));
     draw(view, kind);
     runtime::send(pad, "addSubview:", &[view]);
     view

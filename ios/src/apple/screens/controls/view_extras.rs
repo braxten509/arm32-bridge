@@ -15,7 +15,7 @@ use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views::{image_changed, image_info, view_state_mut};
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::object::{class_methods, methods};
-use crate::apple::shared::properties::{define_property, property_set_object};
+use crate::apple::shared::properties::{define_property, property_set_new, property_set_object};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -53,7 +53,7 @@ pub(super) extern "C" fn restoration_identifier(this: Id, _: Sel) -> Id {
 /// Shared `setRestorationIdentifier:` setter for `UIView` and `UIViewController`.
 pub(super) extern "C" fn set_restoration_identifier(this: Id, _: Sel, value: Id) {
     let stored = if value == 0 { 0 } else { string::make(&text_of(value)) };
-    property_set_object(this, "restorationIdentifier", stored);
+    property_set_new(this, "restorationIdentifier", stored);
 }
 
 fn add_missing_class_methods(class: Class, list: &[(&str, usize)]) {

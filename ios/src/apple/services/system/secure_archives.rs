@@ -93,12 +93,30 @@ const CAREFUL_CLASSES: [&str; 58] = [
     "GKScene",
 ];
 
-/// Lets the kit's classes answer `supportsSecureCoding`, once all of them are there.
+/// Classes that adopt `NSCoding` without `NSSecureCoding`.
+const CODED_ONLY_CLASSES: [&str; 2] = ["NSDateFormatter", "NSNumberFormatter"];
+
+/// Default `-initWithCoder:` for built-in classes that decode through `NSKeyedUnarchiver`.
+extern "C" fn fallback_init_with_coder(this: Id, _: Sel, _coder: Id) -> Id {
+    runtime::send(this, "init", &[])
+}
+
+/// Lets the kit's classes answer `supportsSecureCoding` and `-initWithCoder:`, once all exist.
 pub(crate) fn register_careful_classes() {
+    let init_with_coder = runtime::sel("initWithCoder:");
     for name in CAREFUL_CLASSES {
         let class = runtime::class_named(name);
         if class != 0 {
             class_methods(class, &[("supportsSecureCoding", stubs::return_true as usize)]);
+            if runtime::lock().lookup(class, init_with_coder).is_none() {
+                methods(class, &[("initWithCoder:", fallback_init_with_coder as usize)]);
+            }
+        }
+    }
+    for name in CODED_ONLY_CLASSES {
+        let class = runtime::class_named(name);
+        if class != 0 && runtime::lock().lookup(class, init_with_coder).is_none() {
+            methods(class, &[("initWithCoder:", fallback_init_with_coder as usize)]);
         }
     }
 }
@@ -198,7 +216,7 @@ extern "C" fn fail_with_error(this: Id, _: Sel, error: Id) {
 
 fn fail(error: *mut Id, code: isize, text: &str) -> Id {
     if !error.is_null() {
-        unsafe { *error = extras::error("NSCocoaErrorDomain", code, text) };
+        unsafe { *error = extras::error_autoreleased("NSCocoaErrorDomain", code, text) };
     }
     0
 }

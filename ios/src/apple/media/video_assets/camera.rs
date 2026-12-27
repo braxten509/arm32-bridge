@@ -134,7 +134,9 @@ extern "C" fn request_access(_class: Class, _selector: Sel, media: Id, handler: 
 
 extern "C" fn device_input(_class: Class, _selector: Sel, _device: Id, error: *mut Id) -> Id {
     if !error.is_null() {
-        unsafe { *error = extras::error(ERROR_DOMAIN, ERROR_NOT_AUTHORIZED, "Cannot use the camera: no access") };
+        unsafe {
+            *error = extras::error_autoreleased(ERROR_DOMAIN, ERROR_NOT_AUTHORIZED, "Cannot use the camera: no access")
+        };
     }
     0
 }

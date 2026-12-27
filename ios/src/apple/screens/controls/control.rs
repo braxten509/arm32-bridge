@@ -425,7 +425,7 @@ extern "C" fn control_all_targets(this: Id, _: Sel) -> Id {
                 .collect()
         })
         .unwrap_or_default();
-    extras::set_from(&targets)
+    extras::set_autoreleased(&targets)
 }
 
 extern "C" fn control_all_events(this: Id, _: Sel) -> usize {

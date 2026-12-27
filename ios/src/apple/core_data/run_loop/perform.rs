@@ -1,8 +1,8 @@
 //! `NSObject` `performSelector` scheduling variants and delayed-perform cancellation.
 //!
 //! Used by `super::{register, perform_tests, timer_tests}` and game fixes querying
-//! [`perform_pending`]. Uses `super::{loop_core, thread, timer}`, `crate::apple::core_data::{
-//! collections, string}`, `crate::apple::shared::object`, and `crate::apple_objects::runtime`.
+//! [`perform_pending`]. Uses `super::{loop_core, thread, timer, timer_bridge}`, `crate::apple::core_data::{
+//! collections, string}`, `crate::apple::shared::{counted, object}`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: delayed-perform registry, public `perform_pending`, `register`, and
 //! `NSObject` Objective-C perform and cancellation method handlers.
@@ -10,9 +10,11 @@
 use std::sync::{Arc, Condvar, Mutex};
 
 use super::loop_core::{current_loop, is_main_thread, loop_of, message, post, post_to, run_loop_of_thread};
-use super::timer::{let_go, make_timer, release_held, schedule, timer};
+use super::timer::{make_timer, schedule, timer};
+use super::timer_bridge::invalidate_timer_if;
 use super::{thread, DEFAULT_MODE};
 use crate::apple::core_data::{collections, string};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::loader::translator_link::waiting;
@@ -161,9 +163,12 @@ fn perform_after_delay_in(this: Id, selector: Sel, argument: Id, delay: f64, mod
     for mode in modes {
         schedule(object, current_loop(), mode);
     }
+    // The modes hold it now; `DELAYED` only names it, which keeps its memory.
+    counted::release(object);
 }
 
 /// Cancels delayed performs matching `predicate` outside timer locks so `-isEqual:` can re-enter.
+/// Their timers are invalidated, which lets go of the target and argument at once.
 fn cancel_delayed(predicate: impl Fn(Id, Sel, Id) -> bool) {
     let delayed = DELAYED.lock().unwrap().clone();
     let waiting_items: Vec<(Id, Id, Sel, Id)> = delayed
@@ -175,16 +180,13 @@ fn cancel_delayed(predicate: impl Fn(Id, Sel, Id) -> bool) {
                 .then_some((object, state.target, state.selector, state.user_info))
         })
         .collect();
-    let held: Vec<Option<(Id, Id)>> = waiting_items
-        .into_iter()
-        .filter(|&(_, target, selector, info)| predicate(target, selector, info))
-        .filter_map(|(object, target, selector, info)| {
-            let mut state = timer(object);
-            (state.valid && state.target == target && state.selector == selector && state.user_info == info)
-                .then(|| let_go(&mut state))
-        })
-        .collect();
-    held.into_iter().for_each(release_held);
+    for (object, target, selector, info) in waiting_items {
+        if predicate(target, selector, info) {
+            invalidate_timer_if(object, |state| {
+                state.valid && state.target == target && state.selector == selector && state.user_info == info
+            });
+        }
+    }
 }
 
 fn objects_equal(first: Id, second: Id) -> bool {

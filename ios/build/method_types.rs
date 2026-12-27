@@ -94,10 +94,19 @@ pub fn generate() {
             )
         })
         .collect();
+    let shared_macro_names = [
+        "define_property",
+        "define_usize_property",
+        "define_u32_property",
+        "insets_property",
+        "pair_property",
+        "number_property",
+        "vector_property",
+    ];
     let shared_macros: source_scan::MacroList = stripped
         .iter()
-        .filter(|(file_name, _)| file_name == "properties.rs")
         .flat_map(|(_, text)| source_scan::collect_macros(text))
+        .filter(|(name, _)| shared_macro_names.contains(&name.as_str()))
         .collect();
     let sources: Vec<(String, String)> = stripped
         .into_iter()
@@ -270,6 +279,7 @@ fn encode_type(rust_type: &str, hints: &[String], selector: &str) -> Option<Stri
             "usize" | "u64" | "isize" | "i64" if has_word(hints, BLOCK_WORDS) => "@?",
             "usize" | "u64" | "isize" | "i64" if has_word(hints, CSTRING_WORDS) => "*",
             "usize" | "u64" if integer => "Q",
+            "MetalUnsigned" => "Q",
             // An object or a pointer is never written as a signed number.
             "isize" => "q",
             "i64" if integer => "q",
@@ -289,8 +299,27 @@ fn encode_type(rust_type: &str, hints: &[String], selector: &str) -> Option<Stri
             "Size" => "{CGSize=dd}",
             "Rect" => "{CGRect={CGPoint=dd}{CGSize=dd}}",
             "Transform" => "{CGAffineTransform=dddddd}",
-            "Range" => "{_NSRange=QQ}",
+            "Transform3D" => "{CATransform3D=dddddddddddddddd}",
+            "Insets" => "{UIEdgeInsets=dddd}",
+            "Offset" => "{UIOffset=dd}",
+            "Vector" => "{CGVector=dd}",
+            "Range" | "MetalRange" | "ByteRange" | "LeaderboardRange" => "{_NSRange=QQ}",
+            "MetalSize" | "MetalOrigin" => "{?=QQQ}",
+            "MetalSizeAndAlign" => "{?=QQ}",
+            "MetalClearColor" => "{?=dddd}",
+            "ScnVector3" => "{SCNVector3=fff}",
+            "ScnVector4" => "{SCNVector4=ffff}",
+            "ScnMatrix4" => "{SCNMatrix4=ffffffffffffffff}",
+            "ScnBoundingBox" => "{?={SCNVector3=fff}{SCNVector3=fff}}",
+            "ScnBoundingSphere" => "{?={SCNVector3=fff}f}",
             "CmTime" => "{?=qiIq}",
+            "CmTimeRange" => "{?={?=qiIq}{?=qiIq}}",
+            "Place" => "{CLLocationCoordinate2D=dd}",
+            "Dimensions" => "{?=ii}",
+            "Vector3" => "(_GLKVector3={?=fff}{?=fff}{?=fff}[3f])",
+            "Vector4" => "(_GLKVector4={?=ffff}{?=ffff}{?=ffff}[4f])",
+            "Matrix3" => "(_GLKMatrix3={?=fffffffff}[9f])",
+            "Matrix4" => "(_GLKMatrix4={?=ffffffffffffffff}[16f])",
             "UuidBytes" => "{?=[16C]}",
             _ => return None,
         }

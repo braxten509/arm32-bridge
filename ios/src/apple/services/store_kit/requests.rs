@@ -4,7 +4,7 @@
 //! dismisses store sheets.
 //!
 //! Uses `super::{post, storage, store_unavailable_error}`, `crate::apple::media::media`,
-//! `crate::apple::shared::{object, properties, stubs}`, `crate::apple_objects::runtime`,
+//! `crate::apple::shared::{counted, object, properties, stubs}`, `crate::apple_objects::runtime`,
 //! and `crate::fw::{collections, controls, runloop, string}`.
 //!
 //! Main parts, in order: `register`, `define_property!` delegate accessors,
@@ -18,7 +18,7 @@ use crate::apple::media::media;
 use crate::apple::screens::controls;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
-use crate::apple::shared::stubs;
+use crate::apple::shared::{counted, stubs};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// Registers `SKProduct`, `SKProductsResponse`, `SKRequest`, `SKProductsRequest`,
@@ -130,7 +130,7 @@ extern "C" fn request_start(this: Id, _: Sel) {
         }
         let delegate = property_get(request, "delegate").unwrap_or(0) as Id;
         if delegate != 0 && runtime::responds(delegate, "request:didFailWithError:") {
-            let error = store_unavailable_error();
+            let error = counted::autorelease(store_unavailable_error());
             runtime::send(delegate, "request:didFailWithError:", &[request, error]);
         }
     });
@@ -154,7 +154,7 @@ extern "C" fn receipt_properties(this: Id, _: Sel) -> Id {
 extern "C" fn product_load(_this: Id, _: Sel, _parameters: Id, completion: usize) {
     crate::log!("store: product page asked for; answering 'not available'");
     let error = store_unavailable_error();
-    controls::call_block_later(completion, [0, error, 0]);
+    controls::call_block_later_releasing(completion, [0, error, 0], vec![error]);
 }
 
 extern "C" fn product_answer_shown(this: Id, _: Sel) {

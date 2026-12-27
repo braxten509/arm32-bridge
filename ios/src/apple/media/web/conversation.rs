@@ -97,7 +97,16 @@ pub(super) fn converse(
 /// The headers an iPhone adds to a question that doesn't have them: some servers refuse without.
 fn add_usual_headers(request: &mut Request) {
     let has = |request: &Request, name: &str| request.headers.iter().any(|(own, _)| own.eq_ignore_ascii_case(name));
-    for (name, value) in [("Accept", "*/*"), ("Accept-Language", "en-US,en;q=0.9")] {
+    let mut usual = vec![
+        ("Accept", "*/*"),
+        ("Accept-Language", "en-US,en;q=0.9"),
+        ("Connection", "keep-alive"),
+    ];
+    // Android's own web part asks for packed answers itself, and unpacks only what it asked for.
+    if cfg!(not(target_os = "android")) {
+        usual.push(("Accept-Encoding", "gzip, deflate"));
+    }
+    for (name, value) in usual {
         if !has(request, name) {
             request.headers.push((name.into(), value.into()));
         }

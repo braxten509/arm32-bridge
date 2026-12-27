@@ -13,6 +13,7 @@ pub(crate) mod adaptive_image_glyph;
 mod adaptive_image_heic;
 pub mod attributed;
 mod attributed_archives;
+mod attributed_backing;
 mod attributed_documents;
 mod attributed_runs;
 mod attributed_saving;

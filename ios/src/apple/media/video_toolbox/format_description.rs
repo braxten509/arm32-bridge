@@ -134,9 +134,12 @@ fn build_atom_extensions(codec: VideoCodec, nal_length_size: usize, parameter_se
         VideoCodec::Hevc => ("hvcC", build_hvcc(nal_length_size, parameter_sets)),
     };
     let atom_data = data::make(&atom_bytes);
-    let atoms_dictionary = collections::dictionary_from(&[(string::make(atom_name), atom_data)]);
+    let atoms_dictionary = collections::dictionary_from(&[(string::hand_out(atom_name), atom_data)]);
     counted::release(atom_data);
-    collections::dictionary_from(&[(string::make("SampleDescriptionExtensionAtoms"), atoms_dictionary)])
+    collections::dictionary_from(&[(
+        string::hand_out("SampleDescriptionExtensionAtoms"),
+        crate::apple::shared::counted::autorelease(atoms_dictionary),
+    )])
 }
 
 fn read_parameter_set_slices(count: usize, pointers: *const *const u8, sizes: *const usize) -> Option<Vec<Vec<u8>>> {

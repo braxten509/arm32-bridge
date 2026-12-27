@@ -200,7 +200,7 @@ const SHARED_KEYS: [&str; 11] = [
 extern "C" fn common_keys() -> Id {
     static KEYS: std::sync::OnceLock<Id> = std::sync::OnceLock::new();
     *KEYS.get_or_init(|| {
-        let keys: Vec<Id> = SHARED_KEYS.iter().map(|key| string::make(key)).collect();
+        let keys: Vec<Id> = SHARED_KEYS.iter().map(|key| string::hand_out(key)).collect();
         collections::array_from(&keys)
     })
 }

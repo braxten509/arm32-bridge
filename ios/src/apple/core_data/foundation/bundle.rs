@@ -338,7 +338,7 @@ fn find_resource(this: Id, name: Id, kind: Id, folder: Id, localization: Id) -> 
 extern "C" fn search_path_for_directories(directory: usize, _domains: usize, _expand: bool) -> Id {
     let items: Vec<Id> = search_paths_for_directory(directory)
         .iter()
-        .map(|path| string::make(path))
+        .map(|path| string::hand_out(path))
         .collect();
     collections::array_from(&items)
 }

@@ -11,12 +11,13 @@
 //! the two reading primitives. Its layout managers are told of edits.
 
 use crate::apple::core_data::attributed_runs::{
-    dictionary_from_pairs, pairs_from_dictionary, save_runs, set_pair, AttributeRun,
+    dictionary_from_pairs, pairs_from_dictionary, raise_range_exception, save_units_and_runs, set_pair, AttributeSet,
 };
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::core_data::{collections, foundation};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_new};
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 
@@ -91,7 +92,7 @@ fn text_of(this: Id) -> Id {
 fn units_of(this: Id) -> usize {
     match text_of(this) {
         0 => 0,
-        text => string::get(text).encode_utf16().count(),
+        text => string::units_len(text),
     }
 }
 
@@ -130,13 +131,13 @@ fn base_method(name: &str) -> Option<(usize, Sel)> {
     found.map(|implementation| (implementation, selector))
 }
 
-fn clipped(range: Range, total: usize) -> Range {
-    let start = range.location.min(total);
-    let end = range.location.saturating_add(range.length).min(total);
-    Range {
-        location: start,
-        length: end - start,
+fn validated_range(this: Id, method: &str, range: Range) -> Option<Range> {
+    let total = units_of(this);
+    if range.location.checked_add(range.length).is_none_or(|end| end > total) {
+        raise_range_exception(method, range, total);
+        return None;
     }
+    Some(range)
 }
 
 extern "C" fn replace_characters(this: Id, _: Sel, range: Range, with: Id) {
@@ -144,25 +145,30 @@ extern "C" fn replace_characters(this: Id, _: Sel, range: Range, with: Id) {
     let Some((implementation, selector)) = base_method(name) else {
         return;
     };
-    let old = clipped(range, units_of(this));
-    let added = if with == 0 {
-        0
-    } else {
-        string::get(with).encode_utf16().count()
+    let Some(checked) = validated_range(this, "NSTextStorage replaceCharactersInRange:withString:", range) else {
+        return;
     };
+    let added = string::units_len(with);
     let function: extern "C" fn(Id, Sel, Range, Id) = unsafe { std::mem::transmute(implementation) };
-    function(this, selector, old, with);
-    record(this, EDITED_CHARACTERS, old, added as isize - old.length as isize);
+    function(this, selector, checked, with);
+    record(
+        this,
+        EDITED_CHARACTERS,
+        checked,
+        added as isize - checked.length as isize,
+    );
 }
 
 extern "C" fn set_attributes(this: Id, _: Sel, attributes: Id, range: Range) {
     let Some((implementation, selector)) = base_method("setAttributes:range:") else {
         return;
     };
-    let range = clipped(range, units_of(this));
+    let Some(checked) = validated_range(this, "NSTextStorage setAttributes:range:", range) else {
+        return;
+    };
     let function: extern "C" fn(Id, Sel, Id, Range) = unsafe { std::mem::transmute(implementation) };
-    function(this, selector, attributes, range);
-    record(this, EDITED_ATTRIBUTES, range, 0);
+    function(this, selector, attributes, checked);
+    record(this, EDITED_ATTRIBUTES, checked, 0);
 }
 
 fn record(this: Id, mask: usize, range: Range, delta: isize) {
@@ -298,35 +304,58 @@ fn grouped(this: Id, edit: impl FnOnce()) {
 }
 
 /// Changes the attributes of each run inside `range`.
-fn change_attributes(this: Id, range: Range, mut change: impl FnMut(&mut Vec<(String, Id)>)) {
-    let range = clipped(range, units_of(this));
-    let end = range.location + range.length;
+fn change_attributes(this: Id, method: &str, range: Range, mut change: impl FnMut(&mut Vec<(String, Id)>)) {
+    let Some(checked) = validated_range(this, method, range) else {
+        return;
+    };
+    let end = checked.location + checked.length;
     grouped(this, || {
-        let mut at = range.location;
+        let mut at = checked.location;
         while at < end {
             let (dictionary, run) = attributes_at(this, at);
             let next = (run.location + run.length).clamp(at + 1, end);
             let mut pairs = pairs_from_dictionary(dictionary);
             change(&mut pairs);
+            let updated = dictionary_from_pairs(&pairs);
             set_on(
                 this,
-                dictionary_from_pairs(&pairs),
+                updated,
                 Range {
                     location: at,
                     length: next - at,
                 },
             );
+            counted::release(updated);
             at = next;
         }
     });
+}
+
+fn is_plain_text_storage(this: Id) -> bool {
+    unsafe { *(this as *const usize) == runtime::class_named("NSTextStorage") }
 }
 
 extern "C" fn add_attribute(this: Id, _: Sel, name: Id, value: Id, range: Range) {
     if name == 0 || value == 0 {
         return;
     }
+    if is_plain_text_storage(this) {
+        let Some(checked) = validated_range(this, "NSTextStorage addAttribute:value:range:", range) else {
+            return;
+        };
+        if let Some((implementation, selector)) = base_method("addAttribute:value:range:") {
+            grouped(this, || {
+                let function: extern "C" fn(Id, Sel, Id, Id, Range) = unsafe { std::mem::transmute(implementation) };
+                function(this, selector, name, value, checked);
+                record(this, EDITED_ATTRIBUTES, checked, 0);
+            });
+            return;
+        }
+    }
     let key = string::get(name);
-    change_attributes(this, range, |pairs| set_pair(pairs, key.clone(), value));
+    change_attributes(this, "NSTextStorage addAttribute:value:range:", range, |pairs| {
+        set_pair(pairs, key.clone(), value)
+    });
 }
 
 extern "C" fn add_attributes(this: Id, _: Sel, attributes: Id, range: Range) {
@@ -334,7 +363,20 @@ extern "C" fn add_attributes(this: Id, _: Sel, attributes: Id, range: Range) {
     if added.is_empty() {
         return;
     }
-    change_attributes(this, range, |pairs| {
+    if is_plain_text_storage(this) {
+        let Some(checked) = validated_range(this, "NSTextStorage addAttributes:range:", range) else {
+            return;
+        };
+        if let Some((implementation, selector)) = base_method("addAttributes:range:") {
+            grouped(this, || {
+                let function: extern "C" fn(Id, Sel, Id, Range) = unsafe { std::mem::transmute(implementation) };
+                function(this, selector, attributes, checked);
+                record(this, EDITED_ATTRIBUTES, checked, 0);
+            });
+            return;
+        }
+    }
+    change_attributes(this, "NSTextStorage addAttributes:range:", range, |pairs| {
         for (key, value) in &added {
             set_pair(pairs, key.clone(), *value);
         }
@@ -345,20 +387,42 @@ extern "C" fn remove_attribute(this: Id, _: Sel, name: Id, range: Range) {
     if name == 0 {
         return;
     }
+    if is_plain_text_storage(this) {
+        let Some(checked) = validated_range(this, "NSTextStorage removeAttribute:range:", range) else {
+            return;
+        };
+        if let Some((implementation, selector)) = base_method("removeAttribute:range:") {
+            grouped(this, || {
+                let function: extern "C" fn(Id, Sel, Id, Range) = unsafe { std::mem::transmute(implementation) };
+                function(this, selector, name, checked);
+                record(this, EDITED_ATTRIBUTES, checked, 0);
+            });
+            return;
+        }
+    }
     let key = string::get(name);
-    change_attributes(this, range, |pairs| pairs.retain(|(existing, _)| existing != &key));
+    change_attributes(this, "NSTextStorage removeAttribute:range:", range, |pairs| {
+        pairs.retain(|(existing, _)| existing != &key)
+    });
 }
 
 /// Puts the attributed string `other` where `range` was.
 extern "C" fn replace_attributed(this: Id, _: Sel, range: Range, other: Id) {
+    let Some(checked) = validated_range(
+        this,
+        "NSTextStorage replaceCharactersInRange:withAttributedString:",
+        range,
+    ) else {
+        return;
+    };
     let plain = match other {
-        0 => string::make(""),
+        0 => string::hand_out(""),
         other => text_of(other),
     };
     let added = units_of(other);
     grouped(this, || {
-        let start = clipped(range, units_of(this)).location;
-        replace(this, range, plain);
+        let start = checked.location;
+        replace(this, checked, plain);
         let mut at = 0;
         while at < added {
             let (dictionary, run) = attributes_at(other, at);
@@ -402,7 +466,7 @@ extern "C" fn insert(this: Id, selector: Sel, other: Id, index: usize) {
 }
 
 extern "C" fn delete(this: Id, _: Sel, range: Range) {
-    replace(this, range, string::make(""));
+    replace(this, range, string::hand_out(""));
 }
 
 extern "C" fn set_attributed(this: Id, selector: Sel, other: Id) {
@@ -431,17 +495,14 @@ fn mirror(this: Id) {
     while at < total {
         let (dictionary, run) = attributes_at(this, at);
         let next = (run.location + run.length).clamp(at + 1, total);
-        runs.push(AttributeRun {
-            length: next - at,
-            attributes: pairs_from_dictionary(dictionary),
-        });
+        runs.push((next - at, AttributeSet::from_dictionary(dictionary)));
         at = next;
     }
-    let plain = match text_of(this) {
-        0 => String::new(),
-        text => string::get(text),
+    let units = match text_of(this) {
+        0 => Vec::new(),
+        text => string::units(text),
     };
-    save_runs(this, &plain, runs);
+    save_units_and_runs(this, units, runs);
 }
 
 macro_rules! mirrored {
@@ -502,7 +563,7 @@ extern "C" fn layout_managers(this: Id, _: Sel) -> Id {
 }
 
 fn keep_managers(this: Id, managers: &[Id]) {
-    property_set_object(this, "layoutManagers", collections::array_from(managers));
+    property_set_new(this, "layoutManagers", collections::array_from(managers));
 }
 
 extern "C" fn add_layout_manager(this: Id, _: Sel, manager: Id) {

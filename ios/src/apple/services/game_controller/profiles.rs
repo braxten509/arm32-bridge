@@ -306,7 +306,7 @@ fn view(profile: Id, view: View) -> Id {
         View::Elements | View::Buttons | View::Axes | View::DirectionPads => {
             let pairs: Vec<(Id, Id)> = entries
                 .iter()
-                .map(|(name, element)| (string::make(name), *element))
+                .map(|(name, element)| (string::hand_out(name), *element))
                 .collect();
             collections::dictionary_from(&pairs)
         }
@@ -363,7 +363,7 @@ extern "C" fn profile_all_dpads(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn profile_all_touchpads(_this: Id, _: Sel) -> Id {
-    extras::set_from(&[])
+    extras::set_autoreleased(&[])
 }
 
 extern "C" fn profile_subscript(this: Id, _: Sel, key: Id) -> Id {
@@ -388,9 +388,9 @@ extern "C" fn profile_mapped_alias(this: Id, _: Sel, name: Id) -> Id {
 
 extern "C" fn profile_mapped_names(this: Id, _: Sel, alias: Id) -> Id {
     if alias != 0 && lookup_element(this, &string::get(alias)) != 0 {
-        extras::set_from(&[alias])
+        extras::set_autoreleased(&[alias])
     } else {
-        extras::set_from(&[])
+        extras::set_autoreleased(&[])
     }
 }
 

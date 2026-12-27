@@ -174,7 +174,7 @@ extern "C" fn cf_string_get_length(text: Id) -> isize {
 
 /// Creates an empty `CFMutableString` (`max_length` is treated as a hint).
 extern "C" fn cf_string_create_mutable(_allocator: usize, _max_length: isize) -> Id {
-    runtime::send(runtime::class_named("NSMutableString"), "string", &[])
+    runtime::send(runtime::class_named("NSMutableString"), "new", &[])
 }
 
 extern "C" fn cf_string_lowercase(text: Id, _locale: Id) {

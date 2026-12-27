@@ -5,7 +5,7 @@
 //! Main parts, in order: writing, reading, and the attributes with their places.
 
 use super::attributed::{runs_of, store};
-use super::attributed_runs::{pairs_from_dictionary, save_runs, AttributeRun};
+use super::attributed_runs::{save_units_and_runs, AttributeSet};
 use super::{collections, packed_integers, string};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -13,17 +13,7 @@ pub(super) extern "C" fn encode_with_coder(this: Id, _: Sel, coder: Id) {
     let put = |key, value| runtime::send(coder, "encodeObject:forKey:", &[value, string::make(key)]);
     put("NSString", runtime::send(this, "string", &[]));
     let runs = runs_of(this);
-    let dictionaries: Vec<_> = runs
-        .iter()
-        .map(|run| {
-            let entries: Vec<_> = run
-                .attributes
-                .iter()
-                .map(|(key, value)| (string::make(key), *value))
-                .collect();
-            collections::dictionary_from(&entries)
-        })
-        .collect();
+    let dictionaries: Vec<_> = runs.iter().map(|run| run.attributes.cached_dictionary()).collect();
     match dictionaries.as_slice() {
         [] => {}
         [attributes] => {
@@ -49,11 +39,11 @@ pub(super) extern "C" fn init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
     );
     let mut attributes = decode_attributes(coder);
     if runtime::send(coder, "containsValueForKey:", &[string::make("NSAttributeInfo")]) & 0xff != 0 {
-        let plain = string::get(text);
-        let Some(runs) = decode_attribute_runs(coder, attributes, plain.encode_utf16().count()) else {
+        let units = string::units(text);
+        let Some(runs) = decode_attribute_runs(coder, attributes, units.len()) else {
             return 0;
         };
-        save_runs(this, &plain, runs);
+        save_units_and_runs(this, units, runs);
         return this;
     }
     if attributes != 0 && !runtime::responds(attributes, "objectForKey:") {
@@ -96,7 +86,7 @@ fn decode_attributes(coder: Id) -> Id {
     runtime::send(coder, "decodeObjectOfClasses:forKey:", &[allowed, key])
 }
 
-fn decode_attribute_runs(coder: Id, attributes: Id, mut remaining: usize) -> Option<Vec<AttributeRun>> {
+fn decode_attribute_runs(coder: Id, attributes: Id, mut remaining: usize) -> Option<Vec<(usize, AttributeSet)>> {
     let pairs = packed_integers::decode(coder, "NSAttributeInfo")?;
     let dictionaries = collections::array_items(attributes);
     let mut runs = Vec::new();
@@ -109,10 +99,7 @@ fn decode_attribute_runs(coder: Id, attributes: Id, mut remaining: usize) -> Opt
             return None;
         }
         remaining = remaining.checked_sub(length)?;
-        runs.push(AttributeRun {
-            length,
-            attributes: pairs_from_dictionary(dictionary),
-        });
+        runs.push((length, AttributeSet::from_dictionary(dictionary)));
     }
     (remaining == 0 && pairs.len() % 2 == 0).then_some(runs)
 }

@@ -11,6 +11,7 @@
 use std::borrow::Cow;
 
 use super::{collections, string};
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 
 const MUTABLE_CONTAINERS: usize = 1;
@@ -136,29 +137,32 @@ impl Reader<'_> {
         }
     }
 
+    /// Reads one value, autoreleased: whoever keeps it holds it, and a failed reading leaves nothing.
     fn value(&mut self) -> Reading<Id> {
         self.space();
         if self.depth > DEEPEST_NESTING {
             return failure("Too many nested arrays or dictionaries", self.position);
         }
-        match self.next() {
+        let made = match self.next() {
             Some(b'{') => self.nested(Self::object),
             Some(b'[') => self.nested(Self::array),
             Some(b'"') => {
                 let made = string::make(&self.string()?);
                 Ok(if self.options & MUTABLE_LEAVES != 0 {
-                    runtime::send(made, "mutableCopy", &[])
+                    changeable(made)
                 } else {
                     made
                 })
             }
-            Some(b't') => self.word("true", || collections::number_bool(true)),
-            Some(b'f') => self.word("false", || collections::number_bool(false)),
+            // The two booleans are shared, so each use is held first.
+            Some(b't') => self.word("true", || counted::retain(collections::number_bool(true))),
+            Some(b'f') => self.word("false", || counted::retain(collections::number_bool(false))),
             Some(b'n') => self.word("null", null),
             Some(b'-' | b'0'..=b'9') => self.number(),
             Some(_) => failure("Invalid value", self.position),
             None => failure("Unexpected end of file", self.position),
-        }
+        };
+        made.map(counted::autorelease)
     }
 
     fn nested(&mut self, read: fn(&mut Self) -> Reading<Id>) -> Reading<Id> {
@@ -232,11 +236,9 @@ impl Reader<'_> {
             }
             // Whole numbers too big for 64 bits keep all their digits.
             let decimal = runtime::class_named("NSDecimalNumber");
-            return Ok(runtime::send(
-                decimal,
-                "decimalNumberWithString:",
-                &[string::make(&text)],
-            ));
+            let made = runtime::send(decimal, "decimalNumberWithString:", &[string::hand_out(&text)]);
+            // It comes autoreleased, and `value` expects one to give up.
+            return Ok(counted::retain(made));
         }
         match text.parse::<f64>() {
             Ok(value) if value.is_finite() => Ok(collections::number_float(value)),
@@ -370,7 +372,8 @@ impl Reader<'_> {
                 None => return failure("Unexpected end of file", self.position),
             }
             let value = self.value()?;
-            let made = string::make(&key);
+            let made = string::hand_out(&key);
+            // A key named again: the first value counts.
             if keys.insert(key) {
                 pairs.push((made, value));
             }
@@ -388,11 +391,18 @@ impl Reader<'_> {
     /// The array or dictionary itself, or a changeable copy when the game asked for one.
     fn container(&self, made: Id) -> Id {
         if self.options & (MUTABLE_CONTAINERS | MUTABLE_LEAVES) != 0 {
-            runtime::send(made, "mutableCopy", &[])
+            changeable(made)
         } else {
             made
         }
     }
+}
+
+/// A changeable copy in place of what was made.
+fn changeable(made: Id) -> Id {
+    let copy = runtime::send(made, "mutableCopy", &[]);
+    counted::release(made);
+    copy
 }
 
 pub(super) fn null() -> Id {

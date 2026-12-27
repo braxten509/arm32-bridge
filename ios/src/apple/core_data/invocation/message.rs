@@ -16,9 +16,10 @@ use super::signature::signature;
 use super::{INSTANCE_SIZE, STATE_OFFSET};
 use crate::apple::shared::game_objects::note_named;
 use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::{counted, sweeper};
 use crate::apple_objects::forward;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::apple_system::mach::{block_copy, BlockHeader};
+use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
 const MIN_ARGUMENT_BYTES: usize = 8;
 const MIN_RESULT_BYTES: usize = 16;
@@ -50,6 +51,7 @@ pub(super) struct Invocation {
     pub(super) arguments: Vec<Vec<u8>>,
     pub(super) result: Vec<u8>,
     pub(super) retained: bool,
+    pub(super) result_retained: bool,
     /// C strings copied by `-retainArguments` whose pointers live inside `arguments`.
     pub(super) copies: Vec<CString>,
 }
@@ -94,8 +96,10 @@ pub(crate) fn invocation_set_object_argument(this: Id, index: usize, object: Id)
     } else {
         object
     };
+    let old = previous_retained_argument(state, index);
     store_word(state, index, word);
     keep_argument(state, index);
+    release_retained_word(old);
 }
 
 /// Reads an object or class return value, converting 32-bit guest words to host IDs for ARMv7.
@@ -133,6 +137,7 @@ pub(crate) fn guest_invocations() -> Option<Arc<dyn GuestInvocations>> {
 /// Registers the `NSInvocation` class and its methods.
 pub(super) fn register() {
     let invocation_class = define_class("NSInvocation", "NSObject", INSTANCE_SIZE);
+    sweeper::sweep_releasing_class(invocation_class, clean_up_invocation);
     class_methods(
         invocation_class,
         &[("invocationWithMethodSignature:", invocation_with_signature as usize)],
@@ -193,6 +198,101 @@ pub(super) fn keep_argument(state: &mut Invocation, index: usize) {
     state.arguments[index][..ARM64_WORD_BYTES].copy_from_slice(&kept.to_le_bytes());
 }
 
+enum RetainedWord {
+    None,
+    Object(Id),
+    Block(usize),
+}
+
+fn previous_retained_argument(state: &Invocation, index: usize) -> RetainedWord {
+    if !state.retained || is_armv7(state) {
+        return RetainedWord::None;
+    }
+    let Some((part, _)) = state.types.parts.get(index + 1) else {
+        return RetainedWord::None;
+    };
+    let word = stored_word(state, index);
+    if word == 0 {
+        return RetainedWord::None;
+    }
+    let kind = bare_type(part);
+    if kind.starts_with("@?") {
+        RetainedWord::Block(word)
+    } else if kind.starts_with('@') {
+        RetainedWord::Object(word)
+    } else {
+        RetainedWord::None
+    }
+}
+
+fn release_retained_word(word: RetainedWord) {
+    match word {
+        RetainedWord::None => {}
+        RetainedWord::Object(object) => counted::release(object),
+        RetainedWord::Block(block) => block_release(block as *mut BlockHeader),
+    }
+}
+
+fn release_retained_result(state: &mut Invocation) {
+    let empty = vec![0u8; state.result.len()];
+    replace_result(state, empty, false);
+}
+
+/// Puts `incoming` where the result is, `held` when the invocation has its own hold on it, and only
+/// then lets the old one go: the two may be one object, or the old may be all that holds the new.
+fn replace_result(state: &mut Invocation, incoming: Vec<u8>, held: bool) {
+    let old = std::mem::replace(&mut state.result, incoming);
+    if !std::mem::replace(&mut state.result_retained, held) || is_armv7(state) {
+        return;
+    }
+    let object = usize::from_le_bytes(old[..ARM64_WORD_BYTES].try_into().unwrap());
+    if object == 0 {
+        return;
+    }
+    let kind = bare_type(&state.types.parts[0].0);
+    if kind.starts_with("@?") {
+        block_release(object as *mut BlockHeader);
+    } else if kind.starts_with('@') {
+        counted::release(object);
+    }
+}
+
+/// Takes the new result; a retained invocation first retains an object, or copies a block.
+fn take_result(state: &mut Invocation, mut incoming: Vec<u8>) {
+    let kind = bare_type(&state.types.parts[0].0);
+    let (object_kind, block_kind) = (kind.starts_with('@'), kind.starts_with("@?"));
+    let mut held = false;
+    if state.retained && object_kind && !is_armv7(state) {
+        let object = usize::from_le_bytes(incoming[..ARM64_WORD_BYTES].try_into().unwrap());
+        if object != 0 {
+            if block_kind {
+                let copied = block_copy(object as *mut BlockHeader) as usize;
+                incoming[..ARM64_WORD_BYTES].copy_from_slice(&copied.to_le_bytes());
+            } else {
+                runtime::send(object, "retain", &[]);
+            }
+            held = true;
+        }
+    }
+    replace_result(state, incoming, held);
+}
+
+fn clean_up_invocation(this: Id) {
+    let slot = (this + STATE_OFFSET) as *mut *mut Invocation;
+    let pointer = unsafe { std::mem::replace(&mut *slot, std::ptr::null_mut()) };
+    if pointer.is_null() {
+        return;
+    }
+    let mut state = unsafe { Box::from_raw(pointer) };
+    if state.retained && !is_armv7(&state) {
+        for index in 0..state.arguments.len() {
+            let word = previous_retained_argument(&state, index);
+            release_retained_word(word);
+        }
+    }
+    release_retained_result(&mut state);
+}
+
 fn invocation(this: Id) -> Option<&'static mut Invocation> {
     let slot = unsafe { *((this + STATE_OFFSET) as *const *mut Invocation) };
     if slot.is_null() {
@@ -245,10 +345,11 @@ extern "C" fn invocation_with_signature(class: Class, _: Sel, signature_object: 
         arguments,
         result,
         retained: false,
+        result_retained: false,
         copies: Vec::new(),
     };
     unsafe { *((object + STATE_OFFSET) as *mut *mut Invocation) = Box::into_raw(Box::new(state)) };
-    object
+    counted::autorelease(object)
 }
 
 extern "C" fn invocation_signature(this: Id, _: Sel) -> Id {
@@ -273,8 +374,10 @@ extern "C" fn invocation_set_target(this: Id, _: Sel, target: Id) {
     } else {
         target
     };
+    let old = previous_retained_argument(state, 0);
     store_word(state, 0, word);
     keep_argument(state, 0);
+    release_retained_word(old);
 }
 
 extern "C" fn invocation_selector(this: Id, _: Sel) -> Sel {
@@ -307,9 +410,11 @@ extern "C" fn invocation_set_argument(this: Id, _: Sel, pointer: *const u8, inde
     if pointer.is_null() || index < 0 {
         return;
     }
+    let old = previous_retained_argument(state, index as usize);
     let source = unsafe { std::slice::from_raw_parts(pointer, size) };
     state.arguments[index as usize][..size].copy_from_slice(source);
     keep_argument(state, index as usize);
+    release_retained_word(old);
 }
 
 extern "C" fn invocation_get_argument(this: Id, _: Sel, pointer: *mut u8, index: isize) {
@@ -335,7 +440,9 @@ extern "C" fn invocation_set_return(this: Id, _: Sel, pointer: *const u8) {
     let Some(state) = invocation(this) else { return };
     let size = state.types.parts[0].1.size;
     if !pointer.is_null() {
-        unsafe { std::ptr::copy_nonoverlapping(pointer, state.result.as_mut_ptr(), size) };
+        let mut incoming = state.result.clone();
+        unsafe { std::ptr::copy_nonoverlapping(pointer, incoming.as_mut_ptr(), size) };
+        take_result(state, incoming);
     }
 }
 
@@ -381,21 +488,14 @@ extern "C-unwind" fn invocation_invoke(this: Id, _: Sel) {
             &mut result,
         );
     }
-    state.result = result;
-    // A retained invocation also keeps its object return value.
-    if state.retained && bare_type(&state.types.parts[0].0).starts_with('@') {
-        if is_armv7(state) {
-            let object = u32::from_le_bytes(state.result[..ARMV7_WORD_BYTES].try_into().unwrap());
-            if let (true, Some(guest)) = (object != 0, guest_invocations()) {
-                guest.keep("@", object);
-            }
-            return;
-        }
-        let object = usize::from_le_bytes(state.result[..ARM64_WORD_BYTES].try_into().unwrap());
-        if object != 0 {
-            runtime::send(object, "retain", &[]);
+    // A retained invocation also keeps its object return value; an ARMv7 one through its guest.
+    if state.retained && is_armv7(state) && bare_type(&state.types.parts[0].0).starts_with('@') {
+        let object = u32::from_le_bytes(result[..ARMV7_WORD_BYTES].try_into().unwrap());
+        if let (true, Some(guest)) = (object != 0, guest_invocations()) {
+            guest.keep("@", object);
         }
     }
+    take_result(state, result);
 }
 
 extern "C-unwind" fn invocation_invoke_with_target(this: Id, selector: Sel, target: Id) {

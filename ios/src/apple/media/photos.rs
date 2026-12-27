@@ -110,7 +110,7 @@ pub fn register(registry: &mut Registry) {
 }
 
 fn denied_error() -> Id {
-    extras::error(ERROR_DOMAIN, ACCESS_USER_DENIED, "User denied access")
+    extras::error_autoreleased(ERROR_DOMAIN, ACCESS_USER_DENIED, "User denied access")
 }
 
 /// Calls `block(error)` (or `block(nil, error)` when `with_url`) later on the main thread.

@@ -32,7 +32,10 @@ use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::stubs;
 use crate::apple::shared::{counted, game_objects};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use unarchiver_classes::{decode_custom, mapped_class, validate_class};
+use unarchiver_classes::{
+    class_get_class, class_set_class, decode_custom, instance_get_class, instance_set_class, mapped_class,
+    validate_class,
+};
 use unarchiver_values::{
     decode_bool, decode_bytes_for_key, decode_double, decode_float, decode_int32, decode_int64, decode_point_for_key,
     decode_rect_for_key, decode_size_for_key,
@@ -143,9 +146,19 @@ pub(super) fn register() {
     );
 }
 
-/// Unarchives the root object of a keyed archive, or `None` on invalid or runaway input.
+/// Unarchives the root object of a keyed archive for the app; unreadable objects raise, as on Apple.
 pub(super) fn unarchive(value: &Value) -> Option<Id> {
-    let reader = reader_for(value.clone())?;
+    read_root(value, true)
+}
+
+/// Unarchives the root object of a keyed archive, or `None` on invalid or runaway input.
+pub(super) fn unarchive_quietly(value: &Value) -> Option<Id> {
+    read_root(value, false)
+}
+
+fn read_root(value: &Value, report_exceptions: bool) -> Option<Id> {
+    let mut reader = reader_for(value.clone())?;
+    reader.report_exceptions = report_exceptions;
     let root = reader.top.get("root").or_else(|| match &reader.top {
         Value::Dict(entries) => entries.first().map(|(_, entry_value)| entry_value),
         _ => None,
@@ -405,7 +418,9 @@ fn decode_object(coder: Id, number: u64) -> Id {
                 _ => return decode_custom(coder, state, number, &class, name),
             };
             if mutable {
-                runtime::send(made, "mutableCopy", &[])
+                let changeable = runtime::send(made, "mutableCopy", &[]);
+                counted::release(made);
+                changeable
             } else {
                 made
             }
@@ -437,25 +452,40 @@ fn decode_container(coder: Id, state: &Mutex<Reader>, number: u64, value: &Value
         reader.depth += 1;
     }
     // Some writers put every member into an entry of its own.
-    let list = |key: &str| -> Vec<Id> {
+    let list = |key: &str| -> Option<Vec<Id>> {
         let items = match value.get(key) {
             Some(Value::Array(items)) => items.clone(),
             _ => numbered(value, key.trim_end_matches('s')),
         };
-        let objects = items.iter().map(|item| item.as_uid());
-        objects
-            .map(|number| number.map_or(0, |number| decode_object(coder, number)))
-            .collect()
-    };
-    if kind == "Dictionary" {
-        for (key, item) in list("NS.keys").into_iter().zip(list("NS.objects")) {
-            if key != 0 && item != 0 {
-                runtime::send(made, "setObject:forKey:", &[item, key]);
+        let mut decoded = Vec::with_capacity(items.len());
+        for item in &items {
+            let uid = item.as_uid()?;
+            let object = decode_object(coder, uid);
+            if object == 0 {
+                return None;
             }
+            decoded.push(object);
+        }
+        Some(decoded)
+    };
+    let mut missing = false;
+    if kind == "Dictionary" {
+        match (list("NS.keys"), list("NS.objects")) {
+            (Some(keys), Some(objects)) => {
+                for (key, item) in keys.into_iter().zip(objects) {
+                    runtime::send(made, "setObject:forKey:", &[item, key]);
+                }
+            }
+            _ => missing = true,
         }
     } else {
-        for item in list("NS.objects").into_iter().filter(|&item| item != 0) {
-            runtime::send(made, "addObject:", &[item]);
+        match list("NS.objects") {
+            Some(objects) => {
+                for item in objects {
+                    runtime::send(made, "addObject:", &[item]);
+                }
+            }
+            None => missing = true,
         }
     }
     let looped = {
@@ -465,7 +495,7 @@ fn decode_container(coder: Id, state: &Mutex<Reader>, number: u64, value: &Value
     };
     // An immutable one comes back immutable, unless a member holds it (the
     // member has this very object).
-    if failed(coder) {
+    if failed(coder) || missing {
         return 0;
     }
     if mutable || looped {
@@ -473,6 +503,8 @@ fn decode_container(coder: Id, state: &Mutex<Reader>, number: u64, value: &Value
     }
     let copy = runtime::send(made, "copy", &[]);
     guard(state).made.insert(number, copy);
+    // The changeable one was only for filling.
+    counted::release(made);
     copy
 }
 
@@ -585,56 +617,6 @@ extern "C" fn unarchiver_set_delegate(this: Id, _: Sel, delegate: Id) {
     if let Some(state) = reader_of(this) {
         guard(state).delegate = delegate;
     }
-}
-
-extern "C" fn class_set_class(_: Class, _: Sel, target_class: Class, coded_name: Id) {
-    if coded_name == 0 {
-        return;
-    }
-    let name = string::get(coded_name);
-    let mut table = guard(&GLOBAL_CLASS_MAP);
-    let map = table.get_or_insert_with(HashMap::new);
-    if target_class == 0 {
-        map.remove(&name);
-    } else {
-        map.insert(name, target_class);
-    }
-}
-
-extern "C" fn class_get_class(_: Class, _: Sel, coded_name: Id) -> Class {
-    if coded_name == 0 {
-        return 0;
-    }
-    let name = string::get(coded_name);
-    guard(&GLOBAL_CLASS_MAP)
-        .as_ref()
-        .and_then(|map| map.get(&name).copied())
-        .unwrap_or(0)
-}
-
-extern "C" fn instance_set_class(this: Id, _: Sel, target_class: Class, coded_name: Id) {
-    if coded_name == 0 {
-        return;
-    }
-    if let Some(state) = reader_of(this) {
-        let name = string::get(coded_name);
-        let mut reader = guard(state);
-        if target_class == 0 {
-            reader.class_map.remove(&name);
-        } else {
-            reader.class_map.insert(name, target_class);
-        }
-    }
-}
-
-extern "C" fn instance_get_class(this: Id, _: Sel, coded_name: Id) -> Class {
-    if coded_name == 0 {
-        return 0;
-    }
-    let name = string::get(coded_name);
-    state_of::<Reader>(this)
-        .and_then(|state| guard(state).class_map.get(&name).copied())
-        .unwrap_or(0)
 }
 
 extern "C" fn decode_value_of_type(this: Id, _: Sel, kind: *const libc::c_char, at: usize) {

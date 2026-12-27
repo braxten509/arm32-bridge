@@ -479,7 +479,13 @@ pub(super) fn cleanup_object(object: Id) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_mut()
         .and_then(|map| map.remove(&object));
-    drop(node);
+    if let Some(node_state) = node {
+        let user_data = node_state.user_data;
+        drop(node_state);
+        if user_data != 0 {
+            counted::release(user_data);
+        }
+    }
     if let Some(map) = SPRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
         map.remove(&object);
     }

@@ -18,7 +18,9 @@ use crate::apple::media::video_assets::{asset_path, resolve_composition_video_ti
 use crate::apple::media::video_toolbox::{pixel_buffer_from_frame, requested_pixel_format, VideoStream};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{
+    define_property, property_get, property_set, property_set_new, property_set_object,
+};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::{closure_block, send_copied};
 use std::collections::HashMap;
@@ -317,7 +319,7 @@ extern "C" fn add_output(this: Id, _: Sel, output: Id) {
         return;
     }
     list.push(output);
-    property_set_object(this, OUTPUTS, collections::array_from(&list));
+    property_set_new(this, OUTPUTS, collections::array_from(&list));
     property_set(output, ITEM, this as u64);
     if runtime::is_kind_of(output, runtime::class_named("AVPlayerItemVideoOutput")) {
         let _ = open_output_stream(output, this);
@@ -329,7 +331,7 @@ extern "C" fn add_output(this: Id, _: Sel, output: Id) {
 extern "C" fn remove_output(this: Id, _: Sel, output: Id) {
     let mut list = attached(this);
     list.retain(|&existing| existing != output);
-    property_set_object(this, OUTPUTS, collections::array_from(&list));
+    property_set_new(this, OUTPUTS, collections::array_from(&list));
     if property_get(output, ITEM) == Some(this as u64) {
         property_set(output, ITEM, 0);
     }

@@ -214,10 +214,10 @@ extern "C" fn pixel_adaptor_pool(this: Id, _: Sel) -> Id {
     } else {
         let (width, height) = inputs::dimensions_of(state.input);
         collections::dictionary_from(&[
-            (string::make("Width"), collections::number_int(width as i64)),
-            (string::make("Height"), collections::number_int(height as i64)),
+            (string::hand_out("Width"), collections::number_int(width as i64)),
+            (string::hand_out("Height"), collections::number_int(height as i64)),
             (
-                string::make("PixelFormatType"),
+                string::hand_out("PixelFormatType"),
                 collections::number_int(i64::from(core_video::FORMAT_BGRA)),
             ),
         ])
@@ -322,19 +322,19 @@ extern "C" fn assistant_with_preset(class: Class, _: Sel, preset: Id) -> Id {
 extern "C" fn assistant_audio_settings(_this: Id, _: Sel) -> Id {
     let dictionary = collections::dictionary_from(&[
         (
-            string::make("AVFormatIDKey"),
+            string::hand_out("AVFormatIDKey"),
             collections::number_int(i64::from(AUDIO_FORMAT_AAC)),
         ),
         (
-            string::make("AVSampleRateKey"),
+            string::hand_out("AVSampleRateKey"),
             collections::number_float(f64::from(DEFAULT_AUDIO_RATE)),
         ),
         (
-            string::make("AVNumberOfChannelsKey"),
+            string::hand_out("AVNumberOfChannelsKey"),
             collections::number_int(i64::from(DEFAULT_AUDIO_CHANNELS)),
         ),
         (
-            string::make("AVEncoderBitRateKey"),
+            string::hand_out("AVEncoderBitRateKey"),
             collections::number_int(DEFAULT_AUDIO_BIT_RATE),
         ),
     ]);
@@ -364,15 +364,15 @@ extern "C" fn assistant_video_settings(this: Id, _: Sel) -> Id {
         (640, 480, 2_000_000)
     };
     let compression =
-        collections::dictionary_from(&[(string::make("AverageBitRate"), collections::number_int(bit_rate))]);
+        collections::dictionary_from(&[(string::hand_out("AverageBitRate"), collections::number_int(bit_rate))]);
     let dictionary = collections::dictionary_from(&[
         (
-            string::make("AVVideoCodecKey"),
-            string::make(if hevc { "hvc1" } else { "avc1" }),
+            string::hand_out("AVVideoCodecKey"),
+            string::hand_out(if hevc { "hvc1" } else { "avc1" }),
         ),
-        (string::make("AVVideoWidthKey"), collections::number_int(width)),
-        (string::make("AVVideoHeightKey"), collections::number_int(height)),
-        (string::make("AVVideoCompressionPropertiesKey"), compression),
+        (string::hand_out("AVVideoWidthKey"), collections::number_int(width)),
+        (string::hand_out("AVVideoHeightKey"), collections::number_int(height)),
+        (string::hand_out("AVVideoCompressionPropertiesKey"), compression),
     ]);
     counted::release(compression);
     counted::autorelease(dictionary)

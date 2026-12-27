@@ -236,7 +236,7 @@ unsafe extern "C" fn attributes(session: Id, out: *mut Id) -> i32 {
     let (Some(tool), false) = (living(session), out.is_null()) else {
         return INVALID_SESSION;
     };
-    let entry = |name: &str, value: i64| (string::make(name), collections::number_int(value));
+    let entry = |name: &str, value: i64| (string::hand_out(name), collections::number_int(value));
     *out = collections::dictionary_from(&[
         entry("Width", tool.number("Width").unwrap_or(0)),
         entry("Height", tool.number("Height").unwrap_or(0)),

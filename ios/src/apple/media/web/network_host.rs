@@ -371,7 +371,7 @@ extern "C" fn cf_host_get_names(host: Id, has_been_resolved: *mut bool) -> Id {
     if names.is_empty() {
         return 0;
     }
-    let items: Vec<Id> = names.iter().map(|name| string::make(name)).collect();
+    let items: Vec<Id> = names.iter().map(|name| string::hand_out(name)).collect();
     let array = collections::array_from(&items);
     let mut table = hosts().lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some(state) = table.get_mut(&host) {

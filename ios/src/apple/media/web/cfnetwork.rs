@@ -205,8 +205,8 @@ extern "C" fn cf_http_stream_set_proxy(http_stream: Id, proxy_host: Id, proxy_po
         return;
     }
     let pairs = [
-        (string::make("HTTPProxy"), proxy_host),
-        (string::make("HTTPPort"), collections::number_int(proxy_port as i64)),
+        (string::hand_out("HTTPProxy"), proxy_host),
+        (string::hand_out("HTTPPort"), collections::number_int(proxy_port as i64)),
     ];
     let dictionary = collections::dictionary_from(&pairs);
     for part in [pairs[0].0, pairs[1].0, pairs[1].1] {

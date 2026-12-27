@@ -66,21 +66,21 @@ pub fn audio_route_changed(kind: u32, device: u32, reason: u32) {
             ROUTE_CHANGE,
             session,
             collections::dictionary_from(&[
-                (string::make(REASON), collections::number_int(i64::from(reason))),
-                (string::make(PREVIOUS), description(old)),
+                (string::hand_out(REASON), collections::number_int(i64::from(reason))),
+                (string::hand_out(PREVIOUS), description(old)),
             ]),
         );
         notify_route_listeners(collections::dictionary_from(&[
             (
-                string::make("OutputDeviceDidChange_Reason"),
+                string::hand_out("OutputDeviceDidChange_Reason"),
                 collections::number_int(i64::from(reason)),
             ),
             (
-                string::make("ActiveAudioRouteDidChange_OldDetailedRoute"),
+                string::hand_out("ActiveAudioRouteDidChange_OldDetailedRoute"),
                 detailed(old),
             ),
             (
-                string::make("ActiveAudioRouteDidChange_NewDetailedRoute"),
+                string::hand_out("ActiveAudioRouteDidChange_NewDetailedRoute"),
                 detailed(route),
             ),
         ]));
@@ -134,21 +134,21 @@ pub(super) fn legacy_description() -> Id {
 fn detailed(route: u64) -> Id {
     let port = collections::dictionary_from(&[
         (
-            string::make("RouteDetailedDescription_PortType"),
-            string::make(names(route).0),
+            string::hand_out("RouteDetailedDescription_PortType"),
+            string::hand_out(names(route).0),
         ),
         (
-            string::make("RouteDetailedDescription_Name"),
-            string::make(names(route).1),
+            string::hand_out("RouteDetailedDescription_Name"),
+            string::hand_out(names(route).1),
         ),
     ]);
     collections::dictionary_from(&[
         (
-            string::make("RouteDetailedDescription_Inputs"),
+            string::hand_out("RouteDetailedDescription_Inputs"),
             collections::array_from(&[]),
         ),
         (
-            string::make("RouteDetailedDescription_Outputs"),
+            string::hand_out("RouteDetailedDescription_Outputs"),
             collections::array_from(&[port]),
         ),
     ])

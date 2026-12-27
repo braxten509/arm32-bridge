@@ -18,7 +18,7 @@ use super::helpers::{copied, get_id, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{data, string};
 use crate::apple::graphics::asset_packs;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::property_set_object;
+use crate::apple::shared::properties::{property_set_new, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const UNKNOWN_TYPE: &str = "public.data";
@@ -76,7 +76,7 @@ extern "C" fn init_with_name_and_bundle(this: Id, _: Sel, name: Id, bundle: Id) 
     let kind = string::make(type_identifier.as_deref().unwrap_or(UNKNOWN_TYPE));
     property_set_object(this, "dataAssetName", copied(name));
     property_set_object(this, "dataAssetData", payload);
-    property_set_object(this, "dataAssetTypeIdentifier", kind);
+    property_set_new(this, "dataAssetTypeIdentifier", kind);
     runtime::send(payload, "release", &[]);
     this
 }

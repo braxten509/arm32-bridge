@@ -445,9 +445,9 @@ fn install_animation(view: Id, pictures: &[Id]) {
         &[],
     );
     let set = |key: &str, value: Id| runtime::send(handle, "setValue:forKey:", &[value, string::make(key)]);
-    set("keyPath", string::make(IMAGE_ANIMATION));
+    set("keyPath", string::hand_out(IMAGE_ANIMATION));
     set("values", collections::array_from(&values));
-    set("calculationMode", string::make("discrete"));
+    set("calculationMode", string::hand_out("discrete"));
     let repeats = image_view_animation_repeat_count(view, 0);
     set(
         "repeatCount",

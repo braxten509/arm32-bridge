@@ -7,7 +7,7 @@
 //!
 //! Main parts, in order: Apple's `HASH_TABLE_SIZES` growth table, `order_of`, and `entry_hash`.
 
-use super::number::{cf_number_hash, is_number};
+use super::number::{cf_number_hash, is_plain_number};
 use crate::apple::core_data::string;
 use crate::apple_objects::runtime::{self, Id};
 
@@ -82,11 +82,16 @@ pub(super) fn order_of(marks: &[u32]) -> Vec<usize> {
 }
 
 /// Computes the `CFHash` value for a key (`CFString`, `CFNumber`, or `-hash`).
+///
+/// Only exact instances of our own string and number classes use the lock-free fast path so any
+/// program subclass overriding `-hash` is still asked by message.
 pub(super) fn entry_hash(key: Id) -> u32 {
-    if string::is_string(key) {
-        string::cf_hash(key)
-    } else if is_number(key) {
-        cf_number_hash(key)
+    if string::is_plain_string(key) {
+        string::cf_hash_plain(key) as u32
+    } else if is_plain_number(key) {
+        cf_number_hash(key) as u32
+    } else if key == 0 {
+        0
     } else {
         runtime::send(key, "hash", &[]) as u32
     }

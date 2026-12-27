@@ -11,7 +11,7 @@ use crate::apple::graphics::drawing::{path_points, Style};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_new};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const PROPOSED: &str = "lineFragmentRectForProposedRect:atIndex:writingDirection:remainingRect:";
@@ -121,7 +121,7 @@ extern "C" fn set_exclusions(this: Id, _: Sel, paths: Id) {
     } else {
         collections::array_from(&collections::array_items(paths))
     };
-    property_set_object(this, "exclusionPaths", copy);
+    property_set_new(this, "exclusionPaths", copy);
     changed(this);
 }
 

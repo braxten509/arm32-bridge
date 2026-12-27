@@ -19,7 +19,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::hash_order::{entry_hash, order_of};
 use super::keys_equal;
-use crate::apple::core_data::string;
 use crate::apple_objects::runtime::Id;
 
 /// Up to this many entries a table has no buckets.
@@ -58,6 +57,8 @@ pub(crate) struct Table<E> {
     entries: Vec<E>,
     /// Another one after every change of the entries, and for every table.
     version: u64,
+    /// Mutation counter watched by `NSFastEnumeration`.
+    mutations: usize,
     /// Each entry's hash; empty while there are no buckets.
     marks: Vec<u32>,
     /// A power of two of them, at least half of them empty; none in a small table.
@@ -68,9 +69,11 @@ pub(crate) struct Table<E> {
 
 impl<E> Default for Table<E> {
     fn default() -> Self {
+        let version = next_version();
         Table {
             entries: Vec::new(),
-            version: next_version(),
+            version,
+            mutations: version as usize,
             marks: Vec::new(),
             buckets: Vec::new(),
             order: Mutex::new(None),
@@ -80,9 +83,11 @@ impl<E> Default for Table<E> {
 
 impl<E: Clone> Clone for Table<E> {
     fn clone(&self) -> Self {
+        let version = next_version();
         Table {
             entries: self.entries.clone(),
-            version: next_version(),
+            version,
+            mutations: version as usize,
             marks: self.marks.clone(),
             buckets: self.buckets.clone(),
             order: Mutex::new(self.known_order()),
@@ -105,7 +110,19 @@ impl<E> Table<E> {
     /// Notes that the entries change.
     fn begin_change(&mut self) {
         self.version = next_version();
+        self.mutations = self.version as usize;
         *self.order.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Notes an in-place change (such as replacing a value) so fast enumeration sees it.
+    pub(crate) fn note_mutation(&mut self) {
+        self.version = next_version();
+        self.mutations = self.version as usize;
+    }
+
+    /// Address of the mutation counter watched by `NSFastEnumeration`.
+    pub(crate) fn mutations_address(&self) -> usize {
+        &self.mutations as *const usize as usize
     }
 
     fn home(&self, mark: u32) -> usize {
@@ -191,15 +208,30 @@ impl<E: Entry> Table<E> {
     /// Adds an entry whose key `find` did not find. Says `false`, and adds nothing, when the game's code changed the
     /// table meanwhile: then the caller has to look again.
     pub(crate) fn push(table: *mut Self, entry: E) -> bool {
+        Self::push_with_mark(table, entry, None)
+    }
+
+    /// Adds an entry using an already-computed key hash when available.
+    pub(crate) fn push_with_mark(table: *mut Self, entry: E, known_mark: Option<u32>) -> bool {
         // A game's `-hash` may run here, so this comes before the table is touched.
         let version = seen(table).version;
-        let marks: Vec<u32> = match (seen(table).buckets.is_empty(), seen(table).len()) {
-            (true, count) if count < FEW => Vec::new(),
+        enum PreparedMarks {
+            None,
+            Single(u32),
+            All(Vec<u32>),
+        }
+        let prepared = match (seen(table).buckets.is_empty(), seen(table).len()) {
+            (true, count) if count < FEW => PreparedMarks::None,
             (true, _) => {
                 let keys: Vec<Id> = seen(table).iter().map(Entry::key).collect();
-                keys.into_iter().chain([entry.key()]).map(entry_hash).collect()
+                let mut all = Vec::with_capacity(keys.len() + 1);
+                for key in keys {
+                    all.push(entry_hash(key));
+                }
+                all.push(known_mark.unwrap_or_else(|| entry_hash(entry.key())));
+                PreparedMarks::All(all)
             }
-            (false, _) => vec![entry_hash(entry.key())],
+            (false, _) => PreparedMarks::Single(known_mark.unwrap_or_else(|| entry_hash(entry.key()))),
         };
         if seen(table).version != version {
             return false;
@@ -208,10 +240,11 @@ impl<E: Entry> Table<E> {
         let table = unsafe { &mut *table };
         table.begin_change();
         table.entries.push(entry);
-        if marks.is_empty() {
-            return true;
+        match prepared {
+            PreparedMarks::None => return true,
+            PreparedMarks::Single(mark) => table.marks.push(mark),
+            PreparedMarks::All(all) => table.marks = all,
         }
-        table.marks.extend(marks);
         if table.entries.len() * 2 > table.buckets.len() {
             table.make_buckets();
         } else {
@@ -241,6 +274,21 @@ impl<E: Entry> Table<E> {
         let order = self.order();
         let places = order.iter().skip(start).take(most);
         places.map(|&place| self.entries[place]).collect()
+    }
+
+    /// The entry at `index` in Apple's enumeration order, or `None` past the end.
+    pub(crate) fn at_in_order(&self, index: usize) -> Option<E> {
+        if index >= self.entries.len() {
+            return None;
+        }
+        if self.entries.len() < 2 {
+            return self.entries.get(index).copied();
+        }
+        if self.buckets.is_empty() {
+            return self.in_order().get(index).copied();
+        }
+        let order = self.order();
+        order.get(index).and_then(|&place| self.entries.get(place).copied())
     }
 
     /// The order of a table with buckets.
@@ -284,17 +332,27 @@ enum Outcome {
 
 /// Where the entry with a key is.
 pub(crate) fn find<E: Entry>(table: *const Table<E>, key: Id) -> Option<usize> {
+    find_with_mark(table, key).0
+}
+
+/// Where the entry with a key is, together with its computed hash when buckets were probed.
+pub(crate) fn find_with_mark<E: Entry>(table: *const Table<E>, key: Id) -> (Option<usize>, Option<u32>) {
+    if seen(table).entries.is_empty() {
+        return (None, None);
+    }
+    let mut cached_mark = None;
     for _ in 0..MOST_STARTS {
         let outcome = if seen(table).buckets.is_empty() {
             find_among_few(table, key)
         } else {
-            find_by_hash(table, key)
+            let mark = *cached_mark.get_or_insert_with(|| entry_hash(key));
+            find_by_hash(table, key, mark)
         };
         if let Outcome::At(place) = outcome {
-            return place;
+            return (place, cached_mark);
         }
     }
-    None
+    (None, cached_mark)
 }
 
 /// The table as it is now. Never kept while a message is sent, as that may change the table.
@@ -307,29 +365,12 @@ fn find_among_few<E: Entry>(table: *const Table<E>, key: Id) -> Outcome {
     if let Some(place) = seen(table).iter().position(|entry| entry.key() == key) {
         return Outcome::At(Some(place));
     }
-    // Plain texts are compared in place; anything else is asked.
     let version = seen(table).version;
-    let mut memo = Vec::new();
-    let mut key_text = string::plain_units(key);
     for place in 0..seen(table).len() {
         let Some(stored) = seen(table).get(place).map(Entry::key) else {
             return Outcome::Changed;
         };
-        let known = memo.len();
-        let stored_text = string::plain_units_memo(stored, &mut memo);
-        if memo.len() != known {
-            // A class was looked at for the first time, which may have run its own beginning.
-            key_text = string::plain_units(key);
-        }
-        let same = match key_text.zip(stored_text) {
-            // SAFETY: both texts belong to objects that are alive, and nothing runs in between.
-            Some((left, right)) => unsafe { *left == *right },
-            None => {
-                let same = keys_equal(stored, key);
-                key_text = string::plain_units(key);
-                same
-            }
-        };
+        let same = keys_equal(stored, key);
         if seen(table).version != version {
             return Outcome::Changed;
         }
@@ -340,8 +381,7 @@ fn find_among_few<E: Entry>(table: *const Table<E>, key: Id) -> Outcome {
     Outcome::At(None)
 }
 
-fn find_by_hash<E: Entry>(table: *const Table<E>, key: Id) -> Outcome {
-    let mark = entry_hash(key);
+fn find_by_hash<E: Entry>(table: *const Table<E>, key: Id, mark: u32) -> Outcome {
     if seen(table).buckets.is_empty() {
         return Outcome::Changed;
     }

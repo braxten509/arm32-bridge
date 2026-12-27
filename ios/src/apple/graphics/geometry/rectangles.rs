@@ -364,8 +364,8 @@ fn dictionary_number(dictionary: Id, key: &str) -> Option<f64> {
 
 extern "C" fn point_create_dictionary(point: Point) -> Id {
     let dictionary = dictionary_from(&[
-        (string::make("X"), number_float(point.x)),
-        (string::make("Y"), number_float(point.y)),
+        (string::hand_out("X"), number_float(point.x)),
+        (string::hand_out("Y"), number_float(point.y)),
     ]);
     counted::retain(dictionary)
 }
@@ -385,8 +385,8 @@ extern "C" fn point_make_with_dictionary(dictionary: Id, point: *mut Point) -> b
 
 extern "C" fn size_create_dictionary(size: Size) -> Id {
     let dictionary = dictionary_from(&[
-        (string::make("Width"), number_float(size.width)),
-        (string::make("Height"), number_float(size.height)),
+        (string::hand_out("Width"), number_float(size.width)),
+        (string::hand_out("Height"), number_float(size.height)),
     ]);
     counted::retain(dictionary)
 }
@@ -407,10 +407,10 @@ extern "C" fn size_make_with_dictionary(dictionary: Id, size: *mut Size) -> bool
 
 extern "C" fn rect_create_dictionary(rect: Rect) -> Id {
     let dictionary = dictionary_from(&[
-        (string::make("X"), number_float(rect.origin.x)),
-        (string::make("Y"), number_float(rect.origin.y)),
-        (string::make("Width"), number_float(rect.size.width)),
-        (string::make("Height"), number_float(rect.size.height)),
+        (string::hand_out("X"), number_float(rect.origin.x)),
+        (string::hand_out("Y"), number_float(rect.origin.y)),
+        (string::hand_out("Width"), number_float(rect.size.width)),
+        (string::hand_out("Height"), number_float(rect.size.height)),
     ]);
     counted::retain(dictionary)
 }

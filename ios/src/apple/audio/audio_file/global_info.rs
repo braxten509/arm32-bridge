@@ -83,7 +83,7 @@ extern "C" fn get_global_info(
 }
 
 fn cf_string_array(values: &[&str]) -> Vec<u8> {
-    let items: Vec<Id> = values.iter().map(|text| string::make(text)).collect();
+    let items: Vec<Id> = values.iter().map(|text| string::hand_out(text)).collect();
     collections::array_from(&items).to_ne_bytes().to_vec()
 }
 

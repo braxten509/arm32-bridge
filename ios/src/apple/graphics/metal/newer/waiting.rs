@@ -166,16 +166,16 @@ pub(in crate::apple::graphics::metal) fn error_with_encoders(
         })
         .collect();
     let keys = [
-        string::make("NSLocalizedDescription"),
-        string::make("MTLCommandBufferEncoderInfoErrorKey"),
+        string::hand_out("NSLocalizedDescription"),
+        string::hand_out("MTLCommandBufferEncoderInfoErrorKey"),
     ];
     let user_info = collections::dictionary_from(&[
-        (keys[0], string::make(description)),
+        (keys[0], string::hand_out(description)),
         (keys[1], collections::array_autoreleased(&infos)),
     ]);
     runtime::send(
         runtime::class_named("NSError"),
         "errorWithDomain:code:userInfo:",
-        &[string::make(domain), code as usize, user_info],
+        &[string::hand_out(domain), code as usize, user_info],
     )
 }

@@ -106,13 +106,13 @@ extern "C" fn process_info(_: Class, _: Sel) -> Id {
 }
 
 extern "C" fn process_arguments(_this: Id, _: Sel) -> Id {
-    collections::array_from(&[string::make(&loader::program_path())])
+    collections::array_from(&[string::hand_out(&loader::program_path())])
 }
 
 extern "C" fn process_environment(_this: Id, _: Sel) -> Id {
     let texts: Vec<(Id, Id)> = crate::apple_system::extra::environment_texts()
         .iter()
-        .map(|(name, value)| (string::make(name), string::make(value)))
+        .map(|(name, value)| (string::hand_out(name), string::hand_out(value)))
         .collect();
     collections::dictionary_from(&texts)
 }

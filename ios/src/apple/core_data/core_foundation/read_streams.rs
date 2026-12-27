@@ -245,9 +245,6 @@ pub fn read_from_stream(stream: Id, buffer: *mut u8, max_length: isize) -> Optio
             for slot in out.iter_mut().take(take) {
                 *slot = guard.bytes.pop_front().unwrap_or(0);
             }
-            if guard.bytes.is_empty() && guard.writer_closed {
-                entry.status = STATUS_AT_END;
-            }
             take as isize
         }
         ReadSource::NativeSocket { descriptor, eof } => {
@@ -264,7 +261,11 @@ pub fn read_from_stream(stream: Id, buffer: *mut u8, max_length: isize) -> Optio
     let writer = match &entry.source {
         ReadSource::Bound(channel) => {
             let guard = channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.writer
+            if guard.writer_closed {
+                0
+            } else {
+                guard.writer
+            }
         }
         _ => 0,
     };

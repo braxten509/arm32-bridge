@@ -137,7 +137,15 @@ extern "C" fn place_of(point: Point) -> Place {
 
 /// Taken over the one degree around the latitude.
 extern "C" fn meters_per_point(latitude: f64) -> f64 {
-    north_radius(latitude) * 1f64.to_radians() / (row_of(latitude - 0.5) - row_of(latitude + 0.5))
+    let south = point_of(Place {
+        latitude: latitude - 0.5,
+        longitude: 0.0,
+    });
+    let north = point_of(Place {
+        latitude: latitude + 0.5,
+        longitude: 0.0,
+    });
+    north_radius(latitude) * 1f64.to_radians() / (south.y - north.y).abs()
 }
 
 extern "C" fn points_per_meter(latitude: f64) -> f64 {

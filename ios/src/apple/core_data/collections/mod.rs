@@ -23,6 +23,7 @@ mod hash_order;
 mod index_set;
 mod index_set_ranges;
 mod literals;
+mod map_table;
 mod number;
 mod ordered_set;
 mod pointer_array;
@@ -61,14 +62,16 @@ pub use array::{
 pub use dictionary::{
     dictionary_from, dictionary_get, dictionary_named, dictionary_of_first, dictionary_pairs, is_dictionary,
 };
-pub use enumerator::enumerator;
+pub use enumerator::{enumerator, enumerator_for};
 pub use index_set::{index_set, Ranges};
 pub(crate) use number::general_text;
 pub use number::{
     decimal_number, decimal_object, decimal_of, is_number, number, number_as_f64, number_as_i64, number_bool,
     number_float, number_int, number_is_bool, number_is_float, number_unsigned, number_unsigned_value, store_decimal,
 };
-pub use pointer_tables::{fast_enumerate_slice, hand_out, hash_items, map_pairs};
+pub use pointer_tables::{
+    fast_enumerate_slice, fast_enumerate_slice_tracked, hand_out, hand_out_tracked, hash_items, map_pairs,
+};
 pub(crate) use subclasses::make_with_initializer;
 pub use value::{
     value_struct, value_with, value_with_bytes, POINT_TYPE, RANGE_TYPE, RECT_TYPE, SIZE_TYPE,
@@ -205,19 +208,54 @@ pub(crate) extern "C" fn count_as_hash(this: Id, _: Sel) -> usize {
 }
 
 pub(super) fn keys_equal(first: Id, second: Id) -> bool {
-    first == second || (first != 0 && second != 0 && runtime::send(first, "isEqual:", &[second]) & 0xFF != 0)
+    if first == second {
+        return true;
+    }
+    if first == 0 || second == 0 {
+        return false;
+    }
+    if string::is_plain_string(first) {
+        if string::is_plain_string(second) {
+            return string::plain_strings_equal(first, second);
+        }
+        if number::is_plain_number(second) {
+            return false;
+        }
+    } else if number::is_plain_number(first) {
+        if number::is_plain_number(second) {
+            return number::plain_numbers_equal(first, second);
+        }
+        if string::is_plain_string(second) {
+            return false;
+        }
+    }
+    runtime::send(first, "isEqual:", &[second]) & 0xFF != 0
+}
+
+/// Formats the bounds suffix Apple uses in `NSRangeException` messages.
+pub(super) fn array_bounds(count: usize) -> String {
+    if count == 0 {
+        "for empty array".to_string()
+    } else {
+        format!("[0 .. {}]", count - 1)
+    }
 }
 
 /// Raises `NSRangeException` for an index beyond an array's bounds, worded like Apple's.
 pub(super) fn out_of_range(method: &str, index: usize, count: usize) {
-    let bounds = if count == 0 {
-        "for empty array".to_string()
-    } else {
-        format!("[0 .. {}]", count - 1)
-    };
+    let bounds = array_bounds(count);
     raise_named(
         "NSRangeException",
         format!("*** -[NSArray {method}]: index {index} beyond bounds {bounds}"),
+    );
+}
+
+/// Raises `NSRangeException` for a `{location, length}` range beyond an array's bounds.
+pub(super) fn range_out_of_bounds(class: &str, method: &str, location: usize, length: usize, count: usize) {
+    let bounds = array_bounds(count);
+    raise_named(
+        "NSRangeException",
+        format!("*** -[{class} {method}]: range {{{location}, {length}}} extends beyond bounds {bounds}"),
     );
 }
 
@@ -297,7 +335,7 @@ pub(crate) fn compare_with_block(first: Id, second: Id, block: usize) -> Orderin
 }
 
 pub(super) extern "C" fn return_self_copy(this: Id, _: Sel, _zone: usize) -> Id {
-    this
+    counted::retain(this)
 }
 
 pub(super) extern "C" fn init_with_contents_of_file(this: Id, _: Sel, path: Id) -> Id {
@@ -340,7 +378,10 @@ pub(super) fn loaded_or_error(loaded: Id, error: *mut Id) -> Id {
     if loaded == 0 {
         const READ_CORRUPT: isize = 3840;
         let text = "The data couldn’t be read because it isn’t in the correct format.";
-        give(error, extras::error("NSCocoaErrorDomain", READ_CORRUPT, text));
+        give(
+            error,
+            extras::error_autoreleased("NSCocoaErrorDomain", READ_CORRUPT, text),
+        );
     }
     loaded
 }
@@ -376,7 +417,7 @@ fn save_as_plist(object: Id, path: Id, safely: bool, error: *mut Id) -> bool {
     match plist::from_object(object) {
         Some(value) => save(&string::get(path), plist::to_xml(&value).as_ref(), safely, error),
         None => {
-            let domain = string::make("NSCocoaErrorDomain");
+            let domain = string::hand_out("NSCocoaErrorDomain");
             let make = "errorWithDomain:code:userInfo:";
             let class = runtime::class_named("NSError");
             give(error, runtime::send(class, make, &[domain, PLIST_WRITE_INVALID, 0]));

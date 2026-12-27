@@ -177,7 +177,7 @@ extern "C" fn with_parameters(class: Class, _: Sel, name: Id, parameters: Id) ->
 fn names_of(wanted: impl Fn(&FilterKind) -> bool) -> Id {
     let names: Vec<Id> = all_kinds()
         .filter(|kind| wanted(kind))
-        .map(|kind| string::make(kind.name))
+        .map(|kind| string::hand_out(kind.name))
         .collect();
     collections::array_from(&names)
 }
@@ -241,13 +241,13 @@ extern "C" fn set_defaults(this: Id, _: Sel) {
 
 extern "C" fn input_keys(this: Id, _: Sel) -> Id {
     let keys: Vec<Id> = kind_of(this)
-        .map(|kind| kind.inputs.iter().map(|&(key, _)| string::make(key)).collect())
+        .map(|kind| kind.inputs.iter().map(|&(key, _)| string::hand_out(key)).collect())
         .unwrap_or_default();
     collections::array_from(&keys)
 }
 
 extern "C" fn output_keys(_this: Id, _: Sel) -> Id {
-    collections::array_from(&[string::make("outputImage")])
+    collections::array_autoreleased(&[string::hand_out("outputImage")])
 }
 
 fn class_of_start(start: Start) -> &'static str {
@@ -266,26 +266,26 @@ fn dictionary(pairs: &[(&str, Id)]) -> Id {
     let entries: Vec<(Id, Id)> = pairs
         .iter()
         .filter(|(_, value)| *value != 0)
-        .map(|&(key, value)| (string::make(key), value))
+        .map(|&(key, value)| (string::hand_out(key), value))
         .collect();
-    collections::dictionary_from(&entries)
+    counted::autorelease(collections::dictionary_from(&entries))
 }
 
 extern "C" fn attributes(this: Id, _: Sel) -> Id {
     let Some(kind) = kind_of(this) else {
         return collections::dictionary_from(&[]);
     };
-    let categories = collections::array_from(&[string::make(kind.category), string::make(BUILT_IN)]);
+    let categories = collections::array_from(&[string::hand_out(kind.category), string::hand_out(BUILT_IN)]);
     let mut pairs = vec![
-        ("CIAttributeFilterName", string::make(kind.name)),
-        ("CIAttributeFilterDisplayName", string::make(kind.display)),
+        ("CIAttributeFilterName", string::hand_out(kind.name)),
+        ("CIAttributeFilterDisplayName", string::hand_out(kind.display)),
         ("CIAttributeFilterCategories", categories),
     ];
     for &(key, start) in kind.inputs {
         let entry = dictionary(&[
-            ("CIAttributeClass", string::make(class_of_start(start))),
+            ("CIAttributeClass", string::hand_out(class_of_start(start))),
             ("CIAttributeDefault", start_object(start)),
-            ("CIAttributeName", string::make(key)),
+            ("CIAttributeName", string::hand_out(key)),
         ]);
         pairs.push((key, entry));
     }

@@ -12,6 +12,7 @@ use super::functions::{CONVERSION_FUNCTION, ITEM_FUNCTION};
 use super::{expression_of, make_expression, Expression};
 use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 
 /// The words that may stand between the brackets of a lookup.
@@ -68,7 +69,9 @@ impl Parser<'_> {
         if let (Some(Expression::Constant(value)), Some(Expression::Constant(kind))) =
             (expression_of(value), expression_of(kind))
         {
-            return Ok(make_expression(Expression::Constant(converted(*value, *kind))));
+            if string::get(*kind) != "Class" {
+                return Ok(make_expression(Expression::Constant(converted(*value, *kind))));
+            }
         }
         Ok(make_expression(Expression::Function {
             name: CONVERSION_FUNCTION,
@@ -147,7 +150,7 @@ pub(super) fn item_of(list: Id, place: Option<&str>, index: Id) -> Id {
         return 0;
     }
     if collections::is_dictionary(list) && place != Some("SIZE") {
-        let key = place.map_or(index, string::make);
+        let key = place.map_or(index, string::hand_out);
         return runtime::send(list, "objectForKey:", &[key]);
     }
     let Some(all) = members(list) else {
@@ -162,7 +165,7 @@ pub(super) fn item_of(list: Id, place: Option<&str>, index: Id) -> Id {
     match place {
         Some("FIRST") => all.first().copied().unwrap_or(0),
         Some("LAST") => all.last().copied().unwrap_or(0),
-        Some(_) => collections::number_int(all.len() as i64),
+        Some(_) => counted::autorelease(collections::number_int(all.len() as i64)),
         None if collections::is_number(index) => {
             let place = collections::number_as_i64(index) as usize;
             runtime::send(list, "objectAtIndex:", &[place])
@@ -182,17 +185,21 @@ pub(super) fn converted(value: Id, kind: Id) -> Id {
     let made = match kind.as_str() {
         "NSString" if collections::is_number(value) => runtime::send(value, "stringValue", &[]),
         "NSString" => runtime::send(value, "description", &[]),
-        "NSNumber" if is_date => collections::number_float(extras::date_value(value)),
+        "NSNumber" if is_date => counted::autorelease(collections::number_float(extras::date_value(value))),
         "NSNumber" if string::is_string(value) => number(value).map_or(0, |number| match number {
-            whole if whole.fract() == 0.0 && whole.abs() < 9.0e15 => collections::number_int(whole as i64),
-            part => collections::number_float(part),
+            whole if whole.fract() == 0.0 && whole.abs() < 9.0e15 => {
+                counted::autorelease(collections::number_int(whole as i64))
+            }
+            part => counted::autorelease(collections::number_float(part)),
         }),
         "NSDecimalNumber" if collections::is_number(value) || string::is_string(value) => {
             let text = runtime::send(value, "description", &[]);
             let class = runtime::class_named("NSDecimalNumber");
             runtime::send(class, "decimalNumberWithString:", &[text])
         }
-        "NSDate" if collections::is_number(value) => extras::date(collections::number_as_f64(value)),
+        "NSDate" if collections::is_number(value) => {
+            counted::autorelease(extras::date(collections::number_as_f64(value)))
+        }
         "Class" if string::is_string(value) => runtime::class_named(&string::get(value)),
         _ => 0,
     };
@@ -227,7 +234,7 @@ pub(super) fn found(request: Id, context: Id, count_only: bool) -> Id {
 /// What the method answers. One without arguments may also answer with a plain number.
 pub(super) fn call_method(target: Id, method: &str, values: &[Id]) -> Id {
     if values.is_empty() && runtime::responds(target, method) {
-        return runtime::send(target, "valueForKey:", &[string::make(method)]);
+        return runtime::send(target, "valueForKey:", &[string::hand_out(method)]);
     }
     runtime::send(target, method, values)
 }

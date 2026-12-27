@@ -14,7 +14,7 @@ use crate::apple::core_data::{collections, foundation, string};
 use crate::apple::services::extras;
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_new, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 use std::sync::OnceLock;
@@ -97,8 +97,8 @@ extern "C" fn temporary_store(_: Class, _: Sel) -> Id {
 }
 
 extern "C" fn all_types(_: Class, _: Sel) -> Id {
-    let names: Vec<Id> = DATA_TYPES.iter().map(|name| string::make(name)).collect();
-    extras::set_from(&names)
+    let names: Vec<Id> = DATA_TYPES.iter().map(|name| string::hand_out(name)).collect();
+    extras::set_autoreleased(&names)
 }
 
 extern "C" fn persistent(this: Id, _: Sel) -> bool {
@@ -264,11 +264,11 @@ extern "C" fn add_observer(this: Id, _: Sel, observer: Id) {
     }
     let mut observers = collections::array_items(get_id(this, "observers"));
     observers.push(observer);
-    property_set_object(this, "observers", collections::array_from(&observers));
+    property_set_new(this, "observers", collections::array_from(&observers));
 }
 
 extern "C" fn remove_observer(this: Id, _: Sel, observer: Id) {
     let mut observers = collections::array_items(get_id(this, "observers"));
     observers.retain(|&other| other != observer);
-    property_set_object(this, "observers", collections::array_from(&observers));
+    property_set_new(this, "observers", collections::array_from(&observers));
 }

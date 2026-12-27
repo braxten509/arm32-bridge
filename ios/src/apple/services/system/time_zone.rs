@@ -552,13 +552,13 @@ extern "C" fn letters_dictionary(_: Class, _: Sel) -> Id {
     }
     let pairs: Vec<(Id, Id)> = ZONES_BY_LETTERS
         .iter()
-        .map(|&(letters, name)| (string::make(letters), string::make(name)))
+        .map(|&(letters, name)| (string::hand_out(letters), string::hand_out(name)))
         .collect();
     collections::dictionary_from(&pairs)
 }
 
 extern "C" fn known_names(_: Class, _: Sel) -> Id {
-    let names: Vec<Id> = zone_data::names().iter().map(|name| string::make(name)).collect();
+    let names: Vec<Id> = zone_data::names().iter().map(|name| string::hand_out(name)).collect();
     collections::array_from(&names)
 }
 
@@ -658,7 +658,7 @@ extern "C" fn zone_hash(this: Id, _: Sel) -> usize {
 
 /// Zones never change, so a copy is the zone itself.
 extern "C" fn copy(this: Id, _: Sel, _memory_zone: usize) -> Id {
-    this
+    counted::retain(this)
 }
 
 extern "C" fn encode_with_coder(this: Id, selector: Sel, coder: Id) {

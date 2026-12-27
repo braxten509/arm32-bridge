@@ -13,6 +13,7 @@ use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::Point;
 use crate::apple::shared::object::{class_methods, define_class, methods, register_empty_protocol};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::sweeper;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const COMPONENTS: &str = "gkComponents";
@@ -23,6 +24,7 @@ const NODE: &str = "gkNode";
 
 pub(super) fn register() {
     let entity = define_class("GKEntity", "NSObject", INSTANCE_SIZE);
+    sweeper::sweep_releasing_class(entity, |_| {});
     class_methods(entity, &[("entity", make_plain as usize)]);
     methods(
         entity,

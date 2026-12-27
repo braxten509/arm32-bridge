@@ -48,6 +48,18 @@ pub use samples::Sample;
 pub use test_taps::{line_logged, schedule_test_taps, screen_settled};
 
 /// Registers the `UITouch` and `UIEvent` Objective-C classes and their methods.
-pub fn register(_: &mut Registry) {
+pub fn register(registry: &mut Registry) {
     objects::register_classes();
+    registry.function("UIEventButtonMaskForButtonNumber", button_mask_for_number as usize);
+}
+
+/// `UIEventButtonMaskForButtonNumber(buttonNumber)`: bitmask for a 1-based mouse button index.
+extern "C" fn button_mask_for_number(button_number: isize) -> isize {
+    if button_number <= 1 {
+        1
+    } else if button_number >= isize::BITS as isize {
+        0
+    } else {
+        1isize << (button_number - 1)
+    }
 }

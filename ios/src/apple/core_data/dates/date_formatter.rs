@@ -406,25 +406,30 @@ extern "C" fn formatter_set_default_date(this: Id, _: Sel, value: Id) {
 }
 
 extern "C" fn formatter_month_symbols(_this: Id, _: Sel) -> Id {
-    collections::array_from(&MONTHS.iter().map(|month| string::make(month)).collect::<Vec<_>>())
+    collections::array_from(&MONTHS.iter().map(|month| string::hand_out(month)).collect::<Vec<_>>())
 }
 
 extern "C" fn formatter_short_month_symbols(_this: Id, _: Sel) -> Id {
     collections::array_from(
         &(1..=12)
-            .map(|month| string::make(&month_name(Kind::Gregorian, month, 3)))
+            .map(|month| string::hand_out(&month_name(Kind::Gregorian, month, 3)))
             .collect::<Vec<_>>(),
     )
 }
 
 extern "C" fn formatter_weekday_symbols(_this: Id, _: Sel) -> Id {
-    collections::array_from(&WEEKDAYS.iter().map(|weekday| string::make(weekday)).collect::<Vec<_>>())
+    collections::array_from(
+        &WEEKDAYS
+            .iter()
+            .map(|weekday| string::hand_out(weekday))
+            .collect::<Vec<_>>(),
+    )
 }
 
 extern "C" fn formatter_short_weekday_symbols(_this: Id, _: Sel) -> Id {
     collections::array_from(
         &(1..=7)
-            .map(|weekday| string::make(&weekday_name(weekday, 3)))
+            .map(|weekday| string::hand_out(&weekday_name(weekday, 3)))
             .collect::<Vec<_>>(),
     )
 }

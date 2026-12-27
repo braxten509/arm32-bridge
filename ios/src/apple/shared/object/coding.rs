@@ -15,10 +15,14 @@ use std::cmp::Ordering;
 
 use crate::apple::core_data::collections::{
     array_from, array_items, dictionary_from, is_number, number_as_f64, number_as_i64, number_bool, number_float,
-    number_int, value_struct, value_with, POINT_TYPE, RANGE_TYPE, RECT_TYPE, SIZE_TYPE, TRANSFORM_TYPE,
+    number_int, number_unsigned, value_struct, value_with, POINT_TYPE, RANGE_TYPE, RECT_TYPE, SIZE_TYPE,
+    TRANSFORM_TYPE,
 };
 use crate::apple::graphics::geometry::{Point, Rect, Size, Transform};
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
+use crate::apple_system::heap;
+use crate::loader::images;
 
 use super::fields::{field_writable, float_as_double, ivar_for, read_field, type_codes, types_of, write_field};
 use super::observing::{
@@ -102,7 +106,7 @@ pub(super) extern "C" fn value_for_key_path(this: Id, _: Sel, path: Id) -> Id {
                 Some((operator, rest)) => (operator, Some(rest)),
                 None => (text.as_str(), None),
             };
-            return collection_operator(list, operator, rest);
+            return collection_operator(this, list, operator, rest);
         }
     }
     match text.split_once('.') {
@@ -214,9 +218,10 @@ fn boxed_result(receiver: Id, selector: Sel) -> Id {
     let Some(implementation) = runtime::imp_for(receiver, selector) else {
         return 0;
     };
-    let code = types_of(receiver, selector)
-        .and_then(|encoding| type_codes(&encoding).into_iter().next())
-        .unwrap_or_else(|| "@".into());
+    let known = types_of(receiver, selector).and_then(|encoding| type_codes(&encoding).into_iter().next());
+    let Some(code) = known else {
+        return boxed_unknown_result(receiver, selector, implementation);
+    };
     let word =
         || unsafe { std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> u64>(implementation)(receiver, selector) };
     match code.as_bytes()[0] {
@@ -226,7 +231,8 @@ fn boxed_result(receiver: Id, selector: Sel) -> Id {
         b'S' => number_int(word() as u16 as i64),
         b'i' | b'l' => number_int(word() as i32 as i64),
         b'I' | b'L' => number_int(word() as u32 as i64),
-        b'q' | b'Q' => number_int(word() as i64),
+        b'q' => number_int(word() as i64),
+        b'Q' => number_unsigned(word()),
         b'B' => number_bool(word() & BOOL_BYTE_MASK as u64 != 0),
         b'f' => number_float(unsafe {
             std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> f32>(implementation)(receiver, selector)
@@ -282,12 +288,51 @@ fn boxed_result(receiver: Id, selector: Sel) -> Id {
                 _ => boxed_struct(receiver, selector),
             }
         }
-        _ => match word() {
-            // Nothing lives this low in memory: it is a number whose kind we don't know.
-            small @ 1..=LAST_NUMBER => number_int(small as i64),
-            object => object as Id,
-        },
+        b'@' | b'#' => word() as Id,
+        _ => number_int(word() as i64),
     }
+}
+
+/// Handles a KVC getter whose method type encoding was not found without risking a bad pointer.
+///
+/// Debug runs raise a clear `NSInternalInconsistencyException` for our own host classes so missing
+/// entries in the type tables are caught immediately; release runs box non-object words safely.
+fn boxed_unknown_result(receiver: Id, selector: Sel, implementation: usize) -> Id {
+    let (class_name, selector_name, from_host) = {
+        let state = lock();
+        let class = state.class_of(receiver);
+        let owner = state.owner_of(class, selector).unwrap_or(class);
+        let host = state.classes.get(&owner).is_some_and(|record| !record.from_game);
+        (state.class_name(owner), state.sel_name(selector), host)
+    };
+    crate::log!(
+        "KVC valueForKey: missing method type encoding for -[{class_name} {selector_name}]; add it to method_types/known_types.txt"
+    );
+    if cfg!(debug_assertions) && from_host && !cfg!(test) {
+        let reason = format!("KVC valueForKey: missing method type encoding for -[{class_name} {selector_name}]");
+        crate::apple::core_data::exception::raise(exception_named("NSInternalInconsistencyException", &reason));
+        return 0;
+    }
+    let raw =
+        unsafe { std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> u64>(implementation)(receiver, selector) };
+    if raw == 0 {
+        return 0;
+    }
+    if raw <= LAST_NUMBER || !looks_like_live_object(raw as usize) {
+        return number_int(raw as i64);
+    }
+    raw as Id
+}
+
+/// Checks without dereferencing arbitrary integers whether `address` is a live heap or image object.
+fn looks_like_live_object(address: usize) -> bool {
+    if counted::is_known_live(address) || heap::is_allocated_block(address) {
+        return true;
+    }
+    if images::image_containing(address).is_some() {
+        return true;
+    }
+    lock().classes.contains_key(&address)
 }
 
 /// An invocation of `receiver`'s method, for structures that no plain call here knows, and its signature.
@@ -359,15 +404,18 @@ fn raise_unknown_key(this: Id, method: &str, key: Id) {
     let reason =
         format!("[<{class} {this:#x}> {method}]: this class is not key value coding-compliant for the key {key_text}.");
     let info = dictionary_from(&[
-        (crate::apple::core_data::string::make("NSTargetObjectUserInfoKey"), this),
-        (crate::apple::core_data::string::make("NSUnknownUserInfoKey"), key),
+        (
+            crate::apple::core_data::string::hand_out("NSTargetObjectUserInfoKey"),
+            this,
+        ),
+        (crate::apple::core_data::string::hand_out("NSUnknownUserInfoKey"), key),
     ]);
     let exception = runtime::send(
         runtime::class_named("NSException"),
         "exceptionWithName:reason:userInfo:",
         &[
-            crate::apple::core_data::string::make(crate::apple::core_data::exception::UNDEFINED_KEY),
-            crate::apple::core_data::string::make(&reason),
+            crate::apple::core_data::string::hand_out(crate::apple::core_data::exception::UNDEFINED_KEY),
+            crate::apple::core_data::string::hand_out(&reason),
             info,
         ],
     );
@@ -462,7 +510,7 @@ fn members(object: Id) -> Option<Vec<Id>> {
 }
 
 /// Evaluates KVC collection operators (`@count`, `@sum`, `@avg`, `@max`, `@min`, unions).
-fn collection_operator(list: Vec<Id>, operator: &str, rest: Option<&str>) -> Id {
+fn collection_operator(this: Id, list: Vec<Id>, operator: &str, rest: Option<&str>) -> Id {
     let null = runtime::send(runtime::class_named("NSNull"), "null", &[]);
     let values = || -> Vec<Id> {
         list.iter()
@@ -473,20 +521,25 @@ fn collection_operator(list: Vec<Id>, operator: &str, rest: Option<&str>) -> Id 
             .filter(|&value| value != 0 && value != null)
             .collect()
     };
-    let numbers = || -> Vec<f64> {
-        values()
+    let numbers = || -> (Vec<f64>, bool) {
+        let mut invalid = false;
+        let parsed = values()
             .into_iter()
             .map(|value| {
                 if is_number(value) {
                     number_as_f64(value)
                 } else {
-                    crate::apple::core_data::string::get(value)
-                        .trim()
-                        .parse()
-                        .unwrap_or(0.0)
+                    match crate::apple::core_data::string::get(value).trim().parse::<f64>() {
+                        Ok(number) => number,
+                        Err(_) => {
+                            invalid = true;
+                            0.0
+                        }
+                    }
                 }
             })
-            .collect()
+            .collect();
+        (parsed, invalid)
     };
     let whole = |total: f64| {
         if total.fract() == 0.0 && total.abs() < EXACT_DOUBLE_INTEGER_LIMIT {
@@ -498,11 +551,20 @@ fn collection_operator(list: Vec<Id>, operator: &str, rest: Option<&str>) -> Id 
     match operator {
         // Apple ignores any key path after `@count`.
         "@count" => number_int(list.len() as i64),
-        "@sum" => whole(numbers().iter().sum()),
+        "@sum" => {
+            let (all, invalid) = numbers();
+            if invalid {
+                runtime::send(runtime::class_named("NSDecimalNumber"), "notANumber", &[])
+            } else {
+                whole(all.iter().sum())
+            }
+        }
         "@avg" => {
-            let all = numbers();
+            let (all, invalid) = numbers();
             if all.is_empty() {
                 0
+            } else if invalid {
+                runtime::send(runtime::class_named("NSDecimalNumber"), "notANumber", &[])
             } else {
                 number_float(all.iter().sum::<f64>() / all.len() as f64)
             }
@@ -554,7 +616,15 @@ fn collection_operator(list: Vec<Id>, operator: &str, rest: Option<&str>) -> Id 
             array_from(&kept)
         }
         other => {
-            crate::log!("valueForKeyPath: collection operator {other} not known; nil");
+            let operation = other.strip_prefix('@').unwrap_or(other);
+            let class_name = {
+                let state = lock();
+                state.class_name(state.class_of(this))
+            };
+            let reason = format!(
+                "[<{class_name} {this:#x}> valueForKeyPath:]: this class does not implement the {operation} operation."
+            );
+            crate::apple::core_data::collections::raise_named("NSInvalidArgumentException", reason);
             0
         }
     }
@@ -586,5 +656,5 @@ extern "C" fn set_members_value_for_key(this: Id, _: Sel, key: Id) -> Id {
         .map(|item| runtime::send(item, "valueForKey:", &[key]))
         .filter(|&value| value != 0)
         .collect();
-    crate::apple::services::extras::set_from(&values)
+    crate::apple::services::extras::set_autoreleased(&values)
 }

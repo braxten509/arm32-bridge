@@ -10,7 +10,7 @@
 //! Main parts, in order: constants, sibling `register_methods`, `is_equal` and replacing, then the
 //! comparison, slice, search and splitting handlers.
 
-use super::{compare, hand_out_units, make_units, raise_argument, units, Range};
+use super::{compare, hand_out_units, make_units, raise_argument, units, units_len, with_several, with_units, Range};
 use crate::apple::core_data::{collections, regex, scanner};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
@@ -82,36 +82,51 @@ pub(super) fn replace_occurrences_in_units(
     options: usize,
     range: Range,
 ) -> (Vec<u16>, usize) {
+    let changes = occurrence_changes(haystack, target, replacement, options, range);
+    (with_changes(haystack, &changes), changes.len())
+}
+
+/// Where `target` stands in `range`, each place with what comes there, in rising order.
+pub(super) fn occurrence_changes(
+    haystack: &[u16],
+    target: &[u16],
+    replacement: &[u16],
+    options: usize,
+    range: Range,
+) -> Vec<(Range, Vec<u16>)> {
     if options & OPTION_PATTERN != 0 && !target.is_empty() {
         let pattern = String::from_utf16_lossy(target);
         let (compiling, matching) = pattern_options(options);
-        return regex::replaced_units(haystack, &pattern, replacement, compiling, matching, range);
+        return regex::replacement_changes(haystack, &pattern, replacement, compiling, matching, range);
     }
     let found = compare::matches(haystack, target, options, range);
-    if found.is_empty() {
-        return (haystack.to_vec(), 0);
-    }
+    found.into_iter().map(|place| (place, replacement.to_vec())).collect()
+}
+
+/// The text with each place, in rising order, changed to what stands beside it.
+pub(crate) fn with_changes(haystack: &[u16], changes: &[(Range, Vec<u16>)]) -> Vec<u16> {
     let mut output = Vec::with_capacity(haystack.len());
     let mut copied_until = 0;
-    for place in &found {
-        output.extend_from_slice(&haystack[copied_until..place.location]);
+    for (place, replacement) in changes {
+        // Held to the text's end: reading a class's own text may have shortened it since.
+        let start = place.location.clamp(copied_until, haystack.len());
+        output.extend_from_slice(&haystack[copied_until..start]);
         output.extend_from_slice(replacement);
-        copied_until = place.location + place.length;
+        copied_until = (place.location + place.length).clamp(start, haystack.len());
     }
     output.extend_from_slice(&haystack[copied_until..]);
-    (output, found.len())
+    output
 }
 
 /// Finds text the way `rangeOfString:options:range:` does, for sibling methods.
 pub(super) fn find(this: Id, other: Id, options: usize, range: Range) -> Range {
-    let haystack = units(this);
     if other == 0 {
         raise_argument(&format!("*** -[__NSCFString {SEARCH_METHOD}]: nil argument"));
         return NOT_FOUND;
     }
-    if range.location.saturating_add(range.length) > haystack.len() {
+    let count = units_len(this);
+    if range.location.saturating_add(range.length) > count {
         let Range { location, length } = range;
-        let count = haystack.len();
         collections::raise_named(
             "NSRangeException",
             format!(
@@ -120,16 +135,21 @@ pub(super) fn find(this: Id, other: Id, options: usize, range: Range) -> Range {
         );
         return NOT_FOUND;
     }
-    let needle = units(other);
-    let found = if options & OPTION_PATTERN != 0 {
-        let (compiling, matching) = pattern_options(options);
-        let pattern = String::from_utf16_lossy(&needle);
-        (!needle.is_empty())
-            .then(|| regex::first_range(&haystack, &pattern, compiling, matching, range))
-            .flatten()
-    } else {
-        compare::first_match(&haystack, &needle, options, range)
-    };
+    let found = with_several([this, other], |[haystack, needle]| {
+        // A class that answers for itself may give less text than the length it said.
+        if range.location.saturating_add(range.length) > haystack.len() {
+            return None;
+        }
+        if options & OPTION_PATTERN != 0 {
+            let (compiling, matching) = pattern_options(options);
+            let pattern = String::from_utf16_lossy(needle);
+            (!needle.is_empty())
+                .then(|| regex::first_range(haystack, &pattern, compiling, matching, range))
+                .flatten()
+        } else {
+            compare::first_match(haystack, needle, options, range)
+        }
+    });
     found.unwrap_or(NOT_FOUND)
 }
 
@@ -150,15 +170,18 @@ fn pattern_options(options: usize) -> (usize, usize) {
 fn whole(this: Id) -> Range {
     Range {
         location: 0,
-        length: units(this).len(),
+        length: units_len(this),
     }
 }
 
 extern "C" fn is_equal_to_string(this: Id, _: Sel, other: Id) -> bool {
+    if this == other {
+        return true;
+    }
     if other == 0 || !super::is_string(other) {
         return false;
     }
-    units(this) == units(other)
+    with_several([this, other], |[left, right]| left == right)
 }
 
 extern "C" fn compare_plainly(this: Id, selector: Sel, other: Id) -> isize {
@@ -170,7 +193,7 @@ extern "C" fn compare_options(this: Id, _: Sel, other: Id, options: usize) -> is
     if other == 0 {
         return 1;
     }
-    compare::compare(&units(this), &units(other), options)
+    with_several([this, other], |[left, right]| compare::compare(left, right, options))
 }
 
 extern "C" fn case_insensitive_compare(this: Id, selector: Sel, other: Id) -> isize {
@@ -183,8 +206,9 @@ extern "C" fn has_prefix(this: Id, _: Sel, other: Id) -> bool {
         raise_argument(&format!("*** -[__NSCFString {SEARCH_METHOD}]: nil argument"));
         return false;
     }
-    let prefix = units(other);
-    !prefix.is_empty() && units(this).starts_with(&prefix)
+    with_several([this, other], |[value, prefix]| {
+        !prefix.is_empty() && value.starts_with(prefix)
+    })
 }
 
 extern "C" fn has_suffix(this: Id, _: Sel, other: Id) -> bool {
@@ -192,8 +216,9 @@ extern "C" fn has_suffix(this: Id, _: Sel, other: Id) -> bool {
         raise_argument(&format!("*** -[__NSCFString {SEARCH_METHOD}]: nil argument"));
         return false;
     }
-    let suffix = units(other);
-    !suffix.is_empty() && units(this).ends_with(&suffix)
+    with_several([this, other], |[value, suffix]| {
+        !suffix.is_empty() && value.ends_with(suffix)
+    })
 }
 
 extern "C" fn by_appending_string(this: Id, _: Sel, other: Id) -> Id {
@@ -201,9 +226,8 @@ extern "C" fn by_appending_string(this: Id, _: Sel, other: Id) -> Id {
         raise_argument("*** -[__NSCFString stringByAppendingString:]: nil argument");
         return this;
     }
-    let mut value = units(this);
-    value.extend(units(other));
-    hand_out_units(value)
+    let combined = with_several([this, other], |[left, right]| [left, right].concat());
+    hand_out_units(combined)
 }
 
 /// Raises for a range past the end of a string, with the name and words Apple uses.
@@ -224,32 +248,55 @@ fn index_out_of_bounds(method: &str, index: usize, count: usize) {
 }
 
 extern "C" fn substring_from(this: Id, _: Sel, index: usize) -> Id {
-    let value = units(this);
-    if index > value.len() {
-        index_out_of_bounds("substringFromIndex:", index, value.len());
-        return 0;
+    let slice = with_units(this, |value| {
+        if index > value.len() {
+            Err(value.len())
+        } else {
+            Ok(value[index..].to_vec())
+        }
+    });
+    match slice {
+        Ok(part) => hand_out_units(part),
+        Err(count) => {
+            index_out_of_bounds("substringFromIndex:", index, count);
+            0
+        }
     }
-    hand_out_units(value[index..].to_vec())
 }
 
 extern "C" fn substring_to(this: Id, _: Sel, index: usize) -> Id {
-    let mut value = units(this);
-    if index > value.len() {
-        index_out_of_bounds("substringToIndex:", index, value.len());
-        return 0;
+    let slice = with_units(this, |value| {
+        if index > value.len() {
+            Err(value.len())
+        } else {
+            Ok(value[..index].to_vec())
+        }
+    });
+    match slice {
+        Ok(part) => hand_out_units(part),
+        Err(count) => {
+            index_out_of_bounds("substringToIndex:", index, count);
+            0
+        }
     }
-    value.truncate(index);
-    hand_out_units(value)
 }
 
 extern "C" fn substring_with_range(this: Id, _: Sel, range: Range) -> Id {
-    let value = units(this);
-    let end = range.location.saturating_add(range.length);
-    if end > value.len() {
-        out_of_bounds("substringWithRange:", range, value.len());
-        return 0;
+    let slice = with_units(this, |value| {
+        let end = range.location.saturating_add(range.length);
+        if end > value.len() {
+            Err(value.len())
+        } else {
+            Ok(value[range.location..end].to_vec())
+        }
+    });
+    match slice {
+        Ok(part) => hand_out_units(part),
+        Err(count) => {
+            out_of_bounds("substringWithRange:", range, count);
+            0
+        }
     }
-    hand_out_units(value[range.location..end].to_vec())
 }
 
 /// Truncates to `length` or pads by repeating `pad` starting at offset `start`.
@@ -330,14 +377,20 @@ extern "C" fn components_separated_by_string(this: Id, _: Sel, separator: Id) ->
         raise_argument(&format!("*** -[__NSCFString {SEARCH_METHOD}]: nil argument"));
         return collections::array_from(&[this]);
     }
-    let value = units(this);
-    let mut parts = Vec::new();
-    let mut start = 0;
-    for place in compare::matches(&value, &units(separator), 0, whole(this)) {
-        parts.push(make_units(value[start..place.location].to_vec()));
-        start = place.location + place.length;
-    }
-    parts.push(make_units(value[start..].to_vec()));
+    let parts = with_several([this, separator], |[value, needle]| {
+        let mut parts = Vec::new();
+        let mut start = 0;
+        let span = Range {
+            location: 0,
+            length: value.len(),
+        };
+        for place in compare::matches(value, needle, 0, span) {
+            parts.push(make_units(value[start..place.location].to_vec()));
+            start = place.location + place.length;
+        }
+        parts.push(make_units(value[start..].to_vec()));
+        parts
+    });
     let array = collections::array_from(&parts);
     // The array keeps them now.
     parts.into_iter().for_each(counted::release);
@@ -360,7 +413,9 @@ extern "C" fn by_replacing_occurrences_options(
         raise_argument(&format!("*** -[__NSCFString {REPLACE_METHOD}]: nil argument"));
         return this;
     }
-    let (updated, _) = replace_occurrences_in_units(&units(this), &units(target), &units(replacement), options, range);
+    let (updated, _) = with_several([this, target, replacement], |[haystack, needle, sub]| {
+        replace_occurrences_in_units(haystack, needle, sub, options, range)
+    });
     hand_out_units(updated)
 }
 
@@ -370,5 +425,6 @@ extern "C" fn by_trimming(this: Id, _: Sel, characters: Id) -> Id {
         raise_argument("*** -[__NSCFString stringByTrimmingCharactersInSet:]: nil argument");
         return this;
     }
-    hand_out_units(scanner::trim(&units(this), &scanner::set(characters)))
+    let trimmed = with_units(this, |value| scanner::trim(value, &scanner::set(characters)));
+    hand_out_units(trimmed)
 }

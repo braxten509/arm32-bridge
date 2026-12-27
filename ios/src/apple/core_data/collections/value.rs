@@ -31,10 +31,9 @@ pub const RANGE_TYPE: &str = "{_NSRange=QQ}";
 const EDGE_INSETS_TYPE: &str = "{UIEdgeInsets=dddd}";
 const DIRECTIONAL_TYPE: &str = "{NSDirectionalEdgeInsets=dddd}";
 const OFFSET_TYPE: &str = "{UIOffset=dd}";
-const TIME_TYPE: &str = "{CMTime=qiIq}";
-const TIME_RANGE_TYPE: &str = "{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}";
-const TIME_MAPPING_TYPE: &str =
-    "{CMTimeMapping={CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}}";
+const TIME_TYPE: &str = "{?=qiIq}";
+const TIME_RANGE_TYPE: &str = "{?={?=qiIq}{?=qiIq}}";
+const TIME_MAPPING_TYPE: &str = "{?={?={?=qiIq}{?=qiIq}}{?={?=qiIq}{?=qiIq}}}";
 const COORDINATE_TYPE: &str = "{CLLocationCoordinate2D=dd}";
 const COORDINATE_SPAN_TYPE: &str = "{MKCoordinateSpan=dd}";
 

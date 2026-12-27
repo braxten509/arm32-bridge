@@ -103,7 +103,7 @@ fn list_localizations_in(directory: &str) -> Id {
         .flatten()
         .filter_map(|entry| {
             let name = entry.ok()?.file_name().to_str()?.to_string();
-            name.strip_suffix(".lproj").map(string::make)
+            name.strip_suffix(".lproj").map(string::hand_out)
         })
         .collect();
     collections::array_from(&items)

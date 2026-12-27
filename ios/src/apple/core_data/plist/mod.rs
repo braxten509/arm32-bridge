@@ -19,6 +19,7 @@ mod plist_tests;
 
 use super::{collections, data, dates, string};
 use crate::apple::services::extras;
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 
 pub use binary::to_binary;
@@ -196,9 +197,12 @@ fn decode_text(bytes: &[u8]) -> String {
 }
 
 fn to_objects(value: &Value, mutable: bool) -> Id {
+    // A changeable copy takes the place of what was made.
     let maybe_mutable = |object: Id| {
         if mutable {
-            runtime::send(object, "mutableCopy", &[])
+            let copy = runtime::send(object, "mutableCopy", &[]);
+            counted::release(object);
+            copy
         } else {
             object
         }
@@ -207,13 +211,18 @@ fn to_objects(value: &Value, mutable: bool) -> Id {
         Value::Dict(entries) => {
             let pairs: Vec<(Id, Id)> = entries
                 .iter()
-                .map(|(key, entry)| (string::make(key), to_objects(entry, mutable)))
+                .map(|(key, entry)| (string::hand_out(key), to_objects(entry, mutable)))
                 .collect();
-            maybe_mutable(collections::dictionary_from(&pairs))
+            let made = collections::dictionary_from(&pairs);
+            // The dictionary keeps them now.
+            pairs.into_iter().for_each(|(_, value)| counted::release(value));
+            maybe_mutable(made)
         }
         Value::Array(items) => {
             let list: Vec<Id> = items.iter().map(|item| to_objects(item, mutable)).collect();
-            maybe_mutable(collections::array_from(&list))
+            let made = collections::array_from(&list);
+            list.into_iter().for_each(counted::release);
+            maybe_mutable(made)
         }
         Value::String(text) => string::make(text),
         Value::Integer(number) => collections::number_int(*number),

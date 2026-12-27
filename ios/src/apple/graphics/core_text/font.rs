@@ -230,21 +230,27 @@ fn style_name(state: &FontState) -> String {
 /// Builds a `CTFontDescriptorRef` summarizing `state`.
 pub(super) fn descriptor_for_font_state(state: &FontState) -> Id {
     let mut pairs = vec![
-        (string::make(KEY_FONT_NAME), string::make(plain_name(&state.name))),
-        (string::make(KEY_FONT_FAMILY_NAME), string::make(&state.family)),
         (
-            string::make(KEY_FONT_DISPLAY_NAME),
-            string::make(plain_name(&state.name)),
+            string::hand_out(KEY_FONT_NAME),
+            string::hand_out(plain_name(&state.name)),
         ),
-        (string::make(KEY_FONT_STYLE_NAME), string::make(&style_name(state))),
-        (string::make(KEY_FONT_SIZE), collections::number_float(state.size)),
+        (string::hand_out(KEY_FONT_FAMILY_NAME), string::hand_out(&state.family)),
         (
-            string::make(KEY_FONT_TRAITS),
+            string::hand_out(KEY_FONT_DISPLAY_NAME),
+            string::hand_out(plain_name(&state.name)),
+        ),
+        (
+            string::hand_out(KEY_FONT_STYLE_NAME),
+            string::hand_out(&style_name(state)),
+        ),
+        (string::hand_out(KEY_FONT_SIZE), collections::number_float(state.size)),
+        (
+            string::hand_out(KEY_FONT_TRAITS),
             counted::autorelease(traits_dictionary(&state.name, state.traits, state.loaded)),
         ),
     ];
     for (key, value) in state.extra_attributes.iter() {
-        pairs.push((string::make(key), *value));
+        pairs.push((string::hand_out(key), *value));
     }
     if state.has_even_digits()
         && !state
@@ -252,7 +258,7 @@ pub(super) fn descriptor_for_font_state(state: &FontState) -> Id {
             .iter()
             .any(|(key, _)| key == KEY_FONT_FEATURE_SETTINGS)
     {
-        pairs.push((string::make(KEY_FONT_FEATURE_SETTINGS), even_digit_settings()));
+        pairs.push((string::hand_out(KEY_FONT_FEATURE_SETTINGS), even_digit_settings()));
     }
     make_descriptor_from_pairs(&pairs)
 }
@@ -495,10 +501,10 @@ extern "C" fn font_copy_attribute(font: Id, attribute: Id) -> Id {
     let state = resolve_font_state(font).unwrap_or_else(default_font_state);
     let key = string::get(attribute);
     match key.as_str() {
-        KEY_FONT_NAME => retained_copy(string::make(plain_name(&state.name))),
-        KEY_FONT_FAMILY_NAME => retained_copy(string::make(&state.family)),
+        KEY_FONT_NAME => retained_copy(string::hand_out(plain_name(&state.name))),
+        KEY_FONT_FAMILY_NAME => retained_copy(string::hand_out(&state.family)),
         KEY_FONT_DISPLAY_NAME => font_copy_display_name(font),
-        KEY_FONT_STYLE_NAME => retained_copy(string::make(&style_name(&state))),
+        KEY_FONT_STYLE_NAME => retained_copy(string::hand_out(&style_name(&state))),
         KEY_FONT_SIZE => retained_copy(collections::number_float(state.size)),
         KEY_FONT_TRAITS => told_traits(&state),
         KEY_FONT_MATRIX => retained_copy(collections::value_with(collections::TRANSFORM_TYPE, &state.matrix)),
@@ -551,12 +557,12 @@ extern "C" fn font_copy_postscript_name(font: Id) -> Id {
         Some(names) => names.postscript,
         None => face_name_record(state.loaded, 6).unwrap_or(state.name),
     };
-    retained_copy(string::make(&postscript))
+    retained_copy(string::hand_out(&postscript))
 }
 
 extern "C" fn font_copy_family_name(font: Id) -> Id {
     let state = resolve_font_state(font).unwrap_or_else(default_font_state);
-    retained_copy(string::make(&state.family))
+    retained_copy(string::hand_out(&state.family))
 }
 
 extern "C" fn font_copy_full_name(font: Id) -> Id {
@@ -565,7 +571,7 @@ extern "C" fn font_copy_full_name(font: Id) -> Id {
         Some(names) => names.full,
         None => face_name_record(state.loaded, 4).unwrap_or(state.name),
     };
-    retained_copy(string::make(&full))
+    retained_copy(string::hand_out(&full))
 }
 
 extern "C" fn font_copy_display_name(font: Id) -> Id {
@@ -589,19 +595,19 @@ extern "C" fn font_copy_name(font: Id, name_key: Id) -> Id {
             6 => names.postscript,
             _ => return 0,
         };
-        return retained_copy(string::make(&found));
+        return retained_copy(string::hand_out(&found));
     }
     if let Some(found) = face_name_record(state.loaded, name_id) {
-        return retained_copy(string::make(&found));
+        return retained_copy(string::hand_out(&found));
     }
     match name_id {
-        1 => retained_copy(string::make(&state.family)),
-        2 => retained_copy(string::make(if state.traits & TRAIT_BOLD != 0 {
+        1 => retained_copy(string::hand_out(&state.family)),
+        2 => retained_copy(string::hand_out(if state.traits & TRAIT_BOLD != 0 {
             "Bold"
         } else {
             "Regular"
         })),
-        4 | 6 => retained_copy(string::make(plain_name(&state.name))),
+        4 | 6 => retained_copy(string::hand_out(plain_name(&state.name))),
         _ => 0,
     }
 }
@@ -609,7 +615,7 @@ extern "C" fn font_copy_name(font: Id, name_key: Id) -> Id {
 extern "C" fn font_copy_localized_name(font: Id, name_key: Id, actual_language: *mut Id) -> Id {
     let result = font_copy_name(font, name_key);
     if result != 0 && !actual_language.is_null() {
-        unsafe { *actual_language = retained_copy(string::make("en")) };
+        unsafe { *actual_language = retained_copy(string::hand_out("en")) };
     }
     result
 }

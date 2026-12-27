@@ -188,7 +188,10 @@ extern "C" fn image_source_get_type_id() -> usize {
 }
 
 extern "C" fn image_source_copy_type_identifiers() -> Id {
-    let items: Vec<Id> = SOURCE_TYPES.iter().map(|identifier| string::make(identifier)).collect();
+    let items: Vec<Id> = SOURCE_TYPES
+        .iter()
+        .map(|identifier| string::hand_out(identifier))
+        .collect();
     collections::array_from(&items)
 }
 
@@ -314,7 +317,7 @@ extern "C" fn image_source_copy_properties(source: Id, _options: Id) -> Id {
     };
     let state = lock_state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     collections::dictionary_from(&[(
-        string::make("FileSize"),
+        string::hand_out("FileSize"),
         collections::number_int(state.bytes.len() as i64),
     )])
 }
@@ -357,56 +360,62 @@ extern "C" fn image_source_copy_properties_at_index(source: Id, index: usize, _o
     };
     let (dpi_width, dpi_height) = info.dpi.unwrap_or((DEFAULT_DPI, DEFAULT_DPI));
     let mut pairs = vec![
-        (string::make("PixelWidth"), collections::number_int(info.width as i64)),
-        (string::make("PixelHeight"), collections::number_int(info.height as i64)),
-        (string::make("Depth"), collections::number_int(info.depth as i64)),
-        (string::make("HasAlpha"), collections::number_bool(info.has_alpha)),
-        (string::make("ColorModel"), string::make(info.color_model)),
         (
-            string::make("Orientation"),
+            string::hand_out("PixelWidth"),
+            collections::number_int(info.width as i64),
+        ),
+        (
+            string::hand_out("PixelHeight"),
+            collections::number_int(info.height as i64),
+        ),
+        (string::hand_out("Depth"), collections::number_int(info.depth as i64)),
+        (string::hand_out("HasAlpha"), collections::number_bool(info.has_alpha)),
+        (string::hand_out("ColorModel"), string::hand_out(info.color_model)),
+        (
+            string::hand_out("Orientation"),
             collections::number_int(i64::from(info.exif_orientation)),
         ),
-        (string::make("DPIWidth"), collections::number_float(dpi_width)),
-        (string::make("DPIHeight"), collections::number_float(dpi_height)),
+        (string::hand_out("DPIWidth"), collections::number_float(dpi_width)),
+        (string::hand_out("DPIHeight"), collections::number_float(dpi_height)),
     ];
     if info.is_indexed {
-        pairs.push((string::make("IsIndexed"), collections::number_bool(true)));
+        pairs.push((string::hand_out("IsIndexed"), collections::number_bool(true)));
     }
     match detect_uti(&state.bytes) {
         Some(UTI_PNG) => {
             let png_dictionary =
-                collections::dictionary_from(&[(string::make("InterlaceType"), collections::number_int(0))]);
-            pairs.push((string::make("{PNG}"), png_dictionary));
+                collections::dictionary_from(&[(string::hand_out("InterlaceType"), collections::number_int(0))]);
+            pairs.push((string::hand_out("{PNG}"), counted::autorelease(png_dictionary)));
         }
         Some(UTI_JPEG) => {
             let jfif_dictionary = collections::dictionary_from(&[
                 (
-                    string::make("XDensity"),
+                    string::hand_out("XDensity"),
                     collections::number_int(dpi_width.round() as i64),
                 ),
                 (
-                    string::make("YDensity"),
+                    string::hand_out("YDensity"),
                     collections::number_int(dpi_height.round() as i64),
                 ),
             ]);
-            pairs.push((string::make("{JFIF}"), jfif_dictionary));
+            pairs.push((string::hand_out("{JFIF}"), counted::autorelease(jfif_dictionary)));
             let tiff_dictionary = collections::dictionary_from(&[(
-                string::make("Orientation"),
+                string::hand_out("Orientation"),
                 collections::number_int(i64::from(info.exif_orientation)),
             )]);
-            pairs.push((string::make("{TIFF}"), tiff_dictionary));
+            pairs.push((string::hand_out("{TIFF}"), counted::autorelease(tiff_dictionary)));
         }
         Some(UTI_TIFF) => {
             let tiff_dictionary = collections::dictionary_from(&[(
-                string::make("Orientation"),
+                string::hand_out("Orientation"),
                 collections::number_int(i64::from(info.exif_orientation)),
             )]);
-            pairs.push((string::make("{TIFF}"), tiff_dictionary));
+            pairs.push((string::hand_out("{TIFF}"), counted::autorelease(tiff_dictionary)));
         }
         Some(UTI_GIF) => {
             let gif_dictionary =
-                collections::dictionary_from(&[(string::make("LoopCount"), collections::number_int(0))]);
-            pairs.push((string::make("{GIF}"), gif_dictionary));
+                collections::dictionary_from(&[(string::hand_out("LoopCount"), collections::number_int(0))]);
+            pairs.push((string::hand_out("{GIF}"), counted::autorelease(gif_dictionary)));
         }
         _ => {}
     }

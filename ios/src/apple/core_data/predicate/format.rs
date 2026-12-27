@@ -8,17 +8,15 @@
 //! Main parts, in order: variadic `+predicateWithFormat:` trampoline, `FormatArguments` and
 //! `Parser` types, public `from_format`, `register`, and Objective-C format factory methods.
 
+pub use super::format_factory::from_format;
+pub(super) use super::format_factory::register;
 use super::{
     make_expression, make_predicate, Expression, Predicate, ALL, AND, ANY, BEGINS_WITH, BETWEEN, CASE_INSENSITIVE,
     CONTAINS, DIACRITIC_INSENSITIVE, DIRECT, ENDS_WITH, EQUAL, GREATER, GREATER_OR_EQUAL, IN, LESS, LESS_OR_EQUAL,
-    LIKE, LOCALE_SENSITIVE, MATCHES, NORMALIZED, NOT, NOT_EQUAL, OR,
+    LIKE, LOCALE_SENSITIVE, MATCHES, NORMALIZED, NOT, NOT_EQUAL, OR, TOKEN_MATCHES, UTI_CONFORMS_TO,
 };
 use crate::apple::core_data::{collections, string};
-use crate::apple::shared::object::class_methods;
-use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::apple_system::mach::{block_copy, BlockHeader};
-
-crate::apple_system::libc::variadic!(ios_predicate_with_format, 3, ios_predicate_with_format_impl);
+use crate::apple_objects::runtime::{self, Id};
 
 /// Source of sequential `%@`, `%K`, `%d`, and `%f` substitution arguments while parsing.
 pub(super) enum FormatArguments<'a> {
@@ -35,7 +33,7 @@ pub(super) struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     pub(super) fn new(format: &str, arguments: FormatArguments<'a>) -> Self {
-        Parser {
+        Self {
             characters: format.chars().collect(),
             index: 0,
             arguments,
@@ -211,6 +209,29 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn symbol_case_insensitive(&mut self, text: &str) -> bool {
+        self.skip_space();
+        let target: Vec<char> = text.chars().collect();
+        let Some(slice) = self.characters.get(self.index..self.index + target.len()) else {
+            return false;
+        };
+        let matched = slice
+            .iter()
+            .zip(target.iter())
+            .all(|(left, right)| left.eq_ignore_ascii_case(right));
+        if matched
+            && !self
+                .characters
+                .get(self.index + target.len())
+                .is_some_and(|next| next.is_alphanumeric() || *next == '_' || *next == '-')
+        {
+            self.index += target.len();
+            true
+        } else {
+            false
+        }
+    }
+
     fn operator(&mut self) -> Result<usize, String> {
         for (text, operator) in [
             ("==", EQUAL),
@@ -228,12 +249,16 @@ impl<'a> Parser<'a> {
                 return Ok(operator);
             }
         }
+        if self.symbol_case_insensitive("UTI-CONFORMS-TO") {
+            return Ok(UTI_CONFORMS_TO);
+        }
         for (word, operator) in [
             ("BEGINSWITH", BEGINS_WITH),
             ("ENDSWITH", ENDS_WITH),
             ("CONTAINS", CONTAINS),
             ("LIKE", LIKE),
             ("MATCHES", MATCHES),
+            ("TOKENMATCHES", TOKEN_MATCHES),
             ("IN", IN),
             ("BETWEEN", BETWEEN),
         ] {
@@ -516,6 +541,13 @@ impl<'a> Parser<'a> {
                 if negative { -value } else { value },
             ))));
         }
+        if self.peek() == Some('0') && matches!(self.characters.get(self.index + 1), Some('b' | 'B' | 'o' | 'O')) {
+            self.index += 2;
+            while self.peek().is_some_and(|character| character.is_ascii_digit()) {
+                self.index += 1;
+            }
+            return Ok(make_expression(Expression::Constant(collections::number_int(0))));
+        }
         let mut float = false;
         while let Some(character) = self.peek() {
             if character.is_ascii_digit() {
@@ -543,91 +575,4 @@ impl<'a> Parser<'a> {
             }
         }
     }
-}
-
-/// Parses a predicate format string with 8-byte variadic argument slots, returning `0` on error.
-pub fn from_format(format: &str, variadic_arguments: *const u64) -> Id {
-    match parse(format, FormatArguments::Slots(variadic_arguments)) {
-        Ok(predicate_id) => predicate_id,
-        Err(error) => {
-            crate::log!("NSPredicate: can't read the format: {error}; nil");
-            0
-        }
-    }
-}
-
-/// Registers `+predicateWithFormat:` and `+predicateWithValue:` on `NSPredicate`.
-pub(super) fn register(predicate_class: Class) {
-    class_methods(
-        predicate_class,
-        &[
-            ("predicateWithFormat:", ios_predicate_with_format as usize),
-            (
-                "predicateWithFormat:arguments:",
-                predicate_with_format_arguments as usize,
-            ),
-            (
-                "predicateWithFormat:argumentArray:",
-                predicate_with_format_array as usize,
-            ),
-            ("predicateWithValue:", predicate_with_value as usize),
-            ("predicateWithBlock:", predicate_with_block as usize),
-        ],
-    );
-}
-
-fn parse(format: &str, arguments: FormatArguments<'_>) -> Result<Id, String> {
-    let mut parser = Parser::new(format, arguments);
-    let result = parser.predicate()?;
-    parser.skip_space();
-    if parser.index != parser.characters.len() {
-        return parser.fail("unexpected text");
-    }
-    Ok(result)
-}
-
-#[no_mangle]
-extern "C" fn ios_predicate_with_format_impl(
-    _class: Class,
-    _selector: Sel,
-    format: Id,
-    variadic_arguments: *const u64,
-) -> Id {
-    from_format(&string::get(format), variadic_arguments)
-}
-
-/// `+predicateWithFormat:arguments:` (arm64 `va_list` points directly at the 8-byte slots).
-extern "C" fn predicate_with_format_arguments(
-    _class: Class,
-    _selector: Sel,
-    format: Id,
-    variadic_arguments: *const u64,
-) -> Id {
-    from_format(&string::get(format), variadic_arguments)
-}
-
-extern "C" fn predicate_with_format_array(_class: Class, _selector: Sel, format: Id, list: Id) -> Id {
-    let items = collections::array_items(list);
-    match parse(&string::get(format), FormatArguments::List(&items)) {
-        Ok(predicate_id) => predicate_id,
-        Err(error) => {
-            crate::log!("NSPredicate: can't read the format: {error}; nil");
-            0
-        }
-    }
-}
-
-extern "C" fn predicate_with_value(_class: Class, _selector: Sel, value: u8) -> Id {
-    make_predicate(Predicate::Value(value != 0))
-}
-
-extern "C" fn predicate_with_block(_class: Class, _selector: Sel, block: usize) -> Id {
-    if block == 0 {
-        collections::raise_named(
-            "NSInvalidArgumentException",
-            "+predicateWithBlock: needs a block".into(),
-        );
-        return 0;
-    }
-    make_predicate(Predicate::Block(block_copy(block as *mut BlockHeader) as usize))
 }

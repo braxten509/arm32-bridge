@@ -247,7 +247,7 @@ fn make_drawable(view: Id, context: Id, (width, height): (i32, i32)) -> Option<D
     let short = color_format(view, 0) == COLOR_FORMAT_SHORT;
     if short {
         let format = [("EAGLDrawablePropertyColorFormat", "EAGLColorFormat565")]
-            .map(|(key, value)| (string::make(key), string::make(value)));
+            .map(|(key, value)| (string::hand_out(key), string::hand_out(value)));
         let properties = collections::dictionary_from(&format);
         runtime::send(layer, "setDrawableProperties:", &[properties]);
         counted::release(properties);

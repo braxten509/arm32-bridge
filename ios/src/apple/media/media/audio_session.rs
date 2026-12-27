@@ -244,12 +244,12 @@ pub(super) fn interrupt_now(began: bool, should_resume: bool) {
         }
     }
     let mut info = vec![(
-        string::make("AVAudioSessionInterruptionTypeKey"),
+        string::hand_out("AVAudioSessionInterruptionTypeKey"),
         collections::number_int(began as i64),
     )];
     if !began {
         info.push((
-            string::make("AVAudioSessionInterruptionOptionKey"),
+            string::hand_out("AVAudioSessionInterruptionOptionKey"),
             collections::number_int(should_resume as i64),
         ));
     }
@@ -491,7 +491,7 @@ extern "C" fn session_categories(_this: Id, _: Sel) -> Id {
         "AVAudioSessionCategoryPlayAndRecord",
         "AVAudioSessionCategoryMultiRoute",
     ];
-    collections::array_autoreleased(&CATEGORIES.map(string::make))
+    collections::array_autoreleased(&CATEGORIES.map(string::hand_out))
 }
 
 extern "C" fn session_category(this: Id, _selector: Sel) -> Id {

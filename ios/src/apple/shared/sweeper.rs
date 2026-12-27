@@ -33,6 +33,8 @@ const NEEDED_SWEEPS: u8 = 2;
 const LOW_PRIORITY: libc::c_int = 10;
 
 static SWEPT_CLASSES: [AtomicUsize; SWEPT_CLASS_SLOTS] = [const { AtomicUsize::new(0) }; SWEPT_CLASS_SLOTS];
+/// Swept classes whose contents are let go as soon as their last holder leaves.
+static RELEASING_CLASSES: [AtomicUsize; SWEPT_CLASS_SLOTS] = [const { AtomicUsize::new(0) }; SWEPT_CLASS_SLOTS];
 static CLEAN_UPS: Mutex<Vec<(usize, fn(Id))>> = Mutex::new(Vec::new());
 /// Objects without holders that came since the last sweep, turned around.
 static OFFERED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -55,14 +57,39 @@ pub fn sweep_class(class: usize, clean_up: fn(Id)) {
     }
 }
 
+/// Like `sweep_class`, but runs `clean_up` and drops associated objects and properties right when
+/// the last reference ends while the sweeper frees the empty shell later.
+pub fn sweep_releasing_class(class: usize, clean_up: fn(Id)) {
+    if class != 0 && add_class(&SWEPT_CLASSES, class) {
+        add_class(&RELEASING_CLASSES, class);
+        CLEAN_UPS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((class, clean_up));
+    }
+}
+
 /// Whether objects of this class are freed here.
 #[inline]
 pub(super) fn is_swept_class(class: usize) -> bool {
     class != 0 && has_class(&SWEPT_CLASSES, class)
 }
 
+fn clean_up_for(class: usize) -> Option<fn(Id)> {
+    let clean_ups = CLEAN_UPS.lock().unwrap_or_else(PoisonError::into_inner);
+    clean_ups
+        .iter()
+        .find(|&&(swept, _)| swept == class)
+        .map(|&(_, run)| run)
+}
+
 /// The last holder of an object let go of it.
 pub(super) fn offer(object: Id) {
+    // SAFETY: a counted object, which starts with its class.
+    let class = unsafe { *(object as *const usize) };
+    if class != 0 && has_class(&RELEASING_CLASSES, class) {
+        counted::finish_releasing(object, clean_up_for(class));
+    }
     static WORKS: OnceLock<bool> = OnceLock::new();
     if !*WORKS.get_or_init(begin) {
         return;
@@ -160,14 +187,9 @@ fn sweep(unheld: &mut Vec<Unheld>) {
 fn free(object: Id) {
     // SAFETY: a counted object, which starts with its class.
     let class = unsafe { *(object as *const usize) };
-    let clean_up = {
-        let clean_ups = CLEAN_UPS.lock().unwrap_or_else(PoisonError::into_inner);
-        clean_ups
-            .iter()
-            .find(|&&(swept, _)| swept == class)
-            .map(|&(_, run)| run)
-    };
-    counted::finish_swept(object, clean_up);
+    if !has_class(&RELEASING_CLASSES, class) {
+        counted::finish_swept(object, clean_up_for(class));
+    }
     game_objects::end_object(object);
     heap::free(object as *mut libc::c_void);
 }

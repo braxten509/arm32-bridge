@@ -1,27 +1,38 @@
-//! `NSTimer` and `CADisplayLink` scheduling, mode filtering, target retention, and vsync pacing.
+//! `NSTimer` scheduling and the timer engine `CADisplayLink` shares: modes, holds and firing.
 //!
-//! Used by `super::{loop_core, perform, register, loop_tests, timer_tests}`,
-//! `crate::apple::shared::counted`, `crate::loader::report`, and `crate::apple::graphics::vsync`. Uses
-//! `super::{clock, loop_core}`, `crate::apple::services::extras`, `crate::apple::shared::object`,
-//! `crate::apple_objects::runtime`, and `crate::apple::graphics::vsync`.
+//! Used by `super::{display_link, loop_core, perform, register, loop_tests, timer_tests}`,
+//! `crate::apple::shared::counted`, and `crate::loader::report`.
+//!
+//! Uses `super::{clock, display_link, loop_core}`, `crate::apple::services::extras`,
+//! `crate::apple::shared::object`, `crate::apple_objects::runtime`, and
+//! `crate::apple::graphics::vsync`.
+//!
+//! A timer or link is freed once nothing holds or names it; each run-loop mode holds it once.
 //!
 //! Main parts, in order: timer constants and counters, `TimerState` and `Timer` types, public
-//! inspection functions, `register`, internal timer-firing engine, and `NSTimer`/`CADisplayLink`
-//! Objective-C method handlers.
+//! inspection functions, `register`, internal timer-firing engine, and `NSTimer`'s Objective-C
+//! method handlers.
 
 use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard};
 
 use super::clock::now;
-use super::loop_core::{all_loops, current_loop, is_main_thread, loop_of, Loop};
-use super::{is_common_mode, mode_name, runtime_send_f64, COMMON_MODES, DEFAULT_MODE, INSTANCE_SIZE, STATE_OFFSET};
+#[cfg(test)]
+pub(super) use super::display_link::{
+    display_link_add_to_run_loop, display_link_remove, display_link_with_target, link_interval, refresh_hz,
+};
+pub(super) use super::display_link::{DisplayTiming, FrameRates};
+use super::loop_core::{all_loops, current_loop, is_main_thread, Loop};
+use super::timer_bridge::{invalidate_timer, release_cf_if_invalid, CfTimer};
+use super::{runtime_send_f64, COMMON_MODES, DEFAULT_MODE, INSTANCE_SIZE, STATE_OFFSET};
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::{counted, sweeper};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
 /// Minimum interval Apple's `NSTimer` clamps `<= 0.0` seconds to (0.1 ms).
 const MIN_TIMER_INTERVAL_SECONDS: f64 = 0.0001;
-const DEFAULT_REFRESH_HZ: f64 = 60.0;
 
 static TIMERS_FIRED: AtomicUsize = AtomicUsize::new(0);
 
@@ -34,15 +45,6 @@ thread_local! {
 }
 
 // ----- timers (NSTimer and CADisplayLink): { isa, *mut Timer } -----
-
-/// `CAFrameRateRange`.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct FrameRates {
-    minimum: f32,
-    maximum: f32,
-    preferred: f32,
-}
 
 /// Internal state shared by `NSTimer` and `CADisplayLink` instances.
 pub struct TimerState {
@@ -64,45 +66,31 @@ pub struct TimerState {
     pub rates: FrameRates,
     /// Whether this timer is a `CADisplayLink` synchronized to the vsync grid.
     pub display_link: bool,
-    display_timing: DisplayTiming,
+    pub(super) display_timing: DisplayTiming,
     /// Run-loop modes in which this timer is allowed to fire.
     pub modes: Vec<String>,
     /// Whether target and user info are still retained (released once in [`let_go`]).
     pub holds: bool,
     /// Set while the callback is executing so nested run-loop turns do not re-enter it.
     pub firing: bool,
-}
-
-#[derive(Clone, Copy, Default)]
-struct DisplayTiming {
-    timestamp: f64,
-    target: f64,
-    duration: f64,
-}
-
-impl DisplayTiming {
-    fn on_grid(origin: f64, step: f64, current: f64, interval: f64) -> Self {
-        use crate::apple::graphics::vsync::{last_on_grid, next_on_grid};
-
-        Self {
-            timestamp: last_on_grid(origin, step, current),
-            target: next_on_grid(origin, step, current + (interval - step).max(0.0)),
-            duration: step,
-        }
-    }
+    /// Scheduling tolerance shared between `NSTimer` and `CFRunLoopTimer`.
+    pub tolerance: f64,
+    /// CoreFoundation callout/block/context when created as a `CFRunLoopTimer`.
+    pub cf: Option<CfTimer>,
 }
 
 /// Heap-allocated mutex wrapper stored inside an `NSTimer` or `CADisplayLink` object.
-pub struct Timer(Mutex<TimerState>);
+pub struct Timer(pub(super) Mutex<TimerState>);
 
 /// Counts valid scheduled timers and display links holding `object` as target or user info.
 pub fn timers_holding(object: Id) -> usize {
     all_loops()
         .into_iter()
         .map(|run_loop| {
-            let list = run_loop.timers.lock().unwrap().clone();
-            list.into_iter()
-                .filter(|&item| {
+            // The list stays locked: a timer leaves it before its holds are let go.
+            let list = run_loop.timers.lock().unwrap();
+            list.iter()
+                .filter(|&&item| {
                     let state = timer(item);
                     state.valid && (state.target == object || state.user_info == object)
                 })
@@ -127,22 +115,10 @@ pub fn timers_fired() -> usize {
     TIMERS_FIRED.load(Ordering::Relaxed)
 }
 
-/// Returns the display refresh period in seconds (`IOS_REFRESH_HZ`, `IOS_SCREEN_HZ`, or 60 Hz).
-pub(crate) fn refresh_seconds() -> f64 {
-    static SECONDS: OnceLock<f64> = OnceLock::new();
-    *SECONDS.get_or_init(|| {
-        let hertz = refresh_hz(
-            std::env::var("IOS_REFRESH_HZ").ok().as_deref(),
-            std::env::var("IOS_SCREEN_HZ").ok().as_deref(),
-        );
-        crate::log!("graphics: display link at {hertz} Hz");
-        1.0 / hertz
-    })
-}
-
-/// Registers `NSTimer` and `CADisplayLink`.
+/// Registers `NSTimer` and, through `display_link`, `CADisplayLink`.
 pub(super) fn register() {
     let timer_class = define_class("NSTimer", "NSObject", INSTANCE_SIZE);
+    sweeper::sweep_class(timer_class, free_state);
     class_methods(
         timer_class,
         &[
@@ -174,30 +150,20 @@ pub(super) fn register() {
     );
     super::timer_blocks::register(timer_class);
 
-    let link = define_class("CADisplayLink", "NSObject", INSTANCE_SIZE);
-    class_methods(
-        link,
-        &[("displayLinkWithTarget:selector:", display_link_with_target as usize)],
-    );
-    methods(
-        link,
-        &[
-            ("addToRunLoop:forMode:", display_link_add_to_run_loop as usize),
-            ("removeFromRunLoop:forMode:", display_link_remove as usize),
-            ("invalidate", timer_invalidate as usize),
-            ("setFrameInterval:", display_link_set_frame_interval as usize),
-            ("frameInterval", display_link_frame_interval as usize),
-            ("setPreferredFramesPerSecond:", display_link_set_preferred_fps as usize),
-            ("preferredFramesPerSecond", display_link_preferred_fps as usize),
-            ("setPreferredFrameRateRange:", display_link_set_rates as usize),
-            ("preferredFrameRateRange", display_link_rates as usize),
-            ("setPaused:", display_link_set_paused as usize),
-            ("isPaused", display_link_paused as usize),
-            ("timestamp", display_link_timestamp as usize),
-            ("targetTimestamp", display_link_target_timestamp as usize),
-            ("duration", display_link_duration as usize),
-        ],
-    );
+    super::display_link::register();
+}
+
+/// Takes the state out of a timer that is being freed.
+pub(super) fn take_state(object: Id) -> Option<Box<Timer>> {
+    // SAFETY: the word is the timer's own, and nobody holds or names the object any more.
+    let slot = unsafe { &*((object + STATE_OFFSET) as *const AtomicPtr<Timer>) };
+    let pointer = slot.swap(std::ptr::null_mut(), Ordering::AcqRel);
+    // SAFETY: made by `Box::into_raw` and taken out of the object above.
+    (!pointer.is_null()).then(|| unsafe { Box::from_raw(pointer) })
+}
+
+pub(super) fn free_state(object: Id) {
+    drop(take_state(object));
 }
 
 pub(super) fn timer(object: Id) -> MutexGuard<'static, TimerState> {
@@ -223,6 +189,8 @@ pub(super) fn timer(object: Id) -> MutexGuard<'static, TimerState> {
             modes: Vec::new(),
             holds: false,
             firing: false,
+            tolerance: 0.0,
+            cf: None,
         };
         let made = Box::into_raw(Box::new(Timer(Mutex::new(blank))));
         state = match slot.compare_exchange(std::ptr::null_mut(), made, Ordering::AcqRel, Ordering::Acquire) {
@@ -251,11 +219,19 @@ pub(super) fn release_held(held: Option<(Id, Id)>) {
     }
 }
 
+/// Reports whether `run_loop` has at least one valid timer scheduled in `mode`.
+pub(super) fn has_timer_in_mode(run_loop: &Loop, mode: &str) -> bool {
+    let timers = run_loop.timers.lock().unwrap();
+    timers.iter().any(|&object| {
+        let state = timer(object);
+        state.valid && timer_runs_in_loop(run_loop, &state.modes, mode)
+    })
+}
+
 /// Invalidates every timer in `timers` and releases their retained targets (used on thread exit).
 pub(super) fn invalidate_all(timers: Vec<Id>) {
     for object in timers {
-        let held = let_go(&mut timer(object));
-        release_held(held);
+        invalidate_timer(object);
     }
 }
 
@@ -290,126 +266,205 @@ pub(super) fn make_timer(class: Class, interval: f64, target: Id, selector: Sel,
         modes: Vec::new(),
         holds: true,
         firing: false,
+        tolerance: 0.0,
+        cf: None,
     };
     unsafe { *((object + STATE_OFFSET) as *mut *const Timer) = Box::into_raw(Box::new(Timer(Mutex::new(state)))) };
     object
 }
 
-/// Schedules `object` onto `run_loop` in `mode` (a timer belongs to at most one run loop).
-pub(super) fn schedule(object: Id, run_loop: &'static Loop, mode: &str) {
-    {
+/// Runs `change` with the timer's run-loop list and state both locked, so that membership and
+/// ownership change together. The list's lock always comes before the state's.
+pub(super) fn with_membership<R>(object: Id, change: impl FnOnce(Option<&mut Vec<Id>>, &mut TimerState) -> R) -> R {
+    let address = |owner: Option<&'static Loop>| owner.map(|run_loop| run_loop as *const Loop);
+    loop {
+        let owner = timer(object).owner;
+        let mut list = owner.map(|run_loop| run_loop.timers.lock().unwrap());
         let mut state = timer(object);
-        if !state.valid || state.owner.is_some_and(|owner| !std::ptr::eq(owner, run_loop)) {
-            return;
+        // Another thread may have moved it in between: then lock again.
+        if address(state.owner) == address(owner) {
+            return change(list.as_deref_mut(), &mut state);
         }
-        if !state.modes.iter().any(|existing| existing == mode) {
-            state.modes.push(mode.to_string());
-        }
-        if state.owner.is_some() {
-            drop(state);
-            run_loop.notify();
-            return;
-        }
-        state.owner = Some(run_loop);
     }
-    run_loop.timers.lock().unwrap().push(object);
-    run_loop.notify();
 }
 
-/// Fires due timers on `run_loop` for `mode` in fire-date order; returns count and next deadline.
-pub(super) fn fire_due_timers(run_loop: &'static Loop, mode: &str) -> (usize, Option<f64>) {
+/// Schedules `object` onto `run_loop` in `mode` (a timer belongs to at most one run loop).
+pub(super) fn schedule(object: Id, run_loop: &'static Loop, mode: &str) {
+    // Held before the mode is noted, and outside the locks: the app may count its timers itself.
+    counted::retain(object);
+    let added = {
+        let mut list = run_loop.timers.lock().unwrap();
+        let mut state = timer(object);
+        let accepted = state.valid
+            && state.owner.is_none_or(|owner| std::ptr::eq(owner, run_loop))
+            && !state.modes.iter().any(|existing| existing == mode);
+        if accepted {
+            state.modes.push(mode.to_string());
+            if state.owner.is_none() {
+                state.owner = Some(run_loop);
+                list.push(object);
+            }
+        }
+        accepted
+    };
+    if added {
+        run_loop.notify();
+    } else {
+        counted::release(object);
+    }
+}
+
+enum FireAction {
+    Objc {
+        target: Id,
+        selector: Sel,
+        argument: Id,
+        user_info: Id,
+    },
+    CfCallout {
+        callout: extern "C" fn(Id, usize),
+        info: usize,
+    },
+    CfBlock {
+        block: usize,
+    },
+    None,
+}
+
+fn invoke_action(object: Id, action: FireAction) {
+    counted::retain(object);
+    match action {
+        FireAction::Objc {
+            target,
+            selector,
+            argument,
+            user_info,
+        } => {
+            let name = lock().sel_name(selector);
+            runtime::send(target, &name, &[argument]);
+            release_held(Some((target, user_info)));
+        }
+        FireAction::CfCallout { callout, info } => callout(object, info),
+        FireAction::CfBlock { block } => {
+            let copied = block_copy(block as *mut BlockHeader) as usize;
+            let header = copied as *const BlockHeader;
+            let invoke: extern "C" fn(usize, Id) = unsafe { std::mem::transmute((*header).invoke) };
+            invoke(copied, object);
+            block_release(copied as *mut BlockHeader);
+        }
+        FireAction::None => {}
+    }
+    counted::release(object);
+}
+
+fn action_of(object: Id, state: &TimerState) -> FireAction {
+    if let Some(cf) = state.cf {
+        if let Some(callout) = cf.callout {
+            FireAction::CfCallout { callout, info: cf.info }
+        } else if cf.block != 0 {
+            FireAction::CfBlock { block: cf.block }
+        } else {
+            FireAction::None
+        }
+    } else {
+        // Held while the state is still locked: an invalidation lets go of the timer's own hold
+        // at any moment. `invoke_action` gives this one up when the call is over.
+        hold(state.target, state.user_info);
+        FireAction::Objc {
+            target: state.target,
+            selector: state.selector,
+            argument: if state.pass_argument { state.user_info } else { object },
+            user_info: state.user_info,
+        }
+    }
+}
+
+/// Fires `object` if it is still due: an earlier callback may have stopped or paused it, or taken
+/// it out of the mode.
+fn fire_one(run_loop: &'static Loop, mode: &str, object: Id) -> bool {
+    let (action, last, was_due) = {
+        let mut state = timer(object);
+        let current = now();
+        let here = state.owner.is_some_and(|owner| std::ptr::eq(owner, run_loop))
+            && timer_runs_in_loop(run_loop, &state.modes, mode);
+        if !here || !state.valid || state.paused || state.firing || state.fire_at > current {
+            return false;
+        }
+        let was_due = state.fire_at;
+        state.firing = true;
+        if state.repeats {
+            if state.display_link {
+                let (origin, step) = crate::apple::graphics::vsync::grid();
+                state.display_timing = DisplayTiming::on_grid(origin, step, current, state.interval);
+                state.fire_at = state.display_timing.target;
+            }
+        } else {
+            state.valid = false;
+        }
+        (action_of(object, &state), !state.repeats, was_due)
+    };
+    TIMERS_FIRED.fetch_add(1, Ordering::Relaxed);
+    invoke_action(object, action);
+    {
+        let mut state = timer(object);
+        state.firing = false;
+        if state.valid && state.repeats && !state.display_link && state.fire_at <= was_due {
+            let current = now();
+            state.fire_at = if current < was_due {
+                was_due
+            } else {
+                crate::apple::graphics::vsync::next_on_grid(was_due, state.interval, current)
+            };
+        }
+    }
+    if last {
+        invalidate_timer(object);
+    } else {
+        release_cf_if_invalid(object);
+    }
+    true
+}
+
+/// Fires due timers on `run_loop` for `mode` in fire-date order; returns how many fired.
+pub(super) fn fire_due_timers(run_loop: &'static Loop, mode: &str) -> usize {
     let due: Vec<Id> = {
         let mut list = run_loop.timers.lock().unwrap();
         list.retain(|&item| timer(item).valid);
         let current = now();
-        let mut due: Vec<(f64, Id)> = list
+        let mut due: Vec<(f64, isize, Id)> = list
             .iter()
             .filter_map(|&item| {
                 let state = timer(item);
-                (!state.paused && !state.firing && state.fire_at <= current && timer_runs_in(&state.modes, mode))
-                    .then_some((state.fire_at, item))
+                (!state.paused
+                    && !state.firing
+                    && state.fire_at <= current
+                    && timer_runs_in_loop(run_loop, &state.modes, mode))
+                .then_some((state.fire_at, state.cf.map_or(0, |cf| cf.order), item))
             })
             .collect();
-        due.sort_by(|first, second| first.0.total_cmp(&second.0));
-        due.into_iter().map(|(_, item)| item).collect()
+        due.sort_by(|first, second| first.0.total_cmp(&second.0).then_with(|| first.1.cmp(&second.1)));
+        // Held until their turn is over: an earlier callback may invalidate and release a later one.
+        // `NSObject`'s own count, so that no code of the app runs while the list is locked.
+        due.into_iter().map(|(_, _, item)| counted::root_retain(item)).collect()
     };
     let mut fired = 0;
     for object in due {
-        // Re-check validity because an earlier timer callback may have stopped or paused this one.
-        let (target, selector, argument, last, was_due) = {
-            let mut state = timer(object);
-            let current = now();
-            if !state.valid || state.paused || state.firing || state.fire_at > current {
-                continue;
-            }
-            let was_due = state.fire_at;
-            if state.repeats {
-                state.firing = true;
-                if state.display_link {
-                    let (origin, step) = crate::apple::graphics::vsync::grid();
-                    state.display_timing = DisplayTiming::on_grid(origin, step, current, state.interval);
-                    state.fire_at = state.display_timing.target;
-                }
-            } else {
-                state.valid = false;
-            }
-            let argument = if state.pass_argument { state.user_info } else { object };
-            (state.target, state.selector, argument, !state.repeats, was_due)
-        };
-        fired += 1;
-        TIMERS_FIRED.fetch_add(1, Ordering::Relaxed);
-        let name = lock().sel_name(selector);
-        // Retain target and argument across the callout so self-invalidation cannot free them early.
-        hold(target, argument);
-        runtime::send(target, &name, &[argument]);
-        {
-            let mut state = timer(object);
-            if state.firing {
-                state.firing = false;
-                if !state.display_link && state.fire_at <= was_due {
-                    let current = now();
-                    state.fire_at = if current < was_due {
-                        was_due
-                    } else {
-                        crate::apple::graphics::vsync::next_on_grid(was_due, state.interval, current)
-                    };
-                }
-            }
-        }
-        release_held(Some((target, argument)));
-        if last {
-            let held = let_go(&mut timer(object));
-            release_held(held);
-        }
+        fired += usize::from(fire_one(run_loop, mode, object));
+        counted::root_release(object);
     }
+    fired
+}
+
+/// When the next timer of `run_loop` that may fire in `mode` is due.
+pub(super) fn next_fire(run_loop: &'static Loop, mode: &str) -> Option<f64> {
     let list = run_loop.timers.lock().unwrap();
-    let next = list
-        .iter()
+    list.iter()
         .filter_map(|&item| {
             let state = timer(item);
-            (state.valid && !state.paused && !state.firing && timer_runs_in(&state.modes, mode))
+            (state.valid && !state.paused && !state.firing && timer_runs_in_loop(run_loop, &state.modes, mode))
                 .then_some(state.fire_at)
         })
-        .reduce(f64::min);
-    (fired, next)
-}
-
-/// Resolves the display link rate from test override, screen refresh rate, or 60 Hz default.
-pub(super) fn refresh_hz(test_switch: Option<&str>, screen: Option<&str>) -> f64 {
-    let valid = |text: Option<&str>| {
-        text.and_then(|value| value.trim().parse::<f64>().ok())
-            .filter(|&hertz| hertz >= 1.0)
-    };
-    valid(test_switch).or(valid(screen)).unwrap_or(DEFAULT_REFRESH_HZ)
-}
-
-/// Computes display link interval, unlocking frame rates unless `IOS_FRAME_INTERVAL=1` is set.
-pub(super) fn link_interval(refresh: f64, frames: isize, keep_game_choice: bool) -> f64 {
-    if keep_game_choice {
-        refresh * frames.max(1) as f64
-    } else {
-        refresh
-    }
+        .reduce(f64::min)
 }
 
 pub(super) extern "C" fn timer_scheduled(
@@ -423,7 +478,7 @@ pub(super) extern "C" fn timer_scheduled(
 ) -> Id {
     let object = make_timer(class, interval, target, selector, info, repeats != 0);
     schedule(object, current_loop(), DEFAULT_MODE);
-    object
+    counted::autorelease(object)
 }
 
 pub(super) extern "C" fn timer_unscheduled(
@@ -435,48 +490,13 @@ pub(super) extern "C" fn timer_unscheduled(
     info: Id,
     repeats: u8,
 ) -> Id {
-    make_timer(class, interval, target, selector, info, repeats != 0)
+    counted::autorelease(make_timer(class, interval, target, selector, info, repeats != 0))
 }
 
-pub(super) extern "C" fn display_link_with_target(class: Class, _: Sel, target: Id, selector: Sel) -> Id {
-    let link = make_timer(class, refresh_seconds(), target, selector, 0, true);
-    let mut state = timer(link);
-    state.display_link = true;
-    let (origin, step) = crate::apple::graphics::vsync::grid();
-    state.fire_at = crate::apple::graphics::vsync::next_on_grid(origin, step, now());
-    drop(state);
-    link
-}
-
-pub(super) extern "C" fn display_link_add_to_run_loop(this: Id, _: Sel, run_loop: Id, mode: Id) {
-    schedule(this, loop_of(run_loop), &mode_name(mode));
-}
-
-/// Removes a display link from `mode` on `run_loop` without invalidating it.
-pub(super) extern "C" fn display_link_remove(this: Id, _: Sel, run_loop: Id, mode: Id) {
-    let mode = mode_name(mode);
-    let from = loop_of(run_loop);
-    let owner = {
-        let mut state = timer(this);
-        if !state.owner.is_some_and(|owner| std::ptr::eq(owner, from)) {
-            return;
-        }
-        state.modes.retain(|existing| *existing != mode);
-        if state.modes.is_empty() {
-            state.owner.take()
-        } else {
-            None
-        }
-    };
-    if let Some(run_loop) = owner {
-        run_loop.timers.lock().unwrap().retain(|&item| item != this);
-    }
-}
-
-fn timer_runs_in(modes: &[String], mode: &str) -> bool {
+pub(super) fn timer_runs_in_loop(run_loop: &Loop, modes: &[String], mode: &str) -> bool {
     modes
         .iter()
-        .any(|candidate| candidate == mode || (candidate == COMMON_MODES && is_common_mode(mode)))
+        .any(|candidate| candidate == mode || (candidate == COMMON_MODES && run_loop.has_common_mode(mode)))
 }
 
 fn hold(target: Id, user_info: Id) {
@@ -485,11 +505,6 @@ fn hold(target: Id, user_info: Id) {
             runtime::send(object, "retain", &[]);
         }
     }
-}
-
-fn keep_frame_interval() -> bool {
-    static KEEP: OnceLock<bool> = OnceLock::new();
-    *KEEP.get_or_init(|| std::env::var("IOS_FRAME_INTERVAL").is_ok_and(|value| value == "1"))
 }
 
 /// Initializes an allocated `NSTimer` with an explicit first fire date (not scheduled yet).
@@ -531,6 +546,8 @@ pub(super) extern "C" fn timer_init_with_fire_date(
         modes: Vec::new(),
         holds: true,
         firing: false,
+        tolerance: 0.0,
+        cf: None,
     };
     let made = Box::into_raw(Box::new(Timer(Mutex::new(state))));
     let slot = unsafe { &*((this + STATE_OFFSET) as *const AtomicPtr<Timer>) };
@@ -568,97 +585,51 @@ extern "C" fn timer_set_fire_date(this: Id, _: Sel, date: Id) {
     }
 }
 
-extern "C" fn timer_invalidate(this: Id, _: Sel) {
-    let held = let_go(&mut timer(this));
-    release_held(held);
+pub(super) extern "C" fn timer_invalidate(this: Id, _: Sel) {
+    invalidate_timer(this);
 }
 
 extern "C" fn timer_is_valid(this: Id, _: Sel) -> bool {
     timer(this).valid
 }
 
+/// Invalidating lets go of the user info, so nothing is left to answer afterwards (Apple's
+/// crashes there); during the timer's own callback it is still held, and answered.
 extern "C" fn timer_user_info(this: Id, _: Sel) -> Id {
-    timer(this).user_info
+    let state = timer(this);
+    if state.holds || state.firing {
+        state.user_info
+    } else {
+        0
+    }
 }
 
 extern "C" fn timer_interval(this: Id, _: Sel) -> f64 {
-    timer(this).interval
+    let state = timer(this);
+    if state.repeats {
+        state.interval
+    } else {
+        0.0
+    }
 }
 
 extern "C" fn timer_fire(this: Id, _: Sel) {
-    let (target, selector, last) = {
+    let (action, last) = {
         let mut state = timer(this);
         if !state.valid {
             return;
         }
+        state.firing = true;
         if !state.repeats {
             state.valid = false;
         }
-        (state.target, state.selector, !state.repeats)
+        (action_of(this, &state), !state.repeats)
     };
-    let name = lock().sel_name(selector);
-    hold(target, this);
-    runtime::send(target, &name, &[this]);
-    release_held(Some((target, this)));
+    invoke_action(this, action);
+    timer(this).firing = false;
     if last {
-        let held = let_go(&mut timer(this));
-        release_held(held);
-    }
-}
-
-extern "C" fn display_link_set_frame_interval(this: Id, _: Sel, frames: isize) {
-    let mut state = timer(this);
-    state.frames = frames.max(1);
-    state.interval = link_interval(refresh_seconds(), frames, keep_frame_interval());
-}
-
-extern "C" fn display_link_frame_interval(this: Id, _: Sel) -> isize {
-    timer(this).frames
-}
-
-extern "C" fn display_link_set_preferred_fps(this: Id, _: Sel, frames_per_second: isize) {
-    timer(this).rates.preferred = frames_per_second as f32;
-    if frames_per_second > 0 && keep_frame_interval() {
-        timer(this).interval = (1.0 / frames_per_second as f64).max(refresh_seconds());
-    }
-}
-
-extern "C" fn display_link_preferred_fps(this: Id, _: Sel) -> isize {
-    timer(this).rates.preferred as isize
-}
-
-extern "C" fn display_link_set_rates(this: Id, selector: Sel, rates: FrameRates) {
-    let wanted = if rates.preferred > 0.0 {
-        rates.preferred
+        invalidate_timer(this);
     } else {
-        rates.maximum
-    };
-    display_link_set_preferred_fps(this, selector, wanted as isize);
-    timer(this).rates = rates;
-}
-
-extern "C" fn display_link_rates(this: Id, _: Sel) -> FrameRates {
-    timer(this).rates
-}
-
-extern "C" fn display_link_set_paused(this: Id, _: Sel, paused: u8) {
-    timer(this).paused = paused != 0;
-}
-
-extern "C" fn display_link_paused(this: Id, _: Sel) -> bool {
-    timer(this).paused
-}
-
-/// Timestamp of the refresh that delivered the latest callback.
-extern "C" fn display_link_timestamp(this: Id, _: Sel) -> f64 {
-    timer(this).display_timing.timestamp
-}
-
-/// The next refresh this link is scheduled to use.
-extern "C" fn display_link_target_timestamp(this: Id, _: Sel) -> f64 {
-    timer(this).display_timing.target
-}
-
-extern "C" fn display_link_duration(this: Id, _: Sel) -> f64 {
-    timer(this).display_timing.duration
+        release_cf_if_invalid(this);
+    }
 }

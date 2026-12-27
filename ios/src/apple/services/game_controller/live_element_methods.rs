@@ -362,7 +362,7 @@ pub(super) extern "C" fn element_aliases(this: Id, _: Sel) -> Id {
     if stored != 0 {
         stored
     } else {
-        extras::set_from(&[])
+        extras::set_autoreleased(&[])
     }
 }
 
@@ -395,7 +395,7 @@ pub(super) extern "C" fn input_sources(this: Id, _: Sel) -> Id {
     if stored != 0 {
         stored
     } else {
-        extras::set_from(&[])
+        extras::set_autoreleased(&[])
     }
 }
 

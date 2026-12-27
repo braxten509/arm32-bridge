@@ -7,7 +7,7 @@
 //! `SUBQUERY(…)`, and `Parser::arguments`.
 
 use super::format::Parser;
-use super::functions::{for_list, known_function, sign_of, KEY_PATH_FUNCTION};
+use super::functions::{known_function, sign_of, KEY_PATH_FUNCTION};
 use super::{make_expression, Expression};
 use crate::apple_objects::runtime::Id;
 
@@ -53,16 +53,14 @@ impl Parser<'_> {
         }
         let Some(known) = known_function(name) else {
             self.index = start;
-            return self.fail("function name expected");
-        };
-        // `max(1, 2)` means the largest of the list.
-        let arguments = if for_list(known) && arguments.len() != 1 {
-            vec![make_expression(Expression::Aggregate(arguments))]
-        } else {
-            arguments
+            return Err(format!(
+                "!Unable to parse function name '{name}' into supported selector ({name})"
+            ));
         };
         if arguments.len() != known.matches(':').count() {
-            return self.fail("another number of arguments expected");
+            return Err(format!(
+                "!Unable to parse function name '{name}' into supported selector ({name})"
+            ));
         }
         Ok(make_expression(Expression::Function { name: known, arguments }))
     }

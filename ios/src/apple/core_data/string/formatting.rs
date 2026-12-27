@@ -13,7 +13,9 @@
 //! `register_methods`, and the `#[no_mangle]` formatting implementations.
 
 use super::plurals::{self, Numbers};
-use super::{get, hand_out, make_in, set, string_class_for, units};
+use super::{
+    changed_by_own_method, get, hand_out, make_in, mutate_units_in_place, set, string_class_for, units_len, Range,
+};
 use crate::apple::core_data::numbers::{self, LocaleInfo};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
@@ -94,9 +96,15 @@ extern "C" fn ios_init_with_format_impl(this: Id, _: Sel, format: Id, arguments:
 
 #[no_mangle]
 extern "C" fn ios_append_format_impl(this: Id, _: Sel, format: Id, arguments: *const u64) {
-    let mut value = units(this);
-    value.extend(format_object(format, arguments).encode_utf16());
-    set(this, value);
+    let formatted = format_object(format, arguments);
+    let end = Range {
+        location: units_len(this),
+        length: 0,
+    };
+    let change = [(end, formatted.encode_utf16().collect::<Vec<u16>>())];
+    if !changed_by_own_method(this, &change) {
+        mutate_units_in_place(this, |value| value.extend_from_slice(&change[0].1));
+    }
 }
 
 #[no_mangle]

@@ -30,7 +30,7 @@ pub fn report_system(error: *mut Id, code: i32, what: &str) -> bool {
 fn report_in(domain: &str, error: *mut Id, code: i32, what: &str) -> bool {
     crate::log!("AVAudioEngine: {what} ({code})");
     if !error.is_null() {
-        unsafe { *error = extras::error(domain, code as isize, what) };
+        unsafe { *error = extras::error_autoreleased(domain, code as isize, what) };
     }
     false
 }

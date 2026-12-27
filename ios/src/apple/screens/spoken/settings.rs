@@ -172,10 +172,10 @@ extern "C" fn post(notification: u32, argument: Id) {
         let yes = runtime::send(runtime::class_named("NSNumber"), "numberWithBool:", &[1]);
         let info = collections::dictionary_from(&[
             (
-                string::make("UIAccessibilityAnnouncementKeyStringValue"),
-                string::make(&text),
+                string::hand_out("UIAccessibilityAnnouncementKeyStringValue"),
+                string::hand_out(&text),
             ),
-            (string::make("UIAccessibilityAnnouncementKeyWasSuccessful"), yes),
+            (string::hand_out("UIAccessibilityAnnouncementKeyWasSuccessful"), yes),
         ]);
         run_loop::post(run_loop::Work::Native(Box::new(move || {
             foundation::post("UIAccessibilityAnnouncementDidFinishNotification", 0, info);

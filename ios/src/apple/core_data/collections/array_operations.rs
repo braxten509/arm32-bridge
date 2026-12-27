@@ -13,8 +13,8 @@
 use std::cmp::Ordering;
 
 use super::array::{
-    append_all, array_from, array_items, array_remove_all, is_array, items, our_list, position_of, put_back,
-    remove_where, set_array_items,
+    append_all, array_from, array_items, array_remove_all, is_array, our_list, position_of, put_back, remove_where,
+    set_array_items,
 };
 use super::index_set::{index_set, indexes};
 use super::{
@@ -23,6 +23,7 @@ use super::{
 };
 use crate::apple::core_data::{plist, string};
 use crate::apple::services::paths;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
@@ -263,18 +264,22 @@ extern "C" fn array_objects_at_indexes(this: Id, _: Sel, set: Id) -> Id {
     let list = array_items(this);
     let wanted = index_set(set);
     if let Some(last) = wanted.last().filter(|&last| last >= list.len()) {
-        out_of_range("objectsAtIndexes:", last, list.len());
+        let bounds = super::array_bounds(list.len());
+        raise_named(
+            "NSRangeException",
+            format!("*** -[NSArray objectsAtIndexes:]: index {last} in index set beyond bounds {bounds}"),
+        );
         return 0;
     }
     array_from(&wanted.iter().map(|index| list[index]).collect::<Vec<_>>())
 }
 
 extern "C" fn array_init_copy_items(this: Id, _: Sel, other: Id, copy_items: u8) -> Id {
-    let mut list = array_items(other);
+    let original = array_items(other);
     if copy_items != 0 {
-        list = list
-            .into_iter()
-            .map(|item| {
+        let copied: Vec<Id> = original
+            .iter()
+            .map(|&item| {
                 if item == 0 {
                     0
                 } else {
@@ -282,8 +287,15 @@ extern "C" fn array_init_copy_items(this: Id, _: Sel, other: Id, copy_items: u8)
                 }
             })
             .collect();
+        set_array_items(this, copied.clone());
+        for (&orig, &copy) in original.iter().zip(copied.iter()) {
+            if copy != 0 {
+                counted::release_new_copy(orig, copy);
+            }
+        }
+    } else {
+        set_array_items(this, original);
     }
-    set_array_items(this, list);
     this
 }
 
@@ -304,7 +316,7 @@ extern "C" fn array_exchange(this: Id, _: Sel, first: usize, second: usize) {
     }
     list.swap(first, second);
     if our_list(this) {
-        *items(this) = list;
+        put_back(this, list);
     } else {
         runtime::send(this, "replaceObjectAtIndex:withObject:", &[first, list[first]]);
         runtime::send(this, "replaceObjectAtIndex:withObject:", &[second, list[second]]);
@@ -324,7 +336,13 @@ extern "C" fn array_remove_range(this: Id, _: Sel, range: string::Range) {
     let (start, end) = (range.location, range.location.saturating_add(range.length));
     let count = count_of(this);
     if end > count {
-        return out_of_range("removeObjectsInRange:", end - 1, count);
+        return super::range_out_of_bounds(
+            "NSMutableArray",
+            "removeObjectsInRange:",
+            range.location,
+            range.length,
+            count,
+        );
     }
     remove_where(this, |index, _| (start..end).contains(&index));
 }

@@ -394,7 +394,7 @@ extern "C" fn index_path_hash(this: Id, _: Sel) -> usize {
 }
 
 extern "C" fn index_path_copy(this: Id, _: Sel, _zone: usize) -> Id {
-    this
+    crate::apple::shared::counted::retain(this)
 }
 
 extern "C" fn index_path_description(this: Id, _: Sel) -> Id {

@@ -1,11 +1,12 @@
 //! `NSExpression` from text: `+expressionWithFormat:` and its two relatives.
 //!
-//! Used by `super::register`. Uses `super::format`'s parser, `crate::apple::core_data::{collections, string}`,
+//! Used by `super::register`. Uses `super::format`'s parser, `super::format_factory`, `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::shared::object`, `crate::apple_objects::runtime` and `crate::apple_system::libc`.
 //!
 //! Main parts, in order: the variadic trampoline, `register`, `parse_expression` and the three constructors.
 
 use super::format::{FormatArguments, Parser};
+use super::format_factory::raise_parse_error;
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::class_methods;
 use crate::apple_objects::runtime::{Class, Id, Sel};
@@ -25,7 +26,8 @@ pub(super) fn register(class: Class) {
 }
 
 fn parse_expression(format: Id, arguments: FormatArguments<'_>) -> Id {
-    let mut parser = Parser::new(&string::get(format), arguments);
+    let text = string::get(format);
+    let mut parser = Parser::new(&text, arguments);
     let made = parser.expression().and_then(|made| {
         parser.skip_space();
         match parser.index == parser.characters.len() {
@@ -33,10 +35,7 @@ fn parse_expression(format: Id, arguments: FormatArguments<'_>) -> Id {
             false => parser.fail("unexpected text"),
         }
     });
-    made.unwrap_or_else(|error| {
-        crate::log!("NSExpression: can't read the format: {error}; nil");
-        0
-    })
+    made.unwrap_or_else(|error| raise_parse_error(&text, &error, true))
 }
 
 #[no_mangle]

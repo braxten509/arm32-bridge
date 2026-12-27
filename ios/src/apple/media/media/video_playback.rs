@@ -158,7 +158,7 @@ pub(super) fn set_status(item: Id, failure: Option<&str>) {
         return;
     }
     if let Some(error) = failure {
-        let created = extras::error("AVFoundationErrorDomain", -11800, error);
+        let created = extras::error_autoreleased("AVFoundationErrorDomain", -11800, error);
         property_set_held(item, "loadError", created);
         super::super::metrics_events::publish_error(item, created);
     } else {
@@ -503,6 +503,9 @@ extern "C" fn item_set_pitch_algorithm(this: Id, _selector: Sel, algorithm: Id) 
         0
     };
     property_set_held(this, "audioTimePitchAlgorithm", copied);
+    if copied != 0 {
+        counted::release_new_copy(algorithm, copied);
+    }
 }
 
 extern "C" fn item_yes(_this: Id, _selector: Sel) -> bool {

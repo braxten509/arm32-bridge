@@ -189,7 +189,7 @@ extern "C" fn cf_preferences_copy_application_list(_user: Id, _host: Id) -> Id {
             names.push(domain.clone());
         }
     }
-    let list: Vec<Id> = names.iter().map(|name| string::make(name)).collect();
+    let list: Vec<Id> = names.iter().map(|name| string::hand_out(name)).collect();
     collections::array_from(&list)
 }
 
@@ -207,7 +207,7 @@ extern "C" fn cf_preferences_copy_key_list(application_id: Id, _user: Id, _host:
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&domain)
-        .map(|map| map.keys().map(|key| string::make(key)).collect())
+        .map(|map| map.keys().map(|key| string::hand_out(key)).collect())
         .unwrap_or_default();
     collections::array_from(&keys)
 }

@@ -155,7 +155,7 @@ impl Codec for Letters {
                 .or_else(|| self.usual_bytes_of(letter))
             {
                 Some(found) => bytes.extend(found),
-                None if loosely => bytes.extend(std::iter::repeat_n(b'?', letter.len_utf16())),
+                None if loosely => bytes.push(b'?'),
                 None => return None,
             }
         }

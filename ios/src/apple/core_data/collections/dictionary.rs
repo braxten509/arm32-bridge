@@ -14,15 +14,16 @@
 use std::sync::{Once, OnceLock};
 
 use super::array::{array_from, array_items};
+use super::number::is_plain_number;
 use super::subclasses::make_with_initializer;
-use super::table::{find, table_in, Table};
+use super::table::{find, find_with_mark, table_in, Table};
 use super::{
-    answers, classes, hand_out, isa, keep_all, keeps_our_storage, let_go_all, nil_terminated, raise_named,
+    answers, classes, hand_out_tracked, isa, keep_all, keeps_our_storage, let_go_all, nil_terminated, raise_named,
     PrimitiveSelector, COUNT_SELECTOR, PAYLOAD_OFFSET,
 };
 use crate::apple::core_data::string;
-use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
+use crate::apple::shared::{counted, sweeper};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 
 /// The initializer every way of filling a dictionary can go through.
@@ -55,8 +56,16 @@ pub fn dictionary_from(list: &[(Id, Id)]) -> Id {
 
 /// Reports whether `object` is an instance of `NSDictionary` or any subclass.
 pub fn is_dictionary(object: Id) -> bool {
+    if object == 0 {
+        return false;
+    }
+    let class = isa(object);
+    let ours = classes();
+    if class == ours.dictionary || class == ours.mutable_dictionary {
+        return true;
+    }
     let runtime_state = lock();
-    object != 0 && runtime_state.is_subclass(runtime_state.class_of(object), classes().dictionary)
+    runtime_state.is_subclass(class, ours.dictionary)
 }
 
 /// Looks up `key` in any dictionary; one with storage of its own (Swift's are) is asked.
@@ -121,14 +130,15 @@ pub(super) fn fill(object: Id, entries: Vec<(Id, Id)>) {
 pub(super) fn store_pair(this: Id, value: Id, key: Id) {
     keep_all(&[key, value]);
     loop {
-        let place = find(shown(this), key);
+        let (place, mark) = find_with_mark(shown(this), key);
         if let Some(entry) = place.and_then(|place| pairs(this).get_mut(place)) {
             // Release the replaced value and unused incoming key (the stored key stays).
             let old = std::mem::replace(&mut entry.1, value);
+            pairs(this).note_mutation();
             let_go_all(&[old, key]);
             return;
         }
-        if Table::push(pairs(this), (key, value)) {
+        if Table::push_with_mark(pairs(this), (key, value), mark) {
             return;
         }
     }
@@ -138,16 +148,34 @@ pub(super) fn store_pair(this: Id, value: Id, key: Id) {
 fn add_pair(this: Id, value: Id, key: Id) {
     keep_all(&[key, value]);
     loop {
-        if find(shown(this), key).is_some() {
+        let (place, mark) = find_with_mark(shown(this), key);
+        if place.is_some() {
             return let_go_all(&[key, value]);
         }
-        if Table::push(pairs(this), (key, value)) {
+        if Table::push_with_mark(pairs(this), (key, value), mark) {
             return;
         }
     }
 }
 
+fn clean_up_dictionary(object: Id) {
+    let pointer = unsafe {
+        std::mem::replace(
+            &mut *((object + PAYLOAD_OFFSET) as *mut *mut Table<(Id, Id)>),
+            std::ptr::null_mut(),
+        )
+    };
+    if !pointer.is_null() {
+        let table = unsafe { Box::from_raw(pointer) };
+        for &(removed_key, removed_value) in table.iter() {
+            let_go_all(&[removed_key, removed_value]);
+        }
+    }
+}
+
 pub(super) fn register_methods(dictionary: Class, mutable_dictionary: Class) {
+    sweeper::sweep_releasing_class(dictionary, clean_up_dictionary);
+    sweeper::sweep_releasing_class(mutable_dictionary, clean_up_dictionary);
     methods(
         dictionary,
         &[
@@ -226,8 +254,9 @@ pub(super) extern "C" fn ios_dict_with_objects_and_keys_impl(
     let list = nil_terminated(first, arguments);
     let (values, keys): (Vec<Id>, Vec<Id>) = list.chunks_exact(2).map(|pair| (pair[0], pair[1])).unzip();
     let given = [values.as_ptr() as usize, keys.as_ptr() as usize, keys.len()];
-    make_with_initializer(class, &[(INITIALIZER, &given)])
-        .unwrap_or_else(|| fill_objects_and_keys(runtime::alloc_instance(class), first, arguments))
+    make_with_initializer(class, &[(INITIALIZER, &given)]).unwrap_or_else(|| {
+        counted::autorelease(fill_objects_and_keys(runtime::alloc_instance(class), first, arguments))
+    })
 }
 
 #[no_mangle]
@@ -284,6 +313,12 @@ extern "C" fn dictionary_subscript(this: Id, _: Sel, key: Id) -> Id {
 
 /// `dictionary[key] = value` is `-setObject:forKey:`, which a subclass has of its own; nil removes.
 extern "C" fn dictionary_set_subscript(this: Id, selector: Sel, value: Id, key: Id) {
+    if key == 0 {
+        return raise_named(
+            "NSInvalidArgumentException",
+            "*** -[NSMutableDictionary setObject:forKeyedSubscript:]: key cannot be nil".into(),
+        );
+    }
     if value == 0 {
         runtime::send(this, "removeObjectForKey:", &[key]);
     } else if our_table(this) {
@@ -294,6 +329,12 @@ extern "C" fn dictionary_set_subscript(this: Id, selector: Sel, value: Id, key: 
 }
 
 pub(super) extern "C" fn dictionary_remove(this: Id, _: Sel, key: Id) {
+    if key == 0 {
+        return raise_named(
+            "NSInvalidArgumentException",
+            "*** -[NSMutableDictionary removeObjectForKey:]: key cannot be nil".into(),
+        );
+    }
     if let Some(place) = find(shown(this), key) {
         let (removed_key, removed_value) = pairs(this).remove(place);
         let_go_all(&[removed_key, removed_value]);
@@ -314,7 +355,7 @@ pub(super) extern "C" fn dictionary_remove_all(this: Id, _: Sel) {
 }
 
 /// Reports whether a dictionary keeps its entries in our storage rather than overriding primitives.
-fn our_table(object: Id) -> bool {
+pub(super) fn our_table(object: Id) -> bool {
     let class = isa(object);
     let ours = classes();
     class == ours.dictionary
@@ -353,7 +394,7 @@ extern "C" fn dictionary_empty(class: Class, _: Sel) -> Id {
     }
     let object = runtime::alloc_instance(class);
     pairs(object);
-    object
+    counted::autorelease(object)
 }
 
 extern "C" fn dictionary_with_capacity(class: Class, _: Sel, capacity: usize) -> Id {
@@ -373,7 +414,7 @@ extern "C" fn dictionary_with_object_for_key(class: Class, _: Sel, value: Id, ke
     let object = runtime::alloc_instance(class);
     keep_all(&[key, value]);
     fill(object, vec![(key, value)]);
-    object
+    counted::autorelease(object)
 }
 
 extern "C" fn dictionary_with_objects_keys_count(
@@ -383,8 +424,15 @@ extern "C" fn dictionary_with_objects_keys_count(
     keys: *const Id,
     count: usize,
 ) -> Id {
-    make_with_initializer(class, &[(INITIALIZER, &[values as usize, keys as usize, count])])
-        .unwrap_or_else(|| dictionary_init_objects_keys_count(runtime::alloc_instance(class), 0, values, keys, count))
+    make_with_initializer(class, &[(INITIALIZER, &[values as usize, keys as usize, count])]).unwrap_or_else(|| {
+        counted::autorelease(dictionary_init_objects_keys_count(
+            runtime::alloc_instance(class),
+            0,
+            values,
+            keys,
+            count,
+        ))
+    })
 }
 
 extern "C" fn dictionary_with_dictionary(class: Class, _: Sel, other: Id) -> Id {
@@ -397,7 +445,7 @@ extern "C" fn dictionary_with_dictionary(class: Class, _: Sel, other: Id) -> Id 
     let object = runtime::alloc_instance(class);
     list.iter().for_each(|&(key, value)| keep_all(&[key, value]));
     fill(object, list);
-    object
+    counted::autorelease(object)
 }
 
 extern "C" fn dictionary_init_with_dictionary(this: Id, _: Sel, other: Id) -> Id {
@@ -453,14 +501,31 @@ extern "C" fn dictionary_value_for_key(this: Id, _: Sel, key: Id) -> Id {
 
 /// Copies the key (`NSCopying`) and stores `(key, value)`, raising on nil key or value.
 extern "C" fn dictionary_set(this: Id, _: Sel, value: Id, key: Id) {
-    if value == 0 || key == 0 {
-        let what = if value == 0 { "object" } else { "key" };
+    if key == 0 {
         return raise_named(
             "NSInvalidArgumentException",
-            format!("*** -[NSMutableDictionary setObject:forKey:]: {what} cannot be nil"),
+            "*** -[NSMutableDictionary setObject:forKey:]: key cannot be nil".into(),
         );
     }
-    let copied_key = if string::is_string(key) || runtime::responds(key, "copyWithZone:") {
+    if value == 0 {
+        let key_text = string::describe(key);
+        return raise_named(
+            "NSInvalidArgumentException",
+            format!("*** -[NSMutableDictionary setObject:forKey:]: object cannot be nil (key: {key_text})"),
+        );
+    }
+    if string::is_immutable_plain_string(key) || is_plain_number(key) {
+        store_pair(this, value, key);
+        return;
+    }
+    if string::is_plain_mutable_string(key) {
+        let copied_key = string::make_units(string::units(key));
+        store_pair(this, value, copied_key);
+        counted::release(copied_key);
+        return;
+    }
+    let copies = string::is_string(key) || runtime::responds(key, "copyWithZone:");
+    let copied_key = if copies {
         runtime::send(key, "copyWithZone:", &[0])
     } else {
         // Apple raises when a key does not adopt NSCopying; we warn once and keep it as-is.
@@ -474,7 +539,9 @@ extern "C" fn dictionary_set(this: Id, _: Sel, value: Id, key: Id) {
         key
     };
     store_pair(this, value, copied_key);
-    counted::release_new_copy(key, copied_key);
+    if copies {
+        counted::release_new_copy(key, copied_key);
+    }
 }
 
 extern "C" fn dictionary_remove_keys(this: Id, _: Sel, keys: Id) {
@@ -512,7 +579,7 @@ extern "C" fn dictionary_set_dictionary(this: Id, selector: Sel, other: Id) {
 
 /// Returns a retained self for immutable `NSDictionary` and an immutable copy for mutable subclasses.
 extern "C" fn dictionary_copy(this: Id, _: Sel, _zone: usize) -> Id {
-    if runtime::lock().class_of(this) == classes().dictionary {
+    if isa(this) == classes().dictionary {
         return counted::retain(this);
     }
     dictionary_from(&dictionary_pairs(this))
@@ -547,12 +614,15 @@ extern "C" fn dictionary_mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
 
 extern "C" fn dictionary_enumerate(this: Id, _: Sel, state: *mut [usize; 8], buffer: *mut Id, length: usize) -> usize {
     let start = unsafe { (*state)[0] };
-    let most = length.max(1);
-    let keys: Vec<Id> = if our_table(this) {
-        let part = shown(this).part_in_order(start, most);
-        part.into_iter().map(|(key, _)| key).collect()
+    let (keys, mutations): (Vec<Id>, usize) = if our_table(this) {
+        let table = shown(this);
+        let part = table.part_in_order(start, length);
+        (
+            part.into_iter().map(|(key, _)| key).collect(),
+            table.mutations_address(),
+        )
     } else {
-        dictionary_keys(this).into_iter().skip(start).take(most).collect()
+        (dictionary_keys(this).into_iter().skip(start).take(length).collect(), 0)
     };
-    hand_out(&keys, state, buffer)
+    hand_out_tracked(&keys, state, buffer, mutations)
 }

@@ -339,9 +339,9 @@ fn tell_failure(this: Id, message: &str, code: isize) {
         )
     };
     let details = collections::dictionary_from(&[
-        (string::make("NSNetServicesErrorCode"), number(code)),
+        (string::hand_out("NSNetServicesErrorCode"), number(code)),
         (
-            string::make("NSNetServicesErrorDomain"),
+            string::hand_out("NSNetServicesErrorDomain"),
             number(ERROR_DOMAIN_NET_SERVICES as isize),
         ),
     ]);

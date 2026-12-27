@@ -141,7 +141,7 @@ extern "C" fn can_print(_: Class, _: Sel, given: Id) -> bool {
 
 extern "C" fn printable_kinds(_: Class, _: Sel) -> Id {
     let kinds: Vec<Id> = PRINTABLE_KINDS.iter().map(|kind| string::hand_out(kind)).collect();
-    extras::set_from(&kinds)
+    extras::set_autoreleased(&kinds)
 }
 
 // ----- Showing -----

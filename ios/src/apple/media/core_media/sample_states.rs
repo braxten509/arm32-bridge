@@ -181,7 +181,7 @@ extern "C" fn set_failed(sample: Id, status: i32) -> i32 {
         std::mem::take(&mut state.followers)
     });
     let code = collections::number_int(i64::from(status));
-    let info = collections::dictionary_from(&[(string::make("OSStatus"), code)]);
+    let info = collections::dictionary_from(&[(string::hand_out("OSStatus"), code)]);
     foundation::post("CMSampleBufferDataFailed", sample, info);
     for follower in followers {
         set_failed(follower, status);

@@ -122,10 +122,10 @@ fn ensure_collection_class() -> (Class, usize) {
 
 fn make_font_manager_error(code: isize, url: Id) -> Id {
     let error_class = runtime::class_named("NSError");
-    let domain = string::make(KEY_FONT_MANAGER_ERROR_DOMAIN);
+    let domain = string::hand_out(KEY_FONT_MANAGER_ERROR_DOMAIN);
     let user_info = if url != 0 {
-        let urls = collections::array_from(&[url]);
-        collections::dictionary_from(&[(string::make(KEY_FONT_MANAGER_ERROR_URLS), urls)])
+        let urls = collections::array_autoreleased(&[url]);
+        collections::dictionary_from(&[(string::hand_out(KEY_FONT_MANAGER_ERROR_URLS), urls)])
     } else {
         0
     };
@@ -134,6 +134,8 @@ fn make_font_manager_error(code: isize, url: Id) -> Id {
         "errorWithDomain:code:userInfo:",
         &[domain, code as usize, user_info],
     );
+    // The error holds the dictionary now.
+    counted::release(user_info);
     retained_copy(error)
 }
 
@@ -307,7 +309,7 @@ fn available_values(key: &str) -> Id {
         values.extend(
             value
                 .filter(|value| seen.insert(value.clone()))
-                .map(|value| string::make(&value)),
+                .map(|value| string::hand_out(&value)),
         );
         counted::release(descriptor);
     }
@@ -329,11 +331,11 @@ fn describe_font(tag: &str, loaded: LoadedFace, url: Id) -> Id {
         register_custom_font(tag, &name, loaded);
     }
     let mut pairs = vec![
-        (string::make(KEY_FONT_NAME), string::make(&name)),
-        (string::make(KEY_FONT_FAMILY_NAME), string::make(&family)),
+        (string::hand_out(KEY_FONT_NAME), string::hand_out(&name)),
+        (string::hand_out(KEY_FONT_FAMILY_NAME), string::hand_out(&family)),
     ];
     if url != 0 {
-        pairs.push((string::make(KEY_FONT_URL), url));
+        pairs.push((string::hand_out(KEY_FONT_URL), url));
     }
     make_descriptor_from_pairs(&pairs)
 }

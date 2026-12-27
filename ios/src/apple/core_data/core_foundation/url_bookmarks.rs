@@ -227,7 +227,7 @@ extern "C" fn cf_url_create_resource_properties_from_bookmark(_allocator: usize,
     for key in collections::array_items(keys) {
         let key_name = string::get(key);
         if let Some((_, value)) = entries.iter().find(|(entry_key, _)| *entry_key == key_name) {
-            pairs.push((key, plist::to_object(value)));
+            pairs.push((key, crate::apple::shared::counted::autorelease(plist::to_object(value))));
         }
     }
     collections::dictionary_from(&pairs)

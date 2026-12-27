@@ -426,11 +426,14 @@ extern "C" fn data_using_encoding_lossy(this: Id, _: Sel, encoding: usize, lossy
         all = all
             .iter()
             .map(|&unit| {
+                if !drops_accents || can_encode(&[unit], encoding) || (0xD800..=0xDFFF).contains(&unit) {
+                    return unit;
+                }
                 let plain = casing::folded(&[unit], compare::DIACRITIC_INSENSITIVE);
-                if !drops_accents || can_encode(&[unit], encoding) || plain.len() != 1 {
-                    unit
-                } else {
+                if plain.len() == 1 && can_encode(&plain, encoding) {
                     plain[0]
+                } else {
+                    unit
                 }
             })
             .collect();

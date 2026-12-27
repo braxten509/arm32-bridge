@@ -1,8 +1,9 @@
 //! The errors a game gets when something goes wrong with a file, with the numbers Apple gives them.
 //!
 //! Used by the file manager and file handles next to it, and by `core_data::{data, string}` when
-//! they read or save a whole file. Uses `crate::apple_system::io::apple_errno` for the system's error
-//! number; the sentences themselves are in `services::extras`, which reads the details kept here.
+//! they read or save a whole file. Uses `crate::apple::shared::counted` and
+//! `crate::apple_system::io::apple_errno` (the system's error number); the sentences themselves are
+//! in `services::extras`, which reads the details kept here.
 //!
 //! Main parts, in order: Apple's error numbers, `Doing` (what was tried), `file_error`,
 //! `encoding_error`, `give` (hands an error to the game), and `save` (writes a whole file).
@@ -13,6 +14,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::apple::core_data::{collections, string};
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 use crate::apple_system::io::apple_errno;
 
@@ -87,14 +89,17 @@ pub fn file_error(doing: Doing, path: &str, problem: &io::Error) -> Id {
         (_, false) => WRITE_FAILED,
     };
     crate::log!("file error {code} for {path}: {problem}");
-    let text = string::make(path);
+    let text = string::hand_out(path);
     let mut details = vec![("NSFilePath", text)];
     if let Some(to) = doing.destination() {
         details.push(("NSSourceFilePathErrorKey", text));
-        details.push(("NSDestinationFilePath", string::make(to)));
+        details.push(("NSDestinationFilePath", string::hand_out(to)));
     }
     if let Some(variant) = doing.variant() {
-        details.push(("NSUserStringVariant", collections::array_from(&[string::make(variant)])));
+        details.push((
+            "NSUserStringVariant",
+            collections::array_autoreleased(&[string::hand_out(variant)]),
+        ));
     }
     if !matches!(doing, Doing::Opening) {
         let link = runtime::send(runtime::class_named("NSURL"), "fileURLWithPath:", &[text]);
@@ -113,7 +118,7 @@ pub fn encoding_error(path: &str, encoding: usize, reading: bool) -> Id {
         WRITE_WRONG_ENCODING
     };
     let details = [
-        ("NSFilePath", string::make(path)),
+        ("NSFilePath", string::hand_out(path)),
         ("NSStringEncoding", collections::number_int(encoding as i64)),
     ];
     made("NSCocoaErrorDomain", code, &details)
@@ -123,7 +128,7 @@ fn made(domain: &str, code: isize, details: &[(&str, Id)]) -> Id {
     let pairs: Vec<(Id, Id)> = details
         .iter()
         .filter(|(_, value)| *value != 0)
-        .map(|(key, value)| (string::make(key), *value))
+        .map(|(key, value)| (string::hand_out(key), *value))
         .collect();
     let info = if pairs.is_empty() {
         0
@@ -132,7 +137,10 @@ fn made(domain: &str, code: isize, details: &[(&str, Id)]) -> Id {
     };
     let class = runtime::class_named("NSError");
     let selector = "errorWithDomain:code:userInfo:";
-    runtime::send(class, selector, &[string::make(domain), code as usize, info])
+    let error = runtime::send(class, selector, &[string::hand_out(domain), code as usize, info]);
+    // The error holds the dictionary now.
+    counted::release(info);
+    error
 }
 
 /// Hands `error` to the game, if it asked for one.

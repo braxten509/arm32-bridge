@@ -282,7 +282,7 @@ fn plain_context() -> Id {
     static CONTEXT: OnceLock<Id> = OnceLock::new();
     *CONTEXT.get_or_init(|| {
         let null = runtime::send(runtime::class_named("NSNull"), "null", &[]);
-        let options = collections::dictionary_from(&[(string::make("working_color_space"), null)]);
+        let options = collections::dictionary_from(&[(string::hand_out("working_color_space"), null)]);
         let made = runtime::send(runtime::class_named("CIContext"), "contextWithOptions:", &[options]);
         counted::release(options);
         counted::retain(made)

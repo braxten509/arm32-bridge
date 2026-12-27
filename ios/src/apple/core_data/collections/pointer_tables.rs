@@ -9,32 +9,32 @@
 //! Main parts, in order: `register`, `NSHashTable` handlers, and `NSMapTable` handlers.
 
 use super::array::array_from;
-use super::dictionary::dictionary_from;
-use super::enumerator::enumerator;
+use super::enumerator::enumerator_for;
+pub use super::map_table::map_pairs;
 use super::pointer_entries::{
-    goes_by_pointer, mark_of, same_by_options, takes_nothing, Entry, HeldItem, OPTION_STRONG_MEMORY, OPTION_WEAK_MEMORY,
+    goes_by_pointer, holds_objects, mark_of, same_by_options, takes_nothing, BucketIndex, Entry, HeldItem,
+    OPTION_STRONG_MEMORY, OPTION_WEAK_MEMORY,
 };
 use super::{COLLECTION_INSTANCE_SIZE, PAYLOAD_OFFSET};
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::{counted, sweeper};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
-const FAST_ENUMERATION_WORDS: usize = 8;
+pub(super) const FAST_ENUMERATION_WORDS: usize = 8;
+pub(super) const MOST_PROBES: usize = 8;
 
 struct HashTableState {
     options: usize,
     items: Vec<Entry>,
-}
-
-struct MapTableState {
-    key_options: usize,
-    value_options: usize,
-    pairs: Vec<(Entry, Entry)>,
+    index: BucketIndex,
+    mutations: usize,
 }
 
 /// Registers `NSHashTable` and `NSMapTable` classes and Objective-C methods.
 pub(super) fn register() {
     let hash_table = define_class("NSHashTable", "NSObject", COLLECTION_INSTANCE_SIZE);
+    sweeper::sweep_releasing_class(hash_table, free_boxed::<HashTableState>);
     class_methods(
         hash_table,
         &[
@@ -69,40 +69,7 @@ pub(super) fn register() {
             ("countByEnumeratingWithState:objects:count:", hash_fast_enum as usize),
         ],
     );
-
-    let map_table = define_class("NSMapTable", "NSObject", COLLECTION_INSTANCE_SIZE);
-    class_methods(
-        map_table,
-        &[
-            ("mapTableWithKeyOptions:valueOptions:", map_with_options as usize),
-            ("strongToStrongObjectsMapTable", map_strong_to_strong as usize),
-            ("mapTableWithStrongToStrongObjects", map_strong_to_strong as usize),
-            ("weakToStrongObjectsMapTable", map_weak_to_strong as usize),
-            ("mapTableWithWeakToStrongObjects", map_weak_to_strong as usize),
-            ("strongToWeakObjectsMapTable", map_strong_to_weak as usize),
-            ("mapTableWithStrongToWeakObjects", map_strong_to_weak as usize),
-            ("weakToWeakObjectsMapTable", map_weak_to_weak as usize),
-            ("mapTableWithWeakToWeakObjects", map_weak_to_weak as usize),
-        ],
-    );
-    methods(
-        map_table,
-        &[
-            ("init", map_init as usize),
-            ("initWithKeyOptions:valueOptions:capacity:", map_init_options as usize),
-            ("dealloc", map_dealloc as usize),
-            ("count", map_count as usize),
-            ("objectForKey:", map_object_for_key as usize),
-            ("setObject:forKey:", map_set_object as usize),
-            ("removeObjectForKey:", map_remove_key as usize),
-            ("removeAllObjects", map_remove_all as usize),
-            ("keyEnumerator", map_key_enumerator as usize),
-            ("objectEnumerator", map_object_enumerator as usize),
-            ("dictionaryRepresentation", map_dictionary_representation as usize),
-            ("copyWithZone:", map_copy as usize),
-            ("countByEnumeratingWithState:objects:count:", map_fast_enum as usize),
-        ],
-    );
+    super::map_table::register();
 }
 
 fn hash_state(object: Id) -> &'static mut HashTableState {
@@ -112,20 +79,8 @@ fn hash_state(object: Id) -> &'static mut HashTableState {
             *slot = Box::into_raw(Box::new(HashTableState {
                 options: OPTION_STRONG_MEMORY,
                 items: Vec::new(),
-            }));
-        }
-        &mut **slot
-    }
-}
-
-fn map_state(object: Id) -> &'static mut MapTableState {
-    unsafe {
-        let slot = (object + PAYLOAD_OFFSET) as *mut *mut MapTableState;
-        if (*slot).is_null() {
-            *slot = Box::into_raw(Box::new(MapTableState {
-                key_options: OPTION_STRONG_MEMORY,
-                value_options: OPTION_STRONG_MEMORY,
-                pairs: Vec::new(),
+                index: BucketIndex::default(),
+                mutations: 0,
             }));
         }
         &mut **slot
@@ -134,7 +89,8 @@ fn map_state(object: Id) -> &'static mut MapTableState {
 
 fn compact_hash(this: Id) -> Vec<HeldItem> {
     let state = hash_state(this);
-    let mut alive = Vec::with_capacity(state.items.len());
+    let before = state.items.len();
+    let mut alive = Vec::with_capacity(before);
     state.items.retain(|entry| match entry.load() {
         Some(held) => {
             alive.push(held);
@@ -142,26 +98,35 @@ fn compact_hash(this: Id) -> Vec<HeldItem> {
         }
         None => false,
     });
+    if state.items.len() != before {
+        let items = &state.items;
+        state.index.rebuild(items.len(), |place| items[place].mark);
+    }
     alive
 }
 
-fn compact_map(this: Id) -> Vec<(HeldItem, HeldItem)> {
-    let state = map_state(this);
-    let mut alive = Vec::with_capacity(state.pairs.len());
-    state.pairs.retain(|(key, value)| match (key.load(), value.load()) {
-        (Some(held_key), Some(held_value)) => {
-            alive.push((held_key, held_value));
-            true
-        }
-        _ => false,
-    });
-    alive
+fn hash_swap_remove(state: &mut HashTableState, place: usize) -> Entry {
+    let last = state.items.len() - 1;
+    let removed_mark = state.items[place].mark;
+    let moved_mark = state.items[last].mark;
+    let items = &state.items;
+    state
+        .index
+        .on_swap_remove(place, last, removed_mark, moved_mark, |entry_index| {
+            items[entry_index].mark
+        });
+    state.items.swap_remove(place)
 }
 
-extern "C" fn hash_with_options(class: Class, _: Sel, options: usize) -> Id {
+/// An empty table that the caller holds.
+fn new_hash(class: Class, options: usize) -> Id {
     let object = runtime::alloc_instance(class);
     hash_state(object).options = options;
     object
+}
+
+extern "C" fn hash_with_options(class: Class, _: Sel, options: usize) -> Id {
+    counted::autorelease(new_hash(class, options))
 }
 
 extern "C" fn hash_weak(class: Class, selector: Sel) -> Id {
@@ -178,7 +143,23 @@ extern "C" fn hash_init_options(this: Id, _: Sel, options: usize, _capacity: usi
     this
 }
 
-fn free_boxed<T>(this: Id) {
+fn hash_mutations_address(this: Id) -> usize {
+    &hash_state(this).mutations as *const usize as usize
+}
+
+fn hash_next_item(this: Id, cursor: &mut usize) -> Option<Id> {
+    let state = hash_state(this);
+    while *cursor < state.items.len() {
+        let held = state.items[*cursor].load();
+        *cursor += 1;
+        if let Some(held) = held {
+            return Some(held.into_return());
+        }
+    }
+    None
+}
+
+pub(super) fn free_boxed<T>(this: Id) {
     unsafe {
         let slot = (this + PAYLOAD_OFFSET) as *mut *mut T;
         if !(*slot).is_null() {
@@ -189,73 +170,73 @@ fn free_boxed<T>(this: Id) {
     }
 }
 
-/// Where a key is in a map table. Mostly it is the very same object, which is found without asking any.
-fn map_place(this: Id, key: Id) -> Option<usize> {
-    let state = map_state(this);
-    if key == 0 && !takes_nothing(state.key_options) {
-        return None;
-    }
-    let place = state.pairs.iter().position(|(stored_key, _)| *stored_key.slot == key);
-    if let Some(place) = place {
-        let (stored_key, value) = &state.pairs[place];
-        if stored_key.is_alive() && value.is_alive() {
-            return Some(place);
-        }
-        // Its value has gone, so there is no such entry any more.
-        let gone = state.pairs.remove(place);
-        drop(gone);
-    }
-    let options = state.key_options;
-    if goes_by_pointer(options) {
-        return None;
-    }
-    let mark = mark_of(options, key);
-    let mut place = 0;
-    // Looked at anew each time, as asking an object may run a game's code, which may change the table.
-    while let Some((stored_key, value)) = map_state(this).pairs.get(place) {
-        if stored_key.mark == mark && value.is_alive() {
-            let (held, slot) = (stored_key.load(), stored_key.place());
-            let same = held.is_some_and(|held| same_by_options(options, held.value, key));
-            let now = map_state(this)
-                .pairs
-                .iter()
-                .position(|(stored, _)| stored.place() == slot);
-            match now {
-                Some(now) if same => return Some(now),
-                Some(now) => place = now,
-                None => continue,
-            }
-        }
-        place += 1;
-    }
-    None
-}
-
-/// Where an item is in a hash table, looked for in the same way.
+/// Where an item is in a hash table, probing the hash index when bucketed.
 fn hash_place(this: Id, item: Id) -> Option<usize> {
-    let state = hash_state(this);
-    let place = state.items.iter().position(|entry| *entry.slot == item);
-    if place.is_some_and(|place| state.items[place].is_alive()) {
-        return place;
-    }
-    let options = state.options;
-    if goes_by_pointer(options) {
+    let options = hash_state(this).options;
+    if hash_state(this).items.is_empty() {
         return None;
     }
-    let mark = mark_of(options, item);
-    let mut place = 0;
-    while let Some(entry) = hash_state(this).items.get(place) {
-        if entry.mark == mark {
-            let (held, slot) = (entry.load(), entry.place());
-            let same = held.is_some_and(|held| same_by_options(options, held.value, item));
-            let now = hash_state(this).items.iter().position(|entry| entry.place() == slot);
-            match now {
-                Some(now) if same => return Some(now),
-                Some(now) => place = now,
-                None => continue,
-            }
+    if !hash_state(this).index.is_bucketed() {
+        let state = hash_state(this);
+        let place = state.items.iter().position(|entry| *entry.slot == item);
+        if place.is_some_and(|place| state.items[place].is_alive()) {
+            return place;
         }
-        place += 1;
+        if goes_by_pointer(options) {
+            return None;
+        }
+        let mark = mark_of(options, item);
+        let mut place = 0;
+        while let Some(entry) = hash_state(this).items.get(place) {
+            if entry.mark == mark {
+                let (held, slot) = (entry.load(), entry.place());
+                let same = held.is_some_and(|held| same_by_options(options, held.value, item));
+                let now = hash_state(this).items.iter().position(|entry| entry.place() == slot);
+                match now {
+                    Some(now) if same => return Some(now),
+                    Some(now) => place = now,
+                    None => continue,
+                }
+            }
+            place += 1;
+        }
+        return None;
+    }
+
+    let mark = mark_of(options, item);
+    for _ in 0..MOST_PROBES {
+        let state = hash_state(this);
+        if !state.index.is_bucketed() {
+            return hash_place(this, item);
+        }
+        let version = state.index.version();
+        let mut bucket = state.index.home(mark);
+        loop {
+            let place = hash_state(this).index.slot(bucket)?;
+            let (entry_mark, same_pointer, held) = {
+                let entry = &hash_state(this).items[place];
+                if entry.mark != mark {
+                    (entry.mark, false, None)
+                } else {
+                    (entry.mark, *entry.slot == item, entry.load())
+                }
+            };
+            if entry_mark == mark {
+                if same_pointer && held.is_some() {
+                    return Some(place);
+                }
+                if !goes_by_pointer(options) && held.is_some() {
+                    let same = held.is_some_and(|held| same_by_options(options, held.value, item));
+                    if hash_state(this).index.version() != version {
+                        break;
+                    }
+                    if same {
+                        return Some(place);
+                    }
+                }
+            }
+            bucket = hash_state(this).index.after(bucket);
+        }
     }
     None
 }
@@ -266,7 +247,12 @@ extern "C" fn hash_dealloc(this: Id, _: Sel) {
 
 extern "C" fn hash_count(this: Id, _: Sel) -> usize {
     let state = hash_state(this);
+    let before = state.items.len();
     state.items.retain(Entry::is_alive);
+    if state.items.len() != before {
+        let items = &state.items;
+        state.index.rebuild(items.len(), |place| items[place].mark);
+    }
     state.items.len()
 }
 
@@ -297,12 +283,21 @@ extern "C" fn hash_add(this: Id, _: Sel, item: Id) {
     let options = hash_state(this).options;
     if (item != 0 || takes_nothing(options)) && hash_place(this, item).is_none() {
         let entry = Entry::key(options, item);
-        let items = &mut hash_state(this).items;
+        let mark = entry.mark;
+        let state = hash_state(this);
         // Those whose object has gone are cleared away each time the list would have to grow.
-        if items.len() == items.capacity() {
-            items.retain(Entry::is_alive);
+        if state.items.len() == state.items.capacity() {
+            let before = state.items.len();
+            state.items.retain(Entry::is_alive);
+            if state.items.len() != before {
+                let items = &state.items;
+                state.index.rebuild(items.len(), |place| items[place].mark);
+            }
         }
-        items.push(entry);
+        state.items.push(entry);
+        state.mutations = state.mutations.wrapping_add(1);
+        let items = &state.items;
+        state.index.on_push(items.len(), mark, |place| items[place].mark);
     }
 }
 
@@ -312,33 +307,39 @@ extern "C" fn hash_remove(this: Id, _: Sel, item: Id) {
     }
     if let Some(place) = hash_place(this, item) {
         // Let go only once the table is done, as its end may run a game's code.
-        let removed = hash_state(this).items.remove(place);
+        let state = hash_state(this);
+        let removed = hash_swap_remove(state, place);
+        state.mutations = state.mutations.wrapping_add(1);
         drop(removed);
     }
 }
 
 extern "C" fn hash_remove_all(this: Id, _: Sel) {
     // Let go only once the table is empty, as their end may run a game's code.
-    let removed = std::mem::take(&mut hash_state(this).items);
+    let state = hash_state(this);
+    state.index.clear();
+    let removed = std::mem::take(&mut state.items);
+    if !removed.is_empty() {
+        state.mutations = state.mutations.wrapping_add(1);
+    }
     drop(removed);
 }
 
 extern "C" fn hash_enumerator(this: Id, _: Sel) -> Id {
-    let alive = compact_hash(this);
-    let raw: Vec<Id> = alive.into_iter().map(HeldItem::into_return).collect();
-    enumerator(raw)
+    let raw = !holds_objects(hash_state(this).options);
+    enumerator_for(this, 0, hash_next_item, hash_mutations_address, raw)
 }
 
 extern "C" fn hash_set_representation(this: Id, _: Sel) -> Id {
     let alive = compact_hash(this);
     let raw: Vec<Id> = alive.iter().map(|item| item.value).collect();
-    extras::set_from(&raw)
+    extras::set_autoreleased(&raw)
 }
 
 extern "C" fn hash_copy(this: Id, _: Sel, _zone: usize) -> Id {
     let options = hash_state(this).options;
     let alive = compact_hash(this);
-    let copy = hash_with_options(runtime::class_named("NSHashTable"), 0, options);
+    let copy = new_hash(runtime::class_named("NSHashTable"), options);
     for item in &alive {
         hash_add(copy, 0, item.value);
     }
@@ -413,155 +414,7 @@ extern "C" fn hash_fast_enum(
     length: usize,
 ) -> usize {
     let alive: Vec<Id> = compact_hash(this).into_iter().map(HeldItem::into_return).collect();
-    fast_enumerate_slice(&alive, state, buffer, length)
-}
-
-extern "C" fn map_with_options(class: Class, _: Sel, key_options: usize, value_options: usize) -> Id {
-    let object = runtime::alloc_instance(class);
-    let state = map_state(object);
-    state.key_options = key_options;
-    state.value_options = value_options;
-    object
-}
-
-extern "C" fn map_strong_to_strong(class: Class, selector: Sel) -> Id {
-    map_with_options(class, selector, OPTION_STRONG_MEMORY, OPTION_STRONG_MEMORY)
-}
-
-extern "C" fn map_weak_to_strong(class: Class, selector: Sel) -> Id {
-    map_with_options(class, selector, OPTION_WEAK_MEMORY, OPTION_STRONG_MEMORY)
-}
-
-extern "C" fn map_strong_to_weak(class: Class, selector: Sel) -> Id {
-    map_with_options(class, selector, OPTION_STRONG_MEMORY, OPTION_WEAK_MEMORY)
-}
-
-extern "C" fn map_weak_to_weak(class: Class, selector: Sel) -> Id {
-    map_with_options(class, selector, OPTION_WEAK_MEMORY, OPTION_WEAK_MEMORY)
-}
-
-extern "C" fn map_init(this: Id, _: Sel) -> Id {
-    map_state(this);
-    this
-}
-
-extern "C" fn map_init_options(this: Id, _: Sel, key_options: usize, value_options: usize, _capacity: usize) -> Id {
-    let state = map_state(this);
-    state.key_options = key_options;
-    state.value_options = value_options;
-    this
-}
-
-extern "C" fn map_dealloc(this: Id, _: Sel) {
-    free_boxed::<MapTableState>(this);
-}
-
-extern "C" fn map_count(this: Id, _: Sel) -> usize {
-    let state = map_state(this);
-    state.pairs.retain(|(key, value)| key.is_alive() && value.is_alive());
-    state.pairs.len()
-}
-
-extern "C" fn map_object_for_key(this: Id, _: Sel, key: Id) -> Id {
-    let place = map_place(this, key);
-    let held = place.and_then(|place| map_state(this).pairs.get(place)?.1.load());
-    held.map_or(0, HeldItem::into_return)
-}
-
-extern "C" fn map_set_object(this: Id, _: Sel, value: Id, key: Id) {
-    let (key_options, value_options) = {
-        let state = map_state(this);
-        (state.key_options, state.value_options)
-    };
-    if key == 0 && !takes_nothing(key_options) {
-        return;
-    }
-    if value == 0 && !takes_nothing(value_options) {
-        map_remove_key(this, 0, key);
-        return;
-    }
-    let place = map_place(this, key);
-    let replacement = Entry::new(value_options, value);
-    if let Some(pair) = place.and_then(|place| map_state(this).pairs.get_mut(place)) {
-        let old = std::mem::replace(&mut pair.1, replacement);
-        drop(old);
-        return;
-    }
-    let entry = Entry::key(key_options, key);
-    let pairs = &mut map_state(this).pairs;
-    if pairs.len() == pairs.capacity() {
-        pairs.retain(|(key, value)| key.is_alive() && value.is_alive());
-    }
-    pairs.push((entry, replacement));
-}
-
-extern "C" fn map_remove_key(this: Id, _: Sel, key: Id) {
-    if let Some(place) = map_place(this, key) {
-        let removed = map_state(this).pairs.remove(place);
-        drop(removed);
-    }
-}
-
-extern "C" fn map_remove_all(this: Id, _: Sel) {
-    let removed = std::mem::take(&mut map_state(this).pairs);
-    drop(removed);
-}
-
-extern "C" fn map_key_enumerator(this: Id, _: Sel) -> Id {
-    let keys: Vec<Id> = compact_map(this)
-        .into_iter()
-        .map(|(key, _)| key.into_return())
-        .collect();
-    enumerator(keys)
-}
-
-extern "C" fn map_object_enumerator(this: Id, _: Sel) -> Id {
-    let values: Vec<Id> = compact_map(this)
-        .into_iter()
-        .map(|(_, value)| value.into_return())
-        .collect();
-    enumerator(values)
-}
-
-extern "C" fn map_dictionary_representation(this: Id, _: Sel) -> Id {
-    let alive = compact_map(this);
-    let raw: Vec<(Id, Id)> = alive.iter().map(|(key, value)| (key.value, value.value)).collect();
-    dictionary_from(&raw)
-}
-
-extern "C" fn map_copy(this: Id, _: Sel, _zone: usize) -> Id {
-    let (key_options, value_options) = {
-        let state = map_state(this);
-        (state.key_options, state.value_options)
-    };
-    let alive = compact_map(this);
-    let copy = map_with_options(runtime::class_named("NSMapTable"), 0, key_options, value_options);
-    for (key, value) in &alive {
-        map_set_object(copy, 0, value.value, key.value);
-    }
-    copy
-}
-
-extern "C" fn map_fast_enum(
-    this: Id,
-    _: Sel,
-    state: *mut [usize; FAST_ENUMERATION_WORDS],
-    buffer: *mut Id,
-    length: usize,
-) -> usize {
-    let keys: Vec<Id> = compact_map(this)
-        .into_iter()
-        .map(|(key, _)| key.into_return())
-        .collect();
-    fast_enumerate_slice(&keys, state, buffer, length)
-}
-
-/// A map table's keys and values, as the C functions walk through them.
-pub fn map_pairs(this: Id) -> Vec<(Id, Id)> {
-    let alive = compact_map(this).into_iter();
-    alive
-        .map(|(key, value)| (key.into_return(), value.into_return()))
-        .collect()
+    fast_enumerate_slice_tracked(&alive, state, buffer, length, hash_mutations_address(this))
 }
 
 /// A hash table's items, for the same.
@@ -576,13 +429,34 @@ pub fn fast_enumerate_slice(
     buffer: *mut Id,
     length: usize,
 ) -> usize {
+    fast_enumerate_slice_tracked(list, state, buffer, length, 0)
+}
+
+/// Like [`fast_enumerate_slice`], watching `mutations` when non-zero.
+pub fn fast_enumerate_slice_tracked(
+    list: &[Id],
+    state: *mut [usize; FAST_ENUMERATION_WORDS],
+    buffer: *mut Id,
+    length: usize,
+    mutations: usize,
+) -> usize {
     let start = unsafe { (*state)[0] };
     let rest = list.get(start..).unwrap_or_default();
-    hand_out(&rest[..rest.len().min(length.max(1))], state, buffer)
+    hand_out_tracked(&rest[..rest.len().min(length)], state, buffer, mutations)
 }
 
 /// Hands exactly these to a `for ... in` loop; there must be room for them in `buffer`.
 pub fn hand_out(part: &[Id], state: *mut [usize; FAST_ENUMERATION_WORDS], buffer: *mut Id) -> usize {
+    hand_out_tracked(part, state, buffer, 0)
+}
+
+/// Like [`hand_out`], pointing `mutationsPtr` at `mutations` when non-zero.
+pub fn hand_out_tracked(
+    part: &[Id],
+    state: *mut [usize; FAST_ENUMERATION_WORDS],
+    buffer: *mut Id,
+    mutations: usize,
+) -> usize {
     unsafe {
         for (index, &item) in part.iter().enumerate() {
             *buffer.add(index) = item;
@@ -590,7 +464,11 @@ pub fn hand_out(part: &[Id], state: *mut [usize; FAST_ENUMERATION_WORDS], buffer
         // Also for an empty list: .NET reads the change counter before it looks at the count.
         (*state)[0] += part.len();
         (*state)[1] = buffer as usize;
-        (*state)[2] = (&(*state)[3]) as *const usize as usize;
+        (*state)[2] = if mutations != 0 {
+            mutations
+        } else {
+            (&(*state)[3]) as *const usize as usize
+        };
     }
     part.len()
 }

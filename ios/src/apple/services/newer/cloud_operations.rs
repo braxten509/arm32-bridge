@@ -294,7 +294,7 @@ extern "C" fn run_operation(this: Id, _: Sel) {
         .find(|(name, _, _)| runtime::send(this, "isKindOfClass:", &[runtime::class_named(name)]) & 0xff != 0);
     let Some(&(_, block, results)) = end else { return };
     let mut given = [0; 3];
-    given[results] = extras::error("CKErrorDomain", 9, "This request requires an authenticated account");
+    given[results] = extras::error_autoreleased("CKErrorDomain", 9, "This request requires an authenticated account");
     if let Some(done) = DoneBlock::new(runtime::send(this, block, &[]), &given) {
         done.call();
     }

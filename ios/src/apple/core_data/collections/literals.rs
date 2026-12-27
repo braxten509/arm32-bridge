@@ -75,6 +75,13 @@ pub(super) fn register() {
     );
 }
 
+/// Reports whether `object` is a compiler-emitted constant `NSNumber` literal.
+#[inline]
+pub(super) fn is_constant_number(object: Id) -> bool {
+    let class = isa(object);
+    NUMBER_CLASSES.get().is_some_and(|classes| classes.contains(&class))
+}
+
 /// The two words one of our own numbers would have for the ready-made number at `object`.
 /// `None` for every other number.
 pub(super) fn number_words(object: Id) -> Option<(usize, u64)> {
@@ -126,8 +133,16 @@ extern "C" fn map_value(this: &Map, _: Sel, key: Id) -> Id {
     place.map_or(0, |place| entries(this.values, this.count)[place])
 }
 
+fn constant_map_next_key(object: Id, cursor: &mut usize) -> Option<Id> {
+    // SAFETY: `object` is an `NSConstantDictionary` retained by the enumerator.
+    let map = unsafe { &*(object as *const Map) };
+    let key = *entries(map.keys, map.count).get(*cursor)?;
+    *cursor += 1;
+    Some(key)
+}
+
 extern "C" fn map_keys(this: &Map, _: Sel) -> Id {
-    enumerator::enumerator(entries(this.keys, this.count).to_vec())
+    enumerator::enumerator_for(this as *const Map as Id, 0, constant_map_next_key, |_| 0, false)
 }
 
 #[cfg(test)]

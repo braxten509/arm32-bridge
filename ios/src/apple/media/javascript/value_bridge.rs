@@ -32,6 +32,7 @@ use crate::apple::core_data::dates;
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::services::extras;
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self as objc, Class, Id};
 
 const UNIX_TO_APPLE_EPOCH_SECONDS: f64 = 978_307_200.0;
@@ -317,7 +318,7 @@ fn js_value_to_objc_inner(
         values::JS_TYPE_NUMBER => number_float(values::to_double(context_handle, value, std::ptr::null_mut())),
         values::JS_TYPE_STRING => {
             let text = values::to_rust_string(context_handle, value, std::ptr::null_mut()).unwrap_or_default();
-            string::make(&text)
+            string::hand_out(&text)
         }
         values::JS_TYPE_OBJECT => {
             if let Some(object) = object_wrapper::unwrap(context_handle, value) {
@@ -330,7 +331,7 @@ fn js_value_to_objc_inner(
                 return js_value_to_date(context_handle, value);
             }
             if !visited.insert(value) {
-                return dictionary_from(&[]);
+                return counted::autorelease(dictionary_from(&[]));
             }
             let result = if values::is_array(context_handle, value) {
                 js_array_to_objc(context_handle, value, visited)
@@ -359,7 +360,7 @@ fn js_array_to_objc(context_handle: ContextHandle, value: ObjectHandle, visited:
         let converted = js_value_to_objc_inner(context_handle, element, visited);
         items.push(if converted == 0 { null_object } else { converted });
     }
-    array_from(&items)
+    counted::autorelease(array_from(&items))
 }
 
 fn js_object_to_dictionary(
@@ -374,9 +375,9 @@ fn js_object_to_dictionary(
         let property = object_properties::get_property_text(context_handle, value, &name, std::ptr::null_mut());
         let converted = js_value_to_objc_inner(context_handle, property, visited);
         entries.push((
-            string::make(&name),
+            string::hand_out(&name),
             if converted == 0 { null_object } else { converted },
         ));
     }
-    dictionary_from(&entries)
+    counted::autorelease(dictionary_from(&entries))
 }

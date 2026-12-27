@@ -21,7 +21,9 @@ use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::traits::{shade_color, Shade};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{
+    define_property, property_get, property_set, property_set_new, property_set_object,
+};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// `UIAlertControllerStyleActionSheet`; 1 is an alert.
@@ -151,7 +153,7 @@ extern "C" fn add_action(this: Id, _: Sel, action: Id) {
         return;
     }
     list.push(action);
-    property_set_object(this, "alertActions", collections::array_from(&list));
+    property_set_new(this, "alertActions", collections::array_from(&list));
     redraw(this);
 }
 
@@ -176,7 +178,7 @@ extern "C" fn add_text_field(this: Id, _: Sel, configure: usize) {
     let field = new_view_named("UITextField", Rect::default());
     let mut fields = collections::array_items(get_id(this, "textFields"));
     fields.push(field);
-    property_set_object(this, "textFields", collections::array_from(&fields));
+    property_set_new(this, "textFields", collections::array_from(&fields));
     if configure != 0 {
         // The configuration block is a `void (^)(UITextField *)`, run at once.
         let header = configure as *const crate::apple_system::mach::BlockHeader;
@@ -268,7 +270,7 @@ fn draw(this: Id) {
     property_set(view, "message", get_id(this, "message") as u64);
     property_set(view, "textFields", get_id(this, "textFields") as u64);
     property_set(view, "contentController", content_controller(this, 0) as u64);
-    property_set_object(view, "alertOrder", collections::array_from(&order));
+    property_set_new(view, "alertOrder", collections::array_from(&order));
     let sheet = preferred_style(this, 0) == SHEET;
     crate::log!(
         "alert controller shown: title \"{}\", message \"{}\", actions {titles:?}",

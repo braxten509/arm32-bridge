@@ -52,6 +52,7 @@ pub(super) fn register(registry: &mut Registry) {
         ("CTFontCreateWithGraphicsFont", font_create_with_graphics_font as usize),
         ("CTFontCopyAvailableTables", font_copy_available_tables as usize),
         ("CTFontCopyTable", font_copy_table as usize),
+        ("CTFontHasTable", font_has_table as usize),
         (
             "CTFontCopyDefaultCascadeListForLanguages",
             font_copy_default_cascade_list as usize,
@@ -92,7 +93,7 @@ pub(super) extern "C" fn font_copy_character_set(font: Id) -> Id {
 }
 
 pub(super) extern "C" fn font_copy_supported_languages(_font: Id) -> Id {
-    retained_copy(collections::array_from(&[string::make("en")]))
+    retained_copy(collections::array_from(&[string::hand_out("en")]))
 }
 
 pub(super) extern "C" fn font_copy_variation(font: Id) -> Id {
@@ -130,7 +131,7 @@ pub(super) extern "C" fn font_copy_default_cascade_list(font: Id, _languages: Id
     } else {
         "Helvetica"
     };
-    let descriptor = make_descriptor_from_pairs(&[(string::make(KEY_FONT_NAME), string::make(fallback_name))]);
+    let descriptor = make_descriptor_from_pairs(&[(string::hand_out(KEY_FONT_NAME), string::hand_out(fallback_name))]);
     let array = collections::array_from(&[descriptor]);
     counted::release(descriptor);
     retained_copy(array)
@@ -239,6 +240,16 @@ extern "C" fn font_copy_available_tables(font: Id, _options: u32) -> Id {
         .collect();
     let array = collections::array_from_raw(&items);
     retained_copy(array)
+}
+
+extern "C" fn font_has_table(font: Id, table_tag: u32, _options: u32) -> u8 {
+    let Some(state) = resolve_font_state(font) else {
+        return 0;
+    };
+    let Some(loaded) = state.loaded else {
+        return 0;
+    };
+    u8::from(sfnt_tables(loaded.bytes).iter().any(|&(tag, _, _)| tag == table_tag))
 }
 
 extern "C" fn font_copy_table(font: Id, table_tag: u32, _options: u32) -> Id {

@@ -364,7 +364,7 @@ pub fn settings_of(format: &Asbd) -> Id {
     }
     let pairs: Vec<_> = pairs
         .into_iter()
-        .map(|(key, value)| (string::make(key), value))
+        .map(|(key, value)| (string::hand_out(key), value))
         .collect();
     collections::dictionary_from(&pairs)
 }

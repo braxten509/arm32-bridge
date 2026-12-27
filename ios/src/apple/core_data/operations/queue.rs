@@ -1,7 +1,7 @@
 //! `NSOperationQueue` scheduling, concurrency limiting, suspension, and main-queue dispatch.
 //!
 //! Used by `super::register`, `super::operation` when operations finish or become ready, and
-//! `super::operations_tests`. Uses `crate::apple::shared::{counted, object}`,
+//! `super::operations_tests`. Uses `crate::apple::shared::{counted, object, sweeper}`,
 //! `crate::apple::core_data::{collections, run_loop, string}`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: queue globals and thread-local current queue, `Queue` struct, `register`
@@ -17,12 +17,14 @@ use super::operation::{
 };
 use super::{INSTANCE_SIZE, NO_LIMIT, STATE_OFFSET};
 use crate::apple::core_data::{collections, run_loop, string};
-use crate::apple::shared::counted;
 use crate::apple::shared::object::{changing, class_methods, define_class, methods};
+use crate::apple::shared::{counted, sweeper};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::translator_link::waiting;
 
 const QUEUE_WAIT_TIMEOUT: Duration = Duration::from_millis(50);
+/// The longest a finished wait stays for workers to let go of what they ran.
+const WORKER_CLEANUP_GRACE: Duration = Duration::from_millis(100);
 const QUALITY_OF_SERVICE_DEFAULT: isize = -1;
 
 static QUEUES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -50,11 +52,35 @@ struct Queue {
     waiting: VecDeque<Id>,
     /// Started and not yet finished.
     running: Vec<Id>,
+    /// Workers still running `-start`, draining their pool, or releasing the finished operation.
+    active_workers: usize,
+}
+
+struct WorkerGuard(Id);
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        with_queue(self.0, |state| {
+            state.active_workers = state.active_workers.saturating_sub(1);
+        });
+        QUEUE_CHANGED.notify_all();
+        // The worker's hold, taken when it claimed an operation.
+        counted::release(self.0);
+    }
+}
+
+/// Runs `work` with no current queue, as a URL session's callbacks on its own queue see it.
+pub fn without_current_queue(work: impl FnOnce()) {
+    let before = CURRENT.with(|cell| cell.replace(0));
+    work();
+    CURRENT.with(|cell| cell.set(before));
 }
 
 /// Registers the `NSOperationQueue` class and its methods.
 pub(super) fn register() {
     let queue_class = define_class("NSOperationQueue", "NSObject", INSTANCE_SIZE);
+    // Held by its owners, by each operation until it is over and by each worker; freed after.
+    sweeper::sweep_releasing_class(queue_class, clean_up_queue);
     class_methods(
         queue_class,
         &[
@@ -66,6 +92,8 @@ pub(super) fn register() {
         queue_class,
         &[
             ("init", queue_init as usize),
+            // For the app's own subclasses; a plain queue is cleaned up by the class's registration.
+            ("dealloc", queue_dealloc as usize),
             ("addOperation:", queue_add_operation as usize),
             ("addOperationWithBlock:", queue_add_block as usize),
             ("addBarrierBlock:", queue_add_barrier_block as usize),
@@ -88,15 +116,63 @@ pub(super) fn register() {
     );
 }
 
-pub(super) fn all_queues() -> Vec<Id> {
-    QUEUES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+/// Starts what can run now on every queue with work waiting.
+pub(super) fn schedule_all() {
+    let waiting_queues: Vec<Id> = {
+        let _guard = QUEUE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let listed = QUEUES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        // Waiting operations hold their queue, so these are alive; held on while they are started.
+        // `NSObject`'s own count, so that no code of the app runs while the lock is held.
+        listed
+            .into_iter()
+            .filter(|&object| !queue(object).waiting.is_empty())
+            .map(counted::root_retain)
+            .collect()
+    };
+    for queue_object in waiting_queues {
+        schedule(queue_object);
+        counted::root_release(queue_object);
+    }
 }
 
 pub(super) fn remove_running(queue_object: Id, target: Id) {
+    let mut removed = 0;
     counting(queue_object, || {
-        with_queue(queue_object, |state| state.running.retain(|&item| item != target))
+        removed = with_queue(queue_object, |state| {
+            let before = state.running.len();
+            state.running.retain(|&item| item != target);
+            before - state.running.len()
+        });
     });
     QUEUE_CHANGED.notify_all();
+    // The operation's hold on its queue.
+    for _ in 0..removed {
+        counted::release(queue_object);
+    }
+}
+
+/// Lets go of a queue's state and its place in the list. Queued and running operations and the
+/// workers hold the queue, so none are left when this runs. The main queue keeps its state.
+fn clean_up_queue(object: Id) {
+    let state = {
+        let _guard = QUEUE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // SAFETY: the word is the queue's own, only used with `QUEUE_LOCK` held.
+        let slot = unsafe { &mut *((object + STATE_OFFSET) as *mut *mut Queue) };
+        if slot.is_null() || unsafe { (**slot).main } {
+            return;
+        }
+        QUEUES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|&item| item != object);
+        // SAFETY: made by `Box::into_raw` and taken out of the queue here.
+        unsafe { Box::from_raw(std::mem::replace(slot, std::ptr::null_mut())) }
+    };
+    counted::release(state.name);
+}
+
+extern "C" fn queue_dealloc(this: Id, _: Sel) {
+    clean_up_queue(this);
 }
 
 /// Starts every ready operation `queue_object` can run now, highest priority then insertion order.
@@ -131,13 +207,17 @@ pub(super) fn schedule(queue_object: Id) {
                 Some(index) if has_room(state) => {
                     state.waiting.remove(index);
                     state.running.push(chosen);
+                    state.active_workers += 1;
                     Some(state.main)
                 }
                 _ => None,
             }
         });
         let Some(main) = claimed else { continue };
+        // Held for the worker, which may still be at it after the operation is over.
+        counted::retain(queue_object);
         let run = move || {
+            let _worker = WorkerGuard(queue_object);
             // Retain across `-start` because finishing inside `-start` releases the queue's retain.
             counted::retain(chosen);
             let before = CURRENT.with(|cell| cell.replace(queue_object));
@@ -193,17 +273,18 @@ pub(super) extern "C" fn queue_wait_all(this: Id, _: Sel) {
     // while `QUEUE_LOCK` is held (preventing AB-BA deadlock with workers calling `operationCount`).
     waiting(|| {
         let mut guard = QUEUE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        loop {
-            let state = queue(this);
-            if state.running.is_empty() && state.waiting.is_empty() {
-                return;
-            }
+        // Finished operations end the wait, whatever their workers still do.
+        while !(queue(this).running.is_empty() && queue(this).waiting.is_empty()) {
             // Timeout covers operations whose dependencies finish on a different queue.
             guard = QUEUE_CHANGED
                 .wait_timeout(guard, QUEUE_WAIT_TIMEOUT)
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .0;
         }
+        // Workers then get a moment, so that what they ran is gone on return as on an iPhone. The
+        // caller's own worker cannot end meanwhile, and another may be waiting for the caller.
+        let own = usize::from(CURRENT.with(Cell::get) == this);
+        drop(QUEUE_CHANGED.wait_timeout_while(guard, WORKER_CLEANUP_GRACE, |_| queue(this).active_workers > own));
     });
 }
 
@@ -240,6 +321,7 @@ fn queue(object: Id) -> &'static mut Queue {
                 underlying_queue: 0,
                 waiting: VecDeque::new(),
                 running: Vec::new(),
+                active_workers: 0,
             };
             *slot = Box::into_raw(Box::new(state));
             QUEUES
@@ -286,8 +368,9 @@ fn add_operation(this: Id, target: Id) -> bool {
         return false;
     }
     with_state(|| operation::operation(target).queue = this);
-    // The queue retains each operation until it finishes, matching Apple.
+    // The queue retains each operation until it finishes, matching Apple, and the operation the queue.
     counted::retain(target);
+    counted::retain(this);
     counting(this, || with_queue(this, |state| state.waiting.push_back(target)));
     true
 }
@@ -299,7 +382,8 @@ extern "C" fn queue_init(this: Id, _: Sel) -> Id {
 
 extern "C" fn queue_main(class: Class, _: Sel) -> Id {
     static MAIN: OnceLock<usize> = OnceLock::new();
-    *MAIN.get_or_init(|| make_main_queue(class))
+    // Never dies: one hold more than any app can give back.
+    *MAIN.get_or_init(|| counted::retain(make_main_queue(class)))
 }
 
 extern "C" fn queue_current(class: Class, selector: Sel) -> Id {
@@ -350,7 +434,8 @@ extern "C" fn queue_name(this: Id, _: Sel) -> Id {
 
 extern "C" fn queue_set_name(this: Id, _: Sel, name: Id) {
     let name = if name == 0 { 0 } else { runtime::send(name, "copy", &[]) };
-    with_queue(this, |state| state.name = name);
+    let old = with_queue(this, |state| std::mem::replace(&mut state.name, name));
+    counted::release(old);
 }
 
 extern "C" fn queue_quality_of_service(this: Id, _: Sel) -> isize {

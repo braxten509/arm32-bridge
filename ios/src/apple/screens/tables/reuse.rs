@@ -81,7 +81,7 @@ pub(super) fn from_nib(table: Id, identifier: &str, class: &str) -> Id {
     let options = if externals == 0 {
         0
     } else {
-        collections::dictionary_from(&[(string::make("UINibExternalObjects"), externals)])
+        collections::dictionary_from(&[(string::hand_out("UINibExternalObjects"), externals)])
     };
     let objects = collections::array_items(runtime::send(nib, "instantiateWithOwner:options:", &[0, options]));
     objects

@@ -12,7 +12,7 @@
 //! `NSOrderedSet` / `NSMutableOrderedSet` methods.
 
 use super::array::{array_from, array_items};
-use super::enumerator::enumerator;
+use super::enumerator::enumerator_for;
 use super::table::{find, Table};
 use super::{
     compare_with_block, keep_all, keys_equal, let_go_all, merge_sort, nil_entry, nil_terminated, out_of_range,
@@ -20,8 +20,8 @@ use super::{
 };
 use crate::apple::core_data::string;
 use crate::apple::services::extras;
-use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::{counted, sweeper};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 
@@ -34,6 +34,8 @@ crate::apple_system::libc::variadic!(ios_ordered_set_with_objects, 3, ios_ordere
 pub(super) fn register() {
     let ordered = define_class("NSOrderedSet", "NSObject", COLLECTION_INSTANCE_SIZE);
     let mutable = define_class("NSMutableOrderedSet", "NSOrderedSet", COLLECTION_INSTANCE_SIZE);
+    sweeper::sweep_releasing_class(ordered, clean_up_ordered_set);
+    sweeper::sweep_releasing_class(mutable, clean_up_ordered_set);
     class_methods(
         ordered,
         &[
@@ -112,6 +114,21 @@ struct Storage {
     list: Vec<Id>,
     /// The same entries, to find them quickly; only filled while the list just grows.
     known: Option<Table<Id>>,
+    /// Mutation counter watched by `NSFastEnumeration`.
+    mutations: usize,
+}
+
+fn clean_up_ordered_set(object: Id) {
+    let pointer = unsafe {
+        std::mem::replace(
+            &mut *((object + PAYLOAD_OFFSET) as *mut *mut Storage),
+            std::ptr::null_mut(),
+        )
+    };
+    if !pointer.is_null() {
+        let owned = unsafe { Box::from_raw(pointer) };
+        let_go_all(&owned.list);
+    }
 }
 
 fn storage(object: Id) -> &'static mut Storage {
@@ -132,7 +149,29 @@ fn entries(object: Id) -> &'static Vec<Id> {
 fn entries_mut(object: Id) -> &'static mut Vec<Id> {
     let storage = storage(object);
     storage.known = None;
+    storage.mutations = storage.mutations.wrapping_add(1);
     &mut storage.list
+}
+
+fn ordered_mutations_address(object: Id) -> usize {
+    &storage(object).mutations as *const usize as usize
+}
+
+fn ordered_next_forward(object: Id, cursor: &mut usize) -> Option<Id> {
+    let item = *entries(object).get(*cursor)?;
+    *cursor += 1;
+    Some(item)
+}
+
+fn ordered_next_reverse(object: Id, cursor: &mut usize) -> Option<Id> {
+    let list = entries(object);
+    let current = (*cursor).min(list.len());
+    if current == 0 {
+        *cursor = 0;
+        return None;
+    }
+    *cursor = current - 1;
+    list.get(*cursor).copied()
 }
 
 fn push_unique(object: Id, item: Id) {
@@ -148,7 +187,9 @@ fn push_all(object: Id, items: &[Id]) {
         if item != 0 && find(&known, item).is_none() {
             counted::keep(item);
             Table::push(&mut known, item);
-            storage(object).list.push(item);
+            let state = storage(object);
+            state.list.push(item);
+            state.mutations = state.mutations.wrapping_add(1);
         }
     }
     if known.len() == entries(object).len() {
@@ -192,7 +233,7 @@ fn other_items(other: Id) -> Vec<Id> {
 extern "C" fn ordered_empty(class: Class, _: Sel) -> Id {
     let object = runtime::alloc_instance(class);
     entries(object);
-    object
+    counted::autorelease(object)
 }
 
 extern "C" fn ordered_with_capacity(class: Class, selector: Sel, _capacity: usize) -> Id {
@@ -212,7 +253,7 @@ extern "C" fn ordered_init_capacity(this: Id, _: Sel, _capacity: usize) -> Id {
 extern "C" fn ordered_with_object(class: Class, _: Sel, item: Id) -> Id {
     let object = runtime::alloc_instance(class);
     push_unique(object, item);
-    object
+    counted::autorelease(object)
 }
 
 extern "C" fn ordered_init_object(this: Id, _: Sel, item: Id) -> Id {
@@ -221,7 +262,7 @@ extern "C" fn ordered_init_object(this: Id, _: Sel, item: Id) -> Id {
 }
 
 extern "C" fn ordered_with_array(class: Class, selector: Sel, array: Id) -> Id {
-    ordered_init_array(runtime::alloc_instance(class), selector, array)
+    counted::autorelease(ordered_init_array(runtime::alloc_instance(class), selector, array))
 }
 
 extern "C" fn ordered_init_array(this: Id, _: Sel, array: Id) -> Id {
@@ -230,7 +271,7 @@ extern "C" fn ordered_init_array(this: Id, _: Sel, array: Id) -> Id {
 }
 
 extern "C" fn ordered_with_set(class: Class, selector: Sel, set: Id) -> Id {
-    ordered_init_set(runtime::alloc_instance(class), selector, set)
+    counted::autorelease(ordered_init_set(runtime::alloc_instance(class), selector, set))
 }
 
 extern "C" fn ordered_init_set(this: Id, _: Sel, set: Id) -> Id {
@@ -241,7 +282,7 @@ extern "C" fn ordered_init_set(this: Id, _: Sel, set: Id) -> Id {
 }
 
 extern "C" fn ordered_with_ordered(class: Class, selector: Sel, other: Id) -> Id {
-    ordered_init_ordered(runtime::alloc_instance(class), selector, other)
+    counted::autorelease(ordered_init_ordered(runtime::alloc_instance(class), selector, other))
 }
 
 extern "C" fn ordered_init_ordered(this: Id, _: Sel, other: Id) -> Id {
@@ -250,14 +291,19 @@ extern "C" fn ordered_init_ordered(this: Id, _: Sel, other: Id) -> Id {
 }
 
 extern "C" fn ordered_with_objects_count(class: Class, selector: Sel, list: *const Id, count: usize) -> Id {
-    ordered_init_objects_count(runtime::alloc_instance(class), selector, list, count)
+    counted::autorelease(ordered_init_objects_count(
+        runtime::alloc_instance(class),
+        selector,
+        list,
+        count,
+    ))
 }
 
 #[no_mangle]
 extern "C" fn ios_ordered_set_with_objects_impl(class: Class, _: Sel, first: Id, arguments: *const u64) -> Id {
     let object = runtime::alloc_instance(class);
     push_all(object, &nil_terminated(first, arguments));
-    object
+    counted::autorelease(object)
 }
 
 extern "C" fn ordered_init_objects_count(this: Id, _: Sel, list: *const Id, count: usize) -> Id {
@@ -309,17 +355,21 @@ extern "C" fn ordered_array(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn ordered_set(this: Id, _: Sel) -> Id {
-    extras::set_from(entries(this))
+    extras::set_autoreleased(entries(this))
 }
 
 extern "C" fn ordered_enumerator(this: Id, _: Sel) -> Id {
-    enumerator(entries(this).clone())
+    enumerator_for(this, 0, ordered_next_forward, ordered_mutations_address, false)
 }
 
 extern "C" fn ordered_reverse_enumerator(this: Id, _: Sel) -> Id {
-    let mut list = entries(this).clone();
-    list.reverse();
-    enumerator(list)
+    enumerator_for(
+        this,
+        entries(this).len(),
+        ordered_next_reverse,
+        ordered_mutations_address,
+        false,
+    )
 }
 
 extern "C" fn ordered_enumerate_block(this: Id, selector: Sel, block: usize) {
@@ -398,11 +448,11 @@ extern "C" fn ordered_fast_enum(
         let list = entries(this);
         let start = (*state)[0];
         // Also for an empty list: .NET reads the change counter before it looks at the count.
-        (*state)[2] = (&(*state)[3]) as *const usize as usize;
+        (*state)[2] = ordered_mutations_address(this);
         if start >= list.len() {
             return 0;
         }
-        let count = (list.len() - start).min(length.max(1));
+        let count = (list.len() - start).min(length);
         for index in 0..count {
             *buffer.add(index) = list[start + index];
         }

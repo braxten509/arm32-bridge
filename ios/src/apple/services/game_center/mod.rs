@@ -4,7 +4,7 @@
 //! returning to the foreground). The local player is never signed in and requests fail with
 //! `GKErrorDomain` errors so games continue cleanly offline.
 //!
-//! Uses `super::extras`, `crate::apple::media::media`, `crate::apple_objects::runtime`,
+//! Uses `super::extras`, `crate::apple::media::media`, `crate::apple::shared::counted`, `crate::apple_objects::runtime`,
 //! `crate::apple_system::mach`, `crate::fw::{runloop, string}`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: submodule declarations and re-exports, error-code constants,
@@ -26,6 +26,7 @@ use super::extras;
 use crate::apple::core_data::run_loop::{post, Work};
 use crate::apple::core_data::string;
 use crate::apple::media::media;
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{Class, Id, Sel};
 use crate::apple_system::mach;
 use crate::loader::symbols::{leak, Registry};
@@ -67,19 +68,19 @@ pub(super) fn error_domain() -> Id {
 }
 
 pub(super) fn offline_error() -> Id {
-    extras::error_in(
+    counted::autorelease(extras::error_in(
         error_domain(),
         COMMUNICATIONS_FAILURE,
         "The requested operation could not be completed because Game Center is not available.",
-    )
+    ))
 }
 
 pub(super) fn not_signed_in_error() -> Id {
-    extras::error_in(
+    counted::autorelease(extras::error_in(
         error_domain(),
         NOT_AUTHENTICATED,
         "The requested operation could not be completed because local player has not been authenticated.",
-    )
+    ))
 }
 
 /// Queues a GameKit completion block on the main run loop with up to four object arguments.
@@ -91,6 +92,10 @@ pub(super) fn answer_later<const COUNT: usize>(handler: usize, given: [Id; COUNT
     }
     let mut arguments = [0; 4];
     arguments[..COUNT].copy_from_slice(&given);
+    // Errors and nothing else: each is held until the handler has had it.
+    for object in given.into_iter().filter(|&object| object != 0) {
+        counted::keep(object);
+    }
     let handler = mach::block_copy(handler as *mut _) as usize;
     static PENDING: Mutex<Vec<(usize, [Id; 4])>> = Mutex::new(Vec::new());
     PENDING.lock().unwrap().push((handler, arguments));
@@ -106,6 +111,9 @@ pub(super) fn answer_later<const COUNT: usize>(handler: usize, given: [Id; COUNT
         let header = handler as *const mach::BlockHeader;
         let invoke: extern "C" fn(usize, Id, Id, Id, Id) = unsafe { std::mem::transmute((*header).invoke) };
         invoke(handler, arguments[0], arguments[1], arguments[2], arguments[3]);
+        for object in arguments.into_iter().filter(|&object| object != 0) {
+            counted::release(object);
+        }
         // The answer's own copy goes once it has run.
         release_block(handler);
     });

@@ -440,7 +440,7 @@ fn add_player(player: Id, source: Source, error: *mut Id) -> Id {
         Err(message) => {
             crate::log!("music: {message}");
             if !error.is_null() {
-                unsafe { *error = extras::error("NSOSStatusErrorDomain", INVALID_AUDIO_STATUS, &message) };
+                unsafe { *error = extras::error_autoreleased("NSOSStatusErrorDomain", INVALID_AUDIO_STATUS, &message) };
             }
             return 0;
         }

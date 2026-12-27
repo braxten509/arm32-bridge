@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::unarchiver::{
     close_reader, entry_object, entry_real, followed, open_reader, outermost_entries, read_entry, saved_class_name,
-    unarchive,
+    unarchive_quietly,
 };
 use crate::apple::core_data::collections;
 use crate::apple::core_data::plist::{self, Value};
@@ -61,7 +61,9 @@ impl Saved {
 
     /// The object that an archive inside another one holds; 0 when it can't be read.
     pub(crate) fn root_of(archive: &[u8]) -> Id {
-        plist::parse(archive).and_then(|value| unarchive(&value)).unwrap_or(0)
+        plist::parse(archive)
+            .and_then(|value| unarchive_quietly(&value))
+            .unwrap_or(0)
     }
 
     /// The outermost entries of the archive this is in.

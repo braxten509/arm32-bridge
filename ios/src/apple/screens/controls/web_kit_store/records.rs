@@ -112,7 +112,7 @@ extern "C" fn record_name(this: Id, _: Sel) -> Id {
 
 extern "C" fn record_types(_: Id, _: Sel) -> Id {
     debug_assert!(DATA_TYPES.contains(&COOKIES));
-    extras::set_from(&[string::hand_out(COOKIES)])
+    extras::set_autoreleased(&[string::hand_out(COOKIES)])
 }
 
 extern "C" fn identifier(this: Id, _: Sel) -> Id {

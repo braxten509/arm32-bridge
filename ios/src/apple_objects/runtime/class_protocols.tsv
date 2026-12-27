@@ -1922,7 +1922,7 @@ NIDiscoveryToken	NSCoding NSCopying NSSecureCoding
 NINearbyObject	NSCoding NSCopying NSSecureCoding
 NLModelConfiguration	NSCoding NSCopying NSSecureCoding
 NSAdaptiveImageGlyph	CTAdaptiveImageProviding NSCoding NSCopying NSSecureCoding
-NSArray	CKRecordValue NSCoding NSCopying NSFastEnumeration NSMutableCopying NSSecureCoding
+NSArray	CKRecordValue NSCoding NSCopying NSFastEnumeration NSMutableCopying NSObject NSSecureCoding
 NSAttributedString	NSCoding NSCopying NSItemProviderReading NSItemProviderWriting NSMutableCopying NSSecureCoding
 NSAttributedStringMarkdownParsingOptions	NSCopying
 NSAttributedStringMarkdownSourcePosition	NSCoding NSCopying NSSecureCoding
@@ -1946,7 +1946,7 @@ NSCondition	NSLocking
 NSConditionLock	NSLocking
 NSData	CKRecordValue NSCoding NSCopying NSMutableCopying NSSecureCoding
 NSDataAsset	NSCopying
-NSDate	CKRecordValue NSCoding NSCopying NSSecureCoding
+NSDate	CKRecordValue NSCoding NSCopying NSObject NSSecureCoding
 NSDateComponents	NSCoding NSCopying NSSecureCoding
 NSDateInterval	NSCoding NSCopying NSSecureCoding
 NSDecimalNumberHandler	NSCoding NSDecimalNumberBehaviors
@@ -1988,7 +1988,9 @@ NSMeasurementFormatter	NSCoding NSSecureCoding
 NSMorphology	NSCoding NSCopying NSSecureCoding
 NSMorphologyCustomPronoun	NSCoding NSCopying NSSecureCoding
 NSMorphologyPronoun	NSCoding NSCopying NSSecureCoding
+NSMutableArray	NSObject
 NSMutableCharacterSet	NSCoding NSCopying NSMutableCopying NSSecureCoding
+NSMutableDictionary	NSObject
 NSNotification	NSCoding NSCopying
 NSNull	CAAction NSCoding NSCopying NSSecureCoding
 NSNumber	CKRecordValue NSFetchRequestResult
@@ -2021,7 +2023,7 @@ NSScanner	NSCopying
 NSSet	NSCoding NSCopying NSFastEnumeration NSMutableCopying NSSecureCoding
 NSShadow	NSCoding NSCopying NSSecureCoding
 NSSortDescriptor	NSCoding NSCopying NSSecureCoding
-NSString	CKRecordValue CNKeyDescriptor NSCoding NSCopying NSItemProviderReading NSItemProviderWriting NSMutableCopying NSSecureCoding
+NSString	CKRecordValue CNKeyDescriptor NSCoding NSCopying NSItemProviderReading NSItemProviderWriting NSMutableCopying NSObject NSSecureCoding
 NSSymbolContentTransition	NSCoding NSCopying NSSecureCoding
 NSSymbolEffect	NSCoding NSCopying NSSecureCoding
 NSSymbolEffectOptions	NSCoding NSCopying NSSecureCoding

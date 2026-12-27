@@ -205,8 +205,95 @@ extern "C" fn cf_string_pad(text: Id, pad_string: Id, target_length: isize, inde
     set_mutable_units(text, &units);
 }
 
-/// Words in the names of changes that exist but are not made here: the text stays as it is.
+/// Words in the names of changes that exist but can't be made without ICU: the text stays as it is.
 const KNOWN_KINDS: [&str; 8] = ["Latin", "ASCII", "Cyrillic", "Greek", "Any", "Han", "Publishing", "NF"];
+/// How the values of Apple's own `kCFStringTransform...` constants begin.
+const APPLE_PREFIX: &str = ")kCFStringTransform";
+
+/// ICU's name for one of Apple's transform constants; any other name is ICU's already.
+fn icu_name(name: &str) -> &str {
+    match name.strip_prefix(APPLE_PREFIX) {
+        Some("FullwidthHalfwidth") => "Fullwidth-Halfwidth",
+        Some("HiraganaKatakana") => "Hiragana-Katakana",
+        Some("LatinArabic") => "Latin-Arabic",
+        Some("LatinCyrillic") => "Latin-Cyrillic",
+        Some("LatinGreek") => "Latin-Greek",
+        Some("LatinHangul") => "Latin-Hangul",
+        Some("LatinHebrew") => "Latin-Hebrew",
+        Some("LatinHiragana") => "Latin-Hiragana",
+        Some("LatinKatakana") => "Latin-Katakana",
+        Some("LatinThai") => "Latin-Thai",
+        Some("MandarinLatin") => "Han-Latin",
+        Some("StripCombiningMarks" | "StripDiacritics") => "NFD; [:Mn:] Remove; NFC",
+        Some("ToLatin") => "Any-Latin",
+        Some("ToUnicodeName") => "Any-Name",
+        Some("ToXMLHex") => "Any-Hex/XML",
+        _ => name,
+    }
+}
+
+/// The few changes plain Rust can make, for a host without ICU.
+fn plain_transformed(units: &[u16], name: &str, reverse: bool) -> Option<Vec<u16>> {
+    let slice = String::from_utf16_lossy(units);
+    // Apple's own names and the "Hiragana-Katakana" kind mean the same.
+    let name = name.replace('-', "");
+    let transformed =
+        if name.contains("StripCombiningMarks") || name.contains("StripDiacritics") || name.contains("[:Mn:] Remove") {
+            return Some(string::casing::folded(units, string::compare::DIACRITIC_INSENSITIVE));
+        } else if name.contains("FullwidthHalfwidth") {
+            slice
+                .chars()
+                .map(|character| {
+                    let code = character as u32;
+                    if !reverse && (0xFF01..=0xFF5E).contains(&code) {
+                        char::from_u32(code - FULLWIDTH_ASCII_OFFSET).unwrap_or(character)
+                    } else if !reverse && character == FULLWIDTH_SPACE {
+                        ' '
+                    } else if reverse && (0x21..=0x7E).contains(&code) {
+                        char::from_u32(code + FULLWIDTH_ASCII_OFFSET).unwrap_or(character)
+                    } else if reverse && character == ' ' {
+                        FULLWIDTH_SPACE
+                    } else {
+                        character
+                    }
+                })
+                .collect::<String>()
+        } else if name.contains("HiraganaKatakana") {
+            slice
+                .chars()
+                .map(|character| {
+                    let code = character as u32;
+                    if !reverse && (HIRAGANA_START..=HIRAGANA_END).contains(&code) {
+                        char::from_u32(code + KANA_OFFSET).unwrap_or(character)
+                    } else if reverse && (KATAKANA_START..=KATAKANA_END).contains(&code) {
+                        char::from_u32(code - KANA_OFFSET).unwrap_or(character)
+                    } else {
+                        character
+                    }
+                })
+                .collect::<String>()
+        } else if name.contains("ToXMLHex") || name == "AnyHex/XML" {
+            slice
+                .chars()
+                .map(|character| {
+                    if character.is_ascii() {
+                        character.to_string()
+                    } else {
+                        format!("&#x{:X};", character as u32)
+                    }
+                })
+                .collect::<String>()
+        } else if name == if reverse { "AnyLower" } else { "AnyUpper" } {
+            slice.to_uppercase()
+        } else if name == if reverse { "AnyUpper" } else { "AnyLower" } {
+            slice.to_lowercase()
+        } else if name.contains("StringTransform") || KNOWN_KINDS.iter().any(|kind| name.contains(kind)) {
+            slice
+        } else {
+            return None;
+        };
+    Some(transformed.encode_utf16().collect())
+}
 
 pub(in crate::apple::core_data) extern "C" fn cf_string_transform(
     text: Id,
@@ -228,69 +315,15 @@ pub(in crate::apple::core_data) extern "C" fn cf_string_transform(
         unsafe { *range_pointer }
     };
     let (start, end) = clamp_range(units.len(), range);
-    let slice = String::from_utf16_lossy(&units[start..end]);
-    // Apple's own names and the "Hiragana-Katakana" kind mean the same.
-    let transform_name = string::get(transform).replace('-', "");
-    let transformed = if transform_name.contains("StripCombiningMarks")
-        || transform_name.contains("StripDiacritics")
-        || transform_name.contains("[:Mn:] Remove")
-    {
-        let stripped = string::casing::folded(&units[start..end], string::compare::DIACRITIC_INSENSITIVE);
-        String::from_utf16_lossy(&stripped)
-    } else if transform_name.contains("FullwidthHalfwidth") {
-        slice
-            .chars()
-            .map(|character| {
-                let code = character as u32;
-                if !reverse && (0xFF01..=0xFF5E).contains(&code) {
-                    char::from_u32(code - FULLWIDTH_ASCII_OFFSET).unwrap_or(character)
-                } else if !reverse && character == FULLWIDTH_SPACE {
-                    ' '
-                } else if reverse && (0x21..=0x7E).contains(&code) {
-                    char::from_u32(code + FULLWIDTH_ASCII_OFFSET).unwrap_or(character)
-                } else if reverse && character == ' ' {
-                    FULLWIDTH_SPACE
-                } else {
-                    character
-                }
-            })
-            .collect::<String>()
-    } else if transform_name.contains("HiraganaKatakana") {
-        slice
-            .chars()
-            .map(|character| {
-                let code = character as u32;
-                if !reverse && (HIRAGANA_START..=HIRAGANA_END).contains(&code) {
-                    char::from_u32(code + KANA_OFFSET).unwrap_or(character)
-                } else if reverse && (KATAKANA_START..=KATAKANA_END).contains(&code) {
-                    char::from_u32(code - KANA_OFFSET).unwrap_or(character)
-                } else {
-                    character
-                }
-            })
-            .collect::<String>()
-    } else if transform_name.contains("ToXMLHex") || transform_name == "AnyHex/XML" {
-        slice
-            .chars()
-            .map(|character| {
-                if character.is_ascii() {
-                    character.to_string()
-                } else {
-                    format!("&#x{:X};", character as u32)
-                }
-            })
-            .collect::<String>()
-    } else if transform_name == if reverse { "AnyLower" } else { "AnyUpper" } {
-        slice.to_uppercase()
-    } else if transform_name == if reverse { "AnyUpper" } else { "AnyLower" } {
-        slice.to_lowercase()
-    } else if transform_name.contains("StringTransform") || KNOWN_KINDS.iter().any(|kind| transform_name.contains(kind))
-    {
-        slice
+    let name = string::get(transform);
+    let made = if text_rules::has_transforms() {
+        text_rules::transformed(&units[start..end], icu_name(&name), reverse)
     } else {
+        plain_transformed(&units[start..end], &name, reverse)
+    };
+    let Some(replacement) = made else {
         return false;
     };
-    let replacement: Vec<u16> = transformed.encode_utf16().collect();
     let new_length = replacement.len() as isize;
     units.splice(start..end, replacement);
     set_mutable_units(text, &units);

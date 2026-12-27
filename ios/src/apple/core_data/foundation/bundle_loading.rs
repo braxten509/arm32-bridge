@@ -1,9 +1,10 @@
 //! Loading the code of a bundle: what `NSBundle` and `CFBundle` do with an executable.
 //!
 //! Used by `super::bundle_extras` (`NSBundle` methods) and
-//! `crate::apple::core_data::core_foundation::bundles` (`CFBundle` functions). Uses
-//! `crate::loader` (the loaded files and `dlopen`'s loading), `crate::apple_system::mach`
-//! (symbol search) and `super::{bundle, bundle_info}`.
+//! `crate::apple::core_data::core_foundation::bundles` (`CFBundle` functions).
+//!
+//! Uses `crate::apple::shared::counted`, `crate::loader` (the loaded files and `dlopen`'s loading),
+//! `crate::apple_system::mach` (symbol search) and `super::{bundle, bundle_info}`.
 //!
 //! The app's own bundle is loaded from the start. Apple's frameworks have no file here and
 //! always succeed. Other bundles are real files inside the app. A 32-bit game has no
@@ -17,6 +18,7 @@ use std::path::Path;
 use super::bundle::{bundle_path_of, is_main_bundle, program_file};
 use super::bundle_info::{framework_at, info_for_bundle};
 use crate::apple::core_data::{collections, string};
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, lock, Class, Id};
 use crate::apple_system::mach;
 use crate::loader::macho::{Image, FILE_TYPE_EXECUTABLE};
@@ -89,15 +91,15 @@ impl Failure {
             ("NSDebugDescription", self.reason.as_str()),
         ]
         .iter()
-        .map(|(key, value)| (string::make(key), string::make(value)))
+        .map(|(key, value)| (string::hand_out(key), string::hand_out(value)))
         .collect();
         runtime::send(
             runtime::class_named("NSError"),
             "errorWithDomain:code:userInfo:",
             &[
-                string::make("NSCocoaErrorDomain"),
+                string::hand_out("NSCocoaErrorDomain"),
                 self.code as usize,
-                collections::dictionary_from(&pairs),
+                counted::autorelease(collections::dictionary_from(&pairs)),
             ],
         )
     }

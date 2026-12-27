@@ -29,6 +29,7 @@ use crate::apple::graphics::drawing::{
     with_line_share, with_told_slant, SystemFace, ITALIC_TRAIT, LOOSE_LINES_TRAIT, TIGHT_LINES_TRAIT,
 };
 use crate::apple::graphics::geometry::{Transform, IDENTITY};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_set_object;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -141,9 +142,9 @@ pub(super) fn descriptor_for_font(name: &str, size: f64, text_style: &str) -> Id
         name.split('-').next().unwrap_or(name)
     };
     let mut pairs = vec![
-        (string::make(ATTRIBUTE_NAME), string::make(name)),
-        (string::make(ATTRIBUTE_FAMILY), string::make(family)),
-        (string::make(ATTRIBUTE_SIZE), collections::number_float(size)),
+        (string::hand_out(ATTRIBUTE_NAME), string::hand_out(name)),
+        (string::hand_out(ATTRIBUTE_FAMILY), string::hand_out(family)),
+        (string::hand_out(ATTRIBUTE_SIZE), collections::number_float(size)),
     ];
     let form = StyleForm::of_name(text_style);
     let usage = match form {
@@ -154,10 +155,10 @@ pub(super) fn descriptor_for_font(name: &str, size: f64, text_style: &str) -> Id
         }),
     };
     if let Some(usage) = usage {
-        pairs.push((string::make(ATTRIBUTE_TEXT_STYLE), string::make(&usage)));
+        pairs.push((string::hand_out(ATTRIBUTE_TEXT_STYLE), string::hand_out(&usage)));
     }
     if even_digits {
-        pairs.push((string::make(ATTRIBUTE_FEATURE_SETTINGS), even_digit_settings()));
+        pairs.push((string::hand_out(ATTRIBUTE_FEATURE_SETTINGS), even_digit_settings()));
     }
     // A text style's font tells the traits of its face and of its lines; its face may have other than its name says.
     let traits = match form {
@@ -169,9 +170,7 @@ pub(super) fn descriptor_for_font(name: &str, size: f64, text_style: &str) -> Id
     let traits = traits | if told_slant { ITALIC_TRAIT } else { 0 };
     // No traits need saying so where the face's own name says otherwise, as with a condensed text style.
     if traits != 0 || traits_of_font(name) != 0 {
-        let traits_dictionary =
-            collections::dictionary_from(&[(string::make(TRAIT_SYMBOLIC), collections::number_int(i64::from(traits)))]);
-        pairs.push((string::make(ATTRIBUTE_TRAITS), traits_dictionary));
+        pairs.push((string::hand_out(ATTRIBUTE_TRAITS), traits_dictionary(traits)));
     }
     make_autoreleased_descriptor(&pairs)
 }
@@ -257,10 +256,10 @@ extern "C" fn descriptor_with_attributes(class: Class, _: Sel, attributes: Id) -
 extern "C" fn descriptor_with_name_size(_: Class, _: Sel, name: Id, size: f64) -> Id {
     let mut pairs = Vec::new();
     if name != 0 && string::is_string(name) {
-        pairs.push((string::make(ATTRIBUTE_NAME), name));
+        pairs.push((string::hand_out(ATTRIBUTE_NAME), name));
     }
     if size > 0.0 {
-        pairs.push((string::make(ATTRIBUTE_SIZE), collections::number_float(size)));
+        pairs.push((string::hand_out(ATTRIBUTE_SIZE), collections::number_float(size)));
     }
     make_autoreleased_descriptor(&pairs)
 }
@@ -268,11 +267,11 @@ extern "C" fn descriptor_with_name_size(_: Class, _: Sel, name: Id, size: f64) -
 extern "C" fn descriptor_with_name_matrix(_: Class, _: Sel, name: Id, transform: Transform) -> Id {
     let mut pairs = Vec::new();
     if name != 0 && string::is_string(name) {
-        pairs.push((string::make(ATTRIBUTE_NAME), name));
+        pairs.push((string::hand_out(ATTRIBUTE_NAME), name));
     }
     let matrix_value = value_with_transform(transform);
     if matrix_value != 0 {
-        pairs.push((string::make(ATTRIBUTE_MATRIX), matrix_value));
+        pairs.push((string::hand_out(ATTRIBUTE_MATRIX), matrix_value));
     }
     make_autoreleased_descriptor(&pairs)
 }
@@ -284,18 +283,14 @@ extern "C" fn preferred_descriptor_for_style(class: Class, selector: Sel, style:
 extern "C" fn preferred_descriptor_for_style_traits(_: Class, _: Sel, style: Id, traits: Id) -> Id {
     let wanted = preferred(style, traits);
     let mut pairs = vec![
-        (string::make(ATTRIBUTE_NAME), string::make(&wanted.face)),
-        (string::make(ATTRIBUTE_SIZE), collections::number_float(wanted.size)),
+        (string::hand_out(ATTRIBUTE_NAME), string::hand_out(&wanted.face)),
+        (string::hand_out(ATTRIBUTE_SIZE), collections::number_float(wanted.size)),
     ];
     if let Some(name) = wanted.style.as_ref().filter(|_| style != 0) {
-        pairs.push((string::make(ATTRIBUTE_TEXT_STYLE), string::make(name)));
+        pairs.push((string::hand_out(ATTRIBUTE_TEXT_STYLE), string::hand_out(name)));
     }
     if wanted.traits != 0 {
-        let traits_dictionary = collections::dictionary_from(&[(
-            string::make(TRAIT_SYMBOLIC),
-            collections::number_int(i64::from(wanted.traits)),
-        )]);
-        pairs.push((string::make(ATTRIBUTE_TRAITS), traits_dictionary));
+        pairs.push((string::hand_out(ATTRIBUTE_TRAITS), traits_dictionary(wanted.traits)));
     }
     make_autoreleased_descriptor(&pairs)
 }
@@ -418,8 +413,8 @@ extern "C" fn matching_descriptors(this: Id, _: Sel, mandatory_keys: Id) -> Id {
     for (name, _) in all_available_fonts() {
         let family = name.split('-').next().unwrap_or(&name);
         let candidate_pairs = [
-            (string::make(ATTRIBUTE_NAME), string::make(&name)),
-            (string::make(ATTRIBUTE_FAMILY), string::make(family)),
+            (string::hand_out(ATTRIBUTE_NAME), string::hand_out(&name)),
+            (string::hand_out(ATTRIBUTE_FAMILY), string::hand_out(family)),
         ];
         let candidate_dictionary = collections::dictionary_from(&candidate_pairs);
         if attributes_match_query(candidate_dictionary, query_attributes, required_keys.as_deref()) {
@@ -432,7 +427,7 @@ extern "C" fn matching_descriptors(this: Id, _: Sel, mandatory_keys: Id) -> Id {
             matched.push(make_autoreleased_descriptor(&fallback_pairs));
         }
     }
-    collections::array_from(&matched)
+    collections::array_autoreleased(&matched)
 }
 
 extern "C" fn copy_with_zone(this: Id, _: Sel, _zone: usize) -> Id {
@@ -496,6 +491,16 @@ extern "C" fn description(this: Id, _: Sel) -> Id {
 fn store_attributes(this: Id, pairs: &[(Id, Id)]) {
     let dictionary = collections::dictionary_from(pairs);
     property_set_object(this, KEY_ATTRIBUTES, dictionary);
+    counted::release(dictionary);
+}
+
+/// The traits dictionary of a new descriptor's pairs, let go with the pool.
+fn traits_dictionary(traits: u32) -> Id {
+    let symbolic = (
+        string::hand_out(TRAIT_SYMBOLIC),
+        collections::number_int(i64::from(traits)),
+    );
+    counted::autorelease(collections::dictionary_from(&[symbolic]))
 }
 
 fn make_autoreleased_descriptor(pairs: &[(Id, Id)]) -> Id {

@@ -118,7 +118,8 @@ unsafe fn call_with_error(block: usize) {
     for (word, kind) in words.iter_mut().zip(parameters.iter().filter(in_words)) {
         if is_error(kind) {
             if error == 0 {
-                error = extras::error("NSCocoaErrorDomain", NOT_SUPPORTED, "This feature is not supported.");
+                error =
+                    extras::error_autoreleased("NSCocoaErrorDomain", NOT_SUPPORTED, "This feature is not supported.");
             }
             *word = error;
         }

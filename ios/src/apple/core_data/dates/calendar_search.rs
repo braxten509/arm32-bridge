@@ -110,8 +110,12 @@ impl Search<'_> {
             _ => YEARS_SEARCHED * MONTHS_PER_YEAR,
         };
         let passed = |found: f64| if backwards { found < from } else { found > from };
+        let from_day = split_wall(from + (self.offset)(from) as f64).0;
+        let skip_current_period =
+            backwards && !self.wants(&[HOUR, MINUTE, SECOND, NANOSECOND]) && self.day_matches(from_day);
+        let first_step = if skip_current_period { 1 } else { -1 };
         // A near match may lie just past its own period, so the one behind is looked at too.
-        (-1..count).find_map(|step| {
+        (first_step..count).find_map(|step| {
             let step = if backwards { -step } else { step };
             let (first, end) = match self.days_of(period, from, step)? {
                 Days::Match(found, exact) => return passed(found).then_some((found, exact)),

@@ -41,6 +41,8 @@ const UNKNOWN: &str = "unknownSetting";
 static KEYS: RwLock<Option<FxHashMap<Sel, &'static str>>> = RwLock::new(None);
 /// First values other than zero, for the class that registered them.
 static DEFAULTS: RwLock<Option<FxHashMap<(Class, &'static str), u64>>> = RwLock::new(None);
+/// Which setting each class registered for a getter or setter selector, for method type encodings.
+static KINDS: RwLock<Option<FxHashMap<(Class, Sel), Setting>>> = RwLock::new(None);
 
 /// Gives `class` a getter and a setter for each `(getter, setting)`.
 ///
@@ -57,18 +59,57 @@ pub fn stored_settings(class: Class, list: &[(&'static str, Setting)]) {
             Setting::Weak => (word as usize, set_integer as usize, 0),
         };
         let setter = setter_name(getter);
+        let getter_selector = runtime::sel(getter);
+        let setter_selector = runtime::sel(&setter);
         methods(class, &[(getter, get), (&setter, set)]);
+        {
+            let mut kinds = KINDS.write().unwrap();
+            let kinds = kinds.get_or_insert_with(FxHashMap::default);
+            kinds.insert((class, getter_selector), setting);
+            kinds.insert((class, setter_selector), setting);
+        }
         let mut keys = KEYS.write().unwrap();
         let keys = keys.get_or_insert_with(FxHashMap::default);
         // `isPaused` and `paused` share a setter, so they share a key.
-        let key = *keys.entry(runtime::sel(&setter)).or_insert(getter);
-        keys.insert(runtime::sel(getter), key);
+        let key = *keys.entry(setter_selector).or_insert(getter);
+        keys.insert(getter_selector, key);
         if first != 0 {
             let mut defaults = DEFAULTS.write().unwrap();
             defaults
                 .get_or_insert_with(FxHashMap::default)
                 .insert((class, key), first);
         }
+    }
+}
+
+/// Objective-C 64-bit type encoding for a getter or setter registered via [`stored_settings`].
+pub fn wide_encoding(class: Class, selector: Sel) -> Option<String> {
+    let setting = {
+        let kinds = KINDS.read().unwrap();
+        let kinds = kinds.as_ref()?;
+        let state = lock();
+        let mut current = class;
+        let mut found = None;
+        while current != 0 {
+            if let Some(&setting) = kinds.get(&(current, selector)) {
+                found = Some(setting);
+                break;
+            }
+            current = state.classes.get(&current)?.superclass;
+        }
+        found?
+    };
+    let letter = match setting {
+        Setting::Flag(_) => "B",
+        Setting::Integer(_) => "q",
+        Setting::Number(_) => "d",
+        Setting::Single(_) => "f",
+        Setting::Object | Setting::Copied | Setting::Weak => "@",
+    };
+    if lock().sel_name(selector).ends_with(':') {
+        Some(format!("v@:{letter}"))
+    } else {
+        Some(format!("{letter}@:"))
     }
 }
 

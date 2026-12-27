@@ -20,7 +20,7 @@ use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::handler_blocks;
 use crate::apple::shared::object::{define_class, methods, register_empty_protocol};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_new, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 
@@ -202,7 +202,7 @@ pub(super) fn live_input_for(controller: Id) -> Id {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_or_insert_with(HashMap::new)
         .insert(live, state);
-    property_set_object(controller, KEY_LIVE_INPUT, live);
+    property_set_new(controller, KEY_LIVE_INPUT, live);
     live
 }
 

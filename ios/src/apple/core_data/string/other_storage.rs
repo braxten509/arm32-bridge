@@ -7,14 +7,14 @@
 //! Used by `super` (`get`, `units`, `plain_units`, `set`) and `super::encoding`. Uses
 //! `super::creation` (our own answers), `crate::apple_objects::runtime` and `crate::loader::images`.
 //!
-//! Main parts, in order: `keeps_our_text` with its memory of classes, `units_by_message`, and
-//! `replace_by_message`.
+//! Main parts, in order: `keeps_our_text` with its memory of classes, `units_by_message`,
+//! `replace_by_message`, and `changed_by_own_method`.
 
 use std::cell::RefCell;
 
-use super::{creation, make, CLASSES};
+use super::{creation, make, Range, CLASSES};
 use crate::apple::shared::counted;
-use crate::apple_objects::runtime::{self, Class, Id};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::images;
 
 const CHARACTER_MASK: usize = 0xFFFF;
@@ -72,5 +72,30 @@ pub(super) fn replace_by_message(object: Id, value: &[u16]) -> bool {
     let length = runtime::send(object, "length", &[]);
     runtime::send(object, REPLACE, &[0, length, text]);
     counted::release(text);
+    true
+}
+
+/// Makes changes to a text through its class's own `replaceCharactersInRange:withString:`, when it
+/// has one, as the text of an attributed string does to keep its looks in step. The places are in
+/// rising order and don't overlap. False when the class has no such method of its own.
+pub(crate) fn changed_by_own_method(object: Id, changes: &[(Range, Vec<u16>)]) -> bool {
+    let class = unsafe { *(object as *const Class) };
+    if CLASSES.get().is_none_or(|ours| ours.contains(&class)) {
+        return false;
+    }
+    let selector = runtime::sel("replaceCharactersInRange:withString:");
+    let Some(found) = runtime::imp_for(object, selector) else {
+        return false;
+    };
+    if found == creation::replace_characters as usize {
+        return false;
+    }
+    let replace: extern "C" fn(Id, Sel, Range, Id) = unsafe { std::mem::transmute(found) };
+    // From the end, so that the earlier places stay right.
+    for (range, units) in changes.iter().rev() {
+        let text = super::make_units(units.clone());
+        replace(object, selector, *range, text);
+        counted::release(text);
+    }
     true
 }

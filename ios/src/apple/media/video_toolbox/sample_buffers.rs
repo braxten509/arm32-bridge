@@ -147,7 +147,7 @@ fn ensure_attachments_array(sample: Id) -> Id {
     let mut dictionaries = Vec::with_capacity(sample_count);
     for _ in 0..sample_count {
         let dictionary = runtime::send(runtime::send(mutable_dict_class, "alloc", &[]), "init", &[]);
-        dictionaries.push(dictionary);
+        dictionaries.push(crate::apple::shared::counted::autorelease(dictionary));
     }
     let array = collections::array_from(&dictionaries);
     counted::retain(array);

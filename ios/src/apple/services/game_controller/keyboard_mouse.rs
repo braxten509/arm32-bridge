@@ -21,7 +21,7 @@ use super::{direction_pads, elements, profiles, INSTANCE_SIZE};
 use crate::apple::core_data::string;
 use crate::apple::shared::handler_blocks;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set_new, property_set_object};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -165,9 +165,9 @@ extern "C" fn keyboard_init(this: Id, _: Sel) -> Id {
     if property_get(this, KEY_KEYBOARD_INPUT).unwrap_or(0) == 0 {
         let input = runtime::alloc_instance(runtime::class_named("GCKeyboardInput"));
         profiles::set_profile_device(input, this);
-        property_set_object(this, KEY_KEYBOARD_INPUT, input);
-        property_set_object(this, KEY_VENDOR_NAME, string::make("Keyboard"));
-        property_set_object(this, KEY_PRODUCT_CATEGORY, string::make("Keyboard"));
+        property_set_new(this, KEY_KEYBOARD_INPUT, input);
+        property_set_new(this, KEY_VENDOR_NAME, string::make("Keyboard"));
+        property_set_new(this, KEY_PRODUCT_CATEGORY, string::make("Keyboard"));
     }
     this
 }
@@ -233,8 +233,8 @@ extern "C" fn mouse_init(this: Id, _: Sel) -> Id {
         );
         profiles::set_profile_device(input, this);
         property_set_object(this, KEY_MOUSE_INPUT, input);
-        property_set_object(this, KEY_VENDOR_NAME, string::make("Mouse"));
-        property_set_object(this, KEY_PRODUCT_CATEGORY, string::make("Mouse"));
+        property_set_new(this, KEY_VENDOR_NAME, string::make("Mouse"));
+        property_set_new(this, KEY_PRODUCT_CATEGORY, string::make("Mouse"));
     }
     this
 }

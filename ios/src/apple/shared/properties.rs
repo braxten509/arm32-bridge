@@ -272,6 +272,22 @@ pub fn property_set_object(object: Id, key: &'static str, value: Id) {
     crate::apple::core_data::changes::changed(object);
 }
 
+/// Stores an object its maker just made: from here on the property holds it, not the maker.
+pub fn property_set_new(object: Id, key: &'static str, made: Id) {
+    property_set_object(object, key, made);
+    if made != 0 {
+        super::counted::release(made);
+    }
+}
+
+/// Stores what `-copy` or `-mutableCopy` of `original` handed over.
+pub fn property_set_copy(object: Id, key: &'static str, original: Id, copy: Id) {
+    property_set_object(object, key, copy);
+    if copy != 0 {
+        super::counted::release_new_copy(original, copy);
+    }
+}
+
 /// All of an object's properties: key, value, and whether the value is an object held by it.
 pub fn stored_properties(object: Id) -> Vec<(&'static str, u64, bool)> {
     let properties = PROPERTIES.lock().unwrap();
