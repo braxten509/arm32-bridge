@@ -1,33 +1,28 @@
 //! `UIContentUnavailableView`, and the one a screen shows over itself for its configuration.
 //!
-//! Used by `super::{register, unavailable}`. Uses `super::{background_view, states, unavailable}`,
+//! Used by `super::{register, unavailable}`. Uses `super::{background_view, states, unavailable, unavailable_places}`,
 //! `controls::helpers`, `shared` and `apple_objects::runtime`.
 //!
 //! Main parts, in order: `register`, making, showing a configuration, laying out, and view controllers.
 
 use super::background_view;
 use super::states::{of_view, UNAVAILABLE_STATE};
-use super::unavailable::{self, margins, style_of, Style};
+use super::system_color;
+use super::unavailable::{self, style_of, Style};
+use super::unavailable_places::{arrange, SETTINGS};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::helpers::{
-    frame_of, get_flag, get_float, get_id, later, new_view_named, set_frame, super_init_frame, view_class, Insets,
+    frame_of, get_flag, get_float, get_id, later, new_view_named, reads_leftwards, set_frame, super_init_frame,
+    view_class,
 };
-use crate::apple::shared::asking::ask;
+use crate::apple::screens::controls::spinners::PAGE;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const CLASS: &str = "UIContentUnavailableView";
-const SETTINGS: &str = "configuration";
-/// The parts from top to bottom.
-const PARTS: [&str; 6] = ["spinner", "picture", "text", "second", "button", "secondButton"];
-/// How wide texts get at most, and the least room at the sides.
-const WIDEST: f64 = 500.0;
-const SIDE: f64 = 16.0;
-/// The size of a symbol above the text.
-const SYMBOL_POINTS: f64 = 48.0;
 
 pub(super) fn register() {
     methods(
@@ -41,6 +36,12 @@ pub(super) fn register() {
             ("setScrollEnabled:", set_scrollable as usize),
             ("layoutSubviews", lay_out as usize),
             ("sizeThatFits:", size_that_fits as usize),
+            ("intrinsicContentSize", own_size as usize),
+            ("systemLayoutSizeFittingSize:", fitting as usize),
+            (
+                "systemLayoutSizeFittingSize:withHorizontalFittingPriority:verticalFittingPriority:",
+                fitting_with as usize,
+            ),
         ],
     );
     methods(
@@ -86,14 +87,15 @@ extern "C" fn supports(_this: Id, _: Sel, settings: Id) -> bool {
     settings != 0 && runtime::is_kind_of(settings, runtime::class_named(unavailable::CLASS))
 }
 
-/// The content moves with a finger where it is higher than the view.
+/// Whether the content moves with a finger where it is higher than the view; else some of it goes.
 extern "C" fn is_scrollable(this: Id, _: Sel) -> bool {
-    get_flag(this, "scrollEnabled", true)
+    get_flag(this, "scrollEnabled", false)
 }
 
 extern "C" fn set_scrollable(this: Id, _: Sel, value: bool) {
     property_set(this, "scrollEnabled", value.into());
     runtime::send(holder(this), "setScrollEnabled:", &[usize::from(value)]);
+    runtime::send(this, "setNeedsLayout", &[]);
 }
 
 /// The scroll view all parts lie in.
@@ -101,6 +103,7 @@ fn holder(this: Id) -> Id {
     const KEY: &str = "scrollView";
     if get_id(this, KEY) == 0 {
         let made = new_view_named("UIScrollView", Rect::default());
+        runtime::send(made, "setScrollEnabled:", &[usize::from(is_scrollable(this, 0))]);
         property_set_object(this, KEY, made);
         runtime::send(this, "addSubview:", &[made]);
         counted::release(made);
@@ -121,9 +124,8 @@ extern "C" fn set_configuration(this: Id, selector: Sel, settings: Id) {
     let is_loading = style_of(copy) == Style::Loading;
     let spinner = part(this, "spinner", "UIActivityIndicatorView", is_loading);
     if spinner != 0 {
-        /// `UIActivityIndicatorViewStyleLarge`
-        const LARGE: usize = 101;
-        runtime::send(spinner, "setActivityIndicatorViewStyle:", &[LARGE]);
+        runtime::send(spinner, "setActivityIndicatorViewStyle:", &[PAGE as usize]);
+        runtime::send(spinner, "setColor:", &[system_color("secondaryLabelColor")]);
         runtime::send(spinner, "startAnimating", &[]);
     }
     show_picture(this, copy);
@@ -178,23 +180,13 @@ fn show_picture(this: Id, settings: Id) {
         return;
     }
     let looks = runtime::send(settings, "imageProperties", &[]);
-    let symbols = match get_id(looks, "preferredSymbolConfiguration") {
-        0 => {
-            let class = runtime::class_named("UIImageSymbolConfiguration");
-            let selector = runtime::sel("configurationWithPointSize:");
-            runtime::imp_for(class, selector).map_or(0, |function| {
-                let make: extern "C" fn(Id, Sel, f64) -> Id = unsafe { std::mem::transmute(function) };
-                make(class, selector, SYMBOL_POINTS)
-            })
-        }
-        own => own,
-    };
+    let symbols = runtime::send(looks, "preferredSymbolConfiguration", &[]);
     runtime::send(view, "setPreferredSymbolConfiguration:", &[symbols]);
     runtime::send(view, "setImage:", &[image]);
     runtime::send(view, "setTintColor:", &[runtime::send(looks, "tintColor", &[])]);
-    /// `UIViewContentModeScaleAspectFit`
-    const WHOLE: usize = 1;
-    runtime::send(view, "setContentMode:", &[WHOLE]);
+    /// `UIViewContentModeScaleToFill`: a picture with a largest size is squeezed into it.
+    const FILLS: usize = 0;
+    runtime::send(view, "setContentMode:", &[FILLS]);
     let radius = get_float(looks, "cornerRadius", 0.0);
     send_struct(runtime::send(view, "layer", &[]), "setCornerRadius:", radius);
     runtime::send(view, "setClipsToBounds:", &[usize::from(radius > 0.0)]);
@@ -260,90 +252,6 @@ fn show_button(this: Id, name: &'static str, settings: Id, [button, looks]: [&'s
 
 // ----- Laying out -----
 
-fn needed(view: Id, width: f64) -> Size {
-    let selector = runtime::sel("sizeThatFits:");
-    let Some(function) = runtime::imp_for(view, selector) else {
-        return Size::default();
-    };
-    let fits: extern "C" fn(Id, Sel, Size) -> Size = unsafe { std::mem::transmute(function) };
-    let size = fits(
-        view,
-        selector,
-        Size {
-            width,
-            height: f64::MAX,
-        },
-    );
-    Size {
-        width: size.width.min(width),
-        ..size
-    }
-}
-
-/// The size of a part, the picture no larger than the configuration allows.
-fn size_of_part(this: Id, name: &str, view: Id, width: f64) -> Size {
-    if name != "picture" {
-        return needed(view, width);
-    }
-    let size: Size = ask(view, "intrinsicContentSize");
-    let looks = runtime::send(get_id(this, SETTINGS), "imageProperties", &[]);
-    let most: Size = ask(looks, "maximumSize");
-    let limit = |side: f64, most: f64| if most > 0.0 && side > most { most / side } else { 1.0 };
-    let scale = limit(size.width, most.width).min(limit(size.height, most.height));
-    Size {
-        width: size.width * scale,
-        height: size.height * scale,
-    }
-}
-
-/// The parts one below the other, from 0 down, with their left sides from 0, and the height of all.
-fn stacked(this: Id, width: f64) -> (Vec<(Id, Rect)>, f64) {
-    let settings = get_id(this, SETTINGS);
-    let is_centered = property_get(settings, "alignment").unwrap_or(0) == 0;
-    let (mut top, mut last, mut places) = (0.0, "", Vec::new());
-    for name in PARTS {
-        let view = get_id(this, name);
-        if view == 0 {
-            continue;
-        }
-        let gap = match (last, name) {
-            ("", _) => 0.0,
-            ("spinner" | "picture", _) => get_float(settings, "imageToTextPadding", 0.0),
-            (_, "second") => get_float(settings, "textToSecondaryTextPadding", 0.0),
-            ("button", _) => get_float(settings, "buttonToSecondaryButtonPadding", 0.0),
-            _ => get_float(settings, "textToButtonPadding", 0.0),
-        };
-        top += gap;
-        let size = size_of_part(this, name, view, width);
-        let left = if is_centered {
-            ((width - size.width) / 2.0).round()
-        } else {
-            0.0
-        };
-        places.push((view, Rect::new(left, top, size.width, size.height)));
-        top += size.height;
-        last = name;
-    }
-    (places, top)
-}
-
-/// The room around the parts: the configuration's own margins, or those of the view around where they are larger.
-fn around(this: Id) -> Insets {
-    let settings = get_id(this, SETTINGS);
-    let mut room = margins(settings, 0);
-    let axes = property_get(settings, "axesPreservingSuperviewLayoutMargins").unwrap_or(3);
-    let outer: Insets = ask(this, "layoutMargins");
-    if axes & 1 != 0 {
-        room.left = room.left.max(outer.left).max(SIDE);
-        room.right = room.right.max(outer.right).max(SIDE);
-    }
-    if axes & 2 != 0 {
-        room.top = room.top.max(outer.top);
-        room.bottom = room.bottom.max(outer.bottom);
-    }
-    room
-}
-
 extern "C" fn lay_out(this: Id, _: Sel) {
     if get_id(this, SETTINGS) == 0 {
         return;
@@ -356,36 +264,60 @@ extern "C" fn lay_out(this: Id, _: Sel) {
     set_frame(get_id(this, "backgroundPart"), whole);
     let holder = holder(this);
     set_frame(holder, whole);
-    let room = around(this);
-    let width = (size.width - room.left - room.right).clamp(0.0, WIDEST);
-    let (places, height) = stacked(this, width);
-    let left = room.left + (size.width - room.left - room.right - width) / 2.0;
-    let free = size.height - room.top - room.bottom - height;
-    let top = room.top + (free / 2.0).max(0.0).round();
-    for (view, mut place) in places {
-        place.origin.x += left;
-        place.origin.y += top;
-        set_frame(view, place);
+    let places = arrange(this, size, is_scrollable(this, 0));
+    let turned = reads_leftwards(this);
+    for part in places.parts {
+        let mut place = part.place;
+        if turned {
+            place.origin.x = size.width - place.origin.x - place.size.width;
+        }
+        set_frame(part.view, place);
+        send_struct(part.view, "setAlpha:", if part.fits { 1.0f64 } else { 0.0 });
     }
     let content = Size {
         width: size.width,
-        height: if free < 0.0 {
-            height + room.top + room.bottom
-        } else {
-            0.0
+        height: match is_scrollable(this, 0) {
+            true => places.size.height.max(size.height),
+            false => size.height,
         },
     };
     send_struct(holder, "setContentSize:", content);
 }
 
+/// How large the parts are that have room in `wanted`; a side of 0 is as long as it likes.
 extern "C" fn size_that_fits(this: Id, _: Sel, wanted: Size) -> Size {
-    let room = around(this);
-    let width = (wanted.width - room.left - room.right).clamp(0.0, WIDEST);
-    let (places, height) = stacked(this, width);
-    let widest = places.iter().map(|(_, place)| place.size.width).fold(0.0, f64::max);
+    let or_endless = |side: f64| if side > 0.0 { side } else { f64::MAX };
+    let width = or_endless(wanted.width);
+    let own = arrange(this, Size { width, ..wanted }, is_scrollable(this, 0)).size;
     Size {
-        width: widest + room.left + room.right,
-        height: height + room.top + room.bottom,
+        height: own.height.min(or_endless(wanted.height)),
+        ..own
+    }
+}
+
+extern "C" fn own_size(this: Id, selector: Sel) -> Size {
+    size_that_fits(this, selector, Size::default())
+}
+
+extern "C" fn fitting(this: Id, selector: Sel, wanted: Size) -> Size {
+    fitting_with(this, selector, wanted, 50.0, 50.0)
+}
+
+extern "C" fn fitting_with(this: Id, selector: Sel, wanted: Size, across: f32, down: f32) -> Size {
+    const REQUIRED: f32 = 1000.0;
+    let width = if across >= REQUIRED { wanted.width } else { 0.0 };
+    let own = size_that_fits(this, selector, Size { width, height: 0.0 });
+    Size {
+        width: if across >= REQUIRED {
+            wanted.width
+        } else {
+            own.width.max(wanted.width)
+        },
+        height: if down >= REQUIRED {
+            wanted.height
+        } else {
+            own.height.max(wanted.height)
+        },
     }
 }
 

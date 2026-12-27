@@ -5,6 +5,8 @@
 //! Main parts, in order: reading packed vertices, one triangle, the triangle meshes, and the
 //! patches with their edges.
 
+use std::ops::Range;
+
 use super::colors::ColorSpace;
 use super::functions::Function;
 use super::shadings::Samples;
@@ -91,12 +93,12 @@ impl Target<'_> {
         if area.abs() < 1e-9 || self.drawn > MOST_TRIANGLES {
             return;
         }
-        let edge = |value: f64, limit: usize| (value.max(0.0) as usize).min(limit);
-        let (width, height) = (self.samples.width, self.samples.height);
-        let left = edge(a.0.min(b.0).min(c.0).floor(), width);
-        let right = edge(a.0.max(b.0).max(c.0).ceil(), width);
-        let low = edge(a.1.min(b.1).min(c.1).floor(), height);
-        let high = edge(a.1.max(b.1).max(c.1).ceil(), height);
+        let edge = |value: f64, limits: &Range<usize>| (value.max(0.0) as usize).clamp(limits.start, limits.end);
+        let (across, up) = (&self.samples.across, &self.samples.up);
+        let left = edge(a.0.min(b.0).min(c.0).floor(), across);
+        let right = edge(a.0.max(b.0).max(c.0).ceil(), across);
+        let low = edge(a.1.min(b.1).min(c.1).floor(), up);
+        let high = edge(a.1.max(b.1).max(c.1).ceil(), up);
         let side = |from: Point, to: Point, at: Point| {
             ((to.0 - from.0) * (at.1 - from.1) - (at.0 - from.0) * (to.1 - from.1)) / area
         };
@@ -115,7 +117,7 @@ impl Target<'_> {
                     Some(function) => self.space.rgb(&function.apply(&color)),
                     None => self.space.rgb(&color),
                 };
-                self.samples.colors[y * width + x] = Some(color);
+                self.samples.put(x, y, color);
             }
         }
     }

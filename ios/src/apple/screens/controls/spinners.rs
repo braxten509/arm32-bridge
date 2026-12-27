@@ -28,6 +28,9 @@ const WHITE_LARGE: isize = 0;
 const WHITE: isize = 1;
 const LARGE: isize = 101;
 const LARGE_SIDE: f64 = 37.0;
+/// The one of an empty page that is loading, which has no public name.
+pub(super) const PAGE: isize = 16;
+const PAGE_SIDE: f64 = 32.0;
 const SMALL_SIDE: f64 = 20.0;
 const SPOKES: usize = 8;
 const TURN_SECONDS: f64 = 1.0;
@@ -60,11 +63,11 @@ pub(super) fn register() {
     );
 }
 
-fn side_of(style: isize) -> f64 {
-    if [WHITE_LARGE, LARGE].contains(&style) {
-        LARGE_SIDE
-    } else {
-        SMALL_SIDE
+pub(super) fn side_of(style: isize) -> f64 {
+    match style {
+        WHITE_LARGE | LARGE => LARGE_SIDE,
+        PAGE => PAGE_SIDE,
+        _ => SMALL_SIDE,
     }
 }
 

@@ -1,7 +1,7 @@
 // The two sides of a view's contents: a value that describes them and a view that shows it.
 //
 // Used by cells, content views and view controllers that take configurations.
-// Uses the list and unavailable configurations and the shared content drawing.
+// Uses the list and unavailable configurations, which UIKit's own views show.
 //
 // Main parts, in order: the protocols, the list content view, then the unavailable content view.
 
@@ -39,13 +39,13 @@ extension UIListContentView: UIContentView {
                 preconditionFailure("UIListContentView only takes a UIListContentConfiguration.")
             }
             associate(list, with: self, &listViewKey)
-            drawContent(list.layout, in: self)
+            _ = perform(NSSelectorFromString("setConfiguration:"), with: list.nativeObject())
         }
     }
 
     @MainActor @preconcurrency public convenience init(configuration: UIListContentConfiguration) {
         self.init(__configuration: unsafeDowncast(configuration.nativeObject(), to: __UIListContentConfiguration.self))
-        self.configuration = configuration
+        associate(configuration, with: self, &listViewKey)
     }
 }
 
@@ -61,14 +61,13 @@ extension UIContentUnavailableView: UIContentView {
                 preconditionFailure("UIContentUnavailableView only takes a UIContentUnavailableConfiguration.")
             }
             associate(unavailable, with: self, &unavailableViewKey)
-            backgroundColor = unavailable.background.backgroundColor
-            drawContent(unavailable.layout, in: self)
+            _ = perform(NSSelectorFromString("setConfiguration:"), with: unavailable.nativeObject())
         }
     }
 
     @MainActor @preconcurrency public convenience init(configuration: UIContentUnavailableConfiguration) {
         let native = unsafeDowncast(configuration.nativeObject(), to: __UIContentUnavailableConfiguration.self)
         self.init(__configuration: native)
-        self.configuration = configuration
+        associate(configuration, with: self, &unavailableViewKey)
     }
 }

@@ -1,7 +1,7 @@
 // How the picture and the two texts of list contents look.
 //
 // Used by the list content configuration.
-// Uses UIKit fonts, colors and the color transformers.
+// Uses UIKit's own objects for both, through NativeConfiguration, and the color transformers.
 //
 // Main parts, in order: picture properties, text properties, then their descriptions.
 
@@ -9,20 +9,61 @@ import Foundation
 
 extension UIListContentConfiguration {
     public struct ImageProperties: Hashable {
-        public var preferredSymbolConfiguration: UIImage.SymbolConfiguration?
-        public var tintColor: UIColor?
-        public var tintColorTransformer: UIConfigurationColorTransformer?
-        public var cornerRadius: CGFloat = 0
-        public var maximumSize: CGSize = .zero
-        public var reservedLayoutSize: CGSize = .zero
-        public var accessibilityIgnoresInvertColors: Bool = false
-        public var strokeColor: UIColor?
-        public var strokeColorTransformer: UIConfigurationColorTransformer?
-        public var strokeWidth: CGFloat = 0
+        var native: NativeConfiguration
 
         public static let standardDimension: CGFloat = CGFloat.greatestFiniteMagnitude
 
-        init() {}
+        init(native: NativeConfiguration) { self.native = native }
+
+        public var preferredSymbolConfiguration: UIImage.SymbolConfiguration? {
+            get { native.get("preferredSymbolConfiguration", or: nil as UIImage.SymbolConfiguration?) }
+            set { native.set(newValue, for: "preferredSymbolConfiguration") }
+        }
+
+        public var tintColor: UIColor? {
+            get { native.get("tintColor", or: nil as UIColor?) }
+            set { native.set(newValue, for: "tintColor") }
+        }
+
+        public var tintColorTransformer: UIConfigurationColorTransformer? {
+            get { native.colorTransformer("tintColorTransformer") }
+            set { native.setColorTransformer(newValue, for: "tintColorTransformer") }
+        }
+
+        public var cornerRadius: CGFloat {
+            get { native.get("cornerRadius", or: CGFloat.zero) }
+            set { native.set(newValue, for: "cornerRadius") }
+        }
+
+        public var maximumSize: CGSize {
+            get { native.size("maximumSize") }
+            set { native.setSize(newValue, for: "maximumSize") }
+        }
+
+        public var reservedLayoutSize: CGSize {
+            get { native.size("reservedLayoutSize") }
+            set { native.setSize(newValue, for: "reservedLayoutSize") }
+        }
+
+        public var accessibilityIgnoresInvertColors: Bool {
+            get { native.get("accessibilityIgnoresInvertColors", or: false) }
+            set { native.set(newValue, for: "accessibilityIgnoresInvertColors") }
+        }
+
+        public var strokeColor: UIColor? {
+            get { native.get("strokeColor", or: nil as UIColor?) }
+            set { native.set(newValue, for: "strokeColor") }
+        }
+
+        public var strokeColorTransformer: UIConfigurationColorTransformer? {
+            get { native.colorTransformer("strokeColorTransformer") }
+            set { native.setColorTransformer(newValue, for: "strokeColorTransformer") }
+        }
+
+        public var strokeWidth: CGFloat {
+            get { native.get("strokeWidth", or: CGFloat.zero) }
+            set { native.set(newValue, for: "strokeWidth") }
+        }
 
         public func resolvedTintColor(for tintColor: UIColor) -> UIColor {
             let base = self.tintColor ?? tintColor
@@ -55,13 +96,8 @@ extension UIListContentConfiguration {
             case center
             case justified
 
-            var native: NSTextAlignment {
-                switch self {
-                case .natural: return .natural
-                case .center: return .center
-                case .justified: return .justified
-                }
-            }
+            /// In the order of UIKit's own numbers.
+            static let ordered: [TextAlignment] = [.natural, .center, .justified]
         }
 
         public enum TextTransform: Hashable {
@@ -70,43 +106,75 @@ extension UIListContentConfiguration {
             case lowercase
             case capitalized
 
-            func apply(_ text: String) -> String {
-                switch self {
-                case .none: return text
-                case .uppercase: return text.localizedUppercase
-                case .lowercase: return text.localizedLowercase
-                case .capitalized: return text.localizedCapitalized
-                }
-            }
+            /// In the order of UIKit's own numbers.
+            static let ordered: [TextTransform] = [.none, .uppercase, .lowercase, .capitalized]
         }
 
-        public var font: UIFont
-        public var color: UIColor
-        public var colorTransformer: UIConfigurationColorTransformer?
-        public var alignment: TextAlignment = .natural
-        public var lineBreakMode: NSLineBreakMode = .byWordWrapping
-        public var numberOfLines: Int = 0
-        public var adjustsFontSizeToFitWidth: Bool = false
-        public var minimumScaleFactor: CGFloat = 0
-        public var allowsDefaultTighteningForTruncation: Bool = false
-        public var adjustsFontForContentSizeCategory: Bool = true
-        public var showsExpansionTextWhenTruncated: Bool = false
-        public var transform: TextTransform = .none
+        var native: NativeConfiguration
 
-        init(_ style: UIFont.TextStyle, color: UIColor = .label) {
-            font = UIFont.preferredFont(forTextStyle: style)
-            self.color = color
+        init(native: NativeConfiguration) { self.native = native }
+
+        public var font: UIFont {
+            get { native.get("font", or: UIFont.preferredFont(forTextStyle: .body)) }
+            set { native.set(newValue, for: "font") }
+        }
+
+        public var color: UIColor {
+            get { native.get("color", or: UIColor.label) }
+            set { native.set(newValue, for: "color") }
+        }
+
+        public var colorTransformer: UIConfigurationColorTransformer? {
+            get { native.colorTransformer("colorTransformer") }
+            set { native.setColorTransformer(newValue, for: "colorTransformer") }
+        }
+
+        public var alignment: TextAlignment {
+            get { valueAt(native.get("alignment", or: 0), in: TextAlignment.ordered) ?? .natural }
+            set { native.set(TextAlignment.ordered.firstIndex(of: newValue), for: "alignment") }
+        }
+
+        public var lineBreakMode: NSLineBreakMode {
+            get { NSLineBreakMode(rawValue: native.get("lineBreakMode", or: 0)) ?? .byWordWrapping }
+            set { native.set(newValue.rawValue, for: "lineBreakMode") }
+        }
+
+        public var numberOfLines: Int {
+            get { native.get("numberOfLines", or: 0) }
+            set { native.set(newValue, for: "numberOfLines") }
+        }
+
+        public var adjustsFontSizeToFitWidth: Bool {
+            get { native.get("adjustsFontSizeToFitWidth", or: false) }
+            set { native.set(newValue, for: "adjustsFontSizeToFitWidth") }
+        }
+
+        public var minimumScaleFactor: CGFloat {
+            get { native.get("minimumScaleFactor", or: CGFloat.zero) }
+            set { native.set(newValue, for: "minimumScaleFactor") }
+        }
+
+        public var allowsDefaultTighteningForTruncation: Bool {
+            get { native.get("allowsDefaultTighteningForTruncation", or: false) }
+            set { native.set(newValue, for: "allowsDefaultTighteningForTruncation") }
+        }
+
+        public var adjustsFontForContentSizeCategory: Bool {
+            get { native.get("adjustsFontForContentSizeCategory", or: true) }
+            set { native.set(newValue, for: "adjustsFontForContentSizeCategory") }
+        }
+
+        public var showsExpansionTextWhenTruncated: Bool {
+            get { native.get("showsExpansionTextWhenTruncated", or: false) }
+            set { native.set(newValue, for: "showsExpansionTextWhenTruncated") }
+        }
+
+        public var transform: TextTransform {
+            get { valueAt(native.get("transform", or: 0), in: TextTransform.ordered) ?? TextTransform.none }
+            set { native.set(TextTransform.ordered.firstIndex(of: newValue), for: "transform") }
         }
 
         public func resolvedColor() -> UIColor { colorTransformer?(color) ?? color }
-
-        func content(_ plain: String?, _ styled: NSAttributedString?) -> ContentText {
-            ContentText(
-                plain: plain.map { transform.apply($0) }, styled: styled, font: font, color: resolvedColor(),
-                alignment: alignment.native, numberOfLines: numberOfLines, lineBreakMode: lineBreakMode,
-                adjustsFontSizeToFitWidth: adjustsFontSizeToFitWidth, minimumScaleFactor: minimumScaleFactor,
-                adjustsFontForContentSizeCategory: adjustsFontForContentSizeCategory)
-        }
 
         public static func == (a: Self, b: Self) -> Bool { a.compared == b.compared }
 
@@ -122,6 +190,10 @@ extension UIListContentConfiguration {
             ]
         }
     }
+}
+
+private func valueAt<Value>(_ place: Int, in list: [Value]) -> Value? {
+    list.indices.contains(place) ? list[place] : nil
 }
 
 extension UIListContentConfiguration.ImageProperties: CustomStringConvertible, CustomDebugStringConvertible,

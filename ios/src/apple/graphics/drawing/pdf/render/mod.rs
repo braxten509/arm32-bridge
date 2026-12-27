@@ -80,7 +80,7 @@ struct State<'a> {
     fill: Ink<'a>,
     stroke: Ink<'a>,
     text: text::Settings<'a>,
-    soft_mask: Option<Arc<Vec<f32>>>,
+    soft_mask: Option<Arc<objects::SoftMask>>,
 }
 
 struct Painter<'a, 'c> {

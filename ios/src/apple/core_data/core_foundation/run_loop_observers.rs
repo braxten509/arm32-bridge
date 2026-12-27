@@ -330,8 +330,12 @@ extern "C" fn cf_run_loop_observer_is_valid(observer: Id) -> bool {
 mod tests {
     use super::super::run_loop_control::cf_run_loop_add_observer;
     use super::*;
-    use crate::apple::core_data::run_loop::run_this_threads_loop_briefly;
+    use crate::apple::core_data::run_loop::run_this_threads_loop_in;
+    use crate::apple::core_data::string;
     use crate::loader::run;
+
+    /// Other tests turn the shared main loop too, but never in this mode.
+    const OWN_MODE: &str = "ObserverOrderMode";
 
     type Calls = Mutex<Vec<(isize, usize)>>;
 
@@ -357,15 +361,15 @@ mod tests {
         let (entry, exit) = (Activity::Entry as usize, Activity::Exit as usize);
         let add = |activities: usize, repeats: bool, order: isize| {
             let observer = cf_run_loop_observer_create(0, activities, repeats, order, Some(note_call), &context);
-            cf_run_loop_add_observer(current_run_loop(), observer, 0);
+            cf_run_loop_add_observer(current_run_loop(), observer, string::hand_out(OWN_MODE));
             observer
         };
         let repeating = add(entry | exit, true, 5);
         let single = add(entry, false, -5);
-        run_this_threads_loop_briefly();
-        run_this_threads_loop_briefly();
+        run_this_threads_loop_in(OWN_MODE);
+        run_this_threads_loop_in(OWN_MODE);
         cf_run_loop_observer_invalidate(repeating);
-        run_this_threads_loop_briefly();
+        run_this_threads_loop_in(OWN_MODE);
         let first_turn = [(-5, entry), (5, entry), (5, exit)];
         let second_turn = [(5, entry), (5, exit)];
         assert_eq!(*calls.lock().unwrap(), [&first_turn[..], &second_turn[..]].concat());

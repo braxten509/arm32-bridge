@@ -4,8 +4,8 @@
 //! `shared` and `apple_objects::runtime`.
 //!
 //! `states` are the states a cell can be in, `content` and `background` the values, `content_view` and
-//! `background_view` the views made from them, and `hosting` what a cell does with them. `unavailable` and its view
-//! are for whole screens without anything to show.
+//! `background_view` the views made from them, and `hosting` what a cell does with them. `unavailable`, its view
+//! and `unavailable_places` are for whole screens without anything to show.
 //!
 //! Main parts, in order: `register`, colors by name, fonts by text style, and comparing by properties.
 
@@ -17,6 +17,7 @@ mod content_view;
 mod hosting;
 mod states;
 mod unavailable;
+mod unavailable_places;
 mod unavailable_view;
 
 pub(super) use hosting::stands_in_list;

@@ -45,6 +45,32 @@ struct NativeConfiguration {
         if object.responds(to: setterSelector(key)) { object.setValue(value, forKey: key) }
     }
 
+    /// Sets a value whose setter takes away another one, as a plain text does with an attributed one.
+    mutating func set(_ value: Any?, for key: String, insteadOf other: String) {
+        set(value, for: key)
+        kept.updateValue(nil, forKey: other)
+    }
+
+    /// A copy of one of the objects that hold a part of the values.
+    func part(_ key: String) -> NativeConfiguration {
+        NativeConfiguration(object.value(forKey: key) as! NSObject, copy: true)
+    }
+
+    /// Hands a part over as `change` leaves it.
+    mutating func changePart(_ key: String, _ change: (inout NativeConfiguration) -> Void) {
+        var changed = part(key)
+        change(&changed)
+        object = object.copy() as! NSObject
+        _ = object.perform(NSSelectorFromString("gamebridgeTakePart:named:"), with: changed.object, with: key)
+    }
+
+    /// The same values set from Swift, over another object.
+    func showing(_ other: NSObject) -> NativeConfiguration {
+        var result = self
+        result.object = other.copy() as! NSObject
+        return result
+    }
+
     func size(_ key: String, or fallback: CGSize = .zero) -> CGSize {
         if let entry = kept[key] { return (entry as? CGSize) ?? fallback }
         let selector = NSSelectorFromString(key)

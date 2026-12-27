@@ -12,11 +12,12 @@
 use super::color_changes::changed;
 use super::states::Marks;
 use super::{same_values, system_color};
+use crate::apple::core_data::string;
 use crate::apple::screens::controls::helpers::{get_id, Insets};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::Part;
 use crate::apple::shared::described::Kind::{Copied, Flag, Pair, Real, Strong, Whole};
-use crate::apple::shared::described::{describe, Described, BARE};
+use crate::apple::shared::described::{describe, give_part, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -247,6 +248,7 @@ pub(super) fn register(registry: &mut Registry) {
             ("setSecondaryAttributedText:", set_second_attributed as usize),
             ("directionalLayoutMargins", margins as usize),
             ("setDirectionalLayoutMargins:", set_margins as usize),
+            ("gamebridgeTakePart:named:", take_part as usize),
             ("isEqual:", is_equal as usize),
             ("hash", hash as usize),
         ],
@@ -312,6 +314,11 @@ fn mark(configuration: Id, style: u64, marks: Marks) {
 }
 
 // ----- Another state -----
+
+/// Our own Swift library's: the settings of a picture or a text as a program changed them.
+pub(super) extern "C" fn take_part(this: Id, _: Sel, part: Id, name: Id) {
+    give_part(this, &string::get(name), part);
+}
 
 extern "C" fn for_state(this: Id, _: Sel, state: Id) -> Id {
     let copy = runtime::send(this, "copy", &[]);

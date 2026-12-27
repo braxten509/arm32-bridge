@@ -558,6 +558,22 @@ fn part(this: Id, selector: Sel, class_name: &str) -> Id {
     made
 }
 
+/// Puts a copy of `part` in the place of the part that `owner` answers `name` with.
+pub fn give_part(owner: Id, name: &str, part: Id) {
+    let selector = runtime::sel(name);
+    // Asking for it makes the place it is kept under known.
+    runtime::send(owner, name, &[]);
+    let key = {
+        let parts = PARTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        parts.as_ref().and_then(|parts| parts.get(&selector).copied())
+    };
+    if let Some(key) = key.filter(|_| part != 0) {
+        let own = runtime::send(part, "copy", &[]);
+        property_set_object(owner, key, own);
+        counted::release(own);
+    }
+}
+
 extern "C" fn no_place(_: Id, _: Sel) -> Rect {
     Rect::new(0.0, 0.0, 0.0, 0.0)
 }

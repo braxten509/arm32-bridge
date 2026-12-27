@@ -265,7 +265,8 @@ pub(super) fn coast_step(view: Id, now: f64) -> bool {
     false
 }
 
-/// Stops every active coast and slide when a new touch begins.
+/// Stops every active coast and slide.
+#[cfg(test)]
 pub(super) fn stop_all_coasting() {
     let views: Vec<Id> = COASTING
         .lock()

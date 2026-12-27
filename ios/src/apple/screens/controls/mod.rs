@@ -165,7 +165,7 @@ pub(crate) use scroll::{
     clamp_content_offset, content_offset_of, scroll_to_offset, scrolling, stay_within_end, tracking,
 };
 pub(crate) use scroll_bars::scroll_view_came;
-pub(crate) use scroll_drag::{finger_came, forget_scrolling};
+pub(crate) use scroll_drag::{finger_came, finger_left, forget_scrolling};
 pub(crate) use scroll_gestures::{
     make_scroll_gestures, scroll_gesture_may_begin, scroll_gesture_takes, scroll_gesture_told,
 };

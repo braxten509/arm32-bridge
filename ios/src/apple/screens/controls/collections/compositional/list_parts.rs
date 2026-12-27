@@ -310,13 +310,22 @@ fn begin_with_text(line: Id, cell: Id) {
     set_frame(line, frame);
 }
 
-/// The lines of a row begin with its text, which has moved.
-pub(in crate::apple::screens::controls::collections) fn text_moved(owner: Id, cell: Id, path: &[usize]) {
+/// The line of a row begins with its text, which has moved. Says whether that is settled.
+///
+/// The heading of a section has the same path as its first row, but no line of its own.
+pub(in crate::apple::screens::controls::collections) fn text_moved(owner: Id, cell: Id, path: &[usize]) -> bool {
+    let &[section, item] = path else {
+        return true;
+    };
+    if super::super::state::view_for(owner, &Element::cell(section, item)) != cell {
+        return false;
+    }
     let element = Element::beside(Category::Decoration, BELOW, path.to_vec());
     let line = super::super::state::view_for(owner, &element);
     if line != 0 && frame_of(line).origin.x > frame_of(cell).origin.x {
         begin_with_text(line, cell);
     }
+    line != 0
 }
 
 extern "C" fn show_background(this: Id, _: Sel, attributes: Id) {

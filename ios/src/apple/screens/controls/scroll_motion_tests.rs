@@ -90,6 +90,16 @@ fn flick_coasts_and_stops() {
     run_loop::as_main(flick_coasts_and_stops_impl);
 }
 
+/// Content that a finger catches past its end comes back once the finger is lifted.
+#[test]
+fn caught_past_the_end_springs_back() {
+    let _still = run_loop::hold_media_time();
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+    run_loop::as_main(caught_past_the_end_springs_back_impl);
+}
+
 fn slide_bounce_and_page() {
     static HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
     extern "C" fn note(_this: Id, selector: Sel, _scroll: Id) {
@@ -385,6 +395,33 @@ fn flick_coasts_and_stops_impl() {
     let stopped = offset_y();
     coast_step(scroll, time + 1.0);
     assert_eq!(offset_y(), stopped, "nothing moves after the coast stopped");
+}
+
+fn caught_past_the_end_springs_back_impl() {
+    let window = new_view_named("UIWindow", Rect::new(0.0, 0.0, 320.0, 480.0));
+    count_as_shown(window);
+    let scroll = new_view_named("UIScrollView", Rect::new(0.0, 0.0, 200.0, 200.0));
+    runtime::send(window, "addSubview:", &[scroll]);
+    set_content_size(scroll, 200.0, 1000.0);
+    let last_place = 800.0;
+    let offset_y = || content_offset_of(scroll).y;
+
+    start_coast(scroll, Point { x: 0.0, y: 9000.0 });
+    let begun = run_loop::media_time();
+    let went_past = (1..600).any(|step| {
+        coast_step(scroll, begun + f64::from(step) / 60.0);
+        offset_y() > last_place
+    });
+    assert!(went_past, "the flick runs past the end");
+
+    let finger = 775;
+    deliver_in(window, finger, Phase::Began, Point { x: 100.0, y: 100.0 });
+    let caught_at = offset_y();
+    coast_step(scroll, begun + 60.0);
+    assert_eq!(offset_y(), caught_at, "the finger holds it");
+    deliver_in(window, finger, Phase::Ended, Point { x: 100.0, y: 100.0 });
+    coast_step(scroll, run_loop::media_time() + 60.0);
+    assert_eq!(offset_y(), last_place, "it springs back to its end");
 }
 
 fn set_content_size(view: Id, width: f64, height: f64) {

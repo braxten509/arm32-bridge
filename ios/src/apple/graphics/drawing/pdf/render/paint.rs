@@ -63,11 +63,15 @@ impl<'a> Painter<'a, '_> {
     pub(super) fn masked(&mut self, draw: impl FnOnce(&mut Self)) {
         let clip = self.canvas.state.clip.clone();
         if let Some(mask) = self.state.soft_mask.clone() {
-            if mask.len() == self.canvas.width * self.canvas.height {
-                self.canvas.clip_to_full_mask(&mask);
+            // A mask made for another layer says nothing here.
+            if mask.canvas == (self.canvas.width, self.canvas.height) {
+                self.canvas.clip_to_mask(&mask.within, &mask.shares);
             }
         }
-        draw(self);
+        let (across, up) = self.canvas.limits();
+        if !across.is_empty() && !up.is_empty() {
+            draw(self);
+        }
         self.canvas.state.clip = clip;
     }
 

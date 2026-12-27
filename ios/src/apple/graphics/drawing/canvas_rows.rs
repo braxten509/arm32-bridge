@@ -49,8 +49,13 @@ impl Canvas {
         // Neighbours are mostly alike, so the last answer often serves again.
         let mut last: Option<(Color, [u8; 4], [u8; 4])> = None;
         for (pixel, x) in pixels.chunks_exact_mut(4).zip(columns) {
+            // What the clip hides is not even worked out.
+            let share = shares.map_or(1.0, |shares| shares[x - across.start]);
+            if share == 0.0 {
+                continue;
+            }
             let Some((color, cover)) = paint(x) else { continue };
-            let weight = shares.map_or(cover, |shares| cover * shares[x - across.start]);
+            let weight = cover * share;
             if weight == 0.0 {
                 continue;
             }

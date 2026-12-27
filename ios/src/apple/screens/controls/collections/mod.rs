@@ -112,8 +112,8 @@ pub(super) fn target_after_dragging(view: Id, target: Point, velocity: Point) ->
 }
 
 /// Tells the lines around a list cell that its text begins somewhere else now.
-pub(super) fn text_moved(view: Id, cell: Id, path: Id) {
-    compositional::text_moved(view, cell, &calls::path_of(path));
+pub(super) fn text_moved(view: Id, cell: Id, path: Id) -> bool {
+    compositional::text_moved(view, cell, &calls::path_of(path))
 }
 
 pub(super) fn register(registry: &mut Registry) {

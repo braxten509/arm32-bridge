@@ -48,7 +48,7 @@ pub use perform::perform_pending;
 #[cfg(test)]
 pub use test_turns::{
     as_main, main_turn, run_main_loop_after, run_main_loop_briefly, run_main_loop_until, run_this_threads_loop_briefly,
-    run_this_threads_loop_once,
+    run_this_threads_loop_in, run_this_threads_loop_once,
 };
 pub(crate) use timer::refresh_seconds;
 pub use timer::{asked_at_once, timers_fired, timers_holding, Timer, TimerState};

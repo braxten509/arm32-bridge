@@ -240,6 +240,9 @@ fn deliver_finger(window: Id, finger: i32, phase: Phase, sample: Sample, history
         with_history(history, || {
             gestures::touch_changed_in(view, object, event, finger, phase, point)
         });
+        if over {
+            controls::finger_left();
+        }
         return;
     }
     with_history(history, || {
@@ -277,6 +280,9 @@ fn deliver_finger(window: Id, finger: i32, phase: Phase, sample: Sample, history
         );
         counted::release(changed);
     });
+    if over {
+        controls::finger_left();
+    }
 }
 
 /// Finishes a scroll view's 0.15 s `delaysContentTouches` wait for touch `sequence`.
@@ -331,7 +337,12 @@ fn window_under(point: Point) -> Id {
 
 /// Delivers a scripted touch in screen points to the key window on the main thread.
 pub(super) fn deliver_now(finger: i32, phase: Phase, point: Point) {
-    deliver_samples(finger, phase, Sample { point, stamp: now() }, Vec::new());
+    deliver_from(finger, phase, point, now());
+}
+
+/// Delivers a scripted touch that happened at `stamp`, however long the main thread was busy since.
+pub(super) fn deliver_from(finger: i32, phase: Phase, point: Point, stamp: f64) {
+    deliver_samples(finger, phase, Sample { point, stamp }, Vec::new());
 }
 
 fn deliver_samples(finger: i32, phase: Phase, mut sample: Sample, mut history: Vec<Sample>) {

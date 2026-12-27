@@ -13,11 +13,12 @@ extension UICellAccessory {
         case whenEditing
         case whenNotEditing
 
-        func includes(editing: Bool) -> Bool {
+        /// UIKit's own number for it.
+        var ordinal: Int {
             switch self {
-            case .always: return true
-            case .whenEditing: return editing
-            case .whenNotEditing: return !editing
+            case .always: return 0
+            case .whenEditing: return 1
+            case .whenNotEditing: return 2
             }
         }
     }
@@ -26,6 +27,15 @@ extension UICellAccessory {
         case actual
         case standard
         case custom(CGFloat)
+
+        /// UIKit's own number for it: 0 for the view's own width, the largest for the standard one.
+        var nativeWidth: CGFloat {
+            switch self {
+            case .actual: return 0
+            case .standard: return .greatestFiniteMagnitude
+            case .custom(let width): return width
+            }
+        }
     }
 
     public struct DisclosureIndicatorOptions {
@@ -137,6 +147,15 @@ extension UICellAccessory {
             case automatic
             case header
             case cell
+
+            /// UIKit's own number for it.
+            var ordinal: Int {
+                switch self {
+                case .automatic: return 0
+                case .header: return 1
+                case .cell: return 2
+                }
+            }
         }
 
         public var style: Style

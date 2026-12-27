@@ -9,6 +9,7 @@ use super::states::UNAVAILABLE_STATE;
 use super::{background, same_values, system_color};
 use crate::apple::core_data::string;
 use crate::apple::screens::controls::helpers::{get_id, Insets};
+use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::Part;
 use crate::apple::shared::described::Kind::{Copied, Flag, Pair, Real, Strong, Whole};
@@ -24,6 +25,14 @@ const BUTTON: &str = "UIContentUnavailableButtonProperties";
 /// Which ready-made one it is; also kept by its texts.
 pub(super) const STYLE: &str = "unavailableStyle";
 const IS_SECOND: &str = "isSecondText";
+/// Whether the program set the text; one that came with the configuration changes with the state.
+const OWN_TEXT: &str = "hasOwnText";
+/// `NSLineBreakByTruncatingTail`
+const AT_THE_END: isize = 4;
+/// The size of a symbol above the text, and in a page that is loading.
+const SYMBOL_POINTS: f64 = 48.0;
+const LOADING_SYMBOL_POINTS: f64 = 32.0;
+const USUAL_MARGINS: [f64; 4] = [16.0, 32.0, 16.0, 32.0];
 const MARGINS: [&str; 4] = ["marginTop", "marginLeading", "marginBottom", "marginTrailing"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,7 +54,7 @@ const CLASSES: &[Described] = &[
         properties: &[
             ("font", Strong),
             ("color", Strong),
-            ("lineBreakMode", Whole(0)),
+            ("lineBreakMode", Whole(AT_THE_END)),
             ("numberOfLines", Whole(0)),
             ("adjustsFontSizeToFitWidth", Flag(false)),
             ("minimumScaleFactor", Real(0.0)),
@@ -63,6 +72,7 @@ const CLASSES: &[Described] = &[
             ("cornerRadius", Real(0.0)),
             ("maximumSize", Pair("maximumHeight")),
             ("accessibilityIgnoresInvertColors", Flag(false)),
+            (STYLE, Whole(0)),
         ],
         ..BARE
     },
@@ -88,15 +98,16 @@ const CLASSES: &[Described] = &[
             ("secondaryButton", Copied),
             ("background", Copied),
             ("alignment", Whole(0)),
-            ("axesPreservingSuperviewLayoutMargins", Whole(3)),
+            ("axesPreservingSuperviewLayoutMargins", Whole(1)),
             ("imageToTextPadding", Real(15.0)),
-            ("textToSecondaryTextPadding", Real(10.0)),
+            ("textToSecondaryTextPadding", Real(3.0)),
             ("textToButtonPadding", Real(20.0)),
-            ("buttonToSecondaryButtonPadding", Real(12.0)),
-            (MARGINS[0], Real(0.0)),
-            (MARGINS[1], Real(0.0)),
-            (MARGINS[2], Real(0.0)),
-            (MARGINS[3], Real(0.0)),
+            ("buttonToSecondaryButtonPadding", Real(15.0)),
+            (MARGINS[0], Real(USUAL_MARGINS[0])),
+            (MARGINS[1], Real(USUAL_MARGINS[1])),
+            (MARGINS[2], Real(USUAL_MARGINS[2])),
+            (MARGINS[3], Real(USUAL_MARGINS[3])),
+            (OWN_TEXT, Flag(false)),
             (STYLE, Whole(0)),
         ],
         of_object: &[
@@ -109,6 +120,7 @@ const CLASSES: &[Described] = &[
         ..BARE
     },
 ];
+const NO_RESULTS: &str = "No Results";
 const PARTS: [&str; 5] = [
     "textProperties",
     "secondaryTextProperties",
@@ -137,13 +149,20 @@ pub(super) fn register() {
             ("secondaryButton", second_button as usize),
             ("directionalLayoutMargins", margins as usize),
             ("setDirectionalLayoutMargins:", set_margins as usize),
+            ("gamebridgeTakePart:named:", super::content::take_part as usize),
         ],
     );
     methods(
         runtime::class_named(TEXT),
         &[("font", font as usize), ("color", color as usize)],
     );
-    methods(runtime::class_named(IMAGE), &[("tintColor", tint as usize)]);
+    methods(
+        runtime::class_named(IMAGE),
+        &[
+            ("tintColor", tint as usize),
+            ("preferredSymbolConfiguration", symbol_look as usize),
+        ],
+    );
     for class in CLASSES {
         methods(
             runtime::class_named(class.name),
@@ -162,16 +181,21 @@ extern "C" fn ready_made(class: Class, selector: Sel) -> Id {
         .map_or(Style::Empty, |(style, _)| *style);
     let made = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
     property_set(made, STYLE, style as u64);
-    for (name, is_second) in [(PARTS[0], 0), (PARTS[1], 1)] {
-        let part = runtime::send(made, name, &[]);
-        property_set(part, STYLE, style as u64);
-        property_set(part, IS_SECOND, is_second);
+    for name in &PARTS[..3] {
+        property_set(runtime::send(made, name, &[]), STYLE, style as u64);
+    }
+    property_set(runtime::send(made, PARTS[1], &[]), IS_SECOND, 1);
+    if style == Style::Loading {
+        /// Between the wheel and the text.
+        const GAP: f64 = 8.0;
+        property_set(made, "imageToTextPadding", GAP.to_bits());
+        put_text(made, "text", string::hand_out("Loading..."), "attributedText");
     }
     if style == Style::Search {
         let name = string::hand_out("magnifyingglass");
         let image = runtime::send(runtime::class_named("UIImage"), "systemImageNamed:", &[name]);
         property_set_object(made, "image", image);
-        runtime::send(made, "setText:", &[string::hand_out("No Results")]);
+        put_text(made, "text", string::hand_out(NO_RESULTS), "attributedText");
         runtime::send(
             made,
             "setSecondaryText:",
@@ -188,21 +212,30 @@ pub(super) fn style_of(settings: Id) -> Style {
 
 // ----- Another state -----
 
-/// A search without results names what was searched for.
+/// A search without results names what was searched for, unless the program has set a text of its own.
+///
+/// The text of a page that is loading goes with its first state.
 extern "C" fn for_state(this: Id, _: Sel, state: Id) -> Id {
     let copy = counted::autorelease(runtime::send(this, "copy", &[]));
     let is_ours = state != 0 && runtime::is_kind_of(state, runtime::class_named(UNAVAILABLE_STATE));
-    if style_of(this) == Style::Search && is_ours {
+    if !is_ours || property_get(this, OWN_TEXT).unwrap_or(0) != 0 {
+        return copy;
+    }
+    if style_of(this) == Style::Loading {
+        put_text(copy, "text", 0, "attributedText");
+    }
+    if style_of(this) == Style::Search {
         let searched = get_id(state, "searchText");
         let text = if searched == 0 {
             String::new()
         } else {
             string::get(searched)
         };
-        if !text.is_empty() {
-            let text = format!("No Results for \u{201c}{text}\u{201d}");
-            runtime::send(copy, "setText:", &[string::hand_out(&text)]);
-        }
+        let text = match text.is_empty() {
+            true => NO_RESULTS.to_string(),
+            false => format!("{NO_RESULTS} for \u{201c}{text}\u{201d}"),
+        };
+        put_text(copy, "text", string::hand_out(&text), "attributedText");
     }
     copy
 }
@@ -218,10 +251,12 @@ fn put_text(this: Id, key: &'static str, text: Id, other: &'static str) {
 }
 
 extern "C" fn set_text(this: Id, _: Sel, text: Id) {
+    property_set(this, OWN_TEXT, 1);
     put_text(this, "text", text, "attributedText");
 }
 
 extern "C" fn set_attributed(this: Id, _: Sel, text: Id) {
+    property_set(this, OWN_TEXT, 1);
     put_text(this, "attributedText", text, "text");
 }
 
@@ -264,6 +299,22 @@ extern "C" fn tint(this: Id, _: Sel) -> Id {
     }
 }
 
+extern "C" fn symbol_look(this: Id, _: Sel) -> Id {
+    if let Some(own) = property_get(this, "preferredSymbolConfiguration") {
+        return own as Id;
+    }
+    let points = match style_of(this) {
+        Style::Loading => LOADING_SYMBOL_POINTS,
+        _ => SYMBOL_POINTS,
+    };
+    let class = runtime::class_named("UIImageSymbolConfiguration");
+    let selector = runtime::sel("configurationWithPointSize:");
+    runtime::imp_for(class, selector).map_or(0, |function| {
+        let make: extern "C" fn(Id, Sel, f64) -> Id = unsafe { std::mem::transmute(function) };
+        make(class, selector, points)
+    })
+}
+
 /// A part the program can change in place, made when it is first asked for.
 fn own_part(this: Id, key: &'static str, make: impl FnOnce() -> Id) -> Id {
     if get_id(this, key) == 0 {
@@ -278,11 +329,12 @@ extern "C" fn background_of(this: Id, _: Sel) -> Id {
 }
 
 fn plain_button() -> Id {
-    runtime::send(
-        runtime::class_named("UIButtonConfiguration"),
-        "plainButtonConfiguration",
-        &[],
-    )
+    /// `UIButtonConfigurationSizeSmall`
+    const SMALL: usize = 1;
+    let class = runtime::class_named("UIButtonConfiguration");
+    let made = runtime::send(class, "plainButtonConfiguration", &[]);
+    runtime::send(made, "setButtonSize:", &[SMALL]);
+    made
 }
 
 extern "C" fn button(this: Id, _: Sel) -> Id {
@@ -297,7 +349,7 @@ extern "C" fn second_button(this: Id, _: Sel) -> Id {
 
 /// Top, leading, bottom and trailing.
 pub(super) extern "C" fn margins(this: Id, _: Sel) -> Insets {
-    let [top, left, bottom, right] = MARGINS.map(|key| property_get(this, key).map_or(0.0, f64::from_bits));
+    let [top, left, bottom, right] = MARGINS.map(|key| ask::<f64>(this, key));
     Insets {
         top,
         left,
@@ -324,7 +376,7 @@ extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
         let own = table.properties.iter().map(|(name, _)| *name);
         // Sizes have no key of their own, and what is ours is not compared.
         let mut names: Vec<&str> = own
-            .filter(|name| ![STYLE, IS_SECOND, "maximumSize"].contains(name))
+            .filter(|name| ![STYLE, IS_SECOND, OWN_TEXT, "maximumSize"].contains(name))
             .collect();
         if table.name == CLASS {
             names.extend(PARTS);

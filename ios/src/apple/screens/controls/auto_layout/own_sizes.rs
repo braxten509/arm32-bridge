@@ -15,6 +15,7 @@ use super::super::fonts::{font, text_size, SYSTEM_FONT};
 use super::super::helpers::{class_is, get_float, get_id, set_float, text_of, Insets};
 use super::super::modern::configured_button::configured_size;
 use super::super::slider_tracks;
+use super::super::spinners::side_of;
 use super::holding::{in_use, layout_changed, own_size_changed};
 use crate::apple::graphics::geometry::Size;
 use crate::apple::screens::views::image_points;
@@ -56,10 +57,6 @@ thread_local! {
 
 const SLIDER_HEIGHT: f64 = 33.0;
 const PROGRESS_HEIGHT: f64 = 4.0;
-const SPINNER_SIDE: f64 = 20.0;
-const LARGE_SPINNER_SIDE: f64 = 37.0;
-/// `UIActivityIndicatorViewStyle` for the large ones: the old white one and the new one.
-const LARGE_SPINNERS: [isize; 2] = [0, 101];
 const BAR_HEIGHT: f64 = 44.0;
 const TAB_BAR_HEIGHT: f64 = 49.0;
 const DOT_WIDTH: f64 = 16.0;
@@ -397,11 +394,7 @@ extern "C" fn tab_bar_size(_this: Id, _: Sel) -> Size {
 
 extern "C" fn spinner_size(this: Id, _: Sel) -> Size {
     let style = runtime::send(this, "activityIndicatorViewStyle", &[]) as isize;
-    let side = if LARGE_SPINNERS.contains(&style) {
-        LARGE_SPINNER_SIDE
-    } else {
-        SPINNER_SIDE
-    };
+    let side = side_of(style);
     Size {
         width: side,
         height: side,

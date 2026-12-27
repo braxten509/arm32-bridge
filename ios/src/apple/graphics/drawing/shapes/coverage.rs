@@ -6,6 +6,8 @@
 //!
 //! Main parts, in order: `Cover`, shapes by their edges, and rectangles.
 
+use std::ops::Range;
+
 /// Rows and columns of samples in a pixel.
 const SUBPIXEL_STEPS: usize = 4;
 const SUBPIXEL_GRID: f64 = SUBPIXEL_STEPS as f64;
@@ -45,29 +47,34 @@ impl Cover {
     }
 }
 
-/// The pixels from `low` to `high` that a picture this long has.
-fn pixels(low: f64, high: f64, length: usize) -> Option<(usize, usize)> {
-    let (low, high) = (low.max(0.0), high.min(length as f64));
-    (low < high).then(|| (low.floor() as usize, (high.ceil() as usize).min(length)))
+/// The pixels of `seen` that lie from `low` to `high`.
+fn pixels(low: f64, high: f64, seen: &Range<usize>) -> Option<(usize, usize)> {
+    let (low, high) = (low.max(seen.start as f64), high.min(seen.end as f64));
+    (low < high).then(|| (low.floor() as usize, (high.ceil() as usize).min(seen.end)))
 }
 
 /// What the shape with these edges covers of a picture of `width` by `height` pixels.
 pub(super) fn coverage(edges: &[Edge], even_odd: bool, width: usize, height: usize) -> Cover {
-    if edges.is_empty() || width == 0 || height == 0 {
+    coverage_within(edges, even_odd, &(0..width, 0..height))
+}
+
+/// The same, looking only at the columns and rows of `seen`.
+pub(super) fn coverage_within(edges: &[Edge], even_odd: bool, seen: &(Range<usize>, Range<usize>)) -> Cover {
+    if edges.is_empty() || seen.0.is_empty() || seen.1.is_empty() {
         return Cover::default();
     }
     if let Some(bounds) = axis_aligned_rect(edges) {
-        return rect_coverage(bounds, width, height);
+        return rect_coverage(bounds, seen);
     }
     let points = || edges.iter().flat_map(|&(from, to)| [from, to]);
     let least = |pick: fn((f64, f64)) -> f64| points().map(pick).fold(f64::INFINITY, f64::min);
     let most = |pick: fn((f64, f64)) -> f64| points().map(pick).fold(f64::NEG_INFINITY, f64::max);
-    let across = pixels(least(|point| point.0), most(|point| point.0), width);
+    let across = pixels(least(|point| point.0), most(|point| point.0), &seen.0);
     let (lowest, highest) = (
-        least(|point| point.1).max(0.0),
-        most(|point| point.1).min(height as f64),
+        least(|point| point.1).max(seen.1.start as f64),
+        most(|point| point.1).min(seen.1.end as f64),
     );
-    let (Some((left, right)), Some((bottom, top))) = (across, pixels(lowest, highest, height)) else {
+    let (Some((left, right)), Some((bottom, top))) = (across, pixels(lowest, highest, &seen.1)) else {
         return Cover::default();
     };
     let mut cover = Cover {
@@ -136,6 +143,23 @@ pub(super) fn coverage(edges: &[Edge], even_odd: bool, width: usize, height: usi
     cover
 }
 
+/// How much of a pixel lies from `low` to `high` along one axis.
+fn share(pixel: usize, low: f64, high: f64) -> f32 {
+    let pixel = pixel as f64;
+    ((pixel + 1.0).min(high) - pixel.max(low)).clamp(0.0, 1.0) as f32
+}
+
+/// The pixels of `seen` in an upright rectangle that cuts through none of them; `None` for any other shape.
+pub(super) fn whole_box(edges: &[Edge], seen: &(Range<usize>, Range<usize>)) -> Option<(Range<usize>, Range<usize>)> {
+    let (x0, y0, x1, y1) = axis_aligned_rect(edges)?;
+    let (left, right) = pixels(x0, x1, &seen.0)?;
+    let (bottom, top) = pixels(y0, y1, &seen.1)?;
+    let is_whole = |first: usize, end: usize, low: f64, high: f64| {
+        first < end && share(first, low, high) == 1.0 && share(end - 1, low, high) == 1.0
+    };
+    (is_whole(left, right, x0, x1) && is_whole(bottom, top, y0, y1)).then_some((left..right, bottom..top))
+}
+
 /// The edges of a plain axis-aligned rectangle (two vertical, two horizontal
 /// lines), as its bounds in device space; None for any other shape.
 fn axis_aligned_rect(edges: &[((f64, f64), (f64, f64))]) -> Option<(f64, f64, f64, f64)> {
@@ -175,13 +199,9 @@ fn axis_aligned_rect(edges: &[((f64, f64), (f64, f64))]) -> Option<(f64, f64, f6
 /// Coverage of an axis-aligned rectangle: whole pixels inside are 1, and an edge pixel the fraction of it the
 /// rectangle covers. This is the exact area (not the 4x4 sample count), so the two may differ by fractions at an
 /// edge; that is fine, only the interior and outside must be exact.
-fn rect_coverage((x0, y0, x1, y1): (f64, f64, f64, f64), width: usize, height: usize) -> Cover {
-    let (Some((left, right)), Some((bottom, top))) = (pixels(x0, x1, width), pixels(y0, y1, height)) else {
+fn rect_coverage((x0, y0, x1, y1): (f64, f64, f64, f64), seen: &(Range<usize>, Range<usize>)) -> Cover {
+    let (Some((left, right)), Some((bottom, top))) = (pixels(x0, x1, &seen.0), pixels(y0, y1, &seen.1)) else {
         return Cover::default();
-    };
-    let share = |pixel: usize, low: f64, high: f64| {
-        let pixel = pixel as f64;
-        ((pixel + 1.0).min(high) - pixel.max(low)).clamp(0.0, 1.0) as f32
     };
     // A column's share of the rectangle, worked out once.
     let columns: Vec<f32> = (left..right).map(|column| share(column, x0, x1)).collect();

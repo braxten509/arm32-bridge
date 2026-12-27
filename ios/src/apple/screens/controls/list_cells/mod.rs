@@ -12,7 +12,7 @@ mod accessories;
 mod cell;
 mod views;
 
-pub(super) use cell::{stands, text_start};
+pub(super) use cell::{contents_laid, stands, text_start};
 
 use crate::loader::symbols::Registry;
 

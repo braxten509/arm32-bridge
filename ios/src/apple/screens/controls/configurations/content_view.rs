@@ -14,6 +14,7 @@ use crate::apple::screens::controls::helpers::{
     frame_of, get_flag, get_float, get_id, new_view_named, reads_leftwards, set_frame, super_init_frame, view_class,
     Insets,
 };
+use crate::apple::screens::controls::list_cells;
 use crate::apple::screens::views::screen_points;
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
@@ -330,12 +331,12 @@ fn arrange(this: Id, width: f64, height: Option<f64>) -> Places {
     let has_text = first != 0 || second != 0;
     let mut start = margins.left + room.width;
     if room.width > 0.0 && has_text {
-        start += get_float(settings, "imageToTextPadding", 0.0);
+        start += ask::<f64>(settings, "imageToTextPadding");
     }
     let text_room = (width - margins.right - start).max(0.0);
     let both = first != 0 && second != 0;
-    let across = get_float(settings, "textToSecondaryTextHorizontalPadding", 0.0);
-    let between = get_float(settings, "textToSecondaryTextVerticalPadding", 0.0);
+    let across = ask::<f64>(settings, "textToSecondaryTextHorizontalPadding");
+    let between = ask::<f64>(settings, "textToSecondaryTextVerticalPadding");
     let (one, two) = (needed(first, f64::MAX), needed(second, f64::MAX));
     let is_beside = get_flag(settings, "prefersSideBySideTextAndSecondaryText", false)
         && both
@@ -443,6 +444,7 @@ extern "C" fn lay_out(this: Id, _: Sel) {
         }
         set_frame(view, place);
     }
+    list_cells::contents_laid(this);
 }
 
 // ----- Guides -----

@@ -9,6 +9,7 @@
 //! Main parts, in order: the table, `register`, the ready-made looks, content insets, and the button's methods.
 
 use super::actions::take_primary;
+use crate::apple::graphics::drawing::color_rgba;
 use crate::apple::screens::controls::helpers::later;
 use crate::apple::screens::controls::Insets;
 use crate::apple::shared::counted;
@@ -150,6 +151,15 @@ extern "C" fn make(class: Class, selector: Sel) -> Id {
     let configuration = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
     property_set(configuration, FILLING, filling);
     counted::autorelease(configuration)
+}
+
+/// Whether something is painted behind the content.
+pub(in crate::apple::screens::controls) fn has_ground(configuration: Id) -> bool {
+    let ground = runtime::send(configuration, "background", &[]);
+    match held(ground, "backgroundColor") {
+        0 => property_get(configuration, FILLING).unwrap_or(PLAIN) != PLAIN,
+        color => color_rgba(color).is_some_and(|rgba| rgba[3] > 0.0),
+    }
 }
 
 // ----- Content insets -----

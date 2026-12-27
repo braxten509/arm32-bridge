@@ -11,11 +11,25 @@ extension UIContentUnavailableConfiguration {
     public struct ImageProperties: Hashable {
         public var preferredSymbolConfiguration: UIImage.SymbolConfiguration?
         public var tintColor: UIColor?
-        public var cornerRadius: CGFloat = 0
-        public var maximumSize: CGSize = .zero
-        public var accessibilityIgnoresInvertColors: Bool = false
+        public var cornerRadius: CGFloat
+        public var maximumSize: CGSize
+        public var accessibilityIgnoresInvertColors: Bool
 
-        init() {}
+        init(_ native: NativeConfiguration) {
+            preferredSymbolConfiguration = native.get("preferredSymbolConfiguration", or: nil)
+            tintColor = native.get("tintColor", or: nil)
+            cornerRadius = native.get("cornerRadius", or: 0)
+            maximumSize = native.size("maximumSize")
+            accessibilityIgnoresInvertColors = native.get("accessibilityIgnoresInvertColors", or: false)
+        }
+
+        func give(to native: inout NativeConfiguration) {
+            native.set(preferredSymbolConfiguration, for: "preferredSymbolConfiguration")
+            native.set(tintColor, for: "tintColor")
+            native.set(cornerRadius, for: "cornerRadius")
+            native.setSize(maximumSize, for: "maximumSize")
+            native.set(accessibilityIgnoresInvertColors, for: "accessibilityIgnoresInvertColors")
+        }
 
         public static func == (a: Self, b: Self) -> Bool { a.compared == b.compared }
 
@@ -32,22 +46,30 @@ extension UIContentUnavailableConfiguration {
     public struct TextProperties: Hashable {
         public var font: UIFont
         public var color: UIColor
-        public var lineBreakMode: NSLineBreakMode = .byWordWrapping
-        public var numberOfLines: Int = 0
-        public var adjustsFontSizeToFitWidth: Bool = false
-        public var minimumScaleFactor: CGFloat = 0
-        public var allowsDefaultTighteningForTruncation: Bool = false
+        public var lineBreakMode: NSLineBreakMode
+        public var numberOfLines: Int
+        public var adjustsFontSizeToFitWidth: Bool
+        public var minimumScaleFactor: CGFloat
+        public var allowsDefaultTighteningForTruncation: Bool
 
-        init(_ style: UIFont.TextStyle, color: UIColor) {
-            font = UIFont.preferredFont(forTextStyle: style)
-            self.color = color
+        init(_ native: NativeConfiguration) {
+            font = native.get("font", or: UIFont.preferredFont(forTextStyle: .body))
+            color = native.get("color", or: .label)
+            lineBreakMode = NSLineBreakMode(rawValue: native.get("lineBreakMode", or: 0)) ?? .byWordWrapping
+            numberOfLines = native.get("numberOfLines", or: 0)
+            adjustsFontSizeToFitWidth = native.get("adjustsFontSizeToFitWidth", or: false)
+            minimumScaleFactor = native.get("minimumScaleFactor", or: 0)
+            allowsDefaultTighteningForTruncation = native.get("allowsDefaultTighteningForTruncation", or: false)
         }
 
-        func content(_ plain: String?, _ styled: NSAttributedString?) -> ContentText {
-            ContentText(
-                plain: plain, styled: styled, font: font, color: color, alignment: .center,
-                numberOfLines: numberOfLines, lineBreakMode: lineBreakMode,
-                adjustsFontSizeToFitWidth: adjustsFontSizeToFitWidth, minimumScaleFactor: minimumScaleFactor)
+        func give(to native: inout NativeConfiguration) {
+            native.set(font, for: "font")
+            native.set(color, for: "color")
+            native.set(lineBreakMode.rawValue, for: "lineBreakMode")
+            native.set(numberOfLines, for: "numberOfLines")
+            native.set(adjustsFontSizeToFitWidth, for: "adjustsFontSizeToFitWidth")
+            native.set(minimumScaleFactor, for: "minimumScaleFactor")
+            native.set(allowsDefaultTighteningForTruncation, for: "allowsDefaultTighteningForTruncation")
         }
 
         public static func == (a: Self, b: Self) -> Bool { a.compared == b.compared }
@@ -70,6 +92,13 @@ extension UIContentUnavailableConfiguration {
         public var role: UIButton.Role = .normal
 
         init() {}
+
+        func give(to native: inout NativeConfiguration) {
+            native.set(primaryAction, for: "primaryAction")
+            native.set(menu, for: "menu")
+            native.set(isEnabled, for: "enabled")
+            native.set(role.rawValue, for: "role")
+        }
 
         public static func == (a: Self, b: Self) -> Bool { a.compared == b.compared }
 

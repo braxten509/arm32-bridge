@@ -89,7 +89,14 @@ pub fn run_main_loop_until(mut done: impl FnMut() -> bool) {
 
 /// Runs one turn of the calling thread's run loop, without waiting for anything.
 pub fn run_this_threads_loop_briefly() {
-    run_loop_until(current_loop(), Some(ALREADY_OVER), false, DEFAULT_MODE);
+    run_this_threads_loop_in(DEFAULT_MODE);
+}
+
+/// Runs one turn of the calling thread's run loop in `mode`, without waiting for anything.
+///
+/// Test threads share the main loop, so what a test adds in a mode of its own is only told of its own turns.
+pub fn run_this_threads_loop_in(mode: &str) {
+    run_loop_until(current_loop(), Some(ALREADY_OVER), false, mode);
 }
 
 /// Sleeps until the calling thread's run loop has something to do, and does it.

@@ -506,11 +506,26 @@ pub(super) fn named_model(name: &str) -> Option<&'static ColorModel> {
 
 /// The space an ICC profile describes; `None` for bytes that are no usable profile.
 pub(super) fn profile_model(bytes: &[u8]) -> Option<&'static ColorModel> {
-    static MADE: Mutex<Vec<(Vec<u8>, &'static ColorModel)>> = Mutex::new(Vec::new());
+    /// Unusable profiles are kept too, for a page may name one again and again.
+    type Known = Vec<(Vec<u8>, Option<&'static ColorModel>)>;
+    static MADE: Mutex<Known> = Mutex::new(Vec::new());
     let mut made = MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some((_, model)) = made.iter().find(|(known, _)| known == bytes) {
-        return Some(model);
+        return *model;
     }
+    let model = model_of_profile(bytes);
+    /// How many unusable ones are kept; the oldest makes room.
+    const MOST_UNUSABLE: usize = 8;
+    let mut unusable = made.iter().enumerate().filter(|(_, (_, model))| model.is_none());
+    let oldest = unusable.next().map(|(place, _)| place);
+    if let Some(oldest) = oldest.filter(|_| model.is_none() && unusable.count() + 1 >= MOST_UNUSABLE) {
+        made.remove(oldest);
+    }
+    made.push((bytes.to_vec(), model));
+    model
+}
+
+fn model_of_profile(bytes: &[u8]) -> Option<&'static ColorModel> {
     let profile = ColorProfile::new_from_slice(bytes).ok()?;
     let shared = ColorProfile::new_srgb();
     let shape = match profile.color_space {
@@ -533,7 +548,6 @@ pub(super) fn profile_model(bytes: &[u8]) -> Option<&'static ColorModel> {
     };
     let model = ColorModel::kept(kind, false);
     let _ = model.icc.set(bytes.to_vec());
-    made.push((bytes.to_vec(), model));
     Some(model)
 }
 

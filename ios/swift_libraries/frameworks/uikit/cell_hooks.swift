@@ -13,6 +13,13 @@ private var contentViewKey: UInt8 = 0
 private var backgroundKey: UInt8 = 0
 private var updateHandlerKey: UInt8 = 0
 
+/// The usual contents UIKit gives a row or header for its kind and the list it is in.
+@MainActor private func usualContents(of view: UIView) -> UIListContentConfiguration? {
+    let selector = NSSelectorFromString("defaultContentConfiguration")
+    guard view.responds(to: selector) else { return nil }
+    return (view.perform(selector)?.takeUnretainedValue() as? NSObject).map { UIListContentConfiguration(object: $0) }
+}
+
 /// Shows a content configuration in a cell, reusing its view where the view can take it.
 ///
 /// Table cells draw UIKit's list contents with their own labels; all others get a content view.
@@ -48,15 +55,15 @@ private var updateHandlerKey: UInt8 = 0
 
 /// Shows the cell's contents as they should look in a new state, keeping the game's own value as it was.
 @MainActor private func showContent(of cell: UIView, in state: any UIConfigurationState) {
+    let update = NSSelectorFromString("updateConfigurationUsingState:")
+    if cell.responds(to: update) { _ = cell.perform(update, with: nativeConfigurationState(state)) }
     let name = "automaticallyUpdatesContentConfiguration"
     if cell.responds(to: NSSelectorFromString(name)), cell.value(forKey: name) as? Bool == false { return }
-    guard let original = shownContent(of: cell) else { return }
-    let updated = original.updated(for: state)
-    if let view = objc_getAssociatedObject(cell, &contentViewKey) as? any UIContentView {
-        view.configuration = updated
-    } else if let list = updated as? UIListContentConfiguration {
-        let setter = NSSelectorFromString("setContentConfiguration:")
-        if cell.responds(to: setter) { _ = cell.perform(setter, with: list.nativeObject()) }
+    // UIKit itself shows its own contents; setting them again here would ask for the next update at once.
+    if let original = shownContent(of: cell),
+        let view = objc_getAssociatedObject(cell, &contentViewKey) as? any UIContentView
+    {
+        view.configuration = original.updated(for: state)
     }
 }
 
@@ -67,7 +74,10 @@ private var updateHandlerKey: UInt8 = 0
 @MainActor private func showBackground(_ configuration: UIBackgroundConfiguration?, in cell: UIView) {
     associate(configuration, with: cell, &backgroundKey)
     let setter = NSSelectorFromString("setBackgroundConfiguration:")
-    if cell.responds(to: setter) { _ = cell.perform(setter, with: configuration?.native.object) }
+    if cell.responds(to: setter) {
+        _ = cell.perform(setter, with: configuration?.native.object)
+        return
+    }
     guard let configuration else { return }
     cell.backgroundColor = configuration.backgroundColor.map { configuration.resolvedBackgroundColor(for: $0) }
     cell.layer.cornerRadius = configuration.cornerRadius
@@ -132,11 +142,6 @@ extension UICollectionViewCell {
         using state: UICellConfigurationState
     ) {
         showContent(of: self, in: state)
-        if let row = self as? UICollectionViewListCell, !row.accessories.isEmpty {
-            // Setting them again draws those that show only while editing, or only while not.
-            let shown = row.accessories
-            row.accessories = shown
-        }
     }
 
     public typealias ConfigurationUpdateHandler = (_ cell: UICollectionViewCell, _ state: UICellConfigurationState)
@@ -160,7 +165,9 @@ extension UICollectionViewCell {
 }
 
 extension UICollectionViewListCell {
-    @MainActor @preconcurrency public func defaultContentConfiguration() -> UIListContentConfiguration { .cell() }
+    @MainActor @preconcurrency public func defaultContentConfiguration() -> UIListContentConfiguration {
+        usualContents(of: self) ?? .cell()
+    }
 }
 
 extension UITableViewCell {
@@ -170,9 +177,7 @@ extension UITableViewCell {
     }
 
     @MainActor @preconcurrency public func defaultContentConfiguration() -> UIListContentConfiguration {
-        // A table cell made with a detail label keeps that label's place in its usual contents.
-        guard let detail = detailTextLabel else { return .cell() }
-        return detail.frame.minX > (textLabel?.frame.minX ?? 0) ? .valueCell() : .subtitleCell()
+        usualContents(of: self) ?? .cell()
     }
 
     @MainActor @preconcurrency public var backgroundConfiguration: UIBackgroundConfiguration? {
@@ -219,7 +224,7 @@ extension UITableViewHeaderFooterView {
     }
 
     @MainActor @preconcurrency public func defaultContentConfiguration() -> UIListContentConfiguration {
-        .header()
+        usualContents(of: self) ?? .header()
     }
 
     @MainActor @preconcurrency public var backgroundConfiguration: UIBackgroundConfiguration? {

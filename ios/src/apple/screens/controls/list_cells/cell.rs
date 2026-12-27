@@ -248,17 +248,32 @@ extern "C" fn lay_out(this: Id, _: Sel) {
 
 /// The lines above and below follow the text when it begins somewhere else than last time.
 fn tell_separators(this: Id, content: Id) {
-    const START: &str = "lastTextStart";
     property_set(this, LAYING, 1);
     runtime::send(content, "layoutIfNeeded", &[]);
+    tell_text_start(this);
+    property_set(this, LAYING, 0);
+}
+
+/// The contents `content` were laid out by themselves, as new ones are when the row keeps its size.
+pub(in crate::apple::screens::controls) fn contents_laid(content: Id) {
+    let cell = runtime::send(content, "superview", &[]);
+    let is_row = cell != 0 && runtime::is_kind_of(cell, runtime::class_named(CLASS));
+    if is_row && !get_flag(cell, LAYING, false) {
+        property_set(cell, LAYING, 1);
+        tell_text_start(cell);
+        property_set(cell, LAYING, 0);
+    }
+}
+
+fn tell_text_start(this: Id) {
+    const START: &str = "lastTextStart";
     let start = text_start(this).unwrap_or(-1.0).to_bits();
     if property_get(this, START) != Some(start) {
-        property_set(this, START, start);
-        if let Some((view, path)) = views::place_of(this) {
-            text_moved(view, this, path);
+        // As long as the list does not know the row or has no line for it, it is told again next time.
+        if views::place_of(this).is_some_and(|(view, path)| text_moved(view, this, path)) {
+            property_set(this, START, start);
         }
     }
-    property_set(this, LAYING, 0);
 }
 
 /// Where a view lies in its room: in the middle.

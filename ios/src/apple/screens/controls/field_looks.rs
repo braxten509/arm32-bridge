@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use super::helpers::{frame_of, get_flag, get_id, set_frame, text_of};
-use super::{fonts, text_protocol};
+use super::{chosen_tint, fonts, text_protocol};
 use crate::apple::core_data::attributed;
 use crate::apple::graphics::drawing::{
     color_rgba, field_box_picture, symbol_picture, tinted_image, BoxLook, Paragraph, Rich, Style, TextLook,
@@ -22,7 +22,7 @@ use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::screens::pickers::Piece;
 use crate::apple::screens::traits::{shade, Shade};
 use crate::apple::screens::typing::{is_editing, PLACEHOLDER};
-use crate::apple::screens::views::view_state;
+use crate::apple::screens::views::{built_for_ios6, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -212,7 +212,7 @@ pub(crate) fn field_pieces(field: Id, bounds: Rect) -> Vec<Piece> {
     pieces.extend(selected(field));
     pieces.extend(words.map(|(look, rect)| Piece::Text(look, rect)));
     let under = text_protocol::field_underline(field);
-    pieces.extend(under.map(|place| Piece::Color(shade(CARET_COLOR), place)));
+    pieces.extend(under.map(|place| Piece::Color(caret_color(field), place)));
     if shows_clear(field) {
         let room = ask(field, "clearButtonRectForBounds:", bounds);
         let inset = (room.size.width - CLEAR_PICTURE) / 2.0;
@@ -247,14 +247,27 @@ fn small_picture(name: &'static str, color: [f64; 4]) -> Id {
     picture
 }
 
+/// The color of the caret and of the marks: the tint color somebody chose, or blue.
+fn caret_color(field: Id) -> [f64; 4] {
+    // Before iOS 7 a tint color was only the bars' own.
+    let chosen = match built_for_ios6() {
+        true => 0,
+        false => chosen_tint(field),
+    };
+    color_rgba(chosen).unwrap_or(shade(CARET_COLOR))
+}
+
 /// The box behind selected letters, or the caret, while the field is edited.
 fn selected(field: Id) -> Option<Piece> {
     if !is_editing(field) {
         return None;
     }
     match text_protocol::field_highlight(field) {
-        Some(place) => Some(Piece::Color(shade(HIGHLIGHT_COLOR), place)),
-        None => text_protocol::field_caret(field).map(|place| Piece::Color(shade(CARET_COLOR), place)),
+        Some(place) => {
+            let ([red, green, blue, alpha], [.., share]) = (caret_color(field), shade(HIGHLIGHT_COLOR));
+            Some(Piece::Color([red, green, blue, alpha * share], place))
+        }
+        None => text_protocol::field_caret(field).map(|place| Piece::Color(caret_color(field), place)),
     }
 }
 

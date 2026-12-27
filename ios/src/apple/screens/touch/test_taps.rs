@@ -16,14 +16,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::super::views::{key_window, modal_transition_running, view_state, window_turn};
-use super::delivery::deliver_now;
+use super::delivery::{deliver_from, deliver_now};
 use super::geometry::screen_to_window_with;
 use super::hit_test::hit_test;
-use super::objects::Phase;
+use super::objects::{now, Phase};
 use super::test_pinches::send_pinch;
 use crate::apple::core_data::{run_loop, string};
 use crate::apple::graphics::geometry::{Point, Transform};
 use crate::apple::graphics::{eagl, pictures};
+use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Id};
 
 const SWIPE_STEPS: usize = 6;
@@ -354,6 +355,22 @@ fn drawn_after(to: Point) -> String {
     format!("screen drawn after tap at {:.0},{:.0}", to.x, to.y)
 }
 
+/// The class of a view that was hit, and how far the list it is in has been scrolled.
+fn described(hit: Id) -> String {
+    let class = string::describe_class_of(hit);
+    let mut list = hit;
+    while list != 0 && property_get(list, "contentSize.h").is_none_or(|height| height == 0) {
+        list = view_state(list).superview;
+    }
+    if list == 0 {
+        return class;
+    }
+    let long = property_get(list, "contentSize.h").map_or(0.0, f64::from_bits);
+    let state = view_state(list);
+    let (at, high) = (state.bounds_origin.y, state.frame.size.height);
+    format!("{class}, in a list at {at:.0} of {long:.0}, {high:.0} high")
+}
+
 /// Puts the test finger down once no screen is coming or going any more, as a person would.
 ///
 /// A screen that never stops coming is named in the log, and the finger goes down anyway.
@@ -379,8 +396,9 @@ fn send_test_tap(tap: TestTap) {
     };
     let finger = TEST_FINGER.fetch_add(1, Ordering::Relaxed);
     let send = move |phase: Phase, location: Point| {
+        let stamp = now();
         run_loop::post(run_loop::Work::Native(Box::new(move || {
-            deliver_now(finger, phase, location)
+            deliver_from(finger, phase, location, stamp)
         })));
     };
     if let Some(apart) = tap.apart {
@@ -406,11 +424,12 @@ fn send_test_tap(tap: TestTap) {
         if swipe { "swipe" } else { "tap" },
         from.x,
         from.y,
-        string::describe_class_of(hit)
+        described(hit)
     );
     let ended = move || {
+        let stamp = now();
         run_loop::post(run_loop::Work::Native(Box::new(move || {
-            deliver_now(finger, Phase::Ended, to);
+            deliver_from(finger, Phase::Ended, to, stamp);
             pictures::on_next_draw(drawn_after(to));
         })));
     };

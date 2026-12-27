@@ -15,14 +15,16 @@ use std::sync::Mutex;
 use super::helpers::{class_is, frame_of, get_flag, get_id, send_point, tell};
 use super::keyboard_dismissal;
 use super::scroll::{clamp_content_offset, content_offset_of, movable_axes, AXIS_HORIZONTAL, AXIS_VERTICAL};
+use super::scroll_gestures::has_finger;
 use super::scroll_motion::{
-    self, coast_end, page_target, start_coast, start_slowing, start_turn, stop_all_coasting, will_end_dragging,
+    self, coast_end, finish_slide, page_target, start_coast, start_slowing, start_turn, stop_coast, will_end_dragging,
 };
 use super::{refresh_control, scroll_bars, scroll_zoom};
 use crate::apple::graphics::geometry::Point;
 use crate::apple::screens::gestures::{self, Motion};
 use crate::apple::screens::touch;
 use crate::apple::screens::views::view_state;
+use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Id};
 
@@ -37,6 +39,8 @@ const AXIS: &str = "dragAxis";
 
 /// The scroll views that a finger drags now.
 static DRAGGED: Mutex<Option<HashSet<Id>>> = Mutex::new(None);
+/// The scroll views that a finger that is still down stopped on their way, held until it is gone.
+static CAUGHT: Mutex<Vec<Id>> = Mutex::new(Vec::new());
 
 fn with_dragged<Answer>(work: impl FnOnce(&mut HashSet<Id>) -> Answer) -> Answer {
     let mut table = DRAGGED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -75,16 +79,62 @@ fn scroll_views_around(view: Id) -> Vec<Id> {
     list
 }
 
-/// Stops everything that coasts when a finger comes; true if it caught a scroll view around `view`.
+/// Stops the scroll views around `view` that coast when a finger comes; true if it caught one.
 ///
-/// What lies under such a finger hears nothing of it.
+/// What lies under such a finger hears nothing of it. Scroll views elsewhere go on.
 pub(crate) fn finger_came(view: Id) -> bool {
-    let caught = scroll_motion::any_coasting()
-        && scroll_views_around(view)
-            .iter()
-            .any(|&scroll| get_flag(scroll, "decelerating", false) && get_flag(scroll, "scrollEnabled", true));
-    stop_all_coasting();
-    caught
+    if !scroll_motion::any_coasting() && !scroll_motion::any_sliding() {
+        return false;
+    }
+    let mut has_caught = false;
+    for scroll in scroll_views_around(view) {
+        if !get_flag(scroll, "scrollEnabled", true) {
+            continue;
+        }
+        if get_flag(scroll, "decelerating", false) {
+            let mut caught = CAUGHT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !caught.contains(&scroll) {
+                caught.push(counted::retain(scroll));
+            }
+            drop(caught);
+            has_caught = true;
+            stop_coast(scroll);
+        }
+        finish_slide(scroll);
+    }
+    has_caught
+}
+
+/// Lets scroll views that a finger caught on their way come to rest once it is gone without a drag.
+///
+/// Caught past an end they spring back, and caught between two pages they go on to the nearest.
+pub(crate) fn finger_left() {
+    let caught = std::mem::take(&mut *CAUGHT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    for scroll in caught {
+        if has_finger(scroll) {
+            CAUGHT
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(scroll);
+            continue;
+        }
+        if !get_flag(scroll, "decelerating", false) {
+            come_to_rest(scroll);
+        }
+        counted::release(scroll);
+    }
+}
+
+fn come_to_rest(scroll: Id) {
+    let offset = content_offset_of(scroll);
+    if get_flag(scroll, "pagingEnabled", false) {
+        let page = page_target(scroll, drag_axis(scroll), Point::default());
+        if page != offset {
+            start_turn(scroll, Point::default(), page);
+        }
+    } else if clamp_content_offset(scroll, offset) != offset {
+        start_coast(scroll, Point::default());
+    }
 }
 
 // ----- Whether a drag may begin -----

@@ -16,7 +16,7 @@ use crate::loader::symbols::Registry;
 
 use super::super::clip::Clip;
 use super::super::{canvas, classes, complain, premultiply, scaled, state, Area, Blend, Canvas, Gradient};
-use super::coverage::{coverage, Cover};
+use super::coverage::{coverage_within, whole_box, Cover};
 use super::outline::Outline;
 use super::paths::{path_state, StrokeStyle};
 use super::stroke::{oriented_edges, stroke_polygons, Pen};
@@ -47,7 +47,7 @@ impl Canvas {
 
     /// Fills `outline` with the current fill color using nonzero or even-odd winding.
     pub(in crate::apple::graphics::drawing) fn fill_outline(&mut self, outline: &Outline, even_odd: bool) {
-        let cover = coverage(&outline.edges(), even_odd, self.width, self.height);
+        let cover = coverage_within(&outline.edges(), even_odd, &self.limits());
         self.paint_cover(&cover, self.state.fill);
     }
 
@@ -109,14 +109,18 @@ impl Canvas {
             .into_iter()
             .map(|polygon| polygon.into_iter().map(|(x, y)| geometry::apply(ctm, x, y)).collect())
             .collect();
-        let cover = coverage(&oriented_edges(&polygons), false, self.width, self.height);
+        let cover = coverage_within(&oriented_edges(&polygons), false, &self.limits());
         self.paint_cover(&cover, self.state.stroke);
     }
 
     /// Intersects the current clip mask with the coverage of `outline`.
     pub(in crate::apple::graphics::drawing) fn clip_to(&mut self, outline: &Outline, even_odd: bool) {
-        let cover = coverage(&outline.edges(), even_odd, self.width, self.height);
-        self.state.clip = Some(Clip::of_cover(&cover, self.state.clip.as_ref()));
+        let (edges, seen) = (outline.edges(), self.limits());
+        let old = self.state.clip.as_ref();
+        self.state.clip = Some(match whole_box(&edges, &seen) {
+            Some(whole) => old.map_or_else(|| Clip::of_box(whole.clone()), |old| old.cut_to(&whole)),
+            None => Clip::of_cover(&coverage_within(&edges, even_odd, &seen), old),
+        });
     }
 
     /// The line settings strokes use from now on.

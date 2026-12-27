@@ -198,6 +198,8 @@ fn fill(view: Id, kind: Kind, accessory: Id) {
                 own => own,
             };
             runtime::send(label, "setFont:", &[font]);
+            let follows = get_flag(accessory, "adjustsFontForContentSizeCategory", true);
+            runtime::send(label, "setAdjustsFontForContentSizeCategory:", &[usize::from(follows)]);
             runtime::send(label, "setText:", &[get_id(accessory, "text")]);
             let color = if own == 0 { color("secondaryLabelColor") } else { own };
             runtime::send(label, "setTextColor:", &[color]);
