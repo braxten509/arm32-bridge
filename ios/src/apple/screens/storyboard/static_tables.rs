@@ -63,11 +63,15 @@ extern "C" fn section_init(this: Id, _: Sel, coder: Id) -> Id {
 
 extern "C" fn row_init(this: Id, _: Sel, coder: Id) -> Id {
     read_objects(this, coder, &[("UITableRowCell", "cell")]);
+    let cell = get_id(this, "cell");
+    if cell != 0 {
+        property_set(cell, "staticTableCell", 1);
+    }
     if let Some(height) = double_for(coder, "UITableRowHeight") {
         property_set(this, "height", height.to_bits());
     }
     if let Some(level) = integer_for(coder, "UITableRowIndentationLevel") {
-        own_send(get_id(this, "cell"), "setIndentationLevel:", &[level as usize]);
+        own_send(cell, "setIndentationLevel:", &[level as usize]);
     }
     this
 }

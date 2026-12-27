@@ -4,9 +4,7 @@
 //! Uses controller containment and presentation messages.
 //! Main parts, in order: registration, target selection, and container transitions.
 
-use super::coder::is_kind_of;
-use crate::apple::core_data::collections;
-use crate::apple::shared::{counted, object::methods};
+use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 pub(super) fn register() {
@@ -22,10 +20,6 @@ pub(super) fn register() {
     methods(
         runtime::class_named("UINavigationController"),
         &[("showViewController:sender:", push as usize)],
-    );
-    methods(
-        runtime::class_named("UISplitViewController"),
-        &[("showDetailViewController:sender:", show_split_detail as usize)],
     );
 }
 
@@ -65,31 +59,4 @@ extern "C" fn push(this: Id, _: Sel, child: Id, _sender: Id) {
     if child != 0 {
         runtime::send(this, "pushViewController:animated:", &[child, 1]);
     }
-}
-
-extern "C" fn show_split_detail(this: Id, _: Sel, child: Id, sender: Id) {
-    if child == 0 {
-        return;
-    }
-    let delegate = runtime::send(this, "delegate", &[]);
-    let decision = "splitViewController:showDetailViewController:sender:";
-    if runtime::responds(delegate, decision) && runtime::send(delegate, decision, &[this, child, sender]) & 1 != 0 {
-        return;
-    }
-    let current = collections::array_items(runtime::send(this, "viewControllers", &[]));
-    let primary = current.first().copied().unwrap_or(0);
-    let traits = runtime::send(this, "traitCollection", &[]);
-    let compact = runtime::send(traits, "horizontalSizeClass", &[]) == 1;
-    if compact && is_kind_of(primary, "UINavigationController") && !is_kind_of(child, "UINavigationController") {
-        push(primary, 0, child, sender);
-        return;
-    }
-    let mut shown = Vec::new();
-    if primary != 0 && primary != child {
-        shown.push(primary);
-    }
-    shown.push(child);
-    let array = collections::array_from(&shown);
-    runtime::send(this, "setViewControllers:", &[array]);
-    counted::release(array);
 }

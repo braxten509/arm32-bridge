@@ -129,6 +129,12 @@ fn search(controller: Id, descriptor: Id, visited: &mut HashSet<Id>) -> Id {
     if controller == source {
         return 0;
     }
+    for child in collections::array_items(runtime::send(controller, CHILDREN, &[descriptor])) {
+        let destination = search(child, descriptor, visited);
+        if destination != 0 {
+            return destination;
+        }
+    }
     let action = get_id(descriptor, "action");
     let sender = get_id(descriptor, "sender");
     let selector = if overridden(controller, CAN_PERFORM_SENDER) {
@@ -138,12 +144,6 @@ fn search(controller: Id, descriptor: Id, visited: &mut HashSet<Id>) -> Id {
     };
     if runtime::send(controller, selector, &[action, source, sender]) & 255 != 0 {
         return controller;
-    }
-    for child in collections::array_items(runtime::send(controller, CHILDREN, &[descriptor])) {
-        let destination = search(child, descriptor, visited);
-        if destination != 0 {
-            return destination;
-        }
     }
     0
 }
@@ -265,6 +265,7 @@ extern "C" fn transition(segue: Id, _: Sel) {
         .iter()
         .find(|controller| destination_path.contains(controller))
     {
+        let mut top_presenter = 0;
         for &controller in &source_path {
             if controller == *common {
                 break;
@@ -272,11 +273,17 @@ extern "C" fn transition(segue: Id, _: Sel) {
             if parent(controller) == 0 {
                 let presenter = runtime::send(controller, "presentingViewController", &[]);
                 if presenter != 0 {
-                    let animated = property_get(segue, "animates").unwrap_or(1) as usize;
-                    runtime::send(presenter, "dismissViewControllerAnimated:completion:", &[animated, 0]);
-                    break;
+                    top_presenter = presenter;
                 }
             }
+        }
+        if top_presenter != 0 {
+            let animated = property_get(segue, "animates").unwrap_or(1) as usize;
+            runtime::send(
+                top_presenter,
+                "dismissViewControllerAnimated:completion:",
+                &[animated, 0],
+            );
         }
         let mut next = 0;
         for &controller in &destination_path {

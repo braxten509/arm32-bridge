@@ -526,8 +526,8 @@ extern "C" fn scene_create_controller(this: Id, _: Sel, coder: Id) -> Id {
         source,
         action,
         coder,
-        get_id(this, "creatorIdentifier"),
         get_id(this, "creatorSender"),
+        get_id(this, "creatorIdentifier"),
     );
     crate::apple::shared::counted::retain(controller)
 }

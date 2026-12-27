@@ -12,6 +12,8 @@
 //! Main parts, in order: layout constants, `register`, `UIStoryboardSegue` methods, template
 //! decoding and execution, and `UIViewController` segue dispatch methods.
 
+use std::cell::RefCell;
+
 use super::coder::{bool_for, get_id, get_text, integer_for, is_kind_of, object_for, send_with};
 use crate::apple::core_data::{collections, string};
 use crate::apple::screens::views::{property_get, property_set, property_set_object};
@@ -21,6 +23,34 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach;
 
 const ROOT_INSTANCE_SIZE: usize = 8;
+
+thread_local! {
+    static EMBEDDING_SCENES: RefCell<Vec<(String, String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+struct EmbedLoad;
+
+impl Drop for EmbedLoad {
+    fn drop(&mut self) {
+        EMBEDDING_SCENES.with(|loading| loading.borrow_mut().pop());
+    }
+}
+
+fn embed_key(controller: Id, identifier: &str) -> Option<(String, String, String)> {
+    if identifier.is_empty() {
+        return None;
+    }
+    let storyboard = get_id(controller, "storyboard");
+    if storyboard == 0 {
+        return None;
+    }
+    let bundle_path = runtime::send(get_id(storyboard, "bundle"), "bundlePath", &[]);
+    Some((
+        string::get(bundle_path),
+        get_text(storyboard, "folder"),
+        identifier.to_string(),
+    ))
+}
 
 /// Registers `UIStoryboardSegue`, `UIStoryboardSegueTemplate`, subclasses, and controller hooks.
 pub(super) fn register() {
@@ -389,9 +419,39 @@ fn perform_template(template: Id, sender: Id) {
 }
 
 pub(super) fn perform_embedded(controller: Id) {
+    let own_key = embed_key(controller, &get_text(controller, "storyboardIdentifier"));
+    let mut guard = None;
+    if let Some(key) = own_key {
+        let pushed = EMBEDDING_SCENES.with(|loading| {
+            let mut loading = loading.borrow_mut();
+            if loading.contains(&key) {
+                false
+            } else {
+                loading.push(key);
+                true
+            }
+        });
+        if !pushed {
+            crate::log!(
+                "embed segue: circular scene {}",
+                get_text(controller, "storyboardIdentifier")
+            );
+            return;
+        }
+        guard = Some(EmbedLoad);
+    }
+    let _guard = guard;
     for template in collections::array_items(get_id(controller, "segueTemplates")) {
         if property_get(template, "performOnViewLoad") != Some(1) {
             continue;
+        }
+        let target_identifier = get_text(template, "destinationIdentifier");
+        if let Some(target_key) = embed_key(controller, &target_identifier) {
+            let cyclic = EMBEDDING_SCENES.with(|loading| loading.borrow().contains(&target_key));
+            if cyclic {
+                crate::log!("embed segue: circular reference to {target_identifier}");
+                continue;
+            }
         }
         template_set_view_controller(template, 0, controller);
         perform_template(template, 0);

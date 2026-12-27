@@ -103,6 +103,10 @@ pub(super) fn put_aside(table: Id, cell: Id) {
 
 /// Like `put_aside`, for a view whose identifier has `kind` before it in the queue.
 pub(super) fn put_aside_as(table: Id, view: Id, kind: &str) {
+    if property_get(view, "staticTableCell") == Some(1) {
+        runtime::send(view, "removeFromSuperview", &[]);
+        return;
+    }
     // Games may answer this themselves.
     let identifier = tell(view, "reuseIdentifier", &[]).unwrap_or(0);
     // The reuse queue retains the view before its superview lets go.
@@ -113,13 +117,21 @@ pub(super) fn put_aside_as(table: Id, view: Id, kind: &str) {
     if identifier == 0 {
         return;
     }
-    REUSE
-        .lock()
-        .unwrap()
-        .get_or_insert_with(HashMap::new)
-        .entry((table, format!("{kind}{}", string::get(identifier))))
-        .or_default()
-        .push(view);
+    let mut queued = false;
+    {
+        let mut guard = REUSE.lock().unwrap();
+        let list = guard
+            .get_or_insert_with(HashMap::new)
+            .entry((table, format!("{kind}{}", string::get(identifier))))
+            .or_default();
+        if !list.contains(&view) {
+            list.push(view);
+            queued = true;
+        }
+    }
+    if !queued {
+        counted::release(view);
+    }
 }
 
 /// A view waiting under `name`, made ready to be used again; 0 for none.
