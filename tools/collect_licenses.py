@@ -141,6 +141,9 @@ MINIMUM_ANDROID_NOTICES = 6
 INNER_LICENSES = {
     "texture2ddecoder": ("COPYRIGHT",),
     "libmimalloc-sys": ("c_src/mimalloc/v2/LICENSE",),
+    "brotli": ("LICENSE.BSD-3-Clause", "LICENSE.MIT"),
+    # Its maker ships this text only with the sister library of the same project.
+    "alloc-stdlib": (ROOT / "docs/licenses/alloc_stdlib.txt",),
     "rquickjs-sys": ("quickjs/LICENSE", ROOT / "docs/licenses/rquickjs.txt"),
 }
 
