@@ -293,6 +293,17 @@ pub(super) fn write_storyboard(app: &str, place: &str, name: &str, entry_point: 
     std::fs::write(format!("{folder}/Info.plist"), plist).unwrap();
 }
 
+/// Lists `identifier` in a written storyboard as standing for the first screen of the storyboard `other`.
+pub(super) fn refer_to_storyboard(app: &str, name: &str, identifier: &str, other: &str) {
+    let path = format!("{app}/{name}.storyboardc/Info.plist");
+    let plist = std::fs::read_to_string(&path).unwrap();
+    let references = format!(
+        "<key>UIViewControllerIdentifiersToExternalStoryboardReferences</key><dict><key>{identifier}</key>\
+         <dict><key>UIReferencedStoryboardName</key><string>{other}</string></dict></dict></dict></plist>"
+    );
+    std::fs::write(&path, plist.replace("</dict></plist>", &references)).unwrap();
+}
+
 /// Returns the app folder used by `+[UIImage imageNamed:]`, initializing one for tests if unset.
 pub(super) fn image_folder() -> String {
     if try_app_folder().is_none() {

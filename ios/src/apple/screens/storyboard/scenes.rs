@@ -398,6 +398,9 @@ extern "C" fn storyboard_with_name(_: Class, _: Sel, name: Id, bundle: Id) -> Id
         _ => collections::dictionary_from(&[]),
     };
     property_set(storyboard, "scenes", scenes as u64);
+    if let Some(references @ Value::Dict(_)) = info.get("UIViewControllerIdentifiersToExternalStoryboardReferences") {
+        property_set(storyboard, "references", plist::to_object(references) as u64);
+    }
     crate::log!(
         "storyboard {name}: {folder}, starts at {}",
         get_text(storyboard, "entryPoint")
@@ -432,8 +435,12 @@ pub(super) fn controller_with_action(
         return 0;
     }
     let nib_name = collections::dictionary_get(get_id(this, "scenes"), identifier);
+    let reference = match get_id(this, "references") {
+        0 => 0,
+        references => collections::dictionary_get(references, identifier),
+    };
     let identifier_text = string::get(identifier);
-    if nib_name == 0 {
+    if nib_name == 0 && reference == 0 {
         crate::log!("storyboard {}: no scene {identifier_text}", get_text(this, "folder"));
         return 0;
     }
@@ -454,6 +461,13 @@ pub(super) fn controller_with_action(
         return 0;
     }
     let _load = SceneLoad;
+    if reference != 0 {
+        let (storyboard, scene) = super::references::target(reference, get_id(this, "bundle"));
+        return match storyboard {
+            0 => 0,
+            storyboard => controller_with_action(storyboard, scene, source, action, segue_identifier, sender),
+        };
+    }
     let scene = runtime::send(
         runtime::send(runtime::class_named("UIStoryboardScene"), "alloc", &[]),
         "init",

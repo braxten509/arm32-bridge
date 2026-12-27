@@ -15,6 +15,7 @@ mod box_pictures;
 mod buffer_providers;
 mod canvas_bitmap;
 mod canvas_paint;
+mod canvas_rows;
 mod canvas_state;
 mod clip;
 mod color_data;

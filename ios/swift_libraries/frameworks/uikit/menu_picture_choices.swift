@@ -1,7 +1,7 @@
 // Menu parts made in one call that also choose whether their pictures show.
 //
 // Used by apps with menus, keyboard commands, and context menus.
-// Uses the makers of `menus.swift` and sets the rest afterwards.
+// Uses the makers of `plain_menu_parts.swift` and sets the rest afterwards.
 //
 // Main parts, in order: menus, commands, commands with keys, and context menus.
 
@@ -13,7 +13,7 @@ extension UICommand {
         propertyList: Any? = nil, alternates: [UICommandAlternate] = [], discoverabilityTitle: String? = nil,
         attributes: UIMenuElement.Attributes = [], state: UIMenuElement.State = .off
     ) {
-        self.init(title: title, image: image, action: action, propertyList: propertyList, alternates: alternates)
+        self.init(made: plainCommand(title, image, action, propertyList, alternates))
         self.subtitle = subtitle
         self.discoverabilityTitle = discoverabilityTitle
         self.attributes = attributes
@@ -26,7 +26,7 @@ extension UICommand {
         discoverabilityTitle: String? = nil, attributes: UIMenuElement.Attributes = [],
         state: UIMenuElement.State = .off
     ) {
-        self.init(title: title, image: image, action: action, propertyList: propertyList, alternates: alternates)
+        self.init(made: plainCommand(title, image, action, propertyList, alternates))
         self.subtitle = subtitle
         self.selectedImage = selectedImage
         self.discoverabilityTitle = discoverabilityTitle
@@ -40,7 +40,7 @@ extension UICommand {
         propertyList: Any? = nil, alternates: [UICommandAlternate] = [], discoverabilityTitle: String? = nil,
         attributes: UIMenuElement.Attributes = [], state: UIMenuElement.State = .off
     ) {
-        self.init(title: title, image: image, action: action, propertyList: propertyList, alternates: alternates)
+        self.init(made: plainCommand(title, image, action, propertyList, alternates))
         self.subtitle = subtitle
         self.selectedImage = selectedImage
         self.preferredImageVisibility = preferredImageVisibility
@@ -58,9 +58,7 @@ extension UIKeyCommand {
         discoverabilityTitle: String? = nil, attributes: UIMenuElement.Attributes = [],
         state: UIMenuElement.State = .off
     ) {
-        self.init(
-            title: title, image: image, action: action, input: input, modifierFlags: modifierFlags,
-            propertyList: propertyList, alternates: alternates)
+        self.init(made: plainKeyCommand(title, image, action, input, modifierFlags, propertyList, alternates))
         self.subtitle = subtitle
         self.selectedImage = selectedImage
         self.preferredImageVisibility = preferredImageVisibility

@@ -374,7 +374,14 @@ fn known_locale(code: &str) -> Option<&'static str> {
         .or_else(|| if code == "zu" { Some("zu") } else { None })
 }
 
-fn lookup_pattern(chain: &[&'static str], width: PatternWidth, unit: RelativeUnit, key: &str) -> Option<&'static str> {
+/// The pattern of the first of `keys` that is known, in the nearest language and then the nearest width. The table
+/// leaves out what is the same as the next key, so all keys are tried before going on to a wider form.
+fn lookup_pattern(
+    chain: &[&'static str],
+    width: PatternWidth,
+    unit: RelativeUnit,
+    keys: &[&str],
+) -> Option<&'static str> {
     let table = pattern_table();
     let widths: &[PatternWidth] = match width {
         PatternWidth::Long => &[PatternWidth::Long],
@@ -383,7 +390,10 @@ fn lookup_pattern(chain: &[&'static str], width: PatternWidth, unit: RelativeUni
     };
     for &locale_code in chain {
         for &candidate_width in widths {
-            if let Some(&pattern) = table.get(&(locale_code, candidate_width, unit, key)) {
+            let known = keys
+                .iter()
+                .find_map(|&key| table.get(&(locale_code, candidate_width, unit, key)));
+            if let Some(&pattern) = known {
                 return Some(pattern);
             }
         }
@@ -416,7 +426,7 @@ fn format_relative(this: Id, unit: RelativeUnit, amount: i64) -> String {
             1 => "r1",
             _ => "r2",
         };
-        if let Some(named) = lookup_pattern(&chain, width, unit, named_key) {
+        if let Some(named) = lookup_pattern(&chain, width, unit, &[named_key]) {
             named.to_string()
         } else {
             format_numeric(&chain, &language, width, unit, amount, unit_style, active_locale)
@@ -446,9 +456,7 @@ fn format_numeric(
     let direction = if amount < 0 { 'p' } else { 'f' };
     let specific_key = format!("{direction}:{category}");
     let fallback_key = format!("{direction}:other");
-    let pattern = lookup_pattern(chain, width, unit, &specific_key)
-        .or_else(|| lookup_pattern(chain, width, unit, &fallback_key))
-        .unwrap_or("{0}");
+    let pattern = lookup_pattern(chain, width, unit, &[&specific_key, &fallback_key]).unwrap_or("{0}");
     let number_text = format_number(magnitude, unit_style == UNITS_SPELL_OUT, active_locale);
     pattern.replace("{0}", &number_text)
 }
@@ -494,4 +502,20 @@ fn capitalize_first(text: &str) -> String {
 
 fn autoreleased_string(value: &str) -> Id {
     counted::autorelease(string::make(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One second once came out in its long form, as the short ones have no pattern of their own for "one".
+    #[test]
+    fn short_times_stay_short_for_one_unit() {
+        let keys = ["f:one", "f:other"];
+        let long = lookup_pattern(&["en"], PatternWidth::Long, RelativeUnit::Second, &keys);
+        let short = lookup_pattern(&["en"], PatternWidth::Short, RelativeUnit::Second, &keys);
+        let narrow = lookup_pattern(&["en"], PatternWidth::Narrow, RelativeUnit::Second, &keys);
+        assert!(long.is_some() && short.is_some() && narrow.is_some());
+        assert!(long != short && short != narrow);
+    }
 }

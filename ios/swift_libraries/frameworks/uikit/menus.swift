@@ -1,7 +1,7 @@
 // Menu parts made in one call, with everything that can be left out.
 //
 // Used by games and by our SwiftUI.
-// Uses the plain Objective-C makers and sets the rest afterwards.
+// Uses the makers of `plain_menu_parts.swift` and sets the rest afterwards.
 //
 // Main parts, in order: actions, menus, commands, and commands with keys.
 
@@ -14,7 +14,7 @@ extension UIAction {
         discoverabilityTitle: String? = nil, attributes: UIMenuElement.Attributes = [],
         state: UIMenuElement.State = .off, handler: @escaping UIActionHandler
     ) {
-        self.init(title: title, image: image, identifier: identifier, handler: handler)
+        self.init(made: plainAction(title, image, identifier, handler))
         self.discoverabilityTitle = discoverabilityTitle
         self.attributes = attributes
         self.state = state
@@ -26,9 +26,10 @@ extension UIAction {
         discoverabilityTitle: String? = nil, attributes: UIMenuElement.Attributes = [],
         state: UIMenuElement.State = .off, handler: @escaping UIActionHandler
     ) {
-        self.init(
-            title: title, image: image, identifier: identifier, discoverabilityTitle: discoverabilityTitle,
-            attributes: attributes, state: state, handler: handler)
+        self.init(made: plainAction(title, image, identifier, handler))
+        self.discoverabilityTitle = discoverabilityTitle
+        self.attributes = attributes
+        self.state = state
         self.subtitle = subtitle
     }
 
@@ -39,9 +40,10 @@ extension UIAction {
         attributes: UIMenuElement.Attributes = [], state: UIMenuElement.State = .off,
         handler: @escaping UIActionHandler
     ) {
-        self.init(
-            title: title, image: image, identifier: identifier, discoverabilityTitle: discoverabilityTitle,
-            attributes: attributes, state: state, handler: handler)
+        self.init(made: plainAction(title, image, identifier, handler))
+        self.discoverabilityTitle = discoverabilityTitle
+        self.attributes = attributes
+        self.state = state
         self.subtitle = subtitle
         self.selectedImage = selectedImage
     }
@@ -53,7 +55,7 @@ extension UIMenu {
         title: String = "", image: UIImage? = nil, identifier: UIMenu.Identifier? = nil,
         options: UIMenu.Options = [], children: [UIMenuElement] = []
     ) {
-        self.init(title: title, image: image, identifier: identifier, options: options, children: children)
+        self.init(made: plainMenu(title, image, identifier, options, children))
     }
 
     @available(iOS 15.0, *)
@@ -61,7 +63,7 @@ extension UIMenu {
         title: String = "", subtitle: String? = nil, image: UIImage? = nil, identifier: UIMenu.Identifier? = nil,
         options: UIMenu.Options = [], children: [UIMenuElement] = []
     ) {
-        self.init(title: title, image: image, identifier: identifier, options: options, children: children)
+        self.init(made: plainMenu(title, image, identifier, options, children))
         self.subtitle = subtitle
     }
 }
@@ -73,7 +75,7 @@ extension UICommand {
         alternates: [UICommandAlternate] = [], discoverabilityTitle: String? = nil,
         attributes: UIMenuElement.Attributes = [], state: UIMenuElement.State = .off
     ) {
-        self.init(title: title, image: image, action: action, propertyList: propertyList, alternates: alternates)
+        self.init(made: plainCommand(title, image, action, propertyList, alternates))
         self.discoverabilityTitle = discoverabilityTitle
         self.attributes = attributes
         self.state = state
@@ -88,9 +90,7 @@ extension UIKeyCommand {
         discoverabilityTitle: String? = nil, attributes: UIMenuElement.Attributes = [],
         state: UIMenuElement.State = .off
     ) {
-        self.init(
-            title: title, image: image, action: action, input: input, modifierFlags: modifierFlags,
-            propertyList: propertyList, alternates: alternates)
+        self.init(made: plainKeyCommand(title, image, action, input, modifierFlags, propertyList, alternates))
         self.discoverabilityTitle = discoverabilityTitle
         self.attributes = attributes
         self.state = state
@@ -106,9 +106,10 @@ extension UIAction {
         attributes: UIMenuElement.Attributes = [], state: UIMenuElement.State = .off,
         handler: @escaping UIActionHandler
     ) {
-        self.init(
-            title: title, image: image, identifier: identifier, discoverabilityTitle: discoverabilityTitle,
-            attributes: attributes, state: state, handler: handler)
+        self.init(made: plainAction(title, image, identifier, handler))
+        self.discoverabilityTitle = discoverabilityTitle
+        self.attributes = attributes
+        self.state = state
         self.subtitle = subtitle
         self.selectedImage = selectedImage
         self.preferredImageVisibility = preferredImageVisibility
@@ -122,7 +123,7 @@ extension UIMenu {
         options: UIMenu.Options = [], preferredElementSize: UIMenu.ElementSize = .automatic,
         children: [UIMenuElement] = []
     ) {
-        self.init(title: title, image: image, identifier: identifier, options: options, children: children)
+        self.init(made: plainMenu(title, image, identifier, options, children))
         self.subtitle = subtitle
         self.preferredElementSize = preferredElementSize
     }
@@ -134,7 +135,7 @@ extension UIMenu {
         identifier: UIMenu.Identifier? = nil, options: UIMenu.Options = [],
         preferredElementSize: UIMenu.ElementSize = .automatic, children: [UIMenuElement] = []
     ) {
-        self.init(title: title, image: image, identifier: identifier, options: options, children: children)
+        self.init(made: plainMenu(title, image, identifier, options, children))
         self.subtitle = subtitle
         self.preferredImageVisibility = preferredImageVisibility
         self.preferredElementSize = preferredElementSize

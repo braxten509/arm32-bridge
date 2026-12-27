@@ -15,7 +15,7 @@ extension ProjectiveTransform3D {
     }
 
     public func translated(by size: Size3D) -> ProjectiveTransform3D {
-        translated(by: Vector3D(size))
+        concatenating(ProjectiveTransform3D(translation: size))
     }
 
     public var offset: Vector3D {

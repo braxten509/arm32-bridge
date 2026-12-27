@@ -146,10 +146,10 @@ fn guide_of(owner: Id, view: Id, key: &'static str, kind: GuideKind) -> Id {
         }
         return guide as Id;
     }
-    let class = if kind == GuideKind::Keyboard {
-        "UIKeyboardLayoutGuide"
-    } else {
-        "UILayoutGuide"
+    let class = match kind {
+        GuideKind::Keyboard => "UIKeyboardLayoutGuide",
+        GuideKind::Top | GuideKind::Bottom => "_UILayoutGuide",
+        _ => "UILayoutGuide",
     };
     let guide = runtime::alloc_instance(runtime::class_named(class));
     adopt_guide(owner, view, key, guide, kind);

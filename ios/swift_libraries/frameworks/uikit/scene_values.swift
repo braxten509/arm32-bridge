@@ -76,7 +76,7 @@ extension UIWindowScene.ActivationConfiguration {
         userActivity: NSUserActivity, options: UIWindowScene.ActivationRequestOptions? = nil,
         preview: UITargetedPreview? = nil
     ) {
-        self.init(userActivity: userActivity)
+        self.init(__userActivity: userActivity)
         self.options = options
         self.preview = preview
     }

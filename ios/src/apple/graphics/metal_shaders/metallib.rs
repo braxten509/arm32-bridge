@@ -217,10 +217,11 @@ fn parse_function_entry<'a>(
         bitcode_offset.ok_or_else(|| format!("metallib entry '{function_name}' missing OFFT tag"))?,
         "bitcode offset",
     )?;
-    let length = to_usize(
-        bitcode_size.ok_or_else(|| format!("metallib entry '{function_name}' missing MDSZ tag"))?,
-        "bitcode size",
-    )?;
+    let length = match bitcode_size {
+        Some(size) => to_usize(size, "bitcode size")?,
+        None => wrapped_length(bitcode_section.get(relative_offset..).unwrap_or_default())
+            .ok_or_else(|| format!("metallib entry '{function_name}' missing MDSZ tag"))?,
+    };
     let slice_end = checked_end(relative_offset, length, bitcode_section.len(), "function bitcode slice")?;
     let bitcode = &bitcode_section[relative_offset..slice_end];
 
@@ -229,6 +230,15 @@ fn parse_function_entry<'a>(
         stage: function_stage,
         bitcode,
     }))
+}
+
+/// Libraries made by older tools leave the size out; the bitcode's own wrapper header has it.
+fn wrapped_length(bytes: &[u8]) -> Option<usize> {
+    if read_u32_le(bytes, 0).ok()? != BITCODE_WRAPPER_MAGIC {
+        return None;
+    }
+    let (offset, size) = (read_u32_le(bytes, 8).ok()?, read_u32_le(bytes, 12).ok()?);
+    (offset as usize).checked_add(size as usize)
 }
 
 fn to_usize(value: u64, label: &str) -> Result<usize, String> {

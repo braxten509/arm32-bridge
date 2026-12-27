@@ -643,8 +643,10 @@ fn arguments(told: &[Told]) -> ([usize; 3], Vec<Id>) {
 
 // ----- Makers -----
 
-/// Whole numbers and pointers come in one row of registers, floating-point numbers in another, so one
-/// function can take every mix of them.
+/// Makes or fills an object with its arguments, whatever mix of them there is.
+///
+/// Whole numbers and pointers come in one row of registers, floating-point numbers in another. Whole
+/// numbers after the sixth come on the stack.
 #[allow(clippy::too_many_arguments)]
 extern "C" fn make(
     this: Id,
@@ -659,6 +661,10 @@ extern "C" fn make(
     second: f64,
     third: f64,
     fourth: f64,
+    seven: usize,
+    eight: usize,
+    nine: usize,
+    ten: usize,
 ) -> Id {
     let Some(answer) = answer_of(this, selector) else {
         return this;
@@ -669,7 +675,7 @@ extern "C" fn make(
         _ => return 0,
     };
     start_shown(object);
-    let mut words = [one, two, three, four, five, six].into_iter();
+    let mut words = [one, two, three, four, five, six, seven, eight, nine, ten].into_iter();
     let mut reals = [first, second, third, fourth].into_iter();
     let known = all_properties(object);
     for name in names {

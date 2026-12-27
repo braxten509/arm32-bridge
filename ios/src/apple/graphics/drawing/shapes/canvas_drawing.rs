@@ -140,12 +140,10 @@ impl Canvas {
         let (across, up) = self.limits();
         let columns = across.start.max(cover.left)..across.end.min(cover.left + cover.width);
         for (row, shares) in cover.rows().filter(|(row, _)| up.contains(row)) {
-            for column in columns.clone() {
+            self.blend_row(row, columns.clone(), |column| {
                 let share = shares[column - cover.left];
-                if share > 0.0 {
-                    self.blend(column, row, color, share.min(1.0), &Blend::Over);
-                }
-            }
+                (share > 0.0).then(|| (color, share.min(1.0)))
+            });
         }
         self.tile = None;
     }

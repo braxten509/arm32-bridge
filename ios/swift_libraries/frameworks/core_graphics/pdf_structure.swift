@@ -43,7 +43,9 @@ private var attributesKey: UInt8 = 0
 
 extension _CGPDFStructureElementInitTrampoline where Self == CGPDFStructureElement {
     public init(tagType: CGPDFTagType, attributes: CGPDFStructureElement.Attributes = .init()) {
-        self.init(tagType: tagType)
+        // Named in full: a plain call would leave the attributes to their default and come back here.
+        let plain: (CGPDFTagType) -> CGPDFStructureElement = CGPDFStructureElement.init(tagType:)
+        self = plain(tagType)
         let box = AttributesBox(attributes)
         objc_setAssociatedObject(self, &attributesKey, box, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }

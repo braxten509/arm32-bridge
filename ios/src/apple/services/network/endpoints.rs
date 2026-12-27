@@ -8,7 +8,7 @@
 //! `crate::loader::symbols`.
 //!
 //! Main parts, in order: endpoint-type and sockaddr constants, `EndpointKind`, `register`,
-//! internal endpoint/sockaddr helpers, and all 14 `nw_endpoint_*` C entry points.
+//! internal endpoint/sockaddr helpers, and all `nw_endpoint_*` C entry points.
 
 use std::collections::HashMap;
 use std::ffi::CString;
@@ -25,6 +25,7 @@ const ENDPOINT_TYPE_INVALID: i32 = 0;
 const ENDPOINT_TYPE_ADDRESS: i32 = 1;
 const ENDPOINT_TYPE_HOST: i32 = 2;
 const ENDPOINT_TYPE_BONJOUR_SERVICE: i32 = 3;
+const ENDPOINT_TYPE_URL: i32 = 4;
 
 /// Apple `sa_family` and `sockaddr` byte-length constants.
 const APPLE_AF_UNIX: u8 = 1;
@@ -35,6 +36,7 @@ const SOCKADDR_IN6_LENGTH: usize = 28;
 const SOCKADDR_UN_HEADER_LENGTH: usize = 2;
 const SOCKADDR_UN_MAX_PATH_BYTES: usize = 103;
 const SOCKADDR_UN_MAX_LENGTH: usize = 106;
+const APPLE_LOOPBACK: &str = "lo0";
 
 #[derive(Clone)]
 pub(super) enum EndpointKind {
@@ -56,8 +58,16 @@ pub(super) enum EndpointKind {
 struct EndpointState {
     kind: EndpointKind,
     interface: Id,
-    url_scheme: Option<String>,
-    url_path: Option<String>,
+    /// The address in words, which Apple also gives as the host name.
+    address_text: Option<CString>,
+    web_address: Option<WebAddress>,
+}
+
+/// What an endpoint made from a web address remembers of it.
+struct WebAddress {
+    text: CString,
+    scheme: String,
+    path: String,
 }
 
 static ENDPOINT_CLASS: OnceLock<Class> = OnceLock::new();
@@ -67,7 +77,7 @@ fn endpoints() -> &'static Mutex<HashMap<Id, EndpointState>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Registers all 14 `nw_endpoint_*` C entry points.
+/// Registers all `nw_endpoint_*` C entry points.
 pub(super) fn register(registry: &mut Registry) {
     ENDPOINT_CLASS.set(define_network_class("OS_nw_endpoint")).ok();
 
@@ -95,6 +105,8 @@ pub(super) fn register(registry: &mut Registry) {
         "nw_endpoint_get_bonjour_service_domain",
         endpoint_get_bonjour_service_domain as usize,
     );
+    registry.function("nw_endpoint_get_url", endpoint_get_url as usize);
+    registry.function("nw_endpoint_copy_port_string", endpoint_copy_port_string as usize);
     registry.function("nw_endpoint_set_interface", endpoint_set_interface as usize);
     registry.function("nw_endpoint_copy_interface", endpoint_copy_interface as usize);
 }
@@ -126,10 +138,12 @@ pub(super) fn create_bonjour_endpoint_rust(name: &str, service_type: &str, domai
     })
 }
 
-/// Allocates a `+1` retained host/port endpoint parsed from a URL string.
+/// Allocates a `+1` retained endpoint for a web address; one without a scheme or a host gives 0, as with Apple.
 pub(super) fn create_url_endpoint_rust(url: &str) -> Id {
     let trimmed = url.trim();
-    let (scheme, rest) = trimmed.split_once("://").unwrap_or(("http", trimmed));
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return 0;
+    };
     let scheme_lower = scheme.to_ascii_lowercase();
     let without_fragment = rest.split('#').next().unwrap_or(rest);
     let authority_end = without_fragment.find(['/', '?']).unwrap_or(without_fragment.len());
@@ -155,13 +169,19 @@ pub(super) fn create_url_endpoint_rust(url: &str) -> Id {
     } else {
         (authority, parse_port_string(scheme))
     };
-    let Ok(hostname) = CString::new(host) else {
+    let (Ok(hostname), Ok(text)) = (CString::new(host), CString::new(trimmed)) else {
         return 0;
     };
+    if host.is_empty() {
+        return 0;
+    }
     allocate_endpoint_with_url(
         EndpointKind::Host { hostname, port },
-        Some(scheme_lower),
-        Some(url_path),
+        Some(WebAddress {
+            text,
+            scheme: scheme_lower,
+            path: url_path,
+        }),
     )
 }
 
@@ -171,7 +191,10 @@ pub(super) fn endpoint_url_details(endpoint: Id) -> (Option<String>, Option<Stri
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&endpoint)
-        .map_or((None, None), |state| (state.url_scheme.clone(), state.url_path.clone()))
+        .and_then(|state| state.web_address.as_ref())
+        .map_or((None, None), |known| {
+            (Some(known.scheme.clone()), Some(known.path.clone()))
+        })
 }
 
 /// Returns a cloned snapshot of an endpoint's kind if `endpoint` is valid.
@@ -271,10 +294,10 @@ pub(super) fn parse_port_string(port_text: &str) -> u16 {
 }
 
 fn allocate_endpoint(kind: EndpointKind) -> Id {
-    allocate_endpoint_with_url(kind, None, None)
+    allocate_endpoint_with_url(kind, None)
 }
 
-fn allocate_endpoint_with_url(kind: EndpointKind, url_scheme: Option<String>, url_path: Option<String>) -> Id {
+fn allocate_endpoint_with_url(kind: EndpointKind, web_address: Option<WebAddress>) -> Id {
     let Some(&class) = ENDPOINT_CLASS.get() else {
         return 0;
     };
@@ -282,6 +305,12 @@ fn allocate_endpoint_with_url(kind: EndpointKind, url_scheme: Option<String>, ur
     if object_id == 0 {
         return 0;
     }
+    let address_text = match &kind {
+        EndpointKind::Address { apple_sockaddr, .. } => {
+            format_apple_sockaddr(apple_sockaddr).and_then(|text| CString::new(text).ok())
+        }
+        _ => None,
+    };
     endpoints()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -290,8 +319,8 @@ fn allocate_endpoint_with_url(kind: EndpointKind, url_scheme: Option<String>, ur
             EndpointState {
                 kind,
                 interface: 0,
-                url_scheme,
-                url_path,
+                address_text,
+                web_address,
             },
         );
     counted::track(object_id, clean_up_endpoint);
@@ -310,6 +339,34 @@ fn clean_up_endpoint(object_id: Id) {
     runtime::object_finished(object_id);
 }
 
+/// The address a host name spells out, like `127.0.0.1` or `fe80::1%en0`; none for a real name.
+fn written_address(hostname: &str, port: u16) -> Option<SocketAddr> {
+    if let Ok(address) = hostname.parse::<Ipv4Addr>() {
+        return Some(SocketAddr::V4(SocketAddrV4::new(address, port)));
+    }
+    let (address, scope) = hostname.split_once('%').unwrap_or((hostname, ""));
+    let address = address.parse::<Ipv6Addr>().ok()?;
+    let scope_id = interface_number(scope);
+    Some(SocketAddr::V6(SocketAddrV6::new(address, port, 0, scope_id)))
+}
+
+/// The number of the network interface called `name`, which Linux calls `lo` where Apple says `lo0`.
+fn interface_number(name: &str) -> u32 {
+    let name = if name == APPLE_LOOPBACK { "lo" } else { name };
+    let known = CString::new(name).ok().filter(|_| !name.is_empty());
+    known.map_or(0, |name| unsafe { libc::if_nametoindex(name.as_ptr()) })
+}
+
+/// The other way round: Apple's name of an interface.
+fn interface_name(number: u32) -> Option<String> {
+    let mut buffer = [0 as libc::c_char; libc::IF_NAMESIZE];
+    if unsafe { libc::if_indextoname(number, buffer.as_mut_ptr()) }.is_null() {
+        return None;
+    }
+    let name = read_cstring(buffer.as_ptr())?;
+    Some(if name == "lo" { APPLE_LOOPBACK.into() } else { name })
+}
+
 extern "C" fn endpoint_create_host(hostname: *const libc::c_char, port: *const libc::c_char) -> Id {
     let (Some(hostname_text), Some(port_text)) = (read_cstring(hostname), read_cstring(port)) else {
         return 0;
@@ -318,6 +375,13 @@ extern "C" fn endpoint_create_host(hostname: *const libc::c_char, port: *const l
         return 0;
     };
     let port_number = parse_port_string(&port_text);
+    let is_port = port_number != 0 || port_text.trim().parse::<u16>().is_ok();
+    if !is_port {
+        return 0;
+    }
+    if let Some(address) = written_address(&hostname_value.to_string_lossy(), port_number) {
+        return create_endpoint_from_socket_address(address);
+    }
     allocate_endpoint(EndpointKind::Host {
         hostname: hostname_value,
         port: port_number,
@@ -396,6 +460,7 @@ extern "C" fn endpoint_get_type(endpoint: Id) -> i32 {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&endpoint)
         .map_or(ENDPOINT_TYPE_INVALID, |state| match state.kind {
+            _ if state.web_address.is_some() => ENDPOINT_TYPE_URL,
             EndpointKind::Address { .. } => ENDPOINT_TYPE_ADDRESS,
             EndpointKind::Host { .. } => ENDPOINT_TYPE_HOST,
             EndpointKind::BonjourService { .. } => ENDPOINT_TYPE_BONJOUR_SERVICE,
@@ -409,8 +474,24 @@ extern "C" fn endpoint_get_hostname(endpoint: Id) -> *const libc::c_char {
         .get(&endpoint)
         .map_or(std::ptr::null(), |state| match &state.kind {
             EndpointKind::Host { hostname, .. } => hostname.as_ptr(),
-            _ => std::ptr::null(),
+            _ => state
+                .address_text
+                .as_ref()
+                .map_or(std::ptr::null(), |text| text.as_ptr()),
         })
+}
+
+extern "C" fn endpoint_get_url(endpoint: Id) -> *const libc::c_char {
+    endpoints()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&endpoint)
+        .and_then(|state| state.web_address.as_ref())
+        .map_or(std::ptr::null(), |known| known.text.as_ptr())
+}
+
+extern "C" fn endpoint_copy_port_string(endpoint: Id) -> *mut libc::c_char {
+    allocate_cstring(&endpoint_get_port(endpoint).to_string())
 }
 
 extern "C" fn endpoint_get_port(endpoint: Id) -> u16 {
@@ -509,7 +590,12 @@ extern "C" fn endpoint_copy_interface(endpoint: Id) -> Id {
 
 fn format_apple_sockaddr(bytes: &[u8]) -> Option<String> {
     if let Some(socket_address) = apple_bytes_to_socket_address(bytes) {
-        return Some(socket_address.ip().to_string());
+        let scope = match socket_address {
+            SocketAddr::V6(address) if address.scope_id() != 0 => interface_name(address.scope_id()),
+            _ => None,
+        };
+        let address = socket_address.ip();
+        return Some(scope.map_or_else(|| address.to_string(), |scope| format!("{address}%{scope}")));
     }
     apple_bytes_to_unix_path(bytes)
 }

@@ -55,7 +55,11 @@ public struct CMAttachmentBearerAttachments {
         }
 
         public var rawValue: CMAttachmentMode {
-            self == .shouldPropagate ? kCMAttachmentMode_ShouldPropagate : kCMAttachmentMode_ShouldNotPropagate
+            // Comparing with == would ask for this very value.
+            switch self {
+            case .shouldPropagate: return kCMAttachmentMode_ShouldPropagate
+            case .shouldNotPropagate: return kCMAttachmentMode_ShouldNotPropagate
+            }
         }
     }
 

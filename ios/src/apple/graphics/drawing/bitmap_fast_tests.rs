@@ -427,3 +427,45 @@ fn see_through_fill_is_worked_out_once_per_byte_value() {
         assert!(worked <= 1, "{info:#x}: {worked} colours worked out for an opaque fill");
     }
 }
+
+/// Painting a row at once gives exactly the pixels that painting them one by one gives.
+#[test]
+fn rows_are_painted_like_single_pixels() {
+    let paint = |x: usize, y: usize| {
+        let strength = [0.0f32, 0.3, 1.0, 1.0][(x / 3 + y) % 4];
+        let color = [0.9 * strength, 0.4 * strength, 0.1 * strength, strength];
+        (x % 7 != 5).then_some((color, [1.0f32, 0.5, 1.0][(x + y) % 3]))
+    };
+    for info in [
+        PREMULTIPLIED_LAST,
+        PREMULTIPLIED_FIRST | ORDER_32_LITTLE,
+        NONE_SKIP_FIRST | ORDER_32_LITTLE,
+    ] {
+        for (is_clipped, mode) in [(false, 0), (true, 0), (true, shapes::BLEND_COPY)] {
+            let mut canvases = [test_canvas(31, 19, info), test_canvas(31, 19, info)];
+            for canvas_mut in &mut canvases {
+                speckle(canvas_mut, 11);
+                canvas_mut.state.blend_mode = mode;
+                if is_clipped {
+                    let mut outline = shapes::Outline::default();
+                    outline.rect(Rect::new(3.0, 2.0, 22.0, 12.0), &|(x, y)| (x + 0.3 * y, y + 0.1 * x));
+                    canvas_mut.clip_to(&outline, false);
+                }
+            }
+            let [rows, singles] = &mut canvases;
+            for y in 0..19 {
+                rows.blend_row(y, 0..31, |x| paint(x, y));
+                for x in 0..31 {
+                    if let Some((color, cover)) = paint(x, y) {
+                        singles.blend(x, y, color, cover, &canvas_state::Blend::Over);
+                    }
+                }
+            }
+            assert_eq!(
+                rows.memory(),
+                singles.memory(),
+                "{info:#x}, clipped {is_clipped}, mode {mode}"
+            );
+        }
+    }
+}

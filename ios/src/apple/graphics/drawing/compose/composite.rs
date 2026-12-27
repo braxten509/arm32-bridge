@@ -299,6 +299,9 @@ fn box_blur(
     (along, between): (usize, usize),
 ) {
     let share = 1.0 / ((2 * reach + 1) as f32 + 2.0 * end);
+    if between == 1 && along >= count {
+        return box_blur_down(from, to, (length, count), (reach, end, share), along);
+    }
     for line in 0..count {
         let at = |i: usize| from[line * between + i * along];
         let mut sum: f32 = (0..reach.min(length)).map(at).sum();
@@ -312,6 +315,40 @@ fn box_blur(
             if i >= reach {
                 sum -= at(i - reach);
             }
+        }
+    }
+}
+
+/// `box_blur` down the columns, a whole row at a time: far quicker, as memory is read in order.
+fn box_blur_down(
+    from: &[f32],
+    to: &mut [f32],
+    (rows, columns): (usize, usize),
+    (reach, end, share): (usize, f32, f32),
+    stride: usize,
+) {
+    let row = |index: usize| &from[index * stride..index * stride + columns];
+    let blank = vec![0f32; columns];
+    let mut sums = vec![0f32; columns];
+    let add = |sums: &mut [f32], line: &[f32]| sums.iter_mut().zip(line).for_each(|(sum, value)| *sum += value);
+    (0..reach.min(rows)).for_each(|index| add(&mut sums, row(index)));
+    for index in 0..rows {
+        if index + reach < rows {
+            add(&mut sums, row(index + reach));
+        }
+        let after = if index + reach + 1 < rows {
+            row(index + reach + 1)
+        } else {
+            &blank
+        };
+        let before = if index > reach { row(index - reach - 1) } else { &blank };
+        let target = &mut to[index * stride..index * stride + columns];
+        for (((value, sum), after), before) in target.iter_mut().zip(&sums).zip(after).zip(before) {
+            *value = (sum + (after + before) * end) * share;
+        }
+        if index >= reach {
+            let line = row(index - reach);
+            sums.iter_mut().zip(line).for_each(|(sum, value)| *sum -= value);
         }
     }
 }

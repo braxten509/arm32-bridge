@@ -37,6 +37,12 @@ impl Clip {
         }
     }
 
+    /// The shares of one row of the box, or `None` when all of it may be drawn on.
+    pub(super) fn shares_of_row(&self, y: usize) -> Option<&[f32]> {
+        let start = y.checked_sub(self.up.start)? * self.across.len();
+        self.shares.as_ref()?.get(start..start + self.across.len())
+    }
+
     /// The part of a shape that `old`, if there is one, lets be drawn on.
     pub(super) fn of_cover(cover: &Cover, old: Option<&Clip>) -> Clip {
         let shape = Clip {

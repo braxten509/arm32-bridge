@@ -25,6 +25,7 @@ use super::view::{view_set_hidden, view_state};
 use crate::apple::core_data::{changes, foundation, string};
 use crate::apple::graphics::pictures;
 use crate::apple::screens::controls;
+use crate::apple::screens::scene_windows::face_an_allowed_way;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
@@ -168,6 +169,9 @@ pub(super) fn tell_did_appear(controller: Id, animated: bool) {
     if runtime::send(controller, "isViewLoaded", &[]) & 0xFF != 0 {
         let window = window_of(runtime::send(controller, "view", &[]));
         if window != 0 {
+            if window == key_window() {
+                face_an_allowed_way();
+            }
             lay_out_tree(window, 0);
         }
     }

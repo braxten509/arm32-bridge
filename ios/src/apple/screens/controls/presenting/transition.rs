@@ -361,21 +361,51 @@ pub(super) fn complete(context: Id, is_finished: bool) {
         let place = list.iter().position(|entry| entry.context == context);
         place.map(|place| list.remove(place))
     };
-    if let Some(entry) = entry {
-        for block in entry.let_go.into_iter().chain(entry.changes).chain(entry.ends) {
+    if let Some(mut entry) = entry {
+        let blocks = [&mut entry.let_go, &mut entry.changes, &mut entry.ends];
+        for block in blocks.into_iter().flat_map(std::mem::take) {
             mach::block_release(block as *mut _);
         }
-        held(&entry.plan)
-            .into_iter()
-            .for_each(|object| _ = counted::autorelease(object));
+        let container = std::mem::take(&mut entry.plan.container);
+        over_ones().push(entry);
+        counted::autorelease(container);
         counted::autorelease(context);
     }
 }
 
+/// Transitions that are over, for as long as a program keeps their context.
+///
+/// Apple's still tell which screens and views took part, but no container any more.
+static OVER: Mutex<Vec<Transition>> = Mutex::new(Vec::new());
+
+fn over_ones() -> MutexGuard<'static, Vec<Transition>> {
+    OVER.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The context itself goes: lets go of what took part.
+pub(super) fn forget(context: Id) {
+    let entry = {
+        let mut list = over_ones();
+        let place = list.iter().position(|entry| entry.context == context);
+        place.map(|place| list.remove(place))
+    };
+    if let Some(entry) = entry {
+        held(&entry.plan).into_iter().for_each(counted::release);
+    }
+}
+
+/// Reads a transition, under way or over; no game code may run in `action`.
+fn read<Answer>(context: Id, action: impl FnOnce(&Transition) -> Answer) -> Option<Answer> {
+    if let Some(entry) = all().iter().find(|entry| entry.context == context) {
+        return Some(action(entry));
+    }
+    over_ones().iter().find(|entry| entry.context == context).map(action)
+}
+
 // ----- What is asked -----
 
-pub(super) fn plan<Answer>(context: Id, read: impl FnOnce(&Plan) -> Answer) -> Option<Answer> {
-    with(context, |entry| read(&entry.plan))
+pub(super) fn plan<Answer>(context: Id, tell: impl FnOnce(&Plan) -> Answer) -> Option<Answer> {
+    read(context, |entry| tell(&entry.plan))
 }
 
 /// How a transition is going.
@@ -389,7 +419,7 @@ pub(super) struct Going {
 }
 
 pub(super) fn going(context: Id) -> Going {
-    with(context, |entry| Going {
+    read(context, |entry| Going {
         is_steered: entry.is_steered,
         began_steered: entry.began_steered,
         is_cancelled: entry.is_cancelled,

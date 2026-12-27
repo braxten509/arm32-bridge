@@ -214,6 +214,12 @@ extern "C" fn request(this: Id, _: Sel, preferences: Id, handler: usize) {
 
 /// The view controller on top may now allow other ways: turn if this one isn't among them.
 extern "C" fn update_supported(_this: Id, _: Sel) {
+    face_an_allowed_way();
+}
+
+/// Turns the interface if the screen on top doesn't allow the way it faces, as iOS does whenever a
+/// screen appears.
+pub(in crate::apple::screens) fn face_an_allowed_way() {
     let allowed = turning::allowed();
     if allowed & (1 << turning::current()) != 0 {
         return;

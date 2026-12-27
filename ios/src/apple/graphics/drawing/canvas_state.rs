@@ -4,7 +4,7 @@
 //! `compose`, `shapes`, `text`, and `render` to hold per-context pixel buffers, transform and
 //! style state, pixel-area bounds, and nested transparency layers.
 //!
-//! Uses `super::color_space`, `super::compose`, `super::pixel_format`, `super::shapes`,
+//! Uses `super::canvas_rows`, `super::color_space`, `super::pixel_format`, `super::shapes`,
 //! and `crate::apple::graphics::geometry`.
 //!
 //! Main parts, in order: transparency-layer pixel budget and test hook, `GraphicsState`/`Shadow`/
@@ -15,10 +15,9 @@ use std::sync::{Arc, Mutex};
 
 use super::clip::Clip;
 use super::color_space::space_components;
-use super::compose;
 use super::pattern_tiles::{PlacedTile, Tile};
 use super::pixel_format::{
-    context_supported, layout, premultiply, scaled, Bitmap, Layout, Space, ALPHA_MASK, ALPHA_NONE, PREMULTIPLIED_LAST,
+    context_supported, layout, Bitmap, Layout, Space, ALPHA_MASK, ALPHA_NONE, PREMULTIPLIED_LAST,
 };
 use super::shapes;
 use crate::apple::graphics::geometry::{self, Rect, Size, Transform, IDENTITY};
@@ -358,10 +357,7 @@ impl Canvas {
     /// canvas with shadow cleared. `drawing` marks single shadowed draws needing coverage tracking.
     pub(in crate::apple::graphics) fn begin_layer(&mut self, area: Option<Area>, drawing: bool) {
         let canvas = self.whole();
-        let wanted = match self.state.shadow {
-            Some(shadow) => canvas.join(canvas.moved((-shadow.step().0, -shadow.step().1)).grown(shadow.reach())),
-            None => canvas,
-        };
+        let wanted = self.layer_reach();
         let mut region = area.map_or(wanted, |area| area.meet(wanted));
         if region.is_empty() {
             // Nothing can show: allocate one off-canvas pixel and drop it on end.
@@ -453,7 +449,7 @@ impl Canvas {
         self.path.shift((under.area.x0 as f64, under.area.y0 as f64));
         let cover = std::mem::replace(&mut self.cover, under.cover);
         if pixels.len() == w * h * 4 {
-            self.put_down(&pixels, w, h, under.area, cover.as_deref());
+            self.put_down(&pixels, (w, h), under.area, cover.as_deref());
         }
     }
 
@@ -541,72 +537,6 @@ impl Canvas {
         match self.layers.first() {
             Some(under) => (under.width, under.height, under.bytes_per_row, under.data),
             None => (self.width, self.height, self.bytes_per_row, self.data),
-        }
-    }
-
-    /// Composites a transparency layer's RGBA pixels (and optional shadow) back onto the canvas.
-    ///
-    /// Applies the active alpha, blend mode, clip mask, and drop shadow; transparent layer
-    /// pixels only affect modes where clear source pixels matter, bounded by `cover`.
-    fn put_down(&mut self, pixels: &[u8], w: usize, h: usize, at: Area, cover: Option<&[f32]>) {
-        let (width, height) = (self.width as i64, self.height as i64);
-        // Maps a layer pixel (column, top-down row) to device coordinates (x, y up).
-        let place = |column: i64, row: i64| (at.x0 + column, at.y0 + h as i64 - 1 - row);
-        let inside = |(x, y): (i64, i64)| (0..width).contains(&x) && (0..height).contains(&y);
-        let source = layout(Space::Rgb, 8, 32, PREMULTIPLIED_LAST).expect("RGBA layout");
-        let alpha = self.state.alpha as f32;
-        if let Some(shadow) = self.state.shadow {
-            // Pad alpha coverage around the layer so the blur can spread outward.
-            let reach = shadow.reach() as usize;
-            let (blur_width, blur_height) = (w + 2 * reach, h + 2 * reach);
-            let mut blurred = vec![0f32; blur_width * blur_height];
-            for row in 0..h {
-                for column in 0..w {
-                    blurred[(row + reach) * blur_width + column + reach] =
-                        pixels[(row * w + column) * 4 + 3] as f32 / 255.0;
-                }
-            }
-            // Quartz's blur radius is roughly twice the Gaussian standard deviation.
-            let blurred = compose::blur(blurred, blur_width, blur_height, shadow.blur / 2.0);
-            let (step_x, step_y) = shadow.step();
-            let color = scaled(premultiply(shadow.color), alpha);
-            for blur_row in 0..blur_height {
-                for blur_x in 0..blur_width {
-                    let weight = blurred[blur_row * blur_width + blur_x];
-                    let (x, y) = place(blur_x as i64 - reach as i64, blur_row as i64 - reach as i64);
-                    let (x, y) = (x + step_x, y + step_y);
-                    if weight > 0.0 && inside((x, y)) {
-                        self.blend(
-                            x as usize,
-                            y as usize,
-                            scaled(color, weight.min(1.0)),
-                            1.0,
-                            &Blend::Over,
-                        );
-                    }
-                }
-            }
-        }
-        let clear_counts = shapes::clear_source_counts(self.state.blend_mode);
-        for row in 0..h {
-            for column in 0..w {
-                let from = (row * w + column) * 4;
-                let (x, y) = place(column as i64, row as i64);
-                if (pixels[from + 3] == 0 && !clear_counts) || !inside((x, y)) {
-                    continue;
-                }
-                let color = source.read(&pixels[from..from + 4]);
-                // Unscale partially covered shadow-layer pixels back to their own color.
-                let (color, weight) = match cover {
-                    Some(cover) => match cover[(h - 1 - row) * w + column] {
-                        amount if amount <= 0.0 => continue,
-                        amount if amount < 1.0 => (scaled(color, 1.0 / amount).map(|channel| channel.min(1.0)), amount),
-                        _ => (color, 1.0),
-                    },
-                    None => (color, 1.0),
-                };
-                self.blend(x as usize, y as usize, scaled(color, alpha), weight, &Blend::Over);
-            }
         }
     }
 }

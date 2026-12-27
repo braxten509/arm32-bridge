@@ -115,8 +115,21 @@ pub(super) fn coverage(edges: &[Edge], even_odd: bool, width: usize, height: usi
             let sample_after = |x: f64| ((x * SUBPIXEL_GRID - 0.5).ceil().max(0.0)) as usize;
             let first = sample_after(pair[0].0).max(left * SUBPIXEL_STEPS);
             let end = sample_after(pair[1].0).min(right * SUBPIXEL_STEPS);
-            for sample in first..end {
-                line[sample / SUBPIXEL_STEPS - left] += SUBPIXEL_WEIGHT;
+            // Pixels with all four samples inside take them at once.
+            let whole = first.next_multiple_of(SUBPIXEL_STEPS)..end / SUBPIXEL_STEPS * SUBPIXEL_STEPS;
+            let mut one_by_one = |samples: std::ops::Range<usize>| {
+                for sample in samples {
+                    line[sample / SUBPIXEL_STEPS - left] += SUBPIXEL_WEIGHT;
+                }
+            };
+            if whole.start >= whole.end {
+                one_by_one(first..end);
+                continue;
+            }
+            one_by_one(first..whole.start);
+            one_by_one(whole.end..end);
+            for share in &mut line[whole.start / SUBPIXEL_STEPS - left..whole.end / SUBPIXEL_STEPS - left] {
+                *share += SUBPIXEL_WEIGHT * SUBPIXEL_STEPS as f32;
             }
         }
     }

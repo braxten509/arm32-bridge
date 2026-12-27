@@ -2,10 +2,10 @@
 //!
 //! Used by compiled storyboard placeholder objects.
 //! Uses UINibDecoder for the origin and UIStoryboard for scene creation.
-//! Main parts, in order: registration, bundle resolution, and scene resolution.
+//! Main parts, in order: registration, bundle resolution, references listed by a storyboard, and scene resolution.
 
-use super::coder::{bundle, object_for};
-use crate::apple::core_data::string;
+use super::coder::{bundle, get_id, object_for};
+use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -24,6 +24,25 @@ fn referenced_bundle(coder: Id) -> Id {
     };
     let bundles = runtime::class_named("NSBundle");
     runtime::send(bundles, "bundleWithIdentifier:", &[identifier])
+}
+
+/// The storyboard and scene that an entry of a storyboard's own list of references stands for.
+pub(super) fn target(reference: Id, origin: Id) -> (Id, Id) {
+    let named = |key: &str| collections::dictionary_get(reference, string::make(key));
+    let bundle = match named("UIReferencedBundleIdentifier") {
+        0 => origin,
+        identifier => runtime::send(runtime::class_named("NSBundle"), "bundleWithIdentifier:", &[identifier]),
+    };
+    let storyboard = runtime::send(
+        runtime::class_named("UIStoryboard"),
+        "storyboardWithName:bundle:",
+        &[named("UIReferencedStoryboardName"), bundle],
+    );
+    let scene = match named("UIReferencedControllerIdentifier") {
+        0 if storyboard != 0 => get_id(storyboard, "entryPoint"),
+        scene => scene,
+    };
+    (storyboard, scene)
 }
 
 extern "C" fn resolve(this: Id, _: Sel, coder: Id) -> Id {

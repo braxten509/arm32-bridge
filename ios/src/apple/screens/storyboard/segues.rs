@@ -164,10 +164,18 @@ extern "C" fn segue_destination(this: Id, _: Sel) -> Id {
 }
 
 /// `-[UIStoryboardSegue perform]`: invokes the perform handler block if one was attached.
-extern "C" fn segue_perform(this: Id, _: Sel) {
+///
+/// A program's own segue class that calls `super` gets what its storyboard's kind of segue does.
+extern "C" fn segue_perform(this: Id, selector: Sel) {
     let handler = get_id(this, "performHandler");
     if handler != 0 {
         unsafe { mach::call_block(handler) };
+        return;
+    }
+    let usual = property_get(this, "usualClass").and_then(|class| runtime::lock().lookup(class as Class, selector));
+    if let Some(implementation) = usual {
+        let perform: extern "C-unwind" fn(Id, Sel) = unsafe { std::mem::transmute(implementation) };
+        perform(this, selector);
     }
 }
 
@@ -315,7 +323,12 @@ fn segue_class_for(template: Id) -> Class {
         }
         crate::log!("segue {}: no class {custom}", get_text(template, "identifier"));
     }
-    let kind = [
+    usual_class_for(template).unwrap_or_else(|| runtime::class_named("UIStoryboardShowSegue"))
+}
+
+/// The class that does what the template's kind stands for, if it is of a certain kind.
+fn usual_class_for(template: Id) -> Option<Class> {
+    [
         ("UIStoryboardModalSegueTemplate", "UIStoryboardModalSegue"),
         ("UIStoryboardPushSegueTemplate", "UIStoryboardPushSegue"),
         ("UIStoryboardShowSegueTemplate", "UIStoryboardShowSegue"),
@@ -327,9 +340,7 @@ fn segue_class_for(template: Id) -> Class {
     ]
     .into_iter()
     .find(|(template_class, _)| is_kind_of(template, template_class))
-    .map(|(_, segue_class)| segue_class)
-    .unwrap_or("UIStoryboardShowSegue");
-    runtime::class_named(kind)
+    .map(|(_, segue_class)| runtime::class_named(segue_class))
 }
 
 /// Instantiates the destination scene, lets the source prepare the segue, and performs it.
@@ -409,6 +420,9 @@ fn perform_template(template: Id, sender: Id) {
         }
     }
     property_set(segue, "sender", sender as u64);
+    if let Some(class) = usual_class_for(template) {
+        property_set(segue, "usualClass", class as u64);
+    }
     crate::log!(
         "segue {identifier}: {} -> {}",
         string::describe_class_of(source),

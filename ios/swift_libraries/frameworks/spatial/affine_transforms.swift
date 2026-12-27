@@ -25,7 +25,7 @@ extension AffineTransform3D {
     }
 
     public func translated(by size: Size3D) -> AffineTransform3D {
-        translated(by: Vector3D(size))
+        concatenating(AffineTransform3D(translation: size))
     }
 
     public var offset: Vector3D {

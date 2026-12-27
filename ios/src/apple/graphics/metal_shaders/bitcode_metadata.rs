@@ -7,7 +7,7 @@
 //! Main parts, in order: `METADATA_*` record codes, `decode_metadata`, and the bulk string
 //! table reader.
 
-use super::bitcode_model::{AirMetadataNode, AirModule};
+use super::bitcode_model::{AirMetadataNode, AirModule, AirType};
 use super::bitcode_reader::{BitCursor, BitstreamBlock};
 
 const METADATA_STRING_OLD: u64 = 1;
@@ -16,6 +16,8 @@ const METADATA_NODE: u64 = 3;
 const METADATA_NAME: u64 = 4;
 const METADATA_DISTINCT_NODE: u64 = 5;
 const METADATA_KIND: u64 = 6;
+/// Before LLVM 3.6, a node's operands were pairs of a type and a value.
+const METADATA_NODE_OLD: u64 = 8;
 const METADATA_NAMED_NODE: u64 = 10;
 const METADATA_ATTACHMENT: u64 = 11;
 const METADATA_STRINGS: u64 = 35;
@@ -27,6 +29,8 @@ const METADATA_ARGUMENT_LIST: u64 = 46;
 /// Appends the block's nodes and named lists to the module.
 pub(crate) fn decode_metadata(block: &BitstreamBlock, module: &mut AirModule) -> Result<(), String> {
     let mut pending_name: Option<String> = None;
+    // Values inside older nodes have no number of their own: (node, operand, value).
+    let mut inline_values: Vec<(usize, usize, usize)> = Vec::new();
     for record in &block.records {
         let text = || {
             let bytes: Vec<u8> = record.operands.iter().map(|&value| value as u8).collect();
@@ -44,6 +48,21 @@ pub(crate) fn decode_metadata(block: &BitstreamBlock, module: &mut AirModule) ->
                     .map(|&raw| raw.checked_sub(1).map(|id| id as usize))
                     .collect(),
             ),
+            METADATA_NODE_OLD => {
+                let node_id = module.metadata_nodes.len();
+                let operands = record.operands.chunks_exact(2).enumerate().map(|(place, pair)| {
+                    let value = pair[1] as usize;
+                    match module.types.get(pair[0] as usize) {
+                        Some(AirType::Metadata) => Some(value),
+                        Some(AirType::Void) | None => None,
+                        Some(_) => {
+                            inline_values.push((node_id, place, value));
+                            None
+                        }
+                    }
+                });
+                AirMetadataNode::Tuple(operands.collect())
+            }
             METADATA_STRINGS => {
                 let count = record.operands.first().copied().unwrap_or(0) as usize;
                 let characters_start = record.operands.get(1).copied().unwrap_or(0) as usize;
@@ -71,6 +90,13 @@ pub(crate) fn decode_metadata(block: &BitstreamBlock, module: &mut AirModule) ->
             _ => AirMetadataNode::Other,
         };
         module.metadata_nodes.push(node);
+    }
+    for (node_id, place, value_id) in inline_values {
+        let value_node = module.metadata_nodes.len();
+        module.metadata_nodes.push(AirMetadataNode::Value { value_id });
+        if let Some(AirMetadataNode::Tuple(operands)) = module.metadata_nodes.get_mut(node_id) {
+            operands[place] = Some(value_node);
+        }
     }
     Ok(())
 }

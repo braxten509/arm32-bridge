@@ -298,8 +298,7 @@ pub(super) fn define_metal_class(name: &str, parent: &str, protocols: &[&str]) -
     methods(class, &[("init", tracked_init as usize)]);
     let protocol_ids: Vec<usize> = protocols
         .iter()
-        .map(|&protocol_name| runtime::protocol_named(protocol_name))
-        .filter(|&protocol| protocol != 0)
+        .map(|&protocol_name| register_empty_protocol(protocol_name))
         .collect();
     if !protocol_ids.is_empty() {
         runtime::add_protocols(class, &protocol_ids);

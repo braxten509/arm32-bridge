@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::launch::{load_main_interface_from, main_storyboard_name, show_main_window};
 use super::test_support::{
-    bundle_at, call, decoded, events_of, flag, new_window, nib_loads, plain_view, scene_nib, setup, test_app,
-    test_controller, text, text_of, view_nib, write_storyboard,
+    bundle_at, call, decoded, events_of, flag, new_window, nib_loads, plain_view, refer_to_storyboard, scene_nib,
+    setup, test_app, test_controller, text, text_of, view_nib, write_storyboard,
 };
 use crate::apple::core_data::plist::Value;
 use crate::apple::core_data::{collections, run_loop, string};
@@ -59,6 +59,25 @@ fn view_controller_reads_its_scene_from_coder() {
         assert!(runtime::responds(object, "awakeFromNib"));
         runtime::send(object, "awakeFromNib", &[]);
     }
+}
+
+/// A scene that only stands for another storyboard gives that storyboard's first screen.
+#[test]
+fn references_lead_to_the_other_storyboard() {
+    setup();
+    let app = test_app("references");
+    write_storyboard(&app, "", "Leading", "Link", &[("Link", "UIViewController-link")]);
+    refer_to_storyboard(&app, "Leading", "Link", "Followed");
+    write_storyboard(&app, "", "Followed", "Real", &[("Real", "UIViewController-real")]);
+    let controller = test_controller("real-view", &[]);
+    scene_nib("Followed.storyboardc/UIViewController-real", controller, vec![]);
+    let storyboard = runtime::send(
+        runtime::class_named("UIStoryboard"),
+        "storyboardWithName:bundle:",
+        &[string::make("Leading"), bundle_at(&app)],
+    );
+    let shown = runtime::send(storyboard, "instantiateInitialViewController", &[]);
+    assert_eq!(shown, controller);
 }
 
 /// Finds storyboards in localized or root folders and lazily loads scene controllers and views.

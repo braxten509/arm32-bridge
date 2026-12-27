@@ -136,14 +136,24 @@ impl Canvas {
                 })
                 .collect();
             for (y, &(coverage_y, row)) in rows.iter().enumerate() {
-                for (x, &(coverage_x, column)) in columns.iter().enumerate() {
+                let painted = |x: usize| {
+                    let (coverage_x, column) = columns[x - x_start];
                     let coverage = coverage_x * coverage_y;
                     if coverage <= 0.0 {
-                        continue;
+                        return None;
                     }
                     let (user_x, user_y) = if swapped { (row.0, column.1) } else { (column.0, row.1) };
                     let color = shade(user_x.clamp(min_x, max_x), user_y.clamp(min_y, max_y));
-                    self.blend(x + x_start, y + y_start, scaled(color, alpha), coverage as f32, &blend);
+                    Some((scaled(color, alpha), coverage as f32))
+                };
+                if matches!(blend, Blend::Over) {
+                    self.blend_row(y + y_start, x_start..x_end, painted);
+                    continue;
+                }
+                for x in x_start..x_end {
+                    if let Some((color, coverage)) = painted(x) {
+                        self.blend(x, y + y_start, color, coverage, &blend);
+                    }
                 }
             }
             return;
@@ -407,29 +417,24 @@ impl Canvas {
         }
         let alpha = self.state.alpha as f32;
         let (across, up) = self.limits();
+        let color_at = |fraction: f64| scaled(premultiply(gradient.at(fraction)), alpha);
+        // Straight up or down, a whole row has one color.
+        let level = inverse.a * delta_x + inverse.b * delta_y == 0.0;
         for y in up {
-            for x in across.clone() {
-                let (user_x, user_y) = geometry::apply(inverse, x as f64 + 0.5, y as f64 + 0.5);
-                let mut fraction = ((user_x - start.x) * delta_x + (user_y - start.y) * delta_y) / length;
-                if fraction < 0.0 {
-                    if options & 1 == 0 {
-                        continue;
-                    }
-                    fraction = 0.0;
-                } else if fraction > 1.0 {
-                    if options & 2 == 0 {
-                        continue;
-                    }
-                    fraction = 1.0;
+            let mut last: Option<Option<[f32; 4]>> = None;
+            self.blend_row(y, across.clone(), |x| {
+                if let Some(color) = last {
+                    return color.map(|color| (color, 1.0));
                 }
-                self.blend(
-                    x,
-                    y,
-                    scaled(premultiply(gradient.at(fraction)), alpha),
-                    1.0,
-                    &Blend::Over,
-                );
-            }
+                let (user_x, user_y) = geometry::apply(inverse, x as f64 + 0.5, y as f64 + 0.5);
+                let fraction = ((user_x - start.x) * delta_x + (user_y - start.y) * delta_y) / length;
+                let outside = (fraction < 0.0 && options & 1 == 0) || (fraction > 1.0 && options & 2 == 0);
+                let color = (!outside).then(|| color_at(fraction.clamp(0.0, 1.0)));
+                if level {
+                    last = Some(color);
+                }
+                color.map(|color| (color, 1.0))
+            });
         }
     }
 }

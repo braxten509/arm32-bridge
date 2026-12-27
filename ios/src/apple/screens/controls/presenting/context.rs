@@ -9,12 +9,13 @@ use super::transition::{self, going, plan, CLASS};
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Rect, Transform, IDENTITY};
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple_objects::runtime::{Id, Sel};
+use crate::apple_objects::runtime::{self, Id, Sel};
 
 pub(super) fn register() {
     methods(
         define_class(CLASS, "NSObject", 8),
         &[
+            ("dealloc", dealloc as usize),
             ("viewControllerForKey:", controller_for_key as usize),
             ("viewForKey:", view_for_key as usize),
             ("containerView", container as usize),
@@ -46,6 +47,17 @@ pub(super) fn register() {
             ("notifyWhenInteractionChangesUsingBlock:", when_changed as usize),
         ],
     );
+}
+
+extern "C" fn dealloc(this: Id, _: Sel) {
+    transition::forget(this);
+    let selector = runtime::sel("dealloc");
+    let found = runtime::lock().lookup(runtime::class_named("NSObject"), selector);
+    if let Some(found) = found {
+        // SAFETY: `dealloc` of NSObject takes only the object.
+        let function: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(found) };
+        function(this, selector);
+    }
 }
 
 // ----- Who takes part -----
