@@ -180,7 +180,8 @@ build_attribute_graph_module() {
 prepare_foundation() {
     local parts=$CACHE/build/foundation markdown=$CACHE/markdown headers=$CACHE/icu/icuSources/include
     bash "$HERE/foundation/build_parts.sh" "$CACHE" || return
-    own+=(-package-name foundation -D FOUNDATION_LAYER -I "$parts/modules"
+    # DATA_LEGACY_ABI keeps the byte calls that apps from before Swift 6 ask for.
+    own+=(-package-name foundation -D FOUNDATION_LAYER -D DATA_LEGACY_ABI -I "$parts/modules"
         -enable-experimental-feature Lifetimes -enable-upcoming-feature InferSendableFromCaptures
         -Xcc "-fmodule-map-file=$headers/_foundation_unicode/module.modulemap" -Xcc -DU_DISABLE_RENAMING=1
         -Xcc "-fmodule-map-file=$markdown/src/include/module.modulemap"

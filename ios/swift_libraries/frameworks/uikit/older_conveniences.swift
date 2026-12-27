@@ -3,7 +3,8 @@
 // Used by programs built for old systems, by font code, and by playgrounds.
 // Uses the underlying UIKit calls.
 //
-// Main parts, in order: action sheets and alerts, traits for reading aloud, playgrounds, and fonts.
+// Main parts, in order: action sheets and alerts, traits for reading aloud, playgrounds, fonts, and Swift 3's names
+// for the ways a screen can be held and for printing errors.
 
 import Foundation
 
@@ -40,3 +41,32 @@ extension UIAccessibilityTraits: OptionSet {}
 extension UIView: __DefaultCustomPlaygroundQuickLookable {
     @MainActor @preconcurrency public var _defaultCustomPlaygroundQuickLook: PlaygroundQuickLook { .view(self) }
 }
+
+@available(swift, obsoleted: 4.2, renamed: "getter:UIDeviceOrientation.isLandscape(self:)")
+public func UIDeviceOrientationIsLandscape(_ orientation: UIDeviceOrientation) -> Bool { orientation.isLandscape }
+
+@available(swift, obsoleted: 4.2, renamed: "getter:UIDeviceOrientation.isPortrait(self:)")
+public func UIDeviceOrientationIsPortrait(_ orientation: UIDeviceOrientation) -> Bool { orientation.isPortrait }
+
+@available(swift, obsoleted: 4.2, renamed: "getter:UIDeviceOrientation.isValidInterfaceOrientation(self:)")
+public func UIDeviceOrientationIsValidInterfaceOrientation(_ orientation: UIDeviceOrientation) -> Bool {
+    orientation.isValidInterfaceOrientation
+}
+
+@available(swift, obsoleted: 4.2, renamed: "getter:UIInterfaceOrientation.isPortrait(self:)")
+public func UIInterfaceOrientationIsPortrait(_ orientation: UIInterfaceOrientation) -> Bool { orientation.isPortrait }
+
+@available(swift, obsoleted: 4.2, renamed: "getter:UIInterfaceOrientation.isLandscape(self:)")
+public func UIInterfaceOrientationIsLandscape(_ orientation: UIInterfaceOrientation) -> Bool { orientation.isLandscape }
+
+@available(swift, obsoleted: 4.2, renamed: "UIPrintError.Code.notAvailable.rawValue")
+public let UIPrintingNotAvailableError = 1
+
+@available(swift, obsoleted: 4.2, renamed: "UIPrintError.Code.noContent.rawValue")
+public let UIPrintNoContentError = 2
+
+@available(swift, obsoleted: 4.2, renamed: "UIPrintError.Code.unknownImageFormat.rawValue")
+public let UIPrintUnknownImageFormatError = 3
+
+@available(swift, obsoleted: 4.2, renamed: "UIPrintError.Code.jobFailed.rawValue")
+public let UIPrintJobFailedError = 4

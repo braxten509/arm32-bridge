@@ -556,9 +556,27 @@ index bcd52d2..899481c 100644
              let string = try self.unwrapString(from: mapValue, for: codingPathNode, additionalKey)
              guard let date = formatter.date(from: string) else {
 diff --git a/Sources/FoundationEssentials/JSON/JSONEncoder.swift b/Sources/FoundationEssentials/JSON/JSONEncoder.swift
-index aee0840..73482fe 100644
+index aee0840..d66dbee 100644
 --- a/Sources/FoundationEssentials/JSON/JSONEncoder.swift
 +++ b/Sources/FoundationEssentials/JSON/JSONEncoder.swift
+@@ -50,7 +50,7 @@ internal import Synchronization
+ /// }
+ /// */
+ /// ```
+-#if FOUNDATION_FRAMEWORK
++#if FOUNDATION_LAYER
+ @_objcRuntimeName(_TtC10Foundation13__JSONEncoder)
+ #endif
+ @available(macOS 10.10, iOS 8.0, watchOS 2.0, tvOS 9.0, *)
+@@ -100,7 +100,7 @@ open class JSONEncoder {
+         @available(macOS 10.12, iOS 10.0, watchOS 3.0, tvOS 10.0, *)
+         case iso8601
+ 
+-#if FOUNDATION_FRAMEWORK && !NO_FORMATTERS
++#if FOUNDATION_LAYER && !NO_FORMATTERS
+         /// The strategy that defers formatting settings to a supplied date formatter.
+         case formatted(DateFormatter)
+ #endif // FOUNDATION_FRAMEWORK
 @@ -186,13 +186,13 @@ open class JSONEncoder {
              var searchRange = stringKey.index(after: wordStart)..<stringKey.endIndex
  
@@ -575,6 +593,24 @@ index aee0840..73482fe 100644
                      // There are no more lower case letters. Just end here.
                      wordStart = searchRange.lowerBound
                      break
+@@ -439,7 +439,7 @@ open class JSONEncoder {
+             _ = consume topLevel
+             return writer.makeData()
+         } catch let error as JSONError {
+-            #if FOUNDATION_FRAMEWORK
++            #if FOUNDATION_LAYER
+             let underlyingError: Error? = error.nsError
+             #else
+             let underlyingError: Error? = nil
+@@ -1226,7 +1226,7 @@ private extension __JSONEncoder {
+         case .iso8601:
+             return self.wrap(date.formatted(.iso8601))
+ 
+-#if FOUNDATION_FRAMEWORK && !NO_FORMATTERS
++#if FOUNDATION_LAYER && !NO_FORMATTERS
+         case .formatted(let formatter):
+             return self.wrap(formatter.string(from: date))
+ #endif
 diff --git a/Sources/FoundationEssentials/JSON/JSONScanner.swift b/Sources/FoundationEssentials/JSON/JSONScanner.swift
 index bb93d43..a62d4f2 100644
 --- a/Sources/FoundationEssentials/JSON/JSONScanner.swift
