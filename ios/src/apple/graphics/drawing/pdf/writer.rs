@@ -6,6 +6,8 @@
 //! Main parts, in order: what is recorded (`Document` and its parts), `Raster`, the numbered
 //! objects, then writing the pages, the structure tree and the outline.
 
+use std::collections::BTreeSet;
+
 use super::encryption::{protect, FileKey};
 use crate::apple::core_data::crypto::md5;
 use crate::apple::graphics::geometry::{Point, Rect};
@@ -54,6 +56,11 @@ pub(super) enum Target {
     Named(String),
 }
 
+pub(super) enum PageContent {
+    Raster(Raster),
+    Vector(String),
+}
+
 #[derive(Default)]
 pub(super) struct Page {
     pub(super) media_box: Rect,
@@ -62,7 +69,10 @@ pub(super) struct Page {
     pub(super) links: Vec<(Rect, Target)>,
     pub(super) destinations: Vec<(String, Point)>,
     /// What was drawn, in order, each under a structure element or none.
-    pub(super) layers: Vec<(Option<usize>, Raster)>,
+    pub(super) contents: Vec<(Option<usize>, PageContent)>,
+    pub(super) uses_font: bool,
+    /// Fill and stroke opacities, in thousandths, that the drawing names as `Gs<fill>_<stroke>`.
+    pub(super) alphas: BTreeSet<(u16, u16)>,
 }
 
 /// A structure element of a tagged file.
@@ -173,6 +183,12 @@ fn corners(area: Rect) -> String {
     format!("[ {x} {y} {} {} ]", x + area.size.width, y + area.size.height)
 }
 
+/// One named graphics state of a page resources dictionary: the fill and stroke opacities.
+fn graphics_state(fill: u16, stroke: u16) -> String {
+    let (fill_share, stroke_share) = (f64::from(fill) / 1000.0, f64::from(stroke) / 1000.0);
+    format!("/Gs{fill}_{stroke} << /Type /ExtGState /ca {fill_share:.3} /CA {stroke_share:.3} >> ")
+}
+
 fn references(numbers: &[usize]) -> String {
     numbers.iter().map(|number| format!("{number} 0 R ")).collect()
 }
@@ -188,8 +204,11 @@ pub(super) fn write(document: &Document) -> Vec<u8> {
     let identifier = {
         let mut seed = format!("{}", document.pages.len()).into_bytes();
         for page in &document.pages {
-            for (_, raster) in &page.layers {
-                seed.extend(md5(&raster.color));
+            for (_, item) in &page.contents {
+                match item {
+                    PageContent::Raster(raster) => seed.extend(md5(&raster.color)),
+                    PageContent::Vector(ops) => seed.extend(md5(ops.as_bytes())),
+                }
             }
         }
         for (_, value) in &document.information {
@@ -204,6 +223,11 @@ pub(super) fn write(document: &Document) -> Vec<u8> {
         guard = Some(objects.add(entries));
         objects.key = Some(key);
     }
+    let font_object = document
+        .pages
+        .iter()
+        .any(|page| page.uses_font)
+        .then(|| objects.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"));
 
     // For each page, the elements its marked content numbers stand for.
     let mut marked: Vec<Vec<usize>> = vec![Vec::new(); document.pages.len()];
@@ -222,23 +246,31 @@ pub(super) fn write(document: &Document) -> Vec<u8> {
         let content = objects.reserve();
         let mut drawing = String::new();
         let mut pictures = String::new();
+        let mut image_index = 0usize;
         let area = page.media_box;
-        for (index, (element, raster)) in page.layers.iter().enumerate() {
-            let mask = objects.reserve();
-            let picture = objects.reserve();
-            let size = format!(
-                "/Type /XObject /Subtype /Image /Width {} /Height {}",
-                raster.width, raster.height
-            );
-            let gray = format!("{size} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode");
-            objects.stream(mask, &gray, &raster.coverage);
-            let color = format!("{size} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode");
-            objects.stream(picture, &format!("{color} /SMask {mask} 0 R"), &raster.color);
-            pictures += &format!("/Im{index} {picture} 0 R ");
-            let shown = format!(
-                "q {} 0 0 {} {} {} cm /Im{index} Do Q",
-                area.size.width, area.size.height, area.origin.x, area.origin.y
-            );
+        for (element, item) in &page.contents {
+            let shown = match item {
+                PageContent::Raster(raster) => {
+                    let mask = objects.reserve();
+                    let picture = objects.reserve();
+                    let size = format!(
+                        "/Type /XObject /Subtype /Image /Width {} /Height {}",
+                        raster.width, raster.height
+                    );
+                    let gray = format!("{size} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode");
+                    objects.stream(mask, &gray, &raster.coverage);
+                    let color = format!("{size} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode");
+                    objects.stream(picture, &format!("{color} /SMask {mask} 0 R"), &raster.color);
+                    pictures += &format!("/Im{image_index} {picture} 0 R ");
+                    let draw = format!(
+                        "q {} 0 0 {} {} {} cm /Im{image_index} Do Q",
+                        area.size.width, area.size.height, area.origin.x, area.origin.y
+                    );
+                    image_index += 1;
+                    draw
+                }
+                PageContent::Vector(ops) => ops.clone(),
+            };
             match element.filter(|&element| element < elements.len()) {
                 Some(element) => {
                     let mark = marked[place].len();
@@ -256,7 +288,22 @@ pub(super) fn write(document: &Document) -> Vec<u8> {
         for (key, area) in &page.boxes {
             body += &format!(" /{key} {}", corners(*area));
         }
-        body += &format!(" /Contents {content} 0 R /Resources << /XObject << {pictures}>> >>");
+        let mut resources = String::new();
+        if let Some(font) = font_object.filter(|_| page.uses_font) {
+            resources += &format!("/Font << /F1 {font} 0 R >> ");
+        }
+        if !page.alphas.is_empty() {
+            let states: String = page
+                .alphas
+                .iter()
+                .map(|&(fill, stroke)| graphics_state(fill, stroke))
+                .collect();
+            resources += &format!("/ExtGState << {states}>> ");
+        }
+        if !pictures.is_empty() {
+            resources += &format!("/XObject << {pictures}>> ");
+        }
+        body += &format!(" /Contents {content} 0 R /Resources << {resources}>>");
         if !page.links.is_empty() {
             let notes: Vec<usize> = page
                 .links

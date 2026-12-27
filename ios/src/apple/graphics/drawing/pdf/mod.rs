@@ -26,6 +26,7 @@ mod render;
 mod scanner;
 mod tags;
 mod uikit;
+mod vector;
 mod writer;
 
 use crate::apple::shared::counted;
@@ -34,10 +35,13 @@ use crate::apple::shared::type_ids;
 use crate::apple_objects::runtime::{self, lock, Class, Id};
 use crate::loader::symbols::Registry;
 
+pub(crate) use context::is_pdf_context;
 pub(super) use context::{
     begin_page_with_info, begin_page_with_rect, draw_pdf_page_on_context, end_page, finalize_pdf_context_on_drop,
 };
 pub(super) use uikit::{register_renderer, to_paper};
+pub(crate) use vector::record_pdf_text;
+pub(super) use vector::{keep_shape, ShapePaint};
 
 const INSTANCE_SIZE: usize = 16;
 const PAYLOAD_OFFSET: usize = 8;

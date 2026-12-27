@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use super::cookie_lines::{domain_allows_origin, folder_of, parse_set_cookie_line, separate_cookies};
+use super::cookie_lines::{domain_allows_origin, folder_of, parse_date, parse_set_cookie_line, separate_cookies};
 use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
@@ -227,6 +227,31 @@ extern "C" fn cookie_init_properties(this: Id, _: Sel, properties: Id) -> Id {
     }
     if collections::dictionary_named(copied, "Path") == 0 {
         runtime::send(copied, "setObject:forKey:", &[string::make("/"), string::make("Path")]);
+    }
+    let raw_expires = collections::dictionary_named(copied, "Expires");
+    if raw_expires != 0 && string::is_string(raw_expires) {
+        if let Some(seconds) = parse_date(&string::get(raw_expires)) {
+            runtime::send(
+                copied,
+                "setObject:forKey:",
+                &[extras::date(seconds), string::make("Expires")],
+            );
+        }
+    } else if raw_expires == 0 {
+        let max_age = collections::dictionary_named(copied, "Max-Age");
+        if max_age != 0 {
+            let parsed = if collections::is_number(max_age) {
+                Some(collections::number_as_f64(max_age))
+            } else if string::is_string(max_age) {
+                string::get(max_age).trim().parse::<f64>().ok()
+            } else {
+                None
+            };
+            if let Some(seconds) = parsed {
+                let end = extras::date(extras::now_since_2001() + seconds);
+                runtime::send(copied, "setObject:forKey:", &[end, string::make("Expires")]);
+            }
+        }
     }
     property_set_object(this, "properties", copied);
     this

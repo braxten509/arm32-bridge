@@ -382,7 +382,7 @@ impl Canvas {
         };
         let (xs, ys) = self.cut(area);
         let (layout, height, bytes_per_row) = (self.layout, self.height, self.bytes_per_row);
-        let mut cleared = [0u8; 4];
+        let mut cleared = [0u8; 16];
         layout.write(&mut cleared[..layout.bytes], [0.0; 4]);
         let memory = self.memory();
         for y in ys {

@@ -15,7 +15,7 @@ use super::document::pdf_page_state;
 use super::outline::bookmark_of;
 use super::render::draw_page;
 use super::tags::{kind_name, tag_name, texts_of};
-use super::writer::{write, Document, Element, Page, Protection, Raster, Target};
+use super::writer::{write, Document, Element, Page, PageContent, Protection, Raster, Target};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::graphics::drawing::color_space::space_create_rgb;
 use crate::apple::graphics::drawing::constants::{
@@ -26,7 +26,7 @@ use crate::apple::graphics::drawing::context_calls::{bitmap_context_create, lock
 use crate::apple::graphics::drawing::image_extras::file_path_from_url;
 use crate::apple::graphics::drawing::pixel_format::PREMULTIPLIED_LAST;
 use crate::apple::graphics::drawing::shapes::write_consumer;
-use crate::apple::graphics::geometry::{Point, Rect, Size, Transform};
+use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
@@ -52,6 +52,7 @@ struct Recording {
     consumer: Id,
     output_path: Option<String>,
     default_media_box: Rect,
+    base_ctm: Transform,
     /// Whether a page has been begun and not ended.
     open: bool,
     /// The structure elements not yet ended, outermost first.
@@ -109,9 +110,44 @@ fn take_layer(context: Id) {
             return;
         }
         if let Some(page) = recording.document.pages.last_mut() {
-            page.layers.push((tag, raster));
+            page.contents.push((tag, PageContent::Raster(raster)));
         }
     });
+}
+
+/// Reports whether `context` is an active PDF context with an open page.
+pub(crate) fn is_pdf_context(context: Id) -> bool {
+    with_recording(context, |recording| recording.open).unwrap_or(false)
+}
+
+pub(super) fn page_transform(ctm: Transform, base_ctm: Transform) -> Transform {
+    geometry::invert(base_ctm).map_or(ctm, |inverse| geometry::concat(ctm, inverse))
+}
+
+/// Puts vector drawing on the open page, after taking off what was painted as pixels before it.
+/// `operators` is given the transform from page points to canvas pixels.
+pub(super) fn add_vector(
+    context: Id,
+    see_through: Option<(u16, u16)>,
+    uses_font: bool,
+    operators: impl FnOnce(Transform) -> String,
+) -> bool {
+    take_layer(context);
+    with_recording(context, |recording| {
+        if !recording.open {
+            return false;
+        }
+        let text = operators(recording.base_ctm);
+        let tag = recording.tags.last().copied();
+        let Some(page) = recording.document.pages.last_mut() else {
+            return false;
+        };
+        page.uses_font |= uses_font;
+        page.alphas.extend(see_through);
+        page.contents.push((tag, PageContent::Vector(text)));
+        true
+    })
+    .unwrap_or(false)
 }
 
 /// Gives the context a fresh canvas and graphics state for a page showing `area`.
@@ -122,7 +158,7 @@ fn start_canvas(context: Id, area: Rect) {
         if surface.resize(width, height) {
             let across = width as f64 / area.size.width.abs().max(1.0);
             let up = height as f64 / area.size.height.abs().max(1.0);
-            surface.state.ctm = Transform {
+            let base_ctm = Transform {
                 a: across,
                 b: 0.0,
                 c: 0.0,
@@ -130,6 +166,9 @@ fn start_canvas(context: Id, area: Rect) {
                 tx: -area.origin.x * across,
                 ty: -area.origin.y * up,
             };
+            surface.state.ctm = base_ctm;
+            drop(surface);
+            with_recording(context, |recording| recording.base_ctm = base_ctm);
         }
     }
 }
@@ -322,6 +361,7 @@ pub(super) fn make_pdf_context(consumer: Id, output_path: Option<String>, media_
         consumer,
         output_path,
         default_media_box: default_box,
+        base_ctm: IDENTITY,
         open: false,
         tags: Vec::new(),
         document: Document {

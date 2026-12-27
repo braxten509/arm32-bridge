@@ -3,13 +3,14 @@
 //! Used by `super::video_player`, `super::video_output` and the Android app (`video_clock`,
 //! `video_prepared`, `video_seek_finished`). Uses `video_assets` to look at the file.
 //!
-//! Main parts, in order: the clock and open seeks, `probe_item` and the status, times, and `seek`.
+//! Main parts, in order: the clock and open seeks, `probe_item` and the status, times, `seek`, headless
+//! playback, and the current time and seek messages of items and players.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use super::{showing, watching, CmTime, VIDEO_SCREEN};
+use super::{player_item, showing, watching, CmTime, VIDEO_SCREEN};
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::media::{core_video, video_assets};
 use crate::apple::services::extras;
@@ -92,6 +93,8 @@ pub(super) fn prepare_show_video(
         let has_video_output = has_item_video_output || property_get(player, "playerVideoOutput").unwrap_or(0) != 0;
         let has_layer = !watching::layers_of(player).is_empty();
         set_status(item, None);
+        watching::clear_waiting(player);
+        note_rate(item, f64::from(desired));
         watching::settle(player);
         if VIDEO_SCREEN.get().is_some() || has_layer {
             let total_duration = video_assets::composition_duration_seconds(asset);
@@ -510,4 +513,112 @@ extern "C" fn item_step_by_count(this: Id, _selector: Sel, count: isize) {
     let current = property_get(this, "positionMicros").unwrap_or(0) as i64;
     let delta = (count as i64).saturating_mul(33_333);
     property_set(this, "positionMicros", current.saturating_add(delta).max(0) as u64);
+}
+
+fn item_duration_seconds(item: Id) -> f64 {
+    if item == 0 {
+        return f64::NAN;
+    }
+    let selector = runtime::sel("duration");
+    let Some(implementation) = runtime::imp_for(item, selector) else {
+        return f64::NAN;
+    };
+    let duration: extern "C" fn(Id, Sel) -> CmTime = unsafe { std::mem::transmute(implementation) };
+    super::cm_time_get_seconds(duration(item, selector))
+}
+
+/// Schedules headless playback completion after the item's remaining duration at `rate`.
+fn schedule_headless_end(player: Id, item: Id, rate: f32) {
+    if property_get(player, "moviePlayer").is_some() {
+        return super::tell_ended(player, item);
+    }
+    let duration = item_duration_seconds(item);
+    if !duration.is_finite() || duration <= 0.0 || !rate.is_finite() || rate == 0.0 {
+        return super::tell_ended(player, item);
+    }
+    let now = super::cm_time_get_seconds(time_at(item, mach::now_nanos()));
+    let remaining = if rate > 0.0 {
+        (duration - now).max(0.0) / f64::from(rate)
+    } else {
+        now.max(0.0) / f64::from(-rate)
+    };
+    let generation = super::bump_skip_generation(item);
+    run_loop::post_after(
+        remaining,
+        Box::new(move || {
+            if property_get(item, "skipGeneration").unwrap_or(0) == generation && super::player_item(player, 0) == item
+            {
+                super::end(player, item);
+            }
+        }),
+    );
+}
+
+/// Starts headless playback on `player` once `item` finishes loading as ready.
+pub(super) fn resume_when_ready(player: Id, item: Id) {
+    if VIDEO_SCREEN.get().is_some() || super::player_item(player, 0) != item {
+        return;
+    }
+    let rate = super::player_rate(player, 0);
+    if rate == 0.0 {
+        return;
+    }
+    watching::clear_waiting(player);
+    note_rate(item, f64::from(rate));
+    watching::settle(player);
+    schedule_headless_end(player, item, rate);
+}
+
+/// Advances playback headlessly when no native video screen is attached.
+pub(super) fn show_headless_video(player: Id, item: Id, path: &str, desired: f32) {
+    if property_get(player, "moviePlayer").is_some() {
+        match video_assets::file_tracks(path) {
+            Ok(tracks) if !tracks.is_empty() => set_status(item, None),
+            _ => set_status(item, Some("The media format could not be read")),
+        }
+        super::tell_ended(player, item);
+        return;
+    }
+    let status = item_status(item, 0);
+    if status == 0 {
+        watching::begin_waiting(player);
+        return;
+    }
+    if status != READY {
+        watching::clear_waiting(player);
+        watching::settle(player);
+        super::super::queue_player::skip_failed(player, item);
+        return;
+    }
+    if watching::waits_to_minimize_stalling(player) {
+        watching::begin_waiting(player);
+        let generation = super::bump_skip_generation(item);
+        run_loop::post(run_loop::Work::Native(Box::new(move || {
+            if property_get(item, "skipGeneration").unwrap_or(0) == generation
+                && super::player_item(player, 0) == item
+                && super::player_rate(player, 0) != 0.0
+            {
+                let rate = super::player_rate(player, 0);
+                watching::clear_waiting(player);
+                note_rate(item, f64::from(rate));
+                watching::settle(player);
+                schedule_headless_end(player, item, rate);
+            }
+        })));
+    } else {
+        watching::clear_waiting(player);
+        note_rate(item, f64::from(desired));
+        watching::settle(player);
+        schedule_headless_end(player, item, desired);
+    }
+}
+
+// ----- The current time -----
+
+pub(super) extern "C" fn item_current_time(this: Id, _selector: Sel) -> CmTime {
+    time_at(this, mach::now_nanos())
+}
+
+pub(super) extern "C" fn player_current_time(this: Id, selector: Sel) -> CmTime {
+    item_current_time(player_item(this, selector), selector)
 }

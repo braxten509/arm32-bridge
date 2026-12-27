@@ -9,10 +9,12 @@
 //! The video playing is the player's current item; a queue keeps only those after it.
 
 use super::video_player::{close_video_of, CmTime};
-use crate::apple::core_data::{collections, foundation};
+use crate::apple::core_data::{collections, foundation, run_loop};
+use crate::apple::media::video_assets;
+use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_held, property_set_object};
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -24,10 +26,13 @@ const LOOPED_ITEMS: &str = "loopedItems";
 const LOOPED_PLAYER: &str = "loopedPlayer";
 const LOOP_COUNT: &str = "loopCount";
 const IS_LOOPING: &str = "isLooping";
+const LOOPER_STATUS: &str = "looperStatus";
 const ADVANCE_AT_END: isize = 0;
 /// `AVPlayerLooperItemOrderingLoopingItemsFollowExistingItems`.
 const COPIES_COME_LAST: isize = 1;
+const STATUS_UNKNOWN: isize = 0;
 const STATUS_READY: isize = 1;
+const STATUS_FAILED: isize = 2;
 const STATUS_CANCELLED: isize = 3;
 /// Copies of the video a looper keeps in the queue, so that the next is always ready.
 const LOOPED_COPIES: usize = 3;
@@ -82,8 +87,29 @@ pub(super) fn announce_end(player: Id, item: Id) {
     let action = runtime::send(player, "actionAtItemEnd", &[]) as isize;
     // The game may have put on something else when it heard.
     if is_queue && action == ADVANCE_AT_END && current(player) == item {
-        go_on(player, true);
+        go_on(player, true, true);
     }
+}
+
+/// Advances an `AVQueuePlayer` past a failed item without posting an end-of-playback notification.
+///
+/// Every failed item comes through here, and the step waits for the next turn of the run loop: going on at once
+/// would put on the next item, which may fail too and come back one call deeper for each missing file.
+pub(super) fn skip_failed(player: Id, item: Id) {
+    if !runtime::is_kind_of(player, runtime::class_named("AVQueuePlayer")) {
+        return;
+    }
+    counted::retain(player);
+    counted::retain(item);
+    run_loop::post(run_loop::Work::Native(Box::new(move || {
+        let action = runtime::send(player, "actionAtItemEnd", &[]) as isize;
+        if action == ADVANCE_AT_END && current(player) == item {
+            // A looper does not take a failed copy back, or it would try the same file for ever.
+            go_on(player, true, false);
+        }
+        counted::release(item);
+        counted::release(player);
+    })));
 }
 
 // ----- The queue -----
@@ -102,13 +128,13 @@ fn set_waiting(player: Id, items: &[Id]) {
     counted::release(list);
 }
 
-/// Puts on the next video, playing it if asked to, and an ended one that loops back in the queue.
-fn go_on(player: Id, plays: bool) {
+/// Puts on the next video, playing it if asked to. With `loops_back`, a looped one goes to the end of the queue.
+fn go_on(player: Id, plays: bool, loops_back: bool) {
     let ended = current(player);
     let mut items = waiting(player);
     let looper = property_get(player, LOOPER).unwrap_or(0) as Id;
-    if ended != 0 && looper != 0 && property_get(looper, IS_LOOPING) == Some(1) && looped_items(looper).contains(&ended)
-    {
+    let is_looped = || property_get(looper, IS_LOOPING) == Some(1) && looped_items(looper).contains(&ended);
+    if loops_back && ended != 0 && looper != 0 && is_looped() {
         property_set(looper, LOOP_COUNT, property_get(looper, LOOP_COUNT).unwrap_or(0) + 1);
         items.push(ended);
     }
@@ -154,7 +180,7 @@ extern "C" fn queue_advance(this: Id, _: Sel) {
     if was_playing {
         close_video_of(this);
     }
-    go_on(this, was_playing);
+    go_on(this, was_playing, true);
 }
 
 extern "C" fn queue_can_insert(this: Id, _: Sel, item: Id, after: Id) -> bool {
@@ -224,12 +250,63 @@ extern "C" fn looper_init_in_order(
     start_looping(this, player, item, ordering == COPIES_COME_LAST)
 }
 
-/// Fills the queue with copies of the video, ahead of what is in it or behind it.
+/// Probes the template item asynchronously, then either populates the queue or fails the looper.
 fn start_looping(looper: Id, player: Id, template: Id, copies_last: bool) -> Id {
+    property_set(looper, LOOPER_STATUS, STATUS_UNKNOWN as u64);
+    property_set(looper, IS_LOOPING, 0);
     if player == 0 || template == 0 {
+        property_set(looper, LOOPER_STATUS, STATUS_FAILED as u64);
         return looper;
     }
+    property_set(looper, LOOPED_PLAYER, player as u64);
     let asset = runtime::send(template, "asset", &[]);
+    counted::retain(looper);
+    counted::retain(player);
+    counted::retain(template);
+    counted::retain(asset);
+    let work = move || {
+        let outcome = match video_assets::asset_path(asset) {
+            Some(path) => match video_assets::file_tracks(&path) {
+                Ok(tracks) if !tracks.is_empty() => Ok(()),
+                Ok(_) => Err("Template asset has no playable tracks".to_string()),
+                Err(message) => Err(message),
+            },
+            None => Err("Template asset has no readable path".to_string()),
+        };
+        run_loop::post(run_loop::Work::Native(Box::new(move || {
+            finish_loop_setup(looper, player, template, asset, copies_last, outcome);
+            counted::release(asset);
+            counted::release(template);
+            counted::release(player);
+            counted::release(looper);
+        })));
+    };
+    if !video_assets::is_ready(asset) {
+        video_assets::gather_then(asset, work);
+    } else if std::thread::Builder::new()
+        .name("ios-looper-probe".into())
+        .spawn(work)
+        .is_err()
+    {
+        counted::release(asset);
+        counted::release(template);
+        counted::release(player);
+        counted::release(looper);
+    }
+    looper
+}
+
+fn finish_loop_setup(looper: Id, player: Id, template: Id, asset: Id, copies_last: bool, outcome: Result<(), String>) {
+    if looper_status(looper, 0) != STATUS_UNKNOWN {
+        return;
+    }
+    if let Err(message) = outcome {
+        let error = extras::error("AVFoundationErrorDomain", -11800, &message);
+        property_set_held(looper, "error", error);
+        property_set(looper, LOOPER_STATUS, STATUS_FAILED as u64);
+        property_set(looper, IS_LOOPING, 0);
+        return;
+    }
     let copies: Vec<Id> = (0..LOOPED_COPIES)
         .map(|_| {
             let copy = runtime::alloc_instance(runtime::class_named("AVPlayerItem"));
@@ -256,16 +333,18 @@ fn start_looping(looper: Id, player: Id, template: Id, copies_last: bool) -> Id 
     copies.into_iter().for_each(counted::release);
     property_set_object(player, LOOPER, looper);
     property_set(looper, IS_LOOPING, 1);
-    property_set(looper, LOOPED_PLAYER, player as u64);
+    property_set(looper, LOOPER_STATUS, STATUS_READY as u64);
     if was_playing {
         runtime::send(player, "play", &[]);
     }
-    looper
 }
 
-/// Lets the video playing end, and what waits behind it.
+/// Lets the video playing end, and what waits behind it; preserves a failed status.
 extern "C" fn looper_stop(this: Id, _: Sel) {
     property_set(this, IS_LOOPING, 0);
+    if looper_status(this, 0) != STATUS_FAILED {
+        property_set(this, LOOPER_STATUS, STATUS_CANCELLED as u64);
+    }
     let player = property_get(this, LOOPED_PLAYER).unwrap_or(0) as Id;
     if player != 0 && property_get(player, LOOPER) == Some(this as u64) {
         let copies = looped_items(this);
@@ -284,9 +363,5 @@ extern "C" fn looper_items(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn looper_status(this: Id, _: Sel) -> isize {
-    if property_get(this, IS_LOOPING) == Some(1) {
-        STATUS_READY
-    } else {
-        STATUS_CANCELLED
-    }
+    property_get(this, LOOPER_STATUS).unwrap_or(STATUS_UNKNOWN as u64) as isize
 }

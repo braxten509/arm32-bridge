@@ -11,8 +11,8 @@ use super::byte_streams::{
     ByteStreamKind,
 };
 use super::{
-    COMPRESSION_LZ4, COMPRESSION_LZBITMAP, COMPRESSION_LZFSE, COMPRESSION_LZMA, COMPRESSION_LZRAVEN, COMPRESSION_NONE,
-    COMPRESSION_ZLIB, STATUS_ERROR, STATUS_OK,
+    COMPRESSION_LZ4, COMPRESSION_LZBITMAP, COMPRESSION_LZFSE, COMPRESSION_LZMA, COMPRESSION_NONE, COMPRESSION_ZLIB,
+    STATUS_ERROR, STATUS_OK,
 };
 use crate::apple_system::libc::packing;
 use crate::loader::symbols::Registry;
@@ -41,22 +41,28 @@ pub(super) fn register(registry: &mut Registry) {
     );
 }
 
-/// Maps an Apple Archive compression identifier to a `packing` algorithm code, or `None` for raw.
-pub(super) fn map_compression_algorithm(algorithm: u32) -> Option<u32> {
+/// Returns whether `algorithm` is a supported Apple Archive compression identifier.
+pub(super) fn is_known_compression_algorithm(algorithm: u32) -> bool {
+    resolve_compression_algorithm(algorithm).is_ok()
+}
+
+/// Maps an Apple Archive compression identifier to a `packing` algorithm code, `Ok(None)` for raw,
+/// or `Err(())` for an unknown identifier.
+pub(super) fn resolve_compression_algorithm(algorithm: u32) -> Result<Option<u32>, ()> {
     match algorithm {
-        COMPRESSION_NONE => None,
-        COMPRESSION_LZ4 => Some(packing::LZ4),
-        COMPRESSION_ZLIB => Some(packing::ZLIB),
-        COMPRESSION_LZMA => Some(packing::LZMA),
-        COMPRESSION_LZBITMAP => Some(packing::LZBITMAP),
-        COMPRESSION_LZFSE | COMPRESSION_LZRAVEN => Some(packing::LZFSE),
-        _ => Some(packing::LZFSE),
+        COMPRESSION_NONE => Ok(None),
+        COMPRESSION_LZ4 => Ok(Some(packing::LZ4)),
+        COMPRESSION_ZLIB => Ok(Some(packing::ZLIB)),
+        COMPRESSION_LZMA => Ok(Some(packing::LZMA)),
+        COMPRESSION_LZBITMAP => Ok(Some(packing::LZBITMAP)),
+        COMPRESSION_LZFSE => Ok(Some(packing::LZFSE)),
+        _ => Err(()),
     }
 }
 
 /// Compresses one payload block according to an Apple Archive compression identifier.
 pub(super) fn compress_payload(algorithm: u32, bytes: &[u8]) -> Option<Vec<u8>> {
-    match map_compression_algorithm(algorithm) {
+    match resolve_compression_algorithm(algorithm).ok()? {
         None => Some(bytes.to_vec()),
         Some(code) => packing::pack(code, bytes),
     }
@@ -64,28 +70,28 @@ pub(super) fn compress_payload(algorithm: u32, bytes: &[u8]) -> Option<Vec<u8>> 
 
 /// Decompresses one payload block according to an Apple Archive compression identifier.
 pub(super) fn decompress_payload(algorithm: u32, bytes: &[u8]) -> Option<Vec<u8>> {
-    match map_compression_algorithm(algorithm) {
+    match resolve_compression_algorithm(algorithm).ok()? {
         None => Some(bytes.to_vec()),
         Some(code) => packing::unpack(code, bytes, None),
     }
 }
 
-fn block_magic_for_algorithm(algorithm: u32) -> [u8; 4] {
+fn block_magic_for_algorithm(algorithm: u32) -> Option<[u8; 4]> {
     let suffix = match algorithm {
         COMPRESSION_NONE => b'-',
         COMPRESSION_LZ4 => b'4',
         COMPRESSION_ZLIB => b'z',
         COMPRESSION_LZMA => b'x',
         COMPRESSION_LZBITMAP => b'b',
-        COMPRESSION_LZFSE | COMPRESSION_LZRAVEN => b'e',
-        _ => b'e',
+        COMPRESSION_LZFSE => b'e',
+        _ => return None,
     };
-    [
+    Some([
         BLOCK_MAGIC_PREFIX[0],
         BLOCK_MAGIC_PREFIX[1],
         BLOCK_MAGIC_PREFIX[2],
         suffix,
-    ]
+    ])
 }
 
 fn algorithm_from_block_magic(magic: &[u8]) -> Option<u32> {
@@ -125,7 +131,7 @@ fn decompress_block(algorithm: u32, packed: &[u8], expected_plain_size: usize) -
             return (unpacked.len() == expected_plain_size).then_some(unpacked);
         }
     }
-    let code = map_compression_algorithm(algorithm)?;
+    let code = resolve_compression_algorithm(algorithm).ok()??;
     let unpacked = packing::unpack(code, packed, Some(room))?;
     if unpacked.len() != expected_plain_size {
         return None;
@@ -164,8 +170,9 @@ impl CompressionWriter {
         if self.header_written {
             return Ok(());
         }
+        let magic = block_magic_for_algorithm(self.algorithm).ok_or(())?;
         let mut header = [0u8; BLOCK_HEADER_SIZE];
-        header[..4].copy_from_slice(&block_magic_for_algorithm(self.algorithm));
+        header[..4].copy_from_slice(&magic);
         header[4..12].copy_from_slice(&(self.block_size as u64).to_be_bytes());
         unsafe { write_all_bytes(self.target, &header)? };
         self.header_written = true;
@@ -524,7 +531,7 @@ unsafe extern "C" fn compression_output_stream_open(
     _flags: u64,
     _threads: i32,
 ) -> *mut ByteStream {
-    if target.is_null() {
+    if target.is_null() || block_magic_for_algorithm(algorithm).is_none() {
         return std::ptr::null_mut();
     }
     wrap_stream(ByteStreamKind::CompressionOutput(CompressionWriter {

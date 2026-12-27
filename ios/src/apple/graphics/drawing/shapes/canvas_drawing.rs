@@ -15,6 +15,7 @@ use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
 use super::super::clip::Clip;
+use super::super::pdf::{keep_shape, ShapePaint};
 use super::super::{canvas, classes, complain, premultiply, scaled, state, Area, Blend, Canvas, Gradient};
 use super::coverage::{coverage_within, whole_box, Cover};
 use super::outline::Outline;
@@ -355,6 +356,16 @@ extern "C" fn add_path(context: Id, other: Id) {
 
 /// Draws the context's path and starts a new one (CGContextDrawPath).
 extern "C" fn draw_path(context: Id, mode: i32) {
+    let paint = ShapePaint {
+        fill: matches!(mode, PATH_FILL | PATH_EO_FILL | PATH_FILL_STROKE | PATH_EO_FILL_STROKE),
+        even_odd: matches!(mode, PATH_EO_FILL | PATH_EO_FILL_STROKE),
+        stroke: matches!(mode, PATH_STROKE | PATH_FILL_STROKE | PATH_EO_FILL_STROKE),
+    };
+    if keep_shape("CGContextDrawPath", context, paint, |surface| {
+        std::mem::take(&mut surface.path)
+    }) {
+        return;
+    }
     with_path("CGContextDrawPath", context, |surface, path| {
         let stroked = matches!(mode, PATH_STROKE | PATH_FILL_STROKE | PATH_EO_FILL_STROKE);
         surface.shadowed(
@@ -410,12 +421,20 @@ extern "C" fn reset_clip(context: Id) {
 }
 
 /// Draws a shape of its own without touching the context's path.
-fn draw_shape(
-    function: &str,
-    context: Id,
-    mode: i32,
-    build: impl FnOnce(&mut Outline, &dyn Fn((f64, f64)) -> (f64, f64)),
-) {
+fn draw_shape(function: &str, context: Id, mode: i32, build: impl Fn(&mut Outline, &dyn Fn((f64, f64)) -> (f64, f64))) {
+    let paint = if mode == PATH_FILL {
+        ShapePaint::FILL
+    } else {
+        ShapePaint::STROKE
+    };
+    let kept = keep_shape(function, context, paint, |surface| {
+        let mut outline = Outline::default();
+        build(&mut outline, &surface.to_device());
+        outline
+    });
+    if kept {
+        return;
+    }
     if let Some(mut surface) = canvas(function, context) {
         let mut outline = Outline::default();
         build(&mut outline, &surface.to_device());

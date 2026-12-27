@@ -51,6 +51,11 @@ fn component_store() -> &'static Mutex<HashMap<Id, RecordedComponent>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn archive_store() -> &'static Mutex<HashMap<Id, Vec<StoredLogEntry>>> {
+    static TABLE: OnceLock<Mutex<HashMap<Id, Vec<StoredLogEntry>>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// Registers every `OSLog` Objective-C class for in-process log inspection.
 pub fn register() {
     register_store_and_position();
@@ -157,9 +162,89 @@ extern "C" fn local_store(class: Class, _: Sel, _error_out: *mut Id) -> Id {
     counted::autorelease(runtime::alloc_instance(class))
 }
 
-extern "C" fn store_with_url(_: Class, _: Sel, _url: Id, error_out: *mut Id) -> Id {
-    set_error(error_out, 2, "Opening external log archive files is not supported.");
-    0
+fn load_archive_entries(path: &std::path::Path) -> Result<Vec<StoredLogEntry>, String> {
+    if !path.exists() {
+        return Err(format!("Log archive does not exist: {}", path.display()));
+    }
+    let mut entries = Vec::new();
+    let files = if path.is_file() {
+        vec![path.to_path_buf()]
+    } else if path.is_dir() {
+        let mut found = Vec::new();
+        if let Ok(read) = std::fs::read_dir(path) {
+            for item in read.flatten() {
+                let candidate = item.path();
+                if candidate.is_file() {
+                    let extension = candidate.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+                    if matches!(extension, "log" | "txt" | "jsonl") {
+                        found.push(candidate);
+                    }
+                }
+            }
+        }
+        found.sort();
+        found
+    } else {
+        return Err(format!("Unsupported log archive path: {}", path.display()));
+    };
+    let process_id = unsafe { libc::getpid() };
+    let fallback_time = std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+        .map_or_else(current_epoch_seconds, |duration| duration.as_secs_f64());
+    for file_path in files {
+        let Ok(bytes) = std::fs::read(&file_path) else {
+            continue;
+        };
+        let Ok(contents) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        for line in contents.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            entries.push(StoredLogEntry {
+                timestamp: fallback_time,
+                level: 3,
+                process_id,
+                thread_id: 0,
+                subsystem: String::new(),
+                category: String::new(),
+                format_string: line.to_string(),
+                composed_message: line.to_string(),
+                components: Vec::new(),
+            });
+        }
+    }
+    Ok(entries)
+}
+
+extern "C" fn store_with_url(class: Class, _: Sel, url: Id, error_out: *mut Id) -> Id {
+    if url == 0 {
+        set_error(error_out, 2, "Log archive URL must not be nil.");
+        return 0;
+    }
+    let is_file = runtime::responds(url, "isFileURL") && runtime::send(url, "isFileURL", &[]) & 0xFF != 0;
+    if !is_file {
+        set_error(error_out, 2, "Log archive URL must be a file URL.");
+        return 0;
+    }
+    let path_string = string::get(runtime::send(url, "path", &[]));
+    if path_string.is_empty() {
+        set_error(error_out, 2, "Log archive path is empty.");
+        return 0;
+    }
+    let entries = match load_archive_entries(std::path::Path::new(&path_string)) {
+        Ok(loaded) => loaded,
+        Err(message) => {
+            set_error(error_out, 2, &message);
+            return 0;
+        }
+    };
+    let instance = runtime::alloc_instance(class);
+    counted::track(instance, |gone| {
+        archive_store().lock().unwrap().remove(&gone);
+    });
+    archive_store().lock().unwrap().insert(instance, entries);
+    counted::autorelease(instance)
 }
 
 extern "C" fn position_with_date(_: Id, _: Sel, date: Id) -> Id {
@@ -175,7 +260,7 @@ extern "C" fn position_since_boot(_: Id, _: Sel, interval: f64) -> Id {
 }
 
 extern "C" fn entries_enumerator(
-    _: Id,
+    this: Id,
     _: Sel,
     options: usize,
     position: Id,
@@ -188,7 +273,12 @@ extern "C" fn entries_enumerator(
     } else {
         property_get(position, "osLogPositionEpoch").map(f64::from_bits)
     };
-    let mut records = snapshot_entries();
+    let mut records = archive_store()
+        .lock()
+        .unwrap()
+        .get(&this)
+        .cloned()
+        .unwrap_or_else(snapshot_entries);
     if let Some(cutoff) = threshold {
         records.retain(|entry| {
             if reverse {

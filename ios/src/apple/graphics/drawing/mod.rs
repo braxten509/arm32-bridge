@@ -70,7 +70,7 @@ pub use compose::{
     merged_picture, mixed_picture, new_screen_check, only_made, shape_picture, takes_away,
 };
 pub(crate) use context_calls::{
-    context_text_transform, draw_color_glyph_in, draw_glyph_outline_in, draw_lines_here, set_context_text_position,
+    context_text_style, context_text_transform, draw_color_glyph_in, draw_lines_here, set_context_text_position,
 };
 pub use context_calls::{
     current_ui_context, draw_image_in, draw_picture, draw_text_here, multiply_alpha, restore_state, save_state,
@@ -79,6 +79,7 @@ pub use context_calls::{
 #[cfg(test)]
 pub use context_calls::{test_begin_context, test_end_context, test_fill, test_solid_image};
 pub(crate) use context_extras::context_color_component_count;
+pub(crate) use context_text::draw_glyph_outline_in;
 pub use generated_images::{
     color_picture, darker_image, dot_picture, drawn_at_size, glossy_image, glow_image, multiplied_picture,
     tinted_image, Gloss, DOT_PIXELS,
@@ -92,6 +93,7 @@ pub use pattern_tiles::{
 };
 pub(crate) use patterns::pattern_is_colored;
 pub(crate) use pdf::pages::{draw_document_page, merge_pdf_documents, pages_as_pdf, read_document};
+pub(crate) use pdf::{is_pdf_context, record_pdf_text};
 pub use picture_files::{
     image_cg, noting_unready, picture_file, picture_part_file, pin_files, remove_picture_file, ui_image_clean_up,
     unpin_files,

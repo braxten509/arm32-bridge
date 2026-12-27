@@ -205,6 +205,7 @@ impl Area {
 pub struct Canvas {
     pub(super) width: usize,
     pub(super) height: usize,
+    pub(super) bits_per_component: usize,
     pub(super) bits_per_pixel: usize,
     pub(super) bytes_per_row: usize,
     pub(super) info: u32,
@@ -310,6 +311,7 @@ impl Canvas {
         Ok(Canvas {
             width,
             height,
+            bits_per_component,
             bits_per_pixel,
             bytes_per_row,
             info,

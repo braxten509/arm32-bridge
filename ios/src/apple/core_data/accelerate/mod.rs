@@ -14,6 +14,8 @@ macro_rules! both {
     )*};
 }
 
+mod bidiagonal_steps;
+mod bidiagonal_sweeps;
 mod biquad;
 mod blas_matrices;
 mod blas_matrix_vector;
@@ -27,8 +29,10 @@ mod filters;
 mod fourier;
 mod fourier_batches;
 mod fourier_calls;
+mod hessenberg_steps;
 mod image;
 mod lapack_dense;
+mod lapack_symmetric;
 mod least_squares;
 mod linear_solve;
 mod matrix;
@@ -37,8 +41,12 @@ mod quadrature;
 mod quadrature_adaptive;
 mod quadrature_rules;
 mod quadrature_rules_high;
+mod reflections;
 mod samples;
+mod schur_vectors;
 mod singular;
+mod sparse;
+mod symmetric_steps;
 mod vector_arithmetic;
 mod vector_clip;
 mod vector_convert;
@@ -79,10 +87,12 @@ pub fn register(registry: &mut Registry) {
     blas_matrices::register(registry);
     lapack_dense::register(registry);
     linear_solve::register(registry);
+    lapack_symmetric::register(registry);
     least_squares::register(registry);
     eigen::register(registry);
     eigen_general::register(registry);
     singular::register(registry);
+    sparse::register(registry);
     image::register(registry);
     neural::register(registry);
     quadrature::register(registry);

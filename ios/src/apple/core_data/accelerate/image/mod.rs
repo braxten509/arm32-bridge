@@ -114,11 +114,8 @@ impl Buffer {
     }
 }
 
-/// Checks flags and answers the common early exits: unknown bits, and the temporary size question.
+/// Answers the common early exit for the temporary buffer size query; unrecognized flag bits are ignored as in Apple's vImage.
 pub(super) fn early(flags: u32) -> Option<isize> {
-    if flags & !KNOWN_FLAGS != 0 {
-        return Some(UNKNOWN_FLAGS_BIT);
-    }
     // These operations bring their own working memory.
     (flags & GET_TEMP_BUFFER_SIZE != 0).then_some(0)
 }

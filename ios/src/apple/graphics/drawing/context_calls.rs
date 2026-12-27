@@ -21,6 +21,7 @@ use super::image_objects::{classes, complain, drawable, is_mask, make_image, mas
 use super::pattern_tiles::set_color;
 use super::picture_files::draw_log;
 use super::pixel_format::{Space, NONE_SKIP_FIRST, ORDER_32_LITTLE, PREMULTIPLIED_FIRST};
+use super::shapes::Outline;
 use super::text::{color_glyph, Line, LoadedFace, TextLook};
 use super::ui_image::uikit_image_from_cg;
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
@@ -86,6 +87,16 @@ pub fn set_stroke_in(context: Id, rgba: [f64; 4]) {
     }
 }
 
+/// Returns a context's `(ctm, text_matrix, fill)`, if `context` is valid.
+pub(crate) fn context_text_style(context: Id) -> Option<(Transform, Transform, [f64; 4])> {
+    let canvas_guard = canvas("CoreText", context)?;
+    Some((
+        canvas_guard.state.ctm,
+        canvas_guard.text_matrix,
+        canvas_guard.state.fill,
+    ))
+}
+
 /// Returns a context's `(ctm, text_matrix)`, if `context` is valid.
 pub(crate) fn context_text_transform(context: Id) -> Option<(Transform, Transform)> {
     let canvas_guard = canvas("CoreText", context)?;
@@ -109,73 +120,6 @@ pub(crate) fn draw_color_glyph_in(context: Id, loaded: LoadedFace, glyph: u16, m
         surface.paint_color_glyph(&letter, matrix);
     }
     true
-}
-
-/// Renders a pre-transformed device-space glyph `outline` onto `context` respecting text mode.
-pub(crate) fn draw_glyph_outline_in(
-    context: Id,
-    outline: &super::shapes::Outline,
-    fill_override: Option<[f64; 4]>,
-    stroke_override: Option<[f64; 4]>,
-    stroke_width: Option<f64>,
-) {
-    let Some(mut surface) = canvas("CoreText", context) else {
-        return;
-    };
-    let mode = surface.state.text_mode;
-    let (mut fill, mut stroke) = match mode & 3 {
-        0 => (true, false),
-        1 => (false, true),
-        2 => (true, true),
-        _ => (false, false),
-    };
-    if let Some(width) = stroke_width {
-        if width > 0.0 {
-            fill = false;
-            stroke = true;
-        } else if width < 0.0 {
-            fill = true;
-            stroke = true;
-        }
-    }
-    let clip = (4..=7).contains(&mode);
-    if !fill && !stroke && !clip {
-        return;
-    }
-    let saved_fill = surface.state.fill;
-    let saved_stroke = surface.state.stroke;
-    let saved_width = surface.state.line_width;
-    if let Some(color) = fill_override {
-        surface.state.fill = color;
-    }
-    if let Some(color) = stroke_override {
-        surface.state.stroke = color;
-    }
-    if let Some(width) = stroke_width {
-        if width != 0.0 {
-            surface.state.line_width = width.abs();
-        }
-    }
-    if fill || stroke {
-        surface.shadowed(
-            |target| target.outline_area(outline, stroke),
-            |target, by| {
-                let shifted = outline.moved(by);
-                if fill {
-                    target.fill_outline(&shifted, false);
-                }
-                if stroke {
-                    target.stroke_outline(&shifted);
-                }
-            },
-        );
-    }
-    if clip {
-        surface.clip_to(outline, false);
-    }
-    surface.state.fill = saved_fill;
-    surface.state.stroke = saved_stroke;
-    surface.state.line_width = saved_width;
 }
 
 /// Runs `draw` inside a temporary UIKit context of `size` at `scale` and returns its `CGImage`.
@@ -398,7 +342,7 @@ pub(super) extern "C" fn bitmap_context_get_bytes_per_row(context: Id) -> usize 
 }
 
 pub(super) extern "C" fn bitmap_context_get_bits_per_component(context: Id) -> usize {
-    locked(context).map_or(0, |_| 8)
+    locked(context).map_or(0, |canvas_guard| canvas_guard.bits_per_component)
 }
 
 pub(super) extern "C" fn bitmap_context_get_bits_per_pixel(context: Id) -> usize {
@@ -490,12 +434,24 @@ pub(super) extern "C" fn context_set_alpha(context: Id, alpha: f64) {
 }
 
 pub(super) extern "C" fn context_fill_rect(context: Id, rect: Rect) {
+    if keep_rect("CGContextFillRect", context, rect) {
+        return;
+    }
     if let Some(mut canvas_guard) = canvas("CGContextFillRect", context) {
         canvas_guard.shadowed(
             |canvas_ref| canvas_ref.rect_area(rect),
             |canvas_mut, _| canvas_mut.fill_rect(rect),
         );
     }
+}
+
+/// Writes a filled rectangle into a PDF page as a shape; false when it has to be painted.
+fn keep_rect(function: &str, context: Id, rect: Rect) -> bool {
+    super::pdf::keep_shape(function, context, super::pdf::ShapePaint::FILL, |surface| {
+        let mut outline = Outline::default();
+        outline.rect(rect, &surface.to_device());
+        outline
+    })
 }
 
 pub(super) extern "C" fn context_clear_rect(context: Id, rect: Rect) {
@@ -611,6 +567,9 @@ pub(super) extern "C" fn ui_rect_fill(rect: Rect) {
     let context = current_context();
     if context == 0 {
         crate::log!("UIRectFill: no current context");
+        return;
+    }
+    if keep_rect("UIRectFill", context, rect) {
         return;
     }
     if let Some(mut canvas_guard) = canvas("UIRectFill", context) {

@@ -10,7 +10,7 @@
 //! playback helpers, and private `AVPlayer` Objective-C and `CMTimeGetSeconds` handlers.
 
 use super::movie_player::movie_player_ended;
-use super::queue_player::announce_end;
+use super::queue_player::{announce_end, skip_failed};
 use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
 use crate::apple::media::video_assets::{asset_path, gather_then, is_ready};
@@ -18,7 +18,7 @@ use crate::apple::screens::views;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::apple_system::mach::{self, MALLOC_BLOCK_CLASS};
+use crate::apple_system::mach::MALLOC_BLOCK_CLASS;
 use crate::loader::symbols::{leak, Registry};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -30,6 +30,7 @@ pub(super) mod watching;
 pub(in crate::apple::media) use playback::audio_mix_set;
 pub(super) use playback::item_time_at_host;
 use playback::{cancel_seek, item_error, item_status, set_status};
+use playback::{item_current_time, player_current_time};
 pub use playback::{video_clock, video_prepared, video_seek_finished};
 
 const TIME_VALID: u32 = 1;
@@ -290,7 +291,10 @@ extern "C" fn player_set_action_at_end(this: Id, _: Sel, action: isize) {
 pub(super) fn close_video_of(player: Id) {
     super::composition_layer::stop(player);
     super::audio_mix_player::stop_for_player(player);
-    bump_skip_generation(player_item(player, 0));
+    watching::clear_waiting(player);
+    let item = player_item(player, 0);
+    playback::note_rate(item, 0.0);
+    bump_skip_generation(item);
     let closed = {
         let mut active = showing();
         if active.is_some_and(|current| current.player == player) {
@@ -307,14 +311,18 @@ pub(super) fn close_video_of(player: Id) {
     }
 }
 
-/// Shows or resumes the video at `path` for `player`, or skips it when no video screen exists.
+/// Starts headless playback on `player` once `item` finishes loading as ready.
+pub(super) fn resume_when_ready(player: Id, item: Id) {
+    playback::resume_when_ready(player, item);
+}
+
+/// Shows or resumes the video at `path` for `player`, or advances its clock headlessly when no video screen exists.
 pub(super) fn show_video(player: Id, item: Id, path: &str) {
     let desired = property_get(player, "requestedRate")
         .map(|bits| f32::from_bits(bits as u32))
         .filter(|rate| *rate != 0.0)
         .unwrap_or_else(|| playback::player_default_rate(player, 0));
     watching::set_rate(player, desired);
-    playback::note_rate(item, f64::from(desired));
     let mix_owns_sound = match playback::prepare_show_video(
         player,
         item,
@@ -324,9 +332,16 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
         player_is_muted(player, 0),
     ) {
         playback::ShowPreparation::Failed(reason) => {
+            watching::clear_waiting(player);
+            playback::note_rate(item, 0.0);
             set_status(item, Some(reason));
             cancel_seek(item, 0);
-            tell_ended(player, item);
+            watching::settle(player);
+            if property_get(player, "moviePlayer").is_some() {
+                tell_ended(player, item);
+            } else {
+                skip_failed(player, item);
+            }
             return;
         }
         playback::ShowPreparation::CompositionHandled(should_end) => {
@@ -338,6 +353,7 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
         playback::ShowPreparation::Normal(owns_sound) => owns_sound,
     };
     if let Some(screen) = VIDEO_SCREEN.get() {
+        playback::note_rate(item, f64::from(desired));
         let (token, old, resume) = {
             let mut active = showing();
             match active.as_mut() {
@@ -360,6 +376,7 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
                 }
             }
         };
+        watching::clear_waiting(player);
         watching::settle(player);
         if let Some(resume) = resume {
             if resume {
@@ -383,19 +400,13 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
         }
         return;
     }
-    match crate::apple::media::video_assets::file_tracks(path) {
-        Ok(tracks) if !tracks.is_empty() => set_status(item, None),
-        _ => set_status(item, Some("The media format could not be read")),
-    }
-    if property_get(item, "skipCount").unwrap_or(0) == 0 {
-        crate::log!("video {path} skipped (no screen for videos here); telling the game it ended");
-    }
-    tell_ended(player, item);
+    playback::show_headless_video(player, item, path, desired);
 }
 
 pub(super) fn pause_video_of(player: Id) {
     super::composition_layer::pause(player);
     super::audio_mix_player::pause_for_player(player);
+    watching::clear_waiting(player);
     let item = player_item(player, 0);
     playback::note_rate(item, 0.0);
     watching::set_rate(player, 0.0);
@@ -420,7 +431,7 @@ fn showing() -> MutexGuard<'static, Option<Showing>> {
     SHOWING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn tell_ended(player: Id, item: Id) {
+pub(super) fn tell_ended(player: Id, item: Id) {
     if property_get(player, "moviePlayer").is_some() {
         return movie_player_ended(player);
     }
@@ -462,16 +473,18 @@ pub(super) fn rate_of(player: Id) -> f32 {
 }
 
 /// The video stopped by itself: the player's rate falls, the game hears of the end, then of the pause.
-fn end(player: Id, item: Id) {
+pub(super) fn end(player: Id, item: Id) {
     super::composition_layer::stop(player);
     super::audio_mix_player::stop_for_player(player);
+    playback::note_rate(item, 0.0);
+    watching::clear_waiting(player);
     watching::reach_end(player, item);
     watching::set_rate(player, 0.0);
     announce_end(player, item);
     watching::settle(player);
 }
 
-fn bump_skip_generation(item: Id) -> u64 {
+pub(super) fn bump_skip_generation(item: Id) -> u64 {
     if item == 0 {
         return 0;
     }
@@ -629,14 +642,6 @@ pub(in crate::apple::media) fn refresh_screen_volume_for_item(item: Id) {
     if let Some(player) = player {
         send_volume(player);
     }
-}
-
-extern "C" fn item_current_time(this: Id, _selector: Sel) -> CmTime {
-    playback::time_at(this, mach::now_nanos())
-}
-
-extern "C" fn player_current_time(this: Id, selector: Sel) -> CmTime {
-    item_current_time(player_item(this, selector), selector)
 }
 
 /// Converts a `CMTime` to seconds, returning `NaN` for invalid or indefinite values.

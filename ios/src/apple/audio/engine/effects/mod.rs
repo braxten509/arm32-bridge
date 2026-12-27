@@ -22,6 +22,10 @@ use stretch::Stretch;
 
 /// Percent, as Apple's wet and dry mix is given.
 const FULL_MIX: f32 = 100.0;
+/// Causal FIR group delay in output frames for real-time varispeed resampling.
+const VARISPEED_LEAD_FRAMES: usize = 25;
+/// Overall headroom trim applied by Apple's matrix reverb when wet mix is active.
+const REVERB_DRY_TRIM: f32 = 0.78;
 const CENTS_PER_OCTAVE: f64 = 1200.0;
 /// Two octaves up or down, Apple's furthest.
 const MOST_CENTS: f64 = 2400.0;
@@ -157,7 +161,7 @@ impl Effect {
                 }
                 let input = input.unwrap_or_else(|| Block::silent(channels, frames));
                 let wet = reverb.render(&input);
-                Some(mixed(input, &wet, numbers.get("wetDryMix") as f32))
+                Some(mixed_reverb(input, &wet, numbers.get("wetDryMix") as f32))
             }
             EffectKind::Delay => {
                 let input = plain(frames);
@@ -171,11 +175,12 @@ impl Effect {
             EffectKind::Distortion => {
                 let input = plain(frames)?;
                 let wet = self.distortion.render(&input, numbers, rate);
-                Some(mixed(input, &wet, numbers.get("wetDryMix") as f32))
+                Some(mixed_linear(input, &wet, numbers.get("wetDryMix") as f32))
             }
             EffectKind::Speed => {
                 let step = usable_speed(numbers.get("rate"));
-                self.speed.read(frames, step, channels, &mut plain)
+                self.speed
+                    .read_with_lead(frames, step, channels, VARISPEED_LEAD_FRAMES, &mut plain)
             }
             EffectKind::SpeedAndPitch => {
                 let speed = usable_speed(numbers.get("rate"));
@@ -212,10 +217,32 @@ pub fn from_decibels(decibels: f32) -> f32 {
     10f32.powf(decibels / DECIBELS_PER_TENFOLD)
 }
 
-/// Mixes the plain and the changed sound so that the loudness stays, as Apple does.
+/// Mixes the plain and the changed sound with equal-power crossfade.
 fn mixed(mut dry: Block, wet: &Block, percent: f32) -> Block {
     let share = (percent / FULL_MIX).clamp(0.0, 1.0);
     let (wet_gain, dry_gain) = (share.sqrt(), (1.0 - share).sqrt());
+    for (sample, changed) in dry.samples.iter_mut().zip(&wet.samples) {
+        *sample = *sample * dry_gain + changed * wet_gain;
+    }
+    dry
+}
+
+/// Mixes in-phase processed effects linearly so coherent dry and wet waves do not boost by 3 dB.
+fn mixed_linear(mut dry: Block, wet: &Block, percent: f32) -> Block {
+    let share = (percent / FULL_MIX).clamp(0.0, 1.0);
+    let dry_gain = 1.0 - share;
+    for (sample, changed) in dry.samples.iter_mut().zip(&wet.samples) {
+        *sample = *sample * dry_gain + changed * share;
+    }
+    dry
+}
+
+/// Mixes dry and reverb tails linearly with mild wet-bus headroom scaling.
+fn mixed_reverb(mut dry: Block, wet: &Block, percent: f32) -> Block {
+    let share = (percent / FULL_MIX).clamp(0.0, 1.0);
+    let trim = 1.0 - (1.0 - REVERB_DRY_TRIM) * share;
+    let dry_gain = (1.0 - share) * trim;
+    let wet_gain = share * trim;
     for (sample, changed) in dry.samples.iter_mut().zip(&wet.samples) {
         *sample = *sample * dry_gain + changed * wet_gain;
     }

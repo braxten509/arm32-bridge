@@ -1,23 +1,27 @@
-//! `os_signpost`: timing marks for Apple's Instruments tool.
+//! `os_signpost`: timing marks and unique signpost identifiers for Apple's Instruments tool.
 //!
-//! Registered by `super::register`. Uses `super::os_log::write_pack_header` and
+//! Registered by `super::register`. Uses `super::os_log::{is_disabled, write_pack_header}` and
 //! `crate::loader::symbols`.
 //!
-//! Nothing here collects signposts, so they are switched off: `os_signpost_enabled` says no,
-//! both id functions give `OS_SIGNPOST_ID_NULL` as Apple documents for that case, and a mark
-//! sent anyway records nothing.
+//! Active log handles generate unique non-null signpost identifiers and deterministic pointer
+//! identifiers, while disabled or null logs return `OS_SIGNPOST_ID_NULL`.
 //!
-//! Animation intervals need nothing of their own: Apple's macro sends them through the same
-//! calls with a tag in the format.
-//!
-//! Main parts, in order: the null id, `register`, the enabled answer and the ids, and the two
-//! ways of sending a mark.
+//! Main parts, in order: reserved id constants and counter, `register`, enabled and identifier
+//! functions, and the two ways of sending a mark.
 
-use super::os_log::write_pack_header;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::os_log::{is_disabled, write_pack_header};
 use crate::loader::symbols::Registry;
 
 /// `OS_SIGNPOST_ID_NULL`.
 const ID_NULL: u64 = 0;
+/// `OS_SIGNPOST_ID_INVALID`.
+const ID_INVALID: u64 = u64::MAX;
+/// `OS_SIGNPOST_ID_EXCLUSIVE`.
+const ID_EXCLUSIVE: u64 = 0xEEEE_B0B5_B2B2_EEEE;
+
+static NEXT_SIGNPOST_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn register(registry: &mut Registry) {
     registry.function("os_signpost_enabled", signpost_enabled as usize);
@@ -28,16 +32,36 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("_os_signpost_pack_send", pack_send as usize);
 }
 
-extern "C" fn signpost_enabled(_log: usize) -> bool {
-    false
+fn is_reserved(identifier: u64) -> bool {
+    matches!(identifier, ID_NULL | ID_INVALID | ID_EXCLUSIVE)
 }
 
-extern "C" fn id_generate(_log: usize) -> u64 {
-    ID_NULL
+extern "C" fn signpost_enabled(log: usize) -> bool {
+    log != 0 && !is_disabled(log)
 }
 
-extern "C" fn id_make_with_pointer(_log: usize, _pointer: usize) -> u64 {
-    ID_NULL
+extern "C" fn id_generate(log: usize) -> u64 {
+    if !signpost_enabled(log) {
+        return ID_NULL;
+    }
+    loop {
+        let candidate = NEXT_SIGNPOST_ID.fetch_add(1, Ordering::Relaxed);
+        if !is_reserved(candidate) {
+            return candidate;
+        }
+    }
+}
+
+extern "C" fn id_make_with_pointer(log: usize, pointer: usize) -> u64 {
+    if !signpost_enabled(log) || pointer == 0 {
+        return ID_NULL;
+    }
+    let raw = pointer as u64;
+    if is_reserved(raw) {
+        raw ^ 1
+    } else {
+        raw
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

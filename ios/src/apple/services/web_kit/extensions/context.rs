@@ -18,8 +18,8 @@ use super::extension::all_pattern_texts;
 use super::{items_of, keep_new, part, CONTEXT_ERRORS};
 
 /// `WKWebExtensionContextErrorNoBackgroundContent` and `...BackgroundContentFailedToLoad`.
-const NO_BACKGROUND: isize = 4;
-const BACKGROUND_FAILED: isize = 5;
+const NO_BACKGROUND: isize = 5;
+const BACKGROUND_FAILED: isize = 6;
 
 pub(super) fn register() {
     let class = define_class("WKWebExtensionContext", "NSObject", 8);

@@ -135,6 +135,16 @@ extern "C" fn color_generic_gray_gamma(gray: f64, alpha: f64) -> Id {
     named_color(KEY_COLOR_SPACE_GENERIC_GRAY_GAMMA22, [gray, gray, gray, alpha])
 }
 
+fn srgb_to_linear(signal: f64) -> f64 {
+    let size = signal.abs();
+    let linear = if size <= 0.04045 {
+        size / 12.92
+    } else {
+        ((size + 0.055) / 1.055).powf(2.4)
+    };
+    linear.copysign(signal)
+}
+
 /// The same color told in the numbers of another space.
 extern "C" fn color_matched(space: Id, _intent: i32, color: Id, _options: Id) -> Id {
     let Some(mut rgba) = super::color_space::color_rgba(color) else {
@@ -143,9 +153,19 @@ extern "C" fn color_matched(space: Id, _intent: i32, color: Id, _options: Id) ->
     let target = space_of(space);
     let mut numbers = None;
     match target {
-        // A gray space keeps only how bright the color is.
+        // Convert linear sRGB light via ICC D50 luminance and the target gray gamma curve.
         Space::Gray => {
-            let bright = 0.2126 * rgba[0] + 0.7152 * rgba[1] + 0.0722 * rgba[2];
+            let light = [
+                srgb_to_linear(rgba[0]),
+                srgb_to_linear(rgba[1]),
+                srgb_to_linear(rgba[2]),
+            ];
+            let luminance = (0.2225045 * light[0] + 0.7168786 * light[1] + 0.0606169 * light[2]).clamp(0.0, 1.0);
+            let gamma = match name_of(space).as_deref() {
+                Some(KEY_COLOR_SPACE_GENERIC_GRAY) => 1.8,
+                _ => 2.2,
+            };
+            let bright = luminance.powf(1.0 / gamma);
             rgba = [bright, bright, bright, rgba[3]];
         }
         Space::Managed(model) => {

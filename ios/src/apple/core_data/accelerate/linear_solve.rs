@@ -5,7 +5,7 @@
 //! Main parts, in order: the factorings on `Dense`, the LU routines, the Cholesky routines, the
 //! triangular solve, and `register`.
 
-use super::lapack_dense::{asked_size, integer, legal, letter, report, routine, Dense};
+use super::lapack_dense::{integer, legal, letter, report, routine, workspace_ends_call, Dense};
 use super::samples::Real;
 use crate::loader::symbols::Registry;
 
@@ -209,7 +209,8 @@ extern "C" fn lu_inverse<T: Real>(
         if !legal(info, &[(1, size >= 0), (3, leading >= size.max(1))]) {
             return 0;
         }
-        if asked_size(work, lwork, size as usize * BLOCK) || size == 0 {
+        let best = size as usize * BLOCK;
+        if workspace_ends_call(work, lwork, info, 6, size as usize, best) || size == 0 {
             return 0;
         }
         let factors = Dense::read(matrix, leading as usize, size as usize, size as usize);

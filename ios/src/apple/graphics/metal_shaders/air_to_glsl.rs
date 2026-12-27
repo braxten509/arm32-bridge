@@ -23,6 +23,7 @@ use super::air_values::{Buffer, Emitter, Operand, Pointer};
 use super::bitcode_model::{AirFunction, AirModule, AirType};
 use super::glsl_memory::{Offset, Words};
 use super::glsl_shapes::{header, stage_prefix, with_extensions, Scalar, Shape};
+use super::reflection::{reflect_buffer, reflect_sampler, reflect_texture, ReflectedArgument};
 use super::{
     ArgumentLayout, ConstantValues, ResourceBinding, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction,
     VertexAttribute, FIRST_INSTANCE, FIRST_VERTEX, GRID_GUARD_LINE, SHARED_WORDS, STORAGE_START,
@@ -38,6 +39,7 @@ struct Interface {
     declarations: String,
     vertex_attributes: Vec<VertexAttribute>,
     bindings: Vec<ResourceBinding>,
+    reflected_arguments: Vec<ReflectedArgument>,
     /// The fragment inputs that are not blended.
     flat_inputs: Vec<String>,
 }
@@ -89,6 +91,7 @@ pub(crate) fn translate_air_entry(
         glsl_source: with_extensions(glsl_source),
         vertex_attributes: collected.vertex_attributes,
         bindings: collected.bindings,
+        reflected_arguments: collected.reflected_arguments,
         held: emitter.held,
         argument_layouts: emitter
             .buffers
@@ -250,7 +253,14 @@ fn bind_arguments(
                 let lanes = ["x", "xy", "xyz", "xyzw"][(shape.lanes().clamp(1, 4) - 1) as usize];
                 Operand::Value(converted(&emitter.shape(type_index)?, &format!("{name}.{lanes}")))
             }
-            ParameterSemantic::Buffer { metal_index, layout } => {
+            ParameterSemantic::Buffer {
+                metal_index,
+                name,
+                arg_size,
+                arg_alignment,
+                writable,
+                layout,
+            } => {
                 let shared = matches!(
                     module.type_at(type_index),
                     AirType::Pointer { address_space, .. } if *address_space == THREADGROUP_ADDRESS_SPACE
@@ -262,6 +272,16 @@ fn bind_arguments(
                     AirType::Pointer { pointee, .. } => *pointee,
                     _ => return Err("buffer argument is not a pointer".to_string()),
                 };
+                let pointee_shape = pointee.and_then(|target| emitter.shape(target).ok());
+                collected.reflected_arguments.push(reflect_buffer(
+                    name.clone(),
+                    *metal_index,
+                    shared,
+                    *writable,
+                    pointee_shape.as_ref(),
+                    *arg_size,
+                    *arg_alignment,
+                ));
                 Operand::Pointer(Pointer::Buffer {
                     buffer,
                     offset: Offset::default(),
@@ -273,6 +293,9 @@ fn bind_arguments(
                 name,
                 texture,
             } => {
+                collected
+                    .reflected_arguments
+                    .push(reflect_texture(name.clone(), *metal_index, texture, 1));
                 let name = super::glsl_shapes::identifier(&format!("{prefix}_tex_{name}"));
                 // Pictures the shader writes have places of their own; others are declared as used.
                 if texture.written {
@@ -285,6 +308,9 @@ fn bind_arguments(
                 }
             }
             ParameterSemantic::Sampler { metal_index, name } => {
+                collected
+                    .reflected_arguments
+                    .push(reflect_sampler(name.clone(), *metal_index, 1));
                 collected.bindings.push(ResourceBinding {
                     name: name.clone(),
                     kind: ResourceKind::Sampler,

@@ -39,6 +39,10 @@ pub(crate) enum ParameterSemantic {
     },
     Buffer {
         metal_index: u32,
+        name: String,
+        arg_size: Option<u32>,
+        arg_alignment: Option<u32>,
+        writable: bool,
         /// What it holds when it is an argument buffer.
         layout: Option<ArgumentLayout>,
     },
@@ -281,6 +285,10 @@ fn parse_input(description: &Description<'_>, stage: ShaderStage) -> Result<Para
         {
             return Ok(ParameterSemantic::Buffer {
                 metal_index,
+                name: description.name().to_string(),
+                arg_size: description.integer_after("air.arg_type_size"),
+                arg_alignment: description.integer_after("air.arg_type_align_size"),
+                writable: description.has("air.read_write") || description.has("air.write_only"),
                 layout: read_layout(description),
             });
         }

@@ -8,9 +8,9 @@
 use super::super::rate_reader::Block;
 
 /// Frames of one stretch, half of which overlap the next, and how far to look for a better fit.
-const WINDOW: usize = 2048;
+const WINDOW: usize = 768;
 const HALF: usize = WINDOW / 2;
-const SEARCH: usize = 512;
+const SEARCH: usize = 128;
 /// Only every few frames are compared, which is enough to find a fit.
 const COMPARE_STEP: usize = 4;
 const SAME_SPEED: f64 = 1e-6;

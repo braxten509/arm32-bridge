@@ -80,7 +80,7 @@ pub(super) const COLLECTION_INSTANCE_SIZE: usize = 16;
 pub(super) const VALUE_INSTANCE_SIZE: usize = 24;
 /// An `NSDecimalNumber`: the value words and its 20-byte `NSDecimal`.
 const DECIMAL_INSTANCE_SIZE: usize = 48;
-/// `NSPropertyListWriteInvalidError`: something in the list cannot be saved in a property list.
+/// `NSPropertyListWriteStreamError`, which Apple also gives when something in the list cannot be saved in one.
 const PLIST_WRITE_INVALID: usize = 3851;
 pub(super) const PAYLOAD_OFFSET: usize = 8;
 pub(super) const SECOND_WORD_OFFSET: usize = 16;

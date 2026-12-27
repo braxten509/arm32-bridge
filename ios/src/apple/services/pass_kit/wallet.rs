@@ -14,7 +14,7 @@ const NO: isize = 0;
 /// `PKPassLibraryDidCancelAddPasses`.
 const DID_CANCEL: usize = 2;
 /// `PKAutomaticPassPresentationSuppressionResultNotSupported`.
-const NOT_SUPPORTED: usize = 1;
+const NOT_SUPPORTED: usize = 0;
 /// The message a screen on show answers for itself.
 const SHOWN: &str = "gamebridgeAnswerShown";
 

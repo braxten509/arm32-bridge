@@ -9,7 +9,8 @@
 //! deallocation and send-right adjustments.
 //!
 //! Main parts, in order: Mach port constants, `MemoryEntry`/`PortRecord`/`PortHub`/`LockedPorts` types,
-//! `register`, internal port-table helpers, C entry points, and private table helpers.
+//! `register`, internal port-table helpers, C entry points, and private table helpers. The calls that
+//! only ask about a name are in `ports/queries.rs`.
 
 use super::kernel::KERN_SUCCESS;
 use crate::apple_system::near::Quiet;
@@ -20,6 +21,8 @@ use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
+
+mod queries;
 
 pub(super) const MACH_PORT_NULL: u32 = 0;
 pub(super) const MACH_PORT_DEAD: u32 = u32::MAX;
@@ -156,6 +159,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("mach_port_destruct", mach_port_destruct as usize);
     registry.function("mach_port_construct", mach_port_construct as usize);
     registry.function("mach_port_mod_refs", mach_port_modify_references as usize);
+    registry.function("mach_port_get_refs", queries::mach_port_get_references as usize);
+    registry.function("mach_port_type", queries::mach_port_type as usize);
 }
 
 /// Returns the shared port table and condition variable.
@@ -428,27 +433,43 @@ extern "C" fn mach_port_request_notification(
     KERN_SUCCESS
 }
 
+/// Allocates a real Mach port holding one receive right and one send right for internal handles.
+pub(super) fn allocate_send_port() -> u32 {
+    let mut name = MACH_PORT_NULL;
+    let options = PORT_OPTION_INSERT_SEND_RIGHT;
+    if mach_port_construct(0, &options, 0, &mut name) == KERN_SUCCESS {
+        name
+    } else {
+        MACH_PORT_NULL
+    }
+}
+
 /// Drops one send, send-once, or dead-name user reference; built-in ports always succeed.
 extern "C" fn mach_port_deallocate(_task: u32, name: u32) -> i32 {
-    // Threads, the task and the host are below the names of the table. No lock for those: see `LockedPorts`.
     if name < PORT_NAME_BASE || name == MACH_PORT_DEAD {
         return KERN_SUCCESS;
     }
-    let hub = port_hub();
-    let mut table = hub.lock();
-    let Some(record) = table.entries.get_mut(&name) else {
-        return KERN_SUCCESS;
+    let dropped_send = {
+        let mut table = port_hub().lock();
+        let Some(record) = table.entries.get_mut(&name) else {
+            return KERN_SUCCESS;
+        };
+        if record.send_references > 0 {
+            record.send_references -= 1;
+        } else if record.send_once_references > 0 {
+            record.send_once_references -= 1;
+        } else if record.dead_references > 0 {
+            record.dead_references -= 1;
+        } else {
+            return KERN_INVALID_RIGHT;
+        }
+        let empty = record.send_references == 0;
+        prune_empty_port(&mut table, name);
+        empty
     };
-    if record.send_references > 0 {
-        record.send_references -= 1;
-    } else if record.send_once_references > 0 {
-        record.send_once_references -= 1;
-    } else if record.dead_references > 0 {
-        record.dead_references -= 1;
-    } else {
-        return KERN_INVALID_RIGHT;
+    if dropped_send {
+        super::work_groups::forget_port(name);
     }
-    prune_empty_port(&mut table, name);
     KERN_SUCCESS
 }
 

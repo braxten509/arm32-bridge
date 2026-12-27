@@ -173,6 +173,9 @@ fn save(store: Id) {
 
 fn cookies_of(this: Id) -> Vec<Id> {
     collections::array_items(get_id(this, "cookies"))
+        .into_iter()
+        .filter(|&cookie| cookie != 0 && !has_ended(cookie))
+        .collect()
 }
 
 /// What makes two cookies the same one: name, domain, and path.
@@ -197,7 +200,8 @@ fn keep_cookies(this: Id, cookies: &[Id], handler: usize) {
 }
 
 extern "C" fn all_cookies(this: Id, _: Sel, handler: usize) {
-    call_block_later(handler, [collections::array_from(&cookies_of(this)), 0, 0]);
+    let active = cookies_of(this);
+    call_block_later(handler, [collections::array_from(&active), 0, 0]);
 }
 
 extern "C" fn set_cookie(this: Id, _: Sel, cookie: Id, handler: usize) {

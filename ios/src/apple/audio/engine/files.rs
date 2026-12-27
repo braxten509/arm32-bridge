@@ -204,6 +204,7 @@ extern "C" fn init_for_writing_as(
     // A file keeps the channels of a frame together.
     kind_of_file = Asbd {
         flags: kind_of_file.flags & !FLAG_NON_INTERLEAVED,
+        frames_per_packet: kind_of_file.frames_per_packet.max(1),
         bytes_per_frame: kind_of_file.bits.div_ceil(8) * kind_of_file.channels,
         bytes_per_packet: kind_of_file.bits.div_ceil(8) * kind_of_file.channels,
         ..kind_of_file
@@ -226,7 +227,9 @@ extern "C" fn init_for_writing_as(
         feed: None,
         written: Some(Vec::new()),
     };
-    add(this, url, file)
+    let object = add(this, url, file);
+    flush_written(object, false);
+    object
 }
 
 extern "C" fn write_from(this: Id, _: Sel, buffer: Id, error: *mut Id) -> bool {
@@ -248,15 +251,22 @@ extern "C" fn write_from(this: Id, _: Sel, buffer: Id, error: *mut Id) -> bool {
         Some(())
     });
     match wrote.flatten() {
-        Some(()) => true,
+        Some(()) => {
+            flush_written(this, false);
+            true
+        }
         None => report(error, ERROR_NO_PERMISSION, "this sound file is not open for writing"),
     }
 }
 
 /// Puts what was written on the disk, in the kind of file its name asks for.
-fn save(this: Id) {
+fn flush_written(this: Id, finish: bool) {
     let Some(Some((path, parsed))) = with(this, |file| {
-        let data = file.written.take()?;
+        let data = if finish {
+            file.written.take()?
+        } else {
+            file.written.as_ref()?.clone()
+        };
         let kind = match file.path.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
             Some("wav" | "wave") => four(b"WAVE"),
             Some("aif" | "aiff") => four(b"AIFF"),
@@ -278,6 +288,10 @@ fn save(this: Id) {
     if let Err(problem) = std::fs::write(&path, audio_file::serialize_container(&parsed)) {
         crate::log!("AVAudioFile: {path} could not be written: {problem}");
     }
+}
+
+fn save(this: Id) {
+    flush_written(this, true);
 }
 
 extern "C" fn close(this: Id, _: Sel) {

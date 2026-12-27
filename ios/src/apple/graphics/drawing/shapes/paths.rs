@@ -16,6 +16,7 @@ use crate::apple::graphics::layers;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
+use super::super::pdf::{keep_shape, ShapePaint};
 use super::super::{canvas, classes, complain, state, wrap, Canvas};
 use super::outline::{Outline, PathCommand};
 
@@ -300,6 +301,15 @@ pub fn path_contains(path: Id, point: Point, even_odd: bool) -> bool {
 /// -[UIBezierPath fill]: the path added to the context's and filled with
 /// its fill colour (CGContextAddPath, CGContextFillPath).
 pub fn fill_path_in(context: Id, path: Id, even_odd: bool) {
+    let paint = ShapePaint {
+        even_odd,
+        ..ShapePaint::FILL
+    };
+    if keep_shape("-[UIBezierPath fill]", context, paint, |surface| {
+        take_path_with(surface, path)
+    }) {
+        return;
+    }
     if let Some(mut surface) = canvas("-[UIBezierPath fill]", context) {
         let outline = take_path_with(&mut surface, path);
         surface.shadowed(
@@ -312,6 +322,13 @@ pub fn fill_path_in(context: Id, path: Id, even_odd: bool) {
 /// -[UIBezierPath stroke]: the path added to the context's and stroked with
 /// its stroke colour and the path's own line settings.
 pub fn stroke_path_in(context: Id, path: Id, style: &StrokeStyle) {
+    let kept = keep_shape("-[UIBezierPath stroke]", context, ShapePaint::STROKE, |surface| {
+        surface.set_stroke_style(style);
+        take_path_with(surface, path)
+    });
+    if kept {
+        return;
+    }
     if let Some(mut surface) = canvas("-[UIBezierPath stroke]", context) {
         let outline = take_path_with(&mut surface, path);
         let saved = surface.state.clone();

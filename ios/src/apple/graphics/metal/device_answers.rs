@@ -65,17 +65,54 @@ pub(super) fn register() {
     methods(
         runtime::class_named("MTLTexture"),
         &[
-            ("heap", nothing as usize),
-            ("heapOffset", nothing as usize),
+            ("heap", resource_heap as usize),
+            ("heapOffset", resource_heap_offset as usize),
             ("rootResource", nothing as usize),
             ("iosurface", texture_surface as usize),
             ("iosurfacePlane", texture_surface_plane as usize),
             ("isShareable", texture_is_shareable as usize),
             ("isSparse", no as usize),
-            ("isAliasable", no as usize),
-            ("makeAliasable", keep_apart as usize),
+            ("isAliasable", resource_is_aliasable as usize),
+            ("makeAliasable", resource_make_aliasable as usize),
         ],
     );
+    methods(
+        runtime::class_named("MTLBuffer"),
+        &[
+            ("heap", resource_heap as usize),
+            ("heapOffset", resource_heap_offset as usize),
+            ("isAliasable", resource_is_aliasable as usize),
+            ("makeAliasable", resource_make_aliasable as usize),
+        ],
+    );
+}
+
+/// Associates a heap-allocated texture or buffer with its owning `MTLHeap` and byte offset.
+pub(super) fn set_resource_heap(resource: Id, heap: Id, offset: usize) {
+    if resource == 0 || heap == 0 {
+        return;
+    }
+    property_set_object(resource, "heap", heap);
+    property_set(resource, "heapOffset", offset as u64);
+    property_set(resource, "isAliasable", 0);
+}
+
+extern "C" fn resource_heap(this: Id, _: Sel) -> Id {
+    property_get(this, "heap").unwrap_or(0) as Id
+}
+
+extern "C" fn resource_heap_offset(this: Id, _: Sel) -> usize {
+    property_get(this, "heapOffset").unwrap_or(0) as usize
+}
+
+extern "C" fn resource_is_aliasable(this: Id, _: Sel) -> bool {
+    property_get(this, "isAliasable").unwrap_or(0) != 0
+}
+
+extern "C" fn resource_make_aliasable(this: Id, _: Sel) {
+    if resource_heap(this, 0) != 0 {
+        property_set(this, "isAliasable", 1);
+    }
 }
 
 extern "C" fn no(_this: Id, _: Sel) -> bool {
@@ -85,9 +122,6 @@ extern "C" fn no(_this: Id, _: Sel) -> bool {
 extern "C" fn nothing(_this: Id, _: Sel) -> Id {
     0
 }
-
-/// A texture may let a later one use its memory; here every texture keeps its own.
-extern "C" fn keep_apart(_this: Id, _: Sel) {}
 
 extern "C" fn supports_amplification(_this: Id, _: Sel, count: usize) -> bool {
     count == 1

@@ -21,6 +21,7 @@ use super::msl_resources::{
 use super::msl_scope::{BufferUse, Term, TextureUse, Translator};
 use super::msl_statements::{is_boolean, Writer};
 use super::msl_types::{AddressSpace, MslAttribute, MslFunction, MslParameter, MslProgram};
+use super::reflection::{reflect_buffer, reflect_sampler, reflect_texture, ReflectedArgument};
 use super::{
     ResourceBinding, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction, VertexAttribute, FIRST_INSTANCE,
     FIRST_VERTEX, GRID_GUARD_LINE, TARGET_LAYER, TARGET_VIEWPORT,
@@ -33,6 +34,7 @@ struct Interface {
     prologue: String,
     vertex_attributes: Vec<VertexAttribute>,
     bindings: Vec<ResourceBinding>,
+    reflected_arguments: Vec<ReflectedArgument>,
     samplers: u32,
     /// Outputs of a vertex shader, or the fragment inputs that are not blended.
     corner_varyings: Vec<String>,
@@ -157,6 +159,7 @@ fn translate_entry_with_storage(
         glsl_source: with_extensions(glsl_source),
         vertex_attributes: interface.vertex_attributes,
         bindings: interface.bindings,
+        reflected_arguments: interface.reflected_arguments,
         held: translator.held,
         argument_layouts: translator.argument_layouts,
         shared_buffers: Vec::new(),
@@ -192,6 +195,10 @@ fn bind_parameter(
                 }
                 let texture = TextureShape::parse(&declared.name, &declared.template_arguments)
                     .ok_or_else(|| format!("texture type '{}' is not supported", declared.name))?;
+                let count = translator.list_length(&dimensions)?;
+                interface
+                    .reflected_arguments
+                    .push(reflect_texture(name.clone(), *index, &texture, count));
                 if !dimensions.is_empty() {
                     return translator.bind_texture_list(name, *index, texture, &dimensions);
                 }
@@ -224,6 +231,10 @@ fn bind_parameter(
                 if dimensions.is_empty() {
                     dimensions = declared.dimensions.clone();
                 }
+                let count = translator.list_length(&dimensions)?;
+                interface
+                    .reflected_arguments
+                    .push(reflect_sampler(name.clone(), *index, count));
                 if !dimensions.is_empty() {
                     return translator.bind_sampler_list(
                         name,
@@ -365,7 +376,18 @@ fn bind_buffer(
 ) -> Result<(), String> {
     let declared_name = translator.unaliased(&parameter.parameter_type).name.clone();
     if translator.is_argument_struct(&declared_name) {
-        return translator.bind_argument_buffer(parameter, metal_index);
+        translator.bind_argument_buffer(parameter, metal_index)?;
+        let layout = translator.argument_layouts.last().map(|(_, layout)| layout);
+        interface.reflected_arguments.push(reflect_buffer(
+            parameter.name.clone(),
+            metal_index,
+            false,
+            false,
+            None,
+            layout.map(|layout| layout.bytes as u32),
+            layout.map(|layout| layout.alignment as u32),
+        ));
+        return Ok(());
     }
     let compute = translator.stage == ShaderStage::Compute;
     let is_storage = compute || translator.storage_buffers.contains(&metal_index);
@@ -375,6 +397,17 @@ fn bind_buffer(
         return Err(format!("buffer index {metal_index} is used twice"));
     }
     let is_pointer = parameter.parameter_type.is_pointer || translator.unaliased(&parameter.parameter_type).is_pointer;
+    let writable = parameter.address_space == AddressSpace::Device && !parameter.is_const;
+    let shared = parameter.address_space == AddressSpace::Threadgroup;
+    interface.reflected_arguments.push(reflect_buffer(
+        parameter.name.clone(),
+        metal_index,
+        shared,
+        writable,
+        Some(&element),
+        None,
+        None,
+    ));
     translator.buffers.push(BufferUse {
         metal_index,
         words: Words {
@@ -382,7 +415,7 @@ fn bind_buffer(
             vectors: !is_storage,
             has_start: is_storage,
         },
-        writable: parameter.address_space == AddressSpace::Device && !parameter.is_const,
+        writable,
         is_storage,
         used_bytes: 0,
         indexed_at_run_time: false,

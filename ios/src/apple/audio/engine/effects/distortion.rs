@@ -42,6 +42,9 @@ pub struct Distortion {
     filter: Option<(f64, f64, Filter)>,
 }
 
+/// Output trim applied to the waveshaped wet path to match Apple's distortion headroom.
+const WET_OUTPUT_TRIM: f32 = 0.72;
+
 impl Distortion {
     pub fn render(&mut self, input: &Block, numbers: &Numbers, rate: f64) -> Block {
         let shape = shape(numbers.get("preset") as i64);
@@ -58,10 +61,11 @@ impl Distortion {
             if self.count == 0 {
                 for (held, sample) in self.held.iter_mut().zip(frame) {
                     let squeezed = (sample * push).tanh();
-                    *held = match shape.steps > 0.0 {
+                    let shaped = match shape.steps > 0.0 {
                         true => (squeezed * shape.steps).round() / shape.steps,
                         false => squeezed,
                     };
+                    *held = shaped * WET_OUTPUT_TRIM;
                 }
             }
             self.count = (self.count + 1) % shape.hold;

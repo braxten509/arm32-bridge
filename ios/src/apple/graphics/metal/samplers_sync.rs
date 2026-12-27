@@ -17,8 +17,10 @@ use std::sync::{Mutex, OnceLock};
 
 use super::backend::{backend, SamplerSpec};
 use super::buffers::{buffer_info, make_buffer_with_length};
-use super::constants::STORAGE_MODE_PRIVATE;
+use super::constants::{pixel_format_info, STORAGE_MODE_PRIVATE};
 use super::descriptor_parts::allow_copies;
+use super::device_answers::set_resource_heap;
+use super::texture_descriptor::texture_descriptor_spec;
 use super::textures::{make_texture_from_descriptor, texture_info};
 use super::{alloc_tracked, argument_encoders, define_metal_class, define_usize_property};
 use crate::apple::core_data::string;
@@ -138,7 +140,9 @@ pub(super) fn register() {
             ("setLabel:", heap_set_label as usize),
             ("maxAvailableSizeWithAlignment:", heap_max_available as usize),
             ("newBufferWithLength:options:", heap_new_buffer as usize),
+            ("newBufferWithLength:options:offset:", heap_new_buffer_offset as usize),
             ("newTextureWithDescriptor:", heap_new_texture as usize),
+            ("newTextureWithDescriptor:offset:", heap_new_texture_offset as usize),
         ],
     );
 
@@ -427,15 +431,52 @@ extern "C" fn heap_set_label(this: Id, _: Sel, label: Id) {
         state.label = text;
     }
 }
+const HEAP_ALIGNMENT_BYTES: usize = 256;
+
+fn heap_texture_bytes(descriptor: Id) -> usize {
+    let spec = texture_descriptor_spec(descriptor);
+    let format = pixel_format_info(spec.pixel_format);
+    let blocks_x = spec.width.max(1).div_ceil(format.block_width);
+    let blocks_y = spec.height.max(1).div_ceil(format.block_height);
+    let base_bytes = blocks_x * blocks_y * spec.depth.max(1) * spec.array_length.max(1) * format.bytes_per_block;
+    let total = if spec.mipmap_level_count > 1 {
+        base_bytes + base_bytes / 2
+    } else {
+        base_bytes
+    };
+    total.max(HEAP_ALIGNMENT_BYTES).next_multiple_of(HEAP_ALIGNMENT_BYTES)
+}
+
 extern "C" fn heap_new_buffer(this: Id, _: Sel, length: usize, options: usize) -> Id {
+    let aligned_length = length.max(1).next_multiple_of(HEAP_ALIGNMENT_BYTES);
+    let (device, offset) = {
+        let mut guard = heaps().lock().unwrap();
+        let Some(state) = guard.get_mut(&this) else { return 0 };
+        let offset = state.used_size.next_multiple_of(HEAP_ALIGNMENT_BYTES);
+        state.used_size = offset.saturating_add(aligned_length);
+        (state.device, offset)
+    };
+    let buffer = make_buffer_with_length(device, length, options);
+    if buffer != 0 {
+        set_resource_heap(buffer, this, offset);
+        remember_made(this, buffer);
+    }
+    buffer
+}
+
+extern "C" fn heap_new_buffer_offset(this: Id, _: Sel, length: usize, options: usize, offset: usize) -> Id {
     let device = {
         let mut guard = heaps().lock().unwrap();
         let Some(state) = guard.get_mut(&this) else { return 0 };
-        state.used_size = state.used_size.saturating_add(length);
+        let end = offset.saturating_add(length.max(1).next_multiple_of(HEAP_ALIGNMENT_BYTES));
+        state.used_size = state.used_size.max(end);
         state.device
     };
     let buffer = make_buffer_with_length(device, length, options);
-    remember_made(this, buffer);
+    if buffer != 0 {
+        set_resource_heap(buffer, this, offset);
+        remember_made(this, buffer);
+    }
     buffer
 }
 
@@ -469,11 +510,40 @@ pub(super) fn heap_resources(heap: Id) -> Vec<Id> {
 }
 
 extern "C" fn heap_new_texture(this: Id, _: Sel, descriptor: Id) -> Id {
-    let device = heap_device(this, 0);
+    let bytes = heap_texture_bytes(descriptor);
+    let (device, offset) = {
+        let mut guard = heaps().lock().unwrap();
+        let Some(state) = guard.get_mut(&this) else { return 0 };
+        let offset = state.used_size.next_multiple_of(HEAP_ALIGNMENT_BYTES);
+        state.used_size = offset.saturating_add(bytes);
+        (state.device, offset)
+    };
     if device == 0 {
         return 0;
     }
     let texture = make_texture_from_descriptor(device, descriptor);
-    remember_made(this, texture);
+    if texture != 0 {
+        set_resource_heap(texture, this, offset);
+        remember_made(this, texture);
+    }
+    texture
+}
+
+extern "C" fn heap_new_texture_offset(this: Id, _: Sel, descriptor: Id, offset: usize) -> Id {
+    let bytes = heap_texture_bytes(descriptor);
+    let device = {
+        let mut guard = heaps().lock().unwrap();
+        let Some(state) = guard.get_mut(&this) else { return 0 };
+        state.used_size = state.used_size.max(offset.saturating_add(bytes));
+        state.device
+    };
+    if device == 0 {
+        return 0;
+    }
+    let texture = make_texture_from_descriptor(device, descriptor);
+    if texture != 0 {
+        set_resource_heap(texture, this, offset);
+        remember_made(this, texture);
+    }
     texture
 }

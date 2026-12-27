@@ -127,7 +127,7 @@ pub(super) fn folder_of(path: &str) -> &str {
 
 /// Reads a date such as `Wed, 09 Jun 2027 10:18:14 GMT` in any of the forms servers use, in seconds
 /// since 2001.
-fn parse_date(text: &str) -> Option<f64> {
+pub(super) fn parse_date(text: &str) -> Option<f64> {
     const MONTHS: [&str; 12] = [
         "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
     ];

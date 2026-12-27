@@ -1,41 +1,44 @@
 //! Apple Encrypted Archive (`AEA*`) context management and C entry points.
 //!
 //! Used by `super::register` and `super::encryption_streams`. Uses `super::byte_streams`,
-//! `super::encryption_crypto`, `super::encryption_streams`, and `crate::apple::core_data::crypto`.
+//! `super::compression_streams`, `super::encryption_crypto`, `super::encryption_streams`,
+//! and `crate::apple::core_data::crypto`.
 //!
-//! Main parts, in order: `register`, context field constants and `EncryptionContext`, key
-//! derivation, and the `AEA*` C entry points.
+//! Main parts, in order: `register`, `AEAContextFields` constants and `EncryptionContext`,
+//! key derivation via HKDF-SHA256 and RFC 7914 scrypt, and the `AEA*` C entry points.
 
 use super::byte_streams::{
     byte_stream_close, read_all_bytes, seek_bytes, wrap_stream, write_all_bytes, ByteStream, ByteStreamKind,
 };
+use super::compression_streams::is_known_compression_algorithm;
 use super::encryption_crypto::{
     curve_agreement, ephemeral_curve_agreement, hkdf_sha256, parse_container, parse_curve_public, parse_curve_secret,
-    public_from_curve_secret, random_bytes, sign_curve, KEY_LENGTH, SALT_LENGTH, SIGNATURE_LENGTH,
+    public_from_curve_secret, random_bytes, scrypt_derive, sign_curve, KEY_LENGTH, SALT_LENGTH, SIGNATURE_LENGTH,
 };
-use super::encryption_streams::{decrypt_container, decrypt_context_attributes, DecryptionReader, EncryptionWriter};
+use super::encryption_streams::{
+    decrypt_container, decrypt_context_attributes, DecryptionReader, EncryptionWriter, RootSeal, SEGMENTS_PER_CLUSTER,
+};
 use super::{COMPRESSION_LZFSE, STATUS_ERROR, STATUS_OK};
-use crate::apple::core_data::crypto::{pbkdf2, Hash};
+use crate::apple::core_data::crypto::Hash;
 use crate::loader::symbols::Registry;
 
 const FIELD_PROFILE: u32 = 0;
-const FIELD_SIGNATURE_MODE: u32 = 1;
-const FIELD_ENCRYPTION_MODE: u32 = 2;
-const FIELD_PADDING_SIZE: u32 = 3;
-const FIELD_CHECKSUM_MODE: u32 = 4;
-const FIELD_COMPRESSION_ALGORITHM: u32 = 5;
-const FIELD_COMPRESSION_BLOCK_SIZE: u32 = 6;
-const FIELD_RAW_SIZE: u32 = 7;
-const FIELD_CONTAINER_SIZE: u32 = 8;
-const FIELD_AUTHENTICATION_DATA: u32 = 9;
-const FIELD_MAIN_KEY: u32 = 10;
-const FIELD_SIGNING_PUBLIC_KEY: u32 = 11;
-const FIELD_SIGNING_PRIVATE_KEY: u32 = 12;
-const FIELD_SIGNATURE_ENCRYPTION_KEY: u32 = 13;
-const FIELD_SYMMETRIC_KEY: u32 = 14;
-const FIELD_RECIPIENT_PUBLIC_KEY: u32 = 15;
-const FIELD_RECIPIENT_PRIVATE_KEY: u32 = 16;
-const FIELD_PASSWORD: u32 = 17;
+const FIELD_COMPRESSION_ALGORITHM: u32 = 3;
+const FIELD_COMPRESSION_BLOCK_SIZE: u32 = 4;
+const FIELD_SIGNATURE_ENCRYPTION_KEY: u32 = 12;
+const FIELD_SIGNING_PUBLIC_KEY: u32 = 7;
+const FIELD_SIGNING_PRIVATE_KEY: u32 = 8;
+const FIELD_RECIPIENT_PUBLIC_KEY: u32 = 10;
+const FIELD_RECIPIENT_PRIVATE_KEY: u32 = 11;
+const FIELD_SYMMETRIC_KEY: u32 = 9;
+const FIELD_PASSWORD: u32 = 19;
+const FIELD_MAIN_KEY: u32 = 6;
+const FIELD_AUTHENTICATION_DATA: u32 = 5;
+const FIELD_RAW_SIZE: u32 = 13;
+const FIELD_CONTAINER_SIZE: u32 = 14;
+const FIELD_PADDING_SIZE: u32 = 1;
+const FIELD_CHECKSUM_MODE: u32 = 2;
+const FIELD_SEGMENTS_PER_CLUSTER: u32 = 17;
 const FIELD_ARCHIVE_IDENTIFIER: u32 = 18;
 
 const PROFILE_SIGNED_ONLY: u32 = 0;
@@ -54,6 +57,11 @@ const ENCRYPTION_ECDHE_PRIME: u32 = 2;
 const ENCRYPTION_SCRYPT: u32 = 3;
 
 const BLOB_FORM_CURVE: u32 = 1;
+/// Asks for a new random key or password in place of the given bytes.
+const BLOB_FORM_GENERATE: u32 = 2;
+const DEFAULT_SCRYPT_COST_LOG2: u8 = 15;
+const DEFAULT_SCRYPT_BLOCK_SIZE: usize = 8;
+const DEFAULT_SCRYPT_PARALLELISM: usize = 1;
 
 /// Registers all `AEA*` context and encrypted byte-stream C entry points.
 pub(super) fn register(registry: &mut Registry) {
@@ -89,10 +97,11 @@ pub(super) fn register(registry: &mut Registry) {
 #[derive(Clone)]
 pub(super) struct EncryptionContext {
     pub(super) profile: u32,
+    pub(super) scrypt_strength: u8,
     pub(super) signature_mode: u32,
     pub(super) encryption_mode: u32,
-    padding_size: u64,
-    checksum_mode: u64,
+    pub(super) padding_size: u64,
+    pub(super) checksum_mode: u64,
     pub(super) compression_algorithm: u32,
     pub(super) compression_block_size: u64,
     pub(super) raw_size: u64,
@@ -109,7 +118,8 @@ pub(super) struct EncryptionContext {
     pub(super) archive_identifier: Option<Vec<u8>>,
     pub(super) salt: Vec<u8>,
     pub(super) ephemeral_public_key: Vec<u8>,
-    pub(super) encrypted_attributes: Vec<u8>,
+    pub(super) encrypted_root_header: Vec<u8>,
+    pub(super) root_seal: RootSeal,
 }
 
 impl EncryptionContext {
@@ -125,6 +135,7 @@ impl EncryptionContext {
         };
         Some(Self {
             profile,
+            scrypt_strength: 0,
             signature_mode,
             encryption_mode,
             padding_size: 0,
@@ -145,8 +156,26 @@ impl EncryptionContext {
             archive_identifier: None,
             salt: Vec::new(),
             ephemeral_public_key: Vec::new(),
-            encrypted_attributes: Vec::new(),
+            encrypted_root_header: Vec::new(),
+            root_seal: RootSeal::default(),
         })
+    }
+
+    fn main_key_info(&self) -> Vec<u8> {
+        let mut info = Vec::with_capacity(11);
+        info.extend_from_slice(b"AEA_AMK");
+        info.extend_from_slice(&self.profile_word().to_le_bytes());
+        info
+    }
+
+    /// Packs the 24-bit profile code and 8-bit scrypt strength into the prologue word.
+    pub(super) fn profile_word(&self) -> u32 {
+        (self.profile & 0x00FF_FFFF) | (u32::from(self.scrypt_strength) << 24)
+    }
+
+    /// The scrypt cost the strength asks for. `scrypt_derive` refuses one past its limits.
+    fn scrypt_cost_log2(&self) -> u8 {
+        DEFAULT_SCRYPT_COST_LOG2.saturating_add(self.scrypt_strength)
     }
 
     /// Derives a fresh archive main key for writing with a new random salt and ephemeral key.
@@ -154,7 +183,7 @@ impl EncryptionContext {
         self.salt = random_bytes(SALT_LENGTH)?;
         self.ephemeral_public_key.clear();
         let material = match self.encryption_mode {
-            ENCRYPTION_NONE => Some(b"apple-encrypted-archive-unsigned".to_vec()),
+            ENCRYPTION_NONE => Some(Vec::new()),
             ENCRYPTION_SYMMETRIC => self.symmetric_key.clone(),
             ENCRYPTION_ECDHE_PRIME => {
                 let derived_public;
@@ -177,15 +206,22 @@ impl EncryptionContext {
                     None => None,
                 }
             }
-            ENCRYPTION_SCRYPT => self.password.as_ref().map(|password| {
-                let mut derived = [0u8; KEY_LENGTH];
-                pbkdf2(Hash::Sha256, password, &self.salt, 16_384, &mut derived);
-                derived.to_vec()
-            }),
+            ENCRYPTION_SCRYPT => match self.password.as_deref() {
+                // A failed derivation must not fall back to a key from before.
+                Some(password) => Some(scrypt_derive(
+                    password,
+                    &self.salt,
+                    self.scrypt_cost_log2(),
+                    DEFAULT_SCRYPT_BLOCK_SIZE,
+                    DEFAULT_SCRYPT_PARALLELISM,
+                    KEY_LENGTH,
+                )?),
+                None => None,
+            },
             _ => return None,
         };
         if let Some(secret_material) = material {
-            let main_key = hkdf_sha256(&self.salt, &secret_material, b"AEA_AMK", KEY_LENGTH);
+            let main_key = hkdf_sha256(&self.salt, &secret_material, &self.main_key_info(), KEY_LENGTH);
             self.main_key = Some(main_key.clone());
             return Some(main_key);
         }
@@ -195,21 +231,31 @@ impl EncryptionContext {
     /// Derives the archive main key for reading from configured keys, passwords, or ECDHE.
     pub(super) fn derive_main_key_for_read(&self) -> Option<Vec<u8>> {
         let material = match self.encryption_mode {
-            ENCRYPTION_NONE => Some(b"apple-encrypted-archive-unsigned".to_vec()),
+            ENCRYPTION_NONE => Some(Vec::new()),
             ENCRYPTION_SYMMETRIC => self.symmetric_key.clone(),
             ENCRYPTION_ECDHE_PRIME => self
                 .recipient_private_key
                 .as_deref()
                 .and_then(|private_bytes| curve_agreement(private_bytes, &self.ephemeral_public_key)),
-            ENCRYPTION_SCRYPT => self.password.as_ref().map(|password| {
-                let mut derived = [0u8; KEY_LENGTH];
-                pbkdf2(Hash::Sha256, password, &self.salt, 16_384, &mut derived);
-                derived.to_vec()
+            ENCRYPTION_SCRYPT => self.password.as_deref().and_then(|password| {
+                scrypt_derive(
+                    password,
+                    &self.salt,
+                    self.scrypt_cost_log2(),
+                    DEFAULT_SCRYPT_BLOCK_SIZE,
+                    DEFAULT_SCRYPT_PARALLELISM,
+                    KEY_LENGTH,
+                )
             }),
             _ => return None,
         };
         if let Some(secret_material) = material {
-            return Some(hkdf_sha256(&self.salt, &secret_material, b"AEA_AMK", KEY_LENGTH));
+            return Some(hkdf_sha256(
+                &self.salt,
+                &secret_material,
+                &self.main_key_info(),
+                KEY_LENGTH,
+            ));
         }
         self.main_key.clone()
     }
@@ -234,16 +280,16 @@ unsafe extern "C" fn context_create_with_encrypted_stream(source: *mut ByteStrea
     let Some(mut context) = EncryptionContext::for_profile(parsed.profile) else {
         return std::ptr::null_mut();
     };
+    context.root_seal = RootSeal::of(&bytes, &parsed);
+    context.scrypt_strength = parsed.scrypt_strength;
     context.container_size = parsed.total_size as u64;
     if !parsed.authentication_data.is_empty() {
         context.authentication_data = Some(parsed.authentication_data);
     }
     context.salt = parsed.salt;
     context.ephemeral_public_key = parsed.ephemeral_public_key;
-    context.encrypted_attributes = parsed.encrypted_attributes;
-    let mut digest_input = bytes[..parsed.header_end].to_vec();
-    digest_input.extend_from_slice(&parsed.payload);
-    context.archive_identifier = Some(Hash::Sha256.digest(&digest_input));
+    context.encrypted_root_header = parsed.root_header.to_vec();
+    context.archive_identifier = Some(Hash::Sha256.digest(&bytes[..parsed.clusters_offset]));
     Box::into_raw(Box::new(context))
 }
 
@@ -260,14 +306,13 @@ unsafe extern "C" fn context_get_field_uint(context: *const EncryptionContext, f
     let state = &*context;
     match field {
         FIELD_PROFILE => u64::from(state.profile),
-        FIELD_SIGNATURE_MODE => u64::from(state.signature_mode),
-        FIELD_ENCRYPTION_MODE => u64::from(state.encryption_mode),
-        FIELD_PADDING_SIZE => state.padding_size,
-        FIELD_CHECKSUM_MODE => state.checksum_mode,
         FIELD_COMPRESSION_ALGORITHM => u64::from(state.compression_algorithm),
         FIELD_COMPRESSION_BLOCK_SIZE => state.compression_block_size,
         FIELD_RAW_SIZE => state.raw_size,
         FIELD_CONTAINER_SIZE => state.container_size,
+        FIELD_PADDING_SIZE => state.padding_size,
+        FIELD_CHECKSUM_MODE => state.checksum_mode,
+        FIELD_SEGMENTS_PER_CLUSTER => u64::from(SEGMENTS_PER_CLUSTER),
         _ => 0,
     }
 }
@@ -278,10 +323,26 @@ unsafe extern "C" fn context_set_field_uint(context: *mut EncryptionContext, fie
     }
     let state = &mut *context;
     match field {
+        FIELD_COMPRESSION_ALGORITHM => {
+            let algorithm = value as u32;
+            if !is_known_compression_algorithm(algorithm) {
+                return STATUS_ERROR;
+            }
+            state.compression_algorithm = algorithm;
+        }
+        FIELD_COMPRESSION_BLOCK_SIZE => {
+            if value == 0 {
+                return STATUS_ERROR;
+            }
+            state.compression_block_size = value.max(4096);
+        }
         FIELD_PADDING_SIZE => state.padding_size = value,
-        FIELD_CHECKSUM_MODE => state.checksum_mode = value,
-        FIELD_COMPRESSION_ALGORITHM => state.compression_algorithm = value as u32,
-        FIELD_COMPRESSION_BLOCK_SIZE => state.compression_block_size = value.max(4096),
+        FIELD_CHECKSUM_MODE => {
+            if value > 2 {
+                return STATUS_ERROR;
+            }
+            state.checksum_mode = value;
+        }
         _ => return STATUS_ERROR,
     }
     STATUS_OK
@@ -300,15 +361,15 @@ unsafe extern "C" fn context_get_field_blob(
     }
     let state = &*context;
     let slot = match field {
-        FIELD_AUTHENTICATION_DATA => state.authentication_data.as_deref(),
-        FIELD_MAIN_KEY => state.main_key.as_deref(),
+        FIELD_SIGNATURE_ENCRYPTION_KEY => state.signature_encryption_key.as_deref(),
         FIELD_SIGNING_PUBLIC_KEY => state.signing_public_key.as_deref(),
         FIELD_SIGNING_PRIVATE_KEY => state.signing_private_key.as_deref(),
-        FIELD_SIGNATURE_ENCRYPTION_KEY => state.signature_encryption_key.as_deref(),
-        FIELD_SYMMETRIC_KEY => state.symmetric_key.as_deref(),
         FIELD_RECIPIENT_PUBLIC_KEY => state.recipient_public_key.as_deref(),
         FIELD_RECIPIENT_PRIVATE_KEY => state.recipient_private_key.as_deref(),
+        FIELD_SYMMETRIC_KEY => state.symmetric_key.as_deref(),
         FIELD_PASSWORD => state.password.as_deref(),
+        FIELD_MAIN_KEY => state.main_key.as_deref(),
+        FIELD_AUTHENTICATION_DATA => state.authentication_data.as_deref(),
         FIELD_ARCHIVE_IDENTIFIER => state.archive_identifier.as_deref(),
         _ => return STATUS_ERROR,
     };
@@ -333,6 +394,9 @@ unsafe extern "C" fn context_set_field_blob(
     buffer: *const u8,
     size: usize,
 ) -> i32 {
+    if form == BLOB_FORM_GENERATE {
+        return context_generate_field_blob(context, field);
+    }
     if context.is_null() || (buffer.is_null() && size > 0) {
         return STATUS_ERROR;
     }
@@ -356,15 +420,15 @@ unsafe extern "C" fn context_set_field_blob(
         }
     }
     match field {
-        FIELD_AUTHENTICATION_DATA => state.authentication_data = value,
-        FIELD_MAIN_KEY => state.main_key = value,
+        FIELD_SIGNATURE_ENCRYPTION_KEY => state.signature_encryption_key = value,
         FIELD_SIGNING_PUBLIC_KEY => state.signing_public_key = value,
         FIELD_SIGNING_PRIVATE_KEY => state.signing_private_key = value,
-        FIELD_SIGNATURE_ENCRYPTION_KEY => state.signature_encryption_key = value,
-        FIELD_SYMMETRIC_KEY => state.symmetric_key = value,
         FIELD_RECIPIENT_PUBLIC_KEY => state.recipient_public_key = value,
         FIELD_RECIPIENT_PRIVATE_KEY => state.recipient_private_key = value,
+        FIELD_SYMMETRIC_KEY => state.symmetric_key = value,
         FIELD_PASSWORD => state.password = value,
+        FIELD_MAIN_KEY => state.main_key = value,
+        FIELD_AUTHENTICATION_DATA => state.authentication_data = value,
         _ => return STATUS_ERROR,
     }
     STATUS_OK
@@ -437,7 +501,7 @@ unsafe extern "C" fn encryption_output_stream_open(
     let mut writer_context = (*context).clone();
     writer_context.salt.clear();
     writer_context.ephemeral_public_key.clear();
-    writer_context.encrypted_attributes.clear();
+    writer_context.encrypted_root_header.clear();
     wrap_stream(ByteStreamKind::EncryptionOutput(Box::new(EncryptionWriter {
         target,
         context: writer_context,
@@ -464,7 +528,7 @@ unsafe extern "C" fn encryption_output_stream_open_existing(
     let mut writer_context = (*context).clone();
     writer_context.salt.clear();
     writer_context.ephemeral_public_key.clear();
-    writer_context.encrypted_attributes.clear();
+    writer_context.encrypted_root_header.clear();
     wrap_stream(ByteStreamKind::EncryptionOutput(Box::new(EncryptionWriter {
         target,
         context: writer_context,
@@ -527,14 +591,15 @@ unsafe extern "C" fn stream_sign(stream: *mut ByteStream, context: *const Encryp
     let Some(parsed) = parse_container(&bytes) else {
         return STATUS_ERROR;
     };
-    let mut digest_input = bytes[..parsed.header_end].to_vec();
-    digest_input.extend_from_slice(&parsed.payload);
-    let digest = Hash::Sha256.digest(&digest_input);
+    let Some(signature_offset) = parsed.signature_offset else {
+        return STATUS_ERROR;
+    };
+    let digest = Hash::Sha256.digest(&parsed.root_header_mac);
     let Some(signature) = sign_curve(private_key, &digest) else {
         return STATUS_ERROR;
     };
     let mut updated = bytes;
-    updated[parsed.signature_offset..parsed.signature_offset + SIGNATURE_LENGTH].copy_from_slice(&signature);
+    updated[signature_offset..signature_offset + SIGNATURE_LENGTH].copy_from_slice(&signature);
     let _ = seek_bytes(stream, 0, libc::SEEK_SET);
     if write_all_bytes(stream, &updated).is_err() {
         return STATUS_ERROR;

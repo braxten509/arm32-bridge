@@ -6,7 +6,7 @@
 //!
 //! Main parts, in order: `register`, initialization and properties, and range/enumeration methods.
 
-use super::engine::{token_range_at, token_range_for, tokenize, UNIT_WORD};
+use super::engine::{tokenize_visible, visible_token_range_at, visible_token_range_for, UNIT_WORD};
 use super::{block_invoke_pointer, TextRange};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
@@ -73,14 +73,14 @@ extern "C" fn token_range_at_index(this: Id, _: Sel, index: usize) -> TextRange 
     let Some(text) = current_text(this) else {
         return TextRange::not_found();
     };
-    token_range_at(&text, current_unit(this), index)
+    visible_token_range_at(&text, current_unit(this), index)
 }
 
 extern "C" fn token_range_for_range(this: Id, _: Sel, query: TextRange) -> TextRange {
     let Some(text) = current_text(this) else {
         return TextRange::not_found();
     };
-    token_range_for(&text, current_unit(this), query)
+    visible_token_range_for(&text, current_unit(this), query)
 }
 
 extern "C" fn tokens_for_range(this: Id, _: Sel, query: TextRange) -> Id {
@@ -90,7 +90,7 @@ extern "C" fn tokens_for_range(this: Id, _: Sel, query: TextRange) -> Id {
     let value_class = runtime::class_named("NSValue");
     let query_end = query.end();
     let mut items = Vec::new();
-    for token in tokenize(&text, current_unit(this)) {
+    for token in tokenize_visible(&text, current_unit(this)) {
         if token.range.location >= query.location && token.range.end() <= query_end {
             let boxed = runtime::send(
                 value_class,
@@ -116,7 +116,7 @@ extern "C" fn enumerate_tokens(this: Id, _: Sel, query: TextRange, block: usize)
     let callback: extern "C" fn(usize, TextRange, usize, *mut u8) = unsafe { std::mem::transmute(invoke) };
     let query_end = query.end();
     let mut stop = 0u8;
-    for token in tokenize(&text, current_unit(this)) {
+    for token in tokenize_visible(&text, current_unit(this)) {
         if token.range.end() <= query.location || token.range.location >= query_end {
             continue;
         }

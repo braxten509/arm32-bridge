@@ -249,6 +249,7 @@ fn canvas_key(canvas_ref: &Canvas) -> Result<Vec<u64>, &'static str> {
     let Canvas {
         width,
         height,
+        bits_per_component,
         bits_per_pixel,
         bytes_per_row,
         info,
@@ -309,7 +310,14 @@ fn canvas_key(canvas_ref: &Canvas) -> Result<Vec<u64>, &'static str> {
         return Err("the canvas is drawn on");
     }
     let mut print = Print::default();
-    for metric in [*width, *height, *bits_per_pixel, *bytes_per_row, *info as usize] {
+    for metric in [
+        *width,
+        *height,
+        *bits_per_component,
+        *bits_per_pixel,
+        *bytes_per_row,
+        *info as usize,
+    ] {
         print.count(metric);
     }
     let mut record_space = |color_space: &Space| match color_space {

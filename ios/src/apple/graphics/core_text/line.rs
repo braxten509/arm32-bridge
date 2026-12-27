@@ -20,7 +20,8 @@ use super::setting::SetText;
 use super::{define_counted_class, make_counted_object, object_state, CfRange};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::drawing::{
-    context_text_transform, letter_at, letters_between, set_context_text_position, Letter,
+    context_text_style, context_text_transform, is_pdf_context, letter_at, letters_between, record_pdf_text,
+    set_context_text_position, Letter,
 };
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::shared::counted;
@@ -319,6 +320,28 @@ extern "C" fn line_draw(line: Id, context: Id) {
     let Some(state) = line_state(line) else {
         return;
     };
+    if is_pdf_context(context) {
+        if let Some((ctm, text_matrix, default_fill)) = context_text_style(context) {
+            let start = state.string_range.location.max(0) as usize;
+            let end = (start + state.string_range.length.max(0) as usize).min(state.shown.units.len());
+            let text = String::from_utf16_lossy(&state.shown.units[start..end]);
+            let font_size = state
+                .runs
+                .first()
+                .and_then(|&run| run_state(run))
+                .map_or(12.0, |run| run.font.size);
+            if record_pdf_text(context, &text, font_size, default_fill, ctm, text_matrix) {
+                set_context_text_position(
+                    context,
+                    Point {
+                        x: text_matrix.tx + state.width,
+                        y: text_matrix.ty,
+                    },
+                );
+                return;
+            }
+        }
+    }
     let start_matrix = context_text_transform(context).map(|(_, text_matrix)| text_matrix);
     for &run in &state.runs {
         run_draw(run, context, CfRange::default());

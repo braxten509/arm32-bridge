@@ -19,7 +19,7 @@ use ttf_parser::{GlyphId, OutlineBuilder};
 
 use super::color_extras::cmyk_to_rgba;
 use super::color_space::{space_components, to_rgba};
-use super::context_calls::{canvas, draw_glyph_outline_in, set_context_text_position};
+use super::context_calls::{canvas, set_context_text_position};
 use super::graphics_font::{create_graphics_font_named, font_loaded_face};
 use super::pattern_tiles::pattern_tile;
 use super::patterns::pattern_is_colored;
@@ -220,6 +220,73 @@ pub(super) fn register(registry: &mut Registry) {
     ] {
         registry.function(name, function);
     }
+}
+
+/// Renders a pre-transformed device-space glyph `outline` onto `context` respecting text mode.
+pub(crate) fn draw_glyph_outline_in(
+    context: Id,
+    outline: &Outline,
+    fill_override: Option<[f64; 4]>,
+    stroke_override: Option<[f64; 4]>,
+    stroke_width: Option<f64>,
+) {
+    let Some(mut surface) = canvas("CoreText", context) else {
+        return;
+    };
+    let mode = surface.state.text_mode;
+    let (mut fill, mut stroke) = match mode & 3 {
+        0 => (true, false),
+        1 => (false, true),
+        2 => (true, true),
+        _ => (false, false),
+    };
+    if let Some(width) = stroke_width {
+        if width > 0.0 {
+            fill = false;
+            stroke = true;
+        } else if width < 0.0 {
+            fill = true;
+            stroke = true;
+        }
+    }
+    let clip = (4..=7).contains(&mode);
+    if !fill && !stroke && !clip {
+        return;
+    }
+    let saved_fill = surface.state.fill;
+    let saved_stroke = surface.state.stroke;
+    let saved_width = surface.state.line_width;
+    if let Some(color) = fill_override {
+        surface.state.fill = color;
+    }
+    if let Some(color) = stroke_override {
+        surface.state.stroke = color;
+    }
+    if let Some(width) = stroke_width {
+        if width != 0.0 {
+            surface.state.line_width = width.abs();
+        }
+    }
+    if fill || stroke {
+        surface.shadowed(
+            |target| target.outline_area(outline, stroke),
+            |target, by| {
+                let shifted = outline.moved(by);
+                if fill {
+                    target.fill_outline(&shifted, false);
+                }
+                if stroke {
+                    target.stroke_outline(&shifted);
+                }
+            },
+        );
+    }
+    if clip {
+        surface.clip_to(outline, false);
+    }
+    surface.state.fill = saved_fill;
+    surface.state.stroke = saved_stroke;
+    surface.state.line_width = saved_width;
 }
 
 /// Releases any stored per-context font and hint metadata when `context` is freed.
@@ -485,6 +552,13 @@ extern "C" fn context_show_text(context: Id, bytes: *const u8, length: usize) {
     let raw = unsafe { std::slice::from_raw_parts(bytes, length) };
     let text = String::from_utf8_lossy(raw);
     let extras = read_extras(context);
+    if super::pdf::is_pdf_context(context) {
+        if let Some((ctm, text_matrix, fill)) = super::context_calls::context_text_style(context) {
+            if super::pdf::record_pdf_text(context, &text, extras.font_size, fill, ctm, text_matrix) {
+                return;
+            }
+        }
+    }
     let Some(loaded) = font_loaded_face(extras.font) else {
         return;
     };

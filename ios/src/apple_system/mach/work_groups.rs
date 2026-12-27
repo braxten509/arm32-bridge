@@ -79,6 +79,17 @@ fn workgroup_table() -> &'static Mutex<HashMap<usize, Arc<SharedWorkGroup>>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn workgroup_ports() -> &'static Mutex<HashMap<u32, Arc<SharedWorkGroup>>> {
+    static PORTS: OnceLock<Mutex<HashMap<u32, Arc<SharedWorkGroup>>>> = OnceLock::new();
+    PORTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Drops the workgroup association for a Mach port whose last send right was deallocated.
+pub(super) fn forget_port(port: u32) {
+    let removed = workgroup_ports().lock().unwrap().remove(&port);
+    drop(removed);
+}
+
 static NEXT_TOKEN_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Registers workloop, `dispatch_block_perform`, and `os_workgroup*` C entry points.
@@ -162,8 +173,12 @@ extern "C" fn parallel_create(_name: *const libc::c_char, _attributes: usize) ->
     allocate_workgroup(new_shared_group())
 }
 
-extern "C" fn create_with_port(_name: *const libc::c_char, _port: u32) -> usize {
-    allocate_workgroup(new_shared_group())
+extern "C" fn create_with_port(_name: *const libc::c_char, port: u32) -> usize {
+    if port == 0 {
+        return 0;
+    }
+    let shared = workgroup_ports().lock().unwrap().get(&port).cloned();
+    shared.map_or(0, allocate_workgroup)
 }
 
 extern "C" fn audio_interval_create(_name: *const libc::c_char, _clock: u32, _attributes: usize) -> usize {
@@ -366,9 +381,20 @@ extern "C" fn attribute_ok() -> i32 {
     0
 }
 
-unsafe extern "C" fn copy_port(_group: usize, port_out: *mut u32) -> i32 {
-    if !port_out.is_null() {
-        *port_out = 0;
+unsafe extern "C" fn copy_port(group: usize, port_out: *mut u32) -> i32 {
+    if port_out.is_null() {
+        return DARWIN_EINVAL;
     }
+    let Some(shared) = lookup_group(group) else {
+        *port_out = 0;
+        return DARWIN_EINVAL;
+    };
+    if shared.inner.lock().unwrap().cancelled {
+        *port_out = 0;
+        return DARWIN_ECANCELED;
+    }
+    let port = super::ports::allocate_send_port();
+    workgroup_ports().lock().unwrap().insert(port, shared);
+    *port_out = port;
     0
 }

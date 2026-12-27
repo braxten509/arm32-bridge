@@ -9,7 +9,7 @@
 
 use super::engine::{
     detect_languages, should_omit, tag_for_token, token_range_at, token_range_for, tokenize, TextToken,
-    OPTION_JOIN_NAMES,
+    OPTION_JOIN_NAMES, UNIT_DOCUMENT, UNIT_PARAGRAPH, UNIT_SENTENCE, UNIT_WORD,
 };
 use super::{autoreleased_string, block_invoke_pointer, TextRange};
 use crate::apple::core_data::{collections, string};
@@ -150,17 +150,32 @@ fn resolve_tag(
     tag_for_token(token, scheme, language)
 }
 
-extern "C" fn available_schemes(_: Class, _: Sel, _unit: isize, _language: Id) -> Id {
-    let names = [
-        "TokenType",
-        "LexicalClass",
-        "NameType",
-        "NameTypeOrLexicalClass",
-        "Lemma",
-        "Language",
-        "Script",
-        "Sentiment",
-    ];
+extern "C" fn available_schemes(_: Class, _: Sel, unit: isize, language: Id) -> Id {
+    let code = if language == 0 {
+        String::new()
+    } else {
+        string::get(language).to_lowercase()
+    };
+    let base = code.split(['-', '_']).next().unwrap_or("");
+    let names: Vec<&'static str> = match unit {
+        UNIT_WORD => {
+            let mut list = vec!["TokenType", "Language", "Script"];
+            if matches!(base, "en" | "fr" | "de" | "es" | "it" | "pt" | "ru" | "tr") {
+                list.extend_from_slice(&["LexicalClass", "NameType", "NameTypeOrLexicalClass", "Lemma"]);
+            }
+            list
+        }
+        UNIT_SENTENCE => vec!["TokenType", "Language", "Script"],
+        UNIT_PARAGRAPH => {
+            let mut list = vec!["Language", "Script"];
+            if matches!(base, "en" | "fr" | "de" | "es" | "it" | "pt" | "zh") {
+                list.push("Sentiment");
+            }
+            list
+        }
+        UNIT_DOCUMENT => vec!["Language", "Script"],
+        _ => vec!["TokenType", "Language", "Script"],
+    };
     let items: Vec<Id> = names.into_iter().map(autoreleased_string).collect();
     counted::autorelease(collections::array_from(&items))
 }

@@ -1,7 +1,7 @@
 //! What the LAPACK routines share: dense column-major matrices, argument checks and workspace answers.
 //!
-//! Used by `super::linear_solve`, `super::least_squares`, `super::eigen`, `super::eigen_general` and
-//! `super::singular`. Uses `super::samples`.
+//! Used by `super::linear_solve`, `super::lapack_symmetric`, `super::least_squares`, `super::eigen`,
+//! `super::eigen_general` and `super::singular`. Uses `super::samples`.
 //!
 //! Every argument arrives by address, integers are 32 bits, and matrices are stored column by column.
 //! The work itself runs in double precision for both the `s` and `d` routines.
@@ -13,7 +13,7 @@ use super::samples::Real;
 use crate::loader::symbols::Registry;
 
 /// The block size `ilaenv_` recommends, and the other tuning answers LAPACK documents.
-const BLOCK_SIZE: i32 = 64;
+pub(super) const BLOCK_SIZE: i32 = 64;
 const SMALLEST_BLOCK: i32 = 2;
 const CROSSOVER_SIZE: i32 = 128;
 const SHIFT_COUNT: i32 = 6;
@@ -128,12 +128,35 @@ pub(super) unsafe fn legal(info: *mut i32, tests: &[(i32, bool)]) -> bool {
     }
 }
 
-/// Handles `lwork`: writes the best size into `work[0]`, and says whether this call was only asking.
-pub(super) unsafe fn asked_size<T: Real>(work: *mut T, lwork: *const i32, best: usize) -> bool {
+/// Whether a workspace length is one the routine can take: -1, which only asks, or at least `smallest` and 1.
+pub(super) fn workspace_is_enough(length: i32, smallest: usize) -> bool {
+    length == -1 || usize::try_from(length).is_ok_and(|length| length >= smallest.max(1))
+}
+
+/// Writes the best size into `work[0]`.
+pub(super) unsafe fn answer_size<T: Real>(work: *mut T, best: usize) {
     if !work.is_null() {
         work.write_unaligned(T::from_double(best.max(1) as f64));
     }
-    integer(lwork) == -1
+}
+
+/// Handles `lwork`, and says whether the call ends here: it only asked for the best size, or `lwork` is below
+/// `smallest`, which is answered with `info = -position` and `work` untouched.
+pub(super) unsafe fn workspace_ends_call<T: Real>(
+    work: *mut T,
+    lwork: *const i32,
+    info: *mut i32,
+    position: i32,
+    smallest: usize,
+    best: usize,
+) -> bool {
+    let length = integer(lwork);
+    if !workspace_is_enough(length, smallest) {
+        report(info, -position);
+        return true;
+    }
+    answer_size(work, best);
+    length == -1
 }
 
 /// The tuning questions LAPACK's routines ask.

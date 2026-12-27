@@ -1,12 +1,12 @@
-//! Cryptographic primitives and container framing for Apple Encrypted Archives (`AEA*`).
+//! Cryptographic primitives, RFC 7914 scrypt, and `AEA1` container framing for Apple Encrypted Archives.
 //!
-//! Used by `super::encryption`. Uses `aes`, `cipher`, `p256`, and
-//! `crate::apple::core_data::crypto::Hash`.
+//! Used by `super::encryption` and `super::encryption_streams`. Uses `aes`, `p256`, and
+//! `crate::apple::core_data::crypto::{pbkdf2, Hash}`.
 //!
-//! Main parts, in order: container constants and parser, HKDF and AES-CTR helpers,
-//! constant-time equality and randomness, and elliptic-curve key and signature helpers.
+//! Main parts, in order: `AEA1` prologue constants and parser, HKDF-SHA256, RFC 7914 scrypt,
+//! AES-256-CTR and constant-time equality, kernel randomness, and NIST P-256 helpers.
 
-use crate::apple::core_data::crypto::Hash;
+use crate::apple::core_data::crypto::{pbkdf2, Hash};
 use aes::cipher::{BlockEncrypt, KeyInit};
 use aes::Aes256;
 use p256::ecdsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
@@ -15,70 +15,108 @@ use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::{PublicKey, SecretKey};
 
 pub(super) const CONTAINER_MAGIC: [u8; 4] = *b"AEA1";
+pub(super) const PROLOGUE_LENGTH: usize = 12;
+pub(super) const ROOT_HEADER_LENGTH: usize = 48;
 pub(super) const SIGNATURE_LENGTH: usize = 64;
+pub(super) const SIGNATURE_SLOT_LENGTH: usize = 128;
 pub(super) const MAC_LENGTH: usize = 32;
 pub(super) const KEY_LENGTH: usize = 32;
+pub(super) const NONCE_LENGTH: usize = 16;
+pub(super) const KEY_BUNDLE_LENGTH: usize = MAC_LENGTH + KEY_LENGTH + NONCE_LENGTH;
 pub(super) const SALT_LENGTH: usize = 32;
+pub(super) const EPHEMERAL_PUBLIC_LENGTH: usize = 65;
+
+/// Most memory one scrypt table may take. The strength comes from the file, and this is room for a cost of
+/// 2 to the power 20 at block size 8, five steps above what our writer uses.
+const SCRYPT_MEMORY_LIMIT: u64 = 1 << 30;
+/// Most block mixing one scrypt derivation may do, counted as cost times block size times parallelism.
+const SCRYPT_WORK_LIMIT: u64 = 1 << 23;
 
 pub(super) struct ParsedContainer {
     pub(super) profile: u32,
+    pub(super) scrypt_strength: u8,
     pub(super) authentication_data: Vec<u8>,
     pub(super) salt: Vec<u8>,
     pub(super) ephemeral_public_key: Vec<u8>,
-    pub(super) encrypted_attributes: Vec<u8>,
-    pub(super) header_end: usize,
-    pub(super) signature_offset: usize,
+    pub(super) signature_offset: Option<usize>,
     pub(super) signature: [u8; SIGNATURE_LENGTH],
-    pub(super) tag: [u8; MAC_LENGTH],
-    pub(super) payload: Vec<u8>,
+    pub(super) root_header: [u8; ROOT_HEADER_LENGTH],
+    pub(super) root_header_mac: [u8; MAC_LENGTH],
+    pub(super) root_authenticated_prefix_end: usize,
+    pub(super) clusters_offset: usize,
     pub(super) total_size: usize,
 }
 
-/// Parses an encrypted container buffer into its authenticated header, signature, MAC, and payload.
+/// Returns whether `profile` carries an ECDSA P-256 signature slot in its `AEA1` header.
+pub(super) fn profile_has_signature(profile: u32) -> bool {
+    matches!(profile, 0 | 2 | 4)
+}
+
+/// Returns whether `profile` carries an ECDHE P-256 ephemeral public key in its `AEA1` header.
+pub(super) fn profile_has_ephemeral_key(profile: u32) -> bool {
+    matches!(profile, 3 | 4)
+}
+
+/// Parses the `AEA1` prologue, authentication data, key material, and encrypted root header.
 pub(super) fn parse_container(bytes: &[u8]) -> Option<ParsedContainer> {
-    if bytes.len() < 8 || bytes[..4] != CONTAINER_MAGIC {
+    if bytes.len() < PROLOGUE_LENGTH || bytes[..4] != CONTAINER_MAGIC {
         return None;
     }
-    let mut cursor = 4usize;
-    let take_word = |offset: &mut usize| -> Option<u32> {
-        let value = u32::from_le_bytes(bytes.get(*offset..*offset + 4)?.try_into().ok()?);
-        *offset += 4;
-        Some(value)
-    };
-    let take_slice = |offset: &mut usize| -> Option<Vec<u8>> {
-        let length = take_word(offset)? as usize;
-        let slice = bytes.get(*offset..*offset + length)?.to_vec();
-        *offset += length;
-        Some(slice)
-    };
-    let profile = take_word(&mut cursor)?;
-    let authentication_data = take_slice(&mut cursor)?;
-    let salt = take_slice(&mut cursor)?;
-    let ephemeral_public_key = take_slice(&mut cursor)?;
-    let encrypted_attributes = take_slice(&mut cursor)?;
-    let payload_length = u64::from_le_bytes(bytes.get(cursor..cursor + 8)?.try_into().ok()?) as usize;
-    cursor += 8;
-    let header_end = cursor;
-    let signature_offset = cursor;
+    let profile_word = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+    let profile = profile_word & 0x00FF_FFFF;
+    let scrypt_strength = (profile_word >> 24) as u8;
+    if profile > 5 {
+        return None;
+    }
+    let auth_length = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
+    let mut cursor = PROLOGUE_LENGTH;
+    let authentication_data = bytes.get(cursor..cursor.checked_add(auth_length)?)?.to_vec();
+    cursor += auth_length;
+
+    let mut signature_offset = None;
     let mut signature = [0u8; SIGNATURE_LENGTH];
-    signature.copy_from_slice(bytes.get(cursor..cursor + SIGNATURE_LENGTH)?);
-    cursor += SIGNATURE_LENGTH;
-    let mut tag = [0u8; MAC_LENGTH];
-    tag.copy_from_slice(bytes.get(cursor..cursor + MAC_LENGTH)?);
+    if profile_has_signature(profile) {
+        let slot = bytes.get(cursor..cursor.checked_add(SIGNATURE_SLOT_LENGTH)?)?;
+        signature_offset = Some(cursor);
+        signature.copy_from_slice(&slot[..SIGNATURE_LENGTH]);
+        cursor += SIGNATURE_SLOT_LENGTH;
+    }
+
+    let ephemeral_public_key = if profile_has_ephemeral_key(profile) {
+        let slice = bytes
+            .get(cursor..cursor.checked_add(EPHEMERAL_PUBLIC_LENGTH)?)?
+            .to_vec();
+        cursor += EPHEMERAL_PUBLIC_LENGTH;
+        slice
+    } else {
+        Vec::new()
+    };
+
+    let salt = bytes.get(cursor..cursor.checked_add(SALT_LENGTH)?)?.to_vec();
+    cursor += SALT_LENGTH;
+
+    let root_authenticated_prefix_end = cursor;
+    let mut root_header = [0u8; ROOT_HEADER_LENGTH];
+    root_header.copy_from_slice(bytes.get(cursor..cursor.checked_add(ROOT_HEADER_LENGTH)?)?);
+    cursor += ROOT_HEADER_LENGTH;
+
+    let mut root_header_mac = [0u8; MAC_LENGTH];
+    root_header_mac.copy_from_slice(bytes.get(cursor..cursor.checked_add(MAC_LENGTH)?)?);
     cursor += MAC_LENGTH;
-    let payload = bytes.get(cursor..cursor + payload_length)?.to_vec();
+
     Some(ParsedContainer {
         profile,
+        scrypt_strength,
         authentication_data,
         salt,
         ephemeral_public_key,
-        encrypted_attributes,
-        header_end,
         signature_offset,
         signature,
-        tag,
-        payload,
-        total_size: cursor + payload_length,
+        root_header,
+        root_header_mac,
+        root_authenticated_prefix_end,
+        clusters_offset: cursor,
+        total_size: bytes.len(),
     })
 }
 
@@ -98,6 +136,154 @@ pub(super) fn hkdf_sha256(salt: &[u8], input: &[u8], info: &[u8], length: usize)
     }
     output.truncate(length);
     output
+}
+
+/// Splits an 80-byte HKDF key bundle into `(mac_key, aes_key, nonce)`.
+pub(super) fn split_key_bundle(bundle: &[u8]) -> ([u8; MAC_LENGTH], [u8; KEY_LENGTH], [u8; NONCE_LENGTH]) {
+    let mut mac_key = [0u8; MAC_LENGTH];
+    let mut aes_key = [0u8; KEY_LENGTH];
+    let mut nonce = [0u8; NONCE_LENGTH];
+    mac_key.copy_from_slice(&bundle[..MAC_LENGTH]);
+    aes_key.copy_from_slice(&bundle[MAC_LENGTH..MAC_LENGTH + KEY_LENGTH]);
+    nonce.copy_from_slice(&bundle[MAC_LENGTH + KEY_LENGTH..KEY_BUNDLE_LENGTH]);
+    (mac_key, aes_key, nonce)
+}
+
+/// Derives `output_length` bytes from `password` and `salt` using RFC 7914 scrypt.
+pub(super) fn scrypt_derive(
+    password: &[u8],
+    salt: &[u8],
+    cost_log2: u8,
+    block_size: usize,
+    parallelism: usize,
+    output_length: usize,
+) -> Option<Vec<u8>> {
+    if cost_log2 == 0 || block_size == 0 || parallelism == 0 {
+        return None;
+    }
+    let cost = 1usize.checked_shl(u32::from(cost_log2))?;
+    let chunk_bytes = 128usize.checked_mul(block_size)?;
+    let total_bytes = chunk_bytes.checked_mul(parallelism)?;
+    let table_bytes = cost.checked_mul(chunk_bytes)?;
+    let work = cost.checked_mul(block_size)?.checked_mul(parallelism)?;
+    let memory = table_bytes.max(total_bytes);
+    if memory as u64 > SCRYPT_MEMORY_LIMIT || work as u64 > SCRYPT_WORK_LIMIT {
+        return None;
+    }
+    let mut blocks = zeroed_bytes(total_bytes)?;
+    let mut scratch = zeroed_bytes(chunk_bytes)?;
+    let mut table = zeroed_bytes(table_bytes)?;
+    pbkdf2(Hash::Sha256, password, salt, 1, &mut blocks);
+    for chunk in blocks.chunks_exact_mut(chunk_bytes) {
+        scrypt_ro_mix(chunk, block_size, cost, &mut scratch, &mut table);
+    }
+
+    let mut derived = vec![0u8; output_length];
+    pbkdf2(Hash::Sha256, password, &blocks, 1, &mut derived);
+    Some(derived)
+}
+
+/// A block of zero bytes, or nothing when the host has no room for it.
+fn zeroed_bytes(length: usize) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(length).ok()?;
+    bytes.resize(length, 0);
+    Some(bytes)
+}
+
+fn scrypt_ro_mix(block: &mut [u8], block_size: usize, cost: usize, scratch: &mut [u8], table: &mut [u8]) {
+    let chunk_bytes = block.len();
+    for step in 0..cost {
+        let start = step * chunk_bytes;
+        table[start..start + chunk_bytes].copy_from_slice(block);
+        scrypt_block_mix(block, scratch, block_size);
+        block.copy_from_slice(scratch);
+    }
+    let mask = cost - 1;
+    let last_offset = (2 * block_size - 1) * 64;
+    for _ in 0..cost {
+        let index_word = u64::from_le_bytes(block[last_offset..last_offset + 8].try_into().unwrap());
+        let picked = (index_word as usize) & mask;
+        let start = picked * chunk_bytes;
+        for (slot, stored) in block.iter_mut().zip(&table[start..start + chunk_bytes]) {
+            *slot ^= *stored;
+        }
+        scrypt_block_mix(block, scratch, block_size);
+        block.copy_from_slice(scratch);
+    }
+}
+
+fn scrypt_block_mix(input: &[u8], output: &mut [u8], block_size: usize) {
+    let half_count = block_size;
+    let total_subblocks = 2 * block_size;
+    let mut running = [0u8; 64];
+    running.copy_from_slice(&input[(total_subblocks - 1) * 64..total_subblocks * 64]);
+    for index in 0..total_subblocks {
+        let slice = &input[index * 64..(index + 1) * 64];
+        for (slot, byte) in running.iter_mut().zip(slice.iter()) {
+            *slot ^= *byte;
+        }
+        salsa20_eight_core(&mut running);
+        let destination_index = if index % 2 == 0 {
+            index / 2
+        } else {
+            half_count + (index / 2)
+        };
+        output[destination_index * 64..(destination_index + 1) * 64].copy_from_slice(&running);
+    }
+}
+
+fn salsa20_eight_core(block: &mut [u8; 64]) {
+    let mut state = [0u32; 16];
+    for (slot, chunk) in state.iter_mut().zip(block.chunks_exact(4)) {
+        *slot = u32::from_le_bytes(chunk.try_into().unwrap());
+    }
+    let mut working = state;
+    for _ in 0..4 {
+        working[4] ^= working[0].wrapping_add(working[12]).rotate_left(7);
+        working[8] ^= working[4].wrapping_add(working[0]).rotate_left(9);
+        working[12] ^= working[8].wrapping_add(working[4]).rotate_left(13);
+        working[0] ^= working[12].wrapping_add(working[8]).rotate_left(18);
+
+        working[9] ^= working[5].wrapping_add(working[1]).rotate_left(7);
+        working[13] ^= working[9].wrapping_add(working[5]).rotate_left(9);
+        working[1] ^= working[13].wrapping_add(working[9]).rotate_left(13);
+        working[5] ^= working[1].wrapping_add(working[13]).rotate_left(18);
+
+        working[14] ^= working[10].wrapping_add(working[6]).rotate_left(7);
+        working[2] ^= working[14].wrapping_add(working[10]).rotate_left(9);
+        working[6] ^= working[2].wrapping_add(working[14]).rotate_left(13);
+        working[10] ^= working[6].wrapping_add(working[2]).rotate_left(18);
+
+        working[3] ^= working[15].wrapping_add(working[11]).rotate_left(7);
+        working[7] ^= working[3].wrapping_add(working[15]).rotate_left(9);
+        working[11] ^= working[7].wrapping_add(working[3]).rotate_left(13);
+        working[15] ^= working[11].wrapping_add(working[7]).rotate_left(18);
+
+        working[1] ^= working[0].wrapping_add(working[3]).rotate_left(7);
+        working[2] ^= working[1].wrapping_add(working[0]).rotate_left(9);
+        working[3] ^= working[2].wrapping_add(working[1]).rotate_left(13);
+        working[0] ^= working[3].wrapping_add(working[2]).rotate_left(18);
+
+        working[6] ^= working[5].wrapping_add(working[4]).rotate_left(7);
+        working[7] ^= working[6].wrapping_add(working[5]).rotate_left(9);
+        working[4] ^= working[7].wrapping_add(working[6]).rotate_left(13);
+        working[5] ^= working[4].wrapping_add(working[7]).rotate_left(18);
+
+        working[11] ^= working[10].wrapping_add(working[9]).rotate_left(7);
+        working[8] ^= working[11].wrapping_add(working[10]).rotate_left(9);
+        working[9] ^= working[8].wrapping_add(working[11]).rotate_left(13);
+        working[10] ^= working[9].wrapping_add(working[8]).rotate_left(18);
+
+        working[12] ^= working[15].wrapping_add(working[14]).rotate_left(7);
+        working[13] ^= working[12].wrapping_add(working[15]).rotate_left(9);
+        working[14] ^= working[13].wrapping_add(working[12]).rotate_left(13);
+        working[15] ^= working[14].wrapping_add(working[13]).rotate_left(18);
+    }
+    for index in 0..16 {
+        let sum = state[index].wrapping_add(working[index]).to_le_bytes();
+        block[index * 4..(index + 1) * 4].copy_from_slice(&sum);
+    }
 }
 
 /// Applies AES-256-CTR keystream XOR in place to `data`.

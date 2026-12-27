@@ -215,6 +215,7 @@ impl FlatShader {
                 glsl_source: source,
                 vertex_attributes: Vec::new(),
                 bindings,
+                reflected_arguments: Vec::new(),
                 held: Vec::new(),
                 argument_layouts: Vec::new(),
                 shared_buffers: Vec::new(),

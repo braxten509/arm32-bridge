@@ -18,7 +18,7 @@ use super::constants::{COMPARE_ALWAYS, LIBRARY_ERROR_DOMAIN, STENCIL_KEEP};
 use super::descriptor_parts::{allow_copies, ensure_child_object, set_copy};
 use super::newer::linking::linked_translation;
 use super::{define_metal_class, define_u32_property, define_usize_property, write_error};
-use crate::apple::core_data::{collections, string};
+use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get};
@@ -95,18 +95,6 @@ pub(super) fn register() {
             ("label", depth_stencil_label as usize),
         ],
     );
-
-    let render_reflection = define_metal_class("MTLRenderPipelineReflection", "NSObject", &[]);
-    methods(
-        render_reflection,
-        &[
-            ("vertexArguments", reflection_empty_array as usize),
-            ("fragmentArguments", reflection_empty_array as usize),
-        ],
-    );
-
-    let compute_reflection = define_metal_class("MTLComputePipelineReflection", "NSObject", &[]);
-    methods(compute_reflection, &[("arguments", reflection_empty_array as usize)]);
 
     register_depth_stencil_descriptors();
 }
@@ -371,10 +359,6 @@ extern "C" fn depth_stencil_label(this: Id, _: Sel) -> Id {
         .filter(|state| !state.label.is_empty())
         .map(|state| string::make(&state.label))
         .unwrap_or(0)
-}
-
-extern "C" fn reflection_empty_array(_this: Id, _: Sel) -> Id {
-    collections::array_autoreleased(&[])
 }
 
 define_property!(prop_descriptor_label, prop_set_descriptor_label, "label", copy, 0);

@@ -24,16 +24,19 @@ use super::commands::make_command_queue;
 use super::constants::{pixel_format_info, LIBRARY_ERROR_DOMAIN};
 use super::events::{event_of_handle, make_event, make_shared_event};
 use super::indirect_commands::make_command_list;
-use super::libraries::{compile_library_from_bytes, compile_library_from_source, compile_options_defines};
+use super::libraries::{
+    compile_library_from_bytes, compile_library_from_source, compile_options_defines, function_translated,
+};
 use super::newer::linking;
 use super::pipeline_descriptors::render_pipeline_spec;
 use super::pipelines::{
     make_compute_pipeline_state, make_depth_stencil_state, make_linked_compute_pipeline, make_render_pipeline_state,
 };
+use super::reflection::{make_compute_reflection, make_render_reflection};
 use super::samplers_sync::{make_fence, make_heap, make_sampler};
 use super::texture_descriptor::texture_descriptor_spec;
 use super::textures::make_texture_from_descriptor;
-use super::{alloc_tracked, define_metal_class, write_error, MetalSize, MetalSizeAndAlign};
+use super::{define_metal_class, write_error, MetalSize, MetalSizeAndAlign};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::{counted, done_blocks, properties};
@@ -450,15 +453,34 @@ extern "C" fn device_new_render_pipeline_reflection(
     out_error: *mut Id,
 ) -> Id {
     let pipeline = device_new_render_pipeline(this, 0, descriptor, out_error);
-    write_reflection(out_reflection, "MTLRenderPipelineReflection", pipeline);
+    write_render_reflection(out_reflection, descriptor, pipeline);
     pipeline
 }
 
-/// Hands back an autoreleased reflection object for a pipeline that was built, else `nil`.
-fn write_reflection(out_reflection: *mut Id, class_name: &str, pipeline: Id) {
+/// Hands back an autoreleased render reflection for a pipeline that was built, else `nil`.
+fn write_render_reflection(out_reflection: *mut Id, descriptor: Id, pipeline: Id) {
     if !out_reflection.is_null() {
         let reflection = if pipeline != 0 {
-            counted::autorelease(alloc_tracked(class_name))
+            let vertex = properties::property_get(descriptor, "vertexFunction")
+                .map(|value| value as Id)
+                .and_then(function_translated);
+            let fragment = properties::property_get(descriptor, "fragmentFunction")
+                .map(|value| value as Id)
+                .and_then(function_translated);
+            make_render_reflection(vertex.as_ref(), fragment.as_ref())
+        } else {
+            0
+        };
+        unsafe { *out_reflection = reflection };
+    }
+}
+
+/// Hands back an autoreleased compute reflection for a pipeline that was built, else `nil`.
+fn write_compute_reflection(out_reflection: *mut Id, function: Id, pipeline: Id) {
+    if !out_reflection.is_null() {
+        let reflection = if pipeline != 0 {
+            let compute = function_translated(function);
+            make_compute_reflection(compute.as_ref())
         } else {
             0
         };
@@ -485,7 +507,7 @@ extern "C" fn device_new_render_pipeline_options_async(
     let mut error_object = 0;
     let pipeline = device_new_render_pipeline(this, 0, descriptor, &mut error_object);
     let mut reflection = 0;
-    write_reflection(&mut reflection, "MTLRenderPipelineReflection", pipeline);
+    write_render_reflection(&mut reflection, descriptor, pipeline);
     done_blocks::tell(completion, &[pipeline, reflection, error_object]);
     if pipeline != 0 {
         counted::release(pipeline);
@@ -505,7 +527,7 @@ extern "C" fn device_new_compute_pipeline_function_reflection(
     out_error: *mut Id,
 ) -> Id {
     let pipeline = make_compute_pipeline_state(this, function, out_error);
-    write_reflection(out_reflection, "MTLComputePipelineReflection", pipeline);
+    write_compute_reflection(out_reflection, function, pipeline);
     pipeline
 }
 
@@ -532,7 +554,7 @@ extern "C" fn device_new_compute_pipeline_descriptor(
         0
     };
     let pipeline = make_linked_compute_pipeline(this, function, descriptor, out_error);
-    write_reflection(out_reflection, "MTLComputePipelineReflection", pipeline);
+    write_compute_reflection(out_reflection, function, pipeline);
     pipeline
 }
 

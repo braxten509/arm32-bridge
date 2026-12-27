@@ -148,7 +148,12 @@ extern "C" fn log_create_in_image(_dso: usize, subsystem: *const libc::c_char, c
 }
 
 extern "C" fn type_enabled(log: Id, kind: u8) -> bool {
-    kind != TYPE_DEBUG && DISABLED_LOG.get() != Some(&log)
+    kind != TYPE_DEBUG && !is_disabled(log)
+}
+
+/// Reports whether `log` is `_os_log_disabled`.
+pub(super) fn is_disabled(log: Id) -> bool {
+    DISABLED_LOG.get() == Some(&log)
 }
 
 /// `_os_log_impl` and its debug, error, and fault twins: a format and the macro's compact buffer.

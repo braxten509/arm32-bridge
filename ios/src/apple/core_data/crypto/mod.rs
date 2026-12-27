@@ -33,7 +33,7 @@ use crate::loader::symbols::Registry;
 pub(crate) use cipher::cc_crypt;
 pub use cipher::{crypt, Cryptor};
 pub(crate) use derivation::pbkdf2;
-pub use digest::{md5, sha1, sha256};
+pub use digest::{md5, sha1, sha256, RunningSha256};
 pub(crate) use hash_kind::Hash;
 
 /// Registers CommonCrypto digest, HMAC, encryption, and key derivation C entry points.

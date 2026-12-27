@@ -45,6 +45,7 @@ mod msl_expressions;
 mod msl_helper_dispatch;
 mod msl_helpers;
 mod msl_lexer;
+mod msl_members;
 mod msl_operators;
 mod msl_parser;
 mod msl_pointers;
@@ -64,6 +65,7 @@ mod msl_textures;
 mod msl_to_glsl;
 mod msl_type_parser;
 mod msl_types;
+mod reflection;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -73,6 +75,10 @@ use std::sync::Arc;
 
 pub use argument_layouts::{ArgumentLayout, ArgumentSlot, HeldKind, HELD_BYTES};
 pub use linking::{function_number, signatures, Signature};
+pub use reflection::{
+    ReflectedArgument, ReflectedArgumentKind, ReflectedArray, ReflectedMember, ReflectedStruct, DATA_TYPE_ARRAY,
+    DATA_TYPE_NONE, DATA_TYPE_POINTER, DATA_TYPE_STRUCT,
+};
 
 /// The line that sets a compute shader's group size, which the game only names when it runs it.
 pub const GROUP_SIZE_LINE: &str = "layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;";
@@ -203,6 +209,7 @@ pub struct TranslatedFunction {
     pub glsl_source: String,
     pub vertex_attributes: Vec<VertexAttribute>,
     pub bindings: Vec<ResourceBinding>,
+    pub reflected_arguments: Vec<ReflectedArgument>,
     /// What it takes out of argument buffers, those needed for finding others first.
     pub held: Vec<HeldResource>,
     /// What each argument buffer holds, by the buffer's index.

@@ -8,7 +8,7 @@
 //! Main parts, in order: the Householder factoring and applying, `geqrf`, `orgqr` and `ormqr`,
 //! `gels`, and `register`.
 
-use super::lapack_dense::{asked_size, integer, legal, letter, report, routine, Dense};
+use super::lapack_dense::{integer, legal, letter, report, routine, workspace_ends_call, Dense};
 use super::samples::Real;
 use crate::loader::symbols::Registry;
 
@@ -93,7 +93,8 @@ extern "C" fn orthogonal_factor<T: Real>(
         if !legal(info, &[(1, rows >= 0), (2, columns >= 0), (4, leading >= rows.max(1))]) {
             return 0;
         }
-        if asked_size(work, lwork, columns as usize * BLOCK) {
+        let best = columns as usize * BLOCK;
+        if workspace_ends_call(work, lwork, info, 7, columns as usize, best) {
             return 0;
         }
         let mut dense = Dense::read(matrix, leading as usize, rows as usize, columns as usize);
@@ -135,7 +136,8 @@ extern "C" fn orthogonal_build<T: Real>(
         if !legal(info, &tests) {
             return 0;
         }
-        if asked_size(work, lwork, columns as usize * BLOCK) {
+        let best = columns as usize * BLOCK;
+        if workspace_ends_call(work, lwork, info, 8, columns as usize, best) {
             return 0;
         }
         let (rows, columns) = (rows as usize, columns as usize);
@@ -183,7 +185,9 @@ extern "C" fn orthogonal_apply<T: Real>(
         if !legal(info, &tests) {
             return 0;
         }
-        if asked_size(work, lwork, (rows.max(columns)) as usize * BLOCK) || rows == 0 || columns == 0 {
+        let best = rows.max(columns) as usize * BLOCK;
+        let smallest = if side == b'L' { columns } else { rows } as usize;
+        if workspace_ends_call(work, lwork, info, 12, smallest, best) || rows == 0 || columns == 0 {
             return 0;
         }
         let factors = Dense::read(matrix, leading as usize, order as usize, count as usize);
@@ -231,11 +235,8 @@ extern "C" fn least_squares<T: Real>(
         if !legal(info, &tests) {
             return 0;
         }
-        if asked_size(
-            work,
-            lwork,
-            (rows.min(columns) + count.max(rows.min(columns))) as usize * BLOCK,
-        ) {
+        let smallest = (rows.min(columns) + count.max(rows.min(columns))) as usize;
+        if workspace_ends_call(work, lwork, info, 10, smallest, smallest * BLOCK) {
             return 0;
         }
         let (rows, columns, count) = (rows as usize, columns as usize, count as usize);

@@ -34,8 +34,8 @@ const SETTER_ARGUMENT_INDEX: usize = 3;
 const BOOL_BYTE_MASK: usize = 0xFF;
 /// How the classes of UIKit, WebKit, AVFoundation, MediaPlayer and Core Animation begin.
 const HIDING_KITS: [&str; 6] = ["UI", "_UI", "WK", "AV", "MP", "CA"];
-/// The first page of memory is never used, so a result this small can't be an object.
-const LAST_NUMBER: u64 = 4095;
+/// 64-bit iPhone programs keep the first 4 GB of memory empty, so a result this small can't be an object.
+const LAST_NUMBER: u64 = u32::MAX as u64;
 /// Largest whole-number magnitude boxed as an integer before falling back to float for `@sum`.
 const EXACT_DOUBLE_INTEGER_LIMIT: f64 = 9.0e15;
 

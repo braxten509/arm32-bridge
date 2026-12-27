@@ -11,8 +11,12 @@ use super::super::rate_reader::Block;
 /// Seconds until a room is silent, by `AVAudioUnitReverbPreset`: small, medium and large room, medium
 /// and large hall, plate, medium and large chamber, cathedral, and four more rooms and halls.
 const ROOM_SECONDS: [f64; 13] = [0.6, 0.9, 1.3, 1.9, 2.6, 1.5, 1.4, 2.1, 5.0, 1.5, 2.0, 2.2, 3.0];
+/// Delay scale per room preset so small rooms produce early reflections much sooner than halls.
+const ROOM_SCALE: [f64; 13] = [
+    0.42, 0.60, 0.76, 0.90, 1.0, 0.72, 0.70, 0.88, 1.15, 0.78, 0.92, 0.96, 1.08,
+];
 /// How much of the high tones each round trip loses.
-const DAMPING: f32 = 0.3;
+const DAMPING: f32 = 0.35;
 /// Lengths of the rings in frames at 44,100 a second; no two share a rhythm.
 const SIDE_BY_SIDE: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
 const ROW_LENGTH: [usize; 4] = [556, 441, 341, 225];
@@ -22,8 +26,8 @@ const DESIGN_RATE: f64 = 44_100.0;
 const BLUR: f32 = 0.5;
 /// A thousandth of the loudness counts as silent.
 const SILENT_SHARE: f64 = 0.001;
-/// Makes a steady tone come out as loud as from Apple's reverb.
-const LOUDNESS: f32 = 0.9;
+/// Wet-bus loudness matched to Apple's matrix reverb output.
+const LOUDNESS: f32 = 0.42;
 const SILENCE: f32 = 1e-5;
 
 struct Ring {
@@ -76,8 +80,10 @@ pub struct Reverb {
 
 impl Reverb {
     pub fn new(rate: f64, room: i64) -> Reverb {
-        let seconds = ROOM_SECONDS[(room.max(0) as usize).min(ROOM_SECONDS.len() - 1)];
-        let frames = |length: usize| (length as f64 * rate / DESIGN_RATE).round() as usize;
+        let preset_index = (room.max(0) as usize).min(ROOM_SECONDS.len() - 1);
+        let seconds = ROOM_SECONDS[preset_index];
+        let scale = ROOM_SCALE[preset_index];
+        let frames = |length: usize| (length as f64 * scale * rate / DESIGN_RATE).round().max(1.0) as usize;
         let mut power = 0.0;
         let echoes = [0, WIDER].map(|wider| {
             SIDE_BY_SIDE

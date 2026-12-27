@@ -13,10 +13,10 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use super::playback::{self, item_status, READY};
-use super::{close_video_of, player_item, player_rate, CmTime, TIME_INDEFINITE};
+use super::{close_video_of, player_item, player_rate, CmTime, TIME_INDEFINITE, TIME_VALID};
 use crate::apple::core_data::run_loop::{post, post_after, Work};
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::geometry::Rect;
+use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::shared::object::{class_methods, define_class, kvo_notify, methods, tells_itself};
 use crate::apple::shared::properties::{
     define_property, property_get, property_set, property_set_held, property_set_object,
@@ -175,6 +175,37 @@ fn value(object: Id, key: &str) -> Id {
     runtime::send(object, "valueForKey:", &[counted::autorelease(string::make(key))])
 }
 
+fn boxed_indefinite_time() -> Id {
+    let class = runtime::class_named("NSValue");
+    let selector = runtime::sel("valueWithCMTime:");
+    let Some(implementation) = runtime::imp_for(class, selector) else {
+        return 0;
+    };
+    let make: extern "C" fn(Class, Sel, CmTime) -> Id = unsafe { std::mem::transmute(implementation) };
+    let indefinite = CmTime {
+        flags: TIME_VALID | TIME_INDEFINITE,
+        ..CmTime::valid(0, 0)
+    };
+    make(class, selector, indefinite)
+}
+
+fn boxed_zero_size() -> Id {
+    let class = runtime::class_named("NSValue");
+    let selector = runtime::sel("valueWithCGSize:");
+    let Some(implementation) = runtime::imp_for(class, selector) else {
+        return 0;
+    };
+    let make: extern "C" fn(Class, Sel, Size) -> Id = unsafe { std::mem::transmute(implementation) };
+    make(
+        class,
+        selector,
+        Size {
+            width: 0.0,
+            height: 0.0,
+        },
+    )
+}
+
 /// Tells everybody that `item` can be played, or can't; its status already says so.
 pub(super) fn tell_status(item: Id, old: isize) {
     let status = item_status(item, 0);
@@ -186,14 +217,28 @@ pub(super) fn tell_status(item: Id, old: isize) {
     if status == READY && runtime::responds(item, "presentationSize") {
         let nothing = collections::array_autoreleased(&[]);
         kvo_notify(item, "tracks", nothing, value(item, "tracks"));
-        kvo_notify(item, "duration", 0, value(item, "duration"));
-        kvo_notify(item, "presentationSize", 0, value(item, "presentationSize"));
+        kvo_notify(item, "duration", boxed_indefinite_time(), value(item, "duration"));
+        kvo_notify(
+            item,
+            "presentationSize",
+            boxed_zero_size(),
+            value(item, "presentationSize"),
+        );
         kvo_notify(item, "playbackBufferEmpty", number(1), number(0));
         kvo_notify(item, "loadedTimeRanges", nothing, value(item, "loadedTimeRanges"));
         kvo_notify(item, "playbackLikelyToKeepUp", number(0), number(1));
     }
     kvo_notify(item, "status", number(old), number(status));
-    players.into_iter().for_each(settle);
+    for player in players {
+        if status == READY && player_rate(player, 0) != 0.0 {
+            super::resume_when_ready(player, item);
+        } else {
+            settle(player);
+            if status != READY && player_rate(player, 0) != 0.0 {
+                super::super::queue_player::skip_failed(player, item);
+            }
+        }
+    }
 }
 
 extern "C" fn keeps_up(item: Id, _: Sel) -> bool {
@@ -263,11 +308,27 @@ pub(super) fn set_rate(player: Id, rate: f32) {
     }
 }
 
+pub(super) fn waits_to_minimize_stalling(player: Id) -> bool {
+    waits(player, 0)
+}
+
+/// Marks `player` as evaluating its buffering rate and brings `timeControlStatus` to `WAITING`.
+pub(super) fn begin_waiting(player: Id) {
+    property_set(player, "waitingEvaluating", 1);
+    settle(player);
+}
+
+/// Clears the transient buffering-evaluation state on `player`.
+pub(super) fn clear_waiting(player: Id) {
+    property_set(player, "waitingEvaluating", 0);
+}
+
 /// Brings the player's state and its layers up to date, telling of what changed.
 pub(super) fn settle(player: Id) {
     let item = player_item(player, 0);
     let ready = item != 0 && item_status(item, 0) == READY;
-    let new = match (player_rate(player, 0) != 0.0, ready) {
+    let evaluating = property_get(player, "waitingEvaluating").unwrap_or(0) != 0;
+    let new = match (player_rate(player, 0) != 0.0, ready && !evaluating) {
         (false, _) => PAUSED,
         (true, false) => WAITING,
         (true, true) => PLAYING,
@@ -289,10 +350,13 @@ extern "C" fn why_waiting(player: Id, selector: Sel) -> Id {
         return 0;
     }
     let item = player_item(player, 0);
-    let reason = if item == 0 || item_status(item, 0) != 0 {
+    let evaluating = property_get(player, "waitingEvaluating").unwrap_or(0) != 0;
+    let reason = if item == 0 || item_status(item, 0) == 2 {
         "AVPlayerWaitingWithNoItemToPlayReason"
-    } else {
+    } else if evaluating || item_status(item, 0) == 0 {
         "AVPlayerWaitingWhileEvaluatingBufferingRateReason"
+    } else {
+        "AVPlayerWaitingWithNoItemToPlayReason"
     };
     counted::autorelease(string::make(reason))
 }

@@ -80,14 +80,27 @@ impl RateReader {
         channels: usize,
         make: &mut dyn FnMut(usize) -> Option<Block>,
     ) -> Option<Block> {
-        if (step - 1.0).abs() < SAME_SPEED && self.kept.is_empty() {
+        self.read_with_lead(frames, step, channels, 0, make)
+    }
+
+    /// Reads resampled frames with `lead_output_frames` of causal filter group delay before frame 0.
+    pub fn read_with_lead(
+        &mut self,
+        frames: usize,
+        step: f64,
+        channels: usize,
+        lead_output_frames: usize,
+        make: &mut dyn FnMut(usize) -> Option<Block>,
+    ) -> Option<Block> {
+        if (step - 1.0).abs() < SAME_SPEED && self.kept.is_empty() && lead_output_frames == 0 {
             return make(frames).map(|block| block.with_channels(channels));
         }
         let reach = resample::reach(step);
         if self.kept.is_empty() || self.channels != channels {
-            // Silence before the first frame, so that it can be read like any other.
+            let lead_input = (lead_output_frames as f64 * step).round() as usize;
+            // Silence before the first frame, plus optional causal filter lead-in.
             self.channels = channels;
-            self.kept = vec![0.0; reach * channels];
+            self.kept = vec![0.0; (reach + lead_input) * channels];
             self.place = reach as f64;
             self.quiet = true;
         }

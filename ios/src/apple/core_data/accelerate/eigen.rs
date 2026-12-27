@@ -1,74 +1,19 @@
-//! LAPACK's symmetric eigenvalue problem, solved by Jacobi rotations.
+//! LAPACK's symmetric eigenvalue problem (`syev`, `syevd`): the calls.
 //!
-//! Used by `super::register`. Uses `super::lapack_dense` and `super::samples`.
+//! Used by `super::register`. Uses `super::symmetric_steps`, `super::reflections`,
+//! `super::lapack_dense` and `super::samples`.
 //!
 //! Eigenvalues come out in rising order, with their unit eigenvectors in the columns of `A`.
 //!
-//! Main parts, in order: the rotations, the `syev` and `syevd` entry points, and `register`.
+//! Main parts, in order: the `syev` and `syevd` entry points, and `register`.
 
-use super::lapack_dense::{asked_size, integer, legal, letter, report, routine, Dense};
+use super::lapack_dense::{
+    answer_size, integer, legal, letter, report, routine, workspace_ends_call, workspace_is_enough, Dense,
+};
+use super::reflections::Precision;
 use super::samples::Real;
+use super::symmetric_steps::eigen_steps;
 use crate::loader::symbols::Registry;
-
-/// Sweeps after which the rotations stop; symmetric matrices settle in about ten.
-const MOST_SWEEPS: usize = 60;
-
-/// Diagonalizes a symmetric matrix; answers its eigenvalues (rising), their vectors, and whether it settled.
-fn jacobi(mut matrix: Dense) -> (Vec<f64>, Dense, bool) {
-    let size = matrix.rows;
-    let mut vectors = Dense::identity(size);
-    let whole: f64 = matrix.values.iter().map(|value| value * value).sum();
-    let mut settled = false;
-    for _ in 0..MOST_SWEEPS {
-        let mut off = 0.0;
-        for low_index in 0..size {
-            for high_index in low_index + 1..size {
-                off += matrix[(low_index, high_index)] * matrix[(low_index, high_index)];
-            }
-        }
-        if off <= whole * 1e-30 {
-            settled = true;
-            break;
-        }
-        for low_index in 0..size {
-            for high_index in low_index + 1..size {
-                let coupling = matrix[(low_index, high_index)];
-                if coupling == 0.0 {
-                    continue;
-                }
-                let theta = (matrix[(high_index, high_index)] - matrix[(low_index, low_index)]) / (2.0 * coupling);
-                let tangent = theta.signum() / (theta.abs() + theta.hypot(1.0));
-                let cosine = 1.0 / tangent.hypot(1.0);
-                let sine = tangent * cosine;
-                for step in 0..size {
-                    let (one, other) = (matrix[(step, low_index)], matrix[(step, high_index)]);
-                    matrix[(step, low_index)] = cosine * one - sine * other;
-                    matrix[(step, high_index)] = sine * one + cosine * other;
-                }
-                for step in 0..size {
-                    let (one, other) = (matrix[(low_index, step)], matrix[(high_index, step)]);
-                    matrix[(low_index, step)] = cosine * one - sine * other;
-                    matrix[(high_index, step)] = sine * one + cosine * other;
-                }
-                for step in 0..size {
-                    let (one, other) = (vectors[(step, low_index)], vectors[(step, high_index)]);
-                    vectors[(step, low_index)] = cosine * one - sine * other;
-                    vectors[(step, high_index)] = sine * one + cosine * other;
-                }
-            }
-        }
-    }
-    let mut order: Vec<usize> = (0..size).collect();
-    order.sort_by(|&first, &second| matrix[(first, first)].total_cmp(&matrix[(second, second)]));
-    let values = order.iter().map(|&step| matrix[(step, step)]).collect();
-    let mut sorted = Dense::zero(size, size);
-    for (place, &step) in order.iter().enumerate() {
-        for row in 0..size {
-            sorted[(row, place)] = vectors[(row, step)];
-        }
-    }
-    (values, sorted, settled)
-}
 
 /// The work of `syev` once its arguments passed.
 unsafe fn solve<T: Real>(
@@ -80,18 +25,9 @@ unsafe fn solve<T: Real>(
     values: *mut T,
     info: *mut i32,
 ) {
-    let mut symmetric = Dense::read(matrix, leading, size, size);
     // Only the named triangle is given.
-    for column in 0..size {
-        for row in 0..column {
-            if uplo == b'U' {
-                symmetric[(column, row)] = symmetric[(row, column)];
-            } else {
-                symmetric[(row, column)] = symmetric[(column, row)];
-            }
-        }
-    }
-    let (found, vectors, settled) = jacobi(symmetric);
+    let given = Dense::read(matrix, leading, size, size);
+    let (found, vectors, settled) = eigen_steps(given, uplo == b'U', Precision::of::<T>());
     for (index, value) in found.into_iter().enumerate() {
         values.add(index).write_unaligned(T::from_double(value));
     }
@@ -120,7 +56,11 @@ extern "C" fn symmetric_eigen<T: Real>(
             (3, size >= 0),
             (5, leading >= size.max(1)),
         ];
-        if !legal(info, &tests) || asked_size(work, lwork, (size as usize * 34).max(1)) || size == 0 {
+        if !legal(info, &tests) {
+            return 0;
+        }
+        let (smallest, best) = ((3 * size as usize).saturating_sub(1), size as usize * 34);
+        if workspace_ends_call(work, lwork, info, 8, smallest, best) || size == 0 {
             return 0;
         }
         solve(job, triangle, size as usize, matrix, leading as usize, values, info);
@@ -159,10 +99,22 @@ extern "C" fn symmetric_eigen_divided<T: Real>(
         } else {
             (2 * count + 1, 1)
         };
+        let (length, integer_length) = (integer(lwork), integer(liwork));
+        let asking = length == -1 || integer_length == -1;
+        let (smallest, smallest_integers) = if count <= 1 { (1, 1) } else { (best, integers) };
+        if !asking && !workspace_is_enough(length, smallest) {
+            report(info, -8);
+            return 0;
+        }
+        if !asking && !workspace_is_enough(integer_length, smallest_integers) {
+            report(info, -10);
+            return 0;
+        }
         if !integer_work.is_null() {
             integer_work.write_unaligned(integers as i32);
         }
-        if asked_size(work, lwork, best) || integer(liwork) == -1 || size == 0 {
+        answer_size(work, best);
+        if asking || size == 0 {
             return 0;
         }
         solve(job, triangle, count, matrix, leading as usize, values, info);

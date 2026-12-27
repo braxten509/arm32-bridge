@@ -43,27 +43,26 @@ pub(super) const HASH_SHA512: u32 = 5;
 
 pub(super) const COMPRESSION_NONE: u32 = 0;
 pub(super) const COMPRESSION_LZ4: u32 = 0x100;
-pub(super) const COMPRESSION_ZLIB: u32 = 0x205;
+pub(super) const COMPRESSION_ZLIB: u32 = 0x505;
 pub(super) const COMPRESSION_LZMA: u32 = 0x306;
 pub(super) const COMPRESSION_LZBITMAP: u32 = 0x702;
 pub(super) const COMPRESSION_LZFSE: u32 = 0x801;
-pub(super) const COMPRESSION_LZRAVEN: u32 = 0x900;
 
-pub(super) const FLAG_IGNORE_NOT_PERMITTED: u64 = 1 << 2;
+pub(super) const FLAG_IGNORE_NOT_PERMITTED: u64 = 1;
 
-pub(super) const MESSAGE_SEARCH_PRUNE_DIRECTORY: u32 = 1;
-pub(super) const MESSAGE_SEARCH_EXCLUDE: u32 = 2;
-pub(super) const MESSAGE_SEARCH_FAIL: u32 = 3;
-pub(super) const MESSAGE_EXTRACT_BEGIN: u32 = 4;
-pub(super) const MESSAGE_EXTRACT_END: u32 = 5;
-pub(super) const MESSAGE_EXTRACT_FAIL: u32 = 6;
-pub(super) const MESSAGE_EXTRACT_ATTRIBUTES: u32 = 7;
-pub(super) const MESSAGE_EXTRACT_EXTENDED_ATTRIBUTES: u32 = 8;
-pub(super) const MESSAGE_CONVERT_EXCLUDE: u32 = 10;
-pub(super) const MESSAGE_ENCODE_SCANNING: u32 = 11;
-pub(super) const MESSAGE_ENCODE_WRITING: u32 = 12;
-pub(super) const MESSAGE_DECODE_READING: u32 = 13;
-pub(super) const MESSAGE_PROCESS_EXCLUDE: u32 = 14;
+pub(super) const MESSAGE_SEARCH_PRUNE_DIRECTORY: u32 = 10;
+pub(super) const MESSAGE_SEARCH_EXCLUDE: u32 = 11;
+pub(super) const MESSAGE_SEARCH_FAIL: u32 = 12;
+pub(super) const MESSAGE_EXTRACT_BEGIN: u32 = 20;
+pub(super) const MESSAGE_EXTRACT_END: u32 = 21;
+pub(super) const MESSAGE_EXTRACT_FAIL: u32 = 22;
+pub(super) const MESSAGE_EXTRACT_ATTRIBUTES: u32 = 23;
+pub(super) const MESSAGE_EXTRACT_EXTENDED_ATTRIBUTES: u32 = 24;
+pub(super) const MESSAGE_CONVERT_EXCLUDE: u32 = 40;
+pub(super) const MESSAGE_ENCODE_SCANNING: u32 = 30;
+pub(super) const MESSAGE_ENCODE_WRITING: u32 = 31;
+pub(super) const MESSAGE_DECODE_READING: u32 = 60;
+pub(super) const MESSAGE_PROCESS_EXCLUDE: u32 = 50;
 
 pub(super) const MESSAGE_STATUS_OK: i32 = 0;
 pub(super) const MESSAGE_STATUS_SKIP: i32 = 1;

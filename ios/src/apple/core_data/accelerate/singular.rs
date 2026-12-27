@@ -1,183 +1,17 @@
-//! LAPACK's singular value decomposition (`gesvd`, `gesdd`), by one-sided Jacobi rotations.
+//! LAPACK's singular value decomposition (`gesvd`, `gesdd`): the calls.
 //!
-//! Used by `super::register`. Uses `super::lapack_dense` and `super::samples`.
+//! Used by `super::register`. Uses `super::bidiagonal_steps`, `super::reflections`,
+//! `super::lapack_dense` and `super::samples`.
 //!
-//! `A = U diag(s) VT`, with the singular values falling.
+//! `A = U diag(s) VT`, with the singular values falling and the vectors signed as LAPACK signs them.
 //!
-//! Main parts, in order: the decomposition, completing orthonormal bases, writing the parts asked
-//! for, the two entry points, and `register`.
+//! Main parts, in order: writing the parts asked for, the two entry points, and `register`.
 
-use super::lapack_dense::{asked_size, integer, legal, letter, report, routine, Dense};
+use super::bidiagonal_steps::{singular_steps, Decomposition};
+use super::lapack_dense::{integer, legal, letter, report, routine, workspace_ends_call, Dense};
+use super::reflections::Precision;
 use super::samples::Real;
 use crate::loader::symbols::Registry;
-
-const MOST_SWEEPS: usize = 60;
-
-struct Parts {
-    /// Rows of `A` by `min(rows, columns)`.
-    left: Dense,
-    values: Vec<f64>,
-    /// `columns of A` by `min(rows, columns)`: `V`, not yet transposed.
-    right: Dense,
-    settled: bool,
-}
-
-fn inner(first: &[f64], second: &[f64]) -> f64 {
-    first.iter().zip(second).map(|(a, b)| a * b).sum()
-}
-
-fn rotate_columns(matrix: &mut Dense, low_index: usize, high_index: usize, cosine: f64, sine: f64) {
-    for row in 0..matrix.rows {
-        let (one, other) = (matrix[(row, low_index)], matrix[(row, high_index)]);
-        matrix[(row, low_index)] = cosine * one - sine * other;
-        matrix[(row, high_index)] = sine * one + cosine * other;
-    }
-}
-
-/// Makes the columns of a tall matrix orthogonal; their lengths are the singular values.
-fn decompose_tall(mut work: Dense) -> Parts {
-    let count = work.columns;
-    let mut right = Dense::identity(count);
-    let mut settled = false;
-    for _ in 0..MOST_SWEEPS {
-        let mut turned = false;
-        for low_index in 0..count {
-            for high_index in low_index + 1..count {
-                let alpha = inner(work.column(low_index), work.column(low_index));
-                let beta = inner(work.column(high_index), work.column(high_index));
-                let gamma = inner(work.column(low_index), work.column(high_index));
-                if gamma.abs() <= 1e-15 * (alpha * beta).sqrt() {
-                    continue;
-                }
-                turned = true;
-                let zeta = (beta - alpha) / (2.0 * gamma);
-                let tangent = zeta.signum() / (zeta.abs() + zeta.hypot(1.0));
-                let cosine = 1.0 / tangent.hypot(1.0);
-                let sine = cosine * tangent;
-                rotate_columns(&mut work, low_index, high_index, cosine, sine);
-                rotate_columns(&mut right, low_index, high_index, cosine, sine);
-            }
-        }
-        if !turned {
-            settled = true;
-            break;
-        }
-    }
-    let lengths: Vec<f64> = (0..count)
-        .map(|step| inner(work.column(step), work.column(step)).sqrt())
-        .collect();
-    let mut order: Vec<usize> = (0..count).collect();
-    order.sort_by(|&first, &second| lengths[second].total_cmp(&lengths[first]));
-    let mut left = Dense::zero(work.rows, count);
-    let mut sorted_right = Dense::zero(count, count);
-    let mut present = vec![false; count];
-    for (place, &step) in order.iter().enumerate() {
-        for row in 0..count {
-            sorted_right[(row, place)] = right[(row, step)];
-        }
-        if lengths[step] > 0.0 {
-            let mut column: Vec<f64> = (0..work.rows).map(|row| work[(row, step)] / lengths[step]).collect();
-            // Re-orthogonalize against accepted columns so tiny nonzero singular values keep their sign.
-            for _ in 0..2 {
-                for (earlier, &accepted) in present.iter().enumerate().take(place) {
-                    if accepted {
-                        let share = inner(left.column(earlier), &column);
-                        for (value, &other) in column.iter_mut().zip(left.column(earlier)) {
-                            *value -= share * other;
-                        }
-                    }
-                }
-            }
-            let residual = inner(&column, &column).sqrt();
-            if residual > 0.5 {
-                for (row, value) in column.into_iter().enumerate() {
-                    left[(row, place)] = value / residual;
-                }
-                present[place] = true;
-            }
-        }
-    }
-    // Columns of zero singular values still have to be unit vectors at right angles to the rest.
-    for place in 0..count {
-        if present[place] {
-            continue;
-        }
-        for axis in 0..work.rows {
-            let mut candidate = vec![0.0; work.rows];
-            candidate[axis] = 1.0;
-            for _ in 0..2 {
-                for (other_place, &accepted) in present.iter().enumerate() {
-                    if accepted {
-                        let share = inner(left.column(other_place), &candidate);
-                        for (value, &other) in candidate.iter_mut().zip(left.column(other_place)) {
-                            *value -= share * other;
-                        }
-                    }
-                }
-            }
-            let length = inner(&candidate, &candidate).sqrt();
-            if length > 0.5 / (work.rows as f64).sqrt() {
-                for (row, value) in candidate.into_iter().enumerate() {
-                    left[(row, place)] = value / length;
-                }
-                present[place] = true;
-                break;
-            }
-        }
-    }
-    Parts {
-        left,
-        values: order.iter().map(|&step| lengths[step]).collect(),
-        right: sorted_right,
-        settled,
-    }
-}
-
-fn decompose(matrix: Dense) -> Parts {
-    if matrix.rows >= matrix.columns {
-        return decompose_tall(matrix);
-    }
-    let parts = decompose_tall(matrix.transposed());
-    Parts {
-        left: parts.right,
-        values: parts.values,
-        right: parts.left,
-        settled: parts.settled,
-    }
-}
-
-/// The first `kept` columns of `basis`, filled up with orthonormal vectors to `total` columns.
-fn completed(basis: &Dense, kept: usize, total: usize) -> Dense {
-    let rows = basis.rows;
-    let mut result = Dense::zero(rows, total);
-    result.values[..kept * rows].copy_from_slice(&basis.values[..kept * rows]);
-    let mut filled = kept;
-    for axis in 0..rows {
-        if filled == total {
-            break;
-        }
-        let mut candidate = vec![0.0; rows];
-        candidate[axis] = 1.0;
-        // Twice, so rounding does not leave it leaning.
-        for _ in 0..2 {
-            for step in 0..filled {
-                let share = inner(result.column(step), &candidate);
-                for (value, &other) in candidate.iter_mut().zip(result.column(step)) {
-                    *value -= share * other;
-                }
-            }
-        }
-        let length = inner(&candidate, &candidate).sqrt();
-        // Some axis always keeps at least this much of itself outside the span.
-        if length > 0.5 / (rows as f64).sqrt() {
-            for (row, value) in candidate.into_iter().enumerate() {
-                result[(row, filled)] = value / length;
-            }
-            filled += 1;
-        }
-    }
-    result
-}
 
 /// Which columns of `U` (or rows of `VT`) a job letter asks for, and where they go.
 struct Wanted<T> {
@@ -187,18 +21,22 @@ struct Wanted<T> {
     leading: usize,
 }
 
-/// Writes `U` as columns and `V` as the rows of `VT`.
-unsafe fn write_parts<T: Real>(parts: &Parts, values: *mut T, left: Wanted<T>, right: Wanted<T>) {
+/// Writes the leading columns of `U` and the leading rows of `VT`.
+unsafe fn write_parts<T: Real>(parts: &Decomposition, values: *mut T, left: Wanted<T>, right: Wanted<T>) {
     for (index, &value) in parts.values.iter().enumerate() {
         values.add(index).write_unaligned(T::from_double(value));
     }
-    if left.count > 0 {
-        let full = completed(&parts.left, parts.left.columns.min(left.count), left.count);
-        full.write(left.target, left.leading);
+    for column in 0..left.count {
+        for row in 0..parts.left.rows {
+            let place = left.target.add(column * left.leading + row);
+            place.write_unaligned(T::from_double(parts.left[(row, column)]));
+        }
     }
-    if right.count > 0 {
-        let full = completed(&parts.right, parts.right.columns.min(right.count), right.count);
-        full.transposed().write(right.target, right.leading);
+    for row in 0..right.count {
+        for column in 0..parts.right.columns {
+            let place = right.target.add(column * right.leading + row);
+            place.write_unaligned(T::from_double(parts.right[(row, column)]));
+        }
     }
 }
 
@@ -241,11 +79,20 @@ extern "C" fn decomposition<T: Real>(
             ),
         ];
         let size = rows.min(columns).max(0) as usize;
-        if !legal(info, &tests) || asked_size(work, lwork, 5 * rows.max(columns).max(1) as usize) || size == 0 {
+        if !legal(info, &tests) {
+            return 0;
+        }
+        let longest = rows.max(columns) as usize;
+        let smallest = if size == 0 {
+            1
+        } else {
+            (3 * size + longest).max(5 * size)
+        };
+        if workspace_ends_call(work, lwork, info, 13, smallest, 5 * longest.max(1)) || size == 0 {
             return 0;
         }
         let (rows, columns, leading) = (rows as usize, columns as usize, leading as usize);
-        let parts = decompose(Dense::read(matrix, leading, rows, columns));
+        let parts = singular_steps(Dense::read(matrix, leading, rows, columns), Precision::of::<T>());
         report(info, i32::from(!parts.settled));
         let wanted = |job: u8, whole: usize, target: *mut T, target_leading: i32| match job {
             b'A' => Wanted {
@@ -320,12 +167,16 @@ extern "C" fn decomposition_divided<T: Real>(
         ];
         let (size, longest) = (rows.min(columns).max(0) as usize, rows.max(columns).max(1) as usize);
         let best = 4 * size * size + 7 * size + longest;
-        if !legal(info, &tests) || asked_size(work, lwork, best) || size == 0 {
+        if !legal(info, &tests) {
+            return 0;
+        }
+        // LAPACK's smallest length here differs between its versions, so only an empty one is refused.
+        if workspace_ends_call(work, lwork, info, 12, 1, best) || size == 0 {
             return 0;
         }
         let (rows, columns, leading) = (rows as usize, columns as usize, leading as usize);
         let (left_leading, right_leading) = (left_leading as usize, right_leading as usize);
-        let parts = decompose(Dense::read(matrix, leading, rows, columns));
+        let parts = singular_steps(Dense::read(matrix, leading, rows, columns), Precision::of::<T>());
         report(info, i32::from(!parts.settled));
         let tall = rows >= columns;
         let (left_wanted, right_wanted) = match job {

@@ -11,7 +11,7 @@
 use super::super::core_video::{self, CmTime, CmTimeRange};
 use super::super::video_toolbox::Mp4VideoTrack;
 use super::audio_mix::volume_at;
-use super::{game_fed, AUDIO, VIDEO};
+use super::{compositions, game_fed, AUDIO, VIDEO};
 use crate::apple::audio::audio_file::{self, Asbd};
 use crate::apple::audio::sound;
 use crate::apple::core_data::collections;
@@ -37,6 +37,8 @@ const FIXED_POINT_SCALE: f64 = 65_536.0;
 const KEY_VALUE_STATUS_LOADED: isize = 2;
 const BOOL_BYTE_MASK: usize = 0xFF;
 const STEREO: u32 = 2;
+/// Kept on an asset once its duration was asked for, from when on items made from it know it too.
+const DURATION_READ: &str = "durationRead";
 
 static TRACKS: Mutex<Option<HashMap<Id, (Id, TrackInfo)>>> = Mutex::new(None);
 
@@ -129,44 +131,60 @@ pub fn mp4_tracks(moov: &[u8]) -> Vec<TrackInfo> {
     tracks
 }
 
-/// Reads track metadata from an MP4/MOV movie header or a standalone audio file at `path`.
-pub fn file_tracks(path: &str) -> Result<Vec<TrackInfo>, String> {
+/// Reads the movie header (`mvhd`) duration and timescale from an MP4/MOV `moov` box.
+fn mp4_movie_duration(moov: &[u8]) -> Option<(i64, i32)> {
+    let mvhd = child_box(moov, b"mvhd")?;
+    let (scale, duration) = if mvhd.first() == Some(&1) {
+        (big_endian_u32(mvhd, 20)?, big_endian_u64(mvhd, 24)?)
+    } else {
+        (big_endian_u32(mvhd, 12)?, u64::from(big_endian_u32(mvhd, 16)?))
+    };
+    (scale > 0 && duration > 0).then_some((duration as i64, scale as i32))
+}
+
+fn read_moov_bytes(path: &str) -> Result<Option<Vec<u8>>, String> {
     let mut file = std::fs::File::open(path).map_err(|error| format!("{path}: {error}"))?;
     let length = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
     let mut head = [0u8; 12];
     file.read_exact(&mut head).map_err(|error| format!("{path}: {error}"))?;
-    if &head[4..8] == b"ftyp" || &head[4..8] == b"moov" || &head[4..8] == b"mdat" || &head[4..8] == b"wide" {
-        // Walk the top-level boxes without reading the media data.
-        let mut offset = 0u64;
-        while offset + BOX_HEADER_SIZE as u64 <= length {
-            let mut header = [0u8; EXTENDED_BOX_HEADER_SIZE];
-            file.seek(SeekFrom::Start(offset)).map_err(|error| error.to_string())?;
-            let read_bytes = file.read(&mut header).map_err(|error| error.to_string())?;
-            if read_bytes < BOX_HEADER_SIZE {
-                break;
-            }
-            let mut size = u32::from_be_bytes(header[..4].try_into().unwrap()) as u64;
-            let mut skip = BOX_HEADER_SIZE as u64;
-            if size == 1 && read_bytes >= EXTENDED_BOX_HEADER_SIZE {
-                size = u64::from_be_bytes(header[8..16].try_into().unwrap());
-                skip = EXTENDED_BOX_HEADER_SIZE as u64;
-            } else if size == 0 {
-                size = length - offset;
-            }
-            // A box past the end of the file: the file is cut short or broken.
-            if size < skip || size > length - offset {
-                break;
-            }
-            if &header[4..8] == b"moov" {
-                let mut moov = vec![0u8; (size - skip) as usize];
-                file.seek(SeekFrom::Start(offset + skip))
-                    .map_err(|error| error.to_string())?;
-                file.read_exact(&mut moov).map_err(|error| error.to_string())?;
-                return Ok(mp4_tracks(&moov));
-            }
-            offset += size;
+    if !matches!(&head[4..8], b"ftyp" | b"moov" | b"mdat" | b"wide") {
+        return Ok(None);
+    }
+    let mut offset = 0u64;
+    while offset + BOX_HEADER_SIZE as u64 <= length {
+        let mut header = [0u8; EXTENDED_BOX_HEADER_SIZE];
+        file.seek(SeekFrom::Start(offset)).map_err(|error| error.to_string())?;
+        let read_bytes = file.read(&mut header).map_err(|error| error.to_string())?;
+        if read_bytes < BOX_HEADER_SIZE {
+            break;
         }
-        return Err(format!("{path}: no movie header"));
+        let mut size = u32::from_be_bytes(header[..4].try_into().unwrap()) as u64;
+        let mut skip = BOX_HEADER_SIZE as u64;
+        if size == 1 && read_bytes >= EXTENDED_BOX_HEADER_SIZE {
+            size = u64::from_be_bytes(header[8..16].try_into().unwrap());
+            skip = EXTENDED_BOX_HEADER_SIZE as u64;
+        } else if size == 0 {
+            size = length - offset;
+        }
+        if size < skip || size > length - offset {
+            break;
+        }
+        if &header[4..8] == b"moov" {
+            let mut moov = vec![0u8; (size - skip) as usize];
+            file.seek(SeekFrom::Start(offset + skip))
+                .map_err(|error| error.to_string())?;
+            file.read_exact(&mut moov).map_err(|error| error.to_string())?;
+            return Ok(Some(moov));
+        }
+        offset += size;
+    }
+    Err(format!("{path}: no movie header"))
+}
+
+/// Reads track metadata from an MP4/MOV movie header or a standalone audio file at `path`.
+pub fn file_tracks(path: &str) -> Result<Vec<TrackInfo>, String> {
+    if let Some(moov) = read_moov_bytes(path)? {
+        return Ok(mp4_tracks(&moov));
     }
     let parsed = audio_file::parse_path(path).map_err(|code| {
         format!(
@@ -401,8 +419,16 @@ extern "C" fn asset_track_with_id(this: Id, _selector: Sel, id: i32) -> Id {
         .unwrap_or(0)
 }
 
-/// Returns the longest track's duration.
+/// Returns the MP4 movie-header duration when present, otherwise the longest track's duration.
 extern "C" fn asset_duration(this: Id, _selector: Sel) -> CmTime {
+    property_set(this, DURATION_READ, 1);
+    if let Some(path) = asset_path(this) {
+        if let Ok(Some(moov)) = read_moov_bytes(&path) {
+            if let Some((duration, timescale)) = mp4_movie_duration(&moov) {
+                return CmTime::new(duration, timescale);
+            }
+        }
+    }
     let longest = asset_tracks(this)
         .into_iter()
         .filter_map(track_of)
@@ -439,7 +465,13 @@ extern "C" fn asset_natural_size(this: Id, _selector: Sel) -> Size {
 }
 
 /// Loads asset tracks and invokes `handler` later on the main thread.
-extern "C" fn asset_load_values(this: Id, _selector: Sel, _keys: Id, handler: usize) {
+extern "C" fn asset_load_values(this: Id, _selector: Sel, keys: Id, handler: usize) {
+    if collections::array_items(keys)
+        .into_iter()
+        .any(|key| string::get(key) == "duration")
+    {
+        property_set(this, DURATION_READ, 1);
+    }
     if !game_fed::is_game_fed(this) {
         asset_tracks(this);
         return done_blocks::tell(handler, &[]);
@@ -557,10 +589,18 @@ fn sound_format(path: Option<String>, info: &TrackInfo) -> Asbd {
     )
 }
 
+fn item_is_ready(item: Id) -> bool {
+    property_get(item, "loadStatus") == Some(1)
+}
+
 /// The item's duration, which its asset tells: a composition has its own way.
+///
+/// Before the item is ready it is known only for a composition, and for a file whose length was asked for already.
 extern "C" fn item_duration(this: Id, _selector: Sel) -> CmTime {
     let asset = property_get(this, "asset").unwrap_or(0) as Id;
-    if asset == 0 {
+    let is_known =
+        item_is_ready(this) || compositions::is_composition(asset) || property_get(asset, DURATION_READ) == Some(1);
+    if asset == 0 || !is_known {
         return CmTime {
             flags: core_video::TIME_VALID | core_video::TIME_INDEFINITE,
             ..CmTime::INVALID
@@ -569,11 +609,15 @@ extern "C" fn item_duration(this: Id, _selector: Sel) -> CmTime {
     ask(asset, "duration")
 }
 
+/// The item's tracks: a composition's at once, a file's when the item is ready.
 extern "C" fn item_tracks(this: Id, _selector: Sel) -> Id {
+    let asset = property_get(this, "asset").unwrap_or(0) as Id;
+    if !item_is_ready(this) && !compositions::is_composition(asset) {
+        return collections::array_autoreleased(&[]);
+    }
     if let Some(list) = property_get(this, "itemTracks") {
         return list as Id;
     }
-    let asset = property_get(this, "asset").unwrap_or(0) as Id;
     let list: Vec<Id> = collections::array_items(runtime::send(asset, "tracks", &[]))
         .into_iter()
         .map(|track| {
@@ -589,7 +633,7 @@ extern "C" fn item_tracks(this: Id, _selector: Sel) -> Id {
 
 extern "C" fn item_presentation_size(this: Id, _selector: Sel) -> Size {
     let asset = property_get(this, "asset").unwrap_or(0) as Id;
-    if asset == 0 {
+    if asset == 0 || !item_is_ready(this) {
         Size {
             width: 0.0,
             height: 0.0,

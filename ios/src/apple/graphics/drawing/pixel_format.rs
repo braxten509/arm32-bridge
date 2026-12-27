@@ -63,12 +63,16 @@ pub(super) enum Slot {
     Index,
 }
 
-/// Where each 8-bit component of one pixel sits in memory.
+/// Where each component of one pixel sits in memory (8-bit integer or 32-bit float).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
     pub(super) slots: [Slot; 4],
     pub bytes: usize,
     pub(super) premultiplied: bool,
+    /// True when each channel is a 32-bit IEEE 754 float rather than an 8-bit integer.
+    pub(super) float_32: bool,
+    /// Byte order of 32-bit float channels (`ORDER_32_BIG`).
+    pub(super) big_endian: bool,
     /// Four-byte RGB pixel byte offsets for fast channel reads and writes.
     pub(super) fast: Option<Fast>,
     /// Palette entries for indexed pixel formats.
@@ -88,8 +92,42 @@ pub(super) struct Fast {
 }
 
 impl Layout {
+    fn channel_count(&self) -> usize {
+        if self.float_32 {
+            self.bytes / 4
+        } else {
+            self.bytes
+        }
+    }
+
+    fn read_channel(&self, pixel: &[u8], index: usize) -> f32 {
+        if self.float_32 {
+            let chunk: [u8; 4] = pixel[index * 4..index * 4 + 4].try_into().unwrap_or([0; 4]);
+            if self.big_endian {
+                f32::from_be_bytes(chunk)
+            } else {
+                f32::from_le_bytes(chunk)
+            }
+        } else {
+            pixel[index] as f32 / 255.0
+        }
+    }
+
+    fn write_channel(&self, pixel: &mut [u8], index: usize, value: f32) {
+        if self.float_32 {
+            let bytes = if self.big_endian {
+                value.to_be_bytes()
+            } else {
+                value.to_le_bytes()
+            };
+            pixel[index * 4..index * 4 + 4].copy_from_slice(&bytes);
+        } else {
+            pixel[index] = to_byte(value);
+        }
+    }
+
     pub fn has_alpha(&self) -> bool {
-        self.slots[..self.bytes].contains(&Slot::Alpha)
+        self.slots[..self.channel_count()].contains(&Slot::Alpha)
     }
 
     /// Whether the stored colors are multiplied by alpha.
@@ -116,8 +154,8 @@ impl Layout {
     /// The numbers of a converted space, made into the stored form of an sRGB color.
     fn unpack_managed(&self, model: &ColorModel, pixel: &[u8]) -> [f32; 4] {
         let (mut numbers, mut alpha) = ([0.0f64; 4], 1.0f64);
-        for (slot, &byte) in self.slots[..self.bytes].iter().zip(pixel) {
-            let value = f64::from(byte) / 255.0;
+        for (index, slot) in self.slots[..self.channel_count()].iter().enumerate() {
+            let value = f64::from(self.read_channel(pixel, index));
             match slot {
                 Slot::Red | Slot::Gray => numbers[0] = value,
                 Slot::Green => numbers[1] = value,
@@ -146,16 +184,17 @@ impl Layout {
         });
         let multiplier = if self.premultiplied { f64::from(alpha) } else { 1.0 };
         let numbers = model.encode_srgb(straight).map(|number| (number * multiplier) as f32);
-        for (slot, byte) in self.slots[..self.bytes].iter().zip(pixel.iter_mut()) {
-            *byte = match slot {
-                Slot::Red | Slot::Gray => to_byte(numbers[0]),
-                Slot::Green => to_byte(numbers[1]),
-                Slot::Blue => to_byte(numbers[2]),
-                Slot::Black => to_byte(numbers[3]),
-                Slot::Alpha => to_byte(alpha),
-                Slot::Skip => 255,
-                Slot::Index => 0,
+        for (index, slot) in self.slots[..self.channel_count()].iter().enumerate() {
+            let value = match slot {
+                Slot::Red | Slot::Gray => numbers[0],
+                Slot::Green => numbers[1],
+                Slot::Blue => numbers[2],
+                Slot::Black => numbers[3],
+                Slot::Alpha => alpha,
+                Slot::Skip => 1.0,
+                Slot::Index => 0.0,
             };
+            self.write_channel(pixel, index, value);
         }
     }
 
@@ -164,8 +203,8 @@ impl Layout {
             return self.unpack_managed(model, pixel);
         }
         let mut out = [0.0, 0.0, 0.0, 1.0];
-        for (slot, &byte) in self.slots[..self.bytes].iter().zip(pixel) {
-            let value = byte as f32 / 255.0;
+        for (index, slot) in self.slots[..self.channel_count()].iter().enumerate() {
+            let value = self.read_channel(pixel, index);
             match slot {
                 Slot::Red => out[0] = value,
                 Slot::Green => out[1] = value,
@@ -174,7 +213,7 @@ impl Layout {
                 Slot::Alpha => out[3] = value,
                 Slot::Skip | Slot::Black => {}
                 Slot::Index => {
-                    let colour = self.palette.map_or([0; 3], |palette| palette[byte as usize]);
+                    let colour = self.palette.map_or([0; 3], |palette| palette[pixel[index] as usize]);
                     out[..3].copy_from_slice(&colour.map(|channel| channel as f32 / 255.0));
                 }
             }
@@ -235,17 +274,18 @@ impl Layout {
                 *channel = if alpha > 0.0 { *channel / alpha } else { 0.0 };
             }
         }
-        for (slot, byte) in self.slots[..self.bytes].iter().zip(pixel.iter_mut()) {
-            *byte = match slot {
-                Slot::Red => to_byte(color[0]),
-                Slot::Green => to_byte(color[1]),
-                Slot::Blue => to_byte(color[2]),
-                Slot::Gray => to_byte(0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]),
-                Slot::Alpha => to_byte(color[3]),
-                Slot::Skip => 255,
+        for (index, slot) in self.slots[..self.channel_count()].iter().enumerate() {
+            let value = match slot {
+                Slot::Red => color[0],
+                Slot::Green => color[1],
+                Slot::Blue => color[2],
+                Slot::Gray => 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2],
+                Slot::Alpha => color[3],
+                Slot::Skip => 1.0,
                 // Indexed contexts are never created, so this branch is unreachable in practice.
-                Slot::Index | Slot::Black => 0,
+                Slot::Index | Slot::Black => 0.0,
             };
+            self.write_channel(pixel, index, value);
         }
     }
 }
@@ -262,7 +302,8 @@ pub struct Bitmap {
 
 impl Bitmap {
     pub fn layout(&self) -> Option<Layout> {
-        layout(self.space, 8, self.bits_per_pixel, self.info)
+        let bits_per_component = if self.info & FLOAT_COMPONENTS != 0 { 32 } else { 8 };
+        layout(self.space, bits_per_component, self.bits_per_pixel, self.info)
     }
 
     pub(super) fn pixel(&self, layout: &Layout, x: usize, row: usize) -> [f32; 4] {
@@ -351,10 +392,12 @@ impl Bitmap {
     }
 }
 
-/// Computes the memory layout of an 8-bit-per-component format, or `None` if unsupported.
+/// Computes the memory layout of an 8-bit integer or 32-bit float format, or `None` if unsupported.
 pub fn layout(space: Space, bits_per_component: usize, bits_per_pixel: usize, info: u32) -> Option<Layout> {
     use Slot::*;
-    if bits_per_component != 8 || info & FLOAT_COMPONENTS != 0 {
+    let float_32 = info & FLOAT_COMPONENTS != 0;
+    let valid_depth = (bits_per_component == 8 && !float_32) || (bits_per_component == 32 && float_32);
+    if !valid_depth {
         return None;
     }
     let alpha = info & ALPHA_MASK;
@@ -381,22 +424,32 @@ pub fn layout(space: Space, bits_per_component: usize, bits_per_pixel: usize, in
         (Space::Gray, NONE_SKIP_LAST) => &[Gray, Skip],
         (Space::Gray, NONE_SKIP_FIRST) => &[Skip, Gray],
         (Space::None, ALPHA_ONLY) => &[Alpha],
-        (Space::Indexed(_), ALPHA_NONE) => &[Index],
+        (Space::Indexed(_), ALPHA_NONE) if !float_32 => &[Index],
         _ => return None,
     };
     let palette = match space {
         Space::Indexed(palette) => Some(palette),
         _ => None,
     };
-    if bits_per_pixel != list.len() * 8 {
+    let channel_bytes = if float_32 { 4 } else { 1 };
+    if bits_per_pixel != list.len() * channel_bytes * 8 {
         return None;
     }
     let mut slots = [Skip; 4];
     slots[..list.len()].copy_from_slice(list);
-    match order {
-        0 | ORDER_32_BIG if order == 0 || list.len() == 4 => {}
-        ORDER_32_LITTLE if list.len() == 4 => slots.reverse(),
-        _ => return None,
+    let mut big_endian = false;
+    if float_32 {
+        match order {
+            0 | ORDER_32_LITTLE => {}
+            ORDER_32_BIG => big_endian = true,
+            _ => return None,
+        }
+    } else {
+        match order {
+            0 | ORDER_32_BIG if order == 0 || list.len() == 4 => {}
+            ORDER_32_LITTLE if list.len() == 4 => slots.reverse(),
+            _ => return None,
+        }
     }
     let find_slot = |wanted: Slot| slots.iter().position(|&slot| slot == wanted);
     let fast = match (
@@ -406,7 +459,7 @@ pub fn layout(space: Space, bits_per_component: usize, bits_per_pixel: usize, in
         find_slot(Blue),
         find_slot(Alpha).or(find_slot(Skip)),
     ) {
-        (4, Some(red), Some(green), Some(blue), Some(fourth)) if model.is_none() => Some(Fast {
+        (4, Some(red), Some(green), Some(blue), Some(fourth)) if model.is_none() && !float_32 => Some(Fast {
             red,
             green,
             blue,
@@ -417,8 +470,10 @@ pub fn layout(space: Space, bits_per_component: usize, bits_per_pixel: usize, in
     };
     Some(Layout {
         slots,
-        bytes: list.len(),
+        bytes: list.len() * channel_bytes,
         premultiplied: matches!(alpha, PREMULTIPLIED_LAST | PREMULTIPLIED_FIRST),
+        float_32,
+        big_endian,
         fast,
         palette,
         model,
@@ -441,23 +496,24 @@ pub(super) fn palette_ref(colours: &[[u8; 3]]) -> &'static Palette {
     made
 }
 
-/// Reports whether `CGBitmapContextCreate` supports drawing into this 8-bit format on iOS.
+/// Reports whether `CGBitmapContextCreate` supports drawing into this format on iOS.
 pub(super) fn context_supported(space: Space, bits_per_pixel: usize, info: u32) -> bool {
     let alpha = info & ALPHA_MASK;
+    let scale = if info & FLOAT_COMPONENTS != 0 { 4 } else { 1 };
     match space {
         Space::Rgb => {
-            bits_per_pixel == 32
+            bits_per_pixel == 32 * scale
                 && matches!(
                     alpha,
                     PREMULTIPLIED_LAST | PREMULTIPLIED_FIRST | NONE_SKIP_LAST | NONE_SKIP_FIRST
                 )
         }
-        Space::Gray => bits_per_pixel == 8 && alpha == ALPHA_NONE,
-        Space::None => bits_per_pixel == 8 && alpha == ALPHA_ONLY,
+        Space::Gray => bits_per_pixel == 8 * scale && alpha == ALPHA_NONE,
+        Space::None => bits_per_pixel == 8 * scale && alpha == ALPHA_ONLY,
         Space::Indexed(_) => false,
         Space::Managed(model) => match model.components() {
             1 => context_supported(Space::Gray, bits_per_pixel, info),
-            4 => bits_per_pixel == 32 && alpha == ALPHA_NONE,
+            4 => bits_per_pixel == 32 * scale && alpha == ALPHA_NONE,
             _ => context_supported(Space::Rgb, bits_per_pixel, info),
         },
     }

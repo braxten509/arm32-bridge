@@ -149,7 +149,13 @@ pub(super) fn detect_languages(
         .into_iter()
         .map(|(language, value)| (language, value / total))
         .collect();
-    ranked.sort_by(|left, right| right.1.total_cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    ranked.sort_by(|left, right| {
+        right
+            .1
+            .total_cmp(&left.1)
+            .then_with(|| (right.0 == "en").cmp(&(left.0 == "en")))
+            .then_with(|| left.0.cmp(&right.0))
+    });
     ranked
 }
 
@@ -158,29 +164,30 @@ fn score_latin_languages(input: &str, scores: &mut HashMap<String, f64>) {
         (
             "en",
             &[
-                "the", "and", "is", "in", "to", "of", "for", "with", "that", "this", "are", "was", "have", "you",
-                "hello", "world",
+                "the", "and", "is", "in", "to", "of", "for", "with", "that", "this", "are", "was", "were", "be",
+                "been", "have", "has", "had", "you", "they", "their", "from", "will", "would", "can", "could", "about",
+                "into", "over", "after", "great", "good", "hello", "world",
             ],
         ),
         (
             "es",
             &[
                 "el", "la", "los", "las", "de", "que", "y", "en", "por", "para", "con", "una", "hola", "mundo", "como",
-                "esta",
+                "esta", "espanol", "prueba", "pero", "donde",
             ],
         ),
         (
             "fr",
             &[
                 "le", "la", "les", "de", "des", "et", "est", "dans", "pour", "avec", "une", "bonjour", "monde", "vous",
-                "nous", "pas",
+                "nous", "pas", "suis", "je", "comment", "allez",
             ],
         ),
         (
             "de",
             &[
                 "der", "die", "das", "und", "ist", "in", "zu", "den", "mit", "auf", "nicht", "ein", "eine", "hallo",
-                "welt", "ich",
+                "welt", "ich", "war", "waren", "sind", "ueber", "fuer", "auch", "noch", "aber",
             ],
         ),
         (
@@ -235,9 +242,28 @@ fn score_latin_languages(input: &str, scores: &mut HashMap<String, f64>) {
         if word.is_empty() {
             continue;
         }
+        let mut matched_languages = Vec::new();
         for &(language, vocabulary) in LEXICONS {
             if vocabulary.contains(&word) {
-                *scores.entry(language.to_string()).or_insert(0.0) += 2.0;
+                matched_languages.push(language);
+            }
+        }
+        let weight = if matched_languages.len() > 1 { 0.75 } else { 2.0 };
+        for language in matched_languages {
+            *scores.entry(language.to_string()).or_insert(0.0) += weight;
+        }
+        if word.len() >= 5 {
+            if word.ends_with("ing") || word.ends_with("tion") || word.ends_with("ly") {
+                *scores.entry("en".to_string()).or_insert(0.0) += 0.75;
+            }
+            if word.ends_with("ung") || word.ends_with("keit") || word.ends_with("heit") || word.contains("sch") {
+                *scores.entry("de".to_string()).or_insert(0.0) += 0.75;
+            }
+            if word.ends_with("eau") || word.ends_with("eux") || word.ends_with("oir") {
+                *scores.entry("fr".to_string()).or_insert(0.0) += 0.75;
+            }
+            if word.ends_with("ando") || word.ends_with("iendo") || word.ends_with("dad") {
+                *scores.entry("es".to_string()).or_insert(0.0) += 0.75;
             }
         }
     }

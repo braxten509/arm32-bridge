@@ -88,6 +88,41 @@ pub(super) fn register() {
     type_ids::bind_counted_class(result);
 }
 
+fn script_for_language(language: &str) -> &'static str {
+    match language.split(['-', '_']).next().unwrap_or("") {
+        "ru" | "uk" | "bg" | "sr" => "Cyrl",
+        "ja" => "Jpan",
+        "ko" => "Kore",
+        "zh" => "Hans",
+        "ar" | "fa" | "ur" => "Arab",
+        "he" => "Hebr",
+        "el" => "Grek",
+        "hi" | "mr" => "Deva",
+        "th" => "Thai",
+        "bn" => "Beng",
+        "ta" => "Taml",
+        _ => "Latn",
+    }
+}
+
+fn default_language_for_script(script: &str) -> &'static str {
+    match script {
+        "Cyrl" => "ru",
+        "Jpan" => "ja",
+        "Kore" => "ko",
+        "Hans" => "zh-Hans",
+        "Hant" => "zh-Hant",
+        "Arab" => "ar",
+        "Hebr" => "he",
+        "Grek" => "el",
+        "Deva" => "hi",
+        "Thai" => "th",
+        "Beng" => "bn",
+        "Taml" => "ta",
+        _ => "en",
+    }
+}
+
 extern "C" fn contextual_with_language(class: Class, _: Sel, language: Id) -> Id {
     let instance = runtime::alloc_instance(class);
     let code = if language == 0 {
@@ -95,23 +130,40 @@ extern "C" fn contextual_with_language(class: Class, _: Sel, language: Id) -> Id
     } else {
         string::get(language)
     };
+    let script = script_for_language(&code);
     property_set_object(
         instance,
         "nlModelId",
         autoreleased_string(&format!("contextual.{code}")),
     );
     property_set_object(instance, "nlLang", autoreleased_string(&code));
+    property_set_object(instance, "nlScript", autoreleased_string(script));
     counted::autorelease(instance)
 }
 
-extern "C" fn contextual_with_script(class: Class, selector: Sel, script: Id) -> Id {
-    contextual_with_language(class, selector, script)
+extern "C" fn contextual_with_script(class: Class, _: Sel, script: Id) -> Id {
+    let instance = runtime::alloc_instance(class);
+    let script_code = if script == 0 {
+        "Latn".to_string()
+    } else {
+        string::get(script)
+    };
+    let language = default_language_for_script(&script_code);
+    property_set_object(
+        instance,
+        "nlModelId",
+        autoreleased_string(&format!("contextual.script.{script_code}")),
+    );
+    property_set_object(instance, "nlLang", autoreleased_string(language));
+    property_set_object(instance, "nlScript", autoreleased_string(&script_code));
+    counted::autorelease(instance)
 }
 
 extern "C" fn contextual_with_identifier(class: Class, _: Sel, identifier: Id) -> Id {
     let instance = runtime::alloc_instance(class);
     property_set_object(instance, "nlModelId", identifier);
     property_set_object(instance, "nlLang", autoreleased_string("en"));
+    property_set_object(instance, "nlScript", autoreleased_string("Latn"));
     counted::autorelease(instance)
 }
 
@@ -132,8 +184,13 @@ extern "C" fn contextual_languages(this: Id, _: Sel) -> Id {
     }
 }
 
-extern "C" fn contextual_scripts(_: Id, _: Sel) -> Id {
-    counted::autorelease(collections::array_from(&[autoreleased_string("Latn")]))
+extern "C" fn contextual_scripts(this: Id, _: Sel) -> Id {
+    let script = property_get(this, "nlScript").unwrap_or(0) as Id;
+    if script == 0 {
+        counted::autorelease(collections::array_from(&[autoreleased_string("Latn")]))
+    } else {
+        counted::autorelease(collections::array_from(&[script]))
+    }
 }
 
 extern "C" fn contextual_revision(_: Id, _: Sel) -> usize {

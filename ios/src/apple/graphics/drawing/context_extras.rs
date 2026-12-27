@@ -378,6 +378,20 @@ extern "C" fn context_fill_rects(context: Id, rects: *const Rect, count: usize) 
 }
 
 pub(super) extern "C" fn context_stroke_rect_with_width(context: Id, rect: Rect, width: f64) {
+    let kept = super::pdf::keep_shape(
+        "CGContextStrokeRectWithWidth",
+        context,
+        super::pdf::ShapePaint::STROKE,
+        |surface| {
+            surface.state.line_width = width.max(0.0);
+            let mut outline = Outline::default();
+            outline.rect(rect, &surface.to_device());
+            outline
+        },
+    );
+    if kept {
+        return;
+    }
     if let Some(mut surface) = canvas("CGContextStrokeRectWithWidth", context) {
         let saved_width = surface.state.line_width;
         surface.state.line_width = width.max(0.0);

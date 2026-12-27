@@ -1,20 +1,27 @@
-//! XZ / LZMA2 compression and decompression for Apple's `COMPRESSION_LZMA` (`0x306`).
+//! XZ / LZMA2 compression, decompression, and streaming for Apple's `COMPRESSION_LZMA` (`0x306`).
 //!
 //! Used by `super::packing` for one-shot buffers, streaming compression, and `NSData` LZMA,
-//! and by Apple Archive for `crc32`. Uses `super::lzma_decoder` and `crate::apple::core_data::crypto`.
+//! and by Apple Archive for `crc32`. Uses `super::{lzma_decoder, lzma_encoder}` and
+//! `crate::apple::core_data::crypto`.
 //!
-//! Main parts, in order: XZ constants, `pack` and `unpack`, CRC32/CRC64 check helpers,
-//! XZ container parsing, and LZMA2 chunk framing.
+//! Main parts, in order: XZ constants, one-shot `pack` and `unpack`, `XzStreamEncoder`,
+//! CRC32/CRC64 check helpers and the running block check, XZ container parsing, and LZMA2 chunk framing. The streaming decoder
+//! is in `super::xz_decoder`.
 
 use super::lzma_decoder::LzmaDecoder;
+use super::lzma_encoder::{LzmaEncoder, DEFAULT_PROPERTIES, ENCODER_DICTIONARY_PROPERTY, ENCODER_DICTIONARY_SIZE};
+use super::xz_decoder::{try_parse_index_and_footer, BlockSizes, IndexParse};
+use crate::apple::core_data::crypto::RunningSha256;
 
-const XZ_MAGIC: [u8; 6] = [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00];
-const XZ_FOOTER_MAGIC: [u8; 2] = [0x59, 0x5A];
-const CHECK_NONE: u8 = 0x00;
+pub(super) const XZ_MAGIC: [u8; 6] = [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00];
+pub(super) const XZ_FOOTER_MAGIC: [u8; 2] = [0x59, 0x5A];
+pub(super) const CHECK_NONE: u8 = 0x00;
 const CHECK_CRC32: u8 = 0x01;
 const CHECK_CRC64: u8 = 0x04;
 const CHECK_SHA256: u8 = 0x0A;
 const FILTER_LZMA2: u64 = 0x21;
+const MAXIMUM_COMPRESSED_CHUNK_IN: usize = 32_768;
+const MAXIMUM_LZMA2_COMPRESSED_OUT: usize = 65_536;
 const MAXIMUM_UNCOMPRESSED_CHUNK: usize = 65_536;
 
 enum Lzma2Status {
@@ -22,64 +29,12 @@ enum Lzma2Status {
     OutputFull,
 }
 
-/// Compresses `bytes` into a standard XZ stream with CRC64 verification and LZMA2 chunks.
+/// Compresses `bytes` into a standard XZ stream with CRC64 verification and compressed LZMA2 chunks.
 pub(super) fn pack(bytes: &[u8]) -> Vec<u8> {
-    let mut output = Vec::with_capacity(bytes.len() + 64);
-    let flags = [0x00u8, CHECK_CRC64];
-    output.extend_from_slice(&XZ_MAGIC);
-    output.extend_from_slice(&flags);
-    output.extend_from_slice(&crc32(&flags).to_le_bytes());
-
-    let mut records: Vec<(u64, u64)> = Vec::new();
-    if !bytes.is_empty() {
-        let block_start = output.len();
-        let mut header = vec![0x00u8, 0x00u8, FILTER_LZMA2 as u8, 0x01u8, 0x00u8];
-        while !(header.len() + 4).is_multiple_of(4) {
-            header.push(0);
-        }
-        header[0] = ((header.len() + 4) / 4 - 1) as u8;
-        let header_crc = crc32(&header);
-        output.extend_from_slice(&header);
-        output.extend_from_slice(&header_crc.to_le_bytes());
-
-        let mut first = true;
-        for chunk in bytes.chunks(MAXIMUM_UNCOMPRESSED_CHUNK) {
-            output.push(if first { 0x01 } else { 0x02 });
-            first = false;
-            let stored = (chunk.len() - 1) as u16;
-            output.extend_from_slice(&stored.to_be_bytes());
-            output.extend_from_slice(chunk);
-        }
-        output.push(0x00);
-
-        while !(output.len() - block_start).is_multiple_of(4) {
-            output.push(0);
-        }
-        let unpadded_size = (output.len() - block_start + 8) as u64;
-        output.extend_from_slice(&crc64(bytes).to_le_bytes());
-        records.push((unpadded_size, bytes.len() as u64));
-    }
-
-    let mut index = vec![0x00u8];
-    write_variable_integer(&mut index, records.len() as u64);
-    for (unpadded, uncompressed) in records {
-        write_variable_integer(&mut index, unpadded);
-        write_variable_integer(&mut index, uncompressed);
-    }
-    while !(index.len() + 4).is_multiple_of(4) {
-        index.push(0);
-    }
-    let index_crc = crc32(&index);
-    let backward_size = ((index.len() + 4) / 4 - 1) as u32;
-    output.extend_from_slice(&index);
-    output.extend_from_slice(&index_crc.to_le_bytes());
-
-    let mut footer_body = Vec::with_capacity(6);
-    footer_body.extend_from_slice(&backward_size.to_le_bytes());
-    footer_body.extend_from_slice(&flags);
-    output.extend_from_slice(&crc32(&footer_body).to_le_bytes());
-    output.extend_from_slice(&footer_body);
-    output.extend_from_slice(&XZ_FOOTER_MAGIC);
+    let mut encoder = XzStreamEncoder::new();
+    let mut output = Vec::with_capacity(bytes.len() / 2 + 64);
+    encoder.push(bytes, &mut output);
+    encoder.finish(&mut output);
     output
 }
 
@@ -112,11 +67,12 @@ pub(super) fn unpack(bytes: &[u8], limit: Option<usize>) -> Option<Vec<u8>> {
         let check_type = flags[1] & 0x0F;
         let check_size = check_byte_length(check_type)?;
         offset += 12;
+        let mut blocks = Vec::new();
 
         loop {
             let header_byte = *bytes.get(offset)?;
             if header_byte == 0x00 {
-                offset = skip_index_and_footer(bytes, offset, flags)?;
+                offset = skip_index_and_footer(bytes, offset, flags, &blocks)?;
                 break;
             }
             let header_size = (usize::from(header_byte) + 1) * 4;
@@ -146,10 +102,16 @@ pub(super) fn unpack(bytes: &[u8], limit: Option<usize>) -> Option<Vec<u8>> {
                     offset += padding;
                     let block_data = &output[before..];
                     let check_bytes = &bytes[offset..offset + check_size];
-                    if !verify_check(check_type, block_data, check_bytes) {
+                    let mut check = RunningCheck::new(check_type);
+                    check.update(block_data);
+                    if !check.matches(check_bytes) {
                         return None;
                     }
                     offset += check_size;
+                    blocks.push(BlockSizes {
+                        unpadded: (header_size + consumed + check_size) as u64,
+                        uncompressed: (output.len() - before) as u64,
+                    });
                 }
             }
 
@@ -161,9 +123,188 @@ pub(super) fn unpack(bytes: &[u8], limit: Option<usize>) -> Option<Vec<u8>> {
     Some(output)
 }
 
+/// Incremental XZ / LZMA2 encoder that emits chunks as input arrives instead of waiting for finish.
+pub(super) struct XzStreamEncoder {
+    header_written: bool,
+    block_started: bool,
+    dictionary_initialized: bool,
+    properties_sent: bool,
+    block_header_bytes: usize,
+    compressed_bytes: usize,
+    uncompressed_bytes: u64,
+    running_crc64: u64,
+    history: Vec<u8>,
+    pending_start: usize,
+}
+
+impl XzStreamEncoder {
+    /// Creates a new streaming XZ encoder.
+    pub(super) fn new() -> Self {
+        Self {
+            header_written: false,
+            block_started: false,
+            dictionary_initialized: false,
+            properties_sent: false,
+            block_header_bytes: 0,
+            compressed_bytes: 0,
+            uncompressed_bytes: 0,
+            running_crc64: u64::MAX,
+            history: Vec::new(),
+            pending_start: 0,
+        }
+    }
+
+    /// Feeds uncompressed bytes and emits any complete compressed LZMA2 chunks into `output`.
+    pub(super) fn push(&mut self, bytes: &[u8], output: &mut Vec<u8>) {
+        if !self.header_written {
+            self.write_stream_header(output);
+        }
+        if bytes.is_empty() {
+            return;
+        }
+        let mut cursor = 0usize;
+        while cursor < bytes.len() {
+            let pending = self.history.len() - self.pending_start;
+            let room = MAXIMUM_COMPRESSED_CHUNK_IN - pending;
+            let take = (bytes.len() - cursor).min(room);
+            self.history.extend_from_slice(&bytes[cursor..cursor + take]);
+            cursor += take;
+            if self.history.len() - self.pending_start == MAXIMUM_COMPRESSED_CHUNK_IN {
+                self.flush_pending_chunk(output);
+            }
+        }
+    }
+
+    /// Flushes remaining input and writes the XZ block check, index, and footer.
+    pub(super) fn finish(&mut self, output: &mut Vec<u8>) {
+        if !self.header_written {
+            self.write_stream_header(output);
+        }
+        if self.history.len() > self.pending_start {
+            self.flush_pending_chunk(output);
+        }
+
+        let mut records: Vec<(u64, u64)> = Vec::new();
+        if self.block_started {
+            output.push(0x00);
+            self.compressed_bytes += 1;
+            let unpadded_size = (self.block_header_bytes + self.compressed_bytes + 8) as u64;
+            let padding = (4 - (self.compressed_bytes % 4)) % 4;
+            for _ in 0..padding {
+                output.push(0);
+            }
+            let final_crc64 = !self.running_crc64;
+            output.extend_from_slice(&final_crc64.to_le_bytes());
+            records.push((unpadded_size, self.uncompressed_bytes));
+        }
+
+        let flags = [0x00u8, CHECK_CRC64];
+        let mut index = vec![0x00u8];
+        write_variable_integer(&mut index, records.len() as u64);
+        for (unpadded, uncompressed) in records {
+            write_variable_integer(&mut index, unpadded);
+            write_variable_integer(&mut index, uncompressed);
+        }
+        while !(index.len() + 4).is_multiple_of(4) {
+            index.push(0);
+        }
+        let index_crc = crc32(&index);
+        let backward_size = ((index.len() + 4) / 4 - 1) as u32;
+        output.extend_from_slice(&index);
+        output.extend_from_slice(&index_crc.to_le_bytes());
+
+        let mut footer_body = Vec::with_capacity(6);
+        footer_body.extend_from_slice(&backward_size.to_le_bytes());
+        footer_body.extend_from_slice(&flags);
+        output.extend_from_slice(&crc32(&footer_body).to_le_bytes());
+        output.extend_from_slice(&footer_body);
+        output.extend_from_slice(&XZ_FOOTER_MAGIC);
+    }
+
+    fn write_stream_header(&mut self, output: &mut Vec<u8>) {
+        let flags = [0x00u8, CHECK_CRC64];
+        output.extend_from_slice(&XZ_MAGIC);
+        output.extend_from_slice(&flags);
+        output.extend_from_slice(&crc32(&flags).to_le_bytes());
+        self.header_written = true;
+    }
+
+    fn ensure_block_header(&mut self, output: &mut Vec<u8>) {
+        if self.block_started {
+            return;
+        }
+        let mut header = vec![0x00u8, 0x00u8, FILTER_LZMA2 as u8, 0x01u8, ENCODER_DICTIONARY_PROPERTY];
+        while !(header.len() + 4).is_multiple_of(4) {
+            header.push(0);
+        }
+        header[0] = ((header.len() + 4) / 4 - 1) as u8;
+        let header_crc = crc32(&header);
+        output.extend_from_slice(&header);
+        output.extend_from_slice(&header_crc.to_le_bytes());
+        self.block_header_bytes = header.len() + 4;
+        self.block_started = true;
+    }
+
+    fn flush_pending_chunk(&mut self, output: &mut Vec<u8>) {
+        let raw_len = self.history.len() - self.pending_start;
+        if raw_len == 0 {
+            return;
+        }
+        self.ensure_block_header(output);
+
+        let raw_slice = &self.history[self.pending_start..];
+        self.running_crc64 = crc64_update(self.running_crc64, raw_slice);
+        let absolute_start = self.uncompressed_bytes as usize;
+        let encoded = LzmaEncoder::encode_chunk(&self.history, self.pending_start, absolute_start);
+        let before = output.len();
+
+        let use_compressed = encoded.len() < raw_len && encoded.len() <= MAXIMUM_LZMA2_COMPRESSED_OUT;
+        if use_compressed {
+            let reset_mode: u8 = if !self.dictionary_initialized {
+                3
+            } else if !self.properties_sent {
+                2
+            } else {
+                1
+            };
+            let uncompressed_minus_one = raw_len - 1;
+            let control = 0x80 | (reset_mode << 5) | (((uncompressed_minus_one >> 16) & 0x1F) as u8);
+            output.push(control);
+            output.extend_from_slice(&((uncompressed_minus_one & 0xFFFF) as u16).to_be_bytes());
+            output.extend_from_slice(&((encoded.len() - 1) as u16).to_be_bytes());
+            if reset_mode >= 2 {
+                output.push(DEFAULT_PROPERTIES);
+                self.properties_sent = true;
+            }
+            output.extend_from_slice(&encoded);
+            self.dictionary_initialized = true;
+        } else {
+            let control = if !self.dictionary_initialized { 0x01u8 } else { 0x02u8 };
+            output.push(control);
+            output.extend_from_slice(&((raw_len - 1) as u16).to_be_bytes());
+            output.extend_from_slice(raw_slice);
+            self.dictionary_initialized = true;
+        }
+
+        self.compressed_bytes += output.len() - before;
+        self.uncompressed_bytes += raw_len as u64;
+        self.pending_start = self.history.len();
+
+        // Keep at most ENCODER_DICTIONARY_SIZE bytes of history.
+        if self.history.len() > ENCODER_DICTIONARY_SIZE {
+            let drop_count = self.history.len() - ENCODER_DICTIONARY_SIZE;
+            self.history.drain(..drop_count);
+            self.pending_start -= drop_count;
+        }
+    }
+}
+
 /// Computes standard IEEE CRC32 (also reused by Apple Archive hash fields).
 pub(crate) fn crc32(data: &[u8]) -> u32 {
-    let mut value = 0xFFFF_FFFFu32;
+    !crc32_update(u32::MAX, data)
+}
+
+fn crc32_update(mut value: u32, data: &[u8]) -> u32 {
     for &byte in data {
         value ^= u32::from(byte);
         for _ in 0..8 {
@@ -171,11 +312,10 @@ pub(crate) fn crc32(data: &[u8]) -> u32 {
             value = (value >> 1) ^ (0xEDB8_8320 & mask);
         }
     }
-    !value
+    value
 }
 
-fn crc64(data: &[u8]) -> u64 {
-    let mut value = 0xFFFF_FFFF_FFFF_FFFFu64;
+fn crc64_update(mut value: u64, data: &[u8]) -> u64 {
     for &byte in data {
         value ^= u64::from(byte);
         for _ in 0..8 {
@@ -183,10 +323,10 @@ fn crc64(data: &[u8]) -> u64 {
             value = (value >> 1) ^ (0xC96C_5795_D787_0F42 & mask);
         }
     }
-    !value
+    value
 }
 
-fn check_byte_length(check_type: u8) -> Option<usize> {
+pub(super) fn check_byte_length(check_type: u8) -> Option<usize> {
     match check_type {
         CHECK_NONE => Some(0),
         CHECK_CRC32 => Some(4),
@@ -196,13 +336,44 @@ fn check_byte_length(check_type: u8) -> Option<usize> {
     }
 }
 
-fn verify_check(check_type: u8, data: &[u8], expected: &[u8]) -> bool {
-    match check_type {
-        CHECK_NONE => true,
-        CHECK_CRC32 => expected == crc32(data).to_le_bytes(),
-        CHECK_CRC64 => expected == crc64(data).to_le_bytes(),
-        CHECK_SHA256 => expected == crate::apple::core_data::crypto::sha256(data),
-        _ => false,
+/// A block check kept up to date as the decoded bytes appear, so that none of them has to be kept for it.
+#[derive(Clone)]
+pub(super) enum RunningCheck {
+    None,
+    Crc32(u32),
+    Crc64(u64),
+    Sha256(Box<RunningSha256>),
+    Unknown,
+}
+
+impl RunningCheck {
+    pub(super) fn new(check_type: u8) -> Self {
+        match check_type {
+            CHECK_NONE => Self::None,
+            CHECK_CRC32 => Self::Crc32(u32::MAX),
+            CHECK_CRC64 => Self::Crc64(u64::MAX),
+            CHECK_SHA256 => Self::Sha256(Box::default()),
+            _ => Self::Unknown,
+        }
+    }
+
+    pub(super) fn update(&mut self, data: &[u8]) {
+        match self {
+            Self::Crc32(value) => *value = crc32_update(*value, data),
+            Self::Crc64(value) => *value = crc64_update(*value, data),
+            Self::Sha256(hash) => hash.update(data),
+            Self::None | Self::Unknown => {}
+        }
+    }
+
+    pub(super) fn matches(&self, expected: &[u8]) -> bool {
+        match self {
+            Self::None => true,
+            Self::Crc32(value) => expected == (!value).to_le_bytes(),
+            Self::Crc64(value) => expected == (!value).to_le_bytes(),
+            Self::Sha256(hash) => expected == hash.as_ref().clone().finish(),
+            Self::Unknown => false,
+        }
     }
 }
 
@@ -227,7 +398,7 @@ fn read_variable_integer(bytes: &[u8], offset: &mut usize) -> Option<u64> {
     None
 }
 
-fn parse_block_header(header: &[u8]) -> Option<usize> {
+pub(super) fn parse_block_header(header: &[u8]) -> Option<usize> {
     let flags = *header.get(1)?;
     let filter_count = usize::from(flags & 0x03) + 1;
     if filter_count != 1 {
@@ -262,36 +433,11 @@ fn parse_block_header(header: &[u8]) -> Option<usize> {
     Some(dictionary_size.min(64 * 1024 * 1024))
 }
 
-fn skip_index_and_footer(bytes: &[u8], start: usize, expected_flags: &[u8]) -> Option<usize> {
-    let mut offset = start + 1;
-    let count = read_variable_integer(bytes, &mut offset)?;
-    for _ in 0..count {
-        let _ = read_variable_integer(bytes, &mut offset)?;
-        let _ = read_variable_integer(bytes, &mut offset)?;
+fn skip_index_and_footer(bytes: &[u8], start: usize, expected_flags: &[u8], blocks: &[BlockSizes]) -> Option<usize> {
+    match try_parse_index_and_footer(&bytes[start..], expected_flags, blocks) {
+        IndexParse::Complete(consumed) => Some(start + consumed),
+        IndexParse::NeedMore | IndexParse::Invalid => None,
     }
-    while !(offset - start).is_multiple_of(4) {
-        if *bytes.get(offset)? != 0 {
-            return None;
-        }
-        offset += 1;
-    }
-    if offset + 4 + 12 > bytes.len() {
-        return None;
-    }
-    let index_crc = u32::from_le_bytes(bytes[offset..offset + 4].try_into().ok()?);
-    if crc32(&bytes[start..offset]) != index_crc {
-        return None;
-    }
-    offset += 4;
-    let footer_crc = u32::from_le_bytes(bytes[offset..offset + 4].try_into().ok()?);
-    let footer_body = &bytes[offset + 4..offset + 10];
-    if crc32(footer_body) != footer_crc
-        || &bytes[offset + 8..offset + 10] != expected_flags
-        || bytes[offset + 10..offset + 12] != XZ_FOOTER_MAGIC
-    {
-        return None;
-    }
-    Some(offset + 12)
 }
 
 fn decode_lzma2(
@@ -304,6 +450,7 @@ fn decode_lzma2(
     let mut decoder = LzmaDecoder::new(dictionary_size);
     let mut need_dictionary_reset = true;
     let mut need_properties = true;
+    let _ = MAXIMUM_UNCOMPRESSED_CHUNK;
 
     loop {
         if limit.is_some_and(|maximum| output.len() >= maximum) {

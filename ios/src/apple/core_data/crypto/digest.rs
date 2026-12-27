@@ -130,6 +130,60 @@ pub fn sha1(data: &[u8]) -> [u8; 20] {
     words_out(&state, true)
 }
 
+/// SHA-256 fed piece by piece, for data too large to keep.
+#[derive(Clone)]
+pub struct RunningSha256 {
+    state: [u32; 8],
+    waiting: Vec<u8>,
+    length: u64,
+}
+
+impl RunningSha256 {
+    pub fn new() -> Self {
+        Self {
+            state: SHA256_START,
+            waiting: Vec::with_capacity(BLOCK_BYTES),
+            length: 0,
+        }
+    }
+
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.length = self.length.wrapping_add(data.len() as u64);
+        if !self.waiting.is_empty() {
+            let take = data.len().min(BLOCK_BYTES - self.waiting.len());
+            self.waiting.extend_from_slice(&data[..take]);
+            data = &data[take..];
+            if self.waiting.len() < BLOCK_BYTES {
+                return;
+            }
+            sha256_block(&mut self.state, &self.waiting);
+            self.waiting.clear();
+        }
+        let mut blocks = data.chunks_exact(BLOCK_BYTES);
+        for block in &mut blocks {
+            sha256_block(&mut self.state, block);
+        }
+        self.waiting.extend_from_slice(blocks.remainder());
+    }
+
+    /// The digest of everything fed so far.
+    pub fn finish(mut self) -> [u8; 32] {
+        let bits = self.length.wrapping_mul(8);
+        let used = self.waiting.len();
+        let mut tail = vec![0x80u8];
+        tail.resize(if used < 56 { 56 - used } else { 120 - used }, 0);
+        tail.extend_from_slice(&bits.to_be_bytes());
+        self.update(&tail);
+        words_out(&self.state, true)
+    }
+}
+
+impl Default for RunningSha256 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Computes the 32-byte SHA-256 digest of `data`.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut state = SHA256_START;

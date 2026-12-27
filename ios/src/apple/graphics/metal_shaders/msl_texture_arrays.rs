@@ -199,6 +199,11 @@ impl Translator<'_> {
         }
     }
 
+    /// How many elements a list with `dimensions` holds; 1 without any.
+    pub(crate) fn list_length(&mut self, dimensions: &[String]) -> Result<usize, String> {
+        Ok(self.list_dimensions(dimensions)?.iter().product())
+    }
+
     /// Registers one entry-point texture list (`array<texture*, N>` or `texture* name[N]`).
     pub(crate) fn bind_texture_list(
         &mut self,

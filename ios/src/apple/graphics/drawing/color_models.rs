@@ -179,7 +179,8 @@ impl ColorModel {
                 [one, two, three, 0.0]
             }
             Kind::Gray { curve } => {
-                let brightness = 0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2];
+                // D50-adapted sRGB luminance weights (the Y row of the ICC sRGB-to-XYZ D50 matrix).
+                let brightness = 0.2225045 * light[0] + 0.7168786 * light[1] + 0.0606169 * light[2];
                 [held(curve.signal(brightness)), 0.0, 0.0, 0.0]
             }
             Kind::Lab { white, .. } => {

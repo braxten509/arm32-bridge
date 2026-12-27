@@ -59,6 +59,7 @@ mod pass_descriptors;
 mod picture_passes;
 mod pipeline_descriptors;
 mod pipelines;
+mod reflection;
 mod render_bindings;
 mod render_encoder;
 mod samplers_sync;
@@ -250,6 +251,7 @@ pub fn register(registry: &mut Registry) {
     argument_encoders::register();
     indirect_commands::register();
     pipelines::register();
+    reflection::register();
     commands::register();
     render_encoder::register();
     blit_encoder::register();
@@ -286,6 +288,8 @@ fn register_protocols() {
         "MTLArgumentEncoder",
         "MTLIndirectCommandBuffer",
         "MTLIndirectRenderCommand",
+        "MTLBinding",
+        "MTLBufferBinding",
         "MTLDrawable",
         "CAMetalDrawable",
     ] {

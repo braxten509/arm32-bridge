@@ -68,6 +68,58 @@ pub(super) fn tokenize(input: &str, unit: isize) -> Vec<TextToken> {
     }
 }
 
+/// Tokenizes `input` for `NLTokenizer`, omitting whitespace and punctuation for word units.
+pub(super) fn tokenize_visible(input: &str, unit: isize) -> Vec<TextToken> {
+    let tokens = tokenize(input, unit);
+    if unit == UNIT_WORD {
+        tokens
+            .into_iter()
+            .filter(|token| matches!(token.kind, TokenKind::Word | TokenKind::Other))
+            .collect()
+    } else {
+        tokens
+    }
+}
+
+/// Finds the visible `NLTokenizer` token containing UTF-16 `index`.
+pub(super) fn visible_token_range_at(input: &str, unit: isize, index: usize) -> TextRange {
+    for token in tokenize_visible(input, unit) {
+        if index >= token.range.location && index < token.range.end() {
+            return token.range;
+        }
+    }
+    TextRange::not_found()
+}
+
+/// Expands `query` to the smallest span of visible `NLTokenizer` tokens covering `query`.
+pub(super) fn visible_token_range_for(input: &str, unit: isize, query: TextRange) -> TextRange {
+    let tokens = tokenize_visible(input, unit);
+    if tokens.is_empty() {
+        return TextRange::not_found();
+    }
+    if query.length == 0 {
+        return visible_token_range_at(input, unit, query.location);
+    }
+    let query_end = query.end();
+    let mut start: Option<usize> = None;
+    let mut end = 0usize;
+    for token in &tokens {
+        if token.range.end() > query.location && token.range.location < query_end {
+            if start.is_none() {
+                start = Some(token.range.location);
+            }
+            end = end.max(token.range.end());
+        }
+    }
+    match start {
+        Some(location) => TextRange {
+            location,
+            length: end.saturating_sub(location),
+        },
+        None => TextRange::not_found(),
+    }
+}
+
 /// Finds the token containing UTF-16 `index`, or `TextRange::not_found()` if out of range.
 pub(super) fn token_range_at(input: &str, unit: isize, index: usize) -> TextRange {
     for token in tokenize(input, unit) {
@@ -141,7 +193,7 @@ fn split_words(input: &str) -> Vec<TextToken> {
                     end += 1;
                     continue;
                 }
-                if (current == '\'' || current == '\u{2019}' || current == '-')
+                if (current == '\'' || current == '\u{2019}')
                     && end + 1 < characters.len()
                     && classify_character(characters[end + 1].2) == TokenKind::Word
                 {

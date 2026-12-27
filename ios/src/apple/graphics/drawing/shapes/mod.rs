@@ -33,6 +33,7 @@ use crate::loader::symbols::Registry;
 pub use blend::{BLEND_CLEAR, BLEND_COPY, BLEND_NORMAL};
 pub use consumers::write_consumer;
 pub use outline::Outline;
+pub(in crate::apple::graphics::drawing) use outline::PathCommand;
 pub use paths::{
     clip_path_in, fill_path_in, new_path, path_append, path_apply, path_arc, path_bounds, path_close, path_contains,
     path_copy, path_current, path_curve, path_is_empty, path_line, path_move, path_oval, path_points, path_quad,
