@@ -68,8 +68,19 @@ pub(super) fn register() {
             ("containsValueForKey:", contains_value as usize),
             ("decodeBytesForKey:returnedLength:", decode_bytes as usize),
             ("allowsKeyedCoding", allows_keyed_coding as usize),
+            ("gamebridgeNibBundle", coder_bundle as usize),
+            ("gamebridgeNibStoryboard", coder_storyboard as usize),
         ],
     );
+}
+
+extern "C" fn coder_bundle(this: Id, _: Sel) -> Id {
+    with_state(this, |state| state.bundle).unwrap_or(0)
+}
+
+extern "C" fn coder_storyboard(this: Id, _: Sel) -> Id {
+    let externals = with_state(this, |state| state.externals).unwrap_or(0);
+    collections::dictionary_get(externals, string::hand_out("UIStoryboardPlaceholder"))
 }
 
 /// Runs `action` against the locked `Decoding` state of `coder`, if it is a live `UINibDecoder`.
@@ -304,7 +315,19 @@ fn make_instance(coder: Id, archive: &Archive, index: usize, class_name: &str) -
     // is made with -init, as UIClassSwapper does: its class needn't read nibs.
     let custom = class_name == "UIClassSwapper"
         && archive.text_at(index, "UIOriginalClassName").as_deref() == Some("UICustomObject");
-    let result = if custom {
+    let controller_class = runtime::class_named("UIViewController");
+    let owner = with_state(coder, |state| state.owner).unwrap_or(0);
+    let is_controller = lock().is_subclass(class, controller_class);
+    let creator = is_controller && runtime::responds(owner, "gamebridgeCreateViewControllerWithCoder:");
+    let created = if creator {
+        runtime::send(owner, "gamebridgeCreateViewControllerWithCoder:", &[coder])
+    } else {
+        0
+    };
+    let result = if created != 0 {
+        counted::release(object);
+        created
+    } else if custom {
         runtime::send(object, "init", &[])
     } else if runtime::responds(object, "initWithCoder:") {
         runtime::send(object, "initWithCoder:", &[coder])

@@ -58,6 +58,14 @@ pub(super) fn decode_insets(coder: Id, key: &str) -> Insets {
     coder_call::<Insets>(coder, "decodeUIEdgeInsetsForKey:", key).unwrap_or_default()
 }
 
+pub(super) fn bundle(coder: Id) -> Id {
+    if runtime::responds(coder, "gamebridgeNibBundle") {
+        runtime::send(coder, "gamebridgeNibBundle", &[])
+    } else {
+        0
+    }
+}
+
 /// Returns the object stored for `key` when `coder` contains a value for it.
 pub(in crate::apple::screens) fn object_for(coder: Id, key: &str) -> Option<Id> {
     contains(coder, key).then(|| decode_object(coder, key))
@@ -213,7 +221,10 @@ fn coder_call<ResultType>(coder: Id, name: &str, key: &str) -> Option<ResultType
     let selector = runtime::sel(name);
     let implementation = runtime::imp_for(coder, selector)?;
     let function: extern "C" fn(Id, Sel, Id) -> ResultType = unsafe { std::mem::transmute(implementation) };
-    Some(function(coder, selector, string::make(key)))
+    let key = string::make(key);
+    let decoded = function(coder, selector, key);
+    crate::apple::shared::counted::release(key);
+    Some(decoded)
 }
 
 /// Returns whether `class` comes from the loaded 64-bit game or a 32-bit guest mirror.

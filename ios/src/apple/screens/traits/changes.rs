@@ -90,6 +90,9 @@ fn tell_one(object: Id, old: Set, new: Set) {
     let last = object_of(old);
     let _look = has_overrides().then(|| Look::of(object));
     let is_view = runtime::is_kind_of(object, runtime::class_named("UIView"));
+    if is_view {
+        crate::apple::screens::storyboard::trait_storage::apply(object);
+    }
     let looks = [STYLE, GAMUT, CONTRAST, LEVEL, ACTIVE];
     if is_view && looks.iter().any(|&index| old.traits[index] != new.traits[index]) {
         // Its picture and its words were made with the old colors.

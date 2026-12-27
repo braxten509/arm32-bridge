@@ -69,6 +69,10 @@ pub(super) fn register() {
             ("registerClass:forCellWithReuseIdentifier:", register_cell as usize),
             ("registerNib:forCellWithReuseIdentifier:", register_cell_nib as usize),
             (
+                "gamebridgeRegisterStoryboardPrototype:nib:externalObjects:",
+                register_storyboard_nib as usize,
+            ),
+            (
                 "registerClass:forSupplementaryViewOfKind:withReuseIdentifier:",
                 register_beside as usize,
             ),
@@ -259,16 +263,25 @@ pub(super) fn name_for(kind: &str, identifier: &str) -> String {
 }
 
 pub(super) fn put_maker(this: Id, name: String, maker: Option<Maker>) {
-    if let Some(Maker::Nib(nib)) = maker {
-        counted::retain(nib);
+    if let Some(maker) = maker {
+        for object in maker.holds() {
+            counted::retain(object);
+        }
     }
     let old = with(this, |state| match maker {
         Some(maker) => state.makers.insert(name, maker),
         None => state.makers.remove(&name),
     });
-    if let Some(Maker::Nib(nib)) = old {
-        counted::release(nib);
+    if let Some(old) = old {
+        for object in old.holds() {
+            counted::release(object);
+        }
     }
+}
+
+extern "C" fn register_storyboard_nib(this: Id, _: Sel, name: Id, nib: Id, externals: Id) {
+    let maker = (nib != 0).then_some(Maker::StoryboardNib { nib, externals });
+    put_maker(this, string::get(name), maker);
 }
 
 fn class_maker(class: Class) -> Option<Maker> {

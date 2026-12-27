@@ -11,9 +11,9 @@
 //! decoders, and color/font/`awakeFromNib` decoders.
 
 use super::coder::{
-    bool_for, contains, decode_bool, decode_double, decode_integer, decode_point, decode_rect, decode_size, double_for,
-    framework_imp, get_id, integer_for, object_for, own_send, own_send_double, own_send_size, send_with,
-    super_init_with_coder, text_for,
+    bool_for, contains, decode_bool, decode_integer, decode_point, decode_rect, decode_size, double_for, framework_imp,
+    get_id, integer_for, object_for, own_send, own_send_double, own_send_size, send_with, super_init_with_coder,
+    text_for,
 };
 use super::layout_decoders;
 use crate::apple::core_data::string;
@@ -149,11 +149,40 @@ extern "C" fn view_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
         view_state_mut(this).bounds_origin = decode_rect(coder, "UIBounds").origin;
     }
     if let Some(subviews) = object_for(coder, "UISubviews") {
+        let guide = runtime::class_named("UILayoutGuide");
         for child in collections::array_items(subviews) {
-            runtime::send(this, "addSubview:", &[child]);
+            if child != 0 && runtime::is_kind_of(child, guide) {
+                runtime::send(this, "addLayoutGuide:", &[child]);
+            } else if child != 0 {
+                runtime::send(this, "addSubview:", &[child]);
+            }
         }
     }
     layout_decoders::decode_layout(this, coder);
+    for (key, setter) in [
+        ("UITintColor", "setTintColor:"),
+        ("UIRestorationIdentifier", "setRestorationIdentifier:"),
+    ] {
+        if let Some(value) = object_for(coder, key) {
+            own_send(this, setter, &[value]);
+        }
+    }
+    if let Some(value) = integer_for(coder, "UIViewSemanticContentAttribute") {
+        own_send(this, "setSemanticContentAttribute:", &[value as usize]);
+    }
+    if contains(coder, "UIContentStretch") {
+        send_with(this, "setContentStretch:", decode_rect(coder, "UIContentStretch"));
+    }
+    for (key, selector) in [
+        ("UIGestureRecognizers", "addGestureRecognizer:"),
+        ("UIMotionEffects", "addMotionEffect:"),
+    ] {
+        if let Some(items) = object_for(coder, key) {
+            for item in collections::array_items(items).into_iter().filter(|&item| item != 0) {
+                own_send(this, selector, &[item]);
+            }
+        }
+    }
     send_with(this, "setOpaque:", decode_bool(coder, "UIOpaque") as u8);
     send_with(this, "setHidden:", decode_bool(coder, "UIHidden") as u8);
     if let Some(color) = object_for(coder, "UIBackgroundColor").filter(|&color| color != 0) {
@@ -225,6 +254,7 @@ extern "C" fn label_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
         ("UITextColor", "setTextColor:"),
         ("UIShadowColor", "setShadowColor:"),
         ("UIHighlightedColor", "setHighlightedTextColor:"),
+        ("UIAttributedText", "setAttributedText:"),
     ] {
         if let Some(value) = object_for(coder, key) {
             own_send(this, setter, &[value]);
@@ -256,7 +286,14 @@ extern "C" fn label_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
     if let Some(adjusts) = bool_for(coder, "UIAdjustsFontSizeToFit") {
         own_send(this, "setAdjustsFontSizeToFitWidth:", &[adjusts as usize]);
     }
-    for (key, setter) in [("UIEnabled", "setEnabled:"), ("UIHighlighted", "setHighlighted:")] {
+    for (key, setter) in [
+        ("UIEnabled", "setEnabled:"),
+        ("UIHighlighted", "setHighlighted:"),
+        (
+            "UIAdjustsFontForContentSizeCategory",
+            "setAdjustsFontForContentSizeCategory:",
+        ),
+    ] {
         if let Some(value) = bool_for(coder, key) {
             own_send(this, setter, &[value as usize]);
         }
@@ -275,6 +312,21 @@ extern "C" fn image_view_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
     }
     if let Some(image) = object_for(coder, "UIHighlightedImage") {
         property_set_object(this, "highlightedImage", image);
+    }
+    for (key, setter) in [
+        ("UIAnimationImages", "setAnimationImages:"),
+        ("UIHighlightedAnimationImages", "setHighlightedAnimationImages:"),
+        ("UIPreferredSymbolConfiguration", "setPreferredSymbolConfiguration:"),
+    ] {
+        if let Some(value) = object_for(coder, key) {
+            own_send(this, setter, &[value]);
+        }
+    }
+    if let Some(duration) = double_for(coder, "UIAnimationDuration") {
+        own_send_double(this, "setAnimationDuration:", duration);
+    }
+    if let Some(count) = integer_for(coder, "UIAnimationRepeatCount") {
+        own_send(this, "setAnimationRepeatCount:", &[count as usize]);
     }
     this
 }
@@ -334,12 +386,28 @@ extern "C" fn color_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
             return runtime::send(class, &name, &[]);
         }
     }
-    let alpha = double_for(coder, "UIAlpha");
-    let parts = if contains(coder, "UIRed") {
+    if let Some(name) = object_for(coder, "UIDynamicCatalogName").filter(|&name| string::is_string(name)) {
+        let bundle = if bool_for(coder, "UIDynamicCatalogUseNibBundle") == Some(true) {
+            super::coder::bundle(coder)
+        } else {
+            0
+        };
+        let color = runtime::send(
+            runtime::class_named("UIColor"),
+            "colorNamed:inBundle:compatibleWithTraitCollection:",
+            &[name, bundle, 0],
+        );
+        if color != 0 {
+            return color;
+        }
+    }
+    let channel = |wide, narrow| double_for(coder, wide).or_else(|| double_for(coder, narrow));
+    let alpha = channel("UIAlpha-Double", "UIAlpha");
+    let parts = if let Some(red) = channel("UIRed-Double", "UIRed") {
         [
-            decode_double(coder, "UIRed"),
-            decode_double(coder, "UIGreen"),
-            decode_double(coder, "UIBlue"),
+            red,
+            channel("UIGreen-Double", "UIGreen").unwrap_or(0.0),
+            channel("UIBlue-Double", "UIBlue").unwrap_or(0.0),
             alpha.unwrap_or(1.0),
         ]
     } else if let Some(white) = double_for(coder, "UIWhite") {
@@ -366,15 +434,40 @@ extern "C" fn color_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
 
 /// `-[UIFont initWithCoder:]`: returns a shared named or system font at the decoded point size.
 extern "C" fn font_init_with_coder(_this: Id, _: Sel, coder: Id) -> Id {
-    let size = double_for(coder, "UIFontPointSize")
-        .filter(|&size| size > 0.0)
+    let scaling_size = double_for(coder, "UIFontPointSizeForScaling").filter(|&size| size > 0.0);
+    let size = scaling_size
+        .or_else(|| double_for(coder, "UIFontPointSize").filter(|&size| size > 0.0))
         .unwrap_or(DEFAULT_FONT_SIZE);
     let name = coded_text(coder, "UIFontName").unwrap_or_default();
-    if name.is_empty() || bool_for(coder, "UISystemFont").unwrap_or(false) {
+    let style = object_for(coder, "UIFontTextStyleForScaling")
+        .filter(|&style| string::is_string(style))
+        .or_else(|| object_for(coder, "UIIBTextStyle").filter(|&style| string::is_string(style)));
+    let font_class = runtime::class_named("UIFont");
+    let font = if let Some(style) = style.filter(|_| name.is_empty() && scaling_size.is_none()) {
+        runtime::send(font_class, "preferredFontForTextStyle:", &[style])
+    } else if name.is_empty() || bool_for(coder, "UISystemFont").unwrap_or(false) {
         let traits = integer_for(coder, "UIFontTraits").unwrap_or(0);
-        return controls::system_font(traits, size);
+        controls::system_font(traits, size)
+    } else {
+        controls::font(&name, size)
+    };
+    let Some(style) = style else { return font };
+    let metrics_class = runtime::class_named("UIFontMetrics");
+    if !runtime::responds(metrics_class, "metricsForTextStyle:") {
+        return font;
     }
-    controls::font(&name, size)
+    let metrics = runtime::send(metrics_class, "metricsForTextStyle:", &[style]);
+    let selector = runtime::sel("scaledFontForFont:maximumPointSize:");
+    let Some(implementation) = runtime::imp_for(metrics, selector) else {
+        return font;
+    };
+    let scale: extern "C" fn(Id, Sel, Id, f64) -> Id = unsafe { std::mem::transmute(implementation) };
+    scale(
+        metrics,
+        selector,
+        font,
+        double_for(coder, "UIFontMaximumPointSizeAfterScaling").unwrap_or(0.0),
+    )
 }
 
 /// `-[NSObject awakeFromNib]`: default no-op implementation.

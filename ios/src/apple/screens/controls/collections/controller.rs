@@ -49,6 +49,14 @@ extern "C" fn with_layout(this: Id, _: Sel, layout: Id) -> Id {
 // ----- Its view -----
 
 extern "C" fn load(this: Id, _: Sel) {
+    if crate::apple::screens::storyboard::has_interface_file(this) {
+        crate::apple::screens::storyboard::controller_load_view(this, 0);
+        let view = get_id(this, "view");
+        if view != 0 && runtime::is_kind_of(view, runtime::class_named("UICollectionView")) {
+            set_collection(this, 0, view);
+            return;
+        }
+    }
     let view = runtime::send(runtime::class_named("UICollectionView"), "alloc", &[]);
     let mut layout = get_id(this, LAYOUT);
     if layout == 0 {

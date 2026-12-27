@@ -19,6 +19,17 @@ use crate::apple_objects::runtime::{Class, Id};
 pub(super) enum Maker {
     Class(Class),
     Nib(Id),
+    StoryboardNib { nib: Id, externals: Id },
+}
+
+impl Maker {
+    pub(super) fn holds(self) -> [Id; 2] {
+        match self {
+            Self::Class(_) => [0, 0],
+            Self::Nib(nib) => [nib, 0],
+            Self::StoryboardNib { nib, externals } => [nib, externals],
+        }
+    }
 }
 
 /// A view of the collection view and what it stands for. The collection view holds the view and its attributes.
@@ -92,10 +103,8 @@ pub(super) fn forget(view: Id) {
     for view in state.waiting.into_values().flatten() {
         counted::release(view);
     }
-    for maker in state.makers.into_values() {
-        if let Maker::Nib(nib) = maker {
-            counted::release(nib);
-        }
+    for object in state.makers.into_values().flat_map(Maker::holds) {
+        counted::release(object);
     }
 }
 

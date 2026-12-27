@@ -283,6 +283,7 @@ fn detail_button(cell: Id) -> Id {
 
 extern "C" fn accessory_tapped(this: Id, _: Sel) {
     if let Some((table, path)) = table_and_path(this) {
+        crate::apple::screens::storyboard::perform_cell_segue(this, table, true);
         let name = "tableView:accessoryButtonTappedForRowWithIndexPath:";
         tell(get_id(table, "delegate"), name, &[table, path]);
     }

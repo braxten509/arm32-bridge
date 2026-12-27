@@ -12,9 +12,12 @@
 //! `register` and `main_bundle`, nib instantiation helpers, and `UIStoryboard`/`UIStoryboardScene`
 //! Objective-C methods.
 
+use std::cell::RefCell;
 use std::path::Path;
 
-use super::coder::{get_id, get_text, integer_for, is_kind_of, object_for};
+use super::coder::{
+    bool_for, contains, decode_size, get_id, get_text, integer_for, is_kind_of, object_for, own_send, own_send_size,
+};
 use crate::apple::core_data::plist::{self, Value};
 use crate::apple::core_data::{collections, string};
 use crate::apple::screens::nib::with_creator;
@@ -24,6 +27,18 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader;
 
 const ROOT_INSTANCE_SIZE: usize = 8;
+
+thread_local! {
+    static LOADING_SCENES: RefCell<Vec<(String, String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+struct SceneLoad;
+
+impl Drop for SceneLoad {
+    fn drop(&mut self) {
+        LOADING_SCENES.with(|loading| loading.borrow_mut().pop());
+    }
+}
 
 /// `-[UIViewController initWithNibName:bundle:]`: records the nib name and bundle for lazy loading.
 pub extern "C" fn controller_init_with_nib(this: Id, _: Sel, name: Id, bundle: Id) -> Id {
@@ -49,6 +64,10 @@ pub extern "C" fn controller_set_modal_transition_style(this: Id, _: Sel, style:
 /// Whether a controller's view comes from a nib or storyboard.
 pub fn has_interface_file(controller: Id) -> bool {
     !get_text(controller, "nibName").is_empty() || implicit_nib_for(controller).is_some()
+}
+
+pub(in crate::apple::screens) fn perform_embedded(controller: Id) {
+    super::segues::perform_embedded(controller);
 }
 
 /// `-[UIViewController loadView]`: loads the view from a storyboard/controller nib or makes a plain view.
@@ -101,6 +120,7 @@ pub(super) fn register() {
             ("nibBundle", controller_nib_bundle as usize),
             ("storyboard", controller_storyboard as usize),
             ("setStoryboard:", controller_set_storyboard as usize),
+            ("setNavigationItem:", controller_set_navigation_item as usize),
         ],
     );
 
@@ -136,6 +156,10 @@ pub(super) fn register() {
         &[
             ("sceneViewController", scene_controller as usize),
             ("setSceneViewController:", scene_set_controller as usize),
+            (
+                "gamebridgeCreateViewControllerWithCoder:",
+                scene_create_controller as usize,
+            ),
         ],
     );
 }
@@ -151,15 +175,77 @@ extern "C" fn controller_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
         ("UIStoryboardSegueTemplates", "segueTemplates"),
         ("UIExternalObjectsTableForViewLoading", "externalObjectsForViewLoading"),
         ("UIStoryboardIdentifier", "storyboardIdentifier"),
+        (
+            "UITopLevelObjectsToKeepAliveFromStoryboard",
+            "storyboardTopLevelObjects",
+        ),
     ] {
         if let Some(value) = object_for(coder, key) {
             property_set_object(this, stored, value);
         }
     }
-    if let Some(style) = integer_for(coder, "UIModalTransitionStyle") {
-        property_set(this, "modalTransitionStyle", style as u64);
+    if runtime::responds(coder, "gamebridgeNibStoryboard") {
+        let storyboard = runtime::send(coder, "gamebridgeNibStoryboard", &[]);
+        if storyboard != 0 {
+            controller_set_storyboard(this, 0, storyboard);
+        }
+    }
+    for (key, setter) in [
+        ("UITitle", "setTitle:"),
+        ("UINavigationItem", "setNavigationItem:"),
+        ("UITabBarItem", "setTabBarItem:"),
+        ("UIToolbarItems", "setToolbarItems:"),
+        ("UIRestorationIdentifier", "setRestorationIdentifier:"),
+    ] {
+        if let Some(value) = object_for(coder, key) {
+            own_send(this, setter, &[value]);
+        }
+    }
+    for (key, setter) in [
+        ("UIModalTransitionStyle", "setModalTransitionStyle:"),
+        ("UIModalPresentationStyle", "setModalPresentationStyle:"),
+        ("UIEdgesForExtendedLayout", "setEdgesForExtendedLayout:"),
+    ] {
+        if let Some(value) = integer_for(coder, key) {
+            own_send(this, setter, &[value as usize]);
+        }
+    }
+    for (key, setter) in [
+        ("UIModalInPresentation", "setModalInPresentation:"),
+        (
+            "UIExtendedLayoutIncludesOpaqueBars",
+            "setExtendedLayoutIncludesOpaqueBars:",
+        ),
+        (
+            "UIKeyAutomaticallyAdjustsScrollViewInsets",
+            "setAutomaticallyAdjustsScrollViewInsets:",
+        ),
+        ("UIHidesBottomBarWhenPushed", "setHidesBottomBarWhenPushed:"),
+        ("UIDefinesPresentationContext", "setDefinesPresentationContext:"),
+        (
+            "UIProvidesPresentationContextTransitionStyle",
+            "setProvidesPresentationContextTransitionStyle:",
+        ),
+    ] {
+        if let Some(value) = bool_for(coder, key) {
+            own_send(this, setter, &[value as usize]);
+        }
+    }
+    for (key, setter) in [
+        ("UIContentSizeForViewInPopover", "setContentSizeForViewInPopover:"),
+        ("UIPreferredContentSize", "setPreferredContentSize:"),
+    ] {
+        if contains(coder, key) {
+            own_send_size(this, setter, decode_size(coder, key));
+        }
     }
     this
+}
+
+extern "C" fn controller_set_navigation_item(this: Id, _: Sel, item: Id) {
+    if item != 0 {
+        crate::apple::shared::properties::property_set_held(this, "navigationItem", item);
+    }
 }
 
 extern "C" fn controller_nib_name(this: Id, _: Sel) -> Id {
@@ -331,6 +417,17 @@ extern "C" fn storyboard_initial_controller(this: Id, _: Sel) -> Id {
 
 /// `-[UIStoryboard instantiateViewControllerWithIdentifier:]`: loads a scene nib owned by `UIStoryboardScene`.
 extern "C" fn storyboard_controller_with_identifier(this: Id, _: Sel, identifier: Id) -> Id {
+    controller_with_action(this, identifier, 0, 0, 0, 0)
+}
+
+pub(super) fn controller_with_action(
+    this: Id,
+    identifier: Id,
+    source: Id,
+    action: Sel,
+    segue_identifier: Id,
+    sender: Id,
+) -> Id {
     if identifier == 0 {
         return 0;
     }
@@ -340,13 +437,40 @@ extern "C" fn storyboard_controller_with_identifier(this: Id, _: Sel, identifier
         crate::log!("storyboard {}: no scene {identifier_text}", get_text(this, "folder"));
         return 0;
     }
+    let bundle_path = runtime::send(get_id(this, "bundle"), "bundlePath", &[]);
+    let folder = get_text(this, "folder");
+    let key = (string::get(bundle_path), folder.clone(), identifier_text.clone());
+    let started = LOADING_SCENES.with(|loading| {
+        let mut loading = loading.borrow_mut();
+        if loading.contains(&key) {
+            false
+        } else {
+            loading.push(key);
+            true
+        }
+    });
+    if !started {
+        crate::log!("storyboard {folder}: circular reference to {identifier_text}");
+        return 0;
+    }
+    let _load = SceneLoad;
     let scene = runtime::send(
         runtime::send(runtime::class_named("UIStoryboardScene"), "alloc", &[]),
         "init",
         &[],
     );
+    if source != 0 && action != 0 {
+        for (key, value) in [
+            ("creatorSource", source),
+            ("creatorAction", action),
+            ("creatorIdentifier", segue_identifier),
+            ("creatorSender", sender),
+        ] {
+            property_set(scene, key, value as u64);
+        }
+    }
     let external = collections::dictionary_from(&[(string::make("UIStoryboardPlaceholder"), this)]);
-    let name = format!("{}/{}", get_text(this, "folder"), string::get(nib_name));
+    let name = format!("{folder}/{}", string::get(nib_name));
     let objects = instantiate_nib(&name, get_id(this, "bundle"), scene, external);
     let controller = match get_id(scene, "sceneViewController") {
         0 => objects
@@ -385,6 +509,27 @@ extern "C" fn identified_controller_with_creator(this: Id, _: Sel, identifier: I
     with_creator(creator, || {
         runtime::send(this, "instantiateViewControllerWithIdentifier:", &[identifier])
     })
+}
+
+extern "C" fn scene_create_controller(this: Id, _: Sel, coder: Id) -> Id {
+    let source = get_id(this, "creatorSource");
+    let action = get_id(this, "creatorAction");
+    if source == 0 || action == 0 {
+        return 0;
+    }
+    property_set(this, "creatorAction", 0);
+    let Some(implementation) = runtime::imp_for(source, action) else {
+        return 0;
+    };
+    let create: extern "C-unwind" fn(Id, Sel, Id, Id, Id) -> Id = unsafe { std::mem::transmute(implementation) };
+    let controller = create(
+        source,
+        action,
+        coder,
+        get_id(this, "creatorIdentifier"),
+        get_id(this, "creatorSender"),
+    );
+    crate::apple::shared::counted::retain(controller)
 }
 
 extern "C" fn scene_controller(this: Id, _: Sel) -> Id {

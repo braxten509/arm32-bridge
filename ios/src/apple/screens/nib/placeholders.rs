@@ -80,7 +80,22 @@ pub(super) fn register() {
 
 /// Decodes a `UIImageNibPlaceholder` into a real `UIImage` or a sized blank image fallback.
 extern "C" fn image_placeholder_init_with_coder(_this: Id, _: Sel, coder: Id) -> Id {
-    let name = runtime::send(coder, "decodeObjectForKey:", &[string::make("UIResourceName")]);
+    let read = |key| runtime::send(coder, "decodeObjectForKey:", &[string::hand_out(key)]);
+    let symbol = read("UISystemSymbolResourceName");
+    let configuration = read("UISymbolImageConfiguration");
+    let images = runtime::class_named("UIImage");
+    if symbol != 0 && runtime::responds(images, "systemImageNamed:withConfiguration:") {
+        let image = runtime::send(images, "systemImageNamed:withConfiguration:", &[symbol, configuration]);
+        if image != 0 {
+            return image;
+        }
+    }
+    let resource = read("UIResourceName");
+    let name = if resource == 0 {
+        read("UIResourceCatalogName")
+    } else {
+        resource
+    };
     if name == 0 {
         return 0;
     }

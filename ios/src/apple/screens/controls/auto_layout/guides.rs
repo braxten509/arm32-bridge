@@ -133,6 +133,12 @@ pub(super) fn kind(guide: Id) -> GuideKind {
 
 /// The guide of `owner` that is made once for each `key` and stands in `view`.
 fn guide_of(owner: Id, view: Id, key: &'static str, kind: GuideKind) -> Id {
+    if owner != view && matches!(kind, GuideKind::Top | GuideKind::Bottom) {
+        let archived = get_id(view, key);
+        if archived != 0 {
+            return archived;
+        }
+    }
     if let Some(guide) = property_get(owner, key) {
         // A controller may have got another view since.
         if get_id(guide as Id, "owningView") != view {
@@ -368,6 +374,8 @@ pub(super) extern "C" fn add_guide(this: Id, _: Sel, guide: Id) {
     match name.as_str() {
         "UIViewSafeAreaLayoutGuide" => adopt_guide(this, this, "safeAreaLayoutGuide", guide, GuideKind::Whole),
         "UIViewLayoutMarginsGuide" => adopt_guide(this, this, "layoutMarginsGuide", guide, GuideKind::Margins),
+        "_UIViewControllerTop" => adopt_guide(this, this, "topLayoutGuide", guide, GuideKind::Top),
+        "_UIViewControllerBottom" => adopt_guide(this, this, "bottomLayoutGuide", guide, GuideKind::Bottom),
         _ => {
             let before = get_id(guide, "owningView");
             if before != 0 && before != this {

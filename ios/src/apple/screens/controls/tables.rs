@@ -553,6 +553,18 @@ extern "C" fn table_controller_init_style(this: Id, _: Sel, style: isize) -> Id 
 }
 
 extern "C" fn table_controller_load_view(this: Id, _: Sel) {
+    if crate::apple::screens::storyboard::has_interface_file(this) {
+        crate::apple::screens::storyboard::controller_load_view(this, 0);
+        let table = get_id(this, "view");
+        if class_is(table, "UITableView") {
+            for key in ["dataSource", "delegate"] {
+                if get_id(table, key) == 0 {
+                    property_set(table, key, this as u64);
+                }
+            }
+            return;
+        }
+    }
     let style = property_get(this, "tableStyle").unwrap_or(0) as usize;
     let table = runtime::send(runtime::class_named("UITableView"), "alloc", &[]);
     let selector = runtime::sel("initWithFrame:style:");

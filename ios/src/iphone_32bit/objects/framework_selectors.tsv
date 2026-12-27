@@ -474,6 +474,7 @@ allowDeferredLocationUpdatesUntilTraveled:timeout:	v@:dd
 allowGPUOptimizedContents	c@:
 allowSecondaryDegradedImage	c@:
 allowableMovement	f@:
+allowedChildViewControllersForUnwindingFromSource:	@@:@
 allowedClasses	@@:
 allowedContentTypes	@@:
 allowedEntityTypes	I@:
@@ -1328,6 +1329,7 @@ childNodeWithName:	@@:@
 childNodeWithName:recursively:	@@:@c
 childNodes	@@:
 childNodesPassingTest:	@@:@?
+childViewControllerContainingSegueSource:	@@:@
 childViewControllers	@@:
 children	@@:
 chooseBestHostPlayerWithCompletionHandler:	v@:@?
@@ -10079,6 +10081,7 @@ targetOffset	{SCNVector3=fff}@:
 targetOffsetFromCenterForItem:	{UIOffset=ff}@:@
 targetPosition	{SCNVector3=fff}@:
 targetTimestamp	d@:
+targetViewControllerForAction:sender:	@@::@
 taskIdentifier	I@:
 taskInterval	@@:
 techniqueBySequencingTechniques:	@@:@

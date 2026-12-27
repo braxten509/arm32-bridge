@@ -105,7 +105,11 @@ extern "C" fn nav_controller_init_with_coder(this: Id, _: Sel, coder: Id) -> Id 
     if let Some(shown) = bool_for(coder, "UIToolbarShown") {
         own_send(this, "setToolbarHidden:", &[usize::from(!shown)]);
     }
-    if let Some(controllers) = object_for(coder, "UIViewControllers") {
+    super::bar_decoders::apply_controller_bar(this, coder, "UINavigationBar", "navigationBar");
+    super::bar_decoders::apply_controller_bar(this, coder, "UIToolbar", "toolbar");
+    if let Some(controllers) =
+        object_for(coder, "UIViewControllers").or_else(|| object_for(coder, "UIChildViewControllers"))
+    {
         own_send(this, "setViewControllers:", &[controllers]);
     }
     this
@@ -117,7 +121,10 @@ extern "C" fn tab_controller_init_with_coder(this: Id, _: Sel, coder: Id) -> Id 
     if this == 0 {
         return 0;
     }
-    if let Some(controllers) = object_for(coder, "UIViewControllers") {
+    super::bar_decoders::apply_controller_bar(this, coder, "UITabBar", "tabBar");
+    if let Some(controllers) =
+        object_for(coder, "UIViewControllers").or_else(|| object_for(coder, "UIChildViewControllers"))
+    {
         own_send(this, "setViewControllers:", &[controllers]);
     }
     if let Some(index) = integer_for(coder, "UISelectedIndex") {
@@ -145,6 +152,11 @@ extern "C" fn scroll_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
         ("UIShowsVerticalScrollIndicator", "setShowsVerticalScrollIndicator:"),
         ("UIDelaysContentTouches", "setDelaysContentTouches:"),
         ("UICanCancelContentTouches", "setCanCancelContentTouches:"),
+        (
+            "UIScrollViewIndicatorInsetAdjustmentBehavior",
+            "setAutomaticallyAdjustsScrollIndicatorInsets:",
+        ),
+        ("UIScrollsToTop", "setScrollsToTop:"),
     ] {
         if let Some(value) = bool_for(coder, key) {
             own_send(this, setter, &[value as usize]);
@@ -166,6 +178,17 @@ extern "C" fn scroll_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
     }
     if let Some(style) = integer_for(coder, "UIIndicatorStyle") {
         own_send(this, "setIndicatorStyle:", &[style as usize]);
+    }
+    for (key, setter) in [
+        ("UIKeyboardDismissMode", "setKeyboardDismissMode:"),
+        (
+            "UIScrollViewContentInsetAdjustmentBehavior",
+            "setContentInsetAdjustmentBehavior:",
+        ),
+    ] {
+        if let Some(value) = integer_for(coder, key) {
+            own_send(this, setter, &[value as usize]);
+        }
     }
     for (key, setter) in [
         ("UIMinimumZoomScale", "setMinimumZoomScale:"),
@@ -190,6 +213,7 @@ fn decode_text(this: Id, coder: Id, field: bool) {
         ("UIFont", "setFont:", true),
         ("UITextColor", "setTextColor:", !field),
         ("UIText", "setText:", true),
+        ("UIAttributedText", "setAttributedText:", true),
     ] {
         if let Some(value) = object_for(coder, key) {
             decoder_send(this, setter, &[value], by_message);
@@ -202,6 +226,9 @@ fn decode_text(this: Id, coder: Id, field: bool) {
         ("UIAutocapitalizationType", "setAutocapitalizationType:"),
         ("UIAutocorrectionType", "setAutocorrectionType:"),
         ("UISpellCheckingType", "setSpellCheckingType:"),
+        ("UISmartQuotesType", "setSmartQuotesType:"),
+        ("UISmartDashesType", "setSmartDashesType:"),
+        ("UISmartInsertDeleteType", "setSmartInsertDeleteType:"),
         ("UIKeyboardType", "setKeyboardType:"),
         ("UIKeyboardAppearance", "setKeyboardAppearance:"),
         ("UIReturnKeyType", "setReturnKeyType:"),
@@ -213,6 +240,10 @@ fn decode_text(this: Id, coder: Id, field: bool) {
     for (key, setter) in [
         ("UIEnablesReturnKeyAutomatically", "setEnablesReturnKeyAutomatically:"),
         ("UISecureTextEntry", "setSecureTextEntry:"),
+        (
+            "UIAdjustsFontForContentSizeCategory",
+            "setAdjustsFontForContentSizeCategory:",
+        ),
     ] {
         if let Some(value) = bool_for(coder, key) {
             decoder_send(this, setter, &[value as usize], field);
@@ -267,6 +298,9 @@ extern "C" fn text_view_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
     if let Some(types) = integer_for(coder, "UIDataDetectorTypes") {
         decoder_send(this, "setDataDetectorTypes:", &[types as usize], true);
     }
+    if let Some(selectable) = bool_for(coder, "UISelectable") {
+        decoder_send(this, "setSelectable:", &[usize::from(selectable)], true);
+    }
     this
 }
 
@@ -276,7 +310,9 @@ extern "C" fn spinner_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
     if this == 0 {
         return 0;
     }
-    if let Some(style) = integer_for(coder, "UIActivityIndicatorViewStyle") {
+    if let Some(style) = integer_for(coder, "UIActivityIndicatorViewStyle-Modern")
+        .or_else(|| integer_for(coder, "UIActivityIndicatorViewStyle"))
+    {
         own_send(this, "setActivityIndicatorViewStyle:", &[style as usize]);
     }
     if let Some(hides) = bool_for(coder, "UIHidesWhenStopped") {
@@ -343,6 +379,9 @@ extern "C" fn web_view_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
 
 /// `-[UITableView initWithCoder:]`: decodes row height, separator, scrolling, and prototype cell nibs.
 extern "C" fn table_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
+    if let Some(style) = integer_for(coder, "UITableViewStyle").or_else(|| integer_for(coder, "UIStyle")) {
+        property_set(this, "style", style as u64);
+    }
     let this = super_init_with_coder(this, "UITableView", coder);
     if this == 0 {
         return 0;
@@ -350,8 +389,54 @@ extern "C" fn table_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
     if let Some(height) = double_for(coder, "UIRowHeight") {
         property_set(this, "rowHeight", height.to_bits());
     }
-    if let Some(style) = integer_for(coder, "UISeparatorStyle") {
+    if let Some(style) =
+        integer_for(coder, "UISeparatorStyleIOS5AndLater").or_else(|| integer_for(coder, "UISeparatorStyle"))
+    {
         property_set(this, "separatorStyle", style as u64);
+    }
+    for (key, setter) in [
+        ("UISectionHeaderHeight", "setSectionHeaderHeight:"),
+        ("UISectionFooterHeight", "setSectionFooterHeight:"),
+        ("UIEstimatedRowHeight", "setEstimatedRowHeight:"),
+        ("UIEstimatedSectionHeaderHeight", "setEstimatedSectionHeaderHeight:"),
+        ("UIEstimatedSectionFooterHeight", "setEstimatedSectionFooterHeight:"),
+        ("UIFillerRowHeight", "setFillerRowHeight:"),
+        ("UISectionHeaderTopPadding", "setSectionHeaderTopPadding:"),
+    ] {
+        if let Some(value) = double_for(coder, key) {
+            own_send_double(this, setter, value);
+        }
+    }
+    for (key, setter) in [
+        ("UITableHeaderView", "setTableHeaderView:"),
+        ("UITableFooterView", "setTableFooterView:"),
+        ("UISeparatorColor", "setSeparatorColor:"),
+        ("UIBackgroundView", "setBackgroundView:"),
+    ] {
+        if let Some(value) = object_for(coder, key) {
+            own_send(this, setter, &[value]);
+        }
+    }
+    for (key, setter) in [
+        ("UIAllowsSelection", "setAllowsSelection:"),
+        ("UIAllowsMultipleSelection", "setAllowsMultipleSelection:"),
+        ("UIAllowsSelectionDuringEditing", "setAllowsSelectionDuringEditing:"),
+        (
+            "UIAllowsMultipleSelectionDuringEditing",
+            "setAllowsMultipleSelectionDuringEditing:",
+        ),
+        ("UIInsetsContentViewsToSafeArea", "setInsetsContentViewsToSafeArea:"),
+        ("UIPrefetchingEnabled", "setPrefetchingEnabled:"),
+    ] {
+        if let Some(value) = bool_for(coder, key) {
+            own_send(this, setter, &[usize::from(value)]);
+        }
+    }
+    if let Some(value) = integer_for(coder, "UISeparatorInsetReference") {
+        own_send(this, "setSeparatorInsetReference:", &[value as usize]);
+    }
+    if contains(coder, "UISeparatorInset") {
+        own_send_insets(this, "setSeparatorInset:", decode_insets(coder, "UISeparatorInset"));
     }
     if let Some(disabled) = bool_for(coder, "UIScrollDisabled") {
         property_set(this, "scrollEnabled", !disabled as u64);
@@ -383,9 +468,30 @@ extern "C" fn cell_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
         ("UITableViewCellStyle", "cellStyle"),
         ("UISelectionStyle", "selectionStyle"),
         ("UIAccessoryType", "accessoryType"),
+        ("UIEditingAccessoryType", "editingAccessoryType"),
+        ("UIIndentationLevel", "indentationLevel"),
     ] {
         if let Some(value) = integer_for(coder, key) {
             property_set(this, stored, value as u64);
+        }
+    }
+    if let Some(value) = double_for(coder, "UIIndentationWidth") {
+        own_send_double(this, "setIndentationWidth:", value);
+    }
+    for (key, setter) in [
+        ("UIAccessoryView", "setAccessoryView:"),
+        ("UIEditingAccessoryView", "setEditingAccessoryView:"),
+        ("UIBackgroundView", "setBackgroundView:"),
+        ("UISelectedBackgroundView", "setSelectedBackgroundView:"),
+        (
+            "UIMultipleSelectionBackgroundView",
+            "setMultipleSelectionBackgroundView:",
+        ),
+        ("selectionSegueTemplate", "setSelectionSegueTemplate:"),
+        ("accessoryActionSegueTemplate", "setAccessoryActionSegueTemplate:"),
+    ] {
+        if let Some(value) = object_for(coder, key) {
+            own_send(this, setter, &[value]);
         }
     }
     if let Some(content) = object_for(coder, "UIContentView").filter(|&view| view != 0) {
@@ -395,6 +501,13 @@ extern "C" fn cell_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
         }
     }
     let content = runtime::send(this, "contentView", &[]);
+    let separator_type = runtime::class_named("_UITableViewCellSeparatorView");
+    for &child in &view_state(this).subviews {
+        if runtime::is_kind_of(child, separator_type) {
+            property_set(this, "separatorPart", child as u64);
+            break;
+        }
+    }
     for (key, stored) in [
         ("UITextLabel", "textLabel"),
         ("UIDetailTextLabel", "detailTextLabel"),

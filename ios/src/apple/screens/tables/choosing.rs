@@ -8,7 +8,7 @@
 use super::cells::set_cell_selected;
 use super::{changes, flag, get_id, rows_of, tell};
 use crate::apple::screens::controls;
-use crate::apple_objects::runtime::{Id, Sel};
+use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// Syncs every displayed cell's selected flag with the table's current selection set.
 fn show_selection(table: Id) {
@@ -75,6 +75,8 @@ pub(super) fn tap_row(table: Id, path: Id) {
     }
     controls::add_path(table, path, many);
     show_selection(table);
+    let cell = runtime::send(table, "cellForRowAtIndexPath:", &[path]);
+    crate::apple::screens::storyboard::perform_cell_segue(cell, table, false);
     tell(delegate, "tableView:didSelectRowAtIndexPath:", &[table, path]);
 }
 

@@ -281,6 +281,7 @@ fn instantiate(file: &NibFile, owner: Id, options: Id) -> Id {
     let objects = root("UINibObjectsKey");
     let accessibility = root("UINibAccessibilityConfigurationsKey");
     let attributes = root("UINibKeyValuePairsKey");
+    let variations = decode_object(coder, 0, string::hand_out("UINibTraitStorageListsKey"));
     let placeholders = with_state(coder, |state| state.placeholders.clone()).unwrap_or_default();
     with_nib_placeholders(&placeholders, || {
         for (list, message) in [
@@ -295,6 +296,7 @@ fn instantiate(file: &NibFile, owner: Id, options: Id) -> Id {
             }
         }
     });
+    crate::apple::screens::storyboard::trait_storage::install(variations);
     let real = |object: &Id| *object != 0 && !placeholders.contains(object);
     for object in objects.iter().filter(|object| real(object)) {
         if runtime::responds(*object, "awakeFromNib") {

@@ -9,10 +9,9 @@
 //! Main parts, in order: names and numbers, `register`, columns, settings, showing and hiding, and passing
 //! controllers on.
 
-use super::{abandon, split_drag, split_layout};
+use super::{abandon, load_container_view, split_drag, split_layout};
 use crate::apple::core_data::collections;
 use crate::apple::screens::controls::helpers::{class_is, get_id, tell, OBJECT_INSTANCE_SIZE};
-use crate::apple::screens::views::load_default_view;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
@@ -221,7 +220,7 @@ pub(super) fn relayout(split: Id) {
 }
 
 extern "C" fn load(this: Id, _: Sel) {
-    load_default_view(this);
+    load_container_view(this);
     split_layout::prepare(this);
     split_layout::lay_out(this);
 }

@@ -472,8 +472,15 @@ pub(super) fn view_named(this: Id, name: &str, maker: Maker, attributes: Id) -> 
                 bounds,
             ))
         }
-        Maker::Nib(nib) => {
-            let list = runtime::send(nib, "instantiateWithOwner:options:", &[0, 0]);
+        Maker::Nib(_) | Maker::StoryboardNib { .. } => {
+            let [nib, externals] = maker.holds();
+            let options = if externals == 0 {
+                0
+            } else {
+                collections::dictionary_from(&[(string::hand_out("UINibExternalObjects"), externals)])
+            };
+            let list = runtime::send(nib, "instantiateWithOwner:options:", &[0, options]);
+            counted::release(options);
             let reusable = runtime::class_named("UICollectionReusableView");
             let mut made = collections::array_items(list).into_iter();
             let view = made.find(|&made| runtime::is_kind_of(made, reusable)).unwrap_or(0);

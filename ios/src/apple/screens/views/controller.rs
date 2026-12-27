@@ -418,6 +418,7 @@ extern "C" fn controller_view(this: Id, _selector: Sel) -> Id {
     if !controller_is_view_loaded(this, 0) {
         load_default_view(this);
     }
+    storyboard::perform_embedded(this);
     runtime::send(this, "viewDidLoad", &[]);
     property_get(this, "view").unwrap_or(0) as Id
 }

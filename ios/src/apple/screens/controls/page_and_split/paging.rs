@@ -9,14 +9,13 @@
 //! Main parts, in order: `register`, settings, the pages, arranging them, turning by finger, and turning by
 //! the program.
 
-use super::{abandon, adopt, curling};
+use super::{abandon, adopt, curling, load_container_view};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::helpers::{
     call_block_later, frame_of, get_id, new_view_named, send_point, set_frame, tell, OBJECT_INSTANCE_SIZE,
 };
-use crate::apple::screens::views::load_default_view;
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
@@ -234,7 +233,7 @@ pub(super) fn neighbors(this: Id) -> (Vec<Id>, Vec<Id>) {
 // ----- Arranging them -----
 
 extern "C" fn load(this: Id, _: Sel) {
-    load_default_view(this);
+    load_container_view(this);
     let view = runtime::send(this, "view", &[]);
     let scroll = new_view_named("UIScrollView", frame_of(view));
     runtime::send(scroll, "setPagingEnabled:", &[1]);

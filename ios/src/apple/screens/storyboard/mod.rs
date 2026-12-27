@@ -10,13 +10,21 @@
 //! Main parts, in order: submodule declarations and companion test suites, public re-exports,
 //! test nib stand-in constant, and `register`.
 
+mod bar_decoders;
 pub(in crate::apple::screens) mod coder;
+mod collection_decoders;
+mod container_decoders;
 mod control_decoders;
 mod extra_control_decoders;
 mod launch;
 mod layout_decoders;
+mod references;
 mod scenes;
 mod segues;
+mod showing;
+mod static_tables;
+pub(in crate::apple::screens) mod trait_storage;
+mod unwinding;
 mod view_decoders;
 
 #[cfg(test)]
@@ -36,10 +44,12 @@ use std::sync::atomic::AtomicBool;
 use crate::loader::symbols::Registry;
 
 pub use launch::{load_main_interface, load_main_interface_from, main_storyboard_name, show_main_window};
+pub(in crate::apple::screens) use scenes::perform_embedded;
 pub use scenes::{
     controller_init_with_nib, controller_load_view, controller_modal_transition_style,
     controller_set_modal_transition_style, has_interface_file,
 };
+pub(in crate::apple::screens) use static_tables::perform_cell_segue;
 
 /// Stand-in `UINib` class name registered by storyboard unit tests.
 #[cfg(test)]
@@ -56,4 +66,11 @@ pub fn register(_registry: &mut Registry) {
     extra_control_decoders::register();
     scenes::register();
     segues::register();
+    showing::register();
+    static_tables::register();
+    bar_decoders::register();
+    references::register();
+    collection_decoders::register();
+    container_decoders::register();
+    trait_storage::register();
 }

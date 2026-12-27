@@ -16,12 +16,24 @@ mod split_drag;
 mod split_layout;
 
 use crate::apple::graphics::geometry::Point;
+use crate::apple::screens::controls::helpers::get_id;
+use crate::apple::screens::views::load_default_view;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// Registers `UIPageViewController` and `UISplitViewController`.
 pub(super) fn register() {
     paging::register();
     split::register();
+}
+
+/// Loads a container controller's nib or storyboard view when present, falling back to a plain view.
+fn load_container_view(this: Id) {
+    if crate::apple::screens::storyboard::has_interface_file(this) {
+        crate::apple::screens::storyboard::controller_load_view(this, 0);
+    }
+    if get_id(this, "view") == 0 {
+        load_default_view(this);
+    }
 }
 
 /// Sends `addChildViewController:` and `didMoveToParentViewController:`, unless it is a child already.

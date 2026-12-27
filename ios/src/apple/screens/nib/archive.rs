@@ -120,7 +120,8 @@ impl Archive {
 
     /// Returns the referenced object indexes of an inlined collection (leaving out nil entries).
     pub(super) fn items(&self, object: usize) -> Vec<usize> {
-        self.entries(object)
+        let inline: Vec<_> = self
+            .entries(object)
             .filter(|(key, _)| *key == "UINibEncoderEmptyKey")
             .filter_map(|(_, value)| {
                 if let Value::Object(index) = value {
@@ -129,7 +130,22 @@ impl Archive {
                     None
                 }
             })
-            .collect()
+            .collect();
+        if !inline.is_empty() {
+            return inline;
+        }
+        let mut numbered: Vec<_> = self
+            .entries(object)
+            .filter_map(|(key, value)| {
+                let position = key.strip_prefix("NS.object.")?.parse::<usize>().ok()?;
+                match value {
+                    Value::Object(index) => Some((position, *index)),
+                    _ => None,
+                }
+            })
+            .collect();
+        numbered.sort_unstable_by_key(|&(position, _)| position);
+        numbered.into_iter().map(|(_, index)| index).collect()
     }
 }
 

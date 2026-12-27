@@ -14,7 +14,7 @@ use crate::apple::core_data::collections;
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::{self, Insets};
 use crate::apple::screens::views::{property_set, property_set_object};
-use crate::apple::shared::object::methods;
+use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// The usual space between two views, and between a view and the one around it, for a rule
@@ -24,6 +24,10 @@ const INSIDE: f64 = 20.0;
 
 /// Attaches the decoders of rules and guides.
 pub(super) fn register() {
+    let legacy_guide = define_class("_UILayoutGuide", "UILayoutGuide", 8);
+    methods(legacy_guide, &[("initWithCoder:", guide_init_with_coder as usize)]);
+    let support = define_class("_UILayoutSupportConstraint", "NSLayoutConstraint", 8);
+    methods(support, &[("initWithCoder:", rule_init_with_coder as usize)]);
     for (class, decoder) in [
         ("NSLayoutConstraint", rule_init_with_coder as usize),
         ("UILayoutGuide", guide_init_with_coder as usize),
@@ -36,6 +40,21 @@ pub(super) fn register() {
 pub(super) fn decode_layout(view: Id, coder: Id) {
     if contains(coder, "UIViewLayoutMargins") {
         send_struct::<Insets>(view, "setLayoutMargins:", decode_insets(coder, "UIViewLayoutMargins"));
+    }
+    for (key, setter) in [
+        ("UIViewPreservesSuperviewMargins", "setPreservesSuperviewLayoutMargins:"),
+        (
+            "UIViewInsetsLayoutMarginsFromSafeArea",
+            "setInsetsLayoutMarginsFromSafeArea:",
+        ),
+        (
+            "UIViewLayoutMarginsFollowReadableWidth",
+            "setLayoutMarginsFollowReadableWidth:",
+        ),
+    ] {
+        if let Some(value) = bool_for(coder, key) {
+            own_send(view, setter, &[usize::from(value)]);
+        }
     }
     if bool_for(coder, "UIViewDoesNotTranslateAutoresizingMaskIntoConstraints") == Some(true) {
         controls::place_by_rules(view);
@@ -103,13 +122,16 @@ extern "C" fn rule_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
     if let Some(strength) = double_for(coder, "NSPriority") {
         property_set(this, "priority", strength.to_bits());
     }
+    if let Some(archive) = bool_for(coder, "NSShouldBeArchived") {
+        own_send(this, "setShouldBeArchived:", &[usize::from(archive)]);
+    }
     if let Some(identifier) = object_for(coder, "NSLayoutIdentifier") {
         property_set_object(this, "identifier", identifier);
     }
     this
 }
 
-fn usual_space(first: Id, second: Id) -> f64 {
+pub(super) fn usual_space(first: Id, second: Id) -> f64 {
     let around = |outer: Id, inner: Id| {
         outer != 0 && inner != 0 && {
             let guide = runtime::class_named("UILayoutGuide");
@@ -124,7 +146,9 @@ fn usual_space(first: Id, second: Id) -> f64 {
 
 /// `-[UILayoutGuide initWithCoder:]`: its name says which area it stands for.
 extern "C" fn guide_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
-    if let Some(name) = object_for(coder, "UILayoutGuideIdentifier") {
+    if let Some(name) =
+        object_for(coder, "UILayoutGuideIdentifier").or_else(|| object_for(coder, "_UILayoutGuideIdentifier"))
+    {
         own_send(this, "setIdentifier:", &[name]);
     }
     if let Some(view) = object_for(coder, "UILayoutGuideOwningView") {

@@ -12,16 +12,15 @@
 //! Main parts, in order: layout constants, `register`, `UIStoryboardSegue` methods, template
 //! decoding and execution, and `UIViewController` segue dispatch methods.
 
-use super::coder::{get_id, get_text, integer_for, is_kind_of, object_for};
+use super::coder::{bool_for, get_id, get_text, integer_for, is_kind_of, object_for, send_with};
 use crate::apple::core_data::{collections, string};
 use crate::apple::screens::views::{property_get, property_set, property_set_object};
+use crate::apple::shared::asking::ask;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach;
 
 const ROOT_INSTANCE_SIZE: usize = 8;
-/// Stored bias distinguishing an archived modal transition style (`0..`) from unset (`0`).
-const MODAL_STYLE_BIAS: u64 = 1;
 
 /// Registers `UIStoryboardSegue`, `UIStoryboardSegueTemplate`, subclasses, and controller hooks.
 pub(super) fn register() {
@@ -59,6 +58,7 @@ pub(super) fn register() {
         ("UIStoryboardModalSegue", modal_segue_perform as usize),
         ("UIStoryboardPushSegue", push_segue_perform as usize),
         ("UIStoryboardShowSegue", show_segue_perform as usize),
+        ("UIStoryboardEmbedSegue", embed_segue_perform as usize),
     ] {
         let class = define_class(name, "UIStoryboardSegue", ROOT_INSTANCE_SIZE);
         methods(class, &[("perform", perform)]);
@@ -76,15 +76,25 @@ pub(super) fn register() {
             ("viewController", template_view_controller as usize),
             ("setViewController:", template_set_view_controller as usize),
             ("perform:", template_perform as usize),
+            ("setContainerView:", template_set_container_view as usize),
+            ("setAnchorView:", template_set_anchor_view as usize),
+            ("setAnchorBarButtonItem:", template_set_anchor_item as usize),
         ],
     );
     for name in [
         "UIStoryboardModalSegueTemplate",
         "UIStoryboardPushSegueTemplate",
         "UIStoryboardShowSegueTemplate",
+        "UIStoryboardPresentationSegueTemplate",
+        "UIStoryboardPopoverPresentationSegueTemplate",
+        "UIStoryboardPopoverSegueTemplate",
+        "UIStoryboardReplaceSegueTemplate",
+        "UIStoryboardEmbedSegueTemplate",
+        "UIStoryboardUnwindSegueTemplate",
     ] {
         define_class(name, "UIStoryboardSegueTemplate", ROOT_INSTANCE_SIZE);
     }
+    super::unwinding::register();
 }
 
 // ----- segues -----
@@ -138,7 +148,7 @@ extern "C" fn modal_segue_perform(this: Id, _: Sel) {
         runtime::send(
             source,
             "presentViewController:animated:completion:",
-            &[destination, 1, 0],
+            &[destination, animated(this), 0],
         );
     }
 }
@@ -152,7 +162,11 @@ extern "C" fn push_segue_perform(this: Id, _: Sel) {
         runtime::send(source, "navigationController", &[])
     };
     if navigation != 0 && destination != 0 {
-        runtime::send(navigation, "pushViewController:animated:", &[destination, 1]);
+        runtime::send(
+            navigation,
+            "pushViewController:animated:",
+            &[destination, animated(this)],
+        );
     } else {
         crate::log!(
             "push segue {}: its source is in no navigation controller",
@@ -161,14 +175,35 @@ extern "C" fn push_segue_perform(this: Id, _: Sel) {
     }
 }
 
-/// Pushes when the source belongs to a navigation controller and presents modally otherwise.
-extern "C" fn show_segue_perform(this: Id, selector: Sel) {
+/// Lets the source or its container choose how to show the scene.
+extern "C" fn show_segue_perform(this: Id, _: Sel) {
     let source = get_id(this, "source");
-    if source != 0 && runtime::send(source, "navigationController", &[]) != 0 {
-        push_segue_perform(this, selector);
-    } else {
-        modal_segue_perform(this, selector);
+    let destination = get_id(this, "destination");
+    let action = match get_text(this, "actionName").as_str() {
+        "showDetailViewController:sender:" => "showDetailViewController:sender:",
+        _ => "showViewController:sender:",
+    };
+    runtime::send(source, action, &[destination, get_id(this, "sender")]);
+}
+
+extern "C" fn embed_segue_perform(this: Id, _: Sel) {
+    let source = get_id(this, "source");
+    let destination = get_id(this, "destination");
+    let container = get_id(this, "containerView");
+    if source == 0 || destination == 0 || container == 0 {
+        return;
     }
+    runtime::send(source, "addChildViewController:", &[destination]);
+    let view = runtime::send(destination, "view", &[]);
+    let bounds: crate::apple::graphics::geometry::Rect = ask(container, "bounds");
+    send_with(view, "setFrame:", bounds);
+    runtime::send(view, "setAutoresizingMask:", &[18]);
+    runtime::send(container, "addSubview:", &[view]);
+    runtime::send(destination, "didMoveToParentViewController:", &[source]);
+}
+
+fn animated(segue: Id) -> usize {
+    property_get(segue, "animates").unwrap_or(1) as usize
 }
 
 // ----- segue templates -----
@@ -179,15 +214,49 @@ extern "C" fn template_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
         ("UIIdentifier", "identifier"),
         ("UIDestinationViewControllerIdentifier", "destinationIdentifier"),
         ("UISegueClassName", "segueClassName"),
+        ("UIActionName", "actionName"),
+        ("UIAction", "unwindAction"),
+        ("UISegueAction", "creatorAction"),
+        ("UISegueActionName", "creatorAction"),
+        ("UIContainerView", "containerView"),
+        ("UIAnchorView", "anchorView"),
+        ("UIAnchorBarButtonItem", "anchorBarButtonItem"),
+        ("UIPassthroughViews", "passthroughViews"),
     ] {
         if let Some(value) = object_for(coder, key) {
             property_set_object(this, stored, value);
         }
     }
-    if let Some(style) = integer_for(coder, "UIModalTransitionStyle") {
-        property_set(this, "modalTransitionStyle", style as u64 + MODAL_STYLE_BIAS);
+    for (key, stored) in [
+        ("UIModalTransitionStyle", "modalTransitionStyle"),
+        ("UIModalPresentationStyle", "modalPresentationStyle"),
+        ("UIPopoverArrowDirections", "arrowDirections"),
+        ("UIPermittedArrowDirections", "arrowDirections"),
+        ("UIDestinationContainmentContext", "containmentContext"),
+        ("UISplitViewControllerIndex", "splitIndex"),
+    ] {
+        if let Some(value) = integer_for(coder, key) {
+            property_set(this, stored, value as u64);
+        }
+    }
+    for (key, stored) in [("UIAnimates", "animates"), ("UIPerformOnViewLoad", "performOnViewLoad")] {
+        if let Some(value) = bool_for(coder, key) {
+            property_set(this, stored, u64::from(value));
+        }
     }
     this
+}
+
+extern "C" fn template_set_container_view(this: Id, _: Sel, view: Id) {
+    property_set(this, "containerView", view as u64);
+}
+
+extern "C" fn template_set_anchor_view(this: Id, _: Sel, view: Id) {
+    property_set(this, "anchorView", view as u64);
+}
+
+extern "C" fn template_set_anchor_item(this: Id, _: Sel, item: Id) {
+    property_set(this, "anchorBarButtonItem", item as u64);
 }
 
 extern "C" fn template_identifier(this: Id, _: Sel) -> Id {
@@ -220,6 +289,11 @@ fn segue_class_for(template: Id) -> Class {
         ("UIStoryboardModalSegueTemplate", "UIStoryboardModalSegue"),
         ("UIStoryboardPushSegueTemplate", "UIStoryboardPushSegue"),
         ("UIStoryboardShowSegueTemplate", "UIStoryboardShowSegue"),
+        ("UIStoryboardPresentationSegueTemplate", "UIStoryboardModalSegue"),
+        ("UIStoryboardPopoverPresentationSegueTemplate", "UIStoryboardModalSegue"),
+        ("UIStoryboardPopoverSegueTemplate", "UIStoryboardModalSegue"),
+        ("UIStoryboardReplaceSegueTemplate", "UIStoryboardShowSegue"),
+        ("UIStoryboardEmbedSegueTemplate", "UIStoryboardEmbedSegue"),
     ]
     .into_iter()
     .find(|(template_class, _)| is_kind_of(template, template_class))
@@ -232,6 +306,10 @@ fn segue_class_for(template: Id) -> Class {
 fn perform_template(template: Id, sender: Id) {
     let source = get_id(template, "viewController");
     let identifier = get_text(template, "identifier");
+    if is_kind_of(template, "UIStoryboardUnwindSegueTemplate") {
+        super::unwinding::perform(template, source, sender);
+        return;
+    }
     let storyboard = if source == 0 {
         0
     } else {
@@ -241,21 +319,53 @@ fn perform_template(template: Id, sender: Id) {
         crate::log!("segue {identifier}: its view controller is in no storyboard");
         return;
     }
-    let destination = runtime::send(
-        storyboard,
-        "instantiateViewControllerWithIdentifier:",
-        &[get_id(template, "destinationIdentifier")],
-    );
+    let destination_id = get_id(template, "destinationIdentifier");
+    let creator = get_text(template, "creatorAction");
+    let destination = if !creator.is_empty() && runtime::responds(source, &creator) {
+        super::scenes::controller_with_action(
+            storyboard,
+            destination_id,
+            source,
+            runtime::sel(&creator),
+            get_id(template, "identifier"),
+            sender,
+        )
+    } else {
+        runtime::send(
+            storyboard,
+            "instantiateViewControllerWithIdentifier:",
+            &[destination_id],
+        )
+    };
     if destination == 0 {
         crate::log!("segue {identifier}: no destination");
         return;
     }
     if let Some(style) = property_get(template, "modalTransitionStyle") {
-        runtime::send(
-            destination,
-            "setModalTransitionStyle:",
-            &[(style - MODAL_STYLE_BIAS) as usize],
-        );
+        runtime::send(destination, "setModalTransitionStyle:", &[style as usize]);
+    }
+    let popover = is_kind_of(template, "UIStoryboardPopoverPresentationSegueTemplate")
+        || is_kind_of(template, "UIStoryboardPopoverSegueTemplate");
+    if let Some(style) = property_get(template, "modalPresentationStyle").or(popover.then_some(7)) {
+        runtime::send(destination, "setModalPresentationStyle:", &[style as usize]);
+    }
+    if popover {
+        let controller = runtime::send(destination, "popoverPresentationController", &[]);
+        for (key, setter) in [
+            ("anchorView", "setSourceView:"),
+            ("anchorBarButtonItem", "setBarButtonItem:"),
+            ("passthroughViews", "setPassthroughViews:"),
+            ("arrowDirections", "setPermittedArrowDirections:"),
+        ] {
+            if let Some(value) = property_get(template, key) {
+                runtime::send(controller, setter, &[value as usize]);
+            }
+        }
+        let anchor = get_id(template, "anchorView");
+        if anchor != 0 {
+            let bounds: crate::apple::graphics::geometry::Rect = ask(anchor, "bounds");
+            send_with(controller, "setSourceRect:", bounds);
+        }
     }
     let segue = runtime::send(segue_class_for(template), "alloc", &[]);
     let segue = runtime::send(
@@ -263,6 +373,12 @@ fn perform_template(template: Id, sender: Id) {
         "initWithIdentifier:source:destination:",
         &[get_id(template, "identifier"), source, destination],
     );
+    for key in ["actionName", "containerView", "animates"] {
+        if let Some(value) = property_get(template, key) {
+            property_set(segue, key, value);
+        }
+    }
+    property_set(segue, "sender", sender as u64);
     crate::log!(
         "segue {identifier}: {} -> {}",
         string::describe_class_of(source),
@@ -270,6 +386,16 @@ fn perform_template(template: Id, sender: Id) {
     );
     runtime::send(source, "prepareForSegue:sender:", &[segue, sender]);
     runtime::send(segue, "perform", &[]);
+}
+
+pub(super) fn perform_embedded(controller: Id) {
+    for template in collections::array_items(get_id(controller, "segueTemplates")) {
+        if property_get(template, "performOnViewLoad") != Some(1) {
+            continue;
+        }
+        template_set_view_controller(template, 0, controller);
+        perform_template(template, 0);
+    }
 }
 
 /// `-[UIStoryboardSegueTemplate perform:]`: checks `-shouldPerformSegueWithIdentifier:sender:` first.

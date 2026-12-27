@@ -15,12 +15,15 @@ use super::coder::{
     bool_for, double_for, get_id, integer_for, object_for, own_send, own_send_double, super_init_with_coder,
 };
 use crate::apple::core_data::{collections, string};
-use crate::apple::screens::views::{property_set, property_set_object, view_state};
-use crate::apple::shared::object::methods;
+use crate::apple::screens::views::{property_get, property_set, property_set_object, view_state};
+use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// Registers `-initWithCoder:` decoders for stack views, switches, segments, steppers, pickers, and effects.
 pub(super) fn register() {
+    let segment = define_class("UISegment", "UIView", 8);
+    methods(segment, &[("initWithCoder:", segment_init as usize)]);
+    define_class("_UIVisualEffectContentView", "UIView", 8);
     for (class, decoder) in [
         ("UIStackView", stack_view_init_with_coder as usize),
         ("UISwitch", switch_init_with_coder as usize),
@@ -86,11 +89,34 @@ extern "C" fn switch_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
     }
     for (key, setter) in [
         ("UIOnTintColor", "setOnTintColor:"),
+        ("UISwitchOnTintColor", "setOnTintColor:"),
         ("UIThumbTintColor", "setThumbTintColor:"),
+        ("UISwitchThumbTintColor", "setThumbTintColor:"),
+        ("UIOnImage", "setOnImage:"),
+        ("UIOffImage", "setOffImage:"),
     ] {
         if let Some(color) = object_for(coder, key) {
             own_send(this, setter, &[color]);
         }
+    }
+    if let Some(enabled) = bool_for(coder, "UISwitchEnabled") {
+        own_send(this, "setEnabled:", &[usize::from(enabled)]);
+    }
+    this
+}
+
+extern "C" fn segment_init(this: Id, _: Sel, coder: Id) -> Id {
+    let this = super_init_with_coder(this, "UISegment", coder);
+    let info = object_for(coder, "UISegmentInfo")
+        .or_else(|| object_for(coder, "UISegmentTitle"))
+        .or_else(|| object_for(coder, "UISegmentImage"))
+        .unwrap_or(0);
+    property_set_object(this, "segmentInfo", info);
+    if let Some(width) = double_for(coder, "UISegmentWidth") {
+        property_set(this, "segmentWidth", width.to_bits());
+    }
+    if let Some(enabled) = bool_for(coder, "UISegmentEnabled") {
+        property_set(this, "segmentEnabled", u64::from(enabled));
     }
     this
 }
@@ -103,16 +129,27 @@ extern "C" fn segmented_control_init_with_coder(this: Id, _: Sel, coder: Id) -> 
     }
     let items = object_for(coder, "UISegmentInfos").or_else(|| object_for(coder, "UISegments"));
     if let Some(array) = items {
-        for (index, item) in collections::array_items(array).into_iter().enumerate() {
-            if item == 0 {
-                continue;
-            }
-            if string::is_string(item) {
-                own_send(this, "insertSegmentWithTitle:atIndex:animated:", &[item, index, 0]);
+        let segment = runtime::class_named("UISegment");
+        for (index, item) in collections::array_items(array)
+            .into_iter()
+            .filter(|&item| item != 0)
+            .enumerate()
+        {
+            let archived = runtime::is_kind_of(item, segment);
+            let content = if archived { get_id(item, "segmentInfo") } else { item };
+            let insert = if content == 0 || string::is_string(content) {
+                "insertSegmentWithTitle:atIndex:animated:"
             } else {
-                own_send(this, "insertSegmentWithImage:atIndex:animated:", &[item, index, 0]);
+                "insertSegmentWithImage:atIndex:animated:"
+            };
+            runtime::send(this, insert, &[content, index, 0]);
+            if archived {
+                apply_segment_settings(this, item, index);
             }
         }
+    }
+    if let Some(tint) = object_for(coder, "UISegmentedControlTintColor") {
+        own_send(this, "setTintColor:", &[tint]);
     }
     if let Some(momentary) = bool_for(coder, "UIMomentary") {
         own_send(this, "setMomentary:", &[usize::from(momentary)]);
@@ -121,6 +158,19 @@ extern "C" fn segmented_control_init_with_coder(this: Id, _: Sel, coder: Id) -> 
         own_send(this, "setSelectedSegmentIndex:", &[selected as usize]);
     }
     this
+}
+
+fn apply_segment_settings(control: Id, item: Id, index: usize) {
+    if let Some(value) = property_get(item, "segmentEnabled") {
+        own_send(control, "setEnabled:forSegmentAtIndex:", &[value as usize, index]);
+    }
+    if let Some(width) = property_get(item, "segmentWidth") {
+        let selector = runtime::sel("setWidth:forSegmentAtIndex:");
+        if let Some(implementation) = runtime::imp_for(control, selector) {
+            let call: extern "C" fn(Id, Sel, f64, usize) = unsafe { std::mem::transmute(implementation) };
+            call(control, selector, f64::from_bits(width), index);
+        }
+    }
 }
 
 /// `-[UIStepper initWithCoder:]`: decodes value range, step, and repeat/wrap flags.
