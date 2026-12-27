@@ -109,8 +109,14 @@ pub(super) struct Recognizer {
     pub(super) waiting: Option<isize>,
     /// Timestamp when the deferred sequence began.
     pub(super) wait_since: f64,
+    /// Those that must fail first in this sequence only, as a delegate or a subclass said.
+    pub(super) requires_now: Vec<Id>,
     /// Views hit by touches in this sequence, queried via `gestureRecognizerShouldBegin:`.
     pub(super) touch_views: Vec<Id>,
+    /// How far the middle of the fingers went with the last move, in window points.
+    pub(super) last_step: Point,
+    /// The scroll view that made this recognizer and is moved by it.
+    pub(super) scroll: Id,
 }
 
 impl Recognizer {
@@ -136,7 +142,10 @@ impl Recognizer {
             requires: Vec::new(),
             waiting: None,
             wait_since: 0.0,
+            requires_now: Vec::new(),
             touch_views: Vec::new(),
+            last_step: Point::default(),
+            scroll: 0,
         }
     }
 
@@ -177,7 +186,12 @@ impl Recognizer {
         matches!(self.state, BEGAN | CHANGED)
     }
 
-    /// Reports whether the recognizer is still deciding (fingers down, multi-tap gap, or waiting).
+    /// Whether others must fail before this one recognizes.
+    pub(super) fn waits(&self) -> bool {
+        !self.requires.is_empty() || !self.requires_now.is_empty()
+    }
+
+    /// Reports whether the recognizer has fingers, waits for another tap or for others to fail.
     pub(super) fn pending(&self) -> bool {
         !self.fingers.is_empty() || self.taps > 0 || self.waiting.is_some()
     }
@@ -201,6 +215,8 @@ impl Recognizer {
 /// Recognizer configuration snapshot read before running pure recognition rules.
 pub(super) struct Settings {
     pub(super) taps: isize,
+    /// Taps a long press wants before the finger stays down.
+    pub(super) taps_before: isize,
     pub(super) touches: isize,
     pub(super) min_touches: isize,
     pub(super) max_touches: isize,
@@ -257,6 +273,41 @@ pub(super) fn ensure(recognizer: Id) {
         .or_insert_with(|| Recognizer::new(kind));
 }
 
+/// Starts an object that is being made with a new record: the last one at its address may have left its own.
+pub(super) fn start(recognizer: Id) {
+    let kind = kind_of(recognizer);
+    RECOGNIZERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(recognizer, Recognizer::new(kind));
+}
+
+/// Lets go of what is kept about a recognizer that ends.
+pub(super) fn end(recognizer: Id) {
+    if let Some(all) = RECOGNIZERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+    {
+        all.remove(&recognizer);
+        for record in all.values_mut() {
+            record.requires.retain(|&other| other != recognizer);
+            record.requires_now.retain(|&other| other != recognizer);
+        }
+    }
+    if let Some(fingers) = FINGERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
+        for list in fingers.values_mut() {
+            list.retain(|&other| other != recognizer);
+        }
+    }
+    if let Some(holds) = HOLDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
+        for (list, _) in holds.values_mut() {
+            list.retain(|&other| other != recognizer);
+        }
+    }
+}
+
 /// The most fingers a pan takes unless told otherwise.
 const MOST_TOUCHES: isize = u32::MAX as isize;
 
@@ -267,6 +318,7 @@ pub(super) fn setting(object: Id, key: &'static str, default: isize) -> isize {
 pub(super) fn settings_of(recognizer: Id) -> Settings {
     Settings {
         taps: setting(recognizer, "numberOfTapsRequired", 1).max(1),
+        taps_before: setting(recognizer, "numberOfTapsRequired", 0).max(0),
         touches: setting(recognizer, "numberOfTouchesRequired", 1).max(1),
         min_touches: setting(recognizer, "minimumNumberOfTouches", 1).max(1),
         max_touches: setting(recognizer, "maximumNumberOfTouches", MOST_TOUCHES),

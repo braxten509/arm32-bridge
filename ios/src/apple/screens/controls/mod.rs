@@ -54,11 +54,15 @@ mod notifications;
 mod page_and_split;
 mod picture_picker;
 pub(super) mod presenting;
+mod refresh_control;
 mod scroll;
+mod scroll_bar_drag;
 mod scroll_bars;
 mod scroll_drag;
+mod scroll_gestures;
 mod scroll_motion;
 mod scroll_physics;
+mod scroll_zoom;
 mod search_bar;
 pub(super) mod section_index;
 mod segmented_control;
@@ -134,7 +138,10 @@ pub(crate) use scroll::{
     clamp_content_offset, content_offset_of, scroll_to_offset, scrolling, stay_within_end, tracking,
 };
 pub(crate) use scroll_bars::scroll_view_came;
-pub(crate) use scroll_drag::{scroll_touch, ScrollVerdict};
+pub(crate) use scroll_drag::{finger_came, forget_scrolling};
+pub(crate) use scroll_gestures::{
+    make_scroll_gestures, scroll_gesture_may_begin, scroll_gesture_takes, scroll_gesture_told,
+};
 pub(crate) use scroll_motion::frame_delay;
 pub use shadow::{make_shadow, shadow_parts};
 pub(crate) use spinners::spinner_show;
@@ -160,6 +167,7 @@ pub fn register(registry: &mut Registry) {
     text_inputs::register_text_field();
     scroll::register();
     scroll_bars::register();
+    refresh_control::register();
     text_inputs::register_text_view();
     web_views::register();
     web_loading::register();

@@ -374,7 +374,20 @@ define_property!(
     1
 );
 define_property!(cell_background_view, keep_background_view, "backgroundView", id, 0);
-define_property!(controller_refresh, controller_set_refresh, "refreshControl", id, 0);
+/// A table's controller passes its refresh control on to the table.
+extern "C" fn controller_refresh(this: Id, selector: Sel) -> Id {
+    match table_controller_table(this, selector) {
+        0 => 0,
+        table => runtime::send(table, "refreshControl", &[]),
+    }
+}
+
+extern "C" fn controller_set_refresh(this: Id, selector: Sel, control: Id) {
+    let table = table_controller_table(this, selector);
+    if table != 0 {
+        runtime::send(table, "setRefreshControl:", &[control]);
+    }
+}
 define_property!(
     cell_selected_background_view,
     keep_selected_background_view,

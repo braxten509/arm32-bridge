@@ -3006,8 +3006,10 @@ geometrySourceWithVertices:count:	@@:^{SCNVector3=fff}i
 geometrySources	@@:
 geometrySourcesForSemantic:	@@:@
 geometryWithSources:elements:	@@:@@
+gestureRecognizer:shouldBeRequiredToFailByGestureRecognizer:	c@:@@
 gestureRecognizer:shouldReceiveTouch:	c@:@@
 gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:	c@:@@
+gestureRecognizer:shouldRequireFailureOfGestureRecognizer:	c@:@@
 gestureRecognizerShouldBegin:	c@:@
 gestureRecognizers	@@:
 getAllCookies:	v@:@?

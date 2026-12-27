@@ -4,7 +4,7 @@
 //! `graphics::pictures` (`screen_settled`), sibling `delivery` (`taps_armed`), and
 //! `test_taps_tests`.
 //!
-//! Uses `super::{delivery, hit_test, objects}`, `screens::views::{key_window, view_state}`,
+//! Uses `super::{delivery, hit_test, objects, test_pinches}`, `screens::views::{key_window, view_state}`,
 //! `core_data::run_loop`, `graphics::{eagl, geometry, pictures}`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: timing constants and shared tap queues, `Trigger`/`TestTap` types,
@@ -20,6 +20,7 @@ use super::delivery::deliver_now;
 use super::geometry::screen_to_window_with;
 use super::hit_test::hit_test;
 use super::objects::Phase;
+use super::test_pinches::send_pinch;
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::{Point, Transform};
 use crate::apple::graphics::{eagl, pictures};
@@ -65,6 +66,8 @@ pub(super) struct TestTap {
     pub(super) settled: bool,
     /// `lift x,y>x2,y2`: rests long enough to pick something up, carries it over and rests again.
     pub(super) lifts: bool,
+    /// `pinch x,y 40>160`: two fingers side by side around the point go from 40 points apart to 160.
+    pub(super) apart: Option<(f64, f64)>,
     pub(super) due: bool,
 }
 
@@ -146,7 +149,8 @@ pub(super) fn taps_lock_available() -> bool {
 ///
 /// Steps are separated by `;` and formatted as `<trigger>=><place>`. Triggers support `on=`,
 /// `after=`, `jump=`, `every=`, and `ready`; places support swipes (`x,y>x2,y2`), holds
-/// (`x,y until <text>`), carrying (`lift x,y>x2,y2`), and `settled x,y` with `every=`. Malformed steps are skipped.
+/// (`x,y until <text>`), carrying (`lift x,y>x2,y2`), two fingers (`pinch x,y 40>160`),
+/// and `settled x,y` with `every=`. Malformed steps are skipped.
 pub(super) fn parse_test_taps(text: &str) -> Vec<TestTap> {
     let parse_point = |coords: &str| -> Option<Point> {
         let (x, y) = coords.split_once(',')?;
@@ -184,6 +188,14 @@ pub(super) fn parse_test_taps(text: &str) -> Vec<TestTap> {
                 Some(rest) => (true, rest.trim()),
                 None => (false, place),
             };
+            let (apart, place) = match place.strip_prefix("pinch ") {
+                Some(rest) => {
+                    let (middle, way) = rest.trim().split_once(' ')?;
+                    let (near, far) = way.split_once('>')?;
+                    (Some((near.trim().parse().ok()?, far.trim().parse().ok()?)), middle)
+                }
+                None => (None, place),
+            };
             let (from, to) = match place.split_once('>') {
                 Some((from, to)) => (parse_point(from)?, parse_point(to)?),
                 None => (parse_point(place)?, parse_point(place)?),
@@ -198,6 +210,7 @@ pub(super) fn parse_test_taps(text: &str) -> Vec<TestTap> {
                 armed: true,
                 settled,
                 lifts,
+                apart,
                 due: false,
             })
         })
@@ -351,6 +364,10 @@ fn send_test_tap(tap: TestTap) {
             deliver_now(finger, phase, location)
         })));
     };
+    if let Some(apart) = tap.apart {
+        let other = TEST_FINGER.fetch_add(1, Ordering::Relaxed);
+        return send_pinch(from, apart, [finger, other], drawn_after(to));
+    }
     if let Some(line) = tap.until {
         crate::log!("test hold at {:.0},{:.0} ({reason}) until \"{line}\"", from.x, from.y);
         TEST_HOLDS

@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use super::helpers::{get_flag, get_float, get_id, send_point, tell};
 use super::scroll::{clamp_content_offset, content_offset_of, movable_axes, AXIS_HORIZONTAL, AXIS_VERTICAL};
 use super::scroll_bars;
+use super::scroll_drag::ends_of;
 use super::scroll_physics::Glide;
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::animation::Curve;
@@ -71,12 +72,6 @@ impl Coast {
     }
 }
 
-/// The least and greatest offsets at which `view` can rest.
-fn ends_of(view: Id) -> (Point, Point) {
-    let at = |far: f64| clamp_content_offset(view, Point { x: far, y: far });
-    (at(f64::NEG_INFINITY), at(f64::INFINITY))
-}
-
 /// How a movement with `velocity` from where `view` is now goes on.
 fn coast_from(view: Id, velocity: Point) -> Coast {
     let (place, ends) = (content_offset_of(view), ends_of(view));
@@ -105,6 +100,12 @@ fn coast_from(view: Id, velocity: Point) -> Coast {
         place,
         ends,
     }
+}
+
+/// Forgets the movement of a scroll view that ends.
+pub(super) fn forget(view: Id) {
+    COASTING.lock().unwrap().as_mut().and_then(|table| table.remove(&view));
+    SLIDES.lock().unwrap().as_mut().and_then(|table| table.remove(&view));
 }
 
 /// Reports whether any scroll view is currently coasting.

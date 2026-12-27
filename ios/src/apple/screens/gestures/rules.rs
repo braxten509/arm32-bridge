@@ -77,9 +77,15 @@ fn step_waiting(recognizer: &mut Recognizer, finger: i32, phase: Phase, point: P
             },
         )),
         Phase::Moved => {
+            let before = recognizer.centroid();
             if let Some(tracked) = recognizer.fingers.get_mut(&finger) {
                 tracked.now = point;
             }
+            let centroid = recognizer.centroid();
+            recognizer.last_step = Point {
+                x: centroid.x - before.x,
+                y: centroid.y - before.y,
+            };
         }
         Phase::Ended | Phase::Cancelled => drop(recognizer.fingers.remove(&finger)),
     }
@@ -101,6 +107,7 @@ fn step_began(
         recognizer.most_fingers = 0;
         recognizer.velocity = Point::default();
     }
+    let before = recognizer.centroid();
     recognizer.fingers.insert(
         finger,
         Finger {
@@ -111,7 +118,9 @@ fn step_began(
     recognizer.most_fingers = recognizer.most_fingers.max(recognizer.fingers.len());
     let centroid = recognizer.centroid();
     recognizer.last = (centroid, now);
-    if !recognizer.active() {
+    if recognizer.active() {
+        follow_fingers(recognizer, before);
+    } else {
         recognizer.origin = centroid;
     }
     if matches!(recognizer.kind, Kind::Pinch | Kind::Rotation) {
@@ -120,12 +129,26 @@ fn step_began(
     if recognizer.kind == Kind::LongPress
         && recognizer.state == POSSIBLE
         && recognizer.fingers.len() as isize == settings.touches
+        && has_tapped_enough(recognizer, settings, now)
     {
         outcome.hold_check = Some(settings.press);
     }
     if recognizer.kind == Kind::Tap && recognizer.fingers.len() as isize > settings.touches {
         recognizer.state = FAILED;
     }
+}
+
+/// Whether the taps that a long press wants first have come, one soon after the other.
+fn has_tapped_enough(recognizer: &Recognizer, settings: &Settings, now: f64) -> bool {
+    settings.taps_before == 0
+        || recognizer.taps as isize >= settings.taps_before && now - recognizer.last_tap <= TAP_GAP
+}
+
+/// Keeps the translation as it is when another finger comes or one goes, which moves their middle from `before`.
+fn follow_fingers(recognizer: &mut Recognizer, before: Point) {
+    let centroid = recognizer.centroid();
+    recognizer.origin.x += centroid.x - before.x;
+    recognizer.origin.y += centroid.y - before.y;
 }
 
 fn step_moved(
@@ -136,10 +159,15 @@ fn step_moved(
     now: f64,
     outcome: &mut Step,
 ) {
+    let before = recognizer.centroid();
     if let Some(tracked) = recognizer.fingers.get_mut(&finger) {
         tracked.now = point;
     }
     let centroid = recognizer.centroid();
+    recognizer.last_step = Point {
+        x: centroid.x - before.x,
+        y: centroid.y - before.y,
+    };
     let elapsed = now - recognizer.last.1;
     if elapsed > VELOCITY_TIME_EPSILON {
         let speed = Point {
@@ -312,8 +340,23 @@ fn step_ended(
         } else {
             outcome.tap_gap = true;
         }
+    } else if recognizer.kind == Kind::LongPress
+        && all_up
+        && recognizer.state == POSSIBLE
+        && (recognizer.taps as isize) < settings.taps_before
+    {
+        // One of the taps before the press: another finger may follow.
+        let follows = now - recognizer.last_tap <= TAP_GAP;
+        recognizer.taps = if follows { recognizer.taps + 1 } else { 1 };
+        recognizer.last_tap = now;
+        outcome.tap_gap = true;
     } else if all_up && recognizer.state == POSSIBLE && recognizer.kind != Kind::Tap {
         recognizer.state = FAILED;
     }
+    let before = recognizer.centroid();
     recognizer.fingers.remove(&finger);
+    if !recognizer.fingers.is_empty() {
+        follow_fingers(recognizer, before);
+        recognizer.last = (recognizer.centroid(), now);
+    }
 }

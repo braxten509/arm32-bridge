@@ -172,6 +172,8 @@ fn drag_scrolls_and_tap_reaches() {
     deliver_in(window, finger, Phase::Ended, Point { x: 100.0, y: 130.0 });
     assert!(heard().is_empty(), "the swipe went to the scroll view only");
     assert_eq!(offset_y(), 15.0);
+    // The next finger must find it at rest: one that catches it on its way does nothing else.
+    stop_all_coasting();
     send_point(scroll, "setContentOffset:", Point::default());
 
     let finger = 760;

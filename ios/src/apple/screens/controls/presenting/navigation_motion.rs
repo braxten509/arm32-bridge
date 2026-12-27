@@ -15,6 +15,7 @@ use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::screens::controls::helpers::{
     colored, frame_of, get_flag, get_id, new_object, new_view_named, set_frame, tell,
 };
+use crate::apple::screens::controls::scroll_gestures::{goes_first, GOES_FIRST};
 use crate::apple::screens::views::{
     add_view_transition, did_appear, did_disappear, leaves_after_all, may_animate, stays_after_all, take_out,
     view_state, will_appear, will_disappear, window_of,
@@ -44,6 +45,7 @@ pub(super) fn register() {
         &[
             ("handleNavigationTransition:", swiped as usize),
             ("gestureRecognizerShouldBegin:", may_swipe as usize),
+            (GOES_FIRST, goes_first as usize),
         ],
     );
     methods(

@@ -29,7 +29,7 @@ use crate::apple::screens::views;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 
-pub use wheel::wheel_picture;
+pub use wheel::{growing_wheel_picture, wheel_picture};
 
 const BLACK: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
 const ORIGINAL: i64 = 1;

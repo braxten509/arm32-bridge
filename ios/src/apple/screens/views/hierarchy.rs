@@ -21,7 +21,7 @@ use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
 use crate::apple::media::media;
 use crate::apple::screens::controls;
-use crate::apple::screens::{touch, traits};
+use crate::apple::screens::{gestures, touch, traits};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set};
@@ -351,6 +351,8 @@ extern "C" fn view_insert_below(this: Id, _selector: Sel, view: Id, sibling: Id)
 /// Releases subviews when a game view's `[super dealloc]` reaches `-[UIView dealloc]`.
 extern "C" fn view_dealloc(this: Id, _selector: Sel) {
     controls::ended(this);
+    controls::forget_scrolling(this);
+    gestures::view_ended(this);
     for subview in view_state(this).subviews.clone() {
         detach(subview);
     }

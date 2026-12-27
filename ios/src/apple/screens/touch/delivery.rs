@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use super::super::controls::{self, ScrollVerdict};
+use super::super::controls;
 use super::super::gestures::{self, Verdict};
 use super::super::views::{self, ignoring_touches, key_window, modal_transition_running, view_state, window_turn};
 use super::geometry::screen_to_window_with;
@@ -50,7 +50,7 @@ struct Touch {
     began_sent: bool,
     /// Messages held back by an enclosing scroll view's `delaysContentTouches`, in order.
     delayed: Option<Vec<Message>>,
-    /// Second finger on a single-touch view (`multipleTouchEnabled` off): never delivered.
+    /// Second finger on a single-touch view (`multipleTouchEnabled` off): only its recognizers hear of it.
     ignored: bool,
     /// Monotonic touch sequence number so reused finger numbers do not fire stale timers.
     sequence: u64,
@@ -84,6 +84,13 @@ pub fn deliver(finger: i32, phase: Phase, sample: Sample, history: Vec<Sample>) 
             deliver_samples(finger, phase, sample, history);
         },
     )));
+}
+
+/// The view that has heard of a finger and still hears of it.
+pub(crate) fn heard_by(finger: i32) -> Option<Id> {
+    let touches = TOUCHES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let touch = touches.as_ref()?.get(&finger)?;
+    (touch.began_sent && !touch.taken && touch.delayed.is_none()).then_some(touch.view)
 }
 
 /// Returns the active touch sequence number for `finger` so tests can trigger timers directly.
@@ -303,14 +310,22 @@ fn deliver_finger(window: Id, finger: i32, phase: Phase, sample: Sample, history
     }
 
     let event = make_event(&active, stamp);
+    let history = super::samples::history_for(object, event, history);
     if ignored {
+        // The view takes one finger only, but its recognizers see all of them.
+        with_history(history, || {
+            gestures::touch_changed_in(view, object, event, finger, phase, point)
+        });
         return;
     }
-    let history = super::samples::history_for(object, event, history);
     with_history(history, || {
         let changed = extras::set_from(&[object]);
-        let scroll = controls::scroll_touch(view, object, finger, phase, point, taken, began_sent && !delaying);
+        // A finger that catches content on its way stops it, and does nothing else.
+        let catches = phase == Phase::Began && controls::finger_came(view);
         let verdict = gestures::touch_changed_in(view, object, event, finger, phase, point);
+        if catches {
+            mark_touch(finger, |touch| touch.taken = true);
+        }
         let taken_during_dispatch = TOUCHES
             .lock()
             .unwrap()
@@ -320,7 +335,7 @@ fn deliver_finger(window: Id, finger: i32, phase: Phase, sample: Sample, history
         if taken || taken_during_dispatch {
             return;
         }
-        let took = matches!(scroll, ScrollVerdict::CancelNow | ScrollVerdict::Swallowed) || verdict == Verdict::Took;
+        let took = verdict == Verdict::Took;
         if delaying && (took || phase == Phase::Cancelled) {
             mark_touch(finger, |active_touch| {
                 active_touch.delayed = None;
@@ -330,22 +345,6 @@ fn deliver_finger(window: Id, finger: i32, phase: Phase, sample: Sample, history
                 holds.remove(&finger);
             }
             return;
-        }
-        match scroll {
-            ScrollVerdict::Swallowed => return,
-            ScrollVerdict::CancelNow => {
-                // The scroll keeps tracking, but the content view has already lost this touch.
-                mark_touch(finger, |active| active.began_sent = false);
-                if let Some(holds) = HELD.lock().unwrap().as_mut() {
-                    holds.remove(&finger);
-                }
-                if began_sent {
-                    property_set(object, "phase", Phase::Cancelled as u64);
-                    send_to_view(view, finger, "touchesCancelled:withEvent:", changed, event);
-                }
-                return;
-            }
-            ScrollVerdict::Pass => {}
         }
         deliver_after_verdict(
             view, finger, object, phase, changed, event, began_sent, delaying, sequence, held_back, verdict,

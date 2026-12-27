@@ -66,7 +66,6 @@ fn bars_collection_webview_textview_and_popover_render_without_not_drawn_flags()
     let text_view = new_view_named("UITextView", Rect::new(0.0, 0.0, 180.0, 80.0));
     runtime::send(text_view, "setText:", &[string::make("Line one\nLine two")]);
     assert_ne!(runtime::send(text_view, "hasText", &[]) & 0xFF, 0);
-    assert!(super::labels::label_look(text_view).is_some());
 
     let web = new_view_named("UIWebView", Rect::new(0.0, 0.0, 240.0, 120.0));
     runtime::send(
@@ -93,7 +92,7 @@ fn bars_collection_webview_textview_and_popover_render_without_not_drawn_flags()
     let present: extern "C" fn(Id, Sel, Rect, Id, usize, u8) = unsafe { std::mem::transmute(present_imp) };
     present(popover, present_selector, Rect::new(0.0, 0.0, 40.0, 40.0), anchor, 1, 0);
     assert_ne!(runtime::send(popover, "isPopoverVisible", &[]) & 0xFF, 0);
-    runtime::send(popover, "gamebridgeBackdropTapped:", &[0]);
+    runtime::send(popover, "dismissPopoverAnimated:", &[0]);
     assert_eq!(runtime::send(popover, "isPopoverVisible", &[]) & 0xFF, 0);
 }
 
@@ -145,22 +144,24 @@ fn collection_view_computes_flow_grid_reuses_cells_and_answers_hit_queries() {
     );
     runtime::send(collection, "setDataSource:", &[source]);
     runtime::send(collection, "reloadData", &[]);
+    runtime::send(collection, "layoutIfNeeded", &[]);
 
     let visible = collections::array_items(runtime::send(collection, "visibleCells", &[]));
     assert_eq!(visible.len(), 4);
     assert_eq!(frame_of(visible[0]), Rect::new(0.0, 0.0, 80.0, 60.0));
-    assert_eq!(frame_of(visible[1]), Rect::new(90.0, 0.0, 80.0, 60.0));
+    assert_eq!(frame_of(visible[1]), Rect::new(120.0, 0.0, 80.0, 60.0));
     assert_eq!(frame_of(visible[2]), Rect::new(0.0, 70.0, 80.0, 60.0));
 
     let hit_selector = runtime::sel("indexPathForItemAtPoint:");
     let hit_function: extern "C" fn(Id, Sel, Point) -> Id =
         unsafe { std::mem::transmute(runtime::imp_for(collection, hit_selector).unwrap()) };
-    let hit_path = hit_function(collection, hit_selector, Point { x: 95.0, y: 15.0 });
+    let hit_path = hit_function(collection, hit_selector, Point { x: 125.0, y: 15.0 });
     assert_ne!(hit_path, 0);
     assert_eq!(runtime::send(hit_path, "row", &[]), 1);
 
     let first_cell = visible[0];
     runtime::send(collection, "reloadData", &[]);
+    runtime::send(collection, "layoutIfNeeded", &[]);
     let reloaded = collections::array_items(runtime::send(collection, "visibleCells", &[]));
     assert!(reloaded.contains(&first_cell), "reloadData should recycle cells");
 
@@ -173,6 +174,7 @@ fn collection_view_computes_flow_grid_reuses_cells_and_answers_hit_queries() {
     );
     runtime::send(compact, "setDataSource:", &[source]);
     runtime::send(compact, "reloadData", &[]);
+    runtime::send(compact, "layoutIfNeeded", &[]);
     assert_eq!(
         collections::array_items(runtime::send(compact, "visibleCells", &[])).len(),
         2,

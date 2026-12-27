@@ -386,6 +386,7 @@ fn swipes_go_the_way_their_view_sees() {
         ty: 0.0,
     };
     let settings = |direction| Settings {
+        taps_before: 0,
         taps: 1,
         touches: 1,
         min_touches: 1,
@@ -413,6 +414,7 @@ fn swipes_go_the_way_their_view_sees() {
 #[test]
 fn multi_taps_count_their_taps() {
     let settings = |taps| Settings {
+        taps_before: 0,
         taps,
         touches: 1,
         min_touches: 1,
@@ -454,6 +456,7 @@ fn multi_taps_count_their_taps() {
 #[test]
 fn pinch_and_rotation_count_from_scale_the_game_set() {
     let settings = Settings {
+        taps_before: 0,
         taps: 1,
         touches: 1,
         min_touches: 1,

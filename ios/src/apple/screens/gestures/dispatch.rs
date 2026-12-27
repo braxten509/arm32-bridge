@@ -10,9 +10,10 @@
 
 use std::collections::HashMap;
 
-use super::super::controls::bounds_of;
+use super::super::controls::{self, bounds_of};
 use super::super::touch::{self, Phase};
 use super::super::views::{view_state, window_of};
+use super::agreements::{gives_way, must_wait_for, simultaneous};
 use super::methods::{recognizers_of, remove_hysteresis};
 use super::rules::{step, Step};
 use super::state::{
@@ -64,8 +65,13 @@ pub(crate) fn tap_gap_passed(recognizer: Id) {
     })
 }
 
-/// Whether a touch starts where a recognizer of swipes from the screen's edge wants it; others don't mind.
-fn starts_at_edge(recognizer: Id, view: Id, point: Point) -> bool {
+/// Whether a touch starts where a recognizer wants it: at the screen's edge, or on a scroll view's bar; others
+/// don't mind.
+fn starts_in_place(recognizer: Id, view: Id, point: Point) -> bool {
+    let scroll = with(recognizer, |record| record.scroll).unwrap_or(0);
+    if scroll != 0 {
+        return controls::scroll_gesture_takes(scroll, recognizer, point);
+    }
     let is_edge_pan = {
         let state = lock();
         let wanted = state.by_name.get("UIScreenEdgePanGestureRecognizer");
@@ -86,8 +92,12 @@ pub(crate) fn held(recognizer: Id, finger: i32) {
     on_main(|| hold_check(recognizer, finger))
 }
 
-/// Sends each registered `(target, action)` pair on `recognizer`.
+/// Sends each registered `(target, action)` pair on `recognizer`, after moving the scroll view it belongs to.
 pub(super) fn fire(recognizer: Id) {
+    let scroll = with(recognizer, |record| record.scroll).unwrap_or(0);
+    if scroll != 0 {
+        controls::scroll_gesture_told(scroll, recognizer);
+    }
     let targets = with(recognizer, |record| record.targets.clone()).unwrap_or_default();
     for (target, action) in targets {
         let name = lock().sel_name(action);
@@ -107,6 +117,7 @@ pub(super) fn turn_on_or_off(this: Id, selector: Sel, value: u8) {
         }
         let was_active = with(this, |record| {
             let active = record.active();
+            record.requires_now.clear();
             record.state = if active { CANCELLED } else { POSSIBLE };
             record.fingers.clear();
             (record.taps, record.waiting) = (0, None);
@@ -126,7 +137,7 @@ fn decide_touch(view: Id, active_touch: Id, event: Id, finger: i32, phase: Phase
     if phase == Phase::Began {
         let list: Vec<Id> = recognizers_for(view)
             .into_iter()
-            .filter(|&candidate| may_receive(candidate, active_touch) && starts_at_edge(candidate, view, point))
+            .filter(|&candidate| starts_in_place(candidate, view, point) && may_receive(candidate, active_touch))
             .collect();
         if list.is_empty() {
             return if holding(finger) { Verdict::Hold } else { Verdict::Pass };
@@ -159,13 +170,20 @@ fn decide_touch(view: Id, active_touch: Id, event: Id, finger: i32, phase: Phase
             continue;
         };
         if outcome.recognized && !may_begin(recognizer) {
-            with(recognizer, |record| record.state = FAILED);
+            with(recognizer, |record| {
+                (record.state, record.recognized_at) = (FAILED, f64::NEG_INFINITY)
+            });
             outcome = Step::default();
         }
         if outcome.recognized && kind_of(recognizer) == Kind::Pan {
             remove_hysteresis(recognizer);
         }
-        if outcome.recognized && with(recognizer, |record| !record.requires.is_empty()).unwrap_or(false) {
+        if outcome.recognized {
+            let rivals: Vec<Id> = list.iter().copied().filter(|&other| other != recognizer).collect();
+            let first = must_wait_for(recognizer, &rivals);
+            with(recognizer, |record| record.requires_now = first);
+        }
+        if outcome.recognized && with(recognizer, |record| record.waits()).unwrap_or(false) {
             // Defer recognition until required recognizers fail (checked in `resolve`).
             with(recognizer, |record| {
                 record.waiting = Some(record.state);
@@ -256,6 +274,8 @@ fn tell_recognizers(list: &[Id], active_touch: Id, event: Id, phase: Phase) {
 }
 
 /// Collects enabled recognizers on `view` and each of its superviews, deepest first.
+///
+/// Scroll views make their own when the first finger comes.
 fn recognizers_for(view: Id) -> Vec<Id> {
     let mut list = Vec::new();
     let mut current = view;
@@ -263,6 +283,7 @@ fn recognizers_for(view: Id) -> Vec<Id> {
         if current == 0 {
             break;
         }
+        controls::make_scroll_gestures(current);
         list.extend(
             recognizers_of(current)
                 .into_iter()
@@ -275,6 +296,10 @@ fn recognizers_for(view: Id) -> Vec<Id> {
 
 /// Asks touched views and then the delegate whether `recognizer` is permitted to begin.
 fn may_begin(recognizer: Id) -> bool {
+    let scroll = with(recognizer, |record| record.scroll).unwrap_or(0);
+    if scroll != 0 && !controls::scroll_gesture_may_begin(scroll, recognizer) {
+        return false;
+    }
     let views = with(recognizer, |record| record.touch_views.clone()).unwrap_or_default();
     for view in views {
         if runtime::responds(view, "gestureRecognizerShouldBegin:")
@@ -303,23 +328,6 @@ fn may_receive(recognizer: Id, active_touch: Id) -> bool {
         != 0
 }
 
-fn simultaneous(first: Id, second: Id) -> bool {
-    [(first, second), (second, first)].into_iter().any(|(left, right)| {
-        let delegate = delegate_of(left);
-        delegate != 0
-            && runtime::responds(
-                delegate,
-                "gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:",
-            )
-            && runtime::send(
-                delegate,
-                "gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:",
-                &[left, right],
-            ) & 0xFF
-                != 0
-    })
-}
-
 /// The triggering finger may have lifted as the recognizer changed state.
 fn claimed_fingers(recognizer: Id, trigger: i32) -> Vec<i32> {
     let mut fingers = with(recognizer, |record| record.fingers.keys().copied().collect::<Vec<_>>()).unwrap_or_default();
@@ -340,7 +348,7 @@ fn take_touch(recognizer: Id, fingers: &[i32]) -> bool {
             .collect()
     };
     for other in competing {
-        if other != recognizer && !simultaneous(recognizer, other) {
+        if other != recognizer && gives_way(other, recognizer) && !simultaneous(recognizer, other) {
             with(other, |record| {
                 if record.state == POSSIBLE {
                     (record.state, record.waiting) = (FAILED, None);
@@ -362,6 +370,7 @@ fn settle(recognizer: Id) {
         with(recognizer, |record| {
             (record.state, record.taps) = (POSSIBLE, 0);
             record.touch_views.clear();
+            record.requires_now.clear();
             // Start each new pinch at scale 1 and each new rotation at 0, matching UIKit.
             (record.start_spread, record.spread_base, record.scale, record.rotation) = (None, 1.0, 1.0, 0.0);
         });
@@ -389,7 +398,8 @@ fn resolve() {
         for waiter in waiters {
             // Re-check that the waiter is still pending: an earlier action may have disabled it.
             let Some((others, since)) = with(waiter, |record| {
-                record.waiting.map(|_| (record.requires.clone(), record.wait_since))
+                let first = [record.requires.as_slice(), record.requires_now.as_slice()].concat();
+                record.waiting.map(|_| (first, record.wait_since))
             })
             .flatten() else {
                 continue;
@@ -399,7 +409,7 @@ fn resolve() {
                 .any(|&other| with(other, |record| record.recognized_at >= since).unwrap_or(false));
             let deciding = others
                 .iter()
-                .any(|&other| is_enabled(other) && with(other, |record| record.pending()).unwrap_or(false));
+                .any(|&other| is_enabled(other) && with(other, |record| record.undecided()).unwrap_or(false));
             if beaten {
                 if with(waiter, |record| record.waiting.take().map(|_| record.state = FAILED))
                     .flatten()
@@ -483,8 +493,18 @@ fn hold_check(recognizer: Id, finger: i32) {
         with(recognizer, |record| record.state = FAILED);
         return;
     }
+    let list = FINGERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|fingers| fingers.get(&finger))
+        .cloned()
+        .unwrap_or_default();
+    let rivals: Vec<Id> = list.into_iter().filter(|&other| other != recognizer).collect();
+    let first = must_wait_for(recognizer, &rivals);
     let waits = with(recognizer, |record| {
-        if record.requires.is_empty() {
+        record.requires_now = first;
+        if !record.waits() {
             (record.state, record.recognized_at) = (BEGAN, now);
             false
         } else {

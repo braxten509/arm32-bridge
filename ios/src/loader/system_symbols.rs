@@ -159,22 +159,20 @@ fn looks_like_string_constant(name: &str) -> bool {
         && ENDINGS.iter().any(|ending| name.ends_with(ending))
 }
 
-/// Apple libraries whose functions are the same on Linux and Android (same
-/// layouts, no extra arguments), so the system's own copy is used.
+/// zlib's functions are the same on Linux and Android (same layouts), so the system's own copy is used. The few
+/// that take extra arguments, which Apple passes differently, are ours.
 fn same_library_function(library: &str, name: &str) -> Option<usize> {
-    // gzprintf takes extra arguments, which Apple passes differently.
-    let (system_names, excluded): (&[&str], &[&str]) = match library.rsplit('/').next()? {
-        "libz.1.dylib" | "libz.dylib" => (&["libz.so", "libz.so.1"], &["gzprintf"]),
-        _ => return None,
-    };
+    let is_zlib = matches!(library.rsplit('/').next()?, "libz.1.dylib" | "libz.dylib");
     // The host's search also sees what zlib itself needs, so only zlib's own names.
-    if excluded.contains(&name) || !ZLIB_NAMES.iter().any(|beginning| name.starts_with(beginning)) {
-        return None;
-    }
+    let is_known = ZLIB_NAMES.iter().any(|beginning| name.starts_with(beginning));
+    (is_zlib && is_known).then(|| zlib_function(name)).flatten()
+}
+
+/// One of the system's zlib functions.
+pub fn zlib_function(name: &str) -> Option<usize> {
     let symbol = std::ffi::CString::new(name).ok()?;
-    for system in system_names {
-        let file = std::ffi::CString::new(*system).unwrap();
-        let handle = unsafe { libc::dlopen(file.as_ptr(), libc::RTLD_NOW) };
+    for system in [c"libz.so", c"libz.so.1"] {
+        let handle = unsafe { libc::dlopen(system.as_ptr(), libc::RTLD_NOW) };
         if !handle.is_null() {
             let found = unsafe { libc::dlsym(handle, symbol.as_ptr()) } as usize;
             return (found != 0).then_some(found);

@@ -9,7 +9,7 @@
 //! Main parts, in order: short names for the tables, `register`, and one table for each group.
 
 use crate::apple::shared::described::Answer::{
-    Close, EmptyList, Fill, Itself, Make, Nothing, Set, Shared, SharedOf, Tell, TellElsewhere, Text, Whole,
+    Close, EmptyList, Fill, Itself, Make, Nothing, Shared, SharedOf, Tell, TellElsewhere, Text, Whole,
 };
 use crate::apple::shared::described::Kind::{Copied, Flag, Single, Strong, Weak};
 use crate::apple::shared::described::Told::{self, Failure};
@@ -573,16 +573,6 @@ const PLACES: &[Described] = &[
         of_object: &[
             ("initWithString:", Fill(&["speechString"])),
             ("initWithAttributedString:", Fill(&["attributedSpeechString"])),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "UIRefreshControl",
-        parent: "UIControl",
-        properties: &[("refreshing", Flag(false)), ("attributedTitle", Copied)],
-        of_object: &[
-            ("beginRefreshing", Set("refreshing", YES)),
-            ("endRefreshing", Set("refreshing", NO)),
         ],
         ..BARE
     },

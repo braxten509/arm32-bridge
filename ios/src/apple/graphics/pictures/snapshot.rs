@@ -244,12 +244,15 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
     }
     let (shown, motion) = presented(state.layer, model);
     let size = shown.bounds.map_or(model_size, |shown_bounds| shown_bounds.size);
+    let bounds_origin = shown
+        .bounds
+        .map_or(state.bounds_origin, |shown_bounds| shown_bounds.origin);
     // A contents animation's pictures in the coming frames (worked out ahead
     // while the game thread may be busy), its own and an image view's.
     let mut picture_motion = Vec::new();
     if state.layer != 0 {
         let layer_bounds = Rect {
-            origin: state.bounds_origin,
+            origin: bounds_origin,
             size,
         };
         let animates = animation::animates_contents(state.layer);
@@ -297,7 +300,7 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
             },
             size,
         },
-        bounds_origin: state.bounds_origin,
+        bounds_origin,
         transform: Some(shown.transform),
         one_sided: state.layer != 0 && !layers::double_sided(state.layer),
         rasterized: state.layer != 0 && layers::rasterizes(state.layer),

@@ -11,14 +11,15 @@
 
 use std::collections::HashMap;
 
+use super::super::controls::{make_scroll_gestures, object_dealloc};
 use super::super::storyboard::coder::{
     bool_for, float_for, integer_for, object_for, own_send, own_send_bool, own_send_double, super_init_with_coder,
 };
 use super::super::touch::view_to_window;
 use super::dispatch::{fire, turn_on_or_off};
 use super::state::{
-    ensure, on_main, register_properties, with, Kind, Recognizer, BEGAN, CANCELLED, CHANGED, ENDED, PAN_START,
-    POSSIBLE, RECOGNIZER_INSTANCE_SIZE, VIEWS,
+    end, ensure, on_main, register_properties, start, with, Kind, Recognizer, BEGAN, CANCELLED, CHANGED, ENDED,
+    PAN_START, POSSIBLE, RECOGNIZER_INSTANCE_SIZE, VIEWS,
 };
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{apply, invert, Point, IDENTITY};
@@ -50,6 +51,7 @@ pub(super) fn register() {
         base,
         &[
             ("init", init as usize),
+            ("dealloc", dealloc as usize),
             ("initWithCoder:", gesture_init_with_coder as usize),
             ("initWithTarget:action:", init_with_target as usize),
             ("addTarget:action:", add_target as usize),
@@ -139,6 +141,7 @@ pub(super) fn register() {
         &[("edges", edges as usize), ("setEdges:", set_edges as usize)],
     );
     register_properties(base, tap, pan, swipe, press);
+    super::agreements::register(base);
 
     methods(
         runtime::class_named("UIView"),
@@ -209,12 +212,54 @@ fn along_view(vector: Point, target_view: Id) -> Point {
 }
 
 extern "C" fn init(this: Id, _: Sel) -> Id {
-    ensure(this);
+    start(this);
     this
 }
 
+extern "C" fn dealloc(this: Id, selector: Sel) {
+    end(this);
+    object_dealloc(this, selector);
+}
+
+/// Gives a scroll view a recognizer of its own, which comes before those the game adds.
+pub(crate) fn add_own(scroll: Id, class_name: &str) -> Id {
+    let recognizer = runtime::send(runtime::class_named(class_name), "alloc", &[]);
+    let recognizer = runtime::send(recognizer, "init", &[]);
+    runtime::send(recognizer, "setDelegate:", &[scroll]);
+    view_add(scroll, 0, recognizer);
+    with(recognizer, |record| record.scroll = scroll);
+    if let Some(list) = VIEWS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|views| views.get_mut(&scroll))
+    {
+        list.retain(|&other| other != recognizer);
+        list.insert(0, recognizer);
+    }
+    runtime::send(recognizer, "release", &[]);
+    recognizer
+}
+
+/// Lets go of the recognizers of a view that ends.
+pub(crate) fn view_ended(view: Id) {
+    let list = VIEWS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|views| views.remove(&view));
+    for recognizer in list.into_iter().flatten() {
+        with(recognizer, |record| {
+            (record.view, record.scroll) = (0, 0);
+            record.fingers.clear();
+            record.state = POSSIBLE;
+        });
+        runtime::send(recognizer, "release", &[]);
+    }
+}
+
 pub(super) extern "C" fn init_with_target(this: Id, _: Sel, target: Id, action: Sel) -> Id {
-    ensure(this);
+    start(this);
     note_named(target);
     if target != 0 && action != 0 {
         with(this, |record| record.targets.push((target, action)));
@@ -534,6 +579,7 @@ extern "C" fn view_should_begin(_this: Id, _: Sel, _recognizer: Id) -> bool {
 }
 
 extern "C" fn view_recognizers(this: Id, _: Sel) -> Id {
+    make_scroll_gestures(this);
     let list = recognizers_of(this);
     if list.is_empty() {
         0

@@ -1,6 +1,6 @@
 //! `UIActivityIndicatorView`: the turning wheel that says something is going on.
 //!
-//! Used by `super::register`, `screens::views` (nib settings) and the storyboard decoders. Uses
+//! Used by `super::{register, refresh_control}`, `screens::views` (nib settings) and the storyboard decoders. Uses
 //! `super::{control_parts, helpers}`, `graphics::{drawing, geometry}`, `core_data::collections`,
 //! `shared::{object, properties}` and `apple_objects::runtime`.
 //!
@@ -77,7 +77,7 @@ fn own_color(this: Id) -> [f64; 4] {
 }
 
 /// The list of pictures for a wheel, the first with its strongest spoke on top.
-fn wheel(side: f64, rgba: [f64; 4]) -> Id {
+pub(super) fn wheel(side: f64, rgba: [f64; 4]) -> Id {
     let key = (
         side as u32,
         rgba.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8),

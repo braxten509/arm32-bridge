@@ -4,7 +4,8 @@
 //! (`scrolling`), `screens::touch` (via `scroll_drag`), and sibling modules (`scroll_drag`,
 //! `scroll_motion`, `tables`, `collections`).
 //!
-//! Uses `super::{helpers, scroll_bars, scroll_drag, scroll_motion}`, `graphics::geometry`, `screens::views`,
+//! Uses `super::{helpers, scroll_bars, scroll_drag, scroll_gestures, scroll_motion, scroll_zoom}`,
+//! `graphics::geometry`, `screens::views`,
 //! `shared::{object, properties}`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: axis/traversal constants, test tracking override, crate-internal
@@ -14,9 +15,12 @@ use super::helpers::{
     class_is, get_flag, get_float, get_id, insets_property, pair_property, send_point, super_init_frame, tell,
     view_class, Insets,
 };
+use super::refresh_control;
 use super::scroll_bars;
 use super::scroll_drag;
+use super::scroll_gestures;
 use super::scroll_motion;
+use super::scroll_zoom;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views::{screen_points, send_rect, view_state};
 use crate::apple::shared::object::{changing, methods, tells_itself};
@@ -27,7 +31,6 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 pub(super) const AXIS_HORIZONTAL: u8 = 1;
 pub(super) const AXIS_VERTICAL: u8 = 2;
 const CONTENT_OFFSET: &str = "contentOffset";
-const MAX_ANCESTOR_DEPTH: usize = 256;
 
 #[cfg(test)]
 thread_local! {
@@ -82,7 +85,7 @@ pub(super) fn register() {
             ("delegate", scroll_delegate as usize),
             ("setDelegate:", scroll_set_delegate as usize),
             ("isScrollEnabled", scroll_enabled as usize),
-            ("setScrollEnabled:", scroll_set_enabled as usize),
+            ("setScrollEnabled:", scroll_change_enabled as usize),
             ("isPagingEnabled", scroll_paging as usize),
             ("setPagingEnabled:", scroll_set_paging as usize),
             ("bounces", scroll_bounces as usize),
@@ -98,18 +101,6 @@ pub(super) fn register() {
                 "setShowsHorizontalScrollIndicator:",
                 scroll_set_shows_horizontal as usize,
             ),
-            ("zoomScale", scroll_zoom as usize),
-            ("setZoomScale:", scroll_set_zoom_clamped as usize),
-            ("setZoomScale:animated:", scroll_set_zoom_animated as usize),
-            ("zoomToRect:animated:", scroll_zoom_to_rect as usize),
-            ("minimumZoomScale", scroll_min_zoom as usize),
-            ("setMinimumZoomScale:", scroll_set_min_zoom as usize),
-            ("maximumZoomScale", scroll_max_zoom as usize),
-            ("setMaximumZoomScale:", scroll_set_max_zoom as usize),
-            ("bouncesZoom", scroll_bounces_zoom as usize),
-            ("setBouncesZoom:", scroll_set_bounces_zoom as usize),
-            ("isZooming", scroll_is_zooming as usize),
-            ("isZoomBouncing", scroll_is_zoom_bouncing as usize),
             ("isDragging", scroll_is_dragging as usize),
             ("isTracking", scroll_is_tracking as usize),
             ("isDecelerating", scroll_is_decelerating as usize),
@@ -133,12 +124,12 @@ pub(super) fn register() {
             ("setDecelerationRate:", scroll_set_deceleration_rate as usize),
             ("indicatorStyle", scroll_indicator_style as usize),
             ("setIndicatorStyle:", scroll_set_indicator_style as usize),
-            ("panGestureRecognizer", scroll_pan_gesture as usize),
-            ("pinchGestureRecognizer", scroll_pinch_gesture as usize),
+            ("panGestureRecognizer", scroll_gestures::pan_gesture as usize),
+            ("pinchGestureRecognizer", scroll_gestures::pinch_gesture as usize),
             ("flashScrollIndicators", scroll_flash_bars as usize),
         ],
     );
-    let _ = scroll_set_zoom;
+    scroll_zoom::register(scroll);
 }
 
 /// Initializes a `UIScrollView` (or table/collection subclass) with `UIView` frame state.
@@ -164,37 +155,27 @@ pub(super) fn movable_axes(view: Id) -> u8 {
     axes
 }
 
-/// Lists enclosing enabled scroll views that can scroll, ordered innermost first.
-pub(super) fn enclosing_scroll_views(view: Id) -> Vec<(Id, u8)> {
-    let mut list = Vec::new();
-    let mut current = view;
-    for _ in 0..MAX_ANCESTOR_DEPTH {
-        if current == 0 {
-            break;
-        }
-        if class_is(current, "UIScrollView") && get_flag(current, "scrollEnabled", true) {
-            let axes = movable_axes(current);
-            if axes != 0 {
-                list.push((current, axes));
-            }
-        }
-        current = view_state(current).superview;
-    }
-    list
-}
-
 /// Returns a scroll view's current `contentOffset`, which equals its `bounds.origin`.
 pub(crate) fn content_offset_of(view: Id) -> Point {
     view_state(view).bounds_origin
 }
 
-/// Clamps `offset` between the scroll view's inset start and inset end bounds.
-pub(crate) fn clamp_content_offset(view: Id, offset: Point) -> Point {
-    let size = view_state(view).frame.size;
-    let inset: Insets = match property_get(view, "contentInset") {
+/// The empty room around a scroll view's content: the game's, and what a refresh control takes above.
+pub(super) fn insets_around(view: Id) -> Insets {
+    let own: Insets = match property_get(view, "contentInset") {
         Some(pointer) => unsafe { *(pointer as *const Insets) },
         None => Insets::default(),
     };
+    Insets {
+        top: own.top + get_float(view, refresh_control::ROOM, 0.0),
+        ..own
+    }
+}
+
+/// Clamps `offset` between the scroll view's inset start and inset end bounds.
+pub(crate) fn clamp_content_offset(view: Id, offset: Point) -> Point {
+    let size = view_state(view).frame.size;
+    let inset = insets_around(view);
     let (min_x, max_x) = (
         -inset.left,
         (get_float(view, "contentSize.w", 0.0) - size.width + inset.right).max(-inset.left),
@@ -207,6 +188,11 @@ pub(crate) fn clamp_content_offset(view: Id, offset: Point) -> Point {
         x: offset.x.clamp(min_x, max_x),
         y: offset.y.clamp(min_y, max_y),
     }
+}
+
+extern "C" fn scroll_change_enabled(this: Id, selector: Sel, enabled: u8) {
+    scroll_set_enabled(this, selector, enabled);
+    scroll_gestures::enabled_changed(this, enabled != 0);
 }
 
 /// Moves a scroll view at rest back when it shows a place past the end of its content.
@@ -228,8 +214,10 @@ pub(crate) fn stay_within_end(view: Id) {
 
 pub(super) extern "C" fn scroll_resize_content(this: Id, selector: Sel, size: Size) {
     scroll_set_content_size(this, selector, size);
-    stay_within_end(this);
-    scroll_bars::follow(this);
+    if !scroll_zoom::is_placing(this) {
+        stay_within_end(this);
+        scroll_bars::follow(this);
+    }
 }
 
 extern "C" fn scroll_change_inset(this: Id, selector: Sel, inset: Insets) {
@@ -307,10 +295,6 @@ define_property!(
     bool,
     true
 );
-define_property!(scroll_zoom, scroll_set_zoom, "zoomScale", f64, 1.0);
-define_property!(scroll_min_zoom, scroll_set_min_zoom, "minimumZoomScale", f64, 1.0);
-define_property!(scroll_max_zoom, scroll_set_max_zoom, "maximumZoomScale", f64, 1.0);
-
 extern "C" fn scroll_content_offset(this: Id, _: Sel) -> Point {
     view_state(this).bounds_origin
 }
@@ -321,9 +305,10 @@ extern "C" fn scroll_content_offset(this: Id, _: Sel) -> Point {
 /// for layout so subclasses populating visible rows on scroll update immediately.
 extern "C" fn scroll_set_content_offset(this: Id, _: Sel, value: Point) {
     let scale = screen_points().2.max(1.0);
+    // Adding zero turns the -0.0 of a rounded small number into 0.
     let value = Point {
-        x: (value.x * scale).round() / scale,
-        y: (value.y * scale).round() / scale,
+        x: (value.x * scale).round() / scale + 0.0,
+        y: (value.y * scale).round() / scale + 0.0,
     };
     let state = view_state(this);
     if state.bounds_origin == value {
@@ -336,6 +321,7 @@ extern "C" fn scroll_set_content_offset(this: Id, _: Sel, value: Point) {
     // Slides, drags and scrolling to a place all end up here, and Apple tells of each.
     changing(this, CONTENT_OFFSET, || send_rect(this, "setBounds:", bounds));
     scroll_bars::follow(this);
+    refresh_control::scrolled(this);
     runtime::send(this, "setNeedsLayout", &[]);
     tell(get_id(this, "delegate"), "scrollViewDidScroll:", &[this]);
 }
@@ -385,7 +371,6 @@ extern "C" fn scroll_touches_should_cancel(_this: Id, _: Sel, view: Id) -> bool 
     !(class_is(view, "UIControl") && runtime::send(view, "isEnabled", &[]) & 0xFF != 0)
 }
 
-define_property!(scroll_bounces_zoom, scroll_set_bounces_zoom, "bouncesZoom", bool, true);
 define_property!(
     scroll_directional_lock,
     scroll_set_directional_lock,
@@ -415,62 +400,11 @@ define_property!(
     0
 );
 
-extern "C" fn scroll_set_zoom_clamped(this: Id, _: Sel, scale: f64) {
-    let low = get_float(this, "minimumZoomScale", 1.0);
-    let high = get_float(this, "maximumZoomScale", 1.0).max(low);
-    let clamped = scale.clamp(low, high);
-    scroll_set_zoom(this, 0, clamped);
-    tell(get_id(this, "delegate"), "scrollViewDidZoom:", &[this]);
-}
-
-extern "C" fn scroll_set_zoom_animated(this: Id, selector: Sel, scale: f64, _animated: u8) {
-    scroll_set_zoom_clamped(this, selector, scale);
-}
-
-extern "C" fn scroll_zoom_to_rect(this: Id, _: Sel, rect: Rect, animated: u8) {
-    let size = view_state(this).frame.size;
-    if rect.size.width > 0.0 && rect.size.height > 0.0 && size.width > 0.0 && size.height > 0.0 {
-        let ratio = (size.width / rect.size.width).min(size.height / rect.size.height);
-        scroll_set_zoom_clamped(this, 0, ratio);
-    }
-    scroll_rect_visible(this, 0, rect, animated);
-}
-
-extern "C" fn scroll_is_zooming(this: Id, _: Sel) -> bool {
-    get_flag(this, "zooming", false)
-}
-
-extern "C" fn scroll_is_zoom_bouncing(this: Id, _: Sel) -> bool {
-    get_flag(this, "zoomBouncing", false)
-}
-
-fn lazy_gesture(this: Id, key: &'static str, class_name: &str) -> Id {
-    let existing = get_id(this, key);
-    if existing != 0 {
-        return existing;
-    }
-    let class = runtime::class_named(class_name);
-    if class == 0 {
-        return 0;
-    }
-    let recognizer = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
-    crate::apple::shared::properties::property_set_object(this, key, recognizer);
-    recognizer
-}
-
-extern "C" fn scroll_pan_gesture(this: Id, _: Sel) -> Id {
-    lazy_gesture(this, "panGestureRecognizer", "UIPanGestureRecognizer")
-}
-
-extern "C" fn scroll_pinch_gesture(this: Id, _: Sel) -> Id {
-    lazy_gesture(this, "pinchGestureRecognizer", "UIPinchGestureRecognizer")
-}
-
 extern "C" fn scroll_rect_visible(this: Id, _: Sel, rect: Rect, animated: u8) {
     let state = view_state(this);
     let mut offset = state.bounds_origin;
     let size = state.frame.size;
-    let inset = scroll_content_inset(this, 0);
+    let inset = insets_around(this);
     // The part under the insets does not count as seen.
     if rect.origin.x < offset.x + inset.left {
         offset.x = rect.origin.x - inset.left;
@@ -491,7 +425,7 @@ extern "C" fn scroll_is_dragging(this: Id, _: Sel) -> bool {
 }
 
 extern "C" fn scroll_is_tracking(this: Id, _: Sel) -> bool {
-    get_flag(this, "tracking", false)
+    scroll_gestures::has_finger(this)
 }
 
 extern "C" fn scroll_is_decelerating(this: Id, _: Sel) -> bool {

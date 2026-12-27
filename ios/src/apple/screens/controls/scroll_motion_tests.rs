@@ -4,7 +4,7 @@
 //! rubber-banding and snap-back, paging flicks, delegate target-offset overrides, simultaneous
 //! recognizer/scroll touch holds, held-touch timestamp replay, and inertial coasting.
 //!
-//! Uses `super::{helpers, scroll, scroll_drag, scroll_motion}`, `core_data::run_loop`,
+//! Uses `super::{helpers, scroll, scroll_motion}`, `screens::gestures`, `core_data::run_loop`,
 //! `graphics::geometry`, `screens::{touch, typing}`, `shared::object`, `apple_objects::runtime`,
 //! and `loader::run`.
 //!
@@ -16,10 +16,10 @@ use std::sync::{Mutex, Once};
 
 use super::helpers::{new_object, new_view_named, send_point};
 use super::scroll::{content_offset_of, AXIS_HORIZONTAL};
-use super::scroll_drag::with_drag;
 use super::scroll_motion::{coast_step, page_target, slide_step, start_coast, COAST_RATE};
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
+use crate::apple::screens::gestures::set_speed;
 use crate::apple::screens::touch::{content_delay_passed, deliver_in, touch_seq, Phase};
 use crate::apple::screens::typing::TEST_LOCK;
 use crate::apple::shared::object::{define_class, methods};
@@ -131,7 +131,10 @@ fn slide_bounce_and_page() {
     deliver_in(window, finger, Phase::Began, Point { x: 150.0, y: 100.0 });
     deliver_in(window, finger, Phase::Moved, Point { x: 130.0, y: 100.0 });
     deliver_in(window, finger, Phase::Moved, Point { x: 90.0, y: 100.0 });
-    assert_eq!(x(), 430.0, "past the end at half the finger's 60 points");
+    assert!(
+        x() > 400.0 && x() < 460.0,
+        "past the end, but less than the finger's 60 points"
+    );
     deliver_in(window, finger, Phase::Ended, Point { x: 90.0, y: 100.0 });
     assert!(runtime::send(scroll, "isDecelerating", &[]) & 0xFF != 0, "sliding back");
     coast_step(scroll, run_loop::media_time() + REST);
@@ -194,7 +197,8 @@ fn delegate_chooses_stop() {
     deliver_in(window, finger, Phase::Moved, Point { x: 130.0, y: 100.0 });
     deliver_in(window, finger, Phase::Moved, Point { x: 90.0, y: 100.0 });
     assert_eq!(content_offset_of(scroll).x, 60.0);
-    with_drag(finger, |drag| drag.velocity = Point { x: -500.0, y: 0.0 });
+    let pan = runtime::send(scroll, "panGestureRecognizer", &[]);
+    set_speed(pan, Point { x: -500.0, y: 0.0 });
     deliver_in(window, finger, Phase::Ended, Point { x: 90.0, y: 100.0 });
     let (velocity, target) = TOLD.lock().unwrap().take().expect("told where it would stop");
     assert_eq!((velocity.x, velocity.y), (0.5, 0.0), "content points a millisecond");

@@ -1,12 +1,12 @@
 //! The two thin bars that show where a scroll view is in its content.
 //!
-//! Used by `scroll`, `scroll_drag` and `scroll_motion` when content moves or a finger comes or goes, and by
+//! Used by `scroll`, `scroll_drag`, `scroll_bar_drag` and `scroll_motion` when content moves or a finger comes or goes, and by
 //! `screens::views` when a scroll view comes to a window. Uses `super::{control_parts, helpers, scroll}`,
 //! `core_data::run_loop`, `graphics::{animation, geometry}`, `screens::views`, `shared::properties`, and
 //! `apple_objects::runtime`.
 //!
-//! Main parts, in order: sizes and times, `register`, where a bar lies, making and removing bars, and
-//! showing and hiding them.
+//! Main parts, in order: sizes and times, `register`, where a bar lies, making and removing bars,
+//! showing and hiding them, and a finger that holds one.
 //!
 //! As on an iPhone they are two views inside the scroll view, clear until a finger scrolls or a game asks for them.
 
@@ -17,14 +17,17 @@ use super::helpers::{
 use super::scroll::content_offset_of;
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::animation::Value;
-use crate::apple::graphics::geometry::{Rect, Size};
-use crate::apple::screens::views::{screen_points, view_state, window_of};
+use crate::apple::graphics::geometry::{Point, Rect, Size};
+use crate::apple::screens::views::{animate_here, screen_points, view_state, window_of};
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id};
 
 const BAR_CLASS: &str = "_UIScrollViewScrollIndicator";
 const THICKNESS: f64 = 3.0;
+/// How thick a bar is that a finger holds, and how far beside a bar a finger still takes it.
+const HELD_THICKNESS: f64 = 8.0;
+const REACH: f64 = 20.0;
 /// Room between a bar and the edges of the scroll view.
 const MARGIN: f64 = 3.0;
 const SHORTEST: f64 = 36.0;
@@ -33,6 +36,7 @@ const SHORTEST_PULLED: f64 = 7.0;
 /// What a bar leaves free at its end when content scrolls both ways, so that the two don't meet.
 const CORNER_ROOM: f64 = 11.0 / 3.0;
 const FADE_SECONDS: f64 = 0.5;
+const HOLD_SECONDS: f64 = 0.2;
 /// How long bars stay after a game asked for them, and after a finger let go.
 const FLASH_SECONDS: f64 = 0.95;
 const REST_SECONDS: f64 = 0.3;
@@ -43,21 +47,25 @@ const DARK_INTERFACE: usize = 2;
 const RIGHT_TO_LEFT: usize = 4;
 
 /// One of the two bars, with where its scroll view keeps it and what turns it on.
-struct Bar {
+pub(super) struct Bar {
     view: &'static str,
+    /// Set while a finger holds it.
+    held: &'static str,
     shows: &'static str,
     insets: &'static str,
-    is_upright: bool,
+    pub(super) is_upright: bool,
 }
 
 const UPRIGHT: Bar = Bar {
     view: "verticalBar",
+    held: "holdsVerticalBar",
     shows: "showsVerticalScrollIndicator",
     insets: "verticalIndicatorInsets",
     is_upright: true,
 };
 const LEVEL: Bar = Bar {
     view: "horizontalBar",
+    held: "holdsHorizontalBar",
     shows: "showsHorizontalScrollIndicator",
     insets: "horizontalIndicatorInsets",
     is_upright: false,
@@ -90,6 +98,14 @@ fn place_along(track: (f64, f64), room: f64, content: f64, insets: (f64, f64), o
     (start.min(last - length), length)
 }
 
+fn thickness(scroll: Id, bar: &Bar) -> f64 {
+    if get_flag(scroll, bar.held, false) {
+        HELD_THICKNESS
+    } else {
+        THICKNESS
+    }
+}
+
 fn insets_of(scroll: Id, key: &'static str) -> Insets {
     property_get(scroll, key).map_or_else(Insets::default, |pointer| unsafe { *(pointer as *const Insets) })
 }
@@ -104,10 +120,11 @@ fn frame_for(scroll: Id, bar: &Bar) -> Rect {
     let (offset, around) = (content_offset_of(scroll), insets_of(scroll, "contentInset"));
     let is_mirrored = runtime::send(scroll, "semanticContentAttribute", &[]) == RIGHT_TO_LEFT;
     let (upright, own) = (insets_of(scroll, UPRIGHT.insets), insets_of(scroll, bar.insets));
+    let (upright_thick, level_thick) = (thickness(scroll, &UPRIGHT), thickness(scroll, &LEVEL));
     let beside = if is_mirrored {
         MARGIN + upright.left
     } else {
-        size.width - MARGIN - THICKNESS - upright.right
+        size.width - MARGIN - upright_thick - upright.right
     };
     let both = overflows(scroll, &UPRIGHT) && overflows(scroll, &LEVEL);
     let room_kept = if both { CORNER_ROOM } else { 0.0 };
@@ -121,12 +138,12 @@ fn frame_for(scroll: Id, bar: &Bar) -> Rect {
             offset.y,
             track.1 - room_kept,
         );
-        Rect::new(beside, start, THICKNESS, length)
+        Rect::new(beside, start, upright_thick, length)
     } else {
         let mut track = (MARGIN + own.left, size.width - MARGIN - own.right);
         if overflows(scroll, &UPRIGHT) {
             if is_mirrored {
-                track.0 = track.0.max(beside + THICKNESS);
+                track.0 = track.0.max(beside + upright_thick);
             } else {
                 track.1 = track.1.min(beside);
             }
@@ -139,7 +156,12 @@ fn frame_for(scroll: Id, bar: &Bar) -> Rect {
             offset.x,
             track.1 - room_kept,
         );
-        Rect::new(start, size.height - MARGIN - THICKNESS - own.bottom, length, THICKNESS)
+        Rect::new(
+            start,
+            size.height - MARGIN - level_thick - own.bottom,
+            length,
+            level_thick,
+        )
     };
     let scale = screen_points().2.max(1.0);
     let whole = |value: f64| (value * scale).round() / scale;
@@ -290,4 +312,57 @@ pub(super) fn scrolling_began(scroll: Id) {
 /// Lets the bars go once the content came to rest.
 pub(super) fn scrolling_ended(scroll: Id) {
     hide_after(scroll, REST_SECONDS);
+}
+
+// ----- A finger on a bar -----
+
+/// The bar that is seen under a finger at `point` of the content, if there is one.
+pub(super) fn bar_at(scroll: Id, point: Point) -> Option<&'static Bar> {
+    [&UPRIGHT, &LEVEL].into_iter().find(|bar| {
+        view_of(scroll, bar).filter(|&view| is_shown(view)).is_some_and(|view| {
+            let frame = frame_of(view);
+            let (across, along) = if bar.is_upright { (REACH, 0.0) } else { (0.0, REACH) };
+            let inside = |at: f64, from: f64, length: f64, more: f64| at >= from - more && at <= from + length + more;
+            inside(point.x, frame.origin.x, frame.size.width, across)
+                && inside(point.y, frame.origin.y, frame.size.height, along)
+        })
+    })
+}
+
+/// Makes a bar thick while a finger holds it.
+pub(super) fn hold(scroll: Id, bar: &Bar, is_held: bool) {
+    property_set(scroll, bar.held, u64::from(is_held));
+    let Some(view) = view_of(scroll, bar) else {
+        return;
+    };
+    let change = || {
+        set_frame(view, frame_for(scroll, bar));
+        round(view, thickness(scroll, bar) / 2.0);
+    };
+    animate_here(HOLD_SECONDS, None, change, None);
+    if is_held {
+        show(scroll, false);
+    } else {
+        hide_after(scroll, FLASH_SECONDS);
+    }
+}
+
+/// How far content goes when its bar goes one point.
+pub(super) fn content_per_point(scroll: Id, bar: &Bar) -> f64 {
+    let (size, around) = (frame_of(scroll).size, insets_of(scroll, "contentInset"));
+    let frame = frame_for(scroll, bar);
+    let own = insets_of(scroll, bar.insets);
+    let (content, room, track, length) = if bar.is_upright {
+        let content = get_float(scroll, "contentSize.h", 0.0) + around.top + around.bottom;
+        (
+            content,
+            size.height,
+            size.height - own.top - own.bottom,
+            frame.size.height,
+        )
+    } else {
+        let content = get_float(scroll, "contentSize.w", 0.0) + around.left + around.right;
+        (content, size.width, size.width - own.left - own.right, frame.size.width)
+    };
+    (content - room).max(0.0) / (track - 2.0 * MARGIN - length).max(1.0)
 }

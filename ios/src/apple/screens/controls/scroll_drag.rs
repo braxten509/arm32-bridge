@@ -1,349 +1,312 @@
-//! Finger-drag recognition, rubber-band overscroll, and touch-cancelling for `UIScrollView`.
+//! Dragging a `UIScrollView` with a finger: which way, how far, and what happens when it lets go.
 //!
-//! Used by `screens::touch` (`scroll_touch`, `ScrollVerdict`), sibling `scroll` (`any_dragging`),
-//! and scroll-drag tests.
+//! Used by `super::scroll_gestures` when the scroll view's own recognizer begins and goes on, by `scroll`
+//! (`any_dragging`), by `screens::touch` (`finger_came`) and by `screens::views` (`forget_scrolling`).
 //!
-//! Uses `super::{helpers, scroll, scroll_bars, scroll_motion}`, `core_data::run_loop`, `graphics::geometry`,
-//! `screens::{touch, views}`, `shared::properties`, and `apple_objects::runtime`.
+//! Uses `super::{helpers, scroll, scroll_bars, scroll_motion, scroll_zoom}`, `graphics::geometry`,
+//! `screens::{gestures, touch, views}`, `shared::properties`, and `apple_objects::runtime`.
 //!
-//! Main parts, in order: pan slop and velocity constants, `ScrollDrag` and `ScrollVerdict` types,
-//! `scroll_touch` entry point, sibling drag queries, and coordinate/rubber-band helpers.
+//! Main parts, in order: speeds, whether a drag may begin, a finger that comes, dragging, letting go, and
+//! how far content follows past its ends.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Mutex;
 
-use super::helpers::{get_flag, get_id, send_point, tell};
-use super::scroll::{
-    clamp_content_offset, content_offset_of, enclosing_scroll_views, movable_axes, AXIS_HORIZONTAL, AXIS_VERTICAL,
-};
-use super::scroll_bars;
+use super::helpers::{class_is, frame_of, get_flag, get_id, send_point, tell};
+use super::scroll::{clamp_content_offset, content_offset_of, movable_axes, AXIS_HORIZONTAL, AXIS_VERTICAL};
 use super::scroll_motion::{
-    coast_end, page_target, start_coast, start_slowing, start_turn, stop_all_coasting, will_end_dragging,
+    self, coast_end, page_target, start_coast, start_slowing, start_turn, stop_all_coasting, will_end_dragging,
 };
-use crate::apple::core_data::run_loop;
+use super::{refresh_control, scroll_bars, scroll_zoom};
 use crate::apple::graphics::geometry::Point;
-use crate::apple::screens::touch::{self, Phase};
+use crate::apple::screens::gestures::{self, Motion};
+use crate::apple::screens::touch;
 use crate::apple::screens::views::view_state;
-use crate::apple::shared::properties::property_set;
+use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Id};
 
-/// Distance in points a finger may move before a scroll view takes over dragging.
-const SCROLL_SLOP: f64 = 10.0;
 /// Minimum release velocity in points/s required to start coasting.
 const COAST_MIN_SPEED: f64 = 20.0;
-const MIN_VELOCITY_SECONDS: f64 = 1e-4;
 const MILLISECONDS_PER_SECOND: f64 = 1000.0;
-const RUBBER_BAND_FACTOR: f64 = 2.0;
+/// How much of a finger's way content follows right behind its end; less and less the farther it is pulled.
+const RUBBER_BAND: f64 = 0.55;
+const MOST_ANCESTORS: usize = 256;
+/// Kept by a scroll view: the axis of its drag.
+const AXIS: &str = "dragAxis";
 
-static SCROLL_DRAGS: Mutex<Option<HashMap<i32, ScrollDrag>>> = Mutex::new(None);
+/// The scroll views that a finger drags now.
+static DRAGGED: Mutex<Option<HashSet<Id>>> = Mutex::new(None);
 
-/// Active drag tracking state for a single finger touching inside a scroll view.
-#[derive(Clone)]
-pub(super) struct ScrollDrag {
-    /// Enclosing scroll views, innermost first, paired with their movable axis bitmasks.
-    candidates: Vec<(Id, u8)>,
-    /// Scroll view currently dragging, or `0` until movement exceeds `SCROLL_SLOP`.
-    view: Id,
-    /// Active drag axis (`AXIS_HORIZONTAL` or `AXIS_VERTICAL`).
-    axis: u8,
-    start: Point,
-    last: Point,
-    last_time: f64,
-    /// Smoothed finger speed in points/s, used to seed coasting or paging flicks.
-    pub(super) velocity: Point,
-    dragging: bool,
+fn with_dragged<Answer>(work: impl FnOnce(&mut HashSet<Id>) -> Answer) -> Answer {
+    let mut table = DRAGGED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    work(table.get_or_insert_with(HashSet::new))
 }
 
-/// Decision a scroll view makes for a finger event before content views receive it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum ScrollVerdict {
-    /// Touch continues normally to the content view.
-    Pass,
-    /// Scroll view just claimed the touch and the content view's touch should be cancelled.
-    CancelNow,
-    /// Scroll view already owns the drag so the content view receives nothing.
-    Swallowed,
-}
-
-/// Processes a finger event before content delivery, claiming pan drags past `SCROLL_SLOP`.
-///
-/// Steps aside when `taken` indicates a gesture recognizer owns the finger, and checks
-/// `canCancelContentTouches` when `content_heard` is true before cancelling content touches.
-pub(crate) fn scroll_touch(
-    view: Id,
-    _touch: Id,
-    finger: i32,
-    phase: Phase,
-    point: Point,
-    taken: bool,
-    content_heard: bool,
-) -> ScrollVerdict {
-    if taken {
-        remove_drag(finger);
-        return ScrollVerdict::Pass;
-    }
-    let now = run_loop::media_time();
-    match phase {
-        Phase::Began => {
-            // A new finger stops any coasting, matching UIKit.
-            stop_all_coasting();
-            let candidates = enclosing_scroll_views(view);
-            if candidates.is_empty() {
-                remove_drag(finger);
-                return ScrollVerdict::Pass;
-            }
-            SCROLL_DRAGS.lock().unwrap().get_or_insert_with(HashMap::new).insert(
-                finger,
-                ScrollDrag {
-                    candidates,
-                    view: 0,
-                    axis: 0,
-                    start: point,
-                    last: point,
-                    last_time: now,
-                    velocity: Point::default(),
-                    dragging: false,
-                },
-            );
-            ScrollVerdict::Pass
-        }
-        Phase::Moved => {
-            let Some(drag) = with_drag(finger, |entry| entry.clone()) else {
-                return ScrollVerdict::Pass;
-            };
-            if drag.dragging {
-                let mut delta = finger_motion(drag.view, drag.last, point);
-                if get_flag(drag.view, "directionalLockEnabled", false) {
-                    (delta.x, delta.y) = match drag.axis {
-                        AXIS_HORIZONTAL => (delta.x, 0.0),
-                        _ => (0.0, delta.y),
-                    };
-                }
-                let velocity = drag_velocity(&drag, delta, now);
-                send_point(drag.view, "setContentOffset:", dragged_offset(drag.view, delta));
-                with_drag(finger, |entry| {
-                    entry.last = point;
-                    entry.last_time = now;
-                    entry.velocity = velocity;
-                });
-                return ScrollVerdict::Swallowed;
-            }
-            with_drag(finger, |entry| {
-                entry.last = point;
-                entry.last_time = now;
-            });
-            // The innermost scroll view whose slop is crossed on a movable axis wins.
-            let mut past_slop = false;
-            let mut chosen = None;
-            for &(scroll, axes) in &drag.candidates {
-                let moved = finger_motion(scroll, drag.start, point);
-                let horizontal = moved.x.abs() > moved.y.abs();
-                let (axis, distance) = if horizontal {
-                    (AXIS_HORIZONTAL, moved.x.abs())
-                } else {
-                    (AXIS_VERTICAL, moved.y.abs())
-                };
-                if distance <= SCROLL_SLOP {
-                    continue;
-                }
-                past_slop = true;
-                if axes & axis != 0 {
-                    chosen = Some((scroll, axis));
-                    break;
-                }
-            }
-            let Some((scroll, axis)) = chosen else {
-                if past_slop {
-                    remove_drag(finger);
-                }
-                return ScrollVerdict::Pass;
-            };
-            if content_heard
-                && (!get_flag(scroll, "canCancelContentTouches", true)
-                    || runtime::send(scroll, "touchesShouldCancelInContentView:", &[view]) & 0xFF == 0)
-            {
-                remove_drag(finger);
-                return ScrollVerdict::Pass;
-            }
-            let delta = finger_motion(scroll, drag.last, point);
-            property_set(scroll, "dragging", 1);
-            property_set(scroll, "tracking", 1);
-            tell(get_id(scroll, "delegate"), "scrollViewWillBeginDragging:", &[scroll]);
-            super::swipe_actions::close_open(scroll);
-            scroll_bars::scrolling_began(scroll);
-            send_point(scroll, "setContentOffset:", dragged_offset(scroll, delta));
-            with_drag(finger, |entry| {
-                entry.view = scroll;
-                entry.axis = axis;
-                entry.dragging = true;
-            });
-            ScrollVerdict::CancelNow
-        }
-        Phase::Ended | Phase::Cancelled => {
-            let Some(drag) = remove_drag(finger) else {
-                return ScrollVerdict::Pass;
-            };
-            if !drag.dragging {
-                return ScrollVerdict::Pass;
-            }
-            let scroll = drag.view;
-            property_set(scroll, "dragging", 0);
-            property_set(scroll, "tracking", 0);
-            let paging = get_flag(scroll, "pagingEnabled", false);
-            let offset = content_offset_of(scroll);
-            let velocity = Point {
-                x: -drag.velocity.x,
-                y: -drag.velocity.y,
-            };
-            let is_fast = velocity.x.hypot(velocity.y) >= COAST_MIN_SPEED;
-            let velocity = if is_fast { velocity } else { Point::default() };
-            let target = if paging {
-                page_target(scroll, drag.axis, velocity)
-            } else {
-                coast_end(scroll, velocity)
-            };
-            let chosen = if paging {
-                target
-            } else {
-                let in_milliseconds = Point {
-                    x: velocity.x / MILLISECONDS_PER_SECOND,
-                    y: velocity.y / MILLISECONDS_PER_SECOND,
-                };
-                will_end_dragging(scroll, in_milliseconds, target)
-            };
-            let goes_on = chosen != offset;
-            tell(
-                get_id(scroll, "delegate"),
-                "scrollViewDidEndDragging:willDecelerate:",
-                &[scroll, usize::from(goes_on)],
-            );
-            if !goes_on {
-                scroll_bars::scrolling_ended(scroll);
-            } else if paging {
-                start_turn(scroll, velocity, target);
-            } else if chosen != target {
-                start_slowing(scroll, clamp_content_offset(scroll, chosen));
-            } else {
-                start_coast(scroll, velocity);
-            }
-            ScrollVerdict::Swallowed
-        }
-    }
-}
-
-/// Reports whether any tracked finger is currently dragging a scroll view.
+/// Reports whether any finger is currently dragging a scroll view.
 pub(super) fn any_dragging() -> bool {
-    SCROLL_DRAGS
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|table| table.values().any(|drag| drag.dragging))
+    with_dragged(|dragged| !dragged.is_empty())
 }
 
-/// Applies `function` to the active drag entry for `finger`, if present.
-pub(super) fn with_drag<Result>(finger: i32, function: impl FnOnce(&mut ScrollDrag) -> Result) -> Option<Result> {
-    SCROLL_DRAGS
-        .lock()
-        .unwrap()
-        .get_or_insert_with(HashMap::new)
-        .get_mut(&finger)
-        .map(function)
+fn is_dragged(scroll: Id) -> bool {
+    with_dragged(|dragged| dragged.contains(&scroll))
 }
 
-fn remove_drag(finger: i32) -> Option<ScrollDrag> {
-    SCROLL_DRAGS
-        .lock()
-        .unwrap()
-        .get_or_insert_with(HashMap::new)
-        .remove(&finger)
+/// Lets go of what is kept about a scroll view that ends.
+pub(crate) fn forget_scrolling(view: Id) {
+    with_dragged(|dragged| dragged.remove(&view));
+    scroll_motion::forget(view);
+    scroll_zoom::forget(view);
 }
 
-/// Measures finger displacement from `from` to `to` in `scroll`'s superview coordinate space.
-fn finger_motion(scroll: Id, from: Point, to: Point) -> Point {
+/// The scroll views around a view, itself included, from the inside out.
+fn scroll_views_around(view: Id) -> Vec<Id> {
+    let mut list = Vec::new();
+    let mut current = view;
+    for _ in 0..MOST_ANCESTORS {
+        if current == 0 {
+            break;
+        }
+        if class_is(current, "UIScrollView") {
+            list.push(current);
+        }
+        current = view_state(current).superview;
+    }
+    list
+}
+
+/// Stops everything that coasts when a finger comes; true if it caught a scroll view around `view`.
+///
+/// What lies under such a finger hears nothing of it.
+pub(crate) fn finger_came(view: Id) -> bool {
+    let caught = scroll_motion::any_coasting()
+        && scroll_views_around(view)
+            .iter()
+            .any(|&scroll| get_flag(scroll, "decelerating", false) && get_flag(scroll, "scrollEnabled", true));
+    stop_all_coasting();
+    caught
+}
+
+// ----- Whether a drag may begin -----
+
+/// A way in window points, measured in the view that holds the scroll view.
+fn way_in_parent(scroll: Id, way: Point) -> Point {
     let parent = view_state(scroll).superview;
     if parent == 0 {
-        return Point {
-            x: to.x - from.x,
-            y: to.y - from.y,
-        };
+        return way;
     }
-    let (start, end) = (touch::point_in_view(parent, from), touch::point_in_view(parent, to));
+    let (start, end) = (
+        touch::point_in_view(parent, Point::default()),
+        touch::point_in_view(parent, way),
+    );
     Point {
         x: end.x - start.x,
         y: end.y - start.y,
     }
 }
 
-/// Updates smoothed drag velocity in points/s after moving `delta` at timestamp `now`.
-fn drag_velocity(drag: &ScrollDrag, delta: Point, now: f64) -> Point {
-    let elapsed = (now - drag.last_time).max(0.0);
-    if elapsed <= MIN_VELOCITY_SECONDS {
-        return drag.velocity;
+fn axis_of(way: Point) -> u8 {
+    if way.x.abs() > way.y.abs() {
+        AXIS_HORIZONTAL
+    } else {
+        AXIS_VERTICAL
     }
-    let speed = Point {
-        x: delta.x / elapsed,
-        y: delta.y / elapsed,
+}
+
+/// How far a scroll view can still go along an axis for a finger that goes this way.
+fn is_at_end(scroll: Id, axis: u8, way: Point) -> bool {
+    let offset = content_offset_of(scroll);
+    let far = |distance: f64| -distance.signum() * f64::INFINITY;
+    let most = clamp_content_offset(
+        scroll,
+        Point {
+            x: far(way.x),
+            y: far(way.y),
+        },
+    );
+    if axis == AXIS_HORIZONTAL {
+        most.x == offset.x
+    } else {
+        most.y == offset.y
+    }
+}
+
+/// Whether the fingers went along a way the content can scroll.
+///
+/// At its end a scroll view leaves the finger to one around it that goes on the same way.
+pub(super) fn may_begin(scroll: Id, motion: &Motion) -> bool {
+    let way = way_in_parent(
+        scroll,
+        Point {
+            x: motion.now.x - motion.start.x,
+            y: motion.now.y - motion.start.y,
+        },
+    );
+    let axis = axis_of(way);
+    if movable_axes(scroll) & axis == 0 {
+        return false;
+    }
+    let goes_on_outside = || {
+        scroll_views_around(view_state(scroll).superview).iter().any(|&outer| {
+            get_flag(outer, "scrollEnabled", true) && movable_axes(outer) & axis != 0 && !is_at_end(outer, axis, way)
+        })
     };
-    Point {
-        x: (drag.velocity.x + speed.x) / 2.0,
-        y: (drag.velocity.y + speed.y) / 2.0,
+    property_set(scroll, AXIS, u64::from(axis));
+    !(is_at_end(scroll, axis, way) && goes_on_outside())
+}
+
+/// Whether the views that already heard of these fingers let the scroll view have them.
+pub(super) fn content_lets_go(scroll: Id, fingers: &[i32]) -> bool {
+    fingers
+        .iter()
+        .filter_map(|&finger| touch::heard_by(finger))
+        .all(|view| {
+            view == scroll
+                || get_flag(scroll, "canCancelContentTouches", true)
+                    && runtime::send(scroll, "touchesShouldCancelInContentView:", &[view]) & 0xFF != 0
+        })
+}
+
+// ----- Dragging -----
+
+/// Follows the scroll view's own recognizer: a drag that begins, goes on or ends.
+pub(super) fn dragged(scroll: Id, motion: &Motion) {
+    match motion.state {
+        gestures::BEGAN => {
+            with_dragged(|dragged| dragged.insert(scroll));
+            property_set(scroll, "dragging", 1);
+            tell(get_id(scroll, "delegate"), "scrollViewWillBeginDragging:", &[scroll]);
+            super::swipe_actions::close_open(scroll);
+            scroll_bars::scrolling_began(scroll);
+            follow(scroll, motion, false);
+        }
+        gestures::CHANGED if is_dragged(scroll) => follow(scroll, motion, true),
+        gestures::ENDED => let_go(scroll, motion.velocity),
+        gestures::CANCELLED => let_go(scroll, Point::default()),
+        _ => {}
     }
+}
+
+fn follow(scroll: Id, motion: &Motion, keeps_lock: bool) {
+    // Two fingers that zoom place the content themselves.
+    if scroll_zoom::is_pinched(scroll) {
+        return;
+    }
+    let mut way = way_in_parent(scroll, motion.step);
+    if keeps_lock && get_flag(scroll, "directionalLockEnabled", false) {
+        (way.x, way.y) = match drag_axis(scroll) {
+            AXIS_HORIZONTAL => (way.x, 0.0),
+            _ => (0.0, way.y),
+        };
+    }
+    send_point(scroll, "setContentOffset:", dragged_offset(scroll, way));
+}
+
+fn drag_axis(scroll: Id) -> u8 {
+    property_get(scroll, AXIS).unwrap_or(0) as u8
+}
+
+fn let_go(scroll: Id, velocity: Point) {
+    if !with_dragged(|dragged| dragged.remove(&scroll)) {
+        return;
+    }
+    property_set(scroll, "dragging", 0);
+    refresh_control::finger_let_go(scroll);
+    let paging = get_flag(scroll, "pagingEnabled", false);
+    let offset = content_offset_of(scroll);
+    let speed = way_in_parent(scroll, velocity);
+    let is_fast = speed.x.hypot(speed.y) >= COAST_MIN_SPEED;
+    let velocity = if is_fast {
+        Point {
+            x: -speed.x,
+            y: -speed.y,
+        }
+    } else {
+        Point::default()
+    };
+    let target = if paging {
+        page_target(scroll, drag_axis(scroll), velocity)
+    } else {
+        coast_end(scroll, velocity)
+    };
+    let chosen = if paging {
+        target
+    } else {
+        let in_milliseconds = Point {
+            x: velocity.x / MILLISECONDS_PER_SECOND,
+            y: velocity.y / MILLISECONDS_PER_SECOND,
+        };
+        will_end_dragging(scroll, in_milliseconds, target)
+    };
+    let goes_on = chosen != offset;
+    tell(
+        get_id(scroll, "delegate"),
+        "scrollViewDidEndDragging:willDecelerate:",
+        &[scroll, usize::from(goes_on)],
+    );
+    if !goes_on {
+        scroll_bars::scrolling_ended(scroll);
+    } else if paging {
+        start_turn(scroll, velocity, target);
+    } else if chosen != target {
+        start_slowing(scroll, clamp_content_offset(scroll, chosen));
+    } else {
+        start_coast(scroll, velocity);
+    }
+}
+
+// ----- How far content follows past its ends -----
+
+/// The least and the greatest offset at which a scroll view rests.
+pub(super) fn ends_of(view: Id) -> (Point, Point) {
+    let at = |far: f64| clamp_content_offset(view, Point { x: far, y: far });
+    (at(f64::NEG_INFINITY), at(f64::INFINITY))
 }
 
 /// Computes the next `contentOffset` for finger movement `delta` with UIKit rubber-banding.
 fn dragged_offset(view: Id, delta: Point) -> Point {
-    let offset = content_offset_of(view);
-    let edge_low = clamp_content_offset(
-        view,
-        Point {
-            x: f64::NEG_INFINITY,
-            y: f64::NEG_INFINITY,
-        },
-    );
-    let edge_high = clamp_content_offset(
-        view,
-        Point {
-            x: f64::INFINITY,
-            y: f64::INFINITY,
-        },
-    );
-    let bounces = get_flag(view, "bounces", true);
+    let (offset, room) = (content_offset_of(view), frame_of(view).size);
+    let (first, last) = ends_of(view);
     let axes = movable_axes(view);
-    let along = |at: f64, by: f64, low: f64, high: f64, rubber: bool| -> f64 {
-        if !rubber {
+    let along = |at: f64, by: f64, ends: (f64, f64), room: f64, axis: u8| -> f64 {
+        let (low, high) = ends;
+        if axes & axis == 0 || !get_flag(view, "bounces", true) {
             return (at - by).clamp(low, high);
         }
-        // Map past-edge offsets into finger points (2x stretch), apply delta, then map back.
         let finger = if at > high {
-            high + RUBBER_BAND_FACTOR * (at - high)
+            high + finger_pull(at - high, room)
         } else if at < low {
-            low - RUBBER_BAND_FACTOR * (low - at)
+            low - finger_pull(low - at, room)
         } else {
             at
         };
-        let moved = finger - by;
-        if moved > high {
-            high + (moved - high) / RUBBER_BAND_FACTOR
-        } else if moved < low {
-            low - (low - moved) / RUBBER_BAND_FACTOR
-        } else {
-            moved
-        }
+        stretched(finger - by, ends, room)
     };
     Point {
-        x: along(
-            offset.x,
-            delta.x,
-            edge_low.x,
-            edge_high.x,
-            bounces && axes & AXIS_HORIZONTAL != 0,
-        ),
-        y: along(
-            offset.y,
-            delta.y,
-            edge_low.y,
-            edge_high.y,
-            bounces && axes & AXIS_VERTICAL != 0,
-        ),
+        x: along(offset.x, delta.x, (first.x, last.x), room.width, AXIS_HORIZONTAL),
+        y: along(offset.y, delta.y, (first.y, last.y), room.height, AXIS_VERTICAL),
+    }
+}
+
+/// How far content is seen past its end when a finger pulls it `pulled` past there, in a view `room` long.
+fn eased_pull(pulled: f64, room: f64) -> f64 {
+    let room = room.max(1.0);
+    room * (1.0 - 1.0 / (pulled * RUBBER_BAND / room + 1.0))
+}
+
+/// The other way round: how far a finger has pulled content that is seen `past` its end.
+fn finger_pull(past: f64, room: f64) -> f64 {
+    let room = room.max(1.0);
+    let left = (room - past).max(1.0);
+    past * room / (left * RUBBER_BAND)
+}
+
+/// Where content is that a finger pulls to `wanted`: past an end it follows less and less.
+pub(super) fn stretched(wanted: f64, (low, high): (f64, f64), room: f64) -> f64 {
+    if wanted > high {
+        high + eased_pull(wanted - high, room)
+    } else if wanted < low {
+        low - eased_pull(low - wanted, room)
+    } else {
+        wanted
     }
 }

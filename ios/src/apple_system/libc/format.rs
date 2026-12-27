@@ -20,6 +20,7 @@ super::variadic!(ios_snprintf_chk, 5, ios_snprintf_chk_impl);
 super::variadic!(ios_sprintf_chk, 4, ios_sprintf_chk_impl);
 super::variadic!(ios_wprintf, 1, ios_wprintf_impl);
 super::variadic!(ios_dprintf, 2, ios_dprintf_impl);
+super::variadic!(ios_gzprintf, 2, ios_gzprintf_impl);
 super::variadic!(ios_printf_in_locale, 2, ios_printf_in_locale_impl);
 super::variadic!(ios_fprintf_in_locale, 3, ios_fprintf_in_locale_impl);
 super::variadic!(ios_sprintf_in_locale, 3, ios_sprintf_in_locale_impl);
@@ -57,6 +58,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("__vsprintf_chk", ios_sprintf_chk_impl as usize);
     registry.function("dprintf", ios_dprintf as usize);
     registry.function("vdprintf", ios_dprintf_impl as usize);
+    registry.function("gzprintf", ios_gzprintf as usize);
+    registry.function("gzvprintf", ios_gzprintf_impl as usize);
     registry.function("printf_l", ios_printf_in_locale as usize);
     registry.function("vprintf_l", ios_printf_in_locale_impl as usize);
     registry.function("fprintf_l", ios_fprintf_in_locale as usize);
@@ -197,6 +200,17 @@ unsafe extern "C" fn ios_dprintf_impl(descriptor: i32, format: *const libc::c_ch
         }
     }
     text.len() as i32
+}
+
+/// `gzprintf` and `gzvprintf`: packed into a file zlib has open. Answers how much was written, 0 for a failure.
+#[no_mangle]
+unsafe extern "C" fn ios_gzprintf_impl(file: usize, format: *const libc::c_char, arguments: *const u64) -> i32 {
+    let text = varargs::format(varargs::null_terminated_bytes(format), &mut Args::new(arguments), false);
+    let Some(address) = crate::loader::system_symbols::zlib_function("gzwrite") else {
+        return 0;
+    };
+    let write: extern "C" fn(usize, *const u8, u32) -> i32 = std::mem::transmute(address);
+    write(file, text.as_ptr(), text.len() as u32)
 }
 
 // ----- `_l` forms: numbers look the same in every locale a game can have here -----

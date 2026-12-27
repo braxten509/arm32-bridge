@@ -8,11 +8,13 @@
 //! `graphics::geometry`, `services::extras`, `shared::{object, properties, stubs}`, and
 //! `apple_objects::runtime`.
 //!
-//! Main parts, in order: job submodules (`dispatch`, `methods`, `rules`, `state`, and tests),
+//! Main parts, in order: job submodules (`agreements`, `dispatch`, `methods`, `motion`, `rules`, `state`, and tests),
 //! public and crate-internal re-exports, and `register` for installing recognizer classes.
 
+mod agreements;
 mod dispatch;
 mod methods;
+mod motion;
 mod rules;
 mod state;
 
@@ -23,6 +25,10 @@ mod gestures_tests;
 pub(crate) use dispatch::{held, tap_gap_passed};
 pub use dispatch::{touch_changed, touch_changed_in, Verdict};
 pub use methods::recognizers_of;
+pub(crate) use methods::{add_own, view_ended};
+#[cfg(test)]
+pub(crate) use motion::set_speed;
+pub(crate) use motion::{count_from_here, motion_of, watches_fingers, Motion};
 pub use state::{BEGAN, CANCELLED, CHANGED, ENDED, FAILED, POSSIBLE};
 
 /// Registers `UIGestureRecognizer`, all built-in subclasses, and `UIView` attachment methods.

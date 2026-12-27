@@ -17,6 +17,7 @@ use crate::apple::screens::controls::content_offset_of;
 use crate::apple::screens::controls::helpers::{
     class_is, get_flag, get_float, get_id, new_object, set_float, set_frame,
 };
+use crate::apple::screens::controls::scroll_gestures::{goes_first, GOES_FIRST};
 use crate::apple::screens::views::{animate_here, view_state};
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
@@ -42,6 +43,7 @@ pub(super) fn register(class: Class) {
         &[
             ("gamebridgePulled:", pulled as usize),
             ("gestureRecognizerShouldBegin:", should_begin as usize),
+            (GOES_FIRST, goes_first as usize),
         ],
     );
     methods(

@@ -8,11 +8,12 @@
 //! Main parts, in order: the tables, `register`, insets, batch updates of a list, and cell contents.
 
 use crate::apple::screens::controls::helpers::{get_id, insets_property, Insets};
+use crate::apple::screens::controls::refresh_control as refreshing;
+use crate::apple::screens::controls::scroll::insets_around;
 use crate::apple::shared::described::Answer::{Nothing, Whole};
 use crate::apple::shared::described::Kind::{self, Copied, Flag, Strong, Weak};
 use crate::apple::shared::described::{describe, extend, Described, BARE};
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::property_set_object;
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach;
 
@@ -267,14 +268,9 @@ extern "C" fn text_insets(this: Id, selector: Sel) -> Insets {
     }
 }
 
-/// Nothing here lies over a scroll view but what the game says itself.
+/// What the game says itself, and the room of a refresh control.
 extern "C" fn adjusted_insets(this: Id, _: Sel) -> Insets {
-    let selector = runtime::sel("contentInset");
-    let Some(found) = runtime::imp_for(this, selector) else {
-        return Insets::default();
-    };
-    let ask: extern "C" fn(Id, Sel) -> Insets = unsafe { std::mem::transmute(found) };
-    ask(this, selector)
+    insets_around(this)
 }
 
 extern "C" fn refresh_control(this: Id, _: Sel) -> Id {
@@ -282,7 +278,7 @@ extern "C" fn refresh_control(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn set_refresh_control(this: Id, _: Sel, control: Id) {
-    property_set_object(this, "refreshControl", control);
+    refreshing::set_for(this, control);
 }
 
 fn call_with_flag(block: usize, flag: bool) {
