@@ -5,14 +5,18 @@
 //!
 //! Main parts, in order: a batch coming in, the touches it changes, and telling recognizers and views.
 
+use std::sync::Arc;
+
 use super::super::gestures::{self, MovedTouch, Verdict};
 use super::super::views::window_turn;
-use super::delivery::{deliver_after_verdict, mark_touch, send_to_view, HELD, TOUCHES};
+use super::delivery::{mark_touch, send_to_view, TOUCHES};
 use super::geometry::screen_to_window_with;
-use super::objects::{make_event, point_of, set_point, Phase, STATIONARY};
-use super::samples::{history_for, with_history, History, Move, Sample};
+use super::holds::{hold_message, HELD};
+use super::objects::{make_event, next_batch_id, point_of, set_point, Message, Phase, Snapshot, STATIONARY};
+use super::samples::{current_history, history_for, with_history, History, Move, Sample};
 use crate::apple::graphics::geometry::Point;
 use crate::apple::services::extras;
+use crate::apple::shared::counted;
 use crate::apple::shared::properties::property_set;
 use crate::apple_objects::runtime::Id;
 
@@ -26,7 +30,6 @@ struct Moving {
     began_sent: bool,
     delaying: bool,
     ignored: bool,
-    sequence: u64,
 }
 
 /// Moves in places of the screen.
@@ -59,6 +62,8 @@ fn changed_touches(moves: Vec<Move>) -> Option<(Vec<Moving>, Id, Vec<History>)> 
     }
     let stamp = changes.iter().map(|(moved, ..)| moved.sample.stamp).reduce(f64::max)?;
     for touch in touches.values() {
+        let place = point_of(touch.object, "x", "y");
+        set_point(touch.object, "previousX", place);
         property_set(touch.object, "phase", STATIONARY);
     }
     for (moved, touch, before) in &changes {
@@ -83,7 +88,6 @@ fn changed_touches(moves: Vec<Move>) -> Option<(Vec<Moving>, Id, Vec<History>)> 
             began_sent: touch.began_sent,
             delaying: touch.delayed.is_some(),
             ignored: touch.ignored,
-            sequence: touch.sequence,
         });
     }
     Some((moving, event, histories))
@@ -104,60 +108,77 @@ pub(super) fn tell_of_moves(moves: Vec<Move>) {
             })
             .collect();
         let verdicts = gestures::touches_moved_in(&seen, event);
-        // Fingers whose views hear of them now, by view.
+        // Fingers whose views hear of them, cancel, or hold now, grouped cleanly per view.
         let mut heard: Vec<(Id, i32, Vec<Id>)> = Vec::new();
+        let mut cancelled: Vec<(Id, i32, Vec<Id>)> = Vec::new();
+        let mut held: Vec<(&Moving, Verdict)> = Vec::new();
         for (moved, verdict) in moving.iter().zip(verdicts) {
             // A view takes one finger only, but its recognizers see all of them.
             if moved.ignored || moved.taken || is_taken(moved.finger) {
                 continue;
             }
-            if verdict == Verdict::Pass && !moved.delaying {
-                match heard.iter_mut().find(|(view, ..)| *view == moved.view) {
-                    Some((_, _, objects)) => objects.push(moved.object),
-                    None => heard.push((moved.view, moved.finger, vec![moved.object])),
+            if verdict == Verdict::Took {
+                mark_touch(moved.finger, |touch| (touch.delayed, touch.taken) = (None, true));
+                if let Some(holds) = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
+                    holds.remove(&moved.finger);
                 }
+                if !moved.delaying && moved.began_sent {
+                    property_set(moved.object, "phase", Phase::Cancelled as u64);
+                    group_touch(&mut cancelled, moved.view, moved.finger, moved.object);
+                }
+            } else if verdict == Verdict::Pass && !moved.delaying {
+                group_touch(&mut heard, moved.view, moved.finger, moved.object);
             } else {
-                hold_or_cancel(moved, verdict, event);
+                held.push((moved, verdict));
+            }
+        }
+        let held_state = (!held.is_empty()).then(|| (Arc::new(Snapshot::take(&[], event)), current_history().into()));
+        for (view, finger, objects) in cancelled {
+            send_counted_set(view, finger, "touchesCancelled:withEvent:", &objects, event);
+        }
+        if let Some((snapshot, history)) = held_state {
+            let history: Arc<[History]> = history;
+            let batch = next_batch_id();
+            for (moved, verdict) in held {
+                let message = Message::in_batch(batch, moved.object, event, snapshot.clone(), history.clone());
+                if verdict == Verdict::Hold {
+                    hold_message(
+                        moved.view,
+                        moved.finger,
+                        moved.object,
+                        moved.began_sent,
+                        moved.delaying,
+                        Vec::new(),
+                        message,
+                    );
+                } else {
+                    mark_touch(moved.finger, |touch| {
+                        touch.delayed.get_or_insert_with(Vec::new).push(message);
+                    });
+                }
             }
         }
         for (view, finger, objects) in heard {
-            send_to_view(
-                view,
-                finger,
-                "touchesMoved:withEvent:",
-                extras::set_from(&objects),
-                event,
-            );
+            send_counted_set(view, finger, "touchesMoved:withEvent:", &objects, event);
         }
     });
+}
+
+fn group_touch(groups: &mut Vec<(Id, i32, Vec<Id>)>, view: Id, finger: i32, object: Id) {
+    match groups.iter_mut().find(|(group_view, ..)| *group_view == view) {
+        Some((_, _, objects)) => objects.push(object),
+        None => groups.push((view, finger, vec![object])),
+    }
+}
+
+fn send_counted_set(view: Id, finger: i32, selector: &'static str, objects: &[Id], event: Id) {
+    let set = extras::counted_set_from(objects);
+    send_to_view(view, finger, selector, set, event);
+    counted::release(set);
 }
 
 fn is_taken(finger: i32) -> bool {
     let touches = TOUCHES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let touch = touches.as_ref().and_then(|touches| touches.get(&finger));
     touch.is_none_or(|touch| touch.taken)
-}
-
-fn hold_or_cancel(moved: &Moving, verdict: Verdict, event: Id) {
-    let finger = moved.finger;
-    if moved.delaying && verdict == Verdict::Took {
-        mark_touch(finger, |touch| (touch.delayed, touch.taken) = (None, true));
-        if let Some(holds) = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
-            holds.remove(&finger);
-        }
-        return;
-    }
-    deliver_after_verdict(
-        moved.view,
-        finger,
-        moved.object,
-        Phase::Moved,
-        extras::set_from(&[moved.object]),
-        event,
-        moved.began_sent,
-        moved.delaying,
-        moved.sequence,
-        Vec::new(),
-        verdict,
-    );
 }

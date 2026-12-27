@@ -12,7 +12,7 @@ mod placeholders;
 mod tokenizer;
 
 pub(super) use field_places::{caret as field_caret, highlight as field_highlight};
-pub(super) use marked::field_underline;
+pub(super) use marked::{field_underline, marked as marked_range_units};
 pub(crate) use marked::{replaces_marked, selection_moved};
 
 use crate::apple_objects::runtime;

@@ -11,6 +11,8 @@ mod objects;
 mod text_keys;
 mod usage;
 
+#[cfg(target_os = "android")]
+pub use delivery::cancel_all;
 pub(crate) use delivery::keyboard_seen;
 pub use delivery::{hardware_key, KeyFromPhone};
 

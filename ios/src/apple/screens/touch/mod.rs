@@ -14,6 +14,7 @@
 mod delivery;
 mod geometry;
 mod hit_test;
+mod holds;
 mod moves;
 mod objects;
 mod samples;
@@ -29,17 +30,18 @@ mod test_taps_tests;
 
 use crate::loader::symbols::Registry;
 
+pub(crate) use delivery::heard_by;
 #[cfg(test)]
 pub(crate) use delivery::{content_delay_passed, deliver_in, touch_seq};
 pub use delivery::{deliver, fingers_down};
-pub(crate) use delivery::{heard_by, release, take_from_views};
 pub use geometry::window_to_points;
 #[cfg(test)]
 pub(crate) use geometry::{origin_in_window, screen_to_window_with};
 pub(crate) use geometry::{point_in_view, view_step, view_to_screen, view_to_window, window_to_screen};
 pub(crate) use hit_test::{hit_test, view_hit_test, view_point_inside};
-pub(crate) use objects::make_motion_event;
+pub(crate) use holds::{release_many, take_from_views};
 pub use objects::{location_in, Phase};
+pub(crate) use objects::{make_motion_event, preserve_event};
 pub(crate) use samples::coalesced_touches;
 pub use samples::Sample;
 pub use test_taps::{line_logged, schedule_test_taps, screen_settled};

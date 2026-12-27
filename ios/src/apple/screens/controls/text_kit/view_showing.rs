@@ -39,6 +39,7 @@ const SPARE_TILES: isize = 1;
 const DIRTY: &str = "textIsOutdated";
 const HOLDER: &str = "textHolder";
 const MARKS: &str = "selectionHolder";
+const COMPOSED: &str = "markedUnderlineHolder";
 const CARET: &str = "caretView";
 const MARK_ALPHA: f64 = 0.2;
 
@@ -260,6 +261,7 @@ extern "C" fn lay(this: Id, _: Sel) {
         counted::release(tile);
     }
     show_selection(this, &shown, dirty);
+    show_marked_underline(this, &shown, dirty);
     if dirty {
         find::redraw(this);
     }
@@ -342,6 +344,47 @@ fn show_selection(view: Id, shown: &Shown, dirty: bool) {
         runtime::send(mark, "setBackgroundColor:", &[tint(view, MARK_ALPHA)]);
         runtime::send(marks, "addSubview:", &[mark]);
         counted::release(mark);
+    }
+}
+
+/// Draws composition underlining separately so unmarking never strips the text's own underlines.
+fn show_marked_underline(view: Id, shown: &Shown, dirty: bool) {
+    let count = shown.settled.count();
+    let composed = crate::apple::screens::controls::text_protocol::marked_range_units(view)
+        .map(|range| range.start.min(count)..range.end.min(count))
+        .filter(|range| !range.is_empty());
+    let holder = get_id(view, COMPOSED);
+    let wanted = composed
+        .as_ref()
+        .map_or((0.0, 0.0), |range| (range.start as f64, range.end as f64));
+    let kept = (
+        get_float(view, "composed.from", 0.0),
+        get_float(view, "composed.to", 0.0),
+    );
+    if (holder == 0 && composed.is_none()) || (kept == wanted && !dirty && holder != 0) {
+        return;
+    }
+    set_float(view, "composed.from", wanted.0);
+    set_float(view, "composed.to", wanted.1);
+    let holder = part(view, COMPOSED, "UIView", false);
+    for old in collections::array_items(runtime::send(holder, "subviews", &[])) {
+        runtime::send(old, "removeFromSuperview", &[]);
+    }
+    let Some(range) = composed else {
+        return;
+    };
+    let line_color = tint(view, 0.7);
+    for piece in shown.selection(range) {
+        let underline = Rect::new(
+            piece.origin.x,
+            piece.origin.y + piece.size.height - 1.5,
+            piece.size.width,
+            1.5,
+        );
+        let bar = new_view_named("UIView", underline);
+        runtime::send(bar, "setBackgroundColor:", &[line_color]);
+        runtime::send(holder, "addSubview:", &[bar]);
+        counted::release(bar);
     }
 }
 

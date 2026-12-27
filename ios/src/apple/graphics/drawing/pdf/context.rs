@@ -24,7 +24,8 @@ use super::writer::build_pdf_bytes;
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::graphics::drawing::color_space::space_create_rgb;
 use crate::apple::graphics::drawing::constants::{
-    KEY_PDF_AUTHOR, KEY_PDF_CREATOR, KEY_PDF_KEYWORDS, KEY_PDF_MEDIA_BOX, KEY_PDF_SUBJECT, KEY_PDF_TITLE,
+    KEY_PDF_ART_BOX, KEY_PDF_AUTHOR, KEY_PDF_BLEED_BOX, KEY_PDF_CREATOR, KEY_PDF_CROP_BOX, KEY_PDF_KEYWORDS,
+    KEY_PDF_MEDIA_BOX, KEY_PDF_SUBJECT, KEY_PDF_TITLE, KEY_PDF_TRIM_BOX,
 };
 use crate::apple::graphics::drawing::context_calls::{
     bitmap_context_create, context_draw_image, context_fill_rect, locked,
@@ -73,6 +74,10 @@ pub(super) struct PageRaster {
 #[derive(Clone)]
 pub(super) struct RecordedPage {
     pub(super) media_box: Rect,
+    pub(super) crop_box: Option<Rect>,
+    pub(super) bleed_box: Option<Rect>,
+    pub(super) trim_box: Option<Rect>,
+    pub(super) art_box: Option<Rect>,
     pub(super) links: Vec<PdfLink>,
     /// The named places on this page that links can lead to.
     pub(super) destinations: Vec<(String, Point)>,
@@ -124,11 +129,22 @@ pub(super) fn register(registry: &mut Registry) {
 
 /// Begins a page on `context` if it is a `CGPDFContext`, optionally overriding `media_box`.
 pub(in crate::apple::graphics::drawing) fn begin_page_with_rect(context: Id, media_box: *const Rect) {
-    let override_rect = if media_box.is_null() {
-        None
-    } else {
-        Some(unsafe { *media_box })
-    };
+    begin_page_with_info(context, media_box, 0);
+}
+
+/// Begins a page on `context`, honoring both `media_box` and optional `page_info` page boxes.
+pub(in crate::apple::graphics::drawing) fn begin_page_with_info(context: Id, media_box: *const Rect, page_info: Id) {
+    let override_rect = page_info_box(page_info, KEY_PDF_MEDIA_BOX).or_else(|| {
+        if media_box.is_null() {
+            None
+        } else {
+            Some(unsafe { *media_box })
+        }
+    });
+    let crop_box = page_info_box(page_info, KEY_PDF_CROP_BOX);
+    let bleed_box = page_info_box(page_info, KEY_PDF_BLEED_BOX);
+    let trim_box = page_info_box(page_info, KEY_PDF_TRIM_BOX);
+    let art_box = page_info_box(page_info, KEY_PDF_ART_BOX);
     let previous_raster = capture_and_clear_backing(context);
     let mut table = PDF_CONTEXTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some(state) = table.as_mut().and_then(|map| map.get_mut(&context)) else {
@@ -140,6 +156,10 @@ pub(in crate::apple::graphics::drawing) fn begin_page_with_rect(context: Id, med
     }
     state.active_page = Some(RecordedPage {
         media_box: override_rect.unwrap_or(state.default_media_box),
+        crop_box,
+        bleed_box,
+        trim_box,
+        art_box,
         links: Vec::new(),
         destinations: Vec::new(),
         raster: None,
@@ -329,11 +349,11 @@ fn aux_string(dictionary: Id, key: &str) -> Option<String> {
     }
 }
 
-fn page_info_media_box(dictionary: Id) -> Option<Rect> {
+fn page_info_box(dictionary: Id, key: &str) -> Option<Rect> {
     if dictionary == 0 || !collections::is_dictionary(dictionary) {
         return None;
     }
-    let value = collections::dictionary_named(dictionary, KEY_PDF_MEDIA_BOX);
+    let value = collections::dictionary_named(dictionary, key);
     if value != 0 && data::is_data(value) {
         let bytes = data::bytes(value);
         if bytes.len() >= RECT_DATA_BYTES {
@@ -442,22 +462,7 @@ pub(super) extern "C" fn pdf_context_close(context: Id) {
 }
 
 extern "C" fn pdf_context_begin_page(context: Id, page_info: Id) {
-    let custom_box = page_info_media_box(page_info);
-    let previous_raster = capture_and_clear_backing(context);
-    let mut table = PDF_CONTEXTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(state) = table.as_mut().and_then(|map| map.get_mut(&context)) else {
-        return;
-    };
-    if let Some(mut previous) = state.active_page.take() {
-        previous.raster = previous_raster;
-        state.pages.push(previous);
-    }
-    state.active_page = Some(RecordedPage {
-        media_box: custom_box.unwrap_or(state.default_media_box),
-        links: Vec::new(),
-        destinations: Vec::new(),
-        raster: None,
-    });
+    begin_page_with_info(context, std::ptr::null(), page_info);
 }
 
 extern "C" fn pdf_context_end_page(context: Id) {

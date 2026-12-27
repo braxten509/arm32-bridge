@@ -124,30 +124,71 @@ extern "C" fn ignore(this: Id, selector: Sel, word: Id) {
 
 // ----- Words in a text -----
 
+fn is_combining_mark(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x0300..=0x036F
+            | 0x0483..=0x0489
+            | 0x0591..=0x05BD
+            | 0x05BF
+            | 0x05C1..=0x05C2
+            | 0x05C4..=0x05C5
+            | 0x05C7
+            | 0x0610..=0x061A
+            | 0x064B..=0x065F
+            | 0x0670
+            | 0x06D6..=0x06DC
+            | 0x06DF..=0x06E4
+            | 0x06E7..=0x06E8
+            | 0x06EA..=0x06ED
+            | 0x0900..=0x0903
+            | 0x093A..=0x094F
+            | 0x0951..=0x0957
+            | 0x0962..=0x0963
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x20D0..=0x20FF
+            | 0xFE20..=0xFE2F
+    )
+}
+
 /// The words of a text, by where they are in it. An apostrophe inside a word belongs to it; web and mail
 /// addresses are left out.
 fn words_of(units: &[u16]) -> Vec<std::ops::Range<usize>> {
+    let mut chars: Vec<(char, usize, usize)> = Vec::with_capacity(units.len());
+    let mut offset = 0;
+    for decoded in char::decode_utf16(units.iter().copied()) {
+        let (character, len) = match decoded {
+            Ok(character) => (character, character.len_utf16()),
+            Err(_) => (char::REPLACEMENT_CHARACTER, 1),
+        };
+        chars.push((character, offset, offset + len));
+        offset += len;
+    }
     let is_letter = |at: usize| {
-        let letter = units.get(at).and_then(|unit| char::from_u32(u32::from(*unit)));
-        letter.is_some_and(char::is_alphanumeric)
+        chars
+            .get(at)
+            .is_some_and(|&(character, _, _)| character.is_alphanumeric() || is_combining_mark(character))
     };
-    let is_mark = |at: usize| matches!(units.get(at), Some(0x27 | 0x2019));
+    let is_apostrophe = |at: usize| matches!(chars.get(at), Some(&('\'' | '\u{2019}', _, _)));
     let mut words = Vec::new();
     let mut at = 0;
-    while at < units.len() {
+    while at < chars.len() {
         let start = at;
-        while is_letter(at) || (at > start && is_mark(at) && is_letter(at + 1)) {
+        while is_letter(at) || (at > start && is_apostrophe(at) && is_letter(at + 1)) {
             at += 1;
         }
+        let unit_end = if at > start { chars[at - 1].2 } else { 0 };
         let is_address = |mark: &[u8]| {
-            let next = units.get(at..at + mark.len());
+            let next = units.get(unit_end..unit_end + mark.len());
             next.is_some_and(|next| next.iter().zip(mark).all(|(unit, byte)| *unit == u16::from(*byte)))
         };
         if at > start && (is_address(b"://") || is_address(b"@")) {
-            let is_space = |unit: &u16| char::from_u32(u32::from(*unit)).is_some_and(char::is_whitespace);
-            at += units[at..].iter().take_while(|unit| !is_space(unit)).count();
+            while at < chars.len() && !chars[at].0.is_whitespace() {
+                at += 1;
+            }
         } else if at > start {
-            words.push(start..at);
+            words.push(chars[start].1..unit_end);
         }
         at += 1;
     }

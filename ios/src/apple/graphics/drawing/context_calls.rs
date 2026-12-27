@@ -463,8 +463,11 @@ pub(super) extern "C" fn context_save_gstate(context: Id) {
 
 pub(super) extern "C" fn context_restore_gstate(context: Id) {
     if let Some(mut canvas_guard) = canvas("CGContextRestoreGState", context) {
-        if let Some(saved) = canvas_guard.saved.pop() {
-            canvas_guard.state = saved;
+        let floor = canvas_guard.layers.last().map_or(0, |layer| layer.saved_depth);
+        if canvas_guard.saved.len() > floor {
+            if let Some(saved) = canvas_guard.saved.pop() {
+                canvas_guard.state = saved;
+            }
         }
     }
 }

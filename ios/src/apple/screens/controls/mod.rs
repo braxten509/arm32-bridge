@@ -144,6 +144,8 @@ pub use labels::label_look;
 pub(crate) use menus::offer as offer_text_commands;
 pub(crate) use newer_views::{chosen_tint, tint_moved, tint_of};
 pub use notifications::{app_current_notification_settings, app_register_user_notification_settings};
+#[cfg(target_os = "android")]
+pub use presses::cancel_all;
 pub use presses::{hardware_key, KeyFromPhone};
 #[cfg(test)]
 pub(crate) use scroll::set_test_tracking;

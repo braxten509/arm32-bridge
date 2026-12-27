@@ -115,6 +115,8 @@ pub(super) struct Under {
     pub(super) direct: bool,
     /// Coverage buffer saved from the underlying canvas (`Canvas::cover`).
     pub(super) cover: Option<Vec<f32>>,
+    /// Depth of `Canvas::saved` when the transparency layer opened so restores cannot cross it.
+    pub(super) saved_depth: usize,
 }
 
 /// Device-pixel bounding box `x0..x1`, `y0..y1` (y up), allowing coordinates outside the canvas.
@@ -358,6 +360,7 @@ impl Canvas {
                 area: canvas,
                 direct: true,
                 cover: None,
+                saved_depth: self.saved.len(),
             };
             self.state.shadow = None;
             self.layers.push(under);
@@ -378,6 +381,7 @@ impl Canvas {
             area: region,
             direct: false,
             cover,
+            saved_depth: self.saved.len(),
         };
         self.data = pixels.as_mut_ptr();
         self.owned = Some(pixels);
@@ -396,6 +400,7 @@ impl Canvas {
     /// Composites the innermost transparency layer onto the canvas (`CGContextEndTransparencyLayer`).
     pub(in crate::apple::graphics) fn end_layer(&mut self) {
         let Some(under) = self.layers.pop() else { return };
+        self.saved.truncate(under.saved_depth);
         if under.direct {
             self.state = under.state;
             return;

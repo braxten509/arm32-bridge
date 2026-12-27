@@ -15,7 +15,7 @@ use super::context_calls::{canvas, context_draw_image, context_fill_rect};
 use super::image_objects::{image, is_mask};
 use super::pdf::{begin_page_with_rect, draw_pdf_page_on_context, end_page};
 use super::shading_layer::draw_shading_on_context;
-use super::shapes::{append_cubic_curve, append_quad_curve, path_from_outline, stroked_outline, Cover, Outline, Pen};
+use super::shapes::{append_cubic_curve, append_quad_curve, path_from_outline, stroked_outline, Outline, Pen};
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY, NULL_RECT};
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
@@ -281,15 +281,23 @@ extern "C" fn context_clip_to_mask(context: Id, rect: Rect, mask_image: Id) {
             surface.state.clip = Some(Clip::default());
             return;
         }
-        let mut mask = vec![0.0f32; surface.width * surface.height];
-        for y in 0..surface.height {
-            for x in 0..surface.width {
+        let (across, up) = surface.limits();
+        if across.is_empty() || up.is_empty() {
+            surface.state.clip = Some(Clip::default());
+            return;
+        }
+        let clip_width = across.len();
+        let mut mask = vec![0.0f32; clip_width * up.len()];
+        let existing = surface.state.clip.as_ref().filter(|clip| !clip.is_box());
+        for y in up.clone() {
+            let row_offset = (y - up.start) * clip_width;
+            for x in across.clone() {
                 let (ux, uy) = geometry::apply(inverse, x as f64 + 0.5, y as f64 + 0.5);
-                let across = (ux - rect.origin.x) / rect.size.width;
-                let down = 1.0 - (uy - rect.origin.y) / rect.size.height;
-                if (0.0..=1.0).contains(&across) && (0.0..=1.0).contains(&down) {
-                    let sx = ((across * bitmap.width as f64) as usize).min(bitmap.width.saturating_sub(1));
-                    let sy = ((down * bitmap.height as f64) as usize).min(bitmap.height.saturating_sub(1));
+                let sample_across = (ux - rect.origin.x) / rect.size.width;
+                let sample_up = 1.0 - (uy - rect.origin.y) / rect.size.height;
+                if (0.0..=1.0).contains(&sample_across) && (0.0..=1.0).contains(&sample_up) {
+                    let sx = ((sample_across * bitmap.width as f64) as usize).min(bitmap.width.saturating_sub(1));
+                    let sy = ((sample_up * bitmap.height as f64) as usize).min(bitmap.height.saturating_sub(1));
                     let at = sy * bitmap.bytes_per_row + sx * pixel_layout.bytes;
                     let straight = pixel_layout.read_straight(&bitmap.data[at..at + pixel_layout.bytes]);
                     let alpha = if pixel_layout.has_alpha() && !image_mask {
@@ -303,17 +311,12 @@ extern "C" fn context_clip_to_mask(context: Id, rect: Rect, mask_image: Id) {
                             lum
                         }
                     };
-                    mask[y * surface.width + x] = alpha.clamp(0.0, 1.0);
+                    let prior = existing.map_or(1.0, |clip| clip.share(x, y));
+                    mask[row_offset + (x - across.start)] = alpha.clamp(0.0, 1.0) * prior;
                 }
             }
         }
-        let cover = Cover {
-            left: 0,
-            bottom: 0,
-            width: surface.width,
-            shares: mask,
-        };
-        surface.state.clip = Some(Clip::of_cover(&cover, surface.state.clip.as_ref()));
+        surface.state.clip = Some(Clip::from_shares(across, up, mask));
     }
 }
 

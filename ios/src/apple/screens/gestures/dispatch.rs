@@ -24,6 +24,7 @@ use super::state::{
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::Point;
 use crate::apple::services::extras;
+use crate::apple::shared::counted;
 use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 
@@ -174,8 +175,12 @@ fn decide_touch(view: Id, active_touch: Id, event: Id, finger: i32, phase: Phase
             .insert(finger, list);
     }
     let list = followers_of(finger);
-    for &recognizer in &list {
-        tell_recognizer(recognizer, &[active_touch], event, phase);
+    if !list.is_empty() && active_touch != 0 {
+        let set = extras::counted_set_from(&[active_touch]);
+        for &recognizer in &list {
+            tell_recognizer_set(recognizer, set, event, phase);
+        }
+        counted::release(set);
     }
     let mut took = false;
     for &recognizer in &list {
@@ -197,7 +202,10 @@ fn decide_touch(view: Id, active_touch: Id, event: Id, finger: i32, phase: Phase
             settle(recognizer);
         }
     }
-    resolve();
+    {
+        let _keep = touch::preserve_event(event);
+        resolve();
+    }
     if took {
         return Verdict::Took;
     }
@@ -242,9 +250,24 @@ fn decide_moves(moved: &[MovedTouch], event: Id) -> Vec<Verdict> {
         let pairs = moved.iter().zip(&lists);
         pairs.filter(move |(_, list)| list.contains(&recognizer))
     };
+    let mut sets: Vec<(Vec<Id>, Id)> = Vec::new();
     for &recognizer in &all {
         let touches: Vec<Id> = followed(recognizer).map(|(touch, _)| touch.object).collect();
-        tell_recognizer(recognizer, &touches, event, Phase::Moved);
+        if touches.contains(&0) {
+            continue;
+        }
+        let set = match sets.iter().find(|(members, _)| *members == touches) {
+            Some(&(_, existing)) => existing,
+            None => {
+                let made = extras::counted_set_from(&touches);
+                sets.push((touches, made));
+                made
+            }
+        };
+        tell_recognizer_set(recognizer, set, event, Phase::Moved);
+    }
+    for (_, set) in sets {
+        counted::release(set);
     }
     let now = moved.iter().map(|touch| time_of(touch.object)).fold(0.0, f64::max);
     let mut taken = Vec::new();
@@ -262,12 +285,14 @@ fn decide_moves(moved: &[MovedTouch], event: Id) -> Vec<Verdict> {
             .flat_map(|(_, list)| list.iter().copied())
             .collect();
         if let Some(fingers) = act_on(recognizer, outcome, &list, changes[0].0) {
-            let moves = |finger: &i32| moved.iter().any(|touch| touch.finger == *finger);
-            touch::take_from_views(fingers.iter().copied().filter(|finger| !moves(finger)), event);
+            touch::take_from_views(fingers.iter().copied(), event);
             taken.extend(fingers);
         }
     }
-    resolve();
+    {
+        let _keep = touch::preserve_event(event);
+        resolve();
+    }
     let pairs = moved.iter().zip(lists);
     pairs
         .map(|(touch, list)| match taken.contains(&touch.finger) {
@@ -343,18 +368,15 @@ fn act_on(recognizer: Id, mut outcome: Step, list: &[Id], finger: i32) -> Option
     claims
 }
 
-/// Forwards touch callbacks (`touchesBegan:withEvent:` etc.) to a recognizer that follows these fingers.
-fn tell_recognizer(recognizer: Id, touches: &[Id], event: Id, phase: Phase) {
-    if touches.contains(&0) {
-        return;
-    }
+/// Forwards touch callbacks (`touchesBegan:withEvent:` etc.) to a recognizer using a shared touch set.
+fn tell_recognizer_set(recognizer: Id, set: Id, event: Id, phase: Phase) {
     let name = match phase {
         Phase::Began => "touchesBegan:withEvent:",
         Phase::Moved => "touchesMoved:withEvent:",
         Phase::Ended => "touchesEnded:withEvent:",
         Phase::Cancelled => "touchesCancelled:withEvent:",
     };
-    runtime::send(recognizer, name, &[extras::set_from(touches), event]);
+    runtime::send(recognizer, name, &[set, event]);
 }
 
 /// Collects enabled recognizers on `view` and each of its superviews, deepest first.
@@ -542,6 +564,8 @@ fn release_holds() {
         .as_ref()
         .map(|table| table.iter().map(|(&finger, value)| (finger, value.clone())).collect())
         .unwrap_or_default();
+    let mut cancelled = Vec::new();
+    let mut released = Vec::new();
     for (finger, (list, since)) in holds {
         let taken = list.iter().any(|&candidate| {
             with(candidate, |record| record.recognized_at >= since).unwrap_or(false)
@@ -551,12 +575,25 @@ fn release_holds() {
             (delays_touches_began(candidate) || delays_touches_ended(candidate))
                 && with(candidate, |record| record.undecided()).unwrap_or(false)
         });
-        if taken || !deciding {
-            if let Some(table) = HOLDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
-                table.remove(&finger);
-            }
-            touch::release(finger, taken);
+        if taken {
+            cancelled.push(finger);
+        } else if !deciding {
+            released.push(finger);
         }
+    }
+    if cancelled.is_empty() && released.is_empty() {
+        return;
+    }
+    if let Some(table) = HOLDS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
+        for &finger in cancelled.iter().chain(&released) {
+            table.remove(&finger);
+        }
+    }
+    if !cancelled.is_empty() {
+        touch::release_many(&cancelled, true);
+    }
+    if !released.is_empty() {
+        touch::release_many(&released, false);
     }
 }
 

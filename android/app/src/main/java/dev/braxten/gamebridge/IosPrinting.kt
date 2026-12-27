@@ -45,11 +45,12 @@ internal class IosPrinting(
     fun step(
         step: Int,
         number: Long,
+        layout: Long,
         text: String,
         value: Int,
     ) = when (step) {
         SHOW -> show(number, text, value != 0)
-        PAGES -> ready(number, text, value)
+        PAGES -> ready(number, layout, text, value)
         else -> close(number)
     }
 
@@ -69,13 +70,19 @@ internal class IosPrinting(
         if (job == null) end(FAILED)
     }
 
-    /** The pages the game laid out for the paper it was last told of. */
+    /** The pages the game laid out for a specific layout request. */
     private fun ready(
         number: Long,
+        layout: Long,
         path: String,
         count: Int,
     ) {
-        if (number == this.number) pages?.ready(File(path), count)
+        val current = pages
+        if (number != this.number || current == null) {
+            if (path.isNotEmpty()) File(path).delete()
+            return
+        }
+        current.ready(layout, if (path.isNotEmpty()) File(path) else null, count)
     }
 
     private fun close(number: Long) {
@@ -95,6 +102,7 @@ internal class IosPrinting(
     /** The paper's width and height, then its margins from the left, top, right and bottom, in points. */
     private external fun nativeLayOut(
         number: Long,
+        layout: Long,
         sizes: FloatArray,
     )
 
@@ -109,6 +117,9 @@ internal class IosPrinting(
         private val name: String,
     ) : PrintDocumentAdapter() {
         private var file: File? = null
+        private val created = mutableListOf<File>()
+        private var nextLayout = 0L
+        private var activeLayout = 0L
         private var waiting: LayoutResultCallback? = null
 
         override fun onLayout(
@@ -123,27 +134,41 @@ internal class IosPrinting(
                 answer.onLayoutFailed(null)
                 return
             }
+            nextLayout += 1L
+            val layoutId = nextLayout
+            activeLayout = layoutId
             waiting = answer
             cancel.setOnCancelListener {
-                if (waiting === answer) waiting = null
+                if (activeLayout == layoutId) {
+                    activeLayout = 0L
+                    waiting = null
+                }
                 answer.onLayoutCancelled()
             }
             val edges = now.minMargins ?: PrintAttributes.Margins.NO_MARGINS
             val margins = intArrayOf(edges.leftMils, edges.topMils, edges.rightMils, edges.bottomMils)
             val mils = intArrayOf(size.widthMils, size.heightMils, *margins)
-            nativeLayOut(number, FloatArray(mils.size) { mils[it] * POINTS_PER_MIL })
+            nativeLayOut(number, layoutId, FloatArray(mils.size) { mils[it] * POINTS_PER_MIL })
         }
 
         fun ready(
-            made: File,
+            layout: Long,
+            made: File?,
             count: Int,
         ) {
-            val answer = waiting ?: return
+            val answer = waiting
+            if (layout != activeLayout || answer == null) {
+                made?.delete()
+                return
+            }
+            activeLayout = 0L
             waiting = null
-            if (count == 0) {
+            if (count == 0 || made == null) {
+                made?.delete()
                 answer.onLayoutFailed(null)
                 return
             }
+            created.add(made)
             file = made
             val about =
                 PrintDocumentInfo
@@ -184,7 +209,9 @@ internal class IosPrinting(
         }
 
         fun forget() {
-            file?.delete()
+            file = null
+            created.forEach { it.delete() }
+            created.clear()
         }
     }
 }

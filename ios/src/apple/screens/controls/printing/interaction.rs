@@ -13,14 +13,16 @@ use std::sync::{Mutex, OnceLock};
 
 use super::pages::{self, Sheet};
 use crate::apple::core_data::{collections, run_loop, string};
-use crate::apple::graphics::geometry::Rect;
+use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::screens::controls::helpers::{call_block_later_releasing, get_id};
 use crate::apple::services::extras;
+use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::Shared;
 use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Weak};
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
+use crate::apple::shared::properties::property_set_object;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release};
 
@@ -37,8 +39,8 @@ pub enum PrintEnd {
 pub struct PrintScreen {
     /// Shows it for a job's number, with the job's name and whether it lies on its side.
     pub show: fn(u64, &str, bool) -> bool,
-    /// Gives it the file with the pages it asked for, and how many there are; none if there are no pages.
-    pub pages: fn(u64, &str, usize),
+    /// Gives it the file with the pages it asked for (with its layout ID), and how many there are.
+    pub pages: fn(u64, u64, &str, usize),
     pub close: fn(u64),
 }
 
@@ -46,6 +48,7 @@ struct Job {
     number: u64,
     controller: Id,
     completion: usize,
+    started_job: bool,
 }
 
 static SCREEN: OnceLock<PrintScreen> = OnceLock::new();
@@ -184,6 +187,7 @@ fn show(controller: Id, completion: usize) -> bool {
             number,
             controller: counted::retain(controller),
             completion: block_copy(completion as *mut _) as usize,
+            started_job: false,
         });
     }
     tell(controller, "printInteractionControllerWillPresentPrinterOptions:", &[]);
@@ -207,7 +211,7 @@ fn show(controller: Id, completion: usize) -> bool {
             run_loop::post(run_loop::Work::Native(Box::new(move || {
                 let ((width, height), margin) = (LETTER, LETTER_MARGIN);
                 let printable = Rect::new(margin, margin, width - 2.0 * margin, height - 2.0 * margin);
-                lay_out(number, Rect::new(0.0, 0.0, width, height), printable);
+                lay_out(number, 1, Rect::new(0.0, 0.0, width, height), printable);
                 print_screen_closed(number, PrintEnd::Printed);
             })));
             true
@@ -241,26 +245,62 @@ fn controller_of(number: u64) -> Option<Id> {
 }
 
 /// Lays the job out for a paper and hands the pages over. Runs where the game's own code runs.
-pub fn lay_out(number: u64, paper: Rect, printable: Rect) {
+pub fn lay_out(number: u64, layout: u64, paper: Rect, printable: Rect) {
     let Some(controller) = controller_of(number) else {
         return;
     };
-    let offered = super::information::paper_of(paper.size, printable);
-    let list = collections::array_autoreleased(&[counted::autorelease(offered)]);
-    // Only one paper is offered, the one the person picked, so any choice is that one.
-    tell(controller, "printInteractionController:choosePaper:", &[list]);
+    let offered = counted::autorelease(super::information::paper_of(paper.size, printable));
+    let list = collections::array_autoreleased(&[offered]);
+    let chosen = tell(controller, "printInteractionController:choosePaper:", &[list]).unwrap_or(0) as Id;
+    let selected = if chosen != 0 && runtime::is_kind_of(chosen, runtime::class_named("UIPrintPaper")) {
+        chosen
+    } else {
+        offered
+    };
+    property_set_object(controller, "printPaper", selected);
+    let chosen_size: Size = ask(selected, "paperSize");
+    let chosen_printable: Rect = ask(selected, "printableRect");
+    let sheet_paper = if chosen_size.width > 0.0 && chosen_size.height > 0.0 {
+        Rect::new(0.0, 0.0, chosen_size.width, chosen_size.height)
+    } else {
+        paper
+    };
+    let sheet_printable = if chosen_printable.size.width > 0.0 && chosen_printable.size.height > 0.0 {
+        chosen_printable
+    } else {
+        printable
+    };
+    let first_draw = {
+        let mut job = JOB.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match job.as_mut().filter(|job| job.number == number) {
+            Some(active) if !active.started_job => {
+                active.started_job = true;
+                true
+            }
+            _ => false,
+        }
+    };
+    if first_draw {
+        tell(controller, "printInteractionControllerWillStartJob:", &[]);
+    }
     let place = |pages: Option<pages::Pages>| -> Option<(String, usize)> {
         let pages = pages?;
         let folder = folder().map_or_else(std::env::temp_dir, std::path::PathBuf::from);
-        let path = folder.join(format!("print-{number}.pdf"));
+        let path = folder.join(format!("print-{number}-{layout}.pdf"));
         std::fs::write(&path, pages.bytes).ok()?;
         Some((path.to_string_lossy().into_owned(), pages.count))
     };
-    let found = place(pages::written(controller, Sheet { paper, printable }));
+    let found = place(pages::written(
+        controller,
+        Sheet {
+            paper: sheet_paper,
+            printable: sheet_printable,
+        },
+    ));
     let (path, count) = found.unwrap_or_default();
     crate::log!("printing: {count} pages laid out");
     if let Some(screen) = SCREEN.get() {
-        (screen.pages)(number, &path, count);
+        (screen.pages)(number, layout, &path, count);
     }
 }
 
@@ -279,9 +319,12 @@ pub fn print_screen_closed(number: u64, end: PrintEnd) {
     tell(controller, "printInteractionControllerWillDismissPrinterOptions:", &[]);
     tell(controller, "printInteractionControllerDidDismissPrinterOptions:", &[]);
     if end != PrintEnd::Cancelled {
-        tell(controller, "printInteractionControllerWillStartJob:", &[]);
+        if !job.started_job {
+            tell(controller, "printInteractionControllerWillStartJob:", &[]);
+        }
         tell(controller, "printInteractionControllerDidFinishJob:", &[]);
     }
+    property_set_object(controller, "printPaper", 0);
     let problem = match end {
         PrintEnd::Failed => extras::error(ERRORS, NOT_AVAILABLE, "Printing is not available."),
         _ => 0,

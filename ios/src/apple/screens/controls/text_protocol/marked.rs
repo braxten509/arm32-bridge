@@ -42,7 +42,7 @@ fn is_view(object: Id) -> bool {
 }
 
 /// The units that are marked now.
-pub(super) fn marked(object: Id) -> Option<Range<usize>> {
+pub(in crate::apple::screens::controls) fn marked(object: Id) -> Option<Range<usize>> {
     let start = property_get(object, START)?.checked_sub(1)? as usize;
     let end = start + property_get(object, LENGTH).unwrap_or(0) as usize;
     (end <= units_of(object).len() && end > start).then_some(start..end)
@@ -53,19 +53,23 @@ fn redraw(object: Id) {
     runtime::send(object, "setNeedsLayout", &[]);
 }
 
-/// Takes the mark off, leaving the letters.
+/// Takes the mark off, leaving the letters and any user attributes intact.
 fn drop_mark(object: Id) {
-    let Some(range) = marked(object) else {
+    if marked(object).is_none() {
         property_set(object, START, 0);
         return;
-    };
-    property_set(object, START, 0);
-    if is_view(object) {
-        let store = runtime::send(object, "textStorage", &[]);
-        let key = string::hand_out("NSUnderline");
-        runtime::send(store, "removeAttribute:range:", &[key, range.start, range.len()]);
     }
+    property_set(object, START, 0);
     redraw(object);
+}
+
+fn finish_marked(this: Id, made: Range<usize>, location: usize, length: usize) {
+    let from = made.start + location.min(made.len());
+    let to = from.saturating_add(length).min(made.end);
+    typing::store_selection(this, from..to);
+    property_set(this, START, made.start as u64 + 1);
+    property_set(this, LENGTH, made.len() as u64);
+    redraw(this);
 }
 
 extern "C" fn set_marked(this: Id, _: Sel, text: Id, location: usize, length: usize) {
@@ -86,26 +90,44 @@ extern "C" fn set_marked(this: Id, _: Sel, text: Id, location: usize, length: us
     if units_of(this).get(made.clone()) != Some(&wanted[..]) {
         return;
     }
-    let from = made.start + location.min(wanted.len());
-    let to = from.saturating_add(length).min(made.end);
-    typing::store_selection(this, from..to);
-    property_set(this, START, made.start as u64 + 1);
-    property_set(this, LENGTH, made.len() as u64);
-    if is_view(this) {
-        let store = runtime::send(this, "textStorage", &[]);
-        let one = runtime::send(runtime::class_named("NSNumber"), "numberWithInteger:", &[1]);
-        let parts = [string::hand_out("NSUnderline"), one, made.start, made.len()];
-        runtime::send(store, "addAttribute:value:range:", &parts);
-    }
-    redraw(this);
+    finish_marked(this, made, location, length);
 }
 
 extern "C" fn set_attributed(this: Id, selector: Sel, text: Id, location: usize, length: usize) {
-    let plain = match text {
-        0 => 0,
-        text => runtime::send(text, "string", &[]),
-    };
-    set_marked(this, selector, plain, location, length);
+    if text == 0 || !is_view(this) {
+        let plain = match text {
+            0 => 0,
+            text => runtime::send(text, "string", &[]),
+        };
+        set_marked(this, selector, plain, location, length);
+        return;
+    }
+    let target = marked(this).unwrap_or_else(|| typing::selection(this, &units_of(this)));
+    drop_mark(this);
+    let plain = runtime::send(text, "string", &[]);
+    let new = if plain == 0 { String::new() } else { string::get(plain) };
+    let wanted: Vec<u16> = new.encode_utf16().collect();
+    if wanted.is_empty() {
+        typing::store_selection(this, target.clone());
+        if !target.is_empty() {
+            runtime::send(this, "deleteBackward", &[]);
+        }
+        return;
+    }
+    let store = runtime::send(this, "textStorage", &[]);
+    let units_len = units_of(this).len();
+    let start = target.start.min(units_len);
+    let end = target.end.min(units_len);
+    runtime::send(
+        store,
+        "replaceCharactersInRange:withAttributedString:",
+        &[start, end.saturating_sub(start), text],
+    );
+    let made = start..start + wanted.len();
+    if units_of(this).get(made.clone()) != Some(&wanted[..]) {
+        return;
+    }
+    finish_marked(this, made, location, length);
 }
 
 extern "C" fn unmark_text(this: Id, _: Sel) {

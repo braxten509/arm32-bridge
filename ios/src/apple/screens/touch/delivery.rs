@@ -19,10 +19,10 @@ use super::super::gestures::{self, Verdict};
 use super::super::views::{self, ignoring_touches, key_window, modal_transition_running, view_state, window_turn};
 use super::geometry::screen_to_window_with;
 use super::hit_test::{hit_test, hit_test_with};
+use super::holds::{hold_message, replay_group, HELD};
 use super::moves::{deliver_moves, tell_of_moves};
 use super::objects::{
-    make_event, now, point_of, record_last_tap, selector_for, set_point, tap_count, Message, Phase, Snapshot,
-    STATIONARY,
+    make_event, now, point_of, record_last_tap, selector_for, set_point, tap_count, Message, Phase, STATIONARY,
 };
 use super::samples::{close_batch, join_batch, with_history, Move, Sample};
 use super::test_taps::taps_armed;
@@ -40,7 +40,6 @@ const LOGGED_INITIAL_TOUCHES: usize = 12;
 
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
 pub(super) static TOUCHES: Mutex<Option<HashMap<i32, Touch>>> = Mutex::new(None);
-pub(super) static HELD: Mutex<Option<HashMap<i32, Held>>> = Mutex::new(None);
 
 pub(super) struct Touch {
     pub(super) object: Id,
@@ -55,14 +54,6 @@ pub(super) struct Touch {
     pub(super) ignored: bool,
     /// Monotonic touch sequence number so reused finger numbers do not fire stale timers.
     pub(super) sequence: u64,
-}
-
-/// Touch messages held back from a view by delaying gesture recognizers, per finger.
-pub(super) struct Held {
-    view: Id,
-    object: Id,
-    began_sent: bool,
-    items: Vec<Message>,
 }
 
 /// Reports whether at least one finger is currently down on the screen.
@@ -110,99 +101,6 @@ pub(crate) fn touch_seq(finger: i32) -> u64 {
         .as_ref()
         .and_then(|touches| touches.get(&finger))
         .map_or(0, |touch| touch.sequence)
-}
-
-/// Releases or cancels messages held back from a view once delaying gesture recognizers decide.
-///
-/// Without `cancel`, queued messages replay in order (or append to a still-running scroll-view
-/// delay). With `cancel`, the touch is marked taken and the view receives `touchesCancelled` only
-/// if it already received `touchesBegan`.
-pub(crate) fn release(finger: i32, cancel: bool) {
-    let Some(held) = HELD.lock().unwrap().as_mut().and_then(|holds| holds.remove(&finger)) else {
-        return;
-    };
-    if cancel {
-        mark_touch(finger, |touch| {
-            touch.taken = true;
-            touch.delayed = None;
-        });
-        if held.began_sent {
-            property_set(held.object, "phase", Phase::Cancelled as u64);
-            let event = held
-                .items
-                .last()
-                .map_or_else(|| make_event(&[held.object], now()), |item| item.event);
-            send_to_view(
-                held.view,
-                finger,
-                "touchesCancelled:withEvent:",
-                extras::set_from(&[held.object]),
-                event,
-            );
-        }
-        return;
-    }
-    // If the scroll view's 0.15 s delay is still running, wait for it before replaying.
-    let mut items = Some(held.items);
-    mark_touch(finger, |touch| {
-        if let Some(delayed) = touch.delayed.as_mut() {
-            delayed.extend(items.take().unwrap_or_default());
-        }
-    });
-    for message in items.unwrap_or_default() {
-        if message.selector == "touchesBegan:withEvent:" {
-            mark_touch(finger, |touch| touch.began_sent = true);
-        }
-        replay(held.view, finger, held.object, message);
-    }
-}
-
-/// Cancels all fingers this gesture claimed, in the order they first touched the screen.
-pub(crate) fn take_from_views(fingers: impl IntoIterator<Item = i32>, event: Id) {
-    let mut fingers: Vec<i32> = fingers.into_iter().collect();
-    {
-        let touches = TOUCHES.lock().unwrap();
-        fingers.sort_by_key(|finger| {
-            touches
-                .as_ref()
-                .and_then(|active| active.get(finger))
-                .map_or(u64::MAX, |touch| touch.sequence)
-        });
-    }
-    for finger in fingers {
-        take_from_view(finger, event);
-    }
-}
-
-fn take_from_view(finger: i32, event: Id) {
-    let held = HELD.lock().unwrap().as_mut().and_then(|holds| holds.remove(&finger));
-    let touch = TOUCHES
-        .lock()
-        .unwrap()
-        .as_mut()
-        .and_then(|touches| touches.get_mut(&finger))
-        .filter(|touch| !touch.taken)
-        .map(|touch| {
-            touch.taken = true;
-            touch.delayed = None;
-            (touch.object, touch.view, touch.began_sent)
-        })
-        .or_else(|| held.as_ref().map(|held| (held.object, held.view, held.began_sent)));
-    if let Some((object, view, true)) = touch {
-        property_set(object, "phase", Phase::Cancelled as u64);
-        let event = if event == 0 {
-            make_event(&[object], now())
-        } else {
-            event
-        };
-        send_to_view(
-            view,
-            finger,
-            "touchesCancelled:withEvent:",
-            extras::set_from(&[object]),
-            event,
-        );
-    }
 }
 
 /// Delivers a synthetic finger change through the same path as Android.
@@ -303,6 +201,8 @@ fn deliver_finger(window: Id, finger: i32, phase: Phase, sample: Sample, history
     property_set(object, "timestamp", stamp.to_bits());
     // Unchanged fingers in the event report `UITouchPhaseStationary`, as on iPhone.
     for other in touches.values().filter(|other| other.object != object) {
+        let place = point_of(other.object, "x", "y");
+        set_point(other.object, "previousX", place);
         property_set(other.object, "phase", STATIONARY);
     }
     let mut active: Vec<(u64, Id)> = touches.values().map(|touch| (touch.sequence, touch.object)).collect();
@@ -335,7 +235,7 @@ fn deliver_finger(window: Id, finger: i32, phase: Phase, sample: Sample, history
         return;
     }
     with_history(history, || {
-        let changed = extras::set_from(&[object]);
+        let changed = extras::counted_set_from(&[object]);
         // A finger that catches content on its way stops it, and does nothing else.
         let catches = phase == Phase::Began && controls::finger_came(view);
         let verdict = gestures::touch_changed_in(view, object, event, finger, phase, point);
@@ -349,6 +249,7 @@ fn deliver_finger(window: Id, finger: i32, phase: Phase, sample: Sample, history
             .and_then(|touches| touches.get(&finger))
             .is_some_and(|touch| touch.taken);
         if taken || taken_during_dispatch {
+            counted::release(changed);
             return;
         }
         let took = verdict == Verdict::Took;
@@ -360,11 +261,13 @@ fn deliver_finger(window: Id, finger: i32, phase: Phase, sample: Sample, history
             if let Some(holds) = HELD.lock().unwrap().as_mut() {
                 holds.remove(&finger);
             }
+            counted::release(changed);
             return;
         }
         deliver_after_verdict(
             view, finger, object, phase, changed, event, began_sent, delaying, sequence, held_back, verdict,
         );
+        counted::release(changed);
     });
 }
 
@@ -387,13 +290,24 @@ pub(crate) fn content_delay_passed(finger: i32, sequence: u64) {
         return;
     }
     let Some(first) = items.first() else { return };
-    if !content_may_begin(view, first.changed, first.event) {
+    let first_set = extras::counted_set_from(&[object]);
+    let allowed = content_may_begin(view, first_set, first.event);
+    counted::release(first_set);
+    if !allowed {
         mark_touch(finger, |active_touch| active_touch.taken = true);
         return;
     }
     mark_touch(finger, |active_touch| active_touch.began_sent = true);
     for message in items {
-        replay(view, finger, object, message);
+        replay_group(
+            view,
+            finger,
+            &[message.object],
+            message.selector,
+            message.event,
+            &message.state,
+            &message.history,
+        );
     }
 }
 
@@ -454,30 +368,33 @@ pub(super) fn deliver_after_verdict(
             }
         }
         Verdict::Hold => {
-            let mut items = held_back;
-            if delaying {
-                mark_touch(finger, |active_touch| {
-                    items.extend(active_touch.delayed.as_mut().map(std::mem::take).unwrap_or_default())
-                });
-            } else if phase == Phase::Began && delays_content(view) {
+            if !delaying && phase == Phase::Began && delays_content(view) {
                 mark_touch(finger, |active_touch| active_touch.delayed = Some(Vec::new()));
                 run_loop::post_after(CONTENT_DELAY, Box::new(move || content_delay_passed(finger, sequence)));
             }
-            items.push(Message::now(object, phase, changed, event));
-            let mut held = HELD.lock().unwrap();
-            let entry = held.get_or_insert_with(HashMap::new).entry(finger).or_insert(Held {
+            hold_message(
                 view,
+                finger,
                 object,
                 began_sent,
-                items: Vec::new(),
-            });
-            entry.items.extend(items);
+                delaying,
+                held_back,
+                Message::now(object, phase, event),
+            );
         }
         Verdict::Pass if delaying => {
             if phase == Phase::Ended {
                 if content_may_begin(view, changed, event) {
                     for message in held_back {
-                        replay(view, finger, object, message);
+                        replay_group(
+                            view,
+                            finger,
+                            &[message.object],
+                            message.selector,
+                            message.event,
+                            &message.state,
+                            &message.history,
+                        );
                     }
                     send_to_view(view, finger, selector_for(phase), changed, event);
                 }
@@ -486,7 +403,7 @@ pub(super) fn deliver_after_verdict(
                     active_touch
                         .delayed
                         .get_or_insert_with(Vec::new)
-                        .push(Message::now(object, phase, changed, event))
+                        .push(Message::now(object, phase, event))
                 });
             }
         }
@@ -494,7 +411,7 @@ pub(super) fn deliver_after_verdict(
             if phase == Phase::Began {
                 if delays_content(view) {
                     mark_touch(finger, |active_touch| {
-                        active_touch.delayed = Some(vec![Message::now(object, phase, changed, event)])
+                        active_touch.delayed = Some(vec![Message::now(object, phase, event)])
                     });
                     run_loop::post_after(CONTENT_DELAY, Box::new(move || content_delay_passed(finger, sequence)));
                     return;
@@ -519,16 +436,6 @@ pub(super) fn mark_touch(finger: i32, update: impl FnOnce(&mut Touch)) {
     {
         update(touch);
     }
-}
-
-/// Replays a buffered message with its original touch/event snapshot restored during dispatch.
-fn replay(view: Id, finger: i32, object: Id, message: Message) {
-    let current = Snapshot::take(object, message.event);
-    message.state.put_back(object, message.event);
-    with_history(message.history, || {
-        send_to_view(view, finger, message.selector, message.changed, message.event)
-    });
-    current.put_back(object, message.event);
 }
 
 /// Reports whether `view` or an enclosing scrollable `UIScrollView` has `delaysContentTouches`.

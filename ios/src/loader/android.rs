@@ -374,6 +374,11 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeLifecycle(
     focused: jboolean,
 ) {
     crate::apple::audio::sound::set_away(visible == 0);
+    if visible == 0 || focused == 0 {
+        crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Native(Box::new(|| {
+            crate::apple::screens::controls::cancel_all();
+        })));
+    }
     if visible == 0 {
         crate::apple::services::system::on_app_paused();
     }

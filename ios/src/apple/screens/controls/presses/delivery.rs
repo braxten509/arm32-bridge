@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use super::commands::{self, Found};
+use super::commands;
 use super::modifiers::{ALTERNATE, CAPS_LOCK, COMMAND, CONTROL, NUMERIC_PAD, SHIFT};
 use super::objects::{self, BEGAN, CANCELLED, CHANGED, ENDED};
 use super::{text_keys, usage};
@@ -61,8 +61,8 @@ struct Held {
     press: Id,
     /// Who was told the key went down; held until it comes up.
     target: Id,
-    /// The shortcut that took the key, if one did: then no responder hears of it.
-    shortcut: Option<Found>,
+    /// Whether a shortcut took the key (if so, no responder hears of it).
+    was_shortcut: bool,
 }
 
 static HELD: Mutex<Option<HashMap<u32, Held>>> = Mutex::new(None);
@@ -172,11 +172,23 @@ fn responder_of_keys() -> Id {
     }
 }
 
+/// Cancels and releases every key still marked as held (for example on focus loss).
+#[cfg(target_os = "android")]
+pub fn cancel_all() {
+    let codes: Vec<u32> = {
+        let held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        held.as_ref()
+            .map(|map| map.keys().copied().collect())
+            .unwrap_or_default()
+    };
+    for code in codes {
+        key_up(code, true);
+    }
+}
+
 fn key_down(typed: &Typed) {
     // A key that never came up, because another program took the keyboard.
-    if take(typed.usage).is_some() {
-        key_up(typed.usage, true);
-    }
+    key_up(typed.usage, true);
     let (window, target) = (key_window(), responder_of_keys());
     if target == 0 {
         return;
@@ -194,7 +206,7 @@ fn key_down(typed: &Typed) {
             Held {
                 press,
                 target,
-                shortcut: Some(found),
+                was_shortcut: true,
             },
         );
         commands::perform(&found, event);
@@ -205,7 +217,7 @@ fn key_down(typed: &Typed) {
         Held {
             press,
             target,
-            shortcut: None,
+            was_shortcut: false,
         },
     );
     let presses = extras::set_from(&[press]);
@@ -220,19 +232,23 @@ fn key_again(typed: &Typed) {
         let held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         held.as_ref()
             .and_then(|held| held.get(&typed.usage))
-            .map(|key| (key.press, key.target, key.shortcut))
+            .map(|key| (key.press, key.target, key.was_shortcut))
     };
-    let Some((press, target, shortcut)) = found else {
+    let Some((press, target, was_shortcut)) = found else {
         return;
     };
     let stamp = run_loop::media_time();
     objects::update_press(press, CHANGED, stamp);
-    match shortcut {
-        Some(found) => commands::perform(&found, objects::make_event(&[press], stamp)),
-        None if has_focus(target) && typing::accepts_keyboard(target) => {
-            text_keys::handle(target, typed);
+    if was_shortcut {
+        let live_target = responder_of_keys();
+        if live_target != 0 {
+            if let Some(resolved) = commands::find(live_target, typed) {
+                commands::perform(&resolved, objects::make_event(&[press], stamp));
+            }
+            counted::release(live_target);
         }
-        None => {}
+    } else if has_focus(target) && typing::accepts_keyboard(target) {
+        text_keys::handle(target, typed);
     }
 }
 
@@ -246,7 +262,7 @@ fn key_up(code: u32, was_cancelled: bool) {
         false => (ENDED, "pressesEnded:withEvent:"),
     };
     objects::update_press(held.press, phase, stamp);
-    if held.shortcut.is_none() {
+    if !held.was_shortcut {
         let event = objects::make_event(&[held.press], stamp);
         let presses = extras::set_from(&[held.press]);
         tell_recognizers(held.target, held.press, name, presses, event);

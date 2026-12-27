@@ -32,6 +32,7 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosPrinting_nativeLayOut(
     environment: *mut JNIEnv,
     _printing: jobject,
     number: jlong,
+    layout: jlong,
     sizes: jfloatArray,
 ) {
     let mut found = [0f32; NUMBERS];
@@ -39,7 +40,12 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosPrinting_nativeLayOut(
     let [width, height, left, top, right, bottom] = found.map(f64::from);
     let printable = Rect::new(left, top, width - left - right, height - top - bottom);
     run_loop::post(run_loop::Work::Native(Box::new(move || {
-        lay_out(number as u64, Rect::new(0.0, 0.0, width, height), printable);
+        lay_out(
+            number as u64,
+            layout as u64,
+            Rect::new(0.0, 0.0, width, height),
+            printable,
+        );
     })));
 }
 
@@ -66,7 +72,7 @@ const SHOW: jint = 0;
 const PAGES: jint = 1;
 const CLOSE: jint = 2;
 
-fn step(step: jint, number: u64, text: &str, value: jint) -> bool {
+fn step(step: jint, number: u64, layout: u64, text: &str, value: jint) -> bool {
     unsafe {
         let Some((environment, _)) = current_java_environment() else {
             return false;
@@ -79,23 +85,24 @@ fn step(step: jint, number: u64, text: &str, value: jint) -> bool {
         let arguments = [
             jvalue { i: step },
             jvalue { j: number as jlong },
+            jvalue { j: layout as jlong },
             jvalue { l: string },
             jvalue { i: value },
         ];
-        let is_called = call_activity(c"print", c"(IJLjava/lang/String;I)V", &arguments);
+        let is_called = call_activity(c"print", c"(IJJLjava/lang/String;I)V", &arguments);
         (functions.DeleteLocalRef.unwrap())(environment, string);
         is_called
     }
 }
 
 fn show_print(number: u64, name: &str, on_its_side: bool) -> bool {
-    step(SHOW, number, name, on_its_side.into())
+    step(SHOW, number, 0, name, on_its_side.into())
 }
 
-fn print_pages(number: u64, path: &str, count: usize) {
-    step(PAGES, number, path, count as jint);
+fn print_pages(number: u64, layout: u64, path: &str, count: usize) {
+    step(PAGES, number, layout, path, count as jint);
 }
 
 fn close_print(number: u64) {
-    step(CLOSE, number, "", 0);
+    step(CLOSE, number, 0, "", 0);
 }

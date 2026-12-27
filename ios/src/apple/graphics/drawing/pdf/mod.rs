@@ -26,7 +26,9 @@ use crate::apple::shared::type_ids;
 use crate::apple_objects::runtime::{self, lock, Class, Id};
 use crate::loader::symbols::Registry;
 
-pub(super) use context::{begin_page_with_rect, draw_pdf_page_on_context, end_page, finalize_pdf_context_on_drop};
+pub(super) use context::{
+    begin_page_with_info, begin_page_with_rect, draw_pdf_page_on_context, end_page, finalize_pdf_context_on_drop,
+};
 pub(super) use uikit::register_renderer;
 
 const INSTANCE_SIZE: usize = 16;

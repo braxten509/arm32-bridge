@@ -6,7 +6,7 @@
 //! Main parts, in order: a sheet of paper, things that can be printed, and writing the pages.
 
 use crate::apple::core_data::{collections, data, string};
-use crate::apple::graphics::drawing::{draw_document_page, pages_as_pdf, read_document};
+use crate::apple::graphics::drawing::{draw_document_page, merge_pdf_documents, pages_as_pdf, read_document};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::helpers::{get_id, new_object};
@@ -114,6 +114,25 @@ pub(super) fn written(controller: Id, sheet: Sheet) -> Option<Pages> {
             bytes: bytes.clone(),
             count: *count,
         });
+    }
+    let has_document = items.iter().any(|item| matches!(item, Item::Document(..)));
+    if has_document {
+        let mut parts: Vec<Vec<u8>> = Vec::with_capacity(items.len());
+        for item in &items {
+            match item {
+                Item::Document(_, _, bytes) => parts.push(bytes.clone()),
+                Item::Picture(picture) => {
+                    parts.push(pages_as_pdf(sheet.paper, |next_page| {
+                        next_page();
+                        draw_picture(*picture, sheet.printable);
+                    }));
+                }
+            }
+        }
+        let slices: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        if let Some((bytes, count)) = merge_pdf_documents(&slices) {
+            return Some(Pages { bytes, count });
+        }
     }
     let mut count = 0;
     let bytes = pages_as_pdf(sheet.paper, |next_page| {

@@ -80,7 +80,7 @@ pub use image_decode::{decode, file_orientation, orientation_from_exif};
 pub use image_objects::{image_bitmap, is_from_file, make_image, make_image_shared, set_image_release, set_image_type};
 pub(crate) use image_renderer::layer_picture;
 pub(crate) use patterns::pattern_is_colored;
-pub(crate) use pdf::pages::{draw_document_page, pages_as_pdf, read_document};
+pub(crate) use pdf::pages::{draw_document_page, merge_pdf_documents, pages_as_pdf, read_document};
 pub use picture_files::{
     image_cg, noting_unready, picture_file, picture_part_file, pin_files, remove_picture_file, ui_image_clean_up,
     unpin_files,

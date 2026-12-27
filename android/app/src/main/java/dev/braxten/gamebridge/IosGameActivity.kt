@@ -509,9 +509,10 @@ class IosGameActivity :
     fun print(
         step: Int,
         number: Long,
+        layout: Long,
         text: String,
         value: Int,
-    ) = runOnUiThread { printing.step(step, number, text, value) }
+    ) = runOnUiThread { printing.step(step, number, layout, text, value) }
 
     /** Called by the game (any thread): hold the video where it is. */
     @Suppress("unused")

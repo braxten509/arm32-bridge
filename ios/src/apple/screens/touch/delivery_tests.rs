@@ -121,7 +121,7 @@ fn hold_back_and_cancel() {
     other(Phase::Moved, 180.0);
     touch(Phase::Ended, 100.0);
     other(Phase::Ended, 180.0);
-    assert_eq!(take_heard(), ["touchesCancelled", "touchesCancelled"]);
+    assert_eq!(take_heard(), ["touchesCancelled"]);
 
     runtime::send(pinch, "setDelaysTouchesBegan:", &[1]);
     touch(Phase::Began, 100.0);

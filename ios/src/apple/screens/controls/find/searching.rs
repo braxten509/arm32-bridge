@@ -51,7 +51,7 @@ pub(super) fn register() {
             ("setFindInteractionEnabled:", set_enabled as usize),
             (INTERACTION, interaction as usize),
             (
-                "performTextSearchWithQueryString:options:resultAggregator:",
+                "performTextSearchWithQueryString:usingOptions:resultAggregator:",
                 search as usize,
             ),
             ("compareFoundRange:toRange:inDocument:", compare as usize),
@@ -127,9 +127,66 @@ fn text_range(view: Id, units: Units<usize>) -> Id {
     runtime::send(view, "textRangeFromPosition:toPosition:", &[start, end])
 }
 
-fn is_word(units: &[u16], at: usize) -> bool {
-    let letter = units.get(at).and_then(|&unit| char::from_u32(u32::from(unit)));
-    letter.is_some_and(|letter| letter.is_alphanumeric() || letter == '_')
+fn is_combining_mark(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x0300..=0x036F
+            | 0x0483..=0x0489
+            | 0x0591..=0x05BD
+            | 0x05BF
+            | 0x05C1..=0x05C2
+            | 0x05C4..=0x05C5
+            | 0x05C7
+            | 0x0610..=0x061A
+            | 0x064B..=0x065F
+            | 0x0670
+            | 0x06D6..=0x06DC
+            | 0x06DF..=0x06E4
+            | 0x06E7..=0x06E8
+            | 0x06EA..=0x06ED
+            | 0x0900..=0x0903
+            | 0x093A..=0x094F
+            | 0x0951..=0x0957
+            | 0x0962..=0x0963
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x20D0..=0x20FF
+            | 0xFE20..=0xFE2F
+    )
+}
+
+fn is_word_char(character: char) -> bool {
+    character.is_alphanumeric() || character == '_' || is_combining_mark(character)
+}
+
+fn char_before(units: &[u16], at: usize) -> Option<char> {
+    if at == 0 || at > units.len() {
+        return None;
+    }
+    let last = units[at - 1];
+    if (0xDC00..=0xDFFF).contains(&last) && at >= 2 && (0xD800..=0xDBFF).contains(&units[at - 2]) {
+        char::decode_utf16([units[at - 2], last]).next()?.ok()
+    } else {
+        char::from_u32(u32::from(last))
+    }
+}
+
+fn char_at(units: &[u16], at: usize) -> Option<char> {
+    let first = *units.get(at)?;
+    if (0xD800..=0xDBFF).contains(&first) {
+        if let Some(&second) = units.get(at + 1).filter(|&&unit| (0xDC00..=0xDFFF).contains(&unit)) {
+            return char::decode_utf16([first, second]).next()?.ok();
+        }
+    }
+    char::from_u32(u32::from(first))
+}
+
+fn is_word_before(units: &[u16], at: usize) -> bool {
+    char_before(units, at).is_some_and(is_word_char)
+}
+
+fn is_word_at(units: &[u16], at: usize) -> bool {
+    char_at(units, at).is_some_and(is_word_char)
 }
 
 /// Every place of `query` in the view's text that the options accept.
@@ -161,8 +218,8 @@ fn places(view: Id, query: Id, options: Id) -> Vec<Units<usize>> {
             break;
         }
         let end = hit.location + hit.length;
-        let begins = hit.location == 0 || !is_word(&units, hit.location - 1);
-        let ends = !is_word(&units, end);
+        let begins = hit.location == 0 || !is_word_before(&units, hit.location);
+        let ends = !is_word_at(&units, end);
         let fits = match words {
             STARTS_WITH => begins,
             FULL_WORD => begins && ends,

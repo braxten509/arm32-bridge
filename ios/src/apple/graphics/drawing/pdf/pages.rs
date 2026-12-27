@@ -10,6 +10,7 @@ use super::document::{
     document_get_number_of_pages, document_get_page, page_get_drawing_transform, parse_pdf_document,
 };
 use super::uikit::{begin_page, begin_to_data, current, end};
+use super::writer::merge_pdf_bytes;
 use crate::apple::core_data::data;
 use crate::apple::graphics::drawing::context_calls::{
     context_concat_ctm, context_restore_gstate, context_save_gstate, context_scale_ctm, context_translate_ctm,
@@ -30,6 +31,11 @@ pub(crate) fn pages_as_pdf(paper: Rect, draw: impl FnOnce(&dyn Fn())) -> Vec<u8>
     let bytes = data::bytes(into);
     counted::release(into);
     bytes
+}
+
+/// Losslessly merges multiple PDF documents into one PDF, returning `(bytes, page_count)`.
+pub(crate) fn merge_pdf_documents(sources: &[&[u8]]) -> Option<(Vec<u8>, usize)> {
+    merge_pdf_bytes(sources)
 }
 
 /// The document in these bytes, which the caller releases, and how many pages it has.

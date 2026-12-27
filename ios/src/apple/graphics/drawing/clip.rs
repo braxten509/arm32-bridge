@@ -73,6 +73,18 @@ impl Clip {
             shares: (!is_box).then(|| Arc::new(shares)),
         }
     }
+    /// Builds a clip directly from an owned share buffer covering `(across, up)` without copying.
+    pub(super) fn from_shares(across: Range<usize>, up: Range<usize>, shares: Vec<f32>) -> Clip {
+        if across.is_empty() || up.is_empty() {
+            return Clip::default();
+        }
+        let is_box = shares.iter().all(|share| *share == 1.0);
+        Clip {
+            across,
+            up,
+            shares: (!is_box).then(|| Arc::new(shares)),
+        }
+    }
 }
 
 fn meet(one: &Range<usize>, other: &Range<usize>) -> Range<usize> {
@@ -83,7 +95,7 @@ impl Canvas {
     /// The columns, and the rows from the bottom, that may be drawn on at all.
     pub(super) fn limits(&self) -> (Range<usize>, Range<usize>) {
         match &self.state.clip {
-            Some(clip) => (clip.across.clone(), clip.up.clone()),
+            Some(clip) => (meet(&clip.across, &(0..self.width)), meet(&clip.up, &(0..self.height))),
             None => (0..self.width, 0..self.height),
         }
     }

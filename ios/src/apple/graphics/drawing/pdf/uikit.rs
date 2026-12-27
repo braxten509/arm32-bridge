@@ -9,7 +9,7 @@
 use std::cell::RefCell;
 
 use super::context::{self, page_box};
-use super::{begin_page_with_rect, end_page};
+use super::{begin_page_with_info, end_page};
 use crate::apple::core_data::{data, string};
 use crate::apple::graphics::drawing::context_calls::{
     context_get_ctm, context_restore_gstate, context_save_gstate, context_scale_ctm, context_translate_ctm,
@@ -51,7 +51,7 @@ pub(super) fn register(registry: &mut Registry) {
         ("UIGraphicsBeginPDFContextToData", begin_to_data as usize),
         ("UIGraphicsEndPDFContext", end as usize),
         ("UIGraphicsBeginPDFPage", begin_page as usize),
-        ("UIGraphicsBeginPDFPageWithInfo", begin_page_with_info as usize),
+        ("UIGraphicsBeginPDFPageWithInfo", begin_page_with_details as usize),
         ("UIGraphicsGetPDFContextBounds", bounds as usize),
         ("UIGraphicsSetPDFContextURLForRect", set_url as usize),
         ("UIGraphicsAddPDFContextDestinationAtPoint", add_destination as usize),
@@ -158,7 +158,7 @@ pub(super) fn current() -> Option<(Id, bool)> {
 }
 
 /// Begins a page of this box, with UIKit's places: the origin at the top left, `y` going down.
-fn new_page(media_box: Option<Rect>) {
+fn new_page(media_box: Option<Rect>, page_info: Id) {
     let Some((context, in_page)) = current() else {
         crate::log!("UIGraphicsBeginPDFPage: no PDF context is open");
         return;
@@ -168,7 +168,7 @@ fn new_page(media_box: Option<Rect>) {
     let pointer = media_box
         .as_ref()
         .map_or(std::ptr::null(), |found| found as *const Rect);
-    begin_page_with_rect(context, pointer);
+    begin_page_with_info(context, pointer, page_info);
     OPEN.with(|open| {
         if let Some(last) = open.borrow_mut().last_mut() {
             last.in_page = true;
@@ -199,11 +199,11 @@ fn resolution(context: Id, page: Rect) -> (f64, f64) {
 }
 
 pub(super) extern "C" fn begin_page() {
-    new_page(None);
+    new_page(None, 0);
 }
 
-extern "C" fn begin_page_with_info(media_box: Rect, _info: Id) {
-    new_page(Some(media_box));
+extern "C" fn begin_page_with_details(media_box: Rect, info: Id) {
+    new_page(Some(media_box), info);
 }
 
 extern "C" fn bounds() -> Rect {
@@ -228,21 +228,38 @@ fn box_on_paper(context: Id, rect: Rect) -> Rect {
     let Some(page) = page_box(context) else {
         return rect;
     };
-    let one = on_paper(context, page, rect.origin);
-    let other = on_paper(
-        context,
-        page,
-        Point {
-            x: rect.origin.x + rect.size.width,
-            y: rect.origin.y + rect.size.height,
-        },
-    );
-    Rect::new(
-        one.x.min(other.x),
-        one.y.min(other.y),
-        (other.x - one.x).abs(),
-        (other.y - one.y).abs(),
-    )
+    let corners = [
+        on_paper(context, page, rect.origin),
+        on_paper(
+            context,
+            page,
+            Point {
+                x: rect.origin.x + rect.size.width,
+                y: rect.origin.y,
+            },
+        ),
+        on_paper(
+            context,
+            page,
+            Point {
+                x: rect.origin.x,
+                y: rect.origin.y + rect.size.height,
+            },
+        ),
+        on_paper(
+            context,
+            page,
+            Point {
+                x: rect.origin.x + rect.size.width,
+                y: rect.origin.y + rect.size.height,
+            },
+        ),
+    ];
+    let min_x = corners.iter().map(|corner| corner.x).fold(f64::INFINITY, f64::min);
+    let max_x = corners.iter().map(|corner| corner.x).fold(f64::NEG_INFINITY, f64::max);
+    let min_y = corners.iter().map(|corner| corner.y).fold(f64::INFINITY, f64::min);
+    let max_y = corners.iter().map(|corner| corner.y).fold(f64::NEG_INFINITY, f64::max);
+    Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)
 }
 
 extern "C" fn set_url(url: Id, rect: Rect) {
@@ -376,11 +393,11 @@ extern "C" fn write_to_url(this: Id, selector: Sel, url: Id, actions: usize, err
 
 extern "C" fn renderer_page(this: Id, _: Sel) {
     let renderer = property_get(this, "renderer").unwrap_or(0) as Id;
-    new_page(Some(renderer_area(renderer)));
+    new_page(Some(renderer_area(renderer)), 0);
 }
 
-extern "C" fn renderer_page_with(_: Id, _: Sel, area: Rect, _info: Id) {
-    new_page(Some(area));
+extern "C" fn renderer_page_with(_: Id, _: Sel, area: Rect, info: Id) {
+    new_page(Some(area), info);
 }
 
 extern "C" fn renderer_bounds(_: Id, _: Sel) -> Rect {
