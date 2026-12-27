@@ -4,7 +4,9 @@
 //! Uses the shared coder and the public bar methods.
 //! Main parts, in order: registration, object fields, and scalar settings.
 
-use super::coder::{bool_for, double_for, integer_for, object_for, own_send, own_send_double, super_init_with_coder};
+use super::coder::{
+    bool_for, double_for, get_id, integer_for, object_for, own_send, own_send_double, super_init_with_coder,
+};
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -158,7 +160,6 @@ pub(super) fn apply_controller_bar(controller: Id, coder: Id, key: &str, getter:
     for (getter, setter) in [
         ("barStyle", "setBarStyle:"),
         ("isTranslucent", "setTranslucent:"),
-        ("tintColor", "setTintColor:"),
         ("barTintColor", "setBarTintColor:"),
         ("prefersLargeTitles", "setPrefersLargeTitles:"),
         ("titleTextAttributes", "setTitleTextAttributes:"),
@@ -172,6 +173,8 @@ pub(super) fn apply_controller_bar(controller: Id, coder: Id, key: &str, getter:
             own_send(current, setter, &[runtime::send(archived, getter, &[])]);
         }
     }
+    // Asked for its tint color, a bar without one answers that of the views around it.
+    own_send(current, "setTintColor:", &[get_id(archived, "tintColor")]);
 }
 
 fn objects(this: Id, coder: Id, fields: &[(&str, &str)]) {

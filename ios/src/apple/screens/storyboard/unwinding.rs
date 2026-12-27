@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use super::coder::{get_id, get_text, is_kind_of};
-use crate::apple::core_data::collections;
+use crate::apple::core_data::{collections, string};
 use crate::apple::screens::views::{property_get, property_set};
 use crate::apple::shared::{
     counted,
@@ -191,6 +191,11 @@ pub(super) fn perform(template: Id, source: Id, sender: Id) {
     }
     let action = runtime::sel(&name);
     let destination = destination(source, action, sender);
+    crate::log!(
+        "storyboard unwind {name}: from {} to {}",
+        string::describe_class_of(source),
+        string::describe_class_of(destination)
+    );
     if destination == 0 {
         return;
     }

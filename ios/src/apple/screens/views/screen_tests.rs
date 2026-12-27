@@ -443,3 +443,18 @@ fn place_upright_centers_in_mismatched_legacy_windows() {
         }
     }
 }
+
+/// A window made without a frame fills the screen, so what measures itself by the window has room.
+#[test]
+fn plain_window_fills_the_screen() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+    let window = runtime::send(
+        runtime::send(runtime::class_named("UIWindow"), "alloc", &[]),
+        "init",
+        &[],
+    );
+    let size = view_state(window).frame.size;
+    let (width, height, _) = super::screen::reported_screen_points();
+    assert!(near((size.width, size.height), (width, height)) && width > 0.0);
+}

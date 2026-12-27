@@ -48,15 +48,22 @@ macro_rules! per_state {
         per_state!($get, $set, $current, $key, state_set);
     };
     ($get:ident, $set:ident, $current:ident, $key:literal, $store:ident) => {
+        per_state!($get, $set, $current, $key, $store, |_, _| 0);
+    };
+    ($get:ident, $set:ident, $current:ident, $key:literal, $store:ident, $usual:expr) => {
         extern "C" fn $set(this: Id, _: Sel, value: Id, state: usize) {
             $store(this, $key, state, value);
             content_changed(this, state);
         }
         extern "C" fn $get(this: Id, _: Sel, state: usize) -> Id {
-            state_get(this, $key, state)
+            let usual: fn(Id, usize) -> Id = $usual;
+            match state_get(this, $key, state) {
+                0 => usual(this, state),
+                own => own,
+            }
         }
         extern "C" fn $current(this: Id, _: Sel) -> Id {
-            state_get(this, $key, control_state(this))
+            $get(this, 0, control_state(this))
         }
     };
 }
@@ -206,7 +213,9 @@ per_state!(
     button_title_color,
     button_set_title_color,
     button_current_title_color,
-    "titleColor"
+    "titleColor",
+    state_set,
+    button_layout::plain_title_color
 );
 per_state!(
     button_image,

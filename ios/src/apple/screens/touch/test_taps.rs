@@ -15,13 +15,13 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::super::views::{key_window, view_state, window_turn};
+use super::super::views::{key_window, modal_transition_running, view_state, window_turn};
 use super::delivery::deliver_now;
 use super::geometry::screen_to_window_with;
 use super::hit_test::hit_test;
 use super::objects::Phase;
 use super::test_pinches::send_pinch;
-use crate::apple::core_data::run_loop;
+use crate::apple::core_data::{run_loop, string};
 use crate::apple::graphics::geometry::{Point, Transform};
 use crate::apple::graphics::{eagl, pictures};
 use crate::apple_objects::runtime::{self, Id};
@@ -33,6 +33,9 @@ const TAP_HOLD_MILLIS: u64 = 80;
 const LIFT_MILLIS: u64 = 800;
 const FRAME_POLL_MILLIS: u64 = 20;
 const MAX_FRAME_POLL_ATTEMPTS: usize = 1500;
+/// How often a tap looks again while a screen is coming or going, and how many times at most.
+const OPEN_POLL_SECONDS: f64 = 0.05;
+const MAX_OPEN_POLLS: usize = 200;
 
 static TEST_TAPS: Mutex<VecDeque<TestTap>> = Mutex::new(VecDeque::new());
 static TEST_TAP_SENDER: Mutex<fn(TestTap)> = Mutex::new(send_test_tap);
@@ -321,16 +324,17 @@ pub(super) fn tap_can_lift(pressed: usize, now: usize) -> bool {
 
 /// Reports whether tapping `view` should wait for a new OpenGL frame before lifting the finger.
 ///
-/// UIKit controls, alerts, and action sheets respond immediately on the main run loop even when
+/// UIKit controls, lists, alerts, and action sheets respond immediately on the main run loop even when
 /// a game's OpenGL render loop is paused behind them, so waiting for a new GL frame stalls 30 s.
 pub(super) fn view_needs_frame_wait(view: Id) -> bool {
     let control = runtime::class_named("UIControl");
     let alert = runtime::class_named("UIAlertView");
     let sheet = runtime::class_named("UIActionSheet");
+    let list = runtime::class_named("UIScrollView");
     let mut current = view;
     let mut steps = 0usize;
     while current != 0 && steps < 64 {
-        for class in [control, alert, sheet] {
+        for class in [control, alert, sheet, list] {
             if class != 0 && runtime::send(current, "isKindOfClass:", &[class]) & 0xFF != 0 {
                 return false;
             }
@@ -348,6 +352,21 @@ pub(super) fn tap_should_lift(needs_frame_wait: bool, pressed: usize, now: usize
 
 fn drawn_after(to: Point) -> String {
     format!("screen drawn after tap at {:.0},{:.0}", to.x, to.y)
+}
+
+/// Puts the test finger down once no screen is coming or going any more, as a person would.
+///
+/// A screen that never stops coming is named in the log, and the finger goes down anyway.
+fn press_when_open(press: Box<dyn FnOnce() + Send>, polls: usize) {
+    let window = key_window();
+    if window != 0 && modal_transition_running(window) {
+        if polls < MAX_OPEN_POLLS {
+            let again = Box::new(move || press_when_open(press, polls + 1));
+            return run_loop::post_after(OPEN_POLL_SECONDS, again);
+        }
+        crate::log!("test finger: a screen has been coming or going for too long");
+    }
+    press();
 }
 
 /// Synthesizes a finger tap, swipe, or held press on the run loop like a real touch sequence.
@@ -377,11 +396,17 @@ fn send_test_tap(tap: TestTap) {
         send(Phase::Began, from);
         return;
     }
+    let window = key_window();
+    let hit = match window {
+        0 => 0,
+        _ => hit_test(window, screen_to_window_with(window_turn(), from)),
+    };
     crate::log!(
-        "test {} at {:.0},{:.0} ({reason})",
+        "test {} at {:.0},{:.0} on {} ({reason})",
         if swipe { "swipe" } else { "tap" },
         from.x,
-        from.y
+        from.y,
+        string::describe_class_of(hit)
     );
     let ended = move || {
         run_loop::post(run_loop::Work::Native(Box::new(move || {
@@ -394,7 +419,7 @@ fn send_test_tap(tap: TestTap) {
     let pressed_at = pressed.clone();
     let wait_for_frame = Arc::new(AtomicBool::new(true));
     let wait_flag = wait_for_frame.clone();
-    run_loop::post(run_loop::Work::Native(Box::new(move || {
+    let press = Box::new(move || {
         let window = key_window();
         let target = if window == 0 {
             0
@@ -404,8 +429,16 @@ fn send_test_tap(tap: TestTap) {
         wait_for_frame.store(view_needs_frame_wait(target), Ordering::SeqCst);
         deliver_now(finger, Phase::Began, from);
         pressed_at.store(eagl::frames_shown(), Ordering::SeqCst);
-    })));
+    });
+    run_loop::post(run_loop::Work::Native(Box::new(move || press_when_open(press, 0))));
     std::thread::spawn(move || {
+        // Moving and lifting only count from when the finger is down.
+        for _ in 0..MAX_FRAME_POLL_ATTEMPTS {
+            if pressed.load(Ordering::SeqCst) != usize::MAX {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(FRAME_POLL_MILLIS));
+        }
         let steps = if tap.lifts { SWIPE_STEPS * 6 } else { SWIPE_STEPS };
         let rest = Duration::from_millis(if tap.lifts { LIFT_MILLIS } else { SWIPE_STEP_MILLIS });
         if tap.lifts {

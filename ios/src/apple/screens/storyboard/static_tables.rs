@@ -7,8 +7,22 @@
 use super::coder::{bool_for, double_for, get_id, integer_for, object_for, own_send, super_init_with_coder};
 use crate::apple::core_data::collections;
 use crate::apple::screens::views::{property_get, property_set, property_set_object};
-use crate::apple::shared::object::{define_class, methods};
+use crate::apple::shared::object::{self, define_class, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
+
+/// What the controller answers only for a table whose rows are in its storyboard.
+fn static_answers() -> [(&'static str, usize); 8] {
+    [
+        ("tableView:titleForHeaderInSection:", header_title as usize),
+        ("tableView:titleForFooterInSection:", footer_title as usize),
+        ("tableView:heightForRowAtIndexPath:", height_for_row as usize),
+        ("tableView:heightForHeaderInSection:", height_for_heading as usize),
+        ("tableView:heightForFooterInSection:", height_for_heading as usize),
+        ("tableView:viewForHeaderInSection:", view_for_heading as usize),
+        ("tableView:viewForFooterInSection:", view_for_heading as usize),
+        ("tableView:indentationLevelForRowAtIndexPath:", indentation as usize),
+    ]
+}
 
 pub(super) fn register() {
     define_class("_UITableViewCellSeparatorView", "UIView", 8);
@@ -27,13 +41,13 @@ pub(super) fn register() {
             ("setStaticDataSource:", set_static_source as usize),
             ("numberOfSectionsInTableView:", section_count as usize),
             ("tableView:numberOfRowsInSection:", row_count as usize),
-            ("tableView:titleForHeaderInSection:", header_title as usize),
-            ("tableView:titleForFooterInSection:", footer_title as usize),
             ("tableView:cellForRowAtIndexPath:", cell_for_row as usize),
-            ("tableView:heightForRowAtIndexPath:", height_for_row as usize),
-            ("tableView:indentationLevelForRowAtIndexPath:", indentation as usize),
+            ("tableView:willBeginEditingRowAtIndexPath:", ignore_row as usize),
+            ("tableView:didEndEditingRowAtIndexPath:", ignore_row as usize),
+            ("respondsToSelector:", responds as usize),
         ],
     );
+    methods(runtime::class_named("UITableViewController"), &static_answers());
     methods(
         runtime::class_named("UITableViewCell"),
         &[
@@ -143,6 +157,30 @@ extern "C" fn cell_for_row(this: Id, _: Sel, _table: Id, path: Id) -> Id {
 
 extern "C" fn height_for_row(this: Id, _: Sel, _table: Id, path: Id) -> f64 {
     property_get(row(this, path), "height").map_or(-1.0, f64::from_bits)
+}
+
+/// The height of a section's heading: automatic, or nothing without a storyboard's rows.
+extern "C" fn height_for_heading(this: Id, _: Sel, _table: Id, _section: usize) -> f64 {
+    if get_id(this, "staticDataSource") == 0 {
+        0.0
+    } else {
+        -1.0
+    }
+}
+
+extern "C" fn view_for_heading(_this: Id, _: Sel, _table: Id, _section: usize) -> Id {
+    0
+}
+
+extern "C" fn ignore_row(_this: Id, _: Sel, _table: Id, _path: Id) {}
+
+/// Says no to the answers for storyboard rows when there are none and the program has no answer of its own.
+extern "C" fn responds(this: Id, _: Sel, selector: Sel) -> bool {
+    let is_unused = get_id(this, "staticDataSource") == 0
+        && static_answers()
+            .iter()
+            .any(|&(name, code)| runtime::sel(name) == selector && runtime::imp_for(this, selector) == Some(code as _));
+    !is_unused && object::plainly_responds(this, selector)
 }
 
 extern "C" fn indentation(this: Id, _: Sel, table: Id, path: Id) -> usize {

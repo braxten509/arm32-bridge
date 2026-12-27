@@ -18,6 +18,7 @@ use super::fonts::{font, font_name_and_size, SYSTEM_FONT};
 use super::helpers::{colored, get_flag, get_float, get_id, new_view_named, set_float, text_of, Insets};
 use super::labels::text_font;
 use super::modern::configured_button::lay_out_configured;
+use super::tint::{disabled_tint, tint_of};
 use crate::apple::core_data::{attributed, string};
 use crate::apple::graphics::drawing::{darker_image, rich_box, text_box, Rich, Style};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
@@ -47,7 +48,6 @@ const STATE_SELECTED_AND_HIGHLIGHTED: usize = 5;
 const SYSTEM_BUTTON: isize = 1;
 /// The SDK whose system buttons draw their pictures as templates.
 const TEMPLATES_SDK: u32 = 7;
-const SYSTEM_BLUE_RGBA: [f64; 4] = [0.0, 122.0 / 255.0, 1.0, 1.0];
 
 /// Returns pictures a press of `button` would display that are not currently displayed.
 ///
@@ -226,7 +226,7 @@ pub(super) extern "C" fn button_layout_subviews(this: Id, _: Sel) {
                 runtime::send(label, "setText:", &[state_get(this, "title", state)]);
             }
             let color = match state_get(this, "titleColor", state) {
-                0 => plain_title_color(this),
+                0 => plain_title_color(this, state),
                 state_color => state_color,
             };
             runtime::send(label, "setTextColor:", &[color]);
@@ -480,16 +480,21 @@ fn place_parts(button: Id, content: Rect) -> (Rect, Rect) {
     (image_rect, title_rect)
 }
 
-/// Returns `UIButton`'s cached default normal title color (white for custom, blue otherwise).
-fn plain_title_color(button: Id) -> Id {
-    static COLORS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
-    let custom = get_id(button, "buttonType") == 0;
-    let slot = &COLORS[custom as usize];
-    match slot.load(Ordering::Relaxed) {
+/// The color of a button's words when nobody set one: white for custom buttons, else the tint color.
+pub(super) fn plain_title_color(button: Id, state: usize) -> Id {
+    static WHITE: AtomicUsize = AtomicUsize::new(0);
+    if get_id(button, "buttonType") != 0 {
+        return if state & STATE_DISABLED != 0 {
+            disabled_tint(button)
+        } else {
+            tint_of(button)
+        };
+    }
+    match WHITE.load(Ordering::Relaxed) {
         0 => {
-            let color = colored(if custom { [1.0; 4] } else { SYSTEM_BLUE_RGBA });
+            let color = colored([1.0; 4]);
             counted::retain(color);
-            slot.store(color, Ordering::Relaxed);
+            WHITE.store(color, Ordering::Relaxed);
             color
         }
         color => color,

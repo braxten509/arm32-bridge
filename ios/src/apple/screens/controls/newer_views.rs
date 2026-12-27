@@ -9,15 +9,13 @@
 //! Main parts, in order: `register` with its lists, views, and the app.
 
 use super::auto_layout::bounds_of;
-use super::helpers::{call_rect, get_id, new_view_named, view_class};
-use crate::apple::core_data::changes;
+use super::helpers::{call_rect, new_view_named, view_class};
 use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::graphics::pictures::view_image;
-use crate::apple::screens::views::{screen_points, view_state};
+use crate::apple::screens::views::screen_points;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::property_set_object;
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -26,9 +24,6 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 const FORCE_RIGHT_TO_LEFT: isize = 4;
 /// How bright a screen says it is until the game changes it.
 const HALF_BRIGHT: f64 = 0.5;
-const TINT: &str = "tintColor";
-/// The tint color of an iPhone app that chooses none (iOS 7 and later).
-const SYSTEM_BLUE: [f64; 3] = [0.0, 122.0 / 255.0, 1.0];
 
 /// Adds the methods to classes registered before.
 pub(super) fn register() {
@@ -42,17 +37,8 @@ pub(super) fn register() {
     }
 }
 
-/// `UIViewTintAdjustmentModeNormal`, what a view answers unless one above it is dimmed.
-const NORMAL_TINT: isize = 1;
-
 const SETTINGS: &[(&str, &[(&str, Setting)])] = &[
-    (
-        "UIView",
-        &[
-            ("semanticContentAttribute", Setting::Integer(0)),
-            ("tintAdjustmentMode", Setting::Integer(NORMAL_TINT)),
-        ],
-    ),
+    ("UIView", &[("semanticContentAttribute", Setting::Integer(0))]),
     // How a see-through layer's parts are blended is not changed by these.
     (
         "CALayer",
@@ -93,9 +79,6 @@ fn register_views() {
         view,
         &[
             ("effectiveUserInterfaceLayoutDirection", direction as usize),
-            ("tintColor", tint as usize),
-            ("setTintColor:", set_tint as usize),
-            ("tintColorDidChange", stubs::return_nothing as usize),
             ("drawViewHierarchyInRect:afterScreenUpdates:", draw_hierarchy as usize),
             ("snapshotViewAfterScreenUpdates:", snapshot as usize),
         ],
@@ -154,64 +137,6 @@ extern "C" fn direction_for(_: Class, _: Sel, attribute: isize) -> isize {
 
 extern "C" fn direction(this: Id, _: Sel) -> isize {
     direction_for(0, 0, runtime::send(this, "semanticContentAttribute", &[]) as isize)
-}
-
-/// A view's own tint color, or the one of the view it is in; blue where nobody chose one.
-extern "C" fn tint(this: Id, _: Sel) -> Id {
-    tint_of(this)
-}
-
-pub(crate) fn tint_of(view: Id) -> Id {
-    let own = get_id(view, TINT);
-    if own != 0 {
-        return own;
-    }
-    match runtime::send(view, "superview", &[]) {
-        0 => {
-            let [red, green, blue] = SYSTEM_BLUE;
-            crate::apple::screens::views::color(red, green, blue, 1.0)
-        }
-        parent => tint_of(parent),
-    }
-}
-
-/// The nearest tint color somebody chose for a view or one it is in; 0 for none.
-pub(crate) fn chosen_tint(view: Id) -> Id {
-    let mut current = view;
-    while current != 0 {
-        let own = get_id(current, TINT);
-        if own != 0 {
-            return own;
-        }
-        current = view_state(current).superview;
-    }
-    0
-}
-
-/// Tells a view that came from where `before` was the chosen tint, if another one holds here.
-pub(crate) fn tint_moved(view: Id, before: Id) {
-    if chosen_tint(view) != before {
-        tint_changed(view);
-    }
-}
-
-extern "C" fn set_tint(this: Id, _: Sel, color: Id) {
-    if get_id(this, TINT) == color {
-        return;
-    }
-    property_set_object(this, TINT, color);
-    tint_changed(this);
-}
-
-/// Tells a view and those in it that have no tint color of their own.
-fn tint_changed(view: Id) {
-    changes::changed(view);
-    runtime::send(view, "tintColorDidChange", &[]);
-    for inside in view_state(view).subviews.clone() {
-        if get_id(inside, TINT) == 0 {
-            tint_changed(inside);
-        }
-    }
 }
 
 extern "C" fn draw_hierarchy(this: Id, _: Sel, rect: Rect, after_updates: u8) -> bool {

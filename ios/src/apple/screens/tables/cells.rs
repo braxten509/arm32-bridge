@@ -62,6 +62,7 @@ pub(super) fn register() {
             ("setAccessoryView:", set_accessory_view as usize),
             ("indentationWidth", indentation_width as usize),
             ("setIndentationWidth:", set_indentation_width as usize),
+            ("tintColorDidChange", cell_tint_changed as usize),
             ("gamebridgeAccessoryTapped", accessory_tapped as usize),
         ],
     );
@@ -206,6 +207,9 @@ fn lay_accessory(cell: Id, end: f64, height: f64) -> f64 {
         property_set_object(cell, "accessoryPart", made);
         property_set(cell, "accessoryMade", kind);
     }
+    if kind == ACCESSORY_CHECKMARK && !built_for_ios6() {
+        color_mark(get_id(cell, "accessoryPart"), controls::tint_of(cell));
+    }
     let view = if own != 0 { own } else { get_id(cell, "accessoryPart") };
     if view == 0 {
         return end;
@@ -218,6 +222,18 @@ fn lay_accessory(cell: Id, end: f64, height: f64) -> f64 {
     let top = ((height - size.height) / 2.0).round();
     set_frame(view, Rect::new(left, top, size.width, size.height));
     left - if own != 0 { 0.0 } else { ACCESSORY_ROOM }
+}
+
+/// Gives a check mark the tint color of its row.
+fn color_mark(mark: Id, tint: Id) {
+    let layers = runtime::send(runtime::send(mark, "layer", &[]), "sublayers", &[]);
+    let shape = runtime::send(layers, "lastObject", &[]);
+    let color = runtime::send(tint, "CGColor", &[]);
+    runtime::send(shape, "setStrokeColor:", &[color]);
+}
+
+extern "C" fn cell_tint_changed(this: Id, _: Sel) {
+    runtime::send(this, "setNeedsLayout", &[]);
 }
 
 fn make_accessory(cell: Id, kind: u64) -> Id {

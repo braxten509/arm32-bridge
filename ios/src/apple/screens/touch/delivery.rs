@@ -139,7 +139,15 @@ fn deliver_samples_in(window: Id, finger: i32, phase: Phase, sample: Sample, his
 fn deliver_finger(window: Id, finger: i32, phase: Phase, sample: Sample, history: Vec<Sample>) {
     let Sample { point, stamp } = sample;
     let began = match phase {
-        Phase::Began if ignoring_touches() || modal_transition_running(window) => return,
+        Phase::Began if ignoring_touches() || modal_transition_running(window) => {
+            let reason = if ignoring_touches() {
+                "the app ignores touches now"
+            } else {
+                "a screen is coming or going"
+            };
+            crate::log!("a touch is left out: {reason}");
+            return;
+        }
         Phase::Began => {
             let object = runtime::alloc_instance(runtime::class_named("UITouch"));
             set_point(object, "x", point);

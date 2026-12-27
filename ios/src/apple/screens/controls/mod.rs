@@ -100,6 +100,7 @@ mod text_drag;
 mod text_inputs;
 mod text_kit;
 mod text_protocol;
+mod tint;
 mod video_editor;
 mod view_extras;
 pub(crate) mod virtual_pad;
@@ -154,7 +155,6 @@ pub(in crate::apple::screens) use helpers::{get_id, new_view_named, object_deall
 pub(crate) use labels::label_draws_plainly;
 pub use labels::label_look;
 pub(crate) use menus::offer as offer_text_commands;
-pub(crate) use newer_views::{chosen_tint, tint_moved, tint_of};
 pub use notifications::{app_current_notification_settings, app_register_user_notification_settings};
 #[cfg(target_os = "android")]
 pub use presses::cancel_all;
@@ -172,6 +172,7 @@ pub(crate) use scroll_gestures::{
 pub(crate) use scroll_motion::frame_delay;
 pub use shadow::{make_shadow, shadow_parts};
 pub(crate) use spinners::spinner_show;
+pub(crate) use tint::{chosen_tint, tint_moved, tint_of};
 pub(crate) use web_views::show_page as show_web_page;
 /// The content controller's handlers and scripts, for running them.
 pub(crate) mod script_content {
@@ -217,6 +218,7 @@ pub fn register(registry: &mut Registry) {
     collation::register();
     search::register();
     newer_views::register();
+    tint::register();
     web_kit_calls::register();
     browser_names::register();
     appearance_proxy::register();

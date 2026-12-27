@@ -15,6 +15,7 @@ use super::bar_items::title::{lay_title, Room};
 use super::bar_items::{groups, large_titles};
 use super::fonts;
 use super::helpers::{class_is, colored, frame_of, get_flag, get_float, get_id, new_view_named, set_frame, text_of};
+use super::tint::{chosen_tint, tint_of};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{symbol_picture, SIDE_PER_POINT};
 use crate::apple::graphics::geometry::Rect;
@@ -197,7 +198,8 @@ fn system_item_drawing(system: isize) -> Option<&'static str> {
 }
 
 fn button_tint(item: Id, bar: Id) -> Id {
-    for candidate in [get_id(item, "tintColor"), get_id(bar, "tintColor")] {
+    let inherited = if chosen_tint(bar) != 0 { tint_of(bar) } else { 0 };
+    for candidate in [get_id(item, "tintColor"), inherited] {
         // Before iOS 7 a bar's tint colored the bar, not its words.
         if candidate != 0 && !built_for_ios6() {
             return candidate;

@@ -18,6 +18,7 @@ use crate::apple::screens::controls::fonts::{font, text_size, BOLD_FONT, SYSTEM_
 use crate::apple::screens::controls::helpers::{
     class_is, colored, frame_of, get_flag, get_float, get_id, new_view_named, set_frame, text_of,
 };
+use crate::apple::screens::controls::{chosen_tint, tint_of};
 use crate::apple::screens::traits::{shade_color, Shade};
 use crate::apple::screens::views::{image_changed, image_info, image_points, screen_points, view_state};
 use crate::apple::shared::counted;
@@ -228,9 +229,9 @@ fn draw_circle(bar: Id, shown: &[Id], selected: Id) {
 // ----- One item -----
 
 fn selected_color(bar: Id) -> Id {
-    ["selectedImageTintColor", "tintColor"]
+    let inherited = if chosen_tint(bar) != 0 { tint_of(bar) } else { 0 };
+    [get_id(bar, "selectedImageTintColor"), inherited]
         .into_iter()
-        .map(|key| get_id(bar, key))
         .find(|&color| color != 0)
         .unwrap_or_else(|| shade_color(TINT_RGBA))
 }

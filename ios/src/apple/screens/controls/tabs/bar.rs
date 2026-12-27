@@ -60,10 +60,13 @@ fn redraw(this: Id) {
     }
 }
 
+extern "C" fn tint_changed(this: Id, _: Sel) {
+    redraw(this);
+}
+
 object!(badge, set_badge, "badgeValue", true);
 object!(selected_image, set_selected_image, "selectedImage", false);
 object!(badge_color, set_badge_color, "badgeColor", false);
-object!(tint, set_tint, "tintColor", false);
 object!(bar_tint, set_bar_tint, "barTintColor", false);
 object!(unselected_tint, set_unselected_tint, "unselectedItemTintColor", false);
 object!(selected_tint, set_selected_tint, "selectedImageTintColor", false);
@@ -144,8 +147,7 @@ pub(super) fn register() {
             ("setDelegate:", set_delegate as usize),
             ("barStyle", style as usize),
             ("setBarStyle:", set_style as usize),
-            ("tintColor", tint as usize),
-            ("setTintColor:", set_tint as usize),
+            ("tintColorDidChange", tint_changed as usize),
             ("barTintColor", bar_tint as usize),
             ("setBarTintColor:", set_bar_tint as usize),
             ("unselectedItemTintColor", unselected_tint as usize),

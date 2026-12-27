@@ -385,6 +385,11 @@ pub(crate) fn plain_responds() -> usize {
     responds_to as usize
 }
 
+/// What `NSObject`'s own `respondsToSelector:` says.
+pub(crate) fn plainly_responds(object: Id, selector: Sel) -> bool {
+    responds_to(object, 0 as Sel, selector)
+}
+
 extern "C-unwind" fn responds_to(this: Id, _: Sel, selector: Sel) -> bool {
     let class = lock().class_of(this);
     crate::apple_objects::forward::resolve_method(class, selector)

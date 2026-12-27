@@ -161,8 +161,6 @@ fn register_button_and_label_extras() {
             ("setFont:", button_set_font as usize),
             ("lineBreakMode", button_line_break as usize),
             ("setLineBreakMode:", button_set_line_break as usize),
-            ("tintColor", button_tint as usize),
-            ("setTintColor:", button_set_tint as usize),
             ("titleShadowOffset", button_shadow_offset as usize),
             ("setTitleShadowOffset:", button_set_shadow_offset as usize),
         ],
@@ -190,7 +188,6 @@ define_property!(
     id,
     0
 );
-define_property!(button_tint, button_set_tint, "tintColor", id, 0);
 define_property!(
     label_max_width,
     label_set_max_width_unused,

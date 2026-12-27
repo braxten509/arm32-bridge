@@ -12,8 +12,10 @@
 use super::bar_layout::{apply_bar_background, BAR_PICTURE, BAR_SHADOW};
 pub(super) use super::bar_layout::{refresh_bar, BAR_HEIGHT};
 use super::helpers::{copied, get_id, super_init_frame, view_class, OBJECT_INSTANCE_SIZE};
+use super::tint::{self, tint_of};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{Rect, Size};
+use crate::apple::screens::views::built_for_ios6;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_set, property_set_held, property_set_object};
@@ -31,6 +33,7 @@ pub(super) fn register() {
         ("setBarStyle:", bar_set_style as usize),
         ("tintColor", bar_tint as usize),
         ("setTintColor:", bar_set_tint as usize),
+        ("tintColorDidChange", bar_layout_subviews as usize),
         ("barTintColor", bar_bar_tint as usize),
         ("setBarTintColor:", bar_set_bar_tint as usize),
         ("isTranslucent", bar_translucent as usize),
@@ -169,7 +172,6 @@ pub(super) fn register() {
 
 define_property!(bar_items, bar_set_items_raw, "items", id, 0);
 define_property!(bar_style, bar_set_style_raw, "barStyle", isize, 0);
-define_property!(bar_tint, bar_set_tint, "tintColor", id, 0);
 define_property!(bar_bar_tint, bar_set_bar_tint_raw, "barTintColor", id, 0);
 define_property!(bar_translucent, bar_set_translucent, "translucent", bool, true);
 define_property!(bar_delegate, bar_set_delegate, "delegate", assign, 0);
@@ -219,6 +221,19 @@ extern "C" fn bar_init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
 
 extern "C" fn bar_layout_subviews(this: Id, _: Sel) {
     refresh_bar(this);
+}
+
+/// A bar's own tint color or that of the view it is in; before iOS 7 it colored the bar itself.
+extern "C" fn bar_tint(this: Id, _: Sel) -> Id {
+    if built_for_ios6() {
+        get_id(this, "tintColor")
+    } else {
+        tint_of(this)
+    }
+}
+
+extern "C" fn bar_set_tint(this: Id, selector: Sel, color: Id) {
+    tint::set_tint(this, selector, color);
 }
 
 extern "C" fn bar_set_items(this: Id, _: Sel, items: Id) {

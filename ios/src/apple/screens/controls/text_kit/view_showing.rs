@@ -21,7 +21,7 @@ use crate::apple::screens::controls::find;
 use crate::apple::screens::controls::helpers::{
     get_flag, get_float, get_id, new_view_named, set_float, set_frame, view_class, Insets,
 };
-use crate::apple::screens::controls::{newer_views, scroll};
+use crate::apple::screens::controls::{scroll, tint_of};
 use crate::apple::screens::typing;
 use crate::apple::screens::views::{screen_points, view_state};
 use crate::apple::shared::asking::ask;
@@ -296,7 +296,7 @@ extern "C" fn draw_tile(this: Id, _: Sel, _rect: Rect) {
 // ----- Caret and selection -----
 
 fn tint(view: Id, alpha: f64) -> Id {
-    let color = newer_views::tint_of(view);
+    let color = tint_of(view);
     let selector = runtime::sel("colorWithAlphaComponent:");
     match runtime::imp_for(color, selector) {
         Some(imp) => {

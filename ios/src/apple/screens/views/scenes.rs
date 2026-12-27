@@ -60,6 +60,7 @@ pub(super) fn register(registry: &mut Registry) {
     methods(
         runtime::class_named("UIWindow"),
         &[
+            ("init", window_plain_init as usize),
             ("initWithWindowScene:", window_init as usize),
             ("windowScene", window_scene as usize),
             ("setWindowScene:", set_window_scene as usize),
@@ -365,6 +366,13 @@ extern "C" fn open_sessions(_this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn window_init(this: Id, _: Sel, scene: Id) -> Id {
+    let window = window_plain_init(this, 0);
+    set_window_scene(window, 0, scene);
+    window
+}
+
+/// A window made without a frame fills the screen.
+extern "C" fn window_plain_init(this: Id, _: Sel) -> Id {
     let screen = runtime::send(runtime::class_named("UIScreen"), "mainScreen", &[]);
     let selector = runtime::sel("bounds");
     let bounds = match runtime::imp_for(screen, selector) {
@@ -375,15 +383,13 @@ extern "C" fn window_init(this: Id, _: Sel, scene: Id) -> Id {
         None => Rect::default(),
     };
     let selector = runtime::sel("initWithFrame:");
-    let window = match runtime::imp_for(this, selector) {
+    match runtime::imp_for(this, selector) {
         Some(implementation) => {
             let function: extern "C" fn(Id, Sel, Rect) -> Id = unsafe { std::mem::transmute(implementation) };
             function(this, selector, bounds)
         }
         None => this,
-    };
-    set_window_scene(window, 0, scene);
-    window
+    }
 }
 
 extern "C" fn window_scene(this: Id, _: Sel) -> Id {

@@ -16,7 +16,7 @@ use crate::apple::core_data::string::{self, Range};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::controls::auto_layout::own_size_changed;
 use crate::apple::screens::controls::helpers::{get_id, new_object, super_init_frame};
-use crate::apple::screens::controls::newer_views;
+use crate::apple::screens::controls::tint;
 use crate::apple::screens::typing;
 use crate::apple::screens::views::built_for_ios6;
 use crate::apple::shared::counted;
@@ -375,7 +375,7 @@ extern "C" fn set_text_alignment(this: Id, _: Sel, alignment: isize) {
 /// How links look: in the view's tint unless the program says otherwise.
 extern "C" fn link_look(this: Id, _: Sel) -> Id {
     match get_id(this, "linkTextAttributes") {
-        0 => dictionary(&vec![(COLOR.into(), newer_views::tint_of(this))]),
+        0 => dictionary(&vec![(COLOR.into(), tint::tint_of(this))]),
         look => look,
     }
 }
