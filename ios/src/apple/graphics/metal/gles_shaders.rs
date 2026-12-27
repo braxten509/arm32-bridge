@@ -11,17 +11,19 @@
 //! Main parts, in order: shader constants, `build_render_pipeline`, `build_compute_pipeline`,
 //! and private GLSL rewrite, compile, and link helpers.
 
+use std::collections::HashMap;
 use std::ffi::CString;
 
 use super::backend::RenderPipelineSpec;
 use super::gles_backend::{BoundBlockInfo, BoundTextureInfo, CompiledRenderPipeline};
-use super::gles_images::{written_declaration, RenderImages};
+use super::gles_images::{declared_image_binding, min_image_units, RenderImages};
 use super::gles_symbols::{
     glDeleteProgram, glGetUniformBlockIndex, glUniformBlockBinding, target_for_resource_kind, GL_COMPUTE_SHADER,
     GL_INVALID_INDEX,
 };
 use crate::apple::graphics::metal_shaders::{
-    ResourceKind, ShaderStage, TranslatedFunction, FIRST_INSTANCE, FIRST_VERTEX,
+    ResourceKind, ShaderStage, TranslatedFunction, FIRST_INSTANCE, FIRST_VERTEX, SAMPLE_POSITIONS, STORAGE_START,
+    TARGET_LAYER, TARGET_VIEWPORT,
 };
 use crate::apple::graphics::opengl::{self, Enum};
 
@@ -34,13 +36,108 @@ const CLIP_PLANES_LINE: &str = "out highp float gl_ClipDistance[";
 const CLIP_EXTENSION: &str = "GL_EXT_clip_cull_distance";
 const DEPTH_REMAP_LINE: &str = "gl_Position.z = gl_Position.z * 2.0 - gl_Position.w;";
 const FLIPPED_POINT_COORD: &str = "vec2(gl_PointCoord.x, 1.0 - gl_PointCoord.y)";
+const GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS: Enum = 0x8B4C;
+const GL_MAX_TEXTURE_IMAGE_UNITS: Enum = 0x8872;
+const GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS: Enum = 0x91BC;
+const GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS: Enum = 0x8B4D;
+const GL_MAX_IMAGE_UNITS: Enum = 0x8F38;
+const GL_MAX_VERTEX_IMAGE_UNIFORMS: Enum = 0x90CA;
+const GL_MAX_FRAGMENT_IMAGE_UNIFORMS: Enum = 0x90CE;
+const GL_MAX_COMPUTE_IMAGE_UNIFORMS: Enum = 0x91BD;
+const GL_MAX_COMBINED_IMAGE_UNIFORMS: Enum = 0x90CF;
+
+/// Real GLES driver texture and image unit limits queried when the context is created.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct UnitLimits {
+    pub vertex_textures: u32,
+    pub fragment_textures: u32,
+    pub compute_textures: u32,
+    pub combined_textures: u32,
+    pub image_units: u32,
+    pub vertex_images: u32,
+    pub fragment_images: u32,
+    pub compute_images: u32,
+    pub combined_images: u32,
+}
+
+impl Default for UnitLimits {
+    fn default() -> Self {
+        Self {
+            vertex_textures: 16,
+            fragment_textures: 16,
+            compute_textures: 16,
+            combined_textures: 48,
+            image_units: 4,
+            vertex_images: 0,
+            fragment_images: 0,
+            compute_images: 4,
+            combined_images: 4,
+        }
+    }
+}
+
+impl UnitLimits {
+    /// Queries the current GLES context for its real per-stage texture and image unit limits.
+    pub(super) fn read(version: (i32, i32)) -> Self {
+        let query = |name: Enum, fallback: u32| {
+            let mut value = 0i32;
+            unsafe { opengl::glGetIntegerv(name, &mut value) };
+            u32::try_from(value).ok().filter(|&count| count > 0).unwrap_or(fallback)
+        };
+        let query_zero_ok = |name: Enum| {
+            let mut value = 0i32;
+            unsafe { opengl::glGetIntegerv(name, &mut value) };
+            u32::try_from(value).unwrap_or(0)
+        };
+        let mut limits = Self {
+            vertex_textures: query(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, 16),
+            fragment_textures: query(GL_MAX_TEXTURE_IMAGE_UNITS, 16),
+            compute_textures: 16,
+            combined_textures: query(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 48),
+            image_units: 0,
+            vertex_images: 0,
+            fragment_images: 0,
+            compute_images: 0,
+            combined_images: 0,
+        };
+        if version >= (3, 1) {
+            limits.compute_textures = query(GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS, 16);
+            limits.image_units = query(GL_MAX_IMAGE_UNITS, 4);
+            limits.vertex_images = query_zero_ok(GL_MAX_VERTEX_IMAGE_UNIFORMS);
+            limits.fragment_images = query_zero_ok(GL_MAX_FRAGMENT_IMAGE_UNIFORMS);
+            limits.compute_images = query(GL_MAX_COMPUTE_IMAGE_UNIFORMS, 4);
+            limits.combined_images = query(GL_MAX_COMBINED_IMAGE_UNIFORMS, 4);
+        }
+        limits
+    }
+}
 
 /// Compiles, links, and reflects an OpenGL ES 3 render program from `spec`.
 ///
-/// `version` is the system's: 3.1 adds shader calls that some games' shaders need.
+/// When uncollapsed default `RGBA8` read-write images exceed driver limits but collapsed `R32*`
+/// pairs fit, defers compilation until `RenderImages::fitting` knows the bound texture formats.
 pub(super) fn build_render_pipeline(
     spec: &RenderPipelineSpec,
     version: (i32, i32),
+    limits: UnitLimits,
+) -> Result<CompiledRenderPipeline, String> {
+    build_render_pipeline_inner(spec, version, limits, false)
+}
+
+/// Compiles, links, and enforces exact image-unit limits for a format-specific render pipeline.
+pub(super) fn build_render_pipeline_exact(
+    spec: &RenderPipelineSpec,
+    version: (i32, i32),
+    limits: UnitLimits,
+) -> Result<CompiledRenderPipeline, String> {
+    build_render_pipeline_inner(spec, version, limits, true)
+}
+
+fn build_render_pipeline_inner(
+    spec: &RenderPipelineSpec,
+    version: (i32, i32),
+    limits: UnitLimits,
+    exact_formats: bool,
 ) -> Result<CompiledRenderPipeline, String> {
     let mut vertex_source = rewrite_vertex_y_flip(&spec.vertex_function.glsl_source);
     // The flipped picture turns points over too: Metal counts their `y` from the top.
@@ -56,19 +153,50 @@ pub(super) fn build_render_pipeline(
         }
     }
     let clip_planes = clip_planes(&mut vertex_source);
-    let program = compile_and_link_render_program(&vertex_source, &fragment_source)?;
-    let mut stages = vec![(ShaderStage::Vertex, &spec.vertex_function)];
-    stages.extend(
-        spec.fragment_function
-            .iter()
-            .map(|function| (ShaderStage::Fragment, function)),
-    );
-    let (mut blocks, mut textures) = (Vec::new(), Vec::new());
-    let (mut next_point, mut next_unit) = (0, 0);
-    for (stage, function) in stages {
-        blocks.extend(find_blocks(program, stage, function, &mut next_point));
-        textures.extend(find_textures(program, stage, function, &mut next_unit));
+    vertex_source = align_varying_interpolation(&vertex_source, &fragment_source);
+    let vertex_storage_count = count_storage_blocks(&vertex_source);
+    if vertex_storage_count > 0 {
+        fragment_source = shift_storage_bindings(&fragment_source, vertex_storage_count);
     }
+    let writes_layer = vertex_source.contains(TARGET_LAYER);
+    let writes_viewport = vertex_source.contains(TARGET_VIEWPORT);
+    let min_vertex_images = min_image_units(&spec.vertex_function, &vertex_source);
+    if (writes_layer || writes_viewport) && (vertex_storage_count > 0 || min_vertex_images > 0) {
+        let message = format!(
+            "Metal: layered/multi-viewport vertex shader '{}' with buffer or image writes is not supported on GLES",
+            spec.vertex_function.name
+        );
+        crate::log!("{message}");
+        return Err(message);
+    }
+    let default_fits_images = check_render_unit_limits(spec, &vertex_source, &fragment_source, limits, exact_formats)?;
+    let (program, blocks, textures) = if default_fits_images {
+        let program = compile_and_link_render_program(&vertex_source, &fragment_source)?;
+        let mut stages = vec![(ShaderStage::Vertex, &spec.vertex_function, vertex_source.as_str())];
+        stages.extend(
+            spec.fragment_function
+                .iter()
+                .map(|function| (ShaderStage::Fragment, function, fragment_source.as_str())),
+        );
+        let (mut blocks, mut textures) = (Vec::new(), Vec::new());
+        let (mut next_point, mut next_unit) = (0, 0);
+        for (stage, function, compiled_source) in stages {
+            blocks.extend(find_blocks(program, stage, function, compiled_source, &mut next_point));
+            textures.extend(find_textures(program, stage, function, compiled_source, &mut next_unit));
+        }
+        if next_unit > limits.combined_textures {
+            let message = format!(
+                "Metal: render pipeline '{}' needs {next_unit} combined texture units, but the GLES driver offers {}",
+                spec.vertex_function.name, limits.combined_textures
+            );
+            crate::log!("{message}");
+            unsafe { glDeleteProgram(program) };
+            return Err(message);
+        }
+        (program, blocks, textures)
+    } else {
+        (0, Vec::new(), Vec::new())
+    };
     let mut held = vec![(ShaderStage::Vertex, spec.vertex_function.held.clone())];
     if let Some(fragment) = &spec.fragment_function {
         held.push((ShaderStage::Fragment, fragment.held.clone()));
@@ -85,23 +213,125 @@ pub(super) fn build_render_pipeline(
         let by_corner = &spec.vertex_function.corner_varyings;
         fragment.corner_varyings.iter().any(|name| by_corner.contains(name))
     });
+    let location_of = |name: &str| {
+        if program != 0 {
+            uniform_location(program, name)
+        } else {
+            -1
+        }
+    };
     Ok(CompiledRenderPipeline {
         program,
         turns_corners,
+        writes_layer,
+        writes_viewport,
         held,
         blocks,
         textures,
         vertex_attributes: spec.vertex_attributes.clone(),
         vertex_layouts: spec.vertex_layouts.clone(),
         shader_integer_locations,
-        first_instance_location: uniform_location(program, FIRST_INSTANCE),
-        first_vertex_location: uniform_location(program, FIRST_VERTEX),
+        first_instance_location: location_of(FIRST_INSTANCE),
+        first_vertex_location: location_of(FIRST_VERTEX),
+        target_layer_location: location_of(TARGET_LAYER),
+        target_viewport_location: location_of(TARGET_VIEWPORT),
+        sample_positions_location: location_of(SAMPLE_POSITIONS),
         color_attachments: spec.color_attachments.clone(),
         alpha_to_coverage: spec.alpha_to_coverage,
         rasterization_enabled: spec.rasterization_enabled,
         clip_planes,
-        images: RenderImages::of(spec, version),
+        images: if exact_formats {
+            None
+        } else {
+            RenderImages::of(spec, version, limits, default_fits_images)
+        },
     })
+}
+
+/// Checks stage and combined texture/image counts against the real GLES driver limits.
+///
+/// Returns `Ok(true)` when the current declarations fit directly, `Ok(false)` when default
+/// uncollapsed read-write images exceed limits but collapsed `R32*` bindings can still fit
+/// (only when `exact_formats` is `false`), or `Err` when the pipeline cannot fit on this driver.
+fn check_render_unit_limits(
+    spec: &RenderPipelineSpec,
+    vertex_source: &str,
+    fragment_source: &str,
+    limits: UnitLimits,
+    exact_formats: bool,
+) -> Result<bool, String> {
+    let (vertex_textures, vertex_images) = count_declared_units(&spec.vertex_function, vertex_source);
+    let (fragment_textures, fragment_images) = spec
+        .fragment_function
+        .as_ref()
+        .map(|function| count_declared_units(function, fragment_source))
+        .unwrap_or((0, 0));
+    let texture_checks = [
+        (vertex_textures, limits.vertex_textures, "vertex texture"),
+        (fragment_textures, limits.fragment_textures, "fragment texture"),
+        (
+            vertex_textures + fragment_textures,
+            limits.combined_textures,
+            "combined texture",
+        ),
+    ];
+    for (needed, offered, label) in texture_checks {
+        if needed > offered {
+            let message = format!(
+                "Metal: render pipeline '{}' needs {needed} {label} units, but the GLES driver offers {offered}",
+                spec.vertex_function.name
+            );
+            crate::log!("{message}");
+            return Err(message);
+        }
+    }
+    let max_combined_images = limits.combined_images.min(limits.image_units);
+    let min_vertex = if exact_formats {
+        vertex_images
+    } else {
+        min_image_units(&spec.vertex_function, vertex_source)
+    };
+    let min_fragment = if exact_formats {
+        fragment_images
+    } else {
+        spec.fragment_function
+            .as_ref()
+            .map(|function| min_image_units(function, fragment_source))
+            .unwrap_or(0)
+    };
+    for (needed, offered, label) in [
+        (min_vertex, limits.vertex_images, "vertex image"),
+        (min_fragment, limits.fragment_images, "fragment image"),
+        (min_vertex + min_fragment, max_combined_images, "combined image"),
+    ] {
+        if needed > offered {
+            let message = format!(
+                "Metal: render pipeline '{}' needs {needed} {label} units, but the GLES driver offers {offered}",
+                spec.vertex_function.name
+            );
+            crate::log!("{message}");
+            return Err(message);
+        }
+    }
+    Ok(vertex_images <= limits.vertex_images
+        && fragment_images <= limits.fragment_images
+        && vertex_images + fragment_images <= max_combined_images)
+}
+
+/// Counts declared sampled-texture uniforms and image uniforms in a compiled shader source.
+pub(super) fn count_declared_units(function: &TranslatedFunction, compiled_source: &str) -> (u32, u32) {
+    let (mut textures, mut images) = (0u32, 0u32);
+    for binding in &function.bindings {
+        if matches!(binding.kind, ResourceKind::Buffer | ResourceKind::Sampler) {
+            continue;
+        }
+        if declared_image_binding(compiled_source, &binding.name).is_some() {
+            images += 1;
+        } else if compiled_source.contains(&format!(" {};", binding.name)) {
+            textures += 1;
+        }
+    }
+    (textures, images)
 }
 
 /// How many clipping planes a vertex shader sets; on a chip without them, the shader leaves them out.
@@ -122,19 +352,152 @@ fn clip_planes(source: &mut String) -> u32 {
     0
 }
 
-/// Finds the uniform blocks of both stages and gives each a binding point.
+/// Rewrites vertex shader `out` varying interpolation qualifiers to agree with the fragment shader.
+///
+/// Metal chooses interpolation (`flat`, `smooth`, `centroid`, `sample`) in the fragment function,
+/// whereas OpenGL ES requires matching qualifiers on both stages at link time.
+fn align_varying_interpolation(vertex_source: &str, fragment_source: &str) -> String {
+    let mut fragment_qualifiers: HashMap<&str, &str> = HashMap::new();
+    for line in fragment_source.lines() {
+        if let Some((qualifiers, _, name)) = parse_varying_line(line, "in") {
+            fragment_qualifiers.insert(name, qualifiers);
+        }
+    }
+    if fragment_qualifiers.is_empty() {
+        return vertex_source.to_string();
+    }
+    let mut output = String::with_capacity(vertex_source.len() + 64);
+    for line in vertex_source.lines() {
+        if let Some((_, rest, name)) = parse_varying_line(line, "out") {
+            if let Some(&fragment_prefix) = fragment_qualifiers.get(name) {
+                output.push_str(fragment_prefix);
+                output.push_str(rest);
+                output.push('\n');
+                continue;
+            }
+        }
+        output.push_str(line);
+        output.push('\n');
+    }
+    output
+}
+
+/// Parses a top-level varying declaration (`[qualifiers] <direction> <type> <name>[N];`).
+///
+/// Returns `(qualifiers_with_trailing_space, slice_starting_at_direction, varying_name)`.
+fn parse_varying_line<'a>(line: &'a str, direction: &str) -> Option<(&'a str, &'a str, &'a str)> {
+    if line.starts_with([' ', '\t']) {
+        return None;
+    }
+    let trimmed = line.trim_end();
+    let without_semicolon = trimmed.strip_suffix(';')?;
+    if without_semicolon.contains('(') || without_semicolon.contains('{') {
+        return None;
+    }
+    let mut cursor = 0usize;
+    let bytes = without_semicolon.as_bytes();
+    while cursor < bytes.len() {
+        let word_start = cursor;
+        while cursor < bytes.len() && !bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        let word = &without_semicolon[word_start..cursor];
+        let is_qualifier = matches!(word, "flat" | "smooth" | "centroid" | "sample" | "noperspective");
+        if is_qualifier {
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            continue;
+        }
+        if word != direction {
+            return None;
+        }
+        let qualifiers = &trimmed[..word_start];
+        let rest = &trimmed[word_start..];
+        let last_word = without_semicolon.split_whitespace().last()?;
+        let name = last_word.split('[').next().unwrap_or("");
+        if name.is_empty() || name.starts_with("gl_") {
+            return None;
+        }
+        return Some((qualifiers, rest, name));
+    }
+    None
+}
+
+/// Counts `std430` storage buffer declarations in a shader source.
+fn count_storage_blocks(source: &str) -> u32 {
+    source
+        .lines()
+        .filter(|line| line.trim_start().starts_with("layout(std430, binding = "))
+        .count() as u32
+}
+
+/// Shifts fragment `std430` storage buffer bindings past the vertex stage's bindings so they do not collide.
+fn shift_storage_bindings(source: &str, offset: u32) -> String {
+    let mut output = String::with_capacity(source.len());
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("layout(std430, binding = ") {
+            if let Some((digits, tail)) = rest.split_once(')') {
+                if let Ok(binding) = digits.trim().parse::<u32>() {
+                    output.push_str(&format!("layout(std430, binding = {}){tail}\n", binding + offset));
+                    continue;
+                }
+            }
+        }
+        output.push_str(line);
+        output.push('\n');
+    }
+    output
+}
+
+/// Finds the declared `std430` binding number for `block_name` inside `compiled_source`.
+fn declared_storage_binding(compiled_source: &str, block_name: &str) -> Option<u32> {
+    let marker = format!(") buffer {block_name} ");
+    for line in compiled_source.lines() {
+        if let Some((prefix, _)) = line.split_once(&marker) {
+            if let Some(digits) = prefix.trim_start().strip_prefix("layout(std430, binding = ") {
+                return digits.trim().parse::<u32>().ok();
+            }
+        }
+    }
+    None
+}
+
+/// Finds the uniform and storage blocks of both stages and gives each a binding point.
 fn find_blocks(
     program: u32,
     stage: ShaderStage,
     function: &TranslatedFunction,
+    compiled_source: &str,
     next_point: &mut u32,
 ) -> Vec<BoundBlockInfo> {
     let mut blocks = Vec::new();
+    let prefix = match stage {
+        ShaderStage::Vertex => "vs",
+        ShaderStage::Fragment => "fs",
+        ShaderStage::Compute => "cs",
+    };
     for binding in function
         .bindings
         .iter()
         .filter(|binding| binding.kind == ResourceKind::Buffer)
     {
+        if binding.byte_size.is_none() {
+            let Some(storage_point) = declared_storage_binding(compiled_source, &binding.name) else {
+                continue;
+            };
+            let start_name = format!("{prefix}_buffer{}{STORAGE_START}", binding.metal_index);
+            blocks.push(BoundBlockInfo {
+                stage,
+                metal_index: binding.metal_index as usize,
+                binding_point: storage_point,
+                byte_size: 0,
+                is_storage: true,
+                start_location: uniform_location(program, &start_name),
+            });
+            continue;
+        }
         let name = CString::new(binding.name.as_str()).unwrap_or_default();
         let index = unsafe { glGetUniformBlockIndex(program, name.as_ptr()) };
         if index == GL_INVALID_INDEX {
@@ -146,6 +509,8 @@ fn find_blocks(
             metal_index: binding.metal_index as usize,
             binding_point: *next_point,
             byte_size: binding.byte_size.unwrap_or(SMALLEST_BLOCK) as usize,
+            is_storage: false,
+            start_location: -1,
         });
         *next_point += 1;
     }
@@ -157,6 +522,7 @@ pub(super) fn find_textures(
     program: u32,
     stage: ShaderStage,
     function: &TranslatedFunction,
+    compiled_source: &str,
     next_unit: &mut u32,
 ) -> Vec<BoundTextureInfo> {
     let mut textures = Vec::new();
@@ -175,9 +541,9 @@ pub(super) fn find_textures(
             levels_location: uniform_location(program, &format!("{}_levels", binding.name)),
             image_unit: None,
         };
-        // A written picture's unit is fixed by its `binding` in the source.
-        if written_declaration(&function.glsl_source, &binding.name).is_some() {
-            found.image_unit = Some(binding.gl_binding);
+        // A written picture's unit is fixed by its `binding` in the compiled source.
+        if let Some(unit) = declared_image_binding(compiled_source, &binding.name) {
+            found.image_unit = Some(unit);
             textures.push(found);
             continue;
         }

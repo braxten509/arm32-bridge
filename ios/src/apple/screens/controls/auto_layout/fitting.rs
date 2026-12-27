@@ -13,7 +13,7 @@ use rustc_hash::FxHashSet;
 
 use super::super::helpers::class_is;
 use super::gathering::{Gathering, Source, Tie};
-use super::own_sizes::{own_size, size_that_fits};
+use super::own_sizes::{alignment_insets_of, own_size, size_that_fits};
 use super::places::Part;
 use super::tableau::{Relation, Sum};
 use super::{passes, solve};
@@ -44,6 +44,9 @@ pub(super) fn register() {
 /// The size `view` takes when it is wished to be `wanted`, with a strength for each direction.
 fn fitting_size(view: Id, wanted: Size, strengths: [f64; 2]) -> Size {
     passes::update_rules(view, 0);
+    let insets = alignment_insets_of(view);
+    // As Apple's: the wish is for what the insets leave, so a view asked to be 100 wide becomes wider by them.
+    let target = [wanted.width, wanted.height];
     let is_told = Cell::new(false);
     let wish = |gathering: &mut Gathering| {
         let sizes = gathering.places.of(view).length;
@@ -51,7 +54,7 @@ fn fitting_size(view: Id, wanted: Size, strengths: [f64; 2]) -> Size {
         let named = rules.flat_map(|line| &line.sum.shares);
         let mut parts = named.map(|&(unknown, _)| gathering.places.unknowns[unknown]);
         is_told.set(parts.any(|(item, part)| item == view && matches!(part, Part::Length(_))));
-        for ((size, wanted), strength) in sizes.into_iter().zip([wanted.width, wanted.height]).zip(strengths) {
+        for ((size, wanted), strength) in sizes.into_iter().zip(target).zip(strengths) {
             let sum = size.plus(&Sum::number(wanted), -1.0);
             gathering.line(sum, Relation::Equal, strength, Tie::FirstYields);
         }
@@ -64,8 +67,8 @@ fn fitting_size(view: Id, wanted: Size, strengths: [f64; 2]) -> Size {
     let whole = |value: f64| ((value * scale - PIXEL_ERROR).ceil() / scale).max(0.0);
     let size = found.size_of(view);
     Size {
-        width: whole(size.width),
-        height: whole(size.height),
+        width: whole(size.width + insets.left + insets.right),
+        height: whole(size.height + insets.top + insets.bottom),
     }
 }
 
@@ -76,7 +79,11 @@ fn size_without_rules(view: Id, wanted: Size) -> Size {
         .iter()
         .any(|class| class_is(view, class));
     if is_control && own.width >= 0.0 && own.height >= 0.0 {
-        return own;
+        let insets = alignment_insets_of(view);
+        return Size {
+            width: (own.width + insets.left + insets.right).max(0.0),
+            height: (own.height + insets.top + insets.bottom).max(0.0),
+        };
     }
     if is_control {
         return size_that_fits(view, wanted);

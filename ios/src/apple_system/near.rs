@@ -21,7 +21,7 @@ use super::free_runs::FreeRuns;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-const SIZE: usize = 12 << 30;
+pub(super) const SIZE: usize = 12 << 30;
 const LINE: usize = 4 << 30;
 /// Linux's flag to map at an exact address only when nothing is there (missing in `libc` for Android).
 pub const MAP_FIXED_NO_REPLACE: i32 = 0x10_0000;
@@ -145,7 +145,13 @@ impl Drop for Quiet {
 
 /// Whether `address` lies in the stretch.
 pub fn contains(address: usize) -> bool {
-    area().is_some_and(|area| (area.start..area.start + SIZE).contains(&address))
+    offset(address).is_some()
+}
+
+/// How far into the stretch `address` lies, or None outside of it.
+pub(super) fn offset(address: usize) -> Option<usize> {
+    let from_start = address.checked_sub(area()?.start)?;
+    (from_start < SIZE).then_some(from_start)
 }
 
 /// Fresh zeroed pages with `protection`, starting on `align` (a power of two;

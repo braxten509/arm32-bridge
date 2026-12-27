@@ -15,6 +15,10 @@ use super::bar_items::title::{lay_title, Room};
 use super::bar_items::{groups, large_titles};
 use super::fonts;
 use super::helpers::{class_is, colored, frame_of, get_flag, get_float, get_id, new_view_named, set_frame, text_of};
+use super::modern::symbols::{
+    is_symbol as is_symbol_image, resolved_with_preferred, symbol_configuration_for_font,
+    symbol_configuration_with_scale,
+};
 use super::tint::{chosen_tint, tint_of};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{symbol_picture, SIDE_PER_POINT};
@@ -37,6 +41,8 @@ const BUTTON_MIN_WIDTH: f64 = 36.0;
 const BUTTON_MAX_WIDTH: f64 = 140.0;
 const BUTTON_TEXT_PADDING: f64 = 16.0;
 const TITLE_FONT_SIZE: f64 = 17.0;
+/// `UIImageSymbolScaleLarge` for bar button symbols without an explicit size.
+const LARGE_SYMBOL_SCALE: isize = 3;
 /// How large the pictures of system items are, and how thin their lines are beside those of other drawings.
 const PICTURE_SIDE: f64 = 24.0;
 const PICTURE_LINES: f64 = 0.7;
@@ -228,7 +234,23 @@ fn bar_button(picture: Id, title: &str, font: Id, color: Id, tint: Id) -> (Id, f
     property_set(button, "barManaged", 1);
     runtime::send(button, "setTintColor:", &[tint]);
     if picture != 0 {
-        width += image_points(picture).width;
+        let symbol_configuration = if is_symbol_image(picture) {
+            if title.is_empty() {
+                symbol_configuration_with_scale(LARGE_SYMBOL_SCALE)
+            } else {
+                symbol_configuration_for_font(font)
+            }
+        } else {
+            0
+        };
+        if symbol_configuration != 0 {
+            runtime::send(
+                button,
+                "setPreferredSymbolConfiguration:forImageInState:",
+                &[symbol_configuration, 0],
+            );
+        }
+        width += image_points(resolved_with_preferred(picture, symbol_configuration)).width;
         runtime::send(button, "setImage:forState:", &[picture, 0]);
     }
     if !title.is_empty() {

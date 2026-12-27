@@ -11,6 +11,7 @@
 
 use super::backend::PresentRequest;
 use super::gles_backend::GlesState;
+use super::gles_compute::{GL_FRAMEBUFFER_BARRIER_BIT, GL_TEXTURE_FETCH_BARRIER_BIT};
 use super::gles_symbols::{EGL_HEIGHT, EGL_WIDTH, GL_TEXTURE_TWO_DIMENSIONAL};
 use crate::apple::graphics::eagl::{self, eglMakeCurrent, eglQuerySurface, eglSwapBuffers};
 use crate::apple::graphics::opengl::{self, Enum};
@@ -41,6 +42,7 @@ void main() {\n\
 
 /// Presents a `CAMetalDrawable` texture to the Android EGL window or headless PC PNG dump.
 pub(super) fn present_drawable_texture(state: &mut GlesState, request: &PresentRequest) {
+    state.sync_writes(GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     let Some(frame) = eagl::begin_metal_frame(request.layer) else {
         return;
     };

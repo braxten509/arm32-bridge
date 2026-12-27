@@ -15,9 +15,10 @@ use super::modal_motion::{
     call_copied_block, cancel_pending_modals, complete_after, copy_block, enqueue_pending_modal, modal_begin,
     modal_busy, modal_end_after, modal_motion, modal_seconds, overlay_seconds, release_copied_block, PendingModal,
 };
+use super::passing::Passing;
 use super::presentation::{drain_modal_queue, shown};
 use super::view::{view_center, view_set_center, view_state};
-use super::window::{did_appear, did_disappear, disappeared_at_once, take_out, will_appear, will_disappear};
+use super::window::{did_appear, did_disappear, disappeared_at_once, take_out};
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::Point;
 use crate::apple::screens::controls::presenting::{self, Leaving};
@@ -348,8 +349,11 @@ fn hide_presented(
     } else {
         0
     };
-    let hiding = will_disappear(controller, animated);
-    let showing = restore && covered != 0 && will_appear(uncovered, animated);
+    let hiding = Passing::leaving(controller, view, animated);
+    let showing = match restore && covered != 0 {
+        true => Passing::arriving(uncovered, covered, animated),
+        false => Passing::nobody(),
+    };
     if restore && covered != 0 && view_state(covered).superview != window {
         let index = view_state(window).subviews.iter().position(|&child| child == view);
         attach(window, covered, index);
@@ -369,20 +373,14 @@ fn hide_presented(
             view_set_center(view, 0, center);
         }
         presenting::over(coordinator);
-        if showing {
-            if defer_finish {
-                did_appear(uncovered, animated);
-            } else {
-                shown(uncovered, animated);
-            }
-        }
-        if hiding {
-            if defer_finish {
-                did_disappear(controller, animated);
-            } else {
-                gone(controller, animated);
-            }
-        }
+        showing.end(|screen| match defer_finish {
+            true => did_appear(screen, animated),
+            false => shown(screen, animated),
+        });
+        hiding.end(|screen| match defer_finish {
+            true => did_disappear(screen, animated),
+            false => gone(screen, animated),
+        });
         if !to_unlink.is_empty() {
             unlink_closed(uncovered, &to_unlink);
         }

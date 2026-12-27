@@ -45,6 +45,7 @@ const PAYLOAD_OFFSET: usize = 8;
 const MAX_SAFE_CONTENTS_DEPTH: usize = 16;
 
 static IDENTITY_CLASS: OnceLock<Class> = OnceLock::new();
+static IDENTITY_TYPE_ID: OnceLock<usize> = OnceLock::new();
 
 struct IdentityState {
     certificate: Id,
@@ -69,13 +70,32 @@ struct ExtractedBags {
     certificates: Vec<BagCertificate>,
 }
 
-/// Registers `__SecIdentity`, `SecIdentityCopyCertificate`, and `SecPKCS12Import`.
+/// Registers `__SecIdentity`, `SecIdentityGetTypeID`, `SecIdentityCopyCertificate`,
+/// `SecIdentityCopyPrivateKey`, and `SecPKCS12Import`.
 pub(super) fn register(registry: &mut Registry) {
     let class = define_class("__SecIdentity", "NSObject", IDENTITY_INSTANCE_SIZE);
-    type_ids::bind_counted_class(class);
+    let type_id = type_ids::bind_counted_class(class);
     let _ = IDENTITY_CLASS.set(class);
+    let _ = IDENTITY_TYPE_ID.set(type_id);
+    registry.function("SecIdentityGetTypeID", sec_identity_get_type_id as usize);
     registry.function("SecIdentityCopyCertificate", sec_identity_copy_certificate as usize);
+    registry.function("SecIdentityCopyPrivateKey", sec_identity_copy_private_key as usize);
     registry.function("SecPKCS12Import", sec_pkcs12_import as usize);
+}
+
+/// Returns `(certificate, private_key)` owned handles inside a `SecIdentityRef`, if valid.
+pub fn identity_parts(identity: Id) -> Option<(Id, Id)> {
+    let state = identity_of(identity)?;
+    Some((counted::retain(state.certificate), counted::retain(state.private_key)))
+}
+
+/// Reports whether `object` is a `__SecIdentity` instance.
+pub fn is_identity(object: Id) -> bool {
+    identity_of(object).is_some()
+}
+
+extern "C" fn sec_identity_get_type_id() -> usize {
+    IDENTITY_TYPE_ID.get().copied().unwrap_or(0)
 }
 
 /// Returns the retained `SecCertificateRef` belonging to a `SecIdentityRef` (`SecIdentityCopyCertificate`).
@@ -87,6 +107,18 @@ extern "C" fn sec_identity_copy_certificate(identity: Id, certificate_out: *mut 
         return PARAM_ERROR;
     };
     unsafe { *certificate_out = counted::retain(state.certificate) };
+    SUCCESS
+}
+
+/// Returns the retained `SecKeyRef` private key belonging to a `SecIdentityRef` (`SecIdentityCopyPrivateKey`).
+extern "C" fn sec_identity_copy_private_key(identity: Id, key_out: *mut Id) -> i32 {
+    if key_out.is_null() {
+        return PARAM_ERROR;
+    }
+    let Some(state) = identity_of(identity) else {
+        return PARAM_ERROR;
+    };
+    unsafe { *key_out = counted::retain(state.private_key) };
     SUCCESS
 }
 

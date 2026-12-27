@@ -9,7 +9,7 @@ use super::glsl_shapes::{identifier, Scalar};
 use super::ResourceKind;
 
 /// What a Metal texture type declares.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TextureShape {
     pub(crate) kind: ResourceKind,
     pub(crate) sample: Scalar,
@@ -39,6 +39,8 @@ impl TextureShape {
             "depthcube" => (ResourceKind::TextureCube, true),
             "texture2d_ms" => (ResourceKind::Texture2DSamples, false),
             "depth2d_ms" => (ResourceKind::Texture2DSamples, true),
+            "texture2d_ms_array" => (ResourceKind::Texture2DSamplesArray, false),
+            "depth2d_ms_array" => (ResourceKind::Texture2DSamplesArray, true),
             "depth2d_array" => (ResourceKind::Texture2DArray, true),
             _ => return None,
         };
@@ -123,7 +125,10 @@ impl TextureShape {
 
     /// Whether a slice is named after the coordinate.
     pub(crate) fn has_slices(&self) -> bool {
-        matches!(self.kind, ResourceKind::Texture2DArray | ResourceKind::TextureCubeArray)
+        matches!(
+            self.kind,
+            ResourceKind::Texture2DArray | ResourceKind::TextureCubeArray | ResourceKind::Texture2DSamplesArray
+        )
     }
 
     /// A coordinate with its slice, as the one longer coordinate GLSL wants.
@@ -155,6 +160,7 @@ impl TextureShape {
             ResourceKind::Texture2DArray => "2DArray",
             ResourceKind::TextureCubeArray => "CubeArray",
             ResourceKind::Texture2DSamples => "2DMS",
+            ResourceKind::Texture2DSamplesArray => "2DMSArray",
             _ => "2D",
         };
         let prefix = match self.sample.glsl() {
@@ -199,6 +205,18 @@ impl TextureShape {
     pub(crate) fn declare_read(&self, name: &str, binding: u32) -> String {
         let (kind, format) = (self.glsl_type(false), self.usual_format());
         format!("layout({format}, binding = {binding}) coherent readonly uniform highp {kind} {name};")
+    }
+
+    /// The declaration for an image used with `imageAtomic*` (requires 32-bit single-channel format
+    /// and neither `readonly` nor `writeonly` in GLSL ES 3.10).
+    pub(crate) fn declare_atomic(&self, name: &str, binding: u32) -> String {
+        let kind = self.glsl_type(false);
+        let format = match self.sample.glsl() {
+            "int" => "r32i",
+            "uint" => "r32ui",
+            _ => "r32f",
+        };
+        format!("layout({format}, binding = {binding}) coherent uniform highp {kind} {name};")
     }
 
     /// Metal picks the pixel format when the game runs; 8-bit color is the usual one.

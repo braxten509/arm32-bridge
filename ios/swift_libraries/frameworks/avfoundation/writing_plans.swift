@@ -12,7 +12,23 @@ import VideoToolbox
 @_exported import AVFoundation
 
 private typealias ErrorSlot = UnsafeMutablePointer<Unmanaged<NSError>?>
-private typealias CompressionOutputBlock = @convention(block) (OSStatus, UInt32, CMSampleBuffer?) -> Void
+private typealias CompressionOutputFunction = @convention(c) (
+    UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, OSStatus, VTEncodeInfoFlags, CMSampleBuffer?
+) -> Void
+
+private final class CompressionCallbackBox {
+    let handler: @Sendable (OSStatus, VTEncodeInfoFlags, CMSampleBuffer?) -> Void
+    init(_ handler: @escaping @Sendable (OSStatus, VTEncodeInfoFlags, CMSampleBuffer?) -> Void) {
+        self.handler = handler
+    }
+}
+
+private let compressionOutputTrampoline: CompressionOutputFunction = {
+    refCon, _, status, infoFlags, sampleBuffer in
+    guard let refCon else { return }
+    let box = Unmanaged<CompressionCallbackBox>.fromOpaque(refCon).takeUnretainedValue()
+    box.handler(status, infoFlags, sampleBuffer)
+}
 
 /// Objective-C planner and segment-request selectors matching AVFoundation's headers.
 @objc private protocol PlannerCalls: NSObjectProtocol {
@@ -36,12 +52,21 @@ private typealias CompressionOutputBlock = @convention(block) (OSStatus, UInt32,
     func cancelSegment()
 }
 
-/// The code of an Objective-C method, so calls compile whatever Swift name the kit gives them.
+/// The code of an Objective-C instance method, so calls compile whatever Swift name the kit gives them.
 private func lookupMethod<Function>(
     of object: AnyClass, _ name: String, as type: Function.Type
 ) -> (Function, Selector)? {
     let selector = NSSelectorFromString(name)
     guard let found = class_getInstanceMethod(object, selector) else { return nil }
+    return (unsafeBitCast(method_getImplementation(found), to: Function.self), selector)
+}
+
+/// The code of an Objective-C class method.
+private func lookupClassMethod<Function>(
+    of object: AnyClass, _ name: String, as type: Function.Type
+) -> (Function, Selector)? {
+    let selector = NSSelectorFromString(name)
+    guard let found = class_getClassMethod(object, selector) else { return nil }
     return (unsafeBitCast(method_getImplementation(found), to: Function.self), selector)
 }
 
@@ -61,27 +86,29 @@ extension AVAssetVideoTrackPlan: PlanReplacing {}
 
 extension AVAssetWritingPlanner {
     public convenience init(directoryForTemporaryFiles: URL) throws {
-        typealias Maker = @convention(c) (
-            AnyObject, Selector, NSURL, ErrorSlot
-        ) -> Unmanaged<AnyObject>?
-        var rawError: Unmanaged<NSError>?
+        typealias Maker = @convention(c) (AnyObject, Selector, NSURL) -> Unmanaged<AnyObject>?
         guard let (make, selector) = lookupMethod(
-            of: AVAssetWritingPlanner.self, "initWithDirectoryForTemporaryFiles:error:", as: Maker.self),
+            of: AVAssetWritingPlanner.self, "initWithDirectoryForTemporaryFiles:", as: Maker.self),
             let blank = allocate(AVAssetWritingPlanner.self),
             let made = make(
-                blank.takeUnretainedValue(), selector, directoryForTemporaryFiles as NSURL, &rawError
+                blank.takeUnretainedValue(), selector, directoryForTemporaryFiles as NSURL
             )?.takeRetainedValue()
-        else { throw rawError?.takeUnretainedValue() ?? AVError(.unknown) as Error }
+        else { throw AVError(.unknown) as Error }
         self.init(replacement: made as! Self)
     }
 
     public static func segmentBoundaryGuidelinesForVideo(
         codecType: AVVideoCodecType, encoderSpecification: [String: any Sendable]
     ) -> AVAssetWritingPlanner.SegmentBoundaryGuidelines {
-        let selector = NSSelectorFromString("segmentBoundaryGuidelinesForVideoWithCodecType:encoderSpecification:")
-        let found = (AVAssetWritingPlanner.self as AnyObject).perform(
-            selector, with: codecType.rawValue, with: encoderSpecification as NSDictionary)
-        return found!.takeUnretainedValue() as! AVAssetWritingPlanner.SegmentBoundaryGuidelines
+        typealias Query = @convention(c) (
+            AnyClass, Selector, NSString, NSDictionary?
+        ) -> AVAssetWritingPlanner.SegmentBoundaryGuidelines
+        let name = "segmentBoundaryGuidelinesForVideoCodecType:videoEncoderSpecification:"
+        let (query, selector) = lookupClassMethod(of: AVAssetWritingPlanner.self, name, as: Query.self)!
+        return query(
+            AVAssetWritingPlanner.self, selector, codecType.rawValue as NSString,
+            encoderSpecification as NSDictionary
+        )
     }
 
     public enum SegmentResult {
@@ -159,21 +186,15 @@ extension AVPlannedVideoSegmentWritingRequest {
         typealias Maker = @convention(c) (
             AnyObject, Selector, NSString, NSDictionary?, CMFormatDescription?, ErrorSlot
         ) -> Unmanaged<AVAssetWriterInput>?
-        let candidates = [
-            "resumableAssetWriterInputWithMediaType:outputSettings:sourceFormatHint:error:",
-            "makeResumableWriterInputForMediaType:outputSettings:sourceFormatHint:error:",
-            "assetWriterInputWithMediaType:outputSettings:sourceFormatHint:error:",
-        ]
+        let name = "resumableAssetWriterInputWithMediaType:outputSettings:sourceFormatHint:returningError:"
         var rawError: Unmanaged<NSError>?
-        for name in candidates {
-            if let (make, selector) = lookupMethod(of: type(of: self), name, as: Maker.self) {
-                guard let input = make(
-                    self, selector, mediaType.rawValue as NSString,
-                    outputSettings.map { $0 as NSDictionary }, sourceFormatHint, &rawError
-                )?.takeUnretainedValue()
-                else { throw rawError?.takeUnretainedValue() ?? AVError(.unknown) as Error }
-                return input
-            }
+        if let (make, selector) = lookupMethod(of: type(of: self), name, as: Maker.self) {
+            guard let input = make(
+                self, selector, mediaType.rawValue as NSString,
+                outputSettings.map { $0 as NSDictionary }, sourceFormatHint, &rawError
+            )?.takeUnretainedValue()
+            else { throw rawError?.takeUnretainedValue() ?? AVError(.unknown) as Error }
+            return input
         }
         throw AVError(.unknown)
     }
@@ -184,70 +205,26 @@ extension AVPlannedVideoSegmentWritingRequest {
         sourceImageBufferAttributes: [String: any Sendable]? = nil,
         outputHandler: @escaping @Sendable (OSStatus, VTEncodeInfoFlags, CMSampleBuffer?) -> Void
     ) throws -> VTCompressionSession {
-        typealias OutMaker = @convention(c) (
+        typealias Maker = @convention(c) (
             AnyObject, Selector, CFAllocator?, Int32, Int32, CMVideoCodecType, NSDictionary?, NSDictionary?,
-            CFAllocator?, CompressionOutputBlock, UnsafeMutablePointer<Unmanaged<VTCompressionSession>?>,
-            ErrorSlot
-        ) -> ObjCBool
-        typealias DualAllocatorMaker = @convention(c) (
-            AnyObject, Selector, CFAllocator?, Int32, Int32, CMVideoCodecType, NSDictionary?, NSDictionary?,
-            CFAllocator?, CompressionOutputBlock, ErrorSlot
+            CFAllocator?, CompressionOutputFunction, UnsafeMutableRawPointer?, ErrorSlot
         ) -> Unmanaged<VTCompressionSession>?
-        typealias AllocatorMaker = @convention(c) (
-            AnyObject, Selector, CFAllocator?, Int32, Int32, CMVideoCodecType, NSDictionary?, NSDictionary?,
-            CompressionOutputBlock, ErrorSlot
-        ) -> Unmanaged<VTCompressionSession>?
-        typealias DirectMaker = @convention(c) (
-            AnyObject, Selector, Int32, Int32, CMVideoCodecType, NSDictionary?, NSDictionary?,
-            CompressionOutputBlock, ErrorSlot
-        ) -> Unmanaged<VTCompressionSession>?
+        let name =
+            "createResumableCompressionSessionWithAllocator:width:height:codecType:encoderSpecification:"
+            + "sourceImageBufferAttributes:compressedDataAllocator:outputCallback:outputCallbackRefCon:returningError:"
         let encoder = encoderSpecification.map { $0 as NSDictionary }
         let attributes = sourceImageBufferAttributes.map { $0 as NSDictionary }
-        let handler: CompressionOutputBlock = { status, flags, sample in
-            outputHandler(status, VTEncodeInfoFlags(rawValue: flags), sample)
-        }
         var rawError: Unmanaged<NSError>?
-        let outName =
-            "createResumableCompressionSessionWithAllocator:width:height:codecType:encoderSpecification:"
-            + "sourceImageBufferAttributes:compressedDataAllocator:outputHandler:compressionSessionOut:error:"
-        if let (make, selector) = lookupMethod(of: type(of: self), outName, as: OutMaker.self) {
-            var created: Unmanaged<VTCompressionSession>?
-            let succeeded = make(
-                self, selector, nil, width, height, codecType, encoder, attributes, nil, handler, &created,
-                &rawError)
-            if succeeded.boolValue, let session = created?.takeRetainedValue() {
-                return session
+        if let (make, selector) = lookupMethod(of: type(of: self), name, as: Maker.self) {
+            let box = Unmanaged.passRetained(CompressionCallbackBox(outputHandler)).toOpaque()
+            guard let session = make(
+                self, selector, nil, width, height, codecType, encoder, attributes, nil,
+                compressionOutputTrampoline, box, &rawError
+            )?.takeRetainedValue()
+            else {
+                Unmanaged<CompressionCallbackBox>.fromOpaque(box).release()
+                throw rawError?.takeUnretainedValue() ?? AVError(.unknown) as Error
             }
-            throw rawError?.takeUnretainedValue() ?? AVError(.unknown) as Error
-        }
-        let dualName =
-            "createResumableCompressionSessionWithAllocator:width:height:codecType:encoderSpecification:"
-            + "sourceImageBufferAttributes:compressedDataAllocator:outputHandler:error:"
-        if let (make, selector) = lookupMethod(of: type(of: self), dualName, as: DualAllocatorMaker.self) {
-            guard let session = make(
-                self, selector, nil, width, height, codecType, encoder, attributes, nil, handler, &rawError
-            )?.takeRetainedValue()
-            else { throw rawError?.takeUnretainedValue() ?? AVError(.unknown) as Error }
-            return session
-        }
-        let allocatorName =
-            "createResumableCompressionSessionWithAllocator:width:height:codecType:encoderSpecification:"
-            + "sourceImageBufferAttributes:outputHandler:error:"
-        if let (make, selector) = lookupMethod(of: type(of: self), allocatorName, as: AllocatorMaker.self) {
-            guard let session = make(
-                self, selector, nil, width, height, codecType, encoder, attributes, handler, &rawError
-            )?.takeRetainedValue()
-            else { throw rawError?.takeUnretainedValue() ?? AVError(.unknown) as Error }
-            return session
-        }
-        let directName =
-            "createResumableCompressionSessionWithWidth:height:codecType:encoderSpecification:"
-            + "sourceImageBufferAttributes:outputHandler:error:"
-        if let (make, selector) = lookupMethod(of: type(of: self), directName, as: DirectMaker.self) {
-            guard let session = make(
-                self, selector, width, height, codecType, encoder, attributes, handler, &rawError
-            )?.takeRetainedValue()
-            else { throw rawError?.takeUnretainedValue() ?? AVError(.unknown) as Error }
             return session
         }
         throw AVError(.unknown)

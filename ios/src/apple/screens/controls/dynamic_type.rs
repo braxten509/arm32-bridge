@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 
 use super::fonts::{font, font_with_style, system_font_name, BOLD_FONT, SYSTEM_FONT};
 use crate::apple::core_data::string;
+use crate::apple::graphics::drawing::with_line_share;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
@@ -277,7 +278,23 @@ pub(super) fn font_name_for_weight(weight: f64) -> &'static str {
 pub(super) fn styled_font_with_weight(style_name: &str, weight: f64) -> Id {
     let style_id = string::hand_out(style_name);
     let (size, _) = text_style_specification(style_id, 0);
-    font_with_style(font_name_for_weight(weight), size, style_name)
+    let share = line_share_of_style(style_name, size);
+    style_font(font_name_for_weight(weight), size, share, style_name)
+}
+
+/// How far apart lines of a text style lie at this letter size, as a share of the size.
+pub(super) fn line_share_of_style(style_name: &str, size: f64) -> f64 {
+    let style = text_style(string::hand_out(style_name));
+    let usual = LARGE_CATEGORY - 1;
+    let mut places = std::iter::once(usual).chain(0..TEXT_SIZE_COUNT);
+    let place = places.find(|&place| f64::from(style.sizes[place]) == size);
+    let place = place.unwrap_or(usual);
+    f64::from(style.lines[place]) / f64::from(style.sizes[place])
+}
+
+/// The font of a text style, with the space it wants between lines.
+fn style_font(name: &str, size: f64, share: f64, style_name: &str) -> Id {
+    font_with_style(&with_line_share(system_font_name(name), share), size, style_name)
 }
 
 /// How much bigger than usual lengths beside a text style are at the text size `traits` ask for.
@@ -298,7 +315,10 @@ extern "C" fn preferred_font_for_traits(_: Class, _: Sel, style: Id, traits: Id)
     } else {
         string::get(style)
     };
-    font_with_style(if semibold { BOLD_FONT } else { SYSTEM_FONT }, size, &style_name)
+    let place = text_size_of(traits);
+    let look = text_style(style);
+    let share = f64::from(look.lines[place]) / f64::from(look.sizes[place]);
+    style_font(if semibold { BOLD_FONT } else { SYSTEM_FONT }, size, share, &style_name)
 }
 
 /// `+[UIFont systemFontOfSize:weight:]`: the system font of the nearest of the nine weights.

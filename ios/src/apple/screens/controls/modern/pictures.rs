@@ -9,12 +9,12 @@ use super::{saved_pictures, symbols};
 use crate::apple::graphics::drawing::{color_rgba, drawn_at_size, tinted_image};
 use crate::apple::graphics::geometry::Size;
 use crate::apple::graphics::layers::send_struct;
-use crate::apple::screens::views::{image_changed, image_points};
+use crate::apple::screens::views::{image_changed, image_info, image_points};
 use crate::apple::shared::described::Answer::{Nothing, Sent};
 use crate::apple::shared::described::Kind::Strong;
 use crate::apple::shared::described::{extend, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
-use crate::apple::shared::properties::property_get;
+use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple::shared::{counted, done_blocks};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -89,8 +89,8 @@ extern "C" fn system_named_with(_: Class, _: Sel, name: Id, configuration: Id) -
     symbols::named(name, configuration, None)
 }
 
-extern "C" fn system_named_for(_: Class, _: Sel, name: Id, _traits: Id) -> Id {
-    symbols::named(name, 0, None)
+extern "C" fn system_named_for(_: Class, _: Sel, name: Id, traits: Id) -> Id {
+    symbols::named_for_traits(name, 0, None, traits)
 }
 
 extern "C" fn system_named_part(_: Class, _: Sel, name: Id, value: f64, configuration: Id) -> Id {
@@ -145,8 +145,22 @@ extern "C" fn with_tint_in_mode(this: Id, _: Sel, color: Id, mode: i64) -> Id {
     if tinted == 0 {
         return itself(this, 0);
     }
-    let made = image_changed(tinted, |info| info.rendering_mode = mode);
-    saved_pictures::keep_marks(this, made)
+    let source = image_info(this);
+    let made = image_changed(tinted, |info| {
+        info.rendering_mode = mode;
+        if let Some(source) = source {
+            info.aligned = source.aligned;
+            info.baseline = source.baseline;
+            info.flips = source.flips;
+            info.caps = source.caps;
+            info.tile = source.tile;
+        }
+    });
+    let made = saved_pictures::keep_marks(this, made);
+    if color != 0 {
+        property_set_object(made, "symbolTintColor", color);
+    }
+    made
 }
 
 extern "C" fn mirrored(this: Id, _: Sel) -> Id {

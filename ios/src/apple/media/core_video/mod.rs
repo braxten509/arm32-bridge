@@ -47,7 +47,7 @@ pub(crate) use samples::{sample_data_buffer, sample_format_description};
 pub use texture_cache::{packed_pixels, store_pixels};
 pub(crate) use time::combine as combine_times;
 pub use time::{
-    compare_times, time_from_seconds, CmTime, CmTimeRange, TIME_INDEFINITE, TIME_NEGATIVE_INFINITY,
+    compare_times, time_from_seconds, CmTime, CmTimeMapping, CmTimeRange, TIME_INDEFINITE, TIME_NEGATIVE_INFINITY,
     TIME_POSITIVE_INFINITY, TIME_ROUNDED, TIME_VALID,
 };
 

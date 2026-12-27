@@ -6,6 +6,7 @@
 //! Main parts, in order: job submodules, shared retain and release, `register`, and `forget`.
 
 mod audio_formats;
+mod audio_tap;
 mod buffer_queue;
 mod constants;
 mod memory_pool;
@@ -25,6 +26,9 @@ use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
+pub(in crate::apple::media) use audio_tap::{
+    prepare_tap, process_tap, process_tap_realtime, tap_is_post_effects, unprepare_tap,
+};
 pub(super) use sample_states::note_callbacks;
 pub(super) use tagged_groups::first_pixels as tagged_group_first_pixels;
 pub(super) use timebase_timers::timebase_changed;
@@ -56,6 +60,7 @@ pub fn register(registry: &mut Registry) {
     sample_states::register(registry);
     sample_makers::register(registry);
     audio_formats::register(registry);
+    audio_tap::register(registry);
     other_formats::register(registry);
     metadata_formats::register(registry);
     memory_pool::register(registry);

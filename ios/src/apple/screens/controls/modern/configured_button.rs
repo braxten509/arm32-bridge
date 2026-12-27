@@ -1,37 +1,35 @@
 //! A button that has a `UIButtonConfiguration`: what it measures, and how its parts are placed and colored.
 //!
-//! Used by `controls::{button_layout, auto_layout}`. Uses `super::button_looks`, `controls::{configurations,
-//! helpers, button_layout}`, `graphics`, `screens::{traits, views}` and `apple_objects::runtime`.
+//! Used by `controls::{button_layout, auto_layout}`. Uses `super::{button_contents, button_looks}`,
+//! `controls::{configurations, helpers, button_layout}`, `graphics`, `screens::{traits, views}` and `apple_objects::runtime`.
 //!
 //! From back to front: the background configuration (through `_UISystemBackgroundView`), the picture or the
 //! spinner, the title and subtitle, and the pop-up mark.
 //!
-//! Main parts, in order: what is shown, measuring, the public size, colors, and laying out.
+//! Main parts, in order: measuring, the public size, colors, and laying out.
 
+use super::button_contents::{ceil_pixel, real, shown, whole, Shown, Words};
 use super::button_looks::{
     held, room, CLEAR_GLASS, CONFIGURATION, FILLED, FILLING, GLASS, GRAY, PLAIN, PROMINENT_CLEAR_GLASS,
     PROMINENT_GLASS, TINTED,
 };
-use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::drawing::{color_rgba, make_color, symbol_picture, text_box};
+use crate::apple::core_data::string;
+use crate::apple::graphics::drawing::{color_rgba, make_color, symbol_picture};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::button_layout::{button_picture_view, button_title_view};
 use crate::apple::screens::controls::configurations::{background_view, color_changes};
 use crate::apple::screens::controls::control::control_state;
-use crate::apple::screens::controls::fonts::{font, font_name_and_size, BOLD_FONT, SYSTEM_FONT};
 use crate::apple::screens::controls::helpers::{frame_of, get_id, new_view_named, reads_leftwards, set_frame, Insets};
 use crate::apple::screens::traits::is_dark_for;
-use crate::apple::screens::views::{image_changed, image_info, image_points, screen_points};
+use crate::apple::screens::views::{image_changed, image_info};
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id};
-use crate::apple_system::mach::BlockHeader;
 
 const STATE_HIGHLIGHTED: usize = 1;
 const STATE_DISABLED: usize = 2;
 const STATE_SELECTED: usize = 4;
-const SPINNER_SIDE: f64 = 20.0;
 const MARK_WIDTH: f64 = 10.0;
 const MARK_GAP: f64 = 4.0;
 /// `UIImageRenderingModeAutomatic` and `AlwaysTemplate`.
@@ -43,158 +41,6 @@ const SUBTITLE: &str = "configuredSubtitle";
 const SPINNER: &str = "configuredSpinner";
 const MARK_UP: &str = "configuredMarkUp";
 const MARK_DOWN: &str = "configuredMarkDown";
-
-// ----- What is shown -----
-
-/// One line or block of words, with its letters.
-struct Words {
-    plain: String,
-    attributed: Id,
-    font: Id,
-    color: Option<Id>,
-    lines: isize,
-    mode: isize,
-}
-
-fn ceil_pixel(value: f64) -> f64 {
-    let scale = screen_points().2.max(1.0);
-    (value * scale).ceil() / scale
-}
-
-impl Words {
-    fn size(&self, width: f64) -> Size {
-        if self.plain.is_empty() {
-            return Size::default();
-        }
-        let (name, points) = font_name_and_size(self.font);
-        let (wide, high) = text_box(&self.plain, &(name, points), width.max(1.0), self.lines, self.mode);
-        Size {
-            width: ceil_pixel(wide),
-            height: ceil_pixel(high),
-        }
-    }
-}
-
-struct Shown {
-    configuration: Id,
-    title: Words,
-    subtitle: Words,
-    image: Id,
-    /// The room the picture or the spinner takes.
-    picture: Size,
-    spins: bool,
-    marked: bool,
-}
-
-fn whole(object: Id, key: &'static str, usual: u64) -> u64 {
-    property_get(object, key).unwrap_or(usual)
-}
-
-fn real(object: Id, key: &'static str, usual: f64) -> f64 {
-    property_get(object, key).map_or(usual, f64::from_bits)
-}
-
-/// The letters of one of the two texts: the app's block may change the font and color it starts with.
-fn letters(configuration: Id, transformer: &'static str, usual: Id) -> (Id, Option<Id>) {
-    let block = held(configuration, transformer);
-    if block == 0 {
-        return (usual, None);
-    }
-    let attributes = collections::dictionary_from(&[(string::hand_out("NSFont"), usual)]);
-    // SAFETY: a `NSDictionary *(^)(NSDictionary *)`.
-    let invoke: extern "C" fn(usize, Id) -> Id =
-        unsafe { std::mem::transmute((*(block as *const BlockHeader)).invoke) };
-    let changed = invoke(block, attributes);
-    counted::release(attributes);
-    let wanted = collections::dictionary_named(changed, "NSFont");
-    let color = collections::dictionary_named(changed, "NSColor");
-    (if wanted == 0 { usual } else { wanted }, (color != 0).then_some(color))
-}
-
-/// `NSLineBreakMode`: the first two wrap onto more lines, the others keep to one.
-fn lines_for(mode: u64) -> isize {
-    isize::from(mode >= 2)
-}
-
-fn words(_button: Id, configuration: Id) -> (Words, Words) {
-    // `UIButtonConfigurationSize`: small and mini have smaller letters.
-    let small = matches!(whole(configuration, "buttonSize", 0), 1 | 2);
-    let (title_points, subtitle_points) = if small { (15.0, 12.0) } else { (17.0, 13.0) };
-    let attributed = held(configuration, "attributedTitle");
-    let text = match attributed {
-        0 => held(configuration, "title"),
-        text => runtime::send(text, "string", &[]),
-    };
-    let plain = if text == 0 { String::new() } else { string::get(text) };
-    let bold = whole(configuration, FILLING, PLAIN) == PROMINENT_GLASS;
-    let usual = font(if bold { BOLD_FONT } else { SYSTEM_FONT }, title_points);
-    let (title_font, title_color) = letters(configuration, "titleTextAttributesTransformer", usual);
-    let title_mode = whole(configuration, "titleLineBreakMode", 0);
-    let title = Words {
-        plain,
-        attributed,
-        font: title_font,
-        color: title_color,
-        lines: lines_for(title_mode),
-        mode: title_mode as isize,
-    };
-    let attributed = held(configuration, "attributedSubtitle");
-    let text = match attributed {
-        0 => held(configuration, "subtitle"),
-        text => runtime::send(text, "string", &[]),
-    };
-    let usual = font(SYSTEM_FONT, subtitle_points);
-    let (subtitle_font, subtitle_color) = letters(configuration, "subtitleTextAttributesTransformer", usual);
-    let mode = whole(configuration, "subtitleLineBreakMode", 0);
-    let subtitle = Words {
-        plain: if text == 0 { String::new() } else { string::get(text) },
-        attributed,
-        font: subtitle_font,
-        color: subtitle_color,
-        lines: lines_for(mode),
-        mode: mode as isize,
-    };
-    (title, subtitle)
-}
-
-/// Whether the button shows the mark of a pop-up: asked for, or its menu chooses its title.
-fn is_marked(button: Id, configuration: Id) -> bool {
-    // `UIButtonConfigurationIndicator`: automatic, none, popup.
-    match whole(configuration, "indicator", 0) {
-        2 => true,
-        1 => false,
-        _ => {
-            get_id(button, "menu") != 0
-                && property_get(button, "changesSelectionAsPrimaryAction") == Some(1)
-                && property_get(button, "showsMenuAsPrimaryAction") == Some(1)
-        }
-    }
-}
-
-fn shown(button: Id, configuration: Id) -> Shown {
-    let (title, subtitle) = words(button, configuration);
-    let spins = whole(configuration, "showsActivityIndicator", 0) != 0;
-    let image = held(configuration, "image");
-    let picture = if spins {
-        Size {
-            width: SPINNER_SIDE,
-            height: SPINNER_SIDE,
-        }
-    } else if image != 0 {
-        image_points(image)
-    } else {
-        Size::default()
-    };
-    Shown {
-        configuration,
-        title,
-        subtitle,
-        image,
-        picture,
-        spins,
-        marked: is_marked(button, configuration),
-    }
-}
 
 // ----- Measuring -----
 
@@ -284,9 +130,14 @@ pub(in crate::apple::screens::controls) fn configured_size(button: Id) -> Option
     let shown = shown(button, configuration);
     let measured = measure(&shown, f64::from(u16::MAX));
     let insets = room(configuration, 0);
+    let aligned_height = if measured.stacked {
+        shown.picture_aligned.height + measured.picture_gap + measured.words.height
+    } else {
+        shown.picture_aligned.height.max(measured.words.height)
+    };
     Some(Size {
         width: ceil_pixel(measured.content.width + insets.left + insets.right),
-        height: ceil_pixel(measured.content.height + insets.top + insets.bottom),
+        height: ceil_pixel((aligned_height + insets.top + insets.bottom).max(measured.content.height)),
     })
 }
 
@@ -481,13 +332,15 @@ fn show_spinner(button: Id, configuration: Id, front: Id, place: Rect) {
     runtime::send(spinner, "startAnimating", &[]);
 }
 
-fn show_picture(button: Id, configuration: Id, mut image: Id, front: Id, place: Rect) {
+fn show_picture(button: Id, shown: &Shown, front: Id, place: Rect) {
+    let mut image = shown.image;
     if image_info(image).is_some_and(|info| info.rendering_mode == AS_USUAL) {
         image = image_changed(image, |info| info.rendering_mode = TEMPLATE);
     }
     let view = button_picture_view(button);
-    let tint = color_changes::changed(held(configuration, "imageColorTransformer"), front);
+    let tint = color_changes::changed(held(shown.configuration, "imageColorTransformer"), front);
     runtime::send(view, "setTintColor:", &[tint]);
+    runtime::send(view, "setPreferredSymbolConfiguration:", &[shown.symbols]);
     runtime::send(view, "setImage:", &[image]);
     runtime::send(view, "setHidden:", &[0]);
     set_frame(view, place);
@@ -601,7 +454,7 @@ pub(in crate::apple::screens::controls) fn lay_out_configured(button: Id) -> boo
     } else {
         hide(button, SPINNER);
         if shown.image != 0 {
-            show_picture(button, configuration, shown.image, colors.front, place);
+            show_picture(button, &shown, colors.front, place);
         } else {
             hide(button, "imageView");
         }

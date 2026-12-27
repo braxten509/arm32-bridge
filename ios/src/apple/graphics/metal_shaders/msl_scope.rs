@@ -14,7 +14,7 @@ use super::glsl_memory::{Offset, Words};
 use super::glsl_shapes::{identifier, Scalar, Shape, StructShape, TextureShape};
 use super::msl_templates::{type_from_text, Bound, Bounds};
 use super::msl_types::{MslProgram, MslStruct, MslType};
-use super::{SamplerChoice, ShaderStage};
+use super::{ArgumentLayout, HeldResource, SamplerChoice, ShaderStage};
 
 /// Deepest chain of aliases and nested structs that is followed.
 const MAX_TYPE_DEPTH: usize = 16;
@@ -36,18 +36,77 @@ pub(crate) enum Term {
         offset: Offset,
         shape: Shape,
     },
+    /// A multi-lane swizzle of a vector living in a buffer (e.g. `buf.v.zw`).
+    SwizzledPlace {
+        buffer: usize,
+        offset: Offset,
+        base: Scalar,
+        lanes: Vec<u32>,
+    },
     /// A pointer to the first of many elements in a buffer.
     Pointer {
         buffer: usize,
         offset: Offset,
         element: Shape,
     },
+    /// A pointer variable declared without an initial target; bound on first assignment.
+    UnboundPointer {
+        offset_var: String,
+        element: Shape,
+    },
+    /// A byte-offset pointer into a local (thread-space) array, supporting byte casts and arithmetic.
+    LocalPointer {
+        array: String,
+        array_element: Shape,
+        byte_offset: Offset,
+        view_element: Shape,
+        assignable: bool,
+    },
+    /// A null pointer literal (`nullptr`).
+    NullPointer,
     Texture {
         name: String,
         texture: TextureShape,
     },
+    /// A fixed-length (1D or multi-dimensional) list of textures.
+    TextureList {
+        names: Vec<String>,
+        dimensions: Vec<usize>,
+        texture: TextureShape,
+    },
+    /// One texture (or sub-slice) selected from a list by a run-time index expression.
+    TextureChoice {
+        names: Vec<String>,
+        remaining_dimensions: Vec<usize>,
+        texture: TextureShape,
+        index: String,
+    },
     /// A sampler; `None` for one a function was given, which its caller notes.
     Sampler(Option<SamplerChoice>),
+    /// A fixed-length (1D or multi-dimensional) list of samplers.
+    SamplerList {
+        samplers: Vec<Option<SamplerChoice>>,
+        dimensions: Vec<usize>,
+    },
+    /// One sampler (or sub-slice) selected from a list by a run-time index expression.
+    SamplerChoiceAt {
+        samplers: Vec<Option<SamplerChoice>>,
+        remaining_dimensions: Vec<usize>,
+        index: String,
+    },
+    /// A struct argument buffer whose members carry `[[id(n)]]` or resource handles.
+    ArgumentBuffer {
+        buffer_index: u32,
+        buffer_slot: usize,
+        struct_name: String,
+        base_offset: u64,
+    },
+    /// A fixed-length (1D or multi-dimensional) list of buffer pointers.
+    BufferPointerList {
+        buffers: Vec<usize>,
+        dimensions: Vec<usize>,
+        element: Shape,
+    },
     /// The result of a call that returns nothing.
     Nothing(String),
 }
@@ -76,10 +135,14 @@ pub(crate) struct BufferUse {
     pub(crate) metal_index: u32,
     pub(crate) words: Words,
     pub(crate) writable: bool,
+    /// True when backed by a GLES `std430` storage buffer instead of a `std140` uniform block.
+    pub(crate) is_storage: bool,
     pub(crate) used_bytes: u64,
     pub(crate) indexed_at_run_time: bool,
     /// How large it is, when it is a single thing and no list.
     pub(crate) whole: Option<u64>,
+    /// True when this slot backs an argument buffer struct; omitted if no plain values are read.
+    pub(crate) is_argument_buffer: bool,
 }
 
 /// One texture argument, and how the shader samples it.
@@ -90,6 +153,14 @@ pub(crate) struct TextureUse {
     pub(crate) texture: TextureShape,
     pub(crate) compared: bool,
     pub(crate) sampled: bool,
+    /// Whether the shader actually reads, samples, writes, or queries this texture.
+    pub(crate) used: bool,
+    /// For a written texture: whether `read()` is called on it.
+    pub(crate) reads_image: bool,
+    /// For a written texture: whether `write()` is called on it.
+    pub(crate) writes_image: bool,
+    /// For a written texture: whether an image atomic (`imageAtomic*`) is called on it.
+    pub(crate) atomic_image: bool,
     /// The sampler it is looked at with, when the shader names one.
     pub(crate) sampler: Option<SamplerChoice>,
     /// The sampler depths are compared with, which may be another one.
@@ -105,10 +176,22 @@ pub(crate) enum HandedKey {
     Value,
     Buffer(BufferKey),
     Sampler(Option<SamplerChoice>),
-    /// The shader's own texture behind it.
-    Texture(String),
+    /// The shape of a single sampled texture parameter (body does not depend on which slot it binds).
+    Texture(TextureShape),
+    /// The global uniform name behind a written/read-write image parameter (specialized to avoid GLSL ES format mismatch).
+    WrittenTexture(String, TextureShape),
+    /// The global uniform names and shape behind a texture array parameter.
+    TextureList(Vec<String>, Vec<usize>),
+    /// The samplers and shape behind a sampler array parameter.
+    SamplerList(Vec<Option<SamplerChoice>>, Vec<usize>),
+    /// The argument buffer and struct name behind an argument buffer parameter.
+    ArgumentBuffer(u32, String, u64),
+    /// The buffer indices and shape behind a buffer pointer array parameter.
+    BufferPointerList(Vec<usize>, Vec<usize>),
     /// The GLSL type of a local array handed to a pointer.
     Array(String),
+    /// The GLSL name of a `shared` (threadgroup) variable specialized directly into a helper.
+    Shared(String),
 }
 
 /// A function that is translated already.
@@ -119,12 +202,18 @@ pub(crate) struct EmittedHelper {
     pub(crate) compared: Vec<usize>,
     /// The places of the textures it reads or samples as they are.
     pub(crate) plain: Vec<usize>,
+    /// The places of the textures it reads, writes, samples, or queries at all.
+    pub(crate) used_textures: Vec<usize>,
+    /// Samplers recorded on each texture parameter: `(parameter_position, sampler, compares)`.
+    pub(crate) recorded_samplers: Vec<(usize, SamplerChoice, bool)>,
 }
 
 /// State shared by everything that translates one entry point.
 pub(crate) struct Translator<'p> {
     pub(crate) program: &'p MslProgram,
     pub(crate) stage: ShaderStage,
+    /// Shared read-only program-scope globals evaluated once per program and looked up without cloning.
+    pub(crate) program_globals: Option<&'p HashMap<String, Term>>,
     pub(crate) scopes: Vec<HashMap<String, Term>>,
     pub(crate) buffers: Vec<BufferUse>,
     pub(crate) textures: Vec<TextureUse>,
@@ -144,6 +233,24 @@ pub(crate) struct Translator<'p> {
     pub(crate) compared_parameters: HashSet<String>,
     /// The textures the function being translated is given and looks at as they are.
     pub(crate) plain_parameters: HashSet<String>,
+    /// The textures the function being translated is given and uses in any way.
+    pub(crate) used_parameters: HashSet<String>,
+    /// Samplers paired with texture parameters while translating the current helper.
+    pub(crate) parameter_samplers: Vec<(String, SamplerChoice, bool)>,
+    /// Resources extracted from argument buffers by this entry point.
+    pub(crate) held: Vec<HeldResource>,
+    /// Argument buffer layouts declared by this entry point.
+    pub(crate) argument_layouts: Vec<(u32, ArgumentLayout)>,
+    /// Cached switch helper function names keyed by their full GLSL body and signature.
+    pub(crate) switch_helpers: HashMap<String, String>,
+    /// True when a cube texture pixel read requires `CUBE_DIRECTION` ahead of helper functions.
+    pub(crate) needs_cube_direction: bool,
+    /// Metal buffer indices promoted to GLES `std430` storage buffers for this translation pass.
+    pub(crate) storage_buffers: HashSet<u32>,
+    /// Metal buffer indices written or atomically accessed while currently backed by `std140` UBOs.
+    pub(crate) needs_storage: HashSet<u32>,
+    /// Names modified by assignment or increment in the current function body (for mutable pointers).
+    pub(crate) mutated_names: HashSet<String>,
     pub(crate) helpers_in_progress: HashSet<usize>,
     /// Statements an expression needs before the line that uses it.
     pub(crate) pending: Vec<String>,
@@ -155,6 +262,7 @@ impl<'p> Translator<'p> {
         Self {
             program,
             stage,
+            program_globals: None,
             scopes: vec![HashMap::new()],
             buffers: Vec::new(),
             textures: Vec::new(),
@@ -166,6 +274,15 @@ impl<'p> Translator<'p> {
             texture_sources: HashMap::new(),
             compared_parameters: HashSet::new(),
             plain_parameters: HashSet::new(),
+            used_parameters: HashSet::new(),
+            parameter_samplers: Vec::new(),
+            held: Vec::new(),
+            argument_layouts: Vec::new(),
+            switch_helpers: HashMap::new(),
+            needs_cube_direction: false,
+            storage_buffers: HashSet::new(),
+            needs_storage: HashSet::new(),
+            mutated_names: HashSet::new(),
             helpers_in_progress: HashSet::new(),
             pending: Vec::new(),
             temporaries: 0,
@@ -178,8 +295,24 @@ impl<'p> Translator<'p> {
         }
     }
 
+    /// Updates `name` in the innermost enclosing scope that already declares it.
+    pub(crate) fn update_declared(&mut self, name: &str, term: Term) {
+        for scope in self.scopes.iter_mut().rev() {
+            if scope.contains_key(name) {
+                scope.insert(name.to_string(), term);
+                return;
+            }
+        }
+        self.declare(name, term);
+    }
+
     pub(crate) fn lookup(&self, name: &str) -> Option<Term> {
-        self.scopes.iter().rev().find_map(|scope| scope.get(name)).cloned()
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name))
+            .or_else(|| self.program_globals.and_then(|globals| globals.get(name)))
+            .cloned()
     }
 
     /// A fresh variable name for a value that must be evaluated once.
@@ -213,6 +346,7 @@ impl<'p> Translator<'p> {
     pub(crate) fn filled_arguments(&self, arguments: &[String]) -> Vec<String> {
         let filled = |text: &String| match self.bounds.get(text) {
             Some(Bound::Type(shape)) => shape.glsl(),
+            Some(Bound::Texture(_)) => text.clone(),
             Some(Bound::Number(number)) => number.to_string(),
             None => text.clone(),
         };
@@ -327,6 +461,23 @@ impl<'p> Translator<'p> {
             ("atomic_uint" | "atomic_bool", _) => return Ok(Shape::Scalar(Scalar::Uint)),
             ("atomic_int", _) => return Ok(Shape::Scalar(Scalar::Int)),
             ("atomic_float", _) => return Ok(Shape::Scalar(Scalar::Float)),
+            ("gradient2d" | "gradientcube" | "gradient3d", _) => {
+                let lanes = if name == "gradient2d" { 2 } else { 3 };
+                let grad_name = identifier(&format!("metal_{name}"));
+                if let Some((_, shape)) = self.structs.iter().find(|(known, _)| known == &grad_name) {
+                    return Ok(Shape::Struct(shape.clone()));
+                }
+                let shape = Rc::new(StructShape {
+                    name: grad_name.clone(),
+                    fields: vec![
+                        ("across".to_string(), Shape::Vector(Scalar::Float, lanes)),
+                        ("down".to_string(), Shape::Vector(Scalar::Float, lanes)),
+                    ],
+                    packed: false,
+                });
+                self.structs.push((grad_name, shape.clone()));
+                return Ok(Shape::Struct(shape));
+            }
             _ => {}
         }
         if let Some(definition) = program.structs.iter().find(|item| item.name == name) {
@@ -366,10 +517,25 @@ impl<'p> Translator<'p> {
         depth: usize,
     ) -> Result<Shape, String> {
         let mut bounds = Bounds::new();
-        for (parameter, argument) in definition.template_parameters.iter().zip(arguments) {
-            let bound = match self.array_length(argument) {
-                Ok(number) => Bound::Number(number),
-                Err(_) => Bound::Type(self.resolve_within(&type_from_text(argument), depth + 1)?),
+        for (position, parameter) in definition.template_parameters.iter().enumerate() {
+            let argument = arguments.get(position).map(String::as_str).or_else(|| {
+                definition
+                    .template_defaults
+                    .get(position)
+                    .and_then(|item| item.as_deref())
+            });
+            let Some(argument) = argument else {
+                continue;
+            };
+            let bound = if let Some(existing) = bounds.get(argument).cloned() {
+                existing
+            } else {
+                match self.with_bounds(bounds.clone(), |this| this.array_length(argument)) {
+                    Ok(number) => Bound::Number(number),
+                    Err(_) => Bound::Type(self.with_bounds(bounds.clone(), |this| {
+                        this.resolve_within(&type_from_text(argument), depth + 1)
+                    })?),
+                }
             };
             bounds.insert(parameter.clone(), bound);
         }
@@ -416,8 +582,39 @@ impl<'p> Translator<'p> {
                 self.touch(buffer, &offset, &shape);
                 Ok((self.buffers[buffer].words.load(&shape, &offset), shape))
             }
-            Term::Pointer { .. } => Err("a buffer pointer cannot be used as a value".to_string()),
-            Term::Texture { .. } | Term::Sampler(_) => Err("a texture cannot be used as a value".to_string()),
+            Term::SwizzledPlace {
+                buffer,
+                offset,
+                base,
+                lanes,
+            } => {
+                let mut items = Vec::with_capacity(lanes.len());
+                let scalar = Shape::Scalar(base);
+                for lane in &lanes {
+                    let lane_offset = offset.add(u64::from(*lane) * base.size());
+                    self.touch(buffer, &lane_offset, &scalar);
+                    items.push(self.buffers[buffer].words.load(&scalar, &lane_offset));
+                }
+                let shape = Shape::of(base, lanes.len() as u32);
+                let text = if items.len() == 1 {
+                    items.into_iter().next().unwrap_or_default()
+                } else {
+                    format!("{}({})", shape.glsl(), items.join(", "))
+                };
+                Ok((text, shape))
+            }
+            Term::Pointer { .. }
+            | Term::UnboundPointer { .. }
+            | Term::LocalPointer { .. }
+            | Term::NullPointer
+            | Term::BufferPointerList { .. } => Err("a buffer pointer cannot be used as a value".to_string()),
+            Term::Texture { .. }
+            | Term::TextureList { .. }
+            | Term::TextureChoice { .. }
+            | Term::Sampler(_)
+            | Term::SamplerList { .. }
+            | Term::SamplerChoiceAt { .. }
+            | Term::ArgumentBuffer { .. } => Err("a texture cannot be used as a value".to_string()),
             Term::Nothing(call) => Err(format!("'{call}' returns nothing")),
         }
     }
@@ -433,6 +630,10 @@ impl<'p> Translator<'p> {
 pub(crate) fn bounds_text(bounds: &Bounds) -> String {
     let texts = bounds.values().map(|bound| match bound {
         Bound::Type(shape) => shape.glsl(),
+        Bound::Texture(texture) => format!(
+            "tex_{:?}_{:?}_{}_{}",
+            texture.kind, texture.sample, texture.written, texture.read_write
+        ),
         Bound::Number(number) => number.to_string(),
     });
     texts.collect::<Vec<_>>().join("_")
@@ -450,6 +651,36 @@ pub(crate) fn array_of(element: Shape, length: u32) -> Result<Shape, String> {
 pub(crate) fn convert(text: String, from: &Shape, to: &Shape) -> Result<String, String> {
     if from.glsl() == to.glsl() {
         return Ok(text);
+    }
+    if let (Shape::Matrix(base, columns, rows), Shape::Array(element, count)) = (from, to) {
+        if *count == *columns && **element == Shape::Vector(*base, *rows) {
+            let items: Vec<String> = (0..*columns).map(|col| format!("({text})[{col}]")).collect();
+            return Ok(format!("{}({})", to.glsl(), items.join(", ")));
+        }
+    }
+    if let (Shape::Array(element, count), Shape::Matrix(base, columns, rows)) = (from, to) {
+        if *count == *columns && **element == Shape::Vector(*base, *rows) {
+            let items: Vec<String> = (0..*columns).map(|col| format!("({text})[{col}]")).collect();
+            return Ok(format!("{}({})", to.glsl(), items.join(", ")));
+        }
+    }
+    if let (Shape::Struct(fields), Shape::Matrix(base, columns, rows)) = (from, to) {
+        if let [(field_name, Shape::Array(element, count))] = fields.fields.as_slice() {
+            if *count == *columns && **element == Shape::Vector(*base, *rows) {
+                let items: Vec<String> = (0..*columns)
+                    .map(|col| format!("({text}).{field_name}[{col}]"))
+                    .collect();
+                return Ok(format!("{}({})", to.glsl(), items.join(", ")));
+            }
+        }
+    }
+    if let (Shape::Matrix(base, columns, rows), Shape::Struct(fields)) = (from, to) {
+        if let [(_, array_shape @ Shape::Array(element, count))] = fields.fields.as_slice() {
+            if *count == *columns && **element == Shape::Vector(*base, *rows) {
+                let items: Vec<String> = (0..*columns).map(|col| format!("({text})[{col}]")).collect();
+                return Ok(format!("{}({}({}))", fields.name, array_shape.glsl(), items.join(", ")));
+            }
+        }
     }
     let numeric = |shape: &Shape| shape.base().is_some() || matches!(shape, Shape::Matrix(..));
     // A scalar fills a vector; a vector never changes its number of lanes.

@@ -19,19 +19,23 @@ pub(crate) enum Path {
     Unavailable,
     Wifi,
     Cellular,
+    #[cfg(target_os = "android")]
     Wired,
+    #[cfg(target_os = "android")]
     Other,
 }
 
 #[derive(Default)]
 struct Network {
     phone: Path,
+    #[cfg(target_os = "android")]
     effective: Path,
     revision: u64,
 }
 
 static NETWORK: Mutex<Network> = Mutex::new(Network {
     phone: Path::Unavailable,
+    #[cfg(target_os = "android")]
     effective: Path::Unavailable,
     revision: 0,
 });

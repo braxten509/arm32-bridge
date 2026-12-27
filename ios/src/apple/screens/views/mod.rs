@@ -30,6 +30,7 @@ mod layout;
 mod modal_dismiss;
 mod modal_motion;
 mod named_images;
+mod passing;
 mod presentation;
 mod property_animator;
 mod responder;
@@ -84,9 +85,12 @@ pub(super) use hierarchy::{attach, convert_point_between, convert_rect_between};
 pub(crate) use hierarchy::{convert_rect, detach, window_of};
 #[cfg(test)]
 pub use image::clear_app_files;
-pub(crate) use image::image_changed;
+pub(crate) use image::{copy_image_marks, image_changed};
 pub use image::{image_info, image_points, make_image, ImageInfo};
-pub use image_view::{image_view_animating_at, image_view_drawn, image_view_shown};
+pub use image_view::{
+    image_view_animating_at, image_view_drawn, image_view_resolved_highlighted_image, image_view_resolved_image,
+    image_view_shown,
+};
 pub use layout::{display_pass, layout_pass};
 pub(crate) use layout::{display_tree, draws_itself};
 pub(in crate::apple::screens) use layout::{layout_wanted, set_needs_layout};

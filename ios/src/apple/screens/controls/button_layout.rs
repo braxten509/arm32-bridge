@@ -17,7 +17,9 @@ use super::control::{control_state, has_own, state_get};
 use super::fonts::{font, font_name_and_size, SYSTEM_FONT};
 use super::helpers::{colored, get_flag, get_float, get_id, new_view_named, set_float, text_of, Insets};
 use super::labels::text_font;
+use super::modern::button_contents::configured_symbols;
 use super::modern::configured_button::lay_out_configured;
+use super::modern::symbols::{resolved_with_preferred, symbol_configuration_with_scale};
 use super::tint::{disabled_tint, tint_of};
 use crate::apple::core_data::{attributed, string};
 use crate::apple::graphics::drawing::{darker_image, rich_box, text_box, Rich, Style};
@@ -46,6 +48,8 @@ const STATE_SELECTED: usize = 4;
 const STATE_SELECTED_AND_HIGHLIGHTED: usize = 5;
 /// `UIButtonTypeSystem`.
 const SYSTEM_BUTTON: isize = 1;
+/// `UIImageSymbolScaleLarge`.
+const LARGE_SYMBOL_SCALE: isize = 3;
 /// The SDK whose system buttons draw their pictures as templates.
 const TEMPLATES_SDK: u32 = 7;
 
@@ -79,6 +83,44 @@ pub fn button_press_pictures(button: Id) -> Vec<Id> {
         }
     }
     pictures
+}
+
+/// Returns how `button`'s `UIButtonConfiguration` wants its symbols, if it has one.
+pub(super) fn configured_symbol_configuration(button: Id, _state: usize) -> Id {
+    let configuration = get_id(button, "configuration");
+    if configuration == 0 {
+        return 0;
+    }
+    configured_symbols(button, configuration)
+}
+
+/// Returns the effective `UIImageSymbolConfiguration` a button applies to its symbol image in `state`.
+pub(super) fn symbol_configuration_for(button: Id, state: usize) -> Id {
+    let own = state_get(button, "preferredSymbolConfiguration", state);
+    if own != 0 {
+        return own;
+    }
+    let from_configuration = configured_symbol_configuration(button, state);
+    if from_configuration != 0 {
+        return from_configuration;
+    }
+    if get_id(button, "buttonType") as isize == SYSTEM_BUTTON {
+        return symbol_configuration_with_scale(LARGE_SYMBOL_SCALE);
+    }
+    0
+}
+
+/// Returns `button`'s image for `state`, resolved with the button's effective symbol configuration.
+pub(super) fn button_shown_image(button: Id, state: usize) -> Id {
+    let image = state_get(button, "image", state);
+    if image == 0 {
+        return 0;
+    }
+    resolve_button_image(button, state, image)
+}
+
+fn resolve_button_image(button: Id, state: usize, image: Id) -> Id {
+    resolved_with_preferred(image, symbol_configuration_for(button, state))
 }
 
 /// The font a button's title has until the game picks one.
@@ -197,6 +239,8 @@ pub(super) extern "C" fn button_layout_subviews(this: Id, _: Sel) {
     let image = state_get(this, "image", shown("image"));
     if image != 0 {
         let view = button_picture_view(this);
+        let symbol_configuration = symbol_configuration_for(this, shown("image"));
+        runtime::send(view, "setPreferredSymbolConfiguration:", &[symbol_configuration]);
         runtime::send(view, "setImage:", &[image]);
         send_rect(view, "setFrame:", image_rect());
         set_hidden(view, false);
@@ -395,7 +439,7 @@ pub(super) fn title_shown(button: Id, state: usize) -> (String, Id) {
 fn place_parts(button: Id, content: Rect) -> (Rect, Rect) {
     let state = control_state(button);
     let room = |length: f64| length.max(0.0);
-    let image = state_get(button, "image", state);
+    let image = button_shown_image(button, state);
     let mut image_size = match image {
         0 => Size::default(),
         image => {

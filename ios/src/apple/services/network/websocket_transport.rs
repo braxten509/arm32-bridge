@@ -37,7 +37,7 @@ use super::websocket::{
 use super::websocket_frames::{
     apply_xor_mask, build_outgoing_frame, build_websocket_receive_context, make_close_frame, make_pong_frame,
     parse_close_payload, protocol_failure, take_received_slice, tungstenite_error_to_darwin, FrameFailure,
-    NonBlockingSocket, PongCallback, ReceivedWebSocketMessage, WebSocketOptionsSnapshot, MAX_CONTROL_PAYLOAD_BYTES,
+    PongCallback, ReceivedWebSocketMessage, TransportStream, WebSocketOptionsSnapshot, MAX_CONTROL_PAYLOAD_BYTES,
 };
 use super::websocket_handshake::{perform_client_handshake, perform_server_handshake, HandshakeOutcome};
 use crate::apple_system::io::apple_errno;
@@ -58,7 +58,7 @@ struct InflightSend {
 }
 
 struct WebSocketSession {
-    frame_socket: FrameSocket<NonBlockingSocket>,
+    frame_socket: FrameSocket<TransportStream>,
     is_server: bool,
     auto_reply_ping: bool,
     maximum_message_size: usize,
@@ -80,19 +80,19 @@ struct WebSocketSession {
 /// Drives the WebSocket handshake (unless skipped), readiness transition, and frame I/O loop.
 pub(super) fn run_websocket_connection(
     inner: &Arc<ConnectionInner>,
-    descriptor: RawFd,
+    stream: TransportStream,
     is_server: bool,
     options: WebSocketOptionsSnapshot,
     endpoint_kind: Option<&EndpointKind>,
     url_path: Option<String>,
 ) {
     let frame_socket = if options.skip_handshake {
-        FrameSocket::new(NonBlockingSocket::new(descriptor))
+        FrameSocket::new(stream)
     } else {
         let outcome = if is_server {
-            perform_server_handshake(inner, descriptor, &options)
+            perform_server_handshake(inner, stream, &options)
         } else {
-            perform_client_handshake(inner, descriptor, &options, endpoint_kind, url_path.as_deref())
+            perform_client_handshake(inner, stream, &options, endpoint_kind, url_path.as_deref())
         };
         match outcome {
             HandshakeOutcome::Ready(socket) => socket,
@@ -164,11 +164,18 @@ impl WebSocketSession {
                 )
             };
 
-            let want_write = self.has_buffered_write || !self.control_writes.is_empty() || has_pending_sends;
+            let want_write = self.has_buffered_write
+                || !self.control_writes.is_empty()
+                || has_pending_sends
+                || self.frame_socket.get_ref().has_pending_write();
             if force_cancelled || (cancelled && !want_write) || descriptor < 0 {
+                if !force_cancelled {
+                    self.frame_socket.get_mut().close_transport();
+                }
                 break;
             }
             if self.is_over() {
+                self.frame_socket.get_mut().close_transport();
                 unsafe { libc::shutdown(descriptor, libc::SHUT_WR) };
                 self.fail(inner, None, DARWIN_ENOTCONN);
                 break;
@@ -214,14 +221,24 @@ impl WebSocketSession {
                     core.force_cancelled,
                 )
             };
-            let want_write = self.has_buffered_write || !self.control_writes.is_empty() || has_pending_sends;
+            let want_write = self.has_buffered_write
+                || !self.control_writes.is_empty()
+                || has_pending_sends
+                || self.frame_socket.get_ref().has_pending_write();
             if force_cancelled || (cancelled && !want_write) {
+                if !force_cancelled {
+                    self.frame_socket.get_mut().close_transport();
+                }
                 break;
             }
             if self.is_over() {
                 continue;
             }
             let want_read = self.wants_socket_read(has_pending_receives);
+            if want_read && self.frame_socket.get_ref().has_buffered_read() {
+                try_immediate_read = true;
+                continue;
+            }
 
             let mut socket_events = 0i16;
             if want_read {
@@ -278,6 +295,7 @@ impl WebSocketSession {
             && self.ready_messages.is_empty()
             && self.control_writes.is_empty()
             && !self.has_buffered_write
+            && !self.frame_socket.get_ref().has_pending_write()
     }
 
     fn wants_socket_read(&self, has_pending_receives: bool) -> bool {
@@ -290,17 +308,19 @@ impl WebSocketSession {
 
     fn pump_writes(&mut self, inner: &Arc<ConnectionInner>, descriptor: RawFd) -> Result<(), i32> {
         loop {
-            if self.has_buffered_write {
+            if self.has_buffered_write || self.frame_socket.get_ref().has_pending_write() {
                 match self.frame_socket.flush() {
                     Ok(()) => {
                         self.has_buffered_write = false;
                         if let Some(inflight) = self.inflight_send.take() {
                             if inflight.is_final_close || (inflight.is_close_frame && self.close_received) {
+                                self.frame_socket.get_mut().close_transport();
                                 unsafe { libc::shutdown(descriptor, libc::SHUT_WR) };
                             }
                             deliver_send_completion(current_queue(inner), inflight.completion, 0);
                         } else if self.inflight_shutdown {
                             self.inflight_shutdown = false;
+                            self.frame_socket.get_mut().close_transport();
                             unsafe { libc::shutdown(descriptor, libc::SHUT_WR) };
                         }
                     }

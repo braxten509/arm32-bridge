@@ -10,22 +10,75 @@
 //! Main parts, in order: buffer/poll constants, `run_socket_io_loop`, `run_inbound_udp_loop`,
 //! send/receive pump functions, and receive-context helpers.
 
+use std::collections::VecDeque;
+use std::net::SocketAddr;
 use std::os::unix::io::RawFd;
 use std::sync::{Arc, Mutex};
 
-use super::connection_worker::{
-    deliver_receive_completion, deliver_send_completion, fail_connection_io, InboundUdpChannel,
-};
+use super::connection_worker::fail_connection_io;
 use super::connections::{ConnectionInner, STREAM_MESSAGE_CHUNK_BYTES};
 use super::content_context::create_received_context;
 use super::protocols::{allocate_metadata, IpMetadataState, ProtocolKind, ProtocolMetadataState};
-use super::socket_helpers::{current_darwin_errno, socket_address_to_host, DARWIN_ECANCELED};
-use super::support::create_posix_error;
+use super::socket_helpers::{close_socket, current_darwin_errno, socket_address_to_host, DARWIN_ECANCELED};
+use super::support::{create_posix_error, dispatch_closure, dispatch_data_from_bytes, release_block};
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
-use crate::apple_system::mach;
+use crate::apple_system::mach::{self, BlockHeader};
 
 const MAX_UDP_DATAGRAM_BYTES: usize = 65536;
 const POLL_IDLE_MILLISECONDS: i32 = 250;
+
+pub(super) struct InboundUdpChannel {
+    pub(super) send_descriptor: RawFd,
+    pub(super) peer_address: SocketAddr,
+    pub(super) incoming: VecDeque<Vec<u8>>,
+    pub(super) closed: bool,
+}
+
+impl Drop for InboundUdpChannel {
+    fn drop(&mut self) {
+        if self.send_descriptor >= 0 {
+            close_socket(self.send_descriptor);
+            self.send_descriptor = -1;
+        }
+    }
+}
+
+/// Wake handle given to `listener_worker` so inbound UDP datagrams wake the connection's worker.
+pub(super) struct ConnectionInnerHandle {
+    inner: Option<Arc<ConnectionInner>>,
+}
+
+impl ConnectionInnerHandle {
+    pub(super) fn new(inner: Option<Arc<ConnectionInner>>) -> Self {
+        Self { inner }
+    }
+
+    pub(super) fn try_push_datagram(
+        channel: &Arc<Mutex<InboundUdpChannel>>,
+        handle: &Self,
+        bytes: Vec<u8>,
+    ) -> Result<(), Vec<u8>> {
+        {
+            let mut guard = channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.closed {
+                return Err(bytes);
+            }
+            guard.incoming.push_back(bytes);
+        }
+        if let Some(inner) = &handle.inner {
+            inner.wake();
+        }
+        Ok(())
+    }
+
+    pub(super) fn close_channel(channel: &Arc<Mutex<InboundUdpChannel>>, handle: &Self) {
+        channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).closed = true;
+        if let Some(inner) = &handle.inner {
+            inner.wake();
+        }
+    }
+}
 
 /// Drives non-blocking `poll` reads and writes for an outbound or accepted TCP/UDP/Unix socket.
 pub(super) fn run_socket_io_loop(inner: &Arc<ConnectionInner>, is_udp: bool) {
@@ -440,6 +493,61 @@ fn build_receive_context(is_final: bool, calculate_receive_time: bool, service_c
         receive_time: mach::now_nanos(),
     }));
     create_received_context(is_final, vec![(ProtocolKind::Ip, ip_metadata)])
+}
+
+/// Dispatches a send completion block on `queue` and releases owned error/block handles.
+pub(super) fn deliver_send_completion(queue: usize, completion: usize, error: Id) {
+    if completion == 0 {
+        if error != 0 {
+            counted::release(error);
+        }
+        return;
+    }
+    dispatch_closure(queue, move || {
+        let invoke: extern "C" fn(usize, Id) =
+            unsafe { std::mem::transmute((*(completion as *const BlockHeader)).invoke) };
+        invoke(completion, error);
+        if error != 0 {
+            counted::release(error);
+        }
+        release_block(completion);
+    });
+}
+
+/// Dispatches a receive completion block on `queue` and releases owned data/context/error/block.
+pub(super) fn deliver_receive_completion(
+    queue: usize,
+    completion: usize,
+    bytes: Option<Vec<u8>>,
+    context: Id,
+    is_complete: bool,
+    error: Id,
+) {
+    if completion == 0 {
+        if context != 0 {
+            counted::release(context);
+        }
+        if error != 0 {
+            counted::release(error);
+        }
+        return;
+    }
+    dispatch_closure(queue, move || {
+        let content = bytes.map_or(0, |payload| dispatch_data_from_bytes(&payload));
+        let invoke: extern "C" fn(usize, Id, Id, bool, Id) =
+            unsafe { std::mem::transmute((*(completion as *const BlockHeader)).invoke) };
+        invoke(completion, content, context, is_complete, error);
+        if content != 0 {
+            counted::release(content);
+        }
+        if context != 0 {
+            counted::release(context);
+        }
+        if error != 0 {
+            counted::release(error);
+        }
+        release_block(completion);
+    });
 }
 
 fn drain_eof_receives(inner: &Arc<ConnectionInner>) {

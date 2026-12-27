@@ -15,11 +15,12 @@ use std::collections::HashMap;
 use std::ffi::CStr;
 use std::sync::{Mutex, OnceLock};
 
-use crate::apple::core_data::data;
+use crate::apple::core_data::{data, string};
+use crate::apple::services::extras;
 use crate::apple::shared::{counted, object, type_ids};
 use crate::apple_objects::runtime::{self, Class, Id};
 use crate::apple_system::mach::{self, BlockHeader, BLOCK_HAS_COPY_DISPOSE, MALLOC_BLOCK_CLASS};
-use crate::loader::symbols::{self, Registry};
+use crate::loader::symbols::{self, leak, Registry};
 
 /// Minimal Objective-C instance size (8-byte `isa` pointer only) for Network framework classes.
 pub(super) const NETWORK_OBJECT_SIZE: usize = 8;
@@ -29,9 +30,6 @@ pub(super) const ERROR_DOMAIN_INVALID: i32 = 0;
 pub(super) const ERROR_DOMAIN_POSIX: i32 = 1;
 pub(super) const ERROR_DOMAIN_DNS: i32 = 2;
 pub(super) const ERROR_DOMAIN_TLS: i32 = 3;
-
-/// `errSSLProtocol` from Security's `<Security/SecureTransport.h>`, used when TLS is unavailable.
-pub(super) const TLS_ERROR_PROTOCOL: i32 = -9800;
 
 /// Heap block flag bits matching `apple_system::mach::blocks`.
 const BLOCK_NEEDS_FREE: i32 = 1 << 24;
@@ -118,10 +116,15 @@ pub(super) fn register(registry: &mut Registry) {
     let error_class = define_network_class("OS_nw_error");
     ERROR_CLASS.set(error_class).ok();
 
+    registry.data("kNWErrorDomainPOSIX", leak(string::make("NSPOSIXErrorDomain")));
+    registry.data("kNWErrorDomainDNS", leak(string::make("kNWErrorDomainDNS")));
+    registry.data("kNWErrorDomainTLS", leak(string::make("NSOSStatusErrorDomain")));
+
     registry.function("nw_retain", nw_retain as usize);
     registry.function("nw_release", nw_release as usize);
     registry.function("nw_error_get_error_domain", error_get_domain as usize);
     registry.function("nw_error_get_error_code", error_get_code as usize);
+    registry.function("nw_error_copy_cf_error", error_copy_cf_error as usize);
     registry.function(
         "NWCreateDispatchDataFromNSData",
         create_dispatch_data_from_ns_data as usize,
@@ -357,6 +360,24 @@ extern "C" fn error_get_code(error: Id) -> i32 {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&error)
         .map_or(0, |state| state.code)
+}
+
+extern "C" fn error_copy_cf_error(error: Id) -> Id {
+    let state = errors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&error)
+        .copied();
+    let Some(state) = state else {
+        return 0;
+    };
+    let (domain, message) = match state.domain {
+        ERROR_DOMAIN_POSIX => ("NSPOSIXErrorDomain", "POSIX network error"),
+        ERROR_DOMAIN_DNS => ("kNWErrorDomainDNS", "DNS error"),
+        ERROR_DOMAIN_TLS => ("NSOSStatusErrorDomain", "TLS security error"),
+        _ => return 0,
+    };
+    extras::error(domain, state.code as isize, message)
 }
 
 extern "C" fn create_dispatch_data_from_ns_data(source_data: Id) -> Id {

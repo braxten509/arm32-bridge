@@ -111,13 +111,14 @@ pub use shapes::{
     write_consumer, Outline, StrokeStyle,
 };
 pub use symbols::{
-    growing_wheel_picture, symbol_picture, symbol_picture_in, wheel_picture, SymbolLook, SIDE_PER_POINT,
+    growing_wheel_picture, symbol_picture, symbol_picture_in, symbol_picture_sized, wheel_picture, SymbolLook,
+    SIDE_PER_POINT,
 };
 pub(crate) use text::{
-    all_available_fonts, families, family_of, font_measures, is_bold_name, is_custom_font_registered, is_stand_in,
-    letter_of, load_face_from_bytes, load_face_from_path, loaded_face_named, name_for_face, names_in, own_names,
-    plain_name, register_custom_font, stand_in_measures, stand_in_widths, system_loaded_face, unregister_custom_font,
-    weight_of, LoadedFace, Measures, BOLD, EVEN_DIGITS, REGULAR,
+    all_available_fonts, families, family_of, font_measures, has_even_digits, is_bold_name, is_custom_font_registered,
+    is_stand_in, letter_of, load_face_from_bytes, load_face_from_path, loaded_face_named, name_for_face, names_in,
+    own_names, plain_name, register_custom_font, stand_in_measures, stand_in_widths, system_loaded_face,
+    unregister_custom_font, weight_of, with_even_digits, with_line_share, LoadedFace, Measures, BOLD, REGULAR,
 };
 pub(crate) use text::{
     lay_out, letter_at, letters_between, rich_box, Attached, Heights, Kind, Laid, Letter, Line, Measured, Paragraph,

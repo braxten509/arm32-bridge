@@ -315,15 +315,27 @@ fn remember_place(found: &mut Found, item: Id, scale: f64) {
         return;
     }
     let numbers = [&place.start[0], &place.start[1], &place.length[0], &place.length[1]].map(|sum| found.total(sum));
+    let is_guide = holding::view_of(item) != item;
+    let raw_frame = if is_guide {
+        numbers
+    } else {
+        let insets = own_sizes::alignment_insets_of(item);
+        [
+            numbers[0] - insets.left,
+            numbers[1] - insets.top,
+            numbers[2] + insets.left + insets.right,
+            numbers[3] + insets.top + insets.bottom,
+        ]
+    };
     let [across, down] = [0, 1].map(|axis| {
-        let near = to_pixel(numbers[axis], scale);
+        let near = to_pixel(raw_frame[axis], scale);
         (
             near,
-            (to_pixel(numbers[axis] + numbers[2 + axis], scale) - near).max(0.0),
+            (to_pixel(raw_frame[axis] + raw_frame[2 + axis], scale) - near).max(0.0),
         )
     });
     let frame = Rect::new(across.0, down.0, across.1, down.1);
-    if holding::view_of(item) != item {
+    if is_guide {
         super::guides::set_own_place(item, numbers, frame);
         return;
     }
@@ -341,14 +353,20 @@ fn remember_size(found: &mut Found, view: Id, scale: f64) {
     if !found.any_named(&length) {
         return;
     }
-    let [width, height] = [0, 1].map(|axis| to_pixel(found.total(&length[axis]), scale).max(0.0));
+    let insets = own_sizes::alignment_insets_of(view);
+    let align_width = found.total(&length[0]);
+    let align_height = found.total(&length[1]);
+    let [width, height] = [
+        to_pixel(align_width + insets.left + insets.right, scale).max(0.0),
+        to_pixel(align_height + insets.top + insets.bottom, scale).max(0.0),
+    ];
     let frame = view_state(view).frame;
     let (left, top) = (
         frame.origin.x + (frame.size.width - width) / 2.0,
         frame.origin.y + (frame.size.height - height) / 2.0,
     );
     let notes = &mut view_state_raw(view).automatic;
-    notes.numbers = [left, top, width, height];
+    notes.numbers = [left + insets.left, top + insets.top, align_width, align_height];
     notes.place = Some(Rect::new(left, top, width, height));
 }
 

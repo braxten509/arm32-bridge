@@ -250,7 +250,18 @@ pub fn curve_named(identifier: &[u8]) -> Option<&'static Curve> {
     curves().iter().find(|curve| curve.identifier == identifier)
 }
 
+/// The curve for a given key bit size (256, 384, or 521).
+pub fn curve_for_bits(bits: usize) -> Option<&'static Curve> {
+    match bits {
+        256 => curve_named(CURVE_256),
+        384 => curve_named(CURVE_384),
+        521 => curve_named(CURVE_521),
+        _ => None,
+    }
+}
+
 /// A point on a curve, checked when read.
+#[derive(Clone)]
 pub struct PublicKey {
     pub curve: &'static Curve,
     point: Point,
@@ -351,6 +362,52 @@ impl PrivateKey {
             public: PublicKey { curve, point, encoded },
             scalar,
         })
+    }
+
+    /// Generates a fresh random EC private key on `curve`.
+    pub fn generate(curve: &'static Curve, random: impl Fn(&mut [u8]) -> bool) -> Option<PrivateKey> {
+        let length = curve.order.byte_length();
+        let bit_length = curve.order.bit_length();
+        loop {
+            let mut bytes = vec![0u8; length];
+            if !random(&mut bytes) {
+                return None;
+            }
+            bytes[0] &= 0xff >> (length * 8 - bit_length);
+            if let Some(key) = PrivateKey::from_scalar(curve, &bytes) {
+                return Some(key);
+            }
+        }
+    }
+
+    /// Returns Apple's external form `04 X Y K` (X9.63 public point followed by scalar).
+    pub fn to_x963(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.public.encoded.len() + self.scalar.len());
+        out.extend_from_slice(&self.public.encoded);
+        out.extend_from_slice(&self.scalar);
+        out
+    }
+
+    /// Encodes this EC private key as PKCS#8 `PrivateKeyInfo` DER for OpenSSL/JSSE.
+    pub fn to_pkcs8_der(&self) -> Vec<u8> {
+        let mut sec1_body = der::unsigned_element(&[1]);
+        sec1_body.extend(der::element(der::OCTET_STRING, &self.scalar));
+        let mut public_bits = Vec::with_capacity(1 + self.public.encoded.len());
+        public_bits.push(0);
+        public_bits.extend_from_slice(&self.public.encoded);
+        sec1_body.extend(der::element(
+            der::CONTEXT_ONE,
+            &der::element(der::BIT_STRING, &public_bits),
+        ));
+        let sec1 = der::element(der::SEQUENCE, &sec1_body);
+
+        let mut algorithm = der::element(der::OBJECT_ID, EC_PUBLIC_KEY);
+        algorithm.extend(der::element(der::OBJECT_ID, self.public.curve.identifier));
+
+        let mut pkcs8 = der::unsigned_element(&[]);
+        pkcs8.extend(der::element(der::SEQUENCE, &algorithm));
+        pkcs8.extend(der::element(der::OCTET_STRING, &sec1));
+        der::element(der::SEQUENCE, &pkcs8)
     }
 
     /// Reads Apple's external form `04 X Y K`, checking that the point belongs to `K`.

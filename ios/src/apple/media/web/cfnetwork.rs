@@ -18,6 +18,7 @@ use gamebridge_offline::http::{effective_port, split_url};
 use gamebridge_offline::{Request, Response};
 
 use super::http_message::{self, HttpMessageState};
+use super::socket_pair_tls;
 use super::stream_methods;
 use super::transport::execute_http;
 use crate::apple::core_data::core_foundation::read_streams as streams;
@@ -135,6 +136,7 @@ fn clean_up_read_stream(object_id: Id) {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .remove(&object_id);
+    socket_pair_tls::forget_stream(object_id);
     stream_clients::forget(object_id);
     if let Some(state) = removed {
         release_if_nonzero(state.request_message);
@@ -233,6 +235,9 @@ extern "C" fn cf_read_stream_get_type_id() -> usize {
 
 pub(super) extern "C" fn cf_read_stream_open(stream: Id) -> bool {
     if let Some(result) = streams::open_read_stream(stream) {
+        return result;
+    }
+    if let Some(result) = socket_pair_tls::open_stream(stream, false) {
         return result;
     }
     if is_foreign(stream) {
@@ -375,6 +380,9 @@ pub(super) extern "C" fn cf_read_stream_read(stream: Id, buffer: *mut u8, max_le
     if let Some(result) = streams::read_from_stream(stream, buffer, max_length) {
         return result;
     }
+    if let Some(result) = socket_pair_tls::read_stream(stream, buffer, max_length) {
+        return result;
+    }
     if buffer.is_null() || max_length <= 0 {
         return 0;
     }
@@ -413,6 +421,9 @@ pub(super) extern "C" fn cf_read_stream_close(stream: Id) {
     if streams::close_read_stream(stream) {
         return;
     }
+    if socket_pair_tls::close_stream(stream, false) {
+        return;
+    }
     if is_foreign(stream) {
         runtime::send(stream, "close", &[]);
         return;
@@ -429,6 +440,9 @@ pub(super) extern "C" fn cf_read_stream_has_bytes(stream: Id) -> bool {
     if let Some(result) = streams::read_stream_has_bytes(stream) {
         return result;
     }
+    if let Some(result) = socket_pair_tls::has_bytes(stream) {
+        return result;
+    }
     if is_foreign(stream) {
         return runtime::send(stream, "hasBytesAvailable", &[]) & 0xFF != 0;
     }
@@ -440,6 +454,9 @@ pub(super) extern "C" fn cf_read_stream_has_bytes(stream: Id) -> bool {
 
 pub(super) extern "C" fn cf_read_stream_status(stream: Id) -> isize {
     if let Some(status) = streams::read_stream_status(stream) {
+        return status;
+    }
+    if let Some(status) = socket_pair_tls::stream_status(stream, false) {
         return status;
     }
     if is_foreign(stream) {
@@ -470,6 +487,9 @@ pub(super) extern "C" fn cf_read_stream_copy_property(stream: Id, property_name:
     if let Some(found) = streams::read_stream_copy_property(stream, &name) {
         return found;
     }
+    if let Some(found) = socket_pair_tls::copy_property(stream, &name) {
+        return found;
+    }
     let table = read_streams().lock().unwrap_or_else(|poison| poison.into_inner());
     let Some(state) = table.get(&stream) else {
         return 0;
@@ -491,6 +511,9 @@ pub(super) extern "C" fn cf_read_stream_set_property(stream: Id, property_name: 
     let name = string::get(property_name);
     if let Some(result) = streams::read_stream_set_property(stream, &name, property_value) {
         return result;
+    }
+    if let Some(false) = socket_pair_tls::set_property(stream, &name, property_value) {
+        return false;
     }
     store_read_property(stream, name, property_value)
 }

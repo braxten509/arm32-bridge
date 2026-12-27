@@ -10,7 +10,6 @@
 //! that aren't whole numbers or are told later.
 
 use crate::apple::core_data::{collections, run_loop};
-use crate::apple::media::video_assets::compositions;
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::{
@@ -71,7 +70,6 @@ pub(super) fn register() {
             no_images as usize,
         )],
     );
-    compositions::register();
 }
 
 const RECORDING: &[Described] = &[Described {
@@ -220,36 +218,6 @@ const CUTTING: &[Described] = &[
         ..BARE
     },
     Described {
-        name: "AVMutableCompositionTrack",
-        parent: "AVAssetTrack",
-        properties: &[("mediaType", Copied)],
-        of_object: &[
-            ("insertEmptyTimeRange:", Nothing),
-            ("removeTimeRange:", Nothing),
-            ("scaleTimeRange:toDuration:", Nothing),
-            ("setPreferredTransform:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "AVComposition",
-        parent: "AVAsset",
-        of_class: &[("composition", Make(&[]))],
-        ..BARE
-    },
-    Described {
-        name: "AVMutableComposition",
-        parent: "AVComposition",
-        of_object: &[
-            ("mutableTrackCompatibleWithTrack:", Nothing),
-            ("removeTrack:", Nothing),
-            ("insertEmptyTimeRange:", Nothing),
-            ("removeTimeRange:", Nothing),
-            ("scaleTimeRange:toDuration:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
         name: "AVVideoComposition",
         properties: &[
             ("instructions", Copied),
@@ -324,11 +292,6 @@ const CUTTING: &[Described] = &[
         parent: "CALayer",
         properties: &[("playerItem", Strong)],
         of_class: &[("synchronizedLayerWithPlayerItem:", Make(&["playerItem"]))],
-        ..BARE
-    },
-    Described {
-        name: "AVMediaSelectionGroup",
-        of_object: &[("options", EmptyList), ("allowsEmptySelection", Whole(1))],
         ..BARE
     },
     Described {

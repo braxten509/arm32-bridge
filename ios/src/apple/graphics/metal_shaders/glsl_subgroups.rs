@@ -92,8 +92,12 @@ fn whole_group(operation: &str) -> Option<(&'static str, String)> {
         "shuffle_xor" => shuffle("shuffle", "subgroupShuffleXor"),
         "shuffle_up" => shuffle("shuffle_relative", "subgroupShuffleUp"),
         "shuffle_down" => shuffle("shuffle_relative", "subgroupShuffleDown"),
-        "rotate" => {
+        "rotate" | "shuffle_rotate_down" => {
             let from = "(gl_SubgroupInvocationID + other) % gl_SubgroupSize";
+            Some(("shuffle", format!("subgroupShuffle(value, {from})")))
+        }
+        "shuffle_rotate_up" => {
+            let from = "(gl_SubgroupInvocationID + gl_SubgroupSize - (other % gl_SubgroupSize)) % gl_SubgroupSize";
             Some(("shuffle", format!("subgroupShuffle(value, {from})")))
         }
         _ => None,
@@ -127,9 +131,54 @@ fn quad(operation: &str, kind: &str) -> Option<(&'static str, String)> {
         "broadcast_first" => lane(0),
         "broadcast" | "shuffle" => from("other"),
         "shuffle_xor" => from("((gl_SubgroupInvocationID & 3u) ^ other)"),
+        "shuffle_up" => from("((gl_SubgroupInvocationID & 3u) - other)"),
+        "shuffle_down" => from("((gl_SubgroupInvocationID & 3u) + other)"),
+        "shuffle_rotate_down" => from("(((gl_SubgroupInvocationID & 3u) + other) & 3u)"),
+        "shuffle_rotate_up" => from("(((gl_SubgroupInvocationID & 3u) + 4u - (other & 3u)) & 3u)"),
+        "is_first" => "((gl_SubgroupInvocationID & 3u) == 0u)".to_string(),
         _ => return None,
     };
     Some(("quad", text))
+}
+
+/// Emits a subgroup-scoped barrier helper for `simdgroup_barrier`, avoiding whole-workgroup stalls.
+///
+/// Uses `GL_KHR_shader_subgroup_basic` (`subgroupBarrier` and subgroup memory barriers) when the
+/// driver supports subgroups; without it each thread forms its own 1-thread SIMD group, so only
+/// non-stalling memory barriers run.
+pub(crate) fn subgroup_barrier(helpers: &mut String, device: bool, shared: bool, texture: bool) -> String {
+    let mut suffix = String::new();
+    let mut real = String::new();
+    let mut fallback = String::new();
+    if device {
+        suffix.push('d');
+        real.push_str("subgroupMemoryBarrierBuffer(); ");
+        fallback.push_str("memoryBarrierBuffer(); ");
+    }
+    if shared {
+        suffix.push('s');
+        real.push_str("subgroupMemoryBarrierShared(); ");
+        fallback.push_str("memoryBarrierShared(); ");
+    }
+    if texture {
+        suffix.push('t');
+        real.push_str("subgroupMemoryBarrierImage(); ");
+        fallback.push_str("memoryBarrierImage(); ");
+    }
+    if suffix.is_empty() {
+        suffix.push('n');
+    }
+    real.push_str("subgroupBarrier();");
+    let name = format!("metal_simd_barrier_{suffix}");
+    let heading = format!("void {name}()");
+    if !helpers.contains(&heading) {
+        let definition = format!(
+            "#if defined(GL_KHR_shader_subgroup_basic)\n{heading} {{ {real} }}\n\
+             #else\n{heading} {{ {fallback}}}\n#endif\n"
+        );
+        helpers.push_str(&definition);
+    }
+    format!("{name}()")
 }
 
 /// The lines a shader that asks about its groups opens with, after the version line.

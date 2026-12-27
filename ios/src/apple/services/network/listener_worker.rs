@@ -28,7 +28,7 @@ use super::socket_helpers::{
     bind_socket_address, close_socket, current_darwin_errno, host_to_socket_address, is_loopback_ip, set_close_on_exec,
     set_nonblocking, socket_local_address,
 };
-use super::support::{create_error, create_posix_error, ERROR_DOMAIN_TLS, TLS_ERROR_PROTOCOL};
+use super::support::create_posix_error;
 use crate::apple::shared::counted;
 
 const LISTEN_BACKLOG: i32 = 128;
@@ -46,18 +46,14 @@ pub(super) fn run_listener_worker(inner: Arc<ListenerInner>) {
         }
         (core.parameters.clone(), core.requested_port)
     };
-    if parameters_snapshot.stack.has_tls {
-        let error = create_error(ERROR_DOMAIN_TLS, TLS_ERROR_PROTOCOL);
-        finish_listener_failed(&inner, error);
-        return;
-    }
-    if parameters_snapshot.stack.transport_kind == Some(ProtocolKind::Quic) {
+    let is_udp = parameters_snapshot.stack.transport_kind == Some(ProtocolKind::Udp);
+    if parameters_snapshot.stack.transport_kind == Some(ProtocolKind::Quic)
+        || (is_udp && parameters_snapshot.stack.has_tls)
+    {
         let error = create_posix_error(super::socket_helpers::DARWIN_ENOTSUP);
         finish_listener_failed(&inner, error);
         return;
     }
-
-    let is_udp = parameters_snapshot.stack.transport_kind == Some(ProtocolKind::Udp);
     let bind_address = choose_bind_address(requested_port, &parameters_snapshot);
     let domain = match bind_address {
         SocketAddr::V4(_) => libc::AF_INET,

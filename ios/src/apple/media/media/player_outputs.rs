@@ -71,6 +71,7 @@ pub(super) fn register() {
             ),
             ("setDelegate:queue:", output_set_delegate_queue as usize),
             ("delegateQueue", output_delegate_queue as usize),
+            ("dealloc", legible_dealloc as usize),
         ],
     );
     methods(
@@ -102,6 +103,16 @@ pub(super) fn register() {
 extern "C" fn legible_init_subtypes(this: Id, _: Sel, subtypes: Id) -> Id {
     runtime::send(this, "setMediaSubtypesForNativeRepresentation:", &[subtypes]);
     this
+}
+
+extern "C" fn legible_dealloc(this: Id, selector: Sel) {
+    super::legible_output::detach_output(this);
+    let parent = runtime::class_named("AVPlayerItemOutput");
+    let implementation = runtime::lock().lookup(parent, selector);
+    if let Some(implementation) = implementation {
+        let super_dealloc: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(implementation) };
+        super_dealloc(this, selector);
+    }
 }
 
 extern "C" fn metadata_output_init(this: Id, _: Sel, identifiers: Id) -> Id {

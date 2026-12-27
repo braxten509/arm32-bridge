@@ -18,9 +18,11 @@ use super::draws_from_buffers::threads_from;
 use super::gles_backend::{BoundBlockInfo, BoundTextureInfo, GlesState};
 use super::gles_draw::{update_buffer_offset, update_buffer_slot};
 use super::gles_held::{bind_held, StageBindings};
-use super::gles_images::{bind_written_image, format_in, with_formats, written_bindings, GL_RGBA8};
+use super::gles_images::{bind_written_image, format_in, with_formats_at, written_bindings, ImageFormat, GL_RGBA8};
 use super::gles_samplers::bind_texture;
-use super::gles_shaders::{compile_and_link_compute_program, find_textures, uniform_location};
+use super::gles_shaders::{
+    compile_and_link_compute_program, count_declared_units, find_textures, uniform_location, UnitLimits,
+};
 use super::gles_symbols::{
     glBindBufferRange, glBufferData, glDeleteProgram, glUniform3ui, GL_DYNAMIC_DRAW, GL_SHADER_STORAGE_BUFFER,
 };
@@ -31,7 +33,29 @@ use crate::apple::graphics::metal_shaders::{
 };
 use crate::apple::graphics::opengl::{self, Enum};
 
-const GL_ALL_BARRIER_BITS: u32 = 0xFFFF_FFFF;
+pub(super) const GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT: u32 = 0x0000_0001;
+pub(super) const GL_ELEMENT_ARRAY_BARRIER_BIT: u32 = 0x0000_0002;
+pub(super) const GL_UNIFORM_BARRIER_BIT: u32 = 0x0000_0004;
+pub(super) const GL_TEXTURE_FETCH_BARRIER_BIT: u32 = 0x0000_0008;
+pub(super) const GL_SHADER_IMAGE_ACCESS_BARRIER_BIT: u32 = 0x0000_0020;
+pub(super) const GL_COMMAND_BARRIER_BIT: u32 = 0x0000_0040;
+pub(super) const GL_PIXEL_BUFFER_BARRIER_BIT: u32 = 0x0000_0080;
+pub(super) const GL_TEXTURE_UPDATE_BARRIER_BIT: u32 = 0x0000_0100;
+pub(super) const GL_BUFFER_UPDATE_BARRIER_BIT: u32 = 0x0000_0200;
+pub(super) const GL_FRAMEBUFFER_BARRIER_BIT: u32 = 0x0000_0400;
+pub(super) const GL_SHADER_STORAGE_BARRIER_BIT: u32 = 0x0000_2000;
+pub(super) const BUFFER_WRITE_BARRIER_BITS: u32 = GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT
+    | GL_ELEMENT_ARRAY_BARRIER_BIT
+    | GL_UNIFORM_BARRIER_BIT
+    | GL_COMMAND_BARRIER_BIT
+    | GL_PIXEL_BUFFER_BARRIER_BIT
+    | GL_BUFFER_UPDATE_BARRIER_BIT
+    | GL_SHADER_STORAGE_BARRIER_BIT;
+pub(super) const IMAGE_WRITE_BARRIER_BITS: u32 = GL_TEXTURE_FETCH_BARRIER_BIT
+    | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT
+    | GL_TEXTURE_UPDATE_BARRIER_BIT
+    | GL_FRAMEBUFFER_BARRIER_BIT
+    | GL_PIXEL_BUFFER_BARRIER_BIT;
 const GL_MAX_COMPUTE_GROUP_SIZE: Enum = 0x91BF;
 const GL_SUBGROUP_SIZE: Enum = 0x9532;
 const GL_MAX_COMPUTE_GROUP_THREADS: Enum = 0x90EB;
@@ -57,9 +81,11 @@ pub(super) struct ComputeLimits {
     dispatch: Option<unsafe extern "C" fn(u32, u32, u32)>,
     barrier: Option<unsafe extern "C" fn(u32)>,
     bind_image: Option<BindImage>,
+    get_multisample: Option<SamplePositionReader>,
 }
 
 pub(super) type BindImage = unsafe extern "C" fn(u32, u32, i32, u8, i32, Enum, Enum);
+pub(super) type SamplePositionReader = unsafe extern "C" fn(Enum, u32, *mut f32);
 
 impl Default for ComputeLimits {
     fn default() -> Self {
@@ -71,6 +97,7 @@ impl Default for ComputeLimits {
             dispatch: None,
             barrier: None,
             bind_image: None,
+            get_multisample: None,
         }
     }
 }
@@ -81,10 +108,17 @@ impl ComputeLimits {
         self.bind_image
     }
 
-    /// Makes what shaders wrote visible to what comes next.
-    pub(super) fn finish_writes(&self) {
-        if let Some(barrier) = self.barrier {
-            unsafe { barrier(GL_ALL_BARRIER_BITS) };
+    /// The call that queries active MSAA sample positions on the bound framebuffer.
+    pub(super) fn sample_position_reader(&self) -> Option<SamplePositionReader> {
+        self.get_multisample
+    }
+
+    /// Issues a GLES memory barrier for the requested reader domains.
+    pub(super) fn memory_barrier(&self, bits: u32) {
+        if bits != 0 {
+            if let Some(barrier) = self.barrier {
+                unsafe { barrier(bits) };
+            }
         }
     }
 
@@ -99,6 +133,8 @@ impl ComputeLimits {
                 .map(|address| std::mem::transmute::<usize, unsafe extern "C" fn(u32)>(address));
             limits.bind_image =
                 function("glBindImageTexture").map(|address| std::mem::transmute::<usize, BindImage>(address));
+            limits.get_multisample = function("glGetMultisamplefv")
+                .map(|address| std::mem::transmute::<usize, SamplePositionReader>(address));
         }
         if opengl::system_has_extension("GL_KHR_shader_subgroup") {
             let mut size = 0;
@@ -139,7 +175,7 @@ struct Shape {
     /// The words of each shared memory, in the order the shader lists them.
     shared_words: Vec<usize>,
     /// The formats of the pictures it writes, in binding order.
-    images: Vec<Enum>,
+    images: Vec<ImageFormat>,
 }
 
 struct ComputeProgram {
@@ -153,6 +189,7 @@ struct ComputeProgram {
 /// A kernel, and the programs built from it so far; `None` marks one that failed.
 pub(super) struct CompiledComputePipeline {
     function: TranslatedFunction,
+    limits: UnitLimits,
     blocks: Arc<Vec<BoundBlockInfo>>,
     /// The Metal indices of the pictures the kernel writes, in binding order.
     written_images: Vec<usize>,
@@ -163,7 +200,7 @@ pub(super) struct CompiledComputePipeline {
 
 impl CompiledComputePipeline {
     /// Builds the kernel once with the smallest group, so a faulty one is known at once.
-    pub(super) fn new(spec: &ComputePipelineSpec) -> Result<Self, String> {
+    pub(super) fn new(spec: &ComputePipelineSpec, limits: UnitLimits) -> Result<Self, String> {
         let function = spec.compute_function.clone();
         let buffers = function
             .bindings
@@ -175,6 +212,8 @@ impl CompiledComputePipeline {
                 metal_index: binding.metal_index as usize,
                 binding_point: binding.gl_binding,
                 byte_size: binding.byte_size.unwrap_or(0) as usize,
+                is_storage: true,
+                start_location: -1,
             })
             .collect();
         let source = &function.glsl_source;
@@ -185,6 +224,7 @@ impl CompiledComputePipeline {
             .iter()
             .any(|mark| without_grid.contains(mark));
         let mut pipeline = Self {
+            limits,
             blocks: Arc::new(blocks),
             written_images,
             sees_groups,
@@ -194,10 +234,25 @@ impl CompiledComputePipeline {
         let shape = Shape {
             group: [1; 3],
             shared_words: vec![1; pipeline.function.shared_buffers.len()],
-            images: vec![GL_RGBA8; pipeline.written_images.len()],
+            images: vec![ImageFormat::native(GL_RGBA8); pipeline.written_images.len()],
         };
-        let program = build(&pipeline.function, &shape)?;
-        pipeline.programs.insert(shape, Some(Arc::new(program)));
+        // Read-write kernels with single-channel R32 textures may collapse to half the image units
+        // once bound; only warm-compile with default RGBA8 when those defaults fit the driver.
+        let (declared_textures, declared_images) =
+            count_declared_units(&pipeline.function, &pipeline.function.glsl_source);
+        if declared_textures > limits.compute_textures {
+            let message = format!(
+                "Metal: compute shader '{}' needs {declared_textures} texture units, but the GLES driver offers {}",
+                pipeline.function.name, limits.compute_textures
+            );
+            crate::log!("{message}");
+            return Err(message);
+        }
+        let max_images = limits.compute_images.min(limits.image_units);
+        if declared_images <= max_images {
+            let program = build(&pipeline.function, &shape, limits)?;
+            pipeline.programs.insert(shape, Some(Arc::new(program)));
+        }
         Ok(pipeline)
     }
 
@@ -221,7 +276,8 @@ impl CompiledComputePipeline {
 
     fn program(&mut self, shape: Shape) -> Option<Arc<ComputeProgram>> {
         let function = &self.function;
-        let build_new = |shape: &Shape| match build(function, shape) {
+        let limits = self.limits;
+        let build_new = |shape: &Shape| match build(function, shape, limits) {
             Ok(program) => Some(Arc::new(program)),
             Err(reason) => {
                 crate::log!(
@@ -241,7 +297,7 @@ impl CompiledComputePipeline {
 }
 
 /// Writes the run's sizes into the kernel's text and compiles it.
-fn build(function: &TranslatedFunction, shape: &Shape) -> Result<ComputeProgram, String> {
+fn build(function: &TranslatedFunction, shape: &Shape, limits: UnitLimits) -> Result<ComputeProgram, String> {
     let [width, height, depth] = shape.group;
     let size_line = format!(
         "layout(local_size_x = {width}, local_size_y = {height}, local_size_z = {depth}) in;\n\
@@ -259,7 +315,25 @@ fn build(function: &TranslatedFunction, shape: &Shape) -> Result<ComputeProgram,
     for (index, words) in function.shared_buffers.iter().zip(&shape.shared_words) {
         source = source.replace(&format!("{SHARED_WORDS}{index}]"), &format!("{words}]"));
     }
-    let source = with_formats(function, &source, &shape.images);
+    let (source, image_count) = with_formats_at(function, &source, &shape.images, 0);
+    let max_images = limits.compute_images.min(limits.image_units);
+    if image_count > max_images {
+        let message = format!(
+            "Metal: compute shader '{}' needs {image_count} image units, but the GLES driver offers {max_images}",
+            function.name
+        );
+        crate::log!("{message}");
+        return Err(message);
+    }
+    let (declared_textures, _) = count_declared_units(function, &source);
+    if declared_textures > limits.compute_textures {
+        let message = format!(
+            "Metal: compute shader '{}' needs {declared_textures} texture units, but the GLES driver offers {}",
+            function.name, limits.compute_textures
+        );
+        crate::log!("{message}");
+        return Err(message);
+    }
     let name = compile_and_link_compute_program(&source)?;
     let buffers = function
         .bindings
@@ -268,10 +342,12 @@ fn build(function: &TranslatedFunction, shape: &Shape) -> Result<ComputeProgram,
     let start_locations = buffers
         .map(|binding| uniform_location(name, &format!("cs_buffer{}{STORAGE_START}", binding.metal_index)))
         .collect();
+    let mut next_unit = 0;
+    let textures = find_textures(name, ShaderStage::Compute, function, &source, &mut next_unit);
     Ok(ComputeProgram {
         name,
         start_locations,
-        textures: find_textures(name, ShaderStage::Compute, function, &mut 0),
+        textures,
         grid_location: uniform_location(name, GRID_SIZE),
     })
 }
@@ -313,6 +389,7 @@ pub(super) fn execute_compute_actions(state: &mut GlesState, actions: &[ComputeA
             }
             ComputeAction::Dispatch { threads, per_group } => run(state, &mut bindings, *threads, *per_group),
             ComputeAction::DispatchFromBuffer { counts, per_group } => {
+                state.sync_writes(GL_COMMAND_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
                 if let Some(threads) = threads_from(state, *counts, *per_group) {
                     run(state, &mut bindings, threads, *per_group);
                 }
@@ -324,7 +401,7 @@ pub(super) fn execute_compute_actions(state: &mut GlesState, actions: &[ComputeA
 fn run(state: &mut GlesState, bindings: &mut Bindings, threads: MetalSize, per_group: MetalSize) {
     let grid = [threads.width, threads.height, threads.depth];
     let limits = state.compute_limits;
-    let (Some(dispatch), Some(barrier)) = (limits.dispatch, limits.barrier) else {
+    let Some(dispatch) = limits.dispatch else {
         return;
     };
     if grid.contains(&0) {
@@ -332,6 +409,9 @@ fn run(state: &mut GlesState, bindings: &mut Bindings, threads: MetalSize, per_g
     }
     let held = state.compute_pipelines.get(&bindings.pipeline);
     let held = held.map(|pipeline| pipeline.function.held.clone()).unwrap_or_default();
+    if !held.is_empty() {
+        state.sync_writes(GL_BUFFER_UPDATE_BARRIER_BIT);
+    }
     let stage = StageBindings {
         buffers: &mut bindings.buffers,
         textures: &mut bindings.textures,
@@ -358,6 +438,20 @@ fn run(state: &mut GlesState, bindings: &mut Bindings, threads: MetalSize, per_g
     let Some(program) = pipeline.program(shape) else {
         return;
     };
+    let mut needed_barriers = 0u32;
+    if !blocks.is_empty() {
+        needed_barriers |= GL_SHADER_STORAGE_BARRIER_BIT;
+    }
+    let mut has_images = false;
+    for item in &program.textures {
+        if item.image_unit.is_some() {
+            has_images = true;
+            needed_barriers |= GL_SHADER_IMAGE_ACCESS_BARRIER_BIT;
+        } else {
+            needed_barriers |= GL_TEXTURE_FETCH_BARRIER_BIT;
+        }
+    }
+    state.sync_writes(needed_barriers);
     unsafe {
         opengl::glUseProgram(program.name);
         if program.grid_location >= 0 {
@@ -388,22 +482,25 @@ fn run(state: &mut GlesState, bindings: &mut Bindings, threads: MetalSize, per_g
     let counts = [0, 1, 2].map(|axis| grid[axis].div_ceil(group[axis]) as u32);
     unsafe {
         dispatch(counts[0], counts[1], counts[2]);
-        barrier(GL_ALL_BARRIER_BITS);
         opengl::glUseProgram(0);
+    }
+    if !blocks.is_empty() {
+        state.note_buffer_shader_write();
+    }
+    if has_images {
+        state.note_image_shader_write();
     }
     for item in program.textures.iter().filter(|item| item.image_unit.is_some()) {
         if let Some((handle, _)) = bindings.textures.get(&item.metal_index) {
             written(state, *handle);
         }
     }
-    state.turned_draws.forget_all();
-    state.held_copies.forget_all();
 }
 
 /// Binds a buffer for reading and writing, and says at which word of what is bound it starts.
 ///
 /// Metal may start one at any word. OpenGL starts at the allowed place before that.
-fn bind_storage(
+pub(super) fn bind_storage(
     state: &mut GlesState,
     slot: usize,
     binding_point: u32,

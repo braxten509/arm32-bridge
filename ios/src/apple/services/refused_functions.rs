@@ -29,7 +29,6 @@ pub fn register(registry: &mut Registry) {
         "UIAccessibilityRequestGuidedAccessSession": no_single_app_mode,
         "UIGuidedAccessConfigureAccessibilityFeatures": no_feature_change, "PKPayLaterValidateAmount": no_paying_later,
         "MACaptionAppearanceExecuteBlockForProfileID": run_with_profile, "AXOpenSettingsFeature": no_settings_page,
-        "SecKeyCreateRandomKey": refuse_second, "SecKeyCopyExternalRepresentation": refuse_second,
         "SecCertificateCopySerialNumberData": refuse_second, "SecKeyCreateSignature": refuse_fourth,
         "SecKeyCreateEncryptedData": refuse_fourth, "SecKeyCreateDecryptedData": refuse_fourth,
         "SecKeyCopyKeyExchangeResult": refuse_fifth,

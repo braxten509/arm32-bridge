@@ -16,6 +16,7 @@ use crate::apple::screens::controls::bar_appearances::{self, Part};
 use crate::apple::screens::controls::bar_layout::place_items;
 use crate::apple::screens::controls::fonts::{font, text_size, BOLD_FONT, SYSTEM_FONT};
 use crate::apple::screens::controls::helpers::{frame_of, get_id, new_view_named, set_frame, text_of};
+use crate::apple::screens::controls::{is_symbol_image, symbol_configuration_for_font};
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::property_set;
 use crate::apple_objects::runtime::{self, Id};
@@ -205,6 +206,11 @@ fn place_words(bar: Id, item: Id, leads: bool, room: Room) -> f64 {
     };
     if picture != 0 {
         let view = own(bar, "UIImageView", Rect::new(across, top + 1.0, 18.0, 18.0));
+        runtime::send(view, "setContentMode:", &[1]);
+        if is_symbol_image(picture) {
+            let symbol_configuration = symbol_configuration_for_font(letters);
+            runtime::send(view, "setPreferredSymbolConfiguration:", &[symbol_configuration]);
+        }
         runtime::send(view, "setImage:", &[picture]);
     }
     if line > 0.0 {
@@ -215,6 +221,7 @@ fn place_words(bar: Id, item: Id, leads: bool, room: Room) -> f64 {
         let frame = Rect::new(across + icon + line + 4.0, top + 5.0, 11.0, 11.0);
         let view = own(bar, "UIImageView", frame);
         let drawing = symbol_picture("chevron.down", 11.0 / SIDE_PER_POINT, 1.3);
+        runtime::send(view, "setContentMode:", &[1]);
         runtime::send(view, "setImage:", &[drawing]);
         runtime::send(view, "setTintColor:", &[secondary]);
     }

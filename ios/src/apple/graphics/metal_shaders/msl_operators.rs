@@ -26,10 +26,17 @@ impl Translator<'_> {
                 }),
                 other => Ok(other),
             },
-            // Helpers take `inout` arguments, so an address is just the variable.
-            "&" => Ok(term),
+            // Taking the address of a buffer place yields a buffer pointer; locals stay as variables.
+            "&" => match term {
+                Term::Place { buffer, offset, shape } => Ok(Term::Pointer {
+                    buffer,
+                    offset,
+                    element: shape,
+                }),
+                other => Ok(other),
+            },
             "++" | "--" => {
-                if matches!(term, Term::Place { .. }) {
+                if matches!(term, Term::Place { .. } | Term::Pointer { .. }) {
                     return self.step(operator, operand, is_postfix);
                 }
                 let Term::Value {
@@ -64,8 +71,11 @@ impl Translator<'_> {
         }
     }
 
-    /// `++` and `--` on a number in a buffer.
+    /// `++` and `--` on a number in a buffer or a mutable buffer pointer.
     fn step(&mut self, operator: &str, operand: &MslExpression, is_postfix: bool) -> Result<Term, String> {
+        if let Term::Pointer { .. } = self.expression(operand)? {
+            return self.step_pointer(operator, operand, is_postfix);
+        }
         let one = MslExpression::IntLiteral("1".to_string());
         if !is_postfix {
             return self.assignment(&format!("{}=", &operator[..1]), operand, &one);
@@ -83,8 +93,29 @@ impl Translator<'_> {
         left: &MslExpression,
         right: &MslExpression,
     ) -> Result<Term, String> {
+        if matches!(operator, "+" | "-" | "==" | "!=") {
+            let left_term = self.expression(left)?;
+            let right_term = self.expression(right)?;
+            if let Some(pointer) = self.pointer_arithmetic(operator, &left_term, &right_term)? {
+                return Ok(pointer);
+            }
+            let (left, left_shape) = self.read(left_term)?;
+            let (right, right_shape) = self.read(right_term)?;
+            return self.binary_values(operator, left, left_shape, right, right_shape);
+        }
         let (left, left_shape) = self.value_of(left)?;
         let (right, right_shape) = self.value_of(right)?;
+        self.binary_values(operator, left, left_shape, right, right_shape)
+    }
+
+    fn binary_values(
+        &mut self,
+        operator: &str,
+        left: String,
+        left_shape: Shape,
+        right: String,
+        right_shape: Shape,
+    ) -> Result<Term, String> {
         let infix = |first: &str, second: &str| format!("({first} {operator} {second})");
         let lanes = left_shape.lanes().max(right_shape.lanes());
         if lanes > 1 && matches!(operator, "&&" | "||") {
@@ -171,6 +202,9 @@ impl Translator<'_> {
                 if !self.buffers[buffer].writable {
                     return Err("writing to a read-only buffer".to_string());
                 }
+                if !self.buffers[buffer].is_storage {
+                    self.needs_storage.insert(self.buffers[buffer].metal_index);
+                }
                 let value = self.assigned_value(operator, &shape, right)?;
                 let value = match operator.strip_suffix('=') {
                     Some("") | None => value,
@@ -190,6 +224,56 @@ impl Translator<'_> {
                 self.pending.extend(stores);
                 Ok(Term::value(name, shape))
             }
+            Term::SwizzledPlace {
+                buffer,
+                offset,
+                base,
+                lanes,
+            } => {
+                if !self.buffers[buffer].writable {
+                    return Err("writing to a read-only buffer".to_string());
+                }
+                if !self.buffers[buffer].is_storage {
+                    self.needs_storage.insert(self.buffers[buffer].metal_index);
+                }
+                let shape = Shape::of(base, lanes.len() as u32);
+                let value = self.assigned_value(operator, &shape, right)?;
+                let value = match operator.strip_suffix('=') {
+                    Some("") | None => value,
+                    Some(operation) => {
+                        let (current, _) = self.read(Term::SwizzledPlace {
+                            buffer,
+                            offset: offset.clone(),
+                            base,
+                            lanes: lanes.clone(),
+                        })?;
+                        format!("{current} {operation} ({value})")
+                    }
+                };
+                let name = self.temporary();
+                self.pending.push(format!("{} = {value};", shape.declare(&name)));
+                let scalar = Shape::Scalar(base);
+                for (position, lane) in lanes.iter().enumerate() {
+                    let lane_offset = offset.add(u64::from(*lane) * base.size());
+                    self.touch(buffer, &lane_offset, &scalar);
+                    let source = if lanes.len() == 1 {
+                        name.clone()
+                    } else {
+                        format!("({name})[{position}]")
+                    };
+                    let stores = self.buffers[buffer].words.store(&scalar, &lane_offset, &source);
+                    self.pending.extend(stores);
+                }
+                Ok(Term::value(name, shape))
+            }
+            Term::UnboundPointer { offset_var, element } if operator == "=" => {
+                self.assign_unbound_pointer(left, right, offset_var, element)
+            }
+            Term::Pointer {
+                buffer,
+                offset,
+                element,
+            } => self.assign_pointer(operator, right, buffer, offset, element),
             _ => Err("this cannot be assigned to".to_string()),
         }
     }
@@ -221,8 +305,41 @@ impl Translator<'_> {
         when_false: &MslExpression,
     ) -> Result<Term, String> {
         let condition = self.condition(condition)?;
-        let (mut when_true, true_shape) = self.value_of(when_true)?;
-        let (mut when_false, false_shape) = self.value_of(when_false)?;
+        let outer_pending = std::mem::take(&mut self.pending);
+        let true_term = self.expression(when_true);
+        let true_pending = std::mem::take(&mut self.pending);
+        let false_term = self.expression(when_false);
+        let false_pending = std::mem::replace(&mut self.pending, outer_pending);
+        let (true_term, false_term) = (true_term?, false_term?);
+
+        let is_void = matches!(true_term, Term::Nothing(_)) || matches!(false_term, Term::Nothing(_));
+        if is_void {
+            let mut true_statements = true_pending;
+            if let Some(last) = term_as_statement(true_term) {
+                true_statements.push(last);
+            }
+            let mut false_statements = false_pending;
+            if let Some(last) = term_as_statement(false_term) {
+                false_statements.push(last);
+            }
+            if !true_statements.is_empty() && !false_statements.is_empty() {
+                self.pending.push(format!(
+                    "if ({condition}) {{ {} }} else {{ {} }}",
+                    true_statements.join(" "),
+                    false_statements.join(" ")
+                ));
+            } else if !true_statements.is_empty() {
+                self.pending
+                    .push(format!("if ({condition}) {{ {} }}", true_statements.join(" ")));
+            } else if !false_statements.is_empty() {
+                self.pending
+                    .push(format!("if (!({condition})) {{ {} }}", false_statements.join(" ")));
+            }
+            return Ok(Term::Nothing(String::new()));
+        }
+
+        let (mut when_true, true_shape) = self.read(true_term)?;
+        let (mut when_false, false_shape) = self.read(false_term)?;
         let mut shape = true_shape.clone();
         if let (Some(left), Some(right)) = (true_shape.base(), false_shape.base()) {
             if true_shape.glsl() != false_shape.glsl() {
@@ -230,6 +347,20 @@ impl Translator<'_> {
                 when_true = convert(when_true, &true_shape, &shape)?;
                 when_false = convert(when_false, &false_shape, &shape)?;
             }
+        }
+        if !true_pending.is_empty() || !false_pending.is_empty() {
+            let result = self.temporary();
+            self.pending.push(format!("{};", shape.declare(&result)));
+            let mut true_body = true_pending;
+            true_body.push(format!("{result} = {when_true};"));
+            let mut false_body = false_pending;
+            false_body.push(format!("{result} = {when_false};"));
+            self.pending.push(format!(
+                "if ({condition}) {{ {} }} else {{ {} }}",
+                true_body.join(" "),
+                false_body.join(" ")
+            ));
+            return Ok(Term::value(result, shape));
         }
         Ok(Term::value(
             format!("(({condition}) ? ({when_true}) : ({when_false}))"),
@@ -271,6 +402,15 @@ impl Translator<'_> {
             text
         };
         Ok(Term::value(text, shape))
+    }
+}
+
+/// Formats a side-effecting term as a statement inside a lowered conditional branch.
+fn term_as_statement(term: Term) -> Option<String> {
+    match term {
+        Term::Nothing(call) if !call.is_empty() => Some(format!("{call};")),
+        Term::Value { text, .. } if !text.is_empty() && !text.starts_with("metal_value") => Some(format!("{text};")),
+        _ => None,
     }
 }
 

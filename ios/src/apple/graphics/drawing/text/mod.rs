@@ -36,7 +36,7 @@ pub(crate) use fonts::{
 pub(crate) use labels::rich_box;
 pub use labels::{text_box, text_pictures, TextLook};
 pub(crate) use layout::{lay_out, Heights, Laid, Line, Measured, Room};
-pub(crate) use letter_widths::{letter_of, plain_name, EVEN_DIGITS};
+pub(crate) use letter_widths::{has_even_digits, letter_of, plain_name, with_even_digits, with_line_share};
 pub(crate) use letters::color_glyph;
 pub(crate) use pieces::{Kind, Piece};
 pub use string_drawing::register;

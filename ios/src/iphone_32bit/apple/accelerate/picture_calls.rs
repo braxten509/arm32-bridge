@@ -116,8 +116,8 @@ pub(super) fn register() {
         "ipooi" 'o': "vImageCVImageFormat_Create";
         "o" 'L': "vImageCVImageFormat_GetChannelNames";
         "o" 'i': "vImageCVImageFormat_GetAlphaHint" "vImageCVImageFormat_GetChannelCount"
-            "vImageCVImageFormat_GetFormatTypeCode" "vImageCVImageFormat_GetImageFormatType"
-            "vImageCVImageFormat_GetUserData";
+            "vImageCVImageFormat_GetFormatCode" "vImageCVImageFormat_GetFormatTypeCode"
+            "vImageCVImageFormat_GetImageFormatType" "vImageCVImageFormat_GetUserData";
         "o" 'o': "vImageCVImageFormat_Copy" "vImageCVImageFormat_CreateWithCVPixelBuffer"
             "vImageCVImageFormat_GetChromaSiting" "vImageCVImageFormat_GetColorSpace" "vImageCVImageFormat_Retain"
             "vImageMultidimensionalTable_Retain";

@@ -155,7 +155,7 @@ pub(super) fn register() {
 }
 
 /// Extracts `(key, value)` text pairs from an `NSArray` of `AVMetadataItem` objects.
-pub(super) fn extract_pairs(items_array: Id) -> Vec<(String, String)> {
+pub(in super::super) fn extract_pairs(items_array: Id) -> Vec<(String, String)> {
     let mut pairs = Vec::new();
     for item in collections::array_items(items_array) {
         let key_object = runtime::send(item, "identifier", &[]);

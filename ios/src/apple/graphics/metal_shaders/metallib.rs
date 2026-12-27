@@ -48,6 +48,14 @@ pub(crate) struct MetallibArchive<'a> {
     pub(crate) functions: Vec<MetallibFunction<'a>>,
 }
 
+/// Parsed metadata from one function-list entry before slicing `bitcode_section`.
+struct RawFunctionEntry {
+    name: Option<String>,
+    stage: Option<ShaderStage>,
+    bitcode_offset: Option<usize>,
+    bitcode_size: Option<u64>,
+}
+
 /// Parses an Apple `.metallib` container and slices out every function's bitcode blob.
 pub(crate) fn parse_metallib(bytes: &[u8]) -> Result<MetallibArchive<'_>, String> {
     let header = parse_header(bytes)?;
@@ -70,8 +78,16 @@ pub(crate) fn parse_metallib(bytes: &[u8]) -> Result<MetallibArchive<'_>, String
     let count_end = checked_end(list_start, 4, bytes.len(), "function count")?;
     let count = read_u32_le(bytes, list_start)?;
     let list_end = checked_end(count_end, list_size, usize::MAX, "function list")?.min(bytes.len());
+    let max_entries = (list_end - count_end) / 4;
+    if (count as usize) > max_entries {
+        return Err(format!(
+            "metallib declares {count} functions but function list only has {} bytes",
+            list_end - count_end
+        ));
+    }
 
-    let mut functions = Vec::new();
+    let mut raw_entries = Vec::with_capacity(count as usize);
+    let mut all_offsets = Vec::with_capacity(count as usize);
     let mut cursor = count_end;
     for _ in 0..count {
         // Each entry opens with its own size, counting the size field itself.
@@ -80,10 +96,36 @@ pub(crate) fn parse_metallib(bytes: &[u8]) -> Result<MetallibArchive<'_>, String
             return Err("metallib function entry has invalid group size".to_string());
         }
         let entry_end = checked_end(cursor, group_size, list_end, "function entry")?;
-        if let Some(function) = parse_function_entry(bytes, cursor + 4, entry_end, bitcode_section)? {
-            functions.push(function);
+        let raw = parse_raw_entry(bytes, cursor + 4, entry_end)?;
+        if let Some(offset) = raw.bitcode_offset {
+            all_offsets.push(offset);
         }
+        raw_entries.push(raw);
         cursor = entry_end;
+    }
+    all_offsets.sort_unstable();
+    all_offsets.dedup();
+
+    let mut functions = Vec::new();
+    for entry in raw_entries {
+        let (Some(function_name), Some(function_stage)) = (entry.name, entry.stage) else {
+            continue;
+        };
+        let relative_offset = entry
+            .bitcode_offset
+            .ok_or_else(|| format!("metallib entry '{function_name}' missing OFFT tag"))?;
+        let bitcode = slice_entry_bitcode(
+            &function_name,
+            bitcode_section,
+            relative_offset,
+            entry.bitcode_size,
+            &all_offsets,
+        )?;
+        functions.push(MetallibFunction {
+            name: function_name,
+            stage: function_stage,
+            bitcode,
+        });
     }
 
     Ok(MetallibArchive { functions })
@@ -147,15 +189,11 @@ fn parse_header(bytes: &[u8]) -> Result<MetallibHeader, String> {
     })
 }
 
-fn parse_function_entry<'a>(
-    bytes: &'a [u8],
-    start: usize,
-    limit: usize,
-    bitcode_section: &'a [u8],
-) -> Result<Option<MetallibFunction<'a>>, String> {
+fn parse_raw_entry(bytes: &[u8], start: usize, limit: usize) -> Result<RawFunctionEntry, String> {
     let mut cursor = start;
     let mut name: Option<String> = None;
     let mut stage: Option<ShaderStage> = None;
+    let mut non_pipeline_stage = false;
     let mut bitcode_offset: Option<u64> = None;
     let mut bitcode_size: Option<u64> = None;
 
@@ -186,13 +224,13 @@ fn parse_function_entry<'a>(
             if payload.is_empty() {
                 return Err("metallib TYPE tag is empty".to_string());
             }
-            stage = match payload[0] {
-                STAGE_VERTEX => Some(ShaderStage::Vertex),
-                STAGE_FRAGMENT => Some(ShaderStage::Fragment),
-                STAGE_KERNEL => Some(ShaderStage::Compute),
+            match payload[0] {
+                STAGE_VERTEX => stage = Some(ShaderStage::Vertex),
+                STAGE_FRAGMENT => stage = Some(ShaderStage::Fragment),
+                STAGE_KERNEL => stage = Some(ShaderStage::Compute),
                 // Visible, stitched and ray-tracing functions are not pipeline entry points.
-                _ => return Ok(None),
-            };
+                _ => non_pipeline_stage = true,
+            }
         } else if tag == TAG_METADATA_SIZE {
             if payload.len() < 8 {
                 return Err("metallib MDSZ tag shorter than 8 bytes".to_string());
@@ -209,36 +247,65 @@ fn parse_function_entry<'a>(
         // Other tags (hash, version, source offsets, reflection) are not needed.
     }
 
-    let Some(function_name) = name else {
-        return Ok(None);
+    let relative_offset = match bitcode_offset {
+        Some(offset) => Some(to_usize(offset, "bitcode offset")?),
+        None => None,
     };
-    let function_stage = stage.ok_or_else(|| format!("metallib entry '{function_name}' missing TYPE tag"))?;
-    let relative_offset = to_usize(
-        bitcode_offset.ok_or_else(|| format!("metallib entry '{function_name}' missing OFFT tag"))?,
-        "bitcode offset",
-    )?;
-    let length = match bitcode_size {
-        Some(size) => to_usize(size, "bitcode size")?,
-        None => wrapped_length(bitcode_section.get(relative_offset..).unwrap_or_default())
-            .ok_or_else(|| format!("metallib entry '{function_name}' missing MDSZ tag"))?,
-    };
-    let slice_end = checked_end(relative_offset, length, bitcode_section.len(), "function bitcode slice")?;
-    let bitcode = &bitcode_section[relative_offset..slice_end];
-
-    Ok(Some(MetallibFunction {
-        name: function_name,
-        stage: function_stage,
-        bitcode,
-    }))
+    if non_pipeline_stage {
+        return Ok(RawFunctionEntry {
+            name: None,
+            stage: None,
+            bitcode_offset: relative_offset,
+            bitcode_size,
+        });
+    }
+    if let (Some(function_name), None) = (&name, stage) {
+        return Err(format!("metallib entry '{function_name}' missing TYPE tag"));
+    }
+    Ok(RawFunctionEntry {
+        name,
+        stage,
+        bitcode_offset: relative_offset,
+        bitcode_size,
+    })
 }
 
-/// Libraries made by older tools leave the size out; the bitcode's own wrapper header has it.
-fn wrapped_length(bytes: &[u8]) -> Option<usize> {
-    if read_u32_le(bytes, 0).ok()? != BITCODE_WRAPPER_MAGIC {
-        return None;
+/// Slices a function's bitcode from `bitcode_section`, deriving its length from the bitcode header
+/// or the next entry's offset when older `.metallib` files omit the `MDSZ` tag.
+fn slice_entry_bitcode<'a>(
+    function_name: &str,
+    bitcode_section: &'a [u8],
+    relative_offset: usize,
+    bitcode_size: Option<u64>,
+    all_offsets: &[usize],
+) -> Result<&'a [u8], String> {
+    if let Some(size) = bitcode_size.filter(|&size| size > 0) {
+        let length = to_usize(size, "bitcode size")?;
+        let slice_end = checked_end(relative_offset, length, bitcode_section.len(), "function bitcode slice")?;
+        return Ok(&bitcode_section[relative_offset..slice_end]);
     }
-    let (offset, size) = (read_u32_le(bytes, 8).ok()?, read_u32_le(bytes, 12).ok()?);
-    (offset as usize).checked_add(size as usize)
+    let upper_bound = all_offsets
+        .iter()
+        .copied()
+        .find(|&offset| offset > relative_offset)
+        .unwrap_or(bitcode_section.len())
+        .min(bitcode_section.len());
+    if relative_offset >= upper_bound {
+        return Err(format!("metallib entry '{function_name}' has empty bitcode range"));
+    }
+    let candidate = &bitcode_section[relative_offset..upper_bound];
+    if candidate.len() >= BITCODE_WRAPPER_HEADER_SIZE && read_u32_le(candidate, 0)? == BITCODE_WRAPPER_MAGIC {
+        let wrapper_offset = read_u32_le(candidate, 8)? as usize;
+        let wrapper_size = read_u32_le(candidate, 12)? as usize;
+        let total = checked_end(wrapper_offset, wrapper_size, candidate.len(), "Darwin bitcode wrapper")?;
+        return Ok(&candidate[..total]);
+    }
+    if candidate.len() >= 4 && candidate[..4] == BITCODE_RAW_MAGIC {
+        return Ok(candidate);
+    }
+    Err(format!(
+        "metallib entry '{function_name}' missing MDSZ tag and has unrecognized bitcode header"
+    ))
 }
 
 fn to_usize(value: u64, label: &str) -> Result<usize, String> {

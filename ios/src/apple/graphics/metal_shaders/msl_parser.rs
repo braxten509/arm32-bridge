@@ -8,7 +8,7 @@
 //! Main parts, in order: nesting limit and `Parser` cursor state, `parse_program`, cursor
 //! helpers, top-level `struct`/`using`/`typedef`/`enum`/function parsers, and type parsers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::glsl_shapes::{Shape, TextureShape};
 use super::msl_lexer::{Token, TokenKind};
@@ -24,7 +24,7 @@ const MAX_DEPTH: usize = 96;
 pub(crate) struct Parser<'a> {
     pub(super) tokens: &'a [Token],
     pub(super) cursor: usize,
-    pub(super) known_types: Vec<String>,
+    pub(super) known_types: HashSet<String>,
     /// Enum members and integer `constant`s, which attribute indices may name.
     pub(super) constants: HashMap<String, i64>,
     /// What the game gave for the function constants.
@@ -37,7 +37,7 @@ pub(crate) fn parse_program(tokens: &[Token], given: &ConstantValues) -> Result<
     let mut parser = Parser {
         tokens,
         cursor: 0,
-        known_types: Vec::new(),
+        known_types: HashSet::new(),
         constants: HashMap::new(),
         given,
         depth: 0,
@@ -195,8 +195,11 @@ impl<'a> Parser<'a> {
                     | "atomic_int"
                     | "atomic_bool"
                     | "atomic_float"
+                    | "gradient2d"
+                    | "gradientcube"
+                    | "gradient3d"
             )
-            || self.known_types.iter().any(|known| known == stripped)
+            || self.known_types.contains(stripped)
     }
 
     /// Counts one level of nesting; pair with `leave`.
@@ -228,7 +231,7 @@ impl<'a> Parser<'a> {
         let alias = self.expect_ident()?;
         if self.eat(&TokenKind::Assign) {
             let target = self.parse_type()?;
-            self.known_types.push(alias.clone());
+            self.known_types.insert(alias.clone());
             program.type_aliases.insert(alias, target);
         }
         self.eat(&TokenKind::Semicolon);
@@ -269,16 +272,17 @@ impl<'a> Parser<'a> {
     fn declare_alias(&mut self, program: &mut MslProgram, alias: String, target: MslType) {
         // `typedef struct Name Name;` must not become an alias of itself.
         if alias != target.name {
-            self.known_types.push(alias.clone());
+            self.known_types.insert(alias.clone());
             program.type_aliases.insert(alias, target);
         }
     }
 
     pub(super) fn declare_struct(&mut self, program: &mut MslProgram, name: String, fields: Vec<MslField>) {
-        self.known_types.push(name.clone());
+        self.known_types.insert(name.clone());
         program.structs.push(MslStruct {
             name,
             template_parameters: Vec::new(),
+            template_defaults: Vec::new(),
             fields,
         });
     }
@@ -348,7 +352,7 @@ impl<'a> Parser<'a> {
                 self.cursor = start;
                 self.reset_depth();
                 self.skip_balanced(&TokenKind::LBrace, &TokenKind::RBrace);
-                self.known_types.push(name.clone());
+                self.known_types.insert(name.clone());
                 program.unread.insert(name, reason);
             }
         }
@@ -371,7 +375,17 @@ impl<'a> Parser<'a> {
                 return Err("a struct member with an alignment of its own is not supported".to_string());
             }
             let start = self.cursor;
+            let (address_space, mut is_const) = self.parse_qualifiers();
+            if self.peek_ident("operator") {
+                self.cursor = start;
+                self.skip_item();
+                continue;
+            }
+            let type_start = self.cursor;
             let field_type = self.parse_type()?;
+            let words = self.tokens[type_start..self.cursor].iter().rev();
+            let mut words = words.skip_while(|token| !matches!(token.kind, TokenKind::Star | TokenKind::Amp));
+            is_const |= words.any(|token| matches!(&token.kind, TokenKind::Ident(word) if word == "const"));
             // A function of the struct: only one that something calls would matter.
             let has_name = self.peek().kind != TokenKind::LParen && !self.peek_ident("operator");
             if !has_name || self.peek_at(1).kind == TokenKind::LParen {
@@ -385,6 +399,8 @@ impl<'a> Parser<'a> {
                 let attributes = self.parse_attributes()?;
                 declared.dimensions.extend(self.parse_dimensions()?);
                 fields.push(MslField {
+                    address_space,
+                    is_const,
                     field_type: declared,
                     name,
                     attributes,
@@ -532,7 +548,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn parse_parameter(&mut self) -> Result<MslParameter, String> {
+    fn parse_qualifiers(&mut self) -> (AddressSpace, bool) {
         let mut address_space = AddressSpace::None;
         let mut is_const = false;
         loop {
@@ -550,6 +566,11 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        (address_space, is_const)
+    }
+
+    fn parse_parameter(&mut self) -> Result<MslParameter, String> {
+        let (address_space, mut is_const) = self.parse_qualifiers();
         // `float const& x` says the same as `const float& x`.
         let start = self.cursor;
         let mut parameter_type = self.parse_type()?;

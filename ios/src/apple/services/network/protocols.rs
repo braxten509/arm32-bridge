@@ -11,9 +11,15 @@
 //! `register`, internal constructors and snapshot helpers, and exported C entry points.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use super::protocol_options::snapshot_tls_options;
+pub(super) use super::protocol_options::{
+    retain_framer_option, IpMetadataState, IpOptionsState, RetainedFramerOption, TcpMetadataState, TcpOptionsState,
+    UdpOptionsState,
+};
 use super::support::define_network_class;
+use crate::apple::core_data::security::protocol_options::{allocate_sec_protocol_options, SecProtocolOptionsSnapshot};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Class, Id};
 use crate::apple_system::mach::BlockHeader;
@@ -36,51 +42,6 @@ pub(super) enum ProtocolKind {
     Quic,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct IpOptionsState {
-    pub(super) version: u32,
-    pub(super) hop_limit: u8,
-    pub(super) use_minimum_mtu: bool,
-    pub(super) disable_fragmentation: bool,
-    pub(super) calculate_receive_time: bool,
-}
-
-impl Default for IpOptionsState {
-    fn default() -> Self {
-        Self {
-            version: IP_VERSION_ANY,
-            hop_limit: 0,
-            use_minimum_mtu: false,
-            disable_fragmentation: false,
-            calculate_receive_time: false,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct TcpOptionsState {
-    pub(super) no_delay: bool,
-    pub(super) no_push: bool,
-    pub(super) no_options: bool,
-    pub(super) enable_keepalive: bool,
-    pub(super) keepalive_count: u32,
-    pub(super) keepalive_idle_time: u32,
-    pub(super) keepalive_interval: u32,
-    pub(super) maximum_segment_size: u32,
-    pub(super) connection_timeout: u32,
-    pub(super) persist_timeout: u32,
-    pub(super) retransmit_connection_drop_time: u32,
-    pub(super) retransmit_fin_drop: bool,
-    pub(super) disable_ack_stretching: bool,
-    pub(super) enable_fast_open: bool,
-    pub(super) disable_ecn: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct UdpOptionsState {
-    pub(super) prefer_no_checksum: bool,
-}
-
 #[derive(Clone)]
 pub(super) enum ProtocolOptionsState {
     Ip(IpOptionsState),
@@ -92,24 +53,12 @@ pub(super) enum ProtocolOptionsState {
     Quic(super::quic::QuicOptionsState),
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct IpMetadataState {
-    pub(super) ecn_flag: u32,
-    pub(super) service_class: u32,
-    pub(super) receive_time: u64,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct TcpMetadataState {
-    pub(super) available_receive_buffer: u32,
-    pub(super) available_send_buffer: u32,
-}
-
 #[derive(Clone)]
 pub(super) enum ProtocolMetadataState {
     Ip(IpMetadataState),
     Tcp(TcpMetadataState),
     Udp,
+    Tls(Id),
     WebSocket(super::websocket::WebSocketMetadataState),
     Framer(super::framer::FramerMessageState),
     /// Kept for QUIC metadata accessors even though QUIC transport is unavailable offline.
@@ -121,10 +70,13 @@ pub(super) enum ProtocolMetadataState {
 pub(super) struct ProtocolStackSnapshot {
     pub(super) transport_kind: Option<ProtocolKind>,
     pub(super) has_tls: bool,
+    pub(super) tls_options: Option<SecProtocolOptionsSnapshot>,
     pub(super) ip_options: IpOptionsState,
     pub(super) tcp_options: TcpOptionsState,
     pub(super) udp_options: UdpOptionsState,
     pub(super) websocket_options: Option<super::websocket_frames::WebSocketOptionsSnapshot>,
+    /// Custom framers ordered top-to-bottom (index 0 is closest to the application).
+    pub(super) framers: Vec<Arc<RetainedFramerOption>>,
 }
 
 struct ProtocolStackState {
@@ -137,7 +89,6 @@ static DEFINITION_CLASS: OnceLock<Class> = OnceLock::new();
 static OPTIONS_CLASS: OnceLock<Class> = OnceLock::new();
 static METADATA_CLASS: OnceLock<Class> = OnceLock::new();
 static STACK_CLASS: OnceLock<Class> = OnceLock::new();
-static SEC_OPTIONS_CLASS: OnceLock<Class> = OnceLock::new();
 
 pub(super) fn definitions() -> &'static Mutex<HashMap<Id, ProtocolKind>> {
     static TABLE: OnceLock<Mutex<HashMap<Id, ProtocolKind>>> = OnceLock::new();
@@ -167,9 +118,6 @@ pub(super) fn register(registry: &mut Registry) {
     OPTIONS_CLASS.set(define_network_class("OS_nw_protocol_options")).ok();
     METADATA_CLASS.set(define_network_class("OS_nw_protocol_metadata")).ok();
     STACK_CLASS.set(define_network_class("OS_nw_protocol_stack")).ok();
-    SEC_OPTIONS_CLASS
-        .set(define_network_class("OS_sec_protocol_options"))
-        .ok();
 
     registry.function("nw_protocol_copy_ip_definition", copy_ip_definition as usize);
     registry.function("nw_protocol_copy_tcp_definition", copy_tcp_definition as usize);
@@ -278,6 +226,7 @@ pub(super) fn metadata_kind(metadata: Id) -> Option<ProtocolKind> {
             ProtocolMetadataState::Ip(_) => ProtocolKind::Ip,
             ProtocolMetadataState::Tcp(_) => ProtocolKind::Tcp,
             ProtocolMetadataState::Udp => ProtocolKind::Udp,
+            ProtocolMetadataState::Tls(_) => ProtocolKind::Tls,
             ProtocolMetadataState::WebSocket(_) => ProtocolKind::WebSocket,
             ProtocolMetadataState::Framer(framer) => ProtocolKind::Framer(framer.definition_id),
             ProtocolMetadataState::Quic(_) => ProtocolKind::Quic,
@@ -340,6 +289,7 @@ pub(super) fn stack_snapshot(stack: Id) -> ProtocolStackSnapshot {
     let mut transport_kind = None;
     let mut tcp_options = TcpOptionsState::default();
     let mut udp_options = UdpOptionsState::default();
+    let mut tls_sec_options_id = 0usize;
     match options.get(&transport) {
         Some(ProtocolOptionsState::Tcp(state)) => {
             transport_kind = Some(ProtocolKind::Tcp);
@@ -349,29 +299,53 @@ pub(super) fn stack_snapshot(stack: Id) -> ProtocolStackSnapshot {
             transport_kind = Some(ProtocolKind::Udp);
             udp_options = *state;
         }
-        Some(ProtocolOptionsState::Tls { .. }) => {
+        Some(ProtocolOptionsState::Tls { sec_options }) => {
             transport_kind = Some(ProtocolKind::Tls);
+            tls_sec_options_id = *sec_options;
         }
         Some(ProtocolOptionsState::Quic(_)) => {
             transport_kind = Some(ProtocolKind::Quic);
         }
         _ => {}
     }
-    let has_tls = transport_kind == Some(ProtocolKind::Tls)
-        || applications
+    if tls_sec_options_id == 0 {
+        tls_sec_options_id = applications
             .iter()
-            .any(|protocol| matches!(options.get(protocol), Some(ProtocolOptionsState::Tls { .. })));
+            .find_map(|protocol| match options.get(protocol) {
+                Some(ProtocolOptionsState::Tls { sec_options }) => Some(*sec_options),
+                _ => None,
+            })
+            .unwrap_or(0);
+    }
+    let has_tls = transport_kind == Some(ProtocolKind::Tls) || tls_sec_options_id != 0;
     let websocket_options = applications.iter().find_map(|protocol| match options.get(protocol) {
         Some(ProtocolOptionsState::WebSocket(state)) => Some(super::websocket::snapshot_ws_options(state)),
         _ => None,
     });
+    let framers: Vec<Arc<RetainedFramerOption>> = applications
+        .iter()
+        .filter_map(|&protocol| match options.get(&protocol) {
+            Some(ProtocolOptionsState::Framer { definition }) if *definition != 0 => {
+                counted::retain(*definition);
+                counted::retain(protocol);
+                Some(Arc::new(RetainedFramerOption {
+                    definition: *definition,
+                    options: protocol,
+                }))
+            }
+            _ => None,
+        })
+        .collect();
+    let tls_options = snapshot_tls_options(tls_sec_options_id, has_tls, options);
     ProtocolStackSnapshot {
         transport_kind,
         has_tls,
+        tls_options,
         ip_options,
         tcp_options,
         udp_options,
         websocket_options,
+        framers,
     }
 }
 
@@ -424,18 +398,7 @@ fn clone_options(options: Id) -> Id {
 }
 
 pub(super) fn allocate_sec_options() -> Id {
-    let Some(&class) = SEC_OPTIONS_CLASS.get() else {
-        return 0;
-    };
-    let object_id = runtime::alloc_instance(class);
-    if object_id != 0 {
-        counted::track(object_id, clean_up_plain_object);
-    }
-    object_id
-}
-
-fn clean_up_plain_object(object_id: Id) {
-    runtime::object_finished(object_id);
+    allocate_sec_protocol_options()
 }
 
 fn clean_up_definition(object_id: Id) {
@@ -478,6 +441,11 @@ fn clean_up_metadata(object_id: Id) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&object_id);
     match removed {
+        Some(ProtocolMetadataState::Tls(sec_metadata)) => {
+            if sec_metadata != 0 {
+                counted::release(sec_metadata);
+            }
+        }
         Some(ProtocolMetadataState::WebSocket(state)) => super::websocket::clean_up_ws_metadata(state),
         Some(ProtocolMetadataState::Framer(state)) => super::framer::clean_up_framer_message(state),
         Some(ProtocolMetadataState::Quic(state)) => super::quic::clean_up_quic_metadata(state),

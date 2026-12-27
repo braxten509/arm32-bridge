@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use super::{showing, watching, CmTime, VIDEO_SCREEN};
-use crate::apple::core_data::{run_loop, string};
+use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::media::{core_video, video_assets};
 use crate::apple::services::extras;
 use crate::apple::shared::object::methods;
@@ -46,15 +46,83 @@ fn seeks() -> MutexGuard<'static, Option<HashMap<Id, Seek>>> {
     SEEKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Prepares audio-mix playback and validates edited composition playability before showing `item`.
+pub(super) enum ShowPreparation {
+    /// Proceed with normal `VideoScreen` or headless track playback (`bool` = audio mix owns sound).
+    Normal(bool),
+    /// Handled via composition/video-output playback (`bool` = should immediately end headlessly).
+    CompositionHandled(bool),
+    /// Cannot play; set error message and end.
+    Failed(&'static str),
+}
+
+pub(super) fn prepare_show_video(
+    player: Id,
+    item: Id,
+    path: &str,
+    desired: f32,
+    volume: f32,
+    muted: bool,
+) -> ShowPreparation {
+    let asset = property_get(item, "asset").unwrap_or(0) as Id;
+    let is_composition = video_assets::is_composition(asset);
+    if is_composition {
+        if let Err(reason) = video_assets::composition_validate_sources(asset) {
+            return ShowPreparation::Failed(reason);
+        }
+    } else {
+        let path_exists = !path.is_empty() && (path.contains("://") || std::fs::File::open(path).is_ok());
+        if !path_exists {
+            return ShowPreparation::Failed("The media file could not be opened");
+        }
+    }
+    let start_seconds = property_get(item, "positionMicros").unwrap_or(0) as f64 * 1e-6;
+    let mix_owns_sound =
+        super::super::audio_mix_player::start_for_player(player, item, start_seconds, desired, volume, muted);
+    super::super::audio_mix_player::set_rate_for_player(player, desired);
+    super::super::audio_mix_player::set_volume_and_mute(player, volume, muted);
+    if is_composition && video_assets::composition_is_edited(asset) {
+        let video_output_class = runtime::class_named("AVPlayerItemVideoOutput");
+        let has_item_video_output = property_get(item, "videoOutputs").is_some_and(|list| {
+            list != 0
+                && collections::array_items(list as Id)
+                    .into_iter()
+                    .any(|output| runtime::is_kind_of(output, video_output_class))
+        });
+        let has_video_output = has_item_video_output || property_get(player, "playerVideoOutput").unwrap_or(0) != 0;
+        let has_layer = !watching::layers_of(player).is_empty();
+        set_status(item, None);
+        watching::settle(player);
+        if VIDEO_SCREEN.get().is_some() || has_layer {
+            let total_duration = video_assets::composition_duration_seconds(asset);
+            if total_duration <= 0.0 {
+                return ShowPreparation::CompositionHandled(true);
+            }
+            super::super::composition_layer::start(player, item, asset, total_duration);
+            return ShowPreparation::CompositionHandled(false);
+        }
+        return ShowPreparation::CompositionHandled(!has_video_output);
+    }
+    ShowPreparation::Normal(mix_owns_sound)
+}
+
 pub(super) fn probe_item(item: Id, asset: Id) {
     counted::retain(item);
     counted::retain(asset);
     let work = move || {
-        let result = video_assets::asset_path(asset).and_then(|path| match video_assets::file_tracks(&path) {
-            Ok(tracks) if !tracks.is_empty() => Some(None),
-            Err(error) if VIDEO_SCREEN.get().is_none() || std::fs::File::open(&path).is_err() => Some(Some(error)),
-            _ => None,
-        });
+        let result: Option<Option<String>> = if video_assets::is_composition(asset) {
+            Some(
+                video_assets::composition_validate_sources(asset)
+                    .err()
+                    .map(str::to_string),
+            )
+        } else {
+            video_assets::asset_path(asset).and_then(|path| match video_assets::file_tracks(&path) {
+                Ok(tracks) if !tracks.is_empty() => Some(None),
+                Err(error) if VIDEO_SCREEN.get().is_none() || std::fs::File::open(&path).is_err() => Some(Some(error)),
+                _ => None,
+            })
+        };
         run_loop::post(run_loop::Work::Native(Box::new(move || {
             if item_status(item, 0) == 0 {
                 if let Some(result) = result {
@@ -96,6 +164,14 @@ pub(super) fn set_status(item: Id, failure: Option<&str>) {
     }
     property_set(item, "loadStatus", status as u64);
     watching::tell_status(item, old);
+    audio_mix_set(item);
+}
+
+/// The item has another audio mix, or is ready to play now: with both, what listens in gets prepared.
+pub(in crate::apple::media) fn audio_mix_set(item: Id) {
+    if item_status(item, 0) == READY {
+        super::super::tap_preparing::prepare_ready_item(item);
+    }
 }
 
 pub(super) extern "C" fn item_status(item: Id, _: Sel) -> isize {
@@ -164,6 +240,7 @@ pub fn video_clock(token: u64, micros: i64, host: u64, rate: f64) {
         });
         if let Some(current) = *active {
             property_set(current.item, "positionMicros", micros.max(0) as u64);
+            super::super::audio_mix_player::sync_clock_for_item(current.item, micros.max(0) as f64 * 1e-6, rate);
         }
     }
 }
@@ -259,6 +336,12 @@ fn finish(item: Id, number: u64, finished: bool) {
         if finished && VIDEO_SCREEN.get().is_none() {
             remember_time(item, seek.time);
         }
+        if finished {
+            let target_seconds = super::cm_time_get_seconds(seek.time).max(0.0);
+            super::super::audio_mix_player::seek_for_item(item, target_seconds);
+            super::super::composition_layer::did_seek(item);
+            super::super::legible_output::item_did_seek(item);
+        }
         super::super::metrics_events::publish_seek(
             item,
             true,
@@ -266,6 +349,110 @@ fn finish(item: Id, number: u64, finished: bool) {
         );
         complete(seek, finished);
     }
+}
+
+/// Registers `AVPlayerItem` and `AVPlayer` seek selectors backed by `seek`.
+pub(super) fn register_seek_methods(item: Class, player: Class) {
+    methods(
+        item,
+        &[
+            ("seekToTime:", item_seek_to_time as usize),
+            ("seekToTime:completionHandler:", item_seek_to_time_completion as usize),
+            (
+                "seekToTime:toleranceBefore:toleranceAfter:",
+                item_seek_to_time_tolerance as usize,
+            ),
+            (
+                "seekToTime:toleranceBefore:toleranceAfter:completionHandler:",
+                item_seek_to_time_tolerance_completion as usize,
+            ),
+            ("seekToDate:", item_seek_to_date as usize),
+            ("seekToDate:completionHandler:", item_seek_to_date_completion as usize),
+            ("cancelPendingSeeks", cancel_seek as usize),
+        ],
+    );
+    methods(
+        player,
+        &[
+            ("seekToTime:", player_seek_to_time as usize),
+            ("seekToTime:completionHandler:", player_seek_to_time_completion as usize),
+            (
+                "seekToTime:toleranceBefore:toleranceAfter:",
+                player_seek_to_time_tolerance as usize,
+            ),
+            (
+                "seekToTime:toleranceBefore:toleranceAfter:completionHandler:",
+                player_seek_to_time_tolerance_completion as usize,
+            ),
+        ],
+    );
+}
+
+extern "C" fn item_seek_to_time(this: Id, _selector: Sel, time: CmTime) {
+    seek(this, time, 0);
+}
+
+extern "C" fn item_seek_to_time_completion(this: Id, _selector: Sel, time: CmTime, completion: usize) {
+    seek(this, time, completion);
+}
+
+extern "C" fn item_seek_to_time_tolerance(
+    this: Id,
+    _selector: Sel,
+    time: CmTime,
+    _tolerance_before: CmTime,
+    _tolerance_after: CmTime,
+) {
+    seek(this, time, 0);
+}
+
+extern "C" fn item_seek_to_time_tolerance_completion(
+    this: Id,
+    _selector: Sel,
+    time: CmTime,
+    _tolerance_before: CmTime,
+    _tolerance_after: CmTime,
+    completion: usize,
+) {
+    seek(this, time, completion);
+}
+
+extern "C" fn item_seek_to_date(_this: Id, _selector: Sel, _date: Id) -> bool {
+    false
+}
+
+extern "C" fn item_seek_to_date_completion(_this: Id, _selector: Sel, _date: Id, completion: usize) -> bool {
+    seek(0, CmTime::valid(0, 1), completion);
+    false
+}
+
+extern "C" fn player_seek_to_time(this: Id, _selector: Sel, time: CmTime) {
+    seek(property_get(this, "item").unwrap_or(0) as Id, time, 0);
+}
+
+extern "C" fn player_seek_to_time_completion(this: Id, _selector: Sel, time: CmTime, completion: usize) {
+    seek(property_get(this, "item").unwrap_or(0) as Id, time, completion);
+}
+
+extern "C" fn player_seek_to_time_tolerance(
+    this: Id,
+    _selector: Sel,
+    time: CmTime,
+    _tolerance_before: CmTime,
+    _tolerance_after: CmTime,
+) {
+    seek(property_get(this, "item").unwrap_or(0) as Id, time, 0);
+}
+
+extern "C" fn player_seek_to_time_tolerance_completion(
+    this: Id,
+    _selector: Sel,
+    time: CmTime,
+    _tolerance_before: CmTime,
+    _tolerance_after: CmTime,
+    completion: usize,
+) {
+    seek(property_get(this, "item").unwrap_or(0) as Id, time, completion);
 }
 
 /// Registers playback-speed, time-pitch, and frame-stepping methods on `AVPlayerItem`.

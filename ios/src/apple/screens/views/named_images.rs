@@ -235,9 +235,11 @@ extern "C" fn aligned(this: Id, _: Sel) -> Insets {
 }
 
 extern "C" fn with_aligned(this: Id, _: Sel, insets: Insets) -> Id {
-    image_changed(this, |info| {
+    let made = image_changed(this, |info| {
         info.aligned = [insets.top, insets.left, insets.bottom, insets.right]
-    })
+    });
+    super::property_set(made, "customAligned", 1);
+    made
 }
 
 // ----- Colors -----

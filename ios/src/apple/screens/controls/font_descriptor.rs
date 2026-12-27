@@ -10,7 +10,7 @@
 //! Main parts, in order: attribute key constants, `register`, `UIFont` bridge helpers,
 //! `UIFontDescriptor` class methods, instance methods, and private dictionary/matching helpers.
 
-use super::dynamic_type::text_style_specification;
+use super::dynamic_type::{line_share_of_style, text_style_specification};
 use super::font_descriptor_matching::{
     attribute_float, attribute_string, attributes_match_query, dictionary_pairs_safe, family_font_with_traits,
     inferred_symbolic_traits, is_system_font_name, lookup_attribute, mandatory_key_names, merge_attribute_pairs,
@@ -22,7 +22,9 @@ use super::fonts::{
 use super::helpers::{class_is, get_id, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::core_text::{even_digit_settings, wants_even_digits};
-use crate::apple::graphics::drawing::{all_available_fonts, plain_name, EVEN_DIGITS};
+use crate::apple::graphics::drawing::{
+    all_available_fonts, has_even_digits, plain_name, with_even_digits, with_line_share,
+};
 use crate::apple::graphics::geometry::{Transform, IDENTITY};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_set_object;
@@ -130,7 +132,7 @@ pub(super) fn register(registry: &mut Registry) {
 
 /// Builds a `UIFontDescriptor` describing a `UIFont` with `name`, `size`, and optional `text_style`.
 pub(super) fn descriptor_for_font(name: &str, size: f64, text_style: &str) -> Id {
-    let (name, even_digits) = (plain_name(name), name.ends_with(EVEN_DIGITS));
+    let (name, even_digits) = (plain_name(name), has_even_digits(name));
     let family = if name.starts_with('.') {
         ".Helvetica Neue Interface"
     } else {
@@ -183,12 +185,33 @@ pub(super) fn font_from_descriptor(descriptor: Id, requested_size: f64) -> Id {
     };
     let found = font_from_attributes(attributes, effective_size);
     let (name, size) = font_name_and_size(found);
-    // Only the system's fonts have digits of two kinds.
-    if wants_even_digits(attributes) != Some(true) || !name.starts_with('.') {
+    // Only the system's fonts have digits of two kinds, and lines as a text style wants them.
+    let text_style = attribute_string(attributes, ATTRIBUTE_TEXT_STYLE).unwrap_or_default();
+    let even_digits = wants_even_digits(attributes) == Some(true);
+    if !name.starts_with('.') || (!even_digits && text_style.is_empty()) {
         return found;
     }
-    let text_style = attribute_string(attributes, ATTRIBUTE_TEXT_STYLE).unwrap_or_default();
-    font_with_style(&format!("{}{EVEN_DIGITS}", plain_name(&name)), size, &text_style)
+    let mut name = with_even_digits(&name, even_digits);
+    if !text_style.is_empty() {
+        let share = line_share_of_style(&text_style, size);
+        name = with_line_share(&name, share + closer_lines(attributes) / size);
+    }
+    font_with_style(&name, size, &text_style)
+}
+
+/// How many points closer or wider than usual the traits want lines.
+fn closer_lines(attributes: Id) -> f64 {
+    const TIGHT: u32 = 1 << 15;
+    const LOOSE: u32 = 1 << 16;
+    const POINTS: f64 = 2.0;
+    let traits = symbolic_traits_from_attributes(attributes);
+    if traits & TIGHT != 0 {
+        -POINTS
+    } else if traits & LOOSE != 0 {
+        POINTS
+    } else {
+        0.0
+    }
 }
 
 /// The font the name, family and traits among `attributes` ask for.

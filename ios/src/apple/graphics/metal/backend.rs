@@ -273,6 +273,7 @@ pub(super) struct RenderPassSpec {
     pub stencil_attachment: Option<RenderAttachmentSpec>,
     pub width: usize,
     pub height: usize,
+    pub render_target_array_length: usize,
 }
 
 /// Bound buffer source for a vertex, fragment, or compute buffer slot.
@@ -292,7 +293,9 @@ pub(super) enum RenderAction {
     SetPipeline(u64),
     SetDepthStencil(DepthStencilSpec),
     SetViewport(MetalViewport),
+    SetViewports(Vec<MetalViewport>),
     SetScissor(MetalScissorRect),
+    SetScissors(Vec<MetalScissorRect>),
     SetCullMode(usize),
     /// Triangles are drawn as their edges only.
     SetFillLines(bool),

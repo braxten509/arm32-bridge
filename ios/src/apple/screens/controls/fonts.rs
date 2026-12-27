@@ -303,7 +303,7 @@ extern "C" fn font_family(this: Id, _: Sel) -> Id {
     } else if name.starts_with('.') {
         ".Helvetica Neue Interface"
     } else {
-        family_of(&name).unwrap_or_else(|| name.split('-').next().unwrap_or(""))
+        family_of(plain_name(&name)).unwrap_or_else(|| name.split('-').next().unwrap_or(""))
     })
 }
 

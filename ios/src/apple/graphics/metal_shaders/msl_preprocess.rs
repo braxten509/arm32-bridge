@@ -56,12 +56,13 @@ pub(crate) fn preprocess_msl(source: &str, defines: &[(String, String)]) -> Resu
 
     let mut stack: Vec<ConditionalFrame> = Vec::new();
     let mut output = String::with_capacity(source.len());
+    let mut function_macro_count = 0usize;
 
     let mut lines = logical_lines.into_iter().peekable();
     while let Some(mut line) = lines.next() {
         let trimmed = line.trim();
         if let Some(directive) = trimmed.strip_prefix('#') {
-            handle_directive(directive.trim(), &mut macros, &mut stack)?;
+            handle_directive(directive.trim(), &mut macros, &mut stack, &mut function_macro_count)?;
             output.push('\n');
             continue;
         }
@@ -74,7 +75,7 @@ pub(crate) fn preprocess_msl(source: &str, defines: &[(String, String)]) -> Resu
             continue;
         }
         let mut joined = 0;
-        while joined < MAX_CALL_LINES && has_open_macro_call(&line, &macros) {
+        while function_macro_count > 0 && joined < MAX_CALL_LINES && has_open_macro_call(&line, &macros) {
             let Some(next) = lines.next_if(|next| !next.trim_start().starts_with('#')) else {
                 break;
             };
@@ -84,7 +85,9 @@ pub(crate) fn preprocess_msl(source: &str, defines: &[(String, String)]) -> Resu
         }
         let expanded = expand_macros(&line, &macros, &HashSet::new(), 0);
         output.push_str(&expanded);
-        output.push_str(&"\n".repeat(joined + 1));
+        for _ in 0..=joined {
+            output.push('\n');
+        }
         if output.len() > MAX_EXPANDED_BYTES {
             return Err("MSL macros expand to too much text".to_string());
         }
@@ -176,6 +179,7 @@ fn handle_directive(
     directive: &str,
     macros: &mut HashMap<String, MacroDefinition>,
     stack: &mut Vec<ConditionalFrame>,
+    function_macro_count: &mut usize,
 ) -> Result<(), String> {
     let (keyword, rest) = split_first_word(directive);
     match keyword {
@@ -189,14 +193,18 @@ fn handle_directive(
         }
         "define" => {
             if is_active(stack) {
-                parse_define(rest, macros);
+                parse_define(rest, macros, function_macro_count);
             }
             Ok(())
         }
         "undef" => {
             if is_active(stack) {
                 let (name, _) = split_first_word(rest);
-                macros.remove(name);
+                if let Some(removed) = macros.remove(name) {
+                    if removed.parameters.is_some() {
+                        *function_macro_count = function_macro_count.saturating_sub(1);
+                    }
+                }
             }
             Ok(())
         }
@@ -263,7 +271,7 @@ fn handle_directive(
     }
 }
 
-fn parse_define(rest: &str, macros: &mut HashMap<String, MacroDefinition>) {
+fn parse_define(rest: &str, macros: &mut HashMap<String, MacroDefinition>, function_macro_count: &mut usize) {
     let trimmed = rest.trim_start();
     let bytes = trimmed.as_bytes();
     let mut end = 0usize;
@@ -284,23 +292,29 @@ fn parse_define(rest: &str, macros: &mut HashMap<String, MacroDefinition>) {
                 .filter(|part| !part.is_empty())
                 .collect();
             let body = after_open[close_index + 1..].trim().to_string();
-            macros.insert(
+            let previous = macros.insert(
                 name,
                 MacroDefinition {
                     parameters: Some(parameters),
                     body,
                 },
             );
+            if previous.is_none_or(|item| item.parameters.is_none()) {
+                *function_macro_count += 1;
+            }
             return;
         }
     }
-    macros.insert(
+    let previous = macros.insert(
         name,
         MacroDefinition {
             parameters: None,
             body: remainder.trim().to_string(),
         },
     );
+    if previous.is_some_and(|item| item.parameters.is_some()) {
+        *function_macro_count = function_macro_count.saturating_sub(1);
+    }
 }
 
 fn expand_macros(
@@ -377,18 +391,30 @@ fn expand_macros(
 
 /// Whether a line starts a function-like macro call that its parentheses do not finish.
 fn has_open_macro_call(line: &str, macros: &HashMap<String, MacroDefinition>) -> bool {
-    line.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
-        .filter(|word| {
-            macros
-                .get(*word)
+    let bytes = line.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if is_ident_start(bytes[index]) {
+            let start = index;
+            index += 1;
+            while index < bytes.len() && is_ident_continue(bytes[index]) {
+                index += 1;
+            }
+            let word = &line[start..index];
+            if macros
+                .get(word)
                 .is_some_and(|definition| definition.parameters.is_some())
-        })
-        .any(|word| {
-            line.find(word).is_some_and(|start| {
-                let rest = &line[start + word.len()..];
-                rest.trim_start().starts_with('(') && parse_macro_call_arguments(rest, 0).is_none()
-            })
-        })
+            {
+                let rest = &line[index..];
+                if rest.trim_start().starts_with('(') && parse_macro_call_arguments(rest, 0).is_none() {
+                    return true;
+                }
+            }
+        } else {
+            index += 1;
+        }
+    }
+    false
 }
 
 fn parse_macro_call_arguments(input: &str, start_after_name: usize) -> Option<(Vec<String>, usize)> {

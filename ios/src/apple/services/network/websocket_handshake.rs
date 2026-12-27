@@ -13,6 +13,7 @@
 //! I/O helpers.
 
 use std::fmt::Write as FmtWrite;
+use std::io::{ErrorKind, Read, Write};
 use std::net::SocketAddr;
 use std::os::unix::io::RawFd;
 use std::sync::{Arc, Condvar, Mutex};
@@ -29,7 +30,7 @@ use super::connections::ConnectionInner;
 use super::endpoints::{apple_bytes_to_socket_address, EndpointKind};
 use super::support::dispatch_closure;
 use super::websocket::{create_ws_request, create_ws_response, read_ws_response, RESPONSE_STATUS_ACCEPT};
-use super::websocket_frames::{ClientRequestHandler, NonBlockingSocket, WebSocketOptionsSnapshot};
+use super::websocket_frames::{ClientRequestHandler, TransportStream, WebSocketOptionsSnapshot};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::apple_system::io::apple_errno;
@@ -40,9 +41,9 @@ const HANDSHAKE_READ_CHUNK_BYTES: usize = 4096;
 const MAX_HANDSHAKE_BYTES: usize = 64 * 1024;
 const WEBSOCKET_KEY_ENCODED_LENGTH: usize = 24;
 
-/// Result of attempting a WebSocket HTTP upgrade handshake on a connected TCP socket.
+/// Result of attempting a WebSocket HTTP upgrade handshake on a connected TCP/TLS stream.
 pub(super) enum HandshakeOutcome {
-    Ready(FrameSocket<NonBlockingSocket>),
+    Ready(FrameSocket<TransportStream>),
     Cancelled,
     Failed(i32),
 }
@@ -55,12 +56,12 @@ enum HandshakeStop {
 /// Performs an RFC 6455 client opening handshake and stores the server's `OS_nw_ws_response`.
 pub(super) fn perform_client_handshake(
     inner: &Arc<ConnectionInner>,
-    descriptor: RawFd,
+    stream: TransportStream,
     options: &WebSocketOptionsSnapshot,
     endpoint_kind: Option<&EndpointKind>,
     url_path: Option<&str>,
 ) -> HandshakeOutcome {
-    match client_handshake_steps(inner, descriptor, options, endpoint_kind, url_path) {
+    match client_handshake_steps(inner, stream, options, endpoint_kind, url_path) {
         Ok(frame_socket) => HandshakeOutcome::Ready(frame_socket),
         Err(HandshakeStop::Cancelled) => HandshakeOutcome::Cancelled,
         Err(HandshakeStop::Failed(code)) => HandshakeOutcome::Failed(code),
@@ -70,10 +71,10 @@ pub(super) fn perform_client_handshake(
 /// Performs an RFC 6455 server opening handshake, honoring `client_request_handler` or options.
 pub(super) fn perform_server_handshake(
     inner: &Arc<ConnectionInner>,
-    descriptor: RawFd,
+    stream: TransportStream,
     options: &WebSocketOptionsSnapshot,
 ) -> HandshakeOutcome {
-    match server_handshake_steps(inner, descriptor, options) {
+    match server_handshake_steps(inner, stream, options) {
         Ok(frame_socket) => HandshakeOutcome::Ready(frame_socket),
         Err(HandshakeStop::Cancelled) => HandshakeOutcome::Cancelled,
         Err(HandshakeStop::Failed(code)) => HandshakeOutcome::Failed(code),
@@ -82,17 +83,18 @@ pub(super) fn perform_server_handshake(
 
 fn client_handshake_steps(
     inner: &Arc<ConnectionInner>,
-    descriptor: RawFd,
+    mut stream: TransportStream,
     options: &WebSocketOptionsSnapshot,
     endpoint_kind: Option<&EndpointKind>,
     url_path: Option<&str>,
-) -> Result<FrameSocket<NonBlockingSocket>, HandshakeStop> {
+) -> Result<FrameSocket<TransportStream>, HandshakeStop> {
+    let is_secure = matches!(stream, TransportStream::Tls(_));
     let remote_address = inner
         .core
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remote_address;
-    let default_host = format_host_header(endpoint_kind, remote_address);
+    let default_host = format_host_header(endpoint_kind, remote_address, is_secure);
     let custom_host = options
         .additional_headers
         .iter()
@@ -137,31 +139,28 @@ fn client_handshake_steps(
     let request = builder.body(()).map_err(|_| HandshakeStop::Failed(darwin_eproto()))?;
     let (wire_request, _) = generate_request(request).map_err(|_| HandshakeStop::Failed(darwin_eproto()))?;
 
-    write_all_nonblocking(inner, descriptor, &wire_request)?;
-    let (response, trailing_bytes) = read_until_parsed::<ClientResponse>(inner, descriptor)?;
+    write_all_nonblocking(inner, &mut stream, &wire_request)?;
+    let (response, trailing_bytes) = read_until_parsed::<ClientResponse>(inner, &mut stream)?;
     let (selected_subprotocol, extra_headers) =
         verify_client_response(&response, &expected_accept, &offered_subprotocols)?;
 
     let response_object = create_ws_response(RESPONSE_STATUS_ACCEPT, selected_subprotocol.as_deref(), extra_headers);
     store_server_response(inner, response_object);
 
-    Ok(FrameSocket::from_partially_read(
-        NonBlockingSocket::new(descriptor),
-        trailing_bytes,
-    ))
+    Ok(FrameSocket::from_partially_read(stream, trailing_bytes))
 }
 
 fn server_handshake_steps(
     inner: &Arc<ConnectionInner>,
-    descriptor: RawFd,
+    mut stream: TransportStream,
     options: &WebSocketOptionsSnapshot,
-) -> Result<FrameSocket<NonBlockingSocket>, HandshakeStop> {
-    let (request, trailing_bytes) = match read_until_parsed::<ServerRequest>(inner, descriptor) {
+) -> Result<FrameSocket<TransportStream>, HandshakeStop> {
+    let (request, trailing_bytes) = match read_until_parsed::<ServerRequest>(inner, &mut stream) {
         Ok(parsed) => parsed,
         Err(HandshakeStop::Cancelled) => return Err(HandshakeStop::Cancelled),
         Err(HandshakeStop::Failed(code)) => {
             if code == darwin_eproto() {
-                write_reject_response(inner, descriptor, &[]);
+                write_reject_response(inner, &mut stream, &[]);
             }
             return Err(HandshakeStop::Failed(code));
         }
@@ -170,7 +169,7 @@ fn server_handshake_steps(
     let accept_value = match validate_server_request(&request) {
         Ok(value) => value,
         Err(code) => {
-            write_reject_response(inner, descriptor, &[]);
+            write_reject_response(inner, &mut stream, &[]);
             return Err(HandshakeStop::Failed(code));
         }
     };
@@ -191,13 +190,13 @@ fn server_handshake_steps(
     };
 
     if !accepted {
-        write_reject_response(inner, descriptor, &response_headers);
+        write_reject_response(inner, &mut stream, &response_headers);
         return Err(HandshakeStop::Failed(darwin_eproto()));
     }
 
     let wire_response =
         format_server_accept_response(&accept_value, selected_subprotocol.as_deref(), &response_headers);
-    write_all_nonblocking(inner, descriptor, wire_response.as_bytes())?;
+    write_all_nonblocking(inner, &mut stream, wire_response.as_bytes())?;
 
     let response_object = create_ws_response(
         RESPONSE_STATUS_ACCEPT,
@@ -206,10 +205,7 @@ fn server_handshake_steps(
     );
     store_server_response(inner, response_object);
 
-    Ok(FrameSocket::from_partially_read(
-        NonBlockingSocket::new(descriptor),
-        trailing_bytes,
-    ))
+    Ok(FrameSocket::from_partially_read(stream, trailing_bytes))
 }
 
 fn verify_client_response(
@@ -353,13 +349,17 @@ fn format_server_accept_response(
     output
 }
 
-fn write_reject_response(inner: &Arc<ConnectionInner>, descriptor: RawFd, additional_headers: &[(String, String)]) {
+fn write_reject_response(
+    inner: &Arc<ConnectionInner>,
+    stream: &mut TransportStream,
+    additional_headers: &[(String, String)],
+) {
     let mut output = String::from("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n");
     append_safe_headers(&mut output, additional_headers, |name| {
         is_response_standard_header(name) || name.eq_ignore_ascii_case("content-length")
     });
     output.push_str("\r\n");
-    let _ = write_all_nonblocking(inner, descriptor, output.as_bytes());
+    let _ = write_all_nonblocking(inner, stream, output.as_bytes());
 }
 
 fn append_safe_headers(output: &mut String, headers: &[(String, String)], skip: fn(&str) -> bool) {
@@ -386,33 +386,38 @@ fn store_server_response(inner: &Arc<ConnectionInner>, response_object: Id) {
     }
 }
 
-fn format_host_header(endpoint_kind: Option<&EndpointKind>, remote_address: Option<SocketAddr>) -> String {
+fn format_host_header(
+    endpoint_kind: Option<&EndpointKind>,
+    remote_address: Option<SocketAddr>,
+    is_secure: bool,
+) -> String {
+    let default_port = if is_secure { 443 } else { 80 };
     match endpoint_kind {
         Some(EndpointKind::Host { hostname, port }) => {
             let host = hostname.to_string_lossy();
-            format_host_and_port(&host, *port)
+            format_host_and_port(&host, *port, default_port)
         }
         Some(EndpointKind::Address { apple_sockaddr, .. }) => {
             if let Some(address) = apple_bytes_to_socket_address(apple_sockaddr) {
-                format_host_and_port(&address.ip().to_string(), address.port())
+                format_host_and_port(&address.ip().to_string(), address.port(), default_port)
             } else {
                 "localhost".to_string()
             }
         }
         _ => remote_address.map_or_else(
             || "localhost".to_string(),
-            |address| format_host_and_port(&address.ip().to_string(), address.port()),
+            |address| format_host_and_port(&address.ip().to_string(), address.port(), default_port),
         ),
     }
 }
 
-fn format_host_and_port(host: &str, port: u16) -> String {
+fn format_host_and_port(host: &str, port: u16, default_port: u16) -> String {
     let formatted_host = if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]")
     } else {
         host.to_string()
     };
-    if port == 0 || port == 80 {
+    if port == 0 || port == default_port {
         formatted_host
     } else {
         format!("{formatted_host}:{port}")
@@ -501,7 +506,7 @@ fn base64_sextet(byte: u8) -> Option<u8> {
 
 fn read_until_parsed<T: TryParse>(
     inner: &Arc<ConnectionInner>,
-    descriptor: RawFd,
+    stream: &mut TransportStream,
 ) -> Result<(T, Vec<u8>), HandshakeStop> {
     let mut incoming = Vec::new();
     let mut chunk = [0u8; HANDSHAKE_READ_CHUNK_BYTES];
@@ -523,64 +528,66 @@ fn read_until_parsed<T: TryParse>(
                 Err(_) => return Err(HandshakeStop::Failed(darwin_eproto())),
             }
         }
-        let received = unsafe {
-            libc::recv(
-                descriptor,
-                chunk.as_mut_ptr() as *mut libc::c_void,
-                chunk.len(),
-                libc::MSG_DONTWAIT,
-            )
-        };
-        if received > 0 {
-            incoming.extend_from_slice(&chunk[..received as usize]);
-            continue;
+        match stream.read(&mut chunk) {
+            Ok(0) => return Err(HandshakeStop::Failed(apple_errno(libc::ECONNRESET))),
+            Ok(received) => {
+                incoming.extend_from_slice(&chunk[..received]);
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                poll_handshake_socket(inner, stream.descriptor(), libc::POLLIN)?;
+            }
+            Err(error) => {
+                return Err(HandshakeStop::Failed(apple_errno(
+                    error.raw_os_error().unwrap_or(libc::EIO),
+                )));
+            }
         }
-        if received == 0 {
-            return Err(HandshakeStop::Failed(apple_errno(libc::ECONNRESET)));
-        }
-        let host_error = unsafe { *crate::apple_system::host_errno() };
-        if host_error == libc::EINTR {
-            continue;
-        }
-        if host_error == libc::EAGAIN || host_error == libc::EWOULDBLOCK {
-            poll_handshake_socket(inner, descriptor, libc::POLLIN)?;
-            continue;
-        }
-        return Err(HandshakeStop::Failed(apple_errno(host_error)));
     }
 }
 
-fn write_all_nonblocking(inner: &Arc<ConnectionInner>, descriptor: RawFd, bytes: &[u8]) -> Result<(), HandshakeStop> {
+fn write_all_nonblocking(
+    inner: &Arc<ConnectionInner>,
+    stream: &mut TransportStream,
+    bytes: &[u8],
+) -> Result<(), HandshakeStop> {
     let mut offset = 0usize;
     while offset < bytes.len() {
         if is_connection_cancelled(inner) {
             return Err(HandshakeStop::Cancelled);
         }
-        let remaining = &bytes[offset..];
-        let written = unsafe {
-            libc::send(
-                descriptor,
-                remaining.as_ptr() as *const libc::c_void,
-                remaining.len(),
-                libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
-            )
-        };
-        if written > 0 {
-            offset += written as usize;
-            continue;
+        match stream.write(&bytes[offset..]) {
+            Ok(0) => return Err(HandshakeStop::Failed(apple_errno(libc::ECONNRESET))),
+            Ok(written) => {
+                offset += written;
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                poll_handshake_socket(inner, stream.descriptor(), libc::POLLOUT)?;
+            }
+            Err(error) => {
+                return Err(HandshakeStop::Failed(apple_errno(
+                    error.raw_os_error().unwrap_or(libc::EIO),
+                )));
+            }
         }
-        if written == 0 {
-            return Err(HandshakeStop::Failed(apple_errno(libc::ECONNRESET)));
+    }
+    while stream.has_pending_write() {
+        if is_connection_cancelled(inner) {
+            return Err(HandshakeStop::Cancelled);
         }
-        let host_error = unsafe { *crate::apple_system::host_errno() };
-        if host_error == libc::EINTR {
-            continue;
+        match stream.flush() {
+            Ok(()) => break,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                poll_handshake_socket(inner, stream.descriptor(), libc::POLLOUT)?;
+            }
+            Err(error) => {
+                return Err(HandshakeStop::Failed(apple_errno(
+                    error.raw_os_error().unwrap_or(libc::EIO),
+                )));
+            }
         }
-        if host_error == libc::EAGAIN || host_error == libc::EWOULDBLOCK {
-            poll_handshake_socket(inner, descriptor, libc::POLLOUT)?;
-            continue;
-        }
-        return Err(HandshakeStop::Failed(apple_errno(host_error)));
     }
     Ok(())
 }

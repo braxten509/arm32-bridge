@@ -10,11 +10,14 @@ use std::hash::Hasher;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::super::{color_rgba, image_bitmap, image_cg, Bitmap};
+use super::super::{color_rgba, image_bitmap, image_cg, tinted_image, Bitmap};
 use crate::apple::core_data::{attributed, collections, string};
 use crate::apple::graphics::core_text;
 use crate::apple::graphics::geometry::Size;
+use crate::apple::screens::controls::is_symbol_image;
+use crate::apple::screens::views::image_info;
 use crate::apple::shared::asking::ask;
+use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Id};
 
 /// What Apple uses when the attributes name no font.
@@ -296,15 +299,17 @@ impl Style {
             color: color(tint),
         };
         let link = find("NSLink") != 0;
-        let font = match find("NSFont") {
+        let font_object = find("NSFont");
+        let font = match font_object {
             0 => usual.font.clone(),
             font => core_text::font_name_and_point_size(font),
         };
-        let picture =
-            attached(find("NSAttachment")).or_else(|| adaptive_glyph(find("CTAdaptiveImageProvider"), font.1));
+        let text_color = color("NSColor").or_else(|| color("CTForegroundColor")).or(usual.color);
+        let picture = attached(find("NSAttachment"), font_object, &font, text_color)
+            .or_else(|| adaptive_glyph(find("CTAdaptiveImageProvider"), font.1));
         Style {
             font,
-            color: color("NSColor").or_else(|| color("CTForegroundColor")).or(usual.color),
+            color: text_color,
             background: color("NSBackgroundColor").or(usual.background),
             kern: number("NSKern").or_else(|| number("CTTracking")).or(usual.kern),
             lift: number("NSBaselineOffset").unwrap_or(usual.lift),
@@ -341,11 +346,28 @@ fn shadow(shadow: Id) -> Option<TextShadow> {
     })
 }
 
-fn attached(object: Id) -> Option<Attached> {
+fn attached(object: Id, font_object: Id, font: &(String, f64), text_color: Option<[f64; 4]>) -> Option<Attached> {
+    /// `UIImageRenderingModeAutomatic` and `AlwaysTemplate`.
+    const AUTOMATIC: i64 = 0;
+    const TEMPLATE: i64 = 2;
     if object == 0 {
         return None;
     }
-    let (bounds, picture) = attributed::attachment_look(object);
+    let (bounds, mut picture) = attributed::attachment_look_for_font(object, font_object, font);
+    let tint_it = picture != 0
+        && image_info(picture).is_some_and(|info| {
+            info.rendering_mode == TEMPLATE
+                || (info.rendering_mode == AUTOMATIC
+                    && is_symbol_image(picture)
+                    && property_get(picture, "symbolTintColor").unwrap_or(0) == 0)
+        });
+    if tint_it {
+        let tint = text_color.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        let tinted = tinted_image(picture, tint);
+        if tinted != 0 {
+            picture = tinted;
+        }
+    }
     Some(Attached {
         object,
         bitmap: (picture != 0).then(|| image_bitmap(image_cg(picture))).flatten(),

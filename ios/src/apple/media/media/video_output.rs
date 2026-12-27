@@ -13,8 +13,8 @@
 //! methods.
 
 use crate::apple::core_data::{collections, run_loop};
-use crate::apple::media::core_video::CmTime;
-use crate::apple::media::video_assets::asset_path;
+use crate::apple::media::core_video::{time_from_seconds, CmTime};
+use crate::apple::media::video_assets::{asset_path, resolve_composition_video_time};
 use crate::apple::media::video_toolbox::{pixel_buffer_from_frame, requested_pixel_format, VideoStream};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
@@ -37,6 +37,8 @@ static OUTPUT_STREAMS: Mutex<Option<HashMap<Id, OutputVideoState>>> = Mutex::new
 
 struct OutputVideoState {
     item: Id,
+    stream_path: String,
+    stream_track_id: Option<i32>,
     /// `None` when the item's file can't be opened, so it isn't tried again every frame.
     stream: Option<VideoStream>,
     last_delivered_sample: Option<usize>,
@@ -96,7 +98,11 @@ define_property!(
     false
 );
 
-fn item_file_path(item: Id) -> Option<String> {
+fn output_streams() -> MutexGuard<'static, Option<HashMap<Id, OutputVideoState>>> {
+    OUTPUT_STREAMS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn resolve_item_source(item: Id, target_seconds: f64) -> Option<(String, Option<i32>, f64)> {
     if item == 0 {
         return None;
     }
@@ -104,30 +110,30 @@ fn item_file_path(item: Id) -> Option<String> {
     if asset == 0 {
         return None;
     }
-    asset_path(asset).filter(|path| !path.is_empty())
+    if let Some(mapped) = resolve_composition_video_time(asset, target_seconds) {
+        return mapped.map(|(path, track_id, source_time)| (path, (track_id > 0).then_some(track_id), source_time));
+    }
+    asset_path(asset)
+        .filter(|path| !path.is_empty())
+        .map(|path| (path, None, target_seconds))
 }
 
-fn output_streams() -> MutexGuard<'static, Option<HashMap<Id, OutputVideoState>>> {
-    OUTPUT_STREAMS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn open_output_stream(output: Id, item: Id) -> bool {
+fn open_output_stream_for(output: Id, item: Id, path: &str, track_id: Option<i32>) -> bool {
     let now = USE_CLOCK.fetch_add(1, Ordering::Relaxed);
     if let Some(state) = output_streams().as_mut().and_then(|table| table.get_mut(&output)) {
-        if state.item == item {
+        if state.item == item && state.stream_path == path && state.stream_track_id == track_id {
             state.last_used = now;
             return state.stream.is_some();
         }
     }
-    let Some(path) = item_file_path(item) else {
-        return false;
-    };
-    let stream = VideoStream::open(&path, None, true)
+    let stream = VideoStream::open(path, track_id, true)
         .map_err(|error| crate::log!("AVPlayerItemVideoOutput: could not open video stream for {path}: {error}"))
         .ok();
     let opened = stream.is_some();
     let state = OutputVideoState {
         item,
+        stream_path: path.to_string(),
+        stream_track_id: track_id,
         stream,
         last_delivered_sample: None,
         last_used: now,
@@ -148,9 +154,15 @@ fn open_output_stream(output: Id, item: Id) -> bool {
             .flatten();
         (replaced, oldest.and_then(|output| table.remove(&output)))
     };
-    // Closing decoders takes time; it happens after the table is free again.
     drop(dropped);
     opened
+}
+
+fn open_output_stream(output: Id, item: Id) -> bool {
+    let Some((path, track_id, _)) = resolve_item_source(item, 0.0) else {
+        return false;
+    };
+    open_output_stream_for(output, item, &path, track_id)
 }
 
 fn ensure_output_stream(output: Id) -> bool {
@@ -194,7 +206,15 @@ pub fn newest_video_frame(output: Id) -> Option<Id> {
 }
 
 extern "C" fn has_new_buffer(this: Id, _: Sel, time: CmTime) -> bool {
-    if !time.is_numeric() || !ensure_output_stream(this) {
+    if !time.is_numeric() {
+        return false;
+    }
+    let item = property_get(this, ITEM).unwrap_or(0) as Id;
+    let target_seconds = time.seconds().max(0.0);
+    let Some((path, track_id, source_seconds)) = resolve_item_source(item, target_seconds) else {
+        return false;
+    };
+    if !open_output_stream_for(this, item, &path, track_id) {
         return false;
     }
     let guard = output_streams();
@@ -204,7 +224,7 @@ extern "C" fn has_new_buffer(this: Id, _: Sel, time: CmTime) -> bool {
     let Some(sample_index) = state
         .stream
         .as_ref()
-        .and_then(|stream| stream.track.sample_index_at_time(time.seconds().max(0.0)))
+        .and_then(|stream| stream.track.sample_index_at_time(source_seconds))
     else {
         return false;
     };
@@ -213,10 +233,18 @@ extern "C" fn has_new_buffer(this: Id, _: Sel, time: CmTime) -> bool {
 
 /// Decodes and returns a retained `CVPixelBuffer` for `time`, writing its PTS to `shown_at`.
 extern "C" fn copy_buffer(this: Id, _: Sel, time: CmTime, shown_at: *mut CmTime) -> Id {
-    if !time.is_numeric() || !ensure_output_stream(this) {
+    if !time.is_numeric() {
         return 0;
     }
+    let item = property_get(this, ITEM).unwrap_or(0) as Id;
     let target_seconds = time.seconds().max(0.0);
+    let Some((path, track_id, source_seconds)) = resolve_item_source(item, target_seconds) else {
+        return 0;
+    };
+    if !open_output_stream_for(this, item, &path, track_id) {
+        return 0;
+    }
+    let is_remapped = (source_seconds - target_seconds).abs() > 1e-4;
     let decoded = {
         let mut guard = output_streams();
         let Some(state) = guard.as_mut().and_then(|table| table.get_mut(&this)) else {
@@ -225,8 +253,8 @@ extern "C" fn copy_buffer(this: Id, _: Sel, time: CmTime, shown_at: *mut CmTime)
         let Some(stream) = state.stream.as_mut() else {
             return 0;
         };
-        let target_sample = stream.track.sample_index_at_time(target_seconds);
-        let result = stream.frame_at_seconds(target_seconds);
+        let target_sample = stream.track.sample_index_at_time(source_seconds);
+        let result = stream.frame_at_seconds(source_seconds);
         if result.is_some() {
             state.last_delivered_sample = target_sample;
         }
@@ -241,7 +269,12 @@ extern "C" fn copy_buffer(this: Id, _: Sel, time: CmTime, shown_at: *mut CmTime)
         return 0;
     };
     if !shown_at.is_null() {
-        unsafe { *shown_at = display_time };
+        let final_time = if is_remapped {
+            time_from_seconds(target_seconds, 600)
+        } else {
+            display_time
+        };
+        unsafe { *shown_at = final_time };
     }
     pixel_buffer
 }
@@ -286,7 +319,11 @@ extern "C" fn add_output(this: Id, _: Sel, output: Id) {
     list.push(output);
     property_set_object(this, OUTPUTS, collections::array_from(&list));
     property_set(output, ITEM, this as u64);
-    let _ = open_output_stream(output, this);
+    if runtime::is_kind_of(output, runtime::class_named("AVPlayerItemVideoOutput")) {
+        let _ = open_output_stream(output, this);
+    } else {
+        super::legible_output::attach_output(output, this);
+    }
 }
 
 extern "C" fn remove_output(this: Id, _: Sel, output: Id) {
@@ -297,6 +334,7 @@ extern "C" fn remove_output(this: Id, _: Sel, output: Id) {
         property_set(output, ITEM, 0);
     }
     close_output_stream(output);
+    super::legible_output::detach_output(output);
 }
 
 extern "C" fn outputs(this: Id, _: Sel) -> Id {

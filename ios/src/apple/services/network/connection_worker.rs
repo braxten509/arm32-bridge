@@ -11,13 +11,13 @@
 //! Main parts, in order: timeout constant, worker entry point (`run_connection_worker`),
 //! state/viability/cancel helpers, and send/receive completion dispatchers.
 
-use std::collections::VecDeque;
-use std::net::SocketAddr;
-use std::os::unix::io::RawFd;
 use std::sync::{Arc, Mutex};
 
 use super::connection_io::{
     connect_ip_socket, connect_synthetic_offline, connect_unix_socket, resolve_target, ConnectTarget,
+};
+pub(super) use super::connection_pumps::{
+    deliver_receive_completion, deliver_send_completion, ConnectionInnerHandle, InboundUdpChannel,
 };
 use super::connection_pumps::{run_inbound_udp_loop, run_socket_io_loop};
 use super::connections::{
@@ -25,15 +25,17 @@ use super::connections::{
     CONNECTION_STATE_PREPARING, CONNECTION_STATE_READY, CONNECTION_STATE_WAITING,
 };
 use super::endpoints;
+use super::framer_pipeline::{run_framed_connection, FramerTransport};
 use super::path_monitor::{create_connection_path, PATH_STATUS_SATISFIED};
 use super::protocols::ProtocolKind;
 use super::socket_helpers::{
     close_socket, set_abortive_linger, socket_local_address, socket_peer_address, DARWIN_ECANCELED, DARWIN_EINVAL,
 };
 use super::support::{
-    copy_block, create_error, create_posix_error, dispatch_closure, dispatch_data_from_bytes, release_block,
-    ERROR_DOMAIN_POSIX, ERROR_DOMAIN_TLS, TLS_ERROR_PROTOCOL,
+    copy_block, create_error, create_posix_error, dispatch_closure, release_block, ERROR_DOMAIN_POSIX,
 };
+use super::tls_transport::run_tls_connection;
+use super::websocket_frames::{NonBlockingSocket, TransportStream};
 use super::websocket_transport::run_websocket_connection;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
@@ -41,66 +43,15 @@ use crate::apple_system::mach::BlockHeader;
 
 const POLL_WAIT_MILLISECONDS: i32 = 250;
 
-pub(super) struct InboundUdpChannel {
-    pub(super) send_descriptor: RawFd,
-    pub(super) peer_address: SocketAddr,
-    pub(super) incoming: VecDeque<Vec<u8>>,
-    pub(super) closed: bool,
-}
-
-impl Drop for InboundUdpChannel {
-    fn drop(&mut self) {
-        if self.send_descriptor >= 0 {
-            close_socket(self.send_descriptor);
-            self.send_descriptor = -1;
-        }
-    }
-}
-
-/// Wake handle given to `listener_worker` so inbound UDP datagrams wake the connection's worker.
-pub(super) struct ConnectionInnerHandle {
-    inner: Option<Arc<ConnectionInner>>,
-}
-
-impl ConnectionInnerHandle {
-    pub(super) fn new(inner: Option<Arc<ConnectionInner>>) -> Self {
-        Self { inner }
-    }
-
-    pub(super) fn try_push_datagram(
-        channel: &Arc<Mutex<InboundUdpChannel>>,
-        handle: &Self,
-        bytes: Vec<u8>,
-    ) -> Result<(), Vec<u8>> {
-        {
-            let mut guard = channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if guard.closed {
-                return Err(bytes);
-            }
-            guard.incoming.push_back(bytes);
-        }
-        if let Some(inner) = &handle.inner {
-            inner.wake();
-        }
-        Ok(())
-    }
-
-    pub(super) fn close_channel(channel: &Arc<Mutex<InboundUdpChannel>>, handle: &Self) {
-        channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).closed = true;
-        if let Some(inner) = &handle.inner {
-            inner.wake();
-        }
-    }
-}
-
 /// Releases every socket, queue, endpoint, channel, and block held by a finalized connection.
 pub(super) fn clean_up_connection_inner(inner: &Arc<ConnectionInner>) {
-    let (endpoint, queue, server_response, blocks, sends, receives, descriptor, udp_channel) = {
+    let (endpoint, queue, tls_metadata, server_response, blocks, sends, receives, descriptor, udp_channel) = {
         let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         core.cancelled = true;
         core.force_cancelled = true;
         let endpoint = std::mem::replace(&mut core.endpoint, 0);
         let queue = std::mem::replace(&mut core.queue, 0);
+        let tls_metadata = std::mem::replace(&mut core.tls_metadata, 0);
         let server_response = std::mem::replace(&mut core.websocket_server_response, 0);
         let blocks = [
             std::mem::replace(&mut core.state_handler, 0),
@@ -129,6 +80,7 @@ pub(super) fn clean_up_connection_inner(inner: &Arc<ConnectionInner>) {
         (
             endpoint,
             queue,
+            tls_metadata,
             server_response,
             blocks,
             sends,
@@ -151,6 +103,9 @@ pub(super) fn clean_up_connection_inner(inner: &Arc<ConnectionInner>) {
     }
     if queue != 0 {
         counted::release(queue);
+    }
+    if tls_metadata != 0 {
+        counted::release(tls_metadata);
     }
     if server_response != 0 {
         counted::release(server_response);
@@ -194,11 +149,8 @@ pub(super) fn run_connection_worker(inner: Arc<ConnectionInner>) {
         let wants_secure_url = url_scheme
             .as_deref()
             .is_some_and(|scheme| scheme == "wss" || scheme == "https");
-        if has_tls || wants_secure_url {
-            finish_worker_failed(&inner, ERROR_DOMAIN_TLS, TLS_ERROR_PROTOCOL);
-            return;
-        }
-        if is_quic {
+        let wants_tls = has_tls || wants_secure_url;
+        if is_quic || (is_udp && wants_tls) {
             finish_worker_failed(&inner, ERROR_DOMAIN_POSIX, super::socket_helpers::DARWIN_ENOTSUP);
             return;
         }
@@ -206,19 +158,24 @@ pub(super) fn run_connection_worker(inner: Arc<ConnectionInner>) {
         if let Some(accepted) = take_accepted_transport(&inner) {
             match accepted {
                 AcceptedReady::Tcp => {
-                    if let Some(websocket_options) = parameters_snapshot.stack.websocket_options {
-                        let descriptor = inner
-                            .core
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .socket_descriptor;
-                        run_websocket_connection(&inner, descriptor, true, websocket_options, None, None);
+                    let descriptor = inner
+                        .core
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .socket_descriptor;
+                    if wants_tls {
+                        let _ = run_tls_connection(&inner, descriptor, true, parameters_snapshot, None, None);
                         return;
                     }
-                    mark_ready(&inner);
-                    run_socket_io_loop(&inner, is_udp);
+                    if run_plain_or_framed(&inner, descriptor, true, is_udp, parameters_snapshot, None, None) {
+                        return;
+                    }
                 }
                 AcceptedReady::Udp(channel) => {
+                    if !parameters_snapshot.stack.framers.is_empty() {
+                        run_framed_connection(&inner, FramerTransport::InboundUdp(channel));
+                        return;
+                    }
                     mark_ready(&inner);
                     run_inbound_udp_loop(&inner, channel);
                 }
@@ -301,21 +258,30 @@ pub(super) fn run_connection_worker(inner: Arc<ConnectionInner>) {
                     core.remote_address = remote_address;
                     core.is_loopback = is_loopback;
                 }
-                if !is_udp {
-                    if let Some(websocket_options) = parameters_snapshot.stack.websocket_options {
-                        run_websocket_connection(
-                            &inner,
-                            descriptor,
-                            false,
-                            websocket_options,
-                            Some(&endpoint_kind),
-                            url_path,
-                        );
-                        return;
+                if !is_udp && wants_tls {
+                    if run_tls_connection(
+                        &inner,
+                        descriptor,
+                        false,
+                        parameters_snapshot,
+                        Some(&endpoint_kind),
+                        url_path,
+                    ) {
+                        continue;
                     }
+                    return;
                 }
-                mark_ready(&inner);
-                run_socket_io_loop(&inner, is_udp);
+                if run_plain_or_framed(
+                    &inner,
+                    descriptor,
+                    false,
+                    is_udp,
+                    parameters_snapshot,
+                    Some(&endpoint_kind),
+                    url_path,
+                ) {
+                    return;
+                }
                 finish_worker_exit(&inner);
                 return;
             }
@@ -329,6 +295,42 @@ pub(super) fn run_connection_worker(inner: Arc<ConnectionInner>) {
             }
         }
     }
+}
+
+fn run_plain_or_framed(
+    inner: &Arc<ConnectionInner>,
+    descriptor: std::os::unix::io::RawFd,
+    is_server: bool,
+    is_udp: bool,
+    parameters: super::parameters::ParametersSnapshot,
+    endpoint_kind: Option<&endpoints::EndpointKind>,
+    url_path: Option<String>,
+) -> bool {
+    if !is_udp {
+        if let Some(websocket_options) = parameters.stack.websocket_options {
+            run_websocket_connection(
+                inner,
+                TransportStream::Plain(NonBlockingSocket::new(descriptor)),
+                is_server,
+                websocket_options,
+                endpoint_kind,
+                url_path,
+            );
+            return true;
+        }
+    }
+    if !parameters.stack.framers.is_empty() {
+        let transport = if is_udp {
+            FramerTransport::UdpSocket(descriptor)
+        } else {
+            FramerTransport::Tcp(descriptor)
+        };
+        run_framed_connection(inner, transport);
+        return true;
+    }
+    mark_ready(inner);
+    run_socket_io_loop(inner, is_udp);
+    false
 }
 
 /// Fails all pending I/O operations and moves the connection to `nw_connection_state_failed`.
@@ -393,61 +395,6 @@ pub(super) fn finalize_cancelled(inner: &Arc<ConnectionInner>) {
     if self_retain != 0 {
         counted::release(self_retain);
     }
-}
-
-/// Dispatches a send completion block on `queue` and releases owned error/block handles.
-pub(super) fn deliver_send_completion(queue: usize, completion: usize, error: Id) {
-    if completion == 0 {
-        if error != 0 {
-            counted::release(error);
-        }
-        return;
-    }
-    dispatch_closure(queue, move || {
-        let invoke: extern "C" fn(usize, Id) =
-            unsafe { std::mem::transmute((*(completion as *const BlockHeader)).invoke) };
-        invoke(completion, error);
-        if error != 0 {
-            counted::release(error);
-        }
-        release_block(completion);
-    });
-}
-
-/// Dispatches a receive completion block on `queue` and releases owned data/context/error/block.
-pub(super) fn deliver_receive_completion(
-    queue: usize,
-    completion: usize,
-    bytes: Option<Vec<u8>>,
-    context: Id,
-    is_complete: bool,
-    error: Id,
-) {
-    if completion == 0 {
-        if context != 0 {
-            counted::release(context);
-        }
-        if error != 0 {
-            counted::release(error);
-        }
-        return;
-    }
-    dispatch_closure(queue, move || {
-        let content = bytes.map_or(0, |payload| dispatch_data_from_bytes(&payload));
-        let invoke: extern "C" fn(usize, Id, Id, bool, Id) =
-            unsafe { std::mem::transmute((*(completion as *const BlockHeader)).invoke) };
-        invoke(completion, content, context, is_complete, error);
-        if content != 0 {
-            counted::release(content);
-        }
-        if context != 0 {
-            counted::release(context);
-        }
-        if error != 0 {
-            counted::release(error);
-        }
-        release_block(completion);
-    });
 }
 
 fn take_accepted_transport(inner: &Arc<ConnectionInner>) -> Option<AcceptedReady> {
@@ -519,6 +466,17 @@ pub(super) fn mark_ready(inner: &Arc<ConnectionInner>) {
         });
     }
     transition_state(inner, CONNECTION_STATE_READY, 0);
+}
+
+pub(super) fn wait_after_tls_error(inner: &Arc<ConnectionInner>, domain: i32, code: i32) -> bool {
+    let error = create_error(domain, code);
+    transition_state(inner, CONNECTION_STATE_WAITING, error);
+    counted::release(error);
+    if wait_for_restart_or_cancel(inner) {
+        return true;
+    }
+    finalize_cancelled(inner);
+    false
 }
 
 pub(super) fn finish_worker_failed(inner: &Arc<ConnectionInner>, domain: i32, code: i32) {

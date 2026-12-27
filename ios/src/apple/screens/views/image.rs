@@ -22,6 +22,7 @@ use crate::apple::graphics::geometry::Size;
 use crate::apple::screens::controls;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const IMAGE_INSTANCE_SIZE: usize = 16;
@@ -56,6 +57,10 @@ pub struct ImageInfo {
     pub rendering_mode: i64,
     /// `alignmentRectInsets` in points (top, left, bottom, right).
     pub aligned: [f64; 4],
+    /// `baselineOffsetFromBottom` in points when `hasBaseline` is true.
+    pub baseline: Option<f64>,
+    /// Whether `flipsForRightToLeftLayoutDirection` is set.
+    pub flips: bool,
     /// Backing `CGImage` created on demand by `graphics::drawing`.
     pub cg: OnceLock<Id>,
     /// Upright PNG cached on disk for Android screen display.
@@ -266,11 +271,37 @@ pub(crate) fn image_changed(image: Id, change: impl FnOnce(&mut ImageInfo)) -> I
         tile: info.tile,
         rendering_mode: info.rendering_mode,
         aligned: info.aligned,
+        baseline: info.baseline,
+        flips: info.flips,
         cg,
         ..Default::default()
     };
     change(&mut copy);
-    counted::autorelease(make_image(copy))
+    let made = counted::autorelease(make_image(copy));
+    copy_image_marks(image, made);
+    made
+}
+
+/// Copies symbol and animated-frame metadata from `source` onto a derived `UIImage`.
+pub(crate) fn copy_image_marks(source: Id, target: Id) {
+    if source == 0 || target == 0 {
+        return;
+    }
+    for key in ["symbolName", "symbolConfiguration", "symbolTintColor", "animatedImages"] {
+        if let Some(value) = property_get(source, key).filter(|&value| value != 0) {
+            property_set_object(target, key, value as Id);
+        }
+    }
+    for key in [
+        "symbolVariableValue",
+        "animatedDuration",
+        "customBaseline",
+        "customAligned",
+    ] {
+        if let Some(value) = property_get(source, key) {
+            property_set(target, key, value);
+        }
+    }
 }
 
 /// The same picture with stretchable `caps`.

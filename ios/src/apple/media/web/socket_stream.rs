@@ -17,6 +17,8 @@ use super::cfnetwork::{
     create_empty_read_stream, release_if_nonzero, retain_if_nonzero, store_read_property, StreamKind,
     NETWORK_UNREACHABLE, STREAM_STATUS_CLOSED, STREAM_STATUS_ERROR, STREAM_STATUS_NOT_OPEN, STREAM_STATUS_OPEN,
 };
+use super::network_host;
+use super::socket_pair_tls::{self, SocketPairTarget};
 use super::stream_methods;
 use crate::apple::core_data::core_foundation::stream_clients::{self, EVENT_CAN_ACCEPT, EVENT_OPEN_COMPLETED};
 use crate::apple::core_data::core_foundation::write_streams as streams;
@@ -65,6 +67,7 @@ pub(super) fn register(registry: &mut Registry) {
         "CFStreamCreatePairWithSocketToNetService",
         cf_stream_pair_to_net_service as usize,
     );
+    registry.function("CFStreamCreatePairWithSocket", cf_stream_pair_with_socket as usize);
     registry.function(
         "CFSocketStreamPairSetSecurityProtocol",
         cf_socket_stream_pair_set_security_protocol as usize,
@@ -109,6 +112,7 @@ fn clean_up_write_stream(object_id: Id) {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .remove(&object_id);
+    socket_pair_tls::forget_stream(object_id);
     stream_clients::forget(object_id);
     if let Some(state) = removed {
         for (_, property_value) in state.properties {
@@ -144,6 +148,7 @@ fn create_socket_pair(
     write_stream_out: *mut Id,
     remote_key: Option<&str>,
     remote_object: Id,
+    target: SocketPairTarget,
 ) {
     let read_id = if !read_stream_out.is_null() {
         let stream = create_empty_read_stream(StreamKind::Socket, 0, 0);
@@ -167,6 +172,7 @@ fn create_socket_pair(
     } else {
         0
     };
+    socket_pair_tls::attach_pair(read_id, write_id, target);
     unsafe {
         if !read_stream_out.is_null() {
             *read_stream_out = read_id;
@@ -205,11 +211,20 @@ extern "C" fn cf_stream_pair_to_host(
     read_stream: *mut Id,
     write_stream: *mut Id,
 ) {
+    let host_text = if host != 0 && string::is_string(host) {
+        string::get(host)
+    } else {
+        String::new()
+    };
     create_socket_pair(
         read_stream,
         write_stream,
         Some("kCFStreamPropertySocketRemoteHostName"),
         host,
+        SocketPairTarget::Host {
+            host: host_text,
+            port: port.min(u16::MAX as u32) as u16,
+        },
     );
     store_pair_port(read_stream, write_stream, port as i64);
 }
@@ -221,11 +236,16 @@ extern "C" fn cf_stream_pair_to_cf_host(
     read_stream: *mut Id,
     write_stream: *mut Id,
 ) {
+    let host_text = network_host::host_name_of(host).unwrap_or_default();
     create_socket_pair(
         read_stream,
         write_stream,
         Some("kCFStreamPropertySocketRemoteHost"),
         host,
+        SocketPairTarget::Host {
+            host: host_text,
+            port: port.clamp(0, u16::MAX as i32) as u16,
+        },
     );
     store_pair_port(read_stream, write_stream, port as i64);
 }
@@ -241,6 +261,25 @@ extern "C" fn cf_stream_pair_to_net_service(
         write_stream,
         Some("kCFStreamPropertySocketRemoteNetService"),
         service,
+        SocketPairTarget::Host {
+            host: String::new(),
+            port: 0,
+        },
+    );
+}
+
+extern "C" fn cf_stream_pair_with_socket(
+    _allocator: usize,
+    descriptor: i32,
+    read_stream: *mut Id,
+    write_stream: *mut Id,
+) {
+    create_socket_pair(
+        read_stream,
+        write_stream,
+        None,
+        0,
+        SocketPairTarget::NativeDescriptor(descriptor),
     );
 }
 
@@ -259,6 +298,7 @@ extern "C" fn cf_socket_stream_pair_set_security_protocol(
     let level_string = string::make(level_name);
     let mut updated = false;
     if socket_read_stream != 0 {
+        let _ = socket_pair_tls::set_property(socket_read_stream, "kCFStreamPropertySocketSecurityLevel", level_string);
         updated |= store_read_property(
             socket_read_stream,
             "kCFStreamPropertySocketSecurityLevel".to_string(),
@@ -266,6 +306,11 @@ extern "C" fn cf_socket_stream_pair_set_security_protocol(
         );
     }
     if socket_write_stream != 0 {
+        let _ = socket_pair_tls::set_property(
+            socket_write_stream,
+            "kCFStreamPropertySocketSecurityLevel",
+            level_string,
+        );
         updated |= store_write_property(
             socket_write_stream,
             "kCFStreamPropertySocketSecurityLevel".to_string(),
@@ -282,6 +327,9 @@ extern "C" fn cf_write_stream_get_type_id() -> usize {
 
 pub(super) extern "C" fn cf_write_stream_open(stream: Id) -> bool {
     if let Some(result) = streams::open_write_stream(stream) {
+        return result;
+    }
+    if let Some(result) = socket_pair_tls::open_stream(stream, true) {
         return result;
     }
     let mut table = write_streams().lock().unwrap_or_else(|poison| poison.into_inner());
@@ -302,6 +350,9 @@ pub(super) extern "C" fn cf_write_stream_open(stream: Id) -> bool {
 
 pub(super) extern "C" fn cf_write_stream_write(stream: Id, buffer: *const u8, buffer_length: isize) -> isize {
     if let Some(result) = streams::write_to_stream(stream, buffer, buffer_length) {
+        return result;
+    }
+    if let Some(result) = socket_pair_tls::write_stream(stream, buffer, buffer_length) {
         return result;
     }
     if buffer.is_null() || buffer_length < 0 {
@@ -325,6 +376,9 @@ pub(super) extern "C" fn cf_write_stream_close(stream: Id) {
     if streams::close_write_stream(stream) {
         return;
     }
+    if socket_pair_tls::close_stream(stream, true) {
+        return;
+    }
     let mut table = write_streams().lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some(state) = table.get_mut(&stream) {
         state.closed = true;
@@ -335,6 +389,9 @@ pub(super) extern "C" fn cf_write_stream_can_accept(stream: Id) -> bool {
     if let Some(result) = streams::write_stream_can_accept(stream) {
         return result;
     }
+    if let Some(result) = socket_pair_tls::can_accept(stream) {
+        return result;
+    }
     let table = write_streams().lock().unwrap_or_else(|poison| poison.into_inner());
     table
         .get(&stream)
@@ -343,6 +400,9 @@ pub(super) extern "C" fn cf_write_stream_can_accept(stream: Id) -> bool {
 
 pub(super) extern "C" fn cf_write_stream_status(stream: Id) -> isize {
     if let Some(status) = streams::write_stream_status(stream) {
+        return status;
+    }
+    if let Some(status) = socket_pair_tls::stream_status(stream, true) {
         return status;
     }
     let table = write_streams().lock().unwrap_or_else(|poison| poison.into_inner());
@@ -368,6 +428,9 @@ pub(super) extern "C" fn cf_write_stream_copy_property(stream: Id, property_name
     if let Some(found) = streams::write_stream_copy_property(stream, &name) {
         return found;
     }
+    if let Some(found) = socket_pair_tls::copy_property(stream, &name) {
+        return found;
+    }
     let table = write_streams().lock().unwrap_or_else(|poison| poison.into_inner());
     let found = table
         .get(&stream)
@@ -383,6 +446,9 @@ pub(super) extern "C" fn cf_write_stream_set_property(stream: Id, property_name:
     let name = string::get(property_name);
     if let Some(result) = streams::write_stream_set_property(stream, &name, property_value) {
         return result;
+    }
+    if let Some(false) = socket_pair_tls::set_property(stream, &name, property_value) {
+        return false;
     }
     store_write_property(stream, name, property_value)
 }

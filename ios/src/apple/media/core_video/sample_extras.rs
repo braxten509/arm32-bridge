@@ -25,8 +25,6 @@ const SAMPLE_PARAMETER_MISSING: i32 = -12731;
 const SAMPLE_ARRAY_TOO_SMALL: i32 = -12737;
 const SAMPLE_INVALIDATED: i32 = -12744;
 const FORMAT_PARAMETER_WRONG: i32 = -12710;
-/// `kMTAudioProcessingTapInvalidArgument`.
-const TAP_WRONG: i32 = -12780;
 const FLAG_NOT_INTERLEAVED: u32 = 1 << 5;
 
 /// `CMSampleTimingInfo`.
@@ -55,7 +53,6 @@ pub(super) fn register(registry: &mut Registry) {
         ("CMSampleBufferGetTypeID", sample_type as usize),
         ("CMBlockBufferGetTypeID", block_type as usize),
         ("CMFormatDescriptionGetTypeID", description_type as usize),
-        ("MTAudioProcessingTapCreate", no_sound_tap as usize),
         (
             "CMVideoFormatDescriptionCreateForImageBuffer",
             description_of_image as usize,
@@ -115,14 +112,6 @@ extern "C" fn block_type() -> usize {
 
 extern "C" fn description_type() -> usize {
     type_ids::register(runtime::class_named("CMFormatDescription"))
-}
-
-/// Refuses to hand a film's sound to the game, so the player keeps playing it.
-unsafe extern "C" fn no_sound_tap(_allocator: Id, _callbacks: usize, _flags: u32, tap: *mut usize) -> i32 {
-    if !tap.is_null() {
-        *tap = 0;
-    }
-    TAP_WRONG
 }
 
 /// The format, width, and height of a picture.

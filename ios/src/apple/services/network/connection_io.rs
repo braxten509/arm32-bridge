@@ -175,6 +175,11 @@ pub(super) fn connect_ip_socket(
         }
     }
 
+    if !is_loopback_ip(target_address.ip()) && global_mode() != OfflineMode::Record {
+        unsafe { libc::close(descriptor) };
+        return Err(DARWIN_ENETUNREACH);
+    }
+
     let (storage, length) = socket_address_to_host(target_address);
     let result = unsafe { libc::connect(descriptor, &storage as *const _ as *const libc::sockaddr, length) };
     if result == 0 {

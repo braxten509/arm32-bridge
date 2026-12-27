@@ -576,7 +576,7 @@ fn show_keyboard(visible: bool) {
 }
 
 /// Returns this thread's JNI environment, attaching and registering auto-detach if needed.
-pub(super) unsafe fn current_java_environment() -> Option<(*mut JNIEnv, jobject)> {
+pub(crate) unsafe fn current_java_environment() -> Option<(*mut JNIEnv, jobject)> {
     let (virtual_machine, activity) = (*JAVA.lock().unwrap())?;
     let virtual_machine = virtual_machine as *mut JavaVM;
     let mut environment: *mut JNIEnv = std::ptr::null_mut();

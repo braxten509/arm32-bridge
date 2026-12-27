@@ -1,22 +1,156 @@
-//! GLSL resource declarations for translated Metal Shading Language entry points.
+//! GLSL resource and stage-interface declarations for translated Metal Shading Language entry points.
 //!
-//! Used by `super::msl_to_glsl` to emit texture, image, uniform-block, and compute-storage
-//! declarations together with their `ResourceBinding` reflection entries.
+//! Used by `super::msl_to_glsl` to emit texture, image, uniform-block, compute-storage,
+//! varying, and color-output declarations together with their `ResourceBinding` reflection entries.
 //!
-//! Uses `super::{glsl_shapes, glsl_textures, msl_scope}` and parent binding types.
+//! Uses `super::{glsl_shapes, glsl_textures, msl_scope, msl_statements, msl_types}` and parent
+//! binding types.
 //!
-//! Main parts, in order: uniform-block constants and `declare_resources`.
+//! Main parts, in order: program-scope global preparation, resource declarations, and stage outputs.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::rc::Rc;
 
-use super::glsl_shapes::stage_prefix;
+use super::air_values::literal_of_bytes;
+use super::glsl_shapes::{identifier, stage_prefix, Scalar, Shape, StructShape};
 use super::glsl_textures::{compared_name, read_name, VERTEX_IMAGE_UNITS_FROM};
-use super::msl_scope::Translator;
+use super::msl_scope::{EmittedHelper, HandedKey, Term, Translator};
+use super::msl_statements::{is_boolean, ReturnStyle};
+use super::msl_types::{MslAttribute, MslFunction, MslProgram, MslStruct};
 use super::{ResourceBinding, ResourceKind, SamplerChoice, ShaderStage, STORAGE_START};
+
+/// The most color targets a Metal pass has.
+const COLOR_TARGETS: u32 = 8;
 
 /// Vectors in the largest uniform block every GLES 3 device accepts (16 KB).
 const LARGEST_UNIFORM_VECTORS: u64 = 1024;
 const VECTOR_BYTES: u64 = 16;
+
+/// One pre-translated program-scope constant or global variable.
+pub(super) struct PreparedGlobal {
+    pub(super) glsl_name: String,
+    pub(super) declaration: String,
+    pub(super) prologue: Option<String>,
+}
+
+/// Program-scope samplers, function constants, and globals translated once for all entry points.
+pub(super) struct PreparedGlobals {
+    pub(super) scope: HashMap<String, Term>,
+    pub(super) structs: Vec<(String, Rc<StructShape>)>,
+    pub(super) helpers: String,
+    pub(super) emitted_helpers: HashMap<(usize, String, Vec<HandedKey>), EmittedHelper>,
+    pub(super) entries: Vec<PreparedGlobal>,
+}
+
+/// Evaluates program-scope samplers, function constants, and globals once for all entry points.
+pub(super) fn prepare_globals(program: &MslProgram) -> Result<PreparedGlobals, String> {
+    let mut translator = Translator::new(program, ShaderStage::Compute);
+    for sampler in &program.samplers {
+        let choice = SamplerChoice::Fixed(sampler.settings);
+        translator.declare(&sampler.name, Term::Sampler(Some(choice)));
+    }
+    let mut entries = Vec::with_capacity(program.constants.len() + program.globals.len());
+    for item in &program.constants {
+        let shape = translator.resolve(&item.value_type)?;
+        let value = literal_of_bytes(&shape, item.given.as_deref().unwrap_or_default());
+        let name = identifier(&item.constant.name);
+        entries.push(PreparedGlobal {
+            glsl_name: name.clone(),
+            declaration: format!("const {} = {value};\n", shape.declare(&name)),
+            prologue: None,
+        });
+        translator.declare(&item.constant.name, Term::value(name, shape));
+    }
+    let mut worked_out: HashSet<String> = HashSet::new();
+    for global in &program.globals {
+        let Some(initializer) = &global.initializer else {
+            continue;
+        };
+        let Ok(shape) = translator.resolve(&global.value_type) else {
+            continue;
+        };
+        let functions = translator.helpers.len();
+        let Ok(value) = translator.value_as(initializer, &shape) else {
+            translator.pending.clear();
+            continue;
+        };
+        let name = identifier(&global.name);
+        let mut words = value.split(|letter: char| !(letter.is_alphanumeric() || letter == '_'));
+        if translator.helpers.len() > functions || words.any(|word| worked_out.contains(word)) {
+            entries.push(PreparedGlobal {
+                glsl_name: name.clone(),
+                declaration: format!("{};\n", shape.declare(&name)),
+                prologue: Some(format!("    {name} = {value};\n")),
+            });
+            worked_out.insert(name.clone());
+        } else {
+            entries.push(PreparedGlobal {
+                glsl_name: name.clone(),
+                declaration: format!("const {} = {value};\n", shape.declare(&name)),
+                prologue: None,
+            });
+        }
+        translator.declare(&global.name, Term::value(name, shape));
+    }
+    let scope = translator.scopes.into_iter().next().unwrap_or_default();
+    Ok(PreparedGlobals {
+        scope,
+        structs: translator.structs,
+        helpers: translator.helpers,
+        emitted_helpers: translator.emitted_helpers,
+        entries,
+    })
+}
+
+/// Emits only the program-scope globals transitively referenced by an entry point.
+pub(super) fn select_used_globals(entries: &[PreparedGlobal], sources: &[&str]) -> (String, String) {
+    if entries.is_empty() {
+        return (String::new(), String::new());
+    }
+    let mut needed: HashSet<&str> = HashSet::new();
+    for source in sources {
+        collect_identifiers(source, &mut needed);
+    }
+    let mut keep = vec![false; entries.len()];
+    for (index, entry) in entries.iter().enumerate().rev() {
+        if needed.contains(entry.glsl_name.as_str()) {
+            keep[index] = true;
+            collect_identifiers(&entry.declaration, &mut needed);
+            if let Some(prologue) = &entry.prologue {
+                collect_identifiers(prologue, &mut needed);
+            }
+        }
+    }
+    let mut declarations = String::new();
+    let mut prologue = String::new();
+    for (entry, kept) in entries.iter().zip(keep) {
+        if kept {
+            declarations.push_str(&entry.declaration);
+            if let Some(line) = &entry.prologue {
+                prologue.push_str(line);
+            }
+        }
+    }
+    (declarations, prologue)
+}
+
+fn collect_identifiers<'a>(text: &'a str, target: &mut HashSet<&'a str>) {
+    let bytes = text.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index].is_ascii_alphabetic() || bytes[index] == b'_' {
+            let start = index;
+            index += 1;
+            while index < bytes.len() && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_') {
+                index += 1;
+            }
+            target.insert(&text[start..index]);
+        } else {
+            index += 1;
+        }
+    }
+}
 
 /// Declares textures and the word arrays behind buffers, sized to what the shader reaches.
 pub(super) fn declare_resources(
@@ -30,12 +164,27 @@ pub(super) fn declare_resources(
         _ => 0,
     };
     for texture in &translator.textures {
+        if !texture.used {
+            continue;
+        }
         if texture.texture.written {
-            let read = texture.texture.read_write.then(|| read_name(&texture.name));
-            for (name, reads) in std::iter::once((texture.name.clone(), false)).chain(read.map(|name| (name, true))) {
-                let declaration = match reads {
-                    true => texture.texture.declare_read(&name, image_unit),
-                    false => texture.texture.declare(&name, false, image_unit),
+            let needs_read = texture.texture.read_write && texture.reads_image;
+            let needs_write =
+                !texture.texture.read_write || texture.writes_image || texture.atomic_image || !needs_read;
+            let mut entries = Vec::new();
+            if needs_write {
+                entries.push((texture.name.clone(), false, texture.atomic_image));
+            }
+            if needs_read {
+                entries.push((read_name(&texture.name), true, false));
+            }
+            for (name, reads, atomic) in entries {
+                let declaration = if atomic {
+                    texture.texture.declare_atomic(&name, image_unit)
+                } else if reads {
+                    texture.texture.declare_read(&name, image_unit)
+                } else {
+                    texture.texture.declare(&name, false, image_unit)
                 };
                 let _ = writeln!(output, "{declaration}");
                 bindings.push(ResourceBinding {
@@ -72,18 +221,26 @@ pub(super) fn declare_resources(
         }
     }
     let stage = translator.stage;
-    for (position, buffer) in translator.buffers.iter().enumerate() {
-        let gl_binding = position as u32;
+    let mut ubo_binding = 0u32;
+    let mut storage_binding = 0u32;
+    for buffer in &translator.buffers {
+        if buffer.is_argument_buffer && buffer.used_bytes == 0 && !buffer.indexed_at_run_time {
+            continue;
+        }
         let block = format!("{}Buf{}", stage_prefix(stage), buffer.metal_index);
         let name = &buffer.words.name;
-        let byte_size = if stage == ShaderStage::Compute {
+        let (gl_binding, byte_size) = if buffer.is_storage {
+            let binding = storage_binding;
+            storage_binding += 1;
             let _ = writeln!(
                 output,
-                "layout(std430, binding = {gl_binding}) buffer {block} {{ uint {name}[]; }};\n\
+                "layout(std430, binding = {binding}) buffer {block} {{ uint {name}[]; }};\n\
                  uniform highp int {name}{STORAGE_START};"
             );
-            None
+            (binding, None)
         } else {
+            let binding = ubo_binding;
+            ubo_binding += 1;
             let used = buffer.used_bytes.div_ceil(VECTOR_BYTES).max(1);
             let vectors = match (buffer.indexed_at_run_time, buffer.whole) {
                 (false, _) => used,
@@ -97,7 +254,7 @@ pub(super) fn declare_resources(
                 output,
                 "layout(std140) uniform {block} {{ highp uvec4 {name}[{vectors}]; }};"
             );
-            Some((vectors * VECTOR_BYTES) as u32)
+            (binding, Some((vectors * VECTOR_BYTES) as u32))
         };
         bindings.push(ResourceBinding {
             name: block,
@@ -110,4 +267,167 @@ pub(super) fn declare_resources(
         });
     }
     Ok(output)
+}
+
+pub(super) fn struct_definition<'p>(program: &'p MslProgram, name: &str) -> Result<&'p MslStruct, String> {
+    program
+        .structs
+        .iter()
+        .find(|item| item.name == name)
+        .ok_or_else(|| format!("struct '{name}' is not declared"))
+}
+
+/// The name that links a vertex output to a fragment input.
+pub(super) fn varying_name(attributes: &[MslAttribute], field_name: &str) -> String {
+    let tag = attributes.iter().find_map(|attribute| match attribute {
+        MslAttribute::User(tag) if !tag.is_empty() => Some(tag.as_str()),
+        _ => None,
+    });
+    identifier(&match tag {
+        Some(tag) => format!("v_user_{tag}"),
+        None => format!("v_{field_name}"),
+    })
+}
+
+/// Declares a value passed between the stages, and tells whether it is taken from one corner.
+pub(super) fn declare_varying(
+    declarations: &mut String,
+    direction: &str,
+    attributes: &[MslAttribute],
+    shape: &Shape,
+    name: &str,
+) -> Result<bool, String> {
+    let base = shape
+        .base()
+        .filter(|_| !is_boolean(shape))
+        .ok_or_else(|| format!("stage value '{name}' must be a number or vector"))?;
+    let flat = attributes.contains(&MslAttribute::Flat) || !base.is_float();
+    let qualifier = if flat { "flat " } else { "" };
+    let _ = writeln!(declarations, "{qualifier}{direction} {};", shape.declare(name));
+    Ok(flat)
+}
+
+/// Declares the outputs named by the return type and says where `return` puts them.
+pub(super) fn declare_outputs(
+    translator: &mut Translator<'_>,
+    declarations: &mut String,
+    corner_varyings: &mut Vec<String>,
+    entry: &MslFunction,
+    outputs_depth: &mut bool,
+) -> Result<ReturnStyle, String> {
+    let stage = translator.stage;
+    if entry.return_type.name == "void" {
+        return Ok(ReturnStyle::Entry {
+            shape: None,
+            targets: Vec::new(),
+        });
+    }
+    if stage == ShaderStage::Compute {
+        return Err("a kernel cannot return a value".to_string());
+    }
+    let shape = translator.resolve(&entry.return_type)?;
+    let mut targets = Vec::new();
+    if let Shape::Struct(fields) = &shape {
+        let definition = struct_definition(
+            translator.program,
+            translator.unaliased(&entry.return_type).name.as_str(),
+        )?;
+        for (index, (field, (field_name, field_shape))) in definition.fields.iter().zip(&fields.fields).enumerate() {
+            let target = if stage == ShaderStage::Vertex {
+                if field.attributes.contains(&MslAttribute::Position) {
+                    "gl_Position".to_string()
+                } else if field.attributes.contains(&MslAttribute::PointSize) {
+                    "gl_PointSize".to_string()
+                } else if field.attributes.contains(&MslAttribute::ClipDistance) {
+                    let count = match field_shape {
+                        Shape::Array(_, count) => *count,
+                        _ => 1,
+                    };
+                    let _ = writeln!(declarations, "out highp float gl_ClipDistance[{count}];");
+                    "gl_ClipDistance".to_string()
+                } else if field.attributes.contains(&MslAttribute::RenderTargetArrayIndex) {
+                    "metal_chosen_layer".to_string()
+                } else if field.attributes.contains(&MslAttribute::ViewportArrayIndex) {
+                    "metal_chosen_viewport".to_string()
+                } else {
+                    let varying = varying_name(&field.attributes, field_name);
+                    declare_varying(declarations, "out", &field.attributes, field_shape, &varying)?;
+                    corner_varyings.push(varying.clone());
+                    varying
+                }
+            } else if field.attributes.contains(&MslAttribute::Depth) {
+                *outputs_depth = true;
+                "gl_FragDepth".to_string()
+            } else if field.attributes.contains(&MslAttribute::SampleMask) {
+                "gl_SampleMask[0]".to_string()
+            } else {
+                let location = field
+                    .attributes
+                    .iter()
+                    .find_map(|attribute| match attribute {
+                        MslAttribute::Color(location) => Some(*location),
+                        _ => None,
+                    })
+                    .unwrap_or(index as u32);
+                let blend_index = field.attributes.iter().find_map(|attribute| match attribute {
+                    MslAttribute::Index(blend_index) => Some(*blend_index),
+                    _ => None,
+                });
+                color_output(declarations, location, blend_index, field_shape)
+            };
+            targets.push((Some(field_name.clone()), target));
+        }
+    } else if stage == ShaderStage::Vertex {
+        targets.push((None, "gl_Position".to_string()));
+    } else {
+        targets.push((None, color_output(declarations, 0, None, &shape)));
+    }
+    Ok(ReturnStyle::Entry {
+        shape: Some(shape),
+        targets,
+    })
+}
+
+/// The color that is in the picture already, read from the same place the new one goes to.
+pub(super) fn last_color(declarations: &mut String, location: u32, shape: &Shape) -> String {
+    let name = format!("frag_color_{location}");
+    let whole = Shape::of(shape.base().unwrap_or(Scalar::Float), 4);
+    let line = format!("layout(location = {location}) inout {};\n", whole.declare(&name));
+    if !declarations.contains(&line) {
+        declarations.push_str(&line);
+    }
+    let lanes = ["x", "xy", "xyz", "xyzw"][(shape.lanes().clamp(1, 4) - 1) as usize];
+    format!("{}({name}.{lanes})", shape.glsl())
+}
+
+fn color_output(declarations: &mut String, location: u32, blend_index: Option<u32>, shape: &Shape) -> String {
+    let name = match blend_index {
+        Some(index) if index > 0 => format!("frag_color_{location}_index_{index}"),
+        _ => format!("frag_color_{location}"),
+    };
+    let read = format!(
+        ") inout {}",
+        Shape::of(shape.base().unwrap_or(Scalar::Float), 4).declare(&name)
+    );
+    if declarations.contains(&read) {
+        // One that is read as well always has four lanes.
+        return format!(
+            "{name}.{}",
+            ["x", "xy", "xyz", "xyzw"][(shape.lanes().clamp(1, 4) - 1) as usize]
+        );
+    }
+    let declared = shape.declare(&name);
+    // A game sends an output nobody wants to a target no pass can have.
+    let _ = if location < COLOR_TARGETS {
+        match blend_index {
+            Some(index) => writeln!(
+                declarations,
+                "layout(location = {location}, index = {index}) out {declared};"
+            ),
+            None => writeln!(declarations, "layout(location = {location}) out {declared};"),
+        }
+    } else {
+        writeln!(declarations, "{declared};")
+    };
+    name
 }

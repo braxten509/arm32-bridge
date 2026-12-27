@@ -158,6 +158,12 @@ pub(in crate::apple::screens) use helpers::{get_id, new_view_named, object_deall
 pub(crate) use labels::label_draws_plainly;
 pub use labels::label_look;
 pub(crate) use menus::offer as offer_text_commands;
+pub(crate) use modern::symbols::{
+    is_symbol as is_symbol_image, resolved_with_override as resolve_symbol_image_override,
+    resolved_with_preferred as resolve_symbol_image,
+    resolved_with_preferred_for_traits as resolve_symbol_image_for_traits, symbol_configuration_for_font,
+    symbol_configuration_with_scale, symbol_uses_text_style,
+};
 pub use notifications::{app_current_notification_settings, app_register_user_notification_settings};
 pub(in crate::apple::screens) use page_and_split::view_joined_window as controller_joined_window;
 #[cfg(target_os = "android")]

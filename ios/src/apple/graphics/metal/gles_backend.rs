@@ -17,13 +17,16 @@ use super::backend::{
     ColorAttachmentBlend, ComputePipelineSpec, MetalBackend, PresentRequest, RecordedCommand, RenderPipelineSpec,
     SamplerSpec, TextureSpec, VertexAttributeSpec, VertexLayoutSpec,
 };
-use super::gles_compute::{CompiledComputePipeline, ComputeLimits};
+use super::gles_compute::{
+    CompiledComputePipeline, ComputeLimits, GL_BUFFER_UPDATE_BARRIER_BIT, GL_FRAMEBUFFER_BARRIER_BIT,
+    GL_TEXTURE_FETCH_BARRIER_BIT, GL_TEXTURE_UPDATE_BARRIER_BIT,
+};
 use super::gles_corners::TurnedDraws;
 use super::gles_held::HeldCopies;
 use super::gles_images::RenderImages;
 use super::gles_readback::{read_texture, NumberReader};
 use super::gles_samplers::Samplers;
-use super::gles_shaders::build_render_pipeline;
+use super::gles_shaders::{build_render_pipeline, UnitLimits};
 use super::gles_state::DrawAbilities;
 use super::gles_symbols::{
     glBufferData, glBufferSubData, glDeleteBuffers, glDeleteProgram, glDeleteTextures, glGenBuffers,
@@ -50,6 +53,10 @@ pub(super) struct BoundBlockInfo {
     pub metal_index: usize,
     pub binding_point: u32,
     pub byte_size: usize,
+    /// True when backed by a `std430` shader storage buffer instead of a `std140` uniform block.
+    pub is_storage: bool,
+    /// Uniform location of the starting word offset for a `std430` storage buffer, or -1.
+    pub start_location: i32,
 }
 
 /// Cached GLES 3 texture unit mapping for one Metal stage texture slot.
@@ -72,6 +79,8 @@ pub(super) struct CompiledRenderPipeline {
     pub program: u32,
     /// A value that is not blended can differ between corners; see `gles_corners`.
     pub turns_corners: bool,
+    pub writes_layer: bool,
+    pub writes_viewport: bool,
     /// What each stage takes out of argument buffers.
     pub held: Vec<(ShaderStage, Vec<HeldResource>)>,
     pub blocks: Vec<BoundBlockInfo>,
@@ -79,9 +88,12 @@ pub(super) struct CompiledRenderPipeline {
     pub vertex_attributes: Vec<VertexAttributeSpec>,
     pub vertex_layouts: Vec<VertexLayoutSpec>,
     pub shader_integer_locations: Vec<u32>,
-    /// Uniforms for the first copy and vertex of a draw, or -1.
+    /// Uniforms for draw offsets, layered/viewport pass selection, and MSAA sample positions, or -1.
     pub first_instance_location: i32,
     pub first_vertex_location: i32,
+    pub target_layer_location: i32,
+    pub target_viewport_location: i32,
+    pub sample_positions_location: i32,
     pub color_attachments: Vec<ColorAttachmentBlend>,
     pub alpha_to_coverage: bool,
     pub rasterization_enabled: bool,
@@ -95,7 +107,10 @@ pub(super) struct CompiledRenderPipeline {
 pub(super) struct GlesTexture {
     pub gl_name: u32,
     pub target: Enum,
-    pub pixel_format: usize,
+    /// Original Metal-mapped GL internal format before any image storage substitution.
+    pub original_internal: Enum,
+    /// The actual GL internal format allocated (may be a GLES image substitute).
+    pub stored_internal: Enum,
     pub srgb: bool,
     /// Whether OpenGL can smooth it.
     pub smoothable: bool,
@@ -130,6 +145,9 @@ pub(super) struct GlesState {
     pub draw_vao: u32,
     pub draw_abilities: DrawAbilities,
     pub compute_limits: ComputeLimits,
+    pub unit_limits: UnitLimits,
+    /// Pending GLES memory barrier bits for incoherent SSBO or image writes not yet synchronized.
+    pub pending_barrier_bits: u32,
     pub number_reader: NumberReader,
     pub turned_draws: TurnedDraws,
     pub held_copies: HeldCopies,
@@ -185,6 +203,8 @@ impl GlesState {
             draw_vao: 0,
             draw_abilities: DrawAbilities::default(),
             compute_limits: ComputeLimits::default(),
+            unit_limits: UnitLimits::default(),
+            pending_barrier_bits: 0,
             number_reader: NumberReader::default(),
             turned_draws: TurnedDraws::default(),
             held_copies: HeldCopies::default(),
@@ -213,14 +233,20 @@ impl GlesState {
                 opengl::glGenVertexArrays(1, &mut state.draw_vao);
             }
             state.draw_abilities = DrawAbilities::find((state.gles_major, state.gles_minor));
+            state.unit_limits = UnitLimits::read((state.gles_major, state.gles_minor));
             if (state.gles_major, state.gles_minor) >= (3, 1) {
                 state.compute_limits = ComputeLimits::read();
             }
             crate::log!(
-                "Metal: GLES {}.{} backend ready (UBO alignment {} bytes)",
+                "Metal: GLES {}.{} backend ready (UBO alignment {} bytes, textures {}/{}/{}/{} combined, images {})",
                 state.gles_major,
                 state.gles_minor,
-                state.ubo_alignment
+                state.ubo_alignment,
+                state.unit_limits.vertex_textures,
+                state.unit_limits.fragment_textures,
+                state.unit_limits.compute_textures,
+                state.unit_limits.combined_textures,
+                state.unit_limits.image_units
             );
         }
         state
@@ -238,24 +264,6 @@ impl GlesState {
         } else {
             self.pbuffer
         }
-    }
-
-    pub(super) fn scratch_ubo(&mut self, slot: usize) -> u32 {
-        while self.scratch_ubos.len() <= slot {
-            let mut buffer = 0;
-            unsafe { glGenBuffers(1, &mut buffer) };
-            self.scratch_ubos.push(buffer);
-        }
-        self.scratch_ubos[slot]
-    }
-
-    pub(super) fn scratch_vbo(&mut self, slot: usize) -> u32 {
-        while self.scratch_vbos.len() <= slot {
-            let mut buffer = 0;
-            unsafe { glGenBuffers(1, &mut buffer) };
-            self.scratch_vbos.push(buffer);
-        }
-        self.scratch_vbos[slot]
     }
 }
 
@@ -395,6 +403,7 @@ impl MetalBackend for GlesBackend {
             let Some(_guard) = EglContextGuard::enter(state) else {
                 return;
             };
+            state.sync_writes(GL_BUFFER_UPDATE_BARRIER_BIT);
             state.turned_draws.forget(handle);
             state.held_copies.update(handle, offset, &bytes[..max_copy]);
             unsafe {
@@ -421,6 +430,7 @@ impl MetalBackend for GlesBackend {
             let Some(_guard) = EglContextGuard::enter(state) else {
                 return;
             };
+            state.sync_writes(GL_BUFFER_UPDATE_BARRIER_BIT);
             unsafe {
                 opengl::glBindBuffer(GL_COPY_READ_BUFFER, gl_name);
                 let mapped =
@@ -492,6 +502,7 @@ impl MetalBackend for GlesBackend {
             let Some(_guard) = EglContextGuard::enter(state) else {
                 return;
             };
+            state.sync_writes(GL_TEXTURE_UPDATE_BARRIER_BIT);
             refresh(state, handle);
             upload_texture_with_current_context(
                 gl_name,
@@ -521,6 +532,9 @@ impl MetalBackend for GlesBackend {
     ) {
         self.with_state(|state| {
             if let Some(_guard) = EglContextGuard::enter(state) {
+                state.sync_writes(
+                    GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT,
+                );
                 refresh(state, handle);
                 read_texture(state, handle, spec, region, level, slice, output, bytes_per_row);
             }
@@ -562,7 +576,7 @@ impl MetalBackend for GlesBackend {
             let Some(_guard) = EglContextGuard::enter(state) else {
                 return Err("Metal EGL context unavailable".to_string());
             };
-            let compiled = build_render_pipeline(spec, (state.gles_major, state.gles_minor))?;
+            let compiled = build_render_pipeline(spec, (state.gles_major, state.gles_minor), state.unit_limits)?;
             let handle = state.alloc_handle();
             state.render_pipelines.insert(handle, Arc::new(compiled));
             Ok(handle)
@@ -573,7 +587,9 @@ impl MetalBackend for GlesBackend {
         self.with_state(|state| {
             if let Some(pipeline) = state.render_pipelines.remove(&handle) {
                 if let Some(_guard) = EglContextGuard::enter(state) {
-                    unsafe { glDeleteProgram(pipeline.program) };
+                    if pipeline.program != 0 {
+                        unsafe { glDeleteProgram(pipeline.program) };
+                    }
                     for program in pipeline.images.iter().flat_map(|images| images.programs()) {
                         unsafe { glDeleteProgram(program) };
                     }
@@ -593,7 +609,7 @@ impl MetalBackend for GlesBackend {
             let Some(_guard) = EglContextGuard::enter(state) else {
                 return Err("Metal EGL context unavailable".to_string());
             };
-            let compiled = CompiledComputePipeline::new(spec)?;
+            let compiled = CompiledComputePipeline::new(spec, state.unit_limits)?;
             let handle = state.alloc_handle();
             state.compute_pipelines.insert(handle, compiled);
             Ok(handle)

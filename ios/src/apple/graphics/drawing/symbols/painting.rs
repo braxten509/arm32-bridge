@@ -42,6 +42,8 @@ const WHOLE: Place = Place(0.0, 0.0, 1.0);
 
 pub(super) struct Brush {
     pub(super) context: Id,
+    /// Top-left corner of the centered drawing square inside the symbol's box, in points.
+    pub(super) origin: Point,
     /// The square's side in points.
     pub(super) side: f64,
     /// Times the usual thickness.
@@ -58,10 +60,11 @@ pub(super) struct Brush {
 
 impl Brush {
     fn at(&self, place: Place) -> impl Fn((f64, f64)) -> Point {
+        let origin = self.origin;
         let side = self.side;
         move |(x, y)| Point {
-            x: (place.0 + x * place.2) * side,
-            y: (place.1 + y * place.2) * side,
+            x: origin.x + (place.0 + x * place.2) * side,
+            y: origin.y + (place.1 + y * place.2) * side,
         }
     }
 

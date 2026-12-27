@@ -139,6 +139,28 @@ pub(super) fn copy_context_metadata(context: Id, wanted_kind: ProtocolKind) -> I
     found
 }
 
+/// Returns `+1` retained `(definition_id, metadata_id)` pairs for all framer messages on `context`.
+pub(super) fn copy_framer_messages(context: Id) -> Vec<(Id, Id)> {
+    if context == 0 {
+        return Vec::new();
+    }
+    let table = contexts().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(state) = table.get(&context) else {
+        return Vec::new();
+    };
+    state
+        .metadata
+        .iter()
+        .filter_map(|&(kind, metadata)| match kind {
+            ProtocolKind::Framer(definition_id) if metadata != 0 => {
+                counted::retain(metadata);
+                Some((definition_id, metadata))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Returns a `+1` retained receive content context carrying optional protocol metadata entries.
 pub(super) fn create_received_context(is_final: bool, metadata: Vec<(ProtocolKind, Id)>) -> Id {
     if metadata.is_empty() {

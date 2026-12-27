@@ -33,6 +33,8 @@ const CELL: &str = "accessoryCell";
 const ROOM: f64 = 24.0;
 /// The same in a sidebar.
 const SIDEBAR_ROOM: f64 = 28.0;
+/// The button that opens the menu of a menu accessory.
+const MENU_BUTTON: &str = "menuButton";
 /// How much of it the view got.
 const TAKEN: &str = "accessoryRoom";
 /// The same for the arrow of a disclosure.
@@ -44,6 +46,7 @@ pub(super) const BETWEEN: f64 = 8.0;
 const TEXT_POINTS: f64 = 17.0;
 /// `UIImageSymbolScaleSmall`, `…Medium` and `…Large`.
 const SMALL: usize = 1;
+const MEDIUM: usize = 2;
 const LARGE: usize = 3;
 /// `UIFontWeightRegular` and `UIFontWeightSemibold`
 const REGULAR: f64 = 0.0;
@@ -56,6 +59,7 @@ pub(super) fn register() {
         &[
             ("sizeThatFits:", size_that_fits as usize),
             ("layoutSubviews", lay_out as usize),
+            ("pointInside:withEvent:", holds_point as usize),
             ("touchesBegan:withEvent:", began as usize),
             ("touchesMoved:withEvent:", moved as usize),
             ("touchesEnded:withEvent:", ended as usize),
@@ -127,7 +131,7 @@ pub(super) fn make(cell: Id, kind: Kind, accessory: Id, marks: Marks, old: &[Id]
     show_marks(view, kind, accessory, marks);
     let natural: Size = natural(view);
     let size = match kind {
-        Kind::Disclosure => Size {
+        Kind::Disclosure | Kind::PopUp => Size {
             width: ARROW_ROOM,
             height: ARROW_ROOM,
         },
@@ -138,7 +142,7 @@ pub(super) fn make(cell: Id, kind: Kind, accessory: Id, marks: Marks, old: &[Id]
         _ => natural,
     };
     let usual = match kind {
-        Kind::Disclosure | Kind::Outline => ARROW_ROOM,
+        Kind::Disclosure | Kind::Outline | Kind::PopUp => ARROW_ROOM,
         _ => natural.width,
     };
     let line_room = if kind == Kind::Reorder && has_line(accessory, marks) {
@@ -154,7 +158,7 @@ pub(super) fn make(cell: Id, kind: Kind, accessory: Id, marks: Marks, old: &[Id]
         room,
         line_room,
         is_high: kind == Kind::Reorder,
-        rounds_up: kind == Kind::Disclosure,
+        rounds_up: matches!(kind, Kind::Disclosure | Kind::PopUp),
     }
 }
 
@@ -237,7 +241,7 @@ fn put_symbol(view: Id, image: Id, tint: Id) {
 fn looks_of(kind: Kind) -> Option<(&'static str, f64, f64, usize, &'static str)> {
     Some(match kind {
         Kind::Disclosure => ("chevron.forward", TEXT_POINTS, HEAVY, SMALL, "tertiaryLabelColor"),
-        Kind::Checkmark => ("checkmark", TEXT_POINTS, HEAVY, SMALL, ""),
+        Kind::Checkmark => ("checkmark", TEXT_POINTS, HEAVY, MEDIUM, ""),
         Kind::Detail => ("info.circle", TEXT_POINTS, REGULAR, LARGE, ""),
         Kind::Reorder => ("line.3.horizontal", TEXT_POINTS, REGULAR, LARGE, "tertiaryLabelColor"),
         Kind::Outline => ("chevron.forward", TEXT_POINTS, HEAVY, SMALL, ""),
@@ -302,12 +306,15 @@ fn put_two_colors(view: Id, name: &str, front: Id, fill: Id) {
     put_symbol(view, if colored == 0 { image } else { colored }, fill);
 }
 
-/// A button that shows the chosen element of its menu and opens it.
+/// The mark of a menu, and the button that opens it.
 fn fill_menu(view: Id, accessory: Id, tint: Id) {
     let class = runtime::class_named("UIButton");
     let button = runtime::send(class, "buttonWithType:", &[1]);
     let tint = if tint == 0 { color("secondaryLabelColor") } else { tint };
-    runtime::send(button, "setTintColor:", &[tint]);
+    // Only the mark shows; the title a button takes from the chosen element stays unseen.
+    let unseen = color("clearColor");
+    runtime::send(button, "setTintColor:", &[unseen]);
+    runtime::send(button, "setTitleColor:forState:", &[unseen, 0]);
     runtime::send(button, "setMenu:", &[get_id(accessory, "menu")]);
     runtime::send(button, "setShowsMenuAsPrimaryAction:", &[1]);
     runtime::send(button, "setChangesSelectionAsPrimaryAction:", &[1]);
@@ -315,8 +322,20 @@ fn fill_menu(view: Id, accessory: Id, tint: Id) {
     const CHOSEN: usize = 1 << 14;
     let target = [view, runtime::sel("_menuChanged"), CHOSEN];
     runtime::send(button, "addTarget:action:forControlEvents:", &target);
-    property_set_object(view, "shown", button);
+    put_symbol(view, symbol("chevron.up.chevron.down", TEXT_POINTS, HEAVY, SMALL), tint);
+    property_set_object(view, MENU_BUTTON, button);
     runtime::send(view, "addSubview:", &[button]);
+}
+
+/// Where a finger opens the menu: the mark and what lies around it.
+extern "C" fn holds_point(this: Id, _: Sel, point: Point, _event: Id) -> bool {
+    let room = frame_of(this).size;
+    let around = match get_id(this, MENU_BUTTON) {
+        0 => 0.0,
+        _ => (FINGER - room.width) / 2.0,
+    };
+    let within = |place: f64, length: f64| place >= -around && place < length + around;
+    within(point.x, room.width) && within(point.y, room.height)
 }
 
 /// Shows whether the cell is chosen or open.
@@ -419,11 +438,19 @@ extern "C" fn lay_out(this: Id, _: Sel) {
         ..Rect::default()
     };
     send_struct(shown, "setBounds:", whole);
+    // It begins on a whole pixel.
+    let scale = screen_points().2.max(1.0);
+    let begin = |room: f64, own: f64| ((room - own) / 2.0 * scale + 0.5).floor() / scale;
     let middle = Point {
-        x: room.width / 2.0,
-        y: room.height / 2.0,
+        x: begin(room.width, whole.size.width) + whole.size.width / 2.0,
+        y: begin(room.height, whole.size.height) + whole.size.height / 2.0,
     };
     send_struct(shown, "setCenter:", middle);
+    let button = get_id(this, MENU_BUTTON);
+    if button != 0 {
+        let around = (FINGER - room.width) / 2.0;
+        set_frame(button, Rect::new(-around, (room.height - FINGER) / 2.0, FINGER, FINGER));
+    }
     let line = get_id(this, "reorderSeparator");
     if line != 0 {
         let thickness = line_width();
@@ -552,7 +579,7 @@ extern "C" fn menu_changed(this: Id, _: Sel) {
     if block != 0 {
         // SAFETY: a `void (^)(UIMenu *)`.
         let invoke: extern "C" fn(usize, Id) = unsafe { std::mem::transmute((*(block as *const BlockHeader)).invoke) };
-        invoke(block, runtime::send(get_id(this, "shown"), "menu", &[]));
+        invoke(block, runtime::send(get_id(this, MENU_BUTTON), "menu", &[]));
     }
     runtime::send(cell_of(this), "setNeedsLayout", &[]);
 }

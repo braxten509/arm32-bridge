@@ -25,6 +25,13 @@ const SAME_EXTENSIONS: u32 = 8;
 const MONO: u32 = (100 << 16) | 1;
 const STEREO: u32 = (101 << 16) | 2;
 const DISCRETE_IN_ORDER: u32 = 147 << 16;
+const FORMAT_AAC_LC: u32 = u32::from_be_bytes(*b"aac ");
+const FORMAT_AAC_HE: u32 = u32::from_be_bytes(*b"aach");
+const FORMAT_AAC_HE_VERSION_TWO: u32 = u32::from_be_bytes(*b"aacp");
+const AAC_SAMPLE_RATES: [f64; 13] = [
+    96_000.0, 88_200.0, 64_000.0, 48_000.0, 44_100.0, 32_000.0, 24_000.0, 22_050.0, 16_000.0, 12_000.0, 11_025.0,
+    8_000.0, 7_350.0,
+];
 
 /// `AudioFormatListItem`.
 #[repr(C)]
@@ -157,15 +164,190 @@ fn layout_tag(description: Id, format: &Asbd) -> u32 {
     })
 }
 
+fn extract_audio_specific_config(cookie: &[u8]) -> Option<&[u8]> {
+    if cookie.len() < 2 {
+        return None;
+    }
+    // Check if the cookie is an MPEG-4 `esds` descriptor tree (tag 0x03..=0x05).
+    if matches!(cookie[0], 0x03..=0x05) {
+        let mut cursor = 0usize;
+        while cursor + 2 <= cookie.len() {
+            let tag = cookie[cursor];
+            cursor += 1;
+            let mut length = 0usize;
+            for _ in 0..4 {
+                if cursor >= cookie.len() {
+                    return None;
+                }
+                let byte = cookie[cursor];
+                cursor += 1;
+                length = (length << 7) | usize::from(byte & 0x7F);
+                if byte & 0x80 == 0 {
+                    break;
+                }
+            }
+            if cursor + length > cookie.len() {
+                break;
+            }
+            match tag {
+                0x05 => return Some(&cookie[cursor..cursor + length]),
+                0x03 => cursor += 3,
+                0x04 => cursor += 13,
+                _ => cursor += length,
+            }
+        }
+    }
+    Some(cookie)
+}
+
+fn default_layout_for_channels(channels: u32) -> u32 {
+    match channels {
+        1 => MONO,
+        2 => STEREO,
+        count => DISCRETE_IN_ORDER | count.min(0xFFFF),
+    }
+}
+
+/// Builds a richest-first format list, expanding HE-AAC (SBR) and HE-AACv2 (PS) when a magic cookie is present.
+fn build_format_items(description: Id, format: Asbd) -> Vec<FormatItem> {
+    let base_layout = layout_tag(description, &format);
+    let cookie = with(description, |entry| entry.cookie.clone());
+    if cookie.is_empty() {
+        return vec![FormatItem {
+            format,
+            layout_tag: base_layout,
+        }];
+    }
+    if format.format == FORMAT_AAC_HE_VERSION_TWO {
+        let base_rate = if format.rate >= 32_000.0 {
+            format.rate / 2.0
+        } else {
+            format.rate
+        };
+        let he_item = FormatItem {
+            format: Asbd {
+                format: FORMAT_AAC_HE,
+                channels: 1,
+                ..format
+            },
+            layout_tag: MONO,
+        };
+        let lc_item = FormatItem {
+            format: Asbd {
+                format: FORMAT_AAC_LC,
+                rate: base_rate,
+                channels: 1,
+                frames_per_packet: 1024,
+                ..format
+            },
+            layout_tag: MONO,
+        };
+        return vec![
+            FormatItem {
+                format,
+                layout_tag: base_layout,
+            },
+            he_item,
+            lc_item,
+        ];
+    }
+    if format.format == FORMAT_AAC_HE {
+        let base_rate = if format.rate >= 32_000.0 {
+            format.rate / 2.0
+        } else {
+            format.rate
+        };
+        return vec![
+            FormatItem {
+                format,
+                layout_tag: base_layout,
+            },
+            FormatItem {
+                format: Asbd {
+                    format: FORMAT_AAC_LC,
+                    rate: base_rate,
+                    frames_per_packet: 1024,
+                    ..format
+                },
+                layout_tag: base_layout,
+            },
+        ];
+    }
+    if format.format == FORMAT_AAC_LC {
+        if let Some(config) = extract_audio_specific_config(&cookie) {
+            if config.len() >= 2 {
+                let object_type = config[0] >> 3;
+                let freq_index = ((config[0] & 0x07) << 1) | (config[1] >> 7);
+                let channel_config = u32::from((config[1] >> 3) & 0x0F);
+                let base_rate = AAC_SAMPLE_RATES
+                    .get(usize::from(freq_index))
+                    .copied()
+                    .unwrap_or(format.rate);
+                if object_type == 5 || object_type == 29 {
+                    let ext_rate = if config.len() >= 3 {
+                        let ext_index = ((config[1] & 0x07) << 1) | (config[2] >> 7);
+                        AAC_SAMPLE_RATES
+                            .get(usize::from(ext_index))
+                            .copied()
+                            .unwrap_or(base_rate * 2.0)
+                    } else {
+                        base_rate * 2.0
+                    };
+                    let channels = if channel_config > 0 {
+                        channel_config
+                    } else {
+                        format.channels.max(1)
+                    };
+                    let mut list = Vec::new();
+                    if object_type == 29 {
+                        list.push(FormatItem {
+                            format: Asbd {
+                                format: FORMAT_AAC_HE_VERSION_TWO,
+                                rate: ext_rate,
+                                channels: 2,
+                                frames_per_packet: 2048,
+                                ..format
+                            },
+                            layout_tag: STEREO,
+                        });
+                    }
+                    list.push(FormatItem {
+                        format: Asbd {
+                            format: FORMAT_AAC_HE,
+                            rate: ext_rate,
+                            channels,
+                            frames_per_packet: 2048,
+                            ..format
+                        },
+                        layout_tag: default_layout_for_channels(channels),
+                    });
+                    list.push(FormatItem {
+                        format: Asbd {
+                            format: FORMAT_AAC_LC,
+                            rate: base_rate,
+                            channels,
+                            frames_per_packet: 1024,
+                            ..format
+                        },
+                        layout_tag: default_layout_for_channels(channels),
+                    });
+                    return list;
+                }
+            }
+        }
+    }
+    vec![FormatItem {
+        format,
+        layout_tag: base_layout,
+    }]
+}
+
 fn items(description: Id) -> Option<Arc<Vec<FormatItem>>> {
     let format = format_of(description)?;
     if let Some(items) = with(description, |entry| entry.items.clone()) {
         return Some(items);
     }
-    let made = Arc::new(vec![FormatItem {
-        format,
-        layout_tag: layout_tag(description, &format),
-    }]);
+    let made = Arc::new(build_format_items(description, format));
     Some(with(description, |entry| entry.items.get_or_insert(made).clone()))
 }
 

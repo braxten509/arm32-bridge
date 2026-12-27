@@ -263,7 +263,11 @@ pub(super) fn take_kept_state_values(button: Id) -> Vec<Id> {
             if owner != button {
                 return true;
             }
-            if key == "image" || key == "backgroundImage" || key.starts_with("slider") {
+            if key == "image"
+                || key == "backgroundImage"
+                || key == "preferredSymbolConfiguration"
+                || key.starts_with("slider")
+            {
                 kept.push(value);
             }
             false

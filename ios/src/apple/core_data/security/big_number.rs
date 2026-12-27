@@ -24,6 +24,7 @@ const WINDOW_ENTRIES: usize = 1 << WINDOW_BITS;
 const INVERSE_STEPS: usize = 6;
 
 /// An odd modulus above one, with the constants Montgomery multiplication needs.
+#[derive(Clone)]
 pub struct Modulus {
     limbs: Vec<u64>,
     /// `-modulus^-1 mod 2^64`.

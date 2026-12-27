@@ -6,6 +6,7 @@
 //! Main parts, in order: the parts, `list`, and `register`.
 
 mod actions;
+pub(super) mod button_contents;
 pub(super) mod button_looks;
 pub(super) mod configured_button;
 mod control_settings;
@@ -16,7 +17,7 @@ mod screen_settings;
 mod symbol_effects;
 mod symbol_looks;
 mod symbol_motion;
-mod symbols;
+pub(super) mod symbols;
 mod text_editing;
 mod touch_details;
 mod view_details;

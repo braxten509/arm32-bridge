@@ -7,13 +7,13 @@
 //! Main parts, in order: `expression` and `value_as`, then private translators for names,
 //! members, indices and calls, `construct`, and the swizzle helper.
 
+use super::glsl_memory::Offset;
 use super::glsl_shapes::{float_literal, identifier, Scalar, Shape};
 use super::msl_builtins::built_in;
 use super::msl_operators::is_assignment;
 use super::msl_scope::{convert, Term, Translator};
 use super::msl_templates::{type_from_text, Bound};
 use super::msl_types::{MslExpression, MslType};
-use super::ShaderStage;
 
 impl Translator<'_> {
     /// Translates an expression and converts the result to the wanted shape.
@@ -92,6 +92,9 @@ impl Translator<'_> {
             }
             MslExpression::Index { receiver, index } => {
                 let receiver = self.expression(receiver)?;
+                if let Some(indexed) = self.index_resource(&receiver, index)? {
+                    return Ok(indexed);
+                }
                 let (index, _) = self.value_of(index)?;
                 self.index(receiver, &index)
             }
@@ -101,6 +104,14 @@ impl Translator<'_> {
             } => {
                 if target_type.is_pointer || target_type.is_reference {
                     return self.other_view(target_type, inner);
+                }
+                if target_type.name == "void" {
+                    if let Some(effect) = self.effect(inner)? {
+                        if !effect.bytes().all(|byte| byte.is_ascii_digit()) {
+                            self.pending.push(format!("{effect};"));
+                        }
+                    }
+                    return Ok(Term::Nothing(String::new()));
                 }
                 let shape = self.resolve(target_type)?;
                 let text = match inner.as_ref() {
@@ -122,18 +133,17 @@ impl Translator<'_> {
     /// Two expressions worked out one after another; the second is the answer.
     fn sequence(&mut self, left: &MslExpression, right: &MslExpression) -> Result<Term, String> {
         let first = self.effect(left)?;
+        let before_second = self.pending.len();
         let second = self.expression(right)?;
         let Some(first) = first else {
             return Ok(second);
         };
-        Ok(match second {
-            Term::Nothing(call) if call.is_empty() => Term::Nothing(first),
-            Term::Nothing(call) => Term::Nothing(format!("{first}, {call}")),
-            second => {
-                let (text, shape) = self.read(second)?;
-                Term::value(format!("({first}, {text})"), shape)
-            }
-        })
+        if matches!(second, Term::Nothing(_)) || self.pending.len() > before_second {
+            self.pending.insert(before_second, format!("{first};"));
+            return Ok(second);
+        }
+        let (text, shape) = self.read(second)?;
+        Ok(Term::value(format!("({first}, {text})"), shape))
     }
 
     /// `(device uint*)&place`: the same place seen as another type.
@@ -149,6 +159,30 @@ impl Translator<'_> {
                     element,
                 })
             }
+            Term::LocalPointer {
+                array,
+                array_element,
+                byte_offset,
+                assignable,
+                ..
+            } if target.is_pointer => Ok(Term::LocalPointer {
+                array,
+                array_element,
+                byte_offset,
+                view_element: element,
+                assignable,
+            }),
+            Term::Value {
+                text,
+                shape: Shape::Array(array_element, _),
+                assignable,
+            } if target.is_pointer => Ok(Term::LocalPointer {
+                array: text,
+                array_element: *array_element,
+                byte_offset: Offset::default(),
+                view_element: element,
+                assignable,
+            }),
             Term::Place { buffer, offset, .. } => Ok(Term::Place {
                 buffer,
                 offset,
@@ -178,6 +212,9 @@ impl Translator<'_> {
         if let Some(term) = self.lookup(name) {
             return Ok(term);
         }
+        if name == "nullptr" {
+            return Ok(Term::NullPointer);
+        }
         if let Some(Bound::Number(number)) = self.bounds.get(name) {
             return Ok(Term::value(format!("{number}u"), Shape::Scalar(Scalar::Uint)));
         }
@@ -198,6 +235,12 @@ impl Translator<'_> {
 
     fn member(&mut self, receiver: Term, field: &str) -> Result<Term, String> {
         match receiver {
+            Term::ArgumentBuffer {
+                buffer_index,
+                buffer_slot,
+                struct_name,
+                base_offset,
+            } => self.argument_member(buffer_index, buffer_slot, &struct_name, base_offset, field),
             Term::Pointer {
                 buffer,
                 offset,
@@ -234,12 +277,12 @@ impl Translator<'_> {
                             shape: Shape::Scalar(*base),
                         });
                     }
-                    let base = *base;
-                    let (text, _) = self.read(Term::Place { buffer, offset, shape })?;
-                    Ok(Term::value(
-                        format!("{text}.{field}"),
-                        Shape::of(base, picked.len() as u32),
-                    ))
+                    Ok(Term::SwizzledPlace {
+                        buffer,
+                        offset,
+                        base: *base,
+                        lanes: picked,
+                    })
                 }
                 Shape::Matrix(base, columns, rows) if field == "columns" => {
                     let column = Shape::Vector(*base, *rows);
@@ -307,6 +350,33 @@ impl Translator<'_> {
                     shape: inner,
                 })
             }
+            Term::LocalPointer {
+                array,
+                array_element,
+                byte_offset,
+                view_element,
+                assignable,
+            } => {
+                if view_element.glsl() != array_element.glsl() || view_element.stride() != array_element.stride() {
+                    return Err(format!(
+                        "indexing a local {} array through a {} pointer is not supported",
+                        array_element.glsl(),
+                        view_element.glsl()
+                    ));
+                }
+                let stride = array_element.stride();
+                let total_bytes = byte_offset.add_scaled(index, stride);
+                let element_index = if total_bytes.dynamic.is_none() {
+                    (total_bytes.constant / stride).to_string()
+                } else {
+                    format!("(({}) / {stride})", total_bytes.render())
+                };
+                Ok(Term::Value {
+                    text: format!("{array}[{element_index}]"),
+                    shape: array_element,
+                    assignable,
+                })
+            }
             Term::Value {
                 text,
                 shape,
@@ -336,8 +406,35 @@ impl Translator<'_> {
         for prefix in ["metal::", "fast::", "precise::", "simd::"] {
             name = name.strip_prefix(prefix).unwrap_or(name);
         }
-        if name == "spvDepthCast" {
-            // What SPIRV-Cross writes for it goes through an address of a texture.
+        if name == "sizeof" {
+            let [target] = arguments else {
+                return Err("'sizeof' takes one argument".to_string());
+            };
+            if let MslExpression::Ident(type_name) = target {
+                if let Ok(shape) = self.resolve(&type_from_text(type_name)) {
+                    return Ok(Term::value(format!("{}u", shape.size()), Shape::Scalar(Scalar::Uint)));
+                }
+            }
+            let pending = self.pending.clone();
+            let size = match self.expression(target)? {
+                Term::Value { shape, .. } | Term::Place { shape, .. } => shape.size(),
+                Term::SwizzledPlace { base, lanes, .. } => base.size() * lanes.len() as u64,
+                Term::Pointer { .. } | Term::UnboundPointer { .. } | Term::LocalPointer { .. } => 8,
+                _ => return Err("cannot determine size of this expression".to_string()),
+            };
+            self.pending = pending;
+            return Ok(Term::value(format!("{size}u"), Shape::Scalar(Scalar::Uint)));
+        }
+        if matches!(
+            name,
+            "spvDepthCast"
+                | "spvTextureCast"
+                | "spvGatherSwizzle"
+                | "spvGatherCompareSwizzle"
+                | "spvGatherConstOffsets"
+                | "spvGatherCompareConstOffsets"
+        ) {
+            // What SPIRV-Cross writes for these goes through textures or variadic templates.
             if let Some(answer) = self.special_call(name, arguments)? {
                 return Ok(answer);
             }
@@ -358,20 +455,12 @@ impl Translator<'_> {
             let given = constants.any(|item| item.constant.name == *wanted && item.given.is_some());
             return Ok(Term::value(given.to_string(), Shape::Scalar(Scalar::Bool)));
         }
-        if matches!(name, "threadgroup_barrier" | "simdgroup_barrier") {
-            self.pending.push("memoryBarrierShared();".to_string());
-            return Ok(Term::Nothing("barrier()".to_string()));
+        if let Some(barrier) = self.barrier_call(name, arguments) {
+            return Ok(barrier);
         }
         if name == "discard_fragment" {
             self.pending.push("discard;".to_string());
             return Ok(Term::Nothing(String::new()));
-        }
-        if name == "atomic_thread_fence" {
-            let function = match self.stage {
-                ShaderStage::Compute => "memoryBarrier()",
-                _ => return Err("a memory fence outside a compute shader is not supported".to_string()),
-            };
-            return Ok(Term::Nothing(function.to_string()));
         }
         if name == "simd_is_helper_thread" {
             return Ok(Term::value("gl_HelperInvocation", Shape::Scalar(Scalar::Bool)));
@@ -393,7 +482,10 @@ impl Translator<'_> {
             declared.dimensions.insert(0, length.clone());
         }
         let is_type = Shape::parse(name).is_some()
-            || matches!(name, "vec" | "matrix" | "array" | "spvUnsafeArray")
+            || matches!(
+                name,
+                "vec" | "matrix" | "array" | "spvUnsafeArray" | "gradient2d" | "gradientcube" | "gradient3d"
+            )
             || self.bounds.contains_key(name)
             || self.program.type_aliases.contains_key(name)
             || self.program.structs.iter().any(|item| item.name == name);
@@ -448,6 +540,13 @@ impl Translator<'_> {
                     parts.push(self.value_as(item, element)?);
                 }
                 parts.resize(*count as usize, element.zero());
+            }
+            Shape::Matrix(..) if items.len() == 1 => {
+                let (text, from) = self.value_of(&items[0])?;
+                if let Ok(converted) = convert(text.clone(), &from, shape) {
+                    return Ok(converted);
+                }
+                parts.push(text);
             }
             // GLSL vector and matrix constructors convert their arguments themselves.
             _ => {

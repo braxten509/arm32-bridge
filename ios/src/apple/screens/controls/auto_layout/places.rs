@@ -114,15 +114,22 @@ impl Places {
         if state.automatic.placed_by_rules && state.superview != 0 {
             return self.all_unknown(view);
         }
+        let insets = own_sizes::alignment_insets_of(view);
         if state.automatic.placed_by_rules {
             // In no other view, only its size is to be found.
             return Place {
-                start: [frame.origin.x, frame.origin.y].map(Sum::number),
+                start: [frame.origin.x + insets.left, frame.origin.y + insets.top].map(Sum::number),
                 length: [0, 1].map(|axis| self.unknown(view, Part::Length(axis))),
             };
         }
         view_state_raw(view).automatic.frame_counts = true;
-        Place::known([frame.origin.x, frame.origin.y], [frame.size.width, frame.size.height])
+        Place::known(
+            [frame.origin.x + insets.left, frame.origin.y + insets.top],
+            [
+                frame.size.width - insets.left - insets.right,
+                frame.size.height - insets.top - insets.bottom,
+            ],
+        )
     }
 
     fn of_guide(&mut self, guide: Id) -> Place {
@@ -202,13 +209,13 @@ impl Places {
     fn span(&mut self, item: Id, axis: usize, around: Id) -> (Sum, Sum) {
         let is_guide = class_is(item, "UILayoutGuide");
         if item == around && !is_guide {
-            // The view itself: its inside starts at zero. A scroll view means what it scrolls over.
-            let length = if class_is(item, "UIScrollView") {
-                self.content_of(item)[axis].clone()
-            } else {
-                self.of(item).length[axis].clone()
-            };
-            return (Sum::default(), length);
+            // The view itself: its inside starts at its alignment inset. A scroll view means what it scrolls over.
+            if class_is(item, "UIScrollView") {
+                return (Sum::default(), self.content_of(item)[axis].clone());
+            }
+            let insets = own_sizes::alignment_insets_of(item);
+            let near = if axis == 0 { insets.left } else { insets.top };
+            return (Sum::number(near), self.of(item).length[axis].clone());
         }
         let place = self.of(item);
         let mut start = place.start[axis].clone();
@@ -221,7 +228,14 @@ impl Places {
             if parent == around || parent == 0 {
                 break;
             }
+            let parent_insets = own_sizes::alignment_insets_of(parent);
+            let near = if axis == 0 {
+                parent_insets.left
+            } else {
+                parent_insets.top
+            };
             start.add(&self.of(parent).start[axis], 1.0);
+            start.constant -= near;
             if class_is(parent, "UIScrollView") {
                 start.constant -= self.offset_of(parent)[axis];
             }

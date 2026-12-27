@@ -48,6 +48,7 @@ const KEY_POINTER_OFFSET: usize = 8;
 const ALG_RSA_MESSAGE_PSS_SHA256: &str = "algid:sign:RSA:message-PSS:SHA256:SHA256:32";
 
 static KEY_CLASS: OnceLock<Class> = OnceLock::new();
+static KEY_TYPE_ID: OnceLock<usize> = OnceLock::new();
 
 /// A live RSA or EC public/private key stored inside a `__SecKey` instance.
 pub enum Key {
@@ -82,8 +83,9 @@ impl Key {
 /// Registers `__SecKey`, `kSecKeyAlgorithmRSASignatureMessagePSSSHA256`, and all `SecKey*` functions.
 pub(super) fn register(registry: &mut Registry) {
     let class = define_class("__SecKey", "NSObject", KEY_INSTANCE_SIZE);
-    type_ids::bind_counted_class(class);
+    let type_id = type_ids::bind_counted_class(class);
     let _ = KEY_CLASS.set(class);
+    let _ = KEY_TYPE_ID.set(type_id);
     registry.data(
         "kSecKeyAlgorithmRSASignatureMessagePSSSHA256",
         leak(string::make(ALG_RSA_MESSAGE_PSS_SHA256)),
@@ -136,6 +138,11 @@ pub fn key_of(object: Id) -> Option<&'static Key> {
         return None;
     }
     unsafe { (*((object + KEY_POINTER_OFFSET) as *const *const Key)).as_ref() }
+}
+
+/// Returns the `CFTypeID` registered for `SecKeyRef`.
+pub(super) fn key_type_id() -> usize {
+    KEY_TYPE_ID.get().copied().unwrap_or(0)
 }
 
 /// Verifies a raw RSA or ECDSA signature (`SecKeyRawVerify`).

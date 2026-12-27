@@ -16,12 +16,13 @@ use std::collections::HashMap;
 use super::backend::TextureSpec;
 use super::constants::pixel_format_info;
 use super::gles_backend::{GlesState, GlesTexture};
+use super::gles_compute::{GL_FRAMEBUFFER_BARRIER_BIT, GL_TEXTURE_FETCH_BARRIER_BIT, GL_TEXTURE_UPDATE_BARRIER_BIT};
 use super::gles_state::extension_function;
 use super::gles_symbols::{
     texture_target_for, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_CUBE_MAP_ARRAY, GL_TEXTURE_MULTISAMPLE,
-    GL_TEXTURE_TWO_DIMENSIONAL_ARRAY,
+    GL_TEXTURE_MULTISAMPLE_ARRAY, GL_TEXTURE_TWO_DIMENSIONAL_ARRAY,
 };
-use super::gles_textures::{allocate_gl_texture, describe_texture, set_first_look, stored_format};
+use super::gles_textures::{allocate_gl_texture, describe_texture, set_first_look, stored_format_for};
 use crate::apple::graphics::opengl::{self, Enum};
 
 const CUBE_FACES: usize = 6;
@@ -89,7 +90,7 @@ impl Views {
 pub(super) fn layers(spec: &TextureSpec, target: Enum) -> usize {
     match target {
         GL_TEXTURE_CUBE_MAP => CUBE_FACES,
-        GL_TEXTURE_TWO_DIMENSIONAL_ARRAY => spec.array_length.max(1),
+        GL_TEXTURE_TWO_DIMENSIONAL_ARRAY | GL_TEXTURE_MULTISAMPLE_ARRAY => spec.array_length.max(1),
         GL_TEXTURE_CUBE_MAP_ARRAY => spec.array_length.max(1) * CUBE_FACES,
         _ => 1,
     }
@@ -104,7 +105,7 @@ pub(super) fn make_view(state: &mut GlesState, spec: &TextureSpec, place: ViewPl
     let version = (state.gles_major, state.gles_minor);
     if let Some(address) = extension_function("glTextureView", "texture_view") {
         let share: TextureView = unsafe { std::mem::transmute(address) };
-        let target = if parent_target == GL_TEXTURE_MULTISAMPLE {
+        let target = if matches!(parent_target, GL_TEXTURE_MULTISAMPLE | GL_TEXTURE_MULTISAMPLE_ARRAY) {
             parent_target
         } else {
             texture_target_for(spec.texture_type)
@@ -118,7 +119,7 @@ pub(super) fn make_view(state: &mut GlesState, spec: &TextureSpec, place: ViewPl
                 gl_name,
                 target,
                 parent,
-                stored_format(&format),
+                stored_format_for(spec, &format),
                 place.level as u32,
                 spec.mipmap_level_count.max(1) as u32,
                 place.slice as u32,
@@ -171,6 +172,7 @@ fn refresh_within(state: &mut GlesState, handle: u64, depth: usize) {
         return;
     };
     mirror.seen = now;
+    state.sync_writes(GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
     copy(state, handle, false);
     *state.views.changes.entry(handle).or_default() += 1;
 }
@@ -188,6 +190,7 @@ pub(super) fn written(state: &mut GlesState, handle: u64) {
         };
         // The parent may be behind on what this view does not show.
         refresh(state, parent);
+        state.sync_writes(GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
         copy(state, current, true);
         let after = state.views.changes_of(parent) + 1;
         if let Some(mirror) = state.views.mirrors.get_mut(&current) {

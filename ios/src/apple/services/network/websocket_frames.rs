@@ -25,6 +25,7 @@ use super::content_context::{copy_context_metadata, create_received_context};
 use super::protocols::{allocate_metadata, IpMetadataState, ProtocolKind, ProtocolMetadataState};
 use super::socket_helpers::DARWIN_EINVAL;
 use super::support::{dispatch_closure, release_block};
+use super::tls_transport::NonBlockingTlsSocket;
 use super::websocket::{
     create_ws_metadata, extract_ws_send_metadata, CLOSE_CODE_INVALID_PAYLOAD, CLOSE_CODE_NORMAL,
     CLOSE_CODE_NO_STATUS_RECEIVED, CLOSE_CODE_PROTOCOL_ERROR, DEFAULT_MAXIMUM_MESSAGE_SIZE, OPCODE_BINARY,
@@ -123,6 +124,66 @@ pub(super) struct WebSocketSendMetadata {
     pub(super) opcode: i32,
     pub(super) close_code: u16,
     pub(super) pong_callback: Option<PongCallback>,
+}
+
+/// Unified non-blocking stream over plain TCP or TLS for WebSocket handshakes and framing.
+pub(super) enum TransportStream {
+    Plain(NonBlockingSocket),
+    Tls(Box<NonBlockingTlsSocket>),
+}
+
+impl TransportStream {
+    pub(super) fn descriptor(&self) -> RawFd {
+        match self {
+            TransportStream::Plain(socket) => socket.descriptor,
+            TransportStream::Tls(socket) => socket.descriptor(),
+        }
+    }
+
+    pub(super) fn has_pending_write(&self) -> bool {
+        match self {
+            TransportStream::Plain(_) => false,
+            TransportStream::Tls(socket) => socket.has_pending_encrypted(),
+        }
+    }
+
+    pub(super) fn has_buffered_read(&self) -> bool {
+        match self {
+            TransportStream::Plain(_) => false,
+            TransportStream::Tls(socket) => socket.has_buffered_plain(),
+        }
+    }
+
+    pub(super) fn close_transport(&mut self) {
+        if let TransportStream::Tls(socket) = self {
+            let _ = socket.close_tls();
+        }
+    }
+}
+
+impl Read for TransportStream {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        match self {
+            TransportStream::Plain(socket) => socket.read(output),
+            TransportStream::Tls(socket) => socket.read(output),
+        }
+    }
+}
+
+impl Write for TransportStream {
+    fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+        match self {
+            TransportStream::Plain(socket) => socket.write(input),
+            TransportStream::Tls(socket) => socket.write(input),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            TransportStream::Plain(socket) => socket.flush(),
+            TransportStream::Tls(socket) => socket.flush(),
+        }
+    }
 }
 
 /// Thin `Read`/`Write` adapter over a non-blocking TCP socket descriptor for `FrameSocket`.
@@ -324,6 +385,7 @@ pub(super) fn build_outgoing_frame(
         is_complete,
         is_final_close,
         websocket,
+        framer_messages: _,
         completion,
     } = send;
 

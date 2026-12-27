@@ -52,9 +52,6 @@ const CONTROLS: &[Described] = &[
             ("setNeedsUpdateConfiguration", Nothing),
             ("updateConfiguration", Nothing),
             ("subtitleLabel", Nothing),
-            ("setPreferredSymbolConfiguration:forImageInState:", Nothing),
-            ("preferredSymbolConfigurationForImageInState:", Nothing),
-            ("currentPreferredSymbolConfiguration", Nothing),
         ],
         ..BARE
     },
@@ -71,10 +68,7 @@ const CONTROLS: &[Described] = &[
     },
     Described {
         name: "UIImageView",
-        properties: &[
-            ("preferredSymbolConfiguration", Strong),
-            ("adjustsImageSizeForAccessibilityContentSizeCategory", Flag(false)),
-        ],
+        properties: &[("adjustsImageSizeForAccessibilityContentSizeCategory", Flag(false))],
         ..BARE
     },
     Described {

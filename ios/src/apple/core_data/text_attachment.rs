@@ -11,7 +11,7 @@
 use crate::apple::core_data::{file_wrapper, string};
 use crate::apple::graphics::drawing::ui_image_png_representation;
 use crate::apple::graphics::geometry::{Point, Rect};
-use crate::apple::screens::views::image_points;
+use crate::apple::screens::views::{image_info, image_points};
 use crate::apple::services::file_kinds;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -219,6 +219,13 @@ pub(super) fn asked_bounds(attachment: Id) -> Rect {
     }
 }
 
+/// Whether `attachment` leaves sizing to `NSTextAttachment`'s default bounds calculation with no explicit `bounds`.
+pub(super) fn uses_default_bounds(attachment: Id) -> bool {
+    let selector = runtime::sel("attachmentBoundsForTextContainer:proposedLineFragment:glyphPosition:characterIndex:");
+    runtime::imp_for(attachment, selector) == Some(bounds_for as usize)
+        && crate::apple::shared::asking::ask::<Rect>(attachment, "bounds") == Rect::default()
+}
+
 /// The bounds set on the attachment, else its picture's size on the baseline.
 extern "C" fn bounds_for(this: Id, selector: Sel, _container: Id, _line: Rect, _glyph: Point, _index: usize) -> Rect {
     let own = bounds(this, selector);
@@ -227,9 +234,12 @@ extern "C" fn bounds_for(this: Id, selector: Sel, _container: Id, _line: Rect, _
     }
     match image_for(this, selector, own, 0, 0) {
         0 => own,
-        picture => Rect {
-            origin: Point::default(),
-            size: image_points(picture),
-        },
+        picture => {
+            let baseline = image_info(picture).and_then(|info| info.baseline).unwrap_or(0.0);
+            Rect {
+                origin: Point { x: 0.0, y: -baseline },
+                size: image_points(picture),
+            }
+        }
     }
 }

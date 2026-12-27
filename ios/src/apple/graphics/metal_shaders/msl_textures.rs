@@ -7,9 +7,9 @@
 //! writes and size queries.
 
 use super::air_samplers::shifted_layer;
-use super::glsl_shapes::{Scalar, Shape, TextureShape};
-use super::glsl_textures::{compared_name, read_name, CUBE_DIRECTION};
-use super::msl_scope::{convert, Term, Translator};
+use super::glsl_shapes::{identifier, Scalar, Shape, TextureShape};
+use super::glsl_textures::{compared_name, read_name};
+use super::msl_scope::{convert, Term, TextureUse, Translator};
 use super::msl_types::MslExpression;
 use super::{ResourceKind, SamplerChoice, ShaderStage, FIXED_SAMPLER_COUNTS_PIXELS};
 
@@ -19,17 +19,51 @@ impl Translator<'_> {
         if method == super::msl_tables::CALL {
             return self.table_call(receiver, arguments);
         }
+        if let Term::TextureChoice {
+            names,
+            remaining_dimensions,
+            texture,
+            index,
+        } = receiver
+        {
+            if !remaining_dimensions.is_empty() {
+                return Err("multi-dimensional texture array must be indexed completely before use".to_string());
+            }
+            return self.method_on_choice(&names, &texture, Some(&index), method, arguments);
+        }
         let Term::Texture { name, texture } = receiver else {
             return Err(format!("method '{method}' is only supported on textures"));
         };
+        if matches!(method, "sample" | "sample_compare" | "gather" | "gather_compare")
+            && arguments.first().is_some_and(|first| self.is_dynamic_sampler(first))
+        {
+            return self.method_on_choice(&[name], &texture, None, method, arguments);
+        }
         match method {
-            "sample" | "sample_compare" if texture.kind == ResourceKind::Texture2DSamples => {
+            "sample" | "sample_compare"
+                if matches!(
+                    texture.kind,
+                    ResourceKind::Texture2DSamples | ResourceKind::Texture2DSamplesArray
+                ) =>
+            {
                 Err("a texture with several samples can only be read".to_string())
             }
             "sample" | "sample_compare" => self.sample(&name, &texture, method == "sample_compare", arguments),
             "gather" | "gather_compare" => self.gather(&name, &texture, method == "gather_compare", arguments),
             "read" => self.read_texture(&name, &texture, arguments),
             "write" => self.write_texture(&name, &texture, arguments),
+            "fence" => {
+                self.mark_texture_used(&name);
+                Ok(Term::Nothing("memoryBarrierImage()".to_string()))
+            }
+            "atomic_fetch_add"
+            | "atomic_fetch_min"
+            | "atomic_fetch_max"
+            | "atomic_fetch_and"
+            | "atomic_fetch_or"
+            | "atomic_fetch_xor"
+            | "atomic_exchange"
+            | "atomic_compare_exchange_weak" => self.texture_atomic(&name, &texture, method, arguments),
             "get_width" => self.size(&name, &texture, "x", arguments),
             "get_height" => self.size(&name, &texture, "y", arguments),
             "get_depth" | "get_array_size" => self.size(&name, &texture, "z", arguments),
@@ -37,7 +71,19 @@ impl Translator<'_> {
         }
     }
 
-    fn argument(&mut self, arguments: &[MslExpression], index: usize, wanted: &Shape) -> Result<String, String> {
+    fn is_dynamic_sampler(&mut self, expression: &MslExpression) -> bool {
+        let pending = self.pending.clone();
+        let dynamic = matches!(self.expression(expression), Ok(Term::SamplerChoiceAt { .. }));
+        self.pending = pending;
+        dynamic
+    }
+
+    pub(crate) fn argument(
+        &mut self,
+        arguments: &[MslExpression],
+        index: usize,
+        wanted: &Shape,
+    ) -> Result<String, String> {
         let expression = arguments
             .get(index)
             .ok_or_else(|| "a texture call has too few arguments".to_string())?;
@@ -60,9 +106,50 @@ impl Translator<'_> {
         self.texture_sources.get(name).map_or(name, String::as_str).to_string()
     }
 
+    /// Marks a texture (or helper texture parameter) as actually used by the shader.
+    pub(crate) fn mark_texture_used(&mut self, name: &str) {
+        let own = self.texture_source(name);
+        if own != name {
+            self.used_parameters.insert(name.to_string());
+        }
+        if let Some(entry) = self.textures.iter_mut().find(|item| item.name == own) {
+            entry.used = true;
+        }
+    }
+
+    /// Marks whether a written image texture is read or written by the shader.
+    pub(crate) fn mark_image_access(&mut self, name: &str, reads: bool, writes: bool) {
+        let own = self.texture_source(name);
+        if own != name {
+            self.used_parameters.insert(name.to_string());
+        }
+        if let Some(entry) = self.textures.iter_mut().find(|item| item.name == own) {
+            entry.used = true;
+            entry.reads_image |= reads;
+            entry.writes_image |= writes;
+        }
+    }
+
+    /// Marks a written texture as accessed by an `imageAtomic*` operation.
+    pub(crate) fn mark_image_atomic(&mut self, name: &str) {
+        let own = self.texture_source(name);
+        if own != name {
+            self.used_parameters.insert(name.to_string());
+        }
+        if let Some(entry) = self.textures.iter_mut().find(|item| item.name == own) {
+            entry.used = true;
+            entry.atomic_image = true;
+        }
+    }
+
     /// Remembers which sampler a declared texture is looked at with.
     pub(crate) fn note_sampler(&mut self, texture: &str, sampler: Option<SamplerChoice>, compare: bool) {
         let own = self.texture_source(texture);
+        if own != texture {
+            if let Some(choice) = sampler {
+                self.parameter_samplers.push((texture.to_string(), choice, compare));
+            }
+        }
         let entry = self.textures.iter_mut().find(|item| item.name == own);
         if let (Some(entry), Some(_)) = (entry, sampler) {
             if compare {
@@ -79,6 +166,7 @@ impl Translator<'_> {
     pub(crate) fn note_sampling(&mut self, name: &str, compare: bool) -> String {
         let own = self.texture_source(name);
         if own != name {
+            self.used_parameters.insert(name.to_string());
             let uses = match compare {
                 true => &mut self.compared_parameters,
                 false => &mut self.plain_parameters,
@@ -86,12 +174,83 @@ impl Translator<'_> {
             uses.insert(name.to_string());
         }
         if let Some(entry) = self.textures.iter_mut().find(|item| item.name == own) {
+            entry.used = true;
             entry.compared |= compare;
             entry.sampled |= !compare;
         }
         match compare {
             true => compared_name(name),
             false => name.to_string(),
+        }
+    }
+
+    /// Records a texture sampled with `sampler` and returns the GLSL uniform name for that pair.
+    ///
+    /// When the same global texture is sampled with two distinct samplers, a secondary uniform is
+    /// added so both `(texture, sampler)` bindings remain independent in OpenGL ES.
+    fn resolve_sampled_name(&mut self, name: &str, sampler: Option<SamplerChoice>, compare: bool) -> String {
+        let own = self.texture_source(name);
+        if own != name {
+            self.note_sampler(name, sampler, compare);
+            return self.note_sampling(name, compare);
+        }
+        let Some(base_position) = self.textures.iter().position(|item| item.name == own) else {
+            return self.note_sampling(name, compare);
+        };
+        let metal_index = self.textures[base_position].metal_index;
+        let shape = self.textures[base_position].texture.clone();
+        let matches_sampler =
+            |existing: Option<SamplerChoice>| existing.is_none() || sampler.is_none() || existing == sampler;
+        let compatible = self.textures.iter().position(|item| {
+            item.metal_index == metal_index
+                && item.texture.kind == shape.kind
+                && item.texture.sample == shape.sample
+                && item.texture.written == shape.written
+                && if compare {
+                    matches_sampler(item.compare_sampler)
+                } else {
+                    matches_sampler(item.sampler)
+                }
+        });
+        if let Some(position) = compatible {
+            let entry = &mut self.textures[position];
+            entry.used = true;
+            if compare {
+                entry.compared = true;
+                if sampler.is_some() {
+                    entry.compare_sampler = sampler;
+                }
+                return compared_name(&entry.name);
+            }
+            entry.sampled = true;
+            if sampler.is_some() {
+                entry.sampler = sampler;
+            }
+            return entry.name.clone();
+        }
+        let variants = self
+            .textures
+            .iter()
+            .filter(|item| item.metal_index == metal_index)
+            .count();
+        let variant_name = identifier(&format!("{own}_sampler_{variants}"));
+        self.textures.push(TextureUse {
+            name: variant_name.clone(),
+            metal_index,
+            texture: shape,
+            compared: compare,
+            sampled: !compare,
+            used: true,
+            reads_image: false,
+            writes_image: false,
+            atomic_image: false,
+            sampler: if compare { None } else { sampler },
+            compare_sampler: if compare { sampler } else { None },
+        });
+        if compare {
+            compared_name(&variant_name)
+        } else {
+            variant_name
         }
     }
 
@@ -106,8 +265,7 @@ impl Translator<'_> {
             return Err("sampling a writable texture is not supported".to_string());
         }
         let sampler = arguments.first().and_then(|argument| self.sampler_named(argument));
-        self.note_sampler(name, sampler, compare);
-        let name = &self.note_sampling(name, compare);
+        let name = &self.resolve_sampled_name(name, sampler, compare);
         let lanes = texture.coordinate_lanes();
         let float = Shape::Scalar(Scalar::Float);
         // Argument 0 is the sampler, whose state OpenGL keeps with the texture.
@@ -128,8 +286,27 @@ impl Translator<'_> {
             next += 1;
         }
 
+        // Drop trailing `min_lod_clamp(...)` options when combined with another option; GLSL ES has
+        // no per-call minimum LOD clamp, so keep the primary level/bias/gradient/offset option.
+        let tail: Vec<&MslExpression> = arguments[next..]
+            .iter()
+            .filter(|option| {
+                !matches!(
+                    option,
+                    MslExpression::Call { callee, .. }
+                        if callee.strip_prefix("metal::").unwrap_or(callee) == "min_lod_clamp"
+                )
+            })
+            .collect();
+        let effective_tail: &[&MslExpression] = if tail.is_empty() && next < arguments.len() {
+            // Only `min_lod_clamp(...)` was passed; pass it to `sample_option`.
+            &[]
+        } else {
+            &tail
+        };
+        let first_option = effective_tail.first().copied().or_else(|| arguments.get(next));
         let fragment = self.stage == ShaderStage::Fragment;
-        let call = match arguments.get(next) {
+        let call = match first_option {
             // Only fragment shaders choose a mip level on their own.
             None if fragment => format!("texture({name}, {coordinate})"),
             // GLSL ES has no chosen level for layered and cube comparisons; those have one level.
@@ -138,7 +315,7 @@ impl Translator<'_> {
             Some(MslExpression::Call { callee, .. })
                 if compare
                     && texture.kind != ResourceKind::Texture2D
-                    && matches!(callee.trim_start_matches("metal::"), "level" | "bias") =>
+                    && matches!(callee.trim_start_matches("metal::"), "level" | "bias" | "min_lod_clamp") =>
             {
                 format!("texture({name}, {coordinate})")
             }
@@ -152,10 +329,10 @@ impl Translator<'_> {
             }
             Some(option) => self.sample_option(name, &coordinate, lanes, option)?,
         };
-        let has_level = matches!(arguments.get(next), Some(MslExpression::Call { .. }));
-        if has_level && arguments.len() == next + 2 && !(compare && texture.kind != ResourceKind::Texture2D) {
+        let has_level = matches!(first_option, Some(MslExpression::Call { .. }));
+        if has_level && effective_tail.len() == 2 && !(compare && texture.kind != ResourceKind::Texture2D) {
             // A level and then an offset in pixels.
-            let offset = self.value_as(&arguments[next + 1], &Shape::of(Scalar::Int, lanes))?;
+            let offset = self.value_as(effective_tail[1], &Shape::of(Scalar::Int, lanes))?;
             let (function, rest) = call.split_once('(').unwrap_or((&call, ")"));
             let rest = rest.strip_suffix(')').unwrap_or(rest);
             let call = match function {
@@ -173,7 +350,7 @@ impl Translator<'_> {
                 _ => Term::value(call, shape),
             });
         }
-        if arguments.len() > next + 1 {
+        if effective_tail.len() > 2 {
             return Err("this many sampling options are not supported".to_string());
         }
         let shape = if compare {
@@ -198,8 +375,7 @@ impl Translator<'_> {
             return Err("sampling a writable texture is not supported".to_string());
         }
         let sampler = arguments.first().and_then(|argument| self.sampler_named(argument));
-        self.note_sampler(name, sampler, compare);
-        let name = &self.note_sampling(name, compare);
+        let name = &self.resolve_sampled_name(name, sampler, compare);
         let lanes = texture.coordinate_lanes();
         let float = Shape::Scalar(Scalar::Float);
         let given = Shape::of(Scalar::Float, texture.given_lanes());
@@ -257,6 +433,14 @@ impl Translator<'_> {
                     let bias = self.argument(arguments, 0, &float)?;
                     return Ok(format!("texture({name}, {coordinate}, {bias})"));
                 }
+                "min_lod_clamp" => {
+                    let clamp = self.argument(arguments, 0, &float)?;
+                    return Ok(if self.stage == ShaderStage::Fragment {
+                        format!("texture({name}, {coordinate})")
+                    } else {
+                        format!("textureLod({name}, {coordinate}, {clamp})")
+                    });
+                }
                 "gradient2d" | "gradientcube" | "gradient3d" => {
                     let gradient = Shape::of(Scalar::Float, lanes);
                     let across = self.argument(arguments, 0, &gradient)?;
@@ -266,8 +450,22 @@ impl Translator<'_> {
                 _ => {}
             }
         }
+        // A helper returning `gradient2d`/`gradientcube`/`gradient3d` evaluates to a gradient struct.
+        let (value, shape) = self.value_of(option)?;
+        if let Shape::Struct(fields) = &shape {
+            if matches!(
+                fields.name.as_str(),
+                "metal_gradient2d" | "metal_gradientcube" | "metal_gradient3d"
+            ) {
+                let grad_var = self.temporary();
+                self.pending.push(format!("{} = {value};", shape.declare(&grad_var)));
+                return Ok(format!(
+                    "textureGrad({name}, {coordinate}, {grad_var}.across, {grad_var}.down)"
+                ));
+            }
+        }
         // Anything else is a constant pixel offset.
-        let offset = self.value_as(option, &Shape::of(Scalar::Int, lanes))?;
+        let offset = convert(value, &shape, &Shape::of(Scalar::Int, lanes))?;
         Ok(if self.stage == ShaderStage::Fragment {
             format!("textureOffset({name}, {coordinate}, {offset})")
         } else {
@@ -277,7 +475,7 @@ impl Translator<'_> {
 
     /// The integer pixel position in the texture that goes by `uniform`, with the array slice or
     /// cube face as a third lane.
-    fn pixel(
+    pub(crate) fn pixel(
         &mut self,
         texture: &TextureShape,
         uniform: &str,
@@ -320,6 +518,7 @@ impl Translator<'_> {
         arguments: &[MslExpression],
     ) -> Result<Term, String> {
         let call = if texture.written {
+            self.mark_image_access(name, true, false);
             // Only one that is also written is declared as written and read.
             let uniform = read_name(name);
             let (position, _) = self.pixel(texture, &uniform, arguments, 0)?;
@@ -331,7 +530,9 @@ impl Translator<'_> {
             } else {
                 let (position, next) = self.pixel(texture, &uniform, arguments, 0)?;
                 let level = match texture.kind {
-                    ResourceKind::Texture2DSamples => self.level(arguments, next)?,
+                    ResourceKind::Texture2DSamples | ResourceKind::Texture2DSamplesArray => {
+                        self.level(arguments, next)?
+                    }
                     _ if texture.wraps => "0".to_string(),
                     _ => self.level(arguments, next)?,
                 };
@@ -360,9 +561,7 @@ impl Translator<'_> {
             false => ("0".to_string(), 2),
         };
         let level = self.level(arguments, next)?;
-        if !self.helpers.contains(CUBE_DIRECTION) {
-            self.helpers.insert_str(0, CUBE_DIRECTION);
-        }
+        self.needs_cube_direction = true;
         Ok(texture.cube_read(uniform, &position, &face, &layer, &level))
     }
 
@@ -375,6 +574,7 @@ impl Translator<'_> {
         if !texture.written {
             return Err("writing a texture not declared writable".to_string());
         }
+        self.mark_image_access(name, false, true);
         let color = arguments.first().ok_or_else(|| "'write' needs a color".to_string())?;
         let (color, shape) = self.value_of(color)?;
         let color = convert(color, &shape, &Shape::Vector(texture.sample, 4))?;
@@ -390,8 +590,10 @@ impl Translator<'_> {
         arguments: &[MslExpression],
     ) -> Result<Term, String> {
         let call = if texture.written && texture.wraps {
+            self.mark_texture_used(name);
             format!("imageSize({name}).x * imageSize({name}).y")
         } else if texture.written {
+            self.mark_texture_used(name);
             format!("imageSize({name}).{axis}")
         } else {
             let level = match arguments.first() {
@@ -400,7 +602,9 @@ impl Translator<'_> {
             };
             let name = self.note_sampling(name, false);
             match texture.kind {
-                ResourceKind::Texture2DSamples => format!("textureSize({name}).{axis}"),
+                ResourceKind::Texture2DSamples | ResourceKind::Texture2DSamplesArray => {
+                    format!("textureSize({name}).{axis}")
+                }
                 // A buffer's pixels go on row after row.
                 _ if texture.wraps => format!("textureSize({name}, 0).x * textureSize({name}, 0).y"),
                 _ => format!("textureSize({name}, {level}).{axis}"),

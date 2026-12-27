@@ -31,7 +31,8 @@ use super::{
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{
-    is_bold_name, loaded_face_named, plain_name, system_loaded_face, LoadedFace, BOLD, EVEN_DIGITS, REGULAR,
+    has_even_digits, is_bold_name, loaded_face_named, plain_name, system_loaded_face, with_even_digits, LoadedFace,
+    BOLD, REGULAR,
 };
 use crate::apple::graphics::geometry::{Transform, IDENTITY};
 use crate::apple::screens::controls;
@@ -78,7 +79,7 @@ impl FontState {
 
     /// Whether all digits are as wide as each other by a setting.
     pub(super) fn has_even_digits(&self) -> bool {
-        self.name.ends_with(EVEN_DIGITS)
+        has_even_digits(&self.name)
     }
 }
 
@@ -269,8 +270,7 @@ pub(super) fn apply_descriptor_to_font(base: &FontState, descriptor: Id) -> Font
     };
     // Only the system's fonts have digits of two kinds.
     let name = match wants_even_digits(attributes) {
-        Some(true) if name.starts_with('.') => format!("{}{EVEN_DIGITS}", plain_name(&name)),
-        Some(_) => plain_name(&name).to_string(),
+        Some(even) => with_even_digits(&name, even && name.starts_with('.')),
         None => name,
     };
     let size = dictionary_f64(attributes, KEY_FONT_SIZE).unwrap_or(base.size);

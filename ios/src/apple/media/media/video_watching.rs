@@ -182,7 +182,8 @@ pub(super) fn tell_status(item: Id, old: isize) {
     for &player in &players {
         be_ready(player);
     }
-    if status == READY {
+    // The old film player stands for its own item and has none of these details.
+    if status == READY && runtime::responds(item, "presentationSize") {
         let nothing = collections::array_autoreleased(&[]);
         kvo_notify(item, "tracks", nothing, value(item, "tracks"));
         kvo_notify(item, "duration", 0, value(item, "duration"));
@@ -316,6 +317,11 @@ extern "C" fn layer_with_player(class: Class, _selector: Sel, player: Id) -> Id 
     object
 }
 
+/// Returns all `AVPlayerLayer` instances currently attached to `player`.
+pub(in crate::apple::media::media) fn layers_of(player: Id) -> Vec<Id> {
+    noted(player, LAYERS)
+}
+
 /// Notes that `layer` shows what `player` plays; the layer hears a little later whether there is a picture.
 fn put_on(layer: Id, player: Id) {
     let old = property_get(layer, "player").unwrap_or(0) as Id;
@@ -327,6 +333,9 @@ fn put_on(layer: Id, player: Id) {
     counted::retain(layer);
     post(Work::Native(Box::new(move || {
         settle_layer(layer);
+        if player != 0 {
+            super::super::composition_layer::layer_attached(player, layer);
+        }
         counted::release(layer);
     })));
 }

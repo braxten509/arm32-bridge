@@ -36,15 +36,18 @@ mod glsl_subgroups;
 mod glsl_textures;
 mod linking;
 mod metallib;
+mod msl_argument_buffers;
 mod msl_attributes;
 mod msl_builtins;
 mod msl_condition;
 mod msl_constants;
 mod msl_expressions;
+mod msl_helper_dispatch;
 mod msl_helpers;
 mod msl_lexer;
 mod msl_operators;
 mod msl_parser;
+mod msl_pointers;
 mod msl_preprocess;
 #[cfg(test)]
 mod msl_reading_tests;
@@ -56,6 +59,7 @@ mod msl_statement_parser;
 mod msl_statements;
 mod msl_tables;
 mod msl_templates;
+mod msl_texture_arrays;
 mod msl_textures;
 mod msl_to_glsl;
 mod msl_type_parser;
@@ -82,6 +86,12 @@ pub const STORAGE_START: &str = "_start";
 pub const FIRST_INSTANCE: &str = "first_instance";
 /// The uniform that holds the number added to every index of a draw.
 pub const FIRST_VERTEX: &str = "first_vertex";
+/// The uniform naming which render-target array layer the current pass draw targets.
+pub const TARGET_LAYER: &str = "metal_target_layer";
+/// The uniform naming which viewport index the current pass draw targets.
+pub const TARGET_VIEWPORT: &str = "metal_target_viewport";
+/// The uniform array holding active framebuffer MSAA sample positions (`.xy` per sample).
+pub const SAMPLE_POSITIONS: &str = "metal_sample_positions";
 /// Set in a sampler written in a shader when its coordinates count pixels.
 pub const FIXED_SAMPLER_COUNTS_PIXELS: u64 = 1 << 15;
 
@@ -97,7 +107,7 @@ pub enum ShaderStage {
 }
 
 /// Kind of shader resource bound to a Metal index slot.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ResourceKind {
     Buffer,
     Texture2D,
@@ -107,6 +117,8 @@ pub enum ResourceKind {
     TextureCubeArray,
     /// Several samples for each pixel, which a shader reads one by one.
     Texture2DSamples,
+    /// Layered multisampled 2D texture array.
+    Texture2DSamplesArray,
     Sampler,
 }
 
@@ -276,7 +288,9 @@ const INDIRECT_ARGUMENTS: &str = "struct MTLDispatchThreadgroupsIndirectArgument
     struct MTLDrawPrimitivesIndirectArguments { \
     uint vertexCount; uint instanceCount; uint vertexStart; uint baseInstance; }; \
     struct MTLDrawIndexedPrimitivesIndirectArguments { \
-    uint indexCount; uint instanceCount; uint indexStart; int baseVertex; uint baseInstance; }; ";
+    uint indexCount; uint instanceCount; uint indexStart; int baseVertex; uint baseInstance; }; \
+    struct MTLDrawPatchIndirectArguments { \
+    uint patchCount; uint instanceCount; uint patchStart; uint baseInstance; }; ";
 
 /// Parses Metal Shading Language (MSL) source code and translates all entry points.
 pub fn compile_msl(source: &str, defines: &[(String, String)]) -> Result<ShaderLibrary, String> {

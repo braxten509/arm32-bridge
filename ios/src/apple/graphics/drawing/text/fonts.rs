@@ -14,7 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use ttf_parser::Face;
 
 use super::apple_fonts::{family_of, measures_of, Measures};
-use super::letter_widths::LetterWidths;
+use super::letter_widths::{line_share, without_line_share, LetterWidths};
 use super::system_fonts::{stand_in_face, system_loaded_face, weight_of, BOLD, REGULAR, THICKNESS};
 use crate::apple::core_data::plist::{self, Value};
 
@@ -59,11 +59,15 @@ pub(super) struct Font {
     measures: Option<Measures>,
     /// How wide the letters of Apple's font are, likewise.
     pub(super) widths: Option<LetterWidths>,
+    /// How far apart lines lie, as a share of the size, if the font is one of a text style.
+    line_share: Option<f64>,
 }
 
 impl Font {
     /// Resolves a font by family/PostScript name and point size.
     pub(super) fn named(name: &str, size: f64) -> Font {
+        let line_share = line_share(name);
+        let name = without_line_share(name);
         let known = known(name);
         Font {
             loaded: known.loaded,
@@ -71,6 +75,7 @@ impl Font {
             weight: weight_of(name),
             measures: known.measures,
             widths: known.widths,
+            line_share,
         }
     }
 
@@ -101,9 +106,14 @@ impl Font {
         }
     }
 
-    /// The gap this font wants between lines.
+    /// The gap this font wants below each line.
     pub(super) fn gap(&self) -> f64 {
-        self.size * self.shares().leading
+        (self.size * self.shares().leading).max(0.0)
+    }
+
+    /// What a text style adds between two lines however the text is drawn; it can be less than nothing.
+    pub(super) fn style_gap(&self) -> f64 {
+        self.line_share.map_or(0.0, |_| self.size * self.shares().leading)
     }
 
     /// What `UIFont` tells of a font, as shares of its size.
@@ -113,7 +123,7 @@ impl Font {
             (Some(face), Some(height)) => f64::from(height) / f64::from(face.units_per_em().max(1)),
             _ => usual,
         };
-        self.measures.unwrap_or_else(|| Measures {
+        let own = self.measures.unwrap_or_else(|| Measures {
             ascender: self.ascender() / size,
             descender: self.descender() / size,
             leading: of_face(self.face().map(|face| face.line_gap().max(0)), 0.0),
@@ -123,7 +133,13 @@ impl Font {
             ),
             small: of_face(self.face().and_then(|face| face.x_height()), FALLBACK_SMALL_RATIO),
             own_ascender: self.ascender() / size,
-        })
+        });
+        Measures {
+            leading: self
+                .line_share
+                .map_or(own.leading, |share| share - own.ascender - own.descender),
+            ..own
+        }
     }
 }
 

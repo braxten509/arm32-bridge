@@ -13,16 +13,24 @@
 //! types, `register`, `AVAssetReader` methods, output-format parsing, PCM/stored sample reading,
 //! and output methods.
 
+use super::super::core_media::prepare_tap;
 use super::super::core_video::{self, CmTime, CmTimeRange};
+use super::audio_mix::parameters_for_track;
+use super::compositions::{audio_segments_for_track, is_composition, video_segments_for_track};
+use super::reader_audio::{
+    finalize_audio_chunk, next_decoded_floats, next_stored, CompositionAudioReader, DecodedAudioChunk, SoundReader,
+    FRAMES_PER_SAMPLE,
+};
 use super::tracks::{asset_path, asset_tracks, track_media_type, track_of};
 use super::video_reader::VideoTrackReader;
 use super::{AUDIO, ERROR_DECODER_NOT_FOUND, ERROR_DOMAIN, ERROR_FILE_FAILED_TO_PARSE, ERROR_UNKNOWN, VIDEO};
-use crate::apple::audio::audio_file::{self, Asbd, Parsed};
+use crate::apple::audio::audio_file::{self, Asbd};
 use crate::apple::audio::audio_queue::{self, Decoder};
 use crate::apple::audio::sound;
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::services::extras;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -36,8 +44,6 @@ const STATUS_COMPLETED: isize = 2;
 const STATUS_FAILED: isize = 3;
 const STATUS_CANCELLED: isize = 4;
 
-/// Frames of decoded sound emitted per `CMSampleBuffer`.
-const FRAMES_PER_SAMPLE: usize = 4096;
 const MAX_OUTPUT_CHANNELS: u32 = 8;
 const DEFAULT_FLOAT_BITS: u32 = 32;
 const DEFAULT_INTEGER_BITS: u32 = 16;
@@ -46,25 +52,8 @@ static READERS: Mutex<Option<HashMap<Id, TrackReader>>> = Mutex::new(None);
 
 enum TrackReader {
     Audio(Box<SoundReader>),
+    CompositionAudio(Box<CompositionAudioReader>),
     Video(Box<VideoTrackReader>),
-}
-
-/// Active decoding state for one `AVAssetReaderTrackOutput` reading an audio track.
-struct SoundReader {
-    parsed: Parsed,
-    /// `None` when the game asked for no output settings and receives stored packets directly.
-    decoder: Option<Decoder>,
-    output_format: Asbd,
-    next_packet: u64,
-    /// Decoded floats in source channel layout waiting to be resampled and emitted.
-    pending: Vec<f32>,
-    /// Source frames to drop at the start and the exclusive end frame inside the source.
-    skip: u64,
-    end: u64,
-    decoded_frames: u64,
-    sent_frames: u64,
-    /// Fractional resampling cursor in source frames into `pending`.
-    position: f64,
 }
 
 /// Registers `AVAssetReader`, `AVAssetReaderOutput`, and `AVAssetReaderTrackOutput`.
@@ -130,7 +119,11 @@ extern "C" fn reader_with_asset(class: Class, selector: Sel, asset: Id, error: *
 }
 
 extern "C" fn reader_init(this: Id, _selector: Sel, asset: Id, error: *mut Id) -> Id {
-    let readable = asset != 0 && asset_path(asset).is_some() && !asset_tracks(asset).is_empty();
+    let readable = if is_composition(asset) {
+        !collections::array_items(runtime::send(asset, "tracks", &[])).is_empty()
+    } else {
+        asset != 0 && asset_path(asset).is_some() && !asset_tracks(asset).is_empty()
+    };
     if !readable {
         if !error.is_null() {
             unsafe {
@@ -186,9 +179,10 @@ extern "C" fn reader_set_time_range(this: Id, _selector: Sel, range: CmTimeRange
 
 extern "C" fn reader_can_add_output(this: Id, _selector: Sel, output: Id) -> bool {
     let track = property_get(output, "track").unwrap_or(0) as Id;
-    reader_status(this) == STATUS_UNKNOWN
-        && property_get(output, "reader").is_none()
-        && track_of(track).is_some_and(|(asset, _)| asset == reader_asset(this, 0))
+    let owner = reader_asset(this, 0);
+    let belongs = track_of(track).is_some_and(|(asset, _)| asset == owner)
+        || (track != 0 && runtime::responds(track, "asset") && runtime::send(track, "asset", &[]) == owner);
+    reader_status(this) == STATUS_UNKNOWN && property_get(output, "reader").is_none() && belongs
 }
 
 extern "C" fn reader_add_output(this: Id, selector: Sel, output: Id) {
@@ -255,16 +249,80 @@ extern "C" fn reader_start(this: Id, selector: Sel) -> bool {
         return false;
     }
     let asset = reader_asset(this, selector);
-    let Some(path) = asset_path(asset) else {
-        fail(this, ERROR_UNKNOWN, "the asset is not a local file");
-        return false;
-    };
     let range = reader_time_range(this, selector);
     let mut opened = Vec::new();
     for output in collections::array_items(reader_outputs(this, selector)) {
         let track = property_get(output, "track").unwrap_or(0) as Id;
-        let Some((_, info)) = track_of(track) else { continue };
         let settings = property_get(output, "settings").unwrap_or(0) as Id;
+        if let Some(video_clips) = video_segments_for_track(track) {
+            let media = string::get(runtime::send(track, "mediaType", &[]));
+            let track_id = runtime::send(track, "trackID", &[]) as i32;
+            if media == VIDEO {
+                match VideoTrackReader::open_segments(video_clips, settings, range) {
+                    Ok(video_reader) => {
+                        opened.push((output, TrackReader::Video(Box::new(video_reader))));
+                        continue;
+                    }
+                    Err(error) => {
+                        fail(this, ERROR_DECODER_NOT_FOUND, &error);
+                        return false;
+                    }
+                }
+            }
+            if media == AUDIO {
+                let audio_clips = audio_segments_for_track(track).unwrap_or_default();
+                let default_source = audio_file::pcm(44_100.0, 2, DEFAULT_INTEGER_BITS, false, false);
+                let target_format = match output_format(settings, &default_source, 44_100.0) {
+                    Ok(Some(format)) => format,
+                    Ok(None) => default_source,
+                    Err(error) => {
+                        fail(this, ERROR_DECODER_NOT_FOUND, &error);
+                        return false;
+                    }
+                };
+                let audio_mix = if runtime::responds(output, "audioMix") {
+                    runtime::send(output, "audioMix", &[])
+                } else {
+                    0
+                };
+                let (mix_parameters, tap) = parameters_for_track(audio_mix, track_id).unwrap_or((0, 0));
+                if tap != 0 {
+                    let processing_format = Asbd {
+                        rate: target_format.rate.max(1.0),
+                        format: audio_file::LPCM,
+                        flags: audio_file::FLAG_FLOAT | audio_file::FLAG_PACKED | audio_file::FLAG_NON_INTERLEAVED,
+                        bytes_per_packet: 4,
+                        frames_per_packet: 1,
+                        bytes_per_frame: 4,
+                        channels: target_format.channels.max(1),
+                        bits: DEFAULT_FLOAT_BITS,
+                        reserved: 0,
+                    };
+                    prepare_tap(tap, FRAMES_PER_SAMPLE as isize, &processing_format);
+                }
+                match CompositionAudioReader::open(audio_clips, target_format, range, mix_parameters, tap) {
+                    Ok(comp_audio) => {
+                        opened.push((output, TrackReader::CompositionAudio(Box::new(comp_audio))));
+                        continue;
+                    }
+                    Err(error) => {
+                        fail(this, ERROR_FILE_FAILED_TO_PARSE, &error);
+                        return false;
+                    }
+                }
+            }
+            fail(
+                this,
+                ERROR_DECODER_NOT_FOUND,
+                "Unsupported composition track media type",
+            );
+            return false;
+        }
+        let Some(path) = asset_path(asset) else {
+            fail(this, ERROR_UNKNOWN, "the asset is not a local file");
+            return false;
+        };
+        let Some((_, info)) = track_of(track) else { continue };
         if info.media == VIDEO {
             match VideoTrackReader::open(&path, info.id, settings, range) {
                 Ok(video_reader) => {
@@ -347,6 +405,26 @@ extern "C" fn reader_start(this: Id, selector: Sel) -> bool {
             .min(parsed.priming as u64 + parsed.valid_frames());
         // Decoded sound is timed from the range start, in the output's frames.
         let first = (start as f64 * target_format.rate / rate.max(1.0)) as u64;
+        let audio_mix = if runtime::responds(output, "audioMix") {
+            runtime::send(output, "audioMix", &[])
+        } else {
+            0
+        };
+        let (mix_parameters, tap) = parameters_for_track(audio_mix, info.id).unwrap_or((0, 0));
+        if tap != 0 {
+            let processing_format = Asbd {
+                rate: target_format.rate.max(1.0),
+                format: audio_file::LPCM,
+                flags: audio_file::FLAG_FLOAT | audio_file::FLAG_PACKED | audio_file::FLAG_NON_INTERLEAVED,
+                bytes_per_packet: 4,
+                frames_per_packet: 1,
+                bytes_per_frame: 4,
+                channels: target_format.channels.max(1),
+                bits: DEFAULT_FLOAT_BITS,
+                reserved: 0,
+            };
+            prepare_tap(tap, FRAMES_PER_SAMPLE as isize, &processing_format);
+        }
         opened.push((
             output,
             TrackReader::Audio(Box::new(SoundReader {
@@ -360,6 +438,9 @@ extern "C" fn reader_start(this: Id, selector: Sel) -> bool {
                 decoded_frames: 0,
                 sent_frames: first,
                 position: 0.0,
+                mix_parameters: counted::retain(mix_parameters),
+                tap: counted::retain(tap),
+                tap_started: false,
             })),
         ));
     }
@@ -376,13 +457,18 @@ extern "C" fn reader_cancel(this: Id, selector: Sel) {
     if matches!(reader_status(this), STATUS_UNKNOWN | STATUS_READING) {
         property_set(this, "status", STATUS_CANCELLED as u64);
     }
+    let mut removed = Vec::new();
     for output in collections::array_items(reader_outputs(this, selector)) {
-        READERS
+        if let Some(track_reader) = READERS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_mut()
-            .map(|readers| readers.remove(&output));
+            .and_then(|readers| readers.remove(&output))
+        {
+            removed.push(track_reader);
+        }
     }
+    drop(removed);
 }
 
 extern "C" fn output_with_track(class: Class, selector: Sel, track: Id, settings: Id) -> Id {
@@ -415,166 +501,66 @@ extern "C" fn output_set_copies(this: Id, _selector: Sel, copies: bool) {
     property_set(this, "noCopies", (!copies) as u64);
 }
 
-/// Reads stored sound inside the reader's time range as `(bytes, samples, frames, frame_time)`.
-///
-/// Linear PCM is batched in runs of up to `FRAMES_PER_SAMPLE` frames, while compressed audio is
-/// returned one packet per sample buffer.
-fn next_stored(reader: &mut SoundReader) -> Option<(Vec<u8>, usize, usize, u64)> {
-    if reader.parsed.format.format == audio_file::LPCM {
-        let start = reader.decoded_frames.max(reader.skip);
-        let stop = reader
-            .end
-            .min(reader.parsed.packet_count())
-            .min(start + FRAMES_PER_SAMPLE as u64);
-        if start >= stop {
-            return None;
-        }
-        let (first, last) = (reader.parsed.packet(start)?, reader.parsed.packet(stop - 1)?);
-        let bytes = reader
-            .parsed
-            .data
-            .get(first.offset..last.offset + last.size as usize)?
-            .to_vec();
-        reader.decoded_frames = stop;
-        let frames = (stop - start) as usize;
-        return Some((bytes, frames, frames, start));
-    }
-    loop {
-        if reader.decoded_frames >= reader.end {
-            return None;
-        }
-        let packet = reader.parsed.packet(reader.next_packet)?;
-        reader.next_packet += 1;
-        let frame_time = reader.decoded_frames;
-        reader.decoded_frames += packet.frames as u64;
-        // Packets wholly before the range start are left out.
-        if reader.decoded_frames <= reader.skip && packet.frames > 0 {
-            continue;
-        }
-        let bytes = reader
-            .parsed
-            .data
-            .get(packet.offset..packet.offset + packet.size as usize)?
-            .to_vec();
-        // Times are the asset's: priming frames come before zero.
-        return Some((
-            bytes,
-            1,
-            packet.frames as usize,
-            frame_time.saturating_sub(reader.parsed.priming as u64),
-        ));
-    }
-}
-
-/// Decodes, resamples, and channel-remaps up to `FRAMES_PER_SAMPLE` output frames.
-fn next_decoded(reader: &mut SoundReader) -> Option<(Vec<u8>, usize, usize, u64)> {
-    let source_channels = reader.parsed.format.channels.max(1) as usize;
-    let decoder = reader.decoder.as_mut()?;
-    let step = decoder.rate / reader.output_format.rate.max(1.0);
-    let wanted_source = (FRAMES_PER_SAMPLE as f64 * step).ceil() as usize + 2;
-    while reader.pending.len() / source_channels < reader.position as usize + wanted_source
-        && reader.decoded_frames < reader.end
-    {
-        let Some(packet) = reader.parsed.packet(reader.next_packet) else {
-            break;
-        };
-        reader.next_packet += 1;
-        let mut decoded = Vec::new();
-        decoder.decode(
-            reader
-                .parsed
-                .data
-                .get(packet.offset..packet.offset + packet.size as usize)
-                .unwrap_or(&[]),
-            packet.frames,
-            &mut decoded,
-        );
-        let frames = (decoded.len() / source_channels) as u64;
-        let first = reader.decoded_frames;
-        reader.decoded_frames += frames;
-        // Keep only frames inside skip .. end.
-        let from = reader.skip.saturating_sub(first).min(frames) as usize;
-        let to = reader.end.saturating_sub(first).min(frames) as usize;
-        if to > from {
-            reader
-                .pending
-                .extend_from_slice(&decoded[from * source_channels..to * source_channels]);
-        }
-    }
-    let available = reader.pending.len() / source_channels;
-    let mut frames = Vec::new();
-    let mut made = 0;
-    while made < FRAMES_PER_SAMPLE {
-        let cursor = reader.position + made as f64 * step;
-        let index = cursor as usize;
-        if index >= available || (index + 1 >= available && step != 1.0 && reader.decoded_frames < reader.end) {
-            break;
-        }
-        let next = (index + 1).min(available - 1);
-        let fraction = (cursor - index as f64) as f32;
-        for channel in 0..source_channels {
-            let first_sample = reader.pending[index * source_channels + channel];
-            let second_sample = reader.pending[next * source_channels + channel];
-            frames.push(first_sample + (second_sample - first_sample) * fraction);
-        }
-        made += 1;
-    }
-    if made == 0 {
-        return None;
-    }
-    let end = reader.position + made as f64 * step;
-    let used = (end as usize).min(available);
-    reader.pending.drain(..used * source_channels);
-    reader.position = end - used as f64;
-    let mut remapped = Vec::with_capacity(made * reader.output_format.channels as usize);
-    audio_queue::remap(
-        &frames,
-        source_channels,
-        reader.output_format.channels as usize,
-        &mut remapped,
-    );
-    let mut bytes = vec![0u8; made * reader.output_format.bytes_per_frame as usize];
-    audio_queue::write_pcm(&remapped, &reader.output_format, &mut bytes);
-    let frame_time = reader.sent_frames;
-    reader.sent_frames += made as u64;
-    Some((bytes, made, made, frame_time))
-}
-
 extern "C" fn output_copy_next(this: Id, _selector: Sel) -> Id {
     let reader = property_get(this, "reader").unwrap_or(0) as Id;
     if reader == 0 || reader_status(reader) != STATUS_READING {
         return 0;
     }
-    let sample = {
+    enum NextResult {
+        Ready(Id),
+        DecodedAudio(DecodedAudioChunk),
+        Done,
+    }
+    let result = {
         let mut guard = READERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(track_reader) = guard.as_mut().and_then(|readers| readers.get_mut(&this)) else {
             return 0;
         };
         match track_reader {
             TrackReader::Audio(sound_reader) => {
-                let chunk = if sound_reader.decoder.is_some() {
-                    next_decoded(sound_reader)
+                if sound_reader.decoder.is_some() {
+                    match next_decoded_floats(sound_reader) {
+                        Some(chunk) => NextResult::DecodedAudio(chunk),
+                        None => NextResult::Done,
+                    }
                 } else {
-                    next_stored(sound_reader)
-                };
-                chunk.map(|(bytes, samples, frames, frame_time)| {
-                    let format = sound_reader.output_format;
-                    let rate = format.rate.round().clamp(1.0, i32::MAX as f64) as i32;
-                    core_video::make_audio_sample(bytes, format, samples, frames, CmTime::new(frame_time as i64, rate))
-                })
+                    match next_stored(sound_reader) {
+                        Some((bytes, samples, frames, frame_time)) => {
+                            let format = sound_reader.output_format;
+                            let rate = format.rate.round().clamp(1.0, i32::MAX as f64) as i32;
+                            NextResult::Ready(core_video::make_audio_sample(
+                                bytes,
+                                format,
+                                samples,
+                                frames,
+                                CmTime::new(frame_time as i64, rate),
+                            ))
+                        }
+                        None => NextResult::Done,
+                    }
+                }
             }
-            TrackReader::Video(video_reader) => video_reader.next_sample_buffer(),
+            TrackReader::CompositionAudio(comp_reader) => match comp_reader.next_chunk() {
+                Some(chunk) => NextResult::DecodedAudio(chunk),
+                None => NextResult::Done,
+            },
+            TrackReader::Video(video_reader) => match video_reader.next_sample_buffer() {
+                Some(buffer) => NextResult::Ready(buffer),
+                None => NextResult::Done,
+            },
         }
     };
-    match sample {
-        Some(buffer) => buffer,
-        None => {
-            // This output is done; the reader completes when all are.
-            READERS
+    match result {
+        NextResult::Ready(buffer) => buffer,
+        NextResult::DecodedAudio(chunk) => finalize_audio_chunk(chunk),
+        NextResult::Done => {
+            // Drop any removed reader outside the READERS lock so tap `unprepare` never runs locked.
+            let removed = READERS
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .as_mut()
-                .map(|readers| readers.remove(&this));
+                .and_then(|readers| readers.remove(&this));
+            drop(removed);
             let outputs = collections::array_items(property_get(reader, "outputs").unwrap_or(0) as Id);
             let busy = READERS
                 .lock()

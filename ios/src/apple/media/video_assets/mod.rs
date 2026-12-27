@@ -5,19 +5,38 @@
 //! H.264/HEVC video tracks decode for real while camera capture reports iOS-standard unavailability.
 //!
 //! Main parts, in order: job submodules (`audio_mix`, `camera`, `capture_discovery`, `capture_extras`,
-//! `compositions`, `game_fed`, `later_answers`, `reader`, `reader_outputs`, `tracks`, `video_reader`,
+//! `composition_sources`, `compositions`, `game_fed`, `later_answers`, `reader`, `reader_outputs`, `tracks`, `video_reader`,
 //! `writer`), companion tests (`video_assets_tests`), shared error/media constants, and `register`.
 
+mod asset_metadata;
 mod audio_mix;
 mod camera;
 mod capture_discovery;
 mod capture_extras;
+mod composition_sources;
+mod composition_tracks;
 pub(crate) mod compositions;
+mod fragmented;
 mod game_fed;
 mod later_answers;
+mod media_selection;
+mod media_selection_options;
+mod metadata_loading;
+mod movie_header;
+mod movie_header_write;
+mod movie_metadata;
+mod movie_samples;
+mod movie_track_edits;
+mod movie_tracks;
+mod movies;
+mod mutable_movies;
 mod reader;
+mod reader_audio;
 mod reader_outputs;
+mod segments;
 mod tracks;
+mod variant_qualifiers;
+mod variants;
 mod video_reader;
 pub(crate) mod writer;
 
@@ -27,6 +46,14 @@ mod video_assets_tests;
 use crate::apple::core_data::string;
 use crate::loader::symbols::{leak, Registry};
 
+pub(in crate::apple::media) use audio_mix::{
+    eval_ramps as audio_mix_eval_ramps, parameters_for_item as audio_mix_parameters_for_item,
+    snapshot_ramps as audio_mix_snapshot_ramps, VolumeRamp,
+};
+pub(in crate::apple::media) use compositions::{
+    composition_audio_segments, composition_duration_seconds, composition_is_edited, composition_validate_sources,
+    is_composition, resolve_composition_video_time, AudioSegmentClip,
+};
 pub(super) use game_fed::{gather_then, is_ready};
 pub(super) use tracks::asset_path;
 pub use tracks::{file_tracks, mp4_tracks, TrackInfo};
@@ -39,14 +66,22 @@ pub(super) const ERROR_DECODER_NOT_FOUND: isize = -11833;
 pub(super) const ERROR_FILE_FAILED_TO_PARSE: isize = -11829;
 pub(super) const ERROR_NOT_AUTHORIZED: isize = -11852;
 
-/// Registers AVFoundation track, audio-mix, asset-reader, and camera classes and constants.
+/// Registers AVFoundation track, movie, composition, reader, writer, and capture classes.
 pub fn register(registry: &mut Registry) {
     tracks::register();
+    segments::register();
+    compositions::register();
+    movie_tracks::register();
+    movies::register();
+    fragmented::register();
     game_fed::register();
     audio_mix::register();
     reader::register();
     reader_outputs::register();
     writer::register();
+    asset_metadata::register();
+    variants::register();
+    media_selection::register();
     camera::register(registry);
     capture_discovery::register();
     capture_extras::register();

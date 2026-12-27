@@ -180,12 +180,14 @@ pub(super) fn render_pass_spec(descriptor: Id) -> RenderPassSpec {
     let stencil_object = property_get(descriptor, "stencilAttachment").unwrap_or(0) as Id;
     let stencil_attachment = read_render_attachment(stencil_object, LOAD_ACTION_CLEAR, STORE_ACTION_DONT_CARE);
 
+    let render_target_array_length = property_get(descriptor, "renderTargetArrayLength").unwrap_or(0) as usize;
     RenderPassSpec {
         color_attachments,
         depth_attachment,
         stencil_attachment,
         width: width.max(1),
         height: height.max(1),
+        render_target_array_length,
     }
 }
 

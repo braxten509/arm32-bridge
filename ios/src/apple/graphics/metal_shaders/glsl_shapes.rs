@@ -7,8 +7,10 @@
 //! Main parts, in order: reserved GLSL words, `Scalar`, `Shape` and `StructShape`, and helpers for headers, struct declarations, identifiers and literals.
 
 pub(crate) use super::glsl_textures::TextureShape;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use super::glsl_subgroups;
 use super::{ShaderStage, GROUP_SIZE_LINE};
@@ -50,7 +52,7 @@ const SAMPLER_TYPES: &[&str] = &[
 const IMAGE_TYPES: &[&str] = &["image2D", "image3D", "imageCube", "image2DArray"];
 
 /// One scalar kind of Metal; its GLSL form is `bool`, `int`, `uint` or `float`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Scalar {
     Bool,
     Char,
@@ -334,15 +336,19 @@ pub(crate) fn header(stage: ShaderStage) -> String {
 }
 
 /// What a text says that GLSL ES 3.10 knows only with an extension.
-const EXTENSIONS: [(&str, &str); 8] = [
+const EXTENSIONS: [(&str, &str); 12] = [
     (" inout ", "GL_EXT_shader_framebuffer_fetch"),
     ("gl_SampleID", "GL_OES_sample_variables"),
     ("gl_SampleMask", "GL_OES_sample_variables"),
+    ("gl_SamplePosition", "GL_OES_sample_variables"),
     ("gl_ClipDistance", "GL_EXT_clip_cull_distance"),
     ("gl_PrimitiveID", "GL_OES_geometry_shader"),
+    ("gl_Layer", "GL_OES_geometry_shader"),
     ("samplerCubeArray", "GL_EXT_texture_cube_map_array"),
     ("imageCubeArray", "GL_EXT_texture_cube_map_array"),
+    ("sampler2DMSArray", "GL_OES_texture_storage_multisample_2d_array"),
     ("imageAtomic", "GL_OES_shader_image_atomic"),
+    ("index = ", "GL_EXT_blend_func_extended"),
 ];
 
 /// Asks for the extensions a finished shader needs.
@@ -361,11 +367,16 @@ pub(crate) fn with_extensions(source: String) -> String {
         }
     }
     let groups = glsl_subgroups::opening_lines(rest);
-    // Only 3.10 lets a shader write textures or ask about its groups.
-    let version = match rest.contains("writeonly uniform ") || groups.is_some() {
-        true => "#version 310 es",
-        false => version,
-    };
+    // Only 3.10 lets a shader write textures, use SSBOs, sample multisampled textures, issue barriers, or use subgroups.
+    let needs_310 = rest.contains("writeonly uniform ")
+        || rest.contains("readonly uniform ")
+        || rest.contains("coherent uniform ")
+        || rest.contains("layout(std430,")
+        || rest.contains("sampler2DMS")
+        || rest.contains("memoryBarrier")
+        || rest.contains("imageAtomic")
+        || groups.is_some();
+    let version = if needs_310 { "#version 310 es" } else { version };
     let groups = groups.unwrap_or_default();
     format!("{version}\n{lines}{groups}{rest}")
 }
@@ -391,25 +402,29 @@ pub(crate) fn struct_declaration(shape: &StructShape) -> String {
 
 /// Turns any Metal or LLVM name into an identifier GLSL accepts.
 pub(crate) fn identifier(raw: &str) -> String {
-    let mut output: String = raw
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character
-            } else {
-                '_'
+    static RESERVED: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    let reserved = RESERVED.get_or_init(|| RESERVED_WORDS.split_whitespace().collect());
+    let mut output = String::with_capacity(raw.len() + 2);
+    let mut previous_underscore = false;
+    for character in raw.chars() {
+        let mapped = if character.is_ascii_alphanumeric() {
+            previous_underscore = false;
+            character
+        } else {
+            // GLSL reserves every name that holds two underscores in a row.
+            if previous_underscore {
+                continue;
             }
-        })
-        .collect();
+            previous_underscore = true;
+            '_'
+        };
+        output.push(mapped);
+    }
     if output.is_empty() || output.starts_with(|character: char| character.is_ascii_digit()) {
         output.insert(0, 'v');
     }
-    if output.starts_with("gl_") || RESERVED_WORDS.split_whitespace().any(|word| word == output) {
+    if output.starts_with("gl_") || reserved.contains(output.as_str()) {
         output.insert_str(0, "m_");
-    }
-    // GLSL reserves every name that holds two underscores in a row.
-    while output.contains("__") {
-        output = output.replace("__", "_");
     }
     output
 }

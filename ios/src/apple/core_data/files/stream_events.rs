@@ -217,3 +217,46 @@ extern "C" fn invoke_stream_event(block: *mut StreamEventBlock) {
     }
     counted::release(boxed.stream);
 }
+
+/// Bridges `+[NSStream getStreamsToHostNamed:port:inputStream:outputStream:]` to CFNetwork.
+pub(super) fn create_host_stream_pair(host: Id, port: isize, input_out: *mut Id, output_out: *mut Id) {
+    if let Some((address, _)) = crate::loader::symbols::lookup("CFStreamCreatePairWithSocketToHost") {
+        let create_pair: extern "C" fn(usize, Id, u32, *mut Id, *mut Id) = unsafe { std::mem::transmute(address) };
+        let mut read_stream: Id = 0;
+        let mut write_stream: Id = 0;
+        let read_pointer = if input_out.is_null() {
+            std::ptr::null_mut()
+        } else {
+            &mut read_stream as *mut Id
+        };
+        let write_pointer = if output_out.is_null() {
+            std::ptr::null_mut()
+        } else {
+            &mut write_stream as *mut Id
+        };
+        create_pair(0, host, port.max(0) as u32, read_pointer, write_pointer);
+        unsafe {
+            if !input_out.is_null() {
+                *input_out = if read_stream == 0 {
+                    0
+                } else {
+                    counted::autorelease(read_stream)
+                };
+            }
+            if !output_out.is_null() {
+                *output_out = if write_stream == 0 {
+                    0
+                } else {
+                    counted::autorelease(write_stream)
+                };
+            }
+        }
+        return;
+    }
+    if !input_out.is_null() {
+        unsafe { *input_out = 0 };
+    }
+    if !output_out.is_null() {
+        unsafe { *output_out = 0 };
+    }
+}

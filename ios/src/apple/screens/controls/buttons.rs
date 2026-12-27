@@ -19,7 +19,7 @@ use super::helpers::{
     class_is, copied, frame_of, get_flag, get_id, insets_property, new_view, send_point, set_frame, view_class,
 };
 use super::modern::button_looks::button_state_changed;
-use crate::apple::graphics::drawing::{glow_image, symbol_picture, SIDE_PER_POINT};
+use crate::apple::graphics::drawing::{glow_image, symbol_picture_sized};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::views::{built_for_ios6, view_state};
@@ -125,6 +125,18 @@ pub(super) fn register() {
             ("setImage:forState:", button_set_image as usize),
             ("imageForState:", button_image as usize),
             ("currentImage", button_current_image as usize),
+            (
+                "setPreferredSymbolConfiguration:forImageInState:",
+                button_set_preferred_symbol as usize,
+            ),
+            (
+                "preferredSymbolConfigurationForImageInState:",
+                button_preferred_symbol as usize,
+            ),
+            (
+                "currentPreferredSymbolConfiguration",
+                button_current_preferred_symbol as usize,
+            ),
             ("setBackgroundImage:forState:", button_set_background_image as usize),
             ("backgroundImageForState:", button_background_image as usize),
             ("currentBackgroundImage", button_current_background_image as usize),
@@ -228,6 +240,14 @@ per_state!(
     state_set_kept
 );
 per_state!(
+    button_preferred_symbol,
+    button_set_preferred_symbol,
+    button_current_preferred_symbol,
+    "preferredSymbolConfiguration",
+    state_set_kept,
+    button_layout::configured_symbol_configuration
+);
+per_state!(
     button_background_image,
     button_set_background_image,
     button_current_background_image,
@@ -312,38 +332,21 @@ pub(crate) fn show_ready_made(button: Id, kind: isize) {
     if state_get(button, "image", 0) != 0 {
         return;
     }
-    let legacy = built_for_ios6();
-    let (side, size) = if kind == CLOSE {
-        (
-            CLOSE_WIDTH,
-            Size {
-                width: CLOSE_WIDTH,
-                height: CLOSE_HEIGHT,
-            },
-        )
-    } else if legacy {
-        (
-            LEGACY_READY_MADE_SIDE,
-            Size {
-                width: LEGACY_READY_MADE_SIDE,
-                height: LEGACY_READY_MADE_SIDE,
-            },
-        )
-    } else {
-        (
-            READY_MADE_SIDE,
-            Size {
-                width: READY_MADE_SIDE,
-                height: READY_MADE_SIDE,
-            },
-        )
+    let size = match kind {
+        CLOSE => Size {
+            width: CLOSE_WIDTH,
+            height: CLOSE_HEIGHT,
+        },
+        _ if built_for_ios6() => Size {
+            width: LEGACY_READY_MADE_SIDE,
+            height: LEGACY_READY_MADE_SIDE,
+        },
+        _ => Size {
+            width: READY_MADE_SIDE,
+            height: READY_MADE_SIDE,
+        },
     };
-    let picture = symbol_picture(drawing, side / SIDE_PER_POINT, READY_MADE_LINES);
-    if !legacy {
-        property_set(picture, "renderingMode", 0);
-        property_set(picture, "pointWidth", size.width.to_bits());
-        property_set(picture, "pointHeight", size.height.to_bits());
-    }
+    let picture = symbol_picture_sized(drawing, size, READY_MADE_LINES);
     state_set_kept(button, "image", 0, picture);
     // Before iOS 7 the letter had one of two colors of its own.
     let color = match kind {

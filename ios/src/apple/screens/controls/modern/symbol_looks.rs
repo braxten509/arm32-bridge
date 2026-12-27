@@ -26,10 +26,11 @@ const OBJECTS: [&str; 4] = ["textStyle", "colors", "traitCollection", "locale"];
 
 /// The size a symbol has when nothing says another.
 const USUAL_POINTS: f64 = 17.0;
+/// `UIImageSymbolWeightRegular` and `UIImageSymbolScaleMedium`.
+const REGULAR_WEIGHT: u8 = 4;
+const MEDIUM_SCALE: u8 = 2;
 /// How thick lines are for `UIImageSymbolWeight` 1 to 9, regular being the fourth.
 const WEIGHTS: [f64; 9] = [0.4, 0.55, 0.75, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0];
-/// `UIImageSymbolScale` small, medium and large.
-const SCALES: [f64; 3] = [0.78, 1.0, 1.28];
 
 /// How a configuration wants the colors.
 const MONOCHROME: u64 = 1;
@@ -85,6 +86,7 @@ pub(super) fn register() {
             ("configurationWithLocale:", with_locale as usize),
             ("isEqual:", is_equal as usize),
             ("hash", hash as usize),
+            ("copyWithZone:", immutable_copy as usize),
         ],
     );
     let class = runtime::class_named(CLASS);
@@ -109,6 +111,7 @@ pub(super) fn register() {
             ("configurationWithoutPointSizeAndWeight", without_size as usize),
             ("isEqualToConfiguration:", is_equal as usize),
             ("description", description as usize),
+            ("copyWithZone:", immutable_copy as usize),
         ],
     );
 }
@@ -189,6 +192,8 @@ fn copy_of(object: Id) -> Id {
 
 /// Takes over what another configuration says.
 fn take_from(made: Id, other: Id) {
+    let other_points = get_float(other, "pointSize", 0.0);
+    let other_style = get_id(other, "textStyle");
     for name in NUMBERS {
         if let Some(value) = property_get(other, name).filter(|&value| value != 0) {
             property_set(made, name, value);
@@ -199,6 +204,11 @@ fn take_from(made: Id, other: Id) {
         if value != 0 {
             property_set_object(made, name, value);
         }
+    }
+    if other_points > 0.0 && other_style == 0 {
+        property_set_object(made, "textStyle", 0);
+    } else if other_style != 0 && other_points <= 0.0 {
+        property_set(made, "pointSize", 0);
     }
 }
 
@@ -220,6 +230,10 @@ pub(super) fn over(old: Id, new: Id) -> Id {
             made
         }
     }
+}
+
+extern "C" fn immutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
+    counted::retain(this)
 }
 
 extern "C" fn applying(this: Id, _: Sel, other: Id) -> Id {
@@ -327,11 +341,13 @@ extern "C" fn description(this: Id, _: Sel) -> Id {
 
 // ----- What it means for the drawing -----
 
-/// The size of the letters beside a symbol, how thick its lines are, and its colors if it has its own: that of
-/// what it says, and that of what is around it.
+/// The size of the letters beside a symbol, how thick its lines are, its weight level and scale, and its colors if it
+/// has its own: that of what it says, and that of what is around it.
 pub(super) struct Look {
     pub(super) points: f64,
     pub(super) weight: f64,
+    pub(super) weight_level: u8,
+    pub(super) scale: u8,
     pub(super) colors: Option<[[f64; 4]; 2]>,
 }
 
@@ -353,31 +369,81 @@ fn colors_of(configuration: Id) -> Option<[[f64; 4]; 2]> {
     }
 }
 
-pub(super) fn look_of(configuration: Id) -> Look {
+/// Whether `configuration` sizes a symbol from a Dynamic Type text style rather than a fixed point size.
+pub(super) fn has_text_style(configuration: Id) -> bool {
+    configuration != 0
+        && runtime::is_kind_of(configuration, runtime::class_named(CLASS))
+        && get_id(configuration, "textStyle") != 0
+        && get_float(configuration, "pointSize", 0.0) <= 0.0
+}
+
+/// Whether applying `top` over `base` resolves from a Dynamic Type text style, without allocating a merged copy.
+pub(super) fn merged_has_text_style(base: Id, top: Id) -> bool {
+    if top != 0 && runtime::is_kind_of(top, runtime::class_named(CLASS)) {
+        let top_points = get_float(top, "pointSize", 0.0);
+        if top_points > 0.0 {
+            return false;
+        }
+        if get_id(top, "textStyle") != 0 {
+            return true;
+        }
+    }
+    has_text_style(base)
+}
+
+pub(super) fn look_of_for_traits(configuration: Id, traits: Id) -> Look {
     if configuration == 0 || !runtime::is_kind_of(configuration, runtime::class_named(CLASS)) {
         return Look {
             points: USUAL_POINTS,
             weight: 1.0,
+            weight_level: REGULAR_WEIGHT,
+            scale: MEDIUM_SCALE,
             colors: None,
         };
     }
     let style = get_id(configuration, "textStyle");
+    let effective_traits = if traits != 0 {
+        traits
+    } else {
+        get_id(configuration, "traitCollection")
+    };
+    let mut style_weight = 0u64;
     let points = match get_float(configuration, "pointSize", 0.0) {
         points if points > 0.0 => points,
         _ if style != 0 => {
-            let font = runtime::send(runtime::class_named("UIFont"), "preferredFontForTextStyle:", &[style]);
+            let font = if effective_traits != 0 {
+                runtime::send(
+                    runtime::class_named("UIFont"),
+                    "preferredFontForTextStyle:compatibleWithTraitCollection:",
+                    &[style, effective_traits],
+                )
+            } else {
+                runtime::send(runtime::class_named("UIFont"), "preferredFontForTextStyle:", &[style])
+            };
+            style_weight = weight_of_font(font);
             ask(font, "pointSize")
         }
         _ => USUAL_POINTS,
     };
-    let chosen = |name: &'static str, all: &[f64]| {
-        let number = property_get(configuration, name).map_or(0, |value| value as isize);
-        let place = usize::try_from(number - 1).ok();
-        place.and_then(|place| all.get(place)).copied().unwrap_or(1.0)
+    let raw_weight = property_get(configuration, "weight").map_or(0, |value| value as isize);
+    let weight_level = if (1..=9).contains(&raw_weight) {
+        raw_weight as u8
+    } else if (1..=9).contains(&style_weight) {
+        style_weight as u8
+    } else {
+        REGULAR_WEIGHT
+    };
+    let raw_scale = property_get(configuration, "scale").map_or(0, |value| value as isize);
+    let scale = if (1..=3).contains(&raw_scale) {
+        raw_scale as u8
+    } else {
+        MEDIUM_SCALE
     };
     Look {
-        points: points * chosen("scale", &SCALES),
-        weight: chosen("weight", &WEIGHTS),
+        points,
+        weight: WEIGHTS[(weight_level - 1) as usize],
+        weight_level,
+        scale,
         colors: colors_of(configuration),
     }
 }

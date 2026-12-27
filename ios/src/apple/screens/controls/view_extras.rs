@@ -13,6 +13,7 @@ use super::helpers::{frame_of, get_float, get_id, set_float, text_of, Insets};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views::{image_changed, image_info, view_state_mut};
+use crate::apple::shared::asking::ask;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{define_property, property_set_object};
 use crate::apple::shared::stubs;
@@ -86,8 +87,8 @@ fn register_view_extras() {
             ("setRestorationIdentifier:", set_restoration_identifier as usize),
             ("encodeRestorableStateWithCoder:", stubs::ignore_object as usize),
             ("decodeRestorableStateWithCoder:", stubs::ignore_object as usize),
-            ("alignmentRectForFrame:", identity_rect as usize),
-            ("frameForAlignmentRect:", identity_rect as usize),
+            ("alignmentRectForFrame:", alignment_rect_for_frame as usize),
+            ("frameForAlignmentRect:", frame_for_alignment_rect as usize),
             ("alignmentRectInsets", zero_insets as usize),
             ("viewForBaselineLayout", return_self as usize),
             ("hasAmbiguousLayout", stubs::return_false as usize),
@@ -231,8 +232,24 @@ extern "C" fn view_set_content_stretch(this: Id, _: Sel, rect: Rect) {
     set_float(this, "contentStretch.h", rect.size.height);
 }
 
-extern "C" fn identity_rect(_this: Id, _: Sel, rect: Rect) -> Rect {
-    rect
+extern "C" fn alignment_rect_for_frame(this: Id, _: Sel, frame: Rect) -> Rect {
+    let insets: Insets = ask(this, "alignmentRectInsets");
+    Rect::new(
+        frame.origin.x + insets.left,
+        frame.origin.y + insets.top,
+        frame.size.width - insets.left - insets.right,
+        frame.size.height - insets.top - insets.bottom,
+    )
+}
+
+extern "C" fn frame_for_alignment_rect(this: Id, _: Sel, rect: Rect) -> Rect {
+    let insets: Insets = ask(this, "alignmentRectInsets");
+    Rect::new(
+        rect.origin.x - insets.left,
+        rect.origin.y - insets.top,
+        rect.size.width + insets.left + insets.right,
+        rect.size.height + insets.top + insets.bottom,
+    )
 }
 
 extern "C" fn zero_insets(_this: Id, _: Sel) -> Insets {

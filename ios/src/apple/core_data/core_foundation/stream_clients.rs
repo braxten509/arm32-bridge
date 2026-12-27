@@ -285,7 +285,7 @@ fn deliver(stream: Id, event: usize) {
 
 /// Waits on a thread of its own until `descriptor` has something to read (or room to write), then tells
 /// `event`; `still_open` ends the wait when the stream closes. One thread per stream and event is enough.
-pub(super) fn tell_when_ready(stream: Id, descriptor: i32, event: usize, still_open: fn(Id) -> bool) {
+pub fn tell_when_ready(stream: Id, descriptor: i32, event: usize, still_open: fn(Id) -> bool) {
     if !is_heard(stream) {
         return;
     }

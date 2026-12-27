@@ -8,10 +8,10 @@
 use std::fmt::Write as _;
 
 use super::glsl_memory::Offset;
-use super::glsl_shapes::{identifier, Scalar, Shape};
+use super::glsl_shapes::{identifier, Scalar, Shape, TextureShape};
 use super::msl_scope::{Term, Translator};
 use super::msl_types::{MslExpression, MslStatement, MslType, MslVariable};
-use super::SamplerChoice;
+use super::{SamplerChoice, TARGET_LAYER, TARGET_VIEWPORT};
 
 /// What `return` means in the function being written.
 pub(crate) enum ReturnStyle {
@@ -280,12 +280,111 @@ impl Translator<'_> {
         variable: &MslVariable,
     ) -> Result<Option<String>, String> {
         let (name, initializer) = (&variable.name, variable.initializer.as_ref());
-        let plain = self.unaliased(variable_type);
-        if plain.is_pointer || plain.is_reference || variable.is_reference {
-            let initializer =
-                initializer.ok_or_else(|| format!("pointer '{name}' without a value is not supported"))?;
+        let plain = self.unaliased(variable_type).clone();
+        if !variable.dimensions.is_empty() {
+            if let Some(MslExpression::InitializerList(items)) = initializer {
+                if plain.is_pointer || variable_type.is_pointer {
+                    let mut element_type = variable_type.clone();
+                    element_type.is_pointer = false;
+                    element_type.is_reference = false;
+                    let element = self.pointed_at(&element_type)?;
+                    let mut buffers = Vec::with_capacity(items.len());
+                    for item in items {
+                        match self.expression(item)? {
+                            Term::Pointer { buffer, offset, .. } | Term::Place { buffer, offset, .. }
+                                if offset.constant == 0 && offset.dynamic.is_none() =>
+                            {
+                                buffers.push(buffer);
+                            }
+                            _ => return Err(format!("pointer list '{name}' needs plain buffer pointers")),
+                        }
+                    }
+                    let count = buffers.len();
+                    self.declare(
+                        name,
+                        Term::BufferPointerList {
+                            buffers,
+                            dimensions: vec![count],
+                            element,
+                        },
+                    );
+                    return Ok(None);
+                }
+                if plain.name.trim_start_matches("metal::") == "sampler" {
+                    let mut samplers = Vec::with_capacity(items.len());
+                    for item in items {
+                        match self.expression(item)? {
+                            Term::Sampler(choice) => samplers.push(choice),
+                            _ => return Err(format!("sampler list '{name}' needs samplers")),
+                        }
+                    }
+                    let count = samplers.len();
+                    self.declare(
+                        name,
+                        Term::SamplerList {
+                            samplers,
+                            dimensions: vec![count],
+                        },
+                    );
+                    return Ok(None);
+                }
+                if TextureShape::parse(&plain.name, &plain.template_arguments).is_some() {
+                    let mut names = Vec::with_capacity(items.len());
+                    let mut texture = None;
+                    for item in items {
+                        match self.expression(item)? {
+                            Term::Texture {
+                                name: uniform,
+                                texture: shape,
+                            } => {
+                                texture.get_or_insert(shape);
+                                names.push(uniform);
+                            }
+                            _ => return Err(format!("texture list '{name}' needs textures")),
+                        }
+                    }
+                    if let Some(texture) = texture {
+                        let count = names.len();
+                        self.declare(
+                            name,
+                            Term::TextureList {
+                                names,
+                                dimensions: vec![count],
+                                texture,
+                            },
+                        );
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        if plain.is_pointer
+            || variable_type.is_pointer
+            || plain.is_reference
+            || variable_type.is_reference
+            || variable.is_reference
+        {
+            let Some(initializer) = initializer else {
+                if plain.is_pointer || variable_type.is_pointer {
+                    let element = self.pointed_at(variable_type)?;
+                    let offset_var = self.temporary();
+                    self.declare(
+                        name,
+                        Term::UnboundPointer {
+                            offset_var: offset_var.clone(),
+                            element,
+                        },
+                    );
+                    return Ok(Some(format!("int {offset_var} = 0")));
+                }
+                return Err(format!("pointer '{name}' without a value is not supported"));
+            };
             let term = self.expression(initializer)?;
-            let term = self.held_still(term)?;
+            let term = if self.mutated_names.contains(name) {
+                self.materialize_pointer(term)
+            } else {
+                self.held_still(term)?
+            };
             self.declare(name, term);
             return Ok(None);
         }
@@ -343,6 +442,19 @@ impl Translator<'_> {
                 offset: still(offset, self),
                 element,
             },
+            Term::LocalPointer {
+                array,
+                array_element,
+                byte_offset,
+                view_element,
+                assignable,
+            } => Term::LocalPointer {
+                array,
+                array_element,
+                byte_offset: still(byte_offset, self),
+                view_element,
+                assignable,
+            },
             // The place in a local array may be written with a variable that changes later.
             Term::Value {
                 text,
@@ -388,6 +500,8 @@ impl Translator<'_> {
                 writer.line("{");
                 writer.indent += 1;
                 writer.line(&format!("{} = {text};", shape.declare(&name)));
+                let mut chosen_layer = None;
+                let mut chosen_viewport = None;
                 for (field, target) in targets {
                     let source = match field {
                         Some(field) => format!("{name}.{field}"),
@@ -407,6 +521,8 @@ impl Translator<'_> {
                             // Metal clips depth to 0..1, OpenGL to -1..1.
                             writer.line("gl_Position.z = gl_Position.z * 2.0 - gl_Position.w;");
                         }
+                        "metal_chosen_layer" => chosen_layer = Some(source),
+                        "metal_chosen_viewport" => chosen_viewport = Some(source),
                         "gl_PointSize" | "gl_FragDepth" => writer.line(&format!("{target} = float({source});")),
                         "gl_ClipDistance" => {
                             let count = match member {
@@ -423,6 +539,16 @@ impl Translator<'_> {
                             writer.line(&format!("{target} = {packed}({source});"));
                         }
                     }
+                }
+                if let Some(layer_source) = chosen_layer {
+                    writer.line(&format!(
+                        "if (int({layer_source}) != {TARGET_LAYER}) {{ gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }}"
+                    ));
+                }
+                if let Some(viewport_source) = chosen_viewport {
+                    writer.line(&format!(
+                        "if (int({viewport_source}) != {TARGET_VIEWPORT}) {{ gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }}"
+                    ));
                 }
                 writer.line("return;");
                 writer.indent -= 1;

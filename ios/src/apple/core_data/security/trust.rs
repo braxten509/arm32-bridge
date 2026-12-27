@@ -26,10 +26,13 @@ use crate::loader::symbols::Registry;
 use super::certificate::{Certificate, SubjectPublicKey};
 use super::keys::{make_key_object, Key};
 use super::trust_chain::{
-    run_evaluation, Evaluation, PolicyKind, TrustException, FAILURE_EXPIRED, FAILURE_HOSTNAME_MISMATCH,
-    TRUST_RESULT_PROCEED, TRUST_RESULT_UNSPECIFIED,
+    run_evaluation, Evaluation, EvaluationSummary, PolicyKind, TrustException, FAILURE_EXPIRED, FAILURE_EXTENDED_USAGE,
+    FAILURE_HOSTNAME_MISMATCH, FAILURE_REVOKED, FAILURE_WEAK_KEY, TRUST_RESULT_PROCEED, TRUST_RESULT_UNSPECIFIED,
 };
-use super::{set_cf_error, CERT_EXPIRED, HOST_MISMATCH, NOT_TRUSTED, PARAM_ERROR, SUCCESS};
+use super::{
+    set_cf_error, CERT_EXPIRED, CERT_REVOKED, HOST_MISMATCH, INVALID_PURPOSE, NOT_TRUSTED, PARAM_ERROR, SUCCESS,
+    WEAK_KEY,
+};
 
 const EXCEPTION_MAGIC: &[u8; 5] = b"GBTE\x01";
 const EXCEPTION_BYTES: usize = 5 + 32 + 4;
@@ -37,15 +40,23 @@ const OBJECT_INSTANCE_SIZE: usize = 16;
 const PAYLOAD_OFFSET: usize = 8;
 
 static CERTIFICATE_CLASS: OnceLock<Class> = OnceLock::new();
+static CERTIFICATE_TYPE_ID: OnceLock<usize> = OnceLock::new();
 static POLICY_CLASS: OnceLock<Class> = OnceLock::new();
+static POLICY_TYPE_ID: OnceLock<usize> = OnceLock::new();
 static TRUST_CLASS: OnceLock<Class> = OnceLock::new();
+static TRUST_TYPE_ID: OnceLock<usize> = OnceLock::new();
 
-struct TrustState {
-    certificates: Vec<Id>,
-    policies: Vec<Id>,
-    custom_anchors: Option<Vec<Id>>,
-    exception: Option<TrustException>,
-    evaluation: Option<Evaluation>,
+pub(super) struct TrustState {
+    pub(super) certificates: Vec<Id>,
+    pub(super) policies: Vec<Id>,
+    pub(super) custom_anchors: Option<Vec<Id>>,
+    pub(super) anchor_certificates_only: bool,
+    pub(super) verify_date_unix: Option<i64>,
+    pub(super) network_fetch_allowed: bool,
+    pub(super) ocsp_responses: Vec<Vec<u8>>,
+    pub(super) exception: Option<TrustException>,
+    pub(super) generation: u64,
+    pub(super) evaluation: Option<Evaluation>,
 }
 
 /// Registers `__SecCertificate`, `__SecPolicy`, `__SecTrust`, and all certificate/policy/trust APIs.
@@ -53,12 +64,15 @@ pub(super) fn register(registry: &mut Registry) {
     let certificate_class = define_class("__SecCertificate", "NSObject", OBJECT_INSTANCE_SIZE);
     let policy_class = define_class("__SecPolicy", "NSObject", OBJECT_INSTANCE_SIZE);
     let trust_class = define_class("__SecTrust", "NSObject", OBJECT_INSTANCE_SIZE);
-    type_ids::bind_counted_class(certificate_class);
-    type_ids::bind_counted_class(policy_class);
-    type_ids::bind_counted_class(trust_class);
+    let certificate_type = type_ids::bind_counted_class(certificate_class);
+    let policy_type = type_ids::bind_counted_class(policy_class);
+    let trust_type = type_ids::bind_counted_class(trust_class);
     let _ = CERTIFICATE_CLASS.set(certificate_class);
+    let _ = CERTIFICATE_TYPE_ID.set(certificate_type);
     let _ = POLICY_CLASS.set(policy_class);
+    let _ = POLICY_TYPE_ID.set(policy_type);
     let _ = TRUST_CLASS.set(trust_class);
+    let _ = TRUST_TYPE_ID.set(trust_type);
 
     registry.function("SecCertificateCreateWithData", sec_certificate_create as usize);
     registry.function("SecCertificateCopyData", sec_certificate_copy_data as usize);
@@ -75,8 +89,6 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("SecTrustCopyInfo", sec_trust_copy_info as usize);
     registry.function("SecTrustEvaluate", sec_trust_evaluate as usize);
     registry.function("SecTrustEvaluateWithError", sec_trust_evaluate_with_error as usize);
-    registry.function("SecTrustGetCertificateCount", sec_trust_cert_count as usize);
-    registry.function("SecTrustGetCertificateAtIndex", sec_trust_cert_at as usize);
     registry.function("SecTrustCopyPublicKey", sec_trust_copy_public_key as usize);
 }
 
@@ -113,7 +125,12 @@ pub fn create_trust_for_chain(certificates: &[Id]) -> Option<Id> {
         certificates: retained_certificates,
         policies: vec![policy],
         custom_anchors: None,
+        anchor_certificates_only: true,
+        verify_date_unix: None,
+        network_fetch_allowed: true,
+        ocsp_responses: Vec::new(),
         exception: None,
+        generation: 0,
         evaluation: None,
     };
     let trust = make_trust_object(state);
@@ -121,6 +138,84 @@ pub fn create_trust_for_chain(certificates: &[Id]) -> Option<Id> {
         counted::release(policy);
     }
     trust
+}
+
+/// Creates a retained `SecTrustRef` from DER-encoded certificates and an SSL policy.
+pub fn create_trust_for_der_chain(
+    chain_der: &[Vec<u8>],
+    server_name: Option<&str>,
+    is_server_check: bool,
+) -> Option<Id> {
+    let mut cert_ids = Vec::with_capacity(chain_der.len());
+    for der in chain_der {
+        if let Some(parsed) = Certificate::from_der(der) {
+            if let Some(cert_id) = make_certificate_object(Arc::new(parsed)) {
+                cert_ids.push(cert_id);
+            }
+        }
+    }
+    if cert_ids.is_empty() {
+        return None;
+    }
+    let policy = make_policy_object(PolicyKind::Ssl {
+        server: is_server_check,
+        hostname: server_name.filter(|name| !name.is_empty()).map(String::from),
+    });
+    let Some(policy) = policy else {
+        release_all(cert_ids);
+        return None;
+    };
+    let state = TrustState {
+        certificates: cert_ids,
+        policies: vec![policy],
+        custom_anchors: None,
+        anchor_certificates_only: true,
+        verify_date_unix: None,
+        network_fetch_allowed: true,
+        ocsp_responses: Vec::new(),
+        exception: None,
+        generation: 0,
+        evaluation: None,
+    };
+    let trust = make_trust_object(state);
+    if trust.is_none() {
+        counted::release(policy);
+    }
+    trust
+}
+
+/// Evaluates `trust` and reports whether the resulting trust status permits proceeding.
+pub fn evaluate_trust_ok(trust: Id) -> Result<bool, i32> {
+    let Some(lock) = trust_of(trust) else {
+        return Err(PARAM_ERROR);
+    };
+    let evaluation = ensure_evaluated(lock);
+    Ok(evaluation.result == TRUST_RESULT_PROCEED || evaluation.result == TRUST_RESULT_UNSPECIFIED)
+}
+
+/// Extracts a `SecKeyRef` public key from a parsed `Certificate`.
+pub(super) fn public_key_from_certificate(certificate: &Certificate) -> Id {
+    match certificate.public_key {
+        SubjectPublicKey::Rsa(_) => super::rsa::PublicKey::from_der(&certificate.spki_raw)
+            .and_then(|key| make_key_object(Key::RsaPublic(key)))
+            .unwrap_or(0),
+        SubjectPublicKey::Ec(_) => super::elliptic_curve::PublicKey::from_spki(&certificate.spki_raw)
+            .and_then(|key| make_key_object(Key::EcPublic(key)))
+            .unwrap_or(0),
+        SubjectPublicKey::Unsupported => 0,
+    }
+}
+
+pub(super) fn certificate_type_id() -> usize {
+    CERTIFICATE_TYPE_ID.get().copied().unwrap_or(0)
+}
+
+pub(super) fn policy_type_id() -> usize {
+    POLICY_TYPE_ID.get().copied().unwrap_or(0)
+}
+
+pub(super) fn trust_type_id() -> usize {
+    TRUST_TYPE_ID.get().copied().unwrap_or(0)
 }
 
 extern "C" fn sec_certificate_create(_allocator: usize, raw_data: Id) -> Id {
@@ -185,7 +280,12 @@ extern "C" fn sec_trust_create(certificates: Id, policies: Id, trust_out: *mut I
         certificates: retained_certificates,
         policies: retained_policies,
         custom_anchors: None,
+        anchor_certificates_only: true,
+        verify_date_unix: None,
+        network_fetch_allowed: true,
+        ocsp_responses: Vec::new(),
         exception: None,
+        generation: 0,
         evaluation: None,
     };
     let Some(trust) = make_trust_object(state) else {
@@ -212,6 +312,7 @@ extern "C" fn sec_trust_set_policies(trust: Id, policies: Id) -> i32 {
     };
     let (old_policies, old_chain) = {
         let mut state = lock.lock().unwrap();
+        state.generation = state.generation.wrapping_add(1);
         let old_policies = std::mem::replace(&mut state.policies, next_policies);
         let old_chain = state
             .evaluation
@@ -241,6 +342,7 @@ extern "C" fn sec_trust_set_anchor_certificates(trust: Id, anchor_certificates: 
     };
     let (old_anchors, old_chain) = {
         let mut state = lock.lock().unwrap();
+        state.generation = state.generation.wrapping_add(1);
         let old_anchors = std::mem::replace(&mut state.custom_anchors, next_anchors);
         let old_chain = state
             .evaluation
@@ -298,6 +400,7 @@ extern "C" fn sec_trust_set_exceptions(trust: Id, exceptions: Id) -> u8 {
     };
     let old_chain = {
         let mut state = lock.lock().unwrap();
+        state.generation = state.generation.wrapping_add(1);
         state.exception = parsed;
         state
             .evaluation
@@ -338,7 +441,7 @@ extern "C" fn sec_trust_evaluate(trust: Id, result_out: *mut u32) -> i32 {
     SUCCESS
 }
 
-extern "C" fn sec_trust_evaluate_with_error(trust: Id, error_out: *mut Id) -> u8 {
+pub(super) extern "C" fn sec_trust_evaluate_with_error(trust: Id, error_out: *mut Id) -> u8 {
     let Some(lock) = trust_of(trust) else {
         set_cf_error(error_out, PARAM_ERROR, "Invalid SecTrustRef");
         return 0;
@@ -347,10 +450,16 @@ extern "C" fn sec_trust_evaluate_with_error(trust: Id, error_out: *mut Id) -> u8
     if evaluation.result == TRUST_RESULT_PROCEED || evaluation.result == TRUST_RESULT_UNSPECIFIED {
         return 1;
     }
-    let (status, message) = if evaluation.fatal {
+    let (status, message) = if evaluation.recoverable_failures & FAILURE_REVOKED != 0 {
+        (CERT_REVOKED, "Certificate has been revoked")
+    } else if evaluation.fatal {
         (NOT_TRUSTED, "Certificate trust evaluation failed")
+    } else if evaluation.recoverable_failures & FAILURE_WEAK_KEY != 0 {
+        (WEAK_KEY, "Certificate key size is not allowed")
     } else if evaluation.recoverable_failures & FAILURE_HOSTNAME_MISMATCH != 0 {
         (HOST_MISMATCH, "Certificate host name mismatch")
+    } else if evaluation.recoverable_failures & FAILURE_EXTENDED_USAGE != 0 {
+        (INVALID_PURPOSE, "Certificate is not valid for this purpose")
     } else if evaluation.recoverable_failures & FAILURE_EXPIRED != 0 {
         (CERT_EXPIRED, "Certificate has expired or is not yet valid")
     } else {
@@ -360,36 +469,7 @@ extern "C" fn sec_trust_evaluate_with_error(trust: Id, error_out: *mut Id) -> u8
     0
 }
 
-extern "C" fn sec_trust_cert_count(trust: Id) -> isize {
-    let Some(lock) = trust_of(trust) else {
-        return 0;
-    };
-    let state = lock.lock().unwrap();
-    if let Some(evaluation) = &state.evaluation {
-        if !evaluation.evaluated_chain.is_empty() {
-            return evaluation.evaluated_chain.len() as isize;
-        }
-    }
-    state.certificates.len() as isize
-}
-
-extern "C" fn sec_trust_cert_at(trust: Id, index: isize) -> Id {
-    let Some(lock) = trust_of(trust) else {
-        return 0;
-    };
-    if index < 0 {
-        return 0;
-    }
-    let state = lock.lock().unwrap();
-    let list = state
-        .evaluation
-        .as_ref()
-        .filter(|evaluation| !evaluation.evaluated_chain.is_empty())
-        .map_or(&state.certificates, |evaluation| &evaluation.evaluated_chain);
-    list.get(index as usize).copied().unwrap_or(0)
-}
-
-extern "C" fn sec_trust_copy_public_key(trust: Id) -> Id {
+pub(super) extern "C" fn sec_trust_copy_public_key(trust: Id) -> Id {
     let Some(lock) = trust_of(trust) else {
         return 0;
     };
@@ -400,18 +480,10 @@ extern "C" fn sec_trust_copy_public_key(trust: Id) -> Id {
     let Some(leaf) = leaf else {
         return 0;
     };
-    match leaf.public_key {
-        SubjectPublicKey::Rsa(_) => super::rsa::PublicKey::from_der(&leaf.spki_raw)
-            .and_then(|key| make_key_object(Key::RsaPublic(key)))
-            .unwrap_or(0),
-        SubjectPublicKey::Ec(_) => super::elliptic_curve::PublicKey::from_spki(&leaf.spki_raw)
-            .and_then(|key| make_key_object(Key::EcPublic(key)))
-            .unwrap_or(0),
-        SubjectPublicKey::Unsupported => 0,
-    }
+    public_key_from_certificate(&leaf)
 }
 
-fn make_policy_object(kind: PolicyKind) -> Option<Id> {
+pub(super) fn make_policy_object(kind: PolicyKind) -> Option<Id> {
     let class = *POLICY_CLASS.get()?;
     let object = runtime::alloc_instance(class);
     unsafe { *((object + PAYLOAD_OFFSET) as *mut *mut PolicyKind) = Box::into_raw(Box::new(kind)) };
@@ -436,7 +508,7 @@ fn make_trust_object(state: TrustState) -> Option<Id> {
     Some(object)
 }
 
-fn trust_of(object: Id) -> Option<&'static Mutex<TrustState>> {
+pub(super) fn trust_of(object: Id) -> Option<&'static Mutex<TrustState>> {
     let class = *TRUST_CLASS.get()?;
     if object == 0 || runtime::lock().class_of(object) != class {
         return None;
@@ -488,7 +560,7 @@ fn cleanup_trust(object: Id) {
     }
 }
 
-fn release_all(objects: Vec<Id>) {
+pub(super) fn release_all(objects: Vec<Id>) {
     for object in objects {
         counted::release(object);
     }
@@ -521,30 +593,57 @@ fn extract_policies(policies: Id) -> Option<Vec<Id>> {
     Some(list)
 }
 
-fn ensure_evaluated(lock: &Mutex<TrustState>) -> Evaluation {
-    let (certificates, policies, custom_anchors, exception) = {
+pub(super) fn ensure_evaluated(lock: &Mutex<TrustState>) -> EvaluationSummary {
+    let (generation, certificates, policies, custom_anchors, anchor_only, verify_date, ocsp_responses, exception) = {
         let state = lock.lock().unwrap();
         if let Some(existing) = &state.evaluation {
-            return existing.clone();
+            return existing.summary;
         }
         let certificates: Vec<(Id, Arc<Certificate>)> = state
             .certificates
             .iter()
-            .filter_map(|&id| certificate_of(id).map(|certificate| (id, certificate)))
+            .filter_map(|&id| certificate_of(id).map(|certificate| (counted::retain(id), certificate)))
             .collect();
         let policies: Vec<PolicyKind> = state.policies.iter().filter_map(|&id| policy_of(id)).collect();
         let custom_anchors: Option<Vec<Arc<Certificate>>> = state
             .custom_anchors
             .as_ref()
             .map(|ids| ids.iter().filter_map(|&id| certificate_of(id)).collect());
-        (certificates, policies, custom_anchors, state.exception)
+        (
+            state.generation,
+            certificates,
+            policies,
+            custom_anchors,
+            state.anchor_certificates_only,
+            state.verify_date_unix,
+            state.ocsp_responses.clone(),
+            state.exception,
+        )
     };
-    let evaluation = run_evaluation(&certificates, &policies, custom_anchors.as_deref(), exception);
-    let old_chain = {
+    let evaluation = run_evaluation(
+        &certificates,
+        &policies,
+        custom_anchors.as_deref(),
+        anchor_only,
+        verify_date,
+        &ocsp_responses,
+        exception,
+    );
+    for (retained_id, _) in certificates {
+        counted::release(retained_id);
+    }
+    let summary = evaluation.summary;
+    let discard_chain = {
         let mut state = lock.lock().unwrap();
-        let previous = state.evaluation.replace(evaluation.clone());
-        previous.map_or_else(Vec::new, |previous| previous.evaluated_chain)
+        if state.generation == generation {
+            state
+                .evaluation
+                .replace(evaluation)
+                .map_or_else(Vec::new, |previous| previous.evaluated_chain)
+        } else {
+            evaluation.evaluated_chain
+        }
     };
-    release_all(old_chain);
-    evaluation
+    release_all(discard_chain);
+    summary
 }

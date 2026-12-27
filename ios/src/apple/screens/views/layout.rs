@@ -63,6 +63,7 @@ pub fn layout_pass() {
         }
     }
     controls::surfaces::settle();
+    super::appearance_queue::after_layout();
 }
 
 /// Runs the display pass over all shown windows so marked views draw into their layers.

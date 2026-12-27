@@ -9,7 +9,7 @@ use super::symbols;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{image_cg, ui_image_png_representation, uikit_image_from_cg};
 use crate::apple::graphics::geometry::numbers;
-use crate::apple::screens::views::{image_changed, image_info, ImageInfo};
+use crate::apple::screens::views::{copy_image_marks, image_changed, image_info, ImageInfo};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
@@ -17,8 +17,7 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const SYMBOL: &str = "symbolName";
 const SYMBOL_LOOK: &str = "symbolConfiguration";
-pub(super) const BASELINE: &str = "baselineOffset";
-const FLIPS: &str = "flipsForRightToLeft";
+const CUSTOM_BASELINE: &str = "customBaseline";
 const FRAMES: &str = "animatedImages";
 const FRAMES_TIME: &str = "animatedDuration";
 
@@ -56,54 +55,38 @@ extern "C" fn yes(_: Class, _: Sel) -> bool {
 
 /// A copy of `picture` that keeps its marks, after `change` has altered its settings.
 pub(super) fn copy(picture: Id, change: impl FnOnce(&mut ImageInfo)) -> Id {
-    keep_marks(picture, image_changed(picture, change))
+    image_changed(picture, change)
 }
 
 /// Gives `made` the marks of the picture it was made from.
 pub(super) fn keep_marks(picture: Id, made: Id) -> Id {
-    if made == 0 {
-        return 0;
-    }
-    for key in [SYMBOL, SYMBOL_LOOK, FRAMES] {
-        if let Some(value) = property_get(picture, key).filter(|&value| value != 0) {
-            property_set_object(made, key, value as Id);
-        }
-    }
-    for key in [BASELINE, FLIPS, FRAMES_TIME] {
-        if let Some(value) = property_get(picture, key) {
-            property_set(made, key, value);
-        }
-    }
+    copy_image_marks(picture, made);
     made
 }
 
 extern "C" fn with_flipping(this: Id, _: Sel) -> Id {
-    let made = copy(this, |_| {});
-    property_set(made, FLIPS, 1);
-    made
+    copy(this, |info| info.flips = true)
 }
 
 extern "C" fn flips(this: Id, _: Sel) -> bool {
-    property_get(this, FLIPS).unwrap_or(0) != 0
+    image_info(this).is_some_and(|info| info.flips)
 }
 
 extern "C" fn with_baseline(this: Id, _: Sel, offset: f64) -> Id {
-    let made = copy(this, |_| {});
-    property_set(made, BASELINE, offset.to_bits());
+    let made = copy(this, |info| info.baseline = Some(offset));
+    property_set(made, CUSTOM_BASELINE, 1);
     made
 }
 
 /// Nothing stands for no baseline, as an offset of zero is one.
 extern "C" fn without_baseline(this: Id, _: Sel) -> Id {
-    let made = copy(this, |_| {});
-    property_set(made, BASELINE, f64::NAN.to_bits());
+    let made = copy(this, |info| info.baseline = None);
+    property_set(made, CUSTOM_BASELINE, 1);
     made
 }
 
 fn baseline_of(picture: Id) -> Option<f64> {
-    property_get(picture, BASELINE)
-        .map(f64::from_bits)
-        .filter(|offset| !offset.is_nan())
+    image_info(picture).and_then(|info| info.baseline)
 }
 
 extern "C" fn baseline(this: Id, _: Sel) -> f64 {
@@ -243,6 +226,8 @@ extern "C" fn init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
         // Without what the file itself said about its size and turning.
         false => counted::autorelease(uikit_image_from_cg(image_cg(plain), 1.0, 0)),
     };
+    let archived_baseline = float(coder, "UIBaselineOffsetFromBottom");
+    let archived_flips = number(coder, "UIImageIsFlippedInRightToLeft") != 0;
     let made = copy(base, |info| {
         if !is_symbol {
             info.scale = float(coder, "UIScale").filter(|scale| *scale > 0.0).unwrap_or(1.0);
@@ -254,13 +239,13 @@ extern "C" fn init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
         if let Some(aligned) = insets(coder, "UIImageAlignmentRectInsets") {
             info.aligned = aligned;
         }
+        if archived_flips {
+            info.flips = true;
+        }
+        if let Some(offset) = archived_baseline {
+            info.baseline = Some(offset);
+        }
     });
-    if number(coder, "UIImageIsFlippedInRightToLeft") != 0 {
-        property_set(made, FLIPS, 1);
-    }
-    if let Some(offset) = float(coder, "UIBaselineOffsetFromBottom") {
-        property_set(made, BASELINE, offset.to_bits());
-    }
     let frames = object(coder, "UIImages");
     if collections::is_array(frames) {
         property_set_object(made, FRAMES, frames);

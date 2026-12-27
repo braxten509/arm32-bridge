@@ -14,9 +14,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::Mutex;
 
 use super::stream_events::{
-    open_and_seek, post_event, post_to_loops, ready_event, StreamBacking, StreamState, EVENT_END_ENCOUNTERED,
-    EVENT_ERROR_OCCURRED, EVENT_OPEN_COMPLETED, STREAM_STATUS_AT_END, STREAM_STATUS_CLOSED, STREAM_STATUS_ERROR,
-    STREAM_STATUS_NOT_OPEN, STREAM_STATUS_OPEN,
+    create_host_stream_pair, open_and_seek, post_event, post_to_loops, ready_event, StreamBacking, StreamState,
+    EVENT_END_ENCOUNTERED, EVENT_ERROR_OCCURRED, EVENT_OPEN_COMPLETED, STREAM_STATUS_AT_END, STREAM_STATUS_CLOSED,
+    STREAM_STATUS_ERROR, STREAM_STATUS_NOT_OPEN, STREAM_STATUS_OPEN,
 };
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::services::extras;
@@ -38,7 +38,7 @@ pub(super) fn register() {
     class_methods(
         base,
         &[(
-            "getStreamsToHostNamed:port:inputStream:outputStream:",
+            "getStreamsToHostWithName:port:inputStream:outputStream:",
             stream_get_to_host as usize,
         )],
     );
@@ -140,13 +140,8 @@ fn set_backing(this: Id, backing: StreamBacking) -> Id {
     this
 }
 
-extern "C" fn stream_get_to_host(_: Class, _: Sel, _host: Id, _port: isize, input_out: *mut Id, output_out: *mut Id) {
-    if !input_out.is_null() {
-        unsafe { *input_out = 0 };
-    }
-    if !output_out.is_null() {
-        unsafe { *output_out = 0 };
-    }
+extern "C" fn stream_get_to_host(_: Class, _: Sel, host: Id, port: isize, input_out: *mut Id, output_out: *mut Id) {
+    create_host_stream_pair(host, port, input_out, output_out);
 }
 
 extern "C" fn stream_init(this: Id, _: Sel) -> Id {

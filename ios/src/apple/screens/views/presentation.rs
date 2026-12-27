@@ -20,11 +20,11 @@ use super::modal_motion::{
     overlay_seconds, release_copied_block, take_pending_dismiss, take_pending_modal, PendingModal,
 };
 pub(super) use super::modal_motion::{complete_after, next_modal_token};
+use super::passing::Passing;
 use super::screen::place_upright;
 use super::view::view_state;
 use super::window::{
-    appeared_at_once, did_appear, did_disappear, disappeared_at_once, key_window, put_on_screen, take_out, will_appear,
-    will_disappear,
+    appeared_at_once, did_appear, did_disappear, disappeared_at_once, key_window, put_on_screen, take_out,
 };
 use crate::apple::core_data::{run_loop, string};
 use crate::apple::screens::controls::presenting;
@@ -126,8 +126,11 @@ fn show_presented_with_completion(
     } else {
         0
     };
-    let hiding = covered != 0 && will_disappear(presenter, animated);
-    let showing = will_appear(controller, animated);
+    let hiding = match covered {
+        0 => Passing::nobody(),
+        _ => Passing::leaving(presenter, covered, animated),
+    };
+    let showing = Passing::arriving(controller, view, animated);
     place_upright(window, view);
     attach(window, view, None);
     property_set(controller, "presentedInWindow", window as u64);
@@ -152,20 +155,14 @@ fn show_presented_with_completion(
         if covered != 0 && view_state(covered).superview == window {
             take_out(covered);
         }
-        if showing {
-            if defer_finish {
-                did_appear(controller, animated);
-            } else {
-                shown(controller, animated);
-            }
-        }
-        if hiding {
-            if defer_finish {
-                did_disappear(presenter, animated);
-            } else {
-                gone(presenter, animated);
-            }
-        }
+        showing.end(|screen| match defer_finish {
+            true => did_appear(screen, animated),
+            false => shown(screen, animated),
+        });
+        hiding.end(|screen| match defer_finish {
+            true => did_disappear(screen, animated),
+            false => gone(screen, animated),
+        });
         property_set(controller, "beingPresented", 0);
         presenting::over(coordinator);
         call_copied_block(copied_completion);

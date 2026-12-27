@@ -24,6 +24,7 @@ pub(super) const TEXTURE_TYPE_TWO_DIMENSIONAL_MULTISAMPLE: usize = 4;
 pub(super) const TEXTURE_TYPE_CUBE: usize = 5;
 pub(super) const TEXTURE_TYPE_CUBE_ARRAY: usize = 6;
 pub(super) const TEXTURE_TYPE_THREE_DIMENSIONAL: usize = 7;
+pub(super) const TEXTURE_TYPE_TWO_DIMENSIONAL_MULTISAMPLE_ARRAY: usize = 8;
 
 // `MTLPixelFormat`
 pub(crate) const PIXEL_FORMAT_INVALID: usize = 0;
@@ -138,6 +139,7 @@ pub(super) const RESOURCE_CPU_CACHE_MODE_MASK: usize = 0xF;
 
 // `MTLTextureUsage`
 pub(super) const TEXTURE_USAGE_SHADER_READ: usize = 1;
+pub(super) const TEXTURE_USAGE_SHADER_WRITE: usize = 2;
 pub(super) const TEXTURE_USAGE_RENDER_TARGET: usize = 4;
 
 // `MTLLoadAction` and `MTLStoreAction`

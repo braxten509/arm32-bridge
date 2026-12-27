@@ -61,6 +61,15 @@ fn hosts() -> &'static Mutex<HashMap<Id, HostState>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Returns the stored hostname of a `CFHostRef`, if any.
+pub(super) fn host_name_of(host: Id) -> Option<String> {
+    hosts()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&host)
+        .and_then(|state| state.hostname.clone())
+}
+
 /// Registers the `CFHost` class and all 12 `CFHost.h` C functions.
 pub(super) fn register(registry: &mut Registry) {
     let host_class = object::define_class("CFHost", "NSObject", INSTANCE_SIZE);

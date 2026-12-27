@@ -98,10 +98,12 @@ const AUDIO_SESSION_STRING_CONSTANTS: &[(&str, &str)] = &[
     ("kAudioSession_RouteGroupDescriptionKey_Routes", "Routes"),
 ];
 
+type PropertyListenerMap = HashMap<u32, Vec<(usize, usize)>>;
+
 /// The interruption listener given to `AudioSessionInitialize`: `(function, user_data)`.
 static LISTENER: Mutex<Option<(usize, usize)>> = Mutex::new(None);
 /// Property listeners keyed by property ID: `(function, user_data)`.
-static PROPERTY_LISTENERS: Mutex<Option<HashMap<u32, Vec<(usize, usize)>>>> = Mutex::new(None);
+static PROPERTY_LISTENERS: Mutex<Option<PropertyListenerMap>> = Mutex::new(None);
 /// Stored values from `AudioSessionSetProperty`.
 static SESSION_PROPERTIES: Mutex<Option<HashMap<u32, Vec<u8>>>> = Mutex::new(None);
 /// Whether the audio session is currently between interruption begin and end.
@@ -149,8 +151,8 @@ pub(super) fn register(registry: &mut Registry) {
             ),
             ("category", session_category as usize),
             ("availableCategories", session_categories as usize),
-            ("setActive:error:", yes_with_error as usize),
-            ("setActive:withOptions:error:", yes_with_options_error as usize),
+            ("setActive:error:", session_set_active as usize),
+            ("setActive:withOptions:error:", session_set_active_options as usize),
             ("setMode:error:", session_set_mode as usize),
             ("setPreferredSampleRate:error:", session_set_sample_rate as usize),
             (
@@ -496,12 +498,34 @@ extern "C" fn session_category(this: Id, _selector: Sel) -> Id {
     property_get(this, "category").unwrap_or(0) as Id
 }
 
-extern "C" fn yes_with_error(_this: Id, _selector: Sel, _value: usize, _error: usize) -> bool {
+extern "C" fn session_set_active(this: Id, _selector: Sel, active: u8, error: usize) -> bool {
+    if error != 0 {
+        unsafe { *(error as *mut Id) = 0 };
+    }
+    property_set(this, "active", u64::from(active != 0));
     true
 }
 
-extern "C" fn yes_with_options_error(_this: Id, _selector: Sel, _value: usize, _options: usize, _error: usize) -> bool {
-    true
+extern "C" fn session_set_active_options(this: Id, selector: Sel, active: u8, _options: usize, error: usize) -> bool {
+    session_set_active(this, selector, active, error)
+}
+
+/// Reports whether `AVAudioSession` is currently active in a recording-capable category.
+pub(super) fn has_active_recording_session() -> bool {
+    let Some(&session) = SESSION.get() else {
+        return false;
+    };
+    if property_get(session, "active").unwrap_or(0) == 0 {
+        return false;
+    }
+    let category_id = property_get(session, "category").unwrap_or(0) as Id;
+    if category_id == 0 {
+        return false;
+    }
+    matches!(
+        string::get(category_id).as_str(),
+        "AVAudioSessionCategoryRecord" | "AVAudioSessionCategoryPlayAndRecord"
+    )
 }
 
 extern "C" fn sample_rate(_this: Id, _selector: Sel) -> f64 {

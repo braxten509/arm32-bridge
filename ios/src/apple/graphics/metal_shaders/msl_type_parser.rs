@@ -184,7 +184,9 @@ impl Parser<'_> {
             && matches!(self.peek_at(1).kind, TokenKind::Amp | TokenKind::Star)
             && self.eat(&TokenKind::LParen);
         if bracketed {
-            declared.is_reference |= self.advance().kind == TokenKind::Amp;
+            let token = self.advance().kind.clone();
+            declared.is_reference |= token == TokenKind::Amp;
+            declared.is_pointer |= token == TokenKind::Star;
             self.skip_plain_words();
         }
         let name = self.expect_ident()?;

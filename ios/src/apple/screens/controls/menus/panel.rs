@@ -14,6 +14,7 @@ use crate::apple::screens::controls::fonts::{font, BOLD_FONT, SYSTEM_FONT};
 use crate::apple::screens::controls::helpers::{
     colored, frame_of, new_view_named, send_point, set_float_of, set_frame,
 };
+use crate::apple::screens::controls::{is_symbol_image, resolve_symbol_image, symbol_configuration_for_font};
 use crate::apple::screens::views::image_points;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
@@ -341,11 +342,19 @@ impl Builder {
         if image == 0 {
             return;
         }
-        let Size { width, height } = image_points(image);
+        let symbol_configuration = if is_symbol_image(image) {
+            symbol_configuration_for_font(font(TITLE_FONT.0, TITLE_FONT.1))
+        } else {
+            0
+        };
+        let Size { width, height } = image_points(resolve_symbol_image(image, symbol_configuration));
         let fit = (most / width.max(1.0)).min(most / height.max(1.0)).min(1.0);
         let (width, height) = (width * fit, height * fit);
         let frame = Rect::new(middle.x - width / 2.0, middle.y - height / 2.0, width, height);
         let view = self.add(new_view_named("UIImageView", frame));
+        if symbol_configuration != 0 {
+            runtime::send(view, "setPreferredSymbolConfiguration:", &[symbol_configuration]);
+        }
         runtime::send(view, "setContentMode:", &[FIT]);
         runtime::send(view, "setTintColor:", &[system_color(color)]);
         runtime::send(view, "setImage:", &[image]);

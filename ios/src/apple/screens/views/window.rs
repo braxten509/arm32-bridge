@@ -364,7 +364,8 @@ pub(in crate::apple::screens) fn take_out(view: Id) {
     let window = window_of(parent);
     runtime::send(parent, "willRemoveSubview:", &[view]);
     runtime::send(view, "willMoveToSuperview:", &[0]);
-    let leaving = if on_screen(view) {
+    // Since iOS 7 a hidden window's screens count as shown until they leave it.
+    let leaving = if on_screen(view) || (window != 0 && uses_modern_uikit()) {
         disappearing(view)
     } else {
         Vec::new()

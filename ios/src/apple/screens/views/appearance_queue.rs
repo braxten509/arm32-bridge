@@ -9,6 +9,7 @@
 //! UIKit sends `-viewDidAppear:` and `-viewDidDisappear:` only after Core Animation took the turn's changes,
 //! and begins modal and navigation transitions at commit time rather than inside the triggering call.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use super::layout::layout_wanted;
@@ -30,6 +31,8 @@ pub(super) enum Told {
 
 /// The controllers still to be told, each with a reference held, in the order they changed.
 static WAITING: Mutex<Vec<(Id, Told)>> = Mutex::new(Vec::new());
+/// Whether the main queue was already asked to tell them.
+static IS_POSTED: AtomicBool = AtomicBool::new(false);
 /// Transitions queued to start right before the turn's layout pass.
 static BEFORE_LAYOUT: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(Vec::new());
 
@@ -78,11 +81,13 @@ pub(super) fn tell_later(controller: Id, what: Told) {
         return tell(controller, what);
     }
     counted::retain(controller);
-    let mut waiting = WAITING.lock().unwrap();
-    waiting.push((controller, what));
-    let first = waiting.len() == 1;
-    drop(waiting);
-    if first {
+    WAITING.lock().unwrap().push((controller, what));
+    layout_wanted();
+}
+
+/// Once a turn's layout is done, has the main queue tell those that wait, behind what the app queued.
+pub(super) fn after_layout() {
+    if !WAITING.lock().unwrap().is_empty() && !IS_POSTED.swap(true, Ordering::SeqCst) {
         run_loop::post(run_loop::Work::Queue(Box::new(tell_waiting)));
     }
 }
@@ -105,7 +110,8 @@ pub(in crate::apple::screens) fn forget_all(controller: Id) {
 }
 
 /// Tells every controller that waits, oldest first.
-pub(super) fn tell_waiting() {
+fn tell_waiting() {
+    IS_POSTED.store(false, Ordering::SeqCst);
     let waiting = std::mem::take(&mut *WAITING.lock().unwrap());
     for (controller, what) in waiting {
         tell(controller, what);

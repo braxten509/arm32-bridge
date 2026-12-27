@@ -1,16 +1,18 @@
-//! Additional AVFoundation capture classes: synchronized capture data and video preview layers.
+//! Additional AVFoundation capture classes: synchronized capture data, preview layers, and rotation.
 //!
-//! Used by `super::register` to provide `AVCaptureSynchronizedData`,
-//! `AVCaptureSynchronizedDataCollection`, and `AVCaptureVideoPreviewLayer`. Because this host has
-//! no camera, preview layers never preview frames and synchronized collections are always empty.
+//! Used by `super::register` to provide `AVCaptureSynchronizedData`, `AVCaptureVideoPreviewLayer`,
+//! `AVCaptureSynchronizedDataCollection`, and `AVCaptureDeviceRotationCoordinator`.
+//!
+//! Because this host has no camera, preview layers never preview frames while rotation coordinators
+//! compute horizon-level angles from device position and interface orientation.
 //!
 //! Uses `super::super::core_video::CmTime`, `crate::apple::core_data::string`,
 //! `crate::apple::graphics::geometry::{Point, Rect, Size}`, `crate::apple::graphics::layers`,
 //! `crate::apple::shared::{counted, object, properties, stubs}`, and
 //! `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: default constants, `register`, synchronized data handlers, and preview
-//! layer initializers, properties, and coordinate conversions.
+//! Main parts, in order: default constants, `register`, synchronized data handlers, preview layer
+//! handlers, and `AVCaptureDeviceRotationCoordinator` handlers.
 
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
@@ -18,13 +20,18 @@ use crate::apple::graphics::layers;
 use crate::apple::media::core_video::CmTime;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set_object};
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple::shared::stubs::{return_false, return_nil};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
 /// `AVCaptureVideoOrientationPortrait`.
 const ORIENTATION_PORTRAIT: isize = 1;
+const DEVICE_POSITION_FRONT: isize = 2;
+const ANGLE_PORTRAIT_DEGREES: f64 = 90.0;
+const ANGLE_PORTRAIT_UPSIDE_DOWN_DEGREES: f64 = 270.0;
+const ANGLE_LANDSCAPE_LEFT_DEGREES: f64 = 0.0;
+const ANGLE_LANDSCAPE_RIGHT_DEGREES: f64 = 180.0;
 const DEFAULT_VIDEO_GRAVITY: &str = "AVLayerVideoGravityResizeAspect";
 
 /// Registers `AVCaptureSynchronizedData`, `AVCaptureSynchronizedDataCollection`, and
@@ -104,6 +111,24 @@ pub(super) fn register() {
             (
                 "transformedMetadataObjectForMetadataObject:",
                 preview_transformed_metadata as usize,
+            ),
+        ],
+    );
+
+    let rotation = define_class("AVCaptureDeviceRotationCoordinator", "NSObject", OBJECT_INSTANCE_SIZE);
+    methods(
+        rotation,
+        &[
+            ("initWithDevice:previewLayer:", rotation_init as usize),
+            ("device", rotation_device as usize),
+            ("previewLayer", rotation_preview_layer as usize),
+            (
+                "videoRotationAngleForHorizonLevelPreview",
+                rotation_preview_angle as usize,
+            ),
+            (
+                "videoRotationAngleForHorizonLevelCapture",
+                rotation_capture_angle as usize,
             ),
         ],
     );
@@ -259,4 +284,99 @@ extern "C" fn preview_rect_for_metadata_rect(this: Id, _selector: Sel, rect: Rec
 
 extern "C" fn preview_transformed_metadata(_this: Id, _selector: Sel, _metadata: Id) -> Id {
     0
+}
+
+extern "C" fn rotation_init(this: Id, _selector: Sel, device: Id, preview_layer: Id) -> Id {
+    property_set(this, "rotationDevice", device as u64);
+    property_set(this, "rotationPreviewLayer", preview_layer as u64);
+    this
+}
+
+extern "C" fn rotation_device(this: Id, _selector: Sel) -> Id {
+    property_get(this, "rotationDevice").unwrap_or(0) as Id
+}
+
+extern "C" fn rotation_preview_layer(this: Id, _selector: Sel) -> Id {
+    property_get(this, "rotationPreviewLayer").unwrap_or(0) as Id
+}
+
+fn current_interface_orientation() -> isize {
+    let app_class = runtime::class_named("UIApplication");
+    if app_class != 0 && runtime::responds(app_class, "sharedApplication") {
+        let app = runtime::send(app_class, "sharedApplication", &[]);
+        if app != 0 && runtime::responds(app, "statusBarOrientation") {
+            let orientation = runtime::send(app, "statusBarOrientation", &[]) as isize;
+            if (1..=4).contains(&orientation) {
+                return orientation;
+            }
+        }
+    }
+    ORIENTATION_PORTRAIT
+}
+
+fn device_is_front(coordinator: Id) -> bool {
+    let device = rotation_device(coordinator, 0);
+    device != 0
+        && runtime::responds(device, "position")
+        && (runtime::send(device, "position", &[]) as isize) == DEVICE_POSITION_FRONT
+}
+
+extern "C" fn rotation_preview_angle(this: Id, _selector: Sel) -> f64 {
+    let front = device_is_front(this);
+    match current_interface_orientation() {
+        2 => ANGLE_PORTRAIT_UPSIDE_DOWN_DEGREES,
+        3 => {
+            if front {
+                ANGLE_LANDSCAPE_RIGHT_DEGREES
+            } else {
+                ANGLE_LANDSCAPE_LEFT_DEGREES
+            }
+        }
+        4 => {
+            if front {
+                ANGLE_LANDSCAPE_LEFT_DEGREES
+            } else {
+                ANGLE_LANDSCAPE_RIGHT_DEGREES
+            }
+        }
+        _ => ANGLE_PORTRAIT_DEGREES,
+    }
+}
+
+extern "C" fn rotation_capture_angle(this: Id, _selector: Sel) -> f64 {
+    let front = device_is_front(this);
+    let device_class = runtime::class_named("UIDevice");
+    let orientation = if device_class != 0 && runtime::responds(device_class, "currentDevice") {
+        let device = runtime::send(device_class, "currentDevice", &[]);
+        if device != 0 && runtime::responds(device, "orientation") {
+            let value = runtime::send(device, "orientation", &[]) as isize;
+            if (1..=4).contains(&value) {
+                value
+            } else {
+                current_interface_orientation()
+            }
+        } else {
+            current_interface_orientation()
+        }
+    } else {
+        current_interface_orientation()
+    };
+    match orientation {
+        2 => ANGLE_PORTRAIT_UPSIDE_DOWN_DEGREES,
+        3 => {
+            if front {
+                ANGLE_LANDSCAPE_RIGHT_DEGREES
+            } else {
+                ANGLE_LANDSCAPE_LEFT_DEGREES
+            }
+        }
+        4 => {
+            if front {
+                ANGLE_LANDSCAPE_LEFT_DEGREES
+            } else {
+                ANGLE_LANDSCAPE_RIGHT_DEGREES
+            }
+        }
+        _ => ANGLE_PORTRAIT_DEGREES,
+    }
 }

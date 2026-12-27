@@ -12,7 +12,7 @@ use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::{self, configurations, swipe_actions, text_size, Insets};
 use crate::apple::screens::touch;
-use crate::apple::screens::views::{built_for_ios6, image_points, screen_points, view_state};
+use crate::apple::screens::views::{built_for_ios6, image_points, image_view_shown, screen_points, view_state};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
@@ -101,7 +101,8 @@ pub(super) fn layout_cell(cell: Id, table: Id) {
     let right = size.width - margin;
     let image_view = get_id(cell, "imageView");
     if image_view != 0 && get_id(image_view, "image") != 0 {
-        let picture = image_points(get_id(image_view, "image"));
+        let shown = image_view_shown(image_view);
+        let picture = image_points(shown);
         let (width, height) = (picture.width.min(size.height), picture.height.min(size.height));
         set_frame(
             image_view,

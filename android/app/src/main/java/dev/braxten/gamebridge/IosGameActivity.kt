@@ -555,6 +555,10 @@ class IosGameActivity :
         return OfflineIosHttp.perform(method, urlString, headerLines, body, transfer)
     }
 
+    /** Called over JNI by the iOS TLS layer to drive one Android SSLEngine request. */
+    @Suppress("unused")
+    fun tlsChannelCall(request: ByteArray): ByteArray = IosTlsChannel.call(request)
+
     private external fun nativeDownloadProgress(
         task: Long,
         count: Long,

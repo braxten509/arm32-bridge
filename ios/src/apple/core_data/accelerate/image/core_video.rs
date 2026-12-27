@@ -488,6 +488,7 @@ pub(super) fn register(registry: &mut Registry) {
         "vImageCVImageFormat_Create" => create,
         "vImageCVImageFormat_CreateWithCVPixelBuffer" => create_with_pixel_buffer,
         "vImageCVImageFormat_Copy" => copy,
+        "vImageCVImageFormat_GetFormatCode" => format_type,
         "vImageCVImageFormat_GetFormatTypeCode" => format_type,
         "vImageCVImageFormat_GetImageFormatType" => format_type,
         "vImageCVImageFormat_GetChannelCount" => channel_count,

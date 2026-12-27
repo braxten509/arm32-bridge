@@ -293,7 +293,8 @@ extern "C" fn encoder_set_viewport(this: Id, _: Sel, viewport: MetalViewport) {
 
 extern "C" fn encoder_set_viewports(this: Id, _: Sel, viewports: *const MetalViewport, count: usize) {
     if !viewports.is_null() && count > 0 {
-        push_action(this, RenderAction::SetViewport(unsafe { *viewports }));
+        let slice = unsafe { std::slice::from_raw_parts(viewports, count.min(16)) };
+        push_action(this, RenderAction::SetViewports(slice.to_vec()));
     }
 }
 
@@ -303,7 +304,8 @@ extern "C" fn encoder_set_scissor(this: Id, _: Sel, scissor: MetalScissorRect) {
 
 extern "C" fn encoder_set_scissors(this: Id, _: Sel, scissors: *const MetalScissorRect, count: usize) {
     if !scissors.is_null() && count > 0 {
-        push_action(this, RenderAction::SetScissor(unsafe { *scissors }));
+        let slice = unsafe { std::slice::from_raw_parts(scissors, count.min(16)) };
+        push_action(this, RenderAction::SetScissors(slice.to_vec()));
     }
 }
 

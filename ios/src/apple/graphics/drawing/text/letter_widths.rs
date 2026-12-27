@@ -34,12 +34,40 @@ const PAIR_UNIT: f64 = 1.0 / 1000.0;
 const PAIR_ZERO: i32 = 2200;
 /// Stands in the table for a digit that is as wide as all others.
 const EVEN_DIGIT: char = '\u{E000}';
-/// A name with this at its end has digits that are all as wide as a zero.
-pub(crate) const EVEN_DIGITS: &str = ";digits";
+/// A name with this behind it has digits that are all as wide as a zero.
+const EVEN_DIGITS: &str = ";digits";
+/// A name with this and a number behind it has lines that lie so far apart, as a share of the size.
+const LINE_SHARE: &str = ";line";
 
 /// A font's name as programs know it.
 pub(crate) fn plain_name(name: &str) -> &str {
-    name.strip_suffix(EVEN_DIGITS).unwrap_or(name)
+    name.split(';').next().unwrap_or(name)
+}
+
+pub(crate) fn has_even_digits(name: &str) -> bool {
+    name.contains(EVEN_DIGITS)
+}
+
+/// The same font with digits that are all equally wide, or with its usual ones.
+pub(crate) fn with_even_digits(name: &str, even: bool) -> String {
+    let digits = if even { EVEN_DIGITS } else { "" };
+    let lines = name.find(LINE_SHARE).map_or("", |start| &name[start..]);
+    format!("{}{digits}{lines}", plain_name(name))
+}
+
+/// How far apart the lines of a text style's font lie, as a share of its size; None for other fonts.
+pub(crate) fn line_share(name: &str) -> Option<f64> {
+    let (_, share) = name.split_once(LINE_SHARE)?;
+    share.parse().ok()
+}
+
+/// The same font with lines that lie this far apart.
+pub(crate) fn with_line_share(name: &str, share: f64) -> String {
+    format!("{}{LINE_SHARE}{share}", without_line_share(name))
+}
+
+pub(super) fn without_line_share(name: &str) -> &str {
+    name.split(LINE_SHARE).next().unwrap_or(name)
 }
 
 type Pairs = HashMap<(u8, u8), f64>;
@@ -308,7 +336,7 @@ impl LetterWidths {
         };
         Some(LetterWidths {
             source,
-            even_digits: name.ends_with(EVEN_DIGITS),
+            even_digits: has_even_digits(name),
         })
     }
 

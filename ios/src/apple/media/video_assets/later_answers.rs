@@ -5,18 +5,20 @@
 //!
 //! Main parts, in order: `register`, `answer`, and the methods.
 
-use super::game_fed;
+use super::{asset_metadata, game_fed};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::done_blocks::DoneBlock;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::{counted, done_blocks};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
-/// Traits a track can be picked by; a picture can be seen and a sound can be heard.
+/// Traits a track can be picked by; a picture can be seen, a sound heard, and subtitles read.
 const CAN_BE_SEEN: &str = "AVMediaCharacteristicVisual";
 const CAN_BE_HEARD: &str = "AVMediaCharacteristicAudible";
+const CAN_BE_READ: &str = "AVMediaCharacteristicLegible";
 const PICTURE: &str = "vide";
 const SOUND: &str = "soun";
+const SUBTITLE: &str = "sbtl";
 
 pub(super) fn register() {
     for class in ["AVAsset", "AVMutableComposition"] {
@@ -30,10 +32,10 @@ pub(super) fn register() {
                     load_with_trait as usize,
                 ),
                 ("loadTrackWithTrackID:completionHandler:", load_with_number as usize),
-                ("loadMetadataForFormat:completionHandler:", load_nothing_of as usize),
+                ("loadMetadataForFormat:completionHandler:", load_metadata_of as usize),
                 (
                     "loadMediaSelectionGroupForMediaCharacteristic:completionHandler:",
-                    load_no_group as usize,
+                    load_group_of as usize,
                 ),
             ],
         );
@@ -58,8 +60,9 @@ fn answer(asset: Id, block: usize, find: impl FnOnce() -> Id + Send + 'static) {
 
 fn type_of(trait_name: Id) -> &'static str {
     match string::get(trait_name).as_str() {
-        CAN_BE_SEEN | "public.visual" => PICTURE,
+        CAN_BE_SEEN | "public.visual" | "AVMediaCharacteristicFrameBased" => PICTURE,
         CAN_BE_HEARD | "public.audible" => SOUND,
+        CAN_BE_READ | "public.legible" => SUBTITLE,
         _ => "",
     }
 }
@@ -67,6 +70,19 @@ fn type_of(trait_name: Id) -> &'static str {
 fn tracks_of_type(asset: Id, kind: &str) -> Id {
     if kind.is_empty() {
         return collections::array_autoreleased(&[]);
+    }
+    if kind == SUBTITLE {
+        let mut combined = collections::array_items(runtime::send(
+            asset,
+            "tracksWithMediaType:",
+            &[counted::autorelease(string::make("sbtl"))],
+        ));
+        combined.extend(collections::array_items(runtime::send(
+            asset,
+            "tracksWithMediaType:",
+            &[counted::autorelease(string::make("text"))],
+        )));
+        return collections::array_autoreleased(&combined);
     }
     runtime::send(
         asset,
@@ -81,7 +97,12 @@ extern "C" fn with_trait(this: Id, _: Sel, trait_name: Id) -> Id {
 
 extern "C" fn has_trait(track: Id, _: Sel, trait_name: Id) -> bool {
     let kind = string::get(runtime::send(track, "mediaType", &[]));
-    !kind.is_empty() && kind == type_of(trait_name)
+    let expected = type_of(trait_name);
+    if expected == SUBTITLE {
+        matches!(kind.as_str(), "sbtl" | "text" | "clcp")
+    } else {
+        !kind.is_empty() && kind == expected
+    }
 }
 
 extern "C" fn load_of_type(this: Id, _: Sel, kind: Id, block: usize) {
@@ -100,10 +121,18 @@ extern "C" fn load_with_number(this: Id, _: Sel, number: i32, block: usize) {
     });
 }
 
-extern "C" fn load_nothing_of(this: Id, _: Sel, _format: Id, block: usize) {
-    answer(this, block, || collections::array_autoreleased(&[]));
+extern "C" fn load_metadata_of(this: Id, _: Sel, format: Id, block: usize) {
+    let format_text = string::get(format);
+    answer(this, block, move || {
+        let format_id = counted::autorelease(string::make(&format_text));
+        asset_metadata::metadata_items_for_format(this, format_id)
+    });
 }
 
-extern "C" fn load_no_group(this: Id, _: Sel, _trait_name: Id, block: usize) {
-    answer(this, block, || 0);
+extern "C" fn load_group_of(this: Id, _: Sel, trait_name: Id, block: usize) {
+    let characteristic = string::get(trait_name);
+    answer(this, block, move || {
+        let name = counted::autorelease(string::make(&characteristic));
+        runtime::send(this, "mediaSelectionGroupForMediaCharacteristic:", &[name])
+    });
 }

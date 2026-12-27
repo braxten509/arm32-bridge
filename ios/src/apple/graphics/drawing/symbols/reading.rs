@@ -64,7 +64,7 @@ impl Symbol {
 }
 
 /// Endings for the same symbol in another script or reading direction.
-const SCRIPTS: &[&str] = &[
+pub(super) const SCRIPTS: &[&str] = &[
     "ar", "bn", "el", "gu", "he", "hi", "ja", "km", "kn", "ko", "ml", "mni", "mr", "my", "or", "pa", "rtl", "ru",
     "sat", "si", "ta", "te", "th", "zh",
 ];

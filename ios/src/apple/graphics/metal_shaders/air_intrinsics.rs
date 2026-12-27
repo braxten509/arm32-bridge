@@ -15,7 +15,7 @@ use super::air_values::{Emitter, Operand, Pointer};
 use super::glsl_shapes::{Scalar, Shape, TextureShape};
 use super::glsl_subgroups::subgroup_call;
 use super::glsl_textures::{read_name, CUBE_DIRECTION};
-use super::{ResourceKind, SamplerChoice, ShaderStage};
+use super::{ResourceKind, SamplerChoice};
 
 /// Stands for the sampler that a read of single pixels is given.
 const READ_SAMPLER: u32 = u32::MAX;
@@ -76,9 +76,11 @@ pub(crate) fn emit_call(
     if rest.starts_with("discard_fragment") {
         emitter.line("discard;");
     } else if rest.starts_with("wg.barrier") || rest.starts_with("simdgroup.barrier") {
-        emitter.line("memoryBarrierShared();");
+        emitter.line("memoryBarrier();");
         emitter.line("barrier();");
-    } else if rest.starts_with("atomic.fence") && emitter.stage == ShaderStage::Compute {
+    } else if rest.starts_with("fence_texture_") {
+        emitter.line("memoryBarrierImage();");
+    } else if rest.starts_with("atomic.fence") {
         emitter.line("memoryBarrier();");
     } else if rest.starts_with("simd_is_helper_thread") {
         assign_color(emitter, result_id, "gl_HelperInvocation")?;
@@ -240,7 +242,11 @@ fn texture_access(
         };
         let measure = match () {
             _ if texture.written => format!("imageSize({texture_name})"),
-            _ if texture.kind == ResourceKind::Texture2DSamples || texture.wraps => {
+            _ if matches!(
+                texture.kind,
+                ResourceKind::Texture2DSamples | ResourceKind::Texture2DSamplesArray
+            ) || texture.wraps =>
+            {
                 format!("textureSize({texture_name}{})", if texture.wraps { ", 0" } else { "" })
             }
             _ => format!("textureSize({texture_name}, int({}))", value(0)),

@@ -202,6 +202,20 @@ impl<'a> Parser<'a> {
             self.skip_leading_marks();
             let initializer = if self.eat(&TokenKind::Assign) || self.peek().kind == TokenKind::LBrace {
                 Some(self.parse_assignment()?)
+            } else if self.eat(&TokenKind::LParen) {
+                let mut items = Vec::new();
+                while !self.at_eof() && !self.eat(&TokenKind::RParen) {
+                    items.push(self.parse_assignment()?);
+                    if !self.eat(&TokenKind::Comma) {
+                        self.expect(&TokenKind::RParen)?;
+                        break;
+                    }
+                }
+                if items.len() == 1 {
+                    items.into_iter().next()
+                } else {
+                    Some(MslExpression::InitializerList(items))
+                }
             } else {
                 None
             };

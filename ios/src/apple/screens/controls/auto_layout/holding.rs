@@ -198,10 +198,13 @@ pub(in crate::apple::screens) fn place_by_rules(view: Id) {
     }
 }
 
-/// Hears that what `view` shows changed, and with it perhaps the size it asks for.
+/// Hears that what `view` shows changed, and with it perhaps its intrinsic size, insets, or baseline.
 pub(crate) fn own_size_changed(view: Id) {
-    if in_use() && view_state(view).automatic.placed_by_rules {
-        layout_changed(view);
+    if in_use() {
+        let notes = &view_state(view).automatic;
+        if notes.placed_by_rules || notes.frame_counts {
+            layout_changed(view);
+        }
     }
 }
 

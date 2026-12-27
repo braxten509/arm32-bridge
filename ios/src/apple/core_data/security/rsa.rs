@@ -19,6 +19,7 @@ pub const RSA_PSS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0
 const MAXIMUM_MODULUS_BYTES: usize = 1024;
 
 /// An RSA public key.
+#[derive(Clone)]
 pub struct PublicKey {
     modulus: Modulus,
     exponent: Vec<u8>,
@@ -91,12 +92,14 @@ impl PublicKey {
 /// An RSA private key with its two primes.
 pub struct PrivateKey {
     pub public: PublicKey,
+    private_exponent: Vec<u8>,
     prime_first: Modulus,
     prime_second: Modulus,
     exponent_first: Vec<u8>,
     exponent_second: Vec<u8>,
     /// The inverse of the second prime modulo the first.
     coefficient: Vec<u64>,
+    coefficient_bytes: Vec<u8>,
 }
 
 impl PrivateKey {
@@ -132,7 +135,7 @@ impl PrivateKey {
         for field in &mut fields {
             *field = der::unsigned(reader.expect(der::INTEGER)?);
         }
-        let [modulus, public_exponent, _private_exponent, first, second, exponent_first, exponent_second, coefficient] =
+        let [modulus, public_exponent, private_exponent, first, second, exponent_first, exponent_second, coefficient] =
             fields;
         let public = PublicKey::new(modulus, public_exponent)?;
         let prime_first = Modulus::new(first)?;
@@ -150,15 +153,42 @@ impl PrivateKey {
         {
             return None;
         }
-        let coefficient = prime_first.number(coefficient)?;
+        let coefficient_limbs = prime_first.number(coefficient)?;
         Some(PrivateKey {
             public,
+            private_exponent: private_exponent.to_vec(),
             exponent_first: exponent_first.to_vec(),
             exponent_second: exponent_second.to_vec(),
-            coefficient,
+            coefficient: coefficient_limbs,
+            coefficient_bytes: coefficient.to_vec(),
             prime_first,
             prime_second,
         })
+    }
+
+    /// Encodes this private key as PKCS#1 `RSAPrivateKey` DER.
+    pub fn to_pkcs1_der(&self) -> Vec<u8> {
+        let mut body = der::unsigned_element(&[]);
+        body.extend(der::unsigned_element(&self.public.modulus.bytes()));
+        body.extend(der::unsigned_element(&self.public.exponent));
+        body.extend(der::unsigned_element(&self.private_exponent));
+        body.extend(der::unsigned_element(&self.prime_first.bytes()));
+        body.extend(der::unsigned_element(&self.prime_second.bytes()));
+        body.extend(der::unsigned_element(&self.exponent_first));
+        body.extend(der::unsigned_element(&self.exponent_second));
+        body.extend(der::unsigned_element(&self.coefficient_bytes));
+        der::element(der::SEQUENCE, &body)
+    }
+
+    /// Encodes this private key as PKCS#8 `PrivateKeyInfo` DER.
+    pub fn to_pkcs8_der(&self) -> Vec<u8> {
+        let pkcs1 = self.to_pkcs1_der();
+        let mut algorithm = der::element(der::OBJECT_ID, RSA_ENCRYPTION);
+        algorithm.extend_from_slice(&[0x05, 0x00]);
+        let mut body = der::unsigned_element(&[]);
+        body.extend(der::element(der::SEQUENCE, &algorithm));
+        body.extend(der::element(der::OCTET_STRING, &pkcs1));
+        der::element(der::SEQUENCE, &body)
     }
 
     /// Computes `input ^ private exponent mod modulus`; `None` for input out of range or a bad key.

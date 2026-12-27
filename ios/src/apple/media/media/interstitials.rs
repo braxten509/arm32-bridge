@@ -9,6 +9,10 @@
 //! Main parts, in order: notification constants and class tables, `register`, event factory and
 //! time-property handlers, monitor handlers, and controller scheduling/cancellation handlers.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use super::player_video_output::WeakSlot;
 use crate::apple::core_data::run_loop::{post, Work};
 use crate::apple::core_data::{collections, string};
 use crate::apple::media::core_video::{CmTime, CmTimeRange};
@@ -20,8 +24,67 @@ use crate::apple::shared::properties::{property_get, property_set, property_set_
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::leak;
 
-const EVENTS_CHANGED: &str = "EventsDidChangeNotification";
-const CURRENT_EVENT_CHANGED: &str = "CurrentEventDidChangeNotification";
+const EVENTS_CHANGED: &str = "AVPlayerInterstitialEventMonitorEventsDidChangeNotification";
+const CURRENT_EVENT_CHANGED: &str = "AVPlayerInterstitialEventMonitorCurrentEventDidChangeNotification";
+
+struct ControllerRecord {
+    primary_player: WeakSlot,
+    events: Vec<Id>,
+}
+
+impl Drop for ControllerRecord {
+    fn drop(&mut self) {
+        for event in self.events.drain(..) {
+            counted::release(event);
+        }
+    }
+}
+
+static CONTROLLER_EVENTS: Mutex<Option<HashMap<Id, ControllerRecord>>> = Mutex::new(None);
+
+/// Returns retained `AVPlayerInterstitialEvent` objects scheduled for `item`.
+pub(super) fn events_for_item(item: Id) -> Vec<Id> {
+    if item == 0 {
+        return Vec::new();
+    }
+    let candidates: Vec<(Id, Vec<Id>)> = {
+        let mut guard = CONTROLLER_EVENTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(table) = guard.as_mut() else {
+            return Vec::new();
+        };
+        let mut live = Vec::new();
+        let mut dead_keys = Vec::new();
+        for (&controller, record) in table.iter() {
+            let player = record.primary_player.load_retained();
+            if player == 0 {
+                dead_keys.push(controller);
+                continue;
+            }
+            let copied_events: Vec<Id> = record.events.iter().copied().map(counted::retain).collect();
+            live.push((player, copied_events));
+        }
+        for key in dead_keys {
+            table.remove(&key);
+        }
+        live
+    };
+    let mut matched = Vec::new();
+    for (player, events) in candidates {
+        let player_current_item = runtime::send(player, "currentItem", &[]);
+        for event in events {
+            let primary_item = runtime::send(event, "primaryItem", &[]);
+            if primary_item == item || (primary_item == 0 && player_current_item == item) {
+                matched.push(event);
+            } else {
+                counted::release(event);
+            }
+        }
+        counted::release(player);
+    }
+    matched
+}
 
 const CLASSES: &[Described] = &[
     Described {
@@ -309,6 +372,21 @@ extern "C" fn controller_set_events(this: Id, _: Sel, events: Id) {
     let copied = collections::array_from(&list);
     property_set_object(this, "events", copied);
     counted::release(copied);
+    let primary_player = runtime::send(this, "primaryPlayer", &[]);
+    if primary_player != 0 {
+        let retained_events: Vec<Id> = list.iter().copied().map(counted::retain).collect();
+        CONTROLLER_EVENTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(
+                this,
+                ControllerRecord {
+                    primary_player: WeakSlot::new(primary_player),
+                    events: retained_events,
+                },
+            );
+    }
     let interstitial_player = runtime::send(this, "interstitialPlayer", &[]);
     if interstitial_player != 0 && runtime::responds(interstitial_player, "removeAllItems") {
         runtime::send(interstitial_player, "removeAllItems", &[]);

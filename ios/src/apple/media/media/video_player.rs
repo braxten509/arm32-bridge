@@ -27,8 +27,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 mod playback;
 #[path = "video_watching.rs"]
 pub(super) mod watching;
+pub(in crate::apple::media) use playback::audio_mix_set;
 pub(super) use playback::item_time_at_host;
-use playback::{cancel_seek, item_error, item_status, seek, set_status};
+use playback::{cancel_seek, item_error, item_status, set_status};
 pub use playback::{video_clock, video_prepared, video_seek_finished};
 
 const TIME_VALID: u32 = 1;
@@ -115,6 +116,7 @@ pub fn video_ended(token: u64, failed: bool) {
         }
     };
     if let Some((player, item)) = finished {
+        super::audio_mix_player::stop_for_player(player);
         run_loop::post(run_loop::Work::Native(Box::new(move || {
             cancel_seek(item, 0);
             if failed {
@@ -135,16 +137,21 @@ pub fn shows_video(view: Id) -> bool {
     layer_shows_video(views::view_state(view).layer)
 }
 
-/// Reports whether `layer` is an `AVPlayerLayer` attached to a player.
+/// Reports whether `layer` is an `AVPlayerLayer` attached to a player using the native `VideoScreen`.
 pub fn layer_shows_video(layer: Id) -> bool {
-    layer != 0
-        && property_get(layer, "player").is_some_and(|player| player != 0)
-        && runtime::send(layer, "isKindOfClass:", &[runtime::class_named("AVPlayerLayer") as Id]) & BOOL_BYTE_MASK != 0
+    if layer == 0 {
+        return false;
+    }
+    let player = property_get(layer, "player").unwrap_or(0) as Id;
+    if player == 0 || super::composition_layer::is_active_for_player(player) {
+        return false;
+    }
+    runtime::send(layer, "isKindOfClass:", &[runtime::class_named("AVPlayerLayer") as Id]) & BOOL_BYTE_MASK != 0
 }
 
 /// Stops any active video when `UIView -removeFromSuperview` removes its hosting view.
 pub fn view_removed(view: Id) {
-    if showing().is_none() {
+    if showing().is_none() && !super::composition_layer::any_active() {
         return;
     }
     if let Some(player) = property_get(view, "moviePlayerOf") {
@@ -245,19 +252,6 @@ pub(super) fn register(registry: &mut Registry) {
             ("status", item_status as usize),
             ("error", item_error as usize),
             ("currentTime", item_current_time as usize),
-            ("seekToTime:", item_seek_to_time as usize),
-            ("seekToTime:completionHandler:", item_seek_to_time_completion as usize),
-            (
-                "seekToTime:toleranceBefore:toleranceAfter:",
-                item_seek_to_time_tolerance as usize,
-            ),
-            (
-                "seekToTime:toleranceBefore:toleranceAfter:completionHandler:",
-                item_seek_to_time_tolerance_completion as usize,
-            ),
-            ("seekToDate:", item_seek_to_date as usize),
-            ("seekToDate:completionHandler:", item_seek_to_date_completion as usize),
-            ("cancelPendingSeeks", cancel_seek as usize),
         ],
     );
     playback::register_speed_methods(item);
@@ -282,18 +276,9 @@ pub(super) fn register(registry: &mut Registry) {
             ("setActionAtItemEnd:", player_set_action_at_end as usize),
             ("playImmediatelyAtRate:", player_set_rate as usize),
             ("currentTime", player_current_time as usize),
-            ("seekToTime:", player_seek_to_time as usize),
-            ("seekToTime:completionHandler:", player_seek_to_time_completion as usize),
-            (
-                "seekToTime:toleranceBefore:toleranceAfter:",
-                player_seek_to_time_tolerance as usize,
-            ),
-            (
-                "seekToTime:toleranceBefore:toleranceAfter:completionHandler:",
-                player_seek_to_time_tolerance_completion as usize,
-            ),
         ],
     );
+    playback::register_seek_methods(item, player);
     watching::register();
 }
 
@@ -303,6 +288,8 @@ extern "C" fn player_set_action_at_end(this: Id, _: Sel, action: isize) {
 
 /// Takes `player`'s video off the phone screen when the game stops or detaches it.
 pub(super) fn close_video_of(player: Id) {
+    super::composition_layer::stop(player);
+    super::audio_mix_player::stop_for_player(player);
     bump_skip_generation(player_item(player, 0));
     let closed = {
         let mut active = showing();
@@ -328,13 +315,28 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
         .unwrap_or_else(|| playback::player_default_rate(player, 0));
     watching::set_rate(player, desired);
     playback::note_rate(item, f64::from(desired));
-    let path_exists = !path.is_empty() && (path.contains("://") || std::fs::File::open(path).is_ok());
-    if !path_exists {
-        set_status(item, Some("The media file could not be opened"));
-        cancel_seek(item, 0);
-        tell_ended(player, item);
-        return;
-    }
+    let mix_owns_sound = match playback::prepare_show_video(
+        player,
+        item,
+        path,
+        desired,
+        player_volume(player, 0),
+        player_is_muted(player, 0),
+    ) {
+        playback::ShowPreparation::Failed(reason) => {
+            set_status(item, Some(reason));
+            cancel_seek(item, 0);
+            tell_ended(player, item);
+            return;
+        }
+        playback::ShowPreparation::CompositionHandled(should_end) => {
+            if should_end {
+                tell_ended(player, item);
+            }
+            return;
+        }
+        playback::ShowPreparation::Normal(owns_sound) => owns_sound,
+    };
     if let Some(screen) = VIDEO_SCREEN.get() {
         let (token, old, resume) = {
             let mut active = showing();
@@ -363,8 +365,12 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
             if resume {
                 (screen.resume)(token);
             }
+            if mix_owns_sound {
+                (screen.volume)(token, 0.0);
+            }
         } else {
             if let Some(old) = old {
+                super::audio_mix_player::stop_for_player(old.player);
                 cancel_seek(old.item, 0);
                 (screen.stop)(old.token);
             }
@@ -388,6 +394,8 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
 }
 
 pub(super) fn pause_video_of(player: Id) {
+    super::composition_layer::pause(player);
+    super::audio_mix_player::pause_for_player(player);
     let item = player_item(player, 0);
     playback::note_rate(item, 0.0);
     watching::set_rate(player, 0.0);
@@ -441,8 +449,22 @@ fn tell_ended(player: Id, item: Id) {
     run_loop::post(run_loop::Work::Block(block));
 }
 
+/// Finishes an active composition playback when its timeline reaches `clamped_seconds`.
+pub(super) fn finish_composition_playback(player: Id, item: Id, clamped_seconds: f64) {
+    playback::note_rate(item, 0.0);
+    property_set(item, "positionMicros", (clamped_seconds.max(0.0) * 1e6) as u64);
+    end(player, item);
+}
+
+/// Returns the current playback rate of `player`.
+pub(super) fn rate_of(player: Id) -> f32 {
+    player_rate(player, 0)
+}
+
 /// The video stopped by itself: the player's rate falls, the game hears of the end, then of the pause.
 fn end(player: Id, item: Id) {
+    super::composition_layer::stop(player);
+    super::audio_mix_player::stop_for_player(player);
     watching::reach_end(player, item);
     watching::set_rate(player, 0.0);
     announce_end(player, item);
@@ -582,17 +604,30 @@ extern "C" fn player_set_muted(this: Id, _selector: Sel, muted: u8) {
 
 /// Tells the phone how loud `player`'s video is, if it is the one on screen.
 fn send_volume(player: Id) {
-    let volume = if player_is_muted(player, 0) {
-        0.0
-    } else {
-        player_volume(player, 0)
-    };
+    let muted = player_is_muted(player, 0);
+    let volume = if muted { 0.0 } else { player_volume(player, 0) };
+    super::audio_mix_player::set_volume_and_mute(player, player_volume(player, 0), muted);
+    let item = player_item(player, 0);
+    let screen_volume =
+        if super::audio_mix_player::owns_audio(player) || super::audio_mix_player::item_audio_disabled(item) {
+            0.0
+        } else {
+            volume
+        };
     let token = showing()
         .as_ref()
         .filter(|now| now.player == player)
         .map(|now| now.token);
     if let (Some(token), Some(screen)) = (token, VIDEO_SCREEN.get()) {
-        (screen.volume)(token, volume);
+        (screen.volume)(token, screen_volume);
+    }
+}
+
+/// Refreshes active `VideoScreen` volume when an item's audible media selection changes.
+pub(in crate::apple::media) fn refresh_screen_volume_for_item(item: Id) {
+    let player = showing().as_ref().filter(|now| now.item == item).map(|now| now.player);
+    if let Some(player) = player {
+        send_volume(player);
     }
 }
 
@@ -602,73 +637,6 @@ extern "C" fn item_current_time(this: Id, _selector: Sel) -> CmTime {
 
 extern "C" fn player_current_time(this: Id, selector: Sel) -> CmTime {
     item_current_time(player_item(this, selector), selector)
-}
-
-extern "C" fn item_seek_to_time(this: Id, _selector: Sel, time: CmTime) {
-    seek(this, time, 0);
-}
-
-extern "C" fn item_seek_to_time_completion(this: Id, _selector: Sel, time: CmTime, completion: usize) {
-    seek(this, time, completion);
-}
-
-extern "C" fn item_seek_to_time_tolerance(
-    this: Id,
-    _selector: Sel,
-    time: CmTime,
-    _tolerance_before: CmTime,
-    _tolerance_after: CmTime,
-) {
-    seek(this, time, 0);
-}
-
-extern "C" fn item_seek_to_time_tolerance_completion(
-    this: Id,
-    _selector: Sel,
-    time: CmTime,
-    _tolerance_before: CmTime,
-    _tolerance_after: CmTime,
-    completion: usize,
-) {
-    seek(this, time, completion);
-}
-
-extern "C" fn item_seek_to_date(_this: Id, _selector: Sel, _date: Id) -> bool {
-    false
-}
-
-extern "C" fn item_seek_to_date_completion(_this: Id, _selector: Sel, _date: Id, completion: usize) -> bool {
-    seek(0, CmTime::valid(0, 1), completion);
-    false
-}
-
-extern "C" fn player_seek_to_time(this: Id, selector: Sel, time: CmTime) {
-    seek(player_item(this, selector), time, 0);
-}
-
-extern "C" fn player_seek_to_time_completion(this: Id, selector: Sel, time: CmTime, completion: usize) {
-    seek(player_item(this, selector), time, completion);
-}
-
-extern "C" fn player_seek_to_time_tolerance(
-    this: Id,
-    selector: Sel,
-    time: CmTime,
-    _tolerance_before: CmTime,
-    _tolerance_after: CmTime,
-) {
-    seek(player_item(this, selector), time, 0);
-}
-
-extern "C" fn player_seek_to_time_tolerance_completion(
-    this: Id,
-    selector: Sel,
-    time: CmTime,
-    _tolerance_before: CmTime,
-    _tolerance_after: CmTime,
-    completion: usize,
-) {
-    seek(player_item(this, selector), time, completion);
 }
 
 /// Converts a `CMTime` to seconds, returning `NaN` for invalid or indefinite values.

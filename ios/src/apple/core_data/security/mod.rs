@@ -16,13 +16,21 @@ mod big_number;
 mod certificate;
 mod der;
 mod elliptic_curve;
+pub mod key_management;
 pub mod keys;
 mod pkcs12;
 mod pkcs12_crypto;
+pub mod protocol_metadata;
+pub mod protocol_options;
+pub mod protocol_types;
 mod rsa;
 mod rsa_padding;
+mod secure_transport;
+mod secure_transport_io;
+mod secure_transport_settings;
 pub mod trust;
 mod trust_chain;
+mod trust_extras;
 
 use std::io::Read;
 
@@ -38,18 +46,33 @@ pub const AUTH_FAILED: i32 = -25293;
 pub const BUFFER_TOO_SMALL: i32 = -25301;
 pub const DECODE_ERROR: i32 = -26275;
 pub const HOST_MISMATCH: i32 = -67602;
+pub const INVALID_PURPOSE: i32 = -67609;
+pub const WEAK_KEY: i32 = -67735;
 pub const VERIFY_FAILED: i32 = -67808;
 pub const CERT_EXPIRED: i32 = -67818;
+pub const CERT_REVOKED: i32 = -67819;
 pub const NOT_TRUSTED: i32 = -67843;
 
 const OS_STATUS_ERROR_DOMAIN: &str = "NSOSStatusErrorDomain";
 
-/// Registers all Security keys, trust, certificate, policy, PKCS#12, identity, and access control APIs.
+/// Registers all Security keys, trust, certificate, policy, PKCS#12, identity, access control,
+/// `sec_protocol_*`, and Secure Transport (`SSL*`) APIs.
 pub fn register(registry: &mut Registry) {
     keys::register(registry);
+    key_management::register(registry);
     trust::register(registry);
+    trust_extras::register(registry);
     pkcs12::register(registry);
     access_control::register(registry);
+    protocol_types::register(registry);
+    protocol_options::register(registry);
+    protocol_metadata::register(registry);
+    secure_transport::register(registry);
+}
+
+/// Parses a DER-encoded X.509 certificate for sibling Apple framework layers.
+pub fn certificate_from_der(bytes: &[u8]) -> Option<certificate::Certificate> {
+    certificate::Certificate::from_der(bytes)
 }
 
 /// Writes a retained `CFErrorRef` (`NSOSStatusErrorDomain`) to `error_out` when non-null.

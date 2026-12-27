@@ -12,6 +12,10 @@
 use super::backend::BlitAction;
 use super::constants::pixel_format_info;
 use super::gles_backend::{GlesState, GlesTexture};
+use super::gles_compute::{
+    GL_BUFFER_UPDATE_BARRIER_BIT, GL_FRAMEBUFFER_BARRIER_BIT, GL_TEXTURE_FETCH_BARRIER_BIT,
+    GL_TEXTURE_UPDATE_BARRIER_BIT,
+};
 use super::gles_readback::read_texture;
 use super::gles_symbols::{
     glBufferSubData, glCopyBufferSubData, GL_ARRAY_BUFFER, GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER,
@@ -33,6 +37,7 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                 size,
                 ..
             } => {
+                state.sync_writes(GL_BUFFER_UPDATE_BARRIER_BIT);
                 if let (Some(source), Some(destination)) =
                     (state.buffers.get(source_handle), state.buffers.get(destination_handle))
                 {
@@ -71,6 +76,7 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                 destination_origin,
                 ..
             } => {
+                state.sync_writes(GL_BUFFER_UPDATE_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
                 refresh(state, *destination_handle);
                 let (Some(source), Some(destination)) =
                     (state.buffers.get(source_handle), state.textures.get(destination_handle))
@@ -111,6 +117,12 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                 destination_bytes_per_image,
                 ..
             } => {
+                state.sync_writes(
+                    GL_FRAMEBUFFER_BARRIER_BIT
+                        | GL_TEXTURE_FETCH_BARRIER_BIT
+                        | GL_TEXTURE_UPDATE_BARRIER_BIT
+                        | GL_BUFFER_UPDATE_BARRIER_BIT,
+                );
                 refresh(state, *source_handle);
                 let Some(destination) = state.buffers.get(destination_handle) else {
                     continue;
@@ -164,6 +176,9 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                 destination_origin,
                 ..
             } => {
+                state.sync_writes(
+                    GL_FRAMEBUFFER_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT,
+                );
                 refresh(state, *source_handle);
                 refresh(state, *destination_handle);
                 if let (Some(source), Some(destination)) = (
@@ -217,6 +232,7 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                 }
             }
             BlitAction::GenerateMipmaps { texture_handle } => {
+                state.sync_writes(GL_TEXTURE_UPDATE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
                 refresh(state, *texture_handle);
                 if let Some(texture) = state.textures.get(texture_handle) {
                     let target = texture.target;
@@ -235,6 +251,7 @@ pub(super) fn execute_blit_actions(state: &mut GlesState, actions: &[BlitAction]
                 value,
                 ..
             } => {
+                state.sync_writes(GL_BUFFER_UPDATE_BARRIER_BIT);
                 if let Some(buffer) = state.buffers.get(buffer_handle) {
                     let fill_length = (*length).min(buffer.length.saturating_sub(*location));
                     if fill_length > 0 {

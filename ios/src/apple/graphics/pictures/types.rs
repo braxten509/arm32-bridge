@@ -378,6 +378,7 @@ impl LiveAnim {
     }
 
     /// When its last animation stops changing what shows (media time; infinity: never).
+    #[cfg(any(target_os = "android", test))]
     pub(super) fn end(&self) -> f64 {
         let local = self
             .programs

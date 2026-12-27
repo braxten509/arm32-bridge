@@ -6,7 +6,7 @@
 //! Main parts, in order: `register`, typing, the text's usual look, and fonts.
 
 use crate::apple::core_data::string;
-use crate::apple::graphics::drawing::EVEN_DIGITS;
+use crate::apple::graphics::drawing::with_even_digits;
 use crate::apple::screens::controls::fonts::font;
 use crate::apple::screens::controls::helpers::{get_id, text_of};
 use crate::apple::screens::typing;
@@ -98,7 +98,7 @@ extern "C" fn font_of_width(class: Class, selector: Sel, size: f64, weight: f64,
 /// The system's letters with digits that are all as wide as each other, so that a clock's text stands still.
 extern "C" fn even_digits_font(class: Class, selector: Sel, size: f64, weight: f64) -> Id {
     let plain = system_font(class, selector, size, weight);
-    font(&format!("{}{EVEN_DIGITS}", text_of(get_id(plain, "fontName"))), size)
+    font(&with_even_digits(&text_of(get_id(plain, "fontName")), true), size)
 }
 
 /// Letters that are all as wide as each other.

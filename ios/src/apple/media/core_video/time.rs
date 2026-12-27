@@ -122,6 +122,14 @@ pub struct CmTimeRange {
     pub duration: CmTime,
 }
 
+/// `CMTimeMapping` ABI layout (96 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CmTimeMapping {
+    pub source: CmTimeRange,
+    pub target: CmTimeRange,
+}
+
 /// Converts floating-point `seconds` to a `CmTime` in `timescale`, matching `CMTimeMakeWithSeconds`.
 ///
 /// If the value does not fit in `i64`, `timescale` is halved until it fits; past timescale 1 the

@@ -81,6 +81,7 @@ fn interface_type(path: Path) -> i32 {
     match path {
         Path::Wifi => INTERFACE_TYPE_WIFI,
         Path::Cellular => 2,
+        #[cfg(target_os = "android")]
         Path::Wired => 3,
         _ => 0,
     }

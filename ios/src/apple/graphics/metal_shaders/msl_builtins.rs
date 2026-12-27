@@ -85,6 +85,23 @@ pub(crate) fn built_in(helpers: &mut String, name: &str, values: Vec<(String, Sh
             return Ok(Term::value(call, shape));
         }
     }
+    if name == "get_sample_position" {
+        let [sample_index] = values.as_slice() else {
+            return Err("'get_sample_position' takes 1 arguments".to_string());
+        };
+        let index = convert(sample_index.0.clone(), &sample_index.1, &Shape::Scalar(Scalar::Uint))?;
+        const SAMPLE_HELPER: &str = "uniform highp vec4 metal_sample_positions[16];\n\
+            vec2 metal_sample_position(uint index) {\n    \
+                return metal_sample_positions[clamp(index, 0u, 15u)].xy;\n\
+            }\n";
+        if !helpers.contains("metal_sample_position(") {
+            helpers.push_str(SAMPLE_HELPER);
+        }
+        return Ok(Term::value(
+            format!("metal_sample_position({index})"),
+            Shape::Vector(Scalar::Float, 2),
+        ));
+    }
     let shapes: Vec<Shape> = values.iter().map(|(_, shape)| shape.clone()).collect();
     let first = shapes
         .first()
@@ -107,6 +124,9 @@ pub(crate) fn built_in(helpers: &mut String, name: &str, values: Vec<(String, Sh
             | "min3"
             | "max3"
             | "median3"
+            | "absdiff"
+            | "hadd"
+            | "rhadd"
     ) && !WHOLE_NUMBER_FUNCTIONS.contains(&name);
     // Bring the arguments to one number kind, keeping scalars scalar.
     let base = bases.iter().copied().reduce(common_base).unwrap_or(Scalar::Float);
@@ -147,7 +167,69 @@ pub(crate) fn built_in(helpers: &mut String, name: &str, values: Vec<(String, Sh
     let (text, shape) = match name {
         "length" | "distance" | "dot" | "determinant" => (spelled(name), Shape::Scalar(Scalar::Float)),
         "isnan" | "isinf" => (spelled(name), Shape::of(Scalar::Bool, lanes)),
+        "any" | "all" if lanes == 1 => (format!("bool({left})"), Shape::Scalar(Scalar::Bool)),
         "any" | "all" => (spelled(name), Shape::Scalar(Scalar::Bool)),
+        "absdiff" => {
+            need(2)?;
+            if base.is_float() {
+                (format!("abs(({left}) - ({middle}))"), widest)
+            } else if base.is_unsigned() {
+                (format!("(max({left}, {middle}) - min({left}, {middle}))"), widest)
+            } else {
+                let unsigned_shape = Shape::of(Scalar::Uint, lanes);
+                (
+                    format!(
+                        "{}(max({left}, {middle}) - min({left}, {middle}))",
+                        unsigned_shape.glsl()
+                    ),
+                    unsigned_shape,
+                )
+            }
+        }
+        "hadd" => {
+            need(2)?;
+            if base.is_float() {
+                (format!("((({left}) + ({middle})) * 0.5)"), widest)
+            } else {
+                (
+                    format!("((({left}) & ({middle})) + ((({left}) ^ ({middle})) >> 1))"),
+                    widest,
+                )
+            }
+        }
+        "rhadd" => {
+            need(2)?;
+            if base.is_float() {
+                (format!("((({left}) + ({middle})) * 0.5)"), widest)
+            } else {
+                (
+                    format!("((({left}) | ({middle})) - ((({left}) ^ ({middle})) >> 1))"),
+                    widest,
+                )
+            }
+        }
+        "unpack_unorm565_to_float" | "unpack_unorm565_to_half" => {
+            need(1)?;
+            let bits = format!("uint({left})");
+            (
+                format!(
+                    "vec3(float(({bits} >> 11u) & 31u) / 31.0, float(({bits} >> 5u) & 63u) / 63.0, \
+                     float({bits} & 31u) / 31.0)"
+                ),
+                Shape::Vector(Scalar::Float, 3),
+            )
+        }
+        "pack_float_to_unorm565" | "pack_half_to_unorm565" => {
+            need(1)?;
+            (
+                format!(
+                    "((uint(round(clamp(({left}).x, 0.0, 1.0) * 31.0)) << 11u) | \
+                     (uint(round(clamp(({left}).y, 0.0, 1.0) * 63.0)) << 5u) | \
+                     uint(round(clamp(({left}).z, 0.0, 1.0) * 31.0)))"
+                ),
+                Shape::Scalar(Scalar::Uint),
+            )
+        }
         "transpose" => match first {
             Shape::Matrix(element, columns, rows) => (spelled(name), Shape::Matrix(element, rows, columns)),
             _ => return Err("'transpose' needs a matrix".to_string()),
@@ -242,7 +324,11 @@ fn rarer(
         _ if kind.is_unsigned() => format!("{name}.u"),
         _ => format!("{name}.s"),
     };
-    let called = called.replace("_srgb", ".srgb").replace("mulhi", "mul_hi");
+    let called = called
+        .replace("_srgb", ".srgb")
+        .replace("mulhi", "mul_hi")
+        .replace("addsat", "add_sat")
+        .replace("subsat", "sub_sat");
     let whole = !kind.is_float() || unpacks.is_some();
     let source = if whole {
         let signed = Shape::of(kind, lanes);
@@ -297,6 +383,10 @@ const WHOLE_NUMBER_FUNCTIONS: &[&str] = &[
     "mulhi",
     "add_sat",
     "sub_sat",
+    "addsat",
+    "subsat",
+    "unpack_unorm565_to_float",
+    "unpack_unorm565_to_half",
     "unpack_unorm4x8_to_float",
     "unpack_snorm4x8_to_float",
     "unpack_unorm2x16_to_float",

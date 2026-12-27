@@ -21,7 +21,11 @@ use crate::apple::core_data::collections;
 use crate::apple::core_data::paragraphs;
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::core_data::text_attachment;
-use crate::apple::graphics::geometry::Rect;
+use crate::apple::graphics::geometry::{Point, Rect};
+use crate::apple::screens::controls::{
+    font, is_symbol_image, resolve_symbol_image_override, symbol_configuration_for_font,
+};
+use crate::apple::screens::views::{image_info, image_points};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -172,10 +176,27 @@ pub(crate) fn each_run(this: Id, mut tell: impl FnMut(&[u16], &[(String, Id)])) 
     }
 }
 
-/// The room an attachment wants in a line and the `UIImage` it shows there: its own answers, also a program's own class's.
-pub(crate) fn attachment_look(attachment: Id) -> (Rect, Id) {
+/// The room an attachment wants in a line and the `UIImage` it shows there, sizing symbol images to `font_object` or
+/// `font_spec` and positioning them on their measured baseline when the attachment leaves sizing to the default.
+pub(crate) fn attachment_look_for_font(attachment: Id, font_object: Id, font_spec: &(String, f64)) -> (Rect, Id) {
     let bounds = text_attachment::asked_bounds(attachment);
-    (bounds, text_attachment::asked_picture(attachment, bounds))
+    let picture = text_attachment::asked_picture(attachment, bounds);
+    if picture != 0 && is_symbol_image(picture) && text_attachment::uses_default_bounds(attachment) {
+        let font_id = if font_object != 0 {
+            font_object
+        } else {
+            font(&font_spec.0, font_spec.1)
+        };
+        let configuration = symbol_configuration_for_font(font_id);
+        let resolved = resolve_symbol_image_override(picture, configuration);
+        let baseline = image_info(resolved).and_then(|info| info.baseline).unwrap_or(0.0);
+        let symbol_bounds = Rect {
+            origin: Point { x: 0.0, y: -baseline },
+            size: image_points(resolved),
+        };
+        return (symbol_bounds, resolved);
+    }
+    (bounds, picture)
 }
 
 pub(super) fn runs_of(this: Id) -> Vec<AttributeRun> {

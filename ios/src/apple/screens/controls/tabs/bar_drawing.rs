@@ -18,7 +18,9 @@ use crate::apple::screens::controls::fonts::{font, text_size, BOLD_FONT, SYSTEM_
 use crate::apple::screens::controls::helpers::{
     class_is, colored, frame_of, get_flag, get_float, get_id, new_view_named, set_frame, text_of,
 };
-use crate::apple::screens::controls::{chosen_tint, tint_of};
+use crate::apple::screens::controls::{
+    chosen_tint, is_symbol_image, resolve_symbol_image, symbol_configuration_with_scale, tint_of,
+};
 use crate::apple::screens::traits::{shade_color, Shade};
 use crate::apple::screens::views::{image_changed, image_info, image_points, screen_points, view_state};
 use crate::apple::shared::counted;
@@ -32,6 +34,8 @@ const WIDE: f64 = 700.0;
 const TOUCH_UP_INSIDE: usize = 1 << 6;
 const STACKED_TITLE_SIZE: f64 = 10.0;
 const INLINE_TITLE_SIZE: f64 = 13.0;
+/// `UIImageSymbolScaleLarge` for tab bar item symbols.
+const TAB_SYMBOL_SCALE: isize = 3;
 const ICON: f64 = 26.0;
 const CIRCLE: f64 = 48.0;
 /// `UITabBarItemPositioningCentered`.
@@ -246,8 +250,16 @@ fn icon(bar: Id, item: Id, frame: Rect, color: Id, active: bool) {
         picture = image_changed(picture, |info| info.rendering_mode = TEMPLATE);
     }
     let view = part(bar, "UIImageView", frame);
+    let symbol_configuration = if is_symbol_image(picture) {
+        symbol_configuration_with_scale(TAB_SYMBOL_SCALE)
+    } else {
+        0
+    };
+    if symbol_configuration != 0 {
+        runtime::send(view, "setPreferredSymbolConfiguration:", &[symbol_configuration]);
+    }
     // Pictures larger than their place are fitted into it, smaller ones centered.
-    let size = image_points(picture);
+    let size = image_points(resolve_symbol_image(picture, symbol_configuration));
     let fits = size.width <= frame.size.width && size.height <= frame.size.height;
     runtime::send(view, "setContentMode:", &[if fits { 4 } else { 1 }]);
     runtime::send(view, "setTintColor:", &[color]);

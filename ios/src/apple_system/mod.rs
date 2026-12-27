@@ -28,6 +28,7 @@ pub(crate) mod phone_models;
 pub mod priority;
 pub mod processes;
 pub mod program_arguments;
+pub mod secure_channel;
 mod signal_calls;
 pub mod signal_sets;
 pub mod signals;

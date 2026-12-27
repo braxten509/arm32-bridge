@@ -7,10 +7,11 @@
 //! guides of the parts.
 
 use super::content::{self, margins, STANDARD_DIMENSION};
+use super::hosting::is_in_sidebar;
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::layers::send_struct;
-use crate::apple::screens::controls::auto_layout::has_usual_margins;
+use crate::apple::screens::controls::auto_layout::{has_usual_margins, picture_frame_size};
 use crate::apple::screens::controls::helpers::{
     frame_of, get_flag, get_float, get_id, new_view_named, reads_leftwards, set_frame, super_init_frame, view_class,
     Insets,
@@ -26,12 +27,15 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 const CLASS: &str = "UIListContentView";
 const SETTINGS: &str = "configuration";
 const PICTURE: &str = "imageView";
+const PICTURE_CLASS: &str = "_UIListContentImageView";
 const TEXT: &str = "firstLabel";
 const SECOND: &str = "secondLabel";
 /// `UIViewNoIntrinsicMetric`
 const NO_SIZE: f64 = -1.0;
-/// How wide the room for a symbol is, for each point of the text beside it.
-const SYMBOL_ROOM: f64 = 1.65;
+/// How wide the room for a symbol is, whatever its size and that of the text beside it.
+const SYMBOL_ROOM: f64 = 24.0;
+/// The same in a sidebar.
+const SIDEBAR_SYMBOL_ROOM: f64 = 28.0;
 const PARTS: [(&str, &str); 3] = [
     (PICTURE, "imageLayoutGuide"),
     (TEXT, "textLayoutGuide"),
@@ -39,6 +43,7 @@ const PARTS: [(&str, &str); 3] = [
 ];
 
 pub(super) fn register() {
+    view_class(PICTURE_CLASS, "UIImageView");
     methods(
         view_class(CLASS, "UIView"),
         &[
@@ -124,19 +129,12 @@ fn part(this: Id, name: &'static str, class: &str, is_needed: bool) -> Id {
 
 fn show_picture(this: Id, settings: Id) {
     let image = get_id(settings, "image");
-    let view = part(this, PICTURE, "UIImageView", image != 0);
+    let view = part(this, PICTURE, PICTURE_CLASS, image != 0);
     if view == 0 {
         return;
     }
     let looks = runtime::send(settings, "imageProperties", &[]);
-    let symbols = match get_id(looks, "preferredSymbolConfiguration") {
-        0 => {
-            let font = runtime::send(runtime::send(settings, "textProperties", &[]), "font", &[]);
-            let class = runtime::class_named("UIImageSymbolConfiguration");
-            runtime::send(class, "configurationWithFont:", &[font])
-        }
-        own => own,
-    };
+    let symbols = runtime::send(looks, "preferredSymbolConfiguration", &[]);
     runtime::send(view, "setPreferredSymbolConfiguration:", &[symbols]);
     runtime::send(view, "setImage:", &[image]);
     let tint = runtime::send(looks, "tintColor", &[]);
@@ -271,7 +269,7 @@ fn picture_sizes(this: Id, settings: Id) -> (Size, Size) {
         return Default::default();
     }
     let looks = runtime::send(settings, "imageProperties", &[]);
-    let mut size: Size = ask(view, "intrinsicContentSize");
+    let mut size = picture_frame_size(view).unwrap_or_default();
     let most: Size = ask(looks, "maximumSize");
     let limit = |side: f64, most: f64| if most > 0.0 && side > most { most / side } else { 1.0 };
     let scale = limit(size.width, most.width).min(limit(size.height, most.height));
@@ -279,19 +277,22 @@ fn picture_sizes(this: Id, settings: Id) -> (Size, Size) {
     size.height *= scale;
     let image = get_id(settings, "image");
     let is_symbol = runtime::send(image, "isSymbolImage", &[]) as u8 != 0;
-    let font = runtime::send(runtime::send(settings, "textProperties", &[]), "font", &[]);
-    let points: f64 = ask(font, "pointSize");
-    let standard = (points * SYMBOL_ROOM).ceil();
+    let standard = if is_in_sidebar(runtime::send(this, "superview", &[])) {
+        SIDEBAR_SYMBOL_ROOM
+    } else {
+        SYMBOL_ROOM
+    };
     let reserved: Size = ask(looks, "reservedLayoutSize");
-    let room = |own: f64, reserved: f64, is_wide: bool| match reserved {
+    let room = |own: f64, reserved: f64, standard: f64| match reserved {
         STANDARD_DIMENSION => standard,
         reserved if reserved > 0.0 => reserved,
-        _ if is_symbol && is_wide => own.max(standard),
+        _ if is_symbol => standard,
         _ => own,
     };
+    // The standard height never makes a row higher than its text does.
     let room = Size {
-        width: room(size.width, reserved.width, true),
-        height: room(size.height, reserved.height, false),
+        width: room(size.width, reserved.width, standard),
+        height: room(size.height, reserved.height, 0.0),
     };
     (size, room)
 }
@@ -329,7 +330,7 @@ fn arrange(this: Id, width: f64, height: Option<f64>) -> Places {
         return Places::default();
     }
     let margins = around(this, settings);
-    let (picture, room) = picture_sizes(this, settings);
+    let (mut picture, room) = picture_sizes(this, settings);
     let (first, second) = (get_id(this, TEXT), get_id(this, SECOND));
     let has_text = first != 0 || second != 0;
     let mut start = margins.left + room.width;
@@ -357,6 +358,11 @@ fn arrange(this: Id, width: f64, height: Option<f64>) -> Places {
     let inner = texts.max(room.height);
     let own_height = margins.top + inner + margins.bottom;
     let height = height.unwrap_or(own_height);
+    // A symbol makes no row higher, but may fill all of it, margins too.
+    if room.height < picture.height && picture.height > height {
+        picture.width *= height / picture.height;
+        picture.height = height;
+    }
     let middle = margins.top + (height - margins.top - margins.bottom) / 2.0;
     let scale = screen_points().2.max(1.0);
     let whole = |value: f64| (value * scale).round() / scale;

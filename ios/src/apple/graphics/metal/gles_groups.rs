@@ -14,8 +14,8 @@ use super::{MetalScissorRect, MetalViewport};
 /// The settings of a pass that only OpenGL keeps, as the last actions set them.
 #[derive(Clone)]
 pub(super) struct Settings {
-    viewport: MetalViewport,
-    scissor: MetalScissorRect,
+    viewports: Vec<MetalViewport>,
+    scissors: Vec<MetalScissorRect>,
     cull_mode: usize,
     winding: usize,
     /// The bias, its slope scale and its clamp.
@@ -29,18 +29,18 @@ impl Settings {
     /// What a pass of this size starts with.
     pub(super) fn new(width: usize, height: usize) -> Self {
         Self {
-            viewport: MetalViewport {
+            viewports: vec![MetalViewport {
                 width: width as f64,
                 height: height as f64,
                 zfar: 1.0,
                 ..MetalViewport::default()
-            },
-            scissor: MetalScissorRect {
+            }],
+            scissors: vec![MetalScissorRect {
                 x: 0,
                 y: 0,
                 width,
                 height,
-            },
+            }],
             cull_mode: CULL_NONE,
             winding: WINDING_CLOCKWISE,
             depth_bias: [0.0; 3],
@@ -52,8 +52,10 @@ impl Settings {
     /// Remembers what an action sets, if it is one of these.
     pub(super) fn note(&mut self, action: &RenderAction) {
         match action {
-            RenderAction::SetViewport(viewport) => self.viewport = *viewport,
-            RenderAction::SetScissor(scissor) => self.scissor = *scissor,
+            RenderAction::SetViewport(viewport) => self.viewports = vec![*viewport],
+            RenderAction::SetViewports(viewports) if !viewports.is_empty() => self.viewports = viewports.clone(),
+            RenderAction::SetScissor(scissor) => self.scissors = vec![*scissor],
+            RenderAction::SetScissors(scissors) if !scissors.is_empty() => self.scissors = scissors.clone(),
             RenderAction::SetCullMode(mode) => self.cull_mode = *mode,
             RenderAction::SetFrontFacing(winding) => self.winding = *winding,
             RenderAction::SetDepthBias {
@@ -71,8 +73,8 @@ impl Settings {
     pub(super) fn again(&self) -> [RenderAction; 6] {
         let [bias, slope_scale, clamp] = self.depth_bias;
         [
-            RenderAction::SetViewport(self.viewport),
-            RenderAction::SetScissor(self.scissor),
+            RenderAction::SetViewports(self.viewports.clone()),
+            RenderAction::SetScissors(self.scissors.clone()),
             RenderAction::SetCullMode(self.cull_mode),
             RenderAction::SetFrontFacing(self.winding),
             RenderAction::SetDepthBias {

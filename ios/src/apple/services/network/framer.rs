@@ -1,31 +1,37 @@
 //! Network framework custom protocol framers (`nw_framer_*`), options, messages, and instances.
 //!
-//! Used by `super::register` and `super::protocols` so games can define custom message framing
-//! protocols (`NWProtocolFramer`), store key/value objects on framer messages, and parse/deliver
-//! input and output buffers on framer instances.
+//! Used by `super::{register, protocols, framer_io, framer_stack}` so games can define custom
+//! message framing protocols (`NWProtocolFramer`), store key/value objects on framer messages,
+//! and configure live framer instances attached to connections.
 //!
-//! Uses `super::{protocols, support}`, `crate::apple::shared::counted`,
+//! Uses `super::{connections, framer_io, protocols, support}`, `crate::apple::shared::counted`,
 //! `crate::apple_objects::runtime`, `crate::apple_system::mach::BlockHeader`, and
 //! `crate::loader::symbols`.
 //!
-//! Main parts, in order: framer state structs and global tables, `register`, definition/options/
-//! message C entry points, and framer instance lifecycle/I/O C entry points.
+//! Main parts, in order: framer state structs and global tables, `register`, instance lifecycle
+//! helpers, definition/options/message C entry points, and handler/wakeup/async/copy entry points.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
+use super::connections::ConnectionInner;
+use super::framer_io::{
+    framer_deliver_input, framer_deliver_input_no_copy, framer_parse_input, framer_parse_output,
+    framer_pass_through_input, framer_pass_through_output, framer_write_output, framer_write_output_data,
+    framer_write_output_no_copy,
+};
 use super::protocols::{
-    allocate_metadata, allocate_options, create_definition, metadata_kind, metadata_table, ProtocolKind,
-    ProtocolMetadataState, ProtocolOptionsState,
+    allocate_metadata, allocate_options, create_definition, metadata_kind, metadata_table, retain_framer_option,
+    ProtocolKind, ProtocolMetadataState, ProtocolOptionsState, RetainedFramerOption,
 };
-use super::support::{
-    bytes_from_dispatch_data, copy_block, define_network_class, dispatch_closure, read_cstring, release_block,
-};
+use super::support::{copy_block, define_network_class, dispatch_closure, read_cstring, release_block};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Class, Id};
 use crate::apple_system::mach::BlockHeader;
 use crate::loader::symbols::Registry;
+
+pub(super) const FRAMER_START_RESULT_READY: i32 = 1;
 
 #[derive(Clone)]
 pub(super) struct FramerMessageState {
@@ -33,40 +39,67 @@ pub(super) struct FramerMessageState {
     pub(super) values: HashMap<String, Id>,
 }
 
-struct FramerDefinitionState {
-    start_handler: usize,
+pub(super) struct FramerDefinitionState {
+    pub(super) start_handler: usize,
 }
 
-struct FramerInstanceState {
-    definition: Id,
-    options: Id,
-    parameters: Id,
-    local_endpoint: Id,
-    remote_endpoint: Id,
-    queue: usize,
-    ready: bool,
-    failed_error: Option<i32>,
-    passthrough_input: bool,
-    passthrough_output: bool,
-    input_buffer: Vec<u8>,
-    output_buffer: Vec<u8>,
-    pending_output_message: Vec<u8>,
-    delivered_messages: VecDeque<(Vec<u8>, Id, bool)>,
-    input_handler: usize,
-    output_handler: usize,
-    wakeup_handler: usize,
-    stop_handler: usize,
-    cleanup_handler: usize,
+/// One queued inbound byte slice with an explicit message/datagram boundary flag.
+pub(super) struct InputChunk {
+    pub(super) bytes: Vec<u8>,
+    pub(super) is_complete: bool,
+}
+
+pub(super) struct PendingNoCopyInput {
+    pub(super) remaining: usize,
+    pub(super) accumulated: Vec<u8>,
+    pub(super) message: Id,
+    pub(super) is_complete: bool,
+}
+
+pub(super) struct FramerInstanceState {
+    pub(super) definition: Id,
+    pub(super) options: Id,
+    pub(super) parameters: Id,
+    pub(super) local_endpoint: Id,
+    pub(super) remote_endpoint: Id,
+    pub(super) queue: usize,
+    pub(super) connection: Option<Arc<ConnectionInner>>,
+    pub(super) ready: bool,
+    pub(super) failed_error: Option<i32>,
+    pub(super) passthrough_input: bool,
+    pub(super) passthrough_output: bool,
+    pub(super) input_queue: VecDeque<InputChunk>,
+    pub(super) input_eof: bool,
+    pub(super) eof_notified: bool,
+    pub(super) eof_exhausted: bool,
+    pub(super) truncated_eof: bool,
+    pub(super) min_input_bytes_needed: usize,
+    pub(super) pending_no_copy_input: Option<PendingNoCopyInput>,
+    pub(super) output_buffer: Vec<u8>,
+    pub(super) wrote_output_this_call: bool,
+    pub(super) pending_output_message: Vec<u8>,
+    pub(super) pending_output_is_complete: bool,
+    pub(super) delivered_messages: VecDeque<(Vec<u8>, Id, bool)>,
+    pub(super) prepended_protocols: Vec<Arc<RetainedFramerOption>>,
+    pub(super) wakeup_deadline: Option<Instant>,
+    pub(super) pending_async_blocks: VecDeque<usize>,
+    pub(super) input_handler: usize,
+    pub(super) output_handler: usize,
+    pub(super) wakeup_handler: usize,
+    pub(super) stop_handler: usize,
+    pub(super) cleanup_handler: usize,
+    pub(super) stopped: bool,
+    pub(super) cleaned_up: bool,
 }
 
 static FRAMER_CLASS: OnceLock<Class> = OnceLock::new();
 
-fn framer_definitions() -> &'static Mutex<HashMap<Id, FramerDefinitionState>> {
+pub(super) fn framer_definitions() -> &'static Mutex<HashMap<Id, FramerDefinitionState>> {
     static TABLE: OnceLock<Mutex<HashMap<Id, FramerDefinitionState>>> = OnceLock::new();
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn framer_instances() -> &'static Mutex<HashMap<Id, FramerInstanceState>> {
+pub(super) fn framer_instances() -> &'static Mutex<HashMap<Id, FramerInstanceState>> {
     static TABLE: OnceLock<Mutex<HashMap<Id, FramerInstanceState>>> = OnceLock::new();
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -129,6 +162,33 @@ pub(super) fn register(registry: &mut Registry) {
     }
 }
 
+/// Allocates and registers a `+1` retained `OS_nw_framer` instance attached to a connection.
+pub(super) fn allocate_framer_instance(state: FramerInstanceState) -> Id {
+    let Some(&class) = FRAMER_CLASS.get() else {
+        release_instance_state(state);
+        return 0;
+    };
+    let object_id = runtime::alloc_instance(class);
+    if object_id == 0 {
+        release_instance_state(state);
+        return 0;
+    }
+    framer_instances()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(object_id, state);
+    counted::track(object_id, clean_up_framer_instance);
+    object_id
+}
+
+/// Creates a `+1` empty `nw_framer_message_t` associated with `definition_id`.
+pub(super) fn create_message_for_definition(definition_id: Id) -> Id {
+    allocate_metadata(ProtocolMetadataState::Framer(FramerMessageState {
+        definition_id,
+        values: HashMap::new(),
+    }))
+}
+
 /// Releases retained objects held in a framer message's key/value dictionary.
 pub(super) fn clean_up_framer_message(state: FramerMessageState) {
     for (_, value) in state.values {
@@ -149,43 +209,196 @@ pub(super) fn clean_up_framer_definition(definition_id: Id) {
     }
 }
 
+/// Invokes a framer's cleanup handler once (off lock) and detaches it from its connection.
+pub(super) fn detach_and_clean_framer(framer: Id) {
+    let (cleanup_block, pending_async, handlers) = {
+        let mut table = framer_instances()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(state) = table.get_mut(&framer) else {
+            return;
+        };
+        let cleanup_block = if !state.cleaned_up && state.cleanup_handler != 0 {
+            state.cleaned_up = true;
+            std::mem::replace(&mut state.cleanup_handler, 0)
+        } else {
+            state.cleaned_up = true;
+            0
+        };
+        state.connection = None;
+        state.wakeup_deadline = None;
+        let pending_async = std::mem::take(&mut state.pending_async_blocks);
+        let handlers = [
+            std::mem::replace(&mut state.input_handler, 0),
+            std::mem::replace(&mut state.output_handler, 0),
+            std::mem::replace(&mut state.wakeup_handler, 0),
+            std::mem::replace(&mut state.stop_handler, 0),
+            std::mem::replace(&mut state.cleanup_handler, 0),
+        ];
+        (cleanup_block, pending_async, handlers)
+    };
+    if cleanup_block != 0 {
+        let invoke: extern "C" fn(usize, Id) =
+            unsafe { std::mem::transmute((*(cleanup_block as *const BlockHeader)).invoke) };
+        invoke(cleanup_block, framer);
+        release_block(cleanup_block);
+    }
+    for block in pending_async {
+        release_block(block);
+    }
+    for handler in handlers {
+        release_block(handler);
+    }
+}
+
+/// Invokes `definition_id`'s start handler for `framer_id`, marking ready if it returns ready.
+pub(super) fn invoke_start_handler(definition_id: Id, framer_id: Id) {
+    let handler = framer_definitions()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&definition_id)
+        .map_or(0, |definition| copy_block(definition.start_handler));
+    if handler == 0 {
+        if let Some(state) = framer_instances()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_mut(&framer_id)
+        {
+            state.ready = true;
+        }
+        return;
+    }
+    let invoke: extern "C" fn(usize, Id) -> i32 =
+        unsafe { std::mem::transmute((*(handler as *const BlockHeader)).invoke) };
+    let result = invoke(handler, framer_id);
+    release_block(handler);
+    if result == FRAMER_START_RESULT_READY {
+        if let Some(state) = framer_instances()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_mut(&framer_id)
+        {
+            state.ready = true;
+        }
+    }
+}
+
+/// Runs all queued `nw_framer_async` blocks on `framer_id`.
+pub(super) fn run_layer_async_blocks(framer_id: Id) {
+    loop {
+        let block = framer_instances()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_mut(&framer_id)
+            .and_then(|state| state.pending_async_blocks.pop_front());
+        let Some(copied) = block else {
+            return;
+        };
+        let invoke: extern "C" fn(usize) = unsafe { std::mem::transmute((*(copied as *const BlockHeader)).invoke) };
+        invoke(copied);
+        release_block(copied);
+    }
+}
+
+/// Invokes `framer_id`'s wakeup handler if its scheduled deadline has elapsed at `now`.
+pub(super) fn run_layer_due_wakeup(framer_id: Id, now: Instant) {
+    let handler = {
+        let mut table = framer_instances()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(state) = table.get_mut(&framer_id) else {
+            return;
+        };
+        if state.wakeup_deadline.is_none_or(|deadline| now < deadline) {
+            return;
+        }
+        state.wakeup_deadline = None;
+        copy_block(state.wakeup_handler)
+    };
+    if handler == 0 {
+        return;
+    }
+    let invoke: extern "C" fn(usize, Id) = unsafe { std::mem::transmute((*(handler as *const BlockHeader)).invoke) };
+    invoke(handler, framer_id);
+    release_block(handler);
+}
+
+/// Invokes `framer_id`'s stop handler once during graceful cancellation.
+pub(super) fn invoke_stop_handler(framer_id: Id) {
+    let handler = {
+        let mut table = framer_instances()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(state) = table.get_mut(&framer_id) else {
+            return;
+        };
+        if state.stopped {
+            return;
+        }
+        state.stopped = true;
+        copy_block(state.stop_handler)
+    };
+    if handler == 0 {
+        return;
+    }
+    let invoke: extern "C" fn(usize, Id) -> bool =
+        unsafe { std::mem::transmute((*(handler as *const BlockHeader)).invoke) };
+    let _ = invoke(handler, framer_id);
+    release_block(handler);
+}
+
+/// Wakes a framer's attached connection worker if still attached.
+pub(super) fn wake_attached_connection(connection: Option<Arc<ConnectionInner>>) {
+    if let Some(inner) = connection {
+        inner.wake();
+    }
+}
+
+fn release_instance_state(state: FramerInstanceState) {
+    for object in [
+        state.definition,
+        state.options,
+        state.parameters,
+        state.local_endpoint,
+        state.remote_endpoint,
+        state.queue,
+    ] {
+        if object != 0 {
+            counted::release(object);
+        }
+    }
+    if let Some(pending) = state.pending_no_copy_input {
+        if pending.message != 0 {
+            counted::release(pending.message);
+        }
+    }
+    for (_, message, _) in state.delivered_messages {
+        if message != 0 {
+            counted::release(message);
+        }
+    }
+    for block in state.pending_async_blocks {
+        release_block(block);
+    }
+    for handler in [
+        state.input_handler,
+        state.output_handler,
+        state.wakeup_handler,
+        state.stop_handler,
+        state.cleanup_handler,
+    ] {
+        release_block(handler);
+    }
+}
+
 fn clean_up_framer_instance(object_id: Id) {
+    detach_and_clean_framer(object_id);
     let removed = framer_instances()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&object_id);
     if let Some(state) = removed {
-        if state.cleanup_handler != 0 {
-            let invoke: extern "C" fn(usize, Id) =
-                unsafe { std::mem::transmute((*(state.cleanup_handler as *const BlockHeader)).invoke) };
-            invoke(state.cleanup_handler, object_id);
-        }
-        for object in [
-            state.definition,
-            state.options,
-            state.parameters,
-            state.local_endpoint,
-            state.remote_endpoint,
-            state.queue,
-        ] {
-            if object != 0 {
-                counted::release(object);
-            }
-        }
-        for (_, message, _) in state.delivered_messages {
-            if message != 0 {
-                counted::release(message);
-            }
-        }
-        for handler in [
-            state.input_handler,
-            state.output_handler,
-            state.wakeup_handler,
-            state.stop_handler,
-            state.cleanup_handler,
-        ] {
-            release_block(handler);
-        }
+        release_instance_state(state);
     }
     runtime::object_finished(object_id);
 }
@@ -195,7 +408,6 @@ extern "C" fn framer_create_definition(_identifier: *const libc::c_char, _flags:
     if definition == 0 {
         return 0;
     }
-    // Re-tag the definition with its own object id so distinct framers compare unequal.
     if let Some(entry) = super::protocols::definitions()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -212,7 +424,6 @@ extern "C" fn framer_create_definition(_identifier: *const libc::c_char, _flags:
                 start_handler: copy_block(start_handler),
             },
         );
-    let _ = clean_up_framer_instance;
     definition
 }
 
@@ -225,10 +436,7 @@ extern "C" fn framer_create_options(definition: Id) -> Id {
 }
 
 extern "C" fn framer_protocol_create_message(definition: Id) -> Id {
-    allocate_metadata(ProtocolMetadataState::Framer(FramerMessageState {
-        definition_id: definition,
-        values: HashMap::new(),
-    }))
+    create_message_for_definition(definition)
 }
 
 extern "C" fn framer_message_create(framer: Id) -> Id {
@@ -237,7 +445,7 @@ extern "C" fn framer_message_create(framer: Id) -> Id {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&framer)
         .map_or(0, |state| state.definition);
-    framer_protocol_create_message(definition_id)
+    create_message_for_definition(definition_id)
 }
 
 extern "C" fn framer_message_set_object_value(message: Id, key: *const libc::c_char, value: Id) {
@@ -269,9 +477,8 @@ extern "C" fn framer_message_copy_object_value(message: Id, key: *const libc::c_
     let Some(key_text) = read_cstring(key) else {
         return 0;
     };
-    let found = metadata_table()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    let table = metadata_table().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let found = table
         .get(&message)
         .and_then(|state| match state {
             ProtocolMetadataState::Framer(framer) => framer.values.get(&key_text).copied(),
@@ -322,284 +529,81 @@ extern "C" fn framer_set_cleanup_handler(framer: Id, handler: usize) {
 }
 
 extern "C" fn framer_mark_ready(framer: Id) {
-    if let Some(state) = framer_instances()
+    let connection = framer_instances()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_mut(&framer)
-    {
-        state.ready = true;
-    }
+        .and_then(|state| {
+            state.ready = true;
+            state.connection.clone()
+        });
+    wake_attached_connection(connection);
 }
 
 extern "C" fn framer_mark_failed_with_error(framer: Id, error_code: i32) {
-    if let Some(state) = framer_instances()
+    let connection = framer_instances()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_mut(&framer)
-    {
-        state.failed_error = Some(error_code);
-    }
-}
-
-extern "C" fn framer_parse_input(
-    framer: Id,
-    minimum_incomplete_length: usize,
-    maximum_length: usize,
-    temp_buffer: *mut u8,
-    parse_block: usize,
-) -> bool {
-    if parse_block == 0 {
-        return false;
-    }
-    let mut chunk = {
-        let table = framer_instances()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(state) = table.get(&framer) else {
-            return false;
-        };
-        if state.input_buffer.len() < minimum_incomplete_length {
-            return false;
-        }
-        let take = state
-            .input_buffer
-            .len()
-            .min(maximum_length.max(minimum_incomplete_length));
-        state.input_buffer[..take].to_vec()
-    };
-    let pointer = if !temp_buffer.is_null() {
-        unsafe { std::ptr::copy_nonoverlapping(chunk.as_ptr(), temp_buffer, chunk.len()) };
-        temp_buffer
-    } else if chunk.is_empty() {
-        std::ptr::null_mut()
-    } else {
-        chunk.as_mut_ptr()
-    };
-    let invoke: extern "C" fn(usize, *mut u8, usize, bool) -> usize =
-        unsafe { std::mem::transmute((*(parse_block as *const BlockHeader)).invoke) };
-    let consumed = invoke(parse_block, pointer, chunk.len(), false).min(chunk.len());
-    if consumed > 0 {
-        if let Some(state) = framer_instances()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_mut(&framer)
-        {
-            let drain = consumed.min(state.input_buffer.len());
-            state.input_buffer.drain(..drain);
-        }
-    }
-    true
-}
-
-extern "C" fn framer_deliver_input(
-    framer: Id,
-    input_buffer: *const u8,
-    input_length: usize,
-    message: Id,
-    is_complete: bool,
-) {
-    let bytes = if input_buffer.is_null() || input_length == 0 {
-        Vec::new()
-    } else {
-        unsafe { std::slice::from_raw_parts(input_buffer, input_length) }.to_vec()
-    };
-    if message != 0 {
-        counted::retain(message);
-    }
-    if let Some(state) = framer_instances()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_mut(&framer)
-    {
-        state.delivered_messages.push_back((bytes, message, is_complete));
-    } else if message != 0 {
-        counted::release(message);
-    }
-}
-
-extern "C" fn framer_deliver_input_no_copy(framer: Id, input_length: usize, message: Id, is_complete: bool) -> bool {
-    let mut table = framer_instances()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(state) = table.get_mut(&framer) else {
-        return false;
-    };
-    let take = input_length.min(state.input_buffer.len());
-    let bytes: Vec<u8> = state.input_buffer.drain(..take).collect();
-    if message != 0 {
-        counted::retain(message);
-    }
-    state.delivered_messages.push_back((bytes, message, is_complete));
-    true
-}
-
-extern "C" fn framer_pass_through_input(framer: Id) {
-    if let Some(state) = framer_instances()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_mut(&framer)
-    {
-        state.passthrough_input = true;
-    }
-}
-
-extern "C" fn framer_parse_output(
-    framer: Id,
-    minimum_incomplete_length: usize,
-    maximum_length: usize,
-    temp_buffer: *mut u8,
-    parse_block: usize,
-) -> bool {
-    if parse_block == 0 {
-        return false;
-    }
-    let mut chunk = {
-        let table = framer_instances()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(state) = table.get(&framer) else {
-            return false;
-        };
-        if state.pending_output_message.len() < minimum_incomplete_length {
-            return false;
-        }
-        let take = state
-            .pending_output_message
-            .len()
-            .min(maximum_length.max(minimum_incomplete_length));
-        state.pending_output_message[..take].to_vec()
-    };
-    let pointer = if !temp_buffer.is_null() {
-        unsafe { std::ptr::copy_nonoverlapping(chunk.as_ptr(), temp_buffer, chunk.len()) };
-        temp_buffer
-    } else if chunk.is_empty() {
-        std::ptr::null_mut()
-    } else {
-        chunk.as_mut_ptr()
-    };
-    let invoke: extern "C" fn(usize, *mut u8, usize, bool) -> usize =
-        unsafe { std::mem::transmute((*(parse_block as *const BlockHeader)).invoke) };
-    let consumed = invoke(parse_block, pointer, chunk.len(), true).min(chunk.len());
-    if consumed > 0 {
-        if let Some(state) = framer_instances()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_mut(&framer)
-        {
-            let drain = consumed.min(state.pending_output_message.len());
-            state.pending_output_message.drain(..drain);
-        }
-    }
-    true
-}
-
-extern "C" fn framer_write_output(framer: Id, output_buffer: *const u8, output_length: usize) {
-    if output_buffer.is_null() || output_length == 0 {
-        return;
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(output_buffer, output_length) };
-    if let Some(state) = framer_instances()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_mut(&framer)
-    {
-        state.output_buffer.extend_from_slice(bytes);
-    }
-}
-
-extern "C" fn framer_write_output_data(framer: Id, output_data: Id) {
-    let bytes = bytes_from_dispatch_data(output_data);
-    if bytes.is_empty() {
-        return;
-    }
-    if let Some(state) = framer_instances()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_mut(&framer)
-    {
-        state.output_buffer.extend_from_slice(&bytes);
-    }
-}
-
-extern "C" fn framer_write_output_no_copy(framer: Id, output_length: usize) -> bool {
-    let mut table = framer_instances()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(state) = table.get_mut(&framer) else {
-        return false;
-    };
-    let take = output_length.min(state.pending_output_message.len());
-    let drained: Vec<u8> = state.pending_output_message.drain(..take).collect();
-    state.output_buffer.extend_from_slice(&drained);
-    true
-}
-
-extern "C" fn framer_pass_through_output(framer: Id) {
-    if let Some(state) = framer_instances()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_mut(&framer)
-    {
-        state.passthrough_output = true;
-    }
+        .and_then(|state| {
+            state.failed_error = Some(error_code);
+            state.connection.clone()
+        });
+    wake_attached_connection(connection);
 }
 
 extern "C" fn framer_schedule_wakeup(framer: Id, milliseconds: u64) {
-    if milliseconds == u64::MAX {
-        return;
-    }
-    let (queue, handler) = {
-        let table = framer_instances()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match table.get(&framer) {
-            Some(state) => (state.queue, copy_block(state.wakeup_handler)),
-            None => return,
-        }
-    };
-    if handler == 0 {
-        return;
-    }
-    counted::retain(framer);
-    let _ = std::thread::Builder::new()
-        .name("nw-framer-wake".into())
-        .spawn(move || {
-            if milliseconds > 0 {
-                std::thread::sleep(Duration::from_millis(milliseconds));
-            }
-            dispatch_closure(queue, move || {
-                let invoke: extern "C" fn(usize, Id) =
-                    unsafe { std::mem::transmute((*(handler as *const BlockHeader)).invoke) };
-                invoke(handler, framer);
-                counted::release(framer);
-                release_block(handler);
-            });
+    let connection = framer_instances()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_mut(&framer)
+        .and_then(|state| {
+            state.wakeup_deadline = if milliseconds == u64::MAX {
+                None
+            } else {
+                Some(Instant::now() + Duration::from_millis(milliseconds))
+            };
+            state.connection.clone()
         });
+    wake_attached_connection(connection);
 }
 
 extern "C" fn framer_async(framer: Id, async_block: usize) {
     if async_block == 0 {
         return;
     }
-    let queue = framer_instances()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&framer)
-        .map_or(0, |state| state.queue);
     let copied = copy_block(async_block);
-    dispatch_closure(queue, move || {
-        let invoke: extern "C" fn(usize) = unsafe { std::mem::transmute((*(copied as *const BlockHeader)).invoke) };
-        invoke(copied);
+    let (connection, fallback_queue) = {
+        let mut table = framer_instances()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match table.get_mut(&framer) {
+            Some(state) if state.connection.is_some() => {
+                state.pending_async_blocks.push_back(copied);
+                (state.connection.clone(), None)
+            }
+            Some(state) => (None, Some(state.queue)),
+            None => (None, None),
+        }
+    };
+    if let Some(inner) = connection {
+        inner.wake();
+    } else if let Some(queue) = fallback_queue {
+        dispatch_closure(queue, move || {
+            let invoke: extern "C" fn(usize) = unsafe { std::mem::transmute((*(copied as *const BlockHeader)).invoke) };
+            invoke(copied);
+            release_block(copied);
+        });
+    } else {
         release_block(copied);
-    });
+    }
 }
 
 fn copy_instance_field(framer: Id, pick: impl FnOnce(&FramerInstanceState) -> Id) -> Id {
-    let found = framer_instances()
+    let table = framer_instances()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&framer)
-        .map_or(0, pick);
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let found = table.get(&framer).map_or(0, pick);
     if found != 0 {
         counted::retain(found);
     }
@@ -626,8 +630,21 @@ extern "C" fn framer_prepend_application_protocol(framer: Id, protocol_options: 
     if framer == 0 || protocol_options == 0 {
         return false;
     }
-    let table = framer_instances()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    table.get(&framer).is_some_and(|state| !state.ready)
+    let Some(option) = retain_framer_option(protocol_options) else {
+        return false;
+    };
+    let (accepted, connection) = {
+        let mut table = framer_instances()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match table.get_mut(&framer) {
+            Some(state) if !state.ready => {
+                state.prepended_protocols.push(option);
+                (true, state.connection.clone())
+            }
+            _ => (false, None),
+        }
+    };
+    wake_attached_connection(connection);
+    accepted
 }

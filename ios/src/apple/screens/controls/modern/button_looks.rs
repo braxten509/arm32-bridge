@@ -171,8 +171,7 @@ pub(in crate::apple::screens::controls) fn has_ground(configuration: Id) -> bool
 fn size_room(configuration: Id) -> [f64; 4] {
     // `UIButtonConfigurationSize`: medium, small, mini, large.
     match property_get(configuration, "buttonSize").unwrap_or(0) {
-        1 => [5.0, 10.0, 5.0, 10.0],
-        2 => [4.0, 8.0, 4.0, 8.0],
+        1 | 2 => [5.0, 10.0, 5.0, 10.0],
         3 => [15.0, 20.0, 15.0, 20.0],
         _ => [7.0, 12.0, 7.0, 12.0],
     }

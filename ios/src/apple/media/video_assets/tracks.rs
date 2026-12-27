@@ -17,6 +17,7 @@ use crate::apple::audio::sound;
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{self, Size, Transform};
+use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
 use crate::apple::shared::done_blocks;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -493,7 +494,7 @@ extern "C" fn track_time_scale(this: Id, _selector: Sel) -> i32 {
 
 extern "C" fn track_frame_rate(this: Id, _selector: Sel) -> f32 {
     match track_of(this) {
-        Some((_, info)) if info.media == VIDEO && info.seconds() > 0.0 => (info.samples as f64 / info.seconds()) as f32,
+        Some((_, info)) if info.seconds() > 0.0 => (info.samples as f64 / info.seconds()) as f32,
         _ => 0.0,
     }
 }
@@ -515,27 +516,36 @@ extern "C" fn track_format_descriptions(this: Id, _selector: Sel) -> Id {
     if let Some(cached) = property_get(this, "formatDescriptions") {
         return cached as Id;
     }
-    let list = match track_of(this) {
-        Some((asset, info)) if info.media == VIDEO => match asset_path(asset)
-            .and_then(|path| Mp4VideoTrack::open(&path, Some(info.id)).ok())
-            .map(|video_track| video_track.make_format_description())
-        {
-            Some(description) => collections::array_from(&[description]),
-            None => collections::array_from(&[]),
-        },
-        Some((asset, info)) if info.media == AUDIO => {
-            let description = core_video::make_audio_description_part(sound_format(asset, &info), 0);
-            collections::array_from(&[description])
-        }
-        _ => collections::array_from(&[]),
-    };
+    let found = track_of(this).and_then(|(asset, info)| format_descriptions(asset_path(asset), &info));
+    let list = collections::array_from(found.as_slice());
     property_set(this, "formatDescriptions", list as u64);
     list
 }
 
+/// A new description of how this track of the film at `path` is stored, for the caller to release.
+pub(super) fn format_descriptions(path: Option<String>, info: &TrackInfo) -> Option<Id> {
+    match info.media {
+        VIDEO => {
+            let film = Mp4VideoTrack::open(&path?, Some(info.id)).ok()?;
+            Some(film.make_format_description())
+        }
+        AUDIO => Some(core_video::make_audio_description_part(sound_format(path, info), 0)),
+        _ => None,
+    }
+}
+
+/// How long one picture of a film stays; none for sound.
+pub(super) fn least_frame_duration(info: &TrackInfo) -> CmTime {
+    if info.media == VIDEO && info.samples > 0 && info.timescale > 0 {
+        CmTime::new((info.duration / info.samples as i64).max(1), info.timescale)
+    } else {
+        CmTime::INVALID
+    }
+}
+
 /// How a sound track is stored: as its file says, or as much as the track itself tells.
-fn sound_format(asset: Id, info: &TrackInfo) -> Asbd {
-    let parsed = asset_path(asset).and_then(|path| audio_file::parse_path(&path).ok());
+fn sound_format(path: Option<String>, info: &TrackInfo) -> Asbd {
+    let parsed = path.and_then(|path| audio_file::parse_path(&path).ok());
     parsed.map_or_else(
         || Asbd {
             rate: f64::from(info.timescale),
@@ -547,7 +557,8 @@ fn sound_format(asset: Id, info: &TrackInfo) -> Asbd {
     )
 }
 
-extern "C" fn item_duration(this: Id, selector: Sel) -> CmTime {
+/// The item's duration, which its asset tells: a composition has its own way.
+extern "C" fn item_duration(this: Id, _selector: Sel) -> CmTime {
     let asset = property_get(this, "asset").unwrap_or(0) as Id;
     if asset == 0 {
         return CmTime {
@@ -555,7 +566,7 @@ extern "C" fn item_duration(this: Id, selector: Sel) -> CmTime {
             ..CmTime::INVALID
         };
     }
-    asset_duration(asset, selector)
+    ask(asset, "duration")
 }
 
 extern "C" fn item_tracks(this: Id, _selector: Sel) -> Id {
@@ -563,7 +574,7 @@ extern "C" fn item_tracks(this: Id, _selector: Sel) -> Id {
         return list as Id;
     }
     let asset = property_get(this, "asset").unwrap_or(0) as Id;
-    let list: Vec<Id> = asset_tracks(asset)
+    let list: Vec<Id> = collections::array_items(runtime::send(asset, "tracks", &[]))
         .into_iter()
         .map(|track| {
             let item_track = runtime::alloc_instance(runtime::class_named("AVPlayerItemTrack"));
@@ -576,7 +587,7 @@ extern "C" fn item_tracks(this: Id, _selector: Sel) -> Id {
     array
 }
 
-extern "C" fn item_presentation_size(this: Id, selector: Sel) -> Size {
+extern "C" fn item_presentation_size(this: Id, _selector: Sel) -> Size {
     let asset = property_get(this, "asset").unwrap_or(0) as Id;
     if asset == 0 {
         Size {
@@ -584,12 +595,13 @@ extern "C" fn item_presentation_size(this: Id, selector: Sel) -> Size {
             height: 0.0,
         }
     } else {
-        asset_natural_size(asset, selector)
+        ask(asset, "naturalSize")
     }
 }
 
 extern "C" fn item_set_audio_mix(this: Id, _selector: Sel, mix: Id) {
     property_set_held(this, "audioMix", mix);
+    crate::apple::media::media::audio_mix_set(this);
     let volumes: Vec<f32> = collections::array_items(property_get(mix, "inputParameters").unwrap_or(0) as Id)
         .into_iter()
         .map(|parameters| volume_at(parameters, 0.0))

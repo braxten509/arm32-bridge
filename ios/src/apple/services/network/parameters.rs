@@ -12,7 +12,7 @@
 //! `register`, internal snapshot helper, and all 32 `nw_parameters_*` C entry points.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::endpoints::{self, EndpointKind};
 use super::interfaces::{self, InterfaceRecord, INTERFACE_TYPE_OTHER};
@@ -45,8 +45,20 @@ struct ParametersState {
     expired_dns_behavior: u32,
 }
 
+/// Owned `+1` copy of `nw_parameters_t` kept inside `ParametersSnapshot` for `nw_framer_copy_parameters`.
+pub(super) struct RetainedParametersHandle(pub(super) Id);
+
+impl Drop for RetainedParametersHandle {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            counted::release(self.0);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct ParametersSnapshot {
+    pub(super) handle: Option<Arc<RetainedParametersHandle>>,
     pub(super) stack: ProtocolStackSnapshot,
     pub(super) local_endpoint: Option<EndpointKind>,
     pub(super) required_interface: Option<InterfaceRecord>,
@@ -56,6 +68,23 @@ pub(super) struct ParametersSnapshot {
     pub(super) reuse_local_address: bool,
     pub(super) service_class: u32,
     pub(super) local_only: bool,
+}
+
+impl Default for ParametersSnapshot {
+    fn default() -> Self {
+        Self {
+            handle: None,
+            stack: protocols::stack_snapshot(0),
+            local_endpoint: None,
+            required_interface: None,
+            required_interface_type: INTERFACE_TYPE_OTHER,
+            prohibited_interface_types: Vec::new(),
+            prohibited_interfaces: Vec::new(),
+            reuse_local_address: false,
+            service_class: SERVICE_CLASS_BEST_EFFORT,
+            local_only: false,
+        }
+    }
 }
 
 static PARAMETERS_CLASS: OnceLock<Class> = OnceLock::new();
@@ -219,19 +248,11 @@ pub(super) fn snapshot(parameters: Id) -> ParametersSnapshot {
         local_only,
     )) = extracted
     else {
-        return ParametersSnapshot {
-            stack: protocols::stack_snapshot(0),
-            local_endpoint: None,
-            required_interface: None,
-            required_interface_type: INTERFACE_TYPE_OTHER,
-            prohibited_interface_types: Vec::new(),
-            prohibited_interfaces: Vec::new(),
-            reuse_local_address: false,
-            service_class: SERVICE_CLASS_BEST_EFFORT,
-            local_only: false,
-        };
+        return ParametersSnapshot::default();
     };
+    let copied_handle = parameters_copy(parameters);
     ParametersSnapshot {
+        handle: (copied_handle != 0).then(|| Arc::new(RetainedParametersHandle(copied_handle))),
         stack: protocols::stack_snapshot(protocol_stack),
         local_endpoint: endpoints::endpoint_kind(local_endpoint),
         required_interface: interfaces::interface_snapshot(required_interface),
@@ -309,79 +330,48 @@ extern "C" fn parameters_create() -> Id {
 }
 
 extern "C" fn parameters_copy(parameters: Id) -> Id {
-    let cloned = {
+    let copied = {
         let table = parameters_table()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        table.get(&parameters).map(|state| {
-            if state.local_endpoint != 0 {
-                counted::retain(state.local_endpoint);
+        let Some(state) = table.get(&parameters) else {
+            return 0;
+        };
+        if state.local_endpoint != 0 {
+            counted::retain(state.local_endpoint);
+        }
+        if state.required_interface != 0 {
+            counted::retain(state.required_interface);
+        }
+        for &interface in &state.prohibited_interfaces {
+            if interface != 0 {
+                counted::retain(interface);
             }
-            if state.required_interface != 0 {
-                counted::retain(state.required_interface);
-            }
-            for &interface in &state.prohibited_interfaces {
-                if interface != 0 {
-                    counted::retain(interface);
-                }
-            }
-            (
-                state.protocol_stack,
-                state.local_endpoint,
-                state.required_interface,
-                state.required_interface_type,
-                state.prohibited_interface_types.clone(),
-                state.prohibited_interfaces.clone(),
-                state.prohibit_expensive,
-                state.reuse_local_address,
-                state.fast_open_enabled,
-                state.service_class,
-                state.multipath_service,
-                state.include_peer_to_peer,
-                state.local_only,
-                state.prefer_no_proxy,
-                state.expired_dns_behavior,
-            )
-        })
+        }
+        (
+            state.protocol_stack,
+            ParametersState {
+                protocol_stack: 0,
+                local_endpoint: state.local_endpoint,
+                required_interface: state.required_interface,
+                required_interface_type: state.required_interface_type,
+                prohibited_interface_types: state.prohibited_interface_types.clone(),
+                prohibited_interfaces: state.prohibited_interfaces.clone(),
+                prohibit_expensive: state.prohibit_expensive,
+                reuse_local_address: state.reuse_local_address,
+                fast_open_enabled: state.fast_open_enabled,
+                service_class: state.service_class,
+                multipath_service: state.multipath_service,
+                include_peer_to_peer: state.include_peer_to_peer,
+                local_only: state.local_only,
+                prefer_no_proxy: state.prefer_no_proxy,
+                expired_dns_behavior: state.expired_dns_behavior,
+            },
+        )
     };
-    let Some((
-        source_stack,
-        local_endpoint,
-        required_interface,
-        required_interface_type,
-        prohibited_interface_types,
-        prohibited_interfaces,
-        prohibit_expensive,
-        reuse_local_address,
-        fast_open_enabled,
-        service_class,
-        multipath_service,
-        include_peer_to_peer,
-        local_only,
-        prefer_no_proxy,
-        expired_dns_behavior,
-    )) = cloned
-    else {
-        return 0;
-    };
-    let copied_stack = protocols::clone_stack(source_stack);
-    allocate_parameters(ParametersState {
-        protocol_stack: copied_stack,
-        local_endpoint,
-        required_interface,
-        required_interface_type,
-        prohibited_interface_types,
-        prohibited_interfaces,
-        prohibit_expensive,
-        reuse_local_address,
-        fast_open_enabled,
-        service_class,
-        multipath_service,
-        include_peer_to_peer,
-        local_only,
-        prefer_no_proxy,
-        expired_dns_behavior,
-    })
+    let (source_stack, mut next_state) = copied;
+    next_state.protocol_stack = protocols::clone_stack(source_stack);
+    allocate_parameters(next_state)
 }
 
 pub(super) extern "C" fn parameters_copy_default_protocol_stack(parameters: Id) -> Id {

@@ -1,7 +1,7 @@
-//! The game's malloc zone: `dlmalloc` on near pages plus an atomic block-ownership bitmap.
+//! The game's malloc zone: `dlmalloc` heaps on near pages plus an atomic block-ownership bitmap.
 //!
 //! Used by `super::register` and `crate::apple::core_data::data` (to free game-allocated buffers).
-//! Uses `super::near` for contiguous 16 KiB pages, `dlmalloc` for small allocations,
+//! Uses `super::near` for contiguous 16 KiB pages, `areas` for small allocations,
 //! host `libc` as overflow fallback, and `crate::loader::symbols::Registry`.
 //!
 //! The C++ runtime of `ios/cxxrt` takes its memory here too: `ios/build.rs` points it at the
@@ -11,17 +11,16 @@
 //! 16 bytes), so `malloc_size` returns 0 safely for foreign or interior pointers (as Unity
 //! expects when probing its own pools).
 //!
-//! Main parts, in order: ownership bitmap helpers, `Pages` dlmalloc adapter and large-block
-//! helpers, public C allocator entry points (`malloc`/`calloc`/`realloc`/`free`/`malloc_size`),
+//! Main parts, in order: ownership bitmap helpers, large-block helpers, public C allocator entry points (`malloc`/`calloc`/`realloc`/`free`/`malloc_size`),
 //! `register`, and unit tests. Zones and heap figures are in `zones`.
 
+mod areas;
 mod zones;
 
 use super::near;
 use crate::loader::symbols::Registry;
-use dlmalloc::Dlmalloc;
+use areas::{heap_for_new, heap_of};
 use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
 
 /// Every malloc block starts on 16 bytes, on Apple and here.
 const QUANTUM_BITS: u32 = 4;
@@ -130,63 +129,8 @@ fn is_block(pointer: *const libc::c_void) -> bool {
     !map.is_null() && unsafe { (*map.add(word)).load(Ordering::Relaxed) } & bit != 0
 }
 
-/// dlmalloc's pages: whole 16 KiB pages from the near stretch.
-struct Pages;
-
+/// An iPhone's page.
 const PAGE: usize = 16384;
-
-unsafe impl dlmalloc::Allocator for Pages {
-    fn alloc(&self, size: usize) -> (*mut u8, usize, u32) {
-        let Some(size) = size.checked_add(PAGE - 1).map(|size| size & !(PAGE - 1)) else {
-            return (std::ptr::null_mut(), 0, 0);
-        };
-        match near::map(size, libc::PROT_READ | libc::PROT_WRITE, PAGE) {
-            Some(address) => {
-                zones::pages_added(size);
-                (address as *mut u8, size, 0)
-            }
-            None => (std::ptr::null_mut(), 0, 0),
-        }
-    }
-    fn remap(&self, _: *mut u8, _: usize, _: usize, _: bool) -> *mut u8 {
-        std::ptr::null_mut()
-    }
-    fn free_part(&self, pointer: *mut u8, old_size: usize, new_size: usize) -> bool {
-        // Only whole pages past the part that stays.
-        let start = (pointer as usize + new_size + PAGE - 1) & !(PAGE - 1);
-        let end = pointer as usize + old_size;
-        if end <= start {
-            return true;
-        }
-        let released = near::unmap(start, end - start);
-        if released {
-            zones::pages_removed(end - start);
-        }
-        released
-    }
-    fn free(&self, pointer: *mut u8, size: usize) -> bool {
-        let released = near::unmap(pointer as usize, size);
-        if released {
-            zones::pages_removed(size);
-        }
-        released
-    }
-    fn can_release_part(&self, _: u32) -> bool {
-        true
-    }
-    fn allocates_zeros(&self) -> bool {
-        true
-    }
-    fn page_size(&self) -> usize {
-        PAGE
-    }
-}
-
-static NEAR: Mutex<Dlmalloc<Pages>> = Mutex::new(Dlmalloc::new_with_allocator(Pages));
-
-fn near_heap() -> MutexGuard<'static, Dlmalloc<Pages>> {
-    NEAR.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 /// Blocks this big get pages of their own (given back whole when freed, already
 /// zero for calloc), with a 16-byte header shaped like one of dlmalloc's own
@@ -226,7 +170,7 @@ fn near_alloc(size: usize) -> *mut libc::c_void {
     if size >= BIG {
         big_alloc(size)
     } else {
-        unsafe { near_heap().c_malloc(size) as *mut libc::c_void }
+        unsafe { heap_for_new().c_malloc(size) as *mut libc::c_void }
     }
 }
 
@@ -234,7 +178,7 @@ fn near_free(pointer: *mut libc::c_void) {
     if is_big(pointer) {
         big_free(pointer);
     } else {
-        unsafe { near_heap().c_free(pointer as *mut u8) };
+        unsafe { heap_of(pointer).c_free(pointer as *mut u8) };
     }
 }
 
@@ -268,7 +212,7 @@ pub extern "C" fn calloc(count: usize, size: usize) -> *mut libc::c_void {
     let mut block = if total >= BIG {
         big_alloc(total)
     } else {
-        unsafe { near_heap().calloc(total, 16) as *mut libc::c_void }
+        unsafe { heap_for_new().calloc(total, 16) as *mut libc::c_void }
     };
     if block.is_null() {
         block = unsafe { libc::calloc(count, size) };
@@ -295,7 +239,7 @@ pub extern "C" fn realloc(pointer: *mut libc::c_void, size: usize) -> *mut libc:
                 std::ptr::null_mut()
             }
         } else if size < BIG {
-            unsafe { near_heap().c_realloc(pointer as *mut u8, size) as *mut libc::c_void }
+            unsafe { heap_of(pointer).c_realloc(pointer as *mut u8, size) as *mut libc::c_void }
         } else {
             std::ptr::null_mut()
         };
@@ -353,7 +297,7 @@ pub(crate) extern "C" fn posix_memalign(out: *mut *mut libc::c_void, alignment: 
     if !alignment.is_power_of_two() || alignment < std::mem::size_of::<usize>() {
         return libc::EINVAL;
     }
-    let block = unsafe { near_heap().c_memalign(alignment, size) } as *mut libc::c_void;
+    let block = unsafe { heap_for_new().c_memalign(alignment, size) } as *mut libc::c_void;
     if !block.is_null() {
         unsafe { *out = block };
         mark(block);
@@ -478,6 +422,37 @@ mod tests {
         }
         assert_eq!(malloc_good_size(1), 16);
         assert_eq!(malloc_good_size(33), 48);
+    }
+
+    /// Blocks of many threads keep their contents when another thread enlarges and frees them all.
+    #[test]
+    fn blocks_go_back_to_the_heap_they_came_from() {
+        const LENGTHS: [usize; 6] = [16, 40, 300, 4000, 30_000, 200_000];
+        let fill = |thread: usize, turn: usize| (thread * 31 + turn) as u8;
+        let threads: Vec<_> = (0..16)
+            .map(|thread| {
+                std::thread::spawn(move || {
+                    let made = (0..200).map(|turn| {
+                        let length = LENGTHS[turn % LENGTHS.len()];
+                        let block = malloc(length) as *mut u8;
+                        unsafe { std::ptr::write_bytes(block, fill(thread, turn), length) };
+                        (block as usize, length, fill(thread, turn))
+                    });
+                    made.collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let blocks: Vec<_> = threads.into_iter().flat_map(|thread| thread.join().unwrap()).collect();
+        for (block, length, byte) in blocks {
+            let grown = realloc(block as *mut _, length * 2) as *mut u8;
+            let kept = unsafe { std::slice::from_raw_parts(grown, length) };
+            assert!(
+                kept.iter().all(|&found| found == byte),
+                "a block of {length} bytes changed"
+            );
+            free(grown as *mut _);
+            assert_eq!(malloc_size(grown as *mut _), 0);
+        }
     }
 
     /// Keeps every game allocation inside one 12 GiB stretch of addresses.

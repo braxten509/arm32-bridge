@@ -21,20 +21,19 @@ use super::connection_worker::{
     clean_up_connection_inner, deliver_receive_completion, deliver_send_completion, finalize_cancelled,
     finish_worker_failed, run_connection_worker, ConnectionInnerHandle, InboundUdpChannel,
 };
-use super::content_context::{context_is_final, create_received_context, is_idempotent_completion};
+use super::content_context::{
+    context_is_final, copy_framer_messages, create_received_context, is_idempotent_completion,
+};
 use super::endpoints::create_endpoint_from_socket_address;
 use super::parameters::{self, ParametersSnapshot};
 use super::path_monitor::{create_connection_path, PATH_STATUS_SATISFIED, PATH_STATUS_UNSATISFIED};
-use super::protocols::{
-    self, allocate_metadata, IpMetadataState, ProtocolKind, ProtocolMetadataState, TcpMetadataState,
-};
-use super::socket_helpers::{query_tcp_buffers, set_nonblocking, WakePipe, DARWIN_ECANCELED, DARWIN_EINVAL};
+use super::protocol_options::build_connection_metadata;
+use super::protocols::{self, ProtocolKind};
+use super::socket_helpers::{set_nonblocking, WakePipe, DARWIN_ECANCELED, DARWIN_EINVAL};
 use super::support::{
     bytes_from_dispatch_data, copy_block, create_posix_error, define_network_class, release_block, ERROR_DOMAIN_POSIX,
 };
-use super::websocket_frames::{
-    create_connection_websocket_metadata, extract_context_websocket_metadata, WebSocketSendMetadata,
-};
+use super::websocket_frames::{extract_context_websocket_metadata, WebSocketSendMetadata};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Class, Id};
 use crate::apple_system::mach;
@@ -49,12 +48,26 @@ pub(super) const CONNECTION_STATE_CANCELLED: i32 = 5;
 
 pub(super) const STREAM_MESSAGE_CHUNK_BYTES: usize = 65536;
 
+/// Owned `+1` retained `(definition_id, message_id)` pairs attached to a queued send.
+pub(super) struct FramerSendMessages(pub(super) Vec<(Id, Id)>);
+
+impl Drop for FramerSendMessages {
+    fn drop(&mut self) {
+        for (_, message) in self.0.drain(..) {
+            if message != 0 {
+                counted::release(message);
+            }
+        }
+    }
+}
+
 pub(super) struct PendingSend {
     pub(super) bytes: Vec<u8>,
     pub(super) offset: usize,
     pub(super) is_complete: bool,
     pub(super) is_final_close: bool,
     pub(super) websocket: Option<WebSocketSendMetadata>,
+    pub(super) framer_messages: FramerSendMessages,
     pub(super) completion: usize,
 }
 
@@ -107,6 +120,7 @@ pub(super) struct ConnectionCore {
     pub(super) viability_handler: usize,
     pub(super) better_path_handler: usize,
     pub(super) path_handler: usize,
+    pub(super) tls_metadata: Id,
     pub(super) websocket_server_response: Id,
     pub(super) pending_sends: VecDeque<PendingSend>,
     pub(super) pending_receives: VecDeque<PendingReceive>,
@@ -265,6 +279,7 @@ fn allocate_connection(endpoint: Id, parameters: ParametersSnapshot, transport: 
             viability_handler: 0,
             better_path_handler: 0,
             path_handler: 0,
+            tls_metadata: 0,
             websocket_server_response: 0,
             pending_sends: VecDeque::new(),
             pending_receives: VecDeque::new(),
@@ -420,11 +435,17 @@ extern "C" fn connection_copy_protocol_metadata(connection: Id, definition: Id) 
     else {
         return 0;
     };
-    let (descriptor, transport_kind, service_class, has_websocket, server_response) = {
+    let (descriptor, transport_kind, service_class, has_websocket, server_response, tls_metadata) = {
         let core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let response = if wanted_kind == ProtocolKind::WebSocket && core.websocket_server_response != 0 {
             counted::retain(core.websocket_server_response);
             core.websocket_server_response
+        } else {
+            0
+        };
+        let tls = if wanted_kind == ProtocolKind::Tls && core.tls_metadata != 0 {
+            counted::retain(core.tls_metadata);
+            core.tls_metadata
         } else {
             0
         };
@@ -434,34 +455,18 @@ extern "C" fn connection_copy_protocol_metadata(connection: Id, definition: Id) 
             core.parameters.service_class,
             core.parameters.stack.websocket_options.is_some(),
             response,
+            tls,
         )
     };
-    match wanted_kind {
-        ProtocolKind::Ip => allocate_metadata(ProtocolMetadataState::Ip(IpMetadataState {
-            ecn_flag: 0,
-            service_class,
-            receive_time: 0,
-        })),
-        ProtocolKind::Tcp if transport_kind != Some(ProtocolKind::Udp) => {
-            let (receive_buffer, send_buffer) = if descriptor >= 0 {
-                query_tcp_buffers(descriptor)
-            } else {
-                (0, 0)
-            };
-            allocate_metadata(ProtocolMetadataState::Tcp(TcpMetadataState {
-                available_receive_buffer: receive_buffer,
-                available_send_buffer: send_buffer,
-            }))
-        }
-        ProtocolKind::Udp if transport_kind == Some(ProtocolKind::Udp) => allocate_metadata(ProtocolMetadataState::Udp),
-        ProtocolKind::WebSocket if has_websocket => create_connection_websocket_metadata(server_response),
-        _ => {
-            if server_response != 0 {
-                counted::release(server_response);
-            }
-            0
-        }
-    }
+    build_connection_metadata(
+        wanted_kind,
+        descriptor,
+        transport_kind,
+        service_class,
+        has_websocket,
+        server_response,
+        tls_metadata,
+    )
 }
 
 extern "C" fn connection_set_queue(connection: Id, queue: usize) {
@@ -601,35 +606,35 @@ extern "C" fn connection_send(connection: Id, content: Id, context: Id, is_compl
         release_block(completion_copy);
         return;
     };
-    let bytes = bytes_from_dispatch_data(content);
-    let is_final_close = is_complete && context_is_final(context);
-    let websocket = extract_context_websocket_metadata(context);
-    let mut rejected_pong = None;
-    let (rejected_queue, should_wake) = {
+    let mut send = PendingSend {
+        bytes: bytes_from_dispatch_data(content),
+        offset: 0,
+        is_complete,
+        is_final_close: is_complete && context_is_final(context),
+        websocket: extract_context_websocket_metadata(context),
+        framer_messages: FramerSendMessages(copy_framer_messages(context)),
+        completion: completion_copy,
+    };
+    let rejected_queue = {
         let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if core.cancelled || core.failing || core.state == CONNECTION_STATE_FAILED {
-            rejected_pong = websocket.and_then(|metadata| metadata.pong_callback);
-            (Some(core.queue), false)
+            Some(core.queue)
         } else {
-            core.pending_sends.push_back(PendingSend {
-                bytes,
-                offset: 0,
-                is_complete,
-                is_final_close,
-                websocket,
-                completion: completion_copy,
-            });
-            (None, core.batch_depth == 0)
+            let should_wake = core.batch_depth == 0;
+            core.pending_sends.push_back(send);
+            drop(core);
+            if should_wake {
+                inner.wake();
+            }
+            return;
         }
     };
     if let Some(queue) = rejected_queue {
         let error = create_posix_error(DARWIN_ECANCELED);
-        deliver_send_completion(queue, completion_copy, error);
-        if let Some(callback) = rejected_pong {
+        deliver_send_completion(queue, send.completion, error);
+        if let Some(callback) = send.websocket.take().and_then(|metadata| metadata.pong_callback) {
             callback.deliver(create_posix_error(DARWIN_ECANCELED));
         }
-    } else if should_wake {
-        inner.wake();
     }
 }
 

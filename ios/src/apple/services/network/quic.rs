@@ -153,10 +153,6 @@ pub(super) fn register(registry: &mut Registry) {
         ),
         ("nw_quic_get_keepalive_interval", quic_get_keepalive_interval as usize),
         ("nw_quic_set_keepalive_interval", quic_set_keepalive_interval as usize),
-        (
-            "sec_protocol_metadata_get_negotiated_protocol",
-            sec_protocol_metadata_get_negotiated_protocol as usize,
-        ),
     ] {
         registry.function(name, function);
     }
@@ -378,11 +374,6 @@ extern "C" fn quic_get_keepalive_interval(metadata: Id) -> u16 {
 }
 
 extern "C" fn quic_set_keepalive_interval(metadata: Id, interval: u16) {
-    update_metadata(metadata, |state| state.keepalive_interval = interval);
-}
-
-/// Security protocol metadata accessor referenced by `NWProtocolQUIC.Metadata.negotiatedALPN`.
-extern "C" fn sec_protocol_metadata_get_negotiated_protocol(_metadata: Id) -> *const libc::c_char {
     let _ = allocate_metadata;
-    std::ptr::null()
+    update_metadata(metadata, |state| state.keepalive_interval = interval);
 }

@@ -91,6 +91,11 @@ impl Parser<'_> {
             "texture" => MslAttribute::Texture(index()?),
             "sampler" => MslAttribute::Sampler(index()?),
             "color" => MslAttribute::Color(index()?),
+            "index" => MslAttribute::Index(index()?),
+            "id" => MslAttribute::Id(index()?),
+            "render_target_array_index" => MslAttribute::RenderTargetArrayIndex,
+            "viewport_array_index" => MslAttribute::ViewportArrayIndex,
+            "grid_origin" => MslAttribute::GridOrigin,
             "depth" => MslAttribute::Depth,
             // On a parameter it names a constant that leaves the parameter out; that changes nothing here.
             "function_constant" => index().map_or_else(

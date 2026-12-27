@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use super::glsl_shapes::{Scalar, Shape};
+use super::glsl_shapes::{Scalar, Shape, TextureShape};
 use super::msl_lexer::TokenKind;
 use super::msl_parser::Parser;
 use super::msl_types::{MslProgram, MslStruct, MslType};
@@ -20,18 +20,26 @@ impl Parser<'_> {
         if !self.eat(&TokenKind::Less) {
             return self.skip_item();
         }
-        let parameters: Option<Vec<String>> = self.parse_template_names();
-        let types = self.known_types.len();
+        let parameters: Option<Vec<(String, Option<String>)>> = self.parse_template_names();
         let start = self.cursor;
         let Some(parameters) = parameters.filter(|names| !names.is_empty()) else {
             return self.skip_item();
         };
-        self.known_types.extend(parameters.iter().cloned());
+        let mut added_types = Vec::with_capacity(parameters.len());
+        for (name, _) in &parameters {
+            if self.known_types.insert(name.clone()) {
+                added_types.push(name.clone());
+            }
+        }
         let read = self.parse_templated_item(program, parameters);
-        self.known_types.truncate(types);
+        for name in added_types {
+            self.known_types.remove(&name);
+        }
         match read {
             Ok(None) => {}
-            Ok(Some(name)) => self.known_types.push(name),
+            Ok(Some(name)) => {
+                self.known_types.insert(name);
+            }
             Err(reason) => {
                 self.cursor = start;
                 self.reset_depth();
@@ -43,27 +51,49 @@ impl Parser<'_> {
         }
     }
 
-    /// The names between `<` and `>`; `None` for a list that may have any length.
-    fn parse_template_names(&mut self) -> Option<Vec<String>> {
+    /// The names and optional defaults between `<` and `>`; `None` for a variadic parameter pack.
+    fn parse_template_names(&mut self) -> Option<Vec<(String, Option<String>)>> {
         let mut names = Vec::new();
-        let (mut name, mut has_default, mut is_open) = (None, false, false);
+        let (mut name, mut has_default, mut default_text, mut is_open) = (None, false, String::new(), false);
         let mut depth = 1usize;
         while !self.at_eof() {
             let kind = self.advance().kind.clone();
             let ends_name = kind == TokenKind::Comma;
-            match kind {
-                TokenKind::Less => depth += 1,
-                TokenKind::Greater => depth -= 1,
-                TokenKind::ShiftRight => depth = depth.saturating_sub(2),
-                TokenKind::Assign => has_default = true,
+            match &kind {
+                TokenKind::Less => {
+                    depth += 1;
+                    if has_default {
+                        default_text.push('<');
+                    }
+                }
+                TokenKind::Greater => {
+                    depth -= 1;
+                    if has_default && depth > 0 {
+                        default_text.push('>');
+                    }
+                }
+                TokenKind::ShiftRight => {
+                    depth = depth.saturating_sub(2);
+                    if has_default && depth > 0 {
+                        default_text.push_str(">>");
+                    }
+                }
+                TokenKind::Assign if depth == 1 && !has_default => has_default = true,
                 TokenKind::Dot => is_open = true,
-                TokenKind::Ident(word) if !has_default && depth == 1 => name = Some(word),
+                TokenKind::Ident(word) if !has_default && depth == 1 => name = Some(word.clone()),
+                _ if has_default && !(depth == 1 && ends_name) => {
+                    default_text.push_str(kind.text());
+                }
                 _ => {}
             }
             if depth == 0 || (depth == 1 && ends_name) {
-                // One with a default only helps to choose between functions.
-                names.extend(name.take().filter(|_| !has_default));
+                if let Some(param_name) = name.take() {
+                    let default_value =
+                        (has_default && !default_text.is_empty()).then(|| default_text.trim().to_string());
+                    names.push((param_name, default_value));
+                }
                 has_default = false;
+                default_text.clear();
             }
             if depth == 0 {
                 break;
@@ -76,7 +106,7 @@ impl Parser<'_> {
     fn parse_templated_item(
         &mut self,
         program: &mut MslProgram,
-        template_parameters: Vec<String>,
+        parameters: Vec<(String, Option<String>)>,
     ) -> Result<Option<String>, String> {
         self.skip_leading_marks();
         if self.eat_ident("struct") {
@@ -86,9 +116,12 @@ impl Parser<'_> {
             }
             let fields = self.parse_struct_body()?;
             self.eat(&TokenKind::Semicolon);
+            let template_parameters = parameters.iter().map(|(param, _)| param.clone()).collect();
+            let template_defaults = parameters.into_iter().map(|(_, default)| default).collect();
             program.structs.push(MslStruct {
                 name: name.clone(),
                 template_parameters,
+                template_defaults,
                 fields,
             });
             return Ok(Some(name));
@@ -100,7 +133,11 @@ impl Parser<'_> {
         self.skip_leading_marks();
         let name = self.expect_ident()?;
         if let Some(mut function) = self.parse_function(None, return_type, name)? {
-            function.template_parameters = template_parameters;
+            // Function template parameters with defaults (like `enable_if` guards) are omitted from inference.
+            function.template_parameters = parameters
+                .into_iter()
+                .filter_map(|(param, default)| default.is_none().then_some(param))
+                .collect();
             program.functions.push(function);
         }
         Ok(None)
@@ -124,6 +161,7 @@ impl Parser<'_> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Bound {
     Type(Shape),
+    Texture(TextureShape),
     Number(u32),
 }
 

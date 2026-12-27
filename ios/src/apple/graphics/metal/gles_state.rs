@@ -23,6 +23,7 @@ use super::constants::{
     STORE_ACTION_MULTISAMPLE_RESOLVE, STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE,
 };
 use super::gles_backend::GlesState;
+use super::gles_repack::quantize_clear_float;
 use super::gles_symbols::{
     glClearBufferfi, glClearBufferfv, glClearBufferiv, glClearBufferuiv, glDepthFunc, glDepthMask, glDrawBuffers,
     glPolygonOffset, glStencilFuncSeparate, glStencilMaskSeparate, glStencilOpSeparate, gl_compare_func,
@@ -406,12 +407,13 @@ fn gl_stencil_operation(operation: usize) -> Enum {
     }
 }
 
-/// Attaches a Metal render-pass texture attachment to `target` at `attachment_point`.
-pub(super) fn attach_to_fbo(
+/// Attaches a Metal render-pass texture attachment to `target` at `attachment_point` with a layer offset.
+fn attach_to_fbo_at(
     state: &GlesState,
     target: Enum,
     attachment_point: Enum,
     attachment: &RenderAttachmentSpec,
+    layer_offset: usize,
 ) {
     if let Some(texture) = state.textures.get(&attachment.texture_handle) {
         attach_texture_raw(
@@ -420,13 +422,13 @@ pub(super) fn attach_to_fbo(
             texture.gl_name,
             texture.target,
             attachment.level,
-            attachment.slice,
+            attachment.slice + layer_offset,
         );
     }
 }
 
-/// Binds the color attachments of `pass` onto the active framebuffer, and says which of them are drawn to.
-pub(super) fn attach_colors(state: &mut GlesState, pass: &RenderPassSpec) {
+/// Binds the color attachments of `pass` at `layer_offset` onto the active framebuffer.
+pub(super) fn attach_colors(state: &mut GlesState, pass: &RenderPassSpec, layer_offset: usize) {
     // What an earlier pass left in a further slot would cut this pass to its own size.
     let left_over = state.colors_attached.saturating_sub(pass.color_attachments.len());
     let slots = pass
@@ -442,7 +444,7 @@ pub(super) fn attach_colors(state: &mut GlesState, pass: &RenderPassSpec) {
     for (slot, attachment) in slots.enumerate() {
         let color_slot = opengl::COLOR_ATTACHMENT0 + slot as Enum;
         if let Some(attachment) = attachment {
-            attach_to_fbo(state, opengl::FRAMEBUFFER, color_slot, attachment);
+            attach_to_fbo_at(state, opengl::FRAMEBUFFER, color_slot, attachment, layer_offset);
             draw_buffers.push(color_slot);
         } else {
             unsafe {
@@ -462,8 +464,8 @@ pub(super) fn attach_colors(state: &mut GlesState, pass: &RenderPassSpec) {
     unsafe { glDrawBuffers(draw_buffers.len() as i32, draw_buffers.as_ptr()) };
 }
 
-/// Binds the depth and stencil attachments of `pass` onto the active framebuffer.
-pub(super) fn attach_depth_stencil(state: &GlesState, pass: &RenderPassSpec) {
+/// Binds the depth and stencil attachments of `pass` at `layer_offset` onto the active framebuffer.
+pub(super) fn attach_depth_stencil(state: &GlesState, pass: &RenderPassSpec, layer_offset: usize) {
     unsafe {
         opengl::glFramebufferTexture2D(
             opengl::FRAMEBUFFER,
@@ -489,7 +491,13 @@ pub(super) fn attach_depth_stencil(state: &GlesState, pass: &RenderPassSpec) {
     }
     match (&pass.depth_attachment, &pass.stencil_attachment) {
         (Some(depth), Some(stencil)) if depth.texture_handle == stencil.texture_handle => {
-            attach_to_fbo(state, opengl::FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, depth);
+            attach_to_fbo_at(
+                state,
+                opengl::FRAMEBUFFER,
+                GL_DEPTH_STENCIL_ATTACHMENT,
+                depth,
+                layer_offset,
+            );
         }
         (depth_option, stencil_option) => {
             if let Some(depth) = depth_option {
@@ -498,7 +506,7 @@ pub(super) fn attach_depth_stencil(state: &GlesState, pass: &RenderPassSpec) {
                 } else {
                     GL_DEPTH_ATTACHMENT
                 };
-                attach_to_fbo(state, opengl::FRAMEBUFFER, point, depth);
+                attach_to_fbo_at(state, opengl::FRAMEBUFFER, point, depth, layer_offset);
             }
             if let Some(stencil) = stencil_option {
                 let same_as_depth = depth_option.as_ref().is_some_and(|depth| {
@@ -506,7 +514,7 @@ pub(super) fn attach_depth_stencil(state: &GlesState, pass: &RenderPassSpec) {
                         || pixel_format_info(depth.texture_spec.pixel_format).is_stencil
                 });
                 if !same_as_depth {
-                    attach_to_fbo(state, opengl::FRAMEBUFFER, GL_STENCIL_ATTACHMENT, stencil);
+                    attach_to_fbo_at(state, opengl::FRAMEBUFFER, GL_STENCIL_ATTACHMENT, stencil, layer_offset);
                 }
             }
         }
@@ -514,7 +522,7 @@ pub(super) fn attach_depth_stencil(state: &GlesState, pass: &RenderPassSpec) {
 }
 
 /// Clears every color, depth, and stencil attachment configured with `MTLLoadActionClear`.
-pub(super) fn apply_pass_clears(pass: &RenderPassSpec) {
+pub(super) fn apply_pass_clears(state: &GlesState, pass: &RenderPassSpec) {
     unsafe {
         opengl::glDisable(opengl::SCISSOR_TEST);
         // Left on by a pipeline that draws nothing, this would throw clears away as well.
@@ -526,7 +534,7 @@ pub(super) fn apply_pass_clears(pass: &RenderPassSpec) {
         for (slot, attachment) in pass.color_attachments.iter().enumerate() {
             if let Some(attachment) = attachment {
                 if attachment.load_action == LOAD_ACTION_CLEAR {
-                    clear_color_target(slot as i32, attachment);
+                    clear_color_target(state, slot as i32, attachment);
                 }
             }
         }
@@ -550,7 +558,7 @@ pub(super) fn apply_pass_clears(pass: &RenderPassSpec) {
 }
 
 /// Clears one color target with numbers of the kind it stores.
-fn clear_color_target(slot: i32, attachment: &RenderAttachmentSpec) {
+fn clear_color_target(state: &GlesState, slot: i32, attachment: &RenderAttachmentSpec) {
     let clear = &attachment.clear_color;
     let color = [clear.red, clear.green, clear.blue, clear.alpha];
     let format = pixel_format_info(attachment.texture_spec.pixel_format);
@@ -561,7 +569,11 @@ fn clear_color_target(slot: i32, attachment: &RenderAttachmentSpec) {
         } else if whole {
             glClearBufferuiv(GL_COLOR, slot, color.map(|channel| channel as u32).as_ptr());
         } else {
-            glClearBufferfv(GL_COLOR, slot, color.map(|channel| channel as f32).as_ptr());
+            let mut floats = color.map(|channel| channel as f32);
+            if let Some(texture) = state.textures.get(&attachment.texture_handle) {
+                floats = quantize_clear_float(texture.original_internal, texture.stored_internal, floats);
+            }
+            glClearBufferfv(GL_COLOR, slot, floats.as_ptr());
         }
     }
 }
@@ -575,8 +587,8 @@ pub(super) fn resolve_target(attachment: &RenderAttachmentSpec) -> Option<u64> {
     attachment.resolve_handle.filter(|_| resolves)
 }
 
-/// Copies resolved color attachments into their destination textures at pass end.
-pub(super) fn resolve_attachments(state: &GlesState, pass: &RenderPassSpec) {
+/// Copies resolved color attachments at `layer_offset` into their destination textures at pass end.
+pub(super) fn resolve_attachments(state: &GlesState, pass: &RenderPassSpec, layer_offset: usize) {
     for attachment in pass.color_attachments.iter().flatten() {
         let Some(resolve_handle) = resolve_target(attachment) else {
             continue;
@@ -595,7 +607,7 @@ pub(super) fn resolve_attachments(state: &GlesState, pass: &RenderPassSpec) {
                 source.gl_name,
                 source.target,
                 attachment.level,
-                attachment.slice,
+                attachment.slice + layer_offset,
             );
             opengl::glBindFramebuffer(opengl::DRAW_FRAMEBUFFER, state.draw_fbo);
             attach_texture_raw(
@@ -604,7 +616,7 @@ pub(super) fn resolve_attachments(state: &GlesState, pass: &RenderPassSpec) {
                 destination.gl_name,
                 destination.target,
                 attachment.resolve_level,
-                attachment.resolve_slice,
+                attachment.resolve_slice + layer_offset,
             );
             opengl::glDisable(opengl::SCISSOR_TEST);
             opengl::glColorMask(1, 1, 1, 1);

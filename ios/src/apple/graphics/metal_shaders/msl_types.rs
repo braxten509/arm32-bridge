@@ -39,6 +39,11 @@ pub(crate) enum MslAttribute {
     Texture(u32),
     Sampler(u32),
     Color(u32),
+    Index(u32),
+    Id(u32),
+    RenderTargetArrayIndex,
+    ViewportArrayIndex,
+    GridOrigin,
     FunctionConstant(u32),
     Depth,
     User(String),
@@ -91,6 +96,8 @@ impl MslType {
 /// One field inside an MSL `struct` declaration.
 #[derive(Clone, Debug)]
 pub(crate) struct MslField {
+    pub(crate) address_space: AddressSpace,
+    pub(crate) is_const: bool,
     pub(crate) field_type: MslType,
     pub(crate) name: String,
     pub(crate) attributes: Vec<MslAttribute>,
@@ -102,6 +109,8 @@ pub(crate) struct MslStruct {
     pub(crate) name: String,
     /// What a `template<...>` before it leaves open.
     pub(crate) template_parameters: Vec<String>,
+    /// Optional default text for each template parameter (e.g. `int Rows = Cols`).
+    pub(crate) template_defaults: Vec<Option<String>>,
     pub(crate) fields: Vec<MslField>,
 }
 

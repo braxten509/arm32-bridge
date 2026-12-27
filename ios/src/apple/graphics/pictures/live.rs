@@ -18,20 +18,28 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+#[cfg(any(target_os = "android", test))]
 use super::encode::seam_layer;
 use super::resolve::{box_path, color_path, compose_groups, parts, resolve, resolve_each};
 use super::transitions::TRANSITIONS;
-use super::types::{
-    mark_picture, Corner, LiveAnim, Node, Picture, Proj, Sampling, Shown, CUT_MARK, END_MARK, GROUP_MARK, LIVE_AT,
-    MARKED, MASK_MARK, PHONE_ANIM, TRANSITION_MARK, UNCUT_MARK,
-};
-use super::walk::{flatten_at, inner_step, own_place, walk, with_still, StillPictures, FACING_VIEWER, STILL};
+use super::types::{mark_picture, LiveAnim, Node, Picture, Proj, Sampling, Shown, LIVE_AT, MARKED, PHONE_ANIM};
+#[cfg(any(target_os = "android", test))]
+use super::types::{Corner, CUT_MARK, END_MARK, GROUP_MARK, MASK_MARK, TRANSITION_MARK, UNCUT_MARK};
+use super::walk::{flatten_at, walk, with_still, StillPictures, FACING_VIEWER, STILL};
+#[cfg(any(target_os = "android", test))]
+use super::walk::{inner_step, own_place};
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::animation;
-use crate::apple::graphics::drawing::{self, TextLook};
-use crate::apple::graphics::geometry::{Point, Rect, Transform, Transform3D};
+use crate::apple::graphics::drawing;
+#[cfg(any(target_os = "android", test))]
+use crate::apple::graphics::drawing::TextLook;
+#[cfg(any(target_os = "android", test))]
+use crate::apple::graphics::geometry::Transform3D;
+use crate::apple::graphics::geometry::{Point, Rect, Transform};
 use crate::apple::screens::views;
-use crate::apple_objects::runtime::{self, Id};
+use crate::apple_objects::runtime;
+#[cfg(any(target_os = "android", test))]
+use crate::apple_objects::runtime::Id;
 
 /// Scenes kept at most when no screen says what it put up (a PC run).
 pub(super) const MOST_SCENES: usize = 8;
@@ -52,13 +60,17 @@ pub(crate) struct Scene {
     turn: Option<Transform>,
     /// The files its pictures are drawn from (their numbers in a frame).
     pub(super) files: Vec<String>,
+    #[cfg(any(target_os = "android", test))]
     by_path: HashMap<String, u32>,
+    #[cfg(any(target_os = "android", test))]
     texts: Vec<(TextLook, u32)>,
     /// Its still layers drawn as one picture, as made when it was built.
     still: Arc<StillPictures>,
     /// When the last animation in it stops changing what shows (media time).
+    #[cfg(any(target_os = "android", test))]
     end: f64,
     /// The seam gauge's layer (`IOS_DRAW_LOG=1`): where it is goes with each frame.
+    #[cfg(any(target_os = "android", test))]
     card: Option<Id>,
 }
 
@@ -110,10 +122,14 @@ impl Scene {
             turn: views::window_turn(),
             files: Vec::new(),
             // (Held from `keep` until the phone lets the scene go.)
+            #[cfg(any(target_os = "android", test))]
             by_path: HashMap::new(),
+            #[cfg(any(target_os = "android", test))]
             texts: Vec::new(),
             still: Arc::new(HashMap::new()),
+            #[cfg(any(target_os = "android", test))]
             end: lives.iter().map(|live| live.end()).fold(f64::NEG_INFINITY, f64::max),
+            #[cfg(any(target_os = "android", test))]
             card: drawing::draw_log()
                 .then(|| seam_layer(run_loop::animation_time()))
                 .flatten(),
@@ -121,12 +137,15 @@ impl Scene {
         for (asked, made) in every.into_iter().zip(made) {
             let Some(made) = made else { continue };
             let index = scene.file_index(&made.path);
+            #[cfg(any(target_os = "android", test))]
             match asked.text {
                 Some(look) => scene.texts.push((look, index)),
                 None => {
                     scene.by_path.insert(asked.path, index);
                 }
             }
+            #[cfg(not(any(target_os = "android", test)))]
+            let _ = (asked, index);
         }
         // The still layers drawn as one picture: walked once (any moment
         // shows them the same) and drawn as the list draws them.
@@ -153,7 +172,10 @@ impl Scene {
                     .filter(|picture| !picture.path.is_empty() && !picture.path.starts_with('\u{1}'))
                 {
                     let index = scene.file_index(&picture.path);
+                    #[cfg(any(target_os = "android", test))]
                     scene.by_path.insert(picture.path.clone(), index);
+                    #[cfg(not(any(target_os = "android", test)))]
+                    let _ = index;
                 }
                 if still.insert(key, made).is_some() {
                     return Err("a layer drawn as one picture in two places".into());
@@ -223,6 +245,7 @@ impl Scene {
     }
 
     /// Whether something in it still moves at media `time`.
+    #[cfg(any(target_os = "android", test))]
     pub(crate) fn moving(&self, time: f64) -> bool {
         time < self.end
     }
@@ -264,6 +287,7 @@ impl Scene {
     /// Each item starts with a tag byte: `0` for a picture (`i32` file index, flags byte `1`
     /// rounded corner / `2` perspective, 16 `f32` list numbers, optional 6 corner floats, optional
     /// 3 perspective floats), `1` for a cut (8 corner floats), or `2` for uncut.
+    #[cfg(any(target_os = "android", test))]
     pub(crate) fn frame_bytes(&self, time: f64, out: &mut Vec<u8>) -> Result<(), NotLive> {
         out.clear();
         let pictures = self.pictures_at(time);
@@ -365,6 +389,7 @@ impl Scene {
     }
 
     /// The file a walked picture is drawn from (`None`: it can't be drawn).
+    #[cfg(any(target_os = "android", test))]
     fn file_of(&self, picture: &Picture) -> Option<u32> {
         match &picture.text {
             Some(look) => self.texts.iter().find(|(entry, _)| entry == look).map(|(_, i)| *i),
@@ -373,6 +398,7 @@ impl Scene {
     }
 
     /// The screen box of `layer`'s bounds at media `time` (`layer_box`).
+    #[cfg(any(target_os = "android", test))]
     fn card_box(&self, layer: Id, time: f64) -> Option<Rect> {
         fn find(node: &Node, parent: Option<(Proj, Option<Transform3D>)>, layer: Id) -> Option<Rect> {
             let pose = node.pose(0);
@@ -411,6 +437,7 @@ pub(crate) fn release(scene: u64) {
 
 /// The frame of scene `number` at media `time` (any thread, `Scene::frame_bytes`);
 /// false when that scene is gone or can't draw it.
+#[cfg(any(target_os = "android", test))]
 pub(crate) fn frame(number: u64, time: f64, out: &mut Vec<u8>) -> bool {
     let Some(scene) = scenes()
         .iter()

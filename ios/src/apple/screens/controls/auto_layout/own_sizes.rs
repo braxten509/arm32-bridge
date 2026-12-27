@@ -9,8 +9,8 @@
 
 use std::cell::RefCell;
 
-use super::super::button_layout::{title_shown, usual_font};
-use super::super::control::{control_state, state_get};
+use super::super::button_layout::{button_shown_image, title_shown, usual_font};
+use super::super::control::control_state;
 use super::super::fonts::{font, text_size, SYSTEM_FONT};
 use super::super::helpers::{class_is, get_float, get_id, set_float, text_of, Insets};
 use super::super::modern::configured_button::configured_size;
@@ -18,7 +18,10 @@ use super::super::slider_tracks;
 use super::super::spinners::side_of;
 use super::holding::{in_use, layout_changed, own_size_changed};
 use crate::apple::graphics::geometry::Size;
-use crate::apple::screens::views::image_points;
+use crate::apple::screens::views::{
+    image_info, image_points, image_view_resolved_highlighted_image, image_view_resolved_image, image_view_shown,
+};
+use crate::apple::shared::asking::ask;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -39,9 +42,8 @@ const STRENGTHS: [[&str; 2]; 2] = [
     ["compressionPriority.h", "compressionPriority.v"],
 ];
 /// Apple's controls that fit in the size they ask for, however much room there is.
-const FITS_ITS_OWN_SIZE: [&str; 7] = [
+const FITS_ITS_OWN_SIZE: [&str; 6] = [
     "UIButton",
-    "UIImageView",
     "UITextField",
     "UISlider",
     "UIProgressView",
@@ -135,6 +137,10 @@ pub(super) fn register() {
         );
     }
     methods(
+        runtime::class_named("UIImageView"),
+        &[("sizeThatFits:", picture_size_that_fits as usize)],
+    );
+    methods(
         runtime::class_named("UILabel"),
         &[
             (MOST_WIDTH, most_width as usize),
@@ -211,10 +217,27 @@ pub(super) fn wrapped_height(label: Id, width: f64) -> f64 {
     size_that_fits(label, Size { width, height: 0.0 }).height
 }
 
-/// Where the text of `item` stands: a share of its height, and points more.
+/// Returns `alignmentRectInsets` for a `UIView`, or zero insets for layout guides and nil.
+pub(super) fn alignment_insets_of(item: Id) -> Insets {
+    if item == 0 || class_is(item, "UILayoutGuide") {
+        return Insets::default();
+    }
+    ask(item, "alignmentRectInsets")
+}
+
+/// Where the text (or baseline-bearing picture) of `item` stands: a share of its alignment height, and points more.
 ///
-/// Anything without text stands on its edge: the top for its first line, the bottom for its last.
+/// Anything without text or an image baseline stands on its edge: the top for its first line, the bottom for its last.
 pub(super) fn baseline(item: Id, last: bool) -> (f64, f64) {
+    if class_is(item, "UIImageView") {
+        let shown = image_view_shown(item);
+        if let Some(info) = image_info(shown) {
+            if let Some(offset) = info.baseline {
+                return (1.0, info.aligned[2] - offset);
+            }
+        }
+        return (f64::from(last), 0.0);
+    }
     let font = if class_is(item, "UIButton") {
         title_font(item)
     } else if class_is(item, "UILabel") || class_is(item, "UITextField") {
@@ -326,15 +349,15 @@ extern "C" fn button_size(this: Id, _: Sel) -> Size {
     }
     let state = control_state(this);
     let (title, _) = title_shown(this, state);
-    let picture = state_get(this, "image", state);
+    let picture_id = button_shown_image(this, state);
     let text = match title.is_empty() {
         true => Size::default(),
         false => one_line(&title, title_font(this)),
     };
-    let picture = if picture == 0 {
+    let picture = if picture_id == 0 {
         Size::default()
     } else {
-        image_points(picture)
+        image_points(picture_id)
     };
     if title.is_empty() && property_get(this, "buttonType") == Some(CLOSE_BUTTON_TYPE) {
         return EMPTY_SYSTEM_BUTTON;
@@ -348,21 +371,48 @@ extern "C" fn button_size(this: Id, _: Sel) -> Size {
     }
     let room = property_get(this, "contentEdgeInsets")
         .map_or(Insets::default(), |pointer| unsafe { *(pointer as *const Insets) });
-    let above = match room == Insets::default() && !title.is_empty() {
+    let title_only = picture.width == 0.0;
+    let above = match room == Insets::default() && title_only {
         true => TITLE_ROOM,
         false => room.top + room.bottom,
     };
-    Size {
-        width: picture.width + text.width + room.left + room.right,
-        height: picture.height.max(text.height + above),
+    let mut width = picture.width + text.width + room.left + room.right;
+    if title_only && get_id(this, "buttonType") != 0 {
+        width = width.max(EMPTY_BUTTON.width);
     }
+    let mut height = picture.height.max(text.height + above);
+    // Beside a picture, even one without a title, stands the height of a line of text.
+    if !title_only {
+        let min_line = one_line("Ag", title_font(this)).height.ceil();
+        height = height.max(min_line + room.top + room.bottom);
+    }
+    Size { width, height }
+}
+
+/// The whole size of the picture an image view shows, with what sticks out of its alignment box.
+pub(in crate::apple::screens::controls) fn picture_frame_size(this: Id) -> Option<Size> {
+    let primary = image_view_resolved_image(this);
+    let image = if primary != 0 {
+        primary
+    } else {
+        image_view_resolved_highlighted_image(this)
+    };
+    (image != 0).then(|| image_points(image))
 }
 
 extern "C" fn picture_size(this: Id, _: Sel) -> Size {
-    match runtime::send(this, "image", &[]) {
-        0 => NOTHING,
-        image => image_points(image),
+    let Some(size) = picture_frame_size(this) else {
+        return NOTHING;
+    };
+    let insets = alignment_insets_of(this);
+    Size {
+        width: (size.width - insets.left - insets.right).max(0.0),
+        height: (size.height - insets.top - insets.bottom).max(0.0),
     }
+}
+
+extern "C" fn picture_size_that_fits(this: Id, _: Sel, _room: Size) -> Size {
+    picture_frame_size(this).unwrap_or_default()
 }
 
 extern "C" fn text_box_size(this: Id, _: Sel) -> Size {

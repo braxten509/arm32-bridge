@@ -368,9 +368,11 @@ fn middle(made: &Made, start: f64, height: f64) -> Rect {
 
 /// Takes away the views nothing stands for any more, and puts in the new ones.
 fn keep_shown(this: Id, sides: &Sides) {
+    // Those before the contents are put in from the inner one to the outer one.
     let new: Vec<Id> = sides
         .leading
         .iter()
+        .rev()
         .chain(&sides.trailing)
         .map(|made| made.view)
         .collect();

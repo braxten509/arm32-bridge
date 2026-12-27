@@ -44,6 +44,13 @@ pub(crate) enum Heights {
     },
 }
 
+impl Heights {
+    /// Whether lines count the gap below them.
+    fn have_gaps(self) -> bool {
+        !matches!(self, Heights::Asked | Heights::All { gaps: false })
+    }
+}
+
 /// The free parts of a line, as left and right edges: asked with its top, its height and its first letter.
 pub(crate) type FreeParts<'a> = &'a dyn Fn(f64, f64, usize) -> Vec<(f64, f64)>;
 
@@ -462,7 +469,11 @@ impl<'a> Setter<'a> {
             }
             None => (units.clone(), vec![Shown::Text(units)]),
         };
-        let spacing = if ends_text { 0.0 } else { style.line_spacing };
+        let spacing = if ends_text {
+            0.0
+        } else {
+            style.line_spacing + self.style_gap(units.clone())
+        };
         let after = if part.end == count && !ends_text {
             style.space_after
         } else {
@@ -567,6 +578,33 @@ impl<'a> Setter<'a> {
         });
     }
 
+    /// The styles of these letters, each with its part of them; that of the place if there are none.
+    fn styles_in(&self, units: &Range<usize>) -> Vec<(&Arc<Style>, Range<usize>)> {
+        let runs = self.rich.runs.iter();
+        let mut touched: Vec<_> = runs
+            .filter(|(range, _)| range.start < units.end && range.end > units.start)
+            .map(|(range, style)| (style, range.start.max(units.start)..range.end.min(units.end)))
+            .collect();
+        if touched.is_empty() {
+            touched.push((self.rich.style_at(units.start), 0..0));
+        }
+        touched
+    }
+
+    /// What the text styles of a line add below it when another line follows, as far as its height lacks it.
+    fn style_gap(&self, units: Range<usize>) -> f64 {
+        let has_gaps = self.room.heights.have_gaps();
+        let gaps = self.styles_in(&units).into_iter().map(|(style, _)| {
+            let gap = Font::named(&style.font.0, style.font.1).style_gap();
+            if has_gaps {
+                gap.min(0.0)
+            } else {
+                gap
+            }
+        });
+        gaps.reduce(f64::max).unwrap_or(0.0)
+    }
+
     /// How far a line's letters may reach above and below what they stand on.
     fn reach(&self, units: Range<usize>) -> (f64, f64) {
         let mut reach: Option<(f64, f64)> = None;
@@ -574,24 +612,16 @@ impl<'a> Setter<'a> {
             let (most_up, most_down) = reach.unwrap_or((up, down));
             reach = Some((most_up.max(up), most_down.max(down)));
         };
-        let runs = self.rich.runs.iter();
-        let mut touched: Vec<(&Arc<Style>, Range<usize>)> = runs
-            .filter(|(range, _)| range.start < units.end && range.end > units.start)
-            .map(|(range, style)| (style, range.start.max(units.start)..range.end.min(units.end)))
-            .collect();
-        if touched.is_empty() {
-            touched.push((self.rich.style_at(units.start), 0..0));
-        }
-        for (style, part) in touched {
+        for (style, part) in self.styles_in(&units) {
             if let Some(picture) = &style.picture {
                 add(picture.bottom + picture.size.1, -picture.bottom);
-                continue;
+                // Room asked for by a Core Text delegate stands for itself; a picture stands among letters.
+                if picture.object == 0 {
+                    continue;
+                }
             }
             let font = Font::named(&style.font.0, style.font.1);
-            let gap = match self.room.heights {
-                Heights::Asked | Heights::All { gaps: false } => 0.0,
-                _ => font.gap(),
-            };
+            let gap = if self.room.heights.have_gaps() { font.gap() } else { 0.0 };
             add(font.ascender() + style.lift, font.descender() + gap - style.lift);
             if let Heights::All { gaps } = self.room.heights {
                 for (up, down) in helpers_reach(self.rich, part, style, gaps) {
