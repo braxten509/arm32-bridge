@@ -17,6 +17,7 @@ use super::control::{control_state, has_own, state_get};
 use super::fonts::{font, font_name_and_size, SYSTEM_FONT};
 use super::helpers::{colored, get_flag, get_float, get_id, new_view_named, set_float, text_of, Insets};
 use super::labels::text_font;
+use super::modern::configured_button::lay_out_configured;
 use crate::apple::core_data::{attributed, string};
 use crate::apple::graphics::drawing::{darker_image, rich_box, text_box, Rich, Style};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
@@ -152,6 +153,9 @@ pub(super) extern "C" fn button_title_rect(this: Id, _: Sel, content: Rect) -> R
 /// Each part is lazily created when needed, updated to the active state's content and draw mode,
 /// positioned using the button's rect methods, or hidden when empty.
 pub(super) extern "C" fn button_layout_subviews(this: Id, _: Sel) {
+    if lay_out_configured(this) {
+        return;
+    }
     let bounds = bounds_of(this);
     let content = rect_for(this, "contentRectForBounds:", bounds);
     let state = control_state(this);
@@ -287,7 +291,7 @@ fn button_background_view(this: Id) -> Id {
     view
 }
 
-fn button_picture_view(this: Id) -> Id {
+pub(super) fn button_picture_view(this: Id) -> Id {
     if let Some(view) = property_get(this, "imageView") {
         return view as Id;
     }

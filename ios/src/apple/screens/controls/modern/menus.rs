@@ -207,24 +207,6 @@ const PICKERS: &[Described] = &[
         ..BARE
     },
     Described {
-        name: "UIDocumentBrowserViewController",
-        parent: "UIViewController",
-        properties: &[
-            ("delegate", Weak),
-            ("allowsDocumentCreation", Flag(true)),
-            ("allowsPickingMultipleItems", Flag(false)),
-            ("additionalLeadingNavigationBarButtonItems", Copied),
-            ("additionalTrailingNavigationBarButtonItems", Copied),
-            ("customActions", Copied),
-            ("browserUserInterfaceStyle", Number(0)),
-        ],
-        of_object: &[
-            ("initForOpeningFilesWithContentTypes:", Itself),
-            ("initForOpeningContentTypes:", Itself),
-        ],
-        ..BARE
-    },
-    Described {
         name: "UIDocumentInteractionController",
         properties: &[
             ("URL", Strong),
@@ -244,51 +226,6 @@ const PICKERS: &[Described] = &[
             ("presentOpenInMenuFromRect:inView:animated:", Whole(NO)),
             ("dismissPreviewAnimated:", Nothing),
             ("dismissMenuAnimated:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "UIColorPickerViewController",
-        parent: "UIViewController",
-        properties: &[
-            ("delegate", Weak),
-            ("selectedColor", Strong),
-            ("supportsAlpha", Flag(true)),
-        ],
-        of_object: &[(SHOWN, Leave("delegate", &[], &["colorPickerViewControllerDidFinish:"]))],
-        ..BARE
-    },
-    Described {
-        name: "UIColorWell",
-        parent: "UIControl",
-        properties: &[
-            ("title", Copied),
-            ("selectedColor", Strong),
-            ("supportsAlpha", Flag(true)),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "UIFontPickerViewControllerConfiguration",
-        properties: &[
-            ("includeFaces", Flag(false)),
-            ("displayUsingSystemFont", Flag(false)),
-            ("filteredTraits", Number(0)),
-            ("filteredLanguagesPredicate", Copied),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "UIFontPickerViewController",
-        parent: "UIViewController",
-        properties: &[
-            ("configuration", Copied),
-            ("delegate", Weak),
-            ("selectedFontDescriptor", Strong),
-        ],
-        of_object: &[
-            ("initWithConfiguration:", Fill(&["configuration"])),
-            (SHOWN, Leave("delegate", &[], &["fontPickerViewControllerDidCancel:"])),
         ],
         ..BARE
     },
@@ -352,18 +289,6 @@ const LANGUAGES: &[Described] = &[
             ("leadingBarButtonGroups", Copied),
             ("trailingBarButtonGroups", Copied),
             ("allowsHidingShortcuts", Flag(true)),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "UIBarButtonItemGroup",
-        properties: &[("barButtonItems", Copied), ("representativeItem", Strong)],
-        of_object: &[
-            (
-                "initWithBarButtonItems:representativeItem:",
-                Fill(&["barButtonItems", "representativeItem"]),
-            ),
-            ("isDisplayingRepresentativeItem", Whole(NO)),
         ],
         ..BARE
     },

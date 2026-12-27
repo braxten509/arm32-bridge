@@ -77,15 +77,6 @@ const SETTINGS: &[(&str, &[(&str, Setting)])] = &[
         "UIViewController",
         &[("modalPresentationCapturesStatusBarAppearance", Setting::Flag(false))],
     ),
-    (
-        "UINavigationBar",
-        &[
-            ("standardAppearance", Setting::Object),
-            ("compactAppearance", Setting::Object),
-            ("scrollEdgeAppearance", Setting::Object),
-            ("prefersLargeTitles", Setting::Flag(false)),
-        ],
-    ),
 ];
 
 fn register_views() {

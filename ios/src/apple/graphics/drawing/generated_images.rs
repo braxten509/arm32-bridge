@@ -73,16 +73,19 @@ pub fn color_picture(rgba: [f64; 4]) -> Option<String> {
         .clone()
 }
 
-/// Returns a cached PNG file path of an anti-aliased round dot in straight RGBA.
-pub fn dot_picture(rgba: [f64; 4]) -> Option<String> {
-    static MADE: Mutex<Option<HashMap<[u8; 4], Option<String>>>> = Mutex::new(None);
+/// Returns a cached PNG file path of an anti-aliased round-ended dot in straight RGBA.
+///
+/// It is `DOT_PIXELS` high; a `width` above that draws the capsule a page control shows its progress in.
+pub fn dot_picture(rgba: [f64; 4], width: usize) -> Option<String> {
+    static MADE: Mutex<Option<HashMap<([u8; 4], usize), Option<String>>>> = Mutex::new(None);
+    let width = width.clamp(DOT_PIXELS, DOT_PIXELS * 16);
     let key = rgba.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8);
     let mut made = MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     made.get_or_insert_with(Default::default)
-        .entry(key)
+        .entry((key, width))
         .or_insert_with(|| {
-            encode_png(DOT_PIXELS, DOT_PIXELS, &dot_pixels(rgba), true)
-                .and_then(|bytes| write_png_file(&format!("dot {key:?}"), &bytes))
+            encode_png(width, DOT_PIXELS, &dot_pixels(rgba, width), true)
+                .and_then(|bytes| write_png_file(&format!("dot {key:?} {width}"), &bytes))
         })
         .clone()
 }
@@ -390,14 +393,17 @@ pub(super) fn forget_copies(picture: Id) {
     }
 }
 
-/// Rasterizes an anti-aliased `DOT_PIXELS` square circle in straight RGBA bytes.
-fn dot_pixels(rgba: [f64; 4]) -> Vec<u8> {
-    let size = DOT_PIXELS;
-    let radius = size as f64 / 2.0;
-    let mut pixels = Vec::with_capacity(size * size * 4);
-    for y in 0..size {
-        for x in 0..size {
-            let distance = (x as f64 + 0.5 - radius).hypot(y as f64 + 0.5 - radius);
+/// Rasterizes an anti-aliased capsule `DOT_PIXELS` high in straight RGBA bytes; a square one is a circle.
+fn dot_pixels(rgba: [f64; 4], width: usize) -> Vec<u8> {
+    let height = DOT_PIXELS;
+    let radius = height as f64 / 2.0;
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        for x in 0..width {
+            // Measured from the nearest point of the line between the two ends' centers.
+            let across = x as f64 + 0.5;
+            let nearest = across.clamp(radius, width as f64 - radius);
+            let distance = (across - nearest).hypot(y as f64 + 0.5 - radius);
             let cover = (radius - distance + 0.5).clamp(0.0, 1.0);
             let [red, green, blue, alpha] = rgba.map(|channel| channel.clamp(0.0, 1.0));
             pixels.extend([red, green, blue, alpha * cover].map(|channel| (channel * 255.0).round() as u8));

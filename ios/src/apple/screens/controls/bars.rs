@@ -241,10 +241,10 @@ extern "C" fn bar_set_bar_tint(this: Id, selector: Sel, color: Id) {
     refresh_bar(this);
 }
 
-extern "C" fn bar_size_that_fits(_this: Id, _: Sel, size: Size) -> Size {
+extern "C" fn bar_size_that_fits(this: Id, _: Sel, size: Size) -> Size {
     Size {
         width: size.width,
-        height: BAR_HEIGHT,
+        height: BAR_HEIGHT + super::bar_items::large_titles::full_extra(this),
     }
 }
 
@@ -381,22 +381,35 @@ extern "C" fn nav_item_set_title(this: Id, _: Sel, title: Id) {
     refresh_owning_bar(this);
 }
 
+/// The newer groups of a side go when the older list of that side is set.
+fn forget_groups(navigation: Id, side: &'static str) {
+    let key = match side {
+        "rightBarButtonItem" => super::bar_items::groups::TRAILING,
+        _ => super::bar_items::groups::LEADING,
+    };
+    property_set_object(navigation, key, 0);
+}
+
 extern "C" fn nav_item_set_right(this: Id, _: Sel, item: Id) {
+    forget_groups(this, "rightBarButtonItem");
     property_set_held(this, "rightBarButtonItem", item);
     refresh_owning_bar(this);
 }
 
 extern "C" fn nav_item_set_right_animated(this: Id, _: Sel, item: Id, _animated: u8) {
+    forget_groups(this, "rightBarButtonItem");
     property_set_held(this, "rightBarButtonItem", item);
     refresh_owning_bar(this);
 }
 
 extern "C" fn nav_item_set_left(this: Id, _: Sel, item: Id) {
+    forget_groups(this, "leftBarButtonItem");
     property_set_held(this, "leftBarButtonItem", item);
     refresh_owning_bar(this);
 }
 
 extern "C" fn nav_item_set_left_animated(this: Id, _: Sel, item: Id, _animated: u8) {
+    forget_groups(this, "leftBarButtonItem");
     property_set_held(this, "leftBarButtonItem", item);
     refresh_owning_bar(this);
 }
@@ -435,6 +448,7 @@ pub(super) fn side_items(navigation: Id, one: &'static str, many: &'static str) 
 }
 
 fn set_side_items(navigation: Id, one: &'static str, many: &'static str, items: Id) {
+    forget_groups(navigation, one);
     let first = collections::array_items(items).first().copied().unwrap_or(0);
     property_set_object(navigation, many, items);
     property_set_held(navigation, one, first);

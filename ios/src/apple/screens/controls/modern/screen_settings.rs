@@ -224,8 +224,14 @@ extern "C" fn show(this: Id, _: Sel, shown: Id, sender: Id) {
     }
 }
 
-extern "C" fn show_detail(this: Id, _: Sel, shown: Id, _sender: Id) {
-    runtime::send(this, "presentViewController:animated:completion:", &[shown, 1, 0]);
+/// Inside a split controller it is the split's to place.
+extern "C" fn show_detail(this: Id, _: Sel, shown: Id, sender: Id) {
+    let split = runtime::send(this, "splitViewController", &[]);
+    if split != 0 && split != this {
+        runtime::send(split, "showDetailViewController:sender:", &[shown, sender]);
+    } else {
+        runtime::send(this, "presentViewController:animated:completion:", &[shown, 1, 0]);
+    }
 }
 
 extern "C" fn push(this: Id, _: Sel, shown: Id, _sender: Id) {

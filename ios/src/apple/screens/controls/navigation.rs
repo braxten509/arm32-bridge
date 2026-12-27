@@ -9,6 +9,7 @@
 //! Main parts, in order: `register`, `UIViewController` extra property/method handlers, and
 //! `UINavigationController` view hosting, stack push/pop, bar, and delegate handlers.
 
+use super::bar_items::large_titles;
 use super::bars::{refresh_bar, BAR_HEIGHT};
 use super::helpers::{
     copied, get_flag, get_id, later, new_object, new_view, new_view_named, pair_property, set_frame, tell,
@@ -203,10 +204,20 @@ extern "C" fn nav_shown(this: Id, _: Sel) {
     }
 }
 
-/// Where the top screen's view belongs in the container.
+fn shows_bar(this: Id) -> bool {
+    let bar = get_id(this, "navigationBar");
+    bar != 0 && view_state(bar).superview == get_id(this, "view") && !get_flag(bar, "hidden", false)
+}
+
+/// Where the top screen's view belongs in the container. Content that does not scroll starts under a large
+/// title or a search bar.
 fn hosted_place(this: Id) -> Rect {
     let size = view_state(get_id(this, "view")).frame.size;
-    Rect::new(0.0, 0.0, size.width, size.height)
+    let below = match shows_bar(this) && large_titles::content_scroll(get_id(this, "hostedView")) == 0 {
+        true => large_titles::full_extra(get_id(this, "navigationBar")),
+        false => 0.0,
+    };
+    Rect::new(0.0, below, size.width, (size.height - below).max(0.0))
 }
 
 /// Resizes the hosted top controller view and any attached navigation bar or toolbar to fit.
@@ -225,11 +236,14 @@ fn layout_hosted_view(this: Id) {
     }
     let bar = get_id(this, "navigationBar");
     if bar != 0 && view_state(bar).superview == container {
-        let bar_frame = Rect::new(0.0, 0.0, size.width, BAR_HEIGHT);
+        let bar_frame = large_titles::bar_frame(bar, size.width);
         if view_state(bar).frame != bar_frame {
             set_frame(bar, bar_frame);
             refresh_bar(bar);
         }
+    }
+    if bar != 0 {
+        large_titles::watch(bar, if shows_bar(this) { hosted } else { 0 });
     }
     let toolbar = get_id(this, "toolbar");
     if toolbar != 0 && view_state(toolbar).superview == container {

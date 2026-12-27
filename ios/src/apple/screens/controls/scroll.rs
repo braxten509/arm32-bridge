@@ -11,6 +11,7 @@
 //! Main parts, in order: axis/traversal constants, test tracking override, crate-internal
 //! scroll/tracking queries, `register`, sibling geometry helpers, and `UIScrollView` methods.
 
+use super::bar_items::large_titles;
 use super::helpers::{
     class_is, get_flag, get_float, get_id, insets_property, pair_property, send_point, super_init_frame, tell,
     view_class, Insets,
@@ -160,14 +161,14 @@ pub(crate) fn content_offset_of(view: Id) -> Point {
     view_state(view).bounds_origin
 }
 
-/// The empty room around a scroll view's content: the game's, and what a refresh control takes above.
+/// The empty room around a scroll view's content: the game's, and what a bar and a refresh control take above.
 pub(super) fn insets_around(view: Id) -> Insets {
     let own: Insets = match property_get(view, "contentInset") {
         Some(pointer) => unsafe { *(pointer as *const Insets) },
         None => Insets::default(),
     };
     Insets {
-        top: own.top + get_float(view, refresh_control::ROOM, 0.0),
+        top: own.top + get_float(view, "barInsetTop", 0.0) + get_float(view, refresh_control::ROOM, 0.0),
         ..own
     }
 }
@@ -323,6 +324,14 @@ extern "C" fn scroll_set_content_offset(this: Id, _: Sel, value: Point) {
     scroll_bars::follow(this);
     refresh_control::scrolled(this);
     runtime::send(this, "setNeedsLayout", &[]);
+    let watcher = get_id(this, "barWatcher");
+    if watcher != 0 {
+        large_titles::scrolled(watcher, this);
+    }
+    let tabs_watcher = get_id(this, "tabWatcher");
+    if tabs_watcher != 0 {
+        super::tabs::scrolled(tabs_watcher, this);
+    }
     tell(get_id(this, "delegate"), "scrollViewDidScroll:", &[this]);
 }
 

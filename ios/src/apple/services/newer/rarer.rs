@@ -102,23 +102,6 @@ const CLASSES: &[Described] = &[
         ],
         ..BARE
     },
-    Described {
-        name: "UISearchController",
-        parent: "UIViewController",
-        properties: &[
-            ("searchResultsController", Strong),
-            ("searchResultsUpdater", Weak),
-            ("delegate", Weak),
-            ("active", Flag(false)),
-            ("obscuresBackgroundDuringPresentation", Flag(true)),
-            ("dimsBackgroundDuringPresentation", Flag(true)),
-            ("hidesNavigationBarDuringPresentation", Flag(true)),
-            ("automaticallyShowsCancelButton", Flag(true)),
-            ("automaticallyShowsScopeBar", Flag(true)),
-            ("showsSearchResultsController", Flag(false)),
-        ],
-        ..BARE
-    },
     // Layers that would keep their depth or draw in tiles: they are drawn as plain layers.
     Described {
         name: "CATransformLayer",
@@ -204,13 +187,6 @@ pub(super) fn register() {
         ],
     );
     methods(
-        runtime::class_named("UISearchController"),
-        &[
-            ("initWithSearchResultsController:", search_init as usize),
-            ("searchBar", search_bar as usize),
-        ],
-    );
-    methods(
         runtime::class_named("CAScrollLayer"),
         &[
             ("scrollToPoint:", scroll_to_point as usize),
@@ -250,16 +226,6 @@ extern "C" fn results_table(this: Id, _: Sel) -> Id {
         runtime::send(table, setter, &[property_get(this, key).unwrap_or(0) as Id]);
     }
     table
-}
-
-extern "C" fn search_init(this: Id, _: Sel, results: Id) -> Id {
-    let made = runtime::send(this, "init", &[]);
-    runtime::send(made, "setSearchResultsController:", &[results]);
-    made
-}
-
-extern "C" fn search_bar(this: Id, _: Sel) -> Id {
-    part(this, "ownSearchBar", "UISearchBar")
 }
 
 // ----- Scrolling layers -----

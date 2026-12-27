@@ -44,47 +44,8 @@ const SETTINGS: &[Described] = &[
         ..BARE
     },
     Described {
-        name: "UIBarButtonItem",
-        properties: &[
-            ("hidden", Flag(false)),
-            ("selected", Flag(false)),
-            ("identifier", Copied),
-            ("menu", Strong),
-            ("badge", Strong),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "UINavigationItem",
-        properties: &[
-            ("subtitle", Copied),
-            ("style", Whole(0)),
-            ("attributedTitle", Copied),
-            ("subtitleView", Strong),
-            ("searchController", Strong),
-            ("standardAppearance", Copied),
-            ("compactAppearance", Copied),
-            ("scrollEdgeAppearance", Copied),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "UIToolbar",
-        properties: &[
-            ("standardAppearance", Copied),
-            ("compactAppearance", Copied),
-            ("scrollEdgeAppearance", Copied),
-        ],
-        ..BARE
-    },
-    Described {
         name: "UIPopoverController",
         properties: &[("backgroundColor", Strong)],
-        ..BARE
-    },
-    Described {
-        name: "UISearchBar",
-        properties: &[("enabled", Flag(true))],
         ..BARE
     },
     Described {

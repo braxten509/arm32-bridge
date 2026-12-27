@@ -298,8 +298,9 @@ pub(super) fn resolve_each(pictures: Vec<Picture>) -> Vec<Option<Picture>> {
             }
             if let Some(color) = picture.path.strip_prefix(DOT_PREFIX) {
                 let parts: Vec<f64> = color.split(',').filter_map(|part| part.parse().ok()).collect();
-                picture.path = drawing::dot_picture(parts.try_into().ok()?)?;
-                picture.size = (drawing::DOT_PIXELS as f64, drawing::DOT_PIXELS as f64);
+                let [red, green, blue, alpha, width]: [f64; 5] = parts.try_into().ok()?;
+                picture.path = drawing::dot_picture([red, green, blue, alpha], width as usize)?;
+                picture.size = (width, drawing::DOT_PIXELS as f64);
                 return Some(picture);
             }
             let Some(id) = picture.path.strip_prefix(IMAGE_PREFIX) else {

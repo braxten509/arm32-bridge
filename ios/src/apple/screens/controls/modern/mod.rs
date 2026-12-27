@@ -7,6 +7,7 @@
 
 mod actions;
 pub(super) mod button_looks;
+pub(super) mod configured_button;
 mod control_settings;
 mod menus;
 mod pictures;
@@ -34,6 +35,7 @@ pub fn register() {
     view_details::register();
     text_editing::register();
     actions::register();
+    super::bar_items::register_commands();
     button_looks::register();
     menus::register();
     symbol_looks::register();

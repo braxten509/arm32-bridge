@@ -10,8 +10,8 @@
 //! Main parts, in order: `register`, colors by name, fonts by text style, and comparing by properties.
 
 mod background;
-mod background_view;
-mod color_changes;
+pub(super) mod background_view;
+pub(super) mod color_changes;
 mod content;
 mod content_view;
 mod hosting;

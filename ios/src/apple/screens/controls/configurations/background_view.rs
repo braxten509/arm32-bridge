@@ -39,7 +39,7 @@ pub(super) fn register() {
 }
 
 /// A new view for a configuration; the caller has it.
-pub(super) fn made(settings: Id, frame: Rect) -> Id {
+pub(in crate::apple::screens::controls) fn made(settings: Id, frame: Rect) -> Id {
     let view = new_view_named(CLASS, frame);
     runtime::send(view, "setUserInteractionEnabled:", &[0]);
     runtime::send(view, "setConfiguration:", &[settings]);

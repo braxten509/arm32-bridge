@@ -105,21 +105,6 @@ const CONTROLS: &[Described] = &[
         ..BARE
     },
     Described {
-        name: "UIPageControl",
-        properties: &[
-            ("backgroundStyle", Kind::Whole(0)),
-            ("allowsContinuousInteraction", Flag(true)),
-            ("preferredIndicatorImage", Strong),
-            ("direction", Kind::Whole(0)),
-        ],
-        of_object: &[
-            ("interactionState", Nothing),
-            ("setIndicatorImage:forPage:", Nothing),
-            ("indicatorImageForPage:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
         name: "UIGestureRecognizer",
         properties: &[
             ("name", Copied),
@@ -269,7 +254,7 @@ extern "C" fn text_insets(this: Id, selector: Sel) -> Insets {
     }
 }
 
-/// What the game says itself, and the room of a refresh control.
+/// What the game says itself, the room a navigation bar over the view takes, and that of a refresh control.
 extern "C" fn adjusted_insets(this: Id, _: Sel) -> Insets {
     insets_around(this)
 }

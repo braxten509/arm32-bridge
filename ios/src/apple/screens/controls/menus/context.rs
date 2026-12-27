@@ -20,7 +20,7 @@ use crate::apple_system::mach::BlockHeader;
 pub(super) const OPEN_SECONDS: f64 = 0.35;
 pub(super) const CLOSE_SECONDS: f64 = 0.2;
 /// A menu that is there already, in place of a block that makes one.
-pub(super) const READY_MENU: &str = "readyMenu";
+pub(in crate::apple::screens::controls) const READY_MENU: &str = "readyMenu";
 const RECOGNIZER: &str = "menuRecognizer";
 /// The configuration of the menu this interaction has open.
 const OPEN: &str = "openConfiguration";

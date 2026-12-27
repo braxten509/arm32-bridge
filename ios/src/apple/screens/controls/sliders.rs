@@ -14,6 +14,7 @@ use super::control::{
 };
 use super::control_parts::{center_of, color_or, kept_part, paint, round, shadow, slide, VALUE_CHANGED};
 use super::helpers::{get_flag, get_float, get_id, set_float, set_frame, view_class};
+use super::slider_tracks;
 use crate::apple::graphics::animation::Value;
 use crate::apple::graphics::drawing::color_rgba;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
@@ -158,10 +159,15 @@ fn refresh(this: Id, slides: bool) {
             track.size.height
         };
         let middle = track.origin.y + track.size.height / 2.0;
-        let (from, to) = if part == left {
-            (0.0, split)
-        } else {
-            (split, track.size.width)
+        // A neutral point fills from itself to the thumb, over a track that lies all along.
+        let (from, to) = match slider_tracks::neutral(this) {
+            _ if part == right && slider_tracks::neutral(this).is_some() => (0.0, track.size.width),
+            Some(neutral) if part == left => {
+                let at = middle_at(this, track, neutral) - track.origin.x;
+                (at.min(split), at.max(split))
+            }
+            _ if part == left => (0.0, split),
+            _ => (split, track.size.width),
         };
         let place = Rect::new(
             track.origin.x + from,
@@ -217,9 +223,22 @@ fn refresh(this: Id, slides: bool) {
     for part in [left, right, knob] {
         send_struct(part, "setAlpha:", alpha);
     }
+    runtime::send(knob, "setHidden:", &[usize::from(slider_tracks::is_thumbless(this))]);
+    slider_tracks::lay_marks(this, track, &|part| middle_at(this, track, part));
     if slides {
         slide(knob, "position", Value::Point(was_at));
     }
+}
+
+/// Where the thumb's middle is when it stands at `part` of the way along the track.
+fn middle_at(this: Id, track: Rect, part: f64) -> f64 {
+    let (low, high) = (lowest(this, 0), highest(this, 0));
+    let middle = |value| {
+        let thumb = thumb_at(this, track, value);
+        thumb.origin.x + thumb.size.width / 2.0
+    };
+    let first = middle(low);
+    first + (middle(high) - first) * part
 }
 
 fn show_picture(part: Id, image: Id) {
@@ -245,10 +264,10 @@ extern "C" fn layout(this: Id, _: Sel) {
     refresh(this, false);
 }
 
-extern "C" fn size_that_fits(_: Id, _: Sel, size: Size) -> Size {
+extern "C" fn size_that_fits(this: Id, _: Sel, size: Size) -> Size {
     Size {
         width: size.width,
-        height: HEIGHT,
+        height: HEIGHT + slider_tracks::room_below(this),
     }
 }
 
@@ -267,9 +286,10 @@ extern "C" fn track_place(this: Id, _: Sel, bounds: Rect) -> Rect {
         _ => TRACK_MARGIN,
     };
     let (left, right) = (room("minimumValueImage"), room("maximumValueImage"));
+    let below = slider_tracks::room_below(this);
     Rect::new(
         bounds.origin.x + left,
-        bounds.origin.y + (bounds.size.height - TRACK_HEIGHT) / 2.0,
+        bounds.origin.y + (bounds.size.height - below - TRACK_HEIGHT) / 2.0,
         (bounds.size.width - left - right).max(0.0),
         TRACK_HEIGHT,
     )
@@ -344,7 +364,7 @@ extern "C" fn continue_tracking(this: Id, _: Sel, touch_object: Id, event: Id) -
         return true;
     }
     let left = finger(this, touch_object).x - get_float(this, "sliderHold", 0.0);
-    let part = ((left - first) / (last - first)).clamp(0.0, 1.0);
+    let part = slider_tracks::settled(this, ((left - first) / (last - first)).clamp(0.0, 1.0));
     let (low, high) = (f64::from(lowest(this, 0)), f64::from(highest(this, 0)));
     let wanted = (low + (high - low) * part) as f32;
     if wanted != value(this, 0) {
@@ -448,6 +468,20 @@ fn kept_number(this: Id, key: &'static str, usual: f32) -> f32 {
 
 fn put_value(this: Id, value: f32) {
     let value = value.min(highest(this, 0)).max(lowest(this, 0));
+    // The track's marks may say where it can stop.
+    let (low, high) = (lowest(this, 0), highest(this, 0));
+    let value = match high - low {
+        run if run > 0.0 => {
+            let part = f64::from((value - low) / run);
+            let settled = slider_tracks::settled(this, part);
+            if settled == part {
+                value
+            } else {
+                low + run * settled as f32
+            }
+        }
+        _ => value,
+    };
     property_set(this, "sliderValue", u64::from(value.to_bits()));
 }
 

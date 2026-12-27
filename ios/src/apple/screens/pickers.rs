@@ -1,8 +1,8 @@
-//! `UIPageControl`, and the pieces that page controls and pickers draw.
+//! `UIPageControl`'s pages, and the pieces that page controls and pickers draw.
 //!
 //! Used by `apple::register` to define the class and by `graphics::pictures` (via `pieces`)
-//! to draw page dots and picker rows. Uses sibling `controls`, `touch`, and `views`, along with
-//! `graphics::{drawing, geometry}`, `shared::{object, properties}`, and `apple_objects::runtime`.
+//! to draw page dots and picker rows. Uses sibling `controls`, along with `graphics::{drawing, geometry}`,
+//! `shared::{object, properties}`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: shared constants, `Piece`, public `pieces` and `register` entry points,
 //! `UIPageControl` methods, and tests.
@@ -10,22 +10,15 @@
 use std::sync::OnceLock;
 
 use super::controls;
-use super::touch;
-use super::views::view_state;
-use crate::apple::graphics::drawing::{color_rgba, TextLook};
+use crate::apple::graphics::drawing::TextLook;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::properties::{define_property, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
-/// `UIControlEventValueChanged`.
-const VALUE_CHANGED: usize = 1 << 12;
 const DOT_DIAMETER: f64 = 7.0;
 /// Distance from one page dot's left edge to the next dot's left edge.
 const DOT_PITCH: f64 = 16.0;
-const PAGE_CONTROL_HEIGHT: f64 = 36.0;
-const DEFAULT_DOT_COLOR: [f64; 4] = [1.0, 1.0, 1.0, 0.3];
-const DEFAULT_CURRENT_DOT_COLOR: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
 
 const CONTROL_INSTANCE_SIZE: usize = 16;
 
@@ -47,7 +40,7 @@ pub enum Piece {
 pub fn pieces(view: Id) -> Option<Vec<Piece>> {
     let page_class = picker_class(&PAGE_CONTROL_CLASS, "UIPageControl");
     if page_class != 0 && runtime::is_kind_of(view, page_class) {
-        return Some(page_pieces(view));
+        return Some(controls::page_control::pieces(view));
     }
     let picker_class_id = picker_class(&PICKER_VIEW_CLASS, "UIPickerView");
     if picker_class_id != 0 && runtime::is_kind_of(view, picker_class_id) {
@@ -75,18 +68,9 @@ pub fn register() {
             ("setPageIndicatorTintColor:", set_dot_color as usize),
             ("currentPageIndicatorTintColor", current_dot_color as usize),
             ("setCurrentPageIndicatorTintColor:", set_current_dot_color as usize),
-            ("sizeForNumberOfPages:", size_for_pages as usize),
-            ("endTrackingWithTouch:withEvent:", page_end_tracking as usize),
         ],
     );
-}
-
-fn color_of(color: Id, default: [f64; 4]) -> [f64; 4] {
-    color_rgba(color).unwrap_or(default)
-}
-
-fn size_of(view: Id) -> Size {
-    view_state(view).frame.size
+    controls::page_control::register();
 }
 
 /// Looks up a class pointer once it exists, retrying while it is still unregistered (`0`).
@@ -120,15 +104,6 @@ fn clamp_page(page: isize, page_count: isize) -> isize {
     page.clamp(0, (page_count - 1).max(0))
 }
 
-/// Returns the page whose dot shows bright, respecting `defersCurrentPageDisplay`.
-fn shown_page(this: Id) -> isize {
-    if defers(this, 0) {
-        property_get(this, "displayedPage").map_or_else(|| current_page(this, 0), |value| value as isize)
-    } else {
-        current_page(this, 0)
-    }
-}
-
 extern "C" fn set_current_page(this: Id, selector: Sel, page: isize) {
     set_current_raw(this, selector, clamp_page(page, pages(this, 0)));
     property_set(this, "displayedPage", current_page(this, 0) as u64);
@@ -152,13 +127,6 @@ fn dots_width(count: isize) -> f64 {
     }
 }
 
-extern "C" fn size_for_pages(_this: Id, _: Sel, count: isize) -> Size {
-    Size {
-        width: dots_width(count),
-        height: PAGE_CONTROL_HEIGHT,
-    }
-}
-
 /// Returns the page dot rectangles centred within the control bounds.
 fn dot_rects(count: isize, size: Size) -> Vec<Rect> {
     let left = (size.width - dots_width(count)) / 2.0;
@@ -168,48 +136,13 @@ fn dot_rects(count: isize, size: Size) -> Vec<Rect> {
         .collect()
 }
 
-fn page_pieces(this: Id) -> Vec<Piece> {
-    let count = pages(this, 0);
-    if count == 0 || (count == 1 && hides_single(this, 0)) {
-        return Vec::new();
-    }
-    let shown = shown_page(this);
-    let (dim, bright) = (
-        color_of(dot_color(this, 0), DEFAULT_DOT_COLOR),
-        color_of(current_dot_color(this, 0), DEFAULT_CURRENT_DOT_COLOR),
-    );
-    dot_rects(count, size_of(this))
-        .into_iter()
-        .enumerate()
-        .map(|(i, rect)| Piece::Dot(if i as isize == shown { bright } else { dim }, rect))
-        .collect()
-}
-
 /// Computes the page after a tap at `x`: one page toward whichever side of the current dot was tapped.
-fn page_after_tap(current: isize, count: isize, x: f64, size: Size) -> isize {
+pub(super) fn page_after_tap(current: isize, count: isize, x: f64, size: Size) -> isize {
     let Some(dot) = dot_rects(count, size).get(current as usize).copied() else {
         return current;
     };
     let middle = dot.origin.x + DOT_DIAMETER / 2.0;
     clamp_page(if x < middle { current - 1 } else { current + 1 }, count)
-}
-
-/// Handles `UIControl` tracking end on a page control: a tap inside advances or steps back one page.
-extern "C" fn page_end_tracking(this: Id, _: Sel, tracked_touch: Id, _event: Id) {
-    let location = touch::location_in(tracked_touch, this);
-    let size = size_of(this);
-    if location.x < 0.0 || location.y < 0.0 || location.x >= size.width || location.y >= size.height {
-        return;
-    }
-    let (current, count) = (current_page(this, 0), pages(this, 0));
-    let next = page_after_tap(current, count, location.x, size);
-    if next != current {
-        set_current_raw(this, 0, next);
-        if !defers(this, 0) {
-            property_set(this, "displayedPage", next as u64);
-        }
-        runtime::send(this, "sendActionsForControlEvents:", &[VALUE_CHANGED]);
-    }
 }
 
 #[cfg(test)]

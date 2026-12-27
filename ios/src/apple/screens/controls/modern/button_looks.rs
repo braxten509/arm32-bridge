@@ -1,14 +1,14 @@
-//! `UIButtonConfiguration`: the look of a button said all at once, as iOS 15 has it.
+//! `UIButtonConfiguration`: the look of a button said all at once, as iOS 15 and later have it.
 //!
 //! Used by `super::register`, and by `controls::buttons` when a button's state changes. Uses
 //! `super::actions`, `controls::helpers`, `shared::{described, object, properties}` and `apple_system::mach`.
 //!
-//! The configuration is only a table; giving it to a button sets the button's older properties from it.
+//! The configuration is a table. A button keeps a copy, and `configured_button` draws the button from it;
+//! the title and picture also go into the button's own state values so that games reading them find them.
 //!
-//! Main parts, in order: the table, `register`, the ready-made looks, and what a button does with one.
+//! Main parts, in order: the table, `register`, the ready-made looks, content insets, and the button's methods.
 
 use super::actions::take_primary;
-use crate::apple::graphics::drawing;
 use crate::apple::screens::controls::helpers::later;
 use crate::apple::screens::controls::Insets;
 use crate::apple::shared::counted;
@@ -35,20 +35,22 @@ const TABLE: &[Described] = &[Described {
         ("macIdiomStyle", Kind::Whole(0)),
         ("imagePlacement", Kind::Whole(2)),
         ("imagePadding", Real(0.0)),
+        ("imageReservation", Real(0.0)),
         ("titlePadding", Real(1.0)),
         ("titleAlignment", Kind::Whole(0)),
+        ("titleLineBreakMode", Kind::Whole(0)),
+        ("subtitleLineBreakMode", Kind::Whole(0)),
+        ("indicator", Kind::Whole(0)),
         ("showsActivityIndicator", Flag(false)),
         ("automaticallyUpdateForSelection", Flag(true)),
         ("preferredSymbolConfigurationForImage", Copied),
         ("titleTextAttributesTransformer", Copied),
         ("subtitleTextAttributesTransformer", Copied),
         ("imageColorTransformer", Copied),
-        // Ours, in the table so that copies have them.
+        ("indicatorColorTransformer", Copied),
+        ("activityIndicatorColorTransformer", Copied),
+        // Ours, in the table so that copies have it.
         (FILLING, Kind::Whole(0)),
-        ("contentInsetsTop", Real(7.0)),
-        ("contentInsetsLeft", Real(12.0)),
-        ("contentInsetsBottom", Real(7.0)),
-        ("contentInsetsRight", Real(12.0)),
     ],
     of_object: &[
         ("background", Part("UIBackgroundConfiguration")),
@@ -58,39 +60,53 @@ const TABLE: &[Described] = &[Described {
 }];
 
 /// Under which name a configuration keeps how it is filled.
-const FILLING: &str = "gamebridgeFilling";
+pub(super) const FILLING: &str = "gamebridgeFilling";
+pub(super) const CONFIGURATION: &str = "configuration";
 const UPDATE_HANDLER: &str = "configurationUpdateHandler";
-/// Set while the app's block is still to be called.
+/// Set while an update is still to run.
 const UPDATE_WAITS: &str = "gamebridgeUpdateWaits";
-const PLAIN: u64 = 0;
-const TINTED: u64 = 1;
-const GRAY: u64 = 2;
-const FILLED: u64 = 3;
+/// Set while the app's block runs, so that what it sets does not ask for another update.
+const UPDATING: &str = "gamebridgeUpdating";
+const UPDATES_ITSELF: &str = "automaticallyUpdatesConfiguration";
 
-/// The room around the title, until a game says otherwise: at the top, left, bottom and right.
-const USUAL_ROOM: [(&str, f64); 4] = [
-    ("contentInsetsTop", 7.0),
-    ("contentInsetsLeft", 12.0),
-    ("contentInsetsBottom", 7.0),
-    ("contentInsetsRight", 12.0),
+/// How a configuration fills its button.
+pub(super) const PLAIN: u64 = 0;
+pub(super) const TINTED: u64 = 1;
+pub(super) const GRAY: u64 = 2;
+pub(super) const FILLED: u64 = 3;
+pub(super) const GLASS: u64 = 4;
+pub(super) const PROMINENT_GLASS: u64 = 5;
+pub(super) const CLEAR_GLASS: u64 = 6;
+pub(super) const PROMINENT_CLEAR_GLASS: u64 = 7;
+
+/// The ready-made looks by the names of their class methods.
+const MAKERS: &[(&str, u64)] = &[
+    ("plainButtonConfiguration", PLAIN),
+    ("borderlessButtonConfiguration", PLAIN),
+    ("tintedButtonConfiguration", TINTED),
+    ("borderedTintedButtonConfiguration", TINTED),
+    ("grayButtonConfiguration", GRAY),
+    ("borderedButtonConfiguration", GRAY),
+    ("filledButtonConfiguration", FILLED),
+    ("borderedProminentButtonConfiguration", FILLED),
+    ("glassButtonConfiguration", GLASS),
+    ("prominentGlassButtonConfiguration", PROMINENT_GLASS),
+    ("clearGlassButtonConfiguration", CLEAR_GLASS),
+    ("prominentClearGlassButtonConfiguration", PROMINENT_CLEAR_GLASS),
+];
+
+const INSET_KEYS: [&str; 4] = [
+    "contentInsetsTop",
+    "contentInsetsLeft",
+    "contentInsetsBottom",
+    "contentInsetsRight",
 ];
 
 pub(super) fn register() {
     describe(TABLE);
     let configuration = runtime::class_named("UIButtonConfiguration");
-    class_methods(
-        configuration,
-        &[
-            ("plainButtonConfiguration", make_plain as usize),
-            ("borderlessButtonConfiguration", make_plain as usize),
-            ("tintedButtonConfiguration", make_tinted as usize),
-            ("borderedTintedButtonConfiguration", make_tinted as usize),
-            ("grayButtonConfiguration", make_gray as usize),
-            ("borderedButtonConfiguration", make_gray as usize),
-            ("filledButtonConfiguration", make_filled as usize),
-            ("borderedProminentButtonConfiguration", make_filled as usize),
-        ],
-    );
+    let makers: Vec<(&str, usize)> = MAKERS.iter().map(|(name, _)| (*name, make as usize)).collect();
+    class_methods(configuration, &makers);
     methods(
         configuration,
         &[
@@ -112,40 +128,50 @@ pub(super) fn register() {
         &[
             ("configuration", configuration_of as usize),
             ("setConfiguration:", set_configuration as usize),
-            ("setNeedsUpdateConfiguration", ask_the_app as usize),
+            ("setNeedsUpdateConfiguration", ask_for_update as usize),
+            ("configurationUpdateHandler", update_handler as usize),
             ("setConfigurationUpdateHandler:", set_update_handler as usize),
             ("updateConfiguration", update as usize),
+            (UPDATES_ITSELF, updates_itself as usize),
+            ("setAutomaticallyUpdatesConfiguration:", set_updates_itself as usize),
+            ("tintColorDidChange", tint_changed as usize),
         ],
     );
 }
 
 // ----- Ready-made looks -----
 
-fn made(class: Class, filling: u64) -> Id {
+extern "C" fn make(class: Class, selector: Sel) -> Id {
+    let name = runtime::lock().sel_name(selector);
+    let filling = MAKERS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map_or(PLAIN, |(_, filling)| *filling);
     let configuration = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
     property_set(configuration, FILLING, filling);
     counted::autorelease(configuration)
 }
 
-extern "C" fn make_plain(class: Class, _: Sel) -> Id {
-    made(class, PLAIN)
+// ----- Content insets -----
+
+/// The room around the content that a size of button has: top, left, bottom and right.
+fn size_room(configuration: Id) -> [f64; 4] {
+    // `UIButtonConfigurationSize`: medium, small, mini, large.
+    match property_get(configuration, "buttonSize").unwrap_or(0) {
+        1 => [5.0, 10.0, 5.0, 10.0],
+        2 => [4.0, 8.0, 4.0, 8.0],
+        3 => [15.0, 20.0, 15.0, 20.0],
+        _ => [7.0, 12.0, 7.0, 12.0],
+    }
 }
 
-extern "C" fn make_tinted(class: Class, _: Sel) -> Id {
-    made(class, TINTED)
-}
-
-extern "C" fn make_gray(class: Class, _: Sel) -> Id {
-    made(class, GRAY)
-}
-
-extern "C" fn make_filled(class: Class, _: Sel) -> Id {
-    made(class, FILLED)
-}
-
-extern "C" fn room(this: Id, _: Sel) -> Insets {
-    let [top, left, bottom, right] =
-        USUAL_ROOM.map(|(key, usual)| property_get(this, key).map_or(usual, f64::from_bits));
+pub(super) extern "C" fn room(this: Id, _: Sel) -> Insets {
+    let usual = size_room(this);
+    let mut sides = [0.0; 4];
+    for (place, key) in INSET_KEYS.iter().enumerate() {
+        sides[place] = property_get(this, key).map_or(usual[place], f64::from_bits);
+    }
+    let [top, left, bottom, right] = sides;
     Insets {
         top,
         left,
@@ -156,14 +182,14 @@ extern "C" fn room(this: Id, _: Sel) -> Insets {
 
 extern "C" fn set_room(this: Id, _: Sel, room: Insets) {
     let sides = [room.top, room.left, room.bottom, room.right];
-    for ((key, _), side) in USUAL_ROOM.iter().zip(sides) {
+    for (key, side) in INSET_KEYS.iter().zip(sides) {
         property_set(this, key, side.to_bits());
     }
 }
 
 extern "C" fn usual_room(this: Id, _: Sel) {
-    for (key, usual) in USUAL_ROOM {
-        property_set(this, key, usual.to_bits());
+    for (key, side) in INSET_KEYS.iter().zip(size_room(this)) {
+        property_set(this, key, side.to_bits());
     }
 }
 
@@ -180,132 +206,108 @@ extern "C" fn button_with_configuration(class: Class, _: Sel, configuration: Id,
     }
 }
 
+pub(super) fn held(object: Id, key: &'static str) -> Id {
+    property_get(object, key).unwrap_or(0) as Id
+}
+
 extern "C" fn configuration_of(this: Id, _: Sel) -> Id {
     // Games change what they get and give it back; the button's own one must not change by that.
-    match held(this, "configuration") {
+    match held(this, CONFIGURATION) {
         0 => 0,
         configuration => counted::autorelease(runtime::send(configuration, "copy", &[])),
     }
 }
 
 extern "C" fn set_configuration(this: Id, selector: Sel, configuration: Id) {
-    let own = if configuration == 0 {
-        0
-    } else {
-        runtime::send(configuration, "copy", &[])
+    let own = match configuration {
+        0 => 0,
+        configuration => runtime::send(configuration, "copy", &[]),
     };
-    property_set_object(this, "configuration", own);
+    property_set_object(this, CONFIGURATION, own);
     counted::release(own);
-    update(this, selector);
+    apply(this);
+    if property_get(this, UPDATING) != Some(1) {
+        ask_for_update(this, selector);
+    }
 }
 
-fn held(object: Id, key: &'static str) -> Id {
-    property_get(object, key).unwrap_or(0) as Id
+extern "C" fn update_handler(this: Id, _: Sel) -> Id {
+    held(this, UPDATE_HANDLER)
 }
 
 /// The app's own block that chooses the looks for each state of the button.
 extern "C" fn set_update_handler(this: Id, selector: Sel, handler: usize) {
-    let own = if handler == 0 {
-        0
-    } else {
-        block_copy(handler as *mut BlockHeader) as usize
+    let own = match handler {
+        0 => 0,
+        handler => block_copy(handler as *mut BlockHeader) as usize,
     };
     property_set_object(this, UPDATE_HANDLER, own);
     counted::release(own);
-    ask_the_app(this, selector);
+    ask_for_update(this, selector);
 }
 
-extern "C" fn ask_the_app(this: Id, selector: Sel) {
-    update(this, selector);
-    button_state_changed(this);
+extern "C" fn updates_itself(this: Id, _: Sel) -> bool {
+    property_get(this, UPDATES_ITSELF) != Some(0)
 }
 
-/// Has the app's block choose the looks later in this turn, once however often it is asked for.
-pub(in crate::apple::screens::controls) fn button_state_changed(button: Id) {
-    if held(button, UPDATE_HANDLER) == 0 || property_get(button, UPDATE_WAITS) == Some(1) {
+extern "C" fn set_updates_itself(this: Id, _: Sel, does: bool) {
+    property_set(this, UPDATES_ITSELF, does.into());
+}
+
+/// Has `updateConfiguration` run later in this turn, once however often it is asked for.
+extern "C" fn ask_for_update(button: Id, _: Sel) {
+    if property_get(button, UPDATE_WAITS) == Some(1) {
+        return;
+    }
+    if held(button, UPDATE_HANDLER) == 0 && held(button, CONFIGURATION) == 0 {
         return;
     }
     property_set(button, UPDATE_WAITS, 1);
     counted::keep(button);
     later(move || {
         property_set(button, UPDATE_WAITS, 0);
-        let handler = held(button, UPDATE_HANDLER);
-        if handler != 0 {
-            // SAFETY: a `void (^)(UIButton *)` of the app, held by the button.
-            let invoke: extern "C" fn(usize, Id) =
-                unsafe { std::mem::transmute((*(handler as *const BlockHeader)).invoke) };
-            invoke(handler, button);
-        }
+        runtime::send(button, "updateConfiguration", &[]);
         counted::release(button);
     });
 }
 
-/// Gives the button the older properties that make it look as its configuration says.
+/// What a change of state means for a button: unless told not to, it updates its looks.
+pub(in crate::apple::screens::controls) fn button_state_changed(button: Id) {
+    let handler = held(button, UPDATE_HANDLER) != 0;
+    if (handler || held(button, CONFIGURATION) != 0) && updates_itself(button, 0) {
+        ask_for_update(button, 0);
+    }
+}
+
 extern "C" fn update(this: Id, _: Sel) {
-    let configuration = held(this, "configuration");
+    let handler = held(this, UPDATE_HANDLER);
+    if handler != 0 {
+        property_set(this, UPDATING, 1);
+        // SAFETY: a `void (^)(UIButton *)` of the app, held by the button.
+        let invoke: extern "C" fn(usize, Id) =
+            unsafe { std::mem::transmute((*(handler as *const BlockHeader)).invoke) };
+        invoke(handler, this);
+        property_set(this, UPDATING, 0);
+    }
+    apply(this);
+}
+
+/// Puts the configuration's title and picture where the button keeps them, and has it drawn again.
+fn apply(button: Id) {
+    let configuration = held(button, CONFIGURATION);
     if configuration == 0 {
         return;
     }
-    let text = match held(configuration, "attributedTitle") {
+    let title = match held(configuration, "attributedTitle") {
         0 => held(configuration, "title"),
         text => runtime::send(text, "string", &[]),
     };
-    if text != 0 {
-        runtime::send(this, "setTitle:forState:", &[text, 0]);
-    }
-    let image = held(configuration, "image");
-    if image != 0 {
-        runtime::send(this, "setImage:forState:", &[image, 0]);
-    }
-    let tint = match runtime::send(this, "tintColor", &[]) {
-        0 => runtime::send(runtime::class_named("UIColor"), "systemBlueColor", &[]),
-        tint => tint,
-    };
-    let filling = property_get(configuration, FILLING).unwrap_or(PLAIN);
-    let behind = match held(configuration, "baseBackgroundColor") {
-        0 => tint,
-        color => color,
-    };
-    let front = match (held(configuration, "baseForegroundColor"), filling) {
-        (0, FILLED) => runtime::send(runtime::class_named("UIColor"), "whiteColor", &[]),
-        (0, _) => tint,
-        (color, _) => color,
-    };
-    runtime::send(this, "setTitleColor:forState:", &[front, 0]);
-    let background = runtime::send(configuration, "background", &[]);
-    let [red, green, blue, alpha] = drawing::color_rgba(behind).unwrap_or([0.0, 0.0, 0.0, 1.0]);
-    let color = match (held(background, "backgroundColor"), filling) {
-        (0, FILLED) => drawing::make_color([red, green, blue, alpha]),
-        (0, TINTED) => drawing::make_color([red, green, blue, alpha * 0.18]),
-        (0, GRAY) => drawing::make_color([0.47, 0.47, 0.50, 0.16]),
-        (0, _) => drawing::make_color([0.0; 4]),
-        (color, _) => counted::retain(color),
-    };
-    runtime::send(this, "setBackgroundColor:", &[color]);
-    counted::release(color);
-    set_corners(this, configuration, background);
-    let set_insets = runtime::sel("setContentEdgeInsets:");
-    if let Some(function) = runtime::imp_for(this, set_insets) {
-        let set: extern "C" fn(Id, Sel, Insets) = unsafe { std::mem::transmute(function) };
-        set(this, set_insets, room(configuration, 0));
-    }
-    runtime::send(this, "setNeedsLayout", &[]);
+    runtime::send(button, "setTitle:forState:", &[title, 0]);
+    runtime::send(button, "setImage:forState:", &[held(configuration, "image"), 0]);
+    crate::apple::screens::controls::own_size_changed(button);
+    runtime::send(button, "setNeedsLayout", &[]);
 }
 
-fn set_corners(button: Id, configuration: Id, background: Id) {
-    /// `UIButtonConfigurationCornerStyle`: the radius of the background, and the ready-made ones.
-    const RADII: [(u64, f64); 5] = [(0, 5.95), (1, 4.5), (2, 5.95), (3, 8.75), (4, 1000.0)];
-    let own = property_get(background, "cornerRadius").map_or(0.0, f64::from_bits);
-    let style = property_get(configuration, "cornerStyle").unwrap_or(0);
-    let known = RADII
-        .iter()
-        .find(|(known, _)| *known == style)
-        .map_or(own, |(_, radius)| *radius);
-    let radius = if own > 0.0 && style == 0 { own } else { known };
-    let layer = runtime::send(button, "layer", &[]);
-    let selector = runtime::sel("setCornerRadius:");
-    if let Some(function) = runtime::imp_for(layer, selector) {
-        let set: extern "C" fn(Id, Sel, f64) = unsafe { std::mem::transmute(function) };
-        set(layer, selector, radius);
-    }
+extern "C" fn tint_changed(this: Id, _: Sel) {
+    runtime::send(this, "setNeedsLayout", &[]);
 }

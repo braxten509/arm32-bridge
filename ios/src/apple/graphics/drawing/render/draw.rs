@@ -229,7 +229,7 @@ fn draw_over(context: Id, after: &After, bounds: Rect) {
                 continue;
             }
             Piece::Color(color, rect) => (color, rect, 0.0),
-            Piece::Dot(color, rect) => (color, rect, rect.size.width / 2.0),
+            Piece::Dot(color, rect) => (color, rect, rect.size.width.min(rect.size.height) / 2.0),
         };
         fill_box(context, *rect, radius, 0, *color);
     }

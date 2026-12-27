@@ -13,6 +13,8 @@ use super::super::button_layout::{title_shown, BUTTON_TITLE_FONT_SIZE};
 use super::super::control::{control_state, state_get};
 use super::super::fonts::{font, text_size, SYSTEM_FONT};
 use super::super::helpers::{class_is, get_float, get_id, set_float, text_of, Insets};
+use super::super::modern::configured_button::configured_size;
+use super::super::slider_tracks;
 use super::holding::{in_use, layout_changed, own_size_changed};
 use crate::apple::graphics::geometry::Size;
 use crate::apple::screens::views::image_points;
@@ -307,6 +309,9 @@ extern "C" fn label_size(this: Id, _: Sel) -> Size {
 }
 
 extern "C" fn button_size(this: Id, _: Sel) -> Size {
+    if let Some(size) = configured_size(this) {
+        return size;
+    }
     let state = control_state(this);
     let (title, _) = title_shown(this, state);
     let picture = state_get(this, "image", state);
@@ -374,8 +379,8 @@ fn only_high(height: f64) -> Size {
     Size { width: NO_SIZE, height }
 }
 
-extern "C" fn slider_size(_this: Id, _: Sel) -> Size {
-    only_high(SLIDER_HEIGHT)
+extern "C" fn slider_size(this: Id, _: Sel) -> Size {
+    only_high(SLIDER_HEIGHT + slider_tracks::room_below(this))
 }
 
 extern "C" fn progress_size(_this: Id, _: Sel) -> Size {

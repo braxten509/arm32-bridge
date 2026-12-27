@@ -17,6 +17,7 @@ use std::path::Path;
 use super::coder::{get_id, get_text, integer_for, is_kind_of, object_for};
 use crate::apple::core_data::plist::{self, Value};
 use crate::apple::core_data::{collections, string};
+use crate::apple::screens::nib::with_creator;
 use crate::apple::screens::views::{load_default_view, property_get, property_set, property_set_object};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -118,6 +119,14 @@ pub(super) fn register() {
             (
                 "instantiateViewControllerWithIdentifier:",
                 storyboard_controller_with_identifier as usize,
+            ),
+            (
+                "instantiateInitialViewControllerWithCreator:",
+                initial_controller_with_creator as usize,
+            ),
+            (
+                "instantiateViewControllerWithIdentifier:creator:",
+                identified_controller_with_creator as usize,
             ),
         ],
     );
@@ -365,6 +374,17 @@ extern "C" fn storyboard_controller_with_identifier(this: Id, _: Sel, identifier
         string::describe_class_of(controller)
     );
     controller
+}
+
+/// As `instantiateInitialViewController`, with the program's block making the controller from the coder.
+extern "C" fn initial_controller_with_creator(this: Id, _: Sel, creator: usize) -> Id {
+    with_creator(creator, || runtime::send(this, "instantiateInitialViewController", &[]))
+}
+
+extern "C" fn identified_controller_with_creator(this: Id, _: Sel, identifier: Id, creator: usize) -> Id {
+    with_creator(creator, || {
+        runtime::send(this, "instantiateViewControllerWithIdentifier:", &[identifier])
+    })
 }
 
 extern "C" fn scene_controller(this: Id, _: Sel) -> Id {

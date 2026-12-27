@@ -409,10 +409,12 @@ fn piece_shown(piece: Piece) -> Option<Shown> {
     Some(match piece {
         Piece::Picture(picture, rect) => return image_shown(picture, 0, rect),
         Piece::Color(color, rect) => plain(color_path(color), rect),
-        Piece::Dot(color, rect) => plain(
-            format!("{DOT_PREFIX}{},{},{},{}", color[0], color[1], color[2], color[3]),
-            rect,
-        ),
+        Piece::Dot(color, rect) => {
+            let stretch = (rect.size.width / rect.size.height.max(1.0)).max(1.0);
+            let width = (drawing::DOT_PIXELS as f64 * stretch).round();
+            let [red, green, blue, alpha] = color;
+            plain(format!("{DOT_PREFIX}{red},{green},{blue},{alpha},{width}"), rect)
+        }
         Piece::Text(look, rect) => Shown {
             path: String::new(),
             mode: 0,

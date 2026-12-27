@@ -33,7 +33,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// The color a block makes of another; without a block the color itself.
-pub(super) fn changed(block: usize, color: Id) -> Id {
+pub(in crate::apple::screens::controls) fn changed(block: usize, color: Id) -> Id {
     if block == 0 || color == 0 {
         return color;
     }

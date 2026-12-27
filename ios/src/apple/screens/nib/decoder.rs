@@ -17,8 +17,10 @@ use super::log_once;
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::controls::Insets;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::apple_objects::runtime::{self, lock, Id, Sel};
+use crate::apple_system::mach::BlockHeader;
 
 const ROOT_INSTANCE_SIZE: usize = 8;
 const DECODER_INSTANCE_SIZE: usize = 16;
@@ -289,6 +291,9 @@ fn make_instance(coder: Id, archive: &Archive, index: usize, class_name: &str) -
     if Some(name) != names.first().map(String::as_str) {
         log_once(format!("UINib: no class {}; made a {name} instead", names[0]));
     }
+    if let Some(made) = created_by_block(coder, class, index) {
+        return made;
+    }
     let object = runtime::send(class, "alloc", &[]);
     // A reference back to this object while it reads its values gets this one.
     remember(coder, index, object);
@@ -312,6 +317,42 @@ fn make_instance(coder: Id, archive: &Archive, index: usize, class_name: &str) -
     with_state(coder, |state| state.current = outer);
     remember(coder, index, result);
     result
+}
+
+thread_local! {
+    /// The block that makes the view controller of the scene being read, until it has made it.
+    static CREATOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Reads with `creator` (a `UIViewController *(^)(NSCoder *)`, or 0) making the first view controller.
+pub(in crate::apple::screens) fn with_creator<Output>(creator: usize, read: impl FnOnce() -> Output) -> Output {
+    let before = CREATOR.replace(creator);
+    let output = read();
+    CREATOR.set(before);
+    output
+}
+
+/// The view controller the program's own block made from the coder; `None` to make it as usual.
+fn created_by_block(coder: Id, class: runtime::Class, index: usize) -> Option<Id> {
+    let creator = CREATOR.get();
+    let controller = runtime::class_named("UIViewController");
+    if creator == 0 || !lock().is_subclass(class, controller) {
+        return None;
+    }
+    CREATOR.set(0);
+    let outer = with_state(coder, |state| std::mem::replace(&mut state.current, index))?;
+    // SAFETY: the block takes the coder and answers the controller it made with it.
+    let invoke: extern "C" fn(usize, Id) -> Id =
+        unsafe { std::mem::transmute((*(creator as *const BlockHeader)).invoke) };
+    let made = invoke(creator, coder);
+    with_state(coder, |state| state.current = outer);
+    // Nil leaves it to `-initWithCoder:`.
+    if made == 0 {
+        return None;
+    }
+    counted::retain(made);
+    remember(coder, index, made);
+    Some(made)
 }
 
 fn value_for(coder: Id, key: Id) -> Option<Value> {

@@ -126,7 +126,6 @@ pub fn register() {
             "initWithFrame:reuseIdentifier:",
             cell_with_frame as usize,
         ),
-        ("UITabBarItem", "initWithTitle:image:selectedImage:", tab_item as usize),
         ("NSFileManager", "copyPath:toPath:handler:", copy_path as usize),
         ("NSFileManager", "movePath:toPath:handler:", move_path as usize),
         ("NSFileManager", "removeFileAtPath:handler:", remove_path as usize),
@@ -220,12 +219,6 @@ extern "C" fn ask_cell_part(this: Id, selector: Sel, value: usize) -> usize {
     part.map_or(0, |(_, part)| {
         pass_on(runtime::send(this, part, &[]), selector, &[value, 0, 0, 0, 0])
     })
-}
-
-extern "C" fn tab_item(this: Id, _: Sel, title: Id, image: Id, selected: Id) -> Id {
-    let item = runtime::send(this, "initWithTitle:image:tag:", &[title, image, 0]);
-    runtime::send(item, "setSelectedImage:", &[selected]);
-    item
 }
 
 /// The handler of these calls only heard about files in the way; the result says enough.

@@ -33,6 +33,7 @@ use crate::apple_objects::runtime::{self, Class};
 use crate::loader::symbols::Registry;
 
 pub use archive::{parse, struct_fields, Archive, ArchiveClass, ArchiveObject, Value};
+pub(in crate::apple::screens) use decoder::with_creator;
 pub use loader::{load_main_nib, load_main_nib_from, main_nib_name};
 
 /// Resolves a class swap, including game classes already mirrored into the runtime.

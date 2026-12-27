@@ -199,7 +199,13 @@ fn tab_bar_document_search_collation_constraints_and_outlet_collections_work() {
     assert_eq!(runtime::send(tabs, "selectedIndex", &[]), 0);
     assert_eq!(runtime::send(first, "tabBarController", &[]), tabs);
     let tab_bar = runtime::send(tabs, "tabBar", &[]);
-    let tab_buttons = view_state(tab_bar).subviews.clone();
+    let button_class = runtime::class_named("UIButton");
+    let tab_buttons: Vec<Id> = view_state(tab_bar)
+        .subviews
+        .iter()
+        .copied()
+        .filter(|&subview| runtime::send(subview, "isKindOfClass:", &[button_class]) & 0xFF != 0)
+        .collect();
     assert_eq!(tab_buttons.len(), 2);
     runtime::send(tab_bar, "gamebridgeTabTapped:", &[tab_buttons[1]]);
     assert_eq!(runtime::send(tabs, "selectedIndex", &[]), 1);

@@ -76,7 +76,6 @@ fn register_controller_extras() {
             ("tabBarController", controller_tab_bar_controller as usize),
             ("tabBarItem", controller_tab_bar_item as usize),
             ("setTabBarItem:", controller_set_tab_bar_item as usize),
-            ("splitViewController", controller_split_controller as usize),
             ("searchDisplayController", stubs::return_nil as usize),
             (
                 "preferredInterfaceOrientationForPresentation",
@@ -122,11 +121,7 @@ fn register_controller_extras() {
             ),
         ],
     );
-    let _ = (
-        controller_set_tab_bar_unused,
-        controller_set_split_unused,
-        controller_set_tab_item_raw,
-    );
+    let _ = (controller_set_tab_bar_unused, controller_set_tab_item_raw);
 }
 
 fn register_table_extras() {
@@ -202,13 +197,6 @@ define_property!(
     controller_set_tab_item_raw,
     "tabBarItem",
     id,
-    0
-);
-define_property!(
-    controller_split_controller,
-    controller_set_split_unused,
-    "splitViewController",
-    assign,
     0
 );
 define_property!(

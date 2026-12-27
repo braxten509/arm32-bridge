@@ -9,7 +9,10 @@
 //! Main parts, in order: bar styling constants, public `refresh_bar` and `apply_bar_background`, the
 //! bar's own picture and edge, system items, the bar-button factory, and navigation/toolbar layout routines.
 
-use super::bars::side_items;
+use super::bar_appearances::{self, Button};
+use super::bar_items::decorations::{self, is_shown, Placed};
+use super::bar_items::title::{lay_title, Room};
+use super::bar_items::{groups, large_titles};
 use super::fonts;
 use super::helpers::{class_is, colored, frame_of, get_flag, get_float, get_id, new_view_named, set_frame, text_of};
 use crate::apple::core_data::{collections, string};
@@ -19,6 +22,7 @@ use crate::apple::screens::traits::{is_dark_for, shade_color, Shade};
 use crate::apple::screens::views::{
     built_for_ios6, image_changed, image_info, image_points, screen_points, view_state,
 };
+use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -50,7 +54,6 @@ const LIGHT_BAR_RGBA: [f64; 4] = [0.97, 0.97, 0.97, 0.96];
 const DARK_BAR_RGBA: [f64; 4] = [0.12, 0.12, 0.14, 0.94];
 const EDGE_RGBA: [f64; 4] = [0.0, 0.0, 0.0, 0.3];
 const LIGHT_TEXT_RGBA: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
-const DARK_TEXT_RGBA: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
 const DISABLED_TEXT_RGBA: [f64; 4] = [0.6, 0.6, 0.6, 1.0];
 const TINT_BLUE_RGBA: Shade = ([0.0, 0.48, 1.0, 1.0], [0.04, 0.518, 1.0, 1.0]);
 
@@ -69,8 +72,13 @@ pub(super) fn refresh_bar(bar: Id) {
     }
 }
 
-/// Applies explicit `barTintColor` or the default light/dark translucent fill matching `barStyle`.
+/// Applies the appearance's background, explicit `barTintColor`, or the usual translucent fill of `barStyle`.
 pub(super) fn apply_bar_background(bar: Id) {
+    if let Some(color) = bar_appearances::background_color(bar) {
+        property_set(bar, "background", color as u64);
+        property_set(bar, "defaultBarFill", 1);
+        return;
+    }
     if get_id(bar, BAR_PICTURE) != 0 {
         if get_flag(bar, "defaultBarFill", false) {
             property_set(bar, "background", 0);
@@ -110,6 +118,7 @@ fn put_behind(bar: Id, part: Id) {
     property_set(part, "barManaged", 1);
     runtime::send(part, "setUserInteractionEnabled:", &[0]);
     runtime::send(bar, "insertSubview:atIndex:", &[part, 0]);
+    counted::autorelease(part);
 }
 
 /// The picture a game gave the bar, and the line or picture along the edge that touches the screen's content.
@@ -120,7 +129,11 @@ fn show_own_pictures(bar: Id) {
         let top = if is_toolbar { -thick } else { size.height };
         Rect::new(0.0, top, size.width, thick)
     };
-    let shadow = get_id(bar, BAR_SHADOW);
+    let look = bar_appearances::of(bar);
+    let shadow = match bar_appearances::object(look, "shadowImage") {
+        0 => get_id(bar, BAR_SHADOW),
+        own => own,
+    };
     if shadow != 0 {
         let height = image_points(shadow).height;
         if height > 0.0 {
@@ -129,11 +142,18 @@ fn show_own_pictures(bar: Id) {
             put_behind(bar, view);
         }
     } else if !built_for_ios6() {
-        let line = new_view_named("UIView", place(1.0 / screen_points().2.max(1.0)));
-        runtime::send(line, "setBackgroundColor:", &[colored(EDGE_RGBA)]);
-        put_behind(bar, line);
+        // An appearance says the edge's color, clear for none.
+        let color = bar_appearances::edge_color(bar).unwrap_or_else(|| colored(EDGE_RGBA));
+        if color != 0 {
+            let line = new_view_named("UIView", place(1.0 / screen_points().2.max(1.0)));
+            runtime::send(line, "setBackgroundColor:", &[color]);
+            put_behind(bar, line);
+        }
     }
-    let picture = get_id(bar, BAR_PICTURE);
+    let picture = match bar_appearances::object(look, "backgroundImage") {
+        0 => get_id(bar, BAR_PICTURE),
+        own => own,
+    };
     if picture != 0 {
         let view = new_view_named("UIImageView", Rect::new(0.0, 0.0, size.width, size.height));
         runtime::send(view, "setImage:", &[picture]);
@@ -246,7 +266,11 @@ fn make_bar_button(item: Id, bar: Id) -> (Id, f64) {
         }
     }
     let is_strong = property_get(item, "style") == Some(STYLE_DONE) || system == Some(SYSTEM_DONE);
-    let (wished_font, wished_color) = wished_look(item);
+    let (mut wished_font, mut wished_color) = wished_look(item);
+    if wished_font == 0 && wished_color == 0 {
+        let kind = if is_strong { Button::Done } else { Button::Plain };
+        (wished_font, wished_color) = bar_appearances::button_look(bar, kind);
+    }
     let font = match wished_font {
         0 => button_font(is_strong),
         font => font,
@@ -287,58 +311,62 @@ fn layout_navigation_bar(bar: Id) {
         return;
     };
     property_set(top_item, "owningBar", bar as u64);
-    let back_item = items.len().checked_sub(2).map(|index| items[index]).unwrap_or(0);
-    let size = frame_of(bar).size;
-    let height = if size.height > 0.0 { size.height } else { BAR_HEIGHT };
-    let button_y = ((height - BUTTON_HEIGHT) * 0.5).max(0.0);
-
-    let left_margin = place_left_controls(bar, top_item, back_item, button_y);
-    let right_margin = place_right_controls(bar, top_item, size.width, button_y);
-    let title_inset = left_margin.max(right_margin);
-    let title_width = (size.width - title_inset * 2.0).max(0.0);
-    let title_view = get_id(top_item, "titleView");
-    if title_view != 0 {
-        property_set(title_view, "barManaged", 1);
-        let target_width = frame_of(title_view).size.width.clamp(1.0, title_width.max(1.0));
-        let target_height = frame_of(title_view).size.height.clamp(1.0, height);
-        set_frame(
-            title_view,
-            Rect::new(
-                (size.width - target_width) * 0.5,
-                (height - target_height) * 0.5,
-                target_width,
-                target_height,
-            ),
-        );
-        runtime::send(bar, "addSubview:", &[title_view]);
+    if large_titles::hides_top_row(bar) {
+        large_titles::lay_below(bar, top_item, 0.0);
         return;
     }
-    let title = text_of(get_id(top_item, "title"));
-    if !title.is_empty() && title_width > 0.0 {
-        let label = new_view_named("UILabel", Rect::new(title_inset, 0.0, title_width, height));
-        property_set(label, "barManaged", 1);
-        runtime::send(label, "setText:", &[string::make(&title)]);
-        runtime::send(label, "setTextAlignment:", &[1]);
-        let (wished_font, wished_color) = wished_look(bar);
-        let font = match wished_font {
-            0 => button_font(true),
-            font => font,
-        };
-        let color = match wished_color {
-            0 if is_dark_bar(bar) => colored(LIGHT_TEXT_RGBA),
-            0 => colored(DARK_TEXT_RGBA),
-            color => color,
-        };
-        runtime::send(label, "setFont:", &[font]);
-        runtime::send(label, "setTextColor:", &[color]);
-        runtime::send(bar, "addSubview:", &[label]);
+    let back_item = items.len().checked_sub(2).map(|index| items[index]).unwrap_or(0);
+    let size = frame_of(bar).size;
+    let whole = if size.height > 0.0 { size.height } else { BAR_HEIGHT };
+    // A large title or a search bar below takes room of its own.
+    let height = (whole - large_titles::extra(bar)).max(1.0);
+    let button_y = ((height - BUTTON_HEIGHT) * 0.5).max(0.0);
+
+    let mut placed = Vec::new();
+    let left = place_left_controls(bar, top_item, back_item, button_y, &mut placed);
+    let mut right_items = groups::right_of(top_item);
+    let search = large_titles::search_button(top_item);
+    if search != 0 && !right_items.contains(&search) {
+        right_items.push(search);
     }
+    let right = place_items(
+        bar,
+        &right_items,
+        BAR_HORIZONTAL_PADDING,
+        button_y,
+        Some(size.width),
+        &mut placed,
+    );
+    decorations::decorate(bar, &placed);
+    let room = Room {
+        left,
+        right,
+        width: size.width,
+        height,
+    };
+    lay_title(bar, top_item, room);
+    large_titles::lay_below(bar, top_item, height);
 }
 
 /// Puts one side's items beside each other, from the edge inward, and says how much room they take.
-fn place_items(bar: Id, items: &[Id], start: f64, button_y: f64, from_right: Option<f64>) -> f64 {
+pub(super) fn place_items(
+    bar: Id,
+    items: &[Id],
+    start: f64,
+    button_y: f64,
+    from_right: Option<f64>,
+    placed: &mut Vec<Placed>,
+) -> f64 {
     let mut room = start;
-    for &item in items {
+    for &item in items.iter().filter(|&&item| is_shown(item)) {
+        match property_get(item, "systemItem").map(|raw| raw as isize) {
+            Some(SYSTEM_FIXED_SPACE) => {
+                room += get_float(item, "width", 12.0).max(0.0);
+                continue;
+            }
+            Some(SYSTEM_FLEXIBLE_SPACE) => continue,
+            _ => {}
+        }
         let (view, width) = make_bar_button(item, bar);
         let is_own = get_id(item, "customView") != 0;
         let (top, height) = if is_own {
@@ -350,24 +378,29 @@ fn place_items(bar: Id, items: &[Id], start: f64, button_y: f64, from_right: Opt
         let x = from_right.map_or(room, |right| right - room - width);
         set_frame(view, Rect::new(x, top, width, height));
         runtime::send(bar, "addSubview:", &[view]);
+        if !is_own {
+            counted::autorelease(view);
+        }
+        placed.push(Placed { item, view });
         room += width + BAR_HORIZONTAL_PADDING;
     }
     room
 }
 
-fn place_left_controls(bar: Id, top_item: Id, back_item: Id, button_y: f64) -> f64 {
-    let items = collections::array_items(side_items(top_item, "leftBarButtonItem", "leftBarButtonItems"));
+fn place_left_controls(bar: Id, top_item: Id, back_item: Id, button_y: f64, placed: &mut Vec<Placed>) -> f64 {
+    let items = groups::left_of(top_item);
     let is_beside_back = get_flag(top_item, "leftItemsSupplementBackButton", false);
     let mut room = BAR_HORIZONTAL_PADDING;
     if back_item != 0 && !get_flag(top_item, "hidesBackButton", false) && (items.is_empty() || is_beside_back) {
-        room = place_back_button(bar, back_item, button_y);
+        room = place_back_button(bar, top_item, back_item, button_y);
     }
-    place_items(bar, &items, room, button_y, None)
+    place_items(bar, &items, room, button_y, None, placed)
 }
 
 /// The arrow and the title of the screen before; says how much room they take.
-fn place_back_button(bar: Id, back_item: Id, button_y: f64) -> f64 {
+fn place_back_button(bar: Id, top_item: Id, back_item: Id, button_y: f64) -> f64 {
     let custom = get_id(back_item, "backBarButtonItem");
+    let own_title = text_of(get_id(back_item, "backButtonTitle"));
     let title = [custom, back_item]
         .into_iter()
         .filter(|&item| item != 0)
@@ -375,28 +408,46 @@ fn place_back_button(bar: Id, back_item: Id, button_y: f64) -> f64 {
         .find(|title| !title.is_empty() || custom != 0)
         .filter(|title| custom != 0 || !title.is_empty())
         .unwrap_or_else(|| "Back".to_string());
+    // `UINavigationItemBackButtonDisplayMode`: as usual, only "Back", or only the arrow.
+    let title = match property_get(back_item, "backButtonDisplayMode").unwrap_or(0) {
+        1 => "Back".to_string(),
+        2 => String::new(),
+        _ if !own_title.is_empty() => own_title,
+        _ => title,
+    };
     let tint = button_tint(custom, bar);
-    let (wished_font, wished_color) = if custom != 0 { wished_look(custom) } else { (0, 0) };
+    let (mut wished_font, mut wished_color) = if custom != 0 { wished_look(custom) } else { (0, 0) };
+    if wished_font == 0 && wished_color == 0 {
+        (wished_font, wished_color) = bar_appearances::button_look(bar, Button::Back);
+    }
     let font = if wished_font != 0 {
         wished_font
     } else {
         button_font(false)
     };
     let color = if wished_color != 0 { wished_color } else { tint };
-    let arrow = drawing_of("chevron.left", BACK_ARROW_SIDE);
+    let arrow = match bar_appearances::object(bar_appearances::of(bar), "backIndicatorImage") {
+        0 => drawing_of("chevron.left", BACK_ARROW_SIDE),
+        own => own,
+    };
     let (button, width) = bar_button(arrow, &title, font, color, tint);
     // The arrow stands close to the edge, without the room other buttons have beside their words.
     let width = width - BUTTON_TEXT_PADDING + 4.0;
     set_frame(button, Rect::new(0.0, button_y, width, BUTTON_HEIGHT));
-    let action = [bar, runtime::sel("gamebridgeBackTapped:"), TOUCH_UP_INSIDE];
-    runtime::send(button, "addTarget:action:forControlEvents:", &action);
+    match get_id(top_item, "backAction") {
+        0 => {
+            let action = [bar, runtime::sel("gamebridgeBackTapped:"), TOUCH_UP_INSIDE];
+            runtime::send(button, "addTarget:action:forControlEvents:", &action);
+        }
+        own => {
+            runtime::send(button, "addAction:forControlEvents:", &[own, TOUCH_UP_INSIDE]);
+        }
+    }
     runtime::send(bar, "addSubview:", &[button]);
+    counted::autorelease(button);
+    decorations::decorate(bar, &[Placed { item: 0, view: button }]);
+    decorations::back_looks(bar, custom, button);
     width + BAR_HORIZONTAL_PADDING
-}
-
-fn place_right_controls(bar: Id, top_item: Id, bar_width: f64, button_y: f64) -> f64 {
-    let items = collections::array_items(side_items(top_item, "rightBarButtonItem", "rightBarButtonItems"));
-    place_items(bar, &items, BAR_HORIZONTAL_PADDING, button_y, Some(bar_width))
 }
 
 fn layout_toolbar(bar: Id) {
@@ -408,9 +459,10 @@ fn layout_toolbar(bar: Id) {
     let height = if size.height > 0.0 { size.height } else { BAR_HEIGHT };
     let button_y = ((height - BUTTON_HEIGHT) * 0.5).max(0.0);
     let mut parts: Vec<(Option<Id>, f64, bool)> = Vec::with_capacity(items.len());
+    let mut placed = Vec::new();
     let mut fixed_total = BAR_HORIZONTAL_PADDING * 2.0;
     let mut flexible_count = 0usize;
-    for item in items {
+    for item in items.into_iter().filter(|&item| is_shown(item)) {
         match property_get(item, "systemItem").map(|raw| raw as isize) {
             Some(SYSTEM_FLEXIBLE_SPACE) => {
                 parts.push((None, 0.0, true));
@@ -424,6 +476,10 @@ fn layout_toolbar(bar: Id) {
             _ => {
                 let (view, width) = make_bar_button(item, bar);
                 parts.push((Some(view), width, false));
+                if get_id(item, "customView") == 0 {
+                    counted::autorelease(view);
+                }
+                placed.push(Placed { item, view });
                 fixed_total += width + BAR_HORIZONTAL_PADDING;
             }
         }
@@ -458,4 +514,5 @@ fn layout_toolbar(bar: Id) {
             cursor += width;
         }
     }
+    decorations::decorate(bar, &placed);
 }

@@ -92,7 +92,7 @@ pub(crate) use scenes::{connect_launch_scene, scene_state_changed, uses_scenes};
 pub(crate) use screen::wants_dark;
 pub use screen::{display, reported_screen_points, screen_points};
 pub(crate) use screen::{place_upright, sdk_of_app, window_turn};
-pub(super) use transitions::add_view_transition;
+pub(crate) use transitions::add_view_transition;
 pub(in crate::apple::screens) use view::view_state_raw;
 pub(crate) use view::{content_scale, send_rect, view_frame};
 pub use view::{view_state, view_state_mut, ViewState};

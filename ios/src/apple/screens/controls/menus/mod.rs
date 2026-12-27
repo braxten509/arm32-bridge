@@ -31,6 +31,7 @@ const PREVIEW_GAP: f64 = 8.0;
 pub(super) use animators::{tell_with_animator, Animator, CLASS as ANIMATOR};
 pub(crate) use builder::shortcut_commands;
 pub(crate) use buttons::{control_event, give_menu};
+pub(super) use context::READY_MENU;
 pub(super) use previews::picture_of;
 pub(super) use showing::place_in_window;
 pub(crate) use text_commands::{is_offered, offer};

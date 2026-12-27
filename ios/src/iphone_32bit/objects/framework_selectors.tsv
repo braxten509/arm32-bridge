@@ -388,6 +388,7 @@ addVersionOfItemAtURL:withContentsOfURL:options:error:	@@:@@I^@
 addWheel:	v@:@
 addWithNoise:	v@:@
 additionalContentForURL:error:	@@:@^@
+additionalContentPathComponent	@@:
 additionalSafeAreaInsets	{UIEdgeInsets=ffff}@:
 additionalValueForKey:	@@:@
 address	@@:
@@ -900,6 +901,7 @@ bannerViewActionDidFinish:	v@:@
 bannerViewActionShouldBegin:willLeaveApplication:	c@:@c
 bannerViewDidLoadAd:	v@:@
 bannerViewWillLoadAd:	v@:@
+barButtonItems	@@:
 barCollapsingEnabled	c@:
 barStyle	i@:
 barTintColor	@@:
@@ -2194,6 +2196,7 @@ didTurnIntoFault	v@:
 diffuse	@@:
 diffuseColor	{_GLKVector4=[4f]}@:
 dimensions	{CGSize=ff}@:
+dimsBackgroundDuringPresentation	c@:
 directMessagesSetting	i@:
 direction	I@:
 direction	{SCNVector3=fff}@:	class:SCNPhysicsField
@@ -2252,6 +2255,8 @@ displayIfNeeded	v@:
 displayLayer:	v@:@
 displayLinkWithTarget:selector:	@@:@:
 displayLocation	@@:
+displayMode	i@:
+displayModeButtonItem	@@:
 displayName	@@:
 displayNameAtPath:	@@:@
 displayNameForKey:value:	@@:@@
@@ -3266,6 +3271,7 @@ hidesAccessoryWhenEditing	c@:
 hidesBackButton	c@:
 hidesBottomBarWhenPushed	c@:
 hidesForSinglePage	c@:
+hidesNavigationBarDuringPresentation	c@:
 hidesWhenStopped	c@:
 highestValue	i@:
 highlightedAnimationImages	@@:
@@ -3842,6 +3848,7 @@ initWithRoundingMode:scale:raiseOnExactness:raiseOnOverflow:raiseOnUnderflow:rai
 initWithSampleTime:atRate:	@@:qd
 initWithScheme:host:path:	@@:@@@
 initWithSearchBar:contentsController:	@@:@@
+initWithSearchController:	@@:@
 initWithSearchResultsController:	@@:@
 initWithSeed:	@@:@
 initWithSeed:	@@:Q	class:GKLinearCongruentialRandomSource
@@ -4163,6 +4170,7 @@ isCancelled	c@:
 isCaptured	c@:
 isCapturingStillImage	c@:
 isClosedCaptionDisplayEnabled	c@:
+isCollapsed	c@:
 isCompatibleWithSavedPhotosAlbum	c@:
 isCompleted	c@:
 isComposable	c@:
@@ -4200,6 +4208,7 @@ isDirectionalLockEnabled	c@:
 isDirectionsRequestURL:	c@:@
 isDirectory	c@:
 isDiscardable	c@:
+isDisplayingRepresentativeItem	c@:
 isDistanceEnabled	c@:
 isDoubleSided	c@:
 isDownloadable	c@:
@@ -5021,6 +5030,7 @@ maximumLineHeight	f@:
 maximumNumberOfLines	I@:
 maximumNumberOfTouches	I@:
 maximumPoints	i@:
+maximumPrimaryColumnWidth	f@:
 maximumRangeOfUnit:	{_NSRange=II}@:I
 maximumRegionMonitoringDistance	d@:
 maximumRelativeValue	@@:
@@ -5121,6 +5131,7 @@ minimumLineHeight	f@:
 minimumLineSpacing	f@:
 minimumNumberOfTouches	I@:
 minimumPressDuration	d@:
+minimumPrimaryColumnWidth	f@:
 minimumRadius	f@:	float-result
 minimumRangeOfUnit:	{_NSRange=II}@:I
 minimumRelativeValue	@@:
@@ -5468,6 +5479,7 @@ objectsAtIndexes:	@@:@
 objectsForKeys:notFoundMarker:	@@:@@
 objectsPassingTest:	@@:@?
 objectsWithOptions:passingTest:	@@:I@?
+obscuresBackgroundDuringPresentation	c@:
 observationInfo	^v@:
 observationInfo	@@:	class:NSManagedObject
 observeValueForKeyPath:ofObject:change:context:	v@:@@@^v
@@ -6045,6 +6057,7 @@ preferredContentMode	i@:
 preferredContentSize	{CGSize=ff}@:
 preferredContentSizeCategory	@@:
 preferredDatePickerStyle	i@:
+preferredDisplayMode	i@:
 preferredDrawableSize	{CGSize=ff}@:
 preferredFilename	@@:
 preferredFontDescriptorWithTextStyle:	@@:@
@@ -6063,6 +6076,7 @@ preferredLocalizationsFromArray:	@@:@
 preferredLocalizationsFromArray:forPreferences:	@@:@@
 preferredMaxLayoutWidth	f@:
 preferredMode	@@:
+preferredPrimaryColumnWidthFraction	f@:
 preferredRange	i@:
 preferredRate	f@:	float-result
 preferredSampleRate	d@:
@@ -6168,6 +6182,7 @@ previousLocationInNode:	{CGPoint=ff}@:@
 previousLocationInView:	{CGPoint=ff}@:@
 price	@@:
 priceLocale	@@:
+primaryColumnWidth	f@:
 primaryLanguage	@@:
 primaryPresentedItemURL	@@:
 primitiveCount	i@:
@@ -7126,6 +7141,7 @@ searchBarStyle	i@:
 searchBarTextDidBeginEditing:	v@:@
 searchBarTextDidEndEditing:	v@:@
 searchContentsController	@@:
+searchController	@@:
 searchDisplayController	@@:
 searchDisplayController:didHideSearchResultsTableView:	v@:@@
 searchDisplayController:didLoadSearchResultsTableView:	v@:@@
@@ -7144,10 +7160,12 @@ searchFieldBackgroundPositionAdjustment	{UIOffset=ff}@:
 searchForBrowsableDomains	v@:
 searchForRegistrationDomains	v@:
 searchForServicesOfType:inDomain:	v@:@@
+searchResultsController	@@:
 searchResultsDataSource	@@:
 searchResultsDelegate	@@:
 searchResultsTableView	@@:
 searchResultsTitle	@@:
+searchResultsUpdater	@@:
 searchScopes	@@:
 searchTextPositionAdjustment	{UIOffset=ff}@:
 second	i@:
@@ -7526,6 +7544,7 @@ setBadge:	v@:@
 setBadgeCount:withCompletionHandler:	v@:i@?
 setBadgeValue:	v@:@
 setBandwidth:	v@:f	float
+setBarButtonItems:	v@:@
 setBarCollapsingEnabled:	v@:c
 setBarStyle:	v@:i
 setBarTintColor:	v@:@
@@ -7796,6 +7815,7 @@ setDeviceMotionUpdateInterval:	v@:d
 setDictionary:	v@:@
 setDictionary:forKey:	v@:@@
 setDiffuseColor:	v@:{_GLKVector4=[4f]}
+setDimsBackgroundDuringPresentation:	v@:c
 setDirection:	v@:I
 setDirection:	v@:{SCNVector3=fff}	class:SCNPhysicsField
 setDirection:	v@:{SCNVector3=fff}	unsupported,class:SKFieldNode
@@ -8058,6 +8078,7 @@ setHidesBackButton:	v@:c
 setHidesBackButton:animated:	v@:cc
 setHidesBottomBarWhenPushed:	v@:c
 setHidesForSinglePage:	v@:c
+setHidesNavigationBarDuringPresentation:	v@:c
 setHidesWhenStopped:	v@:c
 setHighlighted:	v@:c
 setHighlighted:animated:	v@:cc
@@ -8296,6 +8317,7 @@ setMaximumIntegerDigits:	v@:I
 setMaximumLineHeight:	v@:f
 setMaximumNumberOfLines:	v@:I
 setMaximumNumberOfTouches:	v@:I
+setMaximumPrimaryColumnWidth:	v@:f
 setMaximumRelativeValue:	v@:@
 setMaximumSignificantDigits:	v@:I
 setMaximumSize:	v@:{CGSize=ff}
@@ -8348,6 +8370,7 @@ setMinimumLineHeight:	v@:f
 setMinimumLineSpacing:	v@:f
 setMinimumNumberOfTouches:	v@:I
 setMinimumPressDuration:	v@:d
+setMinimumPrimaryColumnWidth:	v@:f
 setMinimumRadius:	v@:f	float
 setMinimumRelativeValue:	v@:@
 setMinimumScaleFactor:	v@:f
@@ -8459,6 +8482,7 @@ setObject:forKey:	v@:@@
 setObject:forKey:cost:	v@:@@I
 setObject:forKeyedSubscript:	v@:@@
 setObjectZone:	v@:^{_NSZone=}
+setObscuresBackgroundDuringPresentation:	v@:c
 setObservationInfo:	v@:^v
 setObservationInfo:	v@:@	class:NSManagedObject
 setOctaveCount:	v@:i
@@ -8637,6 +8661,7 @@ setPreferredContentMode:	v@:i
 setPreferredContentSize:	v@:{CGSize=ff}
 setPreferredControlTintColor:	v@:@
 setPreferredDatePickerStyle:	v@:i
+setPreferredDisplayMode:	v@:i
 setPreferredFilename:	v@:@
 setPreferredFramesPerSecond:	v@:i
 setPreferredHardwareSampleRate:error:	c@:d^@
@@ -8645,6 +8670,7 @@ setPreferredInput:error:	c@:@^@
 setPreferredInputNumberOfChannels:error:	c@:I^@
 setPreferredMaxLayoutWidth:	v@:f
 setPreferredOutputNumberOfChannels:error:	c@:I^@
+setPreferredPrimaryColumnWidthFraction:	v@:f
 setPreferredRange:	v@:i
 setPreferredSampleRate:error:	c@:d^@
 setPreferredStyle:	v@:i
@@ -8771,6 +8797,7 @@ setRepeatMode:	v@:i
 setReportsAbsoluteDpadValues:	v@:c
 setReportsAbsoluteTouchSurfaceValues:	v@:c
 setRepresentation	@@:
+setRepresentativeItem:	v@:@
 setRequest:	v@:@
 setRequestCachePolicy:	v@:I
 setRequestData:	v@:@
@@ -8871,6 +8898,7 @@ setSearchResultsButtonSelected:	v@:c
 setSearchResultsDataSource:	v@:@
 setSearchResultsDelegate:	v@:@
 setSearchResultsTitle:	v@:@
+setSearchResultsUpdater:	v@:@
 setSearchScopes:	v@:@
 setSearchTextPositionAdjustment:	v@:{UIOffset=ff}
 setSecond:	v@:i
