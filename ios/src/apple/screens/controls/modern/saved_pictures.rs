@@ -218,7 +218,7 @@ fn pixels(coder: Id) -> Id {
     let name = object(coder, "UIImageName");
     if string::is_string(name) {
         if number(coder, "UIIsSystemImage") != 0 {
-            return symbols::named(name, object(coder, "UIImageSymbolConfiguration"));
+            return symbols::named(name, object(coder, "UIImageSymbolConfiguration"), None);
         }
         let picture = runtime::send(runtime::class_named("UIImage"), "imageNamed:", &[name]);
         if picture != 0 {

@@ -76,6 +76,11 @@ OTHER_PARTS = (
         "https://github.com/llvm/llvm-project",
         (CXX_SOURCES / "llvm-19.1.7/libcxx/LICENSE.TXT",),
     ),
+    (
+        "Tabler Icons, behind the names of iPhone symbols (MIT)",
+        "https://github.com/tabler/tabler-icons",
+        ("docs/licenses/tabler_icons.txt",),
+    ),
     ("libxml2 for 64-bit games (MIT)", "https://gitlab.gnome.org/GNOME/libxml2", ("vendor/libxml2/Copyright",)),
     (
         "libxml2 for 32-bit games (MIT)",

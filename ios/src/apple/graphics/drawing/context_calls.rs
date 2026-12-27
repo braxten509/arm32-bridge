@@ -331,10 +331,13 @@ pub(crate) fn current_context() -> Id {
     CONTEXTS.with(|stack| stack.borrow().last().map_or(0, |entry| entry.context))
 }
 
-/// Draws lines of a laid out text into the current context, without what lies behind the letters.
+/// Draws lines of a laid out text into the current context, without what lies behind the letters. Letters without a
+/// color of their own are black, whatever the context fills with.
 pub(crate) fn draw_lines_here(lines: &[Line], origin: (f64, f64)) {
     if let Some(mut surface) = canvas("-[NSLayoutManager drawGlyphsForGlyphRange:atPoint:]", current_context()) {
+        let before = std::mem::replace(&mut surface.state.fill, [0.0, 0.0, 0.0, 1.0]);
         surface.draw_letters(lines, origin, None);
+        surface.state.fill = before;
     }
 }
 

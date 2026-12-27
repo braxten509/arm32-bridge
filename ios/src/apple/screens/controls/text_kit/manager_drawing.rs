@@ -9,7 +9,8 @@ use std::ops::Range as Units;
 use super::settled::{settled, Filled, Settled};
 use crate::apple::core_data::string::Range;
 use crate::apple::graphics::drawing::{
-    current_ui_context, draw_lines_here, fill_path_in, make_color, new_path, path_rect, set_fill_in, Kind, Line,
+    current_ui_context, draw_lines_here, fill_path_in, make_color, new_path, path_rect, restore_state, save_state,
+    set_fill_in, Kind, Line,
 };
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::shared::counted;
@@ -100,8 +101,10 @@ extern "C" fn draw_background(this: Id, _: Sel, range: Range, origin: Point) {
         return;
     };
     let method: Fill = unsafe { std::mem::transmute(imp) };
+    let context = current_ui_context();
+    save_state(context);
     for (color, units, boxes) in fills {
-        set_fill_in(current_ui_context(), color);
+        set_fill_in(context, color);
         let range = Range {
             location: units.start,
             length: units.len(),
@@ -115,6 +118,7 @@ extern "C" fn draw_background(this: Id, _: Sel, range: Range, origin: Point) {
             counted::autorelease(make_color(color)),
         );
     }
+    restore_state(context);
 }
 
 /// Fills boxes with the color that is set.

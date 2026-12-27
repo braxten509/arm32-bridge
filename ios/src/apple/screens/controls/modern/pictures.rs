@@ -42,6 +42,10 @@ pub(super) fn register() {
                 "systemImageNamed:compatibleWithTraitCollection:",
                 system_named_for as usize,
             ),
+            (
+                "systemImageNamed:variableValue:withConfiguration:",
+                system_named_part as usize,
+            ),
         ],
     );
     methods(
@@ -74,15 +78,19 @@ extern "C" fn itself(this: Id, _: Sel) -> Id {
 // ----- Symbols -----
 
 extern "C" fn system_named(_: Class, _: Sel, name: Id) -> Id {
-    symbols::named(name, 0)
+    symbols::named(name, 0, None)
 }
 
 extern "C" fn system_named_with(_: Class, _: Sel, name: Id, configuration: Id) -> Id {
-    symbols::named(name, configuration)
+    symbols::named(name, configuration, None)
 }
 
 extern "C" fn system_named_for(_: Class, _: Sel, name: Id, _traits: Id) -> Id {
-    symbols::named(name, 0)
+    symbols::named(name, 0, None)
+}
+
+extern "C" fn system_named_part(_: Class, _: Sel, name: Id, value: f64, configuration: Id) -> Id {
+    symbols::named(name, configuration, Some(value))
 }
 
 extern "C" fn is_symbol(this: Id, _: Sel) -> bool {

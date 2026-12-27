@@ -85,11 +85,11 @@ extern "C" fn set_container_inset(this: Id, _: Sel, insets: Insets) {
     own_size_changed(this);
 }
 
-/// Gives the container the view's width, and the view the size of its text.
-fn measure(view: Id) {
+/// Gives the container the view's width, where it goes by that.
+pub(super) fn follow_width(view: Id) {
     let container = parts(view).container;
-    let (bounds, insets) = (view_state(view).frame.size, insets(view));
     if property_get(container, "widthTracksTextView") == Some(1) {
+        let (bounds, insets) = (view_state(view).frame.size, insets(view));
         let width = (bounds.width - insets.left - insets.right).max(0.0);
         let size: Size = ask(container, "size");
         if size.width != width {
@@ -102,6 +102,12 @@ fn measure(view: Id) {
             );
         }
     }
+}
+
+/// Gives the container the view's width, and the view the size of its text.
+fn measure(view: Id) {
+    follow_width(view);
+    let (bounds, insets) = (view_state(view).frame.size, insets(view));
     let laid = Shown::of(view).filled().map_or(0.0, |filled| filled.laid.height());
     let size = match get_flag(view, "scrollEnabled", true) {
         true => Size {

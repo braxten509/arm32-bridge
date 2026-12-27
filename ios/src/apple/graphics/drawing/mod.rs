@@ -37,8 +37,7 @@ mod rect_frames;
 mod render;
 mod shading_layer;
 mod shapes;
-mod symbol_pictures;
-mod symbol_shapes;
+mod symbols;
 mod text;
 mod ui_image;
 
@@ -98,7 +97,7 @@ pub use shapes::{
     path_quad, path_rect, path_reversed, path_round_box, path_rounded_rect, path_words, provider_bytes, stroke_path_in,
     write_consumer, Outline, StrokeStyle,
 };
-pub use symbol_pictures::{colored_symbol_picture, is_drawn_symbol, symbol_picture, wheel_picture, SIDE_PER_POINT};
+pub use symbols::{symbol_picture, symbol_picture_in, wheel_picture, SymbolLook, SIDE_PER_POINT};
 pub(crate) use text::{
     all_available_fonts, families, family_of, font_measures, is_bold_name, is_custom_font_registered,
     load_face_from_bytes, load_face_from_path, loaded_face_named, name_for_face, names_in, own_names,

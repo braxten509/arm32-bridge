@@ -42,6 +42,10 @@ pub(super) fn register() {
                 "imageNamed:inBundle:withConfiguration:",
                 image_with_configuration as usize,
             ),
+            (
+                "imageNamed:inBundle:variableValue:withConfiguration:",
+                image_with_value as usize,
+            ),
         ],
     );
     methods(
@@ -167,6 +171,18 @@ extern "C" fn image_named_in_bundle(_: Class, _: Sel, name: Id, bundle: Id, coll
         0 => 0,
         _ => named_image(folder_of(bundle), string::get(name), traits::wanted(collection)),
     }
+}
+
+/// Only symbols can show an amount; the app's own pictures are the same for each.
+extern "C" fn image_with_value(
+    class: Class,
+    selector: Sel,
+    name: Id,
+    bundle: Id,
+    _value: f64,
+    configuration: Id,
+) -> Id {
+    image_with_configuration(class, selector, name, bundle, configuration)
 }
 
 /// A configuration may carry traits; symbols' sizes and weights mean nothing to other pictures.

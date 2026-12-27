@@ -9,7 +9,8 @@ use std::ops::Range as Units;
 
 use super::containers::USUAL_FONT;
 use super::manager::VIEW;
-use super::{view_found, view_places, view_showing, view_touches};
+use super::view_showing::{self, follow_width};
+use super::{view_found, view_places, view_touches};
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::graphics::geometry::Rect;
@@ -122,6 +123,7 @@ fn start(this: Id, container: Id) {
     make_parts(this, container);
     property_set(this, "numberOfLines", 0);
     property_set(this, "editable", 1);
+    follow_width(this);
 }
 
 extern "C" fn init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
@@ -153,11 +155,14 @@ extern "C" fn text_storage(this: Id, _: Sel) -> Id {
     parts(this).store
 }
 
+// An app may ask them right after it changed the view's size.
 extern "C" fn layout_manager(this: Id, _: Sel) -> Id {
+    follow_width(this);
     parts(this).manager
 }
 
 extern "C" fn text_container(this: Id, _: Sel) -> Id {
+    follow_width(this);
     parts(this).container
 }
 
