@@ -91,6 +91,7 @@ private struct ButtonAppearance: View {
     let configuration: PrimitiveButtonStyleConfiguration
     let treatment: ButtonTreatment
     let tint: Color?
+    var fillOpacity: Double? = nil
 
     @Environment(\._buttonBorderShape) private var border
     @Environment(\.buttonSizing) private var sizing
@@ -122,7 +123,7 @@ private struct ButtonAppearance: View {
                     .frame(minWidth: shape == .circle ? size.buttonHeight : nil,
                            maxWidth: sizing == .flexible ? .infinity : nil, minHeight: size.buttonHeight)
                     .background {
-                        shape.fill(inherited.opacity(prominent ? 1 : 0.13))
+                        shape.fill(inherited.opacity(fillOpacity ?? (prominent ? 1 : 0.13)))
                     }
                     .opacity(!enabled ? 0.45 : pressed ? 0.65 : 1)
             } else {
@@ -198,15 +199,45 @@ extension PrimitiveButtonStyle where Self == BorderedProminentButtonStyle {
     nonisolated public static var borderedProminent: Self { return Self() }
 }
 
+public struct Glass: Equatable, Sendable {
+    fileprivate enum Kind: Equatable, Sendable { case regular, clear, identity }
+    fileprivate var kind: Kind
+    fileprivate var color: Color?
+    fileprivate var respondsToTouch = false
+
+    public static var regular: Self { return Self(kind: .regular) }
+    public static var clear: Self { return Self(kind: .clear) }
+    public static var identity: Self { return Self(kind: .identity) }
+
+    public func tint(_ color: Color?) -> Self {
+        var glass = self
+        glass.color = color
+        return glass
+    }
+
+    public func interactive(_ isEnabled: Bool = true) -> Self {
+        var glass = self
+        glass.respondsToTouch = isEnabled
+        return glass
+    }
+}
+
 nonisolated public struct GlassButtonStyle: PrimitiveButtonStyle {
-    nonisolated public init() {}
+    private let glass: Glass
+
+    nonisolated public init() { self.init(.regular) }
+    nonisolated public init(_ glass: Glass) { self.glass = glass }
+
     nonisolated public func makeBody(configuration: Configuration) -> some View {
-        return ButtonAppearance(configuration: configuration, treatment: .glass, tint: nil)
+        return ButtonAppearance(
+            configuration: configuration, treatment: glass.kind == .identity ? .plain : .glass,
+            tint: glass.color, fillOpacity: glass.kind == .clear ? 0.06 : nil)
     }
 }
 
 extension PrimitiveButtonStyle where Self == GlassButtonStyle {
     nonisolated public static var glass: Self { return Self() }
+    nonisolated public static func glass(_ glass: Glass) -> Self { return Self(glass) }
 }
 
 nonisolated public struct GlassProminentButtonStyle: PrimitiveButtonStyle {

@@ -199,4 +199,10 @@ extension View {
     }
 }
 
-// NEXT: NavigationControlGroupStyle
+nonisolated public struct NavigationControlGroupStyle: ControlGroupStyle {
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+        return HStack(spacing: 8) { configuration.content }
+    }
+}

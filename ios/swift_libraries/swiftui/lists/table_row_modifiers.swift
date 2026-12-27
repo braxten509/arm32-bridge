@@ -99,7 +99,7 @@ public struct _ContextMenuTableRowModifier<MenuItems: View>: _TableRowContentMod
     let menuItems: MenuItems
 
     public var body: some _TableRowContentModifier {
-        return DecoratedTableCells { view, _ in view /* NEXT: .contextMenu { menuItems } */ }
+        return DecoratedTableCells { view, _ in AnyView(view.contextMenu { menuItems }) }
     }
 }
 
@@ -109,7 +109,9 @@ public struct _ContextMenuPreviewTableRowModifier<MenuItems: View, Preview: View
     let preview: Preview
 
     public var body: some _TableRowContentModifier {
-        return DecoratedTableCells { view, _ in view /* NEXT: .contextMenu { menuItems } preview: { preview } */ }
+        return DecoratedTableCells { view, _ in
+            AnyView(view.contextMenu { menuItems } preview: { preview })
+        }
     }
 }
 

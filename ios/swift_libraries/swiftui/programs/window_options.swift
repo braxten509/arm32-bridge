@@ -117,7 +117,7 @@ extension Scene {
     }
 }
 
-private nonisolated struct ScenePreference<Key: PreferenceKey>: _SceneModifier {
+nonisolated struct ScenePreference<Key: PreferenceKey>: _SceneModifier {
     let transform: (Key.Value) -> Key.Value
     typealias Body = Never
 
@@ -136,6 +136,20 @@ private nonisolated struct ScenePreference<Key: PreferenceKey>: _SceneModifier {
         }
         inputs.environment[ScenePreferencesKey.self] = modifiers
         return body(_Graph(), inputs)
+    }
+}
+
+extension _PreferenceTransformModifier: _SceneModifier {
+    public static func _makeScene(
+        modifier: _GraphValue<Self>, inputs: _SceneInputs,
+        body: @escaping (_Graph, _SceneInputs) -> _SceneOutputs
+    ) -> _SceneOutputs {
+        let preference = ScenePreference<Key> { value in
+            var changed = value
+            modifier.value.transform(&changed)
+            return changed
+        }
+        return ScenePreference<Key>._makeScene(modifier: _GraphValue(preference), inputs: inputs, body: body)
     }
 }
 

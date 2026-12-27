@@ -104,7 +104,14 @@ private final class HostedSheetController: UIHostingController<HostedSheetRoot>,
             }
         }
         delivery?.adaptation = { [weak self] traits in self?.adapt(kind, traits) ?? .none }
-        delivery?.shouldDismiss = { [weak self] in !(self?.settings.options.disabled ?? false) }
+        delivery?.shouldDismiss = { [weak self] in
+            guard let options = self?.settings.options else { return true }
+            return !options.disabled && options.confirmDismissal == nil
+        }
+        delivery?.onAttemptToDismiss = { [weak self] in
+            guard let self else { return }
+            self.settings.options.confirmDismissal?(self)
+        }
         if case .inspector = kind, let ideal = options.inspectorIdeal {
             let width = min(options.inspectorMax ?? ideal, max(options.inspectorMin ?? 0, ideal))
             preferredContentSize = CGSize(width: width, height: measurePresentation(.unspecified).height)
@@ -129,7 +136,7 @@ private final class HostedSheetController: UIHostingController<HostedSheetRoot>,
 
     private func applyOptions() {
         let options = settings.options
-        isModalInPresentation = options.disabled
+        isModalInPresentation = options.disabled || options.confirmDismissal != nil
         view.backgroundColor = settings.background == nil ? .systemBackground : .clear
         if let sizing = options.sizing {
             let available = owner?.view.bounds.size ?? UIScreen.main.bounds.size

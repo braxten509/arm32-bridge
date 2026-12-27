@@ -259,7 +259,7 @@ private struct PickerPresentation<Value: Hashable>: View {
                     title
                     Spacer(minLength: 8)
                 }
-                HStack {  // NEXT: NativeMenuLabel(actions: menuActions, primaryAction: nil)
+                NativeMenuLabel(actions: menuActions, primaryAction: nil) {
                     HStack(spacing: 4) {
                         if let current {
                             current

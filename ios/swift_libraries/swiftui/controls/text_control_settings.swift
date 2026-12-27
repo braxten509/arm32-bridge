@@ -124,7 +124,7 @@ extension EnvironmentValues {
         set { textControlSettings.contentType = newValue }
     }
 
-    public var findContext: FindContext? { return nil }
+    public var findContext: FindContext? { return self[EditorFindKey.self] }
     public var writingToolsBehavior: WritingToolsBehavior? { return textControlSettings.writing }
     public var _writingToolsBehavior: WritingToolsBehavior? { return writingToolsBehavior }
 }

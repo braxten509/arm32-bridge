@@ -6,12 +6,14 @@
 // Main parts, in order: option values, preference keys, and view modifiers.
 
 import CoreGraphics
+import UIKit
 
 struct SheetOptions {
     var detents: Set<PresentationDetent> = [.large]
     var selection: Binding<PresentationDetent>?
     var cornerRadius: CGFloat?
     var disabled = false
+    var confirmDismissal: (@MainActor (UIViewController) -> Void)?
     var horizontalAdaptation = PresentationAdaptation.automatic
     var verticalAdaptation = PresentationAdaptation.automatic
     var backgroundInteraction = PresentationBackgroundInteraction.automatic

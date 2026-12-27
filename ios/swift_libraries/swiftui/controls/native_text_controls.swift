@@ -215,6 +215,29 @@ struct NativeTextArea: View {
             area.textContentType = settings.contentType.map { UITextContentType(rawValue: $0) }
             area.returnKeyType = settings.submitLabel.value
             area.isFindInteractionEnabled = isEditor && !settings.findDisabled && environment.findContext != nil
+            if area.isFindInteractionEnabled, let presented = environment.findContext?.isPresented {
+                let requested = node.reading { presented.wrappedValue }
+                let previous = node.kept["find request"] as? Bool
+                node.kept["find request"] = requested
+                if previous != requested {
+                    node.kept["find pending"] = true
+                    node.updates.afterwards { [weak area, weak node] in
+                        node?.kept["find pending"] = nil
+                        guard let interaction = area?.findInteraction else { return }
+                        if requested { interaction.presentFindNavigator(showingReplace: false) }
+                        else { interaction.dismissFindNavigator() }
+                    }
+                }
+                node.updates.watch(node) { [weak area, weak node] in
+                    guard let node, node.kept["find pending"] == nil,
+                        let shown = area?.findInteraction?.isFindNavigatorVisible,
+                        shown != (node.kept["find request"] as? Bool) else { return }
+                    node.kept["find request"] = shown
+                    if presented.wrappedValue != shown { presented.wrappedValue = shown }
+                }
+            } else {
+                node.kept["find request"] = nil
+            }
             if let behavior = settings.writing, let native = UIWritingToolsBehavior(rawValue: behavior.rawValue) {
                 area.writingToolsBehavior = native
             }

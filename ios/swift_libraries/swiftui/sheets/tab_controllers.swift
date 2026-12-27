@@ -35,10 +35,10 @@ extension TabView where SelectionValue == Int {
     }
 }
 
-extension TabView where SelectionValue == Never {
+extension TabView {
     nonisolated public init<Built: TabContent>(
         @TabContentBuilder<Never> content: () -> Built
-    ) where Content == TabContentBuilder<Never>.Content<Built> {
+    ) where SelectionValue == Never, Content == TabContentBuilder<Never>.Content<Built> {
         self.selection = nil
         self.content = Content(content: content())
     }
@@ -218,6 +218,9 @@ private final class TabsDelivery<Selection: Hashable>: NSObject, UITabBarControl
         host.tabBarItem.accessibilityHint = metadata.accessibilityHint?._resolveText(in: environment)
         host.tabBarItem.accessibilityValue = metadata.accessibilityValue?._resolveText(in: environment)
         host.tabBarItem.accessibilityIdentifier = metadata.accessibilityIdentifier
+        host.tabBarItem.accessibilityUserInputLabels = metadata.accessibilityInputLabels?.map {
+            $0._resolveText(in: environment)
+        }
     }
 
     private func showAccessory(on tabs: UITabBarController, environment: EnvironmentValues) {

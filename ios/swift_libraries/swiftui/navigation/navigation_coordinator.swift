@@ -87,7 +87,7 @@ final class NavigationCoordinator: NSObject, UINavigationControllerDelegate {
             }
             page.inheritedSearch = pages.isEmpty ? pageInputs.environment[NavigationSearchFieldKey.self] : nil
             page.direction = pageInputs.environment.layoutDirection
-            page.outputs = make(view, route, pageInputs)
+            page.outputs = make(view.navigationContainerBackground(inSplit: split != nil), route, pageInputs)
             page.node = inputs.node.child(at: route)
             registrations.append(contentsOf: page.outputs.preference(NavigationDestinationKey.self).destinations)
             if let dismiss { dismissals[pages.count] = dismiss }

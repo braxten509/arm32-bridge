@@ -90,6 +90,10 @@ extension UIViewRepresentable {
     ) -> _ViewListOutputs { return _ViewListOutputs(made: _makeView(view: view, inputs: inputs.inputs)) }
 
     public static func dismantleUIView(_ uiView: UIViewType, coordinator: Coordinator) {}
+    public func _resetUIView(_ uiView: UIViewType, coordinator: Coordinator, destroy: () -> Void) {
+        destroy()
+    }
+
     public func _identifiedViewTree(in uiView: UIViewType) -> _IdentifiedViewTree { return .empty }
     public func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIViewType, context: Context) -> CGSize? {
         return nil
@@ -189,6 +193,10 @@ extension UIViewControllerRepresentable {
     public func sizeThatFits(
         _ proposal: ProposedViewSize, uiViewController: UIViewControllerType, context: Context
     ) -> CGSize? { return nil }
+    public func _resetUIViewController(_ uiViewController: UIViewControllerType, coordinator: Coordinator, destroy: () -> Void) {
+        destroy()
+    }
+
     public func _identifiedViewTree(in uiViewController: UIViewControllerType) -> _IdentifiedViewTree {
         return .empty
     }
@@ -203,6 +211,25 @@ open class UIHostingController<Content: View>: UIViewController {
     private let hosting = HostingView(frame: UIScreen.main.bounds)
     private var top: Node?
     private var made = _ViewOutputs.none
+
+    public var safeAreaRegions: SafeAreaRegions = .all {
+        didSet { hosting.usesContainerSafeArea = safeAreaRegions.contains(.container) }
+    }
+
+    public var sizingOptions: UIHostingControllerSizingOptions = [] {
+        didSet {
+            hosting.measuresIntrinsicSize = sizingOptions.contains(.intrinsicContentSize)
+            hosting.invalidateIntrinsicContentSize()
+            updateSizeHints()
+        }
+    }
+
+    private func updateSizeHints() {
+        if sizingOptions.contains(.preferredContentSize) {
+            let measured = measurePresentation(.unspecified)
+            if preferredContentSize != measured { preferredContentSize = measured }
+        }
+    }
 
     public var rootView: Content {
         didSet { remake() }
@@ -235,6 +262,7 @@ open class UIHostingController<Content: View>: UIViewController {
     private func connect() {
         hosting.controller = self
         hosting.items = { [weak self] in self?.parts() ?? [] }
+        hosting.didArrange = { [weak self] in self?.updateSizeHints() }
     }
 
     /// Makes the view at its first layout, when the size of the screen is known.
@@ -256,6 +284,7 @@ open class UIHostingController<Content: View>: UIViewController {
     private func remake() {
         guard top != nil else { return }
         makeRoot()
+        if hosting.measuresIntrinsicSize { hosting.invalidateIntrinsicContentSize() }
         hosting.updates.arrangeSoon()
     }
 
@@ -279,8 +308,8 @@ open class UIHostingController<Content: View>: UIViewController {
     public func _render(seconds: Double) { hosting.updates.carryOut() }
 
     public var _disableSafeArea: Bool {
-        get { return true }
-        set {}
+        get { return safeAreaRegions.isEmpty }
+        set { safeAreaRegions = newValue ? [] : .all }
     }
 
     deinit {
