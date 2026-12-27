@@ -1,6 +1,7 @@
 //! Apple Archive directory extraction (`ExtractState`) and directory scanning (`AAPathList*`).
 //!
-//! Used by `super::archive_streams`. Uses `super::{headers, metadata}` and host filesystem APIs.
+//! Used by `super::archive_streams`. Uses `super::{extraction_targets, headers, metadata}` and
+//! host filesystem APIs.
 //!
 //! Main parts, in order: `register`, field key constants, `ExtractState` extraction engine,
 //! directory scanning (`AAPathList*`), and `AAArchiveStreamWritePathList`.
@@ -8,23 +9,27 @@
 use super::archive_streams::{
     archive_stream_write_blob, archive_stream_write_header, ArchiveStream, FilterHook, MessageProc,
 };
+use super::extraction_targets::{
+    apply_attributes_to_target, apply_xat_to_target, create_directory_target, create_file_target,
+    create_symlink_target, open_extraction_root, parse_relative_components, validate_other_target, ActiveTarget,
+};
 use super::headers::{ArchiveHeaderData, HeaderValue};
 use super::metadata::{ExtendedAttributeBlobData, FieldKeySetData};
 use super::{
     compute_hash, host_path_from_pointer, pack_field_key, safe_join_relative, text_from_pointer, ENTRY_BLOCK_SPECIAL,
     ENTRY_CHARACTER_SPECIAL, ENTRY_DIRECTORY, ENTRY_FIFO, ENTRY_LINK, ENTRY_METADATA, ENTRY_REGULAR_FILE, ENTRY_SOCKET,
-    FLAG_IGNORE_NOT_PERMITTED, HASH_CRC32, HASH_SHA1, HASH_SHA256, HASH_SHA384, HASH_SHA512, MESSAGE_ENCODE_SCANNING,
-    MESSAGE_EXTRACT_ATTRIBUTES, MESSAGE_EXTRACT_BEGIN, MESSAGE_EXTRACT_END, MESSAGE_EXTRACT_EXTENDED_ATTRIBUTES,
-    MESSAGE_EXTRACT_FAIL, MESSAGE_SEARCH_EXCLUDE, MESSAGE_SEARCH_FAIL, MESSAGE_SEARCH_PRUNE_DIRECTORY,
-    MESSAGE_STATUS_CANCEL, MESSAGE_STATUS_OK, MESSAGE_STATUS_SKIP, STATUS_ERROR, STATUS_OK,
+    HASH_CRC32, HASH_SHA1, HASH_SHA256, HASH_SHA384, HASH_SHA512, MESSAGE_ENCODE_SCANNING, MESSAGE_EXTRACT_ATTRIBUTES,
+    MESSAGE_EXTRACT_BEGIN, MESSAGE_EXTRACT_END, MESSAGE_EXTRACT_EXTENDED_ATTRIBUTES, MESSAGE_EXTRACT_FAIL,
+    MESSAGE_SEARCH_EXCLUDE, MESSAGE_SEARCH_FAIL, MESSAGE_SEARCH_PRUNE_DIRECTORY, MESSAGE_STATUS_CANCEL,
+    MESSAGE_STATUS_OK, MESSAGE_STATUS_SKIP, STATUS_ERROR, STATUS_OK,
 };
 use crate::loader::symbols::Registry;
-use std::ffi::CString;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::Path;
 
 const KEY_TYPE: u32 = pack_field_key(b"TYP");
 pub(super) const KEY_PATH: u32 = pack_field_key(b"PAT");
@@ -56,45 +61,46 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 pub(super) struct ExtractState {
-    directory: PathBuf,
+    root_descriptor: OwnedFd,
     filter: FilterHook,
     flags: u64,
-    active_path: Option<PathBuf>,
+    active_target: Option<ActiveTarget>,
     active_relative: String,
     active_header: Option<ArchiveHeaderData>,
-    active_file: Option<File>,
     pending_xat: Vec<u8>,
     expected_xat_size: usize,
     skip_current: bool,
 }
 
 impl ExtractState {
-    /// Creates a fresh extraction target state rooted at `directory`.
-    pub(super) fn new(directory: PathBuf, filter: FilterHook, flags: u64) -> Self {
-        Self {
-            directory,
+    /// Opens `directory` as an extraction root descriptor and creates extraction state.
+    pub(super) fn new(directory: std::path::PathBuf, filter: FilterHook, flags: u64) -> Option<Self> {
+        let root_descriptor = open_extraction_root(&directory)?;
+        Some(Self {
+            root_descriptor,
             filter,
             flags,
-            active_path: None,
+            active_target: None,
             active_relative: String::new(),
             active_header: None,
-            active_file: None,
             pending_xat: Vec::new(),
             expected_xat_size: 0,
             skip_current: false,
-        }
+        })
     }
 
     /// Finalizes the currently open file, applies metadata and xattrs, and sends `extractEnd`.
     pub(super) fn finish_active(&mut self) -> i32 {
-        self.active_file = None;
-        let Some(full_path) = self.active_path.take() else {
+        let Some(mut target) = self.active_target.take() else {
             self.active_header = None;
             self.pending_xat.clear();
             self.expected_xat_size = 0;
             self.skip_current = false;
             return STATUS_OK;
         };
+        if let ActiveTarget::File(file) = &mut target {
+            let _ = file.flush();
+        }
         if let Some(header) = self.active_header.take() {
             if !self.skip_current {
                 let mut attributes = extract_attributes_header(&header);
@@ -109,7 +115,14 @@ impl ExtractState {
                     return STATUS_ERROR;
                 }
                 if decision == MESSAGE_STATUS_OK {
-                    apply_attributes(&full_path, &attributes, self.flags);
+                    apply_attributes_to_target(
+                        &target,
+                        &self.root_descriptor,
+                        &attributes,
+                        KEY_MODE,
+                        KEY_MODIFIED_TIME,
+                        self.flags,
+                    );
                 }
                 if !self.pending_xat.is_empty() {
                     if let Some(mut blob) = ExtendedAttributeBlobData::decode(&self.pending_xat) {
@@ -124,10 +137,11 @@ impl ExtractState {
                             return STATUS_ERROR;
                         }
                         if xat_decision == MESSAGE_STATUS_OK {
-                            let _ = blob.apply_to_path(&full_path, self.flags);
+                            apply_xat_to_target(&target, &self.root_descriptor, &blob, self.flags);
                         }
                     }
                 }
+                drop(target);
                 let mut cloned = header;
                 let end_decision = unsafe {
                     self.filter.send(
@@ -147,7 +161,7 @@ impl ExtractState {
         STATUS_OK
     }
 
-    /// Starts extracting the entry described by `header` into `directory`.
+    /// Starts extracting the entry described by `header` relative to `root_descriptor`.
     pub(super) fn begin_entry(&mut self, header: &ArchiveHeaderData) -> i32 {
         if self.finish_active() < 0 {
             return STATUS_ERROR;
@@ -173,7 +187,7 @@ impl ExtractState {
             self.skip_current = true;
             return STATUS_OK;
         }
-        let Some(full_path) = safe_join_relative(&self.directory, &relative) else {
+        let Some(components) = parse_relative_components(&relative) else {
             let _ = unsafe {
                 self.filter.send(
                     MESSAGE_EXTRACT_FAIL,
@@ -183,22 +197,16 @@ impl ExtractState {
             };
             return STATUS_ERROR;
         };
-        if let Some(parent) = full_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         let create_result = match entry_type {
-            ENTRY_DIRECTORY => fs::create_dir_all(&full_path),
+            ENTRY_DIRECTORY => create_directory_target(&self.root_descriptor, &components),
             ENTRY_LINK => {
-                let target = header.string_for_key(KEY_LINK).unwrap_or_default();
-                let _ = fs::remove_file(&full_path);
-                std::os::unix::fs::symlink(target, &full_path)
+                let link_target = header.string_for_key(KEY_LINK).unwrap_or_default();
+                create_symlink_target(&self.root_descriptor, &components, &link_target)
             }
-            ENTRY_REGULAR_FILE => File::create(&full_path).map(|file| {
-                self.active_file = Some(file);
-            }),
-            _ => Ok(()),
+            ENTRY_REGULAR_FILE => create_file_target(&self.root_descriptor, &components),
+            _ => validate_other_target(&self.root_descriptor, &components),
         };
-        if create_result.is_err() {
+        let Ok(target) = create_result else {
             let fail = unsafe {
                 self.filter.send(
                     MESSAGE_EXTRACT_FAIL,
@@ -211,13 +219,13 @@ impl ExtractState {
                 return STATUS_OK;
             }
             return STATUS_ERROR;
-        }
+        };
         self.expected_xat_size = header
             .blob_fields()
             .into_iter()
             .find_map(|(key, size)| (key == KEY_EXTENDED_ATTRIBUTES).then_some(size as usize))
             .unwrap_or(0);
-        self.active_path = Some(full_path);
+        self.active_target = Some(target);
         self.active_relative = relative;
         self.active_header = Some(header.clone());
         STATUS_OK
@@ -229,7 +237,7 @@ impl ExtractState {
             return STATUS_OK;
         }
         if key == KEY_DATA {
-            if let Some(file) = self.active_file.as_mut() {
+            if let Some(ActiveTarget::File(file)) = self.active_target.as_mut() {
                 if file.write_all(bytes).is_err() {
                     return STATUS_ERROR;
                 }
@@ -257,37 +265,6 @@ fn extract_attributes_header(source: &ArchiveHeaderData) -> ArchiveHeaderData {
         }
     }
     output
-}
-
-fn apply_attributes(path: &Path, attributes: &ArchiveHeaderData, flags: u64) {
-    if let Some(mode) = attributes.unsigned_for_key(KEY_MODE) {
-        let permissions = fs::Permissions::from_mode((mode as u32) & 0o7777);
-        if fs::set_permissions(path, permissions).is_err() && (flags & FLAG_IGNORE_NOT_PERMITTED == 0) {
-            // Symlinks and restricted filesystems may refuse chmod; keep extraction moving.
-        }
-    }
-    if let Some((seconds, nanoseconds)) = attributes.timespec_for_key(KEY_MODIFIED_TIME) {
-        if let Ok(path_text) = CString::new(path.as_os_str().as_bytes()) {
-            let times = [
-                libc::timespec {
-                    tv_sec: seconds as libc::time_t,
-                    tv_nsec: nanoseconds as libc::c_long,
-                },
-                libc::timespec {
-                    tv_sec: seconds as libc::time_t,
-                    tv_nsec: nanoseconds as libc::c_long,
-                },
-            ];
-            unsafe {
-                libc::utimensat(
-                    libc::AT_FDCWD,
-                    path_text.as_ptr(),
-                    times.as_ptr(),
-                    libc::AT_SYMLINK_NOFOLLOW,
-                );
-            }
-        }
-    }
 }
 
 struct PathListData {

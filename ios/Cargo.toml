@@ -52,6 +52,10 @@ encoding_rs = "0.8"
 libc = "0.2.190"
 # Pure-Rust LZFSE and LZVN, the packing inside `Assets.car` picture packs.
 lzfse_rust = "0.2.1"
+# Pure-Rust Apple LZBITMAP (`ZBM\x09`) decoder, MIT-licensed.
+apple-lzbitmap = "0.1"
+# Full RFC 7932 Brotli encoder and decoder, BSD-3-Clause and MIT.
+brotli = { version = "9", default-features = false, features = ["std"] }
 miniz_oxide = "0.8"
 # bzip2 in Rust; Android has no public one.
 libbz2-rs-sys = "0.2.8"

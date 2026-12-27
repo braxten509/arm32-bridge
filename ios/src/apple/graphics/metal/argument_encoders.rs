@@ -346,7 +346,7 @@ extern "C" fn use_heaps(this: Id, _: Sel, heaps: *const Id, count: usize, _stage
     }
 }
 
-fn buffer_address(buffer: Id, offset: usize) -> u64 {
+pub(super) fn buffer_address(buffer: Id, offset: usize) -> u64 {
     buffer_info(buffer).map_or(0, |(handle, _)| address_of(handle, offset))
 }
 

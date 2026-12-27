@@ -243,6 +243,17 @@ fn raise_wrong(old: &[usize], new: &[usize], changes: &[Change], problem: Proble
     collections::raise_named("NSInternalInconsistencyException", reason);
 }
 
+/// Whether an item moves into a section that is itself new, or out of one that goes. An iPhone then shows
+/// everything anew instead of refusing counts that do not fit.
+fn moves_between_changed_sections(changes: &[Change]) -> bool {
+    changes.iter().any(|change| match change {
+        Change::Move(from, to) if from.len() == 2 && to.len() == 2 => {
+            changes.contains(&Change::Insert(vec![to[0]])) || changes.contains(&Change::Delete(vec![from[0]]))
+        }
+        _ => false,
+    })
+}
+
 /// Takes the view from what it showed to what the data source has now.
 fn make_changes(this: Id) {
     let (changes, completions, old_counts) = with(this, |state| {
@@ -262,6 +273,11 @@ fn make_changes(this: Id) {
     let new_counts = showing::ask_counts(this);
     let maps = match Maps::new(&old_counts, &new_counts, &changes) {
         Ok(maps) => maps,
+        Err(Problem::Counts) if moves_between_changed_sections(&changes) => {
+            showing::start_over(this);
+            layout::soon(move || call_done(completions, true));
+            return;
+        }
         Err(problem) => {
             call_done(completions, false);
             raise_wrong(&old_counts, &new_counts, &changes, problem);

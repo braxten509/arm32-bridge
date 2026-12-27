@@ -136,13 +136,32 @@ pub(super) fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
     difference == 0
 }
 
-/// Reads `count` cryptographically random bytes from the host kernel.
-pub(super) fn random_bytes(count: usize) -> Vec<u8> {
+/// Reads `count` cryptographically random bytes from the host kernel, failing on short read or error.
+pub(super) fn random_bytes(count: usize) -> Option<Vec<u8>> {
     let mut bytes = vec![0u8; count];
-    unsafe {
-        libc::getrandom(bytes.as_mut_ptr() as *mut libc::c_void, bytes.len(), 0);
+    let mut filled = 0usize;
+    while filled < count {
+        let written =
+            unsafe { libc::getrandom(bytes.as_mut_ptr().add(filled) as *mut libc::c_void, count - filled, 0) };
+        if written < 0 {
+            let error = unsafe { *crate::apple_system::host_errno() };
+            if error == libc::EINTR {
+                continue;
+            }
+            return None;
+        }
+        if written == 0 {
+            return None;
+        }
+        filled += written as usize;
     }
-    bytes
+    Some(bytes)
+}
+
+/// Derives an uncompressed X9.63 public key from a private scalar or X9.63 secret key.
+pub(super) fn public_from_curve_secret(private_bytes: &[u8]) -> Option<Vec<u8>> {
+    let secret = parse_curve_secret(private_bytes)?;
+    Some(secret.public_key().to_sec1_point(false).as_bytes().to_vec())
 }
 
 /// Generates a fresh ephemeral NIST elliptic-curve key pair and computes ECDH with `peer_bytes`.
@@ -164,7 +183,7 @@ pub(super) fn curve_agreement(private_bytes: &[u8], peer_bytes: &[u8]) -> Option
 
 fn generate_curve_secret() -> Option<SecretKey> {
     for _ in 0..16 {
-        let candidate = random_bytes(32);
+        let candidate = random_bytes(32)?;
         if let Ok(secret) = SecretKey::from_slice(&candidate) {
             return Some(secret);
         }

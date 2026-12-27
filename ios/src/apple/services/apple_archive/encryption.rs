@@ -11,7 +11,7 @@ use super::byte_streams::{
 };
 use super::encryption_crypto::{
     curve_agreement, ephemeral_curve_agreement, hkdf_sha256, parse_container, parse_curve_public, parse_curve_secret,
-    random_bytes, sign_curve, KEY_LENGTH, SALT_LENGTH, SIGNATURE_LENGTH,
+    public_from_curve_secret, random_bytes, sign_curve, KEY_LENGTH, SALT_LENGTH, SIGNATURE_LENGTH,
 };
 use super::encryption_streams::{decrypt_container, decrypt_context_attributes, DecryptionReader, EncryptionWriter};
 use super::{COMPRESSION_LZFSE, STATUS_ERROR, STATUS_OK};
@@ -149,52 +149,69 @@ impl EncryptionContext {
         })
     }
 
-    /// Derives the archive main key for writing and generates salt or ephemeral keys as needed.
+    /// Derives a fresh archive main key for writing with a new random salt and ephemeral key.
     pub(super) fn derive_main_key_for_write(&mut self) -> Option<Vec<u8>> {
-        if self.salt.len() != SALT_LENGTH {
-            self.salt = random_bytes(SALT_LENGTH);
-        }
+        self.salt = random_bytes(SALT_LENGTH)?;
+        self.ephemeral_public_key.clear();
         let material = match self.encryption_mode {
-            ENCRYPTION_NONE => b"apple-encrypted-archive-unsigned".to_vec(),
-            ENCRYPTION_SYMMETRIC => self.symmetric_key.clone()?,
+            ENCRYPTION_NONE => Some(b"apple-encrypted-archive-unsigned".to_vec()),
+            ENCRYPTION_SYMMETRIC => self.symmetric_key.clone(),
             ENCRYPTION_ECDHE_PRIME => {
-                let (ephemeral_public, shared) = ephemeral_curve_agreement(self.recipient_public_key.as_ref()?)?;
-                self.ephemeral_public_key = ephemeral_public;
-                shared
+                let derived_public;
+                let peer_public = match self.recipient_public_key.as_deref() {
+                    Some(bytes) => Some(bytes),
+                    None => match self.recipient_private_key.as_deref() {
+                        Some(private_bytes) => {
+                            derived_public = public_from_curve_secret(private_bytes)?;
+                            Some(derived_public.as_slice())
+                        }
+                        None => None,
+                    },
+                };
+                match peer_public {
+                    Some(bytes) => {
+                        let (ephemeral_public, shared) = ephemeral_curve_agreement(bytes)?;
+                        self.ephemeral_public_key = ephemeral_public;
+                        Some(shared)
+                    }
+                    None => None,
+                }
             }
-            ENCRYPTION_SCRYPT => {
-                let password = self.password.as_ref()?;
+            ENCRYPTION_SCRYPT => self.password.as_ref().map(|password| {
                 let mut derived = [0u8; KEY_LENGTH];
                 pbkdf2(Hash::Sha256, password, &self.salt, 16_384, &mut derived);
                 derived.to_vec()
-            }
+            }),
             _ => return None,
         };
-        let main_key = hkdf_sha256(&self.salt, &material, b"AEA_AMK", KEY_LENGTH);
-        self.main_key = Some(main_key.clone());
-        Some(main_key)
+        if let Some(secret_material) = material {
+            let main_key = hkdf_sha256(&self.salt, &secret_material, b"AEA_AMK", KEY_LENGTH);
+            self.main_key = Some(main_key.clone());
+            return Some(main_key);
+        }
+        self.main_key.clone()
     }
 
     /// Derives the archive main key for reading from configured keys, passwords, or ECDHE.
     pub(super) fn derive_main_key_for_read(&self) -> Option<Vec<u8>> {
-        if let Some(existing) = &self.main_key {
-            return Some(existing.clone());
-        }
         let material = match self.encryption_mode {
-            ENCRYPTION_NONE => b"apple-encrypted-archive-unsigned".to_vec(),
-            ENCRYPTION_SYMMETRIC => self.symmetric_key.clone()?,
-            ENCRYPTION_ECDHE_PRIME => {
-                curve_agreement(self.recipient_private_key.as_ref()?, &self.ephemeral_public_key)?
-            }
-            ENCRYPTION_SCRYPT => {
-                let password = self.password.as_ref()?;
+            ENCRYPTION_NONE => Some(b"apple-encrypted-archive-unsigned".to_vec()),
+            ENCRYPTION_SYMMETRIC => self.symmetric_key.clone(),
+            ENCRYPTION_ECDHE_PRIME => self
+                .recipient_private_key
+                .as_deref()
+                .and_then(|private_bytes| curve_agreement(private_bytes, &self.ephemeral_public_key)),
+            ENCRYPTION_SCRYPT => self.password.as_ref().map(|password| {
                 let mut derived = [0u8; KEY_LENGTH];
                 pbkdf2(Hash::Sha256, password, &self.salt, 16_384, &mut derived);
                 derived.to_vec()
-            }
+            }),
             _ => return None,
         };
-        Some(hkdf_sha256(&self.salt, &material, b"AEA_AMK", KEY_LENGTH))
+        if let Some(secret_material) = material {
+            return Some(hkdf_sha256(&self.salt, &secret_material, b"AEA_AMK", KEY_LENGTH));
+        }
+        self.main_key.clone()
     }
 }
 
@@ -359,12 +376,29 @@ unsafe extern "C" fn context_generate_field_blob(context: *mut EncryptionContext
     }
     let state = &mut *context;
     match field {
-        FIELD_SYMMETRIC_KEY => state.symmetric_key = Some(random_bytes(KEY_LENGTH)),
-        FIELD_MAIN_KEY => state.main_key = Some(random_bytes(KEY_LENGTH)),
-        FIELD_SIGNATURE_ENCRYPTION_KEY => state.signature_encryption_key = Some(random_bytes(KEY_LENGTH)),
+        FIELD_SYMMETRIC_KEY => {
+            let Some(bytes) = random_bytes(KEY_LENGTH) else {
+                return STATUS_ERROR;
+            };
+            state.symmetric_key = Some(bytes);
+        }
+        FIELD_MAIN_KEY => {
+            let Some(bytes) = random_bytes(KEY_LENGTH) else {
+                return STATUS_ERROR;
+            };
+            state.main_key = Some(bytes);
+        }
+        FIELD_SIGNATURE_ENCRYPTION_KEY => {
+            let Some(bytes) = random_bytes(KEY_LENGTH) else {
+                return STATUS_ERROR;
+            };
+            state.signature_encryption_key = Some(bytes);
+        }
         FIELD_PASSWORD => {
             const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
-            let raw = random_bytes(24);
+            let Some(raw) = random_bytes(24) else {
+                return STATUS_ERROR;
+            };
             let password: Vec<u8> = raw
                 .into_iter()
                 .map(|byte| ALPHABET[usize::from(byte) % ALPHABET.len()])
@@ -400,9 +434,13 @@ unsafe extern "C" fn encryption_output_stream_open(
     if target.is_null() || context.is_null() {
         return std::ptr::null_mut();
     }
+    let mut writer_context = (*context).clone();
+    writer_context.salt.clear();
+    writer_context.ephemeral_public_key.clear();
+    writer_context.encrypted_attributes.clear();
     wrap_stream(ByteStreamKind::EncryptionOutput(Box::new(EncryptionWriter {
         target,
-        context: (*context).clone(),
+        context: writer_context,
         plaintext: Vec::new(),
     })))
 }
@@ -423,9 +461,13 @@ unsafe extern "C" fn encryption_output_stream_open_existing(
     let Some(existing_plaintext) = decrypt_container(&bytes, &mut *context) else {
         return std::ptr::null_mut();
     };
+    let mut writer_context = (*context).clone();
+    writer_context.salt.clear();
+    writer_context.ephemeral_public_key.clear();
+    writer_context.encrypted_attributes.clear();
     wrap_stream(ByteStreamKind::EncryptionOutput(Box::new(EncryptionWriter {
         target,
-        context: (*context).clone(),
+        context: writer_context,
         plaintext: existing_plaintext,
     })))
 }

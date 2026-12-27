@@ -29,7 +29,7 @@ pub(super) fn address_of(handle: u64, offset: usize) -> u64 {
 }
 
 /// The buffer and the place in it that an address stands for.
-fn place_of(address: u64) -> (u64, usize) {
+pub(super) fn place_of(address: u64) -> (u64, usize) {
     (address >> OFFSET_BITS, (address & ((1 << OFFSET_BITS) - 1)) as usize)
 }
 

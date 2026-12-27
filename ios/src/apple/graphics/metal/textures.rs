@@ -174,6 +174,13 @@ pub(super) fn texture_info(object: Id) -> Option<(u64, TextureSpec)> {
         .map(|state| (state.handle, state.spec.clone()))
 }
 
+/// The texture whose `gpuResourceID` is `handle`, or 0.
+pub(super) fn texture_with_handle(handle: u64) -> Id {
+    let table = textures().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let found = table.iter().find(|(_, state)| state.handle == handle);
+    found.map_or(0, |(&object, _)| object)
+}
+
 /// Uploads CPU pixel bytes into a region of an `MTLTexture`.
 pub(crate) fn upload_texture_region(
     object: Id,

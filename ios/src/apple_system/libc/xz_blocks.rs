@@ -17,6 +17,11 @@ const CHECK_SHA256: u8 = 0x0A;
 const FILTER_LZMA2: u64 = 0x21;
 const MAXIMUM_UNCOMPRESSED_CHUNK: usize = 65_536;
 
+enum Lzma2Status {
+    Finished(usize),
+    OutputFull,
+}
+
 /// Compresses `bytes` into a standard XZ stream with CRC64 verification and LZMA2 chunks.
 pub(super) fn pack(bytes: &[u8]) -> Vec<u8> {
     let mut output = Vec::with_capacity(bytes.len() + 64);
@@ -127,22 +132,26 @@ pub(super) fn unpack(bytes: &[u8], limit: Option<usize>) -> Option<Vec<u8>> {
             offset += header_size;
 
             let before = output.len();
-            let consumed = decode_lzma2(&bytes[offset..], dictionary_size, &mut output, limit)?;
-            offset += consumed;
-            let padding = (4 - (consumed % 4)) % 4;
-            if offset + padding + check_size > bytes.len() {
-                return None;
+            match decode_lzma2(&bytes[offset..], dictionary_size, &mut output, limit)? {
+                Lzma2Status::OutputFull => return Some(output),
+                Lzma2Status::Finished(consumed) => {
+                    offset += consumed;
+                    let padding = (4 - (consumed % 4)) % 4;
+                    if offset + padding + check_size > bytes.len() {
+                        return None;
+                    }
+                    if bytes[offset..offset + padding].iter().any(|&byte| byte != 0) {
+                        return None;
+                    }
+                    offset += padding;
+                    let block_data = &output[before..];
+                    let check_bytes = &bytes[offset..offset + check_size];
+                    if !verify_check(check_type, block_data, check_bytes) {
+                        return None;
+                    }
+                    offset += check_size;
+                }
             }
-            if bytes[offset..offset + padding].iter().any(|&byte| byte != 0) {
-                return None;
-            }
-            offset += padding;
-            let block_data = &output[before..];
-            let check_bytes = &bytes[offset..offset + check_size];
-            if limit.is_none() && !verify_check(check_type, block_data, check_bytes) {
-                return None;
-            }
-            offset += check_size;
 
             if limit.is_some_and(|maximum| output.len() >= maximum) {
                 return Some(output);
@@ -285,17 +294,28 @@ fn skip_index_and_footer(bytes: &[u8], start: usize, expected_flags: &[u8]) -> O
     Some(offset + 12)
 }
 
-fn decode_lzma2(input: &[u8], dictionary_size: usize, output: &mut Vec<u8>, limit: Option<usize>) -> Option<usize> {
+fn decode_lzma2(
+    input: &[u8],
+    dictionary_size: usize,
+    output: &mut Vec<u8>,
+    limit: Option<usize>,
+) -> Option<Lzma2Status> {
     let mut offset = 0usize;
     let mut decoder = LzmaDecoder::new(dictionary_size);
     let mut need_dictionary_reset = true;
     let mut need_properties = true;
 
     loop {
+        if limit.is_some_and(|maximum| output.len() >= maximum) {
+            if input.get(offset) == Some(&0x00) {
+                return Some(Lzma2Status::Finished(offset + 1));
+            }
+            return Some(Lzma2Status::OutputFull);
+        }
         let control = *input.get(offset)?;
         offset += 1;
         if control == 0x00 {
-            return Some(offset);
+            return Some(Lzma2Status::Finished(offset));
         }
         if control == 0x01 || control == 0x02 {
             if control == 0x01 {
@@ -310,9 +330,6 @@ fn decode_lzma2(input: &[u8], dictionary_size: usize, output: &mut Vec<u8>, limi
             offset += length;
             output.extend_from_slice(raw);
             decoder.append_raw(raw);
-            if limit.is_some_and(|maximum| output.len() >= maximum) {
-                return Some(offset);
-            }
             continue;
         }
         if control < 0x80 {
@@ -346,8 +363,5 @@ fn decode_lzma2(input: &[u8], dictionary_size: usize, output: &mut Vec<u8>, limi
         let payload = input.get(offset..offset + compressed_size)?;
         offset += compressed_size;
         decoder.decode_chunk(payload, uncompressed_size, output)?;
-        if limit.is_some_and(|maximum| output.len() >= maximum) {
-            return Some(offset);
-        }
     }
 }

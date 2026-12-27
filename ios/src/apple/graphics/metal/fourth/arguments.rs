@@ -1,13 +1,16 @@
 //! Metal 4 argument tables, GPU addresses, and resource bindings applied when encoders draw or dispatch.
 //!
-//! Used by `super::{encoders, register}`. Uses `super::super::{buffers, newer}`, `shared` and
-//! `apple_objects::runtime`.
+//! Used by `super::{encoders, register}`. Uses `super::super::{argument_encoders, buffers,
+//! samplers_sync, textures}`, `shared` and `apple_objects::runtime`.
 //!
 //! Main parts, in order: `register`, addresses and numbers, the table, and applying it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use super::super::argument_encoders::buffer_address;
+use super::super::samplers_sync::sampler_with_handle;
+use super::super::textures::texture_with_handle;
 use super::super::{alloc_tracked, buffers};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::{counted, properties};
@@ -45,13 +48,7 @@ pub(super) fn register() {
         runtime::class_named("MTLDevice"),
         &[("newArgumentTableWithDescriptor:error:", new_table as usize)],
     );
-    methods(
-        runtime::class_named("MTLBuffer"),
-        &[("gpuAddress", gpu_address as usize)],
-    );
     for class in [
-        "MTLTexture",
-        "MTLSamplerState",
         "MTLRenderPipelineState",
         "MTLComputePipelineState",
         "MTLDepthStencilState",
@@ -60,12 +57,7 @@ pub(super) fn register() {
     }
 }
 
-/// A buffer's bytes have one address in this program, which stands for their place on the chip too.
-extern "C" fn gpu_address(this: Id, _: Sel) -> u64 {
-    buffers::buffer_memory(this).map_or(0, |(address, _)| address as u64)
-}
-
-/// An object stands for itself on the chip.
+/// A pipeline stands for itself on the chip.
 extern "C" fn resource_id(this: Id, _: Sel) -> u64 {
     this as u64
 }
@@ -112,7 +104,10 @@ extern "C" fn set_address_stride(this: Id, _: Sel, address: u64, _stride: usize,
 
 extern "C" fn set_resource(this: Id, _: Sel, resource: u64, index: usize) {
     let buffer = resource as Id;
-    let address = buffers::buffer_memory(buffer).map_or(resource, |(address, _)| address as u64);
+    let address = match buffer_address(buffer, 0) {
+        0 => resource,
+        address => address,
+    };
     set_address(this, 0, address, index);
 }
 
@@ -130,7 +125,7 @@ extern "C" fn set_sampler(this: Id, _: Sel, sampler: u64, index: usize) {
 
 /// The buffer and offset at an address the table holds.
 pub(super) fn place_of(address: u64) -> Option<(Id, usize)> {
-    buffers::buffer_containing(address as usize)
+    buffers::buffer_at(address)
 }
 
 /// Binds what a table holds with the encoder's own calls, named for a stage.
@@ -144,10 +139,10 @@ pub(super) fn bind(table: Id, encoder: Id, calls: [&str; 3]) {
         }
     }
     for (index, texture) in places.textures {
-        runtime::send(encoder, calls[1], &[texture as usize, index]);
+        runtime::send(encoder, calls[1], &[texture_with_handle(texture), index]);
     }
     for (index, sampler) in places.samplers {
-        runtime::send(encoder, calls[2], &[sampler as usize, index]);
+        runtime::send(encoder, calls[2], &[sampler_with_handle(sampler), index]);
     }
 }
 

@@ -247,7 +247,11 @@ extern "C" fn init_for_reading(this: Id, _: Sel, source: Id, error: *mut Id) -> 
 }
 
 extern "C" fn decode_next(this: Id, _: Sel, error: *mut Id) -> Id {
-    let made = unarchiver::returning_error(this, || runtime::send(this, "decodeObject", &[]));
+    let next = unarchiver::read_entry(this, None);
+    if next.is_none() && !unarchiver::failed(this) {
+        return fail(error, VALUE_NOT_FOUND_ERROR, "The data is missing.");
+    }
+    let made = unarchiver::returning_error(this, || unarchiver::entry_object(this, next));
     decoded(this, made, error)
 }
 

@@ -78,7 +78,6 @@ pub(super) fn register() {
         ],
     );
     let searching = define_class("UITextSearchingFindSession", "UIFindSession", 8);
-    counted::count_class(searching);
     methods(
         searching,
         &[
@@ -102,7 +101,6 @@ pub(super) fn register() {
         ],
     );
     let aggregator = define_class("UITextSearchAggregator", "NSObject", 8);
-    counted::count_class(aggregator);
     methods(
         aggregator,
         &[

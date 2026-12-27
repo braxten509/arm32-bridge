@@ -16,6 +16,9 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
+/// So much more room at a time for a read whose size a file states.
+const READ_STEP: usize = 1 << 20;
+
 /// Registers core Apple Archive byte-stream C entry points.
 pub(super) fn register(registry: &mut Registry) {
     registry.function("AAFileStreamOpenWithPath", file_stream_open_with_path as usize);
@@ -122,10 +125,14 @@ pub(super) unsafe fn write_all_bytes(stream: *mut ByteStream, bytes: &[u8]) -> R
 
 /// Reads exactly `count` bytes from `stream`, returning `Ok(None)` at clean EOF before byte 0.
 pub(super) unsafe fn read_exact_or_eof(stream: *mut ByteStream, count: usize) -> Result<Option<Vec<u8>>, ()> {
-    let mut buffer = vec![0u8; count];
+    // The count may come from a damaged file: memory grows only with what is really there.
+    let mut buffer = Vec::new();
     let mut read_total = 0usize;
     while read_total < count {
-        let got = byte_stream_read(stream, buffer.as_mut_ptr().add(read_total), count - read_total);
+        if read_total == buffer.len() {
+            buffer.resize(count.min(read_total + READ_STEP), 0);
+        }
+        let got = byte_stream_read(stream, buffer.as_mut_ptr().add(read_total), buffer.len() - read_total);
         if got < 0 {
             return Err(());
         }

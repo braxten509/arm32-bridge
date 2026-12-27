@@ -320,7 +320,7 @@ extern "C" fn resolve_heap(this: Id, _: Sel, heap: Id, range: MetalRange, target
     commands::add_after_run(
         inner,
         Box::new(move |_, _| {
-            let found = super::super::buffers::buffer_containing(target.address as usize);
+            let found = super::super::buffers::buffer_at(target.address);
             if let (Some(bytes), Some((buffer, offset))) = (counters::sample_bytes(heap, range), found) {
                 if let Some((address, length)) = super::super::buffers::buffer_memory(buffer) {
                     let room = length

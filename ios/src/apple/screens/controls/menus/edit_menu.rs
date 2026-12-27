@@ -211,6 +211,10 @@ extern "C" fn set_visible_animated(this: Id, selector: Sel, visible: bool, _anim
         return;
     }
     let view = get_id(this, "targetView");
+    if view == 0 {
+        // Without a view to point at, an iPhone leaves the menu hidden.
+        return;
+    }
     let responder = match first_responder_for(view) {
         (responder, true) => counted::autorelease(responder),
         _ => view,

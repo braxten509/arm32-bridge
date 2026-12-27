@@ -282,6 +282,35 @@ impl ExtendedAttributeBlobData {
         STATUS_OK
     }
 
+    /// Writes stored extended attributes onto an open file or directory `descriptor`.
+    pub(super) fn apply_to_descriptor(&self, descriptor: i32, flags: u64) -> i32 {
+        for entry in &self.entries {
+            let Ok(name_text) = CString::new(entry.key.as_slice()) else {
+                continue;
+            };
+            let result = unsafe {
+                libc::fsetxattr(
+                    descriptor,
+                    name_text.as_ptr(),
+                    entry.value.as_ptr() as *const libc::c_void,
+                    entry.value.len(),
+                    0,
+                )
+            };
+            if result < 0 {
+                let error = unsafe { *crate::apple_system::host_errno() };
+                if error == libc::EOPNOTSUPP
+                    || error == libc::ENOTSUP
+                    || (flags & FLAG_IGNORE_NOT_PERMITTED != 0 && (error == libc::EPERM || error == libc::EACCES))
+                {
+                    continue;
+                }
+                return STATUS_ERROR;
+            }
+        }
+        STATUS_OK
+    }
+
     /// Returns the binary encoding of this blob, rebuilding the cached bytes if dirty.
     pub(super) fn encoded_bytes(&mut self) -> &[u8] {
         if self.cache_dirty {

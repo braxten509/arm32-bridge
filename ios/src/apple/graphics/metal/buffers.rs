@@ -18,6 +18,7 @@ use super::backend::backend;
 use super::constants::{
     RESOURCE_CPU_CACHE_MODE_MASK, RESOURCE_STORAGE_MODE_MASK, RESOURCE_STORAGE_MODE_SHIFT, STORAGE_MODE_PRIVATE,
 };
+use super::gles_held::place_of;
 use super::texture_descriptor::texture_descriptor_spec;
 use super::textures::create_texture_backed_by_buffer;
 use super::{argument_encoders, define_metal_class, MetalOrigin, MetalRange, MetalRegion, MetalSize};
@@ -223,14 +224,14 @@ pub(super) fn buffer_memory(object: Id) -> Option<(usize, usize)> {
     Some((state.raw_pointer() as usize, state.length))
 }
 
-/// The buffer whose bytes hold `address`, and how far in it is.
-pub(super) fn buffer_containing(address: usize) -> Option<(Id, usize)> {
+/// The buffer that an address made from its `gpuAddress` lies in, and how far in it is.
+pub(super) fn buffer_at(address: u64) -> Option<(Id, usize)> {
+    let (handle, offset) = place_of(address);
     let table = buffers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    table.iter().find_map(|(&object, state)| {
-        let start = state.raw_pointer() as usize;
-        let offset = address.checked_sub(start)?;
-        (offset < state.length).then_some((object, offset))
-    })
+    let (&object, _) = table
+        .iter()
+        .find(|(_, state)| state.handle == handle && offset < state.length)?;
+    Some((object, offset))
 }
 
 /// Uploads CPU-accessible `MTLBuffer` bytes to the backend GPU buffer before GPU execution.

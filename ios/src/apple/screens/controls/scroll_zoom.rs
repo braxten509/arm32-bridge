@@ -257,23 +257,29 @@ extern "C" fn set_scale_animated(this: Id, _: Sel, scale: f64, animated: u8) {
         return;
     }
     let (low, high) = range(this);
+    let wanted = scale.clamp(low, high);
+    if wanted == self::scale(this, 0) {
+        return;
+    }
     let held = place_at(this, view, middle_of(this));
-    go_to(this, view, scale.clamp(low, high), held, animated != 0);
+    go_to(this, view, wanted, held, animated != 0);
 }
 
 extern "C" fn set_scale(this: Id, selector: Sel, scale: f64) {
     set_scale_animated(this, selector, scale, 0);
 }
 
-/// Shows a part of the zoomed view, given in its own points, as large as it fits.
+/// Shows a part of the zoomed view, given in its own points, as large as it fits; one without a size as
+/// large as the view gets.
 extern "C" fn zoom_to_rect(this: Id, _: Sel, rect: Rect, animated: u8) {
     let view = zoomed_view(this);
     let size = view_state(this).frame.size;
-    if view == 0 || rect.size.width <= 0.0 || rect.size.height <= 0.0 {
+    if view == 0 || rect.size.width < 0.0 || rect.size.height < 0.0 {
         return;
     }
     let (low, high) = range(this);
-    let fitting = (size.width / rect.size.width).min(size.height / rect.size.height);
+    let fits = |room: f64, part: f64| if part > 0.0 { room / part } else { f64::INFINITY };
+    let fitting = fits(size.width, rect.size.width).min(fits(size.height, rect.size.height));
     let held = Point {
         x: rect.origin.x + rect.size.width / 2.0,
         y: rect.origin.y + rect.size.height / 2.0,

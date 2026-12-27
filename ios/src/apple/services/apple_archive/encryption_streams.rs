@@ -11,10 +11,12 @@ use super::compression_streams::{compress_payload, decompress_payload};
 use super::encryption::{EncryptionContext, ENCRYPTION_NONE, SIGNATURE_ECDSA_PRIME};
 use super::encryption_crypto::{
     aes_counter_xor, constant_time_equal, hkdf_sha256, parse_container, sign_curve, verify_curve, CONTAINER_MAGIC,
-    KEY_LENGTH, SIGNATURE_LENGTH,
+    KEY_LENGTH, SALT_LENGTH, SIGNATURE_LENGTH,
 };
 use super::{STATUS_ERROR, STATUS_OK};
 use crate::apple::core_data::crypto::Hash;
+
+const NONCE_LENGTH: usize = 16;
 
 pub(super) struct EncryptionWriter {
     pub(super) target: *mut ByteStream,
@@ -34,12 +36,15 @@ impl EncryptionWriter {
         let Some(main_key) = self.context.derive_main_key_for_write() else {
             return STATUS_ERROR;
         };
+        if self.context.salt.len() != SALT_LENGTH {
+            return STATUS_ERROR;
+        }
         let Some(packed) = compress_payload(self.context.compression_algorithm, &self.plaintext) else {
             return STATUS_ERROR;
         };
-        let encryption_key = hkdf_sha256(&main_key, b"payload", b"AEA_CEK", KEY_LENGTH);
-        let mac_key = hkdf_sha256(&main_key, b"payload", b"AEA_MAC", KEY_LENGTH);
-        let nonce = hkdf_sha256(&main_key, b"payload", b"AEA_IV", 16);
+        let encryption_key = derive_stream_key(&main_key, &self.context.salt, b"AEA_CEK", KEY_LENGTH);
+        let mac_key = derive_stream_key(&main_key, &self.context.salt, b"AEA_MAC", KEY_LENGTH);
+        let nonce = derive_stream_key(&main_key, &self.context.salt, b"AEA_IV", NONCE_LENGTH);
 
         let mut payload = packed;
         if self.context.encryption_mode != ENCRYPTION_NONE {
@@ -51,8 +56,8 @@ impl EncryptionWriter {
         encrypted_attributes.extend_from_slice(&self.context.compression_algorithm.to_le_bytes());
         encrypted_attributes.extend_from_slice(&self.context.compression_block_size.to_le_bytes());
         if self.context.encryption_mode != ENCRYPTION_NONE {
-            let attribute_key = hkdf_sha256(&main_key, b"attributes", b"AEA_AEK", KEY_LENGTH);
-            let attribute_nonce = hkdf_sha256(&main_key, b"attributes", b"AEA_AIV", 16);
+            let attribute_key = derive_stream_key(&main_key, &self.context.salt, b"AEA_AEK", KEY_LENGTH);
+            let attribute_nonce = derive_stream_key(&main_key, &self.context.salt, b"AEA_AIV", NONCE_LENGTH);
             aes_counter_xor(&attribute_key, &attribute_nonce, &mut encrypted_attributes);
         }
 
@@ -97,11 +102,15 @@ impl EncryptionWriter {
         self.context.raw_size = self.plaintext.len() as u64;
         self.context.container_size = container.len() as u64;
         self.context.archive_identifier = Some(digest);
+        self.context.encrypted_attributes = encrypted_attributes;
         if let Some(destination) = update_context {
             destination.raw_size = self.context.raw_size;
             destination.container_size = self.context.container_size;
             destination.main_key = self.context.main_key.clone();
             destination.archive_identifier = self.context.archive_identifier.clone();
+            destination.salt = self.context.salt.clone();
+            destination.ephemeral_public_key = self.context.ephemeral_public_key.clone();
+            destination.encrypted_attributes = self.context.encrypted_attributes.clone();
         }
         STATUS_OK
     }
@@ -167,7 +176,7 @@ pub(super) fn decrypt_container(bytes: &[u8], context: &mut EncryptionContext) -
         context.authentication_data = Some(parsed.authentication_data.clone());
     }
     let main_key = context.derive_main_key_for_read()?;
-    let mac_key = hkdf_sha256(&main_key, b"payload", b"AEA_MAC", KEY_LENGTH);
+    let mac_key = derive_stream_key(&main_key, &context.salt, b"AEA_MAC", KEY_LENGTH);
     let mut mac_input = bytes[..parsed.header_end].to_vec();
     mac_input.extend_from_slice(&parsed.payload);
     let expected_tag = Hash::Sha256.hmac(&mac_key, &mac_input);
@@ -183,8 +192,8 @@ pub(super) fn decrypt_container(bytes: &[u8], context: &mut EncryptionContext) -
         }
     }
     decrypt_context_attributes(context, &main_key)?;
-    let encryption_key = hkdf_sha256(&main_key, b"payload", b"AEA_CEK", KEY_LENGTH);
-    let nonce = hkdf_sha256(&main_key, b"payload", b"AEA_IV", 16);
+    let encryption_key = derive_stream_key(&main_key, &context.salt, b"AEA_CEK", KEY_LENGTH);
+    let nonce = derive_stream_key(&main_key, &context.salt, b"AEA_IV", NONCE_LENGTH);
     let mut packed = parsed.payload;
     if context.encryption_mode != ENCRYPTION_NONE {
         aes_counter_xor(&encryption_key, &nonce, &mut packed);
@@ -202,12 +211,16 @@ pub(super) fn decrypt_context_attributes(context: &mut EncryptionContext, main_k
     }
     let mut decrypted = context.encrypted_attributes.clone();
     if context.encryption_mode != ENCRYPTION_NONE {
-        let key = hkdf_sha256(main_key, b"attributes", b"AEA_AEK", KEY_LENGTH);
-        let nonce = hkdf_sha256(main_key, b"attributes", b"AEA_AIV", 16);
+        let key = derive_stream_key(main_key, &context.salt, b"AEA_AEK", KEY_LENGTH);
+        let nonce = derive_stream_key(main_key, &context.salt, b"AEA_AIV", NONCE_LENGTH);
         aes_counter_xor(&key, &nonce, &mut decrypted);
     }
     context.raw_size = u64::from_le_bytes(decrypted[..8].try_into().ok()?);
     context.compression_algorithm = u32::from_le_bytes(decrypted[8..12].try_into().ok()?);
     context.compression_block_size = u64::from_le_bytes(decrypted[12..20].try_into().ok()?);
     Some(())
+}
+
+fn derive_stream_key(main_key: &[u8], salt: &[u8], info: &[u8], length: usize) -> Vec<u8> {
+    hkdf_sha256(salt, main_key, info, length)
 }

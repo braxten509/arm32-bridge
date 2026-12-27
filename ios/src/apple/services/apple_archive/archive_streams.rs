@@ -176,11 +176,10 @@ unsafe extern "C" fn extract_archive_stream_open(
     let Some(base) = host_path_from_pointer(directory) else {
         return std::ptr::null_mut();
     };
-    wrap_archive_stream(ArchiveStreamKind::Extract(ExtractState::new(
-        base,
-        FilterHook { context, callback },
-        flags,
-    )))
+    let Some(state) = ExtractState::new(base, FilterHook { context, callback }, flags) else {
+        return std::ptr::null_mut();
+    };
+    wrap_archive_stream(ArchiveStreamKind::Extract(state))
 }
 
 unsafe extern "C" fn convert_archive_stream_open(

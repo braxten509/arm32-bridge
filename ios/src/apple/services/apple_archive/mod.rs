@@ -14,6 +14,7 @@ mod directory_archive;
 mod encryption;
 mod encryption_crypto;
 mod encryption_streams;
+mod extraction_targets;
 mod headers;
 mod metadata;
 

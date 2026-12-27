@@ -192,6 +192,13 @@ pub(super) fn sampler_handle(object: Id) -> u64 {
         .unwrap_or(0)
 }
 
+/// The sampler whose `gpuResourceID` is `handle`, or 0.
+pub(super) fn sampler_with_handle(handle: u64) -> Id {
+    let table = samplers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let found = table.iter().find(|(_, state)| state.handle == handle);
+    found.map_or(0, |(&object, _)| object)
+}
+
 pub(super) fn make_fence(device: Id) -> Id {
     let object = alloc_tracked("MTLFence");
     property_set(object, "device", device as u64);

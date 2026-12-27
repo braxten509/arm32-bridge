@@ -25,6 +25,8 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 const ENABLED: &str = "findInteractionEnabled";
 const INTERACTION: &str = "findInteraction";
 const HOLDER: &str = "foundHolder";
+/// `NSCaseInsensitiveSearch`: how a search without options compares.
+const ANY_CASE: usize = 1;
 /// `NSStringCompareOptions`: a search that goes from the start and regards nothing else.
 const ANCHORED_OR_BACKWARD: usize = 4 | 8;
 /// `UITextSearchMatchMethodStartsWith` and `…FullWord`
@@ -194,7 +196,7 @@ fn places(view: Id, query: Id, options: Id) -> Vec<Units<usize>> {
     let text = runtime::send(view, "text", &[]);
     let units = units_of(view);
     let (compare, words) = match options {
-        0 => (0, 0),
+        0 => (ANY_CASE, 0),
         options => (
             runtime::send(options, "stringCompareOptions", &[]) & !ANCHORED_OR_BACKWARD,
             runtime::send(options, "wordMatchMethod", &[]) as isize,
