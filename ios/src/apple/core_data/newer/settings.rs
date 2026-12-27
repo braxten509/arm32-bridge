@@ -60,22 +60,6 @@ const ANSWERS: &[Described] = &[
         ..BARE
     },
     Described {
-        name: "NSTextCheckingResult",
-        of_object: &[
-            ("URL", Nothing),
-            ("phoneNumber", Nothing),
-            ("date", Nothing),
-            ("timeZone", Nothing),
-            ("components", Nothing),
-            ("addressComponents", Nothing),
-            ("replacementString", Nothing),
-            ("alternativeStrings", Nothing),
-            ("orthography", Nothing),
-            ("grammarDetails", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
         name: "NSMutableAttributedString",
         of_object: &[
             ("fixAttributesInRange:", Nothing),

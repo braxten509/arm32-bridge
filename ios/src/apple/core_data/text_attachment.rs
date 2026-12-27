@@ -196,6 +196,29 @@ extern "C" fn image_for(this: Id, selector: Sel, _bounds: Rect, _container: Id, 
     }
 }
 
+/// The picture an attachment shows when it has the room `bounds`, or 0.
+pub(super) fn asked_picture(attachment: Id, bounds: Rect) -> Id {
+    type Method = extern "C" fn(Id, Sel, Rect, Id, usize) -> Id;
+    let selector = runtime::sel("imageForBounds:textContainer:characterIndex:");
+    runtime::imp_for(attachment, selector).map_or(0, |imp| {
+        let method: Method = unsafe { std::mem::transmute(imp) };
+        method(attachment, selector, bounds, 0, 0)
+    })
+}
+
+/// The room an attachment asks for in a line, its lower edge measured from the line the letters stand on.
+pub(super) fn asked_bounds(attachment: Id) -> Rect {
+    type Method = extern "C" fn(Id, Sel, Id, Rect, Point, usize) -> Rect;
+    let selector = runtime::sel("attachmentBoundsForTextContainer:proposedLineFragment:glyphPosition:characterIndex:");
+    match runtime::imp_for(attachment, selector) {
+        Some(imp) => {
+            let method: Method = unsafe { std::mem::transmute(imp) };
+            method(attachment, selector, 0, Rect::default(), Point::default(), 0)
+        }
+        None => Rect::default(),
+    }
+}
+
 /// The bounds set on the attachment, else its picture's size on the baseline.
 extern "C" fn bounds_for(this: Id, selector: Sel, _container: Id, _line: Rect, _glyph: Point, _index: usize) -> Rect {
     let own = bounds(this, selector);

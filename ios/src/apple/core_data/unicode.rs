@@ -212,6 +212,85 @@ impl HostIcu {
     }
 }
 
+/// The host's calls that find where lines may end, and a breaker of this thread's own.
+struct LineBreaker {
+    breaker: *mut c_void,
+    set_text: extern "C" fn(*mut c_void, *const u16, i32, *mut i32),
+    first: extern "C" fn(*mut c_void) -> i32,
+    next: extern "C" fn(*mut c_void) -> i32,
+    status: extern "C" fn(*mut c_void) -> i32,
+}
+
+impl LineBreaker {
+    fn open() -> Option<LineBreaker> {
+        /// `UBRK_LINE`
+        const LINES: i32 = 2;
+        let host = HostIcu::shared()?;
+        let [open, set_text, first, next, status] = [
+            "ubrk_open",
+            "ubrk_setText",
+            "ubrk_first",
+            "ubrk_next",
+            "ubrk_getRuleStatus",
+        ]
+        .map(|name| host.address(name));
+        let mut error = 0;
+        // Each address is the C function of that name, whose type ICU's headers give.
+        unsafe {
+            let open = std::mem::transmute::<usize, OpenBreaker>(open?);
+            let breaker = open(LINES, DEFAULT_LOCALE.as_ptr(), std::ptr::null(), 0, &mut error);
+            (!breaker.is_null() && error <= 0).then_some(())?;
+            Some(LineBreaker {
+                breaker,
+                set_text: std::mem::transmute::<usize, extern "C" fn(*mut c_void, *const u16, i32, *mut i32)>(
+                    set_text?,
+                ),
+                first: std::mem::transmute::<usize, extern "C" fn(*mut c_void) -> i32>(first?),
+                next: std::mem::transmute::<usize, extern "C" fn(*mut c_void) -> i32>(next?),
+                status: std::mem::transmute::<usize, extern "C" fn(*mut c_void) -> i32>(status?),
+            })
+        }
+    }
+
+    fn ends(&self, units: &[u16]) -> Vec<(usize, bool)> {
+        /// From this on a rule's status means the line must end (`UBRK_LINE_HARD`).
+        const HARD: i32 = 100;
+        let mut error = 0;
+        (self.set_text)(self.breaker, units.as_ptr(), units.len() as i32, &mut error);
+        if error > 0 {
+            return Vec::new();
+        }
+        (self.first)(self.breaker);
+        let next = || usize::try_from((self.next)(self.breaker)).ok();
+        std::iter::from_fn(next)
+            .map(|end| (end, (self.status)(self.breaker) >= HARD))
+            .collect()
+    }
+}
+
+/// Where the lines of a text may end, and whether they must; None if the host has no ICU.
+pub(crate) fn line_ends(units: &[u16]) -> Option<Vec<(usize, bool)>> {
+    thread_local! {
+        /// Making one reads the rules, so each thread keeps its own.
+        static BREAKER: Option<LineBreaker> = LineBreaker::open();
+    }
+    BREAKER.with(|breaker| breaker.as_ref().map(|breaker| breaker.ends(units)))
+}
+
+/// A locale's name with the writing and country it most likely means: "ja" is "ja_Jpan_JP".
+pub(crate) fn likely_locale(name: &str) -> Option<String> {
+    type AddLikely = extern "C" fn(*const c_char, *mut c_char, i32, *mut i32) -> i32;
+    let address = HostIcu::shared()?.address("uloc_addLikelySubtags")?;
+    // The address is the C function of that name, whose type ICU's headers give.
+    let add_likely = unsafe { std::mem::transmute::<usize, AddLikely>(address) };
+    let name = CString::new(name).ok()?;
+    let mut whole = [0u8; 160];
+    let mut error = 0;
+    let length = add_likely(name.as_ptr(), whole.as_mut_ptr().cast(), whole.len() as i32, &mut error);
+    let written = whole.get(..usize::try_from(length).ok()?)?;
+    (error <= 0).then(|| String::from_utf8_lossy(written).into_owned())
+}
+
 /// Opens a host library for the rest of the run.
 fn open_library(name: &str) -> Option<usize> {
     let name = CString::new(name).ok()?;

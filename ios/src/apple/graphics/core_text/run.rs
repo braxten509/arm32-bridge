@@ -13,26 +13,28 @@
 use std::sync::OnceLock;
 
 use super::constants::{
-    KEY_ATTRIBUTE_FOREGROUND_COLOR, KEY_ATTRIBUTE_FOREGROUND_FROM_CONTEXT, KEY_ATTRIBUTE_GLYPH_INFO,
-    KEY_ATTRIBUTE_KERN, KEY_ATTRIBUTE_RUN_DELEGATE, KEY_ATTRIBUTE_STROKE_COLOR, KEY_ATTRIBUTE_STROKE_WIDTH,
-    KEY_ATTRIBUTE_SUPERSCRIPT, KEY_ATTRIBUTE_UNDERLINE_COLOR, KEY_ATTRIBUTE_UNDERLINE_STYLE,
+    KEY_ATTRIBUTE_FONT, KEY_ATTRIBUTE_FOREGROUND_COLOR, KEY_ATTRIBUTE_FOREGROUND_FROM_CONTEXT,
+    KEY_ATTRIBUTE_GLYPH_INFO, KEY_ATTRIBUTE_STROKE_COLOR, KEY_ATTRIBUTE_STROKE_WIDTH, KEY_ATTRIBUTE_SUPERSCRIPT,
+    KEY_ATTRIBUTE_UNDERLINE_COLOR, KEY_ATTRIBUTE_UNDERLINE_STYLE,
 };
 use super::font::FontState;
-use super::font_metrics::{
-    font_metrics_tuple, glyph_advance, glyph_bounds, glyph_for_character, render_glyphs_in_context,
-};
-use super::paragraph::{glyph_info_override_glyph, run_delegate_metrics};
+use super::font_metrics::{font_metrics_tuple, glyph_bounds, render_glyphs_in_context};
+use super::paragraph::glyph_info_override_glyph;
 use super::{
     clamp_range, define_counted_class, dictionary_bool, dictionary_entry, dictionary_f64, make_counted_object,
     object_state, CfRange,
 };
-use crate::apple::core_data::collections;
-use crate::apple::graphics::drawing::{color_rgba, context_text_transform, draw_glyph_outline_in, Outline};
+use crate::apple::core_data::{collections, string};
+use crate::apple::graphics::drawing::{
+    color_rgba, context_text_transform, draw_glyph_outline_in, Kind, Outline, Piece,
+};
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{Class, Id};
 use crate::loader::symbols::Registry;
 
+const STATUS_RIGHT_TO_LEFT: u32 = 1 << 0;
+const STATUS_NON_MONOTONIC: u32 = 1 << 1;
 const STATUS_NON_IDENTITY_MATRIX: u32 = 1 << 2;
 const SUPERSCRIPT_SHIFT_RATIO: f64 = 0.35;
 
@@ -49,25 +51,31 @@ pub(super) struct RunState {
     pub(super) ascent: f64,
     pub(super) descent: f64,
     pub(super) leading: f64,
+    /// Where its first glyph stands in the line.
+    pub(super) left: f64,
     pub(super) width: f64,
-    pub(super) trailing_whitespace: f64,
+    /// Whether it is read from right to left.
+    pub(super) backward: bool,
     pub(super) is_delegate: bool,
 }
 
 impl Drop for RunState {
     fn drop(&mut self) {
-        if self.attributes != 0 {
-            for (key, value) in collections::dictionary_pairs(self.attributes) {
-                if counted::is_tracked(key) {
-                    counted::release(key);
-                }
-                if counted::is_tracked(value) {
-                    counted::release(value);
-                }
-            }
-            counted::release(self.attributes);
+        release_attributes(self.attributes);
+    }
+}
+
+/// Gives back what `retained_attributes` made.
+pub(super) fn release_attributes(attributes: Id) {
+    if attributes == 0 {
+        return;
+    }
+    for (key, value) in collections::dictionary_pairs(attributes) {
+        for part in [key, value].into_iter().filter(|&part| counted::is_tracked(part)) {
+            counted::release(part);
         }
     }
+    counted::release(attributes);
 }
 
 static RUN_CLASS: OnceLock<(Class, usize)> = OnceLock::new();
@@ -110,91 +118,52 @@ pub(super) fn make_run_object(state: RunState) -> Id {
     make_counted_object(class, state)
 }
 
-/// Shapes a UTF-16 slice into a `RunState` starting at `start_x`.
-pub(super) fn shape_run_for_units(
-    units: &[u16],
-    base_utf16_offset: usize,
-    font: FontState,
-    attributes: Id,
-    start_x: f64,
-) -> RunState {
-    let kern = dictionary_f64(attributes, KEY_ATTRIBUTE_KERN).unwrap_or(0.0);
-    let superscript = dictionary_f64(attributes, KEY_ATTRIBUTE_SUPERSCRIPT).unwrap_or(0.0);
-    let delegate_object = dictionary_entry(attributes, KEY_ATTRIBUTE_RUN_DELEGATE);
-    let delegate_metrics = run_delegate_metrics(delegate_object);
-    let override_glyph = glyph_info_override_glyph(dictionary_entry(attributes, KEY_ATTRIBUTE_GLYPH_INFO));
-    let (base_ascent, base_descent, base_leading) = font_metrics_tuple(&font);
-    let (ascent, descent, leading) = match delegate_metrics {
-        Some((delegate_ascent, delegate_descent, _)) => (delegate_ascent, delegate_descent, 0.0),
-        None => (base_ascent, base_descent, base_leading),
+/// A run that shows `piece` in `font`; takes over the reference to `attributes`.
+pub(super) fn run_of_piece(piece: &Piece, font: FontState, attributes: Id) -> RunState {
+    let shift = dictionary_f64(attributes, KEY_ATTRIBUTE_SUPERSCRIPT).unwrap_or(0.0);
+    let shift = shift * font.size * SUPERSCRIPT_SHIFT_RATIO;
+    let glyph_info = dictionary_entry(attributes, KEY_ATTRIBUTE_GLYPH_INFO);
+    let named = glyph_info_override_glyph(glyph_info);
+    let is_delegate = piece.kind == Kind::Picture && named.is_none();
+    let (ascent, descent, leading) = match (&piece.style.picture, is_delegate) {
+        (Some(room), true) => (room.size.1 + room.bottom, -room.bottom, 0.0),
+        _ => font_metrics_tuple(&font),
     };
-    let y_shift = superscript * font.size * SUPERSCRIPT_SHIFT_RATIO;
-
-    let mut glyphs = Vec::with_capacity(units.len());
-    let mut positions = Vec::with_capacity(units.len());
-    let mut advances = Vec::with_capacity(units.len());
-    let mut string_indices = Vec::with_capacity(units.len());
-    let mut cursor_x = start_x;
-    let mut trailing_whitespace = 0.0;
-    let mut index = 0usize;
-    while index < units.len() {
-        let unit = units[index];
-        let (character, consumed) = if (0xD800..=0xDBFF).contains(&unit)
-            && index + 1 < units.len()
-            && (0xDC00..=0xDFFF).contains(&units[index + 1])
-        {
-            let high = u32::from(unit - 0xD800);
-            let low = u32::from(units[index + 1] - 0xDC00);
-            let codepoint = 0x1_0000 + ((high << 10) | low);
-            (char::from_u32(codepoint).unwrap_or('\u{FFFD}'), 2)
-        } else {
-            (char::from_u32(u32::from(unit)).unwrap_or('\u{FFFD}'), 1)
-        };
-        let glyph = override_glyph.unwrap_or_else(|| glyph_for_character(&font, character));
-        let advance_width = if let Some((_, _, delegate_width)) = delegate_metrics {
-            delegate_width
-        } else if character == '\n' || character == '\r' {
-            0.0
-        } else {
-            glyph_advance(&font, glyph) + kern
-        };
-        glyphs.push(glyph);
-        positions.push(Point {
-            x: cursor_x,
-            y: y_shift,
-        });
-        advances.push(Size {
-            width: advance_width,
-            height: 0.0,
-        });
-        string_indices.push((base_utf16_offset + index) as isize);
-        cursor_x += advance_width;
-        if character.is_whitespace() {
-            trailing_whitespace += advance_width;
-        } else {
-            trailing_whitespace = 0.0;
-        }
-        index += consumed;
-    }
-
-    RunState {
+    let stretch = &piece.stretch;
+    let mut run = RunState {
         font,
-        attributes: retain_dictionary_copy(attributes),
+        attributes,
         string_range: CfRange {
-            location: base_utf16_offset as isize,
-            length: units.len() as isize,
+            location: stretch.units.start as isize,
+            length: stretch.units.len() as isize,
         },
-        glyphs,
-        positions,
-        advances,
-        string_indices,
+        glyphs: Vec::with_capacity(stretch.glyphs.len()),
+        positions: Vec::with_capacity(stretch.glyphs.len()),
+        advances: Vec::with_capacity(stretch.glyphs.len()),
+        string_indices: Vec::with_capacity(stretch.glyphs.len()),
         ascent,
         descent,
         leading,
-        width: cursor_x - start_x,
-        trailing_whitespace,
-        is_delegate: delegate_metrics.is_some(),
+        left: piece.left,
+        width: piece.width,
+        backward: stretch.backward,
+        is_delegate,
+    };
+    let mut left = piece.left;
+    for glyph in &stretch.glyphs {
+        run.glyphs.push(named.unwrap_or(glyph.id));
+        run.positions.push(Point {
+            x: left + glyph.right,
+            y: glyph.up + shift,
+        });
+        run.advances.push(Size {
+            width: glyph.advance,
+            height: 0.0,
+        });
+        run.string_indices.push(glyph.unit as isize);
+        left += glyph.advance;
     }
+    run
 }
 
 /// Copies glyph slice `[start, end)` from `source`, rebasing its x positions at `start_x`.
@@ -204,27 +173,35 @@ pub(super) fn clone_run_shifted(source: &RunState, start: usize, end: usize, sta
     let mut advances = Vec::new();
     let mut string_indices = Vec::new();
     let mut cursor_x = start_x;
+    // A glyph may be drawn a little away from where it stands.
+    let before: f64 = source.advances[..start.min(source.advances.len())]
+        .iter()
+        .map(|size| size.width)
+        .sum();
+    let mut stands_at = source.left + before;
     for index in start..end.min(source.glyphs.len()) {
         glyphs.push(source.glyphs[index]);
         positions.push(Point {
-            x: cursor_x,
+            x: cursor_x + source.positions[index].x - stands_at,
             y: source.positions[index].y,
         });
+        stands_at += source.advances[index].width;
         advances.push(source.advances[index]);
         string_indices.push(source.string_indices[index]);
         cursor_x += source.advances[index].width;
     }
-    let range = if let (Some(&first), Some(&last)) = (string_indices.first(), string_indices.last()) {
-        CfRange {
+    let whole = glyphs.len() == source.glyphs.len();
+    let range = match (string_indices.iter().min(), string_indices.iter().max()) {
+        _ if whole => source.string_range,
+        (Some(&first), Some(&last)) => CfRange {
             location: first,
-            length: (last - first + 1).max(0),
-        }
-    } else {
-        CfRange::default()
+            length: last - first + 1,
+        },
+        _ => CfRange::default(),
     };
     RunState {
         font: source.font.clone(),
-        attributes: retain_dictionary_copy(source.attributes),
+        attributes: retained_attributes(source.attributes, None),
         string_range: range,
         glyphs,
         positions,
@@ -233,8 +210,9 @@ pub(super) fn clone_run_shifted(source: &RunState, start: usize, end: usize, sta
         ascent: source.ascent,
         descent: source.descent,
         leading: source.leading,
+        left: start_x,
         width: cursor_x - start_x,
-        trailing_whitespace: 0.0,
+        backward: source.backward,
         is_delegate: source.is_delegate,
     }
 }
@@ -302,14 +280,22 @@ fn ensure_run_class() -> (Class, usize) {
     *RUN_CLASS.get_or_init(|| define_counted_class("CTRun"))
 }
 
-fn retain_dictionary_copy(attributes: Id) -> Id {
-    let pairs = if attributes != 0 && collections::is_dictionary(attributes) {
-        collections::dictionary_pairs(attributes)
-    } else {
-        Vec::new()
+/// A held copy of `attributes`, with this font, which it takes over, in place of its own if one is given.
+pub(super) fn retained_attributes(attributes: Id, font: Option<Id>) -> Id {
+    let mut pairs = match attributes != 0 && collections::is_dictionary(attributes) {
+        true => collections::dictionary_pairs(attributes),
+        false => Vec::new(),
     };
+    let key = font.map(|_| string::make(KEY_ATTRIBUTE_FONT));
+    if let (Some(font), Some(key)) = (font, key) {
+        pairs.retain(|(own, _)| !string::is_string(*own) || string::get(*own) != KEY_ATTRIBUTE_FONT);
+        pairs.push((key, font));
+    }
     let created = collections::dictionary_from(&pairs);
     counted::retain(created);
+    for given in [font, key].into_iter().flatten() {
+        counted::release(given);
+    }
     created
 }
 
@@ -370,11 +356,24 @@ extern "C" fn run_get_status(run: Id) -> u32 {
     let Some(state) = run_state(run) else {
         return 0;
     };
-    if state.font.matrix != IDENTITY {
-        STATUS_NON_IDENTITY_MATRIX
-    } else {
-        0
+    let turns = |pair: &[isize]| {
+        if state.backward {
+            pair[0] < pair[1]
+        } else {
+            pair[0] > pair[1]
+        }
+    };
+    let mut status = 0;
+    if state.backward {
+        status |= STATUS_RIGHT_TO_LEFT;
     }
+    if state.string_indices.windows(2).any(turns) {
+        status |= STATUS_NON_MONOTONIC;
+    }
+    if state.font.matrix != IDENTITY {
+        status |= STATUS_NON_IDENTITY_MATRIX;
+    }
+    status
 }
 
 extern "C" fn run_get_glyphs_pointer(run: Id) -> *const u16 {

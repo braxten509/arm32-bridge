@@ -1,18 +1,25 @@
-//! `NSRegularExpression` and `NSTextCheckingResult`, on the `fancy_regex` library.
+//! `NSRegularExpression`, on the `fancy_regex` library.
 //!
 //! Used by `crate::apple::register`, by `NSString`'s pattern searches (`first_range`,
 //! `replaced_units`) and by predicates (`compile`). Ranges are Apple's: UTF-16 positions.
 //!
-//! Uses `apple_syntax` (Apple's way of writing patterns), `crate::apple::core_data::{collections,
+//! Uses `apple_syntax` (Apple's way of writing patterns), `detector` and `results`, `crate::apple::core_data::{collections,
 //! string}`, `crate::apple::services::extras`, `crate::apple::shared::object`, and
 //! `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: Apple's option numbers, `Expression` and `Searched`, `register`, compiling,
-//! searching, replacing, then the Objective-C methods of both classes.
+//! searching, replacing, then the Objective-C methods.
 
 mod apple_syntax;
+pub(crate) mod detector;
+mod detector_class;
+mod results;
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use detector::Item;
 use fancy_regex::{Regex, RegexBuilder, RegexInput};
+use results::{make_result, ranges_of};
 
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string::{self, Range};
@@ -36,8 +43,6 @@ const MATCH_WITHOUT_ANCHORING_BOUNDS: usize = 16;
 
 /// `NSMatchingCompleted`, given to a block's last call.
 const FLAG_COMPLETED: usize = 2;
-/// `NSTextCheckingTypeRegularExpression`.
-const RESULT_TYPE: u64 = 1 << 10;
 const NOT_FOUND: Range = Range {
     location: isize::MAX as usize,
     length: 0,
@@ -51,15 +56,15 @@ const TEMPLATE_CHARACTERS: &str = r"$\";
 
 /// What an `NSRegularExpression` object holds.
 struct Expression {
-    regex: Regex,
+    looks_for: LooksFor,
     pattern: String,
     options: usize,
 }
 
-/// What an `NSTextCheckingResult` object holds.
-struct Found {
-    expression: Id,
-    ranges: Vec<Range>,
+/// What is searched for: a pattern, or a detector's kinds of things.
+enum LooksFor {
+    Pattern(Box<Regex>),
+    Kinds(u64),
 }
 
 /// The searched text as UTF-8, with a map back to UTF-16 positions.
@@ -93,6 +98,11 @@ pub fn register(_registry: &mut Registry) {
             ("options", pattern_options as usize),
             ("numberOfCaptureGroups", number_of_groups as usize),
             ("copyWithZone:", copy_unchanging as usize),
+            ("encodeWithCoder:", encode as usize),
+            ("initWithCoder:", init_with_coder as usize),
+            ("isEqual:", is_equal as usize),
+            ("hash", hash as usize),
+            ("description", description as usize),
             ("numberOfMatchesInString:options:range:", number_of_matches as usize),
             ("firstMatchInString:options:range:", first_match as usize),
             (
@@ -118,27 +128,8 @@ pub fn register(_registry: &mut Registry) {
             ),
         ],
     );
-    let result = define_class("NSTextCheckingResult", "NSObject", OBJECT_INSTANCE_SIZE);
-    class_methods(
-        result,
-        &[(
-            "regularExpressionCheckingResultWithRanges:count:regularExpression:",
-            result_with_ranges as usize,
-        )],
-    );
-    methods(
-        result,
-        &[
-            ("range", result_range as usize),
-            ("rangeAtIndex:", result_range_at as usize),
-            ("rangeWithName:", result_range_with_name as usize),
-            ("numberOfRanges", result_number_of_ranges as usize),
-            ("resultType", result_type as usize),
-            ("regularExpression", result_expression as usize),
-            ("resultByAdjustingRangesWithOffset:", result_moved as usize),
-            ("copyWithZone:", copy_unchanging as usize),
-        ],
-    );
+    results::register();
+    detector_class::register();
 }
 
 /// Reads an Apple pattern with `NSRegularExpressionOptions`, or says what is wrong with it.
@@ -183,7 +174,7 @@ pub fn replaced_units(
     range: Range,
 ) -> (Vec<u16>, usize) {
     match compile_logged(pattern, options) {
-        Ok(regex) => replace_all(&regex, units, template, matching, range),
+        Ok(regex) => replace_all(&LooksFor::Pattern(Box::new(regex)), units, template, matching, range),
         Err(_) => (units.to_vec(), 0),
     }
 }
@@ -191,6 +182,31 @@ pub fn replaced_units(
 fn compile_logged(pattern: &str, options: usize) -> Result<Regex, String> {
     compile(pattern, options)
         .inspect_err(|problem| crate::log!("regular expression {pattern:?} not understood: {problem}"))
+}
+
+impl Expression {
+    fn groups(&self) -> usize {
+        match &self.looks_for {
+            LooksFor::Pattern(regex) => regex.captures_len() - 1,
+            LooksFor::Kinds(_) => 1,
+        }
+    }
+
+    /// A detector's kinds of things, else 0.
+    fn kinds(&self) -> u64 {
+        match &self.looks_for {
+            LooksFor::Pattern(_) => 0,
+            LooksFor::Kinds(kinds) => *kinds,
+        }
+    }
+
+    /// The place of the group with this name.
+    fn group_named(&self, name: &str) -> Option<usize> {
+        match &self.looks_for {
+            LooksFor::Pattern(regex) => regex.capture_names().position(|known| known == Some(name)),
+            LooksFor::Kinds(_) => None,
+        }
+    }
 }
 
 impl Searched {
@@ -281,11 +297,10 @@ fn each_match(regex: &Regex, searched: &Searched, matching: usize, mut visit: im
     }
 }
 
-fn replace_all(regex: &Regex, units: &[u16], template: &[u16], matching: usize, range: Range) -> (Vec<u16>, usize) {
-    let searched = Searched::new(regex, units, matching, range);
+fn replace_all(what: &LooksFor, units: &[u16], template: &[u16], matching: usize, range: Range) -> (Vec<u16>, usize) {
     let mut output = Vec::with_capacity(units.len());
     let (mut copied, mut count) = (0, 0);
-    each_match(regex, &searched, matching, |ranges| {
+    each_found(what, units, matching, range, |ranges, _| {
         output.extend_from_slice(&units[copied..ranges[0].location]);
         expand_template(template, units, &ranges, 0, &mut output);
         copied = ranges[0].location + ranges[0].length;
@@ -354,26 +369,37 @@ fn make_string(units: &[u16]) -> Id {
     string::make(&String::from_utf16_lossy(units))
 }
 
-fn make_result(expression: Id, ranges: Vec<Range>) -> Id {
-    let object = runtime::alloc_instance(runtime::class_named("NSTextCheckingResult"));
-    set_payload(object, Found { expression, ranges });
-    object
-}
-
-extern "C" fn result_with_ranges(_: Class, _: Sel, ranges: *const Range, count: usize, expression: Id) -> Id {
-    let ranges = if ranges.is_null() {
-        Vec::new()
-    } else {
-        unsafe { std::slice::from_raw_parts(ranges, count) }.to_vec()
-    };
-    make_result(expression, ranges)
-}
-
-/// The same for a method call: `visit` gets the ranges of each match of the object's pattern.
-fn each_match_of(this: Id, text: Id, matching: usize, range: Range, visit: impl FnMut(Vec<Range>) -> bool) {
+/// The same for a method call: `visit` gets the ranges of each match, and what a detector found there.
+fn each_match_of(
+    this: Id,
+    text: Id,
+    matching: usize,
+    range: Range,
+    visit: impl FnMut(Vec<Range>, Option<Item>) -> bool,
+) {
     if let Some(expression) = payload::<Expression>(this) {
-        let searched = Searched::new(&expression.regex, &units(text), matching, range);
-        each_match(&expression.regex, &searched, matching, visit);
+        each_found(&expression.looks_for, &units(text), matching, range, visit);
+    }
+}
+
+fn each_found(
+    looks_for: &LooksFor,
+    units: &[u16],
+    matching: usize,
+    range: Range,
+    mut visit: impl FnMut(Vec<Range>, Option<Item>) -> bool,
+) {
+    let kinds = match looks_for {
+        LooksFor::Pattern(regex) => {
+            let searched = Searched::new(regex, units, matching, range);
+            return each_match(regex, &searched, matching, |ranges| visit(ranges, None));
+        }
+        LooksFor::Kinds(kinds) => *kinds,
+    };
+    for (found, item) in detector::find_in(units, kinds, range) {
+        if (matching & MATCH_ANCHORED != 0 && found.location != range.location) || !visit(vec![found], Some(item)) {
+            return;
+        }
     }
 }
 
@@ -384,7 +410,7 @@ extern "C" fn init_with_pattern(this: Id, _: Sel, pattern: Id, options: usize, e
             set_payload(
                 this,
                 Expression {
-                    regex,
+                    looks_for: LooksFor::Pattern(Box::new(regex)),
                     pattern,
                     options,
                 },
@@ -398,6 +424,56 @@ extern "C" fn init_with_pattern(this: Id, _: Sel, pattern: Id, options: usize, e
             0
         }
     }
+}
+
+extern "C" fn encode(this: Id, _: Sel, coder: Id) {
+    let put = |selector, key, value| runtime::send(coder, selector, &[value, string::make(key)]);
+    put("encodeObject:forKey:", "NSPattern", pattern_text(this, 0));
+    put("encodeInteger:forKey:", "NSOptions", pattern_options(this, 0));
+}
+
+extern "C" fn init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
+    let class = runtime::class_named("NSString");
+    let pattern = runtime::send(
+        coder,
+        "decodeObjectOfClass:forKey:",
+        &[class, string::make("NSPattern")],
+    );
+    let options = runtime::send(coder, "decodeIntegerForKey:", &[string::make("NSOptions")]);
+    match pattern {
+        0 => 0,
+        pattern => init_with_pattern(this, 0, pattern, options, std::ptr::null_mut()),
+    }
+}
+
+/// Two expressions with the same pattern and options, or two detectors for the same kinds, are equal.
+extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
+    let known = |object| runtime::is_kind_of(object, runtime::class_named("NSRegularExpression"));
+    if this == other || other == 0 || !known(other) {
+        return this == other;
+    }
+    let told = |object| payload::<Expression>(object).map(|one| (&one.pattern, one.options, one.kinds()));
+    told(this) == told(other)
+}
+
+extern "C" fn hash(this: Id, _: Sel) -> usize {
+    let mut hasher = DefaultHasher::new();
+    if let Some(expression) = payload::<Expression>(this) {
+        (&expression.pattern, expression.options, expression.kinds()).hash(&mut hasher);
+    }
+    hasher.finish() as usize
+}
+
+extern "C" fn description(this: Id, _: Sel) -> Id {
+    let class = {
+        let state = runtime::lock();
+        state.class_name(state.class_of(this))
+    };
+    let told = match payload::<Expression>(this) {
+        Some(expression) => format!("{} {:#x}", expression.pattern, expression.options),
+        None => String::new(),
+    };
+    string::hand_out(&format!("<{class}: {this:#x}> {told}"))
 }
 
 extern "C" fn with_pattern(class: Class, selector: Sel, pattern: Id, options: usize, error: *mut Id) -> Id {
@@ -432,7 +508,7 @@ extern "C" fn pattern_options(this: Id, _: Sel) -> usize {
 }
 
 extern "C" fn number_of_groups(this: Id, _: Sel) -> usize {
-    payload::<Expression>(this).map_or(0, |expression| expression.regex.captures_len() - 1)
+    payload::<Expression>(this).map_or(0, |expression| expression.groups())
 }
 
 /// Neither class can change, so a copy is the object itself.
@@ -442,7 +518,7 @@ extern "C" fn copy_unchanging(this: Id, _: Sel, _zone: usize) -> Id {
 
 extern "C" fn number_of_matches(this: Id, _: Sel, text: Id, matching: usize, range: Range) -> usize {
     let mut count = 0;
-    each_match_of(this, text, matching, range, |_| {
+    each_match_of(this, text, matching, range, |_, _| {
         count += 1;
         true
     });
@@ -451,8 +527,8 @@ extern "C" fn number_of_matches(this: Id, _: Sel, text: Id, matching: usize, ran
 
 extern "C" fn first_match(this: Id, _: Sel, text: Id, matching: usize, range: Range) -> Id {
     let mut result = 0;
-    each_match_of(this, text, matching, range, |ranges| {
-        result = make_result(this, ranges);
+    each_match_of(this, text, matching, range, |ranges, item| {
+        result = make_result(this, ranges, item);
         false
     });
     result
@@ -460,7 +536,7 @@ extern "C" fn first_match(this: Id, _: Sel, text: Id, matching: usize, range: Ra
 
 extern "C" fn range_of_first_match(this: Id, _: Sel, text: Id, matching: usize, range: Range) -> Range {
     let mut first = NOT_FOUND;
-    each_match_of(this, text, matching, range, |ranges| {
+    each_match_of(this, text, matching, range, |ranges, _| {
         first = ranges[0];
         false
     });
@@ -469,8 +545,8 @@ extern "C" fn range_of_first_match(this: Id, _: Sel, text: Id, matching: usize, 
 
 extern "C" fn matches(this: Id, _: Sel, text: Id, matching: usize, range: Range) -> Id {
     let mut list = Vec::new();
-    each_match_of(this, text, matching, range, |ranges| {
-        list.push(make_result(this, ranges));
+    each_match_of(this, text, matching, range, |ranges, item| {
+        list.push(make_result(this, ranges, item));
         true
     });
     collections::array_from(&list)
@@ -484,8 +560,8 @@ extern "C" fn enumerate_matches(this: Id, _: Sel, text: Id, matching: usize, ran
     let invoke: extern "C" fn(usize, Id, usize, *mut u8) =
         unsafe { std::mem::transmute((*(block as *const BlockHeader)).invoke) };
     let mut stop = 0u8;
-    each_match_of(this, text, matching, range, |ranges| {
-        invoke(block, make_result(this, ranges), 0, &mut stop);
+    each_match_of(this, text, matching, range, |ranges, item| {
+        invoke(block, make_result(this, ranges, item), 0, &mut stop);
         stop == 0
     });
     if matching & MATCH_REPORT_COMPLETION != 0 && stop == 0 {
@@ -496,7 +572,7 @@ extern "C" fn enumerate_matches(this: Id, _: Sel, text: Id, matching: usize, ran
 extern "C" fn replacing_matches(this: Id, _: Sel, text: Id, matching: usize, range: Range, template: Id) -> Id {
     match payload::<Expression>(this) {
         Some(expression) => {
-            make_string(&replace_all(&expression.regex, &units(text), &units(template), matching, range).0)
+            make_string(&replace_all(&expression.looks_for, &units(text), &units(template), matching, range).0)
         }
         None => text,
     }
@@ -507,7 +583,7 @@ extern "C" fn replace_matches(this: Id, _: Sel, text: Id, matching: usize, range
     let Some(expression) = payload::<Expression>(this) else {
         return 0;
     };
-    let (updated, count) = replace_all(&expression.regex, &units(text), &units(template), matching, range);
+    let (updated, count) = replace_all(&expression.looks_for, &units(text), &units(template), matching, range);
     if count > 0 {
         runtime::send(text, "setString:", &[make_string(&updated)]);
     }
@@ -516,57 +592,6 @@ extern "C" fn replace_matches(this: Id, _: Sel, text: Id, matching: usize, range
 
 extern "C" fn replacement_for_result(_: Id, _: Sel, result: Id, text: Id, offset: isize, template: Id) -> Id {
     let mut output = Vec::new();
-    if let Some(found) = payload::<Found>(result) {
-        expand_template(&units(template), &units(text), &found.ranges, offset, &mut output);
-    }
+    expand_template(&units(template), &units(text), ranges_of(result), offset, &mut output);
     make_string(&output)
-}
-
-fn ranges_of(result: Id) -> &'static [Range] {
-    payload::<Found>(result).map_or(&[], |found| &found.ranges)
-}
-
-extern "C" fn result_range(this: Id, selector: Sel) -> Range {
-    result_range_at(this, selector, 0)
-}
-
-extern "C" fn result_range_at(this: Id, _: Sel, index: usize) -> Range {
-    ranges_of(this).get(index).copied().unwrap_or(NOT_FOUND)
-}
-
-extern "C" fn result_range_with_name(this: Id, _: Sel, name: Id) -> Range {
-    let wanted = string::get(name);
-    payload::<Found>(this)
-        .and_then(|found| {
-            let expression = payload::<Expression>(found.expression)?;
-            let index = expression
-                .regex
-                .capture_names()
-                .position(|known| known == Some(wanted.as_str()))?;
-            found.ranges.get(index).copied()
-        })
-        .unwrap_or(NOT_FOUND)
-}
-
-extern "C" fn result_number_of_ranges(this: Id, _: Sel) -> usize {
-    ranges_of(this).len()
-}
-
-extern "C" fn result_type(_: Id, _: Sel) -> u64 {
-    RESULT_TYPE
-}
-
-extern "C" fn result_expression(this: Id, _: Sel) -> Id {
-    payload::<Found>(this).map_or(0, |found| found.expression)
-}
-
-extern "C" fn result_moved(this: Id, _: Sel, offset: isize) -> Id {
-    let ranges = ranges_of(this).iter().map(|range| match *range {
-        Range { location, length } if location != NOT_FOUND.location => Range {
-            location: location.saturating_add_signed(offset),
-            length,
-        },
-        missing => missing,
-    });
-    make_result(result_expression(this, 0), ranges.collect())
 }

@@ -12,14 +12,14 @@
 use super::auto_layout::own_size_changed;
 use super::field_looks;
 use super::fonts::{font, SYSTEM_FONT};
-use super::helpers::{get_id, super_init_frame, view_class, Insets};
+use super::helpers::{get_id, super_init_frame, view_class};
 use super::labels;
 use crate::apple::core_data::{attributed, string};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::typing;
 use crate::apple::screens::views::{built_for_ios6, view_state};
 use crate::apple::shared::object::methods;
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{define_property, property_get, property_set_object};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -89,36 +89,21 @@ pub(super) fn register_text_field() {
     );
 }
 
-/// Registers the `UITextView` class (`UIScrollView` subclass) and its text input methods.
+/// Registers the `UITextView` class (`UIScrollView` subclass) and its settings; its text is `text_kit`'s work.
 pub(super) fn register_text_view() {
     let text_view = view_class("UITextView", "UIScrollView");
-    labels::install_text_common(text_view);
     install_keyboard_text(text_view);
     methods(
         text_view,
         &[
-            ("initWithFrame:", text_view_init_with_frame as usize),
-            ("text", text_or_empty as usize),
-            ("hasText", text_has_text as usize),
-            ("font", text_field_font as usize),
-            ("attributedText", text_attributed_text as usize),
-            ("setAttributedText:", text_set_attributed_text as usize),
             ("allowsEditingTextAttributes", text_allows_attributes as usize),
             ("setAllowsEditingTextAttributes:", text_set_allows_attributes as usize),
             ("clearsOnInsertion", text_clears_on_insertion as usize),
             ("setClearsOnInsertion:", text_set_clears_on_insertion as usize),
-            ("typingAttributes", text_typing_attributes as usize),
-            ("setTypingAttributes:", text_set_typing_attributes as usize),
-            ("isEditable", text_editable as usize),
-            ("setEditable:", text_set_editable as usize),
             ("isSelectable", text_selectable as usize),
             ("setSelectable:", text_set_selectable as usize),
             ("selectedRange", text_selected_range as usize),
             ("setSelectedRange:", text_set_selected_range as usize),
-            ("scrollRangeToVisible:", text_scroll_range as usize),
-            ("dataDetectorTypes", text_data_detectors as usize),
-            ("setDataDetectorTypes:", text_set_data_detectors as usize),
-            ("setTextContainerInset:", ignore_insets as usize),
         ],
     );
 }
@@ -201,7 +186,6 @@ define_property!(
     bool,
     false
 );
-define_property!(text_editable, text_set_editable, "editable", bool, true);
 define_property!(text_selectable, text_set_selectable, "selectable", bool, true);
 define_property!(
     text_clears_on_insertion,
@@ -242,13 +226,6 @@ define_property!(
     id,
     0
 );
-define_property!(
-    text_data_detectors,
-    text_set_data_detectors,
-    "dataDetectorTypes",
-    isize,
-    0
-);
 
 extern "C" fn text_set_placeholder(this: Id, selector: Sel, value: Id) {
     text_store_placeholder(this, selector, value);
@@ -270,27 +247,6 @@ extern "C" fn text_set_attributed_placeholder(this: Id, _: Sel, value: Id) {
         property_set_object(this, "placeholder", string::make(&attributed::text(value)));
     }
     own_size_changed(this);
-}
-
-extern "C" fn text_attributed_text(this: Id, _: Sel) -> Id {
-    get_id(this, "attributedText")
-}
-
-extern "C" fn text_set_attributed_text(this: Id, _: Sel, value: Id) {
-    property_set_object(this, "attributedText", value);
-    let plain = if value == 0 {
-        string::make("")
-    } else {
-        string::make(&attributed::text(value))
-    };
-    property_set_object(this, "text", plain);
-    let end = string::units(plain).len();
-    typing::store_selection(this, end..end);
-    own_size_changed(this);
-}
-
-extern "C" fn text_has_text(this: Id, _: Sel) -> bool {
-    !string::get(get_id(this, "text")).is_empty()
 }
 
 extern "C" fn text_is_editing(this: Id, _: Sel) -> bool {
@@ -359,7 +315,7 @@ extern "C" fn text_set_plain(this: Id, selector: Sel, value: Id) {
 }
 
 extern "C" fn text_selected_range(this: Id, _: Sel) -> Range {
-    let units = string::units(get_id(this, "text"));
+    let units = string::units(runtime::send(this, "text", &[]));
     let selected = typing::selection(this, &units);
     Range {
         location: selected.start,
@@ -368,18 +324,9 @@ extern "C" fn text_selected_range(this: Id, _: Sel) -> Range {
 }
 
 extern "C" fn text_set_selected_range(this: Id, _: Sel, range: Range) {
-    let end = string::units(get_id(this, "text")).len();
+    let end = string::units(runtime::send(this, "text", &[])).len();
     let start = range.location.min(end);
     typing::store_selection(this, start..start.saturating_add(range.length).min(end));
-}
-
-extern "C" fn text_scroll_range(_this: Id, _: Sel, _range: Range) {}
-
-extern "C" fn text_view_init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
-    super_init_frame(this, "UIView", frame);
-    property_set(this, "numberOfLines", 0);
-    property_set(this, "editable", 1);
-    this
 }
 
 /// Initializes a `UITextField` without marking it undrawn because `typing` draws it.
@@ -387,5 +334,3 @@ extern "C" fn text_field_init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
     super_init_frame(this, "UIView", frame);
     this
 }
-
-extern "C" fn ignore_insets(_this: Id, _: Sel, _insets: Insets) {}

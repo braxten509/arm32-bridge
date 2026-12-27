@@ -512,6 +512,7 @@ fn print_after(after: &After, print: &mut Print) -> Result<(), String> {
             lines,
             size,
             minimum_font_size,
+            rich,
         },
         rect,
     )) = label
@@ -534,6 +535,10 @@ fn print_after(after: &After, print: &mut Print) -> Result<(), String> {
         print.flag(minimum_font_size.is_some());
         if let Some(minimum) = minimum_font_size {
             print.float(*minimum);
+        }
+        print.flag(rich.is_some());
+        if let Some(rich) = rich {
+            print.count(rich.stamp as usize);
         }
         print.rect(*rect);
     }

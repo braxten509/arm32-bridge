@@ -11,8 +11,10 @@
 //! As on iOS the text starts at the layer's top, is cut at its bounds, and is white 36-point
 //! Helvetica until the game says otherwise. Justified text is drawn flush left.
 
+use std::sync::Arc;
+
 use super::super::core_text;
-use super::super::drawing::{self, color_rgba, TextLook};
+use super::super::drawing::{self, color_rgba, Paragraph, Rich, Style, TextLook};
 use super::geometry::bounds;
 use super::state::is_kind;
 use crate::apple::core_data::{attributed, string};
@@ -51,26 +53,11 @@ pub fn text_layer_look(layer: Id) -> Option<TextLook> {
     if text.is_empty() || !(size.width > 0.0 && size.height > 0.0) {
         return None;
     }
-    let mut name = font_name(text_font(layer, 0));
-    let mut point_size = text_font_size(layer, 0);
-    let mut color = match property_get(layer, "foregroundColor") {
+    let font = (font_name(text_font(layer, 0)), text_font_size(layer, 0));
+    let color = match property_get(layer, "foregroundColor") {
         Some(color) => color_rgba(color as Id).unwrap_or(WHITE),
         None => WHITE,
     };
-    // An attributed string brings its own font and colour (those at its start).
-    if attributed_text {
-        let own_font = attributed::attribute(object, "NSFont");
-        if own_font != 0 {
-            (name, point_size) = core_text::font_name_and_point_size(own_font);
-        }
-        let own_color = match attributed::attribute(object, "NSColor") {
-            0 => attributed::attribute(object, "CTForegroundColor"),
-            found => found,
-        };
-        if let Some(own) = color_rgba(own_color) {
-            color = own;
-        }
-    }
     let wrapped = text_wrapped(layer, 0);
     let paragraphs = text.split('\n').count() as isize;
     let lines = match (wrapped, paragraphs) {
@@ -90,8 +77,21 @@ pub fn text_layer_look(layer: Id) -> Option<TextLook> {
         "right" => ALIGN_RIGHT,
         _ => ALIGN_LEFT,
     };
-    let font = (name, point_size);
-    let (_, high) = drawing::text_box(&text, &font, size.width, lines, line_break);
+    let usual = Style {
+        font: font.clone(),
+        color: Some(color),
+        paragraph: Arc::new(Paragraph {
+            alignment,
+            ..Paragraph::default()
+        }),
+        ..Style::default()
+    };
+    // An attributed string brings its own fonts and colors.
+    let rich = match attributed_text {
+        true => Rich::of_attributed(object, usual),
+        false => Rich::plain(&text, usual),
+    };
+    let (_, high) = drawing::rich_box(&rich, size.width, lines, line_break);
     Some(TextLook {
         text,
         font,
@@ -103,6 +103,7 @@ pub fn text_layer_look(layer: Id) -> Option<TextLook> {
         // Only as high as its lines, so they sit at the top of the layer.
         size: (size.width, high.min(size.height)),
         minimum_font_size: None,
+        rich: attributed_text.then(|| Arc::new(rich.stamped())),
     })
 }
 

@@ -395,6 +395,7 @@ fn group_keys_are_short_and_tell_groups_apart() {
                 lines: 1,
                 size: (40.0, 30.0),
                 minimum_font_size: None,
+                rich: None,
             })
         }),
         area,

@@ -11,6 +11,7 @@
 //! Main parts, in order: attribute-name constants, `AttributeRun` storage table, public `register`
 //! and query helpers, run-splitting and merging helpers, and Objective-C method handlers.
 
+use crate::apple::core_data::attributed_archives::{encode_with_coder, init_with_coder};
 use crate::apple::core_data::attributed_runs::{
     attribute_run_at, dictionary_from_pairs, intersect_range, lookup_attribute, pairs_equal, pairs_from_dictionary,
     remove_runs, run_at_index, runs_of as load_runs, save_runs, set_pair, slice_runs, splice_runs, values_equal,
@@ -19,6 +20,8 @@ use crate::apple::core_data::attributed_runs::{
 use crate::apple::core_data::collections;
 use crate::apple::core_data::paragraphs;
 use crate::apple::core_data::string::{self, Range};
+use crate::apple::core_data::text_attachment;
+use crate::apple::graphics::geometry::Rect;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -144,11 +147,41 @@ pub fn text(text: Id) -> String {
     }
 }
 
+/// Tells each part of an attributed string that has the same attributes, with its letters, in order.
+/// A program's own kind of attributed string is asked by message, as it may keep its text elsewhere.
+pub(crate) fn each_run(this: Id, mut tell: impl FnMut(&[u16], &[(String, Id)])) {
+    if this == 0 {
+        return;
+    }
+    let units = string::units(runtime::send(this, "string", &[]));
+    let mut start = 0;
+    while start < units.len() {
+        let mut range = Range { location: 0, length: 0 };
+        let attributes = runtime::send(
+            this,
+            "attributesAtIndex:effectiveRange:",
+            &[start, std::ptr::from_mut(&mut range) as usize],
+        );
+        let end = range
+            .location
+            .saturating_add(range.length)
+            .clamp(start + 1, units.len());
+        tell(&units[start..end], &pairs_from_dictionary(attributes));
+        start = end;
+    }
+}
+
+/// The room an attachment wants in a line and the `UIImage` it shows there: its own answers, also a program's own class's.
+pub(crate) fn attachment_look(attachment: Id) -> (Rect, Id) {
+    let bounds = text_attachment::asked_bounds(attachment);
+    (bounds, text_attachment::asked_picture(attachment, bounds))
+}
+
 pub(super) fn runs_of(this: Id) -> Vec<AttributeRun> {
     load_runs(this, text(this).encode_utf16().count())
 }
 
-fn store(this: Id, text_object: Id, attributes: Id) {
+pub(super) fn store(this: Id, text_object: Id, attributes: Id) {
     let plain = if text_object == 0 {
         String::new()
     } else {
@@ -214,103 +247,6 @@ extern "C" fn init_with_attributed(this: Id, _: Sel, other: Id) -> Id {
         save_runs(this, &text(other), runs_of(other));
     }
     this
-}
-
-extern "C" fn encode_with_coder(this: Id, _: Sel, coder: Id) {
-    let put = |key, value| runtime::send(coder, "encodeObject:forKey:", &[value, string::make(key)]);
-    put("NSString", get_string(this, 0));
-    let runs = runs_of(this);
-    let dictionaries: Vec<_> = runs
-        .iter()
-        .map(|run| {
-            let entries: Vec<_> = run
-                .attributes
-                .iter()
-                .map(|(key, value)| (string::make(key), *value))
-                .collect();
-            collections::dictionary_from(&entries)
-        })
-        .collect();
-    match dictionaries.as_slice() {
-        [] => {}
-        [attributes] => {
-            put("NSAttributes", *attributes);
-        }
-        _ => {
-            put("NSAttributes", collections::array_from(&dictionaries));
-            super::packed_integers::encode(
-                coder,
-                "NSAttributeInfo",
-                runs.iter().enumerate().flat_map(|(index, run)| [run.length, index]),
-            );
-        }
-    }
-}
-
-/// Restores all UTF-16 runs and accepts older nibs without run lengths.
-extern "C" fn init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
-    let text = runtime::send(
-        coder,
-        "decodeObjectOfClass:forKey:",
-        &[runtime::class_named("NSString"), string::make("NSString")],
-    );
-    let mut attributes = decode_attributes(coder);
-    if runtime::send(coder, "containsValueForKey:", &[string::make("NSAttributeInfo")]) & 0xff != 0 {
-        let plain = string::get(text);
-        let Some(runs) = decode_attribute_runs(coder, attributes, plain.encode_utf16().count()) else {
-            return 0;
-        };
-        save_runs(this, &plain, runs);
-        return this;
-    }
-    if attributes != 0 && !runtime::responds(attributes, "objectForKey:") {
-        attributes = if runtime::responds(attributes, "objectAtIndex:") && runtime::send(attributes, "count", &[]) > 0 {
-            runtime::send(attributes, "objectAtIndex:", &[0])
-        } else {
-            0
-        };
-    }
-    store(this, text, attributes);
-    this
-}
-
-fn decode_attributes(coder: Id) -> Id {
-    let key = string::make("NSAttributes");
-    if !runtime::responds(coder, "requiresSecureCoding")
-        || runtime::send(coder, "requiresSecureCoding", &[]) & 0xff == 0
-    {
-        return runtime::send(coder, "decodeObjectForKey:", &[key]);
-    }
-    let allowed = runtime::send(coder, "allowedClasses", &[]);
-    let mut classes = collections::array_items(runtime::send(allowed, "allObjects", &[]));
-    classes.extend(["NSArray", "NSDictionary", "NSString", "NSNumber", "NSURL"].map(runtime::class_named));
-    let allowed = runtime::send(
-        runtime::class_named("NSSet"),
-        "setWithArray:",
-        &[collections::array_from(&classes)],
-    );
-    runtime::send(coder, "decodeObjectOfClasses:forKey:", &[allowed, key])
-}
-
-fn decode_attribute_runs(coder: Id, attributes: Id, mut remaining: usize) -> Option<Vec<AttributeRun>> {
-    let pairs = super::packed_integers::decode(coder, "NSAttributeInfo")?;
-    let dictionaries = collections::array_items(attributes);
-    let mut runs = Vec::new();
-    for pair in pairs.chunks_exact(2) {
-        let [length, index] = [pair[0], pair[1]];
-        let &dictionary = dictionaries
-            .get(index)
-            .filter(|&&value| collections::is_dictionary(value))?;
-        if length == 0 {
-            return None;
-        }
-        remaining = remaining.checked_sub(length)?;
-        runs.push(AttributeRun {
-            length,
-            attributes: pairs_from_dictionary(dictionary),
-        });
-    }
-    (remaining == 0 && pairs.len() % 2 == 0).then_some(runs)
 }
 
 extern "C" fn dealloc(this: Id, _: Sel) {

@@ -10,6 +10,8 @@
 //! Main parts, in order: default style constants, public `label_look` and `label_draws_plainly`,
 //! sibling registration/property helpers, shared text properties, and `UILabel` methods.
 
+use std::sync::Arc;
+
 use super::auto_layout::own_size_changed;
 use super::fonts::{font, font_name_and_size, SYSTEM_FONT};
 use super::helpers::{
@@ -17,9 +19,9 @@ use super::helpers::{
     view_class,
 };
 use crate::apple::core_data::{attributed, string};
-use crate::apple::graphics::drawing::{color_rgba, draw_text_here, text_box, TextLook};
+use crate::apple::graphics::drawing::{color_rgba, draw_text_here, rich_box, Paragraph, Rich, Style, TextLook};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
-use crate::apple::screens::views::{send_rect, view_state, view_state_mut};
+use crate::apple::screens::views::{built_for_ios6, screen_points, send_rect, view_state, view_state_mut};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -56,6 +58,25 @@ pub fn label_look(label: Id) -> Option<TextLook> {
         attributed::attribute(attributed_object, "NSColor")
     });
     let label_font = shown_font(label, in_force);
+    let alignment = property_get(label, "textAlignment").map_or(0, |value| value as isize);
+    let rich = in_force.map(|attributed_object| {
+        let usual = Style {
+            font: font_name_and_size(text_font(label, 0)),
+            color: Some(color_parts(get_id(label, "textColor")).unwrap_or(DEFAULT_TEXT_COLOR)),
+            paragraph: Arc::new(Paragraph {
+                alignment,
+                ..Paragraph::default()
+            }),
+            ..Style::default()
+        };
+        let rich = Rich::of_attributed(attributed_object, usual);
+        let lit = Some(get_id(label, "highlightedTextColor")).filter(|color| highlighted && *color != 0);
+        let rich = match lit.and_then(color_parts) {
+            Some(lit) => rich.changed(|style| style.color = Some(lit)),
+            None => rich,
+        };
+        Arc::new(rich.stamped())
+    });
     let color = match (in_force.is_some(), own_color) {
         (true, own) if !(highlighted && get_id(label, "highlightedTextColor") != 0) => own,
         _ => color,
@@ -65,11 +86,12 @@ pub fn label_look(label: Id) -> Option<TextLook> {
         font: font_name_and_size(label_font),
         color: color_parts(color).unwrap_or(DEFAULT_TEXT_COLOR),
         shadow: color_parts(get_id(label, "shadowColor")).map(|shadow| (shadow, offset)),
-        alignment: property_get(label, "textAlignment").map_or(0, |value| value as isize),
+        alignment,
         line_break: line_break(label),
         lines,
         size: (size.width, size.height),
         minimum_font_size: get_flag(label, "adjustsFontSizeToFitWidth", false).then_some(minimum),
+        rich,
     })
 }
 
@@ -322,9 +344,21 @@ fn fitting(label: Id, width: f64, lines: isize) -> Size {
     if text.is_empty() {
         return Size::default();
     }
-    let font = font_name_and_size(shown_font(label, attributed_in_force(label, &text)));
-    let (width, height) = text_box(&text, &font, width, lines.max(0), line_break(label));
-    Size { width, height }
+    let usual = Style {
+        font: font_name_and_size(text_font(label, 0)),
+        ..Style::default()
+    };
+    let rich = match attributed_in_force(label, &text) {
+        Some(attributed_object) => Rich::of_attributed(attributed_object, usual),
+        None => Rich::plain(&text, usual),
+    };
+    let (width, height) = rich_box(&rich, width, lines.max(0), line_break(label));
+    // Up to whole pixels; before iOS 7 to whole points.
+    let scale = if built_for_ios6() { 1.0 } else { screen_points().2 };
+    Size {
+        width: (width * scale).ceil() / scale,
+        height: (height * scale).ceil() / scale,
+    }
 }
 
 fn label_fitting_size(this: Id, bounds: Size) -> Size {

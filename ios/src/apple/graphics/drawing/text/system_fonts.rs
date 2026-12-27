@@ -7,7 +7,7 @@
 
 use std::sync::OnceLock;
 
-use ttf_parser::{Face, Tag};
+use ttf_parser::Tag;
 
 use super::fonts::{load_face_from_path, LoadedFace};
 
@@ -16,7 +16,7 @@ pub(crate) const REGULAR: u16 = 400;
 pub(crate) const BOLD: u16 = 700;
 /// The thickest the names ask for, in hundreds.
 const THICKEST: usize = 9;
-const THICKNESS: Tag = Tag::from_bytes(b"wght");
+pub(super) const THICKNESS: Tag = Tag::from_bytes(b"wght");
 
 /// Files with letters of one thickness, thinnest first: Android's, then those of computers.
 const FILES: &[(u16, &str)] = &[
@@ -77,11 +77,6 @@ pub(crate) fn weight_of(name: &str) -> u16 {
 /// Whether a font's name asks for a bold face.
 pub(crate) fn is_bold_name(name: &str) -> bool {
     weight_of(name) > REGULAR
-}
-
-/// The system's sans-serif font (Android's, then common Linux ones).
-pub(super) fn system_face(weight: u16) -> Option<&'static Face<'static>> {
-    system_loaded_face(weight).map(|loaded| loaded.face)
 }
 
 /// The system's sans-serif face of this thickness, or the nearest there is, with the bytes of its file.

@@ -9,12 +9,14 @@
 //! Main parts, in order: the measures, the places of the parts, the side views, what is shown, and the words.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use super::fonts;
 use super::helpers::{frame_of, get_flag, get_id, set_frame, text_of};
+use crate::apple::core_data::attributed;
 use crate::apple::graphics::drawing::{
-    color_rgba, field_box_picture, symbol_picture, tinted_image, BoxLook, TextLook, SIDE_PER_POINT,
+    color_rgba, field_box_picture, symbol_picture, tinted_image, BoxLook, Paragraph, Rich, Style, TextLook,
+    SIDE_PER_POINT,
 };
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::screens::pickers::Piece;
@@ -275,12 +277,13 @@ pub(crate) fn field_words(field: Id) -> Option<(TextLook, Rect)> {
     } else {
         "textRectForBounds:"
     };
+    let (text_shown, secret) = (!text.is_empty(), get_flag(field, "secureTextEntry", false));
     let (shown, color) = if text.is_empty() {
         place = "placeholderRectForBounds:";
         (text_of(get_id(field, "placeholder")), PLACEHOLDER)
     } else {
         let color = color_rgba(get_id(field, "textColor")).unwrap_or(BLACK);
-        if get_flag(field, "secureTextEntry", false) {
+        if secret {
             ("•".repeat(text.chars().count()), color)
         } else {
             (text, color)
@@ -291,17 +294,43 @@ pub(crate) fn field_words(field: Id) -> Option<(TextLook, Rect)> {
     }
     let rect = ask(field, place, own_bounds(field));
     let font = fonts::font_name_and_size(runtime::send(field, "font", &[]));
+    let alignment = property_get(field, "textAlignment").map_or(0, |value| value as isize);
+    // The words' own looks count only while they still say what the field says.
+    let attributed_words = match get_id(
+        field,
+        if text_shown {
+            "attributedText"
+        } else {
+            "attributedPlaceholder"
+        },
+    ) {
+        words if words != 0 && !secret && attributed::text(words) == shown => Some(words),
+        _ => None,
+    };
+    let rich = attributed_words.map(|words| {
+        let usual = Style {
+            font: font.clone(),
+            color: Some(color),
+            paragraph: Arc::new(Paragraph {
+                alignment,
+                ..Paragraph::default()
+            }),
+            ..Style::default()
+        };
+        Arc::new(Rich::of_attributed(words, usual).stamped())
+    });
     let minimum = property_get(field, "minimumFontSize").map_or(0.0, f64::from_bits);
     let look = TextLook {
         text: shown,
         font,
         color,
         shadow: None,
-        alignment: property_get(field, "textAlignment").map_or(0, |value| value as isize),
+        alignment,
         line_break: LINE_BREAK_CLIPPING,
         lines: 1,
         size: (rect.size.width, rect.size.height),
         minimum_font_size: get_flag(field, "adjustsFontSizeToFitWidth", false).then_some(minimum),
+        rich,
     };
     Some((look, rect))
 }

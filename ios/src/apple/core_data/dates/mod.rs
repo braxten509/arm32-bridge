@@ -45,7 +45,7 @@ pub use parse_pattern::{parse_date, Parsed};
 pub use time_zone::{call_f64, date_seconds, resolve_wall, unix_to_wall, wall_to_unix, zone_offset};
 
 /// Seconds between the Unix epoch (1970-01-01) and Apple's reference date (2001-01-01).
-pub(super) const SINCE_1970: f64 = 978_307_200.0;
+pub(crate) const SINCE_1970: f64 = 978_307_200.0;
 /// `NSDateComponentUndefined` (`NSIntegerMax`).
 pub const UNDEFINED: i64 = i64::MAX;
 

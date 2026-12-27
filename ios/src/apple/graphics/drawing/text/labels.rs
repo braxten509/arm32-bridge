@@ -5,18 +5,18 @@
 //! `compose::fingerprint`, `apple::core_data::workers`, and `drawing`'s `Canvas` and PNG helpers.
 //!
 //! Main parts, in order: cache/pixel limits, `TextLook` and `TextFiles` cache types, public
-//! `text_box()` and `text_pictures()`, drawing-internal `look_bitmap()`, and parallel helpers.
+//! `text_box()` and `text_pictures()`, `look_bitmap()`, and parallel helpers.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::apple::core_data::workers;
 use crate::apple::graphics::geometry::{Rect, Transform};
 
 use super::super::compose;
 use super::super::{encode_png, remove_picture_file, write_png_file, Bitmap, Canvas, Space, PREMULTIPLIED_LAST};
-use super::fonts::Font;
-use super::layout::{lay_out, lines_in, size_of};
+use super::layout::{lay_out, Room, CLIP};
+use super::styles::{Paragraph, Rich, Style};
 
 /// Maximum pixels rendered for a single label bitmap.
 const MAX_LABEL_PIXELS: f64 = 16e6;
@@ -49,6 +49,8 @@ pub struct TextLook {
     /// Set when the font shrinks to fit a single line's width
     /// (adjustsFontSizeToFitWidth): the smallest size it may take.
     pub minimum_font_size: Option<f64>,
+    /// Text whose parts look different, in place of `text` in one font, color and alignment.
+    pub rich: Option<Arc<Rich>>,
 }
 
 /// A look at a scale, as a key: a fingerprint of its exact values (every
@@ -203,13 +205,39 @@ impl TextFiles {
 }
 
 /// The size `text` takes in a font (name, points) no wider than `width`, on
-/// at most `lines` lines (1: one line cut by `mode`; 0: any number), as
-/// UILabel sizes it to fit.
+/// at most `lines` lines (1: one line cut by `mode`; 0: any number), in whole points.
 pub fn text_box(text: &str, font: &(String, f64), width: f64, lines: isize, mode: isize) -> (f64, f64) {
-    let font = Font::named(&font.0, font.1);
-    let laid = lay_out(&font, text, width, lines == 1, lines.max(0) as usize, mode);
-    let size = size_of(&font, text, &laid, width);
-    (size.width, size.height)
+    if text.is_empty() {
+        return (0.0, 0.0);
+    }
+    let style = Style {
+        font: font.clone(),
+        ..Style::default()
+    };
+    let (width, height) = rich_box(&Rich::plain(text, style), width, lines, mode);
+    (width.ceil(), height.ceil())
+}
+
+/// The size a label's text takes no wider than `width`, on at most `lines` lines, as `text_box`, but exact.
+pub(crate) fn rich_box(rich: &Rich, width: f64, lines: isize, mode: isize) -> (f64, f64) {
+    let laid = lay_out(rich, &label_room(width, f64::INFINITY, lines, mode));
+    let across = if width.is_finite() {
+        laid.box_width()
+    } else {
+        laid.width()
+    };
+    (across, laid.height())
+}
+
+fn label_room(width: f64, height: f64, lines: isize, mode: isize) -> Room<'static> {
+    let open = |side: f64| if side > 0.0 { side } else { f64::INFINITY };
+    Room {
+        height: open(height),
+        lines: lines.max(0) as usize,
+        single: lines == 1,
+        line_break: Some(mode),
+        ..Room::wide(open(width))
+    }
 }
 
 /// PNG files showing one screen's `looks` at `scale` pixels per point
@@ -230,13 +258,11 @@ pub fn text_pictures(looks: &[&TextLook], scale: f64) -> Vec<Option<String>> {
 }
 
 /// Renders a `TextLook` into a top-down bitmap at `scale` pixels per point.
-pub(in crate::apple::graphics::drawing) fn look_bitmap(look: &TextLook, scale: f64) -> Option<Bitmap> {
+fn look_bitmap(look: &TextLook, scale: f64) -> Option<Bitmap> {
     let (width, height) = ((look.size.0 * scale).ceil(), (look.size.1 * scale).ceil());
     if !(width >= 1.0 && height >= 1.0 && width * height <= MAX_LABEL_PIXELS) {
         return None;
     }
-    let (font, lines) = label_lines(look);
-    font.face?;
     let mut canvas = Canvas::new(
         std::ptr::null_mut(),
         width as usize,
@@ -256,25 +282,32 @@ pub(in crate::apple::graphics::drawing) fn look_bitmap(look: &TextLook, scale: f
         tx: 0.0,
         ty: height,
     };
-    let block = lines.len() as f64 * font.line_height();
-    let rect = Rect::new(0.0, (look.size.1 - block) / 2.0, look.size.0, block);
-    if let Some((color, (right, down))) = look.shadow {
-        canvas.state.fill = color;
-        canvas.draw_text(
-            &font,
-            &lines,
-            Rect::new(
-                rect.origin.x + right,
-                rect.origin.y + down,
-                rect.size.width,
-                rect.size.height,
-            ),
-            look.alignment,
-        );
-    }
-    canvas.state.fill = look.color;
-    canvas.draw_text(&font, &lines, rect, look.alignment);
+    canvas.draw_look(look, Rect::new(0.0, 0.0, look.size.0, look.size.1));
     Some(canvas.snapshot())
+}
+
+impl Canvas {
+    /// Draws a label's text in the middle of `rect` up and down, its shadow under it.
+    pub(in crate::apple::graphics::drawing) fn draw_look(&mut self, look: &TextLook, rect: Rect) {
+        let rich = shown(look);
+        let room = label_room(look.size.0, look.size.1, look.lines, look.line_break);
+        let laid = lay_out(&rich, &room);
+        let top = rect.origin.y + (rect.size.height - laid.height()) / 2.0;
+        let clip = Rect::new(rect.origin.x, top, rect.size.width, laid.height());
+        let own = self.state.clone();
+        if let Some((color, (right, down))) = look.shadow {
+            let dark = rich.changed(|style| {
+                style.color = Some(color);
+                style.background = None;
+            });
+            let clip = Rect::new(clip.origin.x + right, top + down, clip.size.width, clip.size.height);
+            let place = (clip.origin.x, clip.origin.y);
+            self.draw_laid(&lay_out(&dark, &room), place, Some(clip));
+        }
+        self.state.fill = look.color;
+        self.draw_laid(&laid, (rect.origin.x, top), Some(clip));
+        self.state.fill = own.fill;
+    }
 }
 
 /// A look drawn at `scale` pixels per point: width, height and straight
@@ -303,30 +336,33 @@ pub(super) fn draw_in_parallel(
     slots.into_iter().map(|(_, file)| file).collect()
 }
 
-/// The font a label draws with (smaller when it shrinks to fit) and the
-/// lines it shows: one cut as its line break mode says, or wrapped, no
-/// more than numberOfLines or than fit its height.
-fn label_lines(look: &TextLook) -> (Font, Vec<Vec<char>>) {
-    let (width, height) = look.size;
-    let single_line = look.lines == 1;
-    let mut font = Font::named(&look.font.0, look.font.1);
-    if let (true, Some(minimum)) = (single_line, look.minimum_font_size) {
-        let first = look.text.split(['\n', '\u{2028}', '\u{2029}']).next().unwrap_or("");
-        let first: Vec<char> = first.chars().collect();
-        let wide = font.width(&first);
-        if wide > width && width > 0.0 {
-            // Widths grow with the size; a hair under so it surely fits.
-            font.size = (font.size * width / wide * SHRINK_FIT_MARGIN)
-                .max(minimum.max(1.0))
-                .min(font.size);
+/// What a label draws: its text in its look, smaller when it shrinks to fit.
+fn shown(look: &TextLook) -> Rich {
+    let rich = match &look.rich {
+        Some(rich) => Rich::clone(rich),
+        None => {
+            let paragraph = Paragraph {
+                alignment: look.alignment,
+                ..Paragraph::default()
+            };
+            let style = Style {
+                font: look.font.clone(),
+                paragraph: paragraph.into(),
+                ..Style::default()
+            };
+            Rich::plain(&look.text, style)
         }
-    }
-    let fit = lines_in(&font, height);
-    let max_lines = match (look.lines.max(0) as usize, fit) {
-        (0, fit) => fit,
-        (wanted, 0) => wanted,
-        (wanted, fit) => wanted.min(fit),
     };
-    let lines = lay_out(&font, &look.text, width, single_line, max_lines, look.line_break);
-    (font, lines)
+    let (Some(minimum), 1) = (look.minimum_font_size, look.lines) else {
+        return rich;
+    };
+    let wide = rich_box(&rich, f64::INFINITY, 1, CLIP).0;
+    let width = look.size.0;
+    if wide <= width || width <= 0.0 {
+        return rich;
+    }
+    // Widths grow with the size; a hair under so it surely fits.
+    let size = look.font.1.max(f64::MIN_POSITIVE);
+    let scale = (width / wide * SHRINK_FIT_MARGIN).max(minimum.max(1.0) / size).min(1.0);
+    rich.scaled(scale)
 }

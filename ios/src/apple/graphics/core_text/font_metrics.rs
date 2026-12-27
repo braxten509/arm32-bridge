@@ -15,8 +15,8 @@ use ttf_parser::{GlyphId, OutlineBuilder};
 use super::font::{default_font_state, resolve_font_state, FontState};
 use crate::apple::core_data::string;
 use crate::apple::graphics::drawing::{
-    context_text_transform, draw_glyph_outline_in, new_path, path_close, path_curve, path_line, path_move, path_quad,
-    stand_in_measures, system_loaded_face, Measures, Outline,
+    context_text_transform, draw_color_glyph_in, draw_glyph_outline_in, new_path, path_close, path_curve, path_line,
+    path_move, path_quad, stand_in_measures, system_loaded_face, Measures, Outline,
 };
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
 use crate::apple_objects::runtime::Id;
@@ -351,6 +351,17 @@ pub(super) fn render_glyphs_in_context(
     let mut outline = Outline::default();
     let count = glyphs.len().min(positions.len());
     for i in 0..count {
+        let place = Transform {
+            a: state.size,
+            b: 0.0,
+            c: 0.0,
+            d: state.size,
+            tx: positions[i].x,
+            ty: positions[i].y,
+        };
+        if draw_color_glyph_in(context, loaded, glyphs[i], geometry::concat(place, combined)) {
+            continue;
+        }
         let mut builder = CanvasOutlineBuilder {
             outline: &mut outline,
             transform: combined,

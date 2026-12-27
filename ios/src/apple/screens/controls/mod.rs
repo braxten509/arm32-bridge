@@ -67,6 +67,7 @@ mod switches;
 mod tables;
 mod tabs;
 mod text_inputs;
+mod text_kit;
 mod view_extras;
 pub(crate) mod virtual_pad;
 mod visual_effects;
@@ -131,6 +132,7 @@ pub(crate) use spinners::spinner_show;
 pub(crate) use tables::{
     add_path, clear_selection, deselect_path, heading_parts, registered_class, same_path, select_path, selected,
 };
+pub(crate) use text_kit::{replace_typed, selection_changed};
 pub(super) use wheel_picker::pieces as picker_pieces;
 
 /// Registers all UIKit control, text, scrolling, navigation, table, collection, alert, and picker classes.

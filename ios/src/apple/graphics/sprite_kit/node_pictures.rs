@@ -320,6 +320,7 @@ fn draw_label(look: &LabelLook) -> Option<NodePicture> {
         lines: look.lines,
         size: (width, height),
         minimum_font_size: None,
+        rich: None,
     };
     let bitmap = drawn(Size { width, height }, look.scale, Point::default(), || {
         drawing::draw_text_here(&text, Rect::new(0.0, 0.0, width, height));

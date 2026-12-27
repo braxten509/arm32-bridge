@@ -10,6 +10,7 @@ mod differences;
 mod durations;
 mod file_handles;
 mod key_values;
+mod orthography;
 mod pipes;
 mod settings;
 mod streams;
@@ -21,6 +22,7 @@ pub fn register() {
     values::register();
     file_handles::register();
     key_values::register();
+    orthography::register();
     differences::register();
     durations::register();
     pipes::register();

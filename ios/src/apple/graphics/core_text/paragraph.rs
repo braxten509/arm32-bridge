@@ -15,8 +15,9 @@ use std::sync::OnceLock;
 
 use super::{define_counted_class, make_counted_object, object_state};
 use crate::apple::core_data::{collections, string};
+use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
-use crate::apple_objects::runtime::{Class, Id};
+use crate::apple_objects::runtime::{self, Class, Id};
 use crate::loader::symbols::Registry;
 
 pub(super) const ALIGNMENT_LEFT: u8 = 0;
@@ -212,6 +213,24 @@ pub(super) fn paragraph_style_state(style: Id) -> ParagraphStyleState {
         return copy;
     }
     ParagraphStyleState::default()
+}
+
+/// A `CTTextAlignment` as an `NSTextAlignment`, which has right and center the other way round.
+pub(super) fn on_screen_alignment(alignment: u8) -> isize {
+    match alignment {
+        ALIGNMENT_CENTER => 1,
+        ALIGNMENT_RIGHT => 2,
+        alignment => isize::from(alignment),
+    }
+}
+
+/// Alignment and place of a `CTTextTab`, or of an `NSTextTab`.
+pub(super) fn tab_place(tab: Id) -> (isize, f64) {
+    let (class, _) = ensure_text_tab_class();
+    match object_state::<TextTabState>(tab, class) {
+        Some(state) => (on_screen_alignment(state.alignment), state.location),
+        None => (runtime::send(tab, "alignment", &[]) as isize, ask(tab, "location")),
+    }
 }
 
 /// Queries `(ascent, descent, width)` from a `CTRunDelegateRef`, returning `None` if invalid.

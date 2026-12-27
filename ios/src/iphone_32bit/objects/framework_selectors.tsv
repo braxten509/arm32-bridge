@@ -28,6 +28,8 @@ CATransform3DValue	{CATransform3D=ffffffffffffffff}@:
 CGAffineTransformValue	{CGAffineTransform=ffffff}@:
 CGColor	^{CGColor=}@:
 CGContext	^{CGContext=}@:
+CGGlyphAtIndex:	S@:I
+CGGlyphAtIndex:isValidIndex:	S@:I^c
 CGImage	^{CGImage=}@:
 CGImageWithOptions:	^{CGImage=}@:@
 CGPath	^{CGPath=}@:
@@ -368,6 +370,7 @@ addSubview:	v@:@
 addSuiteNamed:	v@:@
 addTarget:action:	v@:@:
 addTarget:action:forControlEvents:	v@:@:I
+addTextContainer:	v@:@
 addTextFieldWithConfigurationHandler:	v@:@?
 addTimeInterval:	@@:d
 addTimer:forMode:	v@:@@
@@ -729,6 +732,7 @@ attachedBehaviorType	i@:
 attachedNodes	@@:
 attachmentBoundsForTextContainer:proposedLineFragment:glyphPosition:characterIndex:	{CGRect={CGPoint=ff}{CGSize=ff}}@:@{CGRect={CGPoint=ff}{CGSize=ff}}{CGPoint=ff}I
 attachmentRange	{UIFloatRange=ff}@:
+attachmentSizeForGlyphAtIndex:	{CGSize=ff}@:I
 attachmentWithIdentifier:URL:options:error:	@@:@@@^@
 attachments	@@:
 attemptRecoveryFromError:optionIndex:	c@:@I
@@ -1017,6 +1021,7 @@ boundaryIdentifiers	@@:
 boundaryWithIdentifier:	@@:@
 boundingBox	{SCNBoundingBox={SCNVector3=fff}{SCNVector3=fff}}@:
 boundingMapRect	{MKMapRect={MKMapPoint=dd}{MKMapSize=dd}}@:
+boundingRectForGlyphRange:inTextContainer:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{_NSRange=II}@
 boundingRectWithSize:options:attributes:context:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGSize=ff}I@@
 boundingRectWithSize:options:context:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGSize=ff}i@
 boundingRegion	{MKCoordinateRegion={CLLocationCoordinate2D=dd}{MKCoordinateSpan=dd}}@:
@@ -1287,10 +1292,13 @@ chapterMetadataGroupsWithTitleLocale:containingItemsWithCommonKeys:	@@:@@
 charValue	c@:
 characterAtIndex:	S@:I
 characterDirectionForLanguage:	I@:@
+characterIndexForGlyphAtIndex:	I@:I
+characterIndexForPoint:inTextContainer:fractionOfDistanceBetweenInsertionPoints:	I@:{CGPoint=ff}@^f
 characterIsMember:	c@:S
 characterOffsetOfPosition:withinRange:	i@:@@
 characterRangeAtPoint:	@@:{CGPoint=ff}
 characterRangeByExtendingPosition:inDirection:	@@:@i
+characterRangeForGlyphRange:actualGlyphRange:	{_NSRange=II}@:{_NSRange=II}^{_NSRange=II}
 characterSetWithBitmapRepresentation:	@@:@
 characterSetWithCharactersInString:	@@:@
 characterSetWithContentsOfFile:	@@:@
@@ -2310,8 +2318,10 @@ drawAtPoint:forWidth:withFont:lineBreakMode:	{CGSize=ff}@:{CGPoint=ff}f@i
 drawAtPoint:forWidth:withFont:minFontSize:actualFontSize:lineBreakMode:baselineAdjustment:	{CGSize=ff}@:{CGPoint=ff}f@f^fii
 drawAtPoint:withAttributes:	v@:{CGPoint=ff}@
 drawAtPoint:withFont:	{CGSize=ff}@:{CGPoint=ff}@
+drawBackgroundForGlyphRange:atPoint:	v@:{_NSRange=II}{CGPoint=ff}
 drawContentForPageAtIndex:inRect:	v@:i{CGRect={CGPoint=ff}{CGSize=ff}}
 drawFooterForPageAtIndex:inRect:	v@:i{CGRect={CGPoint=ff}{CGSize=ff}}
+drawGlyphsForGlyphRange:atPoint:	v@:{_NSRange=II}{CGPoint=ff}
 drawHeaderForPageAtIndex:inRect:	v@:i{CGRect={CGPoint=ff}{CGSize=ff}}
 drawImage:atPoint:fromRect:	v@:@{CGPoint=ff}{CGRect={CGPoint=ff}{CGSize=ff}}
 drawImage:inRect:fromRect:	v@:@{CGRect={CGPoint=ff}{CGSize=ff}}{CGRect={CGPoint=ff}{CGSize=ff}}
@@ -2343,6 +2353,7 @@ drawableProperties	@@:
 drawableStencilFormat	i@:
 drawableWidth	i@:
 drawsAsynchronously	c@:
+drawsOutsideLineFragmentForGlyphAtIndex:	c@:I
 dropValuesWithCount:	v@:I
 dueDateComponents	@@:
 duplex	i@:
@@ -2485,6 +2496,12 @@ endUpdates	v@:
 engine	@@:
 enqueueNotification:postingStyle:	v@:@I
 enqueueNotification:postingStyle:coalesceMask:forModes:	v@:@II@
+ensureGlyphsForCharacterRange:	v@:{_NSRange=II}
+ensureGlyphsForGlyphRange:	v@:{_NSRange=II}
+ensureLayoutForBoundingRect:inTextContainer:	v@:{CGRect={CGPoint=ff}{CGSize=ff}}@
+ensureLayoutForCharacterRange:	v@:{_NSRange=II}
+ensureLayoutForGlyphRange:	v@:{_NSRange=II}
+ensureLayoutForTextContainer:	v@:@
 enterState:	c@:#
 entersFullScreenWhenPlaybackBegins	c@:
 entersReaderIfAvailable	c@:
@@ -2510,6 +2527,7 @@ enumerateByteRangesUsingBlock:	v@:@?
 enumerateChildNodesUsingBlock:	v@:@?
 enumerateChildNodesWithName:usingBlock:	v@:@@?
 enumerateDatesStartingAfterDate:matchingComponents:options:usingBlock:	v@:@@I@?
+enumerateEnclosingRectsForGlyphRange:withinSelectedGlyphRange:inTextContainer:usingBlock:	v@:{_NSRange=II}{_NSRange=II}@@?
 enumerateEventHandlers:	v@:@
 enumerateEventsMatchingPredicate:usingBlock:	v@:@@?
 enumerateGroupsWithTypes:usingBlock:failureBlock:	v@:I@?@?
@@ -2519,6 +2537,7 @@ enumerateIndexesUsingBlock:	v@:@?
 enumerateIndexesWithOptions:usingBlock:	v@:I@?
 enumerateKeysAndObjectsUsingBlock:	v@:@?
 enumerateKeysAndObjectsWithOptions:usingBlock:	v@:I@?
+enumerateLineFragmentsForGlyphRange:usingBlock:	v@:{_NSRange=II}@?
 enumerateLinesUsingBlock:	v@:@?
 enumerateLinguisticTagsInRange:scheme:options:orthography:usingBlock:	v@:{_NSRange=II}@I@@?
 enumerateMatchesInString:options:range:usingBlock:	v@:@I{_NSRange=II}@?
@@ -2586,6 +2605,7 @@ exchangeObjectAtIndex:withObjectAtIndex:	v@:II
 exchangeOverlayAtIndex:withOverlayAtIndex:	v@:II
 exchangeSubviewAtIndex:withSubviewAtIndex:	v@:ii
 excludedActivityTypes	@@:
+exclusionPaths	@@:
 executableArchitectures	@@:
 executablePath	@@:
 executableURL	@@:
@@ -2643,6 +2663,9 @@ extendedLogDataStringEncoding	I@:
 extent	{CGRect={CGPoint=ff}{CGSize=ff}}@:
 externalPlaybackVideoGravity	@@:
 extraAttributes	@@:
+extraLineFragmentRect	{CGRect={CGPoint=ff}{CGSize=ff}}@:
+extraLineFragmentTextContainer	@@:
+extraLineFragmentUsedRect	{CGRect={CGPoint=ff}{CGSize=ff}}@:
 extrapolateTimeFromAnchor:	@@:@
 extrusionDepth	f@:
 faceID	i@:
@@ -2763,6 +2786,7 @@ fileWrapper	@@:
 fileWrappers	@@:
 filename	@@:
 fill	v@:
+fillBackgroundRectArray:count:forCharacterRange:color:	v@:r^{CGRect={CGPoint=ff}{CGSize=ff}}I{_NSRange=II}@
 fillColor	^{CGColor=}@:
 fillColor	@@:	class:SKShapeNode
 fillColor	@@:	class:MKOverlayPathView
@@ -2838,6 +2862,8 @@ firstObject	@@:
 firstObjectCommonWithArray:	@@:@
 firstOtherButtonIndex	i@:
 firstRectForRange:	{CGRect={CGPoint=ff}{CGSize=ff}}@:@
+firstUnlaidCharacterIndex	I@:
+firstUnlaidGlyphIndex	I@:
 firstWeekday	I@:
 fixedAttachmentWithItem:attachedToItem:attachmentAnchor:	@@:@@{CGPoint=ff}
 fixedCoordinateSpace	@@:
@@ -2907,6 +2933,7 @@ forwardPlaybackEndTime	{CMTime=qiIq}@:
 forwardingTargetForSelector:	@@::
 fractionComplete	f@:
 fractionCompleted	d@:
+fractionOfDistanceThroughGlyphForPoint:inTextContainer:	f@:{CGPoint=ff}@
 fragment	@@:
 fragmentFunctionName	@@:
 fragmentShader	@@:
@@ -3012,6 +3039,8 @@ getDistanceFrom:	d@:@
 getEra:year:month:day:fromDate:	v@:^i^i^i^i@
 getEra:yearForWeekOfYear:weekOfYear:weekday:fromDate:	v@:^i^i^i^i@
 getFileSystemRepresentation:maxLength:	c@:*I
+getFirstUnlaidCharacterIndex:glyphIndex:	v@:^I^I
+getGlyphsInRange:glyphs:properties:characterIndexes:bidiLevels:	I@:{_NSRange=II}^S^i^I^C
 getHour:minute:second:nanosecond:fromDate:	v@:^i^i^i^i@
 getHue:saturation:brightness:alpha:	c@:^f^f^f^f
 getIndexes:	v@:^I	all-out
@@ -3021,6 +3050,7 @@ getInputStream:outputStream:	c@:^@^@
 getKeyframeTimeForIndex:	f@:I
 getKeyframeValueForIndex:	@@:I
 getLineDash:count:phase:	v@:^f^i^f	counted-out
+getLineFragmentInsertionPointsForCharacterAtIndex:alternatePositions:inDisplayOrder:positions:characterIndexes:	I@:Icc^f^I
 getLineStart:end:contentsEnd:forRange:	v@:^I^I^I{_NSRange=II}
 getNotificationCategoriesWithCompletionHandler:	v@:@?
 getNotificationSettingsWithCompletionHandler:	v@:@?
@@ -3053,6 +3083,15 @@ glkViewController:willPause:	v@:@c
 glkViewControllerUpdate:	v@:@
 globallyUniqueString	@@:
 glowWidth	f@:
+glyphAtIndex:	S@:I
+glyphAtIndex:isValidIndex:	S@:I^c
+glyphIndexForCharacterAtIndex:	I@:I
+glyphIndexForPoint:inTextContainer:	I@:{CGPoint=ff}@
+glyphIndexForPoint:inTextContainer:fractionOfDistanceThroughGlyph:	I@:{CGPoint=ff}@^f
+glyphRangeForBoundingRect:inTextContainer:	{_NSRange=II}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
+glyphRangeForBoundingRectWithoutAdditionalLayout:inTextContainer:	{_NSRange=II}@:{CGRect={CGPoint=ff}{CGSize=ff}}@
+glyphRangeForCharacterRange:actualCharacterRange:	{_NSRange=II}@:{_NSRange=II}^{_NSRange=II}
+glyphRangeForTextContainer:	{_NSRange=II}@:@
 goBack	v@:
 goBack	@@:	class:WKWebView
 goForward	v@:
@@ -3192,6 +3231,7 @@ headingOrientation	i@:
 height	I@:
 height	f@:	class:SCNGeometry
 heightAnchor	@@:
+heightTracksTextView	c@:
 helpAnchor	@@:
 hiddenPointerStyle	@@:
 hide	@@:
@@ -3498,6 +3538,7 @@ initWithComponentClass:	@@:#
 initWithConcurrencyType:	@@:I
 initWithCondition:	@@:i
 initWithConfiguration:	@@:@
+initWithContainerSize:	@@:{CGSize=ff}
 initWithContentURL:	@@:@
 initWithContentViewController:	@@:@
 initWithContentsOfFile:	@@:@
@@ -3590,6 +3631,7 @@ initWithFrame:options:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 initWithFrame:primaryAction:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 initWithFrame:reuseIdentifier:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 initWithFrame:style:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}i
+initWithFrame:textContainer:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 initWithGraphNodes:radius:	@@:@f	float
 initWithGridPosition:	@@:d
 initWithHost:port:protocol:realm:authenticationMethod:	@@:@i@@@
@@ -3963,6 +4005,7 @@ insertSubview:aboveSubview:	v@:@@
 insertSubview:atIndex:	v@:@i
 insertSubview:belowSubview:	v@:@@
 insertText:	v@:@
+insertTextContainer:atIndex:	v@:@I
 insertTimeRange:ofAsset:atTime:error:	c@:{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}@{CMTime=qiIq}^@
 insertTimeRange:ofTrack:atTime:error:	c@:{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}@{CMTime=qiIq}^@
 insertTimeRanges:ofTracks:atTime:error:	c@:@@{CMTime=qiIq}^@
@@ -4018,8 +4061,13 @@ intrinsicContentSize	{CGSize=ff}@:
 invalidProductIdentifiers	@@:
 invalidate	v@:
 invalidateAndCancel	v@:
+invalidateDisplayForCharacterRange:	v@:{_NSRange=II}
+invalidateDisplayForGlyphRange:	v@:{_NSRange=II}
+invalidateGlyphsForCharacterRange:changeInLength:actualCharacterRange:	v@:{_NSRange=II}i^{_NSRange=II}
 invalidateIntrinsicContentSize	v@:
 invalidateLayout	v@:
+invalidateLayoutForCharacterRange:actualCharacterRange:	v@:{_NSRange=II}^{_NSRange=II}
+invalidateLayoutForCharacterRange:isSoft:actualCharacterRange:	v@:{_NSRange=II}c^{_NSRange=II}
 invalidatePath	v@:
 inverseDifference	@@:
 inverseKinematicsConstraintWithChainRootNode:	@@:@
@@ -4333,6 +4381,7 @@ isSelectable	c@:
 isSelected	c@:
 isSelfContained	c@:
 isSessionOnly	c@:
+isSimpleRectangularTextContainer	c@:
 isSnapshot	c@:
 isSourceTypeAvailable:	c@:i
 isSpeaking	c@:
@@ -4379,6 +4428,7 @@ isValid	c@:
 isValidDate	c@:
 isValidDateInCalendar:	c@:@
 isValidForAsset:timeRange:validationDelegate:	c@:@{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}@
+isValidGlyphIndex:	c@:I
 isValidJSONObject:	c@:@
 isValidNextState:	c@:#
 isVertical	c@:
@@ -4512,6 +4562,13 @@ layoutDirection	i@:
 layoutFrame	{CGRect={CGPoint=ff}{CGSize=ff}}@:
 layoutGuides	@@:
 layoutIfNeeded	v@:
+layoutManager	@@:
+layoutManager:didCompleteLayoutForTextContainer:atEnd:	v@:@@c
+layoutManager:lineSpacingAfterGlyphAtIndex:withProposedLineFragmentRect:	f@:@I{CGRect={CGPoint=ff}{CGSize=ff}}
+layoutManager:paragraphSpacingAfterGlyphAtIndex:withProposedLineFragmentRect:	f@:@I{CGRect={CGPoint=ff}{CGSize=ff}}
+layoutManager:paragraphSpacingBeforeGlyphAtIndex:withProposedLineFragmentRect:	f@:@I{CGRect={CGPoint=ff}{CGSize=ff}}
+layoutManager:shouldSetLineFragmentRect:lineFragmentUsedRect:baselineOffset:inTextContainer:forGlyphRange:	c@:@^{CGRect={CGPoint=ff}{CGSize=ff}}^{CGRect={CGPoint=ff}{CGSize=ff}}^f@{_NSRange=II}
+layoutManagerDidInvalidateLayout:	v@:@
 layoutManagers	@@:
 layoutMargins	{UIEdgeInsets=ffff}@:
 layoutMarginsDidChange	v@:
@@ -4585,6 +4642,12 @@ lineCapStyle	i@:
 lineDashPattern	@@:
 lineDashPhase	f@:
 lineDirectionForLanguage:	I@:@
+lineFragmentPadding	f@:
+lineFragmentRectForGlyphAtIndex:effectiveRange:	{CGRect={CGPoint=ff}{CGSize=ff}}@:I^{_NSRange=II}
+lineFragmentRectForGlyphAtIndex:effectiveRange:withoutAdditionalLayout:	{CGRect={CGPoint=ff}{CGSize=ff}}@:I^{_NSRange=II}c
+lineFragmentRectForProposedRect:atIndex:writingDirection:remainingRect:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}Ii^{CGRect={CGPoint=ff}{CGSize=ff}}
+lineFragmentUsedRectForGlyphAtIndex:effectiveRange:	{CGRect={CGPoint=ff}{CGSize=ff}}@:I^{_NSRange=II}
+lineFragmentUsedRectForGlyphAtIndex:effectiveRange:withoutAdditionalLayout:	{CGRect={CGPoint=ff}{CGSize=ff}}@:I^{_NSRange=II}c
 lineHeight	f@:
 lineHeightMultiple	f@:
 lineJoin	@@:
@@ -4725,6 +4788,7 @@ localizedUppercaseString	@@:
 localizedValueForFieldKey:	@@:@
 location	@@:
 location	i@:	class:GKAccessPoint
+locationForGlyphAtIndex:	{CGPoint=ff}@:I
 locationInNode:	{CGPoint=ff}@:@
 locationInView:	{CGPoint=ff}@:@
 locationManager:didChangeAuthorizationStatus:	v@:@i
@@ -4890,9 +4954,9 @@ material	@@:
 materialPropertyWithContents:	@@:@
 materialWithName:	@@:@
 materials	@@:
-matrixFloat2x2Value	{CLLocationCoordinate2D=dd}@:
 matrix	{_GLKMatrix3=[9f]}@:
 matrix	{CGAffineTransform=ffffff}@:	class:UIFontDescriptor
+matrixFloat2x2Value	{CLLocationCoordinate2D=dd}@:
 maxAcceleration	f@:	float-result
 maxAllowedRotationAngleForJoint:	f@:@
 maxBiometryLockoutAttempts	@@:
@@ -4921,6 +4985,7 @@ maximumGradeForFacts:	f@:@	float-result
 maximumIntegerDigits	I@:
 maximumLengthOfBytesUsingEncoding:	I@:I
 maximumLineHeight	f@:
+maximumNumberOfLines	I@:
 maximumNumberOfTouches	I@:
 maximumPoints	i@:
 maximumRangeOfUnit:	{_NSRange=II}@:I
@@ -5265,6 +5330,7 @@ normalizedCropRect	{CGRect={CGPoint=ff}{CGSize=ff}}@:
 notANumber	@@:
 notANumberSymbol	@@:
 notPredicateWithSubpredicate:	@@:@
+notShownAttributeForGlyphAtIndex:	c@:I
 notes	@@:
 notificationBatchingInterval	d@:
 notificationCenterSetting	i@:
@@ -5296,6 +5362,7 @@ numberOfComponents	i@:
 numberOfComponents	I@:	class:CIColor
 numberOfComponentsInPickerView:	i@:@
 numberOfDroppedVideoFrames	i@:
+numberOfGlyphs	I@:
 numberOfInputs	I@:
 numberOfItems	i@:
 numberOfItemsInSection:	i@:i
@@ -6097,6 +6164,7 @@ priority	i@:	class:EKReminder
 privateFrameworksPath	@@:
 privateFrameworksURL	@@:
 processEditing	v@:
+processEditingForTextStorage:edited:range:changeInLength:invalidatedRange:	v@:@I{_NSRange=II}i{_NSRange=II}
 processIdentifier	i@:
 processInfo	@@:
 processName	@@:
@@ -6132,6 +6200,7 @@ propertiesToFetch	@@:
 propertiesToGroupBy	@@:
 property	@@:
 propertyCache	@@:
+propertyForGlyphAtIndex:	i@:I
 propertyForKey:	@@:@
 propertyForKey:inRequest:	@@:@@
 propertyList	@@:
@@ -6221,6 +6290,7 @@ rangeOfFirstMatchInString:options:range:	{_NSRange=II}@:@I{_NSRange=II}
 rangeOfFragment	{_NSRange=II}@:
 rangeOfHost	{_NSRange=II}@:
 rangeOfMisspelledWordInString:range:startingAt:wrap:language:	{_NSRange=II}@:@{_NSRange=II}ic@
+rangeOfNominallySpacedGlyphsContainingIndex:	{_NSRange=II}@:I
 rangeOfPassword	{_NSRange=II}@:
 rangeOfPath	{_NSRange=II}@:
 rangeOfPort	{_NSRange=II}@:
@@ -6551,6 +6621,7 @@ removeSuiteNamed:	v@:@
 removeTapOnBus:	v@:I
 removeTarget:action:	v@:@:
 removeTarget:action:forControlEvents:	v@:@:I
+removeTextContainerAtIndex:	v@:I
 removeTimeObserver:	v@:@
 removeTimeRange:	v@:{CMTimeRange={CMTime=qiIq}{CMTime=qiIq}}
 removeTrack:	v@:@
@@ -6601,6 +6672,7 @@ replaceChildNode:with:	v@:@@
 replaceCurrentItemWithPlayerItem:	v@:@
 replaceItemAtURL:options:error:	@@:@I^@
 replaceItemAtURL:withItemAtURL:backupItemName:options:resultingItemURL:error:	c@:@@@I^@^@
+replaceLayoutManager:	v@:@
 replaceMatchesInString:options:range:withTemplate:	I@:@I{_NSRange=II}@
 replaceMaterialAtIndex:withMaterial:	v@:I@
 replaceObjectAtIndex:withObject:	v@:I@
@@ -6614,6 +6686,7 @@ replacePersistentStoreAtURL:destinationOptions:withPersistentStoreFromURL:source
 replacePointerAtIndex:withPointer:	v@:I^v
 replaceRange:withText:	v@:@@
 replaceSublayer:with:	v@:@@
+replaceTextStorage:	v@:@
 replacementCheckingResultWithRange:replacementString:	@@:{_NSRange=II}@
 replacementObjectForCoder:	@@:@
 replacementObjectForKeyedArchiver:	@@:@
@@ -7785,6 +7858,7 @@ setEventAttribution:	v@:@
 setEventStore:	v@:@
 setEvictsObjectsWithDiscardedContent:	v@:c
 setExcludedActivityTypes:	v@:@
+setExclusionPaths:	v@:@
 setExclusive:	v@:c
 setExclusiveTouch:	v@:c
 setExitsFullScreenWhenPlaybackEnds:	v@:c
@@ -7800,6 +7874,7 @@ setExtendedLanguageTag:	v@:@
 setExtendedLayoutIncludesOpaqueBars:	v@:c
 setExternalPlaybackVideoGravity:	v@:@
 setExtraAttributes:	v@:@
+setExtraLineFragmentRect:usedRect:textContainer:	v@:{CGRect={CGPoint=ff}{CGSize=ff}}{CGRect={CGPoint=ff}{CGSize=ff}}@
 setExtrusionDepth:	v@:f
 setFadeInDuration:	v@:f
 setFadeOutDuration:	v@:f
@@ -8047,6 +8122,7 @@ setLanguageCode:	v@:@
 setLatestReleaseID:	v@:@
 setLaunchImageName:	v@:@
 setLayerInstructions:	v@:@
+setLayoutManager:	v@:@
 setLayoutMargins:	v@:{UIEdgeInsets=ffff}
 setLayoutMarginsRelativeArrangement:	v@:c
 setLeaderboardCategory:	v@:@
@@ -8088,6 +8164,8 @@ setLineCapStyle:	v@:i
 setLineDash:count:phase:	v@:^fif	in-array
 setLineDashPattern:	v@:@
 setLineDashPhase:	v@:f
+setLineFragmentPadding:	v@:f
+setLineFragmentRect:forGlyphRange:usedRect:	v@:{CGRect={CGPoint=ff}{CGSize=ff}}{_NSRange=II}{CGRect={CGPoint=ff}{CGSize=ff}}
 setLineHeightMultiple:	v@:f
 setLineJoin:	v@:@
 setLineJoin:	v@:i	class:MKOverlayPathView
@@ -8111,6 +8189,7 @@ setLocalizedName:	v@:@
 setLocalizedReason:	v@:@
 setLocation:	v@:@
 setLocation:	v@:i	class:GKAccessPoint
+setLocation:forStartOfGlyphRange:	v@:{CGPoint=ff}{_NSRange=II}
 setLocations:	v@:@
 setLongEraSymbols:	v@:@
 setLongLong:forKey:	v@:q@
@@ -8168,6 +8247,7 @@ setMaximumDistance:	v@:f	class:SCNDistanceConstraint
 setMaximumFractionDigits:	v@:I
 setMaximumIntegerDigits:	v@:I
 setMaximumLineHeight:	v@:f
+setMaximumNumberOfLines:	v@:I
 setMaximumNumberOfTouches:	v@:I
 setMaximumRelativeValue:	v@:@
 setMaximumSignificantDigits:	v@:I
@@ -8992,6 +9072,7 @@ setTextAttributesForZero:	v@:@
 setTextColor:	v@:@
 setTextContainerInset:	v@:{UIEdgeInsets=ffff}
 setTextInteractionEnabled:	v@:c
+setTextStorage:	v@:@
 setTextStyleRules:	v@:@
 setTexture:	v@:@
 setTexture:	@@:@	class:SKAction
@@ -9122,6 +9203,7 @@ setUsesAirPlayVideoWhileAirPlayScreenIsActive:	v@:c
 setUsesApplicationAudioSession:	v@:c
 setUsesEvenOddFillRule:	v@:c
 setUsesExternalPlaybackWhileExternalScreenIsActive:	v@:c
+setUsesFontLeading:	v@:c
 setUsesGroupingSeparator:	v@:c
 setUsesMipmaps:	v@:c
 setUsesOrthographicProjection:	v@:c
@@ -9933,7 +10015,13 @@ textAttributesForPositiveInfinity	@@:
 textAttributesForPositiveValues	@@:
 textAttributesForZero	@@:
 textColor	@@:
+textContainer	@@:
+textContainerChangedGeometry:	v@:@
+textContainerChangedTextView:	v@:@
+textContainerForGlyphAtIndex:effectiveRange:	@@:I^{_NSRange=II}
+textContainerForGlyphAtIndex:effectiveRange:withoutAdditionalLayout:	@@:I^{_NSRange=II}c
 textContainerInset	{UIEdgeInsets=ffff}@:
+textContainers	@@:
 textDidChange:	v@:@
 textEncodingName	@@:
 textField:shouldChangeCharactersInRange:replacementString:	c@:@{_NSRange=II}@
@@ -9954,6 +10042,7 @@ textRectForBounds:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize
 textRectForBounds:limitedToNumberOfLines:	{CGRect={CGPoint=ff}{CGSize=ff}}@:{CGRect={CGPoint=ff}{CGSize=ff}}i
 textSelector	@@:
 textSize	{CGSize=ff}@:
+textStorage	@@:
 textStyle	@@:
 textStyleRuleWithTextMarkupAttributes:	@@:@
 textStyleRuleWithTextMarkupAttributes:textSelector:	@@:@@
@@ -9961,6 +10050,10 @@ textStyleRules	@@:
 textStyleRulesFromPropertyList:	@@:@
 textStylingAtPosition:inDirection:	@@:@i
 textView:shouldChangeTextInRange:replacementText:	c@:@{_NSRange=II}@
+textView:shouldInteractWithTextAttachment:inRange:	c@:@@{_NSRange=II}
+textView:shouldInteractWithTextAttachment:inRange:interaction:	c@:@@{_NSRange=II}i
+textView:shouldInteractWithURL:inRange:	c@:@@{_NSRange=II}
+textView:shouldInteractWithURL:inRange:interaction:	c@:@@{_NSRange=II}i
 textViewDidBeginEditing:	v@:@
 textViewDidChange:	v@:@
 textViewDidChangeSelection:	v@:@
@@ -10224,6 +10317,7 @@ triggerWithTimeInterval:repeats:	@@:dc
 trueHeading	d@:
 truncateAtOffset:error:	c@:Q^@
 truncateFileAtOffset:	v@:Q
+truncatedGlyphRangeInLineFragmentForGlyphAtIndex:	{_NSRange=II}@:I
 truncationMode	@@:
 tryLock	c@:
 tryLockWhenCondition:	c@:i
@@ -10361,6 +10455,7 @@ usage	I@:
 useApplicationAudioSession	c@:
 useConstantColor	C@:
 useCredential:forAuthenticationChallenge:	v@:@@
+usedRectForTextContainer:	{CGRect={CGPoint=ff}{CGSize=ff}}@:@
 user	@@:
 userAcceleration	{CMAcceleration=ddd}@:
 userActivities	@@:
@@ -10384,6 +10479,7 @@ usesApplicationAudioSession	c@:
 usesEvenOddFillRule	c@:
 usesExternalPlaybackWhileExternalScreenIsActive	c@:
 usesFloatComponents	c@:
+usesFontLeading	c@:
 usesGroupingSeparator	c@:
 usesMetricSystem	c@:
 usesMipmaps	c@:
@@ -10657,6 +10753,7 @@ width	f@:
 width	I@:	class:GLKTextureInfo
 widthAnchor	@@:
 widthForSegmentAtIndex:	f@:I
+widthTracksTextView	c@:
 willAccessValueForKey:	v@:@
 willAnimateFirstHalfOfRotationToInterfaceOrientation:duration:	v@:id
 willAnimateRotationToInterfaceOrientation:duration:	v@:id

@@ -4,28 +4,27 @@
 //! truncate or justify runs, compute typographic and image bounds, map hit coordinates to string
 //! indices, and draw lines into a `CGContext`.
 //!
-//! Uses `super::{constants, font, font_metrics, run}`, `crate::apple::core_data::{attributed,
-//! collections, string}`, `crate::apple::graphics::{drawing, geometry}`,
+//! Uses `super::{font, font_metrics, run, setting}`, `crate::apple::core_data::collections`, `crate::apple::graphics::{drawing, geometry}`,
 //! `crate::apple::shared::counted`, `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: truncation/bounds constants, `LineState` type, sibling line-building and
 //! attributed-string helpers, `register()`, and all 15 `CTLine*` C entry points.
 
-use std::sync::OnceLock;
+use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
-use super::constants::KEY_ATTRIBUTE_FONT;
-use super::font::{default_font_state, resolve_font_state, FontState};
+use super::font::default_font_state;
 use super::font_metrics::font_metrics_tuple;
-use super::run::{
-    clone_run_shifted, make_run_object, run_draw, run_get_image_bounds, run_state, shape_run_for_units, union_rect,
-    RunState,
+use super::run::{clone_run_shifted, make_run_object, run_draw, run_get_image_bounds, run_state, union_rect, RunState};
+use super::setting::SetText;
+use super::{define_counted_class, make_counted_object, object_state, CfRange};
+use crate::apple::core_data::collections;
+use crate::apple::graphics::drawing::{
+    context_text_transform, letter_at, letters_between, set_context_text_position, Letter,
 };
-use super::{define_counted_class, dictionary_entry, make_counted_object, object_state, CfRange};
-use crate::apple::core_data::{attributed, collections, string};
-use crate::apple::graphics::drawing::{context_text_transform, set_context_text_position};
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::shared::counted;
-use crate::apple_objects::runtime::{self, Class, Id};
+use crate::apple_objects::runtime::{Class, Id};
 use crate::loader::symbols::Registry;
 
 const TRUNCATION_START: u32 = 0;
@@ -45,6 +44,9 @@ pub(super) struct LineState {
     pub(super) width: f64,
     pub(super) trailing_whitespace: f64,
     pub(super) glyph_count: usize,
+    /// Its letters from left to right within each run.
+    letters: Vec<Letter>,
+    shown: Shown,
 }
 
 impl Drop for LineState {
@@ -90,87 +92,20 @@ pub(super) fn register(registry: &mut Registry) {
     }
 }
 
-/// Builds a `CTLineRef` covering UTF-16 slice `[start, end)` of `attributed_string` at `offset_x`.
-pub(super) fn create_line_for_slice(attributed_string: Id, start: usize, end: usize, offset_x: f64) -> Id {
-    let full_text = attributed_plain_text(attributed_string);
-    let units: Vec<u16> = full_text.encode_utf16().collect();
-    let clamped_start = start.min(units.len());
-    let clamped_end = end.min(units.len()).max(clamped_start);
-    let mut runs = Vec::new();
-    let mut cursor = clamped_start;
-    let mut cursor_x = offset_x;
-    while cursor < clamped_end {
-        let (attributes, run_end) = attributed_run_at(attributed_string, cursor, clamped_end);
-        let font = resolve_font_attribute(attributes);
-        let run = shape_run_for_units(&units[cursor..run_end], cursor, font, attributes, cursor_x);
-        cursor_x += run.width;
-        if !run.glyphs.is_empty() {
-            runs.push(make_run_object(run));
-        }
-        cursor = run_end;
-    }
-    make_line_from_runs(
-        runs,
-        CfRange {
-            location: clamped_start as isize,
-            length: (clamped_end - clamped_start) as isize,
-        },
-    )
-}
-
-/// Queries the attribute dictionary and effective end UTF-16 index at `index` (clamped to `limit`).
-pub(super) fn attributed_run_at(attributed_string: Id, index: usize, limit: usize) -> (Id, usize) {
-    if attributed_string == 0 || !runtime::responds(attributed_string, "attributesAtIndex:effectiveRange:") {
-        return (0, limit);
-    }
-    let mut effective = CfRange::default();
-    let attributes = runtime::send(
-        attributed_string,
-        "attributesAtIndex:effectiveRange:",
-        &[index, &mut effective as *mut CfRange as usize],
-    );
-    let end = if effective.length > 0 {
-        (effective.location.max(0) as usize)
-            .saturating_add(effective.length as usize)
-            .clamp(index + 1, limit)
-    } else {
-        limit
+/// Builds a `CTLineRef` of the letters `units` of `text`, which begins at `offset`.
+pub(super) fn line_of(text: &SetText, units: Range<usize>, offset: f64) -> Id {
+    let range = CfRange {
+        location: units.start as isize,
+        length: units.len() as isize,
     };
-    (attributes, end)
-}
-
-/// Returns the plain text string from an `NSAttributedString`/`CFAttributedString` or `NSString`.
-pub(super) fn attributed_plain_text(attributed_string: Id) -> String {
-    if attributed_string == 0 {
-        return String::new();
-    }
-    if string::is_string(attributed_string) {
-        return string::get(attributed_string);
-    }
-    let text = attributed::text(attributed_string);
-    if !text.is_empty() || !runtime::responds(attributed_string, "string") {
-        return text;
-    }
-    let string_object = runtime::send(attributed_string, "string", &[]);
-    if string_object != 0 && string::is_string(string_object) {
-        string::get(string_object)
-    } else {
-        String::new()
-    }
-}
-
-/// Returns the attribute dictionary of an attributed string, or `0` if absent.
-pub(super) fn attributed_dictionary(attributed_string: Id) -> Id {
-    if attributed_string == 0 || !runtime::responds(attributed_string, "attributesAtIndex:effectiveRange:") {
-        return 0;
-    }
-    runtime::send(attributed_string, "attributesAtIndex:effectiveRange:", &[0, 0])
-}
-
-/// Returns the `FontState` specified by `attributes` (falling back to Helvetica 12pt).
-pub(super) fn resolve_font_attribute(attributes: Id) -> FontState {
-    let font_object = dictionary_entry(attributes, KEY_ATTRIBUTE_FONT);
-    resolve_font_state(font_object).unwrap_or_else(default_font_state)
+    let backward = units.start < text.count() && text.paragraph(units.start).is_backward();
+    let (runs, trailing) = text.runs(units, offset);
+    let runs = runs.into_iter().filter(|run| !run.glyphs.is_empty());
+    let shown = Shown {
+        units: text.units.clone(),
+        backward,
+    };
+    make_line(runs.map(make_run_object).collect(), range, trailing, shown)
 }
 
 /// Returns the `LineState` backing `line`, if valid.
@@ -188,29 +123,31 @@ fn ensure_line_class() -> (Class, usize) {
     *LINE_CLASS.get_or_init(|| define_counted_class("CTLine"))
 }
 
-fn make_line_from_runs(runs: Vec<Id>, string_range: CfRange) -> Id {
-    let mut ascent = 0.0f64;
-    let mut descent = 0.0f64;
-    let mut leading = 0.0f64;
+/// The text a line shows part of.
+#[derive(Clone)]
+struct Shown {
+    units: Arc<Vec<u16>>,
+    /// Whether the line runs from right to left as a whole.
+    backward: bool,
+}
+
+/// `trailing`: how much of the line's width spaces at its end take.
+fn make_line(runs: Vec<Id>, string_range: CfRange, trailing: f64, shown: Shown) -> Id {
+    let mut reach: Option<(f64, f64, f64)> = None;
     let mut width = 0.0f64;
     let mut glyph_count = 0usize;
-    let mut trailing_whitespace = 0.0f64;
-    for &run in &runs {
-        if let Some(state) = run_state(run) {
-            ascent = ascent.max(state.ascent);
-            descent = descent.max(state.descent);
-            leading = leading.max(state.leading);
-            width += state.width;
-            glyph_count += state.glyphs.len();
-            trailing_whitespace = state.trailing_whitespace;
-        }
+    let mut letters = Vec::new();
+    for state in runs.iter().filter_map(|&run| run_state(run)) {
+        let (up, down, gap) = reach.unwrap_or((state.ascent, state.descent, state.leading));
+        reach = Some((up.max(state.ascent), down.max(state.descent), gap.max(state.leading)));
+        width += state.width;
+        glyph_count += state.glyphs.len();
+        let glyphs = state.string_indices.iter().zip(&state.advances);
+        let glyphs = glyphs.map(|(&unit, advance)| (unit as usize, advance.width));
+        let end = (state.string_range.location + state.string_range.length) as usize;
+        letters.extend(letters_between(glyphs, state.left, end, state.backward, &shown.units));
     }
-    if runs.is_empty() {
-        let defaults = font_metrics_tuple(&default_font_state());
-        ascent = defaults.0;
-        descent = defaults.1;
-        leading = defaults.2;
-    }
+    let (ascent, descent, leading) = reach.unwrap_or_else(|| font_metrics_tuple(&default_font_state()));
     let runs_array = collections::array_from_unretained(&runs);
     let (class, _) = ensure_line_class();
     make_counted_object(
@@ -223,8 +160,10 @@ fn make_line_from_runs(runs: Vec<Id>, string_range: CfRange) -> Id {
             descent,
             leading,
             width,
-            trailing_whitespace,
+            trailing_whitespace: trailing,
             glyph_count,
+            letters,
+            shown,
         },
     )
 }
@@ -234,145 +173,123 @@ extern "C" fn line_get_type_id() -> usize {
 }
 
 extern "C" fn line_create_with_attributed(attributed_string: Id) -> Id {
-    let total = attributed_plain_text(attributed_string).encode_utf16().count();
-    create_line_for_slice(attributed_string, 0, total, 0.0)
+    let text = SetText::of(attributed_string);
+    let count = text.count();
+    line_of(&text, 0..count, 0.0)
+}
+
+/// Copies glyphs `from..to` of a line, counted through all its runs, so that they begin at `left`; and how wide they are.
+fn copied_runs(state: &LineState, from: usize, to: usize, left: f64) -> (Vec<Id>, f64) {
+    let (mut made, mut width, mut before) = (Vec::new(), 0.0, 0);
+    for source in state.runs.iter().filter_map(|&run| run_state(run)) {
+        let count = source.glyphs.len();
+        let (start, end) = (
+            from.clamp(before, before + count) - before,
+            to.clamp(before, before + count) - before,
+        );
+        if start < end {
+            let copy = clone_run_shifted(source, start, end, left + width);
+            width += copy.width;
+            made.push(make_run_object(copy));
+        }
+        before += count;
+    }
+    (made, width)
 }
 
 extern "C" fn line_create_truncated(line: Id, width: f64, truncation_type: u32, truncation_token: Id) -> Id {
     let Some(state) = line_state(line) else {
         return 0;
     };
+    let count = state.glyph_count;
     if state.width <= width {
-        let copied_runs: Vec<Id> = state
-            .runs
-            .iter()
-            .filter_map(|&run| run_state(run))
-            .map(|entry| make_run_object(clone_run_shifted(entry, 0, entry.glyphs.len(), 0.0)))
-            .collect();
-        return make_line_from_runs(copied_runs, state.string_range);
+        let (runs, _) = copied_runs(state, 0, count, 0.0);
+        return make_line(runs, state.string_range, state.trailing_whitespace, state.shown.clone());
     }
-    let token_runs: Vec<RunState> = if truncation_token != 0 {
-        line_state(truncation_token)
-            .map(|token| token.runs.iter().filter_map(|&run| run_state(run).cloned()).collect())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let token_width: f64 = token_runs.iter().map(|run| run.width).sum();
-    let budget = (width - token_width).max(0.0);
-    let Some(first_run) = state.runs.first().and_then(|&run| run_state(run)) else {
+    let token = line_state(truncation_token);
+    let budget = width - token.map_or(0.0, |token| token.width);
+    if budget < 0.0 {
         return 0;
-    };
-    let mut output_runs = Vec::new();
-    let mut cursor_x = 0.0;
-    match truncation_type {
-        TRUNCATION_START => {
-            for token_run in &token_runs {
-                let shifted = clone_run_shifted(token_run, 0, token_run.glyphs.len(), cursor_x);
-                cursor_x += shifted.width;
-                output_runs.push(make_run_object(shifted));
-            }
-            let mut used = 0.0;
-            let mut keep_start = first_run.glyphs.len();
-            while keep_start > 0 && used + first_run.advances[keep_start - 1].width <= budget {
-                keep_start -= 1;
-                used += first_run.advances[keep_start].width;
-            }
-            if keep_start < first_run.glyphs.len() {
-                output_runs.push(make_run_object(clone_run_shifted(
-                    first_run,
-                    keep_start,
-                    first_run.glyphs.len(),
-                    cursor_x,
-                )));
-            }
-        }
-        TRUNCATION_MIDDLE => {
-            let half = budget * 0.5;
-            let (mut head_end, mut head_width) = (0usize, 0.0);
-            while head_end < first_run.glyphs.len() && head_width + first_run.advances[head_end].width <= half {
-                head_width += first_run.advances[head_end].width;
-                head_end += 1;
-            }
-            if head_end > 0 {
-                let head = clone_run_shifted(first_run, 0, head_end, cursor_x);
-                cursor_x += head.width;
-                output_runs.push(make_run_object(head));
-            }
-            for token_run in &token_runs {
-                let shifted = clone_run_shifted(token_run, 0, token_run.glyphs.len(), cursor_x);
-                cursor_x += shifted.width;
-                output_runs.push(make_run_object(shifted));
-            }
-            let (mut tail_start, mut tail_width) = (first_run.glyphs.len(), 0.0);
-            while tail_start > head_end && tail_width + first_run.advances[tail_start - 1].width <= half {
-                tail_start -= 1;
-                tail_width += first_run.advances[tail_start].width;
-            }
-            if tail_start < first_run.glyphs.len() {
-                output_runs.push(make_run_object(clone_run_shifted(
-                    first_run,
-                    tail_start,
-                    first_run.glyphs.len(),
-                    cursor_x,
-                )));
-            }
-        }
-        _ => {
-            // `kCTLineTruncationEnd` and fallback.
-            let (mut keep_end, mut used) = (0usize, 0.0);
-            while keep_end < first_run.glyphs.len() && used + first_run.advances[keep_end].width <= budget {
-                used += first_run.advances[keep_end].width;
-                keep_end += 1;
-            }
-            if keep_end > 0 {
-                let kept = clone_run_shifted(first_run, 0, keep_end, cursor_x);
-                cursor_x += kept.width;
-                output_runs.push(make_run_object(kept));
-            }
-            for token_run in &token_runs {
-                let shifted = clone_run_shifted(token_run, 0, token_run.glyphs.len(), cursor_x);
-                cursor_x += shifted.width;
-                output_runs.push(make_run_object(shifted));
-            }
-        }
     }
-    make_line_from_runs(output_runs, state.string_range)
+    let runs = state.runs.iter().filter_map(|&run| run_state(run));
+    let wide: Vec<f64> = runs
+        .flat_map(|run| run.advances.iter().map(|advance| advance.width))
+        .collect();
+    let fitting = |widths: &mut dyn Iterator<Item = &f64>, room: f64| {
+        let mut used = 0.0;
+        widths
+            .take_while(|&&wide| (used + wide <= room).then(|| used += wide).is_some())
+            .count()
+    };
+    let (front, back) = match truncation_type {
+        TRUNCATION_START => (0, fitting(&mut wide.iter().rev(), budget)),
+        TRUNCATION_MIDDLE => {
+            let front = fitting(&mut wide.iter(), budget * 0.5);
+            let used: f64 = wide[..front].iter().sum();
+            (front, fitting(&mut wide[front..].iter().rev(), budget - used))
+        }
+        // `kCTLineTruncationEnd` and anything else.
+        _ => (fitting(&mut wide.iter(), budget), 0),
+    };
+    let (mut runs, mut left) = copied_runs(state, 0, front, 0.0);
+    if let Some(token) = token {
+        let (made, wide) = copied_runs(token, 0, token.glyph_count, left);
+        runs.extend(made);
+        left += wide;
+    }
+    runs.extend(copied_runs(state, count - back, count, left).0);
+    make_line(runs, state.string_range, 0.0, state.shown.clone())
 }
 
-extern "C" fn line_create_justified(line: Id, justification_factor: f64, justification_width: f64) -> Id {
+pub(super) extern "C" fn line_create_justified(line: Id, justification_factor: f64, justification_width: f64) -> Id {
     let Some(state) = line_state(line) else {
         return 0;
     };
     let factor = justification_factor.clamp(0.0, 1.0);
-    let visible_width = (state.width - state.trailing_whitespace).max(0.0);
-    let extra = if factor > 0.0 && justification_width > visible_width {
-        (justification_width - visible_width) * factor
+    let extra = (justification_width - (state.width - state.trailing_whitespace)) * factor;
+    let spaces_from = state.letters.iter().rev().find(|letter| !is_space(state, letter));
+    let last = spaces_from.map_or(0, |letter| letter.units.start as isize);
+    let stretches = |run: &RunState, at: usize| {
+        let unit = run.string_indices[at];
+        unit < last && state.shown.units.get(unit as usize) == Some(&0x20)
+    };
+    let runs = || state.runs.iter().filter_map(|&run| run_state(run));
+    let spaces: usize = runs()
+        .map(|run| (0..run.glyphs.len()).filter(|&at| stretches(run, at)).count())
+        .sum();
+    // A line without spaces is spread between all its letters.
+    let gaps = if spaces > 0 {
+        spaces
+    } else {
+        state.glyph_count.saturating_sub(1)
+    };
+    let each = if gaps > 0 && extra > 0.0 {
+        extra / gaps as f64
     } else {
         0.0
     };
-    let total_gaps = state.glyph_count.saturating_sub(1);
-    let per_glyph_extra = if total_gaps > 0 { extra / total_gaps as f64 } else { 0.0 };
-    let mut new_runs = Vec::with_capacity(state.runs.len());
-    let mut cursor_x = 0.0;
-    let mut emitted = 0usize;
-    for &run in &state.runs {
-        if let Some(source) = run_state(run) {
-            let mut copy = clone_run_shifted(source, 0, source.glyphs.len(), cursor_x);
-            let mut local_x = cursor_x;
-            for i in 0..copy.glyphs.len() {
-                copy.positions[i].x = local_x;
-                let bonus = if emitted < total_gaps { per_glyph_extra } else { 0.0 };
-                copy.advances[i].width += bonus;
-                local_x += copy.advances[i].width;
-                emitted += 1;
+    let (mut made, mut left, mut seen) = (Vec::new(), 0.0, 0);
+    for source in runs() {
+        let mut copy = clone_run_shifted(source, 0, source.glyphs.len(), left);
+        let mut added = 0.0;
+        for at in 0..copy.glyphs.len() {
+            copy.positions[at].x += added;
+            seen += 1;
+            if (spaces > 0 && stretches(source, at)) || (spaces == 0 && seen <= gaps) {
+                copy.advances[at].width += each;
+                added += each;
             }
-            copy.width = local_x - cursor_x;
-            cursor_x = local_x;
-            new_runs.push(make_run_object(copy));
         }
+        copy.width += added;
+        left += copy.width;
+        made.push(make_run_object(copy));
     }
-    make_line_from_runs(new_runs, state.string_range)
+    make_line(made, state.string_range, state.trailing_whitespace, state.shown.clone())
+}
+
+fn is_space(state: &LineState, letter: &Letter) -> bool {
+    let unit = state.shown.units.get(letter.units.start);
+    unit.is_none_or(|unit| matches!(unit, 0x09..=0x0D | 0x20 | 0x85 | 0x2000..=0x200A | 0x2028 | 0x2029 | 0x3000))
 }
 
 extern "C" fn line_get_glyph_count(line: Id) -> isize {
@@ -468,50 +385,25 @@ extern "C" fn line_get_string_index_for_position(line: Id, position: Point) -> i
     let Some(state) = line_state(line) else {
         return -1;
     };
-    if position.x <= 0.0 {
-        return state.string_range.location;
+    match letter_at(&state.letters, position.x) {
+        Some((at, share)) if share < 0.5 => state.letters[at].units.start as isize,
+        Some((at, _)) => state.letters[at].units.end as isize,
+        None => state.string_range.location,
     }
-    for &run in &state.runs {
-        if let Some(entry) = run_state(run) {
-            for i in 0..entry.glyphs.len() {
-                let start_x = entry.positions[i].x;
-                let width = entry.advances[i].width;
-                if position.x < start_x + width * 0.5 {
-                    return entry.string_indices[i];
-                }
-                if position.x < start_x + width {
-                    return entry.string_indices[i] + 1;
-                }
-            }
-        }
-    }
-    state.string_range.location + state.string_range.length
 }
 
 extern "C" fn line_get_offset_for_string_index(line: Id, character_index: isize, secondary: *mut f64) -> f64 {
-    let Some(state) = line_state(line) else {
-        if !secondary.is_null() {
-            unsafe { *secondary = 0.0 };
+    let offset = line_state(line).map_or(0.0, |state| {
+        let unit = character_index.max(state.string_range.location) as usize;
+        let letter = state.letters.iter().find(|letter| letter.units.contains(&unit));
+        match letter {
+            Some(letter) if letter.units.start == unit => letter.start(),
+            // Inside of a letter made of several: behind it.
+            Some(letter) => letter.end(),
+            None if state.shown.backward => 0.0,
+            None => state.width,
         }
-        return 0.0;
-    };
-    let mut offset = 0.0;
-    let range_end = state.string_range.location + state.string_range.length;
-    if character_index >= range_end {
-        offset = state.width;
-    } else if character_index > state.string_range.location {
-        'search: for &run in &state.runs {
-            if let Some(entry) = run_state(run) {
-                for i in 0..entry.glyphs.len() {
-                    if entry.string_indices[i] >= character_index {
-                        offset = entry.positions[i].x;
-                        break 'search;
-                    }
-                    offset = entry.positions[i].x + entry.advances[i].width;
-                }
-            }
-        }
-    }
+    });
     if !secondary.is_null() {
         unsafe { *secondary = offset };
     }

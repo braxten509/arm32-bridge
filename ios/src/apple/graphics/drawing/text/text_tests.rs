@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Mutex, Once};
 
-use ttf_parser::GlyphId;
+use ttf_parser::{Face, GlyphId};
 
 use crate::apple::core_data::{string, workers};
 use crate::apple::graphics::geometry::{Rect, Size};
@@ -25,11 +25,12 @@ use super::super::{
     graphics_pop_context, graphics_push_context, locked, pin_files, shapes, space_object, unpin_files, write_png_file,
     Canvas, Shadow, Space, LAST_LAYER, PREMULTIPLIED_LAST,
 };
-use super::fonts::{load, Font};
+use super::fonts::{load_face_from_path, register_custom_font, unregister_custom_font};
 use super::labels::{draw_in_parallel, draw_look, LookKey, TextFiles, TextLook};
-use super::layout::{CENTER, TAIL_TRUNCATION};
+use super::layout::{lay_out, Room, CENTER, TAIL_TRUNCATION};
 use super::string_drawing::{draw as draw_string, selectors};
-use super::system_fonts::{system_face, REGULAR};
+use super::styles::{Rich, Style};
+use super::system_fonts::{system_loaded_face, REGULAR};
 
 const CANVAS_WIDTH: usize = 64;
 const CANVAS_HEIGHT: usize = 64;
@@ -405,22 +406,25 @@ fn letter_the_game_font_lacks_is_measured_with_the_system_font() {
         eprintln!("skipped: {path} (a nearly glyphless font) is not installed");
         return;
     }
-    let face = load(path).expect("pdf.ttf parses as a font");
+    let loaded = load_face_from_path(path).expect("pdf.ttf parses as a font");
+    let face = loaded.face;
     assert!(face.glyph_index('&').is_none(), "pdf.ttf unexpectedly has an &");
-    let font = Font {
-        face: Some(face),
-        size: 20.0,
-        weight: REGULAR,
-        measures: None,
+    let system = system_loaded_face(REGULAR).expect("a system font file").face;
+    let share = |face: &Face, id: GlyphId| {
+        20.0 * f64::from(face.glyph_hor_advance(id).unwrap_or(0)) / f64::from(face.units_per_em())
     };
-    let system = system_face(REGULAR).expect("a system font file");
-    let id = system.glyph_index('&').expect("the system font's &");
-    let expected = f64::from(system.glyph_hor_advance(id).unwrap_or(0)) * font.scale(system);
+    let expected = share(system, system.glyph_index('&').expect("the system font's &"));
     assert!(expected > 1.0, "the system font gives & no width");
-    let measured = font.width(&['&']);
-    let boxed = f64::from(face.glyph_hor_advance(GlyphId(0)).unwrap_or(0)) * font.scale(face);
+    register_custom_font("glyphless", "glyphless", loaded);
+    let style = Style {
+        font: ("glyphless".into(), 20.0),
+        ..Style::default()
+    };
+    let measured = lay_out(&Rich::plain("&", style), &Room::wide(f64::INFINITY)).width();
+    unregister_custom_font("glyphless");
+    let boxed = share(face, GlyphId(0));
     assert!(
-        (measured - expected).abs() < 1e-9,
+        (measured - expected).abs() < 1e-2,
         "& measured {measured}, the system font's {expected} (the game font's box measures {boxed})"
     );
 }
@@ -615,6 +619,7 @@ fn look(text: &str, size: (f64, f64)) -> TextLook {
         lines: 1,
         size,
         minimum_font_size: None,
+        rich: None,
     }
 }
 

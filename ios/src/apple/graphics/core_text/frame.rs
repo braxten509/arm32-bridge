@@ -4,7 +4,7 @@
 //! cluster boundaries, measure constrained multi-line text frames, lay out line origins inside
 //! a `CGPath` bounding box, and draw frames onto a `CGContext`.
 //!
-//! Uses `super::{constants, font_metrics, line, paragraph}`, `crate::apple::core_data::collections`,
+//! Uses `super::{line, run, setting}`, `crate::apple::core_data::collections`,
 //! `crate::apple::graphics::{drawing, geometry}`, `crate::apple::shared::counted`, and
 //! `crate::loader::symbols`.
 //!
@@ -13,40 +13,40 @@
 
 use std::sync::OnceLock;
 
-use super::constants::{KEY_ATTRIBUTE_KERN, KEY_ATTRIBUTE_PARAGRAPH_STYLE, KEY_ATTRIBUTE_RUN_DELEGATE};
-use super::font_metrics::{glyph_advance, glyph_for_character};
-use super::line::{
-    attributed_dictionary, attributed_plain_text, attributed_run_at, create_line_for_slice, draw_line_on_context,
-    line_state, resolve_font_attribute,
-};
-use super::paragraph::{
-    paragraph_style_state, run_delegate_metrics, ParagraphStyleState, ALIGNMENT_CENTER, ALIGNMENT_RIGHT,
-};
-use super::{
-    clamp_range, define_counted_class, dictionary_entry, dictionary_f64, make_counted_object, object_state, CfRange,
-};
+use super::line::{draw_line_on_context, line_create_justified, line_of, line_state, LineState};
+use super::run::run_state;
+use super::setting::SetText;
+use super::{clamp_range, define_counted_class, make_counted_object, object_state, CfRange};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::drawing::{
-    clip_path_in, context_text_transform, path_bounds, path_copy, restore_state, save_state, set_context_text_position,
+    clip_path_in, context_text_transform, path_bounds, path_copy, path_points, restore_state, save_state,
+    set_context_text_position,
 };
-use crate::apple::graphics::geometry::{Point, Size};
+use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{Class, Id};
 use crate::loader::symbols::Registry;
 
-const PARAGRAPH_SEPARATOR: char = '\u{2029}';
-const LINE_SEPARATOR: char = '\u{2028}';
+/// Wider or higher than this is as good as endless.
+const ENDLESS: f64 = 1e7;
+/// Lines that fit exactly do fit.
+const ROUNDING: f64 = 0.01;
+// NSTextAlignment
+const CENTER: isize = 1;
+const RIGHT: isize = 2;
+const JUSTIFIED: isize = 3;
+const NATURAL: isize = 4;
+// Line break modes; from clipping on a paragraph stays on one line.
+const CHARACTER_WRAP: isize = 1;
+const CLIPS: isize = 2;
 
 struct TypesetterState {
-    attributed_string: Id,
+    text: SetText,
     options: Id,
 }
 
 impl Drop for TypesetterState {
     fn drop(&mut self) {
-        if self.attributed_string != 0 {
-            counted::release(self.attributed_string);
-        }
         if self.options != 0 {
             counted::release(self.options);
         }
@@ -178,221 +178,221 @@ fn frame_state(frame: Id) -> Option<&'static FrameState> {
     object_state::<FrameState>(frame, class)
 }
 
-fn suggest_break_length(
-    attributed_string: Id,
-    start_index: isize,
-    width: f64,
-    offset: f64,
-    word_boundary: bool,
-) -> isize {
-    let text = attributed_plain_text(attributed_string);
-    let units: Vec<u16> = text.encode_utf16().collect();
-    if start_index < 0 || (start_index as usize) >= units.len() {
-        return 0;
+fn suggest_break_length(typesetter: Id, start_index: isize, width: f64, anywhere: bool) -> isize {
+    match typesetter_state(typesetter) {
+        Some(state) if start_index >= 0 => state.text.fitting(start_index as usize, width, anywhere) as isize,
+        _ => 0,
     }
-    let start = start_index as usize;
-    let available = (width - offset).max(0.0);
+}
 
-    let mut cursor = start;
-    let mut accumulated = 0.0;
-    let mut last_word_break: Option<usize> = None;
-    let mut run_end = start;
-    let mut run_font = resolve_font_attribute(0);
-    let mut run_kern = 0.0;
-    let mut run_delegate_width: Option<f64> = None;
+/// Lines in a box: where each begins (from the box's lower left corner), what they show, and how big they are.
+struct Filled {
+    lines: Vec<Id>,
+    origins: Vec<Point>,
+    visible: CfRange,
+    size: Size,
+}
 
-    while cursor < units.len() {
-        if cursor >= run_end {
-            let (attributes, next_end) = attributed_run_at(attributed_string, cursor, units.len());
-            run_end = next_end;
-            run_font = resolve_font_attribute(attributes);
-            run_kern = dictionary_f64(attributes, KEY_ATTRIBUTE_KERN).unwrap_or(0.0);
-            run_delegate_width =
-                run_delegate_metrics(dictionary_entry(attributes, KEY_ATTRIBUTE_RUN_DELEGATE)).map(|(_, _, w)| w);
-        }
-        let unit = units[cursor];
-        let (character, consumed) = if (0xD800..=0xDBFF).contains(&unit)
-            && cursor + 1 < units.len()
-            && (0xDC00..=0xDFFF).contains(&units[cursor + 1])
-        {
-            let high = u32::from(unit - 0xD800);
-            let low = u32::from(units[cursor + 1] - 0xDC00);
-            (char::from_u32(0x1_0000 + ((high << 10) | low)).unwrap_or('\u{FFFD}'), 2)
+/// How far a line reaches above and below what it stands on, and the gap after it: in whole points, as Apple adds
+/// them up. Three old fonts get more room above.
+fn line_reach(line: &LineState) -> (f64, f64, f64) {
+    const ROOMIER: [&str; 2] = ["Helvetica", "Courier"];
+    const MORE: f64 = 0.2;
+    let mut reach = (0.0f64, 0.0f64, 0.0f64);
+    let runs = line.runs.iter().filter_map(|&run| run_state(run));
+    let mut add = |up: f64, down: f64, gap: f64, family: &str| {
+        let more = if ROOMIER.contains(&family) {
+            ((up + down) * MORE).ceil()
         } else {
-            (char::from_u32(u32::from(unit)).unwrap_or('\u{FFFD}'), 1)
+            0.0
         };
-        if character == '\n' || character == LINE_SEPARATOR || character == PARAGRAPH_SEPARATOR {
-            return (cursor + consumed - start) as isize;
-        }
-        if character == '\r' {
-            let next = cursor + consumed;
-            if next < units.len() && units[next] == b'\n' as u16 {
-                return (next + 1 - start) as isize;
-            }
-            return (next - start) as isize;
-        }
-        let advance = match run_delegate_width {
-            Some(delegate_width) => delegate_width + run_kern,
-            None => {
-                let glyph = glyph_for_character(&run_font, character);
-                glyph_advance(&run_font, glyph) + run_kern
-            }
-        };
-        let is_space = character.is_whitespace();
-        if !is_space && accumulated > 0.0 && accumulated + advance > available {
-            if word_boundary {
-                if let Some(break_end) = last_word_break {
-                    return (break_end - start) as isize;
+        reach = (
+            reach.0.max(up.round() + more),
+            reach.1.max(down.round()),
+            reach.2.max(gap.round()),
+        );
+    };
+    for run in runs {
+        let family = run.font.name.split('-').next().unwrap_or_default();
+        add(
+            run.ascent,
+            run.descent,
+            run.leading,
+            if run.is_delegate { "" } else { family },
+        );
+    }
+    if line.runs.is_empty() {
+        add(line.ascent, line.descent, line.leading, "Helvetica");
+    }
+    reach
+}
+
+/// The free part of a line inside `path`, from the left edge of its box, `top` and `bottom` counted down from there.
+fn free_part(shape: Option<&(Vec<Vec<Point>>, Rect)>, top: f64, bottom: f64, width: f64) -> (f64, f64) {
+    let Some((figures, bounds)) = shape else {
+        return (0.0, width);
+    };
+    let highest = bounds.origin.y + bounds.size.height;
+    let mut part = (0.0f64, width);
+    // The narrowest of three places: at the top of the line, its middle and its bottom.
+    for share in [0.02, 0.5, 0.98] {
+        let height = highest - (top + (bottom - top) * share);
+        let mut edges: Vec<f64> = Vec::new();
+        for figure in figures {
+            let next = figure.iter().skip(1).chain(figure.first());
+            for (one, other) in figure.iter().zip(next) {
+                if (one.y > height) != (other.y > height) {
+                    edges.push(one.x + (other.x - one.x) * (height - one.y) / (other.y - one.y));
                 }
             }
-            return if cursor > start {
-                (cursor - start) as isize
-            } else {
-                consumed as isize
-            };
         }
-        accumulated += advance;
-        cursor += consumed;
-        if is_space {
-            last_word_break = Some(cursor);
-        }
+        edges.sort_by(f64::total_cmp);
+        let widest = edges
+            .chunks_exact(2)
+            .max_by(|one, other| (one[1] - one[0]).total_cmp(&(other[1] - other[0])));
+        let (left, right) = widest.map_or((0.0, 0.0), |pair| {
+            (pair[0] - bounds.origin.x, pair[1] - bounds.origin.x)
+        });
+        part = (part.0.max(left), part.1.min(right));
     }
-    (cursor - start) as isize
+    part
 }
 
-fn effective_line_step(ascent: f64, descent: f64, leading: f64, style: &ParagraphStyleState) -> f64 {
-    let base = ascent + descent + leading;
-    let multiplied = if style.line_height_multiple > 0.0 {
-        base * style.line_height_multiple
-    } else {
-        base
+/// The outline text has to stay inside, if it is not simply a box.
+fn shape_of(path: Id) -> Option<(Vec<Vec<Point>>, Rect)> {
+    let (figures, bounds) = (path_points(path), path_bounds(path));
+    let at_corner = |point: &Point| {
+        let near =
+            |place: f64, start: f64, length: f64| (place - start).abs() < 0.01 || (place - start - length).abs() < 0.01;
+        near(point.x, bounds.origin.x, bounds.size.width) && near(point.y, bounds.origin.y, bounds.size.height)
     };
-    let clamped_min = if style.minimum_line_height > 0.0 {
-        multiplied.max(style.minimum_line_height)
-    } else {
-        multiplied
-    };
-    let clamped_max = if style.maximum_line_height > 0.0 {
-        clamped_min.min(style.maximum_line_height)
-    } else {
-        clamped_min
-    };
-    let spacing = if style.line_spacing > 0.0 {
-        style.line_spacing
-    } else if style.minimum_line_spacing > 0.0 {
-        style.minimum_line_spacing
-    } else {
-        0.0
-    };
-    (clamped_max + spacing + style.line_spacing_adjustment).max(1.0)
+    let is_box = figures.len() <= 1 && figures.iter().flatten().all(at_corner);
+    (!is_box).then_some((figures, bounds))
 }
 
-fn lay_out_lines_in_box(
-    typesetter: Id,
-    string_range: CfRange,
-    box_width: f64,
-    box_height: f64,
-) -> (Vec<Id>, Vec<Point>, CfRange, Size) {
+fn fill(typesetter: Id, range: CfRange, size: Size, shape: Option<(Vec<Vec<Point>>, Rect)>) -> Filled {
+    /// How far a line without any room goes down to try again.
+    const STEP: f64 = 1.0;
+    let mut filled = Filled {
+        lines: Vec::new(),
+        origins: Vec::new(),
+        visible: CfRange::default(),
+        size: Size::default(),
+    };
     let Some(state) = typesetter_state(typesetter) else {
-        return (Vec::new(), Vec::new(), CfRange::default(), Size::default());
+        return filled;
     };
-    let text = attributed_plain_text(state.attributed_string);
-    let total_units = text.encode_utf16().count();
-    let (range_start, range_end) = clamp_range(string_range, total_units, true);
-    let attributes = attributed_dictionary(state.attributed_string);
-    let style = paragraph_style_state(dictionary_entry(attributes, KEY_ATTRIBUTE_PARAGRAPH_STYLE));
-
-    let width_limit = if box_width > 0.0 && box_width.is_finite() {
-        box_width
-    } else {
-        f64::INFINITY
-    };
-    let height_limit = if box_height > 0.0 && box_height.is_finite() {
-        box_height
-    } else {
-        f64::INFINITY
-    };
-
-    let mut lines = Vec::new();
-    let mut origins = Vec::new();
-    let mut cursor = range_start;
-    let mut used_height = 0.0f64;
-    let mut max_line_width = 0.0f64;
-
-    while cursor < range_end {
-        let indent = if lines.is_empty() {
-            style.first_line_head_indent
-        } else {
-            style.head_indent
-        };
-        let line_width_limit = if width_limit.is_finite() {
-            (width_limit - indent).max(1.0)
+    let text = &state.text;
+    let (start, end) = clamp_range(range, text.count(), true);
+    let open = |side: f64| {
+        if side > 0.0 && side < ENDLESS {
+            side
         } else {
             f64::INFINITY
-        };
-        let count =
-            suggest_break_length(state.attributed_string, cursor as isize, line_width_limit, 0.0, true).max(1) as usize;
-        let line_end = cursor.saturating_add(count).min(range_end);
-        let line = create_line_for_slice(state.attributed_string, cursor, line_end, 0.0);
-        let (ascent, descent, leading, line_width, trailing) =
-            line_state(line).map_or((0.0, 0.0, 0.0, 0.0, 0.0), |entry| {
-                (
-                    entry.ascent,
-                    entry.descent,
-                    entry.leading,
-                    entry.width,
-                    entry.trailing_whitespace,
-                )
-            });
-        let step = effective_line_step(ascent, descent, leading, &style);
-        let needed_height = if lines.is_empty() {
-            ascent + descent
-        } else {
-            used_height + step
-        };
-        if height_limit.is_finite() && !lines.is_empty() && needed_height > height_limit {
-            counted::release(line);
-            break;
         }
-        if height_limit.is_finite() && lines.is_empty() && (ascent + descent) > height_limit {
-            counted::release(line);
-            break;
-        }
-        let baseline_from_top = if lines.is_empty() { ascent } else { used_height + ascent };
-        let origin_y = if height_limit.is_finite() {
-            height_limit - baseline_from_top
-        } else {
-            -baseline_from_top
-        };
-        let visible_width = (line_width - trailing).max(0.0);
-        let flush_x = if width_limit.is_finite() {
-            match style.alignment {
-                ALIGNMENT_CENTER => indent + ((width_limit - indent - visible_width) * 0.5).max(0.0),
-                ALIGNMENT_RIGHT => indent + (width_limit - indent - visible_width).max(0.0),
-                _ => indent,
-            }
-        } else {
-            indent
-        };
-        lines.push(line);
-        origins.push(Point {
-            x: flush_x,
-            y: origin_y,
+    };
+    let (width, height) = (open(size.width), open(size.height));
+    let (mut at, mut top, mut lowest) = (start, 0.0f64, 0.0f64);
+    while at < end {
+        let paragraph = text.paragraph(at);
+        let style = paragraph.style();
+        let is_first = at == paragraph.units().start;
+        let indent = if is_first { style.first_indent } else { style.indent };
+        // Free shapes need the line's height first, which its fonts tell.
+        let around = shape.as_ref().map(|shape| {
+            let probe = line_of(text, at..at + 1, 0.0);
+            let (up, down, _) = line_state(probe).map_or((0.0, 0.0, 0.0), line_reach);
+            counted::release(probe);
+            free_part(Some(shape), top, top + up + down, width)
         });
-        max_line_width = max_line_width.max(visible_width + indent);
-        used_height += step;
-        cursor = line_end;
+        let (from, to) = around.unwrap_or((0.0, width));
+        let right = if style.tail > 0.0 {
+            from + style.tail
+        } else {
+            to + style.tail
+        };
+        let left = from + indent;
+        if around.is_some() && right - left <= STEP {
+            top += STEP;
+            if top > height {
+                break;
+            }
+            continue;
+        }
+        let cuts = matches!(style.line_break, CLIPS..);
+        let count = match cuts {
+            true => paragraph.units().end - at,
+            false => text
+                .fitting(at, right - left, style.line_break == CHARACTER_WRAP)
+                .max(1),
+        };
+        let line_end = (at + count).min(end);
+        let line = line_of(text, at..line_end, 0.0);
+        let Some(shown) = line_state(line) else { break };
+        let (up, down, gap) = line_reach(shown);
+        let natural = up + down + gap;
+        let mut step = if style.multiple > 0.0 {
+            natural * style.multiple
+        } else {
+            natural
+        };
+        step = step.max(style.lowest);
+        if style.highest > 0.0 {
+            step = step.min(style.highest);
+        }
+        let before = if is_first && at > start {
+            style.space_before
+        } else {
+            0.0
+        };
+        // What a line gets beyond its own height goes above its letters.
+        let baseline = top + before + up + (step - natural);
+        if baseline + shown.descent > height + ROUNDING {
+            counted::release(line);
+            break;
+        }
+        let seen = shown.width - shown.trailing_whitespace;
+        let room = if right.is_finite() {
+            (right - left - seen).max(0.0)
+        } else {
+            0.0
+        };
+        let mut shift = match style.alignment {
+            CENTER => room / 2.0,
+            RIGHT => room,
+            NATURAL if paragraph.is_backward() => room,
+            _ => 0.0,
+        };
+        if paragraph.is_backward() {
+            // Spaces at the end stand at the left of the letters, outside of the line.
+            shift -= shown.trailing_whitespace;
+        }
+        let ends = line_end == paragraph.units().end;
+        let line = match style.alignment == JUSTIFIED && !ends && right.is_finite() {
+            true => {
+                let made = line_create_justified(line, 1.0, right - left);
+                counted::release(line);
+                made
+            }
+            false => line,
+        };
+        let height_of = |down: f64| if height.is_finite() { height - down } else { -down };
+        filled.lines.push(line);
+        filled.origins.push(Point {
+            x: left + shift,
+            y: height_of(baseline),
+        });
+        filled.size.width = filled.size.width.max(seen + indent);
+        lowest = baseline + line_state(line).map_or(0.0, |line| line.descent);
+        top += before + step + style.line_spacing + if ends { style.space_after } else { 0.0 };
+        at = line_end;
     }
-
-    let visible_range = CfRange {
-        location: range_start as isize,
-        length: (cursor - range_start) as isize,
+    filled.size.height = lowest.ceil();
+    filled.visible = CfRange {
+        location: start as isize,
+        length: (at - start) as isize,
     };
-    let suggested = Size {
-        width: max_line_width.ceil(),
-        height: used_height.ceil(),
-    };
-    (lines, origins, visible_range, suggested)
+    filled
 }
 
 extern "C" fn typesetter_get_type_id() -> usize {
@@ -404,9 +404,6 @@ extern "C" fn typesetter_create_with_attributed(attributed_string: Id) -> Id {
 }
 
 extern "C" fn typesetter_create_with_attributed_and_options(attributed_string: Id, options: Id) -> Id {
-    if attributed_string != 0 {
-        counted::retain(attributed_string);
-    }
     let copied_options = if options != 0 && collections::is_dictionary(options) {
         let dictionary = collections::dictionary_from(&collections::dictionary_pairs(options));
         counted::retain(dictionary);
@@ -418,7 +415,7 @@ extern "C" fn typesetter_create_with_attributed_and_options(attributed_string: I
     make_counted_object(
         class,
         TypesetterState {
-            attributed_string,
+            text: SetText::of(attributed_string),
             options: copied_options,
         },
     )
@@ -428,9 +425,8 @@ extern "C" fn typesetter_create_line_with_offset(typesetter: Id, string_range: C
     let Some(state) = typesetter_state(typesetter) else {
         return 0;
     };
-    let total = attributed_plain_text(state.attributed_string).encode_utf16().count();
-    let (start, end) = clamp_range(string_range, total, true);
-    create_line_for_slice(state.attributed_string, start, end, offset)
+    let (start, end) = clamp_range(string_range, state.text.count(), true);
+    line_of(&state.text, start..end, offset)
 }
 
 extern "C" fn typesetter_create_line(typesetter: Id, string_range: CfRange) -> Id {
@@ -443,10 +439,7 @@ extern "C" fn typesetter_suggest_line_break_with_offset(
     width: f64,
     offset: f64,
 ) -> isize {
-    let Some(state) = typesetter_state(typesetter) else {
-        return 0;
-    };
-    suggest_break_length(state.attributed_string, start_index, width, offset, true)
+    suggest_break_length(typesetter, start_index, width - offset, false)
 }
 
 extern "C" fn typesetter_suggest_line_break(typesetter: Id, start_index: isize, width: f64) -> isize {
@@ -459,10 +452,7 @@ extern "C" fn typesetter_suggest_cluster_break_with_offset(
     width: f64,
     offset: f64,
 ) -> isize {
-    let Some(state) = typesetter_state(typesetter) else {
-        return 0;
-    };
-    suggest_break_length(state.attributed_string, start_index, width, offset, false)
+    suggest_break_length(typesetter, start_index, width - offset, true)
 }
 
 extern "C" fn typesetter_suggest_cluster_break(typesetter: Id, start_index: isize, width: f64) -> isize {
@@ -489,8 +479,12 @@ extern "C" fn framesetter_create_frame(framesetter: Id, string_range: CfRange, p
     };
     let bounds = path_bounds(path);
     let copied_path = if path != 0 { path_copy(path) } else { 0 };
-    let (lines, origins, visible_range, _) =
-        lay_out_lines_in_box(state.typesetter, string_range, bounds.size.width, bounds.size.height);
+    let Filled {
+        lines,
+        origins,
+        visible,
+        ..
+    } = fill(state.typesetter, string_range, bounds.size, shape_of(path));
     let lines_array = collections::array_from_unretained(&lines);
     let copied_attributes = if frame_attributes != 0 && collections::is_dictionary(frame_attributes) {
         let dictionary = collections::dictionary_from(&collections::dictionary_pairs(frame_attributes));
@@ -504,7 +498,7 @@ extern "C" fn framesetter_create_frame(framesetter: Id, string_range: CfRange, p
         class,
         FrameState {
             string_range,
-            visible_range,
+            visible_range: visible,
             path: copied_path,
             path_origin: bounds.origin,
             frame_attributes: copied_attributes,
@@ -528,15 +522,14 @@ extern "C" fn framesetter_suggest_frame_size(
         }
         return Size::default();
     };
-    let (lines, _, visible_range, suggested) =
-        lay_out_lines_in_box(state.typesetter, string_range, constraints.width, constraints.height);
-    for line in lines {
+    let filled = fill(state.typesetter, string_range, constraints, None);
+    for line in filled.lines {
         counted::release(line);
     }
     if !fit_range.is_null() {
-        unsafe { *fit_range = visible_range };
+        unsafe { *fit_range = filled.visible };
     }
-    suggested
+    filled.size
 }
 
 extern "C" fn frame_get_type_id() -> usize {

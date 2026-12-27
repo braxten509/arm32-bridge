@@ -86,7 +86,6 @@ const SETTINGS: &[(&str, &[(&str, Setting)])] = &[
             ("prefersLargeTitles", Setting::Flag(false)),
         ],
     ),
-    ("UITextView", &[("linkTextAttributes", Setting::Copied)]),
 ];
 
 fn register_views() {

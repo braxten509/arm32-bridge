@@ -13,6 +13,7 @@ mod accelerate_matrix;
 #[cfg(test)]
 mod accelerate_tests;
 pub mod attributed;
+mod attributed_archives;
 mod attributed_documents;
 mod attributed_runs;
 mod attributed_saving;

@@ -42,4 +42,5 @@ pub fn register() {
     symbol_motion::register();
     screen_settings::register();
     control_settings::register();
+    super::text_kit::register();
 }

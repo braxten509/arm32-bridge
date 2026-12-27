@@ -51,8 +51,16 @@ pub(crate) fn selection(object: Id, units: &[u16]) -> Range<usize> {
 }
 
 pub(crate) fn store_selection(object: Id, range: Range<usize>) {
-    property_set(object, "selectedRange", range.start as u64);
-    property_set(object, "selectedRange.length", (range.end - range.start) as u64);
+    let (start, length) = (range.start as u64, range.len() as u64);
+    let kept = (
+        property_get(object, "selectedRange"),
+        property_get(object, "selectedRange.length").unwrap_or(0),
+    );
+    property_set(object, "selectedRange", start);
+    property_set(object, "selectedRange.length", length);
+    if kept != (Some(start), length) && kind_of(object).is_some_and(|kind| !kind.field) {
+        controls::selection_changed(object, range);
+    }
 }
 
 /// Clamps untrusted offsets without splitting a UTF-16 surrogate pair.
@@ -86,10 +94,15 @@ fn replace(object: Id, mut units: Vec<u16>, range: Range<usize>, inserted: &str)
         }
     }
     let cursor = range.start + inserted.encode_utf16().count();
-    units.splice(range, inserted.encode_utf16());
-    put_text(object, &String::from_utf16_lossy(&units));
+    if kind_of(object).is_some_and(|kind| !kind.field) {
+        controls::replace_typed(object, range, inserted);
+    } else {
+        units.splice(range, inserted.encode_utf16());
+        put_text(object, &String::from_utf16_lossy(&units));
+    }
     store_selection(object, cursor..cursor);
-    if let Some(kind) = kind {
+    // A text view tells of what the program itself puts in, too.
+    if let Some(kind) = kind.or_else(|| kind_of(object).filter(|kind| !kind.field)) {
         if let Some(callback) = kind.did_change {
             tell(object, callback, &[object]);
         }
@@ -158,13 +171,14 @@ extern "C" fn select_all(object: Id, _: Sel, _: Id) {
     store_selection(object, 0..text(object).len());
 }
 
-fn position(offset: usize) -> Id {
+/// A `UITextPosition`, autoreleased.
+pub(crate) fn position_at(offset: usize) -> Id {
     let made = runtime::alloc_instance(runtime::class_named("UITextPosition"));
     property_set(made, "offset", offset as u64);
     counted::autorelease(made)
 }
 
-fn position_offset(object: Id) -> Option<usize> {
+pub(crate) fn offset_of(object: Id) -> Option<usize> {
     property_get(object, "offset").map(|offset| offset as usize)
 }
 
@@ -175,15 +189,20 @@ fn make_range(start: Id, end: Id) -> Id {
     counted::autorelease(range)
 }
 
+/// The part of an input's text a `UITextRange` names.
+pub(crate) fn range_of(object: Id, range: Id) -> Option<Range<usize>> {
+    read_range(range, &text(object))
+}
+
 fn read_range(range: Id, units: &[u16]) -> Option<Range<usize>> {
-    let start = position_offset(runtime::send(range, "start", &[]))?;
-    let end = position_offset(runtime::send(range, "end", &[]))?;
+    let start = offset_of(runtime::send(range, "start", &[]))?;
+    let end = offset_of(runtime::send(range, "end", &[]))?;
     Some(valid_range(units, start.min(end), start.max(end)))
 }
 
 extern "C" fn selected_range(object: Id, _: Sel) -> Id {
     let selected = selection(object, &text(object));
-    make_range(position(selected.start), position(selected.end))
+    make_range(position_at(selected.start), position_at(selected.end))
 }
 
 extern "C" fn set_selected_range(object: Id, _: Sel, range: Id) {
@@ -199,15 +218,15 @@ extern "C" fn set_selected_range(object: Id, _: Sel, range: Id) {
 }
 
 extern "C" fn beginning(_: Id, _: Sel) -> Id {
-    position(0)
+    position_at(0)
 }
 
 extern "C" fn end(object: Id, _: Sel) -> Id {
-    position(text(object).len())
+    position_at(text(object).len())
 }
 
 extern "C" fn range_from_positions(_: Id, _: Sel, first: Id, second: Id) -> Id {
-    match (position_offset(first), position_offset(second)) {
+    match (offset_of(first), offset_of(second)) {
         (Some(start), Some(end)) if start <= end => make_range(first, second),
         (Some(_), Some(_)) => make_range(second, first),
         _ => 0,
@@ -215,14 +234,14 @@ extern "C" fn range_from_positions(_: Id, _: Sel, first: Id, second: Id) -> Id {
 }
 
 extern "C" fn moved_position(object: Id, _: Sel, origin: Id, distance: isize) -> Id {
-    position_offset(origin)
+    offset_of(origin)
         .and_then(|offset| offset.checked_add_signed(distance))
         .filter(|&offset| offset <= text(object).len())
-        .map_or(0, position)
+        .map_or(0, position_at)
 }
 
 extern "C" fn offset_between(_: Id, _: Sel, first: Id, second: Id) -> isize {
-    match (position_offset(first), position_offset(second)) {
+    match (offset_of(first), offset_of(second)) {
         (Some(start), Some(end)) => (end as isize).saturating_sub(start as isize),
         _ => 0,
     }

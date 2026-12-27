@@ -32,7 +32,7 @@ use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 use crate::loader::symbols::Registry;
-pub(crate) use editing::{register_text_editing, selection, store_selection};
+pub(crate) use editing::{offset_of, position_at, range_of, register_text_editing, selection, store_selection};
 #[cfg(test)]
 pub(crate) use keyboard::keyboard_settled;
 pub(super) use keyboard::shown_frame;
@@ -363,6 +363,11 @@ extern "C" fn resign_first_responder(this: Id, _: Sel) -> bool {
     }
     notify(kind.ended, this);
     true
+}
+
+/// Whether the keyboard writes into this text input.
+pub(crate) fn is_edited(this: Id) -> bool {
+    has_focus(this)
 }
 
 pub(super) fn is_editing(this: Id) -> bool {

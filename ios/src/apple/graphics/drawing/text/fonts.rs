@@ -8,18 +8,16 @@
 //! and cached font-loading and name-matching helpers.
 
 use std::collections::HashMap;
+use std::os::fd::AsRawFd;
 use std::sync::{Mutex, OnceLock};
 
-use ttf_parser::{Face, GlyphId};
+use ttf_parser::Face;
 
 use super::apple_fonts::{measures_of, Measures};
-use super::system_fonts::{system_face, system_loaded_face, weight_of, BOLD, REGULAR};
+use super::system_fonts::{system_loaded_face, weight_of, BOLD, REGULAR, THICKNESS};
 use crate::apple::core_data::plist::{self, Value};
-use crate::apple::screens::controls;
-use crate::apple_objects::runtime::Id;
 
 /// Metric estimates used when no font file is available on the host.
-const FALLBACK_ADVANCE_RATIO: f64 = 11.0 / 20.0;
 const FALLBACK_ASCENDER_RATIO: f64 = 0.952;
 const FALLBACK_LINE_HEIGHT_RATIO: f64 = 6.0 / 5.0;
 const FALLBACK_CAPITAL_RATIO: f64 = 0.714;
@@ -46,100 +44,74 @@ static FACE_CACHE: Mutex<Option<HashMap<String, Known>>> = Mutex::new(None);
 
 /// A UIFont at its size, measuring in points.
 pub(super) struct Font {
-    pub(super) face: Option<&'static Face<'static>>,
+    pub(super) loaded: Option<LoadedFace>,
     pub(super) size: f64,
-    /// How thick the name asks its letters to be: those the chosen file lacks come from the system's font.
+    /// How thick the name asks its letters to be: those the chosen file lacks come from the phone's other fonts.
     pub(super) weight: u16,
     /// What Apple's font measures, when another one stands in for it.
-    pub(super) measures: Option<Measures>,
+    measures: Option<Measures>,
 }
 
 impl Font {
-    /// Resolves a `UIFont` object into its loaded face and point size.
-    pub(super) fn of(font: Id) -> Font {
-        let (name, size) = controls::font_name_and_size(font);
-        Font::named(&name, size)
-    }
-
     /// Resolves a font by family/PostScript name and point size.
     pub(super) fn named(name: &str, size: f64) -> Font {
         let (loaded, measures) = known(name);
         Font {
-            face: loaded.map(|loaded| loaded.face),
+            loaded,
             size,
             weight: weight_of(name),
             measures,
         }
     }
 
+    pub(super) fn face(&self) -> Option<&'static Face<'static>> {
+        self.loaded.map(|loaded| loaded.face)
+    }
+
     /// Points per font unit.
-    pub(super) fn scale(&self, face: &Face) -> f64 {
+    fn scale(&self, face: &Face) -> f64 {
         self.size / f64::from(face.units_per_em().max(1))
-    }
-
-    /// The font and glyph that draw `character`: the chosen face's own, else the
-    /// system font's (as iOS fills a game font's missing letter in), else
-    /// the chosen face's missing-glyph box. Tabs are spaces.
-    pub(super) fn glyph(&self, character: char) -> Option<(&'static Face<'static>, GlyphId)> {
-        let character = if character == '\t' { ' ' } else { character };
-        let face = self.face?;
-        if let Some(id) = face.glyph_index(character) {
-            return Some((face, id));
-        }
-        if let Some(system) = system_face(self.weight) {
-            if let Some(id) = system.glyph_index(character) {
-                return Some((system, id));
-            }
-        }
-        Some((face, GlyphId(0)))
-    }
-
-    /// Horizontal advance of `character` in points.
-    pub(super) fn advance(&self, character: char) -> f64 {
-        match self.glyph(character) {
-            Some((face, id)) => f64::from(face.glyph_hor_advance(id).unwrap_or(0)) * self.scale(face),
-            None => self.size * FALLBACK_ADVANCE_RATIO,
-        }
-    }
-
-    /// Total horizontal width of `text` in points.
-    pub(super) fn width(&self, text: &[char]) -> f64 {
-        text.iter().map(|&character| self.advance(character)).sum()
     }
 
     /// Distance from the line top to the baseline in points.
     pub(super) fn ascender(&self) -> f64 {
-        match (self.measures, self.face) {
+        match (self.measures, self.face()) {
             (Some(measures), _) => self.size * measures.ascender,
             (None, Some(face)) => f64::from(face.ascender()) * self.scale(face),
             (None, None) => self.size * FALLBACK_ASCENDER_RATIO,
         }
     }
 
-    /// Ascender to descender, without the gap between lines (UIFont's lineHeight).
-    pub(super) fn line_height(&self) -> f64 {
-        match (self.measures, self.face) {
-            (Some(measures), _) => self.size * (measures.ascender + measures.descender),
-            (None, Some(face)) => {
-                f64::from(i32::from(face.ascender()) - i32::from(face.descender())) * self.scale(face)
-            }
-            (None, None) => self.size * FALLBACK_LINE_HEIGHT_RATIO,
+    /// Distance from the baseline to the line's bottom in points.
+    pub(super) fn descender(&self) -> f64 {
+        match (self.measures, self.face()) {
+            (Some(measures), _) => self.size * measures.descender,
+            (None, Some(face)) => f64::from(-i32::from(face.descender())) * self.scale(face),
+            (None, None) => self.size * (FALLBACK_LINE_HEIGHT_RATIO - FALLBACK_ASCENDER_RATIO),
         }
+    }
+
+    /// The gap this font wants between lines.
+    pub(super) fn gap(&self) -> f64 {
+        self.size * self.shares().leading
     }
 
     /// What `UIFont` tells of a font, as shares of its size.
     fn shares(&self) -> Measures {
         let size = self.size.max(f64::MIN_POSITIVE);
-        let of_face = |height: Option<i16>, usual: f64| match (self.face, height) {
+        let of_face = |height: Option<i16>, usual: f64| match (self.face(), height) {
             (Some(face), Some(height)) => f64::from(height) / f64::from(face.units_per_em().max(1)),
             _ => usual,
         };
         self.measures.unwrap_or_else(|| Measures {
             ascender: self.ascender() / size,
-            descender: (self.line_height() - self.ascender()) / size,
-            leading: of_face(self.face.map(|face| face.line_gap().max(0)), 0.0),
-            capital: of_face(self.face.and_then(|face| face.capital_height()), FALLBACK_CAPITAL_RATIO),
-            small: of_face(self.face.and_then(|face| face.x_height()), FALLBACK_SMALL_RATIO),
+            descender: self.descender() / size,
+            leading: of_face(self.face().map(|face| face.line_gap().max(0)), 0.0),
+            capital: of_face(
+                self.face().and_then(|face| face.capital_height()),
+                FALLBACK_CAPITAL_RATIO,
+            ),
+            small: of_face(self.face().and_then(|face| face.x_height()), FALLBACK_SMALL_RATIO),
             own_ascender: self.ascender() / size,
         })
     }
@@ -148,12 +120,6 @@ impl Font {
 /// The measures of the font of this name, as shares of its size.
 pub(crate) fn font_measures(name: &str) -> Measures {
     Font::named(name, 1.0).shares()
-}
-
-/// A font file, parsed once and kept (used by `text_tests`).
-#[cfg(test)]
-pub(super) fn load(path: &str) -> Option<&'static Face<'static>> {
-    load_face_from_path(path).map(|loaded| loaded.face)
 }
 
 /// Loads a TrueType/OpenType font file from `path`, validating before leaking its bytes.
@@ -165,6 +131,25 @@ pub(crate) fn load_face_from_path(path: &str) -> Option<LoadedFace> {
     }
     let bytes: &'static [u8] = Box::leak(raw.into_boxed_slice());
     parse_face_bytes(bytes)
+}
+
+/// A face of a big font file, read from the disk only where it is used, as thick as asked if the file can bend.
+pub(super) fn load_face_from_file(path: &str, place: u32, weight: u16) -> Option<LoadedFace> {
+    let file = std::fs::File::open(path).ok()?;
+    let length = file.metadata().ok().filter(|about| about.len() > 0)?.len() as usize;
+    let start = std::ptr::null_mut();
+    let start = unsafe { libc::mmap(start, length, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0) };
+    if start == libc::MAP_FAILED {
+        return None;
+    }
+    // Font files stay for as long as the program runs.
+    let bytes: &'static [u8] = unsafe { std::slice::from_raw_parts(start.cast::<u8>(), length) };
+    let mut face = Face::parse(bytes, place).ok()?;
+    face.set_variation(THICKNESS, f32::from(weight));
+    Some(LoadedFace {
+        bytes,
+        face: Box::leak(Box::new(face)),
+    })
 }
 
 /// Reports whether a custom font was already registered under `tag`.
@@ -205,6 +190,16 @@ pub(crate) fn own_names(loaded: &LoadedFace) -> (String, String) {
     let family = named(16).or_else(|| named(1)).unwrap_or_default();
     let name = named(6).or_else(|| named(4)).unwrap_or_else(|| family.clone());
     (name, family)
+}
+
+/// A name under which this very face is found, for text whose font no name leads to.
+pub(crate) fn name_for_face(loaded: LoadedFace) -> String {
+    let name = format!("face at {:p}", loaded.face);
+    let mut faces = FACE_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    faces
+        .get_or_insert_with(HashMap::new)
+        .insert(name.clone(), (Some(loaded), None));
+    name
 }
 
 /// Registers a dynamically loaded font (via `CTFontManager`) under `tag` for lookup by name.

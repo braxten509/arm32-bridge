@@ -22,6 +22,7 @@ mod letter_outlines;
 mod line;
 mod paragraph;
 mod run;
+mod setting;
 
 #[cfg(test)]
 mod core_text_tests;

@@ -26,7 +26,7 @@ const NEW: &[Described] = &[
             ("lineBreakMode", Kind::Whole(0)),
             ("size", Kind::Pair("height")),
             ("exclusionPaths", Copied),
-            ("widthTracksTextView", Flag(true)),
+            ("widthTracksTextView", Flag(false)),
             ("heightTracksTextView", Flag(false)),
             ("layoutManager", Weak),
         ],
@@ -137,9 +137,6 @@ const CONTROLS: &[Described] = &[
         name: "UITextView",
         properties: TYPING,
         of_object: &[
-            ("textContainer", Part("NSTextContainer")),
-            ("layoutManager", Nothing),
-            ("textStorage", Nothing),
             ("usesStandardTextScaling", Nothing),
             ("setUsesStandardTextScaling:", Nothing),
             ("isFindInteractionEnabled", Nothing),

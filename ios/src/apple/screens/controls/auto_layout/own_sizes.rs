@@ -45,11 +45,6 @@ const FITS_ITS_OWN_SIZE: [&str; 7] = [
     "UIActivityIndicatorView",
     "UIPageControl",
 ];
-/// The room a text view keeps beside its text, and above and below it, both sides together.
-const TEXT_VIEW_ROOM: Size = Size {
-    width: 10.0,
-    height: 16.0,
-};
 const MOST_WIDTH: &str = "preferredMaxLayoutWidth";
 
 thread_local! {
@@ -74,7 +69,6 @@ const EMPTY_BUTTON: Size = Size {
 };
 const TITLE_ROOM: f64 = 12.0;
 const BUTTON_TEXT_SIZE: f64 = 17.0;
-const TEXT_VIEW_TEXT_SIZE: f64 = 12.0;
 /// `UITextBorderStyleRoundedRect`, its height, and the room beside the text of a text box.
 const ROUNDED_BORDER: u64 = 3;
 const ROUNDED_HEIGHT: f64 = 34.0;
@@ -126,10 +120,6 @@ pub(super) fn register() {
             &[("sizeThatFits:", own_size_that_fits as usize)],
         );
     }
-    methods(
-        runtime::class_named("UITextView"),
-        &[("sizeThatFits:", text_view_size_that_fits as usize)],
-    );
     methods(
         runtime::class_named("UILabel"),
         &[
@@ -198,7 +188,9 @@ pub(super) fn size_that_fits(view: Id, room: Size) -> Size {
 
 /// Whether the text of `view` takes more lines when it gets less width.
 pub(super) fn wraps(view: Id) -> bool {
-    class_is(view, "UILabel") && property_get(view, "numberOfLines").is_some_and(|lines| lines != 1)
+    let several = property_get(view, "numberOfLines").is_some_and(|lines| lines != 1);
+    let still = || class_is(view, "UITextView") && property_get(view, "scrollEnabled") == Some(0);
+    several && (class_is(view, "UILabel") || still())
 }
 
 pub(super) fn wrapped_height(label: Id, width: f64) -> f64 {
@@ -374,27 +366,6 @@ extern "C" fn own_size_that_fits(this: Id, _: Sel, room: Size) -> Size {
     Size {
         width: if own.width < 0.0 { room.width } else { own.width },
         height: if own.height < 0.0 { room.height } else { own.height },
-    }
-}
-
-extern "C" fn text_view_size_that_fits(this: Id, _: Sel, room: Size) -> Size {
-    let font = font_or(get_id(this, "font"), TEXT_VIEW_TEXT_SIZE);
-    let text = text_of(get_id(this, "text"));
-    let line = text_size("Ag", font, f64::INFINITY, 1).height;
-    if text.is_empty() {
-        return Size {
-            width: 0.0,
-            height: (line + TEXT_VIEW_ROOM.height).round(),
-        };
-    }
-    let most = match room.width {
-        width if width > TEXT_VIEW_ROOM.width => width - TEXT_VIEW_ROOM.width,
-        _ => f64::INFINITY,
-    };
-    let filled = text_size(&text, font, most, 0);
-    Size {
-        width: filled.width + TEXT_VIEW_ROOM.width,
-        height: filled.height + TEXT_VIEW_ROOM.height,
     }
 }
 

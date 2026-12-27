@@ -166,6 +166,7 @@ fn labels_show_their_text() {
             lines: 1,
             size: (100.0, 30.0),
             minimum_font_size: None,
+            rich: None,
         }
     );
     let _files = TEXT_FILES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

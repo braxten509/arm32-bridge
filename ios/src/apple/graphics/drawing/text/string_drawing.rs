@@ -1,22 +1,18 @@
-//! Glyph outline rasterization on Canvas and Objective-C NSString UIStringDrawing methods.
+//! `NSString`'s measuring and drawing methods from before attributes (`sizeWithFont:`, `drawInRect:withFont:`).
 //!
-//! Used by `drawing/mod.rs` (via `text::register`), `text::labels` (via `Canvas::draw_text`),
-//! and `text_tests`. Uses `ttf_parser::OutlineBuilder`, `text::fonts`, `text::layout`,
-//! `shapes::Outline`, `apple::core_data::string`, and `apple::shared::object::methods`.
+//! Used by `drawing/mod.rs` (through `text::register`) and `text_tests`. Uses `super::{layout, painting, styles}`,
+//! `apple::core_data::string`, and `apple::shared::object::methods`.
 //!
-//! Main parts, in order: curve/clip constants, `Pen` glyph outline builder, `Canvas::draw_text()`,
-//! `register()`, `draw()`/`selectors()`, and `NSString` Objective-C method entry points.
+//! Main parts, in order: `register`, `draw` and `measure`, the list of methods, and the methods.
 
-use ttf_parser::OutlineBuilder;
-
-use crate::apple::core_data::string;
-use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform};
+use crate::apple::graphics::geometry::{Point, Rect, Size};
+use crate::apple::screens::views::built_for_ios6;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
-use super::super::{canvas, current_context, shapes, Canvas};
-use super::fonts::Font;
-use super::layout::{lay_out, lines_in, size_of, CENTER, CLIP, RIGHT};
+use super::super::{canvas, current_context};
+use super::layout::{lay_out, Laid, Room, CLIP};
+use super::styles::{rich_string, Paragraph, Style};
 
 /// Unconstrained text layout box for single-line measuring and point drawing.
 pub(super) const ANY: Size = Size {
@@ -24,210 +20,63 @@ pub(super) const ANY: Size = Size {
     height: f64::INFINITY,
 };
 
-/// Flattening granularity for glyph quadratic and cubic Bezier curves.
-const CURVE_PIXELS_PER_STEP: f64 = 2.0;
-const MAX_CURVE_STEPS: f64 = 16.0;
-
-/// Large clip half-extent for unbounded rect sides during glyph clipping.
-const OPEN_CLIP_EXTENT: f64 = 1e6;
-
-/// Glyph outlines into a device-space path: font units (y up) placed at a
-/// pen position on a baseline in UIKit's flipped user space, then the CTM.
-struct Pen<'a> {
-    outline: &'a mut shapes::Outline,
-    ctm: Transform,
-    x: f64,
-    baseline: f64,
-    scale: f64,
-    last: (f64, f64),
-}
-
-impl Pen<'_> {
-    fn map(&self, x: f32, y: f32) -> (f64, f64) {
-        geometry::apply(
-            self.ctm,
-            self.x + f64::from(x) * self.scale,
-            self.baseline - f64::from(y) * self.scale,
-        )
-    }
-
-    /// Curves as short lines: about one per 2 device pixels of control polygon.
-    fn curve(&mut self, points: &[(f64, f64)], at: impl Fn(f64) -> (f64, f64)) {
-        let mut length = 0.0;
-        let mut previous = self.last;
-        for &point in points {
-            length += ((point.0 - previous.0).powi(2) + (point.1 - previous.1).powi(2)).sqrt();
-            previous = point;
-        }
-        let steps = (length / CURVE_PIXELS_PER_STEP).ceil().clamp(1.0, MAX_CURVE_STEPS) as usize;
-        for i in 1..=steps {
-            let point = at(i as f64 / steps as f64);
-            self.outline.line_to(point);
-        }
-        self.last = *points.last().unwrap();
-    }
-}
-
-impl OutlineBuilder for Pen<'_> {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.last = self.map(x, y);
-        self.outline.move_to(self.last);
-    }
-
-    fn line_to(&mut self, x: f32, y: f32) {
-        self.last = self.map(x, y);
-        self.outline.line_to(self.last);
-    }
-
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        let (point0, point1, point2) = (self.last, self.map(x1, y1), self.map(x, y));
-        self.curve(&[point1, point2], |progress| {
-            let inverse = 1.0 - progress;
-            (
-                inverse * inverse * point0.0 + 2.0 * inverse * progress * point1.0 + progress * progress * point2.0,
-                inverse * inverse * point0.1 + 2.0 * inverse * progress * point1.1 + progress * progress * point2.1,
-            )
-        });
-    }
-
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        let (point0, point1, point2, point3) = (self.last, self.map(x1, y1), self.map(x2, y2), self.map(x, y));
-        self.curve(&[point1, point2, point3], |progress| {
-            let inverse = 1.0 - progress;
-            let (weight0, weight1, weight2, weight3) = (
-                inverse * inverse * inverse,
-                3.0 * inverse * inverse * progress,
-                3.0 * inverse * progress * progress,
-                progress * progress * progress,
-            );
-            (
-                weight0 * point0.0 + weight1 * point1.0 + weight2 * point2.0 + weight3 * point3.0,
-                weight0 * point0.1 + weight1 * point1.1 + weight2 * point2.1 + weight3 * point3.1,
-            )
-        });
-    }
-
-    fn close(&mut self) {
-        self.outline.close();
-    }
-}
-
-impl Canvas {
-    /// Renders laid-out text lines inside `rect` using the context's text mode and shadow.
-    ///
-    /// Uses UIKit's top-down coordinates, aligns each line within `rect.size.width`, clips to
-    /// `rect`, and applies fill/stroke/clip according to `CGTextDrawingMode`.
-    pub(super) fn draw_text(&mut self, font: &Font, lines: &[Vec<char>], rect: Rect, align: isize) {
-        // CGTextDrawingMode: fill, stroke, fill+stroke, invisible, then the same four adding to the clip.
-        let mode = self.state.text_mode;
-        let (fill, stroke) = match mode & 3 {
-            0 => (true, false),
-            1 => (false, true),
-            2 => (true, true),
-            _ => (false, false),
-        };
-        let clip = (4..=7).contains(&mode);
-        if !fill && !stroke && !clip {
-            return;
-        }
-        let mut outline = shapes::Outline::default();
-        for (i, line) in lines.iter().enumerate() {
-            let width = font.width(line);
-            let room = if rect.size.width.is_finite() {
-                rect.size.width - width
-            } else {
-                0.0
-            };
-            let x = rect.origin.x
-                + match align {
-                    CENTER => room / 2.0,
-                    RIGHT => room,
-                    _ => 0.0,
-                };
-            let baseline = rect.origin.y + i as f64 * font.line_height() + font.ascender();
-            let scale = font.face.map_or(0.0, |face| font.scale(face));
-            let mut pen = Pen {
-                outline: &mut outline,
-                ctm: self.state.ctm,
-                x,
-                baseline,
-                scale,
-                last: (0.0, 0.0),
-            };
-            for &character in line {
-                if let Some((face, id)) = font.glyph(character) {
-                    pen.scale = font.scale(face);
-                    face.outline_glyph(id, &mut pen);
-                }
-                pen.x += font.advance(character);
-            }
-        }
-        if fill || stroke {
-            // Painted only inside the rect (an unbounded side stays open;
-            // the one line always shown may be taller than the rect).
-            let open = |start: f64, length: f64| {
-                if length.is_finite() {
-                    (start, length)
-                } else {
-                    (start - OPEN_CLIP_EXTENT, 2.0 * OPEN_CLIP_EXTENT)
-                }
-            };
-            let (x, width) = open(rect.origin.x, rect.size.width);
-            let (y, height) = open(
-                rect.origin.y,
-                rect.size.height.max(lines.len() as f64 * font.line_height()),
-            );
-            let inside = Rect::new(x, y, width, height);
-            // The glyphs move with a shadow's surface (`by`); its CTM already has.
-            self.shadowed(
-                |surface| surface.outline_area(&outline, stroke),
-                |surface, by| {
-                    let saved = surface.state.clip.clone();
-                    let mut bounds = shapes::Outline::default();
-                    let ctm = surface.state.ctm;
-                    bounds.rect(inside, &|(x, y)| geometry::apply(ctm, x, y));
-                    surface.clip_to(&bounds, false);
-                    let glyphs = outline.moved(by);
-                    if fill {
-                        surface.fill_outline(&glyphs, false);
-                    }
-                    if stroke {
-                        surface.stroke_outline(&glyphs);
-                    }
-                    surface.state.clip = saved;
-                },
-            );
-        }
-        if clip {
-            self.clip_to(&outline, false);
-        }
-    }
-}
-
 /// Registers UIKit `NSString` measuring and drawing selectors.
 pub fn register() {
     methods(runtime::class_named("NSString"), &selectors());
     super::attribute_drawing::register();
 }
 
+/// The lines of `text` in `room`: a side of 0 or less is as good as an endless one.
+fn laid(text: Id, font: Id, size: Size, mode: isize, align: isize, single_line: bool) -> Laid {
+    let paragraph = Paragraph {
+        alignment: align,
+        ..Paragraph::default()
+    };
+    let style = Style {
+        paragraph: paragraph.into(),
+        ..Style::of_font(font)
+    };
+    let open = |side: f64| if side > 0.0 { side } else { f64::INFINITY };
+    let room = Room {
+        height: open(size.height),
+        single: single_line,
+        line_break: Some(mode),
+        ..Room::wide(open(size.width))
+    };
+    lay_out(&rich_string(text, style), &room)
+}
+
+/// The size these methods answer: nothing for an empty text, and whole points, but from iOS 7 on only for one line.
+fn answered(text: Id, laid: &Laid, single_line: bool) -> Size {
+    /// Sums of parts may be a hair more than they should be.
+    const HAIR: f64 = 1e-6;
+    if runtime::send(text, "length", &[]) == 0 {
+        return Size::default();
+    }
+    let whole = |side: f64| match single_line || built_for_ios6() {
+        true => (side - HAIR).ceil(),
+        false => side,
+    };
+    Size {
+        width: whole(laid.box_width()),
+        height: whole(laid.height()),
+    }
+}
+
 /// Lays out and draws `text` in `rect` into the current context; the size UIKit answers.
 pub(super) fn draw(text: Id, rect: Rect, font: Id, mode: isize, align: isize, single_line: bool) -> Size {
-    let font = Font::of(font);
-    let text = string::get(text);
-    let lines = lay_out(
-        &font,
-        &text,
-        rect.size.width,
-        single_line,
-        lines_in(&font, rect.size.height),
-        mode,
-    );
-    if font.face.is_some() {
-        if let Some(mut surface) = canvas("-[NSString drawInRect:withFont:]", current_context()) {
-            surface.draw_text(&font, &lines, rect, align);
-        }
+    let laid = laid(text, font, rect.size, mode, align, single_line);
+    if let Some(mut surface) = canvas("-[NSString drawInRect:withFont:]", current_context()) {
+        // The one line always shown may be taller than the rect.
+        let height = rect.size.height.max(laid.height());
+        let clip = Rect::new(rect.origin.x, rect.origin.y, rect.size.width, height);
+        surface.draw_laid(&laid, (rect.origin.x, rect.origin.y), Some(clip));
     }
-    size_of(&font, &text, &lines, rect.size.width)
+    answered(text, &laid, single_line)
+}
+
+fn measure(text: Id, font: Id, size: Size, mode: isize, single_line: bool) -> Size {
+    answered(text, &laid(text, font, size, mode, 0, single_line), single_line)
 }
 
 /// The NSString methods this file adds (32-bit games reach them through
@@ -253,20 +102,6 @@ pub(super) fn selectors() -> [(&'static str, usize); 9] {
             draw_in_rect_mode_alignment as usize,
         ),
     ]
-}
-
-pub(super) fn measure(text: Id, font: Id, size: Size, mode: isize, single_line: bool) -> Size {
-    let font = Font::of(font);
-    let text = string::get(text);
-    let lines = lay_out(
-        &font,
-        &text,
-        size.width,
-        single_line,
-        lines_in(&font, size.height),
-        mode,
-    );
-    size_of(&font, &text, &lines, size.width)
 }
 
 extern "C" fn size_with_font(this: Id, _: Sel, font: Id) -> Size {

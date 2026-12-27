@@ -8,8 +8,7 @@
 //!
 //! As on iOS, every edit goes through `replaceCharactersInRange:withString:` and
 //! `setAttributes:range:`, so a game's subclass that keeps its own text only overrides those and
-//! the two reading primitives. There are no layout managers in this system; one the game adds is
-//! kept and told of edits.
+//! the two reading primitives. Its layout managers are told of edits.
 
 use crate::apple::core_data::attributed_runs::{
     dictionary_from_pairs, pairs_from_dictionary, save_runs, set_pair, AttributeRun,
@@ -64,9 +63,23 @@ pub(super) fn register(registry: &mut Registry) {
             ("addLayoutManager:", add_layout_manager as usize),
             ("removeLayoutManager:", remove_layout_manager as usize),
             ("length", length as usize),
+            ("dealloc", dealloc as usize),
         ],
     );
     register_reading(class);
+}
+
+/// Managers that outlive the store no longer look for its text.
+extern "C" fn dealloc(this: Id, _: Sel) {
+    for manager in collections::array_items(property_get(this, "layoutManagers").unwrap_or(0) as Id) {
+        if runtime::responds(manager, "setTextStorage:") {
+            runtime::send(manager, "setTextStorage:", &[0]);
+        }
+    }
+    if let Some((implementation, selector)) = base_method("dealloc") {
+        let function: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(implementation) };
+        function(this, selector);
+    }
 }
 
 // ----- The object's own primitives (which a subclass may replace) -----
@@ -507,5 +520,8 @@ extern "C" fn add_layout_manager(this: Id, _: Sel, manager: Id) {
 extern "C" fn remove_layout_manager(this: Id, _: Sel, manager: Id) {
     let mut managers = collections::array_items(property_get(this, "layoutManagers").unwrap_or(0) as Id);
     managers.retain(|&other| other != manager);
+    if manager != 0 && runtime::responds(manager, "setTextStorage:") {
+        runtime::send(manager, "setTextStorage:", &[0]);
+    }
     keep_managers(this, &managers);
 }

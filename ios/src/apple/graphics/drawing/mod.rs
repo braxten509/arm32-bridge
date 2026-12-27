@@ -62,7 +62,9 @@ pub use compose::{
     backdrop_picture, box_picture, cg_picture, cg_size, gradient_picture, group_pictures, image_of_pictures,
     merged_picture, mixed_picture, new_screen_check, only_made, shape_picture, takes_away,
 };
-pub(crate) use context_calls::{context_text_transform, draw_glyph_outline_in, set_context_text_position};
+pub(crate) use context_calls::{
+    context_text_transform, draw_color_glyph_in, draw_glyph_outline_in, draw_lines_here, set_context_text_position,
+};
 pub use context_calls::{
     current_ui_context, draw_image_in, draw_picture, draw_text_here, multiply_alpha, restore_state, save_state,
     set_alpha_and_blend, set_fill_in, set_stroke_in,
@@ -99,8 +101,13 @@ pub use shapes::{
 pub use symbol_pictures::{is_drawn_symbol, symbol_picture, wheel_picture, SIDE_PER_POINT};
 pub(crate) use text::{
     all_available_fonts, families, family_of, font_measures, is_bold_name, is_custom_font_registered,
-    load_face_from_bytes, load_face_from_path, loaded_face_named, names_in, own_names, register_custom_font,
-    stand_in_measures, system_loaded_face, unregister_custom_font, LoadedFace, Measures, BOLD, REGULAR,
+    load_face_from_bytes, load_face_from_path, loaded_face_named, name_for_face, names_in, own_names,
+    register_custom_font, stand_in_measures, system_loaded_face, unregister_custom_font, LoadedFace, Measures, BOLD,
+    REGULAR,
+};
+pub(crate) use text::{
+    lay_out, letter_at, letters_between, rich_box, Attached, Heights, Kind, Laid, Letter, Line, Measured, Paragraph,
+    Piece, Rich, Room, Style,
 };
 pub use text::{text_box, text_pictures, TextLook};
 pub use ui_image::{cf_release_provider, cf_retain_provider, encode_png, orient, straight_pixels, uikit_image_from_cg};

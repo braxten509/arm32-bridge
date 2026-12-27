@@ -20,7 +20,7 @@ use super::color_space::{color_rgba, space_object, space_of, Gradient};
 use super::image_objects::{classes, complain, drawable, is_mask, make_image, mask_in_color, state, wrap};
 use super::picture_files::draw_log;
 use super::pixel_format::{Space, NONE_SKIP_FIRST, ORDER_32_LITTLE, PREMULTIPLIED_FIRST};
-use super::text::{self, TextLook};
+use super::text::{color_glyph, Line, LoadedFace, TextLook};
 use super::ui_image::uikit_image_from_cg;
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
 use crate::apple::screens::views;
@@ -97,6 +97,17 @@ pub(crate) fn set_context_text_position(context: Id, position: Point) {
         canvas_guard.text_matrix.tx = position.x;
         canvas_guard.text_matrix.ty = position.y;
     }
+}
+
+/// Draws a glyph that is a picture, like an emoji; false if this one is an outline.
+pub(crate) fn draw_color_glyph_in(context: Id, loaded: LoadedFace, glyph: u16, matrix: Transform) -> bool {
+    let Some(letter) = color_glyph(loaded, glyph) else {
+        return false;
+    };
+    if let Some(mut surface) = canvas("CoreText", context) {
+        surface.paint_color_glyph(&letter, matrix);
+    }
+    true
 }
 
 /// Renders a pre-transformed device-space glyph `outline` onto `context` respecting text mode.
@@ -320,18 +331,17 @@ pub(crate) fn current_context() -> Id {
     CONTEXTS.with(|stack| stack.borrow().last().map_or(0, |entry| entry.context))
 }
 
-/// Draws `look` into `rect` of `context` rasterized at the context's device pixel scale.
+/// Draws lines of a laid out text into the current context, without what lies behind the letters.
+pub(crate) fn draw_lines_here(lines: &[Line], origin: (f64, f64)) {
+    if let Some(mut surface) = canvas("-[NSLayoutManager drawGlyphsForGlyphRange:atPoint:]", current_context()) {
+        surface.draw_letters(lines, origin, None);
+    }
+}
+
+/// Draws `look` into `rect` of `context`.
 pub(super) fn draw_text_look(function: &str, context: Id, look: &TextLook, rect: Rect) {
-    let scale = canvas(function, context)
-        .map_or(1.0, |canvas_guard| {
-            let ctm = canvas_guard.state.ctm;
-            (ctm.a * ctm.d - ctm.b * ctm.c).abs().sqrt()
-        })
-        .clamp(1.0, 4.0);
-    if let Some(bitmap) = text::look_bitmap(look, scale) {
-        if let Some(mut canvas_guard) = canvas(function, context) {
-            canvas_guard.draw_bitmap(rect, &bitmap, &|across, down| (across, 1.0 - down));
-        }
+    if let Some(mut surface) = canvas(function, context) {
+        surface.draw_look(look, rect);
     }
 }
 

@@ -572,6 +572,7 @@ pub(in crate::apple::screens) fn pieces(this: Id) -> Vec<Piece> {
                 lines: 1,
                 size: (width, height),
                 minimum_font_size: None,
+                rich: None,
             };
             output.push(Piece::Text(look, Rect::new(left, top, width, height)));
         }

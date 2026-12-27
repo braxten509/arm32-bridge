@@ -18,7 +18,7 @@ use super::fonts::{font, font_name_and_size, SYSTEM_FONT};
 use super::helpers::{colored, get_flag, get_float, get_id, new_view_named, set_float, text_of, Insets};
 use super::labels::text_font;
 use crate::apple::core_data::{attributed, string};
-use crate::apple::graphics::drawing::{darker_image, text_box};
+use crate::apple::graphics::drawing::{darker_image, rich_box, text_box, Rich, Style};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::views::{image_points, send_rect, view_frame, view_state};
@@ -390,7 +390,7 @@ fn place_parts(button: Id, content: Rect) -> (Rect, Rect) {
         }
     };
     let label = get_id(button, "titleLabel");
-    let mut title_font = font_name_and_size(if label != 0 {
+    let title_font = font_name_and_size(if label != 0 {
         text_font(label, 0)
     } else {
         font(SYSTEM_FONT, BUTTON_TITLE_FONT_SIZE)
@@ -406,26 +406,25 @@ fn place_parts(button: Id, content: Rect) -> (Rect, Rect) {
         1
     };
     let (title, attributed_title) = title_shown(button, state);
-    if let font_object @ 1.. = if attributed_title != 0 {
-        attributed::attribute(attributed_title, "NSFont")
-    } else {
-        0
-    } {
-        title_font = font_name_and_size(font_object);
-    }
-    let title_size = match title.is_empty() {
-        true => Size::default(),
-        false => {
-            let (width, height) = text_box(
-                &title,
-                &title_font,
-                room(content.size.width - image_size.width),
+    let title_room = room(content.size.width - image_size.width);
+    let (width, height) = match (title.is_empty(), attributed_title) {
+        (true, _) => (0.0, 0.0),
+        (false, 0) => text_box(&title, &title_font, title_room, lines, line_break),
+        (false, attributed_title) => {
+            let usual = Style {
+                font: title_font,
+                ..Style::default()
+            };
+            let (width, height) = rich_box(
+                &Rich::of_attributed(attributed_title, usual),
+                title_room,
                 lines,
                 line_break,
             );
-            Size { width, height }
+            (width.ceil(), height.ceil())
         }
     };
+    let title_size = Size { width, height };
     let horizontal = property_get(button, "contentHorizontalAlignment").unwrap_or(0);
     let vertical = property_get(button, "contentVerticalAlignment").unwrap_or(0);
     let image_area = inset(content, insets_of(button, "imageEdgeInsets"));

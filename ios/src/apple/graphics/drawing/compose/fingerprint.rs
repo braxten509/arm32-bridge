@@ -9,12 +9,13 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::Hasher;
+use std::sync::Arc;
 
 use crate::apple::graphics::geometry::{Point, Rect, Size, Transform};
 use crate::apple::graphics::layers::{Effects, Filter};
 use crate::apple::graphics::pictures::{Corner, Group, Picture, Shadow};
 
-use super::super::text::TextLook;
+use super::super::text::{Rich, TextLook};
 
 /// Distinct starting byte mixed into the second 64-bit hash lane.
 const SECOND_HASH_SEED: u8 = 0x5a;
@@ -195,6 +196,12 @@ print_struct!(Group {
     effects
 });
 print_struct!(Effects { filters, behind, blend });
+impl Print for Arc<Rich> {
+    fn print(&self, hasher: &mut impl Hasher) {
+        hasher.write_u64(self.stamp);
+    }
+}
+
 print_struct!(TextLook {
     text,
     font,
@@ -204,7 +211,8 @@ print_struct!(TextLook {
     line_break,
     lines,
     size,
-    minimum_font_size
+    minimum_font_size,
+    rich
 });
 print_struct!(Picture {
     path,
