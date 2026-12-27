@@ -8,12 +8,16 @@
 //! Main parts, in order: layout constants, `Calendar` state struct, `register` and shared helpers,
 //! configuration accessors, and component/date arithmetic Objective-C methods.
 
-use super::super::string;
-use super::calendar_math::{add_months, cal_date, cal_wall, kind_of, split_wall, wall_of, Kind, SECONDS_PER_DAY};
+use super::super::{language_data, string};
+use super::calendar_math::{
+    add_months, add_years_checked, cal_date, cal_wall, cal_wall_leap_checked, kind_of, split_wall, wall_of,
+    year_months, Kind,
+};
 use super::component_math::{
-    add_components, components_of, difference, wall_from_components, SLOTS, UNIT_CALENDAR, UNIT_DAY, UNIT_ERA,
-    UNIT_HOUR, UNIT_MINUTE, UNIT_MONTH, UNIT_QUARTER, UNIT_SECOND, UNIT_SLOTS, UNIT_TIME_ZONE, UNIT_WEEK, UNIT_WEEKDAY,
-    UNIT_WEEKDAY_ORDINAL, UNIT_WEEK_OF_MONTH, UNIT_WEEK_OF_YEAR, UNIT_YEAR, UNIT_YEAR_FOR_WEEK,
+    add_components, components_of, components_of_full, difference, wall_from_components_checked, SLOTS, UNIT_CALENDAR,
+    UNIT_DAY, UNIT_ERA, UNIT_HOUR, UNIT_MINUTE, UNIT_MONTH, UNIT_QUARTER, UNIT_SECOND, UNIT_SLOTS, UNIT_TIME_ZONE,
+    UNIT_WEEK, UNIT_WEEKDAY, UNIT_WEEKDAY_ORDINAL, UNIT_WEEK_OF_MONTH, UNIT_WEEK_OF_YEAR, UNIT_YEAR,
+    UNIT_YEAR_FOR_WEEK,
 };
 use super::components::{components, make_components};
 use super::time_zone::{date_seconds, or_default, unix_to_wall, wall_to_unix, zone_offset};
@@ -98,7 +102,12 @@ pub(super) fn calendar(this: Id) -> &'static mut Calendar {
 }
 
 pub(super) extern "C" fn calendar_current(class: Class, _: Sel) -> Id {
-    make_calendar(class, "gregorian")
+    let locale = runtime::send(runtime::class_named("NSLocale"), "currentLocale", &[]);
+    let locale_id = string::get(runtime::send(locale, "localeIdentifier", &[]));
+    let preferred = language_data::supplemental::preferred_calendar_for_locale(&locale_id);
+    let object = make_calendar(class, &preferred);
+    calendar_set_locale(object, 0, locale);
+    object
 }
 
 pub(super) extern "C" fn calendar_date_from_components(this: Id, _: Sel, component_object: Id) -> Id {
@@ -113,24 +122,22 @@ pub(super) extern "C" fn calendar_date_from_components(this: Id, _: Sel, compone
         unix_to_wall(state.zone, extras::now_since_2001() + SINCE_1970),
     )
     .era;
-    let wall = wall_from_components(
+    let Some(wall) = wall_from_components_checked(
         state.kind,
         &given.values,
+        given.leap_month,
         state.first_weekday,
         state.min_days,
         default_era,
-    );
+    ) else {
+        return 0;
+    };
     let zone = if given.zone != 0 { given.zone } else { state.zone };
     extras::date(wall_to_unix(zone, wall) - SINCE_1970)
 }
 
 fn new_calendar(identifier: &str) -> Calendar {
     let kind = kind_of(identifier).unwrap_or(Kind::Gregorian);
-    if kind == Kind::Other {
-        log_once(format!(
-            "NSCalendar {identifier}: computed with Gregorian years, months and days"
-        ));
-    }
     let (first_weekday, min_days) = if kind == Kind::Iso8601 { (2, 4) } else { (1, 1) };
     Calendar {
         identifier: identifier.to_string(),
@@ -196,7 +203,14 @@ extern "C" fn calendar_locale(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn calendar_set_locale(this: Id, _: Sel, locale: Id) {
-    calendar(this).locale = locale;
+    let state = calendar(this);
+    state.locale = locale;
+    if locale != 0 && state.kind != Kind::Iso8601 {
+        let locale_id = string::get(runtime::send(locale, "localeIdentifier", &[]));
+        let (first_weekday, min_days) = language_data::supplemental::week_rules_for_locale(&locale_id);
+        state.first_weekday = first_weekday;
+        state.min_days = min_days;
+    }
 }
 
 extern "C" fn calendar_first_weekday(this: Id, _: Sel) -> isize {
@@ -239,7 +253,7 @@ pub(super) extern "C" fn calendar_components_from_date(this: Id, _: Sel, units: 
         return 0;
     }
     let state = calendar(this);
-    let all = components_of(state.kind, wall_in(this, date), state.first_weekday, state.min_days);
+    let (all, is_leap_month) = components_of_full(state.kind, wall_in(this, date), state.first_weekday, state.min_days);
     let mut values = [UNDEFINED; SLOTS];
     for (unit, slot) in UNIT_SLOTS {
         if units & unit != 0 {
@@ -247,6 +261,9 @@ pub(super) extern "C" fn calendar_components_from_date(this: Id, _: Sel, units: 
         }
     }
     let result = make_components(values);
+    if units & UNIT_MONTH != 0 {
+        components(result).leap_month = is_leap_month;
+    }
     if units & UNIT_CALENDAR != 0 {
         components(result).calendar = this;
     }
@@ -273,6 +290,39 @@ extern "C" fn calendar_difference(this: Id, _: Sel, units: u64, from: Id, to: Id
     let (from, to) = (date_seconds(from) + SINCE_1970, date_seconds(to) + SINCE_1970);
     let values = difference(calendar(this).kind, units, from, to, &|unix| zone_offset(zone, unix));
     make_components(values)
+}
+
+/// How many of each of `units` lie between two times (seconds since 2001), by the calendar `this`.
+pub(crate) fn units_between(this: Id, units: &[u64], from: f64, to: f64) -> Vec<i64> {
+    let zone = calendar(this).zone;
+    let every = units.iter().fold(0, |all, unit| all | unit);
+    let values = difference(
+        calendar(this).kind,
+        every,
+        from + SINCE_1970,
+        to + SINCE_1970,
+        &|unix| zone_offset(zone, unix),
+    );
+    let told = |unit: &u64| UNIT_SLOTS.iter().find(|(candidate, _)| candidate == unit);
+    units
+        .iter()
+        .map(|unit| told(unit).map_or(0, |&(_, slot)| values[slot]))
+        .map(|value| if value == UNDEFINED { 0 } else { value })
+        .collect()
+}
+
+/// The time (seconds since 2001) that lies `amounts` of units after `from`, by the calendar `this`.
+pub(crate) fn time_after(this: Id, amounts: &[(u64, i64)], from: f64) -> f64 {
+    let zone = calendar(this).zone;
+    let mut values = [UNDEFINED; SLOTS];
+    for &(unit, amount) in amounts {
+        if let Some(&(_, slot)) = UNIT_SLOTS.iter().find(|(candidate, _)| *candidate == unit) {
+            values[slot] = amount;
+        }
+    }
+    add_components(calendar(this).kind, from + SINCE_1970, &values, &|unix| {
+        zone_offset(zone, unix)
+    }) - SINCE_1970
 }
 
 fn add_to_date(this: Id, date: Id, values: &[i64; SLOTS]) -> Id {
@@ -328,21 +378,27 @@ extern "C" fn calendar_range_of_unit(this: Id, _: Sel, smaller: u64, larger: u64
         location: location as usize,
         length: length as usize,
     };
+    let months = year_months(state.kind, now.era, now.year);
     let month_days = || {
-        let start = cal_wall(state.kind, now.era, now.year, now.month, 1, 0, 0, 0, 0);
-        let next = add_months(state.kind, start, 1);
-        ((next - start) / SECONDS_PER_DAY as f64).round() as i64
+        months
+            .iter()
+            .find(|&&(month, is_leap, _)| month == now.month && is_leap == now.is_leap_month)
+            .or_else(|| months.iter().find(|&&(month, _, _)| month == now.month))
+            .map(|&(_, _, length)| length)
+            .unwrap_or(30)
     };
     match (smaller, larger) {
         (UNIT_DAY, UNIT_MONTH) => range(1, month_days()),
-        (UNIT_DAY, UNIT_YEAR) => {
-            let start = cal_wall(state.kind, now.era, now.year, 1, 1, 0, 0, 0, 0);
-            range(
-                1,
-                ((add_months(state.kind, start, 12) - start) / SECONDS_PER_DAY as f64).round() as i64,
-            )
+        (UNIT_DAY, UNIT_WEEK_OF_MONTH) => {
+            let total_days = month_days();
+            let weekday = super::calendar_math::weekday_of(now.days);
+            let back = (weekday - state.first_weekday).rem_euclid(7);
+            let start = (now.day - back).max(1);
+            let end = (now.day - back + 6).min(total_days);
+            range(start, (end - start + 1).max(1))
         }
-        (UNIT_MONTH, UNIT_YEAR) => range(1, 12),
+        (UNIT_DAY, UNIT_YEAR) => range(1, months.iter().map(|&(_, _, length)| length).sum()),
+        (UNIT_MONTH, UNIT_YEAR) => range(1, months.len() as i64),
         (UNIT_HOUR, UNIT_DAY) => range(0, 24),
         (UNIT_MINUTE, UNIT_HOUR) | (UNIT_SECOND, UNIT_MINUTE) => range(0, 60),
         (UNIT_WEEKDAY, _) => range(1, 7),
@@ -408,7 +464,7 @@ extern "C" fn calendar_range_start_interval(
     let (start_wall, end_wall) = match unit {
         UNIT_YEAR => {
             let start = cal_wall(state.kind, now.era, now.year, 1, 1, 0, 0, 0, 0);
-            (start, add_months(state.kind, start, 12))
+            (start, add_years_checked(state.kind, start, 1).unwrap_or(start))
         }
         UNIT_QUARTER => {
             let quarter_month = ((now.month - 1) / 3) * 3 + 1;
@@ -416,7 +472,19 @@ extern "C" fn calendar_range_start_interval(
             (start, add_months(state.kind, start, 3))
         }
         UNIT_MONTH => {
-            let start = cal_wall(state.kind, now.era, now.year, now.month, 1, 0, 0, 0, 0);
+            let start = cal_wall_leap_checked(
+                state.kind,
+                now.era,
+                now.year,
+                now.month,
+                now.is_leap_month,
+                1,
+                0,
+                0,
+                0,
+                0,
+            )
+            .unwrap_or(wall);
             (start, add_months(state.kind, start, 1))
         }
         UNIT_WEEK | UNIT_WEEK_OF_MONTH | UNIT_WEEK_OF_YEAR => {

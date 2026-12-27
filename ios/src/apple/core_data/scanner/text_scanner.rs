@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use super::character_set::{base_class, make_set, set};
 use super::sets::{member_at, Builtin, Set};
 use crate::apple::core_data::numbers::decimal::NsDecimal;
-use crate::apple::core_data::{numbers, string};
+use crate::apple::core_data::{collections, language_data, numbers, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -40,6 +40,7 @@ pub struct Scanner {
     pub skip: Option<Set>,
     pub case_sensitive: bool,
     pub decimal: u16,
+    pub locale: Id,
 }
 
 impl Scanner {
@@ -51,6 +52,7 @@ impl Scanner {
             skip: Some(Set::Builtin(Builtin::WhitespaceAndNewline)),
             case_sensitive: false,
             decimal: b'.' as u16,
+            locale: 0,
         }
     }
 
@@ -79,7 +81,8 @@ impl Scanner {
         }
         let mut value: i128 = 0;
         for &unit in &self.units[at..end] {
-            value = (value * 10 + (unit - b'0' as u16) as i128).min(i128::MAX / DECIMAL_CLAMP_DIVISOR);
+            let digit = decimal_digit_value(unit).unwrap_or(0) as i128;
+            value = (value * 10 + digit).min(i128::MAX / DECIMAL_CLAMP_DIVISOR);
         }
         self.location = end;
         Some(if negative { -value } else { value })
@@ -192,13 +195,21 @@ impl Scanner {
         }
         let integer_end = self.digits(at, DECIMAL_RADIX);
         let mut any_digits = integer_end > at;
-        text.extend(self.units[at..integer_end].iter().map(|&unit| unit as u8 as char));
+        text.extend(
+            self.units[at..integer_end]
+                .iter()
+                .filter_map(|&unit| decimal_digit_char(unit)),
+        );
         at = integer_end;
         if self.units.get(at) == Some(&self.decimal) {
             let fraction_end = self.digits(at + 1, DECIMAL_RADIX);
             if fraction_end > at + 1 || any_digits {
                 text.push('.');
-                text.extend(self.units[at + 1..fraction_end].iter().map(|&unit| unit as u8 as char));
+                text.extend(
+                    self.units[at + 1..fraction_end]
+                        .iter()
+                        .filter_map(|&unit| decimal_digit_char(unit)),
+                );
                 any_digits |= fraction_end > at + 1;
                 at = fraction_end;
             }
@@ -217,7 +228,11 @@ impl Scanner {
             }
             let end = self.digits(exponent_at, DECIMAL_RADIX);
             if end > exponent_at {
-                exponent.extend(self.units[exponent_at..end].iter().map(|&unit| unit as u8 as char));
+                exponent.extend(
+                    self.units[exponent_at..end]
+                        .iter()
+                        .filter_map(|&unit| decimal_digit_char(unit)),
+                );
                 text.push_str(&exponent);
                 at = end;
             }
@@ -281,11 +296,17 @@ impl Scanner {
     }
 
     fn digits(&self, mut at: usize, radix: u32) -> usize {
-        while at < self.units.len()
-            && char::from_u32(self.units[at] as u32)
-                .and_then(|character| character.to_digit(radix))
-                .is_some()
-        {
+        while at < self.units.len() {
+            let valid = if radix == DECIMAL_RADIX {
+                decimal_digit_value(self.units[at]).is_some()
+            } else {
+                char::from_u32(self.units[at] as u32)
+                    .and_then(|character| character.to_digit(radix))
+                    .is_some()
+            };
+            if !valid {
+                break;
+            }
             at += 1;
         }
         at
@@ -374,13 +395,8 @@ extern "C" fn scanner_with_string(class: Class, selector: Sel, text: Id) -> Id {
 
 extern "C" fn scanner_localized_with_string(class: Class, selector: Sel, text: Id) -> Id {
     let object = scanner_with_string(class, selector, text);
-    let identifier = string::get(runtime::send(
-        runtime::send(runtime::class_named("NSLocale"), "currentLocale", &[]),
-        "localeIdentifier",
-        &[],
-    ));
-    let decimal = numbers::locale_info(&identifier).decimal;
-    scanner(object).decimal = decimal.encode_utf16().next().unwrap_or(b'.' as u16);
+    let current = runtime::send(runtime::class_named("NSLocale"), "currentLocale", &[]);
+    scanner_set_locale(object, 0, current);
     object
 }
 
@@ -439,18 +455,40 @@ extern "C" fn scanner_set_skipped(this: Id, _: Sel, characters: Id) {
         .insert(this, characters);
 }
 
-extern "C" fn scanner_locale(_this: Id, _: Sel) -> Id {
-    0
+extern "C" fn scanner_locale(this: Id, _: Sel) -> Id {
+    scanner(this).locale
 }
 
 extern "C" fn scanner_set_locale(this: Id, _: Sel, locale: Id) {
+    let state = scanner(this);
+    state.locale = locale;
     if locale == 0 {
-        scanner(this).decimal = b'.' as u16;
+        state.decimal = b'.' as u16;
         return;
     }
-    let identifier = string::get(runtime::send(locale, "localeIdentifier", &[]));
-    let decimal = numbers::locale_info(&identifier).decimal;
-    scanner(this).decimal = decimal.encode_utf16().next().unwrap_or(b'.' as u16);
+    let decimal = if collections::is_dictionary(locale) {
+        let found = match collections::dictionary_named(locale, "NSDecimalSeparator") {
+            0 => collections::dictionary_named(locale, "kCFLocaleDecimalSeparatorKey"),
+            value => value,
+        };
+        if found == 0 {
+            ".".to_string()
+        } else {
+            string::get(found)
+        }
+    } else {
+        let identifier = string::get(runtime::send(locale, "localeIdentifier", &[]));
+        numbers::locale_info(&identifier).decimal
+    };
+    state.decimal = decimal.encode_utf16().next().unwrap_or(b'.' as u16);
+}
+
+fn decimal_digit_char(unit: u16) -> Option<char> {
+    char::from_u32(unit as u32).and_then(language_data::numbers::unicode_digit_to_ascii)
+}
+
+fn decimal_digit_value(unit: u16) -> Option<u32> {
+    decimal_digit_char(unit).map(|character| u32::from(character as u8 - b'0'))
 }
 
 fn store<T>(target: *mut T, value: T) {
@@ -562,5 +600,6 @@ extern "C" fn scanner_copy(this: Id, _: Sel, _zone: usize) -> Id {
     target.skip = source.skip.clone();
     target.case_sensitive = source.case_sensitive;
     target.decimal = source.decimal;
+    target.locale = source.locale;
     copy
 }

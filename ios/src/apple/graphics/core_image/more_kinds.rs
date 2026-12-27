@@ -57,7 +57,12 @@ const fn blend(name: &'static str, display: &'static str) -> FilterKind {
 }
 
 const fn photo(name: &'static str, display: &'static str) -> FilterKind {
-    kind(name, display, COLOR_EFFECT, &[IMAGE])
+    kind(
+        name,
+        display,
+        COLOR_EFFECT,
+        &[IMAGE, ("inputExtrapolate", Start::Bool(false))],
+    )
 }
 
 const fn reduction(name: &'static str, display: &'static str) -> FilterKind {
@@ -206,6 +211,7 @@ pub(super) static MORE: &[FilterKind] = &[
             vector("inputPoint2", &[0.5, 0.5]),
             vector("inputPoint3", &[0.75, 0.75]),
             vector("inputPoint4", &[1.0, 1.0]),
+            ("inputExtrapolate", Start::Bool(false)),
         ],
     ),
     kind(

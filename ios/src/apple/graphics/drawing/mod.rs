@@ -29,6 +29,7 @@ mod context_extras;
 mod context_text;
 mod generated_images;
 mod graphics_font;
+mod hdr_extras;
 mod image_decode;
 mod image_extras;
 mod image_headroom;
@@ -63,6 +64,7 @@ use crate::loader::symbols::Registry;
 
 pub use box_pictures::{field_box_picture, BoxLook};
 pub use canvas_state::Canvas;
+pub(crate) use color_data::pixel_conversion;
 pub(crate) use color_extras::{is_gray_color, is_lab_space};
 pub use color_space::{color_rgba, make_color, rgba_if_color, space_create_rgb, space_object, space_of};
 pub use compose::{
@@ -70,7 +72,8 @@ pub use compose::{
     merged_picture, mixed_picture, new_screen_check, only_made, shape_picture, takes_away,
 };
 pub(crate) use context_calls::{
-    context_text_style, context_text_transform, draw_color_glyph_in, draw_lines_here, set_context_text_position,
+    bitmap_context_create, context_scale_ctm, context_text_style, context_text_transform, context_translate_ctm,
+    draw_color_glyph_in, draw_lines_here, set_context_text_position,
 };
 pub use context_calls::{
     current_ui_context, draw_image_in, draw_picture, draw_text_here, multiply_alpha, restore_state, save_state,
@@ -84,6 +87,7 @@ pub use generated_images::{
     color_picture, darker_image, dot_picture, drawn_at_size, glossy_image, glow_image, multiplied_picture,
     tinted_image, Gloss, DOT_PIXELS,
 };
+pub(crate) use hdr_extras::draw_lines_in;
 pub use image_decode::{decode, file_orientation, orientation_from_exif};
 pub use image_objects::{image_bitmap, is_from_file, make_image, make_image_shared, set_image_release, set_image_type};
 pub(crate) use image_renderer::layer_picture;
@@ -158,11 +162,10 @@ use pixel_format::{over, premultiply, scaled, to_byte};
 use color_space::space_get_number_of_components;
 #[cfg(test)]
 use context_calls::{
-    bitmap_context_create, bitmap_context_create_image, bitmap_context_get_bytes_per_row, bitmap_context_get_data,
-    bitmap_context_get_height, context_draw_image, context_fill_rect, context_scale_ctm, context_set_alpha,
-    context_set_rgb_fill_color, context_translate_ctm, graphics_begin_image_context_with_options,
-    graphics_end_image_context, graphics_get_image_from_current_image_context, graphics_pop_context,
-    graphics_push_context, locked,
+    bitmap_context_create_image, bitmap_context_get_bytes_per_row, bitmap_context_get_data, bitmap_context_get_height,
+    context_draw_image, context_fill_rect, context_set_alpha, context_set_rgb_fill_color,
+    graphics_begin_image_context_with_options, graphics_end_image_context,
+    graphics_get_image_from_current_image_context, graphics_pop_context, graphics_push_context, locked,
 };
 #[cfg(test)]
 use image_decode::unfilter_rows;
@@ -182,6 +185,7 @@ pub fn register(registry: &mut Registry) {
     image_extras::register(registry);
     buffer_providers::register(registry);
     image_headroom::register(registry);
+    hdr_extras::register(registry);
     color_data::register(registry);
     color_space::register(registry);
     color_extras::register(registry);

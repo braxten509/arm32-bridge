@@ -63,6 +63,7 @@ pub fn make(engine: Id, frames: usize, manual: bool) -> Option<Block> {
         true => graph.make(engine, frames, host),
         false => (None, Vec::new()),
     });
+    news.retain(|item| !matches!(item, news::News::Rendered(handler, _) if manual && handler.played_back()));
     for item in &mut news {
         if let news::News::Rendered(_, offset) = item {
             let deadline = (!manual).then(|| {

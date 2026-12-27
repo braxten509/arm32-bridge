@@ -101,7 +101,7 @@ extension ArchiveHeader {
         }
     }
 
-    // The C side appends when the position is past every field.
+    // The C side appends for UInt32.max; any other position must hold a field.
     private func writeField(_ field: Field, at index: UInt32) {
         switch field {
         case .flag(let key):
@@ -116,7 +116,9 @@ extension ArchiveHeader {
                 _ = aaSetHash(object, index, key.code, function.rawValue, $0.baseAddress!)
             }
         case .timespec(let key, let value):
-            aaSetTimespec(object, index, key.code, value.tv_sec, value.tv_nsec)
+            withUnsafeBytes(of: value) {
+                _ = aaSetTimespec(object, index, key.code, $0.baseAddress!)
+            }
         case .blob(let key, let size, _):
             aaSetBlob(object, index, key.code, size)
         }

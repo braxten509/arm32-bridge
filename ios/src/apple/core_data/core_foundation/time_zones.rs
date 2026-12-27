@@ -393,8 +393,32 @@ extern "C" fn cf_date_formatter_copy_property(formatter: Id, key: Id) -> Id {
         }
         "kCFDateFormatterMonthSymbolsKey" => runtime::send(formatter, "monthSymbols", &[]),
         "kCFDateFormatterShortMonthSymbolsKey" => runtime::send(formatter, "shortMonthSymbols", &[]),
+        "kCFDateFormatterVeryShortMonthSymbolsKey" => runtime::send(formatter, "veryShortMonthSymbols", &[]),
+        "kCFDateFormatterStandaloneMonthSymbolsKey" => runtime::send(formatter, "standaloneMonthSymbols", &[]),
+        "kCFDateFormatterShortStandaloneMonthSymbolsKey" => {
+            runtime::send(formatter, "shortStandaloneMonthSymbols", &[])
+        }
+        "kCFDateFormatterVeryShortStandaloneMonthSymbolsKey" => {
+            runtime::send(formatter, "veryShortStandaloneMonthSymbols", &[])
+        }
         "kCFDateFormatterWeekdaySymbolsKey" => runtime::send(formatter, "weekdaySymbols", &[]),
         "kCFDateFormatterShortWeekdaySymbolsKey" => runtime::send(formatter, "shortWeekdaySymbols", &[]),
+        "kCFDateFormatterVeryShortWeekdaySymbolsKey" => runtime::send(formatter, "veryShortWeekdaySymbols", &[]),
+        "kCFDateFormatterStandaloneWeekdaySymbolsKey" => runtime::send(formatter, "standaloneWeekdaySymbols", &[]),
+        "kCFDateFormatterShortStandaloneWeekdaySymbolsKey" => {
+            runtime::send(formatter, "shortStandaloneWeekdaySymbols", &[])
+        }
+        "kCFDateFormatterVeryShortStandaloneWeekdaySymbolsKey" => {
+            runtime::send(formatter, "veryShortStandaloneWeekdaySymbols", &[])
+        }
+        "kCFDateFormatterEraSymbolsKey" => runtime::send(formatter, "eraSymbols", &[]),
+        "kCFDateFormatterLongEraSymbolsKey" => runtime::send(formatter, "longEraSymbols", &[]),
+        "kCFDateFormatterQuarterSymbolsKey" => runtime::send(formatter, "quarterSymbols", &[]),
+        "kCFDateFormatterShortQuarterSymbolsKey" => runtime::send(formatter, "shortQuarterSymbols", &[]),
+        "kCFDateFormatterStandaloneQuarterSymbolsKey" => runtime::send(formatter, "standaloneQuarterSymbols", &[]),
+        "kCFDateFormatterShortStandaloneQuarterSymbolsKey" => {
+            runtime::send(formatter, "shortStandaloneQuarterSymbols", &[])
+        }
         _ => formatter_properties()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -433,6 +457,60 @@ extern "C" fn cf_date_formatter_set_property(formatter: Id, key: Id, value: Id) 
         "kCFDateFormatterDoesRelativeDateFormattingKey" => {
             let flag = usize::from(value != 0 && collections::number_as_i64(value) != 0);
             runtime::send(formatter, "setDoesRelativeDateFormatting:", &[flag]);
+        }
+        "kCFDateFormatterMonthSymbolsKey" => {
+            runtime::send(formatter, "setMonthSymbols:", &[value]);
+        }
+        "kCFDateFormatterShortMonthSymbolsKey" => {
+            runtime::send(formatter, "setShortMonthSymbols:", &[value]);
+        }
+        "kCFDateFormatterVeryShortMonthSymbolsKey" => {
+            runtime::send(formatter, "setVeryShortMonthSymbols:", &[value]);
+        }
+        "kCFDateFormatterStandaloneMonthSymbolsKey" => {
+            runtime::send(formatter, "setStandaloneMonthSymbols:", &[value]);
+        }
+        "kCFDateFormatterShortStandaloneMonthSymbolsKey" => {
+            runtime::send(formatter, "setShortStandaloneMonthSymbols:", &[value]);
+        }
+        "kCFDateFormatterVeryShortStandaloneMonthSymbolsKey" => {
+            runtime::send(formatter, "setVeryShortStandaloneMonthSymbols:", &[value]);
+        }
+        "kCFDateFormatterWeekdaySymbolsKey" => {
+            runtime::send(formatter, "setWeekdaySymbols:", &[value]);
+        }
+        "kCFDateFormatterShortWeekdaySymbolsKey" => {
+            runtime::send(formatter, "setShortWeekdaySymbols:", &[value]);
+        }
+        "kCFDateFormatterVeryShortWeekdaySymbolsKey" => {
+            runtime::send(formatter, "setVeryShortWeekdaySymbols:", &[value]);
+        }
+        "kCFDateFormatterStandaloneWeekdaySymbolsKey" => {
+            runtime::send(formatter, "setStandaloneWeekdaySymbols:", &[value]);
+        }
+        "kCFDateFormatterShortStandaloneWeekdaySymbolsKey" => {
+            runtime::send(formatter, "setShortStandaloneWeekdaySymbols:", &[value]);
+        }
+        "kCFDateFormatterVeryShortStandaloneWeekdaySymbolsKey" => {
+            runtime::send(formatter, "setVeryShortStandaloneWeekdaySymbols:", &[value]);
+        }
+        "kCFDateFormatterEraSymbolsKey" => {
+            runtime::send(formatter, "setEraSymbols:", &[value]);
+        }
+        "kCFDateFormatterLongEraSymbolsKey" => {
+            runtime::send(formatter, "setLongEraSymbols:", &[value]);
+        }
+        "kCFDateFormatterQuarterSymbolsKey" => {
+            runtime::send(formatter, "setQuarterSymbols:", &[value]);
+        }
+        "kCFDateFormatterShortQuarterSymbolsKey" => {
+            runtime::send(formatter, "setShortQuarterSymbols:", &[value]);
+        }
+        "kCFDateFormatterStandaloneQuarterSymbolsKey" => {
+            runtime::send(formatter, "setStandaloneQuarterSymbols:", &[value]);
+        }
+        "kCFDateFormatterShortStandaloneQuarterSymbolsKey" => {
+            runtime::send(formatter, "setShortStandaloneQuarterSymbols:", &[value]);
         }
         _ => {
             if value != 0 {

@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::backend::{BoundBuffer, ComputeAction, ComputePipelineSpec};
-use super::draws_from_buffers::threads_from;
+use super::draws_from_buffers::{threads_and_group_from, threads_from};
 use super::gles_backend::{BoundBlockInfo, BoundTextureInfo, GlesState};
 use super::gles_draw::{update_buffer_offset, update_buffer_slot};
 use super::gles_held::{bind_held, StageBindings};
@@ -394,6 +394,12 @@ pub(super) fn execute_compute_actions(state: &mut GlesState, actions: &[ComputeA
                     run(state, &mut bindings, threads, *per_group);
                 }
             }
+            ComputeAction::DispatchThreadsFromBuffer { counts } => {
+                if let Some((threads, per_group)) = threads_and_group_from(state, *counts) {
+                    run(state, &mut bindings, threads, per_group);
+                }
+            }
+            ComputeAction::MemoryBarrier => state.sync_writes(u32::MAX),
         }
     }
 }

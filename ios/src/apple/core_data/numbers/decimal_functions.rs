@@ -8,7 +8,8 @@
 //! the entry points.
 
 use super::decimal::{NsDecimal, NO_ERROR, OVERFLOW};
-use crate::apple::core_data::{collections, string};
+use super::locale::{locale_identifier, locale_info};
+use crate::apple::core_data::{collections, language_data, string};
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
 
@@ -144,12 +145,22 @@ unsafe extern "C" fn decimal_normalize(first: *mut NsDecimal, second: *mut NsDec
     error
 }
 
+/// Formats `value` with `locale`'s decimal separator and native digits when applicable.
+pub(super) fn localized_text(value: NsDecimal, locale: Id) -> String {
+    let text = value.text(&separator_of(locale));
+    if locale == 0 || collections::is_dictionary(locale) {
+        return text;
+    }
+    let info = locale_info(&locale_identifier(locale));
+    language_data::numbers::to_locale_digits(&text, &info.digits)
+}
+
 /// An autoreleased string, as the function's name implies no ownership.
 unsafe extern "C" fn decimal_string(number: *const NsDecimal, locale: Id) -> Id {
     if number.is_null() {
         return 0;
     }
-    let text = number.read_unaligned().text(&separator_of(locale));
+    let text = localized_text(number.read_unaligned(), locale);
     runtime::send(string::make(&text), "autorelease", &[])
 }
 

@@ -45,6 +45,7 @@ struct RenderEncoderState {
     pass: RenderPassSpec,
     actions: Vec<RenderAction>,
     sync_in_buffers: Vec<Id>,
+    sync_out_buffers: Vec<Id>,
     /// The buffer for answers about what can be seen, and whether any were asked for.
     visibility_buffer: Id,
     asked_visibility: bool,
@@ -165,6 +166,7 @@ pub(super) fn make_render_encoder_of(class: &str, device: Id, command_buffer: Id
                 pass,
                 actions: Vec::new(),
                 sync_in_buffers: Vec::new(),
+                sync_out_buffers: Vec::new(),
                 visibility_buffer,
                 asked_visibility: false,
                 ended: false,
@@ -246,6 +248,26 @@ pub(super) fn note_sync_buffer(this: Id, buffer_object: Id) {
             state.sync_in_buffers.push(buffer_object);
         }
     }
+}
+
+pub(super) fn note_written_buffer(this: Id, buffer_object: Id) {
+    if buffer_object == 0 {
+        return;
+    }
+    hold(this, buffer_object);
+    if let Some(state) = render_encoders()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_mut(&this)
+    {
+        if !state.sync_out_buffers.contains(&buffer_object) {
+            state.sync_out_buffers.push(buffer_object);
+        }
+    }
+}
+
+pub(super) fn set_pipeline(this: Id, pipeline: Id) {
+    encoder_set_pipeline(this, 0, pipeline);
 }
 
 extern "C" fn encoder_device(this: Id, _: Sel) -> Id {
@@ -509,10 +531,16 @@ extern "C" fn encoder_end_encoding(this: Id, _: Sel) {
             std::mem::take(&mut state.pass),
             std::mem::take(&mut state.actions),
             std::mem::take(&mut state.sync_in_buffers),
+            std::mem::take(&mut state.sync_out_buffers),
             state.asked_visibility.then_some(state.visibility_buffer),
         )
     };
-    let (command_buffer, pass, actions, sync_in, answers) = finished;
+    let (command_buffer, pass, actions, sync_in, mut sync_out, answers) = finished;
+    if let Some(answer_buffer) = answers {
+        if !sync_out.contains(&answer_buffer) {
+            sync_out.push(answer_buffer);
+        }
+    }
     super::newer::encoders::ended(this, command_buffer);
     append_recorded_command(
         command_buffer,
@@ -521,7 +549,7 @@ extern "C" fn encoder_end_encoding(this: Id, _: Sel) {
             actions,
         },
         sync_in,
-        answers.into_iter().collect(),
+        sync_out,
     );
 }
 

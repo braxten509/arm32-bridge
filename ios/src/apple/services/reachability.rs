@@ -37,6 +37,7 @@ struct State {
     routes: Vec<Route>,
     last_flags: Option<u32>,
     pending: bool,
+    loopback: bool,
 }
 
 #[repr(C)]
@@ -71,8 +72,8 @@ fn targets() -> MutexGuard<'static, Option<Targets>> {
 pub(super) fn register(registry: &mut Registry) {
     let class = support::define_network_class("SCNetworkReachability");
     CLASS.set(class).ok();
-    registry.function("SCNetworkReachabilityCreateWithName", create as usize);
-    registry.function("SCNetworkReachabilityCreateWithAddress", create as usize);
+    registry.function("SCNetworkReachabilityCreateWithName", create_with_name as usize);
+    registry.function("SCNetworkReachabilityCreateWithAddress", create_with_address as usize);
     registry.function("SCNetworkReachabilityCreateWithAddressPair", create_pair as usize);
     registry.function("SCNetworkReachabilityGetTypeID", type_identifier as usize);
     registry.function("SCNetworkReachabilityGetFlags", get_flags as usize);
@@ -86,20 +87,70 @@ extern "C" fn type_identifier() -> usize {
     CLASS.get().copied().map_or(0, crate::apple::shared::type_ids::register)
 }
 
-extern "C" fn create(_allocator: Id, address: usize) -> Id {
-    let Some(&class) = CLASS.get().filter(|_| address != 0) else {
+const LOOPBACK_FLAGS: u32 = 2 | (1 << 16) | (1 << 17);
+
+fn is_loopback_name(name: usize) -> bool {
+    if name == 0 {
+        return false;
+    }
+    let text = unsafe { std::ffi::CStr::from_ptr(name as *const libc::c_char) }.to_string_lossy();
+    matches!(text.as_ref(), "127.0.0.1" | "localhost" | "::1")
+}
+
+fn is_loopback_address(address: usize) -> bool {
+    if address == 0 {
+        return false;
+    }
+    unsafe {
+        let raw = address as *const u8;
+        let family = *raw.add(1);
+        if family == libc::AF_INET as u8 {
+            // `sockaddr_in`: bytes 4..8 are the IPv4 address in network byte order.
+            *raw.add(4) == 127
+        } else if family == libc::AF_INET6 as u8 {
+            let bytes = std::slice::from_raw_parts(raw.add(8), 16);
+            bytes[..15].iter().all(|&byte| byte == 0) && bytes[15] == 1
+        } else {
+            false
+        }
+    }
+}
+
+fn allocate_target(loopback: bool) -> Id {
+    let Some(&class) = CLASS.get() else {
         return 0;
     };
     let target = runtime::alloc_instance(class);
     counted::track(target, cleanup);
-    targets()
-        .get_or_insert_with(HashMap::new)
-        .insert(target, State::default());
+    targets().get_or_insert_with(HashMap::new).insert(
+        target,
+        State {
+            loopback,
+            ..State::default()
+        },
+    );
     target
 }
 
-extern "C" fn create_pair(allocator: Id, local: usize, remote: usize) -> Id {
-    create(allocator, local | remote)
+extern "C" fn create_with_name(_allocator: Id, name: usize) -> Id {
+    if name == 0 {
+        return 0;
+    }
+    allocate_target(is_loopback_name(name))
+}
+
+extern "C" fn create_with_address(_allocator: Id, address: usize) -> Id {
+    if address == 0 {
+        return 0;
+    }
+    allocate_target(is_loopback_address(address))
+}
+
+extern "C" fn create_pair(_allocator: Id, local: usize, remote: usize) -> Id {
+    if (local | remote) == 0 {
+        return 0;
+    }
+    allocate_target(is_loopback_address(remote) || (remote == 0 && is_loopback_address(local)))
 }
 
 fn cleanup(target: Id) {
@@ -117,10 +168,21 @@ fn flags(path: connectivity::Path) -> u32 {
 }
 
 extern "C" fn get_flags(target: Id, output: *mut u32) -> bool {
-    if output.is_null() || !targets().as_ref().is_some_and(|all| all.contains_key(&target)) {
+    if output.is_null() {
         return false;
     }
-    unsafe { *output = flags(connectivity::current()) };
+    let Some(is_loopback) = targets()
+        .as_ref()
+        .and_then(|all| all.get(&target).map(|state| state.loopback))
+    else {
+        return false;
+    };
+    let value = if is_loopback {
+        LOOPBACK_FLAGS
+    } else {
+        flags(connectivity::current())
+    };
+    unsafe { *output = value };
     true
 }
 

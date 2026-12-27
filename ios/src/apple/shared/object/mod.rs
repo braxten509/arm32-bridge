@@ -41,6 +41,12 @@ const DEFAULT_RETAIN_COUNT: usize = 1;
 const PROTOCOL_WORD_COUNT: usize = 9;
 /// The word of a protocol descriptor that holds its name.
 const PROTOCOL_NAME_WORD: usize = 1;
+/// The word of a protocol descriptor that holds its required instance methods list.
+const PROTOCOL_REQUIRED_INSTANCE_WORD: usize = 3;
+/// The word of a protocol descriptor that holds its optional instance methods list.
+const PROTOCOL_OPTIONAL_INSTANCE_WORD: usize = 5;
+/// Size in bytes of one non-relative `objc_method_description` / `method_t` entry (3 pointers).
+const PROTOCOL_METHOD_ENTRY_BYTES: usize = 24;
 
 /// Defines `NSObject` and registers its core, KVO, and KVC instance and class methods.
 pub fn define(_: &mut Registry) -> Class {
@@ -219,9 +225,41 @@ pub fn define_class(name: &str, parent: &str, instance_size: usize) -> Class {
 
 /// Registers a protocol that lists no methods, so classes can say they conform to it.
 pub fn register_empty_protocol(name: &str) -> usize {
+    register_protocol_methods(name, &[], &[])
+}
+
+/// Registers a protocol with optional instance methods discoverable via protocol reflection.
+pub fn register_protocol(name: &str, optional_methods: &[(&str, &str)]) -> usize {
+    register_protocol_methods(name, &[], optional_methods)
+}
+
+/// Registers a protocol with required and optional instance `(selector, type_encoding)` descriptions.
+pub fn register_protocol_methods(
+    name: &str,
+    required_methods: &[(&str, &str)],
+    optional_methods: &[(&str, &str)],
+) -> usize {
     let mut descriptor = [0usize; PROTOCOL_WORD_COUNT];
     descriptor[PROTOCOL_NAME_WORD] = leak_cstr(name);
+    if !required_methods.is_empty() {
+        descriptor[PROTOCOL_REQUIRED_INSTANCE_WORD] = build_protocol_method_list(required_methods);
+    }
+    if !optional_methods.is_empty() {
+        descriptor[PROTOCOL_OPTIONAL_INSTANCE_WORD] = build_protocol_method_list(optional_methods);
+    }
     runtime::register_protocol(name, leak(descriptor))
+}
+
+fn build_protocol_method_list(method_descriptions: &[(&str, &str)]) -> usize {
+    let count = method_descriptions.len();
+    let mut words = Vec::with_capacity(1 + count * 3);
+    words.push(PROTOCOL_METHOD_ENTRY_BYTES | (count << 32));
+    for &(selector, encoding) in method_descriptions {
+        words.push(leak_cstr(selector));
+        words.push(leak_cstr(encoding));
+        words.push(0);
+    }
+    Box::leak(words.into_boxed_slice()).as_ptr() as usize
 }
 
 /// Adds instance methods to one of our classes.

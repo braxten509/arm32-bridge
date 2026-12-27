@@ -44,7 +44,12 @@ pub(super) fn register() {
                 new_library_async as usize,
             ),
             ("newDynamicLibrary:error:", new_dynamic as usize),
+            ("newDynamicLibrary:completionHandler:", new_dynamic_async as usize),
             ("newDynamicLibraryWithURL:error:", dynamic_from_url as usize),
+            (
+                "newDynamicLibraryWithURL:completionHandler:",
+                dynamic_from_url_async as usize,
+            ),
             (
                 "newRenderPipelineStateWithDescriptor:compilerTaskOptions:error:",
                 new_render as usize,
@@ -54,12 +59,28 @@ pub(super) fn register() {
                 new_render_linked as usize,
             ),
             (
+                "newRenderPipelineStateWithDescriptor:dynamicLinkingDescriptor:compilerTaskOptions:completionHandler:",
+                new_render_linked_async as usize,
+            ),
+            (
+                "newRenderPipelineStateBySpecializationWithDescriptor:pipeline:error:",
+                new_render_specialized as usize,
+            ),
+            (
+                "newRenderPipelineStateBySpecializationWithDescriptor:pipeline:completionHandler:",
+                new_render_specialized_async as usize,
+            ),
+            (
                 "newComputePipelineStateWithDescriptor:compilerTaskOptions:error:",
                 new_compute as usize,
             ),
             (
                 "newComputePipelineStateWithDescriptor:dynamicLinkingDescriptor:compilerTaskOptions:error:",
                 new_compute_linked as usize,
+            ),
+            (
+                "newComputePipelineStateWithDescriptor:dynamicLinkingDescriptor:compilerTaskOptions:completionHandler:",
+                new_compute_linked_async as usize,
             ),
             (
                 "newRenderPipelineStateWithDescriptor:compilerTaskOptions:completionHandler:",
@@ -73,6 +94,18 @@ pub(super) fn register() {
                 "newBinaryFunctionWithDescriptor:compilerTaskOptions:error:",
                 new_binary_function as usize,
             ),
+            (
+                "newBinaryFunctionWithDescriptor:compilerTaskOptions:completionHandler:",
+                new_binary_function_async as usize,
+            ),
+            (
+                "newMachineLearningPipelineStateWithDescriptor:error:",
+                new_ml_pipeline as usize,
+            ),
+            (
+                "newMachineLearningPipelineStateWithDescriptor:completionHandler:",
+                new_ml_pipeline_async as usize,
+            ),
         ],
     );
     let archive = define_metal_class("MTL4Archive", "NSObject", &["MTL4Archive"]);
@@ -82,7 +115,19 @@ pub(super) fn register() {
             ("label", label_of as usize),
             ("setLabel:", set_label as usize),
             ("newComputePipelineStateWithDescriptor:error:", archive_compute as usize),
+            (
+                "newComputePipelineStateWithDescriptor:dynamicLinkingDescriptor:error:",
+                archive_compute_linked as usize,
+            ),
             ("newRenderPipelineStateWithDescriptor:error:", archive_render as usize),
+            (
+                "newRenderPipelineStateWithDescriptor:dynamicLinkingDescriptor:error:",
+                archive_render_linked as usize,
+            ),
+            (
+                "newBinaryFunctionWithDescriptor:error:",
+                archive_binary_function as usize,
+            ),
         ],
     );
     let task = define_metal_class("MTL4CompilerTask", "NSObject", &["MTL4CompilerTask"]);
@@ -277,6 +322,31 @@ fn copy_attachment(source: Id, target: Id) {
 }
 
 fn render_state(device: Id, descriptor: Id, out_error: *mut Id) -> Id {
+    let mesh_class = runtime::class_named("MTL4MeshRenderPipelineDescriptor");
+    if descriptor != 0 && mesh_class != 0 && runtime::is_kind_of(descriptor, mesh_class) {
+        write_error(
+            out_error,
+            ERROR_DOMAIN,
+            ERROR_COMPILE,
+            "Mesh render pipelines are not supported on this device",
+        );
+        return 0;
+    }
+    let tile_class = runtime::class_named("MTL4TileRenderPipelineDescriptor");
+    if descriptor != 0 && tile_class != 0 && runtime::is_kind_of(descriptor, tile_class) {
+        let function = function_of(value(descriptor, "tileFunctionDescriptor"), out_error);
+        if function == 0 {
+            write_error(out_error, ERROR_DOMAIN, ERROR_COMPILE, "The tile function is missing");
+            return 0;
+        }
+        let state = runtime::send(
+            device,
+            "newComputePipelineStateWithFunction:error:",
+            &[function, out_error as usize],
+        );
+        counted::release(function);
+        return state;
+    }
     let made = render_descriptor(descriptor, out_error);
     let state = runtime::send(
         device,
@@ -345,6 +415,32 @@ extern "C" fn archive_compute(this: Id, _: Sel, descriptor: Id, out_error: *mut 
     compute_state(device_of(this, 0), descriptor, out_error)
 }
 
+extern "C" fn archive_render_linked(this: Id, _: Sel, descriptor: Id, _linking: Id, out_error: *mut Id) -> Id {
+    render_state(device_of(this, 0), descriptor, out_error)
+}
+
+extern "C" fn archive_compute_linked(this: Id, _: Sel, descriptor: Id, _linking: Id, out_error: *mut Id) -> Id {
+    compute_state(device_of(this, 0), descriptor, out_error)
+}
+
+extern "C" fn archive_binary_function(this: Id, _: Sel, descriptor: Id, out_error: *mut Id) -> Id {
+    new_binary_function(this, 0, descriptor, 0, out_error)
+}
+
+extern "C" fn new_render_specialized(this: Id, _: Sel, descriptor: Id, _pipeline: Id, out_error: *mut Id) -> Id {
+    render_state(device_of(this, 0), descriptor, out_error)
+}
+
+extern "C" fn new_ml_pipeline(_this: Id, _: Sel, _descriptor: Id, out_error: *mut Id) -> Id {
+    write_error(
+        out_error,
+        ERROR_DOMAIN,
+        ERROR_COMPILE,
+        "Machine learning pipelines are not supported on this device",
+    );
+    0
+}
+
 // ----- Async -----
 
 /// Makes the thing, tells the block, and answers a task that is finished already.
@@ -352,7 +448,9 @@ fn task(compiler: Id, completion: usize, work: impl FnOnce(*mut Id) -> Id) -> Id
     let mut error = 0;
     let made = work(&mut error);
     done_blocks::tell(completion, &[made, error]);
-    counted::release(made);
+    if made != 0 {
+        counted::release(made);
+    }
     let task = alloc_tracked("MTL4CompilerTask");
     properties::property_set_object(task, "compiler", compiler);
     counted::autorelease(task)
@@ -362,9 +460,36 @@ extern "C" fn new_library_async(this: Id, selector: Sel, descriptor: Id, complet
     task(this, completion, |error| new_library(this, selector, descriptor, error))
 }
 
+extern "C" fn new_dynamic_async(this: Id, _: Sel, library: Id, completion: usize) -> Id {
+    task(this, completion, |error| new_dynamic(this, 0, library, error))
+}
+
+extern "C" fn dynamic_from_url_async(this: Id, _: Sel, url: Id, completion: usize) -> Id {
+    task(this, completion, |error| dynamic_from_url(this, 0, url, error))
+}
+
 extern "C" fn new_render_async(this: Id, _: Sel, descriptor: Id, _options: Id, completion: usize) -> Id {
     task(this, completion, |error| {
         render_state(device_of(this, 0), descriptor, error)
+    })
+}
+
+extern "C" fn new_render_linked_async(
+    this: Id,
+    _: Sel,
+    descriptor: Id,
+    _linking: Id,
+    _options: Id,
+    completion: usize,
+) -> Id {
+    task(this, completion, |error| {
+        render_state(device_of(this, 0), descriptor, error)
+    })
+}
+
+extern "C" fn new_render_specialized_async(this: Id, _: Sel, descriptor: Id, pipeline: Id, completion: usize) -> Id {
+    task(this, completion, |error| {
+        new_render_specialized(this, 0, descriptor, pipeline, error)
     })
 }
 
@@ -372,6 +497,29 @@ extern "C" fn new_compute_async(this: Id, _: Sel, descriptor: Id, _options: Id, 
     task(this, completion, |error| {
         compute_state(device_of(this, 0), descriptor, error)
     })
+}
+
+extern "C" fn new_compute_linked_async(
+    this: Id,
+    _: Sel,
+    descriptor: Id,
+    _linking: Id,
+    _options: Id,
+    completion: usize,
+) -> Id {
+    task(this, completion, |error| {
+        compute_state(device_of(this, 0), descriptor, error)
+    })
+}
+
+extern "C" fn new_binary_function_async(this: Id, _: Sel, descriptor: Id, options: Id, completion: usize) -> Id {
+    task(this, completion, |error| {
+        new_binary_function(this, 0, descriptor, options, error)
+    })
+}
+
+extern "C" fn new_ml_pipeline_async(this: Id, _: Sel, descriptor: Id, completion: usize) -> Id {
+    task(this, completion, |error| new_ml_pipeline(this, 0, descriptor, error))
 }
 
 extern "C" fn task_compiler(this: Id, _: Sel) -> Id {

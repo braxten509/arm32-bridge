@@ -18,8 +18,6 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// `CMAuthorizationStatusAuthorized`.
 const MAY_FEEL_MOTION: isize = 3;
-/// `MTLHazardTrackingModeUntracked` is what a heap starts with.
-const UNTRACKED: isize = 1;
 
 pub(super) fn register() {
     extend(SETTINGS);
@@ -106,7 +104,7 @@ const SETTINGS: &[Described] = &[
     },
     Described {
         name: "MTLHeapDescriptor",
-        properties: &[("type", Whole(0)), ("hazardTrackingMode", Whole(UNTRACKED))],
+        properties: &[("type", Whole(0)), ("hazardTrackingMode", Whole(0))],
         ..BARE
     },
     Described {

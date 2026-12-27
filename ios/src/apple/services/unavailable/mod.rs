@@ -14,9 +14,12 @@ mod absent_services;
 mod accounts;
 mod ads;
 mod authentication;
+mod bluetooth_and_credentials;
 mod bluetooth_identifiers;
 mod device_and_links;
+mod local_auth_modern;
 mod location;
+mod location_modern;
 mod messaging;
 mod metrics;
 mod notification_items;
@@ -24,8 +27,10 @@ mod notification_triggers;
 mod notifications;
 mod owed_answers;
 mod safari;
+mod safari_modern;
 mod sign_in;
 mod social_and_telephony;
+mod telephony_modern;
 
 #[cfg(test)]
 mod social_and_telephony_tests;
@@ -47,14 +52,19 @@ pub fn register(registry: &mut Registry) {
     authentication::register(registry);
     bluetooth_identifiers::register();
     device_and_links::register();
+    local_auth_modern::register();
+    bluetooth_and_credentials::register(registry);
     messaging::register(registry);
     location::register(registry);
+    location_modern::register();
     metrics::register();
     notifications::register();
     owed_answers::register();
     safari::register();
+    safari_modern::register();
     sign_in::register(registry);
     social_and_telephony::register(registry);
+    telephony_modern::register();
 }
 
 pub(super) fn get_id(this: Id, key: &'static str) -> Id {

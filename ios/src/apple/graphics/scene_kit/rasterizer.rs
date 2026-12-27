@@ -7,10 +7,10 @@
 
 use super::camera_light::ResolvedLight;
 use super::clipping::{clip_near_plane, edge_covers, edge_function, project_to_screen, ClipVertex, CLIP_NEAR_EPSILON};
-use super::material::{ResolvedMaterial, CULL_BACK, CULL_FRONT};
+use super::material::{ResolvedMaterial, BLEND_ALPHA, BLEND_CHANNEL_ALPHA, CULL_BACK, CULL_FRONT};
 use super::math::{vector3_normalize, ScnVector3};
 use super::renderer::DrawItem;
-use super::shading::{blend_pixel, shade_fragment, FogSettings, FrameBuffer};
+use super::shading::{blend_pixel, blend_pixel_channels, shade_fragment, FogSettings, FrameBuffer};
 use super::surface_pictures::{bumped, sides_of, spot_of};
 
 const AREA_EPSILON: f32 = 1e-6;
@@ -193,7 +193,15 @@ fn rasterize_triangle(
             if material.writes_depth {
                 framebuffer.depth[pixel_index] = depth;
             }
-            blend_pixel(framebuffer, pixel_index, shaded, material.blend_mode);
+            if material.blend_mode == BLEND_CHANNEL_ALPHA {
+                if let Some(channels) = material.surface.solidity_rgb {
+                    blend_pixel_channels(framebuffer, pixel_index, shaded, channels);
+                } else {
+                    blend_pixel(framebuffer, pixel_index, shaded, BLEND_ALPHA);
+                }
+            } else {
+                blend_pixel(framebuffer, pixel_index, shaded, material.blend_mode);
+            }
         }
     }
 }

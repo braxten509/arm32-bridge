@@ -1,41 +1,60 @@
 //! OpenStep text property list and `.strings` table parser.
 //!
-//! Used by `super::parse_any` when reading old-style `{ key = value; }` dictionaries, `( a, b )`
-//! arrays, `<hex>` data literals, and unbraced `.strings` localization files. Uses `super::Value`.
+//! Used by `super::parse_any` and `super::reading` when reading old-style `{ key = value; }` dictionaries, `( a, b )`
+//! arrays, `<hex>` data literals, and unbraced `.strings` localization files. Uses `super::{Value, MAX_NESTING_DEPTH}`.
 //!
 //! Main parts, in order: `Text` cursor type, `parse_text` entry point, and `Text` whitespace,
 //! dictionary-entry, value, and quoted/bare string parsers.
 
-use super::Value;
+use super::{Value, MAX_NESTING_DEPTH};
 
 struct Text {
     chars: Vec<char>,
     position: usize,
+    /// How many dictionaries and arrays are open.
+    depth: usize,
 }
 
 /// Parses an OpenStep text property list or unbraced `.strings` table into a [`Value`].
 pub(super) fn parse_text(text: &str) -> Option<Value> {
-    let mut reader = Text {
-        chars: text.chars().collect(),
-        position: 0,
-    };
-    reader.skip_space();
+    let mut reader = Text::new(text);
+    if matches!(reader.peek(), None | Some('{' | '(' | '<')) {
+        return parse_document(text);
+    }
+    reader.entries(None).map(Value::Dict)
+}
+
+/// Parses a whole old-style document as Apple's property list reader does: one value of any kind, or
+/// `.strings` pairs without braces; nothing at all is an empty dictionary.
+pub(super) fn parse_document(text: &str) -> Option<Value> {
+    let mut reader = Text::new(text);
     if reader.peek().is_none() {
         return Some(Value::Dict(Vec::new()));
     }
-    if reader.peek() == Some('{') || reader.peek() == Some('(') || reader.peek() == Some('<') {
-        let value = reader.value()?;
+    let start = reader.position;
+    if let Some(value) = reader.value() {
         reader.skip_space();
         if reader.peek().is_none() {
             return Some(value);
         }
-        reader.position = 0;
     }
-    let entries = reader.entries(None)?;
-    Some(Value::Dict(entries))
+    reader.position = start;
+    reader.depth = 0;
+    reader.entries(None).map(Value::Dict)
 }
 
 impl Text {
+    /// A reader at the first thing in `text` that is neither space nor comment.
+    fn new(text: &str) -> Self {
+        let mut reader = Self {
+            chars: text.chars().collect(),
+            position: 0,
+            depth: 0,
+        };
+        reader.skip_space();
+        reader
+    }
+
     fn peek(&self) -> Option<char> {
         self.chars.get(self.position).copied()
     }
@@ -100,6 +119,16 @@ impl Text {
 
     fn value(&mut self) -> Option<Value> {
         self.skip_space();
+        if self.depth > MAX_NESTING_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let value = self.value_here();
+        self.depth -= 1;
+        value
+    }
+
+    fn value_here(&mut self) -> Option<Value> {
         match self.peek()? {
             '{' => {
                 self.position += 1;

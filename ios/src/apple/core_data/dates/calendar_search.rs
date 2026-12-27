@@ -109,22 +109,54 @@ impl Search<'_> {
             Period::Year | Period::WeekYear => YEARS_SEARCHED,
             _ => YEARS_SEARCHED * MONTHS_PER_YEAR,
         };
+        // A year without an era means the era the date is in: going back ends at the year 1.
+        let date = cal_date(self.kind, from + (self.offset)(from) as f64);
+        let has_two_eras = matches!(self.kind, Kind::Gregorian | Kind::Iso8601);
+        let count = if backwards
+            && has_two_eras
+            && date.era == 1
+            && self.wants(&[YEAR, YEAR_FOR_WEEK])
+            && !self.wants(&[ERA])
+        {
+            count.min(date.year)
+        } else {
+            count
+        };
         let passed = |found: f64| if backwards { found < from } else { found > from };
         let from_day = split_wall(from + (self.offset)(from) as f64).0;
-        let skip_current_period =
-            backwards && !self.wants(&[HOUR, MINUTE, SECOND, NANOSECOND]) && self.day_matches(from_day);
+        let from_matches_day = self.day_matches(from_day);
+        let skip_current_period = backwards && !self.wants(&[HOUR, MINUTE, SECOND, NANOSECOND]) && from_matches_day;
         let first_step = if skip_current_period { 1 } else { -1 };
+        let year_with_day_only = self.wants(&[YEAR]) && !self.wants(&[MONTH, QUARTER]) && self.wants(&[DAY]);
+        // Going back for a weekday, the period the date is in gives its latest one.
+        let latest_weekday = backwards && !from_matches_day && self.wants(&[WEEKDAY, WEEKDAY_ORDINAL]);
         // A near match may lie just past its own period, so the one behind is looked at too.
         (first_step..count).find_map(|step| {
-            let step = if backwards { -step } else { step };
-            let (first, end) = match self.days_of(period, from, step)? {
+            let offset = if backwards { -step } else { step };
+            let (first, end) = match self.days_of(period, from, offset)? {
                 Days::Match(found, exact) => return passed(found).then_some((found, exact)),
                 Days::Range(first, end) => (first, end),
             };
-            // Of several matching days in a period, Apple's calendar only ever finds the first.
-            let found = match (first..end).find(|&day| self.day_matches(day)) {
-                Some(day) => self.at_time(day),
-                None => self.near_missing_day(first),
+            if step == 0 && year_with_day_only && from_matches_day {
+                return None;
+            }
+            let found = if step == 0 && (year_with_day_only || latest_weekday) {
+                if backwards {
+                    (first..end)
+                        .rev()
+                        .filter(|&day| self.day_matches(day))
+                        .find_map(|day| self.at_time(day).filter(|&(found, _)| passed(found)))
+                } else {
+                    (first..end)
+                        .filter(|&day| self.day_matches(day))
+                        .find_map(|day| self.at_time(day).filter(|&(found, _)| passed(found)))
+                }
+            } else {
+                // Of several matching days in a period, Apple's calendar only ever finds the first.
+                match (first..end).find(|&day| self.day_matches(day)) {
+                    Some(day) => self.at_time(day),
+                    None => self.near_missing_day(first),
+                }
             };
             found.filter(|&(found, _)| passed(found))
         })

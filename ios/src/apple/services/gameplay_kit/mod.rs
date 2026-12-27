@@ -14,6 +14,7 @@ mod entities;
 mod goals;
 mod graph_nodes;
 mod graphs;
+mod mesh_graph;
 mod noise;
 mod noise_maps;
 mod noise_recipes;
@@ -32,10 +33,9 @@ mod strategists;
 
 use crate::apple::core_data::collections;
 use crate::apple::shared::counted;
+pub(super) use crate::apple::shared::per_object::PerObject;
 use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use rustc_hash::FxHashMap;
-use std::sync::Mutex;
 
 /// Room each of our objects has after its class.
 pub(super) const INSTANCE_SIZE: usize = 8;
@@ -48,6 +48,7 @@ pub fn register() {
     entities::register();
     graph_nodes::register();
     graphs::register();
+    mesh_graph::register();
     obstacles::register();
     rule_systems::register();
     paths::register();
@@ -58,30 +59,6 @@ pub fn register() {
     noise::register();
     noise_maps::register();
     saved_scenes::register();
-}
-
-/// What each object of a class keeps outside Apple's own object types.
-pub(super) struct PerObject<State>(Mutex<Option<FxHashMap<Id, State>>>);
-
-impl<State: Default> PerObject<State> {
-    pub(super) const fn new() -> Self {
-        PerObject(Mutex::new(None))
-    }
-
-    /// Lets `work` read or change what `object` keeps. It may not send messages: others wait meanwhile.
-    pub(super) fn with<Answer>(&self, object: Id, work: impl FnOnce(&mut State) -> Answer) -> Answer {
-        let mut all = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        work(all.get_or_insert_with(FxHashMap::default).entry(object).or_default())
-    }
-
-    /// Takes away what an ended object kept.
-    pub(super) fn forget(&self, object: Id) -> Option<State> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_mut()?
-            .remove(&object)
-    }
 }
 
 /// The entries of the list `object` keeps under `key`.

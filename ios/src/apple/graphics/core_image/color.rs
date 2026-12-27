@@ -105,6 +105,7 @@ fn register_color() {
             ("components", components as usize),
             ("colorSpace", color_space as usize),
             ("stringRepresentation", color_text as usize),
+            ("description", color_description as usize),
             ("isEqual:", color_equal as usize),
             ("hash", color_hash as usize),
             ("copyWithZone:", copy_is_self as usize),
@@ -150,6 +151,7 @@ fn register_vector() {
             ("CGRectValue", vector_rect as usize),
             ("CGAffineTransformValue", vector_transform as usize),
             ("stringRepresentation", vector_text as usize),
+            ("description", vector_text as usize),
             ("isEqual:", vector_equal as usize),
             ("hash", vector_hash as usize),
             ("copyWithZone:", copy_is_self as usize),
@@ -297,7 +299,12 @@ extern "C" fn color_space(_this: Id, _: Sel) -> Id {
 
 extern "C" fn color_text(this: Id, _: Sel) -> Id {
     let [red, green, blue, alpha] = rgba_of(this).unwrap_or_default();
-    string::make(&format!("{red} {green} {blue} {alpha}"))
+    string::hand_out(&format!("{red} {green} {blue} {alpha}"))
+}
+
+extern "C" fn color_description(this: Id, _: Sel) -> Id {
+    let [red, green, blue, alpha] = rgba_of(this).unwrap_or_default();
+    string::hand_out(&format!("<CIColor {this:#x} ({red} {green} {blue} {alpha}) sRGB>"))
 }
 
 extern "C" fn color_equal(this: Id, _: Sel, other: Id) -> bool {
@@ -485,7 +492,7 @@ extern "C" fn vector_text(this: Id, _: Sel) -> Id {
     let parts: Vec<String> = values_of(this)
         .map(|values| values.iter().map(f64::to_string).collect())
         .unwrap_or_default();
-    string::make(&format!("[{}]", parts.join(" ")))
+    string::hand_out(&format!("[{}]", parts.join(" ")))
 }
 
 extern "C" fn vector_equal(this: Id, _: Sel, other: Id) -> bool {

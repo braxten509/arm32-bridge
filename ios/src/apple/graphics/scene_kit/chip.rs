@@ -18,9 +18,9 @@ use super::camera_light::{
 use super::geometry_buffers::DecodedMesh;
 use super::light_space::is_linear;
 use super::material::{
-    resolve_background, ResolvedMaterial, BLEND_ADD, BLEND_CLEAR_COLOR, BLEND_MULTIPLY, BLEND_REPLACE, BLEND_SCREEN,
-    BLEND_SUBTRACT, CULL_BACK, CULL_FRONT, LIGHTING_MODEL_CONSTANT, LIGHTING_MODEL_LAMBERT, LIGHTING_MODEL_PHONG,
-    LIGHTING_MODEL_PHYSICALLY_BASED,
+    resolve_background, ResolvedMaterial, BLEND_ADD, BLEND_CHANNEL_ALPHA, BLEND_CLEAR_COLOR, BLEND_MULTIPLY,
+    BLEND_REPLACE, BLEND_SCREEN, BLEND_SUBTRACT, CULL_BACK, CULL_FRONT, LIGHTING_MODEL_CONSTANT,
+    LIGHTING_MODEL_LAMBERT, LIGHTING_MODEL_PHONG, LIGHTING_MODEL_PHYSICALLY_BASED,
 };
 use super::math::{
     matrix4_multiply, matrix4_transform_point, matrix4_transform_vector4, ScnBoundingBox, ScnMatrix4, ScnVector3,
@@ -192,7 +192,7 @@ fn look_numbers(
         .diffuse_texture
         .as_ref()
         .map_or(MATRIX4_IDENTITY, |texture| texture.transform);
-    let mut numbers = Vec::with_capacity(4 * 16 + 8 * 4);
+    let mut numbers = Vec::with_capacity(4 * 16 + 9 * 4);
     for matrix in [&standing.to_target, &standing.to_world, &standing.turn, &spots] {
         numbers.extend(matrix.values);
     }
@@ -223,6 +223,11 @@ fn look_numbers(
     numbers.extend([way, strength, yes_or_no(surface.own_light_has_picture), skipped]);
     let [red, green, blue] = surface.own_light;
     numbers.extend([red, green, blue, yes_or_no(material.double_sided)]);
+    let channel_solidity = match (material.blend_mode, surface.solidity_rgb) {
+        (BLEND_CHANNEL_ALPHA, Some([red, green, blue])) => [red, green, blue, 1.0],
+        _ => [1.0, 1.0, 1.0, 0.0],
+    };
+    numbers.extend(channel_solidity);
     numbers
 }
 
@@ -521,6 +526,7 @@ fn mixing_of(blend_mode: isize) -> SolidMixing {
         BLEND_SCREEN => SolidMixing::Screen,
         BLEND_REPLACE => SolidMixing::Replace,
         BLEND_CLEAR_COLOR => SolidMixing::ClearColor,
+        BLEND_CHANNEL_ALPHA => SolidMixing::ChannelAlpha,
         _ => SolidMixing::Over,
     }
 }

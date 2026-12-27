@@ -10,7 +10,14 @@ pub(super) mod button_contents;
 pub(super) mod button_looks;
 pub(super) mod configured_button;
 mod control_settings;
+mod framework_protocols;
 mod menus;
+mod missing_classes;
+mod missing_methods;
+mod missing_protocols;
+mod missing_settings;
+mod missing_symbols;
+mod missing_view_methods;
 mod pictures;
 mod saved_pictures;
 mod screen_settings;
@@ -59,4 +66,15 @@ pub fn register() {
     super::text_drag::register();
     super::printing::register();
     super::spelling::register();
+    missing_classes::register();
+    missing_methods::register();
+    missing_view_methods::register();
+    missing_settings::register();
+    missing_protocols::register();
+    missing_symbols::register();
+}
+
+/// Registers UIKit C functions and constants added in recent iOS releases.
+pub fn register_symbols(registry: &mut crate::loader::symbols::Registry) {
+    missing_symbols::register_symbols(registry);
 }

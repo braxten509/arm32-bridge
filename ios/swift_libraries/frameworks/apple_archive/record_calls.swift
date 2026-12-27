@@ -64,7 +64,7 @@ func aaBlob(
 // The C call takes the whole time by value, which travels like these two numbers.
 @_silgen_name("AAHeaderSetFieldTimespec")
 @discardableResult func aaSetTimespec(
-    _ header: OpaquePointer, _ index: UInt32, _ key: UInt32, _ seconds: Int, _ nanoseconds: Int
+    _ header: OpaquePointer, _ index: UInt32, _ key: UInt32, _ value: UnsafeRawPointer
 ) -> Int32
 @_silgen_name("AAHeaderSetFieldBlob")
 @discardableResult func aaSetBlob(_ header: OpaquePointer, _ index: UInt32, _ key: UInt32, _ size: UInt64) -> Int32
@@ -91,7 +91,7 @@ func aaKey(_ keys: OpaquePointer, _ index: UInt32) -> UInt32
 @_silgen_name("AAEntryXATBlobCreate")
 func aaNewAttributes() -> OpaquePointer?
 @_silgen_name("AAEntryXATBlobCreateWithEncodedData")
-func aaDecodedAttributes(_ count: Int, _ data: UnsafePointer<UInt8>?) -> OpaquePointer?
+func aaDecodedAttributes(_ data: UnsafePointer<UInt8>?, _ count: Int) -> OpaquePointer?
 @_silgen_name("AAEntryXATBlobCreateWithPath")
 func aaPathAttributes(
     _ directory: UnsafePointer<CChar>, _ path: UnsafePointer<CChar>, _ flags: UInt64

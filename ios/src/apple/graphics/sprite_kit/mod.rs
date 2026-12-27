@@ -19,6 +19,7 @@ mod emitters;
 mod extra_nodes;
 mod keyframes;
 mod lights;
+mod missing_methods;
 mod more_actions;
 mod newer_calls;
 mod newer_nodes;
@@ -63,6 +64,7 @@ mod touches;
 mod transition;
 mod video_nodes;
 mod view;
+mod warp_and_reach;
 
 pub(crate) use overlay::{change_overlay, draw_overlay, step_overlay, touch_overlay};
 pub(crate) use physics::PIXELS_PER_METER;
@@ -157,5 +159,6 @@ pub fn register(registry: &mut Registry) {
     saved_tiles::register();
     saved_files::register();
     newer_calls::register();
+    missing_methods::register();
     runtime::on_object_finished(state::cleanup_object);
 }

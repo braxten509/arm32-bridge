@@ -45,6 +45,8 @@ pub(super) struct NodeState {
     pub(super) z_rotation: f64,
     /// Turns around the x and the y axis; only an `SKTransformNode` has them.
     pub(super) tilt: Option<[f64; 2]>,
+    /// Euler angles set via `setQuaternion:` without changing `xRotation`/`yRotation`/`zRotation`.
+    pub(super) quaternion_angles: Option<[f64; 3]>,
     pub(super) x_scale: f64,
     pub(super) y_scale: f64,
     pub(super) speed: f64,
@@ -70,6 +72,7 @@ impl Default for NodeState {
             z_position: 0.0,
             z_rotation: 0.0,
             tilt: None,
+            quaternion_angles: None,
             x_scale: 1.0,
             y_scale: 1.0,
             speed: 1.0,

@@ -479,6 +479,7 @@ allowedClasses	@@:
 allowedContentTypes	@@:
 allowedEntityTypes	I@:
 allowedPressTypes	@@:
+allowedScrollTypesMask	i@:
 allowedTouchTypes	@@:
 allowedUnits	I@:
 allowsActions	c@:
@@ -1066,6 +1067,7 @@ buttonFontSize	f@:
 buttonForKeyCode:	@@:i
 buttonHome	@@:
 buttonMask	i@:
+buttonMaskRequired	i@:
 buttonMenu	@@:
 buttonOptions	@@:
 buttonShare	@@:
@@ -7385,6 +7387,7 @@ setAllowHapticsAndSystemSoundsDuringRecording:error:	c@:c^@
 setAllowSecondaryDegradedImage:	v@:c
 setAllowableMovement:	v@:f
 setAllowedPressTypes:	v@:@
+setAllowedScrollTypesMask:	v@:i
 setAllowedTouchTypes:	v@:@
 setAllowedUnits:	v@:I
 setAllowsActions:	v@:c
@@ -7584,6 +7587,7 @@ setBoundingBoxMin:max:	v@:^{SCNVector3=fff}^{SCNVector3=fff}
 setBounds:	v@:{CGRect={CGPoint=ff}{CGSize=ff}}
 setBrightness:	v@:f
 setBudget:	v@:i
+setButtonMaskRequired:	v@:i
 setByAddingObject:	@@:@
 setByAddingObjectsFromArray:	@@:@
 setByAddingObjectsFromSet:	@@:@

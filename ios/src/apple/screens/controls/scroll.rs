@@ -105,6 +105,9 @@ pub(super) fn register() {
             ("isDragging", scroll_is_dragging as usize),
             ("isTracking", scroll_is_tracking as usize),
             ("isDecelerating", scroll_is_decelerating as usize),
+            ("isScrollAnimating", scroll_is_scroll_animating as usize),
+            ("isZoomAnimating", scroll_is_zoom_animating as usize),
+            ("stopScrollingAndZooming", scroll_stop_scrolling_and_zooming as usize),
             ("isDirectionalLockEnabled", scroll_directional_lock as usize),
             ("setDirectionalLockEnabled:", scroll_set_directional_lock as usize),
             ("scrollsToTop", scroll_scrolls_to_top as usize),
@@ -481,4 +484,20 @@ extern "C" fn scroll_decode_restorable(this: Id, _: Sel, coder: Id) {
         };
         send_point(this, "setContentOffset:", offset);
     }
+}
+
+extern "C" fn scroll_is_scroll_animating(this: Id, _: Sel) -> bool {
+    scroll_motion::is_sliding(this) || scroll_motion::is_coasting(this)
+}
+
+extern "C" fn scroll_is_zoom_animating(this: Id, _: Sel) -> bool {
+    scroll_zoom::is_zoom_animating(this)
+}
+
+extern "C" fn scroll_stop_scrolling_and_zooming(this: Id, _: Sel) {
+    scroll_motion::stop_motion(this);
+    scroll_zoom::stop_zoom(this);
+    property_set(this, "dragging", 0);
+    property_set(this, "tracking", 0);
+    scroll_bars::scrolling_ended(this);
 }

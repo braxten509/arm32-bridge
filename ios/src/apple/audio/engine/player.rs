@@ -71,6 +71,9 @@ pub struct Player {
     pub clock: i64,
     /// The node's own frame number where `clock` was 0.
     pub zero: i64,
+    /// Active pieces, with the currently sounding piece on top and any preempted timed pieces below.
+    active: Vec<Piece>,
+    /// Queued pieces that have not started yet.
     row: VecDeque<Piece>,
     /// Handlers of pieces that ended, waiting to be told.
     pub done: Vec<Handler>,
@@ -83,6 +86,7 @@ impl Player {
             self.finish_all();
         }
         if options & OPTION_INTERRUPTS_AT_LOOP != 0 {
+            self.active.iter_mut().for_each(|piece| piece.loops = false);
             self.row.iter_mut().for_each(|piece| piece.loops = false);
         }
         self.row.push_back(piece);
@@ -97,8 +101,29 @@ impl Player {
 
     /// Ends every piece at once. Their handlers are told, as after playing to the end.
     pub fn finish_all(&mut self) {
+        for piece in self.active.drain(..) {
+            self.done.extend(piece.handler);
+        }
         for piece in self.row.drain(..) {
             self.done.extend(piece.handler);
+        }
+    }
+
+    /// Moves any queued pieces whose scheduled start has arrived onto the active stack.
+    fn promote_due(&mut self) {
+        while let Some(index) = self
+            .row
+            .iter()
+            .position(|piece| piece.start.is_some_and(|start| start <= self.clock))
+        {
+            if let Some(piece) = self.row.remove(index) {
+                self.active.push(piece);
+            }
+        }
+        if self.active.is_empty() && self.row.front().is_some_and(|piece| piece.start.is_none()) {
+            if let Some(piece) = self.row.pop_front() {
+                self.active.push(piece);
+            }
         }
     }
 
@@ -128,29 +153,38 @@ impl Player {
             made = away.max(0) as usize;
         }
         self.zero = now + made as i64 - self.clock;
-        if self.row.is_empty() {
+        if self.active.is_empty() && self.row.is_empty() {
             self.clock += (frames - made) as i64;
             return None;
         }
         let mut out = Block::silent(channels, frames);
         while made < frames {
-            let Some(piece) = self.row.front_mut() else {
-                self.clock += (frames - made) as i64;
-                break;
+            self.promote_due();
+            let next_interrupt = self
+                .row
+                .iter()
+                .filter_map(|piece| piece.start.filter(|&start| start > self.clock))
+                .min();
+            let Some(piece) = self.active.last_mut() else {
+                let Some(next_start) = next_interrupt else {
+                    self.clock += (frames - made) as i64;
+                    break;
+                };
+                let wait = ((next_start - self.clock).max(0) as usize).min(frames - made);
+                made += wait;
+                self.clock += wait as i64;
+                continue;
             };
             if !piece.begun {
                 let late = piece.start.map_or(0, |start| self.clock - start);
-                if late < 0 {
-                    let wait = (late.unsigned_abs() as usize).min(frames - made);
-                    made += wait;
-                    self.clock += wait as i64;
-                    continue;
-                }
                 piece.begun = true;
                 // What should have sounded already is skipped.
-                piece.place = (late as usize).min(piece.frames);
+                piece.place = (late.max(0) as usize).min(piece.frames);
             }
-            let count = (piece.frames - piece.place).min(frames - made);
+            let until_interrupt = next_interrupt
+                .map(|start| (start - self.clock).max(0) as usize)
+                .unwrap_or(usize::MAX);
+            let count = (piece.frames - piece.place).min(frames - made).min(until_interrupt);
             let target = &mut out.samples[made * channels..(made + count) * channels];
             match &piece.sound {
                 Sound::Memory(samples) => samples.read(piece.place, channels, target),
@@ -162,13 +196,42 @@ impl Player {
             piece.place += count;
             made += count;
             self.clock += count as i64;
-            if piece.place >= piece.frames {
-                if piece.loops && piece.frames > 0 {
-                    piece.place = 0;
-                } else if let Some(piece) = self.row.pop_front() {
-                    if let Some(handler) = piece.handler {
+            let done_now = piece.place >= piece.frames;
+            let loops_now = piece.loops && piece.frames > 0;
+            if done_now && loops_now {
+                piece.place = 0;
+            }
+            // Advance any preempted timed pieces underneath in lockstep with the player clock.
+            let under_count = self.active.len().saturating_sub(1);
+            for under in &mut self.active[..under_count] {
+                if under.begun {
+                    if under.loops && under.frames > 0 {
+                        under.place = (under.place + count) % under.frames;
+                    } else {
+                        under.place = (under.place + count).min(under.frames);
+                    }
+                }
+            }
+            if done_now && !loops_now {
+                if let Some(finished) = self.active.pop() {
+                    if let Some(handler) = finished.handler {
                         self.rendered.push((handler, made));
                     }
+                }
+            }
+            // Retire any preempted piece whose own end passed while occluded.
+            let mut index = 0;
+            while index < self.active.len() {
+                let expired = self.active[index].begun
+                    && self.active[index].place >= self.active[index].frames
+                    && !(self.active[index].loops && self.active[index].frames > 0);
+                if expired {
+                    let finished = self.active.remove(index);
+                    if let Some(handler) = finished.handler {
+                        self.rendered.push((handler, made));
+                    }
+                } else {
+                    index += 1;
                 }
             }
         }

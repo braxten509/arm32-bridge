@@ -28,6 +28,7 @@ mod dates;
 mod dictionaries;
 mod encodings;
 mod errors_uuids;
+mod extra_symbols;
 pub(crate) mod file_security;
 mod formatter_constants;
 mod hashes_and_autorelease;
@@ -118,6 +119,7 @@ pub fn register(registry: &mut Registry) {
     }
 
     constants::register(registry);
+    extra_symbols::register(registry);
     formatter_constants::register(registry);
     url_constants::register(registry);
     callbacks::register(registry);

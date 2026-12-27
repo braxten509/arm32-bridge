@@ -48,7 +48,7 @@ pub(super) use coverage::Cover;
 pub(super) use path_extras::{append_cubic_curve, append_quad_curve, path_from_outline, stroked_outline};
 pub use path_views::{path_lines, path_words};
 pub(super) use paths::draw_path_on;
-pub(super) use providers::{make_bytes_provider, picture_provider};
+pub(super) use providers::{image_create, make_bytes_provider, picture_provider};
 pub(super) use stroke::Pen;
 
 /// Registers Core Graphics path, context state, drawing, color, provider, consumer, and image functions.

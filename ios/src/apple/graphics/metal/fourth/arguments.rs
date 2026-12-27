@@ -9,9 +9,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::super::argument_encoders::buffer_address;
-use super::super::samplers_sync::sampler_with_handle;
-use super::super::textures::texture_with_handle;
-use super::super::{alloc_tracked, buffers};
+use super::super::backend::{BoundBuffer, ComputeAction};
+use super::super::samplers_sync::{sampler_handle, sampler_with_handle};
+use super::super::textures::{texture_info, texture_with_handle};
+use super::super::{alloc_tracked, buffers, render_encoder};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::{counted, properties};
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -143,6 +144,48 @@ pub(super) fn bind(table: Id, encoder: Id, calls: [&str; 3]) {
     }
     for (index, sampler) in places.samplers {
         runtime::send(encoder, calls[2], &[sampler_with_handle(sampler), index]);
+    }
+}
+
+/// Converts an argument table's bindings into `ComputeAction`s for a tile dispatch in `encoder`.
+pub(super) fn collect_tile_actions(table: Id, encoder: Id, actions: &mut Vec<ComputeAction>) {
+    let Some(places) = tables().as_ref().and_then(|all| all.get(&table).cloned()) else {
+        return;
+    };
+    for (index, address) in places.buffers {
+        if let Some((buffer, offset)) = place_of(address) {
+            if let Some((handle, total_length)) = buffers::buffer_info(buffer) {
+                render_encoder::note_sync_buffer(encoder, buffer);
+                render_encoder::note_written_buffer(encoder, buffer);
+                actions.push(ComputeAction::SetBuffer {
+                    index,
+                    binding: Some(BoundBuffer::DeviceBuffer {
+                        handle,
+                        offset,
+                        total_length,
+                    }),
+                });
+            }
+        }
+    }
+    for (index, texture) in places.textures {
+        let texture_object = texture_with_handle(texture);
+        if let Some((handle, spec)) = texture_info(texture_object) {
+            render_encoder::hold(encoder, texture_object);
+            actions.push(ComputeAction::SetTexture {
+                index,
+                handle,
+                texture_type: spec.texture_type,
+            });
+        }
+    }
+    for (index, sampler) in places.samplers {
+        let sampler_object = sampler_with_handle(sampler);
+        let handle = sampler_handle(sampler_object);
+        if handle != 0 {
+            render_encoder::hold(encoder, sampler_object);
+            actions.push(ComputeAction::SetSampler { index, handle });
+        }
     }
 }
 

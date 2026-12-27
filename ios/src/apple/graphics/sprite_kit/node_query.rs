@@ -76,9 +76,11 @@ pub(super) fn local_transform(state: &NodeState) -> Transform {
         ty: state.position.y,
     };
     let Some(tilt) = state.tilt else { return flat };
+    let [angle_x, angle_y, angle_z] = state.quaternion_angles.unwrap_or([tilt[0], tilt[1], state.z_rotation]);
+    let (sine, cosine) = angle_z.sin_cos();
     // Seen straight from the front, a tilted node is narrower or lower, and leans when it has both tilts. Apple's turn
     // the other way than other nodes, even when they are not tilted at all: rows and columns are swapped.
-    let ((sine_x, cosine_x), (sine_y, cosine_y)) = (tilt[0].sin_cos(), tilt[1].sin_cos());
+    let ((sine_x, cosine_x), (sine_y, cosine_y)) = (angle_x.sin_cos(), angle_y.sin_cos());
     let lean = sine_y * sine_x;
     Transform {
         a: cosine * cosine_y * state.x_scale,

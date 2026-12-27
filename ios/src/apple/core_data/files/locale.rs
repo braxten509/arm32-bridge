@@ -9,7 +9,7 @@
 
 use std::sync::OnceLock;
 
-use crate::apple::core_data::{collections, string};
+use crate::apple::core_data::{collections, language_data, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set_copy};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -49,78 +49,6 @@ pub(super) const LANGUAGE_NAMES: &[(&str, &str, &str)] = &[
     ("uk", "Ukrainian", "українська"),
     ("vi", "Vietnamese", "Tiếng Việt"),
     ("zh", "Chinese", "中文"),
-];
-
-pub(super) const COUNTRY_NAMES: &[(&str, &str)] = &[
-    ("AE", "United Arab Emirates"),
-    ("AR", "Argentina"),
-    ("AT", "Austria"),
-    ("AU", "Australia"),
-    ("BE", "Belgium"),
-    ("BR", "Brazil"),
-    ("CA", "Canada"),
-    ("CH", "Switzerland"),
-    ("CL", "Chile"),
-    ("CN", "China"),
-    ("CO", "Colombia"),
-    ("CZ", "Czech Republic"),
-    ("DE", "Germany"),
-    ("DK", "Denmark"),
-    ("EG", "Egypt"),
-    ("ES", "Spain"),
-    ("FI", "Finland"),
-    ("FR", "France"),
-    ("GB", "United Kingdom"),
-    ("GR", "Greece"),
-    ("HK", "Hong Kong SAR China"),
-    ("HU", "Hungary"),
-    ("ID", "Indonesia"),
-    ("IE", "Ireland"),
-    ("IL", "Israel"),
-    ("IN", "India"),
-    ("IT", "Italy"),
-    ("JP", "Japan"),
-    ("KR", "South Korea"),
-    ("MX", "Mexico"),
-    ("MY", "Malaysia"),
-    ("NL", "Netherlands"),
-    ("NO", "Norway"),
-    ("NZ", "New Zealand"),
-    ("PH", "Philippines"),
-    ("PL", "Poland"),
-    ("PT", "Portugal"),
-    ("RO", "Romania"),
-    ("RU", "Russia"),
-    ("SA", "Saudi Arabia"),
-    ("SE", "Sweden"),
-    ("SG", "Singapore"),
-    ("TH", "Thailand"),
-    ("TR", "Turkey"),
-    ("TW", "Taiwan"),
-    ("UA", "Ukraine"),
-    ("US", "United States"),
-    ("VN", "Vietnam"),
-    ("ZA", "South Africa"),
-];
-
-/// Currency display table: `(ISO code, English name, symbol in an English locale)`.
-pub(super) const CURRENCY_NAMES: &[(&str, &str, &str)] = &[
-    ("AUD", "Australian Dollar", "A$"),
-    ("BRL", "Brazilian Real", "R$"),
-    ("CAD", "Canadian Dollar", "CA$"),
-    ("CHF", "Swiss Franc", "CHF"),
-    ("CNY", "Chinese Yuan", "CN¥"),
-    ("DKK", "Danish Krone", "DKK"),
-    ("EUR", "Euro", "€"),
-    ("GBP", "British Pound", "£"),
-    ("INR", "Indian Rupee", "₹"),
-    ("JPY", "Japanese Yen", "¥"),
-    ("KRW", "South Korean Won", "₩"),
-    ("MXN", "Mexican Peso", "MX$"),
-    ("NOK", "Norwegian Krone", "NOK"),
-    ("RUB", "Russian Ruble", "RUB"),
-    ("SEK", "Swedish Krona", "SEK"),
-    ("USD", "US Dollar", "$"),
 ];
 
 /// Common Windows LCID codes mapped to canonical locale identifiers.
@@ -223,96 +151,12 @@ fn identifier_of(locale: Id) -> String {
 
 /// Splits identifiers such as `"de_DE"`, `"en-GB"`, or `"zh_Hans_CN"` into `(language, script, country)`.
 pub(super) fn locale_parts(identifier: &str) -> (String, Option<String>, Option<String>) {
-    let base = identifier.split('@').next().unwrap_or("");
-    let mut parts = base.split(['_', '-']).filter(|part| !part.is_empty());
-    let language = parts.next().unwrap_or("").to_lowercase();
-    let mut country = None;
-    let mut script = None;
-    for part in parts {
-        if part.len() == 4
-            && part.chars().all(|character| character.is_ascii_alphabetic())
-            && script.is_none()
-            && country.is_none()
-        {
-            script = Some(part.to_string());
-        } else if country.is_none() {
-            country = Some(part.to_uppercase());
-        }
-    }
-    (language, script, country)
-}
-
-/// Returns the usual `(currency_code, currency_symbol)` for a country code, defaulting to USD.
-fn currency_of(country: Option<&str>) -> (&'static str, &'static str) {
-    match country.unwrap_or("US") {
-        "GB" => ("GBP", "£"),
-        "JP" => ("JPY", "¥"),
-        "CN" => ("CNY", "¥"),
-        "KR" => ("KRW", "₩"),
-        "IN" => ("INR", "₹"),
-        "RU" => ("RUB", "₽"),
-        "BR" => ("BRL", "R$"),
-        "CA" => ("CAD", "$"),
-        "AU" => ("AUD", "$"),
-        "MX" => ("MXN", "$"),
-        "CH" => ("CHF", "CHF"),
-        "SE" => ("SEK", "kr"),
-        "NO" => ("NOK", "kr"),
-        "DK" => ("DKK", "kr."),
-        "DE" | "FR" | "ES" | "IT" | "NL" | "BE" | "AT" | "PT" | "FI" | "IE" | "GR" | "SK" | "SI" | "EE" | "LV"
-        | "LT" | "LU" | "MT" | "CY" => ("EUR", "€"),
-        _ => ("USD", "$"),
-    }
-}
-
-/// Returns a language's own name when viewed in that same language, otherwise its English name.
-fn language_name(code: &str, viewer_language: &str) -> Option<String> {
-    let &(_, english, own) = LANGUAGE_NAMES.iter().find(|(entry_code, _, _)| *entry_code == code)?;
-    Some(if code == viewer_language { own } else { english }.to_string())
+    let parts = language_data::split_locale(identifier);
+    (parts.language, parts.script, parts.region)
 }
 
 fn locale_display_name(viewer: &str, key: &str, value: &str) -> Option<String> {
-    let (viewer_language, _, _) = locale_parts(viewer);
-    let currency = || {
-        CURRENCY_NAMES
-            .iter()
-            .find(|(entry_code, _, _)| *entry_code == value.to_uppercase())
-    };
-    match key {
-        "kCFLocaleLanguageCodeKey" => language_name(&value.to_lowercase(), &viewer_language),
-        "kCFLocaleCountryCodeKey" => COUNTRY_NAMES
-            .iter()
-            .find(|(entry_code, _)| *entry_code == value.to_uppercase())
-            .map(|(_, name)| name.to_string()),
-        "currency" | "kCFLocaleCurrencyCodeKey" => currency().map(|(_, name, _)| name.to_string()),
-        "kCFLocaleCurrencySymbolKey" => currency().map(|(_, _, symbol)| symbol.to_string()),
-        "kCFLocaleScriptCodeKey" => match value {
-            "Hans" => Some("Simplified".into()),
-            "Hant" => Some("Traditional".into()),
-            _ => None,
-        },
-        // Formats composite identifiers like "French (France)" or "Chinese (Simplified, China)".
-        "kCFLocaleIdentifierKey" => {
-            let (language, script, country) = locale_parts(value);
-            let mut name = language_name(&language, &viewer_language)?;
-            let extras: Vec<String> = [
-                script.map(|script_code| {
-                    locale_display_name(viewer, "kCFLocaleScriptCodeKey", &script_code).unwrap_or(script_code)
-                }),
-                country.map(|country_code| {
-                    locale_display_name(viewer, "kCFLocaleCountryCodeKey", &country_code).unwrap_or(country_code)
-                }),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            if !extras.is_empty() {
-                name += &format!(" ({})", extras.join(", "));
-            }
-            Some(name)
-        }
-        _ => None,
-    }
+    language_data::names::display_name_for(viewer, key, value)
 }
 
 extern "C" fn current_locale(_class: Class, _selector: Sel) -> Id {
@@ -369,50 +213,67 @@ extern "C" fn locale_identifier(this: Id, _selector: Sel) -> Id {
 extern "C" fn locale_object_for_key(this: Id, _selector: Sel, key: Id) -> Id {
     let key = string::get(key);
     let identifier = identifier_of(this);
-    let (language, script, country) = locale_parts(&identifier);
+    let parts = language_data::split_locale(&identifier);
+    let calendar_name = || language_data::supplemental::preferred_calendar_for_locale(&identifier);
     let value = match key.as_str() {
-        "kCFLocaleCountryCodeKey" => match country {
+        "kCFLocaleCountryCodeKey" => match parts.region {
             Some(country) => country,
             None => return 0,
         },
-        "kCFLocaleLanguageCodeKey" => language,
-        "kCFLocaleScriptCodeKey" => match script {
+        "kCFLocaleLanguageCodeKey" => parts.language,
+        "kCFLocaleScriptCodeKey" => match parts.script {
             Some(script) => script,
             None => return 0,
         },
-        "currency" | "kCFLocaleCurrencyCodeKey" => currency_of(country.as_deref()).0.to_string(),
-        "kCFLocaleCurrencySymbolKey" => currency_of(country.as_deref()).1.to_string(),
-        "kCFLocaleIdentifierKey" => identifier,
+        "kCFLocaleVariantCodeKey" => match parts.variant {
+            Some(variant) => variant,
+            None => return 0,
+        },
+        "currency" | "kCFLocaleCurrencyCodeKey" => match language_data::numbers::locale_currency_code(&identifier) {
+            Some(code) => code,
+            None => return 0,
+        },
+        "kCFLocaleCurrencySymbolKey" => match language_data::numbers::locale_currency_code(&identifier) {
+            Some(code) => language_data::numbers::currency_info_for(&identifier, &code).symbol,
+            None => "\u{00A4}".into(),
+        },
+        "kCFLocaleIdentifierKey" | "kCFLocaleCollatorIdentifierKey" => identifier,
         "kCFLocaleUsesMetricSystemKey" => {
-            return collections::number_bool(!matches!(country.as_deref(), Some("US" | "LR" | "MM")))
+            let (uses_metric, _) = language_data::supplemental::measurement_for(parts.region.as_deref());
+            return collections::number_bool(uses_metric);
         }
-        "kCFLocaleDecimalSeparatorKey" => {
-            if matches!(
-                language.as_str(),
-                "de" | "fr" | "es" | "it" | "pt" | "ru" | "nl" | "sv" | "da" | "fi" | "nb" | "pl" | "tr"
-            ) {
-                ",".into()
-            } else {
-                ".".into()
+        "kCFLocaleMeasurementSystemKey" => language_data::supplemental::measurement_for(parts.region.as_deref())
+            .1
+            .to_string(),
+        "kCFLocaleDecimalSeparatorKey" => language_data::numbers::number_locale_data(&identifier).decimal.clone(),
+        "kCFLocaleGroupingSeparatorKey" => language_data::numbers::number_locale_data(&identifier).group.clone(),
+        "kCFLocaleQuotationBeginDelimiterKey" => {
+            language_data::supplemental::quotation_marks_for(&identifier)[0].clone()
+        }
+        "kCFLocaleQuotationEndDelimiterKey" => language_data::supplemental::quotation_marks_for(&identifier)[1].clone(),
+        "kCFLocaleAlternateQuotationBeginDelimiterKey" => {
+            language_data::supplemental::quotation_marks_for(&identifier)[2].clone()
+        }
+        "kCFLocaleAlternateQuotationEndDelimiterKey" => {
+            language_data::supplemental::quotation_marks_for(&identifier)[3].clone()
+        }
+        "calendar" => calendar_name(),
+        "kCFLocaleCalendarKey" => {
+            let calendar_id = calendar_name();
+            let calendar_object = runtime::send(
+                runtime::class_named("NSCalendar"),
+                "calendarWithIdentifier:",
+                &[string::make(&calendar_id)],
+            );
+            if calendar_object != 0 {
+                runtime::send(calendar_object, "setLocale:", &[this]);
             }
+            return calendar_object;
         }
-        "kCFLocaleGroupingSeparatorKey" => {
-            if matches!(language.as_str(), "de" | "es" | "it" | "pt" | "nl" | "da" | "tr") {
-                ".".into()
-            } else if matches!(language.as_str(), "fr" | "ru" | "sv" | "fi" | "nb" | "pl") {
-                "\u{00A0}".into()
-            } else {
-                ",".into()
-            }
-        }
-        "kCFLocaleMeasurementSystemKey" => {
-            if matches!(country.as_deref(), Some("US" | "LR" | "MM")) {
-                "U.S.".into()
-            } else {
-                "Metric".into()
-            }
-        }
-        "kCFLocaleVariantCodeKey" => return 0,
+        "collation" => match parts.keyword("collation") {
+            Some(collation) => collation.to_string(),
+            None => return 0,
+        },
         _ => {
             crate::log!("NSLocale objectForKey {key}: not known");
             return 0;
@@ -436,7 +297,12 @@ extern "C" fn locale_init_with_identifier(this: Id, _selector: Sel, identifier: 
     let identifier = if identifier == 0 {
         string::make("")
     } else {
-        runtime::send(identifier, "copy", &[])
+        let raw = string::get(identifier);
+        if raw.is_empty() {
+            string::make("")
+        } else {
+            string::make(&super::locale_identifiers::canonical_locale_string(&raw))
+        }
     };
     property_set_copy(this, "localeIdentifier", original, identifier);
     this

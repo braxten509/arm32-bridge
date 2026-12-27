@@ -27,6 +27,8 @@ pub(super) fn register() {
             ("setConstraints:activeWhenAwayFromEdge:", set_away as usize),
             ("constraintsActivatedWhenNearEdge:", near as usize),
             ("constraintsActivatedWhenAwayFromEdge:", away as usize),
+            ("constraintsActiveWhenNearEdge:", near as usize),
+            ("constraintsActiveWhenAwayFromEdge:", away as usize),
             ("removeAllTrackedConstraints", remove_all as usize),
         ],
     );

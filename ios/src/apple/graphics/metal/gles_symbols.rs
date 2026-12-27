@@ -169,6 +169,38 @@ system! {
     glGetQueryObjectuiv(query: u32, name: Enum, out: *mut u32);
 }
 
+/// Waits for all submitted OpenGL ES commands on the current context to finish on the GPU.
+pub(super) fn wait_gpu_fence() {
+    const GL_SYNC_GPU_COMMANDS_COMPLETE: Enum = 0x9117;
+    const GL_SYNC_FLUSH_COMMANDS_BIT: u32 = 0x0000_0001;
+    const GL_TIMEOUT_IGNORED: u64 = u64::MAX;
+    const GL_TIMEOUT_EXPIRED: Enum = 0x911B;
+    const GL_WAIT_FAILED: Enum = 0x911D;
+    if let (Some(fence_address), Some(wait_address), Some(delete_address)) = (
+        crate::apple::graphics::opengl::core_function("glFenceSync"),
+        crate::apple::graphics::opengl::core_function("glClientWaitSync"),
+        crate::apple::graphics::opengl::core_function("glDeleteSync"),
+    ) {
+        // SAFETY: the Metal EGL context is current and these are standard GLES 3.0 entry points.
+        unsafe {
+            let gl_fence_sync: unsafe extern "C" fn(Enum, u32) -> *mut libc::c_void =
+                std::mem::transmute(fence_address);
+            let gl_client_wait_sync: unsafe extern "C" fn(*mut libc::c_void, u32, u64) -> Enum =
+                std::mem::transmute(wait_address);
+            let gl_delete_sync: unsafe extern "C" fn(*mut libc::c_void) = std::mem::transmute(delete_address);
+            let sync = gl_fence_sync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            if !sync.is_null() {
+                let status = gl_client_wait_sync(sync, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
+                gl_delete_sync(sync);
+                if status != GL_TIMEOUT_EXPIRED && status != GL_WAIT_FAILED {
+                    return;
+                }
+            }
+        }
+    }
+    unsafe { crate::apple::graphics::opengl::glFinish() };
+}
+
 /// Returns the GLES 3 texture target enum for an `MTLTextureType`.
 pub(super) fn texture_target_for(texture_type: usize) -> Enum {
     match texture_type {

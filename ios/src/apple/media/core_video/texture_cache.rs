@@ -84,10 +84,29 @@ opengl::system! {
 /// Tightly packs `width` x `height` pixels from `plane`, swizzling BGRA to RGBA for GL ES upload.
 pub fn packed_pixels(source: &[u8], plane: &Plane, width: usize, height: usize, format: Enum) -> Vec<u8> {
     let size = plane.bytes_per_pixel;
-    let mut output = Vec::with_capacity(width * height * size);
+    let Some(row_bytes) = width.checked_mul(size) else {
+        return Vec::new();
+    };
+    let Some(total_bytes) = row_bytes.checked_mul(height) else {
+        return Vec::new();
+    };
+    if row_bytes > plane.stride {
+        return Vec::new();
+    }
+    let mut output = Vec::with_capacity(total_bytes);
     for row in 0..height {
-        let start = plane.offset + row * plane.stride;
-        let line = &source[start..start + width * size];
+        let Some(start) = row
+            .checked_mul(plane.stride)
+            .and_then(|bytes| plane.offset.checked_add(bytes))
+        else {
+            return Vec::new();
+        };
+        let Some(end) = start.checked_add(row_bytes) else {
+            return Vec::new();
+        };
+        let Some(line) = source.get(start..end) else {
+            return Vec::new();
+        };
         if format == BGRA && size == 4 {
             for pixel in line.chunks_exact(4) {
                 output.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
@@ -101,10 +120,31 @@ pub fn packed_pixels(source: &[u8], plane: &Plane, width: usize, height: usize, 
 
 /// Writes tightly packed RGBA rows read from GL back into `plane` (swizzling to BGRA if needed).
 pub fn store_pixels(rgba: &[u8], plane: &Plane, width: usize, height: usize, format: Enum, target: &mut [u8]) {
+    let Some(row_bytes) = width.checked_mul(4) else {
+        return;
+    };
+    if row_bytes > plane.stride {
+        return;
+    }
     for row in 0..height {
-        let start = plane.offset + row * plane.stride;
-        let line = &mut target[start..start + width * 4];
-        let from = &rgba[row * width * 4..(row + 1) * width * 4];
+        let Some(start) = row
+            .checked_mul(plane.stride)
+            .and_then(|bytes| plane.offset.checked_add(bytes))
+        else {
+            return;
+        };
+        let Some(end) = start.checked_add(row_bytes) else {
+            return;
+        };
+        let Some(from_start) = row.checked_mul(row_bytes) else {
+            return;
+        };
+        let Some(from_end) = from_start.checked_add(row_bytes) else {
+            return;
+        };
+        let (Some(line), Some(from)) = (target.get_mut(start..end), rgba.get(from_start..from_end)) else {
+            return;
+        };
         if format == BGRA {
             for (destination, pixel) in line.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
                 destination.copy_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
@@ -218,7 +258,17 @@ pub(super) fn upload_texture(object: Id) -> bool {
     let Some(plane_info) = guard.planes.get(plane).copied() else {
         return true;
     };
-    let pixels = packed_pixels(guard.bytes(), &plane_info, width as usize, height as usize, format);
+    let Some(plane_slice) = guard.plane_bytes(plane) else {
+        return true;
+    };
+    let local_plane = Plane {
+        offset: 0,
+        ..plane_info
+    };
+    let pixels = packed_pixels(plane_slice, &local_plane, width as usize, height as usize, format);
+    if pixels.len() != width as usize * height as usize * plane_info.bytes_per_pixel {
+        return true;
+    }
     drop(guard);
     let (upload_internal, upload_format) = if format == BGRA {
         (RGBA, RGBA)
@@ -312,14 +362,13 @@ pub(super) fn read_back(buffer: &mut PixelBuffer) {
             return;
         }
     }
-    store_pixels(
-        &rgba,
-        &plane_info,
-        width as usize,
-        height as usize,
-        format,
-        buffer.bytes_mut(),
-    );
+    let local_plane = Plane {
+        offset: 0,
+        ..plane_info
+    };
+    if let Some(target) = buffer.plane_bytes_mut(plane) {
+        store_pixels(&rgba, &local_plane, width as usize, height as usize, format, target);
+    }
 }
 
 fn gl_pixel_size(format: Enum, kind: Enum) -> Option<usize> {
@@ -428,9 +477,22 @@ extern "C" fn cache_create_texture(
     {
         let guard = buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let fits = guard.planes.get(plane).is_some_and(|plane_info| {
-            gl_pixel_size(format, kind) == Some(plane_info.bytes_per_pixel)
+            let Some(pixel_size) = gl_pixel_size(format, kind) else {
+                return false;
+            };
+            let Some(row_bytes) = (width as usize).checked_mul(pixel_size) else {
+                return false;
+            };
+            let Some(needed_bytes) = plane_info.stride.checked_mul(height as usize) else {
+                return false;
+            };
+            pixel_size == plane_info.bytes_per_pixel
                 && width as usize <= plane_info.width
                 && height as usize <= plane_info.height
+                && row_bytes <= plane_info.stride
+                && guard
+                    .plane_bytes(plane)
+                    .is_some_and(|bytes| needed_bytes <= bytes.len())
         });
         if !fits {
             crate::log!(

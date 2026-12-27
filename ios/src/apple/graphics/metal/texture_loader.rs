@@ -20,7 +20,9 @@ use super::texture_files::{self, TextureFile};
 use super::textures::{create_texture_with_spec, upload_texture_region};
 use super::{write_error, MetalOrigin, MetalRegion, MetalSize};
 use crate::apple::core_data::{collections, data, string};
-use crate::apple::graphics::drawing::{self, Bitmap, Space, ALPHA_MASK, PREMULTIPLIED_FIRST, PREMULTIPLIED_LAST};
+use crate::apple::graphics::drawing::{
+    self, Bitmap, Space, ALPHA_MASK, NONE_SKIP_FIRST, NONE_SKIP_LAST, PREMULTIPLIED_FIRST, PREMULTIPLIED_LAST,
+};
 use crate::apple::shared::counted;
 use crate::apple::shared::done_blocks;
 use crate::apple::shared::object::{define_class, methods};
@@ -63,6 +65,7 @@ pub(super) fn register() {
             ("newTextureWithContentsOfURL:options:error:", from_url as usize),
             ("newTextureWithData:options:error:", from_data as usize),
             ("newTextureWithCGImage:options:error:", from_image as usize),
+            ("newTextureWithMDLTexture:options:error:", from_model_texture as usize),
             (
                 "newTextureWithName:scaleFactor:bundle:options:error:",
                 from_name as usize,
@@ -81,12 +84,20 @@ pub(super) fn register() {
                 from_image_later as usize,
             ),
             (
+                "newTextureWithMDLTexture:options:completionHandler:",
+                from_model_texture_later as usize,
+            ),
+            (
                 "newTextureWithName:scaleFactor:bundle:options:completionHandler:",
                 from_name_later as usize,
             ),
             (
                 "newTexturesWithContentsOfURLs:options:completionHandler:",
                 from_urls_later as usize,
+            ),
+            (
+                "newTexturesWithNames:scaleFactor:bundle:options:completionHandler:",
+                from_names_later as usize,
             ),
         ],
     );
@@ -171,6 +182,24 @@ fn stored_pixels(bitmap: &Bitmap, source: Source) -> Option<(usize, Vec<u8>)> {
         return Some((PIXEL_FORMAT_RED8_UNORM, pixels));
     }
     let mut pixels = bitmap.straight_rgba()?;
+    // Memory bitmaps with a skipped channel keep their raw fourth byte when uploaded to Metal.
+    if source == Source::Memory
+        && matches!(alpha, NONE_SKIP_LAST | NONE_SKIP_FIRST)
+        && bitmap.bits_per_pixel == 32
+        && bitmap.bytes_per_row >= bitmap.width * 4
+    {
+        let little = bitmap.info & BYTE_ORDER == LITTLE_BYTE_ORDER;
+        let skip_index = match (alpha == NONE_SKIP_LAST, little) {
+            (true, false) | (false, true) => 3,
+            (true, true) | (false, false) => 0,
+        };
+        for (row, target_row) in pixels.chunks_exact_mut(bitmap.width * 4).enumerate() {
+            let source_row = &bitmap.data[row * bitmap.bytes_per_row..row * bitmap.bytes_per_row + bitmap.width * 4];
+            for (source_pixel, target_pixel) in source_row.chunks_exact(4).zip(target_row.chunks_exact_mut(4)) {
+                target_pixel[3] = source_pixel[skip_index];
+            }
+        }
+    }
     if source == Source::Named || matches!(alpha, PREMULTIPLIED_FIRST | PREMULTIPLIED_LAST) {
         for pixel in pixels.chunks_exact_mut(4) {
             let alpha = u16::from(pixel[3]);
@@ -399,4 +428,48 @@ extern "C" fn from_urls_later(this: Id, _: Sel, urls: Id, options: Id, handler: 
     let mut error = 0;
     let textures = from_urls(this, 0, urls, options, &mut error);
     hand_over(textures, error, handler);
+}
+
+extern "C" fn from_model_texture(this: Id, _: Sel, model_texture: Id, options: Id, error: *mut Id) -> Id {
+    let loaded = crate::apple::graphics::model_io::textures::texture_snapshot(model_texture).and_then(|state| {
+        if state.width == 0 || state.height == 0 {
+            return None;
+        }
+        let rgba = crate::apple::graphics::model_io::textures::texture_as_rgba8(&state);
+        let bitmap = Bitmap {
+            width: state.width,
+            height: state.height,
+            bits_per_pixel: 32,
+            bytes_per_row: state.width * 4,
+            info: crate::apple::graphics::drawing::ALPHA_LAST,
+            space: Space::Rgb,
+            data: rgba,
+        };
+        let mut parsed = Options::read(options);
+        if state.is_cube {
+            parsed.stacked_cube = true;
+        }
+        texture_from_bitmap(loader_device(this, 0), &bitmap, Source::Memory, &parsed)
+    });
+    answered(loaded, "an MDLTexture", error)
+}
+
+extern "C" fn from_model_texture_later(this: Id, _: Sel, model_texture: Id, options: Id, handler: usize) {
+    let mut error = 0;
+    let texture = from_model_texture(this, 0, model_texture, options, &mut error);
+    hand_over(texture, error, handler);
+}
+
+extern "C" fn from_names_later(this: Id, _: Sel, names: Id, scale: f64, bundle: Id, options: Id, handler: usize) {
+    let mut error = 0;
+    let mut made = Vec::new();
+    for name in collections::array_items(names) {
+        let texture = from_name(this, 0, name, scale, bundle, options, &mut error);
+        made.push(match texture {
+            0 => runtime::send(runtime::class_named("NSNull"), "null", &[]),
+            _ => counted::autorelease(texture),
+        });
+    }
+    let array = collections::array_from(&made);
+    hand_over(array, error, handler);
 }

@@ -186,6 +186,28 @@ pub fn shade_fragment(
     ]
 }
 
+/// Blends straight RGBA `color` into `framebuffer` at `pixel_index` using per-channel RGB opacity.
+pub fn blend_pixel_channels(framebuffer: &mut FrameBuffer, pixel_index: usize, color: [f32; 4], channels: [f32; 3]) {
+    let offset = pixel_index * 4;
+    let source_alpha = color[3];
+    let existing = [
+        light_in(framebuffer.color[offset]),
+        light_in(framebuffer.color[offset + 1]),
+        light_in(framebuffer.color[offset + 2]),
+        framebuffer.color[offset + 3] as f32 / 255.0,
+    ];
+    let mut blended = [0.0f32; 4];
+    for channel in 0..3 {
+        let share = (channels[channel] * source_alpha).clamp(0.0, 1.0);
+        blended[channel] = color[channel] * share + existing[channel] * (1.0 - share);
+    }
+    blended[3] = source_alpha + existing[3] * (1.0 - source_alpha);
+    framebuffer.color[offset] = light_to_byte(blended[0]);
+    framebuffer.color[offset + 1] = light_to_byte(blended[1]);
+    framebuffer.color[offset + 2] = light_to_byte(blended[2]);
+    framebuffer.color[offset + 3] = float_to_byte(blended[3]);
+}
+
 /// Blends straight RGBA `color` into `framebuffer` at `pixel_index` using `blend_mode`.
 pub fn blend_pixel(framebuffer: &mut FrameBuffer, pixel_index: usize, color: [f32; 4], blend_mode: isize) {
     let offset = pixel_index * 4;

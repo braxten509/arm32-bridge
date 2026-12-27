@@ -117,6 +117,26 @@ pub(super) fn is_pinched(scroll: Id) -> bool {
     with_pinches(|pinches| pinches.contains_key(&scroll))
 }
 
+/// Reports whether `scroll` is running a programmatic or bounce-back zoom animation.
+pub(super) fn is_zoom_animating(scroll: Id) -> bool {
+    get_flag(scroll, "zoomAnimating", false)
+}
+
+/// Stops any active pinch or animated zoom on `scroll`.
+pub(super) fn stop_zoom(scroll: Id) {
+    with_pinches(|pinches| pinches.remove(&scroll));
+    property_set(scroll, "zoomAnimating", 0);
+    property_set(scroll, "zooming", 0);
+    property_set(scroll, "zoomBouncing", 0);
+    let view = zoomed_view(scroll);
+    if view != 0 && runtime::responds(view, "layer") {
+        let layer = runtime::send(view, "layer", &[]);
+        if layer != 0 && runtime::responds(layer, "removeAllAnimations") {
+            runtime::send(layer, "removeAllAnimations", &[]);
+        }
+    }
+}
+
 pub(super) fn forget(scroll: Id) {
     with_pinches(|pinches| pinches.remove(&scroll));
 }
@@ -220,6 +240,7 @@ fn ease(scroll: Id, view: Id, scale: f64, held: Point, focus: Point, done: impl 
     // The movement may outlive the game's own hold on the scroll view.
     counted::retain(scroll);
     counted::retain(view);
+    property_set(scroll, "zoomAnimating", 1);
     animate_here(
         SECONDS,
         None,
@@ -229,6 +250,7 @@ fn ease(scroll: Id, view: Id, scale: f64, held: Point, focus: Point, done: impl 
             })
         },
         Some(Box::new(move |_| {
+            property_set(scroll, "zoomAnimating", 0);
             done();
             counted::release(view);
             counted::release(scroll);

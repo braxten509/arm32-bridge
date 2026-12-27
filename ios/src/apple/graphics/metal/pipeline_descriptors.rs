@@ -35,6 +35,7 @@ pub(super) fn register() {
         "MTLVertexBufferLayoutDescriptor",
         "MTLVertexAttributeDescriptor",
         "MTLVertexDescriptor",
+        "MTLPipelineBufferDescriptor",
         "MTLRenderPipelineColorAttachmentDescriptor",
         "MTLRenderPipelineDescriptor",
         "MTLComputePipelineDescriptor",
@@ -217,6 +218,25 @@ fn register_vertex_descriptors() {
 }
 
 fn register_pipeline_descriptors() {
+    let buffer = define_metal_class("MTLPipelineBufferDescriptor", "NSObject", &[]);
+    methods(
+        buffer,
+        &[
+            ("mutability", prop_mutability as usize),
+            ("setMutability:", prop_set_mutability as usize),
+        ],
+    );
+    let buffer_array = define_metal_class("MTLPipelineBufferDescriptorArray", "NSObject", &[]);
+    methods(
+        buffer_array,
+        &[
+            ("objectAtIndexedSubscript:", array_object_at_indexed_subscript as usize),
+            (
+                "setObject:atIndexedSubscript:",
+                array_set_object_at_indexed_subscript as usize,
+            ),
+        ],
+    );
     let color = define_metal_class("MTLRenderPipelineColorAttachmentDescriptor", "NSObject", &[]);
     methods(
         color,
@@ -264,6 +284,10 @@ fn register_pipeline_descriptors() {
             ("setFragmentFunction:", prop_set_fragment_function as usize),
             ("vertexDescriptor", prop_vertex_descriptor as usize),
             ("setVertexDescriptor:", prop_set_vertex_descriptor as usize),
+            ("vertexBuffers", render_vertex_buffers as usize),
+            ("fragmentBuffers", render_fragment_buffers as usize),
+            ("binaryArchives", prop_binary_archives as usize),
+            ("setBinaryArchives:", prop_set_binary_archives as usize),
             ("colorAttachments", render_pipeline_colors as usize),
             ("depthAttachmentPixelFormat", prop_depth_format as usize),
             ("setDepthAttachmentPixelFormat:", prop_set_depth_format as usize),
@@ -283,6 +307,12 @@ fn register_pipeline_descriptors() {
             ("setRasterizationEnabled:", prop_set_rasterization as usize),
             ("inputPrimitiveTopology", prop_topology as usize),
             ("setInputPrimitiveTopology:", prop_set_topology as usize),
+            ("maxTessellationFactor", prop_max_tessellation as usize),
+            ("setMaxTessellationFactor:", prop_set_max_tessellation as usize),
+            ("maxVertexAmplificationCount", prop_max_amplification as usize),
+            ("setMaxVertexAmplificationCount:", prop_set_max_amplification as usize),
+            ("maxVertexCallStackDepth", prop_max_call_depth as usize),
+            ("setMaxVertexCallStackDepth:", prop_set_max_call_depth as usize),
             ("reset", render_pipeline_reset as usize),
         ],
     );
@@ -294,6 +324,9 @@ fn register_pipeline_descriptors() {
             ("setLabel:", prop_set_label as usize),
             ("computeFunction", prop_compute_function as usize),
             ("setComputeFunction:", prop_set_compute_function as usize),
+            ("stageInputDescriptor", compute_stage_input as usize),
+            ("setStageInputDescriptor:", compute_set_stage_input as usize),
+            ("buffers", compute_buffers as usize),
             (
                 "threadGroupSizeIsMultipleOfThreadExecutionWidth",
                 prop_threadgroup_multiple as usize,
@@ -342,6 +375,39 @@ extern "C" fn render_pipeline_colors(this: Id, _: Sel) -> Id {
         "MTLRenderPipelineColorAttachmentDescriptor",
         MAX_COLOR_ATTACHMENTS,
     )
+}
+extern "C" fn render_vertex_buffers(this: Id, _: Sel) -> Id {
+    ensure_child_array(
+        this,
+        "vertexBuffers",
+        "MTLPipelineBufferDescriptorArray",
+        "MTLPipelineBufferDescriptor",
+        MAX_VERTEX_SLOTS,
+    )
+}
+extern "C" fn render_fragment_buffers(this: Id, _: Sel) -> Id {
+    ensure_child_array(
+        this,
+        "fragmentBuffers",
+        "MTLPipelineBufferDescriptorArray",
+        "MTLPipelineBufferDescriptor",
+        MAX_VERTEX_SLOTS,
+    )
+}
+extern "C" fn compute_buffers(this: Id, _: Sel) -> Id {
+    ensure_child_array(
+        this,
+        "buffers",
+        "MTLPipelineBufferDescriptorArray",
+        "MTLPipelineBufferDescriptor",
+        MAX_VERTEX_SLOTS,
+    )
+}
+extern "C" fn compute_stage_input(this: Id, _: Sel) -> Id {
+    ensure_child_object(this, "stageInputDescriptor", "MTLStageInputOutputDescriptor")
+}
+extern "C" fn compute_set_stage_input(this: Id, _: Sel, value: Id) {
+    set_copy(this, "stageInputDescriptor", value);
 }
 /// Never nil: engines fill in the one a new descriptor has.
 extern "C" fn prop_vertex_descriptor(this: Id, _: Sel) -> Id {
@@ -469,6 +535,32 @@ define_property!(
     true
 );
 define_usize_property!(prop_topology, prop_set_topology, "inputPrimitiveTopology", 0);
+define_usize_property!(prop_mutability, prop_set_mutability, "mutability", 0);
+define_property!(
+    prop_binary_archives,
+    prop_set_binary_archives,
+    "binaryArchives",
+    copy,
+    0
+);
+define_usize_property!(
+    prop_max_tessellation,
+    prop_set_max_tessellation,
+    "maxTessellationFactor",
+    16
+);
+define_usize_property!(
+    prop_max_amplification,
+    prop_set_max_amplification,
+    "maxVertexAmplificationCount",
+    1
+);
+define_usize_property!(
+    prop_max_call_depth,
+    prop_set_max_call_depth,
+    "maxVertexCallStackDepth",
+    1
+);
 define_property!(
     prop_compute_function,
     prop_set_compute_function,

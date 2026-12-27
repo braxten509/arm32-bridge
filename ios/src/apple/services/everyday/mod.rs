@@ -8,7 +8,7 @@ mod file_access;
 mod friendly_texts;
 mod names;
 mod names_reading;
-mod relative_date_formatter;
+pub(crate) mod relative_date_formatter;
 mod setting_classes;
 mod setting_screens;
 mod speech;

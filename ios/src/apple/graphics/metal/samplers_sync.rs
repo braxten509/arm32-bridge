@@ -93,6 +93,8 @@ pub(super) fn register() {
             ("setLodMinClamp:", sampler_set_lod_min as usize),
             ("lodMaxClamp", sampler_lod_max as usize),
             ("setLodMaxClamp:", sampler_set_lod_max as usize),
+            ("lodAverage", sampler_lod_average as usize),
+            ("setLodAverage:", sampler_set_lod_average as usize),
             ("compareFunction", sampler_compare as usize),
             ("setCompareFunction:", sampler_set_compare as usize),
             ("label", property_label as usize),
@@ -328,6 +330,12 @@ extern "C" fn sampler_lod_max(this: Id, _: Sel) -> f32 {
 }
 extern "C" fn sampler_set_lod_max(this: Id, _: Sel, value: f32) {
     with_sampler_descriptor(this, |spec| spec.lod_max_clamp = value);
+}
+extern "C" fn sampler_lod_average(this: Id, _: Sel) -> bool {
+    property_get(this, "lodAverage").unwrap_or(0) != 0
+}
+extern "C" fn sampler_set_lod_average(this: Id, _: Sel, value: bool) {
+    property_set(this, "lodAverage", u64::from(value));
 }
 extern "C" fn sampler_compare(this: Id, _: Sel) -> usize {
     with_sampler_descriptor(this, |spec| spec.compare_function)

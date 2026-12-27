@@ -8,11 +8,16 @@
 //! `format_date` and `style_pattern`, and shared tokenizer and symbol-lookup helpers.
 
 use super::calendar_math::{
-    cal_date, days_from_civil, week_of_month, week_of_year, weekday_of, Kind, JAPANESE_ERAS, JULIAN_UNIX_EPOCH,
-    SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
+    cal_date, days_from_apple_gregorian, days_from_civil, week_of_month, week_of_year, weekday_of, Kind, JAPANESE_ERAS,
+    JULIAN_UNIX_EPOCH, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
+};
+use super::format_symbols::{
+    localized_am_pm, localized_day_period_short, localized_era_name, localized_flexible_day_period,
+    localized_month_name, localized_quarter_name, localized_weekday_name,
 };
 use super::log_once;
 use super::zone_names::short_offset;
+use crate::apple::core_data::language_data;
 use crate::apple::services::system::time_zone as zones;
 use crate::apple_objects::runtime::Id;
 
@@ -60,8 +65,6 @@ const DATE_STYLES: [&str; 5] = ["", "M/d/yy", "MMM d, y", "MMMM d, y", "EEEE, MM
 const TIME_STYLES: [&str; 5] = ["", "h:mm a", "h:mm:ss a", "h:mm:ss a z", "h:mm:ss a zzzz"];
 
 const NOON: i64 = 12;
-const EVENING: i64 = 18;
-const NIGHT: i64 = 21;
 const MILLISECONDS_PER_SECOND: i64 = 1000;
 const NANOSECONDS_PER_MILLISECOND: i64 = 1_000_000;
 /// `NSTimeZoneNameStyleGeneric` and `NSTimeZoneNameStyleShortGeneric`.
@@ -89,15 +92,46 @@ pub struct Moment {
     pub pm: String,
 }
 
-/// Formats `moment` according to UTS #35 `pattern`.
+/// Formats `moment` according to UTS #35 `pattern` using English POSIX rules.
 pub fn format_date(pattern: &str, moment: &Moment) -> String {
+    format_date_localized(pattern, moment, "en_US_POSIX", "gregorian", None, None)
+}
+
+/// Formats `moment` according to UTS #35 `pattern` in `locale_id` and `calendar_name`.
+pub(super) fn format_date_localized(
+    pattern: &str,
+    moment: &Moment,
+    locale_id: &str,
+    calendar_name: &str,
+    custom_am: Option<&str>,
+    custom_pm: Option<&str>,
+) -> String {
     let mut date = cal_date(moment.kind, moment.wall);
     // Apple works in whole milliseconds and leaves out anything smaller.
     let milliseconds = (moment.wall * MILLISECONDS_PER_SECOND as f64).floor() as i64;
     date.nanosecond = milliseconds.rem_euclid(MILLISECONDS_PER_SECOND) * NANOSECONDS_PER_MILLISECOND;
     let weekday = weekday_of(date.days);
+    let posix = locale_id.is_empty() || language_data::is_posix_locale(locale_id);
+    let token_list = tokens(pattern);
+    let needs_symbols = token_list.iter().any(|token| match token {
+        Token::Field(letter, width) => {
+            matches!(letter, 'G' | 'E' | 'a' | 'b' | 'B')
+                || (matches!(letter, 'M' | 'L' | 'Q' | 'q' | 'e' | 'c') && *width >= 3)
+        }
+        Token::Text(_) => false,
+    });
+    let cal_data =
+        (!posix && needs_symbols).then(|| language_data::dates::calendar_date_data(locale_id, calendar_name));
+    let ascii_english = locale_id.eq_ignore_ascii_case("en_US") || locale_id.eq_ignore_ascii_case("en-US");
+    let number_data = (!posix && !ascii_english).then(|| language_data::numbers::number_locale_data(locale_id));
+    let locale_digits = |text: String| -> String {
+        match &number_data {
+            Some(data) => language_data::numbers::to_locale_digits(&text, &data.digits),
+            None => text,
+        }
+    };
     let mut output = String::new();
-    for token in tokens(pattern) {
+    for token in token_list {
         let (letter, width) = match token {
             Token::Text(text) => {
                 output.push_str(&text);
@@ -106,76 +140,92 @@ pub fn format_date(pattern: &str, moment: &Moment) -> String {
             Token::Field(letter, width) => (letter, width),
         };
         let text = match letter {
-            'G' => era_name(moment.kind, date.era, width),
-            'y' if width == 2 => pad(date.year.rem_euclid(100), 2),
-            'y' => pad(date.year, width),
+            'G' => localized_era_name(cal_data.as_deref(), moment.kind, date.era, width),
+            'y' if width == 2 => locale_digits(pad(date.year.rem_euclid(100), 2)),
+            'y' => locale_digits(pad(date.year, width)),
             'Y' => {
                 let year = week_of_year(date.days, moment.first_weekday, moment.min_days).1
                     + (date.year - date.gregorian_year);
-                if width == 2 {
+                locale_digits(if width == 2 {
                     pad(year.rem_euclid(100), 2)
                 } else {
                     pad(year, width)
-                }
+                })
             }
-            'u' | 'r' => pad(date.gregorian_year, width),
+            'u' | 'r' => locale_digits(pad(date.gregorian_year, width)),
             'Q' | 'q' => {
                 let quarter = (date.month - 1) / 3 + 1;
                 match width {
-                    1 | 2 => pad(quarter, width),
-                    3 => format!("Q{quarter}"),
-                    _ => format!("{} quarter", ["1st", "2nd", "3rd", "4th"][(quarter - 1) as usize]),
+                    1 | 2 => locale_digits(pad(quarter, width)),
+                    _ => localized_quarter_name(cal_data.as_deref(), quarter, letter == 'q', width),
                 }
             }
             'M' | 'L' => match width {
-                1 | 2 => pad(date.month, width),
-                _ => month_name(moment.kind, date.month, width),
+                1 | 2 => locale_digits(pad(date.month, width)),
+                _ => localized_month_name(
+                    cal_data.as_deref(),
+                    moment.kind,
+                    date.year,
+                    date.month,
+                    letter == 'L',
+                    width,
+                ),
             },
-            'd' => pad(date.day, width),
-            'D' => pad(date.days - days_from_civil(date.gregorian_year, 1, 1) + 1, width),
-            'F' => pad((date.day - 1) / 7 + 1, width),
-            'g' => pad(date.days + JULIAN_UNIX_EPOCH, width),
-            'w' => pad(week_of_year(date.days, moment.first_weekday, moment.min_days).0, width),
-            'W' => pad(week_of_month(&date, moment.first_weekday, moment.min_days), width),
-            'E' => weekday_name(weekday, width),
-            'e' | 'c' if width <= 2 => pad((weekday - moment.first_weekday).rem_euclid(7) + 1, width),
-            'e' | 'c' => weekday_name(weekday, width),
-            'b' if date.hour == NOON && date.minute == 0 && date.second == 0 => "noon".into(),
-            'a' | 'b' => {
-                let half = if date.hour < NOON { &moment.am } else { &moment.pm };
-                match width {
-                    5 => half.chars().take(1).flat_map(char::to_lowercase).collect(),
-                    _ => half.clone(),
-                }
+            'd' => locale_digits(pad(date.day, width)),
+            'D' => {
+                let jan_first = if moment.kind == Kind::Iso8601 {
+                    days_from_civil(date.gregorian_year, 1, 1)
+                } else {
+                    days_from_apple_gregorian(date.gregorian_year, 1, 1)
+                };
+                locale_digits(pad(date.days - jan_first + 1, width))
             }
-            'B' => match date.hour {
-                ..NOON => "in the morning",
-                NOON..EVENING => "in the afternoon",
-                EVENING..NIGHT => "in the evening",
-                _ => "at night",
-            }
-            .into(),
-            'h' => pad(if date.hour % 12 == 0 { 12 } else { date.hour % 12 }, width),
-            'H' => pad(date.hour, width),
-            'K' => pad(date.hour % 12, width),
-            'k' => pad(if date.hour == 0 { 24 } else { date.hour }, width),
-            'm' => pad(date.minute, width),
-            's' => pad(date.second, width),
+            'F' => locale_digits(pad((date.day - 1) / 7 + 1, width)),
+            'g' => locale_digits(pad(date.days + JULIAN_UNIX_EPOCH, width)),
+            'w' => locale_digits(pad(
+                week_of_year(date.days, moment.first_weekday, moment.min_days).0,
+                width,
+            )),
+            'W' => locale_digits(pad(week_of_month(&date, moment.first_weekday, moment.min_days), width)),
+            'E' => localized_weekday_name(cal_data.as_deref(), weekday, false, width),
+            'e' | 'c' if width <= 2 => locale_digits(pad((weekday - moment.first_weekday).rem_euclid(7) + 1, width)),
+            'e' | 'c' => localized_weekday_name(cal_data.as_deref(), weekday, letter == 'c', width),
+            'a' => localized_am_pm(
+                cal_data.as_deref(),
+                date.hour >= NOON,
+                width,
+                custom_am.unwrap_or(&moment.am),
+                custom_pm.unwrap_or(&moment.pm),
+                custom_am.is_some(),
+                custom_pm.is_some(),
+            ),
+            'b' => localized_day_period_short(cal_data.as_deref(), date.hour, date.minute, date.second, width, moment),
+            'B' => localized_flexible_day_period(cal_data.as_deref(), locale_id, date.hour, date.minute, width),
+            'h' => locale_digits(pad(if date.hour % 12 == 0 { 12 } else { date.hour % 12 }, width)),
+            'H' => locale_digits(pad(date.hour, width)),
+            'K' => locale_digits(pad(date.hour % 12, width)),
+            'k' => locale_digits(pad(if date.hour == 0 { 24 } else { date.hour }, width)),
+            'm' => locale_digits(pad(date.minute, width)),
+            's' => locale_digits(pad(date.second, width)),
             'S' => {
                 let digits = format!("{:09}", date.nanosecond);
                 let mut text: String = digits.chars().take(width).collect();
                 while text.len() < width {
                     text.push('0');
                 }
-                text
+                locale_digits(text)
             }
-            'A' => pad(
+            'A' => locale_digits(pad(
                 ((date.hour * 60 + date.minute) * 60 + date.second) * 1000 + date.nanosecond / 1_000_000,
                 width,
-            ),
-            'z' | 'v' | 'V' => zone_text(moment, letter, width),
+            )),
+            'z' | 'v' | 'V' => localized_zone_text_for(moment, locale_id, posix, letter, width),
             'Z' => match width {
                 1..=3 => iso_offset(moment.offset, false, true),
+                4 if !posix => {
+                    let tz_data = language_data::names::time_zone_locale_data(locale_id);
+                    language_data::names::format_localized_gmt_offset(locale_id, &tz_data, moment.offset, false)
+                }
                 4 => gmt_long(moment.offset),
                 _ => {
                     if moment.offset == 0 {
@@ -185,6 +235,10 @@ pub fn format_date(pattern: &str, moment: &Moment) -> String {
                     }
                 }
             },
+            'O' if !posix => {
+                let tz_data = language_data::names::time_zone_locale_data(locale_id);
+                language_data::names::format_localized_gmt_offset(locale_id, &tz_data, moment.offset, width == 1)
+            }
             'O' if width == 1 => short_offset(moment.offset),
             'O' => gmt_long(moment.offset),
             'X' | 'x' => {
@@ -210,6 +264,43 @@ pub fn format_date(pattern: &str, moment: &Moment) -> String {
     output
 }
 
+fn localized_zone_text_for(moment: &Moment, locale_id: &str, posix: bool, letter: char, width: usize) -> String {
+    if posix {
+        return zone_text(moment, letter, width);
+    }
+    let short_width = width <= 3;
+    let Some(zone) = moment.zone else {
+        let tz_data = language_data::names::time_zone_locale_data(locale_id);
+        return language_data::names::format_localized_gmt_offset(locale_id, &tz_data, moment.offset, short_width);
+    };
+    let iana_name = zones::canonical_name_of(zone);
+    if letter == 'V' {
+        return match width {
+            1 => {
+                let raw = zones::name_of(zone);
+                if matches!(raw.as_str(), "GMT" | "UTC" | "Etc/GMT" | "Etc/UTC") {
+                    "gmt".into()
+                } else {
+                    raw.to_ascii_lowercase()
+                }
+            }
+            2 => zones::name_of(zone),
+            3 => language_data::names::localized_exemplar_city(locale_id, &iana_name),
+            _ => language_data::names::localized_location_zone(locale_id, &iana_name, moment.offset),
+        };
+    }
+    let unix = moment.wall - moment.offset as f64;
+    let is_daylight = zones::is_daylight_at(zone, unix);
+    language_data::names::localized_zone_text(
+        locale_id,
+        &iana_name,
+        moment.offset,
+        is_daylight,
+        letter == 'v',
+        short_width,
+    )
+}
+
 /// Writes the zone as the letters `z`, `v` and `V` ask.
 fn zone_text(moment: &Moment, letter: char, width: usize) -> String {
     let long = width >= 4;
@@ -223,10 +314,24 @@ fn zone_text(moment: &Moment, letter: char, width: usize) -> String {
     let unix = moment.wall - moment.offset as f64;
     match (letter, width) {
         ('z', ..=3) => zones::letters_at(zone, unix),
-        ('z', _) => zones::long_name_at(zone, unix),
+        ('z', _) => {
+            if unix < 0.0 && zones::name_of(zone) == "GMT" {
+                "GMT".into()
+            } else {
+                zones::long_name_at(zone, unix)
+            }
+        }
         ('v', ..=3) => zones::styled_name_at(zone, unix, SHORT_GENERIC_NAME),
         ('v', _) => zones::styled_name_at(zone, unix, GENERIC_NAME),
-        (_, 1 | 2) => zones::name_of(zone),
+        (_, 1) => {
+            let name = zones::name_of(zone);
+            if matches!(name.as_str(), "GMT" | "UTC" | "Etc/GMT" | "Etc/UTC") {
+                "gmt".into()
+            } else {
+                name.to_ascii_lowercase()
+            }
+        }
+        (_, 2) => zones::name_of(zone),
         _ => {
             let name = zones::name_of(zone);
             match (name.rsplit_once('/'), long) {
@@ -252,14 +357,15 @@ pub fn style_pattern(date_style: i64, time_style: i64) -> String {
 }
 
 pub(super) fn month_name(kind: Kind, month: i64, width: usize) -> String {
+    let is_islamic = matches!(kind, Kind::IslamicCivil | Kind::IslamicTabular | Kind::IslamicUmmAlQura);
     let index = (month - 1).clamp(0, 11) as usize;
-    let full = if kind == Kind::IslamicCivil {
+    let full = if is_islamic {
         ISLAMIC_MONTHS[index]
     } else {
         MONTHS[index]
     };
     match width {
-        3 if kind == Kind::IslamicCivil => full.to_string(),
+        3 if is_islamic => full.to_string(),
         3 => full.chars().take(3).collect(),
         5 => full.chars().take(1).collect(),
         _ => full.to_string(),
@@ -279,7 +385,7 @@ pub(super) fn weekday_name(weekday: i64, width: usize) -> String {
 pub(super) fn era_name(kind: Kind, era: i64, width: usize) -> String {
     let (short, long) = match kind {
         Kind::Buddhist => ("BE", "Buddhist Era"),
-        Kind::IslamicCivil => ("AH", "Anno Hegirae"),
+        Kind::IslamicCivil | Kind::IslamicTabular | Kind::IslamicUmmAlQura => ("AH", "Anno Hegirae"),
         Kind::RepublicOfChina => {
             if era == 0 {
                 ("Before R.O.C.", "Before R.O.C.")

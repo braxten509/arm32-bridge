@@ -6,7 +6,7 @@
 //! Main parts, in order: the held buffers, `submit`, `run_ready`, waiting for one to finish, and the
 //! error that tells what each encoder did.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, ThreadId};
 
@@ -42,18 +42,36 @@ impl Work {
     }
 }
 
-static HELD: Mutex<Option<HashMap<Id, VecDeque<Work>>>> = Mutex::new(None);
+#[derive(Default)]
+struct Scheduler {
+    held: HashMap<Id, VecDeque<Work>>,
+    /// Queues currently running a command buffer or queue job.
+    busy: HashSet<Id>,
+}
+
+static SCHEDULER: Mutex<Option<Scheduler>> = Mutex::new(None);
 /// The buffers being run, and the thread that runs each.
 static RUNNING: Mutex<Vec<(Id, ThreadId)>> = Mutex::new(Vec::new());
 static FINISHED: Mutex<()> = Mutex::new(());
 static FINISHED_SIGNAL: Condvar = Condvar::new();
 
-fn held() -> MutexGuard<'static, Option<HashMap<Id, VecDeque<Work>>>> {
-    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+fn scheduler() -> MutexGuard<'static, Option<Scheduler>> {
+    SCHEDULER.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn running() -> MutexGuard<'static, Vec<(Id, ThreadId)>> {
     RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Clears a queue's busy mark when its current unit of work finishes.
+struct BusyGuard(Id);
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        if let Some(state) = scheduler().as_mut() {
+            state.busy.remove(&self.0);
+        }
+    }
 }
 
 /// Runs a committed buffer and then wakes those who wait for it.
@@ -64,28 +82,37 @@ fn run_buffer(buffer: Id) {
     finished();
 }
 
-/// Whether the queue has work that must run before anything given now.
-fn is_behind(queue: Id) -> bool {
-    held()
-        .as_ref()
-        .and_then(|all| all.get(&queue))
-        .is_some_and(|list| !list.is_empty())
+/// Tries to claim `queue` right away when nothing is running or waiting on it.
+fn try_claim(queue: Id, ready: bool) -> Option<BusyGuard> {
+    if !ready {
+        return None;
+    }
+    let mut guard = scheduler();
+    let state = guard.get_or_insert_with(Scheduler::default);
+    let empty = state.held.get(&queue).is_none_or(VecDeque::is_empty);
+    if !empty || state.busy.contains(&queue) {
+        return None;
+    }
+    state.busy.insert(queue);
+    Some(BusyGuard(queue))
 }
 
 fn push(queue: Id, work: Work) {
-    held()
-        .get_or_insert_with(HashMap::new)
-        .entry(queue)
-        .or_default()
-        .push_back(work);
+    {
+        let mut guard = scheduler();
+        let state = guard.get_or_insert_with(Scheduler::default);
+        state.held.entry(queue).or_default().push_back(work);
+    }
     run_ready();
 }
 
-/// Runs a committed buffer now, or once the events it waits for have come.
+/// Runs a committed buffer now, or once the queue is free and the events it waits for have come.
 pub(in crate::apple::graphics::metal) fn submit(queue: Id, buffer: Id, waits: Vec<(Id, u64)>) {
     let ready = waits.iter().all(|&(event, value)| events::reached(event, value));
-    if ready && !is_behind(queue) {
+    if let Some(claim) = try_claim(queue, ready) {
         run_buffer(buffer);
+        drop(claim);
+        run_ready();
         return;
     }
     let waits = waits
@@ -98,8 +125,10 @@ pub(in crate::apple::graphics::metal) fn submit(queue: Id, buffer: Id, waits: Ve
 /// Runs a job of a queue's own (not a command buffer) in the queue's order.
 pub(in crate::apple::graphics::metal) fn submit_job(queue: Id, waits: Vec<(Id, u64)>, job: Box<dyn FnOnce() + Send>) {
     let ready = waits.iter().all(|&(event, value)| events::reached(event, value));
-    if ready && !is_behind(queue) {
+    if let Some(claim) = try_claim(queue, ready) {
         job();
+        drop(claim);
+        run_ready();
         return;
     }
     let waits = waits
@@ -109,15 +138,27 @@ pub(in crate::apple::graphics::metal) fn submit_job(queue: Id, waits: Vec<(Id, u
     push(queue, Work::Job(waits, job));
 }
 
-/// Runs every held piece of work whose events have come.
+/// Runs every held piece of work whose queue is free and whose events have come.
 pub(in crate::apple::graphics::metal) fn run_ready() {
     loop {
-        let next = held().as_mut().and_then(|all| {
-            let list = all.values_mut().find(|list| list.front().is_some_and(Work::ready))?;
-            list.pop_front()
-        });
-        let Some(work) = next else { break };
+        let next = {
+            let mut guard = scheduler();
+            guard.as_mut().and_then(|state| {
+                let (&queue, _) = state
+                    .held
+                    .iter()
+                    .find(|(&queue, list)| !state.busy.contains(&queue) && list.front().is_some_and(Work::ready))?;
+                let work = state.held.get_mut(&queue)?.pop_front()?;
+                if state.held.get(&queue).is_some_and(VecDeque::is_empty) {
+                    state.held.remove(&queue);
+                }
+                state.busy.insert(queue);
+                Some((BusyGuard(queue), work))
+            })
+        };
+        let Some((claim, work)) = next else { break };
         work.run();
+        drop(claim);
     }
 }
 

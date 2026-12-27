@@ -322,7 +322,8 @@ impl NsDecimal {
 
     /// Reads the number at the start of `text` (after spaces); not-a-number when none starts it.
     pub fn parse(text: &str, separator: &str) -> NsDecimal {
-        let bytes = text.trim_start().as_bytes();
+        let normalized = crate::apple::core_data::language_data::numbers::normalize_digits(text);
+        let bytes = normalized.trim_start().as_bytes();
         let negative = bytes.first() == Some(&b'-');
         let mut at = usize::from(matches!(bytes.first(), Some(b'-' | b'+')));
         let mut digits = Digits::new();

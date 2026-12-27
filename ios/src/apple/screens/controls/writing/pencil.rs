@@ -14,7 +14,7 @@ use crate::apple::screens::controls::helpers::{get_id, object_dealloc};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Kind::{Copied, Flag, Weak};
 use crate::apple::shared::described::{describe, Described, BARE};
-use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::object::{class_methods, define_class, methods, register_protocol};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -51,6 +51,44 @@ fn installed() -> std::sync::MutexGuard<'static, Vec<Id>> {
 }
 
 pub(super) fn register() {
+    register_protocol(
+        "UIPencilInteractionDelegate",
+        &[
+            ("pencilInteractionDidTap:", "v@:@"),
+            ("pencilInteraction:didReceiveTap:", "v@:@@"),
+            ("pencilInteraction:didReceiveSqueeze:", "v@:@@"),
+        ],
+    );
+    register_protocol(
+        "UIScribbleInteractionDelegate",
+        &[
+            ("scribbleInteraction:shouldBeginAtLocation:", "B@:@{CGPoint=dd}"),
+            ("scribbleInteractionShouldDelayFocus:", "B@:@"),
+            ("scribbleInteractionWillBeginWriting:", "v@:@"),
+            ("scribbleInteractionDidFinishWriting:", "v@:@"),
+        ],
+    );
+    register_protocol(
+        "UIIndirectScribbleInteractionDelegate",
+        &[
+            (
+                "indirectScribbleInteraction:requestElementsInRect:completion:",
+                "v@:@{CGRect={CGPoint=dd}{CGSize=dd}}@?",
+            ),
+            ("indirectScribbleInteraction:isElementFocused:", "B@:@@"),
+            (
+                "indirectScribbleInteraction:frameForElement:",
+                "{CGRect={CGPoint=dd}{CGSize=dd}}@:@@",
+            ),
+            (
+                "indirectScribbleInteraction:focusElementIfNeeded:referencePoint:completion:",
+                "v@:@@{CGPoint=dd}@?",
+            ),
+            ("indirectScribbleInteraction:shouldDelayFocusForElement:", "B@:@@"),
+            ("indirectScribbleInteraction:willBeginWritingInElement:", "v@:@@"),
+            ("indirectScribbleInteraction:didFinishWritingInElement:", "v@:@@"),
+        ],
+    );
     describe(CLASSES);
     for name in [
         "UILookToDictateInteraction",

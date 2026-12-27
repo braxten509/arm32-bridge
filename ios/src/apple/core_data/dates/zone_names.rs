@@ -113,6 +113,126 @@ const fn other(letters: &'static str, hours: i64, name: &'static str, summer: &'
     }
 }
 
+/// Localized time-zone name for an `NSTimeZoneNameStyle` (`0..=5`) in `locale_id`.
+pub fn localized_style_name(
+    locale_id: &str,
+    raw_name: &str,
+    canonical_name: &str,
+    data: Option<&ZoneData>,
+    fixed_offset: i64,
+    unix: i64,
+    style: isize,
+) -> String {
+    use crate::apple::core_data::language_data::{names, supplemental};
+
+    let tz_data = names::time_zone_locale_data(locale_id);
+    let short_width = style % 2 != 0;
+    let Some(zone_data) = data else {
+        if fixed_offset.abs() < SECONDS_PER_MINUTE / 2 && matches!(style, STANDARD | GENERIC) {
+            return tz_data
+                .metazones
+                .get("GMT")
+                .and_then(|slots| slots[0].clone())
+                .unwrap_or_else(|| "Greenwich Mean Time".into());
+        }
+        return names::format_localized_gmt_offset(locale_id, &tz_data, fixed_offset, short_width);
+    };
+    if is_universal(raw_name) {
+        return match style {
+            STANDARD => tz_data
+                .zone_overrides
+                .get("Etc/UTC")
+                .and_then(|slots| slots[0].clone())
+                .unwrap_or_else(|| "Coordinated Universal Time".into()),
+            SHORT_STANDARD => tz_data
+                .zone_overrides
+                .get("Etc/UTC")
+                .and_then(|slots| slots[3].clone())
+                .unwrap_or_else(|| "UTC".into()),
+            _ => tz_data.gmt_zero_format.clone(),
+        };
+    }
+    let (usual, summer_option) = zone_data.standard_and_daylight(unix);
+    let changes = summer_option.is_some();
+    let summer = summer_option.unwrap_or_else(|| usual.clone());
+    let offset = if matches!(style, DAYLIGHT | SHORT_DAYLIGHT) {
+        summer.offset
+    } else {
+        usual.offset
+    };
+    // Old POSIX combined zones have no territory or metazone name.
+    if matches!(raw_name, "PST8PDT" | "MST7MDT" | "CST6CDT" | "EST5EDT") {
+        return names::format_localized_gmt_offset(locale_id, &tz_data, offset, short_width);
+    }
+    let resolved = supplemental::zone_link_target(canonical_name).unwrap_or(canonical_name);
+    let lookup_override = |slot: usize| -> Option<String> {
+        tz_data
+            .zone_overrides
+            .get(canonical_name)
+            .and_then(|slots| slots[slot].clone())
+            .or_else(|| {
+                tz_data
+                    .zone_overrides
+                    .get(resolved)
+                    .and_then(|slots| slots[slot].clone())
+            })
+    };
+    if resolved == "Pacific/Honolulu" {
+        return match style {
+            STANDARD | DAYLIGHT => names::format_localized_gmt_offset(locale_id, &tz_data, offset, false),
+            SHORT_STANDARD => lookup_override(3)
+                .unwrap_or_else(|| names::format_localized_gmt_offset(locale_id, &tz_data, offset, true)),
+            SHORT_DAYLIGHT => lookup_override(4)
+                .unwrap_or_else(|| names::format_localized_gmt_offset(locale_id, &tz_data, offset, true)),
+            GENERIC => names::localized_location_zone(locale_id, resolved, usual.offset),
+            _ => {
+                lookup_override(5).unwrap_or_else(|| names::localized_location_zone(locale_id, resolved, usual.offset))
+            }
+        };
+    }
+    if matches!(resolved, "Europe/London" | "Europe/Dublin") {
+        return match style {
+            STANDARD | SHORT_STANDARD => tz_data
+                .metazones
+                .get("GMT")
+                .and_then(|slots| slots[3].clone())
+                .unwrap_or_else(|| tz_data.gmt_zero_format.clone()),
+            DAYLIGHT => lookup_override(1)
+                .unwrap_or_else(|| names::format_localized_gmt_offset(locale_id, &tz_data, summer.offset, false)),
+            SHORT_DAYLIGHT => names::format_localized_gmt_offset(locale_id, &tz_data, summer.offset, true),
+            _ => names::localized_location_zone(locale_id, resolved, usual.offset),
+        };
+    }
+    let metazone_slots = supplemental::metazone_for_zone(canonical_name)
+        .or_else(|| supplemental::metazone_for_zone(resolved))
+        .and_then(|metazone| tz_data.metazones.get(metazone));
+    let lookup_slot = |slot: usize| -> Option<String> {
+        lookup_override(slot).or_else(|| metazone_slots.and_then(|slots| slots[slot].clone()))
+    };
+    match style {
+        STANDARD => lookup_slot(0)
+            .unwrap_or_else(|| names::format_localized_gmt_offset(locale_id, &tz_data, usual.offset, false)),
+        SHORT_STANDARD => lookup_slot(3)
+            .unwrap_or_else(|| names::format_localized_gmt_offset(locale_id, &tz_data, usual.offset, true)),
+        DAYLIGHT => lookup_slot(1)
+            .unwrap_or_else(|| names::format_localized_gmt_offset(locale_id, &tz_data, summer.offset, false)),
+        SHORT_DAYLIGHT => lookup_slot(4)
+            .unwrap_or_else(|| names::format_localized_gmt_offset(locale_id, &tz_data, summer.offset, true)),
+        GENERIC => {
+            let primary = if changes {
+                lookup_slot(2).or_else(|| lookup_slot(0))
+            } else {
+                lookup_slot(0).or_else(|| lookup_slot(2))
+            };
+            primary.unwrap_or_else(|| names::format_localized_gmt_offset(locale_id, &tz_data, usual.offset, false))
+        }
+        _ => {
+            let short_slot = if changes { 5 } else { 3 };
+            lookup_slot(short_slot).unwrap_or_else(|| names::localized_location_zone(locale_id, resolved, usual.offset))
+        }
+    }
+}
+
 /// `GMT+5:30`, as an iPhone writes a zone that has no letters.
 pub fn short_offset(offset: i64) -> String {
     let (sign, hours, minutes) = split(offset);

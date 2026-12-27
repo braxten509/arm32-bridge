@@ -58,7 +58,6 @@ pub(super) fn register(registry: &mut Registry) {
         "AACustomArchiveStreamSetReadBlobProc",
         custom_archive_stream_set_read_blob as usize,
     );
-    super::directory_archive::register(registry);
 }
 
 pub(super) type MessageProc =

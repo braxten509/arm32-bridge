@@ -31,12 +31,12 @@ pub(super) fn register() {
         &[
             ("init", init as usize),
             ("initWithImage:color:size:", init_picture as usize),
+            ("initWithCustomViewProvider:", init_custom as usize),
         ],
     );
     class_methods(
         class,
         &[
-            ("defaultDecoration", usual as usize),
             ("decorationWithColor:size:", colored_dot as usize),
             ("decorationWithImage:", picture as usize),
             ("decorationWithImage:color:size:", tinted_picture as usize),
@@ -66,8 +66,16 @@ extern "C" fn init_picture(this: Id, _: Sel, image: Id, color: Id, size: isize) 
     set_up(this, kind, image, color, size)
 }
 
-extern "C" fn usual(class: Class, _: Sel) -> Id {
-    made(class, DOT, 0, 0, MEDIUM)
+extern "C" fn init_custom(this: Id, _: Sel, provider: Id) -> Id {
+    set_up(this, CUSTOM, 0, 0, MEDIUM);
+    let own = if provider == 0 {
+        0
+    } else {
+        runtime::send(provider, "copy", &[])
+    };
+    property_set_object(this, "decorationProvider", own);
+    counted::release(own);
+    this
 }
 
 extern "C" fn colored_dot(class: Class, _: Sel, color: Id, size: isize) -> Id {

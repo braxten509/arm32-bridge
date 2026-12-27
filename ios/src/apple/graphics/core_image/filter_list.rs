@@ -8,6 +8,8 @@
 
 use std::sync::Arc;
 
+use super::extra_filters::build_extra;
+use super::extra_kinds::EXTRA;
 use super::kernels::{Blend, Kernel};
 use super::more_filters::build_more;
 use super::more_kinds::MORE;
@@ -35,6 +37,8 @@ pub(super) enum Start {
     /// A `CIImage`, nil until set.
     Image,
     Number(f64),
+    Bool(bool),
+    Text(&'static str),
     Vector(&'static [f64]),
     Color([f64; 4]),
     /// A `CGAffineTransform` in an `NSValue`, the identity.
@@ -289,7 +293,7 @@ static FILTERS: &[FilterKind] = &[
 
 /// Every filter there is.
 pub(super) fn all_kinds() -> impl Iterator<Item = &'static FilterKind> {
-    FILTERS.iter().chain(MORE)
+    FILTERS.iter().chain(MORE).chain(EXTRA)
 }
 
 pub(super) fn kind_named(name: &str) -> Option<usize> {
@@ -309,6 +313,7 @@ pub(super) trait Inputs {
     fn color(&self, key: &'static str) -> [f64; 4];
     fn transform(&self, key: &'static str) -> Transform;
     fn data(&self, key: &'static str) -> Vec<u8>;
+    fn text(&self, key: &'static str) -> String;
     /// Whether a color space input names one (a color cube then looks up in sRGB).
     fn has_space(&self, key: &'static str) -> bool;
 }
@@ -335,6 +340,9 @@ pub(super) fn build(name: &str, inputs: &dyn Inputs) -> Option<Arc<Recipe>> {
     };
     if MORE.iter().any(|kind| kind.name == name) {
         return build_more(name, inputs);
+    }
+    if EXTRA.iter().any(|kind| kind.name == name) {
+        return build_extra(name, inputs);
     }
     let recipe = match name {
         "CIConstantColorGenerator" => Recipe::Solid(inputs.color("inputColor")),

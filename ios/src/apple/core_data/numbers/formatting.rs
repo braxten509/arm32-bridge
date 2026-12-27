@@ -6,6 +6,7 @@
 //! types, public `format_number` and `format_amount`, and private decimal-rounding, grouping,
 //! spell-out, and affix helpers.
 
+use super::super::language_data;
 use super::locale::{currency_digits, LocaleInfo};
 
 pub const STYLE_NONE: i64 = 0;
@@ -30,40 +31,13 @@ const ROUNDING_UP: i64 = 3;
 const ROUNDING_HALF_EVEN: i64 = 4;
 const ROUNDING_HALF_DOWN: i64 = 5;
 const MAX_EXACT_MULTIPLIER: f64 = 1e18;
-/// The true minus sign, which only ordinals use.
-const MINUS_SIGN: &str = "\u{2212}";
-
-const ONES: [&str; 20] = [
-    "zero",
-    "one",
-    "two",
-    "three",
-    "four",
-    "five",
-    "six",
-    "seven",
-    "eight",
-    "nine",
-    "ten",
-    "eleven",
-    "twelve",
-    "thirteen",
-    "fourteen",
-    "fifteen",
-    "sixteen",
-    "seventeen",
-    "eighteen",
-    "nineteen",
-];
-
-const TENS: [&str; 10] = [
-    "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
-];
 
 /// Combined formatter configuration and locale rules used by formatting and parsing.
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub style: i64,
+    pub locale_id: String,
+    pub language: String,
     pub min_integer: usize,
     pub max_integer: usize,
     pub min_fraction: usize,
@@ -72,6 +46,8 @@ pub struct Settings {
     pub group_size: usize,
     /// Digits in each group after the first one from the right.
     pub second_group: usize,
+    pub minimum_grouping_digits: usize,
+    pub digits: [char; 10],
     pub decimal: String,
     pub group: String,
     pub currency_symbol: String,
@@ -80,6 +56,8 @@ pub struct Settings {
     pub symbol_space: bool,
     pub percent_space: bool,
     pub percent: String,
+    pub per_mille: String,
+    pub exponential: String,
     pub minus: String,
     pub plus: String,
     /// `NSNumberFormatterRoundingMode`: ceiling, floor, down, up, half even, half down, half up.
@@ -92,6 +70,13 @@ pub struct Settings {
     pub zero_symbol: Option<String>,
     pub not_a_number: String,
     pub infinity: String,
+    pub decimal_pattern: String,
+    pub percent_pattern: String,
+    pub scientific_pattern: String,
+    pub currency_pattern: String,
+    pub accounting_pattern: String,
+    pub spacing_before: String,
+    pub spacing_after: String,
 }
 
 impl Settings {
@@ -109,25 +94,58 @@ impl Settings {
             _ if currency_like => (digits, digits, true),
             _ => (0, 0, false),
         };
+        let pattern_source = match style {
+            STYLE_CURRENCY | STYLE_CURRENCY_ISO => &info.currency_pattern,
+            STYLE_CURRENCY_ACCOUNTING => &info.accounting_pattern,
+            STYLE_PERCENT => &info.percent_pattern,
+            _ => &info.decimal_pattern,
+        };
+        let parsed = language_data::numbers::parse_number_pattern(pattern_source);
+        let group_size = if parsed.primary_group > 0 {
+            parsed.primary_group
+        } else {
+            DEFAULT_GROUP_SIZE
+        };
+        let second_group = if parsed.secondary_group > 0 {
+            parsed.secondary_group
+        } else {
+            info.second_group
+        };
+        let decimal = if currency_like {
+            info.currency_decimal.clone()
+        } else {
+            info.decimal.clone()
+        };
+        let group = if currency_like {
+            info.currency_group.clone()
+        } else {
+            info.group.clone()
+        };
         Settings {
             style,
+            locale_id: info.identifier.clone(),
+            language: info.language.clone(),
             min_integer: 1,
             max_integer: DEFAULT_MAX_INTEGER_DIGITS,
             min_fraction,
             max_fraction,
             grouping,
-            group_size: DEFAULT_GROUP_SIZE,
-            second_group: info.second_group,
-            decimal: info.decimal.clone(),
-            group: info.group.clone(),
+            group_size,
+            second_group,
+            minimum_grouping_digits: info.minimum_grouping_digits.max(1),
+            digits: info.digits,
+            decimal,
+            group,
             currency_symbol: symbol.to_string(),
             currency_code: currency_code.to_string(),
             symbol_after: info.symbol_after,
             symbol_space: info.symbol_space,
             percent_space: info.percent_space,
-            percent: "%".into(),
-            minus: "-".into(),
-            plus: "+".into(),
+            percent: info.percent_sign.clone(),
+            per_mille: info.per_mille.clone(),
+            exponential: info.exponential.clone(),
+            minus: info.minus_sign.clone(),
+            plus: info.plus_sign.clone(),
             rounding: ROUNDING_HALF_EVEN,
             multiplier: None,
             positive_prefix: None,
@@ -135,8 +153,15 @@ impl Settings {
             negative_prefix: None,
             negative_suffix: None,
             zero_symbol: None,
-            not_a_number: "NaN".into(),
-            infinity: "∞".into(),
+            not_a_number: info.not_a_number.clone(),
+            infinity: info.infinity.clone(),
+            decimal_pattern: info.decimal_pattern.clone(),
+            percent_pattern: info.percent_pattern.clone(),
+            scientific_pattern: info.scientific_pattern.clone(),
+            currency_pattern: info.currency_pattern.clone(),
+            accounting_pattern: info.accounting_pattern.clone(),
+            spacing_before: info.spacing_before.clone(),
+            spacing_after: info.spacing_after.clone(),
         }
     }
 }
@@ -203,40 +228,59 @@ pub fn format_amount(amount: Amount, settings: &Settings) -> String {
     }
     match settings.style {
         STYLE_SPELL_OUT => {
-            let whole = value.abs().trunc();
-            let mut text = match amount {
-                Amount::Integer(integer) => spell_integer(u64::try_from(integer.unsigned_abs()).unwrap_or(u64::MAX)),
-                Amount::Float(_) => spell_integer(whole as u64),
+            let exact = match amount {
+                Amount::Integer(integer) => Some(integer),
+                Amount::Float(_) => None,
             };
-            let fraction = rounded_text(value.abs() - whole, 6, ROUNDING_HALF_EVEN);
-            let digits = fraction
-                .split_once('.')
-                .map(|(_, fraction_part)| fraction_part.trim_end_matches('0'))
-                .unwrap_or("");
-            if !digits.is_empty() {
-                text.push_str(" point");
-                for digit in digits.chars() {
-                    text.push(' ');
-                    text.push_str(ONES[digit.to_digit(10).unwrap_or(0) as usize]);
-                }
+            if let Some(spelled) = language_data::rbnf::format_spellout(&settings.locale_id, value, exact) {
+                return spelled;
             }
-            return if value < 0.0 { format!("minus {text}") } else { text };
+            return amount_text(amount, 0, settings.rounding);
         }
         STYLE_ORDINAL => {
+            let exact = match amount {
+                Amount::Integer(integer) => Some(integer),
+                Amount::Float(_) => None,
+            };
+            if let Some(ordinal) = language_data::rbnf::format_ordinal_rbnf(&settings.locale_id, value, exact) {
+                return ordinal;
+            }
             let number = match amount {
                 Amount::Integer(integer) => integer,
                 Amount::Float(float_value) => float_value.round() as i128,
             };
-            let digits = group_digits(
+            let grouped = group_digits_min(
                 &number.unsigned_abs().to_string(),
-                ",",
-                DEFAULT_GROUP_SIZE,
-                DEFAULT_GROUP_SIZE,
+                &settings.group,
+                settings.group_size,
+                settings.second_group,
+                settings.minimum_grouping_digits,
             );
-            let sign = if number < 0 { MINUS_SIGN } else { "" };
-            return format!("{sign}{digits}{}", ordinal_suffix((number % 100) as i64));
+            let localized_digits = language_data::numbers::to_locale_digits(&grouped, &settings.digits);
+            return if number < 0 {
+                format!("{}{localized_digits}", settings.minus)
+            } else {
+                localized_digits
+            };
         }
         STYLE_SCIENTIFIC => {
+            let parsed = language_data::numbers::parse_number_pattern(&settings.scientific_pattern);
+            let (raw_prefix, raw_suffix) = if amount.negative() {
+                (parsed.negative_prefix, parsed.negative_suffix)
+            } else {
+                (parsed.positive_prefix, parsed.positive_suffix)
+            };
+            let prefix = raw_prefix.replace('-', &settings.minus).replace('+', &settings.plus);
+            let suffix = raw_suffix.replace('-', &settings.minus).replace('+', &settings.plus);
+            if !parsed.has_exponent {
+                let mut plain = settings.clone();
+                plain.max_fraction = 0;
+                plain.min_fraction = 0;
+                plain.grouping = false;
+                let (body, _) = number_body(amount, &plain);
+                let localized = language_data::numbers::to_locale_digits(&body, &settings.digits);
+                return format!("{prefix}{localized}{suffix}");
+            }
             let written = format!("{:.*e}", SCIENTIFIC_FRACTION_DIGITS, value.abs());
             let (mantissa, exponent) = written.split_once('e').unwrap_or((&written, "0"));
             let (mut body, _) = number_body(Amount::Float(mantissa.parse().unwrap_or(0.0)), settings);
@@ -246,8 +290,20 @@ pub fn format_amount(amount: Amount, settings: &Settings) -> String {
                 body = number_body(Amount::Integer(1), settings).0;
                 exponent += 1;
             }
-            let sign = if amount.negative() { settings.minus.as_str() } else { "" };
-            return format!("{sign}{body}E{exponent}");
+            let exponent_text = if exponent < 0 {
+                format!(
+                    "{}{}",
+                    settings.minus,
+                    language_data::numbers::to_locale_digits(&(-exponent).to_string(), &settings.digits)
+                )
+            } else {
+                language_data::numbers::to_locale_digits(&exponent.to_string(), &settings.digits)
+            };
+            let localized_body = language_data::numbers::to_locale_digits(&body, &settings.digits);
+            return format!(
+                "{prefix}{localized_body}{}{exponent_text}{suffix}",
+                settings.exponential
+            );
         }
         _ => {}
     }
@@ -257,51 +313,158 @@ pub fn format_amount(amount: Amount, settings: &Settings) -> String {
             return zero.clone();
         }
     }
+    let localized_body = language_data::numbers::to_locale_digits(&body, &settings.digits);
     let negative = amount.negative();
-    let space = if settings.symbol_space { "\u{a0}" } else { "" };
-    let decorated = match settings.style {
-        STYLE_CURRENCY | STYLE_CURRENCY_ACCOUNTING => {
-            if settings.symbol_after {
-                format!("{body}{space}{}", settings.currency_symbol)
-            } else {
-                format!("{}{space}{body}", settings.currency_symbol)
-            }
+    if negative && (settings.negative_prefix.is_some() || settings.negative_suffix.is_some()) {
+        let prefix = settings.negative_prefix.clone().unwrap_or_default();
+        let suffix = settings.negative_suffix.clone().unwrap_or_default();
+        return format!("{prefix}{localized_body}{suffix}");
+    }
+    if !negative && (settings.positive_prefix.is_some() || settings.positive_suffix.is_some()) {
+        let prefix = settings.positive_prefix.clone().unwrap_or_default();
+        let suffix = settings.positive_suffix.clone().unwrap_or_default();
+        return format!("{prefix}{localized_body}{suffix}");
+    }
+    if settings.style == STYLE_CURRENCY_PLURAL {
+        return format_plural_currency(value, negative, &localized_body, settings);
+    }
+    let (prefix, suffix) = default_affixes(settings, negative);
+    format!("{prefix}{localized_body}{suffix}")
+}
+
+/// Optional integer digits in the pattern of a formatter without a style.
+const MAX_INTEGER_PLACES: usize = 41;
+
+/// Returns the locale's `(positive_format, negative_format)` pattern pair, or `None` for RBNF/plural.
+pub(super) fn default_format_pair_for(
+    style: i64,
+    info: &LocaleInfo,
+    explicit_currency: Option<&str>,
+) -> Option<(String, String)> {
+    let currency_code = explicit_currency.unwrap_or(info.currency_code.as_str());
+    let places = currency_digits(currency_code);
+    let adjust = |pattern: &str| -> String {
+        if places == 2 || !pattern.contains(".00") {
+            return pattern.to_string();
         }
-        STYLE_CURRENCY_ISO => {
-            if settings.symbol_after {
-                format!("{body}\u{a0}{}", settings.currency_code)
-            } else {
-                format!("{}\u{a0}{body}", settings.currency_code)
-            }
-        }
-        STYLE_CURRENCY_PLURAL => format!("{body} {}", settings.currency_code),
-        STYLE_PERCENT => {
-            let space = if settings.percent_space { "\u{a0}" } else { "" };
-            format!("{body}{space}{}", settings.percent)
-        }
-        _ => body,
+        let replacement = if places == 0 {
+            String::new()
+        } else {
+            format!(".{}", "0".repeat(places))
+        };
+        pattern.replace(".00", &replacement)
     };
-    if negative {
-        if settings.negative_prefix.is_some() || settings.negative_suffix.is_some() {
-            let (prefix, suffix) = (
-                settings.negative_prefix.clone().unwrap_or_default(),
-                settings.negative_suffix.clone().unwrap_or_default(),
-            );
-            return format!("{prefix}{}{suffix}", strip_affixes(&decorated, settings));
+    let raw = match style {
+        STYLE_NONE => {
+            let pattern = format!("{}0", "#".repeat(MAX_INTEGER_PLACES));
+            return Some((pattern.clone(), pattern));
         }
-        if settings.style == STYLE_CURRENCY_ACCOUNTING {
-            return format!("({decorated})");
+        STYLE_DECIMAL => info.decimal_pattern.clone(),
+        STYLE_CURRENCY => adjust(&info.currency_pattern),
+        STYLE_CURRENCY_ISO => adjust(&info.currency_pattern.replace('¤', "¤¤")),
+        STYLE_CURRENCY_ACCOUNTING => adjust(&info.accounting_pattern),
+        STYLE_PERCENT => info.percent_pattern.clone(),
+        STYLE_SCIENTIFIC => info.scientific_pattern.clone(),
+        STYLE_SPELL_OUT | STYLE_ORDINAL | STYLE_CURRENCY_PLURAL => return None,
+        _ => info.decimal_pattern.clone(),
+    };
+    let (positive, negative) = super::parsing::split_unquoted(&raw, ';');
+    let negative = negative.unwrap_or_else(|| positive.clone());
+    Some((positive, negative))
+}
+
+/// Computes the default localized `(prefix, suffix)` for `settings` and sign.
+pub(super) fn default_affixes(settings: &Settings, negative: bool) -> (String, String) {
+    let raw_pattern = match settings.style {
+        STYLE_NONE => {
+            return (
+                if negative {
+                    settings.minus.clone()
+                } else {
+                    String::new()
+                },
+                String::new(),
+            )
         }
-        return format!("{}{decorated}", settings.minus);
+        STYLE_DECIMAL => &settings.decimal_pattern,
+        STYLE_PERCENT => &settings.percent_pattern,
+        STYLE_CURRENCY | STYLE_CURRENCY_ISO => &settings.currency_pattern,
+        STYLE_CURRENCY_ACCOUNTING => &settings.accounting_pattern,
+        _ => &settings.decimal_pattern,
+    };
+    let parsed = language_data::numbers::parse_number_pattern(raw_pattern);
+    let (mut raw_prefix, mut raw_suffix) = if negative {
+        (parsed.negative_prefix, parsed.negative_suffix)
+    } else {
+        (parsed.positive_prefix, parsed.positive_suffix)
+    };
+    let display_currency = if settings.style == STYLE_CURRENCY_ISO {
+        settings.currency_code.as_str()
+    } else {
+        settings.currency_symbol.as_str()
+    };
+    if matches!(
+        settings.style,
+        STYLE_CURRENCY | STYLE_CURRENCY_ISO | STYLE_CURRENCY_ACCOUNTING
+    ) {
+        let allow_spacing =
+            settings.language != "ms" && !(settings.language == "id" && display_currency != settings.currency_code);
+        let triggers = |letter: Option<char>| letter.is_some_and(language_data::numbers::triggers_currency_spacing);
+        if allow_spacing && raw_prefix.ends_with('¤') && triggers(display_currency.chars().last()) {
+            raw_prefix.push_str(&settings.spacing_before);
+        }
+        if allow_spacing && raw_suffix.starts_with('¤') && triggers(display_currency.chars().next()) {
+            raw_suffix.insert_str(0, &settings.spacing_after);
+        }
     }
-    if settings.positive_prefix.is_some() || settings.positive_suffix.is_some() {
-        let (prefix, suffix) = (
-            settings.positive_prefix.clone().unwrap_or_default(),
-            settings.positive_suffix.clone().unwrap_or_default(),
-        );
-        return format!("{prefix}{}{suffix}", strip_affixes(&decorated, settings));
+    let replace_tokens = |text: String| -> String {
+        text.replace('¤', display_currency)
+            .replace('-', &settings.minus)
+            .replace('+', &settings.plus)
+            .replace('%', &settings.percent)
+            .replace('‰', &settings.per_mille)
+    };
+    (replace_tokens(raw_prefix), replace_tokens(raw_suffix))
+}
+
+fn format_plural_currency(value: f64, negative: bool, localized_body: &str, settings: &Settings) -> String {
+    let visible_fraction = localized_body
+        .split_once(&settings.decimal)
+        .map_or(0, |(_, fraction)| fraction.chars().count());
+    let category = language_data::numbers::plural_category_for(&settings.locale_id, value, visible_fraction);
+    let info = language_data::numbers::currency_info_for(&settings.locale_id, &settings.currency_code);
+    let name = info
+        .plural_names
+        .get(&category)
+        .or_else(|| info.plural_names.get(&5))
+        .unwrap_or(&info.display_name);
+    let data = language_data::numbers::number_locale_data(&settings.locale_id);
+    let unit_pattern = data
+        .currency_unit_patterns
+        .get(&category)
+        .or_else(|| data.currency_unit_patterns.get(&5))
+        .map(String::as_str)
+        .unwrap_or("{0} {1}");
+    let effective_pattern =
+        if matches!(unit_pattern, "{0}{1}" | "{0} {1}") && matches!(settings.language.as_str(), "ja" | "zh") {
+            "{0}\u{00A0}{1}"
+        } else {
+            unit_pattern
+        };
+    if negative && effective_pattern.starts_with("{1}") {
+        format!(
+            "{}{}",
+            settings.minus,
+            effective_pattern.replace("{0}", localized_body).replace("{1}", name)
+        )
+    } else {
+        let signed_body = if negative {
+            format!("{}{localized_body}", settings.minus)
+        } else {
+            localized_body.to_string()
+        };
+        effective_pattern.replace("{0}", &signed_body).replace("{1}", name)
     }
-    decorated
 }
 
 /// Rounds `|value|` to `places` decimal places using its 15-significant-digit decimal form.
@@ -379,9 +542,16 @@ fn amount_text(amount: Amount, places: usize, mode: i64) -> String {
     }
 }
 
-/// Puts `separator` before the last `size` digits, then before every `second` digits to their left.
-pub(crate) fn group_digits(digits: &str, separator: &str, size: usize, second: usize) -> String {
-    if size == 0 || digits.len() <= size {
+/// Groups `digits` only when at least `size + minimum_grouping` digits are present.
+pub(crate) fn group_digits_min(
+    digits: &str,
+    separator: &str,
+    size: usize,
+    second: usize,
+    minimum_grouping: usize,
+) -> String {
+    let threshold = size.saturating_add(minimum_grouping.max(1));
+    if size == 0 || digits.len() < threshold {
         return digits.to_string();
     }
     // A size the game chose itself applies to every group.
@@ -425,7 +595,13 @@ fn number_body(value: Amount, settings: &Settings) -> (String, bool) {
     let is_zero =
         integer.chars().all(|character| character == '0') && fraction.chars().all(|character| character == '0');
     let integer = if settings.grouping {
-        group_digits(&integer, &settings.group, settings.group_size, settings.second_group)
+        group_digits_min(
+            &integer,
+            &settings.group,
+            settings.group_size,
+            settings.second_group,
+            settings.minimum_grouping_digits,
+        )
     } else {
         integer
     };
@@ -435,69 +611,4 @@ fn number_body(value: Amount, settings: &Settings) -> (String, bool) {
         format!("{integer}{}{fraction}", settings.decimal)
     };
     (body, is_zero)
-}
-
-fn spell_integer(number: u64) -> String {
-    if number < 20 {
-        return ONES[number as usize].into();
-    }
-    if number < 100 {
-        let tens = TENS[(number / 10) as usize];
-        return if number.is_multiple_of(10) {
-            tens.into()
-        } else {
-            format!("{tens}-{}", ONES[(number % 10) as usize])
-        };
-    }
-    if number < 1000 {
-        let rest = if number.is_multiple_of(100) {
-            String::new()
-        } else {
-            format!(" {}", spell_integer(number % 100))
-        };
-        return format!("{} hundred{rest}", ONES[(number / 100) as usize]);
-    }
-    for (size, name) in [
-        (1_000_000_000_000_000u64, "quadrillion"),
-        (1_000_000_000_000, "trillion"),
-        (1_000_000_000, "billion"),
-        (1_000_000, "million"),
-        (1000, "thousand"),
-    ] {
-        if number >= size {
-            let rest = if number.is_multiple_of(size) {
-                String::new()
-            } else {
-                format!(" {}", spell_integer(number % size))
-            };
-            return format!("{} {name}{rest}", spell_integer(number / size));
-        }
-    }
-    unreachable!()
-}
-
-fn ordinal_suffix(number: i64) -> &'static str {
-    match (number.abs() % 10, number.abs() % 100) {
-        (_, 11..=13) => "th",
-        (1, _) => "st",
-        (2, _) => "nd",
-        (3, _) => "rd",
-        _ => "th",
-    }
-}
-
-/// Strips default currency or percent affixes so custom prefixes/suffixes wrap the raw digits.
-fn strip_affixes(decorated: &str, settings: &Settings) -> String {
-    let mut text = decorated.to_string();
-    for affix in [
-        settings.currency_symbol.as_str(),
-        settings.currency_code.as_str(),
-        settings.percent.as_str(),
-    ] {
-        if !affix.is_empty() && settings.style != STYLE_DECIMAL && settings.style != STYLE_NONE {
-            text = text.replace(affix, "");
-        }
-    }
-    text.trim_matches(|character: char| character == '\u{a0}' || character == ' ')
-        .to_string()
 }

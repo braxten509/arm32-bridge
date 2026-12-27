@@ -10,6 +10,7 @@
 //! Main parts, in order: submodule declarations for the C runtime, values, classes, objects,
 //! typed arrays, and Objective-C wrappers, followed by `register`.
 
+mod bigint_and_promises;
 mod block_bridge;
 pub(crate) mod block_signature;
 mod class_callbacks;
@@ -42,4 +43,5 @@ pub fn register(registry: &mut Registry) {
     object_properties::register(registry);
     typed_arrays::register(registry);
     context_api::register(registry);
+    bigint_and_promises::register(registry);
 }

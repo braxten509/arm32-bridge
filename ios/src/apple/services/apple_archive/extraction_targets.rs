@@ -8,7 +8,7 @@
 //! safe entry target creation, and descriptor-based attribute and xattr application.
 
 use super::headers::ArchiveHeaderData;
-use super::metadata::ExtendedAttributeBlobData;
+use super::keyed_blobs::ExtendedAttributeBlobData;
 use super::FLAG_IGNORE_NOT_PERMITTED;
 use std::ffi::CString;
 use std::fs::{self, File};

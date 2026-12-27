@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use super::document::pdf_page_state;
@@ -63,6 +64,7 @@ struct ScannerState {
     info: usize,
     stack: Mutex<Vec<Id>>,
     popped: Mutex<Vec<Id>>,
+    stopped: AtomicBool,
 }
 
 impl Drop for ScannerState {
@@ -116,6 +118,7 @@ pub(super) fn register(registry: &mut Registry) {
         ("CGPDFScannerRetain", scanner_retain as usize),
         ("CGPDFScannerRelease", scanner_release as usize),
         ("CGPDFScannerScan", scanner_scan as usize),
+        ("CGPDFScannerStop", scanner_stop as usize),
         ("CGPDFScannerGetContentStream", scanner_get_content_stream as usize),
         ("CGPDFScannerPopObject", scanner_pop_object as usize),
         ("CGPDFScannerPopBoolean", scanner_pop_boolean as usize),
@@ -335,6 +338,7 @@ extern "C" fn scanner_create(content_stream: Id, operator_table: Id, info: usize
             info,
             stack: Mutex::new(Vec::new()),
             popped: Mutex::new(Vec::new()),
+            stopped: AtomicBool::new(false),
         },
     )
 }
@@ -351,10 +355,17 @@ extern "C" fn scanner_get_content_stream(scanner: Id) -> Id {
     object_state::<ScannerState>(scanner, ensure_scanner_class().0).map_or(0, |state| state.content_stream)
 }
 
+extern "C" fn scanner_stop(scanner: Id) {
+    if let Some(state) = object_state::<ScannerState>(scanner, ensure_scanner_class().0) {
+        state.stopped.store(true, Ordering::Relaxed);
+    }
+}
+
 extern "C" fn scanner_scan(scanner: Id) -> bool {
     let Some(state) = object_state::<ScannerState>(scanner, ensure_scanner_class().0) else {
         return false;
     };
+    state.stopped.store(false, Ordering::Relaxed);
     let Some(content_state) = object_state::<ContentStreamState>(state.content_stream, ensure_content_stream_class().0)
     else {
         return false;
@@ -366,7 +377,7 @@ extern "C" fn scanner_scan(scanner: Id) -> bool {
     }
     let empty_table = HashMap::new();
     let mut cursor = 0usize;
-    while cursor < combined_bytes.len() {
+    while cursor < combined_bytes.len() && !state.stopped.load(Ordering::Relaxed) {
         skip_pdf_whitespace(&combined_bytes, &mut cursor);
         if cursor >= combined_bytes.len() {
             break;

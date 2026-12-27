@@ -9,6 +9,8 @@
 
 mod collections;
 mod connections;
+mod foundation_connection;
+mod foundation_xpc;
 mod values;
 
 use crate::apple::shared::counted;
@@ -201,6 +203,7 @@ pub fn register(registry: &mut Registry) {
     values::register(registry);
     collections::register(registry);
     connections::register(registry);
+    foundation_xpc::register();
 }
 
 /// Allocates a reference-counted `OS_xpc_object` storing `value`.

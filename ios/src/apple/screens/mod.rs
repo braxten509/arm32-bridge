@@ -31,4 +31,5 @@ pub(crate) fn register_late(registry: &mut crate::loader::symbols::Registry) {
     focus::register();
     spoken::register(registry);
     controls::register_late();
+    controls::modern::register_symbols(registry);
 }

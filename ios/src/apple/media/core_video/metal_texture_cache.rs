@@ -136,14 +136,16 @@ pub(super) fn upload_texture(object: Id) -> bool {
         let Some(plane_info) = guard.planes.get(plane).copied() else {
             return true;
         };
-        let end = plane_info
-            .offset
-            .saturating_add(plane_info.stride.saturating_mul(height))
-            .min(guard.bytes().len());
-        (
-            guard.bytes()[plane_info.offset.min(end)..end].to_vec(),
-            plane_info.stride,
-        )
+        let Some(plane_slice) = guard.plane_bytes(plane) else {
+            return true;
+        };
+        let Some(end) = plane_info.stride.checked_mul(height) else {
+            return true;
+        };
+        if end > plane_slice.len() {
+            return true;
+        }
+        (plane_slice[..end].to_vec(), plane_info.stride)
     };
     let region = MetalRegion {
         origin: MetalOrigin { x: 0, y: 0, z: 0 },
@@ -175,11 +177,13 @@ pub(super) fn read_back(buffer: &mut PixelBuffer) {
         let Some(plane_info) = buffer.planes.get(plane).copied() else {
             continue;
         };
-        let end = plane_info
-            .offset
-            .saturating_add(plane_info.stride.saturating_mul(height))
-            .min(buffer.bytes().len());
-        if end <= plane_info.offset {
+        let Some(end) = plane_info.stride.checked_mul(height) else {
+            continue;
+        };
+        let Some(target) = buffer.plane_bytes_mut(plane) else {
+            continue;
+        };
+        if end == 0 || end > target.len() {
             continue;
         }
         let region = MetalRegion {
@@ -190,15 +194,7 @@ pub(super) fn read_back(buffer: &mut PixelBuffer) {
                 depth: 1,
             },
         };
-        read_texture_region(
-            metal_texture,
-            region,
-            0,
-            0,
-            &mut buffer.bytes_mut()[plane_info.offset..end],
-            plane_info.stride,
-            0,
-        );
+        read_texture_region(metal_texture, region, 0, 0, &mut target[..end], plane_info.stride, 0);
     }
 }
 
@@ -253,7 +249,19 @@ extern "C" fn cache_create_texture(
     let plane_fits = {
         let guard = buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.planes.get(plane_index).is_some_and(|plane| {
-            plane.bytes_per_pixel == format_info.bytes_per_block && width <= plane.width && height <= plane.height
+            let Some(row_bytes) = width.checked_mul(format_info.bytes_per_block) else {
+                return false;
+            };
+            let Some(needed_bytes) = plane.stride.checked_mul(height) else {
+                return false;
+            };
+            plane.bytes_per_pixel == format_info.bytes_per_block
+                && width <= plane.width
+                && height <= plane.height
+                && row_bytes <= plane.stride
+                && guard
+                    .plane_bytes(plane_index)
+                    .is_some_and(|bytes| needed_bytes <= bytes.len())
         })
     };
     if !plane_fits {

@@ -28,6 +28,8 @@ pub(super) fn register(locale: Class) {
             ("collatorIdentifier", collator_identifier as usize),
             ("collationIdentifier", collation_identifier as usize),
             ("calendarIdentifier", calendar_identifier as usize),
+            ("calendar", calendar_object as usize),
+            ("measurementSystem", measurement_system as usize),
             ("quotationBeginDelimiter", quotation_begin_delimiter as usize),
             ("quotationEndDelimiter", quotation_end_delimiter as usize),
             (
@@ -130,28 +132,36 @@ extern "C" fn collator_identifier(this: Id, _selector: Sel) -> Id {
     runtime::send(this, "localeIdentifier", &[])
 }
 
-extern "C" fn collation_identifier(_this: Id, _selector: Sel) -> Id {
-    0
+extern "C" fn collation_identifier(this: Id, _selector: Sel) -> Id {
+    lookup_key(this, "collation")
 }
 
-extern "C" fn calendar_identifier(_this: Id, _selector: Sel) -> Id {
-    string::make("gregorian")
+extern "C" fn calendar_identifier(this: Id, _selector: Sel) -> Id {
+    lookup_key(this, "calendar")
 }
 
-extern "C" fn quotation_begin_delimiter(_this: Id, _selector: Sel) -> Id {
-    string::make("\u{201C}")
+extern "C" fn calendar_object(this: Id, _selector: Sel) -> Id {
+    lookup_key(this, "kCFLocaleCalendarKey")
 }
 
-extern "C" fn quotation_end_delimiter(_this: Id, _selector: Sel) -> Id {
-    string::make("\u{201D}")
+extern "C" fn measurement_system(this: Id, _selector: Sel) -> Id {
+    lookup_key(this, "kCFLocaleMeasurementSystemKey")
 }
 
-extern "C" fn alternate_quotation_begin_delimiter(_this: Id, _selector: Sel) -> Id {
-    string::make("\u{2018}")
+extern "C" fn quotation_begin_delimiter(this: Id, _selector: Sel) -> Id {
+    lookup_key(this, "kCFLocaleQuotationBeginDelimiterKey")
 }
 
-extern "C" fn alternate_quotation_end_delimiter(_this: Id, _selector: Sel) -> Id {
-    string::make("\u{2019}")
+extern "C" fn quotation_end_delimiter(this: Id, _selector: Sel) -> Id {
+    lookup_key(this, "kCFLocaleQuotationEndDelimiterKey")
+}
+
+extern "C" fn alternate_quotation_begin_delimiter(this: Id, _selector: Sel) -> Id {
+    lookup_key(this, "kCFLocaleAlternateQuotationBeginDelimiterKey")
+}
+
+extern "C" fn alternate_quotation_end_delimiter(this: Id, _selector: Sel) -> Id {
+    lookup_key(this, "kCFLocaleAlternateQuotationEndDelimiterKey")
 }
 
 extern "C" fn localized_string_for_locale_identifier(this: Id, _selector: Sel, value: Id) -> Id {

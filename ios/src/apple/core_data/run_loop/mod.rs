@@ -19,6 +19,7 @@ mod loop_work;
 mod perform;
 mod port;
 mod running;
+mod socket_ports;
 #[cfg(test)]
 mod test_turns;
 mod thread;
@@ -69,6 +70,7 @@ pub fn register(registry: &mut Registry) {
     timer::register();
     loop_core::register(registry);
     port::register();
+    socket_ports::register();
     clock::register(registry);
     perform::register();
     thread::register();

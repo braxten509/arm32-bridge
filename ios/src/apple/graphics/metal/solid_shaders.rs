@@ -42,6 +42,7 @@ struct Look {
     float4 way;       // 0 lit, 1 its own color, 2 plain; strength; then whether the picture of the glow belongs
                       // to `own_light`, and a bit for each light that leaves it out
     float4 own_light; // falls on it by itself; then whether its back faces the other way
+    float4 channel_solidity; // per-channel RGBZero solidity; w > 0.5 enables per-channel scaling
 };
 // Eight pictures in the order of `scene_kit::surface_pictures::Part`, with three lines each: how its spots
 // lie across and whether it is there (2 for the second set of spots), how they lie down and whether its number is reversed, and its shares.
@@ -119,7 +120,7 @@ static Surface surface_of(Point point, bool from_front, constant Look& look) {
 }
 // How much a rough surface mirrors of its surroundings.
 static float mirrored_share(float rough) {
-    return 1.0 / (1.0 + 4.9 * rough * rough * rough * rough);
+    return 1.0 / (1.0 + 5.3 * rough * rough * rough * rough);
 }
 // How the light of a lamp glints; both ways are one long.
 static float3 glint_of(float3 normal, float3 towards, float3 to_eye, float3 tint, constant Look& look, float rough) {
@@ -242,6 +243,9 @@ static float4 color_of(Point point, float4 found, constant Frame& frame, constan
         color = mix(color, frame.fog_color.rgb, frame.fog.z > 0.0 ? pow(share, frame.fog.z) : 1.0);
     }
     color = clamp(color, 0.0, 1.0);
+    if (look.channel_solidity.w > 0.5) {
+        color *= look.channel_solidity.rgb;
+    }
     return float4(color * alpha, alpha);
 }
 ";
@@ -255,6 +259,8 @@ pub(super) struct Looks {
     pub(super) has_layers: bool,
     /// How many lamps cast shadows on it.
     pub(super) lamps: usize,
+    /// Pass 1 of per-channel RGBZero blending: outputs `channel_solidity * alpha` to attenuate destination.
+    pub(super) channel_mask: bool,
 }
 
 /// The shaders `solid_corner` and `solid_color` for surfaces with these looks.
@@ -283,11 +289,17 @@ pub(super) fn shaders_for(looks: Looks) -> String {
     } else {
         ""
     };
+    let output = if looks.channel_mask {
+        "return float4(look.channel_solidity.rgb * color.a, color.a);"
+    } else {
+        "return color;"
+    };
     whole
         + &COLOR
             .replace("INPUTS", &inputs)
             .replace("STEPS", &steps)
             .replace("HOLES", holes)
+            .replace("OUTPUT", output)
 }
 
 const COLOR: &str = "
@@ -298,7 +310,7 @@ fragment float4 solid_color(Point point [[stage_in]], bool from_front [[front_fa
     STEPS
     float4 color = color_of(point, picture.sample(reading, point.spot), frame, look, surface);
     HOLES
-    return color;
+    OUTPUT
 }
 ";
 

@@ -224,13 +224,16 @@ impl Graph {
 
     /// The rate and channels a node gives.
     pub fn shape(&self, node: Id) -> (f64, usize) {
+        const DEFAULT_MIXER_RATE: f64 = 44100.0;
         let Some(found) = self.nodes.get(&node) else {
             return (self.device_rate, EARS);
         };
         let (rate, channels) = self.output_shape(found.engine);
+        let running = self.engines.get(&found.engine).is_some_and(|engine| engine.running);
         match (is_usable_rate(found.rate), &found.kind) {
             (_, Kind::Output) => (rate, channels),
             (true, _) => (found.rate, found.channels.clamp(1, EARS)),
+            (false, Kind::Mixer) if !running => (DEFAULT_MIXER_RATE, EARS),
             (false, _) => (rate, EARS),
         }
     }

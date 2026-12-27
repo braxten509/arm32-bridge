@@ -26,7 +26,6 @@ use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const APPLE_EPOCH_OFFSET_SECONDS: f64 = 978_307_200.0;
-const SKIP_SUBDIRECTORY_DESCENDANTS: usize = 1 << 0;
 const SKIP_HIDDEN_FILES: usize = 1 << 2;
 
 /// Attaches extended `NSFileManager` URL, link, attribute, and offline iCloud methods.
@@ -334,37 +333,12 @@ extern "C" fn link_item_url(_this: Id, _: Sel, source_url: Id, destination_url: 
     linked(&source, &destination, error)
 }
 
-extern "C" fn enumerator_at_url(_this: Id, _: Sel, url: Id, _keys: Id, options: usize, _error_handler: usize) -> Id {
-    fn walk(current: &Path, skip_hidden: bool, recurse: bool, output: &mut Vec<PathBuf>) {
-        let Ok(entries) = fs::read_dir(current) else {
-            return;
-        };
-        let mut sorted: Vec<_> = entries.filter_map(|entry| entry.ok()).collect();
-        sorted.sort_by_key(|entry| entry.file_name());
-        for entry in sorted {
-            if skip_hidden && is_hidden_name(&entry.file_name()) {
-                continue;
-            }
-            let full = entry.path();
-            let is_directory = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
-            output.push(full.clone());
-            if recurse && is_directory {
-                walk(&full, skip_hidden, recurse, output);
-            }
-        }
-    }
+extern "C" fn enumerator_at_url(_this: Id, _: Sel, url: Id, _keys: Id, options: usize, error_handler: usize) -> Id {
     let root = path_of(url_path_id(url));
     if root.is_empty() {
         return collections::enumerator(Vec::new());
     }
-    let mut found = Vec::new();
-    walk(
-        Path::new(&root),
-        options & SKIP_HIDDEN_FILES != 0,
-        options & SKIP_SUBDIRECTORY_DESCENDANTS == 0,
-        &mut found,
-    );
-    collections::enumerator(found.iter().map(|path| file_url(&path.to_string_lossy())).collect())
+    super::directory_enumerator::for_url(PathBuf::from(root), options, error_handler)
 }
 
 extern "C" fn trash_item_url(this: Id, _: Sel, url: Id, resulting_url: *mut Id, error: *mut Id) -> bool {

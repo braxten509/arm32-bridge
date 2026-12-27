@@ -28,14 +28,16 @@ use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 
 /// The longest frame that physics follows; a longer one slows it down.
-const MAX_FRAME_SECONDS: f64 = 1.0 / 20.0;
+const MAX_FRAME_SECONDS: f64 = 1.0;
+/// How much of a step a frame may lack and still get it.
+const STEP_SLACK: f64 = 1e-3;
 /// How many small steps Apple takes in a second.
 const STEPS_PER_SECOND: f64 = 120.0;
 /// A node this much (in metres, or in turns) from where physics left it was moved by the game.
 const MOVED: f64 = 1e-6;
 
-/// What each world keeps between frames, with the gravity it had.
-static MEMORIES: Mutex<Option<HashMap<Id, (Memory, Vector)>>> = Mutex::new(None);
+/// What each world keeps between frames, with its leftover sub-step time and the gravity it had.
+static MEMORIES: Mutex<Option<HashMap<Id, (Memory, f64, Vector)>>> = Mutex::new(None);
 
 type Pair = (Id, Id);
 
@@ -76,18 +78,21 @@ pub(super) fn step_world(world: Id, delta_time: f64) {
     if whole.is_nan() || whole <= 0.0 || scene == 0 {
         return;
     }
-    let steps = (whole * STEPS_PER_SECOND).round().max(1.0);
-    let small = whole / steps;
-    let (mut memory, old_gravity) = MEMORIES
+    let small = 1.0 / STEPS_PER_SECOND;
+    let (mut memory, leftover, old_gravity) = MEMORIES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_or_insert_with(HashMap::new)
         .remove(&world)
         .unwrap_or_default();
+    let total = leftover + whole;
+    // Frame times are rounded, so a step that is all but complete counts.
+    let steps = (total / small + STEP_SLACK).floor() as usize;
+    let next_leftover = total - steps as f64 * small;
 
     let nodes = nodes_with_bodies(scene);
     let fields = fields_of(scene, memory.time);
-    memory.time += whole;
+    memory.time += steps as f64 * small;
     let (mut bodies, felt) = bodies_of(&nodes, gravity, !fields.is_empty());
     if gravity != old_gravity {
         bodies.iter_mut().for_each(Body::wake);
@@ -95,7 +100,7 @@ pub(super) fn step_world(world: Id, delta_time: f64) {
     let mut joints = joints_between(&joints, &bodies);
     let mut touches: HashMap<Pair, PhysicsContactState> = HashMap::new();
     let mut touched_by: HashMap<Id, Vec<Id>> = HashMap::new();
-    for _ in 0..steps as usize {
+    for _ in 0..steps {
         for felt in &felt {
             felt.feel(&mut bodies[felt.index], &fields, small);
         }
@@ -103,14 +108,18 @@ pub(super) fn step_world(world: Id, delta_time: f64) {
             note_touch(&bodies, &touching, &mut touches, &mut touched_by);
         }
     }
-    note_reactions(&joints, &bodies, small);
-    write_back(&nodes, &bodies, &touched_by);
+    if steps > 0 {
+        note_reactions(&joints, &bodies, small);
+        write_back(&nodes, &bodies, &touched_by);
+    }
     MEMORIES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_or_insert_with(HashMap::new)
-        .insert(world, (memory, gravity));
-    dispatch_contacts(world, contact_delegate, &touches);
+        .insert(world, (memory, next_leftover, gravity));
+    if steps > 0 {
+        dispatch_contacts(world, contact_delegate, &touches);
+    }
 }
 
 /// Every node of the scene that has a body, with it.

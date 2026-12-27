@@ -17,19 +17,21 @@ mod locale;
 mod measurement;
 mod measurement_formatter;
 mod parsing;
+mod quantity_formatters;
 mod unit_table;
 mod units;
 
 #[cfg(test)]
 mod numbers_tests;
 
-pub(crate) use formatting::group_digits;
+pub(crate) use formatting::group_digits_min;
 pub use formatting::{
     format_amount, format_number, Amount, Settings, STYLE_CURRENCY, STYLE_CURRENCY_ACCOUNTING, STYLE_CURRENCY_ISO,
     STYLE_CURRENCY_PLURAL, STYLE_DECIMAL, STYLE_NONE, STYLE_ORDINAL, STYLE_PERCENT, STYLE_SCIENTIFIC, STYLE_SPELL_OUT,
 };
 pub(crate) use locale::locale_identifier;
 pub use locale::{currency_digits, currency_symbol, locale_info, LocaleInfo};
+pub(crate) use measurement_formatter::{format_unit_value, standalone_unit_label};
 pub use parsing::{parse_amount, parse_number};
 pub(crate) use units::{decode_double, encode_double};
 
@@ -41,5 +43,5 @@ pub fn register(registry: &mut crate::loader::symbols::Registry) {
     decimal_number::register();
     units::register();
     measurement::register();
-    measurement_formatter::register();
+    quantity_formatters::register();
 }

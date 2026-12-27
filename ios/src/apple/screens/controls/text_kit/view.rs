@@ -139,6 +139,7 @@ extern "C" fn init_with_container(this: Id, _: Sel, frame: Rect, container: Id) 
 }
 
 extern "C" fn dealloc(this: Id, selector: Sel) {
+    super::text_kit_two_fragments::forget_attachment_views(this);
     crate::apple::screens::controls::find::forget(this);
     let manager = get_id(this, MANAGER);
     if manager != 0 {
@@ -158,6 +159,8 @@ extern "C" fn text_storage(this: Id, _: Sel) -> Id {
 
 // An app may ask them right after it changed the view's size.
 extern "C" fn layout_manager(this: Id, _: Sel) -> Id {
+    property_set(this, "tk2Disabled", 1);
+    property_set(this, "tk2TextViewLM", 0);
     follow_width(this);
     parts(this).manager
 }
@@ -211,6 +214,7 @@ extern "C" fn set_text(this: Id, _: Sel, text: Id) {
     let end = length(this);
     typing::store_selection(this, end..end);
     own_size_changed(this);
+    super::text_kit_two_fragments::sync_attachment_views(this);
 }
 
 extern "C" fn set_attributed_text(this: Id, _: Sel, text: Id) {
@@ -226,6 +230,7 @@ extern "C" fn set_attributed_text(this: Id, _: Sel, text: Id) {
     }
     typing::store_selection(this, end..end);
     own_size_changed(this);
+    super::text_kit_two_fragments::sync_attachment_views(this);
 }
 
 // ----- Looks -----

@@ -252,7 +252,7 @@ extern "C" fn device_supports_feature_set(_this: Id, _selector: Sel, feature_set
 }
 
 extern "C" fn device_supports_sample_count(_this: Id, _selector: Sel, sample_count: usize) -> bool {
-    matches!(sample_count, 1 | 2 | 4)
+    matches!(sample_count, 1 | 4)
 }
 
 extern "C" fn device_new_command_queue(this: Id, _selector: Sel) -> Id {
@@ -457,34 +457,32 @@ extern "C" fn device_new_render_pipeline_reflection(
     pipeline
 }
 
-/// Hands back an autoreleased render reflection for a pipeline that was built, else `nil`.
+/// Hands back an autoreleased render reflection filled from the pipeline's shaders.
 fn write_render_reflection(out_reflection: *mut Id, descriptor: Id, pipeline: Id) {
     if !out_reflection.is_null() {
-        let reflection = if pipeline != 0 {
-            let vertex = properties::property_get(descriptor, "vertexFunction")
-                .map(|value| value as Id)
-                .and_then(function_translated);
-            let fragment = properties::property_get(descriptor, "fragmentFunction")
-                .map(|value| value as Id)
-                .and_then(function_translated);
+        let reflection_object = if pipeline != 0 {
+            let vertex_id = properties::property_get(descriptor, "vertexFunction").unwrap_or(0) as Id;
+            let fragment_id = properties::property_get(descriptor, "fragmentFunction").unwrap_or(0) as Id;
+            let vertex = function_translated(vertex_id);
+            let fragment = function_translated(fragment_id);
             make_render_reflection(vertex.as_ref(), fragment.as_ref())
         } else {
             0
         };
-        unsafe { *out_reflection = reflection };
+        unsafe { *out_reflection = reflection_object };
     }
 }
 
-/// Hands back an autoreleased compute reflection for a pipeline that was built, else `nil`.
+/// Hands back an autoreleased compute reflection filled from the kernel's bindings.
 fn write_compute_reflection(out_reflection: *mut Id, function: Id, pipeline: Id) {
     if !out_reflection.is_null() {
-        let reflection = if pipeline != 0 {
+        let reflection_object = if pipeline != 0 {
             let compute = function_translated(function);
             make_compute_reflection(compute.as_ref())
         } else {
             0
         };
-        unsafe { *out_reflection = reflection };
+        unsafe { *out_reflection = reflection_object };
     }
 }
 
@@ -506,9 +504,9 @@ extern "C" fn device_new_render_pipeline_options_async(
 ) {
     let mut error_object = 0;
     let pipeline = device_new_render_pipeline(this, 0, descriptor, &mut error_object);
-    let mut reflection = 0;
-    write_render_reflection(&mut reflection, descriptor, pipeline);
-    done_blocks::tell(completion, &[pipeline, reflection, error_object]);
+    let mut reflection_object = 0;
+    write_render_reflection(&mut reflection_object, descriptor, pipeline);
+    done_blocks::tell(completion, &[pipeline, reflection_object, error_object]);
     if pipeline != 0 {
         counted::release(pipeline);
     }

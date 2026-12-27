@@ -35,6 +35,11 @@ pub fn format_object(format: Id, arguments: *const u64) -> String {
     format_with(format, arguments, None)
 }
 
+/// Formats an `NSString` format template using `locale` (`nil` for unlocalized).
+pub(super) fn format_in_locale(format: Id, arguments: *const u64, locale: Id) -> String {
+    format_in(format, arguments, locale)
+}
+
 /// The same with numbers written as in `locale`: `1,234.5`. A nil locale writes them plainly.
 fn format_in(format: Id, arguments: *const u64, locale: Id) -> String {
     let info = (locale != 0).then(|| numbers::locale_info(&numbers::locale_identifier(locale)));

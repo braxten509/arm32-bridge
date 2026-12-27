@@ -72,8 +72,8 @@ impl TileMap {
         fitting_definition(group, &self.pattern(place, group), id_of(&tile.definition))
     }
 
-    /// Lets tiles choose anew; those without a rule go.
-    fn settle(&mut self, places: impl IntoIterator<Item = Step>) {
+    /// Lets tiles choose anew; those without a rule go (except `keep_place`, which keeps its group).
+    fn settle(&mut self, places: impl IntoIterator<Item = Step>, keep_place: Option<Step>) {
         let mut waiting: VecDeque<Step> = places.into_iter().collect();
         while let Some(place) = waiting.pop_front() {
             let Some(tile) = self.at(place.0, place.1).filter(|tile| tile.group.is_some()) else {
@@ -86,6 +86,15 @@ impl TileMap {
                     let definition = keep(definition);
                     self.put_at(place, Tile { group, definition });
                 }
+                None if Some(place) == keep_place => {
+                    self.put_at(
+                        place,
+                        Tile {
+                            group,
+                            definition: None,
+                        },
+                    );
+                }
                 None => {
                     self.put_at(place, Tile::default());
                     waiting.extend(self.places_around(place));
@@ -97,22 +106,22 @@ impl TileMap {
     pub(super) fn settle_all(&mut self) {
         self.is_raw = false;
         let (columns, rows) = (self.columns as isize, self.rows as isize);
-        self.settle((0..rows).flat_map(|row| (0..columns).map(move |column| (column, row))));
+        self.settle(
+            (0..rows).flat_map(|row| (0..columns).map(move |column| (column, row))),
+            None,
+        );
     }
 
     /// Gives a place a group (0 takes it away).
     pub(super) fn paint(&mut self, group: Id, column: isize, row: isize) {
         let place = (column, row);
-        let Some(tile) = self.at(column, row) else {
+        if self.at(column, row).is_none() {
             return;
-        };
+        }
         if !self.automapping {
             let definition = keep(first_definition(group));
             let group = keep(group);
             return self.put_at(place, Tile { group, definition });
-        }
-        if group != 0 && id_of(&tile.group) == group && tile.definition.is_some() {
-            return;
         }
         if self.is_raw {
             self.settle_all();
@@ -124,7 +133,7 @@ impl TileMap {
         self.put_at(place, bare());
         let around: Vec<Step> = self.places_around(place).collect();
         if group == 0 {
-            return self.settle(around);
+            return self.settle(around, None);
         }
         if let Some(definition) = self.fitting(place) {
             let tile = Tile {
@@ -132,17 +141,13 @@ impl TileMap {
                 definition: keep(definition),
             };
             self.put_at(place, tile);
-            return self.settle(around);
+            return self.settle(around, None);
         }
         around.iter().for_each(|&place| self.put_at(place, bare()));
         let mut touched = vec![place];
         touched.extend(&around);
         let further: Vec<Step> = touched.iter().flat_map(|&place| self.places_around(place)).collect();
-        self.settle(touched.into_iter().chain(further));
-        // Where nothing fits at all, the painted place alone still knows its group.
-        if self.at(column, row).is_some_and(|tile| tile.group.is_none()) {
-            self.put_at(place, bare());
-        }
+        self.settle(touched.into_iter().chain(further), Some(place));
     }
 
     /// Fills the whole map: each tile shows what the group's first rule has until the next change.

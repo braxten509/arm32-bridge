@@ -83,8 +83,6 @@ pub(super) const COLLECTION_INSTANCE_SIZE: usize = 16;
 pub(super) const VALUE_INSTANCE_SIZE: usize = 24;
 /// An `NSDecimalNumber`: the value words and its 20-byte `NSDecimal`.
 const DECIMAL_INSTANCE_SIZE: usize = 48;
-/// `NSPropertyListWriteStreamError`, which Apple also gives when something in the list cannot be saved in one.
-const PLIST_WRITE_INVALID: usize = 3851;
 pub(super) const PAYLOAD_OFFSET: usize = 8;
 pub(super) const SECOND_WORD_OFFSET: usize = 16;
 
@@ -414,13 +412,11 @@ pub(super) extern "C" fn write_to_url_error(this: Id, _: Sel, url: Id, error: *m
 }
 
 fn save_as_plist(object: Id, path: Id, safely: bool, error: *mut Id) -> bool {
-    match plist::from_object(object) {
-        Some(value) => save(&string::get(path), plist::to_xml(&value).as_ref(), safely, error),
-        None => {
-            let domain = string::hand_out("NSCocoaErrorDomain");
-            let make = "errorWithDomain:code:userInfo:";
-            let class = runtime::class_named("NSError");
-            give(error, runtime::send(class, make, &[domain, PLIST_WRITE_INVALID, 0]));
+    const XML_FORMAT: usize = 100;
+    match plist::bytes_to_save(object, XML_FORMAT) {
+        Ok(bytes) => save(&string::get(path), &bytes, safely, error),
+        Err(refusal) => {
+            refusal.report(error);
             false
         }
     }

@@ -1,25 +1,35 @@
 //! Apple Archive (`AA*` and `AEA*`) C entry points for streams, headers, and encryption.
 //!
 //! Used by `crate::apple::register` and Swift's `AppleArchive` framework overlay. Uses
-//! `crate::apple_system::{io, libc::packing, libc::xz_blocks}`, `crate::apple::core_data::crypto`,
+//! `crate::apple_system::{io, libc::packing, user_accounts}`, `crate::apple::core_data::crypto`,
 //! `crate::apple::services::paths`, `crate::loader::symbols::Registry`, `aes`, and `p256`.
 //!
 //! Main parts, in order: submodules, shared Apple Archive constants, path and hash helpers,
 //! and `register`.
 
+mod access_control;
 mod archive_streams;
 mod byte_streams;
+mod compression_payloads;
 mod compression_streams;
 mod directory_archive;
 mod encryption;
+mod encryption_context;
 mod encryption_crypto;
+mod encryption_layout;
+mod encryption_open;
+mod encryption_seal;
 mod encryption_streams;
 mod extraction_targets;
+mod header_encoding;
 mod headers;
+mod keyed_blobs;
+mod lzvn_blocks;
 mod metadata;
+mod path_lists;
+mod stream_copies;
 
 use crate::apple::core_data::crypto::Hash;
-use crate::apple_system::libc::xz_blocks::crc32;
 use crate::loader::symbols::Registry;
 use std::ffi::{CStr, OsString};
 use std::os::unix::ffi::OsStringExt;
@@ -47,8 +57,11 @@ pub(super) const COMPRESSION_ZLIB: u32 = 0x505;
 pub(super) const COMPRESSION_LZMA: u32 = 0x306;
 pub(super) const COMPRESSION_LZBITMAP: u32 = 0x702;
 pub(super) const COMPRESSION_LZFSE: u32 = 0x801;
+pub(super) const COMPRESSION_LZVN: u32 = 0x900;
 
 pub(super) const FLAG_IGNORE_NOT_PERMITTED: u64 = 1;
+pub(super) const FLAG_REPLACE_ATTRIBUTES: u64 = 1 << 3;
+pub(super) const FLAG_PROCESS_RANDOM_ACCESS_OUTPUT: u64 = 1 << 10;
 
 pub(super) const MESSAGE_SEARCH_PRUNE_DIRECTORY: u32 = 10;
 pub(super) const MESSAGE_SEARCH_EXCLUDE: u32 = 11;
@@ -81,6 +94,10 @@ pub(super) const ENTRY_METADATA: u64 = b'M' as u64;
 pub fn register(registry: &mut Registry) {
     headers::register(registry);
     metadata::register(registry);
+    keyed_blobs::register(registry);
+    access_control::register(registry);
+    path_lists::register(registry);
+    stream_copies::register(registry);
     byte_streams::register(registry);
     archive_streams::register(registry);
     encryption::register(registry);
@@ -89,6 +106,41 @@ pub fn register(registry: &mut Registry) {
 /// Packs a three-letter Apple Archive field key into its little-endian `u32` code.
 pub(super) const fn pack_field_key(bytes: &[u8; 3]) -> u32 {
     (bytes[0] as u32) | ((bytes[1] as u32) << 8) | ((bytes[2] as u32) << 16)
+}
+
+const CKSUM_TABLE: [u32; 256] = cksum_table();
+
+/// What each value of the top byte does to the rest under the polynomial of POSIX `cksum`.
+const fn cksum_table() -> [u32; 256] {
+    let mut table = [0u32; 256];
+    let mut byte = 0;
+    while byte < table.len() {
+        let mut remainder = (byte as u32) << 24;
+        let mut bit = 0;
+        while bit < 8 {
+            let carried = remainder & 0x8000_0000 != 0;
+            remainder <<= 1;
+            if carried {
+                remainder ^= 0x04C1_1DB7;
+            }
+            bit += 1;
+        }
+        table[byte] = remainder;
+        byte += 1;
+    }
+    table
+}
+
+/// The CRC of POSIX 1003.2 `cksum`, which `AA_HASH_FUNCTION_CRC32` names: the bytes, then their count.
+fn posix_cksum(bytes: &[u8]) -> u32 {
+    let step = |sum: u32, byte: u8| (sum << 8) ^ CKSUM_TABLE[usize::from((sum >> 24) as u8 ^ byte)];
+    let mut sum = bytes.iter().fold(0, |sum, &byte| step(sum, byte));
+    let mut length = bytes.len();
+    while length != 0 {
+        sum = step(sum, length as u8);
+        length >>= 8;
+    }
+    !sum
 }
 
 /// Returns the digest byte length for an Apple Archive hash identifier, or `0` if unknown.
@@ -106,7 +158,7 @@ pub(super) fn hash_byte_length(hash_function: u32) -> usize {
 /// Computes the requested Apple Archive digest over `bytes`.
 pub(super) fn compute_hash(hash_function: u32, bytes: &[u8]) -> Option<Vec<u8>> {
     match hash_function {
-        HASH_CRC32 => Some(crc32(bytes).to_le_bytes().to_vec()),
+        HASH_CRC32 => Some(posix_cksum(bytes).to_le_bytes().to_vec()),
         HASH_SHA1 => Some(Hash::Sha1.digest(bytes)),
         HASH_SHA256 => Some(Hash::Sha256.digest(bytes)),
         HASH_SHA384 => Some(Hash::Sha384.digest(bytes)),

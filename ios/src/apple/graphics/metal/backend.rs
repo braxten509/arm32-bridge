@@ -378,6 +378,14 @@ pub(super) enum RenderAction {
     },
     /// Actions after which the encoder's state is as it was before them.
     Group(Vec<RenderAction>),
+    /// Ensures earlier shader writes in the pass are visible to later draws.
+    MemoryBarrier,
+    /// Dispatches a tile compute kernel mid-pass, then restores the render framebuffer.
+    DispatchTile {
+        actions: Vec<ComputeAction>,
+    },
+    /// Fails the command buffer with the given error message.
+    Fail(String),
 }
 
 /// One recorded blit operation inside an `MTLBlitCommandEncoder`.
@@ -471,6 +479,12 @@ pub(super) enum ComputeAction {
         counts: CountsPlace,
         per_group: MetalSize,
     },
+    /// Like `Dispatch`, with both grid thread count and threadgroup size in a buffer.
+    DispatchThreadsFromBuffer {
+        counts: CountsPlace,
+    },
+    /// Ensures earlier shader/buffer writes are visible to subsequent dispatches.
+    MemoryBarrier,
 }
 
 /// Top-level command batch recorded into an `MTLCommandBuffer`.
@@ -482,6 +496,20 @@ pub(super) enum RecordedCommand {
     },
     Blit(Vec<BlitAction>),
     Compute(Vec<ComputeAction>),
+    /// Work the processor does between the commands before and after it.
+    Processor(ProcessorStep),
+}
+
+/// Work recorded among a buffer's commands that the processor runs in its turn.
+///
+/// The backend's lock is free while it runs, so it may read and write textures and buffers.
+#[derive(Clone)]
+pub(super) struct ProcessorStep(pub std::sync::Arc<dyn Fn() + Send + Sync>);
+
+impl std::fmt::Debug for ProcessorStep {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ProcessorStep")
+    }
 }
 
 /// Request to present a `CAMetalDrawable` texture to its `CAMetalLayer` window or PNG capture.
@@ -547,6 +575,8 @@ pub(super) trait MetalBackend: Send + Sync {
 
     fn execute_commands(&self, commands: &[RecordedCommand], presents: &[PresentRequest]) -> Result<(), String>;
     fn present_texture(&self, request: &PresentRequest);
+    /// Returns once the chip has finished everything it was given.
+    fn wait_until_done(&self);
 }
 
 /// Returns the active process-wide Metal execution backend (OpenGL ES 3).

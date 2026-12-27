@@ -396,18 +396,17 @@ extern "C" fn animate_normals(_: Class, _: Sel, textures: Id, frame_seconds: f64
     wait(collections::array_items(textures).len() as f64 * frame_seconds)
 }
 
-extern "C" fn warp_to(_: Class, _: Sel, _warp: Id, duration: f64) -> Id {
-    crate::log!("SpriteKit: bending a sprite isn't drawn yet");
-    wait(duration)
+extern "C" fn warp_to(_: Class, _: Sel, warp: Id, duration: f64) -> Id {
+    super::warp_and_reach::make_warp_to(warp, duration)
 }
 
-extern "C" fn reach_to(_: Class, _: Sel, _place: Point, _root: Id, duration: f64) -> Id {
-    crate::log!("SpriteKit: reaching with an arm of nodes isn't done yet");
-    wait(duration)
+extern "C" fn reach_to(_: Class, _: Sel, place: Point, root: Id, duration: f64) -> Id {
+    super::warp_and_reach::make_reach(super::warp_and_reach::ReachTarget::Point(place), root, duration, 0.0)
 }
 
-extern "C" fn reach_node(_: Class, selector: Sel, _node: Id, root: Id, duration: f64) -> Id {
-    reach_to(0, selector, Point::default(), root, duration)
+extern "C" fn reach_node(_: Class, _: Sel, node: Id, root: Id, duration: f64) -> Id {
+    let target = super::warp_and_reach::ReachTarget::Node(super::bridge::RetainedObject::keep(node));
+    super::warp_and_reach::make_reach(target, root, duration, 0.0)
 }
 
 /// Which number of a node or its body an action changes.

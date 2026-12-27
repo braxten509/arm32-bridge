@@ -1,14 +1,14 @@
 //! XML property list parsing, XML emission, Base64 helpers, and ISO-8601 plist dates.
 //!
-//! Used by `super` (`parse_any`, `to_xml`, `base64_encode`), `super::serialization`, and sibling
+//! Used by `super` (`parse_any`, `to_xml`, `base64_encode`), `super::reading`, and sibling
 //! `core_data::data` (for `NSData -base64EncodedStringWithOptions:`). Uses `super::Value` and
 //! `core_data::dates::{civil_from_days, days_from_civil}`.
 //!
 //! Main parts, in order: encoding and epoch constants, the `Xml` tag scanner, public `base64_encode`
-//! and `to_xml`, `parse_xml`, and private entity, Base64-decode, and UTC date helpers.
+//! and `to_xml`, `parse_xml`, `read_xml`, and private entity, Base64-decode, and UTC date helpers.
 
 use super::super::dates::{civil_from_days, days_from_civil};
-use super::Value;
+use super::{Value, MAX_NESTING_DEPTH};
 
 const BASE64_TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const SECONDS_BETWEEN_1970_AND_2001: i64 = 978_307_200;
@@ -16,96 +16,263 @@ const SECONDS_PER_DAY: i64 = 86_400;
 const SECONDS_PER_HOUR: i64 = 3600;
 const SECONDS_PER_MINUTE: i64 = 60;
 
+/// Why a document can't be read, in Apple's words where those are known.
+type Failure = Option<String>;
+
+fn unexpected_end() -> Failure {
+    Some("Encountered unexpected EOF".into())
+}
+
+/// The line, counted from 1, that the byte at `at` is on. A return, a new line and the two
+/// together each end one line.
+pub(super) fn line_of(text: &str, at: usize) -> usize {
+    let before = &text.as_bytes()[..at.min(text.len())];
+    let ends = before
+        .iter()
+        .enumerate()
+        .filter(|&(index, &byte)| byte == b'\n' || byte == b'\r' && text.as_bytes().get(index + 1) != Some(&b'\n'));
+    1 + ends.count()
+}
+
+struct Tag {
+    name: String,
+    closing: bool,
+    self_closing: bool,
+    /// Where the tag starts in the document.
+    start: usize,
+}
+
 struct Xml<'a> {
     text: &'a str,
     position: usize,
 }
 
 impl<'a> Xml<'a> {
-    /// Returns the next element tag as `(name, is_closing, is_self_closing)`.
-    fn tag(&mut self) -> Option<(String, bool, bool)> {
-        loop {
-            let start = self.position + self.text[self.position..].find('<')?;
-            let end = start + self.text[start..].find('>')?;
-            self.position = end + 1;
-            let inner = &self.text[start + 1..end];
-            if inner.starts_with('?') || inner.starts_with('!') {
-                continue;
+    fn document(&mut self) -> Result<Value, Failure> {
+        let first = self.tag().map_err(|failure| match failure {
+            failure if failure == unexpected_end() => Some("No XML content found".into()),
+            other => other,
+        })?;
+        if first.closing {
+            return Err(None);
+        }
+        if first.name != "plist" {
+            return self.value_from(&first, 0);
+        }
+        let empty = || Some("Encountered empty plist tag".into());
+        if first.self_closing {
+            return Err(empty());
+        }
+        let root = self.tag()?;
+        if root.closing {
+            return Err(empty());
+        }
+        let value = self.value_from(&root, 0)?;
+        // The document may end here; anything else has to close the list.
+        match self.tag() {
+            Ok(tag) if !tag.closing => {
+                let line = self.line(self.position);
+                Err(Some(format!(
+                    "Encountered unexpected element at line {line} (plist can only include one object)"
+                )))
             }
-            let closing = inner.starts_with('/');
-            let self_closing = inner.ends_with('/');
-            let name = inner
-                .trim_start_matches('/')
-                .trim_end_matches('/')
-                .split_whitespace()
-                .next()?
-                .to_string();
-            return Some((name, closing, self_closing));
+            Ok(tag) if tag.name != "plist" => Err(self.mismatch(tag.start, "plist")),
+            Err(failure) if failure != unexpected_end() => Err(failure),
+            _ => Ok(value),
         }
     }
 
-    fn text_until_close(&mut self, name: &str) -> Option<String> {
-        let close = format!("</{name}>");
-        let end = self.position + self.text[self.position..].find(&close)?;
-        let value = unescape(&self.text[self.position..end]);
-        self.position = end + close.len();
-        Some(value)
+    fn line(&self, at: usize) -> usize {
+        line_of(self.text, at)
     }
 
-    fn value_from(&mut self, name: &str, self_closing: bool) -> Option<Value> {
-        Some(match name {
-            "dict" => {
-                let mut entries = Vec::new();
-                if self_closing {
-                    return Some(Value::Dict(entries));
-                }
-                loop {
-                    let (tag, closing, _) = self.tag()?;
-                    if closing && tag == "dict" {
-                        break;
-                    }
-                    if tag != "key" {
-                        return None;
-                    }
-                    let key = self.text_until_close("key")?;
-                    let (tag, _, self_closing) = self.tag()?;
-                    let value = self.value_from(&tag, self_closing)?;
-                    entries.push((key, value));
-                }
-                Value::Dict(entries)
+    fn mismatch(&self, at: usize, open: &str) -> Failure {
+        let line = self.line(at);
+        Some(format!("Close tag on line {line} does not match open tag {open}"))
+    }
+
+    /// Where the document goes on behind the `closing` that ends what opens at `start`. Apple's
+    /// reader does not see one that the document ends with.
+    fn past(&self, start: usize, opening: usize, closing: &str) -> Option<usize> {
+        let rest = &self.text[start + opening..];
+        let at = rest.find(closing).filter(|at| at + closing.len() < rest.len())?;
+        Some(start + opening + at + closing.len())
+    }
+
+    /// The next element tag, past declarations and comments.
+    fn tag(&mut self) -> Result<Tag, Failure> {
+        loop {
+            let found = self.text[self.position..].find('<').ok_or_else(unexpected_end)?;
+            let start = self.position + found;
+            if self.text[start..].starts_with("<!--") {
+                self.position = self
+                    .past(start, 4, "-->")
+                    .ok_or_else(|| Some(format!("Unterminated comment started on line {}", self.line(start))))?;
+                continue;
             }
+            if self.text[start..].starts_with("<?") {
+                self.position = self.past(start, 2, "?>").ok_or_else(|| {
+                    let line = self.line(start);
+                    Some(format!(
+                        "Encountered unexpected EOF while parsing the processing instruction begun on line {line}"
+                    ))
+                })?;
+                continue;
+            }
+            let end = start + self.text[start..].find('>').ok_or_else(unexpected_end)?;
+            self.position = end + 1;
+            let inner = &self.text[start + 1..end];
+            if inner.starts_with('!') {
+                continue;
+            }
+            let name = inner.trim_start_matches('/').trim_end_matches('/');
+            return Ok(Tag {
+                name: name.split_whitespace().next().ok_or(None)?.to_string(),
+                closing: inner.starts_with('/'),
+                self_closing: inner.ends_with('/'),
+                start,
+            });
+        }
+    }
+
+    fn text_until_close(&mut self, name: &str) -> Result<String, Failure> {
+        let close = format!("</{name}>");
+        let rest = &self.text[self.position..];
+        let Some(found) = rest.find(&close) else {
+            return Err(match rest.find("</") {
+                Some(other) => self.mismatch(self.position + other, name),
+                None => unexpected_end(),
+            });
+        };
+        let value = unescape(&rest[..found]);
+        self.position += found + close.len();
+        Ok(value)
+    }
+
+    /// The next tag inside the container `open`, or `None` once that is closed.
+    fn child(&mut self, open: &str) -> Result<Option<Tag>, Failure> {
+        let tag = self.tag()?;
+        match tag.closing {
+            false => Ok(Some(tag)),
+            true if tag.name == open => Ok(None),
+            true => Err(self.mismatch(tag.start, open)),
+        }
+    }
+
+    /// The value that must follow a key.
+    fn value_of_key(&mut self, depth: usize) -> Result<Value, Failure> {
+        let missing = |line| Some(format!("Value missing for key inside <dict> at line {line}"));
+        match self.tag() {
+            Ok(tag) if !tag.closing => self.value_from(&tag, depth),
+            Ok(tag) => Err(missing(self.line(tag.start))),
+            Err(_) => Err(missing(self.line(self.text.len()))),
+        }
+    }
+
+    fn empty_of(&self, name: &str, at: usize) -> Failure {
+        let line = self.line(at);
+        Some(format!("Encountered empty <{name}> on line {line}"))
+    }
+
+    /// An integer: space, a sign, then decimal digits or `0x` and hexadecimal ones, up to the tag.
+    fn integer(&mut self) -> Result<Value, Failure> {
+        let start = self.position;
+        let text = self.text_until_close("integer")?;
+        let body = text.trim_start();
+        if body.is_empty() {
+            return Err(self.empty_of("integer", start));
+        }
+        let (negative, body) = match body.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, body.strip_prefix('+').unwrap_or(body)),
+        };
+        let (radix, digits) = match body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+            Some(hexadecimal) => (16, hexadecimal),
+            None => (10, body),
+        };
+        if let Some((at, sign)) = digits.char_indices().find(|(_, sign)| !sign.is_digit(radix)) {
+            let line = self.line(start + text.len() - digits.len() + at);
+            let code = u32::from(sign);
+            return Err(Some(format!(
+                "Unknown character '{sign}' (0x{code:x}) in <integer> on line {line}"
+            )));
+        }
+        let size = i128::from_str_radix(digits, radix).map_err(|_| None)?;
+        let number = if negative { -size } else { size };
+        match i64::try_from(number) {
+            Ok(signed) => Ok(Value::Integer(signed)),
+            Err(_) => u64::try_from(number).map(Value::Unsigned).map_err(|_| None),
+        }
+    }
+
+    fn dictionary(&mut self, depth: usize) -> Result<Value, Failure> {
+        let mut entries = Vec::new();
+        while let Some(key) = self.child("dict")? {
+            if key.name != "key" {
+                self.value_from(&key, depth + 1)?;
+                let line = self.line(self.position);
+                return Err(Some(format!("Found non-key inside <dict> at line {line}")));
+            }
+            let key = if key.self_closing {
+                String::new()
+            } else {
+                self.text_until_close("key")?
+            };
+            entries.push((key, self.value_of_key(depth + 1)?));
+        }
+        Ok(Value::Dict(entries))
+    }
+
+    fn value_from(&mut self, tag: &Tag, depth: usize) -> Result<Value, Failure> {
+        if depth > MAX_NESTING_DEPTH {
+            return Err(None);
+        }
+        let empty = tag.self_closing;
+        Ok(match tag.name.as_str() {
+            "dict" if empty => Value::Dict(Vec::new()),
+            "dict" => self.dictionary(depth)?,
             "array" => {
                 let mut items = Vec::new();
-                if self_closing {
-                    return Some(Value::Array(items));
-                }
-                loop {
-                    let (tag, closing, self_closing) = self.tag()?;
-                    if closing && tag == "array" {
-                        break;
+                if !empty {
+                    while let Some(item) = self.child("array")? {
+                        items.push(self.value_from(&item, depth + 1)?);
                     }
-                    items.push(self.value_from(&tag, self_closing)?);
                 }
                 Value::Array(items)
             }
-            "string" => Value::String(if self_closing {
-                String::new()
-            } else {
-                self.text_until_close("string")?
-            }),
-            "integer" => {
-                let text = self.text_until_close("integer")?;
-                match text.trim().parse() {
-                    Ok(signed) => Value::Integer(signed),
-                    Err(_) => Value::Unsigned(text.trim().parse().ok()?),
+            "string" if empty => Value::String(String::new()),
+            "string" => Value::String(self.text_until_close("string")?),
+            name @ ("integer" | "real" | "date") if empty => return Err(self.empty_of(name, tag.start)),
+            "integer" => self.integer()?,
+            "real" => {
+                let text = self.text_until_close("real")?;
+                if text.trim().is_empty() {
+                    return Err(self.empty_of("real", tag.start));
                 }
+                Value::Real(text.trim().parse().map_err(|_| {
+                    let line = self.line(self.position);
+                    Some(format!("Encountered misformatted real on line {line}"))
+                })?)
             }
-            "real" => Value::Real(self.text_until_close("real")?.trim().parse().ok()?),
-            "true" => Value::Bool(true),
-            "false" => Value::Bool(false),
+            name @ ("true" | "false") => {
+                if !empty && self.child(name)?.is_some() {
+                    return Err(None);
+                }
+                Value::Bool(name == "true")
+            }
+            "data" if empty => Value::Data(Vec::new()),
             "data" => Value::Data(base64_decode(&self.text_until_close("data")?)),
-            "date" => Value::Date(date_seconds(&self.text_until_close("date")?)?),
-            _ => return None,
+            "date" => {
+                let text = self.text_until_close("date")?;
+                Value::Date(date_seconds(&text).ok_or_else(|| {
+                    let line = self.line(self.position);
+                    Some(format!("Could not interpret <date> at line {line}"))
+                })?)
+            }
+            unknown => {
+                let line = self.line(tag.start);
+                return Err(Some(format!("Encountered unknown tag {unknown} on line {line}")));
+            }
         })
     }
 }
@@ -169,17 +336,12 @@ pub fn to_xml(value: &Value) -> String {
 }
 
 pub(super) fn parse_xml(text: &str) -> Option<Value> {
-    let mut xml = Xml { text, position: 0 };
-    loop {
-        let (name, closing, self_closing) = xml.tag()?;
-        if name == "plist" && !closing {
-            let (name, _, self_closing) = xml.tag()?;
-            return xml.value_from(&name, self_closing);
-        }
-        if !closing && name != "plist" {
-            return xml.value_from(&name, self_closing);
-        }
-    }
+    read_xml(text).ok()
+}
+
+/// The XML property list in `text`, else why it can't be read where that is known.
+pub(super) fn read_xml(text: &str) -> Result<Value, Option<String>> {
+    Xml { text, position: 0 }.document()
 }
 
 fn unescape(text: &str) -> String {

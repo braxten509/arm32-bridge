@@ -42,6 +42,7 @@ enum DestinationTarget {
 
 struct PendingImage {
     image: Id,
+    metadata: Id,
     quality: Option<f64>,
     background: Option<[f64; 3]>,
 }
@@ -166,6 +167,9 @@ fn free_destination(destination: Id) {
         };
         for pending in images {
             counted::release(pending.image);
+            if pending.metadata != 0 {
+                counted::release(pending.metadata);
+            }
         }
         if let Some(target) = target {
             release_target(target);
@@ -243,11 +247,10 @@ extern "C" fn image_destination_set_properties(destination: Id, properties: Id) 
     }
 }
 
-extern "C" fn image_destination_add_image(destination: Id, image: Id, properties: Id) {
+pub(super) fn add_image_with_metadata(destination: Id, image: Id, metadata: Id, properties: Id) {
     if image == 0 || image_bitmap(image).is_none() {
         return;
     }
-    // Read dictionary entries before locking so guest dictionary hooks cannot deadlock.
     let quality = option_f64(properties, "kCGImageDestinationLossyCompressionQuality");
     let background = read_background_color(properties);
     let Some(lock_state) = destination_state(destination) else {
@@ -262,11 +265,19 @@ extern "C" fn image_destination_add_image(destination: Id, image: Id, properties
         return;
     }
     counted::retain(image);
+    if metadata != 0 {
+        counted::retain(metadata);
+    }
     state.images.push(PendingImage {
         image,
+        metadata,
         quality,
         background,
     });
+}
+
+extern "C" fn image_destination_add_image(destination: Id, image: Id, properties: Id) {
+    add_image_with_metadata(destination, image, 0, properties);
 }
 
 extern "C" fn image_destination_add_image_from_source(destination: Id, image_source: Id, index: usize, properties: Id) {
@@ -274,7 +285,11 @@ extern "C" fn image_destination_add_image_from_source(destination: Id, image_sou
     if image == 0 {
         return;
     }
-    image_destination_add_image(destination, image, properties);
+    let metadata = super::metadata::copy_source_metadata(image_source, index);
+    add_image_with_metadata(destination, image, metadata, properties);
+    if metadata != 0 {
+        counted::release(metadata);
+    }
     counted::release(image);
 }
 
@@ -301,11 +316,29 @@ extern "C" fn image_destination_finalize(destination: Id) -> bool {
             .or(state.default_background)
             .unwrap_or(WHITE_BACKGROUND);
         counted::retain(first.image);
+        if first.metadata != 0 {
+            counted::retain(first.metadata);
+        }
         retain_target(&target);
-        (first.image, state.type_identifier.clone(), quality, background, target)
+        (
+            first.image,
+            first.metadata,
+            state.type_identifier.clone(),
+            quality,
+            background,
+            target,
+        )
     };
-    let (image, type_identifier, quality, background, target) = snapshot;
-    let encoded = encode_image(image, &type_identifier, quality, background);
+    let (image, metadata, type_identifier, quality, background, target) = snapshot;
+    let xmp_bytes = if metadata != 0 {
+        let bytes = super::xmp::serialize_xmp_bytes(metadata);
+        counted::release(metadata);
+        bytes
+    } else {
+        Vec::new()
+    };
+    let encoded = encode_image(image, &type_identifier, quality, background)
+        .map(|bytes| super::xmp::embed_xmp_in_image(bytes, &xmp_bytes));
     counted::release(image);
     let wrote = match encoded {
         Some(bytes) => match &target {

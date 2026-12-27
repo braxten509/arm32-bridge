@@ -37,27 +37,40 @@ impl Area {
         if x1 <= x0 || y1 <= y0 {
             return Area::EMPTY;
         }
+        let Some(width) = x1.checked_sub(x0).and_then(|span| usize::try_from(span).ok()) else {
+            return Area::EMPTY;
+        };
+        let Some(height) = y1.checked_sub(y0).and_then(|span| usize::try_from(span).ok()) else {
+            return Area::EMPTY;
+        };
         Area {
             x: x0,
             y: y0,
-            width: (x1 - x0) as usize,
-            height: (y1 - y0) as usize,
+            width,
+            height,
         }
     }
 
     pub(super) fn right(&self) -> i64 {
-        self.x + self.width as i64
+        self.x.saturating_add(i64::try_from(self.width).unwrap_or(i64::MAX))
     }
 
     pub(super) fn top(&self) -> i64 {
-        self.y + self.height as i64
+        self.y.saturating_add(i64::try_from(self.height).unwrap_or(i64::MAX))
     }
 
     pub(super) fn grown(&self, by: i64) -> Area {
-        Area::from_edges(self.x - by, self.y - by, self.right() + by, self.top() + by)
+        let pad = by.max(0);
+        Area::from_edges(
+            self.x.saturating_sub(pad),
+            self.y.saturating_sub(pad),
+            self.right().saturating_add(pad),
+            self.top().saturating_add(pad),
+        )
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Raster {
     pub(super) area: Area,
     pub(super) pixels: Vec<[f32; 4]>,

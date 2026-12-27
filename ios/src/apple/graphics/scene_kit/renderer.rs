@@ -19,16 +19,18 @@ use super::camera_light::{resolve_light, ResolvedLight, LIGHT_AT_CAMERA, LIGHT_S
 use super::clipping::ClipVertex;
 use super::geometry;
 use super::geometry_buffers::DecodedMesh;
+use super::light_space::{color_in_light, is_linear};
 use super::material::{
-    resolve_material, ResolvedMaterial, BLEND_ALPHA, BLEND_REPLACE, LIGHTING_MODEL_PHYSICALLY_BASED,
+    resolve_material, ResolvedMaterial, BLEND_ALPHA, BLEND_CLEAR_COLOR, BLEND_REPLACE, LIGHTING_MODEL_PHYSICALLY_BASED,
 };
 use super::math::{
     matrix4_invert, matrix4_mirrors, matrix4_multiply, matrix4_transform_direction, matrix4_transform_point,
     matrix4_transform_vector4, matrix4_transpose, vector3_add, vector3_cross, vector3_dot, vector3_normalize,
     vector3_scale, vector3_sub, ScnMatrix4, ScnVector3, MATRIX4_IDENTITY,
 };
-use super::mirrors::{light_around, mirror_of, LightAround};
+use super::mirrors::{default_room_mirror, light_around, mirror_of, LightAround};
 use super::node::{node_world_matrix, state_effective_matrix, with_node};
+use super::node_animations;
 use super::node_hierarchy::walk_subtree;
 use super::particle_squares::{Cloud, View};
 use super::particles::clouds;
@@ -38,6 +40,7 @@ use super::shading::{fill_background, FogSettings, FrameBuffer};
 use super::skies::{sky_around, Sky};
 use super::surface_pictures::SurfacePicture;
 use super::texture::SampledTexture;
+use crate::apple::graphics::animation::Value;
 use crate::apple::graphics::drawing::Bitmap;
 use crate::apple_objects::runtime::Id;
 
@@ -163,9 +166,10 @@ pub(super) fn scene_items(options: &RenderOptions, width: usize, height: usize) 
         };
         // First, since the chip leaves out the last ones of very many.
         lights.splice(0..0, light.map(light_all_around));
+        let mirror = around.clone().or_else(|| has_own_lamp.then(default_room_mirror));
         let materials = draws.iter_mut().flat_map(|item| item.materials.iter_mut());
         for material in materials.filter(|material| is_metallic(material)) {
-            material.surface.mirror = around.clone();
+            material.surface.mirror = mirror.clone();
         }
     }
     let materials = draws.iter_mut().flat_map(|item| item.materials.iter_mut());
@@ -304,7 +308,7 @@ fn gather_scene_items(root_node: Id, camera: &CameraMatrices) -> (Vec<ResolvedLi
             let delta = vector3_sub(center, camera.eye);
             let materials: Vec<ResolvedMaterial> = match geometry::geometry_material_list(state.geometry) {
                 list if list.is_empty() => vec![resolve_material(0)],
-                list => list.into_iter().map(resolve_material).collect(),
+                list => list.into_iter().map(resolve_presented_material).collect(),
             };
             let transparent = opacity < 0.999
                 || materials.iter().any(|resolved| {
@@ -336,6 +340,90 @@ fn gather_scene_items(root_node: Id, camera: &CameraMatrices) -> (Vec<ResolvedLi
         Some((opacity, world_matrix))
     });
     (lights, draws)
+}
+
+/// Resolves a material and applies any running animations on it without mutating the model.
+fn resolve_presented_material(material: Id) -> ResolvedMaterial {
+    let mut resolved = resolve_material(material);
+    let animated = node_animations::material_values(material);
+    if animated.is_empty() {
+        return resolved;
+    }
+    let to_rgb = |rgba: [f64; 4]| {
+        let color = rgba.map(|part| part as f32);
+        if is_linear() {
+            color_in_light(color)
+        } else {
+            color
+        }
+    };
+    for (path, value) in animated {
+        match (path.as_str(), value) {
+            ("transparency", Value::Number(number)) => {
+                resolved.transparency = (number as f32).clamp(0.0, 1.0);
+            }
+            ("shininess", Value::Number(number)) => {
+                resolved.shininess = (number as f32).max(0.01);
+            }
+            ("diffuse.contents", Value::Color(rgba)) => {
+                let color = to_rgb(rgba);
+                resolved.diffuse_color = [color[0], color[1], color[2], color[3] * resolved.surface.solidity];
+                if !resolved.own_ambient {
+                    resolved.ambient_color = [color[0], color[1], color[2]];
+                }
+                if resolved.blend_mode == BLEND_ALPHA && resolved.diffuse_texture.is_none() && color[3] < 1.0 {
+                    resolved.blend_mode = BLEND_CLEAR_COLOR;
+                }
+            }
+            ("ambient.contents", Value::Color(rgba)) => {
+                let color = to_rgb(rgba);
+                resolved.ambient_color = [color[0], color[1], color[2]];
+            }
+            ("specular.contents", Value::Color(rgba)) => {
+                let color = to_rgb(rgba);
+                resolved.surface.specular = [color[0], color[1], color[2]];
+            }
+            ("emission.contents", Value::Color(rgba)) => {
+                let color = to_rgb(rgba);
+                resolved.surface.emission = [color[0], color[1], color[2]];
+            }
+            ("multiply.contents", Value::Color(rgba)) => {
+                let color = to_rgb(rgba);
+                resolved.surface.multiply = [color[0], color[1], color[2]];
+            }
+            ("metalness.contents", Value::Number(number)) => {
+                resolved.surface.metalness = (number as f32).clamp(0.0, 1.0);
+            }
+            ("roughness.contents", Value::Number(number)) => {
+                resolved.surface.roughness = (number as f32).clamp(0.0, 1.0);
+            }
+            ("ambientOcclusion.contents", Value::Number(number)) => {
+                resolved.surface.occlusion = (number as f32).clamp(0.0, 1.0);
+            }
+            ("diffuse.intensity", Value::Number(number)) => {
+                let scale = (number as f32).clamp(0.0, 10.0);
+                resolved.diffuse_color[0] *= scale;
+                resolved.diffuse_color[1] *= scale;
+                resolved.diffuse_color[2] *= scale;
+            }
+            ("emission.intensity", Value::Number(number)) => {
+                let scale = (number as f32).clamp(0.0, 10.0);
+                resolved.surface.emission = resolved.surface.emission.map(|part| part * scale);
+            }
+            ("specular.intensity", Value::Number(number)) => {
+                let scale = (number as f32).clamp(0.0, 10.0);
+                resolved.surface.specular = resolved.surface.specular.map(|part| part * scale);
+            }
+            ("transparent.contents", Value::Number(number)) => {
+                let solidity = (number as f32).clamp(0.0, 1.0);
+                let previous = resolved.surface.solidity.max(f32::MIN_POSITIVE);
+                resolved.diffuse_color[3] = (resolved.diffuse_color[3] / previous) * solidity;
+                resolved.surface.solidity = solidity;
+            }
+            _ => {}
+        }
+    }
+    resolved
 }
 
 fn render_draw_item(

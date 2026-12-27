@@ -5,8 +5,9 @@
 //!
 //! Main parts, in order: `register`, sources, linked translation, dynamic libraries and archives.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use super::super::descriptor_parts::{ensure_child_object, set_copy};
 use super::super::libraries::{self, function_translated};
 use super::super::{alloc_tracked, define_metal_class, write_error};
 use crate::apple::core_data::{collections, string};
@@ -25,10 +26,64 @@ const ERROR_NOT_FOUND: isize = 6;
 const DYNAMIC_HEADER: &str = "// GameBridge Metal dynamic library\n";
 const ARCHIVE_HEADER: &str = "GameBridge Metal binary archive\n";
 
-define_property!(linked_functions, set_linked_functions, "linkedFunctions", copy, 0);
 define_property!(insert_libraries, set_insert_libraries, "insertLibraries", copy, 0);
 define_property!(options_libraries, set_options_libraries, "libraries", copy, 0);
 define_property!(options_install_name, set_options_install_name, "installName", copy, 0);
+
+extern "C" fn linked_functions(this: Id, _: Sel) -> Id {
+    ensure_child_object(this, "linkedFunctions", "MTLLinkedFunctions")
+}
+
+extern "C" fn set_linked_functions(this: Id, _: Sel, value: Id) {
+    set_copy(this, "linkedFunctions", value);
+}
+
+extern "C" fn vertex_linked_functions(this: Id, _: Sel) -> Id {
+    ensure_child_object(this, "vertexLinkedFunctions", "MTLLinkedFunctions")
+}
+
+extern "C" fn set_vertex_linked_functions(this: Id, _: Sel, value: Id) {
+    set_copy(this, "vertexLinkedFunctions", value);
+}
+
+extern "C" fn fragment_linked_functions(this: Id, _: Sel) -> Id {
+    ensure_child_object(this, "fragmentLinkedFunctions", "MTLLinkedFunctions")
+}
+
+extern "C" fn set_fragment_linked_functions(this: Id, _: Sel, value: Id) {
+    set_copy(this, "fragmentLinkedFunctions", value);
+}
+
+fn empty_array() -> Id {
+    static EMPTY: OnceLock<Id> = OnceLock::new();
+    *EMPTY.get_or_init(|| collections::array_from(&[]))
+}
+
+extern "C" fn vertex_preloaded_libraries(this: Id, _: Sel) -> Id {
+    let existing = properties::property_get(this, "vertexPreloadedLibraries").unwrap_or(0) as Id;
+    if existing != 0 {
+        existing
+    } else {
+        empty_array()
+    }
+}
+
+extern "C" fn set_vertex_preloaded_libraries(this: Id, _: Sel, value: Id) {
+    properties::property_set_object(this, "vertexPreloadedLibraries", value);
+}
+
+extern "C" fn fragment_preloaded_libraries(this: Id, _: Sel) -> Id {
+    let existing = properties::property_get(this, "fragmentPreloadedLibraries").unwrap_or(0) as Id;
+    if existing != 0 {
+        existing
+    } else {
+        empty_array()
+    }
+}
+
+extern "C" fn set_fragment_preloaded_libraries(this: Id, _: Sel, value: Id) {
+    properties::property_set_object(this, "fragmentPreloadedLibraries", value);
+}
 
 pub(super) fn register() {
     let library = define_metal_class("MTLDynamicLibrary", "NSObject", &["MTLDynamicLibrary"]);
@@ -88,23 +143,39 @@ pub(super) fn register() {
             ),
         ],
     );
-    for class in ["MTLComputePipelineDescriptor", "MTLRenderPipelineDescriptor"] {
-        methods(
-            runtime::class_named(class),
-            &[
-                ("linkedFunctions", linked_functions as usize),
-                ("setLinkedFunctions:", set_linked_functions as usize),
-                ("vertexLinkedFunctions", linked_functions as usize),
-                ("setVertexLinkedFunctions:", set_linked_functions as usize),
-                ("fragmentLinkedFunctions", linked_functions as usize),
-                ("setFragmentLinkedFunctions:", set_linked_functions as usize),
-                ("insertLibraries", insert_libraries as usize),
-                ("setInsertLibraries:", set_insert_libraries as usize),
-                ("preloadedLibraries", insert_libraries as usize),
-                ("setPreloadedLibraries:", set_insert_libraries as usize),
-            ],
-        );
-    }
+    methods(
+        runtime::class_named("MTLComputePipelineDescriptor"),
+        &[
+            ("linkedFunctions", linked_functions as usize),
+            ("setLinkedFunctions:", set_linked_functions as usize),
+            ("insertLibraries", insert_libraries as usize),
+            ("setInsertLibraries:", set_insert_libraries as usize),
+            ("preloadedLibraries", insert_libraries as usize),
+            ("setPreloadedLibraries:", set_insert_libraries as usize),
+        ],
+    );
+    methods(
+        runtime::class_named("MTLRenderPipelineDescriptor"),
+        &[
+            ("linkedFunctions", linked_functions as usize),
+            ("setLinkedFunctions:", set_linked_functions as usize),
+            ("vertexLinkedFunctions", vertex_linked_functions as usize),
+            ("setVertexLinkedFunctions:", set_vertex_linked_functions as usize),
+            ("fragmentLinkedFunctions", fragment_linked_functions as usize),
+            ("setFragmentLinkedFunctions:", set_fragment_linked_functions as usize),
+            ("vertexPreloadedLibraries", vertex_preloaded_libraries as usize),
+            ("setVertexPreloadedLibraries:", set_vertex_preloaded_libraries as usize),
+            ("fragmentPreloadedLibraries", fragment_preloaded_libraries as usize),
+            (
+                "setFragmentPreloadedLibraries:",
+                set_fragment_preloaded_libraries as usize,
+            ),
+            ("insertLibraries", insert_libraries as usize),
+            ("setInsertLibraries:", set_insert_libraries as usize),
+            ("preloadedLibraries", insert_libraries as usize),
+            ("setPreloadedLibraries:", set_insert_libraries as usize),
+        ],
+    );
     methods(
         runtime::class_named("MTLCompileOptions"),
         &[
@@ -149,19 +220,24 @@ fn source_of(function: Id) -> Option<Arc<str>> {
 
 /// The functions and binary functions named by a descriptor's linked functions.
 fn linked_list(descriptor: Id) -> Vec<Id> {
-    let linked = properties::property_get(descriptor, "linkedFunctions").unwrap_or(0) as Id;
-    if linked == 0 {
-        return Vec::new();
-    }
-    ["functions", "binaryFunctions", "privateFunctions"]
+    ["linkedFunctions", "vertexLinkedFunctions", "fragmentLinkedFunctions"]
         .iter()
-        .flat_map(|key| {
-            let list = properties::property_get(linked, key).unwrap_or(0) as Id;
-            if list == 0 {
-                Vec::new()
-            } else {
-                collections::array_items(list)
+        .flat_map(|slot| {
+            let linked = properties::property_get(descriptor, slot).unwrap_or(0) as Id;
+            if linked == 0 {
+                return Vec::new();
             }
+            ["functions", "binaryFunctions", "privateFunctions"]
+                .iter()
+                .flat_map(|key| {
+                    let list = properties::property_get(linked, key).unwrap_or(0) as Id;
+                    if list == 0 {
+                        Vec::new()
+                    } else {
+                        collections::array_items(list)
+                    }
+                })
+                .collect::<Vec<_>>()
         })
         .collect()
 }

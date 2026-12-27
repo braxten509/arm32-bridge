@@ -217,7 +217,10 @@ extern "C" fn node_z_rotation(this: Id, _selector: Sel) -> f64 {
 }
 
 extern "C" fn node_set_z_rotation(this: Id, _selector: Sel, angle: f64) {
-    with_node_mut(this, |state| state.z_rotation = angle);
+    with_node_mut(this, |state| {
+        state.z_rotation = angle;
+        state.quaternion_angles = None;
+    });
 }
 
 extern "C" fn node_x_scale(this: Id, _selector: Sel) -> f64 {

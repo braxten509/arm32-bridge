@@ -1,12 +1,12 @@
 //! Foundation `NSError` stand-in and Rust constructors for framework error reporting.
 //!
 //! Used by `super::register` and across Apple framework modules (`audio`, `media`, `services`,
-//! and `fw`) via `error` and `error_in`.
+//! and `fw`) via `error`, `error_in` and `error_with_debug_description`.
 //!
 //! Uses `super::error_texts`, `crate::apple::shared::{object, self_counted}`, `crate::apple_objects::runtime`, and
 //! `crate::fw::{collections, string}`.
 //!
-//! Main parts, in order: instance field offsets, public `error`, `error_autoreleased` and `error_in` constructors,
+//! Main parts, in order: instance field offsets, the public error constructors,
 //! `register`, and Objective-C `NSError` methods.
 
 use std::sync::OnceLock;
@@ -39,11 +39,24 @@ pub fn error_autoreleased(domain: &str, code: isize, description: &str) -> Id {
 /// Framework callers pass exported string constants here so games that compare
 /// error domains by pointer identity match them.
 pub fn error_in(domain: Id, code: isize, description: &str) -> Id {
+    error_saying(domain, code, &[("NSLocalizedDescription", description)])
+}
+
+/// An autoreleased `NSError` that says at most what went wrong for the programmer (`NSDebugDescription`).
+///
+/// The words for the player stay Apple's own.
+pub fn error_with_debug_description(domain: &str, code: isize, description: Option<&str>) -> Id {
+    let entry = description.map(|description| ("NSDebugDescription", description));
+    counted::autorelease(error_saying(string::hand_out(domain), code, entry.as_slice()))
+}
+
+fn error_saying(domain: Id, code: isize, entries: &[(&str, &str)]) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("NSError"));
-    let info = collections::dictionary_from(&[(
-        string::hand_out("NSLocalizedDescription"),
-        string::hand_out(description),
-    )]);
+    let pairs: Vec<(Id, Id)> = entries
+        .iter()
+        .map(|(key, value)| (string::hand_out(key), string::hand_out(value)))
+        .collect();
+    let info = collections::dictionary_from(&pairs);
     unsafe {
         *((object + DOMAIN_OFFSET) as *mut Id) = self_counted::hold(domain);
         *((object + CODE_OFFSET) as *mut isize) = code;

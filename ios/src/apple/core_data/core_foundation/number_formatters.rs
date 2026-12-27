@@ -239,10 +239,21 @@ extern "C" fn cf_number_formatter_copy_property(formatter: Id, key: Id) -> Id {
     let value = match key_name.as_str() {
         "kCFNumberFormatterCurrencyCodeKey" => runtime::send(formatter, "currencyCode", &[]),
         "kCFNumberFormatterCurrencySymbolKey" => runtime::send(formatter, "currencySymbol", &[]),
+        "kCFNumberFormatterInternationalCurrencySymbolKey" => {
+            runtime::send(formatter, "internationalCurrencySymbol", &[])
+        }
         "kCFNumberFormatterDecimalSeparatorKey" => runtime::send(formatter, "decimalSeparator", &[]),
+        "kCFNumberFormatterCurrencyDecimalSeparatorKey" => runtime::send(formatter, "currencyDecimalSeparator", &[]),
         "kCFNumberFormatterGroupingSeparatorKey" => runtime::send(formatter, "groupingSeparator", &[]),
+        "kCFNumberFormatterCurrencyGroupingSeparatorKey" => runtime::send(formatter, "currencyGroupingSeparator", &[]),
         "kCFNumberFormatterPercentSymbolKey" => runtime::send(formatter, "percentSymbol", &[]),
+        "kCFNumberFormatterPerMillSymbolKey" => runtime::send(formatter, "perMillSymbol", &[]),
         "kCFNumberFormatterMinusSignKey" => runtime::send(formatter, "minusSign", &[]),
+        "kCFNumberFormatterPlusSignKey" => runtime::send(formatter, "plusSign", &[]),
+        "kCFNumberFormatterExponentSymbolKey" => runtime::send(formatter, "exponentSymbol", &[]),
+        "kCFNumberFormatterZeroSymbolKey" => runtime::send(formatter, "zeroSymbol", &[]),
+        "kCFNumberFormatterNaNSymbolKey" => runtime::send(formatter, "notANumberSymbol", &[]),
+        "kCFNumberFormatterInfinitySymbolKey" => runtime::send(formatter, "positiveInfinitySymbol", &[]),
         "kCFNumberFormatterPositivePrefixKey" => runtime::send(formatter, "positivePrefix", &[]),
         "kCFNumberFormatterPositiveSuffixKey" => runtime::send(formatter, "positiveSuffix", &[]),
         "kCFNumberFormatterNegativePrefixKey" => runtime::send(formatter, "negativePrefix", &[]),
@@ -261,6 +272,9 @@ extern "C" fn cf_number_formatter_copy_property(formatter: Id, key: Id) -> Id {
         }
         "kCFNumberFormatterGroupingSizeKey" => {
             collections::number_int(runtime::send(formatter, "groupingSize", &[]) as i64)
+        }
+        "kCFNumberFormatterSecondaryGroupingSizeKey" => {
+            collections::number_int(runtime::send(formatter, "secondaryGroupingSize", &[]) as i64)
         }
         "kCFNumberFormatterUseGroupingSeparatorKey" => {
             collections::number_bool(runtime::send(formatter, "usesGroupingSeparator", &[]) as u8 != 0)
@@ -291,17 +305,44 @@ extern "C" fn cf_number_formatter_set_property(formatter: Id, key: Id, value: Id
         "kCFNumberFormatterCurrencySymbolKey" => {
             runtime::send(formatter, "setCurrencySymbol:", &[value]);
         }
+        "kCFNumberFormatterInternationalCurrencySymbolKey" => {
+            runtime::send(formatter, "setInternationalCurrencySymbol:", &[value]);
+        }
         "kCFNumberFormatterDecimalSeparatorKey" => {
             runtime::send(formatter, "setDecimalSeparator:", &[value]);
+        }
+        "kCFNumberFormatterCurrencyDecimalSeparatorKey" => {
+            runtime::send(formatter, "setCurrencyDecimalSeparator:", &[value]);
         }
         "kCFNumberFormatterGroupingSeparatorKey" => {
             runtime::send(formatter, "setGroupingSeparator:", &[value]);
         }
+        "kCFNumberFormatterCurrencyGroupingSeparatorKey" => {
+            runtime::send(formatter, "setCurrencyGroupingSeparator:", &[value]);
+        }
         "kCFNumberFormatterPercentSymbolKey" => {
             runtime::send(formatter, "setPercentSymbol:", &[value]);
         }
+        "kCFNumberFormatterPerMillSymbolKey" => {
+            runtime::send(formatter, "setPerMillSymbol:", &[value]);
+        }
         "kCFNumberFormatterMinusSignKey" => {
             runtime::send(formatter, "setMinusSign:", &[value]);
+        }
+        "kCFNumberFormatterPlusSignKey" => {
+            runtime::send(formatter, "setPlusSign:", &[value]);
+        }
+        "kCFNumberFormatterExponentSymbolKey" => {
+            runtime::send(formatter, "setExponentSymbol:", &[value]);
+        }
+        "kCFNumberFormatterZeroSymbolKey" => {
+            runtime::send(formatter, "setZeroSymbol:", &[value]);
+        }
+        "kCFNumberFormatterNaNSymbolKey" => {
+            runtime::send(formatter, "setNotANumberSymbol:", &[value]);
+        }
+        "kCFNumberFormatterInfinitySymbolKey" => {
+            runtime::send(formatter, "setPositiveInfinitySymbol:", &[value]);
         }
         "kCFNumberFormatterPositivePrefixKey" => {
             runtime::send(formatter, "setPositivePrefix:", &[value]);
@@ -329,6 +370,9 @@ extern "C" fn cf_number_formatter_set_property(formatter: Id, key: Id, value: Id
         }
         "kCFNumberFormatterGroupingSizeKey" if value != 0 => {
             runtime::send(formatter, "setGroupingSize:", &[as_usize()]);
+        }
+        "kCFNumberFormatterSecondaryGroupingSizeKey" if value != 0 => {
+            runtime::send(formatter, "setSecondaryGroupingSize:", &[as_usize()]);
         }
         "kCFNumberFormatterUseGroupingSeparatorKey" if value != 0 => {
             let flag = usize::from(collections::number_as_i64(value) != 0);

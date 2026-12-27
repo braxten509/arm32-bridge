@@ -7,10 +7,13 @@
 //!
 //! Main parts, in order: submodule declarations and re-exports, the `Value` tree type, format-auto
 //! parsers (`parse`, `parse_strings`), and Foundation object conversion (`to_object`,
-//! `to_immutable_object`, `from_object`).
+//! `to_immutable_object`, `from_object`). `reading` reads as Apple's public readers do, and
+//! `refusals` holds the errors for what can't be saved or read.
 
 mod binary;
 mod openstep;
+mod reading;
+mod refusals;
 mod serialization;
 mod xml_format;
 
@@ -23,11 +26,14 @@ use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 
 pub use binary::to_binary;
+pub(crate) use reading::value_read;
+pub(crate) use refusals::bytes_to_save;
 pub use serialization::register;
 pub use xml_format::{base64_decode, base64_encode, to_xml};
 
 /// Bounds conversion and reading so a cyclic or deeply nested list cannot exhaust the stack.
-const MAX_NESTING_DEPTH: usize = 256;
+/// Apple's writes a list a thousand arrays deep, so the bound is above that.
+const MAX_NESTING_DEPTH: usize = 1024;
 
 /// One node in a parsed or constructed Apple property list.
 #[derive(Debug, Clone)]
@@ -96,18 +102,19 @@ pub fn to_immutable_object(value: &Value) -> Id {
 
 /// Converts a Foundation property-list object graph into a [`Value`], rejecting unsupported types.
 pub fn from_object(object: Id) -> Option<Value> {
-    from_object_at(object, 0)
+    value_of(object, 0).ok()
 }
 
-fn from_object_at(object: Id, depth: usize) -> Option<Value> {
-    if depth > MAX_NESTING_DEPTH {
-        return None;
-    }
+/// The object as a [`Value`], else why Apple's says it can't be saved, where that is known.
+fn value_of(object: Id, depth: usize) -> Result<Value, Option<String>> {
     if object == 0 {
-        return None;
+        return Err(Some("property lists cannot contain NULL".into()));
+    }
+    if depth > MAX_NESTING_DEPTH {
+        return Err(None);
     }
     if string::is_string(object) {
-        return Some(Value::String(string::get(object)));
+        return Ok(Value::String(string::get(object)));
     }
     // One value that isn't a list (or a key that isn't a string) makes the
     // whole list not one, as Apple's: nothing is dropped quietly.
@@ -115,33 +122,35 @@ fn from_object_at(object: Id, depth: usize) -> Option<Value> {
         let entries = collections::dictionary_pairs(object)
             .into_iter()
             .map(|(key, value)| {
-                let key = string::is_string(key).then(|| string::get(key))?;
-                Some((key, from_object_at(value, depth + 1)?))
+                if !string::is_string(key) {
+                    return Err(Some(refusals::wrong_key(key)));
+                }
+                Ok((string::get(key), value_of(value, depth + 1)?))
             })
-            .collect::<Option<_>>()?;
-        return Some(Value::Dict(entries));
+            .collect::<Result<_, _>>()?;
+        return Ok(Value::Dict(entries));
     }
     if collections::is_array(object) {
-        return Some(Value::Array(
+        return Ok(Value::Array(
             collections::array_items(object)
                 .into_iter()
-                .map(|item| from_object_at(item, depth + 1))
-                .collect::<Option<_>>()?,
+                .map(|item| value_of(item, depth + 1))
+                .collect::<Result<_, _>>()?,
         ));
     }
     if collections::is_number(object) {
         // The number's own kind and exact value (integers don't pass through a double).
-        return Some(number_value(object));
+        return Ok(number_value(object));
     }
     if data::is_data(object) {
-        return Some(Value::Data(data::bytes(object)));
+        return Ok(Value::Data(data::bytes(object)));
     }
     let date_class = runtime::class_named("NSDate");
     if date_class != 0 && runtime::send(object, "isKindOfClass:", &[date_class]) & 0xFF != 0 {
-        return Some(Value::Date(dates::date_seconds(object)));
+        return Ok(Value::Date(dates::date_seconds(object)));
     }
     crate::log!("can't save {} in a settings file", string::describe(object));
-    None
+    Err(Some(refusals::wrong_value(object)))
 }
 
 /// Uses the same primitive representation in property lists and keyed archives.
@@ -163,7 +172,7 @@ fn parse_any(bytes: &[u8], allow_strings: bool) -> Option<Value> {
     }
     let text = decode_text(bytes);
     let head = text.trim_start();
-    if head.starts_with("<?xml") || head.starts_with("<!DOCTYPE") || head.starts_with("<plist") {
+    if is_xml(head) {
         return xml_format::parse_xml(&text);
     }
     if allow_strings || head.starts_with('{') || head.starts_with('(') {
@@ -171,6 +180,10 @@ fn parse_any(bytes: &[u8], allow_strings: bool) -> Option<Value> {
     } else {
         None
     }
+}
+
+fn is_xml(head: &str) -> bool {
+    head.starts_with("<?xml") || head.starts_with("<!DOCTYPE") || head.starts_with("<plist")
 }
 
 /// Decodes property-list text bytes from UTF-16 (when a BOM is present) or UTF-8.

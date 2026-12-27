@@ -2,27 +2,27 @@
 //!
 //! Used by `super::register` (re-exported to `crate::apple::register`) so iPhone apps can serialize
 //! and deserialize XML and binary property lists via both modern and legacy Foundation selectors.
-//! Uses `super`, sibling `collections`, `data`, and `string`, `apple::services::extras`,
+//! Uses `super` (also for reading and refusals), sibling `collections`, `data`, and `string`,
 //! `apple::shared::{counted, object}`, `apple_objects::runtime`, and `loader::symbols`.
 //!
 //! Main parts, in order: format and error constants, `register`, conversion helpers (`to_data`,
 //! `from_data`), and Objective-C class methods.
 
 use super::super::{collections, data, string};
-use super::{from_object, parse, to_binary, to_object, to_xml};
-use crate::apple::services::extras;
+use super::refusals::Refusal;
+use super::{bytes_to_save, to_object, value_read};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class};
 use crate::apple_objects::runtime::{Class, Id, Sel};
 use crate::loader::symbols::Registry;
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
+/// `NSPropertyListOpenStepFormat` format constant, which can be read but not written.
+pub(super) const OPENSTEP_FORMAT: usize = 1;
 /// `NSPropertyListXMLFormat_v1_0` format constant.
 pub(super) const XML_FORMAT: usize = 100;
 /// `NSPropertyListBinaryFormat_v1_0` format constant.
 pub(super) const BINARY_FORMAT: usize = 200;
-const COCOA_READ_CORRUPT_ERROR: isize = 3840;
-const COCOA_WRITE_STREAM_ERROR: isize = 3851;
 
 /// Registers the `NSPropertyListSerialization` class and its serialization class methods.
 pub fn register(_registry: &mut Registry) {
@@ -48,51 +48,40 @@ fn put<T>(output: *mut T, value: T) {
     }
 }
 
-/// Serializes `list` to autoreleased `NSData` in `XML_FORMAT` or `BINARY_FORMAT`.
-fn to_data(list: Id, format: usize) -> Option<Id> {
-    let value = from_object(list)?;
-    let bytes = match format {
-        XML_FORMAT => to_xml(&value).into_bytes(),
-        BINARY_FORMAT => to_binary(&value),
-        _ => return None,
-    };
-    Some(counted::autorelease(data::make(&bytes)))
+/// Gives an older call's caller the refusal as a string.
+fn tell(description: *mut Id, refusal: &Refusal) {
+    if let Some(words) = refusal.description() {
+        put(description, string::make(words));
+    }
 }
 
-fn from_data(source_data: Id, format: *mut usize) -> Option<Id> {
-    if source_data == 0 || !data::is_data(source_data) {
-        return None;
-    }
-    let bytes = data::bytes(source_data);
-    let value = parse(&bytes)?;
-    put(
-        format,
-        if bytes.starts_with(b"bplist") {
-            BINARY_FORMAT
-        } else {
-            XML_FORMAT
-        },
-    );
-    Some(to_object(&value))
+/// Serializes `list` to autoreleased `NSData` in `XML_FORMAT` or `BINARY_FORMAT`.
+fn to_data(list: Id, format: usize) -> Result<Id, Refusal> {
+    let bytes = bytes_to_save(list, format)?;
+    Ok(counted::autorelease(data::make(&bytes)))
+}
+
+fn from_data(source_data: Id, format: *mut usize) -> Result<Id, Refusal> {
+    let bytes = if source_data != 0 && data::is_data(source_data) {
+        data::bytes(source_data)
+    } else {
+        Vec::new()
+    };
+    let (value, read_format) = value_read(&bytes)?;
+    put(format, read_format);
+    Ok(to_object(&value))
 }
 
 extern "C" fn serialize(_: Class, _: Sel, list: Id, format: usize, _options: usize, error: *mut Id) -> Id {
-    to_data(list, format).unwrap_or_else(|| {
-        put(
-            error,
-            extras::error_autoreleased(
-                "NSCocoaErrorDomain",
-                COCOA_WRITE_STREAM_ERROR,
-                "The property list can't be written.",
-            ),
-        );
+    to_data(list, format).unwrap_or_else(|refusal| {
+        refusal.report(error);
         0
     })
 }
 
 extern "C" fn serialize_old(_: Class, _: Sel, list: Id, format: usize, description: *mut Id) -> Id {
-    to_data(list, format).unwrap_or_else(|| {
-        put(description, string::make("Property list invalid for format"));
+    to_data(list, format).unwrap_or_else(|refusal| {
+        tell(description, &refusal);
         0
     })
 }
@@ -105,15 +94,12 @@ extern "C" fn deserialize(
     format: *mut usize,
     error: *mut Id,
 ) -> Id {
-    from_data(source_data, format).unwrap_or_else(|| {
-        put(
-            error,
-            extras::error_autoreleased(
-                "NSCocoaErrorDomain",
-                COCOA_READ_CORRUPT_ERROR,
-                "The data couldn't be read because it isn't in the correct format.",
-            ),
-        );
+    if source_data == 0 {
+        collections::raise_named("NSInvalidArgumentException", "data parameter is nil".into());
+        return 0;
+    }
+    from_data(source_data, format).unwrap_or_else(|refusal| {
+        refusal.report(error);
         0
     })
 }
@@ -126,8 +112,8 @@ extern "C" fn deserialize_old(
     format: *mut usize,
     description: *mut Id,
 ) -> Id {
-    from_data(source_data, format).unwrap_or_else(|| {
-        put(description, string::make("Unexpected character at line 1"));
+    from_data(source_data, format).unwrap_or_else(|refusal| {
+        tell(description, &refusal);
         0
     })
 }

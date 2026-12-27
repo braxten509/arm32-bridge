@@ -7,9 +7,13 @@
 //! Main parts, in order: submodules, the `Payload` each object carries, `register`, and helpers
 //! that define the classes and make, read and free their objects.
 
+mod code128;
 mod color;
 mod context;
 mod effect;
+mod extra_filters;
+mod extra_kinds;
+mod extra_warps;
 mod filter;
 mod filter_list;
 mod gl_draw;
@@ -21,8 +25,10 @@ mod more_kinds;
 mod neighbors;
 mod patterns;
 mod pixels;
+mod qr_code;
 mod raster;
 mod recipe;
+mod variable_blur;
 mod warmth;
 mod warps;
 

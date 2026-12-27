@@ -5,11 +5,13 @@
 //! `super::calendar_math`, `super::time_zone::resolve_wall`, and `super::UNDEFINED`.
 //!
 //! Main parts, in order: `NSCalendarUnit` bitmasks and slot index constants, public
-//! `components_of`, `difference`, and `wall_from_components`, and internal `add_components`.
+//! `components_of`, `components_of_full`, `difference`, and `wall_from_components`, and
+//! internal `add_components`.
 
 use super::calendar_math::{
-    add_months, arithmetic_kind, cal_date, cal_wall, wall_of, week_of_month, week_of_year, week_one_start, weekday_of,
-    Kind, NANOS_PER_SECOND, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
+    add_months, add_months_checked, add_years_checked, arithmetic_kind, cal_date, cal_wall_checked,
+    cal_wall_leap_checked, months_between, wall_of, week_of_month, week_of_year, week_one_start, weekday_of,
+    years_between, Kind, NANOS_PER_SECOND, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
 };
 use super::time_zone::resolve_wall;
 use super::UNDEFINED;
@@ -71,8 +73,8 @@ pub(super) const UNIT_SLOTS: [(u64, usize); SLOTS] = [
     (UNIT_WEEK, WEEK),
 ];
 
-/// Returns every calendar component slot for wall-clock `wall` in `kind`.
-pub fn components_of(kind: Kind, wall: f64, first_weekday: i64, min_days: i64) -> [i64; SLOTS] {
+/// Returns every calendar component slot and the `is_leap_month` flag for `wall` in `kind`.
+pub fn components_of_full(kind: Kind, wall: f64, first_weekday: i64, min_days: i64) -> ([i64; SLOTS], bool) {
     let date = cal_date(kind, wall);
     let (week, week_year) = week_of_year(date.days, first_weekday, min_days);
     let mut values = [0; SLOTS];
@@ -91,7 +93,12 @@ pub fn components_of(kind: Kind, wall: f64, first_weekday: i64, min_days: i64) -
     values[WEEK_OF_YEAR] = week;
     values[WEEK] = week;
     values[YEAR_FOR_WEEK] = week_year + (date.year - date.gregorian_year);
-    values
+    (values, date.is_leap_month)
+}
+
+/// Returns every calendar component slot for wall-clock `wall` in `kind`.
+pub fn components_of(kind: Kind, wall: f64, first_weekday: i64, min_days: i64) -> [i64; SLOTS] {
+    components_of_full(kind, wall, first_weekday, min_days).0
 }
 
 /// Computes the calendar difference between two Unix timestamps in the requested `units`.
@@ -138,14 +145,20 @@ pub fn difference(kind: Kind, units: u64, from: f64, to: f64, offset: &dyn Fn(f6
     };
     advance(
         &[(UNIT_YEAR, YEAR)],
-        &|current_wall| cal_date(arithmetic, to_wall).year - cal_date(arithmetic, current_wall).year,
-        &|current_wall, delta| add_months(kind, current_wall, delta * 12),
+        &|current_wall| {
+            years_between(
+                arithmetic,
+                &cal_date(arithmetic, current_wall),
+                &cal_date(arithmetic, to_wall),
+            )
+        },
+        &|current_wall, delta| add_years_checked(kind, current_wall, delta).unwrap_or(current_wall),
     );
     advance(
         &[(UNIT_MONTH, MONTH)],
         &|current_wall| {
             let (start_date, end_date) = (cal_date(arithmetic, current_wall), cal_date(arithmetic, to_wall));
-            (end_date.year * 12 + end_date.month) - (start_date.year * 12 + start_date.month)
+            months_between(arithmetic, &start_date, &end_date)
         },
         &|current_wall, delta| add_months(kind, current_wall, delta),
     );
@@ -197,8 +210,15 @@ pub fn difference(kind: Kind, units: u64, from: f64, to: f64, offset: &dyn Fn(f6
     values
 }
 
-/// Converts component slot `values` into wall-clock seconds using iOS defaults for missing fields.
-pub fn wall_from_components(kind: Kind, values: &[i64; SLOTS], first_weekday: i64, min_days: i64, now_era: i64) -> f64 {
+/// Converts component slots and `is_leap_month` into wall-clock seconds, or `None` if out of range.
+pub fn wall_from_components_checked(
+    kind: Kind,
+    values: &[i64; SLOTS],
+    is_leap_month: bool,
+    first_weekday: i64,
+    min_days: i64,
+    now_era: i64,
+) -> Option<f64> {
     let get = |slot: usize, default: i64| {
         if values[slot] == UNDEFINED {
             default
@@ -212,40 +232,116 @@ pub fn wall_from_components(kind: Kind, values: &[i64; SLOTS], first_weekday: i6
     } else {
         values[WEEK]
     };
-    if values[MONTH] == UNDEFINED && values[DAY] == UNDEFINED && week != UNDEFINED && kind != Kind::IslamicCivil {
+    if values[MONTH] == UNDEFINED
+        && values[DAY] == UNDEFINED
+        && week != UNDEFINED
+        && matches!(
+            kind,
+            Kind::Gregorian | Kind::Iso8601 | Kind::Buddhist | Kind::Japanese | Kind::RepublicOfChina
+        )
+    {
         let year = if values[YEAR_FOR_WEEK] != UNDEFINED {
             values[YEAR_FOR_WEEK]
         } else {
             get(YEAR, 1)
         };
-        let gregorian_year = cal_date(kind, cal_wall(kind, get(ERA, now_era), year, 7, 1, 0, 0, 0, 0)).gregorian_year;
-        let start = week_one_start(gregorian_year, first_weekday, min_days) + (week - 1) * 7;
+        let mid_wall = cal_wall_checked(kind, get(ERA, now_era), year, 7, 1, 0, 0, 0, 0)?;
+        let gregorian_year = cal_date(kind, mid_wall).gregorian_year;
+        let start = week_one_start(gregorian_year, first_weekday, min_days)
+            .checked_add(week.checked_sub(1)?.checked_mul(7)?)?;
         let weekday = get(WEEKDAY, first_weekday);
-        let day = start + (weekday - first_weekday).rem_euclid(7);
-        return wall_of(day, hour, minute, second, nanos);
+        let day = start.checked_add((weekday.checked_sub(first_weekday)?).rem_euclid(7))?;
+        return Some(wall_of(day, hour, minute, second, nanos));
     }
     let (era, year, month) = (get(ERA, now_era), get(YEAR, 1), get(MONTH, 1));
     if values[DAY] == UNDEFINED && values[WEEKDAY] != UNDEFINED {
-        let first = cal_date(kind, cal_wall(kind, era, year, month, 1, 0, 0, 0, 0)).days;
+        let first_wall = cal_wall_leap_checked(kind, era, year, month, is_leap_month, 1, 0, 0, 0, 0)?;
+        let first = cal_date(kind, first_wall).days;
         let ordinal = get(WEEKDAY_ORDINAL, 1);
-        let day = first + (values[WEEKDAY] - weekday_of(first)).rem_euclid(7) + (ordinal - 1) * 7;
-        return wall_of(day, hour, minute, second, nanos);
+        let day = first
+            .checked_add((values[WEEKDAY].checked_sub(weekday_of(first))?).rem_euclid(7))?
+            .checked_add(ordinal.checked_sub(1)?.checked_mul(7)?)?;
+        return Some(wall_of(day, hour, minute, second, nanos));
     }
-    cal_wall(kind, era, year, month, get(DAY, 1), hour, minute, second, nanos)
+    cal_wall_leap_checked(
+        kind,
+        era,
+        year,
+        month,
+        is_leap_month,
+        get(DAY, 1),
+        hour,
+        minute,
+        second,
+        nanos,
+    )
 }
 
-/// Adds component offsets to Unix timestamp `unix` (wall-clock for days+, real time for hours-).
+/// Converts component slot `values` into wall-clock seconds using iOS defaults for missing fields.
+pub fn wall_from_components(kind: Kind, values: &[i64; SLOTS], first_weekday: i64, min_days: i64, now_era: i64) -> f64 {
+    wall_from_components_checked(kind, values, false, first_weekday, min_days, now_era).unwrap_or(0.0)
+}
+
+/// Adds component offsets to Unix timestamp `unix`, returning `unix` unchanged if out of range.
 pub(super) fn add_components(kind: Kind, unix: f64, values: &[i64; SLOTS], offset: &dyn Fn(f64) -> i64) -> f64 {
     let get = |slot: usize| if values[slot] == UNDEFINED { 0 } else { values[slot] };
-    let months = get(YEAR) * 12 + get(QUARTER) * 3 + get(MONTH);
-    let weeks = get(WEEK_OF_YEAR) + get(WEEK_OF_MONTH) + get(WEEK);
-    let days = get(DAY) + weeks * 7 + get(WEEKDAY) + get(WEEKDAY_ORDINAL) * 7;
-    let unix = if months == 0 && days == 0 {
+    let years = get(YEAR);
+    let Some(months) = get(QUARTER)
+        .checked_mul(3)
+        .and_then(|quarter_months| quarter_months.checked_add(get(MONTH)))
+    else {
+        return unix;
+    };
+    let Some(weeks) = get(WEEK_OF_YEAR)
+        .checked_add(get(WEEK_OF_MONTH))
+        .and_then(|week_total| week_total.checked_add(get(WEEK)))
+    else {
+        return unix;
+    };
+    let Some(days) = weeks
+        .checked_mul(7)
+        .and_then(|week_days| week_days.checked_add(get(DAY)))
+        .and_then(|total_days| total_days.checked_add(get(WEEKDAY)))
+        .and_then(|total_days| {
+            get(WEEKDAY_ORDINAL)
+                .checked_mul(7)
+                .and_then(|ordinal_days| total_days.checked_add(ordinal_days))
+        })
+    else {
+        return unix;
+    };
+    let unix = if years == 0 && months == 0 && days == 0 {
         unix
     } else {
-        let wall = unix + offset(unix) as f64;
-        resolve_wall(add_months(kind, wall, months) + (days * SECONDS_PER_DAY) as f64, offset)
+        let mut wall = unix + offset(unix) as f64;
+        if years != 0 {
+            let Some(next) = add_years_checked(kind, wall, years) else {
+                return unix;
+            };
+            wall = next;
+        }
+        if months != 0 {
+            let Some(next) = add_months_checked(kind, wall, months) else {
+                return unix;
+            };
+            wall = next;
+        }
+        let Some(day_seconds) = days.checked_mul(SECONDS_PER_DAY) else {
+            return unix;
+        };
+        let next_wall = wall + day_seconds as f64;
+        if !next_wall.is_finite() {
+            return unix;
+        }
+        resolve_wall(next_wall, offset)
     };
-    unix + (get(HOUR) * SECONDS_PER_HOUR + get(MINUTE) * SECONDS_PER_MINUTE + get(SECOND)) as f64
-        + get(NANOSECOND) as f64 / NANOS_PER_SECOND as f64
+    let extra_seconds = i128::from(get(HOUR)) * i128::from(SECONDS_PER_HOUR)
+        + i128::from(get(MINUTE)) * i128::from(SECONDS_PER_MINUTE)
+        + i128::from(get(SECOND));
+    let result = unix + extra_seconds as f64 + get(NANOSECOND) as f64 / NANOS_PER_SECOND as f64;
+    if result.is_finite() {
+        result
+    } else {
+        unix
+    }
 }

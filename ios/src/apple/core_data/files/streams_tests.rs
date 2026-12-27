@@ -207,7 +207,7 @@ fn file_manager_urls_calendar_locale_formatters_and_archiver() {
         "canonicalLocaleIdentifierFromString:",
         &[string::make("zh-hans-cn")],
     );
-    assert_eq!(string::get(canonical), "zh_Hans_CN");
+    assert_eq!(string::get(canonical), "zh-Hans-CN");
     assert_eq!(
         runtime::send(
             runtime::class_named("NSLocale"),

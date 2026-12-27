@@ -26,6 +26,7 @@ mod parsing;
 mod paths;
 pub(crate) mod plural_rules;
 mod plurals;
+pub(crate) mod validated_format;
 
 #[cfg(test)]
 mod plural_tests;
@@ -102,17 +103,22 @@ pub struct Range {
 pub fn register(registry: &mut Registry) {
     let string = define_class("NSString", "NSObject", STRING_INSTANCE_SIZE);
     let mutable = define_class("NSMutableString", "NSString", STRING_INSTANCE_SIZE);
+    let simple = define_class("NSSimpleCString", "NSString", CONSTANT_STRING_INSTANCE_SIZE);
+    let legacy_constant = define_class("NSConstantString", "NSSimpleCString", CONSTANT_STRING_INSTANCE_SIZE);
     let constant = define_class("__NSCFConstantString", "NSString", CONSTANT_STRING_INSTANCE_SIZE);
     CLASSES.set([string, mutable, constant]).ok();
     registry.data("__CFConstantStringClassReference", constant);
 
     sweeper::sweep_class(string, clean_up);
     sweeper::sweep_class(mutable, clean_up);
+    sweeper::sweep_class(simple, clean_up);
+    sweeper::sweep_class(legacy_constant, clean_up);
 
     casing::register_methods(string);
     creation::register_methods(string, mutable);
     encoding::register_methods(string);
     formatting::register_methods(string, mutable);
+    validated_format::register_methods(string);
     operations::register_methods(string);
     operations_extras::register_methods(string);
     parsing::register_methods(string);

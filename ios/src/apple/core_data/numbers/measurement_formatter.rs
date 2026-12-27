@@ -507,8 +507,11 @@ fn unit_table() -> &'static UnitTable {
 }
 
 fn language_for_locale(active_locale: Id) -> String {
-    let identifier = locale_identifier(active_locale);
-    let (language, country, _) = split_identifier(&identifier);
+    language_for_identifier(&locale_identifier(active_locale))
+}
+
+fn language_for_identifier(identifier: &str) -> String {
+    let (language, country, _) = split_identifier(identifier);
     let traditional =
         identifier.contains("Hant") || (matches!(country.as_str(), "TW" | "HK" | "MO") && !identifier.contains("Hans"));
     match language.as_str() {
@@ -621,6 +624,25 @@ fn format_standalone_unit(unit_key: &str, fallback_symbol: &str, language: &str,
         }
     }
     fallback_symbol.to_string()
+}
+
+/// Formats `number_text` with a CLDR unit template (`style`: 1=short, 2=medium, 3=long).
+pub(crate) fn format_unit_value(
+    unit_key: &str,
+    fallback_symbol: &str,
+    locale_id: &str,
+    style: isize,
+    value: f64,
+    number_text: &str,
+) -> String {
+    let language = language_for_identifier(locale_id);
+    format_with_cldr(unit_key, fallback_symbol, &language, style, value, number_text)
+}
+
+/// Returns the standalone localized unit label (`style`: 1=short, 2=medium, 3=long).
+pub(crate) fn standalone_unit_label(unit_key: &str, fallback_symbol: &str, locale_id: &str, style: isize) -> String {
+    let language = language_for_identifier(locale_id);
+    format_standalone_unit(unit_key, fallback_symbol, &language, style)
 }
 
 fn join_fallback(number_text: &str, symbol: &str, style: isize) -> String {

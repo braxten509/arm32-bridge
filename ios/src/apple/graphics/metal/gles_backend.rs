@@ -3,12 +3,12 @@
 //! Used by `super::backend` to manage GLES 3 buffers, textures, samplers, compiled shader
 //! programs, and safe EGL context switching without disturbing OpenGL ES games on the calling thread.
 //!
-//! Uses `super::{backend, constants, gles_blit, gles_compute, gles_draw, gles_present,
-//! gles_readback, gles_samplers, gles_shaders, gles_symbols, gles_textures, MetalRegion}`, `crate::apple::graphics::{eagl, metal_shaders, opengl}`, and
+//! Uses `super::{backend, constants, gles_blit, gles_compute, gles_context, gles_draw,
+//! gles_present, gles_readback, gles_samplers, gles_shaders, gles_symbols, gles_textures, MetalRegion}`, `crate::apple::graphics::{eagl, metal_shaders, opengl}`, and
 //! `std::sync::Mutex`.
 //!
 //! Main parts, in order: shader constants, compiled pipeline and `GlesState` types,
-//! `EglContextGuard`, `GlesBackend` implementing `MetalBackend`, and shader compile/link helpers.
+//! `GlesBackend` implementing `MetalBackend`, and shader compile/link helpers.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -21,6 +21,7 @@ use super::gles_compute::{
     CompiledComputePipeline, ComputeLimits, GL_BUFFER_UPDATE_BARRIER_BIT, GL_FRAMEBUFFER_BARRIER_BIT,
     GL_TEXTURE_FETCH_BARRIER_BIT, GL_TEXTURE_UPDATE_BARRIER_BIT,
 };
+use super::gles_context::EglContextGuard;
 use super::gles_corners::TurnedDraws;
 use super::gles_held::HeldCopies;
 use super::gles_images::RenderImages;
@@ -30,17 +31,15 @@ use super::gles_shaders::{build_render_pipeline, UnitLimits};
 use super::gles_state::DrawAbilities;
 use super::gles_symbols::{
     glBufferData, glBufferSubData, glDeleteBuffers, glDeleteProgram, glDeleteTextures, glGenBuffers,
-    EGL_CONTEXT_CLIENT_VERSION, EGL_DRAW, EGL_HEIGHT, EGL_NONE, EGL_READ, EGL_WIDTH, GL_ARRAY_BUFFER,
-    GL_COPY_READ_BUFFER, GL_DYNAMIC_DRAW, GL_MAJOR_VERSION, GL_MAP_READ_BIT, GL_MINOR_VERSION,
-    GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
+    EGL_CONTEXT_CLIENT_VERSION, EGL_HEIGHT, EGL_NONE, EGL_WIDTH, GL_ARRAY_BUFFER, GL_COPY_READ_BUFFER, GL_DYNAMIC_DRAW,
+    GL_MAJOR_VERSION, GL_MAP_READ_BIT, GL_MINOR_VERSION, GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
 };
 use super::gles_textures::{allocate_gl_texture, describe_texture, upload_texture_with_current_context};
 use super::gles_views::{add_mirror, add_shared, make_view, refresh, written, ViewPlace, Views};
 use super::gles_visibility::Visibility;
 use super::{gles_blit, gles_compute, gles_draw, gles_present, MetalRegion};
 use crate::apple::graphics::eagl::{
-    self, eglCreateContext, eglCreatePbufferSurface, eglDestroyContext, eglDestroySurface, eglGetCurrentContext,
-    eglGetCurrentSurface, eglGetError, eglMakeCurrent, SharedEgl,
+    self, eglCreateContext, eglCreatePbufferSurface, eglDestroyContext, eglDestroySurface, eglGetError, SharedEgl,
 };
 use crate::apple::graphics::metal_shaders::{HeldResource, SamplerChoice, ShaderStage};
 use crate::apple::graphics::opengl::{self, Enum};
@@ -274,65 +273,6 @@ impl Drop for GlesState {
         }
         if self.pbuffer != 0 {
             unsafe { eglDestroySurface(self.egl.display, self.pbuffer) };
-        }
-    }
-}
-
-/// RAII guard switching the calling thread to Metal's private EGL context and restoring on drop.
-struct EglContextGuard {
-    display: usize,
-    previous_display: usize,
-    previous_draw: usize,
-    previous_read: usize,
-    previous_context: usize,
-}
-
-impl EglContextGuard {
-    fn enter(state: &GlesState) -> Option<Self> {
-        if state.context == 0 {
-            return None;
-        }
-        eagl::detach_window_for_metal();
-        let previous_context = unsafe { eglGetCurrentContext() };
-        let previous_display = unsafe { opengl::eglGetCurrentDisplay() };
-        let previous_draw = unsafe { eglGetCurrentSurface(EGL_DRAW) };
-        let previous_read = unsafe { eglGetCurrentSurface(EGL_READ) };
-        let surface = state.offscreen_surface();
-        let ok = unsafe { eglMakeCurrent(state.egl.display, surface, surface, state.context) };
-        if ok == 0 {
-            crate::log!("Metal: failed to bind private EGL context (error {:#x})", unsafe {
-                eglGetError()
-            });
-            return None;
-        }
-        Some(Self {
-            display: state.egl.display,
-            previous_display,
-            previous_draw,
-            previous_read,
-            previous_context,
-        })
-    }
-}
-
-impl Drop for EglContextGuard {
-    fn drop(&mut self) {
-        unsafe {
-            if self.previous_context != 0 {
-                let restore_display = if self.previous_display != 0 {
-                    self.previous_display
-                } else {
-                    self.display
-                };
-                let _ = eglMakeCurrent(
-                    restore_display,
-                    self.previous_draw,
-                    self.previous_read,
-                    self.previous_context,
-                );
-            } else {
-                let _ = eglMakeCurrent(self.display, 0, 0, 0);
-            }
         }
     }
 }
@@ -634,6 +574,14 @@ impl MetalBackend for GlesBackend {
         self.with_state(|state| state.compute_limits.threads_in_step)
     }
 
+    fn wait_until_done(&self) {
+        self.with_state(|state| {
+            if let Some(_guard) = EglContextGuard::enter(state) {
+                super::gles_symbols::wait_gpu_fence();
+            }
+        });
+    }
+
     fn execute_commands(&self, commands: &[RecordedCommand], presents: &[PresentRequest]) -> Result<(), String> {
         self.with_state(|state| {
             let Some(_guard) = EglContextGuard::enter(state) else {
@@ -642,10 +590,12 @@ impl MetalBackend for GlesBackend {
             for command in commands {
                 match command {
                     RecordedCommand::RenderPass { pass, actions } => {
-                        gles_draw::execute_render_pass(state, pass, actions)
+                        gles_draw::execute_render_pass(state, pass, actions)?
                     }
                     RecordedCommand::Blit(actions) => gles_blit::execute_blit_actions(state, actions),
                     RecordedCommand::Compute(actions) => gles_compute::execute_compute_actions(state, actions),
+                    // Run by `commands::run_in_order`, outside the backend's lock.
+                    RecordedCommand::Processor(_) => {}
                 }
             }
             for request in presents {

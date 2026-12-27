@@ -5308,3 +5308,19 @@
 + zettabytes @@: NSUnitInformationStorage
 - zoneID @@: CKRecordID CKRecordZone
 - zoneName @@: CKRecordZoneID
+- borderColor Q@: MTLSamplerDescriptor
+- compareFunction Q@: MTLSamplerDescriptor
+- defaultRasterSampleCount Q@: MTLRenderPassDescriptor
+- inputPrimitiveTopology Q@: MTLRenderPipelineDescriptor
+- languageVersion Q@: MTLCompileOptions
+- libraryType Q@: MTLCompileOptions
+- lodAverage B@: MTLSamplerDescriptor
+- magFilter Q@: MTLSamplerDescriptor
+- maxTessellationFactor Q@: MTLRenderPipelineDescriptor
+- maxTotalThreadsPerThreadgroup Q@: MTLComputePipelineDescriptor
+- maxVertexAmplificationCount Q@: MTLRenderPipelineDescriptor
+- maxVertexCallStackDepth Q@: MTLRenderPipelineDescriptor
+- minFilter Q@: MTLSamplerDescriptor
+- mutability Q@: MTLPipelineBufferDescriptor
+- preserveInvariance B@: MTLCompileOptions
+- size Q@: MTLHeapDescriptor MTLHeap

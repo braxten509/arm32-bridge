@@ -70,16 +70,30 @@ pub(super) struct Page {
     pub(super) destinations: Vec<(String, Point)>,
     /// What was drawn, in order, each under a structure element or none.
     pub(super) contents: Vec<(Option<usize>, PageContent)>,
+    /// For each of `contents`, the name of the marked content it belongs to, when no element holds it.
+    pub(super) content_tags: Vec<Option<String>>,
+    /// For each of `contents`, the number of the marked item it was drawn in.
+    pub(super) marked_items: Vec<Option<usize>>,
+    /// The structure element that owns each of `links`, if one does.
+    pub(super) link_elements: Vec<Option<usize>>,
     pub(super) uses_font: bool,
     /// Fill and stroke opacities, in thousandths, that the drawing names as `Gs<fill>_<stroke>`.
     pub(super) alphas: BTreeSet<(u16, u16)>,
 }
 
+impl Page {
+    /// Notes the marked content, as its number and name, that the newest of `contents` was drawn in.
+    pub(super) fn note_marked(&mut self, marked: Option<(usize, String)>) {
+        self.marked_items.push(marked.as_ref().map(|(item, _)| *item));
+        self.content_tags.push(marked.map(|(_, name)| name));
+    }
+}
+
 /// A structure element of a tagged file.
 pub(super) struct Element {
-    pub(super) kind: &'static str,
+    pub(super) kind: String,
     pub(super) parent: Option<usize>,
-    /// `T`, `Alt`, `ActualText` and `Lang`.
+    /// `T`, `Alt`, `ActualText`, `Lang`, and `E`.
     pub(super) texts: Vec<(&'static str, String)>,
 }
 
@@ -108,6 +122,8 @@ pub(super) struct Document {
     pub(super) metadata: Vec<u8>,
     pub(super) pages: Vec<Page>,
     pub(super) elements: Vec<Element>,
+    /// Optional IDTree entries mapping unique string identifiers to structure element indices.
+    pub(super) id_entries: Vec<(String, usize)>,
     /// The outline's root, whose own title is not shown.
     pub(super) outline: Option<Bookmark>,
     pub(super) protection: Option<Protection>,
@@ -231,6 +247,8 @@ pub(super) fn write(document: &Document) -> Vec<u8> {
 
     // For each page, the elements its marked content numbers stand for.
     let mut marked: Vec<Vec<usize>> = vec![Vec::new(); document.pages.len()];
+    let mut annotation_parents: Vec<(usize, usize)> = Vec::new();
+    let mut next_struct_parent = document.pages.len();
     // For each element, what it holds.
     let mut kids: Vec<String> = vec![String::new(); document.elements.len()];
     let mut roots = Vec::new();
@@ -248,7 +266,7 @@ pub(super) fn write(document: &Document) -> Vec<u8> {
         let mut pictures = String::new();
         let mut image_index = 0usize;
         let area = page.media_box;
-        for (element, item) in &page.contents {
+        for (index, (element, item)) in page.contents.iter().enumerate() {
             let shown = match item {
                 PageContent::Raster(raster) => {
                     let mask = objects.reserve();
@@ -276,10 +294,17 @@ pub(super) fn write(document: &Document) -> Vec<u8> {
                     let mark = marked[place].len();
                     marked[place].push(elements[element]);
                     kids[element] += &format!("<< /Type /MCR /Pg {number} 0 R /MCID {mark} >> ");
-                    let kind = name(document.elements[element].kind);
+                    let kind = name(&document.elements[element].kind);
                     drawing += &format!("{kind} << /MCID {mark} >> BDC {shown} EMC\n");
                 }
-                None => drawing += &format!("{shown}\n"),
+                None => {
+                    if let Some(Some(tag)) = page.content_tags.get(index) {
+                        let kind = name(tag);
+                        drawing += &format!("{kind} BMC {shown} EMC\n");
+                    } else {
+                        drawing += &format!("{shown}\n");
+                    }
+                }
             }
         }
         objects.stream(content, "", drawing.as_bytes());
@@ -308,17 +333,25 @@ pub(super) fn write(document: &Document) -> Vec<u8> {
             let notes: Vec<usize> = page
                 .links
                 .iter()
-                .map(|(area, target)| {
+                .enumerate()
+                .map(|(link_index, (area, target))| {
                     let note = objects.reserve();
                     let target = match target {
                         Target::Url(url) => format!("/A << /S /URI /URI {} >>", objects.text(note, url)),
                         Target::Named(destination) => format!("/Dest {}", name(destination)),
                     };
                     let area = corners(*area);
-                    objects.set(
-                        note,
-                        format!("<< /Type /Annot /Subtype /Link /Border [ 0 0 0 ] /Rect {area} {target} >>"),
-                    );
+                    let mut dict = format!("<< /Type /Annot /Subtype /Link /Border [ 0 0 0 ] /Rect {area} {target}");
+                    if let Some(Some(elem_index)) = page.link_elements.get(link_index) {
+                        if *elem_index < elements.len() {
+                            let struct_parent = next_struct_parent;
+                            next_struct_parent += 1;
+                            annotation_parents.push((struct_parent, elements[*elem_index]));
+                            dict += &format!(" /StructParent {struct_parent}");
+                            kids[*elem_index] += &format!("<< /Type /OBJR /Pg {number} 0 R /Obj {note} 0 R >> ");
+                        }
+                    }
+                    objects.set(note, dict + " >>");
                     note
                 })
                 .collect();
@@ -363,23 +396,39 @@ pub(super) fn write(document: &Document) -> Vec<u8> {
         for (place, element) in document.elements.iter().enumerate() {
             let number = elements[place];
             let parent = element.parent.map_or(root, |parent| elements[parent]);
-            let mut body = format!("<< /Type /StructElem /S {} /P {parent} 0 R", name(element.kind));
+            let mut body = format!("<< /Type /StructElem /S {} /P {parent} 0 R", name(&element.kind));
             for (key, value) in &element.texts {
                 body += &format!(" /{key} {}", objects.text(number, value));
             }
             objects.set(number, body + &format!(" /K [ {}] >>", kids[place]));
         }
-        let by_page: String = marked
+        let mut parent_entries: String = marked
             .iter()
             .enumerate()
             .map(|(place, found)| format!("{place} [ {}] ", references(found)))
             .collect();
-        let numbers = objects.add(format!("<< /Nums [ {by_page}] >>"));
+        for (struct_parent, element_object) in &annotation_parents {
+            parent_entries += &format!("{struct_parent} {element_object} 0 R ");
+        }
+        let numbers = objects.add(format!("<< /Nums [ {parent_entries}] >>"));
         let children = references(&roots);
-        objects.set(
-            root,
-            format!("<< /Type /StructTreeRoot /K [ {children}] /ParentTree {numbers} 0 R >>"),
-        );
+        let mut root_body = format!("<< /Type /StructTreeRoot /K [ {children}] /ParentTree {numbers} 0 R");
+        if !document.id_entries.is_empty() {
+            let id_tree = objects.reserve();
+            let mut sorted_ids = document.id_entries.clone();
+            sorted_ids.sort_by(|left, right| left.0.cmp(&right.0));
+            let names: String = sorted_ids
+                .iter()
+                .filter_map(|(id_text, element_index)| {
+                    elements
+                        .get(*element_index)
+                        .map(|object_number| format!("{} {object_number} 0 R ", objects.text(id_tree, id_text)))
+                })
+                .collect();
+            objects.set(id_tree, format!("<< /Names [ {names}] >>"));
+            root_body += &format!(" /IDTree {id_tree} 0 R");
+        }
+        objects.set(root, root_body + " >>");
         entries += &format!(" /MarkInfo << /Marked true >> /StructTreeRoot {root} 0 R");
     }
     if let Some(outline) = document.outline.as_ref().filter(|outline| !outline.children.is_empty()) {

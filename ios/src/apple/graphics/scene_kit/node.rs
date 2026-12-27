@@ -18,8 +18,8 @@ use super::action_runner;
 use super::geometry;
 use super::math::{
     matrix4_compose, matrix4_invert, matrix4_multiply, matrix4_transform_point, quaternion_from_euler,
-    quaternion_normalize, quaternion_to_euler, vector3_length, vector3_sub, ScnBoundingBox, ScnMatrix4, ScnVector3,
-    ScnVector4, MATRIX4_IDENTITY, QUATERNION_IDENTITY, VECTOR3_ONE, VECTOR3_ZERO,
+    quaternion_to_euler, vector3_length, vector3_sub, ScnBoundingBox, ScnMatrix4, ScnVector3, ScnVector4,
+    MATRIX4_IDENTITY, QUATERNION_IDENTITY, VECTOR3_ONE, VECTOR3_ZERO,
 };
 use super::node_animations;
 use super::node_hierarchy;
@@ -151,7 +151,7 @@ pub(super) fn state_effective_matrix(state: &NodeState) -> ScnMatrix4 {
     if state.pivot.values == MATRIX4_IDENTITY.values {
         local
     } else {
-        matrix4_multiply(matrix4_invert(state.pivot), local)
+        matrix4_multiply(local, matrix4_invert(state.pivot))
     }
 }
 
@@ -196,7 +196,6 @@ pub fn node_set_orientation(node: Id, orientation: ScnVector4) {
         return;
     }
     with_node_mut(node, |state| {
-        let orientation = quaternion_normalize(orientation);
         if orientation != state.orientation {
             (state.euler, state.rotation) = (None, None);
         }

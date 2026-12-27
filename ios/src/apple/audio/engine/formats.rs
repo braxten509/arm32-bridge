@@ -35,25 +35,49 @@ const LAYOUT_HEAD_WORDS: usize = 3;
 /// A channel description: label, flags and three coordinates.
 const DESCRIPTION_WORDS: usize = 5;
 
+/// `kAudioChannelLayoutTag_Mono` and `kAudioChannelLayoutTag_Stereo`.
+const TAG_MONO: u32 = (100 << 16) | 1;
+const TAG_STEREO: u32 = (101 << 16) | 2;
+
 /// The words of every `AVAudioChannelLayout`, whose address `layout` hands out.
 static LAYOUTS: Mutex<Option<HashMap<Id, Box<[u32]>>>> = Mutex::new(None);
 
-/// Every format's stream description, boxed because `streamDescription` hands out its address.
-static FORMATS: Mutex<Option<HashMap<Id, Box<Asbd>>>> = Mutex::new(None);
+/// Every format's stream description and optional explicit `AVAudioCommonFormat` (for unknown kinds).
+static FORMATS: Mutex<Option<HashMap<Id, (Box<Asbd>, Option<usize>)>>> = Mutex::new(None);
 
-fn formats() -> MutexGuard<'static, Option<HashMap<Id, Box<Asbd>>>> {
+fn formats() -> MutexGuard<'static, Option<HashMap<Id, (Box<Asbd>, Option<usize>)>>> {
     FORMATS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// The stream description of an `AVAudioFormat`; `None` for nil and other objects.
 pub fn format_of(format: Id) -> Option<Asbd> {
-    formats().as_ref()?.get(&format).map(|description| **description)
+    formats().as_ref()?.get(&format).map(|(description, _)| **description)
 }
 
 /// Makes an autoreleased `AVAudioFormat`.
 pub fn make_format(description: Asbd) -> Id {
     let format = runtime::alloc_instance(runtime::class_named("AVAudioFormat"));
-    counted::autorelease(fill(format, description))
+    counted::autorelease(fill(format, description, None))
+}
+
+/// Makes an autoreleased `AVAudioFormat` carrying a mono or stereo `AVAudioChannelLayout`.
+pub fn make_format_with_layout(description: Asbd) -> Id {
+    let format = runtime::alloc_instance(runtime::class_named("AVAudioFormat"));
+    let tag = match description.channels {
+        1 => Some(TAG_MONO),
+        2 => Some(TAG_STEREO),
+        _ => None,
+    };
+    if let Some(tag) = tag {
+        let layout = layout_init_with_tag(
+            runtime::alloc_instance(runtime::class_named("AVAudioChannelLayout")),
+            0,
+            tag,
+        );
+        property_set_object(format, "layout", layout);
+        counted::release(layout);
+    }
+    counted::autorelease(fill(format, description, None))
 }
 
 /// Apple's own favorite: 32-bit floats, each channel by itself.
@@ -179,10 +203,10 @@ fn register_layout() {
 
 // ----- Making formats -----
 
-fn fill(this: Id, description: Asbd) -> Id {
+fn fill(this: Id, description: Asbd, explicit_kind: Option<usize>) -> Id {
     formats()
         .get_or_insert_with(HashMap::new)
-        .insert(this, Box::new(description));
+        .insert(this, (Box::new(description), explicit_kind));
     if !counted::is_tracked(this) {
         counted::track(this, |gone| {
             formats().as_mut().and_then(|formats| formats.remove(&gone));
@@ -195,7 +219,7 @@ fn fill(this: Id, description: Asbd) -> Id {
 fn fill_plain(this: Id, description: Asbd) -> Id {
     match description.channels > MOST_PLAIN_CHANNELS {
         true => 0,
-        false => fill(this, description),
+        false => fill(this, description, None),
     }
 }
 
@@ -210,7 +234,7 @@ fn fill_with_layout(this: Id, mut description: Asbd, layout: Id) -> Id {
     }
     description.channels = channels;
     property_set_object(this, "layout", layout);
-    fill(this, description)
+    fill(this, description, None)
 }
 
 extern "C" fn init_with_description(this: Id, _: Sel, description: *const u8) -> Id {
@@ -229,7 +253,7 @@ extern "C" fn init_with_description_and_layout(this: Id, _: Sel, description: *c
         0 => fill_plain(this, description),
         _ => {
             property_set_object(this, "layout", layout);
-            fill(this, description)
+            fill(this, description, None)
         }
     }
 }
@@ -243,7 +267,12 @@ extern "C" fn init_standard_with_layout(this: Id, _: Sel, rate: f64, layout: Id)
 }
 
 extern "C" fn init_common(this: Id, _: Sel, kind: usize, rate: f64, channels: u32, together: u8) -> Id {
-    fill_plain(this, common(kind, rate, channels, together != 0))
+    let description = common(kind, rate, channels, together != 0);
+    if description.channels > MOST_PLAIN_CHANNELS {
+        return 0;
+    }
+    let explicit = (!matches!(kind, 0..=4)).then_some(kind);
+    fill(this, description, explicit)
 }
 
 extern "C" fn init_common_with_layout(this: Id, _: Sel, kind: usize, rate: f64, together: u8, layout: Id) -> Id {
@@ -308,7 +337,11 @@ extern "C" fn is_standard(this: Id, _: Sel) -> bool {
 }
 
 extern "C" fn common_format(this: Id, _: Sel) -> usize {
-    kind_of(&shape(this))
+    let explicit = formats()
+        .as_ref()
+        .and_then(|table| table.get(&this))
+        .and_then(|(_, kind)| *kind);
+    explicit.unwrap_or_else(|| kind_of(&shape(this)))
 }
 
 extern "C" fn channel_count(this: Id, _: Sel) -> u32 {
@@ -327,7 +360,7 @@ extern "C" fn stream_description(this: Id, _: Sel) -> *const Asbd {
     formats()
         .as_ref()
         .and_then(|formats| formats.get(&this))
-        .map_or(std::ptr::null(), |description| &**description)
+        .map_or(std::ptr::null(), |(description, _)| &**description)
 }
 
 extern "C" fn channel_layout(this: Id, _: Sel) -> Id {
@@ -400,15 +433,32 @@ extern "C" fn description(this: Id, _: Sel) -> Id {
         "<AVAudioFormat {this:#x}: {:2} ch, {:6} Hz",
         format.channels, format.rate
     );
+    if format.channels == 0 && format.format == LPCM {
+        let endian = if format.flags & FLAG_BIG_ENDIAN != 0 {
+            "big"
+        } else {
+            "little"
+        };
+        let sample = if format.flags & FLAG_FLOAT != 0 {
+            "float"
+        } else {
+            "signed integer"
+        };
+        let order = if is_together(&format) { "" } else { ", deinterleaved" };
+        return string::hand_out(&format!(
+            "{head}, lpcm ({:#010x}) {}-bit {endian}-endian {sample}{order}>",
+            format.flags, format.bits
+        ));
+    }
     let kind = match kind_of(&format) {
         KIND_FLOAT_32 => "Float32",
         KIND_FLOAT_64 => "Float64",
         KIND_INTEGER_16 => "Int16",
         KIND_INTEGER_32 => "Int32",
-        _ if format.format == 0 => return string::make(&format!("{head}>")),
+        _ if format.format == 0 => return string::hand_out(&format!("{head}>")),
         _ => {
             let code = String::from_utf8_lossy(&format.format.to_be_bytes()).into_owned();
-            return string::make(&format!("{head}, {code} ({:#010x})>", format.flags));
+            return string::hand_out(&format!("{head}, {code} ({:#010x})>", format.flags));
         }
     };
     let order = match (format.channels > 1, is_together(&format)) {
@@ -416,7 +466,7 @@ extern "C" fn description(this: Id, _: Sel) -> Id {
         (true, true) => ", interleaved",
         (true, false) => ", deinterleaved",
     };
-    string::make(&format!("{head}, {kind}{order}>"))
+    string::hand_out(&format!("{head}, {kind}{order}>"))
 }
 
 /// Formats never change, so a copy is the format itself.

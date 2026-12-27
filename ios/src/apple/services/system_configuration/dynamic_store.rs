@@ -1,6 +1,6 @@
 //! SystemConfiguration dynamic store, DNS-SD (`dns_sd.h`), and IOKit service queries.
 //!
-//! Used by `super::services::register`. Provides `SCDynamicStore*` (key builders return real
+//! Used by `super::register`. Provides `SCDynamicStore*` (key builders return real
 //! SystemConfiguration paths while store access returns documented iOS unavailability failures),
 //! `SCError`/`SCErrorString`, and `DNSService*` (`RefSockFD`, `RefDeallocate`, `ProcessResult`,
 //! `NATPortMappingCreate`).
@@ -8,7 +8,7 @@
 //! Also provides IOKit (`IOServiceMatching`, `IOServiceGetMatchingService`,
 //! `IORegistryEntryCreateCFProperty`, `IOObjectRelease`/`Retain`). Uses
 //! `crate::apple::core_data::{collections, string}`, `crate::apple::shared::{counted, type_ids}`,
-//! `super::network::support`, `crate::apple_objects::runtime`, and `crate::loader::symbols`.
+//! `super::super::network::support`, `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: status constants and thread-local `SCError`, `register`,
 //! `SCDynamicStore*` functions, `DNSService*` functions, and IOKit functions.
@@ -17,7 +17,7 @@ use std::cell::Cell;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::OnceLock;
 
-use super::network::support;
+use super::super::network::support;
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::{counted, type_ids};
 use crate::apple_objects::runtime::{self, Class, Id};
@@ -137,16 +137,34 @@ fn set_sc_error(code: i32) {
     LAST_SC_ERROR.with(|cell| cell.set(code));
 }
 
-extern "C" fn sc_error() -> i32 {
+pub(super) extern "C" fn sc_error() -> i32 {
     LAST_SC_ERROR.with(Cell::get)
 }
 
-extern "C" fn sc_error_string(status: i32) -> *const c_char {
-    let text = match status {
-        SC_STATUS_OK => c"Success!",
-        SC_STATUS_INVALID_ARGUMENT => c"Invalid argument",
+pub(super) extern "C" fn sc_error_string(status: i32) -> *const c_char {
+    let text: &'static CStr = match status {
+        0 => c"Success!",
+        1001 => c"Failed!",
+        1002 => c"Invalid argument",
+        1003 => c"Permission denied",
+        1004 => c"No such key",
+        1005 => c"Data already exists",
+        // Apple answers 1006 where there is no store.
         SC_STATUS_NO_STORE_SERVER => c"Configuration daemon not (no longer) available",
-        _ => c"Failed!",
+        1007 => c"Lock required for this operation",
+        2001 => c"Configuration daemon session not active",
+        2002 => c"Configuration daemon not (no longer) available",
+        2003 => c"Notifier is currently active",
+        3001 => c"Preference session not active",
+        3002 => c"Preferences update currently in progress",
+        3003 => c"Configuration file not found",
+        3004 => c"No such link",
+        3005 => c"Write attempted on stale version of object",
+        3006 => c"Maximum link count exceeded",
+        4001 => c"Network reachability cannot be determined",
+        5001 => c"Network service for connection not available",
+        5002 => c"Network connection information not available at this time",
+        _ => c"Unknown status",
     };
     text.as_ptr()
 }

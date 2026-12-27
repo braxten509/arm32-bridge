@@ -10,7 +10,7 @@
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Weak, Whole};
 use crate::apple::shared::described::{describe, Described, BARE};
-use crate::apple::shared::object::{class_methods, methods};
+use crate::apple::shared::object::{class_methods, methods, register_protocol};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -49,6 +49,62 @@ const CLASSES: &[Described] = &[
 ];
 
 pub(super) fn register() {
+    register_protocol(
+        "UIWritingToolsCoordinatorDelegate",
+        &[
+            (
+                "writingToolsCoordinator:requestsContextsForScope:completion:",
+                "v@:@q@?",
+            ),
+            (
+                "writingToolsCoordinator:replaceRange:inContext:proposedText:reason:animationParameters:completion:",
+                "v@:@{_NSRange=QQ}@@q@@?",
+            ),
+            ("writingToolsCoordinator:selectRanges:inContext:completion:", "v@:@@@?"),
+            (
+                "writingToolsCoordinator:requestsBoundingBezierPathsForRange:inContext:completion:",
+                "v@:@{_NSRange=QQ}@@?",
+            ),
+            (
+                "writingToolsCoordinator:requestsUnderlinePathsForRange:inContext:completion:",
+                "v@:@{_NSRange=QQ}@@?",
+            ),
+            (
+                "writingToolsCoordinator:prepareForTextAnimation:forRange:inContext:completion:",
+                "v@:@q{_NSRange=QQ}@@?",
+            ),
+            (
+                "writingToolsCoordinator:requestsPreviewForTextAnimation:ofRange:inContext:completion:",
+                "v@:@q{_NSRange=QQ}@@?",
+            ),
+            (
+                "writingToolsCoordinator:requestsPreviewForTextAnimation:ofRange:inContext:textDecoration:completion:",
+                "v@:@q{_NSRange=QQ}@@@?",
+            ),
+            (
+                "writingToolsCoordinator:finishTextAnimation:forRange:inContext:completion:",
+                "v@:@q{_NSRange=QQ}@@?",
+            ),
+            (
+                "writingToolsCoordinator:requestsSingleContainerSubrangesOfRange:inContext:completion:",
+                "v@:@{_NSRange=QQ}@@?",
+            ),
+            (
+                "writingToolsCoordinator:requestsDecorationContainerViewForRange:inContext:completion:",
+                "v@:@{_NSRange=QQ}@@?",
+            ),
+            ("writingToolsCoordinator:willChangeToState:completion:", "v@:@q@?"),
+            (
+                "writingToolsCoordinator:requestsRangeInContextWithIdentifierForPoint:completion:",
+                "v@:@{CGPoint=dd}@?",
+            ),
+            (
+                "writingToolsCoordinator:requestsGrammarResultsForContext:completion:",
+                "v@:@@@?",
+            ),
+            ("writingToolsCoordinator:setGrammarCheckingEnabled:", "v@:@B"),
+        ],
+    );
     describe(CLASSES);
     let coordinator = runtime::class_named("UIWritingToolsCoordinator");
     class_methods(coordinator, &[("isWritingToolsAvailable", no as usize)]);

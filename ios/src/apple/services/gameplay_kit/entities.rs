@@ -206,15 +206,15 @@ extern "C" fn system_add(this: Id, _: Sel, component: Id) {
     if component == 0 {
         return;
     }
-    if !runtime::is_kind_of(component, class) {
+    let matches = {
         let runtime = runtime::lock();
-        let (given, wanted) = (
-            runtime.class_name(runtime.class_of(component)),
-            runtime.class_name(class),
+        runtime.class_of(component) == class
+    };
+    if !matches {
+        collections::raise_named(
+            "NSInvalidArgumentException",
+            "component class is not supported by this system".to_string(),
         );
-        drop(runtime);
-        let reason = format!("a {given} can't go into a system of {wanted}");
-        collections::raise_named("NSInvalidArgumentException", reason);
         return;
     }
     let mut all = list_of(this, COMPONENTS);

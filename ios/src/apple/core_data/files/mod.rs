@@ -8,6 +8,7 @@
 //! Main parts, in order: submodule declarations (`file_handle`, `file_manager`, `locale`),
 //! companion unit tests (`files_tests`), and `register`.
 
+mod directory_enumerator;
 mod file_errors;
 pub(crate) mod file_facts;
 mod file_handle;
@@ -35,6 +36,7 @@ use crate::loader::symbols::Registry;
 
 /// Registers `NSFileManager`, `NSFileHandle`, `NSLocale`, `NSStream`, and file attribute constants.
 pub fn register(registry: &mut Registry) {
+    directory_enumerator::register();
     file_manager::register(registry);
     file_handle::register();
     locale::register();

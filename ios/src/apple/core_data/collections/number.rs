@@ -448,8 +448,55 @@ extern "C" fn number_short_value(this: Id, _: Sel) -> i32 {
     number_as_i64(this) as i16 as i32
 }
 
-extern "C" fn number_description_locale(this: Id, selector: Sel, _locale: Id) -> Id {
-    number_string_value(this, selector)
+extern "C" fn number_description_locale(this: Id, _: Sel, locale: Id) -> Id {
+    let plain = plain_number_text(this);
+    if locale == 0 {
+        return string::hand_out(&plain);
+    }
+    let (decimal, group, second_group, minimum_grouping, digits) = if super::is_dictionary(locale) {
+        let lookup = |first: &str, second: &str, fallback: &str| {
+            let found = match super::dictionary_named(locale, first) {
+                0 => super::dictionary_named(locale, second),
+                value => value,
+            };
+            if found == 0 {
+                fallback.to_string()
+            } else {
+                string::get(found)
+            }
+        };
+        (
+            lookup("NSDecimalSeparator", "kCFLocaleDecimalSeparatorKey", "."),
+            lookup("NSGroupingSeparator", "kCFLocaleGroupingSeparatorKey", ","),
+            3usize,
+            1usize,
+            ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'],
+        )
+    } else {
+        let identifier = crate::apple::core_data::numbers::locale_identifier(locale);
+        let info = crate::apple::core_data::numbers::locale_info(&identifier);
+        (
+            info.decimal,
+            info.group,
+            info.second_group,
+            info.minimum_grouping_digits,
+            info.digits,
+        )
+    };
+    let (sign, rest) = match plain.strip_prefix('-') {
+        Some(tail) => ("-", tail),
+        None => ("", plain.as_str()),
+    };
+    let whole_length = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let (whole, tail) = rest.split_at(whole_length);
+    let grouped = crate::apple::core_data::numbers::group_digits_min(whole, &group, 3, second_group, minimum_grouping);
+    let suffix = match tail.strip_prefix('.') {
+        Some(fraction) => format!("{decimal}{fraction}"),
+        None => tail.to_string(),
+    };
+    let localized =
+        crate::apple::core_data::language_data::numbers::to_locale_digits(&format!("{sign}{grouped}{suffix}"), &digits);
+    string::hand_out(&localized)
 }
 
 extern "C" fn number_int_value(this: Id, _: Sel) -> i64 {
@@ -540,18 +587,21 @@ fn number_order(first: Id, second: Id) -> Option<Ordering> {
     }
 }
 
-/// Writes a number as Apple's `-stringValue` does: unsigned text past `i64::MAX`, floats shortened.
-extern "C" fn number_string_value(this: Id, _: Sel) -> Id {
+fn plain_number_text(this: Id) -> String {
     if raw_kind(this) == KIND_DECIMAL {
-        return string::make(&decimal_of(this).text("."));
+        return decimal_of(this).text(".");
     }
     let (kind, bits) = number_parts(this);
-    let text = match kind {
+    match kind {
         KIND_FLOAT => float_text(f64::from_bits(bits), number_code(this)),
         _ if number_code(this) == b'Q' => bits.to_string(),
         _ => format!("{}", bits as i64),
-    };
-    string::make(&text)
+    }
+}
+
+/// Writes a number as Apple's `-stringValue` does: unsigned text past `i64::MAX`, floats shortened.
+extern "C" fn number_string_value(this: Id, _: Sel) -> Id {
+    string::hand_out(&plain_number_text(this))
 }
 
 /// Shows as many digits as a `double` or a `float` is good for.

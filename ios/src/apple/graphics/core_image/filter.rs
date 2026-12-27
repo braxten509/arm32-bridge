@@ -118,6 +118,8 @@ fn apply_defaults(filter: Id) {
 fn start_object(start: Start) -> Id {
     match start {
         Start::Number(number) => collections::number_float(number),
+        Start::Bool(flag) => collections::number_bool(flag),
+        Start::Text(value) => counted::autorelease(string::make(value)),
         Start::Vector(values) => new_vector(values),
         Start::Color(rgba) => new_color(rgba),
         Start::Transform => collections::value_with(TRANSFORM_ENCODING, &IDENTITY),
@@ -179,11 +181,15 @@ fn names_of(wanted: impl Fn(&FilterKind) -> bool) -> Id {
         .filter(|kind| wanted(kind))
         .map(|kind| string::hand_out(kind.name))
         .collect();
-    collections::array_from(&names)
+    let list = collections::array_from(&names);
+    for name_id in names {
+        counted::release(name_id);
+    }
+    counted::autorelease(list)
 }
 
 fn in_category(kind: &FilterKind, category: &str) -> bool {
-    category == BUILT_IN || kind.category == category
+    categories_for(kind).contains(&category)
 }
 
 extern "C" fn names_in_category(_: Class, _: Sel, category: Id) -> Id {
@@ -207,7 +213,7 @@ extern "C" fn names_in_categories(_: Class, _: Sel, categories: Id) -> Id {
     names_of(|kind| categories.iter().all(|category| in_category(kind, category)))
 }
 
-extern "C" fn output_image(this: Id, _: Sel) -> Id {
+extern "C-unwind" fn output_image(this: Id, _: Sel) -> Id {
     let Some(kind) = kind_of(this) else { return 0 };
     // A disabled filter passes its input through.
     if property_get(this, DISABLED) == Some(1) {
@@ -219,7 +225,7 @@ extern "C" fn output_image(this: Id, _: Sel) -> Id {
 extern "C" fn name(this: Id, _: Sel) -> Id {
     match property_get(this, NAME) {
         Some(name) if name != 0 => name as Id,
-        _ => kind_of(this).map_or(0, |kind| string::make(kind.name)),
+        _ => kind_of(this).map_or(0, |kind| string::hand_out(kind.name)),
     }
 }
 
@@ -243,7 +249,11 @@ extern "C" fn input_keys(this: Id, _: Sel) -> Id {
     let keys: Vec<Id> = kind_of(this)
         .map(|kind| kind.inputs.iter().map(|&(key, _)| string::hand_out(key)).collect())
         .unwrap_or_default();
-    collections::array_from(&keys)
+    let list = collections::array_from(&keys);
+    for key_id in keys {
+        counted::release(key_id);
+    }
+    counted::autorelease(list)
 }
 
 extern "C" fn output_keys(_this: Id, _: Sel) -> Id {
@@ -253,13 +263,30 @@ extern "C" fn output_keys(_this: Id, _: Sel) -> Id {
 fn class_of_start(start: Start) -> &'static str {
     match start {
         Start::Image => "CIImage",
-        Start::Number(_) => "NSNumber",
+        Start::Number(_) | Start::Bool(_) => "NSNumber",
+        Start::Text(_) => "NSString",
         Start::Vector(_) => "CIVector",
         Start::Color(_) => "CIColor",
         Start::Transform => "NSValue",
         Start::Data => "NSData",
         Start::Space => "NSObject",
     }
+}
+
+fn categories_for(kind: &FilterKind) -> Vec<&'static str> {
+    let mut list = vec![kind.category, "CICategoryVideo", "CICategoryStillImage"];
+    if matches!(
+        kind.category,
+        "CICategoryColorAdjustment" | "CICategoryColorEffect" | "CICategoryCompositeOperation"
+    ) {
+        list.push("CICategoryInterlaced");
+        list.push("CICategoryNonSquarePixels");
+    }
+    if kind.category != "CICategoryHalftoneEffect" && kind.category != "CICategoryCompositeOperation" {
+        list.push("CICategoryHighDynamicRange");
+    }
+    list.push(BUILT_IN);
+    list
 }
 
 fn dictionary(pairs: &[(&str, Id)]) -> Id {
@@ -273,9 +300,10 @@ fn dictionary(pairs: &[(&str, Id)]) -> Id {
 
 extern "C" fn attributes(this: Id, _: Sel) -> Id {
     let Some(kind) = kind_of(this) else {
-        return collections::dictionary_from(&[]);
+        return counted::autorelease(collections::dictionary_from(&[]));
     };
-    let categories = collections::array_from(&[string::hand_out(kind.category), string::hand_out(BUILT_IN)]);
+    let categories: Vec<Id> = categories_for(kind).into_iter().map(string::hand_out).collect();
+    let categories = collections::array_autoreleased(&categories);
     let mut pairs = vec![
         ("CIAttributeFilterName", string::hand_out(kind.name)),
         ("CIAttributeFilterDisplayName", string::hand_out(kind.display)),
@@ -385,6 +413,15 @@ impl Inputs for Stored {
             data::bytes(value)
         } else {
             Vec::new()
+        }
+    }
+
+    fn text(&self, key: &'static str) -> String {
+        let value = self.object(key);
+        if value != 0 {
+            string::get(value)
+        } else {
+            String::new()
         }
     }
 

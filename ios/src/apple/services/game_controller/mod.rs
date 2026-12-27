@@ -20,6 +20,7 @@ mod keyboard_mouse;
 mod live_element_methods;
 mod live_elements;
 mod live_input;
+mod missing_methods;
 pub mod phone_input;
 mod profiles;
 mod scripted;
@@ -151,6 +152,7 @@ pub fn register(registry: &mut Registry) {
     let device_protocol = devices::register();
     keyboard_mouse::register(device_protocol);
     virtual_controller::register();
+    missing_methods::register(registry, device_protocol);
     scripted::arm();
 }
 

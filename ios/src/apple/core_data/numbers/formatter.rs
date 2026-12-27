@@ -9,8 +9,11 @@
 
 use super::super::dates::call_f64;
 use super::super::{collections, string};
-use super::formatting::{format_amount, Amount, Settings, STYLE_CURRENCY, STYLE_NONE, STYLE_PERCENT, STYLE_SCIENTIFIC};
-use super::locale::{currency_symbol, locale_identifier, locale_info, split_identifier};
+use super::formatting::{
+    default_affixes, default_format_pair_for, format_amount, Amount, Settings, STYLE_CURRENCY,
+    STYLE_CURRENCY_ACCOUNTING, STYLE_CURRENCY_ISO, STYLE_CURRENCY_PLURAL, STYLE_NONE,
+};
+use super::locale::{currency_symbol, locale_identifier, locale_info, split_identifier, LocaleInfo};
 use super::parsing::{apply_pattern, parse_amount};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -21,8 +24,6 @@ const NUMBER_FORMATTER_SIZE: usize = 16;
 const FORMATTER_SLOT_OFFSET: usize = 8;
 const DEFAULT_FORMATTER_BEHAVIOR: i64 = 1040;
 const MAX_EXACT_FLOAT_INT: f64 = 9.0e15;
-/// Optional integer digits in the pattern of a formatter without a style.
-const MAX_INTEGER_PLACES: usize = 41;
 
 #[derive(Default)]
 struct Formatter {
@@ -40,7 +41,9 @@ struct Formatter {
     grouping: Option<bool>,
     group_size: Option<usize>,
     decimal: Option<String>,
+    currency_decimal: Option<String>,
     group: Option<String>,
+    currency_group: Option<String>,
     percent: Option<String>,
     minus: Option<String>,
     rounding: Option<i64>,
@@ -107,12 +110,12 @@ pub fn register(_registry: &mut Registry) {
             ("setGroupingSize:", formatter_set_group_size as usize),
             ("groupingSeparator", formatter_group as usize),
             ("setGroupingSeparator:", formatter_set_group as usize),
-            ("currencyGroupingSeparator", formatter_group as usize),
-            ("setCurrencyGroupingSeparator:", formatter_set_group as usize),
+            ("currencyGroupingSeparator", formatter_currency_group as usize),
+            ("setCurrencyGroupingSeparator:", formatter_set_currency_group as usize),
             ("decimalSeparator", formatter_decimal as usize),
             ("setDecimalSeparator:", formatter_set_decimal as usize),
-            ("currencyDecimalSeparator", formatter_decimal as usize),
-            ("setCurrencyDecimalSeparator:", formatter_set_decimal as usize),
+            ("currencyDecimalSeparator", formatter_currency_decimal as usize),
+            ("setCurrencyDecimalSeparator:", formatter_set_currency_decimal as usize),
             ("percentSymbol", formatter_percent as usize),
             ("setPercentSymbol:", formatter_set_percent as usize),
             ("minusSign", formatter_minus as usize),
@@ -174,18 +177,41 @@ fn formatter(this: Id) -> &'static mut Formatter {
     }
 }
 
+/// Returns the resolved locale metadata for `formatter_object`.
+pub(super) fn locale_info_for(this: Id) -> LocaleInfo {
+    locale_info(&locale_identifier(formatter(this).locale))
+}
+
 fn resolve_settings(state: &Formatter) -> Settings {
     let identifier = locale_identifier(state.locale);
     let info = locale_info(&identifier);
     let country = split_identifier(&identifier).1;
-    let code = state
-        .currency_code
-        .clone()
-        .unwrap_or_else(|| info.currency_code.clone());
-    let symbol = state
-        .currency_symbol
-        .clone()
-        .unwrap_or_else(|| currency_symbol(&info, &code, &country));
+    let code = if state.style == STYLE_CURRENCY_PLURAL {
+        info.currency_code.clone()
+    } else {
+        state
+            .currency_code
+            .clone()
+            .unwrap_or_else(|| info.currency_code.clone())
+    };
+    let currency_like = matches!(
+        state.style,
+        STYLE_CURRENCY | STYLE_CURRENCY_ISO | STYLE_CURRENCY_PLURAL | STYLE_CURRENCY_ACCOUNTING
+    ) || state
+        .positive_format
+        .as_deref()
+        .is_some_and(|format| format.contains('¤'))
+        || state
+            .negative_format
+            .as_deref()
+            .is_some_and(|format| format.contains('¤'));
+    let symbol = if let Some(explicit) = &state.currency_symbol {
+        explicit.clone()
+    } else if currency_like {
+        currency_symbol(&info, &code, &country)
+    } else {
+        String::new()
+    };
     let mut resolved = Settings::for_style(state.style, &info, &code, &symbol);
     // A pattern's negative form is written with the minus sign.
     if let Some(minus) = &state.minus {
@@ -217,14 +243,27 @@ fn resolve_settings(state: &Formatter) -> Settings {
     if let Some(value) = state.group_size {
         resolved.group_size = value;
     }
-    for (target, value) in [
-        (&mut resolved.decimal, &state.decimal),
-        (&mut resolved.group, &state.group),
-        (&mut resolved.percent, &state.percent),
-    ] {
-        if let Some(value) = value {
-            *target = value.clone();
+    if currency_like {
+        if let Some(value) = &state.currency_decimal {
+            resolved.decimal = value.clone();
+        } else if let Some(value) = &state.decimal {
+            resolved.decimal = value.clone();
         }
+        if let Some(value) = &state.currency_group {
+            resolved.group = value.clone();
+        } else if let Some(value) = &state.group {
+            resolved.group = value.clone();
+        }
+    } else {
+        if let Some(value) = &state.decimal {
+            resolved.decimal = value.clone();
+        }
+        if let Some(value) = &state.group {
+            resolved.group = value.clone();
+        }
+    }
+    if let Some(value) = &state.percent {
+        resolved.percent = value.clone();
     }
     for (target, value) in [
         (&mut resolved.positive_prefix, &state.positive_prefix),
@@ -246,15 +285,10 @@ fn resolve_settings(state: &Formatter) -> Settings {
     resolved
 }
 
-/// The pattern a style stands for in the United States' locale.
-fn default_format(style: i64) -> String {
-    match style {
-        STYLE_NONE => format!("{}0", "#".repeat(MAX_INTEGER_PLACES)),
-        STYLE_CURRENCY => "¤#,##0.00".into(),
-        STYLE_PERCENT => "#,##0%".into(),
-        STYLE_SCIENTIFIC => "#E0".into(),
-        _ => "#,##0.###".into(),
-    }
+/// Returns the locale's `(positive_format, negative_format)` pattern pair, or `None` for RBNF/plural.
+fn default_format_pair(state: &Formatter) -> Option<(String, String)> {
+    let info = locale_info(&locale_identifier(state.locale));
+    default_format_pair_for(state.style, &info, state.currency_code.as_deref())
 }
 
 extern "C" fn formatter_init(this: Id, _: Sel) -> Id {
@@ -399,21 +433,41 @@ text_property!(
     currency_code,
     |state: &Formatter| resolve_settings(state).currency_code
 );
-text_property!(
-    formatter_currency_symbol,
-    formatter_set_currency_symbol,
-    currency_symbol,
-    |state: &Formatter| resolve_settings(state).currency_symbol
-);
+extern "C" fn formatter_currency_symbol(this: Id, _: Sel) -> Id {
+    let state = formatter(this);
+    if let Some(text) = &state.currency_symbol {
+        return string::make(text);
+    }
+    if state.style == STYLE_CURRENCY_PLURAL {
+        return 0;
+    }
+    string::make(&resolve_settings(state).currency_symbol)
+}
+
+extern "C" fn formatter_set_currency_symbol(this: Id, _: Sel, value: Id) {
+    formatter(this).currency_symbol = if value == 0 { None } else { Some(string::get(value)) };
+}
 text_property!(
     formatter_decimal,
     formatter_set_decimal,
     decimal,
-    |state: &Formatter| { resolve_settings(state).decimal }
+    |state: &Formatter| locale_info(&locale_identifier(state.locale)).decimal
+);
+text_property!(
+    formatter_currency_decimal,
+    formatter_set_currency_decimal,
+    currency_decimal,
+    |state: &Formatter| locale_info(&locale_identifier(state.locale)).currency_decimal
 );
 text_property!(formatter_group, formatter_set_group, group, |state: &Formatter| {
-    resolve_settings(state).group
+    locale_info(&locale_identifier(state.locale)).group
 });
+text_property!(
+    formatter_currency_group,
+    formatter_set_currency_group,
+    currency_group,
+    |state: &Formatter| locale_info(&locale_identifier(state.locale)).currency_group
+);
 text_property!(
     formatter_percent,
     formatter_set_percent,
@@ -423,48 +477,73 @@ text_property!(
 text_property!(formatter_minus, formatter_set_minus, minus, |state: &Formatter| {
     resolve_settings(state).minus
 });
-text_property!(
-    formatter_positive_format,
-    formatter_set_positive_format,
-    positive_format,
-    |state: &Formatter| default_format(state.style)
-);
-text_property!(
-    formatter_negative_format,
-    formatter_set_negative_format,
-    negative_format,
-    |state: &Formatter| format!("-{}", default_format(state.style))
-);
+
+extern "C" fn formatter_positive_format(this: Id, _: Sel) -> Id {
+    let state = formatter(this);
+    if let Some(text) = &state.positive_format {
+        return string::make(text);
+    }
+    match default_format_pair(state) {
+        Some((positive, _)) => string::make(&positive),
+        None => 0,
+    }
+}
+
+extern "C" fn formatter_set_positive_format(this: Id, _: Sel, value: Id) {
+    formatter(this).positive_format = if value == 0 { None } else { Some(string::get(value)) };
+}
+
+extern "C" fn formatter_negative_format(this: Id, _: Sel) -> Id {
+    let state = formatter(this);
+    if let Some(text) = &state.negative_format {
+        return string::make(text);
+    }
+    match default_format_pair(state) {
+        Some((_, negative)) => string::make(&negative),
+        None => 0,
+    }
+}
+
+extern "C" fn formatter_set_negative_format(this: Id, _: Sel, value: Id) {
+    formatter(this).negative_format = if value == 0 { None } else { Some(string::get(value)) };
+}
+
 text_property!(
     formatter_positive_prefix,
     formatter_set_positive_prefix,
     positive_prefix,
-    |_: &Formatter| String::new()
+    |state: &Formatter| default_affixes(&resolve_settings(state), false).0
 );
 text_property!(
     formatter_positive_suffix,
     formatter_set_positive_suffix,
     positive_suffix,
-    |_: &Formatter| String::new()
+    |state: &Formatter| default_affixes(&resolve_settings(state), false).1
 );
 text_property!(
     formatter_negative_prefix,
     formatter_set_negative_prefix,
     negative_prefix,
-    |state: &Formatter| resolve_settings(state).minus
+    |state: &Formatter| default_affixes(&resolve_settings(state), true).0
 );
 text_property!(
     formatter_negative_suffix,
     formatter_set_negative_suffix,
     negative_suffix,
-    |_: &Formatter| String::new()
+    |state: &Formatter| default_affixes(&resolve_settings(state), true).1
 );
-text_property!(
-    formatter_zero_symbol,
-    formatter_set_zero_symbol,
-    zero_symbol,
-    |_: &Formatter| String::new()
-);
+
+extern "C" fn formatter_zero_symbol(this: Id, _: Sel) -> Id {
+    match &formatter(this).zero_symbol {
+        Some(text) => string::make(text),
+        None => 0,
+    }
+}
+
+extern "C" fn formatter_set_zero_symbol(this: Id, _: Sel, value: Id) {
+    formatter(this).zero_symbol = if value == 0 { None } else { Some(string::get(value)) };
+}
+
 text_property!(
     formatter_nil_symbol,
     formatter_set_nil_symbol,

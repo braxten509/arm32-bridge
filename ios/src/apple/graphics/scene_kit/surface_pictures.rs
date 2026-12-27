@@ -92,6 +92,8 @@ pub struct Surface {
     pub occlusion: f32,
     /// How solid the material's `transparent` part makes it.
     pub solidity: f32,
+    /// Per-channel solidity when `SCNTransparencyModeRGBZero` uses a colored `transparent` value.
+    pub solidity_rgb: Option<[f32; 3]>,
     pub pictures: Vec<SurfacePicture>,
     pub mirror: Option<Mirror>,
 }
@@ -108,6 +110,7 @@ impl Default for Surface {
             roughness: NEW_ROUGHNESS,
             occlusion: 1.0,
             solidity: 1.0,
+            solidity_rgb: None,
             pictures: Vec::new(),
             mirror: None,
         }
@@ -179,6 +182,16 @@ pub(super) fn surface_of(material: Id) -> Surface {
     // A plain color for the corners changes nothing on Apple's system.
     let is_clear_by_picture = pictures.iter().any(|picture| picture.part == Part::Transparent);
     let has_corners = pictures.iter().any(|picture| picture.part == Part::Occlusion);
+    let solidity_rgb = if mode == DARK_IS_SOLID && !is_clear_by_picture {
+        let channels = [
+            (1.0 - transparent[0]).clamp(0.0, 1.0),
+            (1.0 - transparent[1]).clamp(0.0, 1.0),
+            (1.0 - transparent[2]).clamp(0.0, 1.0),
+        ];
+        ((channels[0] - channels[1]).abs() > 1e-4 || (channels[1] - channels[2]).abs() > 1e-4).then_some(channels)
+    } else {
+        None
+    };
     Surface {
         multiply,
         specular,
@@ -189,10 +202,11 @@ pub(super) fn surface_of(material: Id) -> Surface {
         roughness: usable_roughness(roughness),
         occlusion: if has_corners { corners.clamp(0.0, 1.0) } else { 1.0 },
         solidity: match mode {
-            DARK_IS_SOLID if is_clear_by_picture => 1.0,
+            DARK_IS_SOLID if is_clear_by_picture || solidity_rgb.is_some() => 1.0,
             DARK_IS_SOLID => 1.0 - lightness_of(transparent),
             _ => transparent[3],
         },
+        solidity_rgb,
         pictures,
         mirror: mirror_of(property_get(material, "scnMatReflective").unwrap_or(0) as Id, material),
     }

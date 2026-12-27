@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use super::OBJECT_INSTANCE_SIZE;
+use crate::apple::core_data::string;
 use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::{Point, Size};
 use crate::apple::shared::game_objects::note_named;
@@ -137,6 +138,7 @@ pub(super) fn register() {
             ("setLowerLimit:", range_set_lower as usize),
             ("upperLimit", range_get_upper as usize),
             ("setUpperLimit:", range_set_upper as usize),
+            ("description", range_description as usize),
         ],
     );
 
@@ -253,6 +255,14 @@ extern "C" fn range_set_upper(this: Id, _selector: Sel, upper: f64) {
         .entry(this)
         .or_default()
         .upper = upper;
+}
+
+extern "C" fn range_description(this: Id, _selector: Sel) -> Id {
+    let range = read_range(this);
+    string::hand_out(&format!(
+        "<SKRange> lowerLimit:{:.2} upperLimit:{:.2}",
+        range.lower, range.upper
+    ))
 }
 
 fn make_constraint(kind: ConstraintKind) -> Id {

@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use crate::apple::core_data::dates::zone_data::{self, Period, ZoneData};
 use crate::apple::core_data::dates::{call_f64, zone_names};
-use crate::apple::core_data::{collections, data, string};
+use crate::apple::core_data::{collections, data, language_data, string};
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::{counted, stubs};
@@ -158,8 +158,8 @@ pub(super) fn register() {
     methods(
         zone,
         &[
-            ("initWithName:", init_with_name as usize),
-            ("initWithName:data:", init_with_name_and_data as usize),
+            ("initWithName:", zone_with_name as usize),
+            ("initWithName:data:", zone_with_name_and_data as usize),
             ("name", zone_name as usize),
             ("data", zone_file as usize),
             ("description", zone_description as usize),
@@ -240,6 +240,40 @@ pub(crate) fn letters_at(object: Id, unix: f64) -> String {
         Some(zone) => zone.letters(unix.floor() as i64),
         None => string::get(runtime::send(object, "abbreviation", &[])),
     }
+}
+
+/// Whether daylight saving time is active at a Unix time.
+pub(crate) fn is_daylight_at(object: Id, unix: f64) -> bool {
+    zone_of(object).is_some_and(|zone| zone.at(unix.floor() as i64).daylight)
+}
+
+/// The canonical IANA zone name (resolving legacy aliases) when known.
+pub(crate) fn canonical_name_of(object: Id) -> String {
+    let raw = name_of(object);
+    OLD_NAMES
+        .iter()
+        .find(|(old, _)| *old == raw)
+        .map_or(raw, |(_, modern)| (*modern).to_string())
+}
+
+/// A zone's localized name for `style` (`NSTimeZoneNameStyle`) in `locale_id`.
+pub(crate) fn localized_name_at(object: Id, unix: f64, style: isize, locale_id: &str) -> String {
+    if locale_id.is_empty() || language_data::is_posix_locale(locale_id) {
+        return styled_name_at(object, unix, style);
+    }
+    let Some(zone) = zone_of(object) else {
+        return string::get(runtime::send(object, "name", &[]));
+    };
+    let canonical = canonical_name_of(object);
+    zone_names::localized_style_name(
+        locale_id,
+        &zone.name,
+        &canonical,
+        zone.data,
+        zone.offset,
+        unix.floor() as i64,
+        style,
+    )
 }
 
 /// A zone's name in one of `NSTimeZoneNameStyle`'s styles, at a Unix time.
@@ -433,6 +467,14 @@ fn named(name: &str) -> Option<Zone> {
     })
 }
 
+/// Silently looks up a known `NSTimeZone` by IANA name or alias, returning `0` if unknown.
+pub(crate) fn find_known(name: &str) -> Id {
+    if name.is_empty() {
+        return 0;
+    }
+    kept(name, || named(name))
+}
+
 fn find(name: &str) -> Id {
     kept(name, || {
         let found = named(name);
@@ -562,14 +604,6 @@ extern "C" fn known_names(_: Class, _: Sel) -> Id {
     collections::array_from(&names)
 }
 
-extern "C" fn init_with_name(_this: Id, selector: Sel, name: Id) -> Id {
-    zone_with_name(0, selector, name)
-}
-
-extern "C" fn init_with_name_and_data(_this: Id, selector: Sel, name: Id, _data: Id) -> Id {
-    zone_with_name(0, selector, name)
-}
-
 extern "C" fn zone_name(this: Id, _: Sel) -> Id {
     zone_of(this).map_or(0, |zone| string::make(&zone.name))
 }
@@ -640,9 +674,15 @@ extern "C" fn next_change_after_date(this: Id, _: Sel, date: Id) -> Id {
     next_change_after(this, unix_of(date)).map_or(0, |unix| extras::date(unix as f64 - SINCE_1970))
 }
 
-/// Names are English whatever the locale.
-extern "C" fn localized_name(this: Id, _: Sel, style: isize, _locale: Id) -> Id {
-    zone_of(this).map_or(0, |zone| string::make(&zone.styled_name(now(), style)))
+/// Returns the zone's name localized for `locale` (or the current locale when `locale` is nil).
+extern "C" fn localized_name(this: Id, _: Sel, style: isize, locale: Id) -> Id {
+    let effective_locale = if locale != 0 {
+        locale
+    } else {
+        runtime::send(runtime::class_named("NSLocale"), "currentLocale", &[])
+    };
+    let locale_id = string::get(runtime::send(effective_locale, "localeIdentifier", &[]));
+    string::make(&localized_name_at(this, now() as f64, style, &locale_id))
 }
 
 extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {

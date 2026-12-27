@@ -25,19 +25,14 @@ const NEW: &[Described] = &[
         properties: &[
             ("delegate", Weak),
             ("pointOfView", Strong),
-            ("interactionMode", Whole(0)),
-            ("automaticTarget", Flag(false)),
+            ("interactionMode", Whole(1)),
+            ("automaticTarget", Flag(true)),
             ("inertiaEnabled", Flag(false)),
             ("inertiaFriction", Single(0.05)),
             ("minimumVerticalAngle", Single(0.0)),
             ("maximumVerticalAngle", Single(0.0)),
             ("minimumHorizontalAngle", Single(0.0)),
             ("maximumHorizontalAngle", Single(0.0)),
-        ],
-        of_object: &[
-            ("stopInertia", Nothing),
-            ("isInertiaRunning", Number(0)),
-            ("clearRoll", Nothing),
         ],
         ..BARE
     },

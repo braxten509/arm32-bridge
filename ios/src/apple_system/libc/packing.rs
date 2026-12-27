@@ -20,7 +20,7 @@ use crate::loader::symbols::Registry;
 
 /// `compression_algorithm`.
 pub(crate) const LZ4: u32 = 0x100;
-const LZ4_RAW: u32 = 0x101;
+pub(crate) const LZ4_RAW: u32 = 0x101;
 pub(crate) const ZLIB: u32 = 0x205;
 pub(crate) const LZMA: u32 = 0x306;
 pub(crate) const LZBITMAP: u32 = 0x702;

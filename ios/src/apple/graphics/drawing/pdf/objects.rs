@@ -202,6 +202,10 @@ pub(super) fn pdf_object_state(object: Id) -> Option<&'static PdfObjectState> {
     object_state::<PdfObjectState>(object, ensure_object_class().0)
 }
 
+pub(super) fn pdf_array_state(array: Id) -> Option<&'static PdfArrayState> {
+    object_state::<PdfArrayState>(array, ensure_array_class().0)
+}
+
 pub(super) fn pdf_dictionary_state(dictionary: Id) -> Option<&'static PdfDictionaryState> {
     object_state::<PdfDictionaryState>(dictionary, ensure_dictionary_class().0)
 }

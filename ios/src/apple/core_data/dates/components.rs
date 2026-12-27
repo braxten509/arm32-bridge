@@ -13,6 +13,7 @@ use super::component_math::{
     WEEK_OF_YEAR, YEAR, YEAR_FOR_WEEK,
 };
 use super::UNDEFINED;
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -70,6 +71,7 @@ pub(super) fn register() {
             ("isLeapMonth", component_leap_month as usize),
             ("setLeapMonth:", component_set_leap_month as usize),
             ("date", component_date as usize),
+            ("description", component_description as usize),
             ("copyWithZone:", component_copy as usize),
         ],
     );
@@ -164,6 +166,41 @@ extern "C" fn component_date(this: Id, _: Sel) -> Id {
         calendar_current(runtime::class_named("NSCalendar"), 0)
     };
     calendar_date_from_components(calendar_object, 0, this)
+}
+
+extern "C" fn component_description(this: Id, _: Sel) -> Id {
+    let state = components(this);
+    let mut lines = Vec::new();
+    let labeled: [(&str, usize); 14] = [
+        ("Era", ERA),
+        ("Calendar Year", YEAR),
+        ("Month", MONTH),
+        ("Day", DAY),
+        ("Hour", HOUR),
+        ("Minute", MINUTE),
+        ("Second", SECOND),
+        ("Nanosecond", NANOSECOND),
+        ("Quarter", QUARTER),
+        ("Year for Week of Year", YEAR_FOR_WEEK),
+        ("Week of Year", WEEK_OF_YEAR),
+        ("Week of Month", WEEK_OF_MONTH),
+        ("Weekday", WEEKDAY),
+        ("Weekday Ordinal", WEEKDAY_ORDINAL),
+    ];
+    for (label, slot) in labeled {
+        let value = state.values[slot];
+        if value != UNDEFINED {
+            lines.push(format!("    {label}: {value}"));
+        }
+    }
+    if state.leap_month {
+        lines.push("    Leap month: yes".into());
+    }
+    if lines.is_empty() {
+        string::make(&format!("<NSDateComponents: {this:#x}> {{}}"))
+    } else {
+        string::make(&format!("<NSDateComponents: {this:#x}> {{\n{}", lines.join("\n")))
+    }
 }
 
 extern "C" fn component_copy(this: Id, _: Sel, _zone: usize) -> Id {

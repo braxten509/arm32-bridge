@@ -389,7 +389,7 @@ fn valid_shading_function(space: Id, function: Id) -> bool {
         .is_some_and(|state| state.domain_dimension == 1 && state.range_dimension >= required)
 }
 
-extern "C" fn shading_create_axial(
+pub(super) extern "C" fn shading_create_axial(
     space: Id,
     start: Point,
     end: Point,
@@ -415,7 +415,7 @@ extern "C" fn shading_create_axial(
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "C" fn shading_create_radial(
+pub(super) extern "C" fn shading_create_radial(
     space: Id,
     start: Point,
     start_radius: f64,

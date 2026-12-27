@@ -56,6 +56,13 @@ pub struct Plane {
     pub stride: usize,
 }
 
+/// One caller-owned plane span `(address, length)` so separately allocated planes never form a slice over the gap.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LentSpan {
+    pub(super) address: usize,
+    pub(super) length: usize,
+}
+
 /// CPU-backed CoreVideo pixel buffer synchronized with any OpenGL ES textures made from it.
 pub struct PixelBuffer {
     pub width: usize,
@@ -64,8 +71,12 @@ pub struct PixelBuffer {
     pub planes: Vec<Plane>,
     /// 16-byte aligned pixel storage; address remains stable while the buffer lives.
     memory: Vec<u128>,
-    /// The game's own memory that holds the pixels instead of `memory`.
+    /// The game's own memory (or planar release handle) that holds the pixels instead of `memory`.
     lent: Option<BorrowedMemory>,
+    /// Separate bounded spans for planar caller-owned buffers; empty for contiguous buffers.
+    lent_planes: Vec<LentSpan>,
+    /// Optional caller `(data, data_size)` for planar buffers.
+    lent_data: (usize, usize),
     /// Retained backing `IOSurface` when created from or sharing an `IOSurface`.
     surface: Id,
     locks: usize,
@@ -98,6 +109,8 @@ impl PixelBuffer {
             planes,
             memory: vec![0u128; total_bytes.div_ceil(MEMORY_ALIGNMENT)],
             lent: None,
+            lent_planes: Vec::new(),
+            lent_data: (0, 0),
             surface: 0,
             locks: 0,
             textures: Vec::new(),
@@ -139,6 +152,33 @@ impl PixelBuffer {
             planes,
             memory: Vec::new(),
             lent: Some(memory),
+            lent_planes: Vec::new(),
+            lent_data: (0, 0),
+            surface: 0,
+            locks: 0,
+            textures: Vec::new(),
+            textures_behind: false,
+        })
+    }
+
+    /// A planar buffer over separately bounded caller plane spans, never spanning gaps between planes.
+    pub(super) fn over_planes(
+        format: u32,
+        (width, height): (usize, usize),
+        lent_data: (usize, usize),
+        memory: BorrowedMemory,
+        spans: Vec<LentSpan>,
+        planes: Vec<Plane>,
+    ) -> Result<PixelBuffer, i32> {
+        Ok(PixelBuffer {
+            width,
+            height,
+            format,
+            planes,
+            memory: Vec::new(),
+            lent: Some(memory),
+            lent_planes: spans,
+            lent_data,
             surface: 0,
             locks: 0,
             textures: Vec::new(),
@@ -147,10 +187,75 @@ impl PixelBuffer {
     }
 
     pub fn base(&self) -> *mut u8 {
+        if !self.lent_planes.is_empty() {
+            let address = if self.lent_data.0 != 0 {
+                self.lent_data.0
+            } else {
+                self.lent_planes[0].address
+            };
+            return address as *mut u8;
+        }
         match &self.lent {
             Some(lent) => lent.bytes().as_ptr() as *mut u8,
             None => self.memory.as_ptr() as *mut u8,
         }
+    }
+
+    pub fn plane_base(&self, index: usize) -> Option<usize> {
+        if !self.lent_planes.is_empty() {
+            return self.lent_planes.get(index).map(|span| span.address);
+        }
+        self.planes
+            .get(index)
+            .map(|plane| (self.base() as usize).saturating_add(plane.offset))
+    }
+
+    pub fn plane_bytes(&self, index: usize) -> Option<&[u8]> {
+        if !self.lent_planes.is_empty() {
+            let span = self.lent_planes.get(index)?;
+            return Some(unsafe { std::slice::from_raw_parts(span.address as *const u8, span.length) });
+        }
+        let plane = self.planes.get(index)?;
+        let end = plane
+            .stride
+            .checked_mul(plane.height)
+            .and_then(|bytes| plane.offset.checked_add(bytes))?;
+        self.bytes().get(plane.offset..end)
+    }
+
+    pub fn plane_bytes_mut(&mut self, index: usize) -> Option<&mut [u8]> {
+        if !self.lent_planes.is_empty() {
+            let span = self.lent_planes.get(index)?;
+            return Some(unsafe { std::slice::from_raw_parts_mut(span.address as *mut u8, span.length) });
+        }
+        let plane = *self.planes.get(index)?;
+        let end = plane
+            .stride
+            .checked_mul(plane.height)
+            .and_then(|bytes| plane.offset.checked_add(bytes))?;
+        self.bytes_mut().get_mut(plane.offset..end)
+    }
+
+    pub fn data_size(&self) -> usize {
+        if !self.lent_planes.is_empty() {
+            return if self.lent_data.1 > 0 {
+                self.lent_data.1
+            } else {
+                self.lent_planes
+                    .iter()
+                    .fold(0usize, |sum, span| sum.saturating_add(span.length))
+            };
+        }
+        self.planes
+            .iter()
+            .filter_map(|plane| {
+                plane
+                    .stride
+                    .checked_mul(plane.height)
+                    .and_then(|bytes| plane.offset.checked_add(bytes))
+            })
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn bytes_mut(&mut self) -> &mut [u8] {
@@ -169,26 +274,34 @@ impl PixelBuffer {
     }
 }
 
-/// The planes of a game's own memory of `length` bytes, or why there can be none.
+/// The planes of a game's own contiguous memory of `length` bytes, or why there can be none.
 fn lent_planes(
     format: u32,
     (width, height): (usize, usize),
     length: usize,
     places: &[(usize, usize)],
 ) -> Result<Vec<Plane>, i32> {
-    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
-        return Err(RETURN_INVALID_SIZE);
-    }
-    let mut planes = layout(format, width, height).ok_or(RETURN_INVALID_PIXEL_FORMAT)?;
-    if planes.len() != places.len() {
+    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION || places.is_empty() {
         return Err(RETURN_INVALID_ARGUMENT);
     }
-    for (plane, &(offset, stride)) in planes.iter_mut().zip(places) {
-        (plane.offset, plane.stride) = (offset, stride);
-        let needed = plane.width * plane.bytes_per_pixel;
-        if stride < needed || offset + stride * plane.height > length {
+    let known = layout(format, width, height).ok_or(RETURN_INVALID_PIXEL_FORMAT)?;
+    let mut planes = Vec::with_capacity(places.len());
+    for (index, &(offset, stride)) in places.iter().enumerate() {
+        let reference = known.get(index).unwrap_or(&known[0]);
+        let end = stride
+            .checked_mul(reference.height)
+            .and_then(|bytes| offset.checked_add(bytes))
+            .ok_or(RETURN_INVALID_ARGUMENT)?;
+        if end > length {
             return Err(RETURN_INVALID_ARGUMENT);
         }
+        planes.push(Plane {
+            offset,
+            width: reference.width,
+            height: reference.height,
+            bytes_per_pixel: reference.bytes_per_pixel,
+            stride,
+        });
     }
     Ok(planes)
 }
@@ -486,15 +599,7 @@ extern "C" fn pixel_buffer_format(object: Id) -> u32 {
 }
 
 extern "C" fn pixel_buffer_data_size(object: Id) -> usize {
-    with_buffer(object, |buffer| {
-        buffer
-            .planes
-            .iter()
-            .map(|plane| plane.offset + plane.stride * plane.height)
-            .max()
-            .unwrap_or(0)
-    })
-    .unwrap_or(0)
+    with_buffer(object, |buffer| buffer.data_size()).unwrap_or(0)
 }
 
 extern "C" fn pixel_buffer_is_planar(object: Id) -> u8 {
@@ -514,10 +619,8 @@ extern "C" fn pixel_buffer_plane_count(object: Id) -> usize {
 
 fn plane_of(object: Id, index: usize) -> Option<(usize, Plane)> {
     with_buffer(object, |buffer| {
-        buffer
-            .planes
-            .get(index)
-            .map(|plane| (buffer.base() as usize + plane.offset, *plane))
+        let plane = *buffer.planes.get(index)?;
+        Some((buffer.plane_base(index)?, plane))
     })
     .flatten()
 }

@@ -12,6 +12,7 @@
 
 mod activities;
 mod matches;
+mod missing_methods;
 mod newer_leaderboards;
 mod player;
 mod screens;
@@ -59,6 +60,7 @@ pub fn register(registry: &mut Registry) {
     screens::register();
     matches::register();
     voice::register();
+    missing_methods::register();
 }
 
 /// Returns the exported `GKErrorDomain` string used by every Game Center error.

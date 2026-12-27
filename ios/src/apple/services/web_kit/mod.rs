@@ -14,6 +14,7 @@ mod export;
 mod extensions;
 mod history;
 mod loading;
+mod missing_methods;
 mod proxies;
 mod scheme_tasks;
 mod scripts;
@@ -47,6 +48,7 @@ pub(crate) fn register(registry: &mut Registry) {
     proxies::register();
     settings::register();
     extensions::register(registry);
+    missing_methods::register(registry);
 }
 
 /// An error of the web view's own domain, `WKErrorDomain`.

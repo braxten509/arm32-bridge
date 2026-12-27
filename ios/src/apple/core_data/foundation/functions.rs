@@ -23,12 +23,13 @@ const DEFAULT_TASK_PRIORITY: f32 = 0.5;
 const TRANSFER_SIZE_UNKNOWN: i64 = -1;
 
 /// Exported `NSString *` constants as `(symbol, Apple's text)`.
-const STRING_CONSTANTS: [(&str, &str); 9] = [
+const STRING_CONSTANTS: [(&str, &str); 10] = [
     ("NSCalendarIdentifierCoptic", "coptic"),
     ("NSCalendarIdentifierEthiopicAmeteAlem", "ethiopic-amete-alem"),
     ("NSCalendarIdentifierEthiopicAmeteMihret", "ethiopic"),
     ("NSCalendarIdentifierIslamicTabular", "islamic-tbla"),
     ("NSCalendarIdentifierIslamicUmmAlQura", "islamic-umalqura"),
+    ("NSPossessorMorphologyAttributeName", "NSPossessorMorphology"),
     ("NSProgressKindFile", "NSProgressKindFile"),
     (
         "NSStreamNetworkServiceTypeCallSignaling",
@@ -62,6 +63,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("NSRoundDownToMultipleOfPageSize", round_down_to_page as usize);
     registry.function("NSRoundUpToMultipleOfPageSize", round_up_to_page as usize);
     registry.function("NSCopyMemoryPages", copy_memory_pages as usize);
+    registry.function("NSCopyObject", copy_object as usize);
     registry.function("NSIntersectionRange", intersection_range as usize);
     registry.function("NSUnionRange", union_range as usize);
     registry.function("_NSDictionaryOfVariableBindings", ios_dictionary_of_bindings as usize);
@@ -83,6 +85,41 @@ unsafe extern "C" fn copy_memory_pages(source: *const u8, destination: *mut u8, 
     if !source.is_null() && !destination.is_null() {
         std::ptr::copy(source, destination, bytes);
     }
+}
+
+extern "C" fn copy_object(object: Id, extra_bytes: usize, _zone: usize) -> Id {
+    if object == 0 {
+        return 0;
+    }
+    let (class, base_size) = {
+        let state = runtime::lock();
+        let class = state.class_of(object);
+        let size = state
+            .classes
+            .get(&class)
+            .map_or(8, |record| record.instance_size.max(8));
+        (class, size)
+    };
+    if class == 0 {
+        return 0;
+    }
+    let aligned_base = match base_size.checked_add(7) {
+        Some(value) => value & !7,
+        None => return 0,
+    };
+    let Some(total) = aligned_base.checked_add(extra_bytes) else {
+        return 0;
+    };
+    if total > isize::MAX as usize {
+        return 0;
+    }
+    let allocated = runtime::allocate_instance(class, extra_bytes);
+    if allocated != 0 {
+        unsafe {
+            std::ptr::copy_nonoverlapping(object as *const u8, allocated as *mut u8, base_size);
+        }
+    }
+    allocated
 }
 
 extern "C" fn intersection_range(first: Range, second: Range) -> Range {

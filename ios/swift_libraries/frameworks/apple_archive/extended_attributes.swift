@@ -32,7 +32,7 @@ extension ArchiveHeader {
         }
 
         public required init?(withAAEncodedData data: UnsafeBufferPointer<UInt8>) {
-            guard let blob = aaDecodedAttributes(data.count, data.baseAddress) else { return nil }
+            guard let blob = aaDecodedAttributes(data.baseAddress, data.count) else { return nil }
             super.init(object: blob, owned: true)
         }
 

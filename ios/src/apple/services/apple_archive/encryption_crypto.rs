@@ -1,10 +1,11 @@
-//! Cryptographic primitives, RFC 7914 scrypt, and `AEA1` container framing for Apple Encrypted Archives.
+//! Cryptographic primitives of Apple Encrypted Archives: HKDF, the salted HMAC, scrypt, AES-CTR and P-256.
 //!
-//! Used by `super::encryption` and `super::encryption_streams`. Uses `aes`, `p256`, and
-//! `crate::apple::core_data::crypto::{pbkdf2, Hash}`.
+//! Used by the `super::encryption_*` files. Uses `aes`, `p256`, `subtle` to compare, `zeroize` to wipe
+//! keys, and `crate::apple::core_data::crypto::{pbkdf2, Hash}`. The project has no scrypt crate.
 //!
-//! Main parts, in order: `AEA1` prologue constants and parser, HKDF-SHA256, RFC 7914 scrypt,
-//! AES-256-CTR and constant-time equality, kernel randomness, and NIST P-256 helpers.
+//! Main parts, in order: lengths and limits, HKDF-SHA256 and the salted HMAC, RFC 7914 scrypt,
+//! AES-256-CTR, constant-time equality, kernel randomness, the MurmurHash checksum, and NIST P-256
+//! keys and DER signatures.
 
 use crate::apple::core_data::crypto::{pbkdf2, Hash};
 use aes::cipher::{BlockEncrypt, KeyInit};
@@ -13,124 +14,51 @@ use p256::ecdsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::{PublicKey, SecretKey};
+use std::sync::{Mutex, PoisonError};
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
-pub(super) const CONTAINER_MAGIC: [u8; 4] = *b"AEA1";
-pub(super) const PROLOGUE_LENGTH: usize = 12;
-pub(super) const ROOT_HEADER_LENGTH: usize = 48;
-pub(super) const SIGNATURE_LENGTH: usize = 64;
-pub(super) const SIGNATURE_SLOT_LENGTH: usize = 128;
+/// Bytes of an HMAC-SHA256.
 pub(super) const MAC_LENGTH: usize = 32;
+/// Bytes of an AES-256 key, and of every key other keys are made from.
 pub(super) const KEY_LENGTH: usize = 32;
+/// Bytes of an AES counter block.
 pub(super) const NONCE_LENGTH: usize = 16;
+/// Bytes of a key that seals data: its HMAC key, its AES key and the first counter block.
 pub(super) const KEY_BUNDLE_LENGTH: usize = MAC_LENGTH + KEY_LENGTH + NONCE_LENGTH;
+/// Bytes of the random salt of one archive.
 pub(super) const SALT_LENGTH: usize = 32;
-pub(super) const EPHEMERAL_PUBLIC_LENGTH: usize = 65;
+/// Bytes of a P-256 public key in the X9.63 form, `04 X Y`.
+pub(super) const PUBLIC_KEY_LENGTH: usize = 65;
+/// Bytes of one of the two numbers of a P-256 signature.
+const NUMBER_LENGTH: usize = 32;
+/// The DER tags of a sequence and of a whole number.
+const DER_SEQUENCE: u8 = 0x30;
+const DER_INTEGER: u8 = 0x02;
+/// MurmurHash64A's multiplier and shift.
+const MURMUR_FACTOR: u64 = 0xC6A4_A793_5BD1_E995;
+const MURMUR_SHIFT: u32 = 47;
 
-/// Most memory one scrypt table may take. The strength comes from the file, and this is room for a cost of
-/// 2 to the power 20 at block size 8, five steps above what our writer uses.
+/// Most memory one scrypt table may take: the strongest of the four strengths of the format.
 const SCRYPT_MEMORY_LIMIT: u64 = 1 << 30;
 /// Most block mixing one scrypt derivation may do, counted as cost times block size times parallelism.
 const SCRYPT_WORK_LIMIT: u64 = 1 << 23;
-
-pub(super) struct ParsedContainer {
-    pub(super) profile: u32,
-    pub(super) scrypt_strength: u8,
-    pub(super) authentication_data: Vec<u8>,
-    pub(super) salt: Vec<u8>,
-    pub(super) ephemeral_public_key: Vec<u8>,
-    pub(super) signature_offset: Option<usize>,
-    pub(super) signature: [u8; SIGNATURE_LENGTH],
-    pub(super) root_header: [u8; ROOT_HEADER_LENGTH],
-    pub(super) root_header_mac: [u8; MAC_LENGTH],
-    pub(super) root_authenticated_prefix_end: usize,
-    pub(super) clusters_offset: usize,
-    pub(super) total_size: usize,
-}
-
-/// Returns whether `profile` carries an ECDSA P-256 signature slot in its `AEA1` header.
-pub(super) fn profile_has_signature(profile: u32) -> bool {
-    matches!(profile, 0 | 2 | 4)
-}
-
-/// Returns whether `profile` carries an ECDHE P-256 ephemeral public key in its `AEA1` header.
-pub(super) fn profile_has_ephemeral_key(profile: u32) -> bool {
-    matches!(profile, 3 | 4)
-}
-
-/// Parses the `AEA1` prologue, authentication data, key material, and encrypted root header.
-pub(super) fn parse_container(bytes: &[u8]) -> Option<ParsedContainer> {
-    if bytes.len() < PROLOGUE_LENGTH || bytes[..4] != CONTAINER_MAGIC {
-        return None;
-    }
-    let profile_word = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
-    let profile = profile_word & 0x00FF_FFFF;
-    let scrypt_strength = (profile_word >> 24) as u8;
-    if profile > 5 {
-        return None;
-    }
-    let auth_length = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
-    let mut cursor = PROLOGUE_LENGTH;
-    let authentication_data = bytes.get(cursor..cursor.checked_add(auth_length)?)?.to_vec();
-    cursor += auth_length;
-
-    let mut signature_offset = None;
-    let mut signature = [0u8; SIGNATURE_LENGTH];
-    if profile_has_signature(profile) {
-        let slot = bytes.get(cursor..cursor.checked_add(SIGNATURE_SLOT_LENGTH)?)?;
-        signature_offset = Some(cursor);
-        signature.copy_from_slice(&slot[..SIGNATURE_LENGTH]);
-        cursor += SIGNATURE_SLOT_LENGTH;
-    }
-
-    let ephemeral_public_key = if profile_has_ephemeral_key(profile) {
-        let slice = bytes
-            .get(cursor..cursor.checked_add(EPHEMERAL_PUBLIC_LENGTH)?)?
-            .to_vec();
-        cursor += EPHEMERAL_PUBLIC_LENGTH;
-        slice
-    } else {
-        Vec::new()
-    };
-
-    let salt = bytes.get(cursor..cursor.checked_add(SALT_LENGTH)?)?.to_vec();
-    cursor += SALT_LENGTH;
-
-    let root_authenticated_prefix_end = cursor;
-    let mut root_header = [0u8; ROOT_HEADER_LENGTH];
-    root_header.copy_from_slice(bytes.get(cursor..cursor.checked_add(ROOT_HEADER_LENGTH)?)?);
-    cursor += ROOT_HEADER_LENGTH;
-
-    let mut root_header_mac = [0u8; MAC_LENGTH];
-    root_header_mac.copy_from_slice(bytes.get(cursor..cursor.checked_add(MAC_LENGTH)?)?);
-    cursor += MAC_LENGTH;
-
-    Some(ParsedContainer {
-        profile,
-        scrypt_strength,
-        authentication_data,
-        salt,
-        ephemeral_public_key,
-        signature_offset,
-        signature,
-        root_header,
-        root_header_mac,
-        root_authenticated_prefix_end,
-        clusters_offset: cursor,
-        total_size: bytes.len(),
-    })
-}
+/// Held while a derivation has its memory, so that many callers at once take no more than one does.
+static SCRYPT_TURN: Mutex<()> = Mutex::new(());
 
 /// Derives `length` key bytes with RFC 5869 HKDF-SHA256.
-pub(super) fn hkdf_sha256(salt: &[u8], input: &[u8], info: &[u8], length: usize) -> Vec<u8> {
-    let extracted = Hash::Sha256.hmac(salt, input);
-    let mut output = Vec::with_capacity(length);
-    let mut previous: Vec<u8> = Vec::new();
+pub(super) fn hkdf_sha256(salt: &[u8], input: &[u8], info: &[u8], length: usize) -> Zeroizing<Vec<u8>> {
+    let extracted = Zeroizing::new(Hash::Sha256.hmac(salt, input));
+    // Room for whole blocks, so that growing never leaves a copy of a key behind.
+    let mut output = Zeroizing::new(Vec::with_capacity(length.next_multiple_of(MAC_LENGTH)));
+    let mut previous = Zeroizing::new(Vec::new());
     let mut counter = 1u8;
     while output.len() < length {
-        let mut block_input = previous.clone();
+        let mut block_input = Zeroizing::new(Vec::with_capacity(previous.len() + info.len() + 1));
+        block_input.extend_from_slice(&previous);
         block_input.extend_from_slice(info);
         block_input.push(counter);
-        previous = Hash::Sha256.hmac(&extracted, &block_input);
+        previous = Zeroizing::new(Hash::Sha256.hmac(&extracted, &block_input));
         output.extend_from_slice(&previous);
         counter = counter.wrapping_add(1);
     }
@@ -138,15 +66,13 @@ pub(super) fn hkdf_sha256(salt: &[u8], input: &[u8], info: &[u8], length: usize)
     output
 }
 
-/// Splits an 80-byte HKDF key bundle into `(mac_key, aes_key, nonce)`.
-pub(super) fn split_key_bundle(bundle: &[u8]) -> ([u8; MAC_LENGTH], [u8; KEY_LENGTH], [u8; NONCE_LENGTH]) {
-    let mut mac_key = [0u8; MAC_LENGTH];
-    let mut aes_key = [0u8; KEY_LENGTH];
-    let mut nonce = [0u8; NONCE_LENGTH];
-    mac_key.copy_from_slice(&bundle[..MAC_LENGTH]);
-    aes_key.copy_from_slice(&bundle[MAC_LENGTH..MAC_LENGTH + KEY_LENGTH]);
-    nonce.copy_from_slice(&bundle[MAC_LENGTH + KEY_LENGTH..KEY_BUNDLE_LENGTH]);
-    (mac_key, aes_key, nonce)
+/// The HMAC that guards every part of an archive but its padding: over the salt, the data and the salt's length.
+pub(super) fn salted_tag(key: &[u8], data: &[u8], salt: &[u8]) -> Vec<u8> {
+    let mut covered = Vec::with_capacity(salt.len() + data.len() + 8);
+    covered.extend_from_slice(salt);
+    covered.extend_from_slice(data);
+    covered.extend_from_slice(&(salt.len() as u64).to_le_bytes());
+    Hash::Sha256.hmac(key, &covered)
 }
 
 /// Derives `output_length` bytes from `password` and `salt` using RFC 7914 scrypt.
@@ -157,7 +83,7 @@ pub(super) fn scrypt_derive(
     block_size: usize,
     parallelism: usize,
     output_length: usize,
-) -> Option<Vec<u8>> {
+) -> Option<Zeroizing<Vec<u8>>> {
     if cost_log2 == 0 || block_size == 0 || parallelism == 0 {
         return None;
     }
@@ -170,15 +96,16 @@ pub(super) fn scrypt_derive(
     if memory as u64 > SCRYPT_MEMORY_LIMIT || work as u64 > SCRYPT_WORK_LIMIT {
         return None;
     }
-    let mut blocks = zeroed_bytes(total_bytes)?;
-    let mut scratch = zeroed_bytes(chunk_bytes)?;
-    let mut table = zeroed_bytes(table_bytes)?;
+    let _turn = SCRYPT_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut blocks = Zeroizing::new(zeroed_bytes(total_bytes)?);
+    let mut scratch = Zeroizing::new(zeroed_bytes(chunk_bytes)?);
+    let mut table = Zeroizing::new(zeroed_bytes(table_bytes)?);
     pbkdf2(Hash::Sha256, password, salt, 1, &mut blocks);
     for chunk in blocks.chunks_exact_mut(chunk_bytes) {
         scrypt_ro_mix(chunk, block_size, cost, &mut scratch, &mut table);
     }
 
-    let mut derived = vec![0u8; output_length];
+    let mut derived = Zeroizing::new(zeroed_bytes(output_length)?);
     pbkdf2(Hash::Sha256, password, &blocks, 1, &mut derived);
     Some(derived)
 }
@@ -312,19 +239,12 @@ pub(super) fn aes_counter_xor(key: &[u8], nonce: &[u8], data: &mut [u8]) {
 
 /// Compares two equal-length tags in constant time.
 pub(super) fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut difference = 0u8;
-    for (first, second) in left.iter().zip(right.iter()) {
-        difference |= first ^ second;
-    }
-    difference == 0
+    left.ct_eq(right).into()
 }
 
 /// Reads `count` cryptographically random bytes from the host kernel, failing on short read or error.
 pub(super) fn random_bytes(count: usize) -> Option<Vec<u8>> {
-    let mut bytes = vec![0u8; count];
+    let mut bytes = zeroed_bytes(count)?;
     let mut filled = 0usize;
     while filled < count {
         let written =
@@ -344,6 +264,34 @@ pub(super) fn random_bytes(count: usize) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// MurmurHash64A, the eight-byte checksum of the second checksum mode.
+pub(super) fn murmur_checksum(data: &[u8], seed: u64) -> [u8; 8] {
+    let mut hash = seed ^ (data.len() as u64).wrapping_mul(MURMUR_FACTOR);
+    let mut words = data.chunks_exact(8);
+    for word in &mut words {
+        let mut mixed = little_word(word).wrapping_mul(MURMUR_FACTOR);
+        mixed ^= mixed >> MURMUR_SHIFT;
+        hash = (hash ^ mixed.wrapping_mul(MURMUR_FACTOR)).wrapping_mul(MURMUR_FACTOR);
+    }
+    if !words.remainder().is_empty() {
+        hash = (hash ^ little_word(words.remainder())).wrapping_mul(MURMUR_FACTOR);
+    }
+    hash ^= hash >> MURMUR_SHIFT;
+    hash = hash.wrapping_mul(MURMUR_FACTOR);
+    (hash ^ (hash >> MURMUR_SHIFT)).to_le_bytes()
+}
+
+/// Up to eight bytes as a little-endian number.
+fn little_word(bytes: &[u8]) -> u64 {
+    bytes.iter().rev().fold(0, |word, byte| word << 8 | u64::from(*byte))
+}
+
+/// The X9.63 form of a public key in any form `parse_curve_public` takes.
+pub(super) fn standard_public_key(public_bytes: &[u8]) -> Option<Vec<u8>> {
+    let public = parse_curve_public(public_bytes)?;
+    Some(public.to_sec1_point(false).as_bytes().to_vec())
+}
+
 /// Derives an uncompressed X9.63 public key from a private scalar or X9.63 secret key.
 pub(super) fn public_from_curve_secret(private_bytes: &[u8]) -> Option<Vec<u8>> {
     let secret = parse_curve_secret(private_bytes)?;
@@ -351,25 +299,25 @@ pub(super) fn public_from_curve_secret(private_bytes: &[u8]) -> Option<Vec<u8>> 
 }
 
 /// Generates a fresh ephemeral NIST elliptic-curve key pair and computes ECDH with `peer_bytes`.
-pub(super) fn ephemeral_curve_agreement(peer_bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+pub(super) fn ephemeral_curve_agreement(peer_bytes: &[u8]) -> Option<(Vec<u8>, Zeroizing<Vec<u8>>)> {
     let peer = parse_curve_public(peer_bytes)?;
     let secret = generate_curve_secret()?;
     let ephemeral_public = secret.public_key().to_sec1_point(false).as_bytes().to_vec();
     let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
-    Some((ephemeral_public, shared.raw_secret_bytes().to_vec()))
+    Some((ephemeral_public, Zeroizing::new(shared.raw_secret_bytes().to_vec())))
 }
 
 /// Computes ECDH shared secret from `private_bytes` and `peer_bytes`.
-pub(super) fn curve_agreement(private_bytes: &[u8], peer_bytes: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn curve_agreement(private_bytes: &[u8], peer_bytes: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     let secret = parse_curve_secret(private_bytes)?;
     let peer = parse_curve_public(peer_bytes)?;
     let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
-    Some(shared.raw_secret_bytes().to_vec())
+    Some(Zeroizing::new(shared.raw_secret_bytes().to_vec()))
 }
 
 fn generate_curve_secret() -> Option<SecretKey> {
     for _ in 0..16 {
-        let candidate = random_bytes(32)?;
+        let candidate = Zeroizing::new(random_bytes(32)?);
         if let Ok(secret) = SecretKey::from_slice(&candidate) {
             return Some(secret);
         }
@@ -403,24 +351,65 @@ pub(super) fn parse_curve_public(bytes: &[u8]) -> Option<PublicKey> {
     }
 }
 
-/// Signs a 32-byte prehashed digest with ECDSA using `private_bytes`.
-pub(super) fn sign_curve(private_bytes: &[u8], digest: &[u8]) -> Option<[u8; SIGNATURE_LENGTH]> {
+/// Signs a 32-byte prehashed digest with ECDSA using `private_bytes`, as a DER `{ r, s }`.
+pub(super) fn sign_curve(private_bytes: &[u8], digest: &[u8]) -> Option<Vec<u8>> {
     let secret = parse_curve_secret(private_bytes)?;
     let key = SigningKey::from(secret);
     let signature: Signature = key.sign_prehash(digest).ok()?;
-    let mut output = [0u8; SIGNATURE_LENGTH];
-    output.copy_from_slice(&signature.to_bytes());
-    Some(output)
+    let numbers = signature.to_bytes();
+    let (first, second) = numbers.split_at(NUMBER_LENGTH);
+    let mut body = der_number(first);
+    body.extend(der_number(second));
+    let mut encoded = vec![DER_SEQUENCE, body.len() as u8];
+    encoded.extend(body);
+    Some(encoded)
 }
 
-/// Verifies a 64-byte ECDSA signature over `digest` using `public_bytes`.
+/// Verifies a DER ECDSA signature over `digest` using `public_bytes`. Bytes after the signature are ignored.
 pub(super) fn verify_curve(public_bytes: &[u8], digest: &[u8], signature_bytes: &[u8]) -> bool {
     let Some(public) = parse_curve_public(public_bytes) else {
         return false;
     };
-    let verifying = VerifyingKey::from(public);
-    let Ok(signature) = Signature::from_slice(signature_bytes) else {
+    let Some(numbers) = signature_numbers(signature_bytes) else {
         return false;
     };
-    verifying.verify_prehash(digest, &signature).is_ok()
+    let Ok(signature) = Signature::from_slice(&numbers) else {
+        return false;
+    };
+    VerifyingKey::from(public).verify_prehash(digest, &signature).is_ok()
+}
+
+/// One positive whole number in DER.
+fn der_number(number: &[u8]) -> Vec<u8> {
+    let start = number.iter().position(|byte| *byte != 0).unwrap_or(number.len() - 1);
+    let digits = &number[start..];
+    let sign_byte = digits[0] & 0x80 != 0;
+    let mut encoded = vec![DER_INTEGER, (digits.len() + usize::from(sign_byte)) as u8];
+    if sign_byte {
+        encoded.push(0);
+    }
+    encoded.extend_from_slice(digits);
+    encoded
+}
+
+/// The two numbers of a short DER signature, side by side at their full length.
+fn signature_numbers(encoded: &[u8]) -> Option<[u8; 2 * NUMBER_LENGTH]> {
+    let (&[DER_SEQUENCE, length], rest) = encoded.split_first_chunk::<2>()? else {
+        return None;
+    };
+    let mut body = rest.get(..usize::from(length))?;
+    let mut numbers = [0u8; 2 * NUMBER_LENGTH];
+    for half in numbers.chunks_exact_mut(NUMBER_LENGTH) {
+        let (&[DER_INTEGER, size], after) = body.split_first_chunk::<2>()? else {
+            return None;
+        };
+        let mut digits = after.get(..usize::from(size))?;
+        body = &after[usize::from(size)..];
+        while digits.len() > NUMBER_LENGTH && digits[0] == 0 {
+            digits = &digits[1..];
+        }
+        let room = half.len().checked_sub(digits.len())?;
+        half[room..].copy_from_slice(digits);
+    }
+    body.is_empty().then_some(numbers)
 }

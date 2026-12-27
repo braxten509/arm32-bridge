@@ -1,14 +1,14 @@
 //! Apple Archive entry headers (`AAHeader*`) with binary encoding and typed fields.
 //!
-//! Used by `super::register` and `super::archive_streams`. Uses `super` constants and
-//! `crate::loader::symbols::Registry`.
+//! Used by `super::register` and `super::archive_streams`. Uses `super::header_encoding`, `super`
+//! constants and `crate::loader::symbols::Registry`.
 //!
-//! Main parts, in order: `register`, header data model, binary wire encoder and decoder,
-//! and the `AAHeader*` C entry points.
+//! Main parts, in order: `register`, header data model and the `AAHeader*` C entry points.
 
+use super::header_encoding::{decode_field_value, encode_field_value};
 use super::{
     hash_byte_length, FIELD_TYPE_BLOB, FIELD_TYPE_FLAG, FIELD_TYPE_HASH, FIELD_TYPE_STRING, FIELD_TYPE_TIMESPEC,
-    FIELD_TYPE_UINT, HASH_CRC32, HASH_SHA1, HASH_SHA256, HASH_SHA384, HASH_SHA512, STATUS_ERROR, STATUS_OK,
+    FIELD_TYPE_UINT, STATUS_ERROR, STATUS_OK,
 };
 use crate::loader::symbols::Registry;
 
@@ -23,6 +23,8 @@ pub(super) fn register(registry: &mut Registry) {
         header_create_with_encoded_data as usize,
     );
     registry.function("AAHeaderClone", header_clone as usize);
+    registry.function("AAHeaderAssign", header_assign as usize);
+    registry.function("AAHeaderGetPayloadSize", header_get_payload_size as usize);
     registry.function("AAHeaderDestroy", header_destroy as usize);
     registry.function("AAHeaderClear", header_clear as usize);
     registry.function("AAHeaderGetEncodedSize", header_get_encoded_size as usize);
@@ -160,16 +162,18 @@ impl ArchiveHeaderData {
             .collect()
     }
 
-    /// Inserts or replaces a field at `index`, appending when `index` is out of bounds.
-    pub(super) fn set_field(&mut self, index: u32, key: u32, value: HeaderValue) {
+    /// Replaces the field at `index`, or appends for `u32::MAX`; `false` for any other place.
+    pub(super) fn set_field(&mut self, index: u32, key: u32, value: HeaderValue) -> bool {
         let entry = HeaderField { key, value };
-        let slot = index as usize;
-        if slot < self.fields.len() {
-            self.fields[slot] = entry;
-        } else {
+        if index == u32::MAX {
             self.fields.push(entry);
+        } else if let Some(slot) = self.fields.get_mut(index as usize) {
+            *slot = entry;
+        } else {
+            return false;
         }
         self.cache_dirty = true;
+        true
     }
 
     /// Removes a field by key if present.
@@ -197,141 +201,6 @@ impl ArchiveHeaderData {
     }
 }
 
-fn encode_field_value(value: &HeaderValue, output: &mut Vec<u8>) {
-    match value {
-        HeaderValue::Flag => output.push(b'*'),
-        HeaderValue::Unsigned(number) => {
-            if *number <= u64::from(u8::MAX) {
-                output.push(b'1');
-                output.push(*number as u8);
-            } else if *number <= u64::from(u16::MAX) {
-                output.push(b'2');
-                output.extend_from_slice(&(*number as u16).to_le_bytes());
-            } else if *number <= u64::from(u32::MAX) {
-                output.push(b'4');
-                output.extend_from_slice(&(*number as u32).to_le_bytes());
-            } else {
-                output.push(b'8');
-                output.extend_from_slice(&number.to_le_bytes());
-            }
-        }
-        HeaderValue::String(bytes) => {
-            let length = bytes.len().min(usize::from(u16::MAX)) as u16;
-            output.push(b'P');
-            output.extend_from_slice(&length.to_le_bytes());
-            output.extend_from_slice(&bytes[..usize::from(length)]);
-        }
-        HeaderValue::Hash { function, bytes } => {
-            let subtype = match *function {
-                HASH_CRC32 => b'H',
-                HASH_SHA1 => b'I',
-                HASH_SHA256 => b'J',
-                HASH_SHA384 => b'K',
-                HASH_SHA512 => b'L',
-                _ => b'H',
-            };
-            let expected = hash_byte_length(*function);
-            output.push(subtype);
-            for index in 0..expected {
-                output.push(bytes.get(index).copied().unwrap_or(0));
-            }
-        }
-        HeaderValue::Timespec { seconds, nanoseconds } => {
-            if *nanoseconds == 0 {
-                output.push(b'S');
-                output.extend_from_slice(&seconds.to_le_bytes());
-            } else {
-                output.push(b'T');
-                output.extend_from_slice(&seconds.to_le_bytes());
-                output.extend_from_slice(&(*nanoseconds as i32).to_le_bytes());
-            }
-        }
-        HeaderValue::Blob { size } => {
-            if *size <= u64::from(u16::MAX) {
-                output.push(b'A');
-                output.extend_from_slice(&(*size as u16).to_le_bytes());
-            } else if *size <= u64::from(u32::MAX) {
-                output.push(b'B');
-                output.extend_from_slice(&(*size as u32).to_le_bytes());
-            } else {
-                output.push(b'C');
-                output.extend_from_slice(&size.to_le_bytes());
-            }
-        }
-    }
-}
-
-fn decode_field_value(subtype: u8, bytes: &[u8], offset: &mut usize, limit: usize) -> Option<HeaderValue> {
-    let take = |count: usize, cursor: &mut usize| -> Option<&[u8]> {
-        let end = cursor.checked_add(count)?;
-        if end > limit {
-            return None;
-        }
-        let slice = &bytes[*cursor..end];
-        *cursor = end;
-        Some(slice)
-    };
-    match subtype {
-        b'*' => Some(HeaderValue::Flag),
-        b'1' => Some(HeaderValue::Unsigned(u64::from(take(1, offset)?[0]))),
-        b'2' => Some(HeaderValue::Unsigned(u64::from(u16::from_le_bytes(
-            take(2, offset)?.try_into().ok()?,
-        )))),
-        b'4' => Some(HeaderValue::Unsigned(u64::from(u32::from_le_bytes(
-            take(4, offset)?.try_into().ok()?,
-        )))),
-        b'8' => Some(HeaderValue::Unsigned(u64::from_le_bytes(
-            take(8, offset)?.try_into().ok()?,
-        ))),
-        b'P' => {
-            let length = usize::from(u16::from_le_bytes(take(2, offset)?.try_into().ok()?));
-            Some(HeaderValue::String(take(length, offset)?.to_vec()))
-        }
-        b'H' => Some(HeaderValue::Hash {
-            function: HASH_CRC32,
-            bytes: take(4, offset)?.to_vec(),
-        }),
-        b'I' => Some(HeaderValue::Hash {
-            function: HASH_SHA1,
-            bytes: take(20, offset)?.to_vec(),
-        }),
-        b'J' => Some(HeaderValue::Hash {
-            function: HASH_SHA256,
-            bytes: take(32, offset)?.to_vec(),
-        }),
-        b'K' => Some(HeaderValue::Hash {
-            function: HASH_SHA384,
-            bytes: take(48, offset)?.to_vec(),
-        }),
-        b'L' => Some(HeaderValue::Hash {
-            function: HASH_SHA512,
-            bytes: take(64, offset)?.to_vec(),
-        }),
-        b'S' => {
-            let seconds = i64::from_le_bytes(take(8, offset)?.try_into().ok()?);
-            Some(HeaderValue::Timespec {
-                seconds,
-                nanoseconds: 0,
-            })
-        }
-        b'T' => {
-            let seconds = i64::from_le_bytes(take(8, offset)?.try_into().ok()?);
-            let nanoseconds = i64::from(i32::from_le_bytes(take(4, offset)?.try_into().ok()?));
-            Some(HeaderValue::Timespec { seconds, nanoseconds })
-        }
-        b'A' => Some(HeaderValue::Blob {
-            size: u64::from(u16::from_le_bytes(take(2, offset)?.try_into().ok()?)),
-        }),
-        b'B' => Some(HeaderValue::Blob {
-            size: u64::from(u32::from_le_bytes(take(4, offset)?.try_into().ok()?)),
-        }),
-        b'C' => Some(HeaderValue::Blob {
-            size: u64::from_le_bytes(take(8, offset)?.try_into().ok()?),
-        }),
-        _ => None,
-    }
-}
-
 /// Boxes a header on the heap and returns its opaque C pointer.
 pub(super) fn into_header_pointer(header: ArchiveHeaderData) -> *mut ArchiveHeaderData {
     Box::into_raw(Box::new(header))
@@ -354,6 +223,36 @@ unsafe extern "C" fn header_clone(header: *const ArchiveHeaderData) -> *mut Arch
         return std::ptr::null_mut();
     }
     into_header_pointer((*header).clone())
+}
+
+/// A header assigned to itself is left with no fields and no bytes, and the call fails.
+unsafe extern "C" fn header_assign(header: *mut ArchiveHeaderData, source: *const ArchiveHeaderData) -> i32 {
+    if std::ptr::eq(header, source) {
+        if let Some(header) = header.as_mut() {
+            header.fields.clear();
+            header.encoded_cache.clear();
+            header.cache_dirty = false;
+        }
+        return STATUS_ERROR;
+    }
+    let Some(source) = source.as_ref().cloned() else {
+        return STATUS_ERROR;
+    };
+    let Some(header) = header.as_mut() else {
+        return STATUS_ERROR;
+    };
+    *header = source;
+    STATUS_OK
+}
+
+/// The total size of the header's blobs.
+unsafe extern "C" fn header_get_payload_size(header: *const ArchiveHeaderData) -> u64 {
+    header.as_ref().map_or(0, |header| {
+        header
+            .blob_fields()
+            .iter()
+            .fold(0u64, |total, &(_, size)| total.saturating_add(size))
+    })
 }
 
 unsafe extern "C" fn header_destroy(header: *mut ArchiveHeaderData) {
@@ -561,20 +460,27 @@ unsafe extern "C" fn header_get_field_blob(
     STATUS_OK
 }
 
+/// The answer of a call that sets a field.
+fn placed(done: bool) -> i32 {
+    if done {
+        STATUS_OK
+    } else {
+        STATUS_ERROR
+    }
+}
+
 unsafe extern "C" fn header_set_field_flag(header: *mut ArchiveHeaderData, index: u32, key: u32) -> i32 {
     if header.is_null() {
         return STATUS_ERROR;
     }
-    (*header).set_field(index, key, HeaderValue::Flag);
-    STATUS_OK
+    placed((*header).set_field(index, key, HeaderValue::Flag))
 }
 
 unsafe extern "C" fn header_set_field_uint(header: *mut ArchiveHeaderData, index: u32, key: u32, value: u64) -> i32 {
     if header.is_null() {
         return STATUS_ERROR;
     }
-    (*header).set_field(index, key, HeaderValue::Unsigned(value));
-    STATUS_OK
+    placed((*header).set_field(index, key, HeaderValue::Unsigned(value)))
 }
 
 unsafe extern "C" fn header_set_field_string(
@@ -592,8 +498,7 @@ unsafe extern "C" fn header_set_field_string(
     } else {
         std::slice::from_raw_parts(value as *const u8, length).to_vec()
     };
-    (*header).set_field(index, key, HeaderValue::String(bytes));
-    STATUS_OK
+    placed((*header).set_field(index, key, HeaderValue::String(bytes)))
 }
 
 unsafe extern "C" fn header_set_field_hash(
@@ -608,8 +513,7 @@ unsafe extern "C" fn header_set_field_hash(
         return STATUS_ERROR;
     }
     let bytes = std::slice::from_raw_parts(value, expected).to_vec();
-    (*header).set_field(index, key, HeaderValue::Hash { function, bytes });
-    STATUS_OK
+    placed((*header).set_field(index, key, HeaderValue::Hash { function, bytes }))
 }
 
 unsafe extern "C" fn header_set_field_timespec(
@@ -622,21 +526,16 @@ unsafe extern "C" fn header_set_field_timespec(
         return STATUS_ERROR;
     }
     let time = value.read_unaligned();
-    (*header).set_field(
-        index,
-        key,
-        HeaderValue::Timespec {
-            seconds: time.tv_sec,
-            nanoseconds: time.tv_nsec,
-        },
-    );
-    STATUS_OK
+    let value = HeaderValue::Timespec {
+        seconds: time.tv_sec,
+        nanoseconds: time.tv_nsec,
+    };
+    placed((*header).set_field(index, key, value))
 }
 
 unsafe extern "C" fn header_set_field_blob(header: *mut ArchiveHeaderData, index: u32, key: u32, size: u64) -> i32 {
     if header.is_null() {
         return STATUS_ERROR;
     }
-    (*header).set_field(index, key, HeaderValue::Blob { size });
-    STATUS_OK
+    placed((*header).set_field(index, key, HeaderValue::Blob { size }))
 }

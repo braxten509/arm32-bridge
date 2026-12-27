@@ -27,6 +27,7 @@ mod database;
 mod database_writing;
 mod descriptions;
 mod errors;
+mod extras;
 mod fetching;
 mod generations;
 mod history;
@@ -92,4 +93,5 @@ pub fn register(registry: &mut Registry) {
     generations::register();
     containers::register();
     cloud_container::register();
+    extras::register();
 }

@@ -176,6 +176,7 @@ pub fn extend(classes: &[Described]) {
     for described in classes {
         let class = runtime::class_named(described.name);
         if class == 0 {
+            crate::log!("no class {} to add methods to", described.name);
             continue;
         }
         let mut list: Vec<(String, usize)> = Vec::new();

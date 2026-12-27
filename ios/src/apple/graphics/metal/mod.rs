@@ -30,12 +30,14 @@ mod function_constants;
 mod gles_backend;
 mod gles_blit;
 mod gles_compute;
+mod gles_context;
 mod gles_corners;
 mod gles_draw;
 mod gles_draw_layers;
 mod gles_groups;
 mod gles_held;
 mod gles_images;
+mod gles_indexed_draw;
 mod gles_present;
 mod gles_readback;
 mod gles_repack;
@@ -53,6 +55,7 @@ mod handlers;
 mod indirect_commands;
 mod lamp_pictures;
 mod libraries;
+mod mesh_kit;
 mod metal_layer;
 mod metal_view;
 mod newer;
@@ -88,6 +91,61 @@ pub(crate) use device::system_default_device;
 pub(crate) fn run_after_commands(command_buffer: Id, work: impl FnOnce() + Send + 'static) {
     commands::add_after_run(command_buffer, Box::new(move |_, _| work()));
 }
+/// Records `work` for the processor at this place of `command_buffer`.
+///
+/// `reads` and `writes` are the `MTLBuffer`s it uses through `read_buffer_bytes` and `write_buffer_bytes`,
+/// and `held` whatever else has to live until it has run.
+pub(crate) fn record_processor_step(
+    command_buffer: Id,
+    reads: &[Id],
+    writes: &[Id],
+    held: &[Id],
+    work: impl Fn() + Send + Sync + 'static,
+) {
+    let command_buffer = plain_command_buffer(command_buffer);
+    for &resource in reads.iter().chain(writes).chain(held) {
+        commands::hold_resource(command_buffer, resource);
+    }
+    let mut sync_in: Vec<Id> = reads.to_vec();
+    sync_in.extend_from_slice(writes);
+    let step = backend::ProcessorStep(std::sync::Arc::new(work));
+    let command = backend::RecordedCommand::Processor(step);
+    commands::append_recorded_command(command_buffer, command, sync_in, writes.to_vec());
+}
+
+/// The `MTLCommandBuffer` behind what a game may hand in: itself, a Metal 4 buffer's, or a wrapper's.
+pub(crate) fn plain_command_buffer(command_buffer: Id) -> Id {
+    if command_buffer == 0 {
+        return 0;
+    }
+    for wrapper in ["MTL4CommandBuffer", "MPSCommandBuffer"] {
+        let class = runtime::class_named(wrapper);
+        if class != 0 && runtime::is_kind_of(command_buffer, class) {
+            let inner = properties::property_get(command_buffer, "inner").unwrap_or(0) as Id;
+            return plain_command_buffer(inner);
+        }
+    }
+    command_buffer
+}
+
+/// Copies what the chip holds of an `MTLBuffer` from `offset` on into `output`.
+pub(crate) fn read_buffer_bytes(buffer: Id, offset: usize, output: &mut [u8]) {
+    let Some((handle, length)) = buffers::buffer_info(buffer) else {
+        return;
+    };
+    let count = output.len().min(length.saturating_sub(offset));
+    backend::backend().read_buffer(handle, offset, &mut output[..count]);
+}
+
+/// Writes `bytes` into what the chip holds of an `MTLBuffer`, from `offset` on.
+pub(crate) fn write_buffer_bytes(buffer: Id, offset: usize, bytes: &[u8]) {
+    let Some((handle, length)) = buffers::buffer_info(buffer) else {
+        return;
+    };
+    let count = bytes.len().min(length.saturating_sub(offset));
+    backend::backend().update_buffer(handle, offset, &bytes[..count]);
+}
+
 pub(crate) use flat_pictures::{draw_passes, Cut, Filling, FlatPass, FlatPiece, FlatShader, Mixing};
 pub(crate) use lamp_pictures::{Caster, LampView, MOST_LAMPS};
 pub(crate) use picture_passes::{begin_pass, draw_chip_picture, draw_picture, end_pass};
@@ -265,6 +323,7 @@ pub fn register(registry: &mut Registry) {
     compute_encoder::register();
     metal_layer::register();
     metal_view::register();
+    mesh_kit::register(registry);
     newer::register(registry);
     fourth::register();
 }

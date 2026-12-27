@@ -7,7 +7,8 @@
 
 use super::block_memory::{BorrowedMemory, MemoryRelease};
 use super::pixel_buffer::{
-    make_buffer, pixel_buffer_create, with_buffer, PixelBuffer, RETURN_INVALID_ARGUMENT, RETURN_SUCCESS,
+    layout, make_buffer, pixel_buffer_create, with_buffer, LentSpan, PixelBuffer, Plane, RETURN_INVALID_ARGUMENT,
+    RETURN_SUCCESS,
 };
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{Rect, Size};
@@ -158,7 +159,12 @@ unsafe extern "C" fn create_with_bytes(
         return RETURN_INVALID_ARGUMENT;
     }
     *out = 0;
-    let length = row_bytes * height;
+    let Some(length) = row_bytes.checked_mul(height) else {
+        return RETURN_INVALID_ARGUMENT;
+    };
+    if base.checked_add(length).is_none() {
+        return RETURN_INVALID_ARGUMENT;
+    }
     let memory = BorrowedMemory::new(
         base,
         length,
@@ -203,13 +209,56 @@ unsafe extern "C" fn create_with_planes(
     let addresses = std::slice::from_raw_parts(addresses, count);
     let rows = std::slice::from_raw_parts(rows, count);
     let heights = std::slice::from_raw_parts(heights, count);
-    let start = addresses.iter().copied().min().unwrap_or(0);
-    let end = (0..count)
-        .map(|index| addresses[index] + rows[index] * heights[index])
-        .max()
-        .unwrap_or(0);
-    if start == 0 {
+    let widths_slice = if _widths.is_null() {
+        None
+    } else {
+        Some(std::slice::from_raw_parts(_widths, count))
+    };
+    let data_end = if data != 0 && data_size > 0 {
+        let Some(end) = data.checked_add(data_size) else {
+            return RETURN_INVALID_ARGUMENT;
+        };
+        Some(end)
+    } else {
+        None
+    };
+    let Some(known) = layout(format, width, height) else {
+        return -6680;
+    };
+    if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
         return RETURN_INVALID_ARGUMENT;
+    }
+    let mut spans = Vec::with_capacity(count);
+    let mut planes = Vec::with_capacity(count);
+    for index in 0..count {
+        let address = addresses[index];
+        if address == 0 {
+            return RETURN_INVALID_ARGUMENT;
+        }
+        let Some(plane_bytes) = rows[index].checked_mul(heights[index]) else {
+            return RETURN_INVALID_ARGUMENT;
+        };
+        let Some(plane_end) = address.checked_add(plane_bytes) else {
+            return RETURN_INVALID_ARGUMENT;
+        };
+        if let Some(limit) = data_end {
+            if address < data || plane_end > limit {
+                return RETURN_INVALID_ARGUMENT;
+            }
+        }
+        spans.push(LentSpan {
+            address,
+            length: plane_bytes,
+        });
+        let reference = known.get(index).unwrap_or(&known[0]);
+        let plane_width = widths_slice.map_or(width, |slice| slice[index]);
+        planes.push(Plane {
+            offset: 0,
+            width: plane_width,
+            height: heights[index],
+            bytes_per_pixel: reference.bytes_per_pixel,
+            stride: rows[index],
+        });
     }
     let release = MemoryRelease::Planes {
         free: release,
@@ -218,11 +267,9 @@ unsafe extern "C" fn create_with_planes(
         size: data_size,
         planes: addresses.to_vec(),
     };
-    let memory = BorrowedMemory::new(start, end - start, 0, end - start, release);
-    let places: Vec<(usize, usize)> = (0..count)
-        .map(|index| (addresses[index] - start, rows[index]))
-        .collect();
-    match PixelBuffer::over(format, width, height, memory, &places) {
+    // Release handle only; actual reads and writes go through each plane's own bounded span.
+    let memory = BorrowedMemory::new(0, 0, 0, 0, release);
+    match PixelBuffer::over_planes(format, (width, height), (data, data_size), memory, spans, planes) {
         Ok(buffer) => {
             *out = make_buffer(buffer);
             RETURN_SUCCESS

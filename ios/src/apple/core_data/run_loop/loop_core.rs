@@ -452,6 +452,7 @@ pub(super) fn run_turns(
         }
         let pictures = std::ptr::eq(run_loop, &MAIN_LOOP) && crate::apple::graphics::pictures::active();
         if main && !pictures {
+            main_work(main, crate::apple::screens::views::display_pass);
             main_work(main, crate::apple::graphics::animation::commit);
         }
         if pictures {

@@ -16,6 +16,7 @@ mod document;
 mod encryption;
 mod fax;
 mod filters;
+mod kit;
 mod loading;
 mod merging;
 mod objects;
@@ -24,6 +25,7 @@ pub(in crate::apple::graphics::drawing) mod pages;
 mod parser;
 mod render;
 mod scanner;
+mod structure_tree;
 mod tags;
 mod uikit;
 mod vector;
@@ -51,8 +53,10 @@ pub(super) fn register(registry: &mut Registry) {
     objects::register(registry);
     document::register(registry);
     scanner::register(registry);
+    structure_tree::register(registry);
     context::register(registry);
     uikit::register(registry);
+    kit::register(registry);
 }
 
 /// Defines a reference-counted `CGPDF*` Objective-C class and returns `(Class, CFTypeID)`.

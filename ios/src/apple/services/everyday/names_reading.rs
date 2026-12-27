@@ -61,6 +61,11 @@ const FAMILY_STARTS: [&str; 36] = [
     "el", "ibn", "ben", "ten", "af", "saint", "san", "mac", "in", "dal", "dalla", "delle", "lo", "vander", "vanden",
     "vom", "zum", "zur", "degli",
 ];
+/// Names that commonly start a double first name, like the "Mary" of "Mary Ann".
+const FIRST_OF_DOUBLE_NAMES: [&str; 15] = [
+    "mary", "ann", "anna", "anne", "jean", "jo", "billy", "bobby", "sarah", "josé", "jose", "juan", "luis", "maria",
+    "maría",
+];
 /// Names that usually come second in a double first name, like the "Ann" of "Mary Ann".
 const SECOND_FIRST_NAMES: [&str; 20] = [
     "ann", "anne", "paul", "marie", "lou", "jo", "jane", "beth", "lynn", "rose", "grace", "sue", "kay", "luc",
@@ -179,7 +184,7 @@ fn in_words(mut words: Vec<String>, mut after: Vec<String>) -> NameParts {
     }
     let last_first = !after.is_empty();
     let names = if last_first { &mut after } else { &mut words };
-    if names.len() > 1 && is_title(&names[0]) {
+    if !last_first && names.len() > 1 && is_title(&names[0]) {
         parts.prefix = names.remove(0);
     }
     while suffix.is_empty() && names.len() > 1 && names.last().is_some_and(|word| comes_after(word)) {
@@ -195,7 +200,9 @@ fn in_words(mut words: Vec<String>, mut after: Vec<String>) -> NameParts {
     let formal = !parts.prefix.is_empty() || !parts.suffix.is_empty();
     match &words[..] {
         [] => {}
-        [only] if formal || only.starts_with("O'") || only.starts_with("O’") => parts.family = only.clone(),
+        [only] if formal || comes_after(only) || only.starts_with("O'") || only.starts_with("O’") => {
+            parts.family = only.clone()
+        }
         [only] => parts.given = only.clone(),
         _ => {
             let last = words.len() - 1;
@@ -211,10 +218,11 @@ fn in_words(mut words: Vec<String>, mut after: Vec<String>) -> NameParts {
 
 /// First and middle names: usual pairs and "Ann and Bob" stay together.
 fn first_names(words: &[String]) -> (String, String) {
+    let starts_pair = |word: &String| FIRST_OF_DOUBLE_NAMES.contains(&word.to_lowercase().as_str());
     let joins = |word: &String| SECOND_FIRST_NAMES.contains(&word.to_lowercase().as_str());
     let together = match words {
         [_, and, _, ..] if and == "and" => 3,
-        [_, second, ..] if joins(second) => 2,
+        [first, second, ..] if starts_pair(first) && joins(second) => 2,
         _ => words.len().min(1),
     };
     (words[..together].join(" "), words[together..].join(" "))

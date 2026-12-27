@@ -13,7 +13,10 @@ mod function_tables;
 pub(super) mod indirect;
 pub(super) mod linking;
 mod loading;
+mod pools_and_extras;
 mod rate_map;
+pub(super) mod raytracing;
+pub(super) mod reflection;
 mod residency;
 mod settings;
 mod stitching;
@@ -38,6 +41,9 @@ pub(super) fn register(registry: &mut Registry) {
     tensors::register();
     strides::register();
     indirect::register();
+    reflection::register();
+    raytracing::register();
+    pools_and_extras::register();
 }
 
 /// The time on the clock that both the processor's and the chip's timestamps come from.

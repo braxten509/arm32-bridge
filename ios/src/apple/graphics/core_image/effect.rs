@@ -348,9 +348,10 @@ impl Effect for Shaded {
             let share = match self.by {
                 Vignette::Corners { intensity, radius } => {
                     let radius = radius.clamp(0.0, 2.0);
-                    let strength = 0.114 / (1.0 - 0.475 * radius + 0.055 * radius * radius);
+                    let strength = 0.068 / (1.0 - 0.44 * radius + 0.045 * radius * radius);
                     let far = (x - middle.0).hypot(y - middle.1) / half.max(1.0e-6);
-                    1.0 - intensity * strength * (far / 0.68).powi(2)
+                    let lens = (1.0 + strength * (far / 0.68).powi(2)).powi(-2);
+                    1.0 - intensity * (1.0 - lens)
                 }
                 Vignette::Circle {
                     center,

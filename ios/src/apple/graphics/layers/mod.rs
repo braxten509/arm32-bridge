@@ -21,6 +21,7 @@ mod filters;
 mod geometry;
 mod hierarchy;
 mod key_value;
+mod metal_display_link;
 mod state;
 mod subclasses;
 mod text_layer;
@@ -66,6 +67,7 @@ pub fn register() {
     key_value::register(layer);
     extras::register(layer);
     completeness::register(layer);
+    metal_display_link::register(layer);
     filters::register();
     subclasses::register();
     emitter_layer::register();

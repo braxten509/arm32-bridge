@@ -7,7 +7,9 @@
 //! Main parts, in order: the `NSISO8601DateFormatOptions` bits, `register`, writing, reading, and
 //! the object methods.
 
-use super::calendar_math::{civil_from_days, days_from_civil, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE};
+use super::calendar_math::{
+    apple_gregorian_from_days, days_from_apple_gregorian, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
+};
 use super::{date_seconds, wall_to_unix, zone_offset, SINCE_1970};
 use crate::apple::core_data::string;
 use crate::apple::services::extras;
@@ -84,14 +86,14 @@ fn iso_weekday(days: i64) -> i64 {
 
 /// The first day (a Monday) of week 1 of `year`.
 fn first_week_start(year: i64) -> i64 {
-    let fourth = days_from_civil(year, 1, WEEK_ONE_DAY);
+    let fourth = days_from_apple_gregorian(year, 1, WEEK_ONE_DAY);
     fourth - iso_weekday(fourth) + 1
 }
 
 /// The ISO week-based year and week of `days`: those of that week's Thursday.
 fn week_of(days: i64) -> (i64, i64) {
     let thursday = days - iso_weekday(days) + ISO_THURSDAY;
-    let year = civil_from_days(thursday).0;
+    let year = apple_gregorian_from_days(thursday).0;
     (year, (thursday - first_week_start(year)) / DAYS_PER_WEEK + 1)
 }
 
@@ -108,7 +110,7 @@ fn written(unix: f64, zone: Id, options: usize) -> String {
     let fraction = total.rem_euclid(MILLISECONDS as i64);
     let days = seconds.div_euclid(SECONDS_PER_DAY);
     let time = seconds.rem_euclid(SECONDS_PER_DAY);
-    let (year, month, day) = civil_from_days(days);
+    let (year, month, day) = apple_gregorian_from_days(days);
     let (week_year, week) = week_of(days);
 
     let mut date = Vec::new();
@@ -132,7 +134,7 @@ fn written(unix: f64, zone: Id, options: usize) -> String {
         } else if options & WITH_MONTH != 0 {
             format!("{day:02}")
         } else {
-            format!("{:03}", days - days_from_civil(year, 1, 1) + 1)
+            format!("{:03}", days - days_from_apple_gregorian(year, 1, 1) + 1)
         });
     }
     let mut text = date.join(if options & WITH_DASH != 0 { "-" } else { "" });
@@ -244,11 +246,11 @@ fn read(text: &str, zone: Id, options: usize) -> Option<f64> {
         let weekday = in_range(day.unwrap_or(1), 1, DAYS_PER_WEEK)?;
         first_week_start(year) + (week - 1) * DAYS_PER_WEEK + weekday - 1
     } else if options & WITH_MONTH == 0 {
-        days_from_civil(year, 1, 1) + in_range(day.unwrap_or(1), 1, 366)? - 1
+        days_from_apple_gregorian(year, 1, 1) + in_range(day.unwrap_or(1), 1, 366)? - 1
     } else {
-        let days = days_from_civil(year, in_range(month, 1, 12)?, in_range(day.unwrap_or(1), 1, 31)?);
+        let days = days_from_apple_gregorian(year, in_range(month, 1, 12)?, in_range(day.unwrap_or(1), 1, 31)?);
         // 30 February and the like do not exist.
-        (civil_from_days(days).1 == month).then_some(days)?
+        (apple_gregorian_from_days(days).1 == month).then_some(days)?
     };
 
     let mut wall = (days * SECONDS_PER_DAY) as f64;

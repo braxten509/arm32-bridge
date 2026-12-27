@@ -6,16 +6,32 @@
 //! Main parts, in order: `register`, shared calls, the render encoder's draws, the compute encoder,
 //! and the machine learning encoder.
 
+use std::collections::BTreeMap;
 use std::mem::transmute;
 
 use super::super::backend::{ComputeAction, RenderAction};
+use super::super::buffers::buffer_info;
+use super::super::draws_from_buffers::CountsPlace;
 use super::super::newer::counters;
+use super::super::pipelines::compute_pipeline_handle;
 use super::super::{compute_encoder as compute, define_metal_class, render_encoder, MetalRange, MetalSize};
 use super::arguments::{autoreleased, bind, place_of};
 use super::queue::inner_of;
 use crate::apple::shared::object::methods;
+use crate::apple::shared::per_object::PerObject;
 use crate::apple::shared::properties;
 use crate::apple_objects::runtime::{self, Id, Sel};
+
+mod acceleration;
+use acceleration::{accel_build, accel_copy, accel_refit, accel_refit_options, accel_write_size};
+mod tiles;
+use tiles::{
+    dispatch_tile, draw_mesh_unsupported, render_execute_indirect, set_color_attachment_map, set_depth_bounds,
+    set_imageblock, set_object_shared, set_render_pipeline, set_render_shared, tile_height, tile_width,
+};
+
+static SHARED_MEMORY: PerObject<BTreeMap<usize, usize>> = PerObject::new();
+static OBJECT_MEMORY: PerObject<BTreeMap<usize, usize>> = PerObject::new();
 
 /// `MTLRenderStageVertex` and `MTLRenderStageFragment`.
 const VERTEX_STAGE: usize = 1;
@@ -61,6 +77,7 @@ pub(super) fn register() {
     methods(
         render,
         &[
+            ("setRenderPipelineState:", set_render_pipeline as usize),
             ("setArgumentTable:atStages:", set_stage_table as usize),
             ("drawPrimitives:vertexStart:vertexCount:", draw as usize),
             (
@@ -88,8 +105,28 @@ pub(super) fn register() {
                 "drawIndexedPrimitives:indexType:indexBuffer:indexBufferLength:indirectBuffer:",
                 draw_indexed_indirect as usize,
             ),
-            ("setColorAttachmentMap:", nothing_one as usize),
+            ("setColorAttachmentMap:", set_color_attachment_map as usize),
             ("writeTimestampWithGranularity:afterStage:intoHeap:atIndex:", render_timestamp as usize),
+            ("dispatchThreadsPerTile:", dispatch_tile as usize),
+            (
+                "drawMeshThreadgroups:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:",
+                draw_mesh_unsupported as usize,
+            ),
+            (
+                "drawMeshThreadgroupsWithIndirectBuffer:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:",
+                draw_mesh_unsupported as usize,
+            ),
+            (
+                "drawMeshThreads:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:",
+                draw_mesh_unsupported as usize,
+            ),
+            ("executeCommandsInBuffer:indirectBuffer:", render_execute_indirect as usize),
+            ("setDepthTestMinBound:maxBound:", set_depth_bounds as usize),
+            ("setObjectThreadgroupMemoryLength:atIndex:", set_object_shared as usize),
+            ("setThreadgroupMemoryLength:offset:atIndex:", set_render_shared as usize),
+            ("setVertexAmplificationCount:viewMappings:", nothing_two as usize),
+            ("tileWidth", tile_width as usize),
+            ("tileHeight", tile_height as usize),
         ],
     );
     let kernel = define_metal_class("MTL4ComputeCommandEncoder", "NSObject", &["MTL4ComputeCommandEncoder"]);
@@ -99,13 +136,52 @@ pub(super) fn register() {
             ("setArgumentTable:", set_table as usize),
             ("setComputePipelineState:", set_pipeline as usize),
             ("setThreadgroupMemoryLength:atIndex:", set_shared as usize),
+            ("setImageblockWidth:height:", set_imageblock as usize),
+            ("stages", compute_stages as usize),
             ("dispatchThreads:threadsPerThreadgroup:", dispatch_threads as usize),
             ("dispatchThreadgroups:threadsPerThreadgroup:", dispatch_groups as usize),
             (
                 "dispatchThreadgroupsWithIndirectBuffer:threadsPerThreadgroup:",
                 dispatch_indirect as usize,
             ),
+            ("dispatchThreadsWithIndirectBuffer:", dispatch_threads_indirect as usize),
             ("executeCommandsInBuffer:withRange:", run_commands as usize),
+            ("executeCommandsInBuffer:indirectBuffer:", run_commands_indirect as usize),
+            ("optimizeIndirectCommandBuffer:withRange:", nothing_three as usize),
+            ("resetCommandsInBuffer:withRange:", forward as usize),
+            (
+                "copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:",
+                forward as usize,
+            ),
+            (
+                "copyFromTensor:sourceOrigin:sourceDimensions:toTensor:destinationOrigin:destinationDimensions:",
+                nothing_six as usize,
+            ),
+            (
+                "copyFromTensor:sourceOrigin:sourceDimensions:sourcePlane:toTensor:destinationOrigin:destinationDimensions:destinationPlane:",
+                nothing_eight as usize,
+            ),
+            ("buildAccelerationStructure:descriptor:scratchBuffer:", accel_build as usize),
+            (
+                "refitAccelerationStructure:descriptor:destination:scratchBuffer:",
+                accel_refit as usize,
+            ),
+            (
+                "refitAccelerationStructure:descriptor:destination:scratchBuffer:options:",
+                accel_refit_options as usize,
+            ),
+            (
+                "copyAccelerationStructure:toAccelerationStructure:",
+                accel_copy as usize,
+            ),
+            (
+                "copyAndCompactAccelerationStructure:toAccelerationStructure:",
+                accel_copy as usize,
+            ),
+            (
+                "writeCompactedAccelerationStructureSize:toBuffer:",
+                accel_write_size as usize,
+            ),
             (
                 "writeTimestampWithGranularity:intoHeap:atIndex:",
                 kernel_timestamp as usize,
@@ -128,28 +204,30 @@ pub(super) fn register() {
             ("dispatchNetworkWithIntermediatesHeap:", nothing_one as usize),
         ],
     );
-    for class in [render, kernel, learning] {
+    for (class, barrier_fn, fence_fn) in [
+        (render, render_barrier as usize, render_fence as usize),
+        (kernel, compute_barrier as usize, compute_fence as usize),
+        (learning, nothing_three as usize, nothing_two as usize),
+    ] {
         methods(
             class,
             &[
                 ("commandBuffer", command_buffer_of as usize),
                 (
                     "barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:",
-                    barrier as usize,
+                    barrier_fn,
                 ),
-                (
-                    "barrierAfterQueueStages:beforeStages:visibilityOptions:",
-                    barrier as usize,
-                ),
-                (
-                    "barrierAfterStages:beforeQueueStages:visibilityOptions:",
-                    barrier as usize,
-                ),
-                ("updateFence:afterEncoderStages:", barrier as usize),
-                ("waitForFence:beforeEncoderStages:", barrier as usize),
+                ("barrierAfterQueueStages:beforeStages:visibilityOptions:", barrier_fn),
+                ("barrierAfterStages:beforeQueueStages:visibilityOptions:", barrier_fn),
+                ("updateFence:afterEncoderStages:", fence_fn),
+                ("waitForFence:beforeEncoderStages:", fence_fn),
             ],
         );
     }
+    runtime::on_object_finished(|dead| {
+        SHARED_MEMORY.forget(dead);
+        OBJECT_MEMORY.forget(dead);
+    });
     for class in [kernel, learning] {
         methods(
             class,
@@ -167,8 +245,90 @@ pub(super) fn register() {
 
 extern "C" fn nothing(_: Id, _: Sel) {}
 extern "C" fn nothing_one(_: Id, _: Sel, _first: usize) {}
-// Commands run in the order they are encoded, so a barrier has nothing to hold back.
-extern "C" fn barrier(_: Id, _: Sel, _first: usize, _second: usize, _third: usize) {}
+extern "C" fn nothing_two(_: Id, _: Sel, _first: usize, _second: usize) {}
+extern "C" fn nothing_three(_: Id, _: Sel, _first: usize, _second: usize, _third: usize) {}
+extern "C" fn nothing_six(
+    _: Id,
+    _: Sel,
+    _first: usize,
+    _second: usize,
+    _third: usize,
+    _fourth: usize,
+    _fifth: usize,
+    _sixth: usize,
+) {
+}
+#[allow(clippy::too_many_arguments)]
+extern "C" fn nothing_eight(
+    _: Id,
+    _: Sel,
+    _first: usize,
+    _second: usize,
+    _third: usize,
+    _fourth: usize,
+    _fifth: usize,
+    _sixth: usize,
+    _seventh: usize,
+    _eighth: usize,
+) {
+}
+extern "C" fn render_barrier(this: Id, _: Sel, _first: usize, _second: usize, _third: usize) {
+    render_encoder::push_action(this, RenderAction::MemoryBarrier);
+}
+
+extern "C" fn render_fence(this: Id, _: Sel, _fence: Id, _stages: usize) {
+    render_encoder::push_action(this, RenderAction::MemoryBarrier);
+}
+
+extern "C" fn compute_barrier(this: Id, _: Sel, _first: usize, _second: usize, _third: usize) {
+    order_compute_work(this);
+}
+
+extern "C" fn compute_fence(this: Id, _: Sel, _fence: Id, _stages: usize) {
+    order_compute_work(this);
+}
+
+fn order_compute_work(this: Id) {
+    let current = kept(this, "inner");
+    if current != 0 && properties::property_get(this, "innerKind") == Some(COMPUTE_KIND) {
+        compute::push_action(current, ComputeAction::MemoryBarrier);
+    } else if current != 0 {
+        end_encoding(this, 0);
+    }
+}
+
+extern "C" fn compute_stages(_: Id, _: Sel) -> usize {
+    // MTLStages: dispatch (1 << 1) | blit (1 << 2)
+    6
+}
+
+extern "C" fn dispatch_threads_indirect(this: Id, _: Sel, counts: u64) {
+    let encoder = ready_to_dispatch(this);
+    let Some((buffer, offset)) = place_of(counts) else {
+        return;
+    };
+    let Some((handle, _)) = buffer_info(buffer) else {
+        return;
+    };
+    compute::note_sync_buffer(encoder, buffer);
+    compute::push_action(
+        encoder,
+        ComputeAction::DispatchThreadsFromBuffer {
+            counts: CountsPlace { handle, offset },
+        },
+    );
+}
+
+extern "C" fn run_commands_indirect(this: Id, _: Sel, list: Id, counts: u64) {
+    let encoder = ready_to_dispatch(this);
+    if let Some((buffer, offset)) = place_of(counts) {
+        runtime::send(
+            encoder,
+            "executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:",
+            &[list, buffer, offset],
+        );
+    }
+}
 
 extern "C" fn command_buffer_of(this: Id, _: Sel) -> Id {
     properties::property_get(this, "buffer").unwrap_or(0) as Id
@@ -361,9 +521,10 @@ fn inner_encoder(this: Id, kind: u64) -> Id {
         if pipeline != 0 {
             runtime::send(encoder, "setComputePipelineState:", &[pipeline]);
         }
-        let (length, index) = (kept(this, "sharedLength"), kept(this, "sharedIndex"));
-        if length != 0 {
-            runtime::send(encoder, "setThreadgroupMemoryLength:atIndex:", &[length, index]);
+        if let Some(slots) = SHARED_MEMORY.read(this, Clone::clone) {
+            for (index, length) in slots {
+                runtime::send(encoder, "setThreadgroupMemoryLength:atIndex:", &[length, index]);
+            }
         }
     }
     encoder
@@ -380,8 +541,9 @@ extern "C" fn set_pipeline(this: Id, _: Sel, pipeline: Id) {
 }
 
 extern "C" fn set_shared(this: Id, _: Sel, length: usize, index: usize) {
-    properties::property_set(this, "sharedLength", length as u64);
-    properties::property_set(this, "sharedIndex", index as u64);
+    SHARED_MEMORY.with(this, |slots| {
+        slots.insert(index, length);
+    });
     let encoder = inner_encoder(this, COMPUTE_KIND);
     runtime::send(encoder, "setThreadgroupMemoryLength:atIndex:", &[length, index]);
 }

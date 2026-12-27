@@ -14,8 +14,12 @@
 mod codecs;
 mod destination;
 mod heic;
+mod metadata;
+mod metadata_paths;
 mod properties;
 mod source;
+mod xmp;
+mod xmp_io;
 
 #[cfg(test)]
 mod image_files_tests;
@@ -47,6 +51,7 @@ pub fn register(registry: &mut Registry) {
     properties::register(registry);
     source::register(registry);
     destination::register(registry);
+    metadata::register(registry);
 }
 
 /// The permanent type identifier string for a file that starts with `bytes`, if it is a picture.

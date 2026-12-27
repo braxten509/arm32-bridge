@@ -14,6 +14,15 @@ mod manager_answers;
 mod manager_changes;
 mod manager_drawing;
 mod settled;
+mod text_kit_two_blocks;
+mod text_kit_two_content;
+mod text_kit_two_fragments;
+mod text_kit_two_layout;
+mod text_kit_two_lines;
+mod text_kit_two_ranges;
+mod text_kit_two_segments;
+mod text_kit_two_selection;
+mod text_kit_two_selection_value;
 mod view;
 mod view_found;
 mod view_places;
@@ -32,4 +41,12 @@ pub(super) fn register() {
     manager_drawing::register();
     view::register();
     items::register();
+    text_kit_two_ranges::register();
+    text_kit_two_content::register();
+    text_kit_two_blocks::register();
+    text_kit_two_fragments::register();
+    text_kit_two_layout::register();
+    text_kit_two_lines::register();
+    text_kit_two_selection_value::register();
+    text_kit_two_selection::register();
 }

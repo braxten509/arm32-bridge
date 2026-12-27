@@ -132,6 +132,10 @@ pub(super) fn register() {
             ("setRenderTargetArrayLength:", prop_set_render_target_array as usize),
             ("visibilityResultBuffer", prop_visibility_buffer as usize),
             ("setVisibilityResultBuffer:", prop_set_visibility_buffer as usize),
+            ("rasterizationRateMap", prop_rate_map as usize),
+            ("setRasterizationRateMap:", prop_set_rate_map as usize),
+            ("defaultRasterSampleCount", prop_default_sample_count as usize),
+            ("setDefaultRasterSampleCount:", prop_set_default_sample_count as usize),
         ],
     );
     allow_copies(&["MTLRenderPassAttachmentDescriptor", "MTLRenderPassDescriptor"]);
@@ -357,5 +361,12 @@ define_property!(
     prop_set_visibility_buffer,
     "visibilityResultBuffer",
     id,
+    0
+);
+define_property!(prop_rate_map, prop_set_rate_map, "rasterizationRateMap", id, 0);
+define_usize_property!(
+    prop_default_sample_count,
+    prop_set_default_sample_count,
+    "defaultRasterSampleCount",
     0
 );

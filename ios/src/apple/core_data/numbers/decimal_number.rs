@@ -12,7 +12,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::decimal::{NsDecimal, DIVIDE_BY_ZERO, LOSS_OF_PRECISION, NO_ERROR, OVERFLOW, ROUND_PLAIN, UNDERFLOW};
-use super::decimal_functions::separator_of;
+use super::decimal_functions::{localized_text, separator_of};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -255,7 +255,7 @@ extern "C" fn init_with_string_locale(this: Id, _: Sel, text: Id, locale: Id) ->
 }
 
 extern "C" fn description_with_locale(this: Id, _: Sel, locale: Id) -> Id {
-    let text = value_of(this).text(&separator_of(locale));
+    let text = localized_text(value_of(this), locale);
     runtime::send(string::make(&text), "autorelease", &[])
 }
 

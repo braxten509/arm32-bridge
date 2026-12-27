@@ -10,9 +10,11 @@
 //! Which bytes a texture gets, its filters, facts and error numbers were read from Apple's own loader.
 
 use super::upload::{self, Texels, CUBE_MAP, CUBE_SIDES, FLAT};
-use crate::apple::core_data::{collections, data, run_loop};
-use crate::apple::graphics::{drawing, eagl, opengl};
-use crate::apple::services::extras;
+use crate::apple::core_data::{collections, data, run_loop, string};
+use crate::apple::graphics::{
+    drawing::{self, ALPHA_MASK, NONE_SKIP_FIRST, NONE_SKIP_LAST, ORDER_32_LITTLE, ORDER_MASK},
+    eagl, opengl,
+};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
@@ -190,8 +192,20 @@ impl Options {
 fn fail(error: *mut Id, code: isize, message: &str) -> Id {
     crate::log!("GLKTextureLoader: {message}");
     if !error.is_null() {
-        let made = counted::autorelease(extras::error(ERROR_DOMAIN, code, message));
-        unsafe { *error = made };
+        let key = string::make("GLKTextureLoaderErrorKey");
+        let text = string::make(message);
+        let domain = string::make(ERROR_DOMAIN);
+        let info = collections::dictionary_from(&[(key, text)]);
+        let made = runtime::send(
+            runtime::class_named("NSError"),
+            "errorWithDomain:code:userInfo:",
+            &[domain, code as usize, info],
+        );
+        counted::release(key);
+        counted::release(text);
+        counted::release(domain);
+        counted::release(info);
+        unsafe { *error = counted::autorelease(made) };
     }
     0
 }
@@ -204,6 +218,24 @@ fn texels(picture: Id, from_file: bool, options: &Options) -> Option<(Texels, is
     let layout = bitmap.layout()?;
     let (width, height) = (bitmap.width, bitmap.height);
     let mut bytes = bitmap.straight_rgba()?;
+    let raw_alpha = bitmap.info & ALPHA_MASK;
+    if !from_file
+        && matches!(raw_alpha, NONE_SKIP_LAST | NONE_SKIP_FIRST)
+        && bitmap.bits_per_pixel == 32
+        && bitmap.bytes_per_row >= width * 4
+    {
+        let little = bitmap.info & ORDER_MASK == ORDER_32_LITTLE;
+        let skip_index = match (raw_alpha == NONE_SKIP_LAST, little) {
+            (true, false) | (false, true) => 3,
+            (true, true) | (false, false) => 0,
+        };
+        for (row, target_row) in bytes.chunks_exact_mut(width * 4).enumerate() {
+            let source_row = &bitmap.data[row * bitmap.bytes_per_row..row * bitmap.bytes_per_row + width * 4];
+            for (source_pixel, target_pixel) in source_row.chunks_exact(4).zip(target_row.chunks_exact_mut(4)) {
+                target_pixel[3] = source_pixel[skip_index];
+            }
+        }
+    }
     let has_alpha = layout.has_alpha();
     let multiplied = has_alpha && (options.multiply || (!from_file && layout.is_multiplied()));
     let gray = |pixel: &[u8]| pixel[0] == pixel[1] && pixel[1] == pixel[2];

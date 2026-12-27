@@ -25,6 +25,7 @@ const WORD: usize = 4;
 const DRAW_WORDS: usize = 4;
 const INDEXED_WORDS: usize = 5;
 const GROUP_WORDS: usize = 3;
+const THREADS_WORDS: usize = 6;
 
 /// The index list of a draw: its number type, buffer and the place it starts at.
 #[derive(Clone, Copy, Debug)]
@@ -184,4 +185,25 @@ pub(super) fn threads_from(state: &GlesState, counts: CountsPlace, per_group: Me
         height: down.saturating_mul(per_group.height),
         depth: deep.saturating_mul(per_group.depth),
     })
+}
+
+/// Grid thread count and threadgroup size from `MTLDispatchThreadsIndirectArguments`.
+pub(super) fn threads_and_group_from(state: &GlesState, counts: CountsPlace) -> Option<(MetalSize, MetalSize)> {
+    let [grid_x, grid_y, grid_z, group_x, group_y, group_z] =
+        words::<THREADS_WORDS>(state, counts)?.map(|word| word as usize);
+    if group_x == 0 || group_y == 0 || group_z == 0 {
+        return None;
+    }
+    Some((
+        MetalSize {
+            width: grid_x,
+            height: grid_y,
+            depth: grid_z,
+        },
+        MetalSize {
+            width: group_x,
+            height: group_y,
+            depth: group_z,
+        },
+    ))
 }

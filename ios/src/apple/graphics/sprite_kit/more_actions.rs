@@ -19,10 +19,12 @@ use super::newer_calls::Dial;
 use super::pushes::{change_mass, mass_of, push, turn};
 use super::sound_nodes::SoundKind;
 use super::state::{NODES, SPRITES};
+use super::warp_and_reach::{apply_reach, apply_warp, ReachTarget};
 use super::Vector;
 use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::{Point, Size};
 use crate::apple::shared::object::class_methods;
+use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// A path as straight pieces, each point with its distance from the start.
@@ -81,10 +83,22 @@ pub(super) enum MoreKind {
         value: f64,
         added: bool,
     },
+    /// Animates a sprite's `warpGeometry` through one or more `SKWarpGeometryGrid` keyframes.
+    Warp {
+        warps: Vec<Arc<RetainedObject>>,
+        times: Vec<f64>,
+        restore: bool,
+    },
+    /// Solves 2D inverse kinematics along the parent chain up to `root`.
+    Reach {
+        target: ReachTarget,
+        root: Option<Arc<RetainedObject>>,
+        velocity: f64,
+    },
 }
 
 /// What a kind remembers of its node from its first frame on.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(super) struct Began {
     begun: bool,
     size: Size,
@@ -93,6 +107,8 @@ pub(super) struct Began {
     value: f64,
     /// How much of the path was added to the node so far.
     along: Point,
+    /// Initial `warpGeometry` captured and retained when a warp action starts.
+    initial_warp: Option<Arc<RetainedObject>>,
 }
 
 /// How far an action is: its curved share and time, now and since the frame before.
@@ -107,9 +123,13 @@ impl Route {
     fn new(path: Id) -> Route {
         let mut points: Vec<(f64, Point)> = Vec::new();
         for point in drawing::path_lines(path).into_iter().flatten() {
-            let along = points.last().map_or(0.0, |(before, last)| {
-                before + (point.x - last.x).hypot(point.y - last.y)
-            });
+            let step = points
+                .last()
+                .map_or(0.0, |(_, last)| (point.x - last.x).hypot(point.y - last.y));
+            if !points.is_empty() && step == 0.0 {
+                continue;
+            }
+            let along = points.last().map_or(0.0, |(before, _)| before + step);
             points.push((along, point));
         }
         Route { points }
@@ -192,10 +212,12 @@ impl MoreKind {
                 value: -value,
                 added: true,
             },
-            MoreKind::Turned { .. } => return (ActionKind::Wait { duration_range: 0.0 }, duration),
-            MoreKind::Resize { .. } | MoreKind::ScaleToSize(_) | MoreKind::Mass { .. } => {
-                return (ActionKind::Wait { duration_range: 0.0 }, duration)
-            }
+            MoreKind::Turned { .. }
+            | MoreKind::Warp { .. }
+            | MoreKind::Reach { .. }
+            | MoreKind::Resize { .. }
+            | MoreKind::ScaleToSize(_)
+            | MoreKind::Mass { .. } => return (ActionKind::Wait { duration_range: 0.0 }, duration),
         };
         (ActionKind::More(kind), duration)
     }
@@ -254,12 +276,27 @@ impl MoreKind {
                 let to = if *added { began.value + value } else { *value };
                 dial.write(node, part(began.value, to));
             }
+            MoreKind::Warp { warps, times, restore } => {
+                let start_warp = began.initial_warp.as_ref().map_or(0, |held| held.object());
+                apply_warp(node, start_warp, warps, times, *restore, progress);
+            }
+            MoreKind::Reach { target, root, velocity } => {
+                apply_reach(node, root.as_ref(), target, *velocity, progress);
+            }
         }
     }
 
     fn begin(&self, node: Id) -> Began {
+        let initial_warp = match self {
+            MoreKind::Warp { .. } => {
+                let current = property_get(node, "warpGeometry").unwrap_or(0) as Id;
+                (current != 0).then(|| RetainedObject::keep(current))
+            }
+            _ => None,
+        };
         let mut began = Began {
             begun: true,
+            initial_warp,
             ..Began::default()
         };
         with_node(node, |state| {

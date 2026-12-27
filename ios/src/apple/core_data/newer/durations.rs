@@ -1,25 +1,28 @@
 //! `NSDateComponentsFormatter`: a span of time as text, such as "1:02:03" or "2 hr, 5 min".
 //!
-//! Used by `super::register`. Uses `core_data::string`, `shared::{counted, described, object}` and
+//! Used by `super::{register, duration_parts}`. Uses `core_data::{dates, string}`, `shared::{counted, described, object}` and
 //! `apple_objects::runtime`.
 //!
-//! The words are English ones. A year has 365 days here and a month 30, as no starting day is known.
+//! Months and years are those of the formatter's calendar, counted from its reference date, or from the
+//! first day of 2001.
 //!
-//! Main parts, in order: the units, `register`, splitting a span into units (`parts_of`), writing them
-//! (`written`), and the methods.
+//! Main parts, in order: the units, `register`, which zeros are told, writing the units (`written`), and
+//! the methods. `super::duration_parts` splits a span into units.
 
-use crate::apple::core_data::string;
-use crate::apple::shared::counted;
+use super::duration_parts::parts_of;
+use crate::apple::core_data::dates::{date_seconds, time_after};
+use crate::apple::core_data::language_data::numbers::NumberLocaleData;
+use crate::apple::core_data::{language_data, numbers, string};
 use crate::apple::shared::described::Kind::{Flag, Strong, Whole};
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
+use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
-struct Unit {
+pub(super) struct Unit {
     /// Its bit in `NSCalendarUnit`, and what `NSDateComponents` calls it.
-    bit: usize,
+    pub(super) bit: usize,
     part: &'static str,
-    seconds: i64,
     letter: &'static str,
     /// One and several of it, for the short style.
     short: [&'static str; 2],
@@ -28,7 +31,6 @@ struct Unit {
 
 const fn unit(
     (bit, part): (usize, &'static str),
-    seconds: i64,
     letter: &'static str,
     short: [&'static str; 2],
     full: &'static str,
@@ -36,33 +38,32 @@ const fn unit(
     Unit {
         bit,
         part,
-        seconds,
         letter,
         short,
         full,
     }
 }
 
-const DAY: i64 = 86_400;
-const UNITS: [Unit; 7] = [
-    unit((4, "year"), 365 * DAY, "y", ["yr", "yrs"], "year"),
-    unit((8, "month"), 30 * DAY, "mo", ["mth", "mths"], "month"),
-    unit((4096, "weekOfMonth"), 7 * DAY, "w", ["wk", "wks"], "week"),
-    unit((16, "day"), DAY, "d", ["day", "days"], "day"),
-    unit((32, "hour"), 3600, "h", ["hr", "hr"], "hour"),
-    unit((64, "minute"), 60, "m", ["min", "min"], "minute"),
-    unit((128, "second"), 1, "s", ["sec", "sec"], "second"),
+pub(super) const UNITS: [Unit; 7] = [
+    unit((4, "year"), "y", ["yr", "yrs"], "year"),
+    unit((8, "month"), "mo", ["mth", "mths"], "month"),
+    unit((4096, "weekOfMonth"), "w", ["wk", "wks"], "week"),
+    unit((16, "day"), "d", ["day", "days"], "day"),
+    unit((32, "hour"), "h", ["hr", "hr"], "hour"),
+    unit((64, "minute"), "m", ["min", "min"], "minute"),
+    unit((128, "second"), "s", ["sec", "sec"], "second"),
 ];
-/// Where weeks are in `UNITS`, and the other number for them, `NSCalendarUnitWeekOfYear`.
-const WEEK: usize = 2;
-const WEEK_OF_YEAR: usize = 8192;
+/// `NSCalendarUnitWeekOfYear`: counted when a game asks for it, but never told.
+pub(super) const WEEK_OF_YEAR: usize = 8192;
 /// So many seconds are told at the most, about 30,000 years.
 const MOST_SECONDS: f64 = 1e12;
 /// Where the units of a clock begin in `UNITS`.
 const CLOCK: usize = 4;
+/// Digits stand in groups of three.
+const GROUP: usize = 3;
 
 /// `NSDateComponentsFormatterUnitsStyle`.
-const POSITIONAL: isize = 0;
+pub(super) const POSITIONAL: isize = 0;
 const ABBREVIATED: isize = 1;
 const SHORT: isize = 2;
 const SPELLED: isize = 4;
@@ -73,8 +74,6 @@ const DROP_LEADING: usize = 2;
 const DROP_MIDDLE: usize = 4;
 const DROP_TRAILING: usize = 8;
 const PAD: usize = 1 << 16;
-/// `NSNumberFormatterSpellOutStyle`.
-const NUMBERS_AS_WORDS: usize = 5;
 
 const CLASS: &[Described] = &[Described {
     name: "NSDateComponentsFormatter",
@@ -109,24 +108,42 @@ pub(super) fn register() {
             ("stringFromDate:toDate:", from_dates as usize),
             ("stringFromDateComponents:", from_components as usize),
             ("stringForObjectValue:", from_components as usize),
+            ("calendar", calendar_of as usize),
         ],
     );
 }
 
-/// How a formatter writes.
-struct Manner {
-    style: isize,
-    allowed: usize,
+/// How a game wants a span told.
+pub(super) struct Manner {
+    pub(super) style: isize,
+    pub(super) allowed: usize,
     zeros: usize,
-    most: usize,
-    collapses: bool,
+    pub(super) most: usize,
+    pub(super) collapses: bool,
     before: &'static str,
     after: &'static str,
+    locale_id: String,
+    pub(super) calendar: Id,
+    /// Where the span begins, in seconds since 2001.
+    pub(super) start: f64,
+}
+
+/// The calendar a game gave the formatter, or else the usual one.
+extern "C" fn calendar_of(this: Id, _: Sel) -> Id {
+    match property_get(this, "calendar").unwrap_or(0) as Id {
+        0 => runtime::send(runtime::class_named("NSCalendar"), "currentCalendar", &[]),
+        given => given,
+    }
 }
 
 fn manner_of(this: Id) -> Manner {
     let whole = |name: &str| runtime::send(this, name, &[]);
     let flag = |name: &str| whole(name) & 0xFF != 0;
+    let calendar = whole("calendar");
+    let start = match whole("referenceDate") {
+        0 => 0.0,
+        date => date_seconds(date),
+    };
     Manner {
         style: whole("unitsStyle") as isize,
         allowed: whole("allowedUnits"),
@@ -143,52 +160,10 @@ fn manner_of(this: Id) -> Manner {
         } else {
             ""
         },
+        locale_id: numbers::locale_identifier(runtime::send(calendar, "locale", &[])),
+        calendar,
+        start,
     }
-}
-
-/// How many of each allowed unit `seconds` has, by the unit's place in `UNITS`.
-fn parts_of(seconds: i64, manner: &Manner) -> Vec<(usize, i64)> {
-    let usual = if manner.style == POSITIONAL { CLOCK } else { 0 };
-    let mut allowed: Vec<usize> = (0..UNITS.len())
-        .filter(|&place| match manner.allowed {
-            // Default allowed units include weeks for non-positional styles.
-            0 => place >= usual,
-            allowed if place == WEEK => allowed & (UNITS[WEEK].bit | WEEK_OF_YEAR) != 0,
-            allowed => allowed & UNITS[place].bit != 0,
-        })
-        .collect();
-    if allowed.is_empty() {
-        allowed.push(UNITS.len() - 1);
-    }
-    if manner.collapses && allowed.len() > 1 {
-        let is_one = |place: usize| seconds / UNITS[place].seconds == 1;
-        if let Some(first) = allowed.iter().position(|&place| seconds >= UNITS[place].seconds) {
-            if is_one(allowed[first]) && first + 1 < allowed.len() {
-                allowed.drain(..=first);
-            }
-        }
-    }
-    let mut left = seconds;
-    if manner.most > 0 {
-        let first = allowed
-            .iter()
-            .position(|&place| left >= UNITS[place].seconds)
-            .unwrap_or(allowed.len() - 1);
-        // What is left out is rounded into the last unit that is told.
-        if let Some(&last) = allowed.get(first + manner.most - 1) {
-            let size = UNITS[last].seconds;
-            left = (left + size / 2) / size * size;
-            allowed.truncate(first + manner.most);
-            // Units before the first that counts would take the place of others.
-            allowed.drain(..first);
-        }
-    }
-    let mut parts = Vec::with_capacity(allowed.len());
-    for place in allowed {
-        parts.push((place, left / UNITS[place].seconds));
-        left %= UNITS[place].seconds;
-    }
-    parts
 }
 
 fn without_zeros(mut parts: Vec<(usize, i64)>, manner: &Manner) -> Vec<(usize, i64)> {
@@ -221,76 +196,144 @@ fn without_zeros(mut parts: Vec<(usize, i64)>, manner: &Manner) -> Vec<(usize, i
     parts
 }
 
-fn spelled(number: i64) -> String {
-    let value = runtime::send(
-        runtime::class_named("NSNumber"),
-        "numberWithLongLong:",
-        &[number as usize],
+fn spelled(number: i64, locale_id: &str) -> String {
+    language_data::rbnf::format_spellout(locale_id, number as f64, Some(i128::from(number)))
+        .unwrap_or_else(|| number.to_string())
+}
+
+/// A number in the digits and groups of the language.
+fn localized(number: i64, data: &NumberLocaleData) -> String {
+    let second = language_data::numbers::parse_number_pattern(&data.decimal_pattern).secondary_group;
+    let grouped = numbers::group_digits_min(
+        &number.to_string(),
+        &data.group,
+        GROUP,
+        second,
+        data.minimum_grouping_digits,
     );
-    let words = runtime::send(
-        runtime::class_named("NSNumberFormatter"),
-        "localizedStringFromNumber:numberStyle:",
-        &[value, NUMBERS_AS_WORDS],
-    );
-    match words {
-        0 => number.to_string(),
-        words => string::get(words),
+    language_data::numbers::to_locale_digits(&grouped, &data.digits)
+}
+
+/// One unit with its number; `number` is negative for the first unit of a span that goes back.
+fn format_unit_piece(place: usize, number: i64, style: isize, locale_id: &str, data: &NumberLocaleData) -> String {
+    let unit = &UNITS[place];
+    let number_text = match (style, number < 0) {
+        (SPELLED, _) => spelled(number, locale_id),
+        (_, true) => format!("{}{}", data.minus_sign, localized(-number, data)),
+        _ => localized(number, data),
+    };
+    let width_index = match style {
+        POSITIONAL | ABBREVIATED => 2,
+        SHORT | BRIEF => 1,
+        _ => 0,
+    };
+    let parts = language_data::split_locale(locale_id);
+    if width_index == 2 && parts.language == "en" {
+        return format!("{number_text}{}", unit.letter);
+    }
+    let size = number.abs();
+    let plural = language_data::numbers::plural_category_for(locale_id, size as f64, 0);
+    if let Some(template) = language_data::supplemental::duration_unit_template(locale_id, place, width_index, plural) {
+        let rendered = template.replace("{0}", &number_text);
+        let compact_brief = matches!(parts.language.as_str(), "en" | "de" | "th" | "vi" | "ms")
+            || (parts.language == "fr" && parts.region.as_deref() == Some("CA"));
+        if style == BRIEF && compact_brief {
+            return rendered.replace(' ', "");
+        }
+        return rendered;
+    }
+    let several = usize::from(size != 1);
+    let ending = ["", "s"][several];
+    match style {
+        POSITIONAL | ABBREVIATED => format!("{number_text}{}", unit.letter),
+        SHORT => format!("{number_text} {}", unit.short[several]),
+        BRIEF => format!("{number_text}{}", unit.short[several]),
+        _ => format!("{number_text} {}{ending}", unit.full),
     }
 }
 
-fn written(seconds: f64, manner: &Manner) -> String {
-    let parts = without_zeros(parts_of(seconds.abs().min(MOST_SECONDS) as i64, manner), manner);
-    let mut text = String::from(manner.before);
-    if seconds <= -1.0 {
-        text.push('-');
+fn join_unit_pieces(pieces: &[String], style: isize, locale_id: &str) -> String {
+    if pieces.is_empty() {
+        return String::new();
     }
-    for (index, &(place, number)) in parts.iter().enumerate() {
-        let unit = &UNITS[place];
-        if manner.style == POSITIONAL {
-            let is_clock = place >= CLOCK;
-            if index > 0 {
-                text.push_str(if is_clock && parts[index - 1].0 >= CLOCK {
-                    ":"
-                } else {
-                    " "
-                });
-            }
-            let is_first = index == 0 || parts[index - 1].0 < CLOCK;
-            let pads = is_clock && (!is_first || manner.zeros & PAD != 0);
-            text.push_str(&if pads {
-                format!("{number:02}")
-            } else {
-                number.to_string()
-            });
-            if !is_clock {
-                text.push_str(unit.letter);
-            }
-            continue;
-        }
-        if index > 0 {
-            text.push_str(match manner.style {
-                ABBREVIATED | BRIEF => " ",
-                _ => ", ",
-            });
-        }
-        let several = usize::from(number != 1);
-        let ending = ["", "s"][several];
-        text.push_str(&match manner.style {
-            ABBREVIATED => format!("{number}{}", unit.letter),
-            SHORT => format!("{number} {}", unit.short[several]),
-            BRIEF => format!("{number}{}", unit.short[several]),
-            SPELLED => format!("{} {}{ending}", spelled(number), unit.full),
-            _ => format!("{number} {}{ending}", unit.full),
-        });
+    if pieces.len() == 1 {
+        return pieces[0].clone();
     }
-    text + manner.after
+    let list_style = match style {
+        POSITIONAL | ABBREVIATED | BRIEF => language_data::supplemental::LIST_STYLE_UNIT_NARROW,
+        SHORT => language_data::supplemental::LIST_STYLE_UNIT_SHORT,
+        _ => language_data::supplemental::LIST_STYLE_UNIT,
+    };
+    let patterns = language_data::supplemental::list_patterns_styled(locale_id, list_style);
+    // The two shortest styles tell their units with spaces between, where the language writes any.
+    let language = language_data::split_locale(locale_id).language;
+    let is_narrow = list_style == language_data::supplemental::LIST_STYLE_UNIT_NARROW;
+    if is_narrow && patterns[2].contains(' ') && !matches!(language.as_str(), "he" | "nb" | "bg" | "sl") {
+        return pieces.join(" ");
+    }
+    if pieces.len() == 2 {
+        return patterns[0].replace("{0}", &pieces[0]).replace("{1}", &pieces[1]);
+    }
+    let mut joined = patterns[3]
+        .replace("{0}", &pieces[pieces.len() - 2])
+        .replace("{1}", &pieces[pieces.len() - 1]);
+    for item in pieces[1..pieces.len() - 2].iter().rev() {
+        joined = patterns[2].replace("{0}", item).replace("{1}", &joined);
+    }
+    patterns[1].replace("{0}", &pieces[0]).replace("{1}", &joined)
+}
+
+/// The units of a clock, such as "2:03:04".
+fn clock_text(parts: &[(usize, i64)], pads_first: bool, data: &NumberLocaleData) -> String {
+    let number = |(index, &(_, number)): (usize, &(usize, i64))| {
+        if index > 0 || pads_first {
+            language_data::numbers::to_locale_digits(&format!("{number:02}"), &data.digits)
+        } else {
+            localized(number, data)
+        }
+    };
+    let numbers: Vec<String> = parts.iter().enumerate().map(number).collect();
+    numbers.join(&data.time_separator)
+}
+
+fn written(seconds: f64, manner: &Manner) -> Option<String> {
+    let seconds = seconds.trunc().clamp(-MOST_SECONDS, MOST_SECONDS);
+    let parts = without_zeros(parts_of(seconds, manner)?, manner);
+    let is_back = seconds < 0.0;
+    let data = language_data::numbers::number_locale_data(&manner.locale_id);
+    let clock_start = parts.iter().position(|part| part.0 >= CLOCK).unwrap_or(parts.len());
+    // After days, hours alone are not a clock: "1d 2h".
+    let has_clock = manner.style == POSITIONAL
+        && match parts.len() - clock_start {
+            0 => false,
+            1 => clock_start == 0,
+            _ => true,
+        };
+    let (units, clock) = parts.split_at(if has_clock { clock_start } else { parts.len() });
+    let piece = |(index, &(place, number)): (usize, &(usize, i64))| {
+        let number = if is_back && index == 0 { -number } else { number };
+        format_unit_piece(place, number, manner.style, &manner.locale_id, &data)
+    };
+    let pieces: Vec<String> = units.iter().enumerate().map(piece).collect();
+    let mut text = String::from(manner.before) + &join_unit_pieces(&pieces, manner.style, &manner.locale_id);
+    if has_clock {
+        if !units.is_empty() {
+            text.push(' ');
+        }
+        // The clock tells for itself that it goes back.
+        if is_back && clock.iter().any(|part| part.1 != 0) {
+            text.push_str(&data.minus_sign);
+        }
+        text.push_str(&clock_text(clock, manner.zeros & PAD != 0, &data));
+    }
+    Some(text + manner.after)
 }
 
 fn text(seconds: f64, manner: &Manner) -> Id {
     if !seconds.is_finite() {
         return 0;
     }
-    counted::autorelease(string::make(&written(seconds, manner)))
+    written(seconds, manner).map_or(0, |text| string::hand_out(&text))
 }
 
 extern "C" fn from_seconds(this: Id, _: Sel, seconds: f64) -> Id {
@@ -301,44 +344,38 @@ extern "C" fn from_dates(this: Id, _: Sel, from: Id, to: Id) -> Id {
     if from == 0 || to == 0 {
         return 0;
     }
-    let selector = runtime::sel("timeIntervalSinceDate:");
-    let Some(found) = runtime::imp_for(to, selector) else {
-        return 0;
+    let mut manner = manner_of(this);
+    manner.start = date_seconds(from);
+    text(date_seconds(to) - manner.start, &manner)
+}
+
+/// What a game set of the components, by unit.
+fn amounts_in(components: Id) -> Vec<(u64, i64)> {
+    let ask = |bit: usize, part: &str| {
+        let number = runtime::send(components, part, &[]) as isize;
+        // `NSDateComponentUndefined`, of either kind of game.
+        (number != isize::MAX && number != i32::MAX as isize).then_some((bit as u64, number as i64))
     };
-    let ask: extern "C" fn(Id, Sel, Id) -> f64 = unsafe { std::mem::transmute(found) };
-    text(ask(to, selector, from), &manner_of(this))
+    let mut amounts: Vec<_> = UNITS.iter().filter_map(|unit| ask(unit.bit, unit.part)).collect();
+    amounts.extend(ask(WEEK_OF_YEAR, "weekOfYear"));
+    amounts
 }
 
-/// What a game set of one part of the components.
-fn part_in(components: Id, part: &str) -> Option<f64> {
-    let number = runtime::send(components, part, &[]) as isize;
-    // `NSDateComponentUndefined`, of either kind of game.
-    (number != isize::MAX && number != i32::MAX as isize).then_some(number as f64)
-}
-
-/// A clock made of components ends with the smallest unit they have: two hours and five minutes are "2:05".
-fn only_given(mut manner: Manner, components: Id) -> Manner {
-    let last = (CLOCK..UNITS.len()).rfind(|&place| part_in(components, UNITS[place].part).is_some());
-    if let Some(last) = last.filter(|_| manner.style == POSITIONAL && manner.allowed == 0) {
-        manner.allowed = UNITS[CLOCK..=last].iter().map(|unit| unit.bit).sum();
+/// Components are told in the units they have, unless the game allows others.
+fn text_of_components(components: Id, mut manner: Manner) -> Id {
+    let amounts = amounts_in(components);
+    if manner.allowed == 0 {
+        manner.allowed = amounts.iter().map(|&(bit, _)| bit as usize).sum();
     }
-    manner
-}
-
-fn seconds_in(components: Id) -> f64 {
-    let ask = |part: &str| part_in(components, part);
-    let told = |unit: &Unit| {
-        let other = || (unit.part == "weekOfMonth").then(|| ask("weekOfYear")).flatten();
-        ask(unit.part).or_else(other).unwrap_or(0.0) * unit.seconds as f64
-    };
-    UNITS.iter().map(told).sum()
+    let end = time_after(manner.calendar, &amounts, manner.start);
+    text(end - manner.start, &manner)
 }
 
 extern "C" fn from_components(this: Id, _: Sel, components: Id) -> Id {
     if components == 0 || !runtime::responds(components, "weekOfMonth") {
         return 0;
     }
-    text(seconds_in(components), &only_given(manner_of(this), components))
+    text_of_components(components, manner_of(this))
 }
 
 extern "C" fn in_style(_class: Class, _: Sel, components: Id, style: isize) -> Id {
@@ -353,6 +390,9 @@ extern "C" fn in_style(_class: Class, _: Sel, components: Id, style: isize) -> I
         collapses: false,
         before: "",
         after: "",
+        locale_id: numbers::locale_identifier(0),
+        calendar: runtime::send(runtime::class_named("NSCalendar"), "currentCalendar", &[]),
+        start: 0.0,
     };
-    text(seconds_in(components), &only_given(manner, components))
+    text_of_components(components, manner)
 }

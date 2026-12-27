@@ -10,9 +10,10 @@
 
 use super::line_hits::hits_between;
 use super::math::{
-    matrix4_decompose, matrix4_invert, matrix4_multiply, matrix4_transform_direction, matrix4_transform_point,
-    quaternion_inverse, quaternion_multiply, quaternion_normalize, quaternion_rotate, vector3_add, vector3_normalize,
-    vector3_sub, ScnMatrix4, ScnVector3, ScnVector4, QUATERNION_IDENTITY,
+    matrix4_decompose, matrix4_from_quaternion, matrix4_invert, matrix4_make_translation, matrix4_multiply,
+    matrix4_transform_direction, matrix4_transform_point, quaternion_inverse, quaternion_multiply,
+    quaternion_normalize, quaternion_rotate, vector3_add, vector3_normalize, ScnMatrix4, ScnVector3, ScnVector4,
+    QUATERNION_IDENTITY,
 };
 use super::node::{node_set_orientation, node_set_position, node_world_matrix, with_node};
 use super::node_methods::node_set_transform;
@@ -137,23 +138,16 @@ pub(super) extern "C" fn local_rotate(this: Id, _: Sel, by: ScnVector4) {
 
 /// Swings the node around a point of the scene, turning it along.
 ///
-/// The node's own place and turn swing, whatever its `pivot`, so turning by nothing moves nothing.
+/// Transforms the node's world matrix (including its `pivot`) around `target` and writes it back
+/// through `setWorldTransform:`, matching SceneKit's pivot behavior.
 pub(super) extern "C" fn rotate_around(this: Id, selector: Sel, by: ScnVector4, target: ScnVector3) {
     let by = quaternion_normalize(by);
-    let (place, own_turn) = with_node(this, |state| (state.position, state.orientation));
-    let place = match parent_of(this) {
-        0 => place,
-        parent => matrix4_transform_point(node_world_matrix(parent), place),
-    };
-    let arm = vector3_sub(place, target);
-    let turn = quaternion_multiply(parent_turn(this), own_turn);
-    let place = vector3_add(target, quaternion_rotate(by, arm));
-    let place = match parent_of(this) {
-        0 => place,
-        parent => matrix4_transform_point(matrix4_invert(node_world_matrix(parent)), place),
-    };
-    node_set_position(this, place);
-    set_world_orientation(this, selector, quaternion_multiply(by, turn));
+    let world = node_world_matrix(this);
+    let to_target = matrix4_make_translation(-target.x, -target.y, -target.z);
+    let spin = matrix4_from_quaternion(by);
+    let back = matrix4_make_translation(target.x, target.y, target.z);
+    let turned = matrix4_multiply(matrix4_multiply(matrix4_multiply(world, to_target), spin), back);
+    set_world_transform(this, selector, turned);
 }
 
 /// What a straight line between two points, seen from this node, goes through in the tree below it.

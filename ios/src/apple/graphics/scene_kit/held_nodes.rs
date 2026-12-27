@@ -208,28 +208,18 @@ pub(super) fn step(root: Id, point_of_view: Id, seconds: f64) {
     {
         let mut held = held();
         let table = held.get_or_insert_with(HashMap::new);
-        for node in before.keys() {
-            table.remove(node);
+        for (&node, &previous) in &before {
+            if !after.contains_key(&node) {
+                let own = Pose::of(&with_node(node, NodeState::clone));
+                if own != previous.own {
+                    table.remove(&node);
+                }
+            }
         }
         table.extend(after);
         COUNT.store(table.len(), Ordering::Relaxed);
     }
     refresh_presentations();
-}
-
-/// Which parts of its node a rule changes: its place, its turn and its size.
-fn parts_of(rule: &Rule) -> [bool; 3] {
-    match rule {
-        Rule::LookAt { .. } | Rule::Billboard { .. } => [false, true, false],
-        Rule::Distance { .. } | Rule::Accelerate { .. } => [true, false, false],
-        Rule::Replicate { turn, place, size, .. } => [place.is_some(), turn.is_some(), size.is_some()],
-        Rule::Block { changes, .. } => match changes {
-            Changes::Transform => [true; 3],
-            Changes::Position => [true, false, false],
-            Changes::Orientation => [false, true, false],
-        },
-        Rule::Reach { .. } => [false; 3],
-    }
 }
 
 fn hold_node(
@@ -243,34 +233,60 @@ fn hold_node(
     let own = Pose::of(&state);
     let last = before.get(&node);
     let parent = node_world_matrix(state.parent);
-    let mut pose = own;
-    // An eased node keeps heading for its own place, not for where it got to.
-    let goes_on =
-        |constraint: &Constraint| constraint.incremental && !matches!(constraint.rule, Rule::Accelerate { .. });
-    let part_goes_on = |part: usize| {
-        let changing = |constraint: &&(Id, Constraint)| parts_of(&constraint.1.rule)[part];
-        rules.iter().filter(changing).all(|(_, constraint)| goes_on(constraint))
-    };
+    let mut last_pose = own;
     if let Some(last) = last {
-        if part_goes_on(0) && last.own.place == own.place {
-            pose.place = last.shown.place;
+        if last.own.place == own.place {
+            last_pose.place = last.shown.place;
         }
-        if part_goes_on(1) && last.own.turn == own.turn {
-            pose.turn = last.shown.turn;
+        if last.own.turn == own.turn {
+            last_pose.turn = last.shown.turn;
         }
-        if part_goes_on(2) && last.own.size == own.size {
-            pose.size = last.shown.size;
+        if last.own.size == own.size {
+            last_pose.size = last.shown.size;
         }
     }
-    for (constraint, Constraint { rule, influence, .. }) in rules {
+    let mut pose = own;
+    let mut touched = (false, false, false);
+    for (
+        constraint,
+        Constraint {
+            rule,
+            influence,
+            incremental,
+        },
+    ) in rules
+    {
+        let start = if *incremental {
+            Pose {
+                place: if touched.0 { pose.place } else { last_pose.place },
+                turn: if touched.1 { pose.turn } else { last_pose.turn },
+                size: if touched.2 { pose.size } else { last_pose.size },
+            }
+        } else {
+            pose
+        };
         if let Rule::Reach { root, place } = rule {
-            pose.write_to(&mut state);
+            start.write_to(&mut state);
             show_also(node, state.clone());
             reach(*constraint, node, *root, *place, *influence, before, after);
+            pose = start;
             continue;
         }
-        let asked = apply(rule, node, &pose, parent, frame, last);
-        pose = pose.towards(&asked, *influence);
+        let asked = apply(rule, node, &start, parent, frame, last);
+        let next = start.towards(&asked, *influence);
+        let (changes_place, changes_turn, changes_size) = parts_of(rule);
+        if changes_place {
+            pose.place = next.place;
+            touched.0 = true;
+        }
+        if changes_turn {
+            pose.turn = next.turn;
+            touched.1 = true;
+        }
+        if changes_size {
+            pose.size = next.size;
+            touched.2 = true;
+        }
     }
     pose.write_to(&mut state);
     show_also(node, state);
@@ -289,6 +305,21 @@ fn hold_node(
         velocity,
     };
     after.insert(node, kept);
+}
+
+/// Which parts of a pose (`place`, `turn`, `size`) a rule touches.
+fn parts_of(rule: &Rule) -> (bool, bool, bool) {
+    match rule {
+        Rule::LookAt { .. } | Rule::Billboard { .. } => (false, true, false),
+        Rule::Distance { .. } | Rule::Accelerate { .. } => (true, false, false),
+        Rule::Replicate { place, turn, size, .. } => (place.is_some(), turn.is_some(), size.is_some()),
+        Rule::Reach { .. } => (false, false, false),
+        Rule::Block { changes, .. } => match changes {
+            Changes::Transform => (true, true, true),
+            Changes::Position => (true, false, false),
+            Changes::Orientation => (false, true, false),
+        },
+    }
 }
 
 /// Where `rule` alone would have the node.
@@ -448,10 +479,30 @@ fn face_camera(camera: ScnVector4, free_axes: usize) -> ScnVector4 {
     const FREE_X: usize = 1;
     const FREE_Y: usize = 2;
     const FREE_Z: usize = 4;
-    if free_axes & (FREE_X | FREE_Y | FREE_Z) == FREE_X | FREE_Y | FREE_Z {
+    let mask = free_axes & (FREE_X | FREE_Y | FREE_Z);
+    if mask == FREE_X | FREE_Y | FREE_Z {
         return camera;
     }
     let to_camera = quaternion_rotate(camera, BACKWARD);
+    if mask == FREE_X {
+        let up_axis = vector3_normalize(vector3_cross(RIGHT, to_camera));
+        let back_axis = vector3_cross(RIGHT, up_axis);
+        let mut matrix = MATRIX4_IDENTITY;
+        for (row, side) in [RIGHT, up_axis, back_axis].into_iter().enumerate() {
+            matrix.values[row * 4..row * 4 + 3].copy_from_slice(&[side.x, side.y, side.z]);
+        }
+        return quaternion_normalize(quaternion_from_matrix4(matrix));
+    }
+    if mask == FREE_Z {
+        let camera_up = quaternion_rotate(camera, UP);
+        let right_axis = vector3_normalize(vector3_cross(BACKWARD, camera_up));
+        let up_axis = vector3_cross(BACKWARD, right_axis);
+        let mut matrix = MATRIX4_IDENTITY;
+        for (row, side) in [right_axis, up_axis, BACKWARD].into_iter().enumerate() {
+            matrix.values[row * 4..row * 4 + 3].copy_from_slice(&[side.x, side.y, side.z]);
+        }
+        return quaternion_normalize(quaternion_from_matrix4(matrix));
+    }
     let around = |axis: ScnVector3, angle: f32| {
         quaternion_from_axis_angle(ScnVector4 {
             x: axis.x,
@@ -552,14 +603,11 @@ fn reach(
 ) {
     let mut joints = Vec::new();
     let mut joint = with_node(node, |state| state.parent);
-    while joint != 0 && joints.len() < MOST_JOINTS {
+    while joint != 0 && joint != root && joints.len() < MOST_JOINTS {
         joints.push((joint, Pose::of(&with_node(joint, NodeState::clone))));
-        if joint == root {
-            break;
-        }
         joint = with_node(joint, |state| state.parent);
     }
-    if joints.last().is_none_or(|&(last, _)| last != root) {
+    if joint != root {
         return;
     }
     let place_of = |node: Id| matrix4_transform_point(node_world_matrix(node), ScnVector3::default());

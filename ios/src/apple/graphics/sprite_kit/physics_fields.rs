@@ -15,7 +15,10 @@
 #![allow(improper_ctypes_definitions)]
 
 use std::arch::aarch64::float32x4_t;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use super::bridge::RetainedBlock;
 use super::constraints::region_holds;
 use super::node::ensure_node;
 use super::node_query::world_transform;
@@ -23,12 +26,14 @@ use super::physics::PIXELS_PER_METER;
 use super::physics_shapes::metres;
 use super::rigid_bodies::vectors::{direction, dot, vector};
 use super::state::NODES;
+use super::texture::texture_state;
 use super::{Vector, OBJECT_INSTANCE_SIZE};
 use crate::apple::graphics::geometry::{self, Point};
 use crate::apple::services::system::saved_entries::Saved;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set};
+use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::apple_system::mach::BlockHeader;
 
 /// The kinds, as they are kept in the node's "fieldKind".
 #[derive(Clone, Copy, PartialEq)]
@@ -43,9 +48,11 @@ enum Kind {
     Spring,
     Electric,
     Magnetic,
+    Custom,
+    VelocityTexture,
 }
 
-const KINDS: [Kind; 10] = [
+const KINDS: [Kind; 12] = [
     Kind::Drag,
     Kind::Vortex,
     Kind::RadialGravity,
@@ -56,7 +63,33 @@ const KINDS: [Kind; 10] = [
     Kind::Spring,
     Kind::Electric,
     Kind::Magnetic,
+    Kind::Custom,
+    Kind::VelocityTexture,
 ];
+
+fn custom_blocks() -> &'static Mutex<HashMap<Id, Arc<RetainedBlock>>> {
+    static TABLE: OnceLock<Mutex<HashMap<Id, Arc<RetainedBlock>>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Creates a custom `SKFieldNode` backed by an `SKFieldForceEvaluator` block.
+pub(super) fn make_custom_field(class: Class, block: usize) -> Id {
+    let node = make(class, Kind::Custom);
+    if let Some(retained) = RetainedBlock::capture(block) {
+        custom_blocks()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(node, retained);
+    }
+    node
+}
+
+/// Creates a texture-driven velocity `SKFieldNode` sampling RG channels in `[-1, 1]`.
+pub(super) fn make_velocity_texture_field(class: Class, texture: Id) -> Id {
+    let node = make(class, Kind::VelocityTexture);
+    property_set_object(node, "texture", texture);
+    node
+}
 
 /// How wide a swirl of noise is in metres (and how many half seconds it lasts), by its smoothness.
 const SWIRLS: [(f64, f64); 7] = [
@@ -135,7 +168,7 @@ pub(super) fn pull_at(scene: Id, x: f64, y: f64) -> Vector {
         seconds: 1.0 / 60.0,
     };
     let mut whole = Vector::default();
-    let pulling = |field: &Field| field.kind != Kind::Velocity;
+    let pulling = |field: &Field| !matches!(field.kind, Kind::Velocity | Kind::VelocityTexture);
     for field in fields_of(scene, 0.0).into_iter().filter(pulling) {
         if let Some(pull) = field.pull(&body, Point { x, y }) {
             if field.exclusive {
@@ -206,8 +239,68 @@ impl Field {
             Kind::Spring => out * (-strength * lighter),
             Kind::Electric => out * (strength * body.charge * lighter),
             Kind::Magnetic => vector(velocity.y, -velocity.x) * (strength * body.charge * lighter),
+            Kind::Custom => evaluate_custom_field(self.node, body, strength, lighter),
+            Kind::VelocityTexture => evaluate_velocity_texture(self, body, scene_point),
         })
     }
+}
+
+fn evaluate_custom_field(node: Id, body: &Pulled, strength: f64, lighter: f64) -> Vector {
+    let block = custom_blocks()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&node)
+        .cloned();
+    let Some(retained) = block else {
+        return Vector::default();
+    };
+    let invoke = unsafe { (*(retained.raw() as *const BlockHeader)).invoke };
+    if invoke == 0 {
+        return Vector::default();
+    }
+    let evaluator: extern "C" fn(usize, float32x4_t, float32x4_t, f32, f32, f64) -> float32x4_t =
+        unsafe { std::mem::transmute(invoke) };
+    let position: float32x4_t = unsafe { std::mem::transmute([body.at.x as f32, body.at.y as f32, 0.0f32, 0.0f32]) };
+    let velocity: float32x4_t =
+        unsafe { std::mem::transmute([body.velocity.x as f32, body.velocity.y as f32, 0.0f32, 0.0f32]) };
+    let result = evaluator(
+        retained.raw(),
+        position,
+        velocity,
+        body.mass as f32,
+        body.charge as f32,
+        body.seconds,
+    );
+    let lanes: [f32; 4] = unsafe { std::mem::transmute(result) };
+    vector(f64::from(lanes[0]), f64::from(lanes[1])) * (strength * lighter)
+}
+
+fn evaluate_velocity_texture(field: &Field, body: &Pulled, scene_point: Point) -> Vector {
+    let texture_id = property_get(field.node, "texture").unwrap_or(0) as Id;
+    let Some(texture) = texture_state(texture_id) else {
+        return Vector::default();
+    };
+    let Some(bitmap) = texture.bitmap.as_ref() else {
+        return Vector::default();
+    };
+    if bitmap.width == 0 || bitmap.height == 0 {
+        return Vector::default();
+    }
+    let Some(back) = geometry::invert(world_transform(field.node)) else {
+        return Vector::default();
+    };
+    let (local_x, local_y) = geometry::apply(back, scene_point.x, scene_point.y);
+    let horizontal = ((local_x / texture.size.width.max(1.0)) + 0.5).clamp(0.0, 1.0);
+    let vertical = (1.0 - ((local_y / texture.size.height.max(1.0)) + 0.5)).clamp(0.0, 1.0);
+    let pixel_x = ((horizontal * (bitmap.width - 1) as f64).round() as usize).min(bitmap.width - 1);
+    let pixel_y = ((vertical * (bitmap.height - 1) as f64).round() as usize).min(bitmap.height - 1);
+    let offset = pixel_y * bitmap.bytes_per_row + pixel_x * 4;
+    if offset + 2 > bitmap.data.len() {
+        return Vector::default();
+    }
+    let velocity_x = (f64::from(bitmap.data[offset]) / 127.5 - 1.0) * field.strength;
+    let velocity_y = (f64::from(bitmap.data[offset + 1]) / 127.5 - 1.0) * field.strength;
+    (vector(velocity_x, velocity_y) - body.velocity) * (1.0 / body.seconds)
 }
 
 /// A direction that changes smoothly from place to place and with time: the slope of a pattern. `at` is

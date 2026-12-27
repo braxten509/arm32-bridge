@@ -254,6 +254,7 @@ fn canvas_key(canvas_ref: &Canvas) -> Result<Vec<u64>, &'static str> {
         bytes_per_row,
         info,
         space,
+        color_space: _,
         layout,
         data,
         owned: _,

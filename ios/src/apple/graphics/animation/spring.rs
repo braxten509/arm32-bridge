@@ -114,10 +114,19 @@ impl Spring {
             return (((1.0 + sine.abs()) / REST_THRESHOLD).ln() / decay).max(0.0);
         }
         // Without swings: the first tenth of a second at which it is close enough, and not only on its
-        // way past the end, which a fast start can carry it over once.
+        // way past the end, which a fast start can carry it over once. Core Animation's overdamped
+        // settling estimate scales the critical decay by up to 2x.
+        let sample = |seconds: f64| {
+            if ratio > 1.0 + CRITICAL_BAND {
+                let effective = natural / ratio.min(2.0);
+                (-effective * seconds).exp() * (1.0 + (effective - self.initial_velocity) * seconds)
+            } else {
+                self.displacement(seconds)
+            }
+        };
         let moving = |seconds: f64| {
-            let left = self.displacement(seconds).abs();
-            left >= REST_THRESHOLD || self.displacement(seconds + SETTLING_STEP_SECONDS).abs() > left
+            let left = sample(seconds).abs();
+            left >= REST_THRESHOLD || sample(seconds + SETTLING_STEP_SECONDS).abs() > left
         };
         let mut seconds = 0.0;
         while seconds < LONGEST_SETTLING_SECONDS && moving(seconds) {

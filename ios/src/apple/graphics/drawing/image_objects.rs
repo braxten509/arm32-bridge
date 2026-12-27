@@ -45,6 +45,8 @@ pub(super) struct ImageState {
     pub(super) colours: Mutex<Option<Arc<Bitmap>>>,
     /// The type identifier of the file the pixels came from, for `CGImageGetUTType`.
     source_type: OnceLock<Id>,
+    /// Explicit `CGColorSpace` object (e.g. `kCGColorSpaceSRGB`), or unset to derive from `bitmap.space`.
+    color_space: OnceLock<Id>,
     /// Gives back memory the image took over, when its last reference goes.
     release: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -70,8 +72,20 @@ pub fn make_image_shared(bitmap: Arc<Bitmap>) -> Id {
         provider: OnceLock::new(),
         colours: Mutex::new(None),
         source_type: OnceLock::new(),
+        color_space: OnceLock::new(),
         release: Mutex::new(None),
     })
+}
+
+/// Creates a new `CGImage` carrying an explicit `CGColorSpace` object when `space != 0`.
+pub(super) fn make_image_in_space(bitmap: Bitmap, space: Id) -> Id {
+    let picture = make_image(bitmap);
+    if space != 0 {
+        if let Some(image_state) = state::<ImageState>(picture, classes().image) {
+            let _ = image_state.color_space.set(space);
+        }
+    }
+    picture
 }
 
 /// Records that `picture` was decoded from a file starting with `bytes`.
@@ -81,6 +95,13 @@ pub fn set_image_type(picture: Id, bytes: &[u8]) {
     };
     if let Some(image_state) = state::<ImageState>(picture, classes().image) {
         image_state.source_type.get_or_init(|| identifier);
+        let is_png = bytes.len() >= 4 && &bytes[1..4] == b"PNG";
+        let is_rgb = image(picture).is_some_and(|bitmap| bitmap.space == Space::Rgb);
+        if is_png && is_rgb {
+            let _ = image_state
+                .color_space
+                .set(super::named_colors::named_space("kCGColorSpaceSRGB"));
+        }
     }
 }
 
@@ -187,6 +208,7 @@ pub(super) fn make_mask(samples: Bitmap, format: MaskFormat, provider: Id) -> Id
         provider: OnceLock::from(provider),
         colours: Mutex::new(None),
         source_type: OnceLock::new(),
+        color_space: OnceLock::new(),
         release: Mutex::new(None),
     })
 }
@@ -383,6 +405,9 @@ pub(super) extern "C" fn image_get_alpha_info(object: Id) -> u32 {
 pub(super) extern "C" fn image_get_color_space(object: Id) -> Id {
     if is_mask(object) {
         return 0;
+    }
+    if let Some(&space) = state::<ImageState>(object, classes().image).and_then(|image| image.color_space.get()) {
+        return space;
     }
     image(object).map_or(0, |bitmap| space_object(bitmap.space))
 }

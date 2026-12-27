@@ -14,6 +14,7 @@ use std::sync::Mutex;
 use super::document::pdf_page_state;
 use super::outline::bookmark_of;
 use super::render::draw_page;
+use super::structure_tree;
 use super::tags::{kind_name, tag_name, texts_of};
 use super::writer::{write, Document, Element, Page, PageContent, Protection, Raster, Target};
 use crate::apple::core_data::{collections, data, string};
@@ -91,7 +92,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// Takes what has been drawn since the last time off the canvas, as a layer of the open page.
-fn take_layer(context: Id) {
+pub(super) fn take_layer(context: Id) {
     let raster = {
         let Some(surface) = locked(context) else { return };
         if surface.data.is_null() {
@@ -104,6 +105,7 @@ fn take_layer(context: Id) {
         raster
     };
     let Some(raster) = raster else { return };
+    let marked = structure_tree::active_marked_item(context);
     with_recording(context, |recording| {
         let tag = recording.tags.last().copied();
         if !recording.open {
@@ -111,6 +113,7 @@ fn take_layer(context: Id) {
         }
         if let Some(page) = recording.document.pages.last_mut() {
             page.contents.push((tag, PageContent::Raster(raster)));
+            page.note_marked(marked);
         }
     });
 }
@@ -133,6 +136,7 @@ pub(super) fn add_vector(
     operators: impl FnOnce(Transform) -> String,
 ) -> bool {
     take_layer(context);
+    let marked = structure_tree::active_marked_item(context);
     with_recording(context, |recording| {
         if !recording.open {
             return false;
@@ -145,6 +149,7 @@ pub(super) fn add_vector(
         page.uses_font |= uses_font;
         page.alphas.extend(see_through);
         page.contents.push((tag, PageContent::Vector(text)));
+        page.note_marked(marked);
         true
     })
     .unwrap_or(false)
@@ -243,11 +248,13 @@ fn close(context: Id) {
     take_layer(context);
     let Some((bytes, consumer, path)) = with_recording(context, |recording| {
         recording.closed = true;
+        structure_tree::apply_to_document(context, &mut recording.document);
         let bytes = write(&recording.document);
         (bytes, recording.consumer, recording.output_path.take())
     }) else {
         return;
     };
+    structure_tree::forget_context(context);
     if consumer != 0 {
         let _ = write_consumer(consumer, &bytes);
     } else if let Some(path) = path {
@@ -418,7 +425,11 @@ pub(super) extern "C" fn set_url_for_rect(context: Id, url: Id, rect: Rect) {
     }
     if text != 0 && string::is_string(text) {
         let url = string::get(text);
-        on_page(context, |page| page.links.push((rect, Target::Url(url))));
+        let object_owner = structure_tree::active_object_reference(context);
+        on_page(context, |page| {
+            page.links.push((rect, Target::Url(url)));
+            page.link_elements.push(object_owner);
+        });
     }
 }
 
@@ -432,7 +443,11 @@ pub(super) extern "C" fn add_destination_at_point(context: Id, name: Id, point: 
 pub(super) extern "C" fn set_destination_for_rect(context: Id, name: Id, rect: Rect) {
     if name != 0 && string::is_string(name) {
         let name = string::get(name);
-        on_page(context, |page| page.links.push((rect, Target::Named(name))));
+        let object_owner = structure_tree::active_object_reference(context);
+        on_page(context, |page| {
+            page.links.push((rect, Target::Named(name)));
+            page.link_elements.push(object_owner);
+        });
     }
 }
 
@@ -452,7 +467,7 @@ extern "C" fn set_outline(context: Id, outline: Id) {
 extern "C" fn begin_tag(context: Id, tag_type: i32, properties: Id) {
     take_layer(context);
     let element = Element {
-        kind: kind_name(tag_type),
+        kind: kind_name(tag_type).to_string(),
         parent: None,
         texts: texts_of(properties),
     };

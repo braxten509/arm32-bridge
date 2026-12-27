@@ -54,6 +54,8 @@ pub const BLEND_SCREEN: isize = 4;
 pub const BLEND_REPLACE: isize = 5;
 /// How a plain color that is partly clear mixes on Apple's system: its clearness counts twice.
 pub const BLEND_CLEAR_COLOR: isize = -1;
+/// Per-channel RGB transparency (`SCNTransparencyModeRGBZero` with a colored `transparent` value).
+pub const BLEND_CHANNEL_ALPHA: isize = -2;
 
 /// Settings that are only remembered.
 const MATERIAL_SETTINGS: &[(&str, Setting)] = &[
@@ -357,6 +359,7 @@ pub fn resolve_material(material: Id) -> ResolvedMaterial {
     let (mut diffuse_color, diffuse_texture) = resolve_color_contents(diffuse_prop, [1.0, 1.0, 1.0, 1.0]);
     let surface = surface_of(material);
     let blend_mode = match material_blend_mode(material, 0) {
+        BLEND_ALPHA if surface.solidity_rgb.is_some() => BLEND_CHANNEL_ALPHA,
         BLEND_ALPHA if diffuse_texture.is_none() && diffuse_color[3] < 1.0 => BLEND_CLEAR_COLOR,
         mode => mode,
     };

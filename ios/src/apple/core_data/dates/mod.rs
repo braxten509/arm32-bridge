@@ -12,15 +12,19 @@ mod calendar;
 mod calendar_math;
 mod calendar_queries;
 mod calendar_search;
+mod calendar_steps;
 mod component_math;
 mod components;
 mod date_formatter;
 mod date_formatter_extras;
 mod date_interval;
 mod format_pattern;
+mod format_symbols;
 mod iso8601_formatter;
+mod parse_candidates;
 mod parse_pattern;
 mod time_zone;
+mod world_calendars;
 pub(crate) mod zone_data;
 pub(crate) mod zone_names;
 
@@ -35,9 +39,10 @@ use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::Registry;
 
+pub(crate) use calendar::{time_after, units_between};
 pub use calendar_math::{
-    add_months, cal_date, cal_wall, civil_from_days, days_from_civil, kind_of, week_of_month, week_of_year, weekday_of,
-    CalDate, Kind,
+    add_months, apple_gregorian_from_days, cal_date, cal_wall, civil_from_days, days_from_apple_gregorian,
+    days_from_civil, kind_of, week_of_month, week_of_year, weekday_of, CalDate, Kind,
 };
 pub use component_math::{components_of, difference, wall_from_components};
 pub use format_pattern::{format_date, style_pattern, Moment};

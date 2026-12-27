@@ -252,6 +252,7 @@ pub(super) fn step_scene(renderer: Id, current_time: f64, longest: f64) {
     }
     notify_delegate_time(delegate, "renderer:didSimulatePhysicsAtTime:", renderer, current_time);
     held_nodes::step(root_node, renderer_point_of_view(renderer, 0), delta);
+    super::camera_controller::step_inertia(delta);
     scene_sounds::step(root_node, renderer_point_of_view(renderer, 0));
     notify_delegate_time(delegate, "renderer:didApplyConstraintsAtTime:", renderer, current_time);
     let overlay = overlay_scene(renderer, 0);

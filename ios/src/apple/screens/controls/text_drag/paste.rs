@@ -54,6 +54,7 @@ pub(super) fn register() {
         runtime::class_named("UIPasteConfiguration"),
         &[
             ("initForAcceptingClass:", init_for_class as usize),
+            ("initWithTypeIdentifiersForAcceptingClass:", init_for_class as usize),
             ("addAcceptableTypeIdentifiers:", add_types as usize),
             ("addTypeIdentifiersForAcceptingClass:", add_class as usize),
         ],

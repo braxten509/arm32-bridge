@@ -162,7 +162,7 @@ pub(super) extern "C" fn data_provider_release(provider: Id) {
 
 /// A picture from a provider's bytes (copied: the picture never changes).
 #[allow(clippy::too_many_arguments)]
-pub(super) extern "C" fn image_create(
+pub(in crate::apple::graphics::drawing) extern "C" fn image_create(
     width: usize,
     height: usize,
     bits_per_component: usize,

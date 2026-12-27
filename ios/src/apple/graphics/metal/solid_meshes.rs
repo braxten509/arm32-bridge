@@ -19,7 +19,7 @@ use super::constants::{
     BLEND_FACTOR_DESTINATION_COLOR, BLEND_FACTOR_ONE, BLEND_FACTOR_ONE_MINUS_SOURCE_ALPHA,
     BLEND_FACTOR_ONE_MINUS_SOURCE_COLOR, BLEND_FACTOR_SOURCE_ALPHA, BLEND_FACTOR_ZERO,
     BLEND_OPERATION_REVERSE_SUBTRACT, COMPARE_ALWAYS, COMPARE_LESS_EQUAL, CULL_BACK, CULL_FRONT, CULL_NONE,
-    LOAD_ACTION_CLEAR, PRIMITIVE_LINE, PRIMITIVE_POINT, SAMPLER_ADDRESS_CLAMP_TO_EDGE, SAMPLER_BORDER_OPAQUE_BLACK,
+    LOAD_ACTION_CLEAR, PRIMITIVE_LINE, PRIMITIVE_POINT, SAMPLER_ADDRESS_CLAMP_TO_EDGE,
     SAMPLER_BORDER_TRANSPARENT_BLACK, SAMPLER_FILTER_LINEAR, SAMPLER_FILTER_NEAREST, SAMPLER_MIP_LINEAR,
     SAMPLER_MIP_NOT_MIPMAPPED, STEP_FUNCTION_PER_VERTEX, STORE_ACTION_DONT_CARE, STORE_ACTION_MULTISAMPLE_RESOLVE,
     STORE_ACTION_STORE, TEXTURE_TYPE_TWO_DIMENSIONAL, WINDING_CLOCKWISE,
@@ -85,6 +85,8 @@ pub(crate) enum SolidMixing {
     Over,
     /// Like `Over`, but how clear a color is counts twice.
     ClearColor,
+    /// Per-channel RGB transparency (`SCNTransparencyModeRGBZero`).
+    ChannelAlpha,
     Add,
     Subtract,
     Multiply,
@@ -352,62 +354,78 @@ fn record(
     } else {
         COMPARE_ALWAYS
     };
-    actions.extend([
-        RenderAction::SetPipeline(pipeline_of(
-            draw.mixing,
-            Looks {
-                has_holes: draw.has_holes,
-                has_layers: draw.layers.is_some(),
-                lamps,
+    let draw_pass = |mixing: SolidMixing,
+                     channel_mask: bool,
+                     writes_depth: bool,
+                     actions: &mut Vec<RenderAction>|
+     -> Result<(), String> {
+        actions.extend([
+            RenderAction::SetPipeline(pipeline_of(
+                mixing,
+                Looks {
+                    has_holes: draw.has_holes,
+                    has_layers: draw.layers.is_some(),
+                    lamps,
+                    channel_mask,
+                },
+            )?),
+            RenderAction::SetDepthStencil(DepthStencilSpec {
+                depth_compare: compare,
+                depth_write_enabled: writes_depth,
+                ..DepthStencilSpec::default()
+            }),
+            RenderAction::SetFrontFacing(front),
+            RenderAction::SetCullMode(match draw.unseen {
+                Unseen::Nothing => CULL_NONE,
+                Unseen::Backs => CULL_BACK,
+                Unseen::Fronts => CULL_FRONT,
+            }),
+            RenderAction::SetVertexBuffer {
+                index: CORNERS_AT,
+                binding: Some(bound((draw.mesh.corners, draw.mesh.corner_bytes), 0)),
             },
-        )?),
-        RenderAction::SetDepthStencil(DepthStencilSpec {
-            depth_compare: compare,
-            depth_write_enabled: draw.writes_depth,
-            ..DepthStencilSpec::default()
-        }),
-        RenderAction::SetFrontFacing(front),
-        RenderAction::SetCullMode(match draw.unseen {
-            Unseen::Nothing => CULL_NONE,
-            Unseen::Backs => CULL_BACK,
-            Unseen::Fronts => CULL_FRONT,
-        }),
-        RenderAction::SetVertexBuffer {
-            index: CORNERS_AT,
-            binding: Some(bound((draw.mesh.corners, draw.mesh.corner_bytes), 0)),
-        },
-        RenderAction::SetVertexBuffer {
-            index: LOOK_AT,
-            binding: Some(look_for_corners),
-        },
-        RenderAction::SetFragmentBuffer {
-            index: LOOK_AT,
-            binding: Some(look_for_colors),
-        },
-        RenderAction::SetFragmentTexture {
-            index: 0,
-            handle: picture,
-            texture_type: TEXTURE_TYPE_TWO_DIMENSIONAL,
-        },
-        RenderAction::SetFragmentSampler {
-            index: 0,
-            handle: sampler,
-        },
-        RenderAction::DrawIndexedPrimitives {
-            primitive_type: match draw.shape {
-                Shape::Triangles => PRIMITIVE_TRIANGLE,
-                Shape::Lines => PRIMITIVE_LINE,
-                Shape::Points => PRIMITIVE_POINT,
+            RenderAction::SetVertexBuffer {
+                index: LOOK_AT,
+                binding: Some(look_for_corners.clone()),
             },
-            index_count: draw.part.len(),
-            index_type: INDEX_TYPE_UINT32,
-            index_buffer_handle: draw.mesh.order,
-            index_buffer_offset: draw.part.start * NUMBER_BYTES,
-            instance_count: 1,
-            base_vertex: 0,
-            base_instance: 0,
-        },
-    ]);
+            RenderAction::SetFragmentBuffer {
+                index: LOOK_AT,
+                binding: Some(look_for_colors.clone()),
+            },
+            RenderAction::SetFragmentTexture {
+                index: 0,
+                handle: picture,
+                texture_type: TEXTURE_TYPE_TWO_DIMENSIONAL,
+            },
+            RenderAction::SetFragmentSampler {
+                index: 0,
+                handle: sampler,
+            },
+            RenderAction::DrawIndexedPrimitives {
+                primitive_type: match draw.shape {
+                    Shape::Triangles => PRIMITIVE_TRIANGLE,
+                    Shape::Lines => PRIMITIVE_LINE,
+                    Shape::Points => PRIMITIVE_POINT,
+                },
+                index_count: draw.part.len(),
+                index_type: INDEX_TYPE_UINT32,
+                index_buffer_handle: draw.mesh.order,
+                index_buffer_offset: draw.part.start * NUMBER_BYTES,
+                instance_count: 1,
+                base_vertex: 0,
+                base_instance: 0,
+            },
+        ]);
+        Ok(())
+    };
+    if draw.mixing == SolidMixing::ChannelAlpha {
+        // Two passes compute `src * (channel * alpha) + dst * (1 - channel * alpha)` per fragment
+        // without darkening the background when the fragment fades out.
+        draw_pass(SolidMixing::ChannelAlpha, true, false, actions)?;
+        draw_pass(SolidMixing::Add, false, draw.writes_depth, actions)?;
+    } else {
+        draw_pass(draw.mixing, false, draw.writes_depth, actions)?;
+    }
     Ok(())
 }
 
@@ -461,11 +479,7 @@ fn sampler(beyond: [usize; 2], smooth: bool, has_smaller: bool, is_solid: bool) 
             },
             address_s: beyond[0],
             address_t: beyond[1],
-            border_color: if is_solid {
-                SAMPLER_BORDER_OPAQUE_BLACK
-            } else {
-                SAMPLER_BORDER_TRANSPARENT_BLACK
-            },
+            border_color: SAMPLER_BORDER_TRANSPARENT_BLACK,
             ..SamplerSpec::default()
         })
     })
@@ -501,6 +515,13 @@ fn blend_of(mixing: SolidMixing) -> ColorAttachmentBlend {
         SolidMixing::ClearColor => ColorAttachmentBlend {
             source_rgb_factor: BLEND_FACTOR_SOURCE_ALPHA,
             source_alpha_factor: BLEND_FACTOR_SOURCE_ALPHA,
+            ..over
+        },
+        SolidMixing::ChannelAlpha => ColorAttachmentBlend {
+            source_rgb_factor: BLEND_FACTOR_ZERO,
+            destination_rgb_factor: BLEND_FACTOR_ONE_MINUS_SOURCE_COLOR,
+            source_alpha_factor: BLEND_FACTOR_ZERO,
+            destination_alpha_factor: BLEND_FACTOR_ONE_MINUS_SOURCE_ALPHA,
             ..over
         },
         SolidMixing::Add => ColorAttachmentBlend {

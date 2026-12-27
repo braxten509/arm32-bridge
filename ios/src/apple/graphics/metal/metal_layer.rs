@@ -232,12 +232,20 @@ extern "C" fn layer_drawable_size(this: Id, _: Sel) -> Size {
             height: property_get(this, "drawableHeight").map(f64::from_bits).unwrap_or(0.0),
         }
     } else {
-        let bounds = layers::bounds(this);
-        let scale = layers::contents_scale(this).max(1.0);
-        Size {
-            width: (bounds.size.width * scale).round(),
-            height: (bounds.size.height * scale).round(),
-        }
+        Size::default()
+    }
+}
+
+fn resolved_drawable_size(layer: Id) -> Size {
+    let explicit = layer_drawable_size(layer, 0);
+    if property_get(layer, "drawableSizeSet").unwrap_or(0) != 0 && explicit.width > 0.0 && explicit.height > 0.0 {
+        return explicit;
+    }
+    let bounds = layers::bounds(layer);
+    let scale = layers::contents_scale(layer).max(1.0);
+    Size {
+        width: (bounds.size.width * scale).round(),
+        height: (bounds.size.height * scale).round(),
     }
 }
 
@@ -248,7 +256,7 @@ extern "C" fn layer_set_drawable_size(this: Id, _: Sel, size: Size) {
 }
 
 extern "C" fn layer_next_drawable(this: Id, _: Sel) -> Id {
-    let size = layer_drawable_size(this, 0);
+    let size = resolved_drawable_size(this);
     let width = (size.width.round() as usize).max(1);
     let height = (size.height.round() as usize).max(1);
     let pixel_format = layer_pixel_format(this, 0);

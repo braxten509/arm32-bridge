@@ -166,18 +166,20 @@ impl Recolor {
                 let (low, high) = (TONAL[after - 1], TONAL[after]);
                 [low.1 + (high.1 - low.1) * (bright - low.0) / (high.0 - low.0); 3]
             }),
-            Recolor::Vibrance(amount) => encoded(&|color| {
+            Recolor::Vibrance(amount) => {
                 let middle = color.iter().sum::<f32>() / 3.0;
-                let strength = most(color) - least(color);
+                let high = most(color);
+                let low = least(color);
                 let share = if *amount < 0.0 {
-                    1.0 + amount * 0.7
+                    1.0 + amount * 0.85
                 } else {
-                    // Strong colors are left alone.
-                    let room = ((0.87 - strength) * 2.7).clamp(0.0, 1.05);
-                    1.0 + (1.35 * amount - 0.7 * amount * amount) * room
+                    // Strong saturation is left alone; moderate colors are boosted most.
+                    let saturation = if high > 1e-6 { (high - low) / high } else { 1.0 };
+                    let room = (1.0 - saturation).clamp(0.0, 1.0);
+                    1.0 + (1.6 * amount - 0.55 * amount * amount) * room
                 };
                 color.map(|part| middle + (part - middle) * share)
-            }),
+            }
             Recolor::Curve { heights, bends } => {
                 color.map(|part| to_linear(on_curve(heights, bends, to_encoded(part.clamp(0.0, 1.0))).clamp(0.0, 1.0)))
             }
@@ -187,18 +189,17 @@ impl Recolor {
                 rows.map(|row| row.iter().zip(all).map(|(share, part)| share * part).sum::<f32>() + row[9])
             }
             Recolor::AtLeast(edge) => color.map(|part| f32::from(u8::from(part >= *edge))),
-            Recolor::ShadowAndLight { shadow, light } => encoded(&|color| {
+            Recolor::ShadowAndLight { shadow, light } => {
                 let bright = most(color).clamp(0.0, 1.0);
                 if bright <= 0.0 {
                     return color;
                 }
-                // Lifting the dark does much more than lowering it.
-                let lift = if *shadow > 0.0 { *shadow } else { shadow / 8.0 };
-                let dark = 2.6 * lift * bright * (1.0 - bright).powi(3);
-                let bent = (1.0 - light) * 0.3 * bright * bright * (1.0 - bright * 0.8);
-                let share = (bright + dark - bent) / bright;
+                let lift = if *shadow > 0.0 { *shadow } else { shadow * 0.45 };
+                let dark = 2.4 * lift * bright * (1.0 - bright).powi(2);
+                let bent = (1.0 - light) * 0.35 * bright * bright * (1.0 - bright * 0.6);
+                let share = ((bright + dark - bent) / bright).max(0.0);
                 color.map(|part| part * share)
-            }),
+            }
         }
     }
 }

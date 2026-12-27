@@ -73,6 +73,10 @@ pub(super) fn register() {
                 nothing,
             ),
             ("replaceAllInstancesWithSearchQuery:replacementString:options:", nothing),
+            (
+                "replaceAllInstancesOfSearchQuery:withReplacementString:options:",
+                nothing,
+            ),
             ("highlightNextResultInDirection:", nothing),
             ("invalidateFoundResults", nothing),
         ],
@@ -93,6 +97,10 @@ pub(super) fn register() {
             ),
             (
                 "replaceAllInstancesWithSearchQuery:replacementString:options:",
+                replace_all as usize,
+            ),
+            (
+                "replaceAllInstancesOfSearchQuery:withReplacementString:options:",
                 replace_all as usize,
             ),
             ("highlightNextResultInDirection:", highlight_next as usize),

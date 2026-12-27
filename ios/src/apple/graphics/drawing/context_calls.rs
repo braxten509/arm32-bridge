@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use super::canvas_state::{Canvas, ContextState};
 use super::color_space::{space_object, space_of, Gradient};
-use super::image_objects::{classes, complain, drawable, is_mask, make_image, mask_in_color, state, wrap};
+use super::image_objects::{classes, complain, drawable, is_mask, make_image_in_space, mask_in_color, state, wrap};
 use super::pattern_tiles::set_color;
 use super::picture_files::draw_log;
 use super::pixel_format::{Space, NONE_SKIP_FIRST, ORDER_32_LITTLE, PREMULTIPLIED_FIRST};
@@ -225,10 +225,6 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CGContextScaleCTM", context_scale_ctm as usize);
     registry.function("CGContextRotateCTM", context_rotate_ctm as usize);
     registry.function("CGContextGetCTM", context_get_ctm as usize);
-    registry.function("CGContextSetTextMatrix", context_set_text_matrix as usize);
-    registry.function("CGContextGetTextMatrix", context_get_text_matrix as usize);
-    registry.function("CGContextSetTextPosition", context_set_text_position as usize);
-    registry.function("CGContextGetTextPosition", context_get_text_position as usize);
     registry.function("CGContextSaveGState", context_save_gstate as usize);
     registry.function("CGContextRestoreGState", context_restore_gstate as usize);
     registry.function(
@@ -293,7 +289,7 @@ pub(super) fn draw_text_look(function: &str, context: Id, look: &TextLook, rect:
     }
 }
 
-pub(super) extern "C" fn bitmap_context_create(
+pub(crate) extern "C" fn bitmap_context_create(
     data: *mut u8,
     width: usize,
     height: usize,
@@ -311,7 +307,10 @@ pub(super) extern "C" fn bitmap_context_create(
         space_of(space),
         info,
     ) {
-        Ok(canvas) => make_context(canvas),
+        Ok(mut canvas) => {
+            canvas.color_space = space;
+            make_context(canvas)
+        }
         Err(reason) => {
             crate::log!("CGBitmapContextCreate: {reason}");
             0
@@ -320,8 +319,8 @@ pub(super) extern "C" fn bitmap_context_create(
 }
 
 pub(super) extern "C" fn bitmap_context_create_image(context: Id) -> Id {
-    let snapshot = canvas("CGBitmapContextCreateImage", context).map(|mut canvas_guard| canvas_guard.snapshot());
-    snapshot.map_or(0, make_image)
+    canvas("CGBitmapContextCreateImage", context)
+        .map_or(0, |mut guard| make_image_in_space(guard.snapshot(), guard.color_space))
 }
 
 /// Returns the context's base pixel buffer pointer beneath any open transparency layers.
@@ -354,8 +353,13 @@ pub(super) extern "C" fn bitmap_context_get_bitmap_info(context: Id) -> u32 {
 }
 
 pub(super) extern "C" fn bitmap_context_get_color_space(context: Id) -> Id {
-    let space = locked(context).map(|canvas_guard| canvas_guard.space);
-    space.map_or(0, space_object)
+    locked(context).map_or(0, |guard| {
+        if guard.color_space != 0 {
+            guard.color_space
+        } else {
+            space_object(guard.space)
+        }
+    })
 }
 
 pub(super) extern "C" fn context_concat_ctm(context: Id, transform: Transform) {
@@ -364,11 +368,11 @@ pub(super) extern "C" fn context_concat_ctm(context: Id, transform: Transform) {
     }
 }
 
-pub(super) extern "C" fn context_translate_ctm(context: Id, tx: f64, ty: f64) {
+pub(crate) extern "C" fn context_translate_ctm(context: Id, tx: f64, ty: f64) {
     context_concat_ctm(context, Transform { tx, ty, ..IDENTITY });
 }
 
-pub(super) extern "C" fn context_scale_ctm(context: Id, scale_x: f64, scale_y: f64) {
+pub(crate) extern "C" fn context_scale_ctm(context: Id, scale_x: f64, scale_y: f64) {
     context_concat_ctm(
         context,
         Transform {
@@ -639,27 +643,6 @@ fn free_context(context: Id) {
     super::pdf::finalize_pdf_context_on_drop(context);
     super::context_text::clear_context_extras(context);
     super::image_extras::run_context_release_callback(context);
-}
-
-extern "C" fn context_set_text_matrix(context: Id, matrix: Transform) {
-    if let Some(mut canvas_guard) = canvas("CGContextSetTextMatrix", context) {
-        canvas_guard.text_matrix = matrix;
-    }
-}
-
-extern "C" fn context_get_text_matrix(context: Id) -> Transform {
-    canvas("CGContextGetTextMatrix", context).map_or(IDENTITY, |canvas_guard| canvas_guard.text_matrix)
-}
-
-extern "C" fn context_set_text_position(context: Id, x: f64, y: f64) {
-    set_context_text_position(context, Point { x, y });
-}
-
-extern "C" fn context_get_text_position(context: Id) -> Point {
-    canvas("CGContextGetTextPosition", context).map_or(Point::default(), |canvas_guard| Point {
-        x: canvas_guard.text_matrix.tx,
-        y: canvas_guard.text_matrix.ty,
-    })
 }
 
 pub(super) fn make_context(canvas: Canvas) -> Id {

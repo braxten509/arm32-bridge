@@ -16,7 +16,11 @@ const FAR_EAR: f32 = 0.33;
 
 /// `AVAudio3DMixingRenderingAlgorithm` values.
 const WAY_EQUAL_POWER: i64 = 0;
+const WAY_SOUND_FIELD: i64 = 3;
+const WAY_STEREO_HEAD: i64 = 4;
 const WAY_NOT_PLACED: i64 = 5;
+const WAY_HIGH_QUALITY: i64 = 6;
+const WAY_AUTO: i64 = 7;
 
 /// `AVAudioEnvironmentDistanceAttenuationModel` values.
 const MODEL_EXPONENTIAL: i64 = 1;
@@ -123,7 +127,18 @@ pub fn ears(place: Vector, listener: &Listener, falloff: &Falloff, way: i64) -> 
         return (left * gain, right * gain);
     }
     let near = left.max(right);
-    (left.max(near * FAR_EAR) * gain, right.max(near * FAR_EAR) * gain)
+    match way {
+        WAY_STEREO_HEAD | WAY_AUTO => (left.max(near * 0.04) * gain, right.max(near * 0.04) * gain),
+        WAY_HIGH_QUALITY => (
+            left.max(near * 0.90) * gain * 0.68,
+            right.max(near * 0.90) * gain * 0.68,
+        ),
+        WAY_SOUND_FIELD => (
+            left.max(near * FAR_EAR) * gain * 1.06,
+            right.max(near * FAR_EAR) * gain * 1.06,
+        ),
+        _ => (left.max(near * FAR_EAR) * gain, right.max(near * FAR_EAR) * gain),
+    }
 }
 
 fn dot(one: Vector, other: Vector) -> f32 {

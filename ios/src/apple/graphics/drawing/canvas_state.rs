@@ -21,6 +21,7 @@ use super::pixel_format::{
 };
 use super::shapes;
 use crate::apple::graphics::geometry::{self, Rect, Size, Transform, IDENTITY};
+use crate::apple_objects::runtime::Id;
 
 /// Maximum pixels held by all open transparency layers at once (four large compose buffers).
 const LAYER_PIXELS: usize = 16_000_000;
@@ -210,6 +211,8 @@ pub struct Canvas {
     pub(super) bytes_per_row: usize,
     pub(super) info: u32,
     pub(super) space: Space,
+    /// Original `CGColorSpace` object passed to `CGBitmapContextCreate`, or 0 for default.
+    pub(super) color_space: Id,
     pub(super) layout: Layout,
     pub(super) data: *mut u8,
     pub(super) owned: Option<Vec<u8>>,
@@ -316,6 +319,7 @@ impl Canvas {
             bytes_per_row,
             info,
             space,
+            color_space: 0,
             layout,
             data,
             owned,

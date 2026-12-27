@@ -11,6 +11,7 @@ mod controller;
 mod effect;
 mod effect_parts;
 pub mod math;
+mod meshes;
 mod numbers;
 mod shading;
 mod skybox;
@@ -32,6 +33,7 @@ pub fn register(registry: &mut Registry) {
     effect_parts::register();
     effect::register();
     skybox::register();
+    meshes::register();
     math::register_math_symbols(registry);
     stack::register(registry);
 }

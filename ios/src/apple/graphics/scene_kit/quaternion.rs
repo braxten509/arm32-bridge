@@ -10,7 +10,6 @@
 
 use super::math::{
     vector3_length, vector3_normalize, ScnMatrix4, ScnVector3, ScnVector4, LENGTH_EPSILON, QUATERNION_IDENTITY,
-    VECTOR4_ZERO,
 };
 
 const SLERP_DOT_THRESHOLD: f32 = 0.9995;
@@ -65,20 +64,24 @@ pub fn quaternion_from_axis_angle(rotation: ScnVector4) -> ScnVector4 {
     })
 }
 
-/// Converts a unit quaternion into an axis-angle `(x, y, z, angle_radians)` vector.
+/// Converts a quaternion into an axis-angle `(x, y, z, angle_radians)` vector.
 pub fn quaternion_to_axis_angle(quaternion: ScnVector4) -> ScnVector4 {
-    let unit = quaternion_normalize(quaternion);
-    let clamped_w = unit.w.clamp(-1.0, 1.0);
-    let angle = 2.0 * clamped_w.acos();
-    let sine_half = (1.0 - clamped_w * clamped_w).max(0.0).sqrt();
-    if sine_half <= LENGTH_EPSILON {
-        return VECTOR4_ZERO;
-    }
-    ScnVector4 {
-        x: unit.x / sine_half,
-        y: unit.y / sine_half,
-        z: unit.z / sine_half,
-        w: angle,
+    let angle = 2.0 * quaternion.w.acos();
+    let sine_half = (1.0 - quaternion.w * quaternion.w).sqrt();
+    if sine_half > LENGTH_EPSILON {
+        ScnVector4 {
+            x: quaternion.x / sine_half,
+            y: quaternion.y / sine_half,
+            z: quaternion.z / sine_half,
+            w: angle,
+        }
+    } else {
+        ScnVector4 {
+            x: quaternion.x,
+            y: quaternion.y,
+            z: quaternion.z,
+            w: angle,
+        }
     }
 }
 
@@ -106,8 +109,8 @@ pub fn quaternion_to_euler(quaternion: ScnVector4) -> ScnVector3 {
     let sin_yaw = (2.0 * (w * y - x * z)).clamp(-1.0, 1.0);
     if sin_yaw.abs() >= GIMBAL_LOCK_SINE {
         return ScnVector3 {
-            x: (sin_yaw.signum() * 2.0 * (x * y - w * z)).atan2(1.0 - 2.0 * (x * x + z * z)),
-            y: sin_yaw.asin(),
+            x: (-2.0 * (x * y - w * z)).atan2(1.0 - 2.0 * (x * x + z * z)),
+            y: -sin_yaw.asin(),
             z: 0.0,
         };
     }
@@ -167,12 +170,23 @@ pub fn quaternion_slerp(start: ScnVector4, end: ScnVector4, fraction: f32) -> Sc
     })
 }
 
-/// Converts a unit quaternion to a SceneKit 4x4 rotation matrix.
+/// Converts a quaternion to a SceneKit 4x4 rotation matrix without forcing unit length.
 pub fn matrix4_from_quaternion(quaternion: ScnVector4) -> ScnMatrix4 {
-    let unit = quaternion_normalize(quaternion);
-    let (xx, yy, zz) = (unit.x * unit.x, unit.y * unit.y, unit.z * unit.z);
-    let (xy, xz, yz) = (unit.x * unit.y, unit.x * unit.z, unit.y * unit.z);
-    let (wx, wy, wz) = (unit.w * unit.x, unit.w * unit.y, unit.w * unit.z);
+    let (xx, yy, zz) = (
+        quaternion.x * quaternion.x,
+        quaternion.y * quaternion.y,
+        quaternion.z * quaternion.z,
+    );
+    let (xy, xz, yz) = (
+        quaternion.x * quaternion.y,
+        quaternion.x * quaternion.z,
+        quaternion.y * quaternion.z,
+    );
+    let (wx, wy, wz) = (
+        quaternion.w * quaternion.x,
+        quaternion.w * quaternion.y,
+        quaternion.w * quaternion.z,
+    );
     ScnMatrix4 {
         values: [
             1.0 - 2.0 * (yy + zz),
@@ -216,7 +230,7 @@ pub fn quaternion_from_matrix4(matrix: ScnMatrix4) -> ScnVector4 {
     let (row1_col0, row1_col1, row1_col2) = (basis_x.y, basis_y.y, basis_z.y);
     let (row2_col0, row2_col1, row2_col2) = (basis_x.z, basis_y.z, basis_z.z);
     let trace = row0_col0 + row1_col1 + row2_col2;
-    let quaternion = if trace > 0.0 {
+    if trace > 0.0 {
         let factor = (trace + 1.0).sqrt() * 2.0;
         ScnVector4 {
             x: (row2_col1 - row1_col2) / factor,
@@ -248,6 +262,5 @@ pub fn quaternion_from_matrix4(matrix: ScnMatrix4) -> ScnVector4 {
             z: 0.25 * factor,
             w: (row1_col0 - row0_col1) / factor,
         }
-    };
-    quaternion_normalize(quaternion)
+    }
 }

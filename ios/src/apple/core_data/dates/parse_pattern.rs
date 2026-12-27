@@ -6,30 +6,18 @@
 //! Main parts, in order: zone abbreviation table, `Parsed` struct, public `parse_date`, internal
 //! `default_two_digit_start` and `wall_from_parsed`, and private token-reading helpers.
 
-use super::calendar_math::{cal_date, cal_wall, split_wall, Kind, JAPANESE_ERAS, SECONDS_PER_HOUR, SECONDS_PER_MINUTE};
+use super::calendar_math::{cal_date, cal_wall, cal_wall_checked, split_wall, Kind};
 use super::component_math::{
-    components_of, wall_from_components, DAY, ERA, HOUR, MINUTE, MONTH, NANOSECOND, SECOND, SLOTS, WEEKDAY,
+    components_of, wall_from_components_checked, DAY, ERA, HOUR, MINUTE, MONTH, NANOSECOND, SECOND, SLOTS, WEEKDAY,
     WEEK_OF_YEAR, YEAR, YEAR_FOR_WEEK,
 };
-use super::format_pattern::{era_name, month_name, tokens, weekday_name, Token};
+use super::format_pattern::{tokens, Token};
+use super::parse_candidates::{
+    am_pm_candidates, day_period_candidates, era_candidates, month_candidates, quarter_candidates, read_zone_localized,
+    weekday_candidates, ZoneMatch,
+};
 use super::UNDEFINED;
-
-const ZONE_ABBREVIATIONS: [(&str, i64); 14] = [
-    ("UTC", 0),
-    ("GMT", 0),
-    ("UT", 0),
-    ("Z", 0),
-    ("EST", -5),
-    ("EDT", -4),
-    ("CST", -6),
-    ("CDT", -5),
-    ("MST", -7),
-    ("MDT", -6),
-    ("PST", -8),
-    ("PDT", -7),
-    ("BST", 1),
-    ("CET", 1),
-];
+use crate::apple::core_data::language_data;
 
 /// Parsed date and time fields produced by [`parse_date`].
 #[derive(Default, Debug, PartialEq)]
@@ -46,6 +34,10 @@ pub struct Parsed {
     pub pm: Option<bool>,
     pub twelve_hour: bool,
     pub offset: Option<i64>,
+    /// IANA zone identifier parsed from `VV` or an exemplar city (`VVV`).
+    pub zone_id: Option<String>,
+    /// CLDR metazone identifier parsed from a generic zone name (`v`/`vvvv`).
+    pub generic_metazone: Option<String>,
     /// `Y`: the year its weeks belong to.
     pub year_for_week: Option<i64>,
     /// `w`: week of the year.
@@ -60,7 +52,7 @@ pub struct Parsed {
     pub out_of_range: bool,
 }
 
-/// Parses `text` according to UTS #35 `pattern`, returning `None` if the full string does not match.
+/// Parses `text` according to UTS #35 `pattern` in English, returning `None` on mismatch.
 ///
 /// Two-digit years land in the century beginning at `start_year`, and numeric `e`/`c` weekday
 /// fields count from `first_weekday`.
@@ -74,8 +66,48 @@ pub fn parse_date(
     first_weekday: i64,
     start_year: i64,
 ) -> Option<Parsed> {
+    parse_date_localized(
+        pattern,
+        text,
+        kind,
+        "en_US_POSIX",
+        "gregorian",
+        am,
+        pm,
+        first_weekday,
+        start_year,
+    )
+}
+
+/// Parses `text` according to UTS #35 `pattern` using `locale_id` and `calendar_name` symbols.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn parse_date_localized(
+    pattern: &str,
+    text: &str,
+    kind: Kind,
+    locale_id: &str,
+    calendar_name: &str,
+    am: &str,
+    pm: &str,
+    first_weekday: i64,
+    start_year: i64,
+) -> Option<Parsed> {
+    let posix = locale_id.is_empty() || language_data::is_posix_locale(locale_id);
     let input: Vec<char> = text.chars().collect();
     let list = tokens(pattern);
+    let needs_symbols = list.iter().any(|token| match token {
+        Token::Field(letter, width) => {
+            matches!(letter, 'G' | 'E' | 'a' | 'b' | 'B')
+                || (matches!(letter, 'M' | 'L' | 'Q' | 'q' | 'e' | 'c') && *width >= 3)
+        }
+        Token::Text(_) => false,
+    });
+    let needs_zone = list
+        .iter()
+        .any(|token| matches!(token, Token::Field('Z' | 'z' | 'X' | 'x' | 'O' | 'v' | 'V', _)));
+    let cal_data =
+        (!posix && needs_symbols).then(|| language_data::dates::calendar_date_data(locale_id, calendar_name));
+    let tz_data = (!posix && needs_zone).then(|| language_data::names::time_zone_locale_data(locale_id));
     // Apple passes over spaces before the date.
     let mut position = if pattern.starts_with(char::is_whitespace) {
         0
@@ -87,6 +119,13 @@ pub fn parse_date(
         match token {
             Token::Text(literal) => {
                 for wanted in literal.chars() {
+                    if is_bidi_mark(wanted) {
+                        if input.get(position) == Some(&wanted) {
+                            position += 1;
+                        }
+                        continue;
+                    }
+                    skip_bidi_marks(&input, &mut position);
                     if wanted.is_whitespace() {
                         if position >= input.len() || !input[position].is_whitespace() {
                             return None;
@@ -106,6 +145,7 @@ pub fn parse_date(
                 }
             }
             Token::Field(letter, width) => {
+                skip_bidi_marks(&input, &mut position);
                 let width = *width;
                 let adjacent = list.get(index + 1).map(is_numeric_field).unwrap_or(false);
                 if is_numeric_field(token) {
@@ -116,12 +156,15 @@ pub fn parse_date(
                     } else {
                         width
                     };
-                    let negative = matches!(letter, 'y' | 'u') && input.get(position) == Some(&'-');
+                    let negative = matches!(letter, 'y' | 'u')
+                        && input
+                            .get(position)
+                            .is_some_and(|&character| character == '-' || character == '\u{2212}');
                     if negative {
                         position += 1;
                     }
                     let (value, digits) = read_digits(&input, &mut position, max_width)?;
-                    let value = if negative { -value } else { value };
+                    let value = if negative { value.checked_neg()? } else { value };
                     let mut check = |range: std::ops::RangeInclusive<i64>| {
                         if !range.contains(&value) {
                             parsed.out_of_range = true;
@@ -140,16 +183,16 @@ pub fn parse_date(
                         'y' | 'Y' | 'u' => {
                             let year = if width == 2 && digits == 2 && *letter != 'u' {
                                 parsed.two_digit_year = true;
-                                start_year + (value - start_year).rem_euclid(100)
+                                start_year.checked_add(value.checked_sub(start_year)?.rem_euclid(100))?
                             } else {
                                 value
                             };
                             if *letter == 'Y' {
                                 parsed.year_for_week = Some(year);
-                            } else if *letter == 'u' && matches!(kind, Kind::Gregorian | Kind::Iso8601 | Kind::Other) {
+                            } else if *letter == 'u' && matches!(kind, Kind::Gregorian | Kind::Iso8601) {
                                 // The astronomical year: 0 is 1 BC, -1 is 2 BC.
                                 parsed.era = Some(if year > 0 { 1 } else { 0 });
-                                parsed.year = Some(if year > 0 { year } else { 1 - year });
+                                parsed.year = Some(if year > 0 { year } else { 1i64.checked_sub(year)? });
                             } else {
                                 parsed.year = Some(year);
                             }
@@ -158,7 +201,10 @@ pub fn parse_date(
                         'd' => parsed.day = Some(value),
                         'D' => parsed.day_of_year = Some(value),
                         'w' => parsed.week = Some(value),
-                        'e' | 'c' => parsed.weekday = Some((value - 1 + first_weekday - 1).rem_euclid(7) + 1),
+                        'e' | 'c' => {
+                            parsed.weekday =
+                                Some((value.checked_sub(1)?.checked_add(first_weekday - 1)?).rem_euclid(7) + 1);
+                        }
                         'H' | 'k' => parsed.hour = Some(if *letter == 'k' && value == 24 { 0 } else { value }),
                         'h' | 'K' => {
                             parsed.hour = Some(value % 12);
@@ -167,12 +213,14 @@ pub fn parse_date(
                         'm' => parsed.minute = Some(value),
                         's' => parsed.second = Some(value),
                         'S' => {
-                            let scale = 10i64.pow(9u32.saturating_sub(digits as u32));
-                            parsed.nanosecond = Some(if digits > 9 {
+                            let nano = if digits > 18 {
+                                0
+                            } else if digits > 9 {
                                 value / 10i64.pow(digits as u32 - 9)
                             } else {
-                                value * scale
-                            });
+                                value.saturating_mul(10i64.pow(9 - digits as u32))
+                            };
+                            parsed.nanosecond = Some(nano);
                         }
                         _ => {}
                     }
@@ -180,33 +228,43 @@ pub fn parse_date(
                 }
                 match letter {
                     'M' | 'L' => {
-                        let mut names: Vec<String> = (1..=12).map(|month| month_name(kind, month, 4)).collect();
-                        names.extend((1..=12).map(|month| month_name(kind, month, 3)));
-                        parsed.month = Some(read_name(&input, &mut position, &names)? as i64 % 12 + 1);
+                        let pairs = month_candidates(cal_data.as_deref(), kind);
+                        parsed.month = Some(read_labeled_name(&input, &mut position, &pairs)?);
                     }
                     'E' | 'e' | 'c' => {
-                        let mut names: Vec<String> = (1..=7).map(|weekday| weekday_name(weekday, 4)).collect();
-                        names.extend((1..=7).map(|weekday| weekday_name(weekday, 3)));
-                        parsed.weekday = Some(read_name(&input, &mut position, &names)? as i64 % 7 + 1);
+                        let pairs = weekday_candidates(cal_data.as_deref());
+                        parsed.weekday = Some(read_labeled_name(&input, &mut position, &pairs)?);
                     }
                     'a' => {
-                        let names = [am.to_string(), pm.to_string(), "a.m.".into(), "p.m.".into()];
-                        parsed.pm = Some(read_name(&input, &mut position, &names)? % 2 == 1);
+                        let pairs = am_pm_candidates(cal_data.as_deref(), am, pm);
+                        parsed.pm = Some(read_labeled_name(&input, &mut position, &pairs)? == 1);
+                    }
+                    'b' | 'B' => {
+                        let pairs = day_period_candidates(cal_data.as_deref(), am, pm);
+                        let period_id = read_labeled_name(&input, &mut position, &pairs)?;
+                        if matches!(period_id, 1 | 3 | 6 | 7 | 8 | 9) {
+                            parsed.pm = Some(true);
+                        } else if matches!(period_id, 0 | 2 | 4 | 5) {
+                            parsed.pm = Some(false);
+                        }
                     }
                     'G' => {
-                        let eras: Vec<i64> = match kind {
-                            Kind::Japanese => JAPANESE_ERAS.iter().map(|entry| entry.3).collect(),
-                            _ => vec![0, 1],
-                        };
-                        let mut names: Vec<String> = eras.iter().map(|&era| era_name(kind, era, 4)).collect();
-                        names.extend(eras.iter().map(|&era| era_name(kind, era, 3)));
-                        parsed.era = Some(eras[read_name(&input, &mut position, &names)? % eras.len()]);
+                        let pairs = era_candidates(cal_data.as_deref(), kind);
+                        parsed.era = Some(read_labeled_name(&input, &mut position, &pairs)?);
                     }
-                    'Z' | 'z' | 'X' | 'x' | 'O' | 'v' | 'V' => parsed.offset = Some(read_zone(&input, &mut position)?),
+                    'Z' | 'z' | 'X' | 'x' | 'O' | 'v' | 'V' => {
+                        match read_zone_localized(&input, &mut position, *letter, width, tz_data.as_deref())? {
+                            ZoneMatch::FixedOffset(offset) => parsed.offset = Some(offset),
+                            ZoneMatch::IanaZone(zone_id) => parsed.zone_id = Some(zone_id),
+                            ZoneMatch::GenericMetazone(metazone) => parsed.generic_metazone = Some(metazone),
+                        }
+                    }
                     'Q' | 'q' => {
-                        // "Q1" or "1st quarter": read and ignore.
-                        while position < input.len() && !input[position].is_whitespace() {
-                            position += 1;
+                        let pairs = quarter_candidates(cal_data.as_deref());
+                        if read_labeled_name(&input, &mut position, &pairs).is_none() {
+                            while position < input.len() && !input[position].is_whitespace() {
+                                position += 1;
+                            }
                         }
                     }
                     _ => return None,
@@ -214,6 +272,7 @@ pub fn parse_date(
             }
         }
     }
+    skip_bidi_marks(&input, &mut position);
     if position != input.len() {
         return None;
     }
@@ -246,6 +305,12 @@ pub(super) fn wall_from_parsed(
     if !lenient && parsed.out_of_range {
         return None;
     }
+    if parsed.hour.is_some_and(|value| !(0..24).contains(&value))
+        || parsed.minute.is_some_and(|value| !(0..60).contains(&value))
+        || parsed.second.is_some_and(|value| !(0..60).contains(&value))
+    {
+        return None;
+    }
     let time = |field: Option<i64>, slot: usize| field.unwrap_or(if keep_time { base[slot] } else { 0 });
     let (hour, minute, second, nanosecond) = (
         time(parsed.hour, HOUR),
@@ -261,26 +326,32 @@ pub(super) fn wall_from_parsed(
     } else {
         parsed.year.or(parsed.year_for_week)
     };
-    let build = |shift: i64| -> f64 {
-        let year = named_year.map(|year| year + shift).unwrap_or(base[YEAR]);
+    let build = |shift: i64| -> Option<f64> {
+        let year = match named_year {
+            Some(year) => year.checked_add(shift)?,
+            None => base[YEAR],
+        };
         if no_date && (parsed.week.is_some() || parsed.year_for_week.is_some()) {
             let mut values = [UNDEFINED; SLOTS];
             values[ERA] = era;
-            values[YEAR_FOR_WEEK] = parsed.year_for_week.map(|year| year + shift).unwrap_or(year);
+            values[YEAR_FOR_WEEK] = match parsed.year_for_week {
+                Some(week_year) => week_year.checked_add(shift)?,
+                None => year,
+            };
             values[WEEK_OF_YEAR] = parsed.week.unwrap_or(1);
             values[WEEKDAY] = parsed.weekday.unwrap_or(first_weekday);
             values[HOUR] = hour;
             values[MINUTE] = minute;
             values[SECOND] = second;
             values[NANOSECOND] = nanosecond;
-            return wall_from_components(kind, &values, first_weekday, min_days, era);
+            return wall_from_components_checked(kind, &values, false, first_weekday, min_days, era);
         }
         if no_date {
             if let Some(day) = parsed.day_of_year {
-                return cal_wall(kind, era, year, 1, day, hour, minute, second, nanosecond);
+                return cal_wall_checked(kind, era, year, 1, day, hour, minute, second, nanosecond);
             }
         }
-        cal_wall(
+        cal_wall_checked(
             kind,
             era,
             year,
@@ -293,16 +364,16 @@ pub(super) fn wall_from_parsed(
         )
     };
     let mut shift = 0;
-    let mut wall = build(0);
+    let mut wall = build(0)?;
     if parsed.two_digit_year && wall < two_digit_start {
         shift = 100;
-        wall = build(shift);
+        wall = build(shift)?;
     }
     if !lenient {
         let got = components_of(kind, wall, first_weekday, min_days);
         let date = cal_date(kind, wall);
         // The day of the calendar's own year.
-        let year_start = split_wall(cal_wall(kind, date.era, date.year, 1, 1, 0, 0, 0, 0)).0;
+        let year_start = split_wall(cal_wall_checked(kind, date.era, date.year, 1, 1, 0, 0, 0, 0)?).0;
         let fields = [
             (named_year.map(|year| year + shift), date.year),
             (parsed.month, date.month),
@@ -345,71 +416,52 @@ fn is_numeric_field(token: &Token) -> bool {
     }
 }
 
-/// Reads the longest case-insensitive match from `names` starting at `*position`.
-fn read_name(input: &[char], position: &mut usize, names: &[String]) -> Option<usize> {
-    let mut best: Option<(usize, usize)> = None;
-    for (index, name) in names.iter().enumerate() {
-        let name: Vec<char> = name.chars().collect();
-        if name.is_empty() || *position + name.len() > input.len() {
-            continue;
-        }
-        let matches = input[*position..*position + name.len()]
-            .iter()
-            .zip(&name)
-            .all(|(input_char, name_char)| input_char.to_lowercase().eq(name_char.to_lowercase()));
-        if matches && best.map(|(_, length)| name.len() > length).unwrap_or(true) {
-            best = Some((index, name.len()));
-        }
-    }
-    let (index, length) = best?;
-    *position += length;
-    Some(index)
+pub(super) fn is_bidi_mark(character: char) -> bool {
+    matches!(character, '\u{200E}' | '\u{200F}' | '\u{061C}')
 }
 
-fn read_digits(input: &[char], position: &mut usize, max_width: usize) -> Option<(i64, usize)> {
+pub(super) fn skip_bidi_marks(input: &[char], position: &mut usize) {
+    while *position < input.len() && is_bidi_mark(input[*position]) {
+        *position += 1;
+    }
+}
+
+/// Reads the longest case-insensitive match from labeled `(name, value)` pairs.
+pub(super) fn read_labeled_name(input: &[char], position: &mut usize, candidates: &[(String, i64)]) -> Option<i64> {
+    let mut best: Option<(i64, usize)> = None;
+    for (name, value) in candidates {
+        let name_chars: Vec<char> = name.chars().collect();
+        if name_chars.is_empty() || *position + name_chars.len() > input.len() {
+            continue;
+        }
+        let matches = input[*position..*position + name_chars.len()]
+            .iter()
+            .zip(&name_chars)
+            .all(|(input_char, name_char)| {
+                (input_char.is_whitespace() && name_char.is_whitespace())
+                    || input_char.to_lowercase().eq(name_char.to_lowercase())
+            });
+        if matches && best.map(|(_, length)| name_chars.len() > length).unwrap_or(true) {
+            best = Some((*value, name_chars.len()));
+        }
+    }
+    let (value, length) = best?;
+    *position += length;
+    Some(value)
+}
+
+pub(super) fn read_digits(input: &[char], position: &mut usize, max_width: usize) -> Option<(i64, usize)> {
     let start = *position;
-    while *position < input.len() && *position - start < max_width && input[*position].is_ascii_digit() {
+    let mut value = 0i64;
+    while *position < input.len() && *position - start < max_width {
+        let Some(digit) = language_data::numbers::unicode_digit_to_ascii(input[*position]) else {
+            break;
+        };
+        value = value.checked_mul(10)?.checked_add(i64::from(digit as u8 - b'0'))?;
         *position += 1;
     }
     if *position == start {
         return None;
     }
-    let text: String = input[start..*position].iter().collect();
-    Some((text.parse().ok()?, *position - start))
-}
-
-/// Parses an offset or zone abbreviation (`+05:30`, `+0530`, `Z`, `GMT+5`, `UTC-08:00`, `PST`).
-fn read_zone(input: &[char], position: &mut usize) -> Option<i64> {
-    let rest: String = input[*position..].iter().collect();
-    for prefix in ["GMT", "UTC", "UT"] {
-        if rest.starts_with(prefix) {
-            *position += prefix.len();
-            if *position < input.len() && (input[*position] == '+' || input[*position] == '-') {
-                return read_signed_offset(input, position);
-            }
-            return Some(0);
-        }
-    }
-    if *position < input.len() && (input[*position] == '+' || input[*position] == '-') {
-        return read_signed_offset(input, position);
-    }
-    let names: Vec<String> = ZONE_ABBREVIATIONS.iter().map(|(name, _)| name.to_string()).collect();
-    let index = read_name(input, position, &names)?;
-    Some(ZONE_ABBREVIATIONS[index].1 * SECONDS_PER_HOUR)
-}
-
-fn read_signed_offset(input: &[char], position: &mut usize) -> Option<i64> {
-    let sign = if input[*position] == '-' { -1 } else { 1 };
-    *position += 1;
-    let (first, digits) = read_digits(input, position, 4)?;
-    let (hours, mut minutes) = match digits {
-        1 | 2 => (first, 0),
-        3 => (first / 100, first % 100),
-        _ => (first / 100, first % 100),
-    };
-    if digits <= 2 && *position < input.len() && input[*position] == ':' {
-        *position += 1;
-        minutes = read_digits(input, position, 2)?.0;
-    }
-    Some(sign * (hours * SECONDS_PER_HOUR + minutes * SECONDS_PER_MINUTE))
+    Some((value, *position - start))
 }

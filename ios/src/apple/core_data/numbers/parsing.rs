@@ -6,6 +6,7 @@
 //! Main parts, in order: public `parse_number` and `parse_amount`, `fits_style`, and internal
 //! `apply_pattern` with the helpers that read a pattern's pieces.
 
+use super::super::language_data;
 use super::formatting::{
     Amount, Settings, STYLE_CURRENCY, STYLE_CURRENCY_ACCOUNTING, STYLE_CURRENCY_ISO, STYLE_CURRENCY_PLURAL,
     STYLE_ORDINAL, STYLE_PERCENT, STYLE_SCIENTIFIC, STYLE_SPELL_OUT,
@@ -19,23 +20,55 @@ pub fn parse_number(text: &str, settings: &Settings, lenient: bool) -> Option<f6
     parse_amount(text, settings, lenient).map(Amount::float)
 }
 
+fn strip_bidi(text: &str) -> String {
+    text.chars()
+        .filter(|character| !matches!(character, '\u{200E}' | '\u{200F}' | '\u{061C}'))
+        .collect()
+}
+
 /// Parses localized numeric `text` into an exact integer when whole, or a float otherwise.
 pub fn parse_amount(text: &str, settings: &Settings, lenient: bool) -> Option<Amount> {
-    let mut trimmed = text.trim().replace('\u{202f}', "\u{a0}");
+    let normalized = language_data::numbers::normalize_digits(&strip_bidi(text));
+    let mut trimmed = normalized.trim().replace('\u{202f}', "\u{a0}");
     let mut negative = false;
-    if matches!(settings.style, STYLE_SPELL_OUT | STYLE_ORDINAL) {
-        return None;
+    if settings.style == STYLE_SPELL_OUT {
+        let (is_exact, float_value, int_value) = language_data::rbnf::parse_spellout(&settings.locale_id, text)?;
+        return Some(if is_exact {
+            Amount::Integer(int_value)
+        } else {
+            Amount::Float(float_value)
+        });
     }
-    if !lenient && !fits_style(&trimmed, settings) {
+    if settings.style == STYLE_ORDINAL {
+        let (is_exact, float_value, int_value) = language_data::rbnf::parse_ordinal_rbnf(&settings.locale_id, text)?;
+        return Some(if is_exact {
+            Amount::Integer(int_value)
+        } else {
+            Amount::Float(float_value)
+        });
+    }
+    let clean_percent = strip_bidi(&settings.percent);
+    let clean_minus = strip_bidi(&settings.minus);
+    let clean_plus = strip_bidi(&settings.plus);
+    let clean_exp = strip_bidi(&settings.exponential);
+    let plural_names = plural_currency_names(settings);
+    if !lenient && !fits_style(&trimmed, settings, &clean_percent, &plural_names) {
         return None;
     }
     if trimmed.starts_with('(') && trimmed.ends_with(')') {
         negative = true;
         trimmed = trimmed[1..trimmed.len() - 1].to_string();
     }
+    for currency_name in &plural_names {
+        if let Some(stripped) = strip_case_insensitive_once(&trimmed, currency_name) {
+            trimmed = stripped;
+            break;
+        }
+    }
     for affix in [
         settings.currency_symbol.as_str(),
         settings.currency_code.as_str(),
+        clean_percent.as_str(),
         settings.percent.as_str(),
     ] {
         if !affix.is_empty() {
@@ -50,13 +83,19 @@ pub fn parse_amount(text: &str, settings: &Settings, lenient: bool) -> Option<Am
     let mut trimmed = trimmed
         .trim_matches(|character: char| character.is_whitespace() || character == '\u{a0}')
         .to_string();
-    if let Some(rest) = trimmed
-        .strip_prefix(settings.minus.as_str())
+    if let Some(rest) = (!clean_minus.is_empty())
+        .then(|| trimmed.strip_prefix(clean_minus.as_str()))
+        .flatten()
         .or_else(|| trimmed.strip_prefix('-'))
+        .or_else(|| trimmed.strip_prefix('\u{2212}'))
     {
         negative = !negative;
         trimmed = rest.trim_start().to_string();
-    } else if let Some(rest) = trimmed.strip_prefix(settings.plus.as_str()) {
+    } else if let Some(rest) = (!clean_plus.is_empty())
+        .then(|| trimmed.strip_prefix(clean_plus.as_str()))
+        .flatten()
+        .or_else(|| trimmed.strip_prefix('+'))
+    {
         trimmed = rest.to_string();
     }
     if trimmed.is_empty() {
@@ -65,6 +104,7 @@ pub fn parse_amount(text: &str, settings: &Settings, lenient: bool) -> Option<Am
     let mut plain = String::new();
     let decimal: Vec<char> = settings.decimal.chars().collect();
     let group: Vec<char> = settings.group.replace('\u{202f}', "\u{a0}").chars().collect();
+    let exp_chars: Vec<char> = clean_exp.chars().collect();
     let chars: Vec<char> = trimmed.chars().collect();
     let mut i = 0;
     let mut seen_decimal = false;
@@ -73,7 +113,7 @@ pub fn parse_amount(text: &str, settings: &Settings, lenient: bool) -> Option<Am
         let character = chars[i];
         if character.is_ascii_digit() {
             plain.push(character);
-        } else if !seen_decimal && !seen_exponent && chars[i..].starts_with(&decimal) {
+        } else if !seen_decimal && !seen_exponent && !decimal.is_empty() && chars[i..].starts_with(&decimal) {
             plain.push('.');
             seen_decimal = true;
             i += decimal.len();
@@ -81,18 +121,32 @@ pub fn parse_amount(text: &str, settings: &Settings, lenient: bool) -> Option<Am
         } else if !seen_decimal
             && !seen_exponent
             && !group.is_empty()
-            && chars[i..].starts_with(&group)
+            && (chars[i..].starts_with(&group) || (group == ['\u{a0}'] && character == ' '))
             && (settings.grouping || lenient)
         {
             i += group.len();
             continue;
-        } else if (character == 'E' || character == 'e') && !seen_exponent && !plain.is_empty() {
+        } else if !seen_exponent
+            && !plain.is_empty()
+            && (character == 'E' || character == 'e' || (!exp_chars.is_empty() && chars[i..].starts_with(&exp_chars)))
+        {
             plain.push('e');
             seen_exponent = true;
-            if matches!(chars.get(i + 1), Some('-') | Some('+')) {
-                plain.push(chars[i + 1]);
-                i += 1;
+            i += if !exp_chars.is_empty() && chars[i..].starts_with(&exp_chars) {
+                exp_chars.len()
+            } else {
+                1
+            };
+            if let Some(&sign_char) = chars.get(i) {
+                if sign_char == '-' || sign_char == '\u{2212}' {
+                    plain.push('-');
+                    i += 1;
+                } else if sign_char == '+' {
+                    plain.push('+');
+                    i += 1;
+                }
             }
+            continue;
         } else {
             return None;
         }
@@ -113,16 +167,75 @@ pub fn parse_amount(text: &str, settings: &Settings, lenient: bool) -> Option<Am
     Some(Amount::Float(value / divide))
 }
 
+fn plural_currency_names(settings: &Settings) -> Vec<String> {
+    if settings.style != STYLE_CURRENCY_PLURAL {
+        return Vec::new();
+    }
+    let info = language_data::numbers::currency_info_for(&settings.locale_id, &settings.currency_code);
+    let mut names: Vec<String> = info
+        .plural_names
+        .values()
+        .chain(std::iter::once(&info.display_name))
+        .map(|name| strip_bidi(name).replace('\u{202f}', "\u{a0}"))
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
+    names.dedup();
+    names
+}
+
+fn strip_case_insensitive_once(text: &str, needle: &str) -> Option<String> {
+    if needle.is_empty() {
+        return None;
+    }
+    if let Some(position) = text.find(needle) {
+        let mut combined = String::with_capacity(text.len() - needle.len());
+        combined.push_str(&text[..position]);
+        combined.push_str(&text[position + needle.len()..]);
+        return Some(combined);
+    }
+    let text_chars: Vec<char> = text.chars().collect();
+    let needle_chars: Vec<char> = needle.chars().collect();
+    if needle_chars.len() > text_chars.len() {
+        return None;
+    }
+    for start in 0..=(text_chars.len() - needle_chars.len()) {
+        if text_chars[start..start + needle_chars.len()]
+            .iter()
+            .zip(&needle_chars)
+            .all(|(left, right)| left.to_lowercase().eq(right.to_lowercase()))
+        {
+            let mut combined = String::with_capacity(text.len());
+            for &character in &text_chars[..start] {
+                combined.push(character);
+            }
+            for &character in &text_chars[start + needle_chars.len()..] {
+                combined.push(character);
+            }
+            return Some(combined);
+        }
+    }
+    None
+}
+
 /// Whether text carries exactly the signs its format writes: `$` for money, `%` for percentages,
 /// neither for plain numbers. Other words around a number may be left out.
-fn fits_style(text: &str, settings: &Settings) -> bool {
+fn fits_style(text: &str, settings: &Settings, clean_percent: &str, plural_names: &[String]) -> bool {
     let shows = |text: &str, sign: &str| !sign.is_empty() && text.contains(sign);
-    let has_money = |text: &str| shows(text, &settings.currency_symbol) || shows(text, &settings.currency_code);
+    let has_plural_name = |text: &str| {
+        plural_names
+            .iter()
+            .any(|name| strip_case_insensitive_once(text, name).is_some())
+    };
+    let has_money = |text: &str| {
+        shows(text, &settings.currency_symbol) || shows(text, &settings.currency_code) || has_plural_name(text)
+    };
+    let has_percent = |text: &str| shows(text, clean_percent) || shows(text, "%");
     let (money, percent) = if settings.positive_prefix.is_some() || settings.positive_suffix.is_some() {
         let around = [&settings.positive_prefix, &settings.positive_suffix]
             .map(|part| part.as_deref().unwrap_or(""))
             .concat();
-        (has_money(&around), shows(&around, &settings.percent))
+        (has_money(&around), has_percent(&around))
     } else {
         match settings.style {
             STYLE_CURRENCY | STYLE_CURRENCY_ISO | STYLE_CURRENCY_PLURAL | STYLE_CURRENCY_ACCOUNTING => (true, false),
@@ -134,7 +247,7 @@ fn fits_style(text: &str, settings: &Settings) -> bool {
         || [&settings.negative_prefix, &settings.positive_prefix]
             .iter()
             .any(|prefix| prefix.as_deref().is_some_and(|prefix| prefix.contains('(')));
-    has_money(text) == money && shows(text, &settings.percent) == percent && (brackets || !text.starts_with('('))
+    has_money(text) == money && has_percent(text) == percent && (brackets || !text.starts_with('('))
 }
 
 /// Applies an ICU format pattern (such as `"#,##0.00"`) onto `settings`.
@@ -225,7 +338,7 @@ fn pattern_parts(pattern: &str, settings: &Settings) -> (String, String, String)
 }
 
 /// Splits at the first `mark` outside quote marks.
-fn split_unquoted(pattern: &str, mark: char) -> (String, Option<String>) {
+pub(super) fn split_unquoted(pattern: &str, mark: char) -> (String, Option<String>) {
     let mut quoted = false;
     for (index, character) in pattern.char_indices() {
         if character == '\'' {

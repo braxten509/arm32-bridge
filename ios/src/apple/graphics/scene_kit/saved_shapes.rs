@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 
 use super::geometry_buffers::{build_element, build_source};
+use super::saved_encoders::register_encoders;
 use super::saved_scenes::{find_file, path_in};
 use super::saved_values::{
     give_object, give_reals, give_words, matrix, new, object_of, set_matrix, set_real, set_word, Setting,
@@ -35,6 +36,7 @@ pub(super) fn register() {
     make_saved(&["SCNGeometry"], make_mesh);
     make_saved(&SHAPES, make_ready_shape);
     make_saved(&["SCNMaterial"], make_material);
+    register_encoders();
 }
 
 // ----- Ready-made shapes -----
@@ -54,7 +56,7 @@ const SHAPES: [&str; 11] = [
 ];
 
 /// The sizes of all shapes; a file puts the name of the shape before most of them.
-const SIZES: [Setting; 16] = [
+pub(super) const SIZES: [Setting; 16] = [
     ("width", "setWidth:"),
     ("height", "setHeight:"),
     ("length", "setLength:"),
@@ -73,7 +75,7 @@ const SIZES: [Setting; 16] = [
     ("flatness", "setFlatness:"),
 ];
 
-const COUNTS: [Setting; 9] = [
+pub(super) const COUNTS: [Setting; 9] = [
     ("segmentCount", "setSegmentCount:"),
     ("radialSegmentCount", "setRadialSegmentCount:"),
     ("widthSegmentCount", "setWidthSegmentCount:"),
@@ -135,7 +137,7 @@ fn finish(shape: Id, saved: &Saved) -> Id {
 // ----- Meshes -----
 
 /// The kinds of values of corners, in the order their numbers have in a face.
-const KINDS: [&str; 5] = [
+pub(super) const KINDS: [&str; 5] = [
     "kGeometrySourceSemanticVertex",
     "kGeometrySourceSemanticNormal",
     "kGeometrySourceSemanticColor",
@@ -359,7 +361,7 @@ fn join_channels(values: &[Values], faces: &mut [Faces]) -> Vec<Values> {
 // ----- Materials -----
 
 /// The parts of a material: how the file and the kit call them.
-const PARTS: [&str; 13] = [
+pub(super) const PARTS: [&str; 13] = [
     "diffuse",
     "ambient",
     "specular",

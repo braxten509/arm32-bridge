@@ -82,6 +82,9 @@ pub(super) fn add_sprite(pieces: &mut Vec<Piece>, sprite: &SpriteState, item: &I
         }));
         return;
     };
+    if super::warp_and_reach::try_emit_warped_sprite(pieces, sprite, item, texture, bitmap) {
+        return;
+    }
     let center = sprite.center_rect;
     let (own_wide, own_high) = item.own_scale;
     let columns = bands(

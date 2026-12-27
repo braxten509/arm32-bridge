@@ -48,7 +48,7 @@ impl Search {
     fn from_options(options: Id, root: Id) -> Search {
         let mode = match option(options, "SCNHitTestOptionSearchMode") {
             0 if flag_option(options, "SCNHitTestFirstFoundOnlyKey", false) => Some(ANY),
-            0 => None,
+            0 => Some(CLOSEST),
             mode => Some(collections::number_as_f64(mode) as usize),
         };
         Search {

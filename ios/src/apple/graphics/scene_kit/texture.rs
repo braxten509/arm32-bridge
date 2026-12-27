@@ -131,7 +131,7 @@ impl SampledTexture {
         );
         let is_beyond = |place: f32, mode: isize| mode == WRAP_BORDER && !(0.0..=1.0).contains(&place);
         if is_beyond(transformed.x, self.wrap_horizontal) || is_beyond(transformed.y, self.wrap_vertical) {
-            return [0.0, 0.0, 0.0, 1.0];
+            return [0.0, 0.0, 0.0, 0.0];
         }
         let mapped_x = wrap_coordinate(transformed.x, self.wrap_horizontal);
         let mapped_y = wrap_coordinate(transformed.y, self.wrap_vertical);

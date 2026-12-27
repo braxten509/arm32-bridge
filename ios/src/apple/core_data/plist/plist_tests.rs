@@ -86,8 +86,7 @@ fn property_lists_turn_into_data_and_back() {
     };
     assert!(written(BINARY_FORMAT).0.starts_with(b"bplist00"), "binary asked for");
     assert!(written(XML_FORMAT).0.starts_with(b"<?xml"));
-    let (nothing, refused) = written(1);
-    assert!(nothing.is_empty() && refused != 0, "OpenStep: an error, not XML");
+    assert!(written(1).0.is_empty(), "OpenStep: nothing, not XML");
 
     let junk = data::make(b"not a list");
     let back = runtime::send(

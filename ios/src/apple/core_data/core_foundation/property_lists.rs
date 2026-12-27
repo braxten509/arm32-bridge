@@ -27,7 +27,6 @@ const PLIST_FORMAT_OPENSTEP: isize = 1;
 const PLIST_FORMAT_XML: isize = 100;
 const PLIST_FORMAT_BINARY: isize = 200;
 const PLIST_MUTABILITY_NONE: usize = 0;
-const PLIST_ERROR_READ: isize = 3840;
 const PLIST_ERROR_WRITE: isize = 3851;
 
 type NotificationCallback = extern "C" fn(Id, usize, Id, usize, Id);
@@ -118,25 +117,6 @@ pub(super) fn register(registry: &mut Registry) {
     );
 }
 
-fn detect_plist_format(bytes: &[u8]) -> isize {
-    if bytes.starts_with(b"bplist00") {
-        PLIST_FORMAT_BINARY
-    } else if bytes.starts_with(b"<?xml") || bytes.starts_with(b"<!DOCTYPE") || bytes.starts_with(b"<plist") {
-        PLIST_FORMAT_XML
-    } else {
-        PLIST_FORMAT_OPENSTEP
-    }
-}
-
-fn serialize_plist_bytes(property_list: Id, format: isize) -> Option<Vec<u8>> {
-    let value = plist::from_object(property_list)?;
-    match format {
-        PLIST_FORMAT_BINARY => Some(plist::to_binary(&value)),
-        PLIST_FORMAT_XML => Some(plist::to_xml(&value).into_bytes()),
-        _ => None,
-    }
-}
-
 extern "C" fn cf_property_list_create_data(
     _allocator: usize,
     property_list: Id,
@@ -144,18 +124,10 @@ extern "C" fn cf_property_list_create_data(
     _options: usize,
     error_out: *mut Id,
 ) -> Id {
-    match serialize_plist_bytes(property_list, format) {
-        Some(bytes) => data::make(&bytes),
-        None => {
-            if !error_out.is_null() {
-                unsafe {
-                    *error_out = extras::error(
-                        "NSCocoaErrorDomain",
-                        PLIST_ERROR_WRITE,
-                        "Cannot serialize property list",
-                    );
-                }
-            }
+    match plist::bytes_to_save(property_list, format as usize) {
+        Ok(bytes) => data::make(&bytes),
+        Err(refusal) => {
+            refusal.report(error_out);
             0
         }
     }
@@ -184,10 +156,10 @@ extern "C" fn cf_property_list_create_with_data(
     error_out: *mut Id,
 ) -> Id {
     let bytes = data::bytes(payload);
-    match plist::parse(&bytes) {
-        Some(value) => {
+    match plist::value_read(&bytes) {
+        Ok((value, format)) => {
             if !format_out.is_null() {
-                unsafe { *format_out = detect_plist_format(&bytes) };
+                unsafe { *format_out = format as isize };
             }
             if options == PLIST_MUTABILITY_NONE {
                 plist::to_immutable_object(&value)
@@ -195,12 +167,8 @@ extern "C" fn cf_property_list_create_with_data(
                 plist::to_object(&value)
             }
         }
-        None => {
-            if !error_out.is_null() {
-                unsafe {
-                    *error_out = extras::error("NSCocoaErrorDomain", PLIST_ERROR_READ, "Invalid property list data");
-                }
-            }
+        Err(refusal) => {
+            refusal.report(error_out);
             0
         }
     }
@@ -249,17 +217,12 @@ extern "C" fn cf_property_list_write(
     _options: usize,
     error_out: *mut Id,
 ) -> isize {
-    let Some(bytes) = serialize_plist_bytes(property_list, format) else {
-        if !error_out.is_null() {
-            unsafe {
-                *error_out = extras::error(
-                    "NSCocoaErrorDomain",
-                    PLIST_ERROR_WRITE,
-                    "Cannot serialize property list",
-                );
-            }
+    let bytes = match plist::bytes_to_save(property_list, format as usize) {
+        Ok(bytes) => bytes,
+        Err(refusal) => {
+            refusal.report(error_out);
+            return 0;
         }
-        return 0;
     };
     let written = write_all_to_stream(stream, &bytes);
     if written <= 0 && !error_out.is_null() {

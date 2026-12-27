@@ -28,6 +28,7 @@ pub mod handler_blocks;
 pub mod held;
 pub mod object;
 pub mod object_tally;
+pub(crate) mod per_object;
 mod process_memory;
 pub mod properties;
 mod release_turns;

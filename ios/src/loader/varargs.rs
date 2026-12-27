@@ -7,7 +7,8 @@
 //! Main parts, in order: `Args` stack reader, `format`, `format_localized`, `null_terminated_bytes`, `write_bounded`,
 //! `wide_to_utf8`, and internal `host_format` / `format_in_locale` helpers.
 
-use crate::apple::core_data::numbers::{group_digits, LocaleInfo};
+use crate::apple::core_data::language_data;
+use crate::apple::core_data::numbers::{group_digits_min, LocaleInfo};
 use std::ffi::CString;
 
 /// Digits in the group next to the decimal mark.
@@ -181,13 +182,19 @@ fn localized_number(spec: &[u8], number: Vec<u8>, conversion: u8, info: &LocaleI
     let (whole, rest) = digits.split_at(whole_length);
     let whole = match conversion {
         b'e' | b'E' => whole.to_string(),
-        _ => group_digits(whole, &info.group, GROUP_SIZE, info.second_group),
+        _ => group_digits_min(
+            whole,
+            &info.group,
+            GROUP_SIZE,
+            info.second_group,
+            info.minimum_grouping_digits,
+        ),
     };
     let rest = match rest.strip_prefix('.') {
         Some(fraction) => format!("{}{}", info.decimal, fraction.replace('e', "E")),
         None => rest.replace('e', "E"),
     };
-    let written = format!("{sign}{whole}{rest}");
+    let written = language_data::numbers::to_locale_digits(&format!("{sign}{whole}{rest}"), &info.digits);
     if plain.len() == text.len() {
         return written.into_bytes();
     }

@@ -130,6 +130,13 @@ pub(super) fn copy_upright_image_at_index(source: Id, index: usize) -> Id {
     }
 }
 
+/// Scans `source`'s encoded bytes in place and returns only the extracted XMP packet, if present.
+pub(super) fn source_xmp_bytes(source: Id) -> Option<Vec<u8>> {
+    let lock_state = source_state(source)?;
+    let state = lock_state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    super::xmp::extract_xmp_from_image(&state.bytes)
+}
+
 fn make_source(bytes: Vec<u8>, incremental: bool, options: Id) -> Id {
     let Some(&class) = SOURCE_CLASS.get() else {
         return 0;

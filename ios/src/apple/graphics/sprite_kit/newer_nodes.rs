@@ -25,7 +25,7 @@ use crate::apple::shared::described::Answer::Fill;
 use crate::apple::shared::described::Kind::{Flag, Real, Strong, Whole};
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// Longest side of a texture a game paints into.
@@ -149,6 +149,9 @@ fn read_angles(node: Id) -> [f64; 3] {
     read_node(
         node,
         |state| {
+            if let Some(angles) = state.quaternion_angles {
+                return angles;
+            }
             let [x, y] = state.tilt.unwrap_or_default();
             [x, y, state.z_rotation]
         },
@@ -160,23 +163,30 @@ fn write_angles(node: Id, [x, y, z]: [f64; 3]) {
     with_node_mut(node, |state| {
         state.tilt = Some([x, y]);
         state.z_rotation = z;
+        state.quaternion_angles = None;
     });
 }
 
 extern "C" fn rotation_x(this: Id, _: Sel) -> f64 {
-    read_angles(this)[0]
+    read_node(this, |state| state.tilt.unwrap_or_default()[0], 0.0)
 }
 
 extern "C" fn set_rotation_x(this: Id, _: Sel, angle: f64) {
-    with_node_mut(this, |state| state.tilt.get_or_insert_default()[0] = angle);
+    with_node_mut(this, |state| {
+        state.tilt.get_or_insert_default()[0] = angle;
+        state.quaternion_angles = None;
+    });
 }
 
 extern "C" fn rotation_y(this: Id, _: Sel) -> f64 {
-    read_angles(this)[1]
+    read_node(this, |state| state.tilt.unwrap_or_default()[1], 0.0)
 }
 
 extern "C" fn set_rotation_y(this: Id, _: Sel, angle: f64) {
-    with_node_mut(this, |state| state.tilt.get_or_insert_default()[1] = angle);
+    with_node_mut(this, |state| {
+        state.tilt.get_or_insert_default()[1] = angle;
+        state.quaternion_angles = None;
+    });
 }
 
 extern "C" fn angles(this: Id, _: Sel) -> Vector {
@@ -220,7 +230,8 @@ extern "C" fn set_matrix(this: Id, _: Sel, matrix: Matrix3) {
         let [x, y, z, _] = numbers(column).map(f64::from);
         [x, y, z]
     });
-    write_angles(this, angles_of(columns));
+    let euler = angles_of(columns);
+    with_node_mut(this, |state| state.quaternion_angles = Some(euler));
 }
 
 extern "C" fn quaternion(this: Id, _: Sel) -> Vector {
@@ -259,7 +270,8 @@ extern "C" fn set_quaternion(this: Id, _: Sel, quaternion: Vector) {
             1.0 - 2.0 * (x * x + y * y),
         ],
     ];
-    write_angles(this, angles_of(columns));
+    let euler = angles_of(columns);
+    with_node_mut(this, |state| state.quaternion_angles = Some(euler));
 }
 
 // ----- Painted textures -----
@@ -324,14 +336,31 @@ extern "C" fn grid_empty(class: Class, selector: Sel) -> Id {
 
 extern "C" fn grid_plain(class: Class, _: Sel, columns: isize, rows: isize) -> Id {
     let grid = runtime::alloc_instance(class);
-    property_set(grid, "columns", columns.clamp(1, MOST_SQUARES) as u64);
-    property_set(grid, "rows", rows.clamp(1, MOST_SQUARES) as u64);
+    let cols = columns.clamp(1, MOST_SQUARES);
+    let rws = rows.clamp(1, MOST_SQUARES);
+    let defaults = super::warp_and_reach::default_grid_vertices(cols, rws);
+    super::warp_and_reach::store_warp_grid(grid, cols, rws, defaults.clone(), defaults);
     counted::autorelease(grid)
 }
 
-extern "C" fn grid_moved(class: Class, selector: Sel, columns: isize, rows: isize, _from: usize, _to: usize) -> Id {
-    crate::log!("SpriteKit: bending a sprite isn't drawn yet");
-    grid_plain(class, selector, columns, rows)
+extern "C" fn grid_moved(class: Class, _: Sel, columns: isize, rows: isize, from: usize, to: usize) -> Id {
+    let grid = runtime::alloc_instance(class);
+    let cols = columns.clamp(1, MOST_SQUARES);
+    let rws = rows.clamp(1, MOST_SQUARES);
+    let defaults = super::warp_and_reach::default_grid_vertices(cols, rws);
+    let count = defaults.len();
+    let sources = if from == 0 {
+        defaults.clone()
+    } else {
+        unsafe { std::slice::from_raw_parts(from as *const [f32; 2], count).to_vec() }
+    };
+    let destinations = if to == 0 {
+        defaults
+    } else {
+        unsafe { std::slice::from_raw_parts(to as *const [f32; 2], count).to_vec() }
+    };
+    super::warp_and_reach::store_warp_grid(grid, cols, rws, sources, destinations);
+    counted::autorelease(grid)
 }
 
 extern "C" fn grid_columns(this: Id, _: Sel) -> isize {

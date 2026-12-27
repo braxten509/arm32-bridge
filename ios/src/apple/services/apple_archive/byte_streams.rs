@@ -23,7 +23,7 @@ const READ_STEP: usize = 1 << 20;
 pub(super) fn register(registry: &mut Registry) {
     registry.function("AAFileStreamOpenWithPath", file_stream_open_with_path as usize);
     registry.function("AAFileStreamOpenWithFD", file_stream_open_with_descriptor as usize);
-    registry.function("AATemporaryFileStreamOpen", temporary_file_stream_open as usize);
+    registry.function("AATempFileStreamOpen", temporary_file_stream_open as usize);
     registry.function("AASharedBufferPipeOpen", shared_buffer_pipe_open as usize);
     registry.function("AAByteStreamRead", byte_stream_read as usize);
     registry.function("AAByteStreamPRead", byte_stream_read_at as usize);
@@ -98,7 +98,7 @@ pub(super) enum ByteStreamKind {
 }
 
 pub(super) struct ByteStream {
-    cancelled: AtomicBool,
+    pub(super) cancelled: AtomicBool,
     pub(super) kind: ByteStreamKind,
 }
 
@@ -120,6 +120,59 @@ pub(super) unsafe fn write_all_bytes(stream: *mut ByteStream, bytes: &[u8]) -> R
         }
         written += count as usize;
     }
+    Ok(())
+}
+
+/// Cuts a file stream off at `length` bytes; other streams keep what they hold.
+pub(super) unsafe fn truncate_stream(stream: *mut ByteStream, length: u64) -> Result<(), ()> {
+    let ByteStreamKind::File { descriptor, .. } = &(*stream).kind else {
+        return Ok(());
+    };
+    let length = i64::try_from(length).map_err(|_| ())?;
+    if libc::ftruncate(*descriptor, length) < 0 {
+        return Err(());
+    }
+    Ok(())
+}
+
+/// Adds to `output` the next bytes of `stream`, `count` of them or as many as there are.
+pub(super) unsafe fn read_up_to(stream: *mut ByteStream, count: usize, output: &mut Vec<u8>) -> Result<(), ()> {
+    fill_up_to(count, output, |room, _| {
+        byte_stream_read(stream, room.as_mut_ptr(), room.len())
+    })
+}
+
+/// `read_up_to` by positional reads from `offset` on.
+pub(super) unsafe fn read_at_up_to(
+    stream: *mut ByteStream,
+    offset: usize,
+    count: usize,
+    output: &mut Vec<u8>,
+) -> Result<(), ()> {
+    fill_up_to(count, output, |room, done| {
+        let Some(at) = offset.checked_add(done).and_then(|at| i64::try_from(at).ok()) else {
+            return -1;
+        };
+        byte_stream_read_at(stream, room.as_mut_ptr(), room.len(), at)
+    })
+}
+
+/// The count may come from a file: memory grows only with what `read` really gives.
+fn fill_up_to(count: usize, output: &mut Vec<u8>, mut read: impl FnMut(&mut [u8], usize) -> isize) -> Result<(), ()> {
+    let start = output.len();
+    let mut done = 0;
+    while done < count {
+        let room = (count - done).min(READ_STEP);
+        output.try_reserve(room).map_err(|_| ())?;
+        output.resize(start + done + room, 0);
+        let got = read(&mut output[start + done..], done);
+        match usize::try_from(got) {
+            Ok(0) => break,
+            Ok(got) if got <= room => done += got,
+            _ => return Err(()),
+        }
+    }
+    output.truncate(start + done);
     Ok(())
 }
 
@@ -238,7 +291,7 @@ unsafe extern "C" fn shared_buffer_pipe_open(
     STATUS_OK
 }
 
-unsafe extern "C" fn byte_stream_read(stream: *mut ByteStream, buffer: *mut u8, count: usize) -> isize {
+pub(super) unsafe extern "C" fn byte_stream_read(stream: *mut ByteStream, buffer: *mut u8, count: usize) -> isize {
     if stream.is_null() || (buffer.is_null() && count > 0) || (*stream).cancelled.load(Ordering::Relaxed) {
         return -1;
     }
@@ -271,7 +324,12 @@ unsafe extern "C" fn byte_stream_read(stream: *mut ByteStream, buffer: *mut u8, 
     }
 }
 
-unsafe extern "C" fn byte_stream_read_at(stream: *mut ByteStream, buffer: *mut u8, count: usize, offset: i64) -> isize {
+pub(super) unsafe extern "C" fn byte_stream_read_at(
+    stream: *mut ByteStream,
+    buffer: *mut u8,
+    count: usize,
+    offset: i64,
+) -> isize {
     if stream.is_null() || (buffer.is_null() && count > 0) || (*stream).cancelled.load(Ordering::Relaxed) {
         return -1;
     }
@@ -291,7 +349,7 @@ unsafe extern "C" fn byte_stream_read_at(stream: *mut ByteStream, buffer: *mut u
     }
 }
 
-unsafe extern "C" fn byte_stream_write(stream: *mut ByteStream, buffer: *const u8, count: usize) -> isize {
+pub(super) unsafe extern "C" fn byte_stream_write(stream: *mut ByteStream, buffer: *const u8, count: usize) -> isize {
     if stream.is_null() || (buffer.is_null() && count > 0) || (*stream).cancelled.load(Ordering::Relaxed) {
         return -1;
     }
@@ -327,7 +385,7 @@ unsafe extern "C" fn byte_stream_write(stream: *mut ByteStream, buffer: *const u
     }
 }
 
-unsafe extern "C" fn byte_stream_write_at(
+pub(super) unsafe extern "C" fn byte_stream_write_at(
     stream: *mut ByteStream,
     buffer: *const u8,
     count: usize,
@@ -385,6 +443,7 @@ pub(super) unsafe extern "C" fn byte_stream_close(stream: *mut ByteStream) -> i3
         return STATUS_OK;
     }
     let mut boxed = Box::from_raw(stream);
+    let cancelled = boxed.cancelled.load(Ordering::Relaxed);
     match &mut boxed.kind {
         ByteStreamKind::File { descriptor, closes } => {
             if *closes && libc::close(*descriptor) < 0 {
@@ -405,8 +464,11 @@ pub(super) unsafe extern "C" fn byte_stream_close(stream: *mut ByteStream) -> i3
             STATUS_OK
         }
         ByteStreamKind::CompressionOutput(writer) => writer.finish(),
+        // A cancelled writer drops what it holds.
+        ByteStreamKind::EncryptionOutput(_) if cancelled => STATUS_ERROR,
         ByteStreamKind::EncryptionOutput(writer) => writer.finish(None),
-        ByteStreamKind::DecompressionInput(_) | ByteStreamKind::DecryptionInput(_) => STATUS_OK,
+        ByteStreamKind::DecompressionInput(_) => STATUS_OK,
+        ByteStreamKind::DecryptionInput(reader) => reader.close(),
         ByteStreamKind::Custom(custom) => custom.close.map_or(STATUS_OK, |callback| callback(custom.data)),
     }
 }

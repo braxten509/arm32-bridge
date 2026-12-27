@@ -6,7 +6,7 @@
 //! Main parts, in order: `register`, searching, setting parts of a date, comparing, weekends,
 //! reading parts, `NSDateComponents` checks, and names of months and days.
 
-use super::super::string;
+use super::super::{language_data, string};
 use super::calendar::{calendar, calendar_components_from_date, calendar_copy, wall_in, Calendar};
 use super::calendar_math::{split_wall, wall_of, week_of_year, weekday_of, SECONDS_PER_DAY};
 use super::calendar_search::{Search, MATCH_NEXT_TIME, SEARCH_BACKWARDS};
@@ -25,29 +25,6 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 
 const DAYS_PER_WEEK: i64 = 7;
-const FRIDAY: i64 = 6;
-const SATURDAY: i64 = 7;
-const SUNDAY: i64 = 1;
-/// First and last weekend day where they are not Saturday and Sunday (Unicode's public list).
-const WEEKENDS: [(&str, i64, i64); 17] = [
-    ("AF", 5, FRIDAY),
-    ("BH", FRIDAY, SATURDAY),
-    ("DZ", FRIDAY, SATURDAY),
-    ("EG", FRIDAY, SATURDAY),
-    ("IL", FRIDAY, SATURDAY),
-    ("IN", SUNDAY, SUNDAY),
-    ("IQ", FRIDAY, SATURDAY),
-    ("IR", FRIDAY, FRIDAY),
-    ("JO", FRIDAY, SATURDAY),
-    ("KW", FRIDAY, SATURDAY),
-    ("LY", FRIDAY, SATURDAY),
-    ("OM", FRIDAY, SATURDAY),
-    ("QA", FRIDAY, SATURDAY),
-    ("SA", FRIDAY, SATURDAY),
-    ("SD", FRIDAY, SATURDAY),
-    ("UG", SUNDAY, SUNDAY),
-    ("YE", FRIDAY, SATURDAY),
-];
 /// The names a date formatter of the same place knows too.
 const NAMES: [&str; 20] = [
     "eraSymbols",
@@ -317,8 +294,8 @@ extern "C" fn is_yesterday(this: Id, _: Sel, date: Id) -> bool {
 fn weekend(this: Id) -> (i64, i64) {
     let locale = runtime::send(this, "locale", &[]);
     let region = string::get(runtime::send(locale, "countryCode", &[]));
-    let known = WEEKENDS.iter().find(|(name, ..)| *name == region);
-    let (first, last) = known.map_or((SATURDAY, SUNDAY), |&(_, first, last)| (first, last));
+    let region_option = (!region.is_empty()).then_some(region.as_str());
+    let (first, last) = language_data::supplemental::weekend_for(region_option);
     (first, (last - first).rem_euclid(DAYS_PER_WEEK) + 1)
 }
 
@@ -553,11 +530,12 @@ extern "C" fn hash(this: Id, _: Sel) -> usize {
         .fold(0, |sum, byte| sum * 31 + usize::from(byte))
 }
 
-/// Month and day names come from a date formatter with the calendar's language.
+/// Month and day names come from a date formatter with the calendar's language and kind.
 extern "C" fn name_from_formatter(this: Id, selector: Sel) -> Id {
     let name = runtime::lock().sel_name(selector);
     let formatter = runtime::send(runtime::class_named("NSDateFormatter"), "new", &[]);
     runtime::send(formatter, "setLocale:", &[runtime::send(this, "locale", &[])]);
+    runtime::send(formatter, "setCalendar:", &[this]);
     let names = runtime::send(formatter, &name, &[]);
     let names = runtime::send(runtime::send(names, "retain", &[]), "autorelease", &[]);
     runtime::send(formatter, "release", &[]);

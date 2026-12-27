@@ -14,9 +14,12 @@ use super::looks::{photo_look, smooth_curve, Recolor, Recolored, Taken};
 use super::neighbors::{Around, Boiled, Mapped, Neighbors, Reduced, Share, Turning};
 use super::patterns::{Bands, Pattern};
 use super::recipe::Recipe;
+use super::variable_blur::VariableBlur;
 use super::warmth::warmer;
 use super::warps::{onto_corners, Resized, Warp, Warped};
+use crate::apple::core_data::{exception, string};
 use crate::apple::graphics::geometry::{self, Rect};
+use crate::apple_objects::runtime;
 
 /// The largest blur radius rendered.
 const LARGEST: f64 = 500.0;
@@ -120,8 +123,18 @@ pub(super) fn build_more(name: &str, inputs: &dyn Inputs) -> Option<Arc<Recipe>>
                 .iter()
                 .map(|&weight| weight as f32)
                 .collect();
-            if weights.len() != if name.ends_with("3X3") { 9 } else { 25 } {
-                return Some(input);
+            let expected = if name.ends_with("3X3") { 9 } else { 25 };
+            if weights.len() != expected {
+                let raised = runtime::send(
+                    runtime::class_named("NSException"),
+                    "exceptionWithName:reason:userInfo:",
+                    &[
+                        string::make("NSInvalidArgumentException"),
+                        string::make(&format!("{name} requires {expected} weights")),
+                        0,
+                    ],
+                );
+                exception::raise(raised);
             }
             let how = Around::Weighed(weights, number("inputBias") as f32);
             made(Neighbors { input, how })
@@ -214,15 +227,11 @@ fn turning_named(name: &str, inputs: &dyn Inputs, input: Arc<Recipe>) -> Option<
                 if name.contains("Red") { 0 } else { 2 },
             ),
         }),
-        "CIMaskedVariableBlur" => {
-            // One blur, showing as much as the mask is bright.
-            let sigma = inputs.number("inputRadius").clamp(0.0, LARGEST);
-            made(Turning {
-                to: Arc::new(Recipe::Gaussian(input.clone(), sigma)),
-                from: input,
-                share: Share::Part(inputs.image("inputMask")?, 1),
-            })
-        }
+        "CIMaskedVariableBlur" => made(VariableBlur {
+            input,
+            mask: inputs.image("inputMask")?,
+            radius: inputs.number("inputRadius").clamp(0.0, LARGEST),
+        }),
         _ => None,
     }
 }

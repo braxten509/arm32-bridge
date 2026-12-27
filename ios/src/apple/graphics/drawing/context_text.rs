@@ -26,7 +26,7 @@ use super::patterns::pattern_is_colored;
 use super::pixel_format::Space;
 use super::shapes::Outline;
 use super::text::LetterShape;
-use crate::apple::graphics::geometry::{self, Point, Size, Transform};
+use crate::apple::graphics::geometry::{self, Point, Size, Transform, IDENTITY};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
@@ -158,6 +158,10 @@ impl OutlineBuilder for GlyphOutlineCollector<'_> {
 /// Registers the 29 `CGContext` color/pattern, rendering-hint, flush, and Quartz text C functions.
 pub(super) fn register(registry: &mut Registry) {
     for (name, function) in [
+        ("CGContextSetTextMatrix", context_set_text_matrix as usize),
+        ("CGContextGetTextMatrix", context_get_text_matrix as usize),
+        ("CGContextSetTextPosition", context_set_text_position as usize),
+        ("CGContextGetTextPosition", context_get_text_position as usize),
         ("CGContextSetCMYKFillColor", context_set_cmyk_fill_color as usize),
         ("CGContextSetCMYKStrokeColor", context_set_cmyk_stroke_color as usize),
         ("CGContextSetFillPattern", context_set_fill_pattern as usize),
@@ -578,4 +582,25 @@ extern "C" fn context_show_text(context: Id, bytes: *const u8, length: usize) {
 extern "C" fn context_show_text_at_point(context: Id, x: f64, y: f64, bytes: *const u8, length: usize) {
     set_context_text_position(context, Point { x, y });
     context_show_text(context, bytes, length);
+}
+
+extern "C" fn context_set_text_matrix(context: Id, matrix: Transform) {
+    if let Some(mut canvas_guard) = canvas("CGContextSetTextMatrix", context) {
+        canvas_guard.text_matrix = matrix;
+    }
+}
+
+extern "C" fn context_get_text_matrix(context: Id) -> Transform {
+    canvas("CGContextGetTextMatrix", context).map_or(IDENTITY, |canvas_guard| canvas_guard.text_matrix)
+}
+
+extern "C" fn context_set_text_position(context: Id, x: f64, y: f64) {
+    set_context_text_position(context, Point { x, y });
+}
+
+extern "C" fn context_get_text_position(context: Id) -> Point {
+    canvas("CGContextGetTextPosition", context).map_or(Point::default(), |canvas_guard| Point {
+        x: canvas_guard.text_matrix.tx,
+        y: canvas_guard.text_matrix.ty,
+    })
 }

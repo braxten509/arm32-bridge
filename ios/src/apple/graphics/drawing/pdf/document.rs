@@ -435,7 +435,7 @@ extern "C" fn document_release(document: Id) {
     counted::release(document);
 }
 
-extern "C" fn document_get_version(document: Id, major: *mut i32, minor: *mut i32) {
+pub(super) extern "C" fn document_get_version(document: Id, major: *mut i32, minor: *mut i32) {
     let Some(state) = object_state::<PdfDocumentState>(document, ensure_document_class().0) else {
         return;
     };
@@ -447,11 +447,11 @@ extern "C" fn document_get_version(document: Id, major: *mut i32, minor: *mut i3
     }
 }
 
-extern "C" fn document_is_encrypted(document: Id) -> bool {
+pub(super) extern "C" fn document_is_encrypted(document: Id) -> bool {
     object_state::<PdfDocumentState>(document, ensure_document_class().0).is_some_and(|state| state.encrypted)
 }
 
-extern "C" fn document_unlock_with_password(document: Id, password: *const c_char) -> bool {
+pub(super) extern "C" fn document_unlock_with_password(document: Id, password: *const c_char) -> bool {
     let Some(state) = object_state::<PdfDocumentState>(document, ensure_document_class().0) else {
         return false;
     };
@@ -474,14 +474,14 @@ extern "C" fn document_unlock_with_password(document: Id, password: *const c_cha
     true
 }
 
-extern "C" fn document_is_unlocked(document: Id) -> bool {
+pub(super) extern "C" fn document_is_unlocked(document: Id) -> bool {
     object_state::<PdfDocumentState>(document, ensure_document_class().0).is_some_and(|state| state.locked.is_none())
 }
 
 /// The `CGPDFAccessPermissions` bit of each `P` bit of the file.
 const PERMISSION_BITS: [(i32, u32); 8] = [(2, 1), (11, 2), (3, 4), (10, 8), (4, 16), (9, 32), (5, 64), (8, 128)];
 
-extern "C" fn document_access_permissions(document: Id) -> u32 {
+pub(super) extern "C" fn document_access_permissions(document: Id) -> u32 {
     let Some(state) = object_state::<PdfDocumentState>(document, ensure_document_class().0) else {
         return 0;
     };
@@ -508,7 +508,7 @@ pub(super) extern "C" fn document_get_number_of_pages(document: Id) -> usize {
     object_state::<PdfDocumentState>(document, ensure_document_class().0).map_or(0, |state| state.pages.len())
 }
 
-extern "C" fn document_get_outline(document: Id) -> Id {
+pub(super) extern "C" fn document_get_outline(document: Id) -> Id {
     object_state::<PdfDocumentState>(document, ensure_document_class().0).map_or(0, |state| state.outline)
 }
 
@@ -559,7 +559,7 @@ extern "C" fn page_get_page_number(page: Id) -> usize {
     pdf_page_state(page).map_or(0, |state| state.page_number)
 }
 
-extern "C" fn page_get_box_rect(page: Id, box_kind: i32) -> Rect {
+pub(super) extern "C" fn page_get_box_rect(page: Id, box_kind: i32) -> Rect {
     let Some(state) = pdf_page_state(page) else {
         return Rect::default();
     };
@@ -573,7 +573,7 @@ extern "C" fn page_get_box_rect(page: Id, box_kind: i32) -> Rect {
     }
 }
 
-extern "C" fn page_get_rotation_angle(page: Id) -> i32 {
+pub(super) extern "C" fn page_get_rotation_angle(page: Id) -> i32 {
     pdf_page_state(page).map_or(0, |state| state.rotation)
 }
 

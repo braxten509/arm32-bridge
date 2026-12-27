@@ -62,7 +62,7 @@ impl Handler {
         self.word == Some(0)
     }
 
-    fn played_back(&self) -> bool {
+    pub fn played_back(&self) -> bool {
         self.word == Some(2)
     }
 

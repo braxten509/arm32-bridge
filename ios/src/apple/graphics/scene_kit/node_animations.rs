@@ -63,6 +63,7 @@ struct Playing {
     /// Its own time, from 0 at its start.
     time: f64,
     speed: f64,
+    /// Whether this animation is paused: pose, events and completion all share the same frozen clock.
     paused: bool,
     seen: bool,
     started: bool,
@@ -79,7 +80,7 @@ fn playing() -> MutexGuard<'static, Vec<Playing>> {
 fn take_out(matches: impl Fn(&Playing) -> bool) -> Vec<Playing> {
     let taken = take(matches);
     for entry in &taken {
-        if property_get(entry.target, MARK).is_some() {
+        if property_get(entry.target, MARK).is_some() && !is_material(entry.target) {
             for (path, value) in &entry.own_values {
                 write_path(entry.target, path, *value);
             }
@@ -128,11 +129,7 @@ impl Playing {
         } else {
             scene_animation::player_rate(self.player)
         };
-        if self.paused {
-            0.0
-        } else {
-            self.speed * player
-        }
+        self.speed * player
     }
 
     fn show(&self, state: &mut impl Animated) {
@@ -140,6 +137,30 @@ impl Playing {
             self.program.apply(self.time, state, true);
         }
     }
+}
+
+/// The animated key-path values currently shown for `material`, leaving the model untouched.
+pub(super) fn material_values(material: Id) -> Vec<(String, Value)> {
+    if material == 0 || COUNT.load(Ordering::Relaxed) == 0 {
+        return Vec::new();
+    }
+    let list = playing();
+    let mut values: Vec<(String, Value)> = Vec::new();
+    for entry in list
+        .iter()
+        .filter(|entry| entry.target == material && !entry.own_values.is_empty())
+    {
+        let mut current = OwnValues(entry.own_values.clone());
+        entry.show(&mut current);
+        for (path, value) in current.0 {
+            if let Some((_, slot)) = values.iter_mut().find(|(name, _)| *name == path) {
+                *slot = value;
+            } else {
+                values.push((path, value));
+            }
+        }
+    }
+    values
 }
 
 /// How `node` looks right now, or `None` when nothing moves it.
@@ -283,7 +304,7 @@ fn step_all(nodes: &[Id], seconds: f64) {
     let (mut started, mut ended, mut passed, mut writes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for entry in playing().iter_mut() {
         let place = property_get(entry.target, MARK);
-        if place == Some(1) && !nodes.contains(&entry.target) || entry.stopped_by_player() {
+        if place == Some(1) && !nodes.contains(&entry.target) || entry.paused || entry.stopped_by_player() {
             continue;
         }
         let before = entry.time;
@@ -305,7 +326,7 @@ fn step_all(nodes: &[Id], seconds: f64) {
         if state.ended && !std::mem::replace(&mut entry.ended, true) {
             ended.push((entry.serial, entry.animation, entry.target, entry.program.removed));
         }
-        if !entry.own_values.is_empty() && place.is_some() {
+        if !entry.own_values.is_empty() && place.is_some() && !is_material(entry.target) {
             let mut values = OwnValues(entry.own_values.clone());
             entry.show(&mut values);
             writes.extend(values.0.into_iter().map(|(path, value)| (entry.target, path, value)));
@@ -461,6 +482,10 @@ fn add(target: Id, animation: Id, key: Option<String>, player: Id) {
 
 fn layers_node(object: Id) -> bool {
     crate::apple::graphics::layers::is_kind(object, "SCNNode")
+}
+
+fn is_material(object: Id) -> bool {
+    crate::apple::graphics::layers::is_kind(object, "SCNMaterial")
 }
 
 /// Ends the matching animations, telling the game that they did not finish.

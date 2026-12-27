@@ -21,12 +21,14 @@ mod bundle_search;
 mod cloud;
 mod defaults;
 mod functions;
+mod metadata_groups;
 mod notification_queue;
 mod notifications;
 mod old_memory;
 mod old_tables;
 mod person_name;
 mod process;
+mod shared_observers;
 mod task_progress;
 
 #[cfg(test)]
@@ -156,6 +158,7 @@ const MAPPED_CONSTANTS: &[(&str, &str)] = &[
 pub fn register(registry: &mut Registry) {
     bundle::register(registry);
     cloud::register();
+    metadata_groups::register();
     defaults::register();
     notifications::register();
     process::register(registry);
@@ -164,6 +167,7 @@ pub fn register(registry: &mut Registry) {
     old_tables::register(registry);
     person_name::register();
     notification_queue::register();
+    shared_observers::register();
     task_progress::register(registry);
 
     for name in SELF_NAMED_CONSTANTS

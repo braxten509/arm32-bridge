@@ -16,7 +16,7 @@ mod selections;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::controls::helpers::{get_id, reads_leftwards, super_init_frame, view_class};
 use crate::apple::shared::counted;
-use crate::apple::shared::object::methods;
+use crate::apple::shared::object::{methods, register_protocol_methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -28,6 +28,35 @@ const ENDED: usize = 3;
 const SWIPE: f64 = 40.0;
 
 pub(super) fn register() {
+    register_protocol_methods(
+        "UICalendarViewDelegate",
+        &[],
+        &[
+            ("calendarView:decorationForDateComponents:", "@@:@@"),
+            ("calendarView:didChangeVisibleDateComponentsFrom:", "v@:@@"),
+        ],
+    );
+    register_protocol_methods(
+        "UICalendarSelectionSingleDateDelegate",
+        &[("dateSelection:didSelectDate:", "v@:@@")],
+        &[("dateSelection:canSelectDate:", "B@:@@")],
+    );
+    register_protocol_methods(
+        "UICalendarSelectionMultiDateDelegate",
+        &[
+            ("multiDateSelection:didSelectDate:", "v@:@@"),
+            ("multiDateSelection:didDeselectDate:", "v@:@@"),
+        ],
+        &[
+            ("multiDateSelection:canSelectDate:", "B@:@@"),
+            ("multiDateSelection:canDeselectDate:", "B@:@@"),
+        ],
+    );
+    register_protocol_methods(
+        "UICalendarSelectionWeekOfYearDelegate",
+        &[("weekOfYearSelection:didSelectWeekOfYear:", "v@:@@")],
+        &[("weekOfYearSelection:canSelectWeekOfYear:", "B@:@@")],
+    );
     decorations::register();
     selections::register();
     let view = view_class("UICalendarView", "UIView");

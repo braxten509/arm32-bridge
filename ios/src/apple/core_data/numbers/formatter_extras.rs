@@ -12,6 +12,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::super::string;
+use super::formatter::locale_info_for;
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_copy, property_set_held};
@@ -139,12 +140,12 @@ macro_rules! usize_property {
     };
 }
 
-macro_rules! text_property {
-    ($getter:ident, $setter:ident, $key:literal, $default:literal) => {
+macro_rules! locale_text_property {
+    ($getter:ident, $setter:ident, $key:literal, $default:expr) => {
         extern "C" fn $getter(this: Id, _: Sel) -> Id {
             match property_get(this, $key) {
                 Some(value) if value != 0 => value as Id,
-                _ => string::make($default),
+                _ => string::make(&($default)(this)),
             }
         }
         extern "C" fn $setter(this: Id, _: Sel, value: Id) {
@@ -170,12 +171,25 @@ bool_property!(get_partial_validation, set_partial_validation, "nf.partialValida
 
 usize_property!(get_format_width, set_format_width, "nf.formatWidth", 0);
 usize_property!(get_padding_position, set_padding_position, "nf.paddingPosition", 0);
-usize_property!(
-    get_secondary_grouping,
-    set_secondary_grouping,
-    "nf.secondaryGrouping",
-    0
-);
+
+extern "C" fn get_secondary_grouping(this: Id, _: Sel) -> usize {
+    match property_get(this, "nf.secondaryGrouping") {
+        Some(value) => value as usize,
+        None => {
+            let info = locale_info_for(this);
+            if info.second_group == 3 {
+                0
+            } else {
+                info.second_group
+            }
+        }
+    }
+}
+
+extern "C" fn set_secondary_grouping(this: Id, _: Sel, value: usize) {
+    property_set_held(this, "nf.secondaryGrouping", value);
+}
+
 usize_property!(
     get_min_significant,
     set_min_significant,
@@ -189,13 +203,28 @@ usize_property!(
     DEFAULT_MAX_SIGNIFICANT_DIGITS
 );
 
-text_property!(get_plus_sign, set_plus_sign, "nf.plusSign", "+");
-text_property!(get_per_mill, set_per_mill, "nf.perMill", "‰");
-text_property!(get_exponent, set_exponent, "nf.exponent", "E");
-text_property!(get_not_a_number, set_not_a_number, "nf.notANumber", "NaN");
-text_property!(get_positive_infinity, set_positive_infinity, "nf.posInfinity", "+∞");
-text_property!(get_negative_infinity, set_negative_infinity, "nf.negInfinity", "-∞");
-text_property!(get_padding_character, set_padding_character, "nf.paddingChar", " ");
+locale_text_property!(get_plus_sign, set_plus_sign, "nf.plusSign", |this| {
+    locale_info_for(this).plus_sign
+});
+locale_text_property!(get_per_mill, set_per_mill, "nf.perMill", |this| {
+    locale_info_for(this).per_mille
+});
+locale_text_property!(get_exponent, set_exponent, "nf.exponent", |this| {
+    locale_info_for(this).exponential
+});
+locale_text_property!(get_not_a_number, set_not_a_number, "nf.notANumber", |this| {
+    locale_info_for(this).not_a_number
+});
+locale_text_property!(get_positive_infinity, set_positive_infinity, "nf.posInfinity", |this| {
+    let info = locale_info_for(this);
+    format!("{}{}", info.plus_sign, info.infinity)
+});
+locale_text_property!(get_negative_infinity, set_negative_infinity, "nf.negInfinity", |this| {
+    let info = locale_info_for(this);
+    format!("{}{}", info.minus_sign, info.infinity)
+});
+locale_text_property!(get_padding_character, set_padding_character, "nf.paddingChar", |_| " "
+    .to_string());
 
 object_property!(get_minimum, set_minimum, "nf.minimum");
 object_property!(get_maximum, set_maximum, "nf.maximum");

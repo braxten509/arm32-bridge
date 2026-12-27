@@ -1,35 +1,26 @@
-//! Locale number conventions: decimal/group separators, country currencies, and currency symbols.
+//! Locale number conventions: decimal/group separators, digits, patterns, and currencies.
 //!
-//! Used by `super::formatter`, `super::formatting`, and sibling `core_data::scanner`. Uses
-//! sibling `string` and `apple_objects::runtime`.
+//! Used by `super::formatter`, `super::formatting`, `core_data::scanner`,
+//! `core_data::string::formatting`, and `loader::varargs`. Uses sibling `language_data` and
+//! `string`, plus `apple_objects::runtime`.
 //!
-//! Main parts, in order: Eurozone constant table, `LocaleInfo`, public currency and locale lookups
-//! (`currency_symbol`, `currency_digits`, `locale_info`), and private identifier/table helpers.
+//! Main parts, in order: `LocaleInfo` struct, public currency and locale lookups
+//! (`currency_symbol`, `currency_digits`, `locale_info`), and private identifier helpers.
 
-use super::super::string;
+use super::super::{language_data, string};
 use crate::apple_objects::runtime::{self, Id};
 
-const NON_BREAKING_SPACE: &str = "\u{a0}";
-const NARROW_SPACE: &str = "\u{202f}";
-/// Languages that write `50 %`; the others write `50%`.
-const SPACED_PERCENT: [&str; 16] = [
-    "de", "es", "fr", "ru", "sv", "nb", "nn", "no", "da", "fi", "cs", "sk", "ro", "lt", "hr", "sl",
-];
 const USUAL_GROUP: usize = 3;
-/// India groups by three once, then by two: `12,34,567`.
-const INDIAN_GROUP: usize = 2;
-
-const EURO_COUNTRIES: [&str; 20] = [
-    "AT", "BE", "CY", "DE", "EE", "ES", "FI", "FR", "GR", "IE", "IT", "LT", "LU", "LV", "MT", "NL", "PT", "SI", "SK",
-    "HR",
-];
 
 /// How numbers and currencies are punctuated in one locale.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LocaleInfo {
+    pub identifier: String,
     pub language: String,
     pub decimal: String,
     pub group: String,
+    pub currency_decimal: String,
+    pub currency_group: String,
     pub currency_code: String,
     /// `"1,99 €"` rather than `"€1.99"`.
     pub symbol_after: bool,
@@ -39,68 +30,83 @@ pub struct LocaleInfo {
     pub percent_space: bool,
     /// Digits in each group after the first one from the right.
     pub second_group: usize,
+    pub minimum_grouping_digits: usize,
+    pub digits: [char; 10],
+    pub minus_sign: String,
+    pub plus_sign: String,
+    pub percent_sign: String,
+    pub per_mille: String,
+    pub exponential: String,
+    pub not_a_number: String,
+    pub infinity: String,
+    pub decimal_pattern: String,
+    pub percent_pattern: String,
+    pub scientific_pattern: String,
+    pub currency_pattern: String,
+    pub accounting_pattern: String,
+    pub spacing_before: String,
+    pub spacing_after: String,
 }
 
 /// Returns the currency sign `info`'s locale uses for `code` in `country_code`.
-pub fn currency_symbol(info: &LocaleInfo, code: &str, country_code: &str) -> String {
-    let local = match (info.language.as_str(), code) {
-        ("sv", "SEK") | ("nb", "NOK") | ("nn", "NOK") | ("no", "NOK") => Some("kr"),
-        ("da", "DKK") => Some("kr."),
-        ("ja", "JPY") | ("zh", "CNY") => Some("¥"),
-        ("pl", "PLN") => Some("zł"),
-        ("ru", "RUB") => Some("₽"),
-        ("cs", "CZK") => Some("Kč"),
-        ("hu", "HUF") => Some("Ft"),
-        ("tr", "TRY") => Some("₺"),
-        ("th", "THB") => Some("฿"),
-        ("uk", "UAH") => Some("₴"),
-        ("id", "IDR") => Some("Rp"),
-        _ => None,
-    };
-    if let Some(local) = local {
-        return local.to_string();
-    }
-    let (symbol, _) = currency_facts(code);
-    if symbol.is_empty() {
-        return code.to_string();
-    }
-    // A country's own dollar is plain "$" there (en_CA: "$", elsewhere "CA$").
-    if symbol.ends_with('$') && code != "BRL" && country_currency(country_code) == code {
-        return "$".into();
-    }
-    symbol.to_string()
+pub fn currency_symbol(info: &LocaleInfo, code: &str, _country_code: &str) -> String {
+    language_data::numbers::currency_info_for(&info.identifier, code).symbol
 }
 
 /// Returns the default number of fractional digits for currency `code`.
 pub fn currency_digits(code: &str) -> usize {
-    currency_facts(code).1
+    language_data::supplemental::currency_fraction_digits(code)
 }
 
-/// Resolves decimal, grouping, and currency formatting metadata for a locale identifier.
+/// Resolves decimal, grouping, digit, pattern, and currency metadata for a locale identifier.
 pub fn locale_info(identifier: &str) -> LocaleInfo {
-    let (language, country, currency) = split_identifier(identifier);
-    let (decimal, group, symbol_after, symbol_space) = match language.as_str() {
-        "de" if country == "CH" || country == "LI" => (".", "'", false, true),
-        "de" | "es" | "it" | "da" | "tr" | "id" | "el" | "ro" | "hr" | "sl" | "sr" | "vi" => (",", ".", true, true),
-        "nl" => (",", ".", false, true),
-        "pt" if country == "PT" => (",", NON_BREAKING_SPACE, true, true),
-        "pt" => (",", ".", false, true),
-        "fr" if country != "CA" => (",", NARROW_SPACE, true, true),
-        "fr" | "ru" | "sv" | "nb" | "nn" | "no" | "fi" | "pl" | "cs" | "sk" | "uk" | "hu" | "bg" | "lt" | "lv"
-        | "et" => (",", NON_BREAKING_SPACE, true, true),
-        _ => (".", ",", false, false),
+    let effective = if identifier.is_empty() { "en_US" } else { identifier };
+    let (language, _, currency_override) = split_identifier(effective);
+    let data = language_data::numbers::number_locale_data(effective);
+    let decimal_parsed = language_data::numbers::parse_number_pattern(&data.decimal_pattern);
+    let currency_parsed = language_data::numbers::parse_number_pattern(&data.currency_pattern);
+    let percent_parsed = language_data::numbers::parse_number_pattern(&data.percent_pattern);
+    let symbol_after = currency_parsed.positive_suffix.contains('¤');
+    let symbol_space = currency_parsed.positive_prefix.contains(['\u{00A0}', '\u{202F}', ' '])
+        || currency_parsed.positive_suffix.contains(['\u{00A0}', '\u{202F}', ' ']);
+    let percent_space = percent_parsed.positive_prefix.contains(['\u{00A0}', '\u{202F}', ' '])
+        || percent_parsed.positive_suffix.contains(['\u{00A0}', '\u{202F}', ' ']);
+    let currency_code = currency_override
+        .or_else(|| language_data::numbers::locale_currency_code(effective))
+        .unwrap_or_else(|| "XXX".to_string());
+    let second_group = if decimal_parsed.secondary_group > 0 {
+        decimal_parsed.secondary_group
+    } else {
+        USUAL_GROUP
     };
-    let currency_code = currency.unwrap_or_else(|| country_currency(&country).to_string());
-    let percent_space = SPACED_PERCENT.contains(&language.as_str()) && country != "CH" && country != "LI";
     LocaleInfo {
+        identifier: effective.to_string(),
         language,
-        decimal: decimal.into(),
-        group: group.into(),
+        decimal: data.decimal.clone(),
+        group: data.group.clone(),
+        currency_decimal: data.currency_decimal.clone(),
+        currency_group: data.currency_group.clone(),
         currency_code,
         symbol_after,
         symbol_space,
         percent_space,
-        second_group: if country == "IN" { INDIAN_GROUP } else { USUAL_GROUP },
+        second_group,
+        minimum_grouping_digits: data.minimum_grouping_digits.max(1),
+        digits: data.digits,
+        minus_sign: data.minus_sign.clone(),
+        plus_sign: data.plus_sign.clone(),
+        percent_sign: data.percent_sign.clone(),
+        per_mille: data.per_mille.clone(),
+        exponential: data.exponential.clone(),
+        not_a_number: data.not_a_number.clone(),
+        infinity: data.infinity.clone(),
+        decimal_pattern: data.decimal_pattern.clone(),
+        percent_pattern: data.percent_pattern.clone(),
+        scientific_pattern: data.scientific_pattern.clone(),
+        currency_pattern: data.currency_pattern.clone(),
+        accounting_pattern: data.accounting_pattern.clone(),
+        spacing_before: data.spacing_before.clone(),
+        spacing_after: data.spacing_after.clone(),
     }
 }
 
@@ -131,80 +137,5 @@ pub(crate) fn locale_identifier(locale: Id) -> String {
         "en_US".into()
     } else {
         identifier
-    }
-}
-
-fn country_currency(country: &str) -> &'static str {
-    if EURO_COUNTRIES.contains(&country) {
-        return "EUR";
-    }
-    match country {
-        "US" | "EC" | "SV" | "PR" => "USD",
-        "GB" => "GBP",
-        "JP" => "JPY",
-        "CN" => "CNY",
-        "CA" => "CAD",
-        "AU" => "AUD",
-        "NZ" => "NZD",
-        "HK" => "HKD",
-        "SG" => "SGD",
-        "IN" => "INR",
-        "KR" => "KRW",
-        "BR" => "BRL",
-        "MX" => "MXN",
-        "CH" | "LI" => "CHF",
-        "SE" => "SEK",
-        "NO" => "NOK",
-        "DK" => "DKK",
-        "RU" => "RUB",
-        "PL" => "PLN",
-        "CZ" => "CZK",
-        "HU" => "HUF",
-        "TR" => "TRY",
-        "TW" => "TWD",
-        "IL" => "ILS",
-        "VN" => "VND",
-        "TH" => "THB",
-        "ID" => "IDR",
-        "MY" => "MYR",
-        "PH" => "PHP",
-        "ZA" => "ZAR",
-        "AR" => "ARS",
-        "CL" => "CLP",
-        "CO" => "COP",
-        "SA" => "SAR",
-        "AE" => "AED",
-        "UA" => "UAH",
-        _ => "XXX",
-    }
-}
-
-/// Returns the English symbol and default fraction digit count for a currency code.
-fn currency_facts(code: &str) -> (&'static str, usize) {
-    match code {
-        "USD" => ("$", 2),
-        "EUR" => ("€", 2),
-        "GBP" => ("£", 2),
-        "JPY" => ("¥", 0),
-        "CNY" => ("CN¥", 2),
-        "CAD" => ("CA$", 2),
-        "AUD" => ("A$", 2),
-        "NZD" => ("NZ$", 2),
-        "HKD" => ("HK$", 2),
-        "SGD" => ("SGD", 2),
-        "INR" => ("₹", 2),
-        "KRW" => ("₩", 0),
-        "BRL" => ("R$", 2),
-        "MXN" => ("MX$", 2),
-        "TWD" => ("NT$", 2),
-        "ILS" => ("₪", 2),
-        "VND" => ("₫", 0),
-        "THB" => ("THB", 2),
-        "PHP" => ("₱", 2),
-        "CLP" => ("CLP", 0),
-        "IDR" => ("IDR", 2),
-        "HUF" => ("HUF", 2),
-        "XXX" => ("¤", 2),
-        _ => ("", 2),
     }
 }

@@ -400,6 +400,12 @@ fn step_leaf(runner: &mut ActionRunner, node: Id, delta_time: f64) -> (bool, f64
         (clamped_elapsed / duration).clamp(0.0, 1.0)
     };
     let curved = evaluate_timing(&runner.spec, linear_progress);
+    let (finished, leftover) =
+        if finished && duration > 0.0 && runner.spec.timing_function.is_some() && curved < 1.0 - 1e-6 {
+            (false, 0.0)
+        } else {
+            (finished, leftover)
+        };
     let delta_curved = curved - runner.last_curved;
     let before = std::mem::replace(&mut runner.elapsed, clamped_elapsed);
     runner.last_curved = curved;

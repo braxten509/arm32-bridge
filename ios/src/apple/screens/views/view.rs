@@ -225,7 +225,11 @@ pub(super) extern "C" fn view_set_background(this: Id, _selector: Sel, color: Id
 }
 
 pub(super) extern "C" fn view_init_with_frame(this: Id, _selector: Sel, frame: Rect) -> Id {
-    view_state_mut(this).frame = frame.standard();
+    let state = view_state_mut(this);
+    state.frame = frame.standard();
+    state.bounds_origin = Rect::new(0.0, 0.0, frame.size.width, frame.size.height)
+        .standard()
+        .origin;
     make_layer_for(this);
     super::first_settings::give(this);
     this

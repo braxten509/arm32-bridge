@@ -72,7 +72,19 @@ pub(super) fn mirror_of(property: Id, material: Id) -> Option<Mirror> {
     })
 }
 
-/// A picture that is the same from every side, or one of a single color; `None` for black.
+/// A uniform room mirror for physically based surfaces under automatic default lighting.
+pub(super) fn default_room_mirror() -> Mirror {
+    Mirror {
+        eye: None,
+        texture: SampledTexture {
+            wrap_horizontal: WRAP_REPEAT,
+            shrinks: true,
+            ..SampledTexture::of_colors(one_color([160, 160, 160]))
+        },
+        strength: 1.0,
+        rim: 0.0,
+    }
+}
 fn flat_mirror(property: Id) -> Option<(Arc<Bitmap>, Option<[ScnVector3; 2]>)> {
     let contents = property_contents(property);
     if let Some(picture) = picture_in(contents) {
@@ -189,7 +201,7 @@ pub(super) struct Polish {
 
 /// How much of the surroundings a surface mirrors when it is rough, measured on Apple's.
 pub(super) fn mirrored_share(roughness: f32) -> f32 {
-    1.0 / (1.0 + 4.9 * roughness.powi(4))
+    1.0 / (1.0 + 5.3 * roughness.powi(4))
 }
 
 /// The light a mirror adds. `to_eye` and `normal` are one long.

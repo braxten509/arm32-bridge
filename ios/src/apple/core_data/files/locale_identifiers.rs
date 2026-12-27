@@ -7,10 +7,9 @@
 //! Windows' numbers.
 
 use super::locale::{
-    locale_parts, COUNTRY_NAMES, CURRENCY_NAMES, DIRECTION_LEFT_TO_RIGHT, DIRECTION_RIGHT_TO_LEFT,
-    DIRECTION_TOP_TO_BOTTOM, LANGUAGE_NAMES, WINDOWS_LOCALE_CODES,
+    locale_parts, DIRECTION_LEFT_TO_RIGHT, DIRECTION_RIGHT_TO_LEFT, DIRECTION_TOP_TO_BOTTOM, WINDOWS_LOCALE_CODES,
 };
-use crate::apple::core_data::{collections, string};
+use crate::apple::core_data::{collections, language_data, string};
 use crate::apple::shared::object::class_methods;
 use crate::apple_objects::runtime::{Class, Id, Sel};
 
@@ -69,79 +68,100 @@ fn titlecase_script(script: &str) -> String {
     }
 }
 
-fn format_canonical(raw: &str, separator: char, keep_keywords: bool) -> String {
-    let (base, keywords) = match raw.split_once('@') {
-        Some((before, after)) => (before, Some(after)),
-        None => (raw, None),
+/// Formats a canonical Apple locale identifier, using `-` before script and preserving `-` vs `_` before region.
+pub(super) fn canonical_locale_string(raw: &str) -> String {
+    let base = raw.split('@').next().unwrap_or(raw);
+    let region_separator = if base.contains('-') && !base.contains('_') {
+        '-'
+    } else {
+        '_'
     };
-    let (language, script, country) = locale_parts(base);
-    let mut parts = Vec::new();
-    if !language.is_empty() {
-        parts.push(language);
-    }
-    if let Some(script_code) = script {
-        parts.push(titlecase_script(&script_code));
-    }
-    if let Some(country_code) = country {
-        parts.push(country_code);
-    }
-    let mut joined = parts.join(&separator.to_string());
-    if keep_keywords {
-        if let Some(extra) = keywords {
-            if !extra.is_empty() {
-                joined.push('@');
-                joined.push_str(extra);
-            }
+    format_canonical_parts(raw, '-', region_separator, true)
+}
+
+fn format_canonical_parts(raw: &str, script_separator: char, region_separator: char, keep_keywords: bool) -> String {
+    let parsed = language_data::split_locale(raw);
+    let mut joined = parsed.language;
+    if let Some(script_code) = parsed.script {
+        if !joined.is_empty() {
+            joined.push(script_separator);
         }
+        joined.push_str(&titlecase_script(&script_code));
+    }
+    if let Some(country_code) = parsed.region {
+        if !joined.is_empty() {
+            joined.push(region_separator);
+        }
+        joined.push_str(&country_code);
+    }
+    if let Some(variant_code) = parsed.variant {
+        if !joined.is_empty() {
+            joined.push(region_separator);
+        }
+        joined.push_str(&variant_code);
+    }
+    if keep_keywords && !parsed.keywords.is_empty() {
+        let mut sorted = parsed.keywords;
+        sorted.sort_by(|first, second| first.0.cmp(&second.0));
+        let pairs: Vec<String> = sorted
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
+        joined.push('@');
+        joined.push_str(&pairs.join(";"));
     }
     joined
 }
 
+fn format_canonical(raw: &str, separator: char, keep_keywords: bool) -> String {
+    format_canonical_parts(raw, separator, separator, keep_keywords)
+}
+
 extern "C" fn available_locale_identifiers(_class: Class, _selector: Sel) -> Id {
-    let mut identifiers: Vec<String> = LANGUAGE_NAMES.iter().map(|&(code, _, _)| code.to_string()).collect();
-    for &(_, composite) in WINDOWS_LOCALE_CODES {
-        if !identifiers.iter().any(|existing| existing == composite) {
-            identifiers.push(composite.to_string());
-        }
-    }
-    identifiers.sort();
-    let items: Vec<Id> = identifiers.iter().map(|code| string::hand_out(code)).collect();
-    collections::array_from(&items)
+    let items: Vec<Id> = language_data::supplemental::supplemental()
+        .available_locales
+        .iter()
+        .map(|code| string::hand_out(code))
+        .collect();
+    collections::array_autoreleased(&items)
 }
 
 extern "C" fn iso_language_codes(_class: Class, _selector: Sel) -> Id {
-    let items: Vec<Id> = LANGUAGE_NAMES
+    let items: Vec<Id> = language_data::names::iso_language_codes()
         .iter()
-        .map(|&(code, _, _)| string::hand_out(code))
+        .map(|code| string::hand_out(code))
         .collect();
-    collections::array_from(&items)
+    collections::array_autoreleased(&items)
 }
 
 extern "C" fn iso_country_codes(_class: Class, _selector: Sel) -> Id {
-    let items: Vec<Id> = COUNTRY_NAMES.iter().map(|&(code, _)| string::hand_out(code)).collect();
-    collections::array_from(&items)
+    let items: Vec<Id> = language_data::names::iso_country_codes()
+        .iter()
+        .map(|code| string::hand_out(code))
+        .collect();
+    collections::array_autoreleased(&items)
 }
 
 extern "C" fn iso_currency_codes(_class: Class, _selector: Sel) -> Id {
-    let items: Vec<Id> = CURRENCY_NAMES
+    let items: Vec<Id> = language_data::names::iso_currency_codes()
         .iter()
-        .map(|&(code, _, _)| string::hand_out(code))
+        .map(|code| string::hand_out(code))
         .collect();
-    collections::array_from(&items)
+    collections::array_autoreleased(&items)
 }
 
 extern "C" fn canonical_language_identifier(_class: Class, _selector: Sel, raw: Id) -> Id {
     if raw == 0 {
         return 0;
     }
-    string::make(&format_canonical(&string::get(raw), '-', false))
+    string::make(&format_canonical(&string::get(raw), '-', true))
 }
 
 extern "C" fn canonical_locale_identifier(_class: Class, _selector: Sel, raw: Id) -> Id {
     if raw == 0 {
         return 0;
     }
-    string::make(&format_canonical(&string::get(raw), '_', true))
+    string::make(&canonical_locale_string(&string::get(raw)))
 }
 
 extern "C" fn components_from_locale_identifier(_class: Class, _selector: Sel, raw: Id) -> Id {
@@ -228,10 +248,7 @@ extern "C" fn locale_identifier_from_components(_class: Class, _selector: Sel, d
 
 extern "C" fn character_direction_for_language(_class: Class, _selector: Sel, language: Id) -> usize {
     let code = locale_parts(&string::get(language)).0;
-    if matches!(
-        code.as_str(),
-        "ar" | "he" | "iw" | "fa" | "ur" | "yi" | "ps" | "sd" | "ug" | "dv"
-    ) {
+    if language_data::is_rtl_language(&code) {
         DIRECTION_RIGHT_TO_LEFT
     } else {
         DIRECTION_LEFT_TO_RIGHT

@@ -76,7 +76,7 @@ struct Room {
 }
 
 /// The iPhone's number for the owner of a host file: the app's own files belong to `mobile`.
-pub(super) fn apple_user_id(host: u32) -> u32 {
+pub(crate) fn apple_user_id(host: u32) -> u32 {
     if host == unsafe { libc::getuid() } {
         MOBILE_ID
     } else {
@@ -84,7 +84,7 @@ pub(super) fn apple_user_id(host: u32) -> u32 {
     }
 }
 
-pub(super) fn apple_group_id(host: u32) -> u32 {
+pub(crate) fn apple_group_id(host: u32) -> u32 {
     if host == unsafe { libc::getgid() } {
         MOBILE_ID
     } else {

@@ -49,7 +49,7 @@ private func aeaRandomAccessStream(
 ) -> OpaquePointer?
 @_silgen_name("AEAStreamSign")
 private func aeaSign(_ stream: OpaquePointer, _ context: OpaquePointer) -> Int32
-@_silgen_name("AEAByteStreamCloseAndUpdateContext")
+@_silgen_name("AEAEncryptionOutputStreamCloseAndUpdateContext")
 private func aeaClose(_ stream: OpaquePointer, _ context: OpaquePointer) -> Int32
 
 // The numbers of the context's fields.

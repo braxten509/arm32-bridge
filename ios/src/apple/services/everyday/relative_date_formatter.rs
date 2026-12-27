@@ -401,6 +401,21 @@ fn lookup_pattern(
     None
 }
 
+/// Looks up the localized standalone relative day word (`-2..=2`, e.g. `"Today"`, `"Yesterday"`,
+/// `"Tomorrow"`) from the shared `relative_date_patterns.tsv` table for `NSDateFormatter`.
+pub(crate) fn relative_day_word(locale_id: &str, offset_days: i64) -> Option<String> {
+    let named_key = match offset_days {
+        -2 => "r-2",
+        -1 => "r-1",
+        0 => "r0",
+        1 => "r1",
+        2 => "r2",
+        _ => return None,
+    };
+    let (chain, _) = locale_chain(locale_id);
+    lookup_pattern(&chain, PatternWidth::Long, RelativeUnit::Day, &[named_key]).map(capitalize_first)
+}
+
 fn format_relative(this: Id, unit: RelativeUnit, amount: i64) -> String {
     let style = date_time_style(this, 0);
     let unit_style = units_style(this, 0);

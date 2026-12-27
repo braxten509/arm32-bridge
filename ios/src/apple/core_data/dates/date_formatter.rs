@@ -7,17 +7,16 @@
 //! Main parts, in order: class layout constants, `DateFormatter` state struct, `register`,
 //! internal formatting helpers, and Objective-C class and instance methods.
 
-use super::super::{collections, string};
-use super::calendar::{calendar, calendar_current};
-use super::calendar_math::{cal_date, cal_wall, split_wall, Kind};
+use super::super::{language_data, string};
+use super::calendar::calendar;
+use super::calendar_math::{cal_date, cal_wall, kind_of, split_wall, Kind};
 use super::component_math::components_of;
-use super::format_pattern::{
-    format_date, month_name, style_pattern, tokens, weekday_name, Moment, Token, MONTHS, WEEKDAYS,
-};
-use super::parse_pattern::{default_two_digit_start, parse_date, wall_from_parsed};
+use super::format_pattern::{format_date_localized, tokens, Moment, Token};
+use super::parse_pattern::{default_two_digit_start, parse_date_localized, wall_from_parsed};
 use super::time_zone::{date_seconds, or_default, unix_to_wall, wall_to_unix, zone_offset};
-use super::{log_once, SINCE_1970};
+use super::SINCE_1970;
 use crate::apple::services::extras;
+use crate::apple::services::system::time_zone as zones;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -31,12 +30,15 @@ struct DateFormatter {
     time_style: i64,
     zone: Id,
     locale: Id,
+    /// Explicit calendar override set via `-setCalendar:` (`0` = derive from locale).
     calendar: Id,
+    /// Lazily derived `NSCalendar` returned by `-calendar` when no explicit override is set.
+    derived_calendar: Id,
     relative: bool,
     lenient: bool,
     behavior: i64,
-    am: String,
-    pm: String,
+    am: Option<String>,
+    pm: Option<String>,
     default_date: Id,
     /// `twoDigitStartDate` (`0` means 1949-12-31).
     two_digit_start: Id,
@@ -68,6 +70,10 @@ pub(super) fn register() {
             ("stringForObjectValue:", formatter_string_for_object as usize),
             ("dateFormat", formatter_date_format as usize),
             ("setDateFormat:", formatter_set_date_format as usize),
+            (
+                "setLocalizedDateFormatFromTemplate:",
+                formatter_set_localized_format_from_template as usize,
+            ),
             ("dateStyle", formatter_date_style as usize),
             ("setDateStyle:", formatter_set_date_style as usize),
             ("timeStyle", formatter_time_style as usize),
@@ -92,10 +98,6 @@ pub(super) fn register() {
             ("setDefaultDate:", formatter_set_default_date as usize),
             ("twoDigitStartDate", formatter_two_digit_start as usize),
             ("setTwoDigitStartDate:", formatter_set_two_digit_start as usize),
-            ("monthSymbols", formatter_month_symbols as usize),
-            ("shortMonthSymbols", formatter_short_month_symbols as usize),
-            ("weekdaySymbols", formatter_weekday_symbols as usize),
-            ("shortWeekdaySymbols", formatter_short_weekday_symbols as usize),
             ("copyWithZone:", formatter_copy as usize),
         ],
     );
@@ -125,11 +127,12 @@ fn formatter(this: Id) -> &'static mut DateFormatter {
                 zone: 0,
                 locale: 0,
                 calendar: 0,
+                derived_calendar: 0,
                 relative: false,
                 lenient: false,
                 behavior: DEFAULT_FORMATTER_BEHAVIOR,
-                am: "AM".into(),
-                pm: "PM".into(),
+                am: None,
+                pm: None,
                 default_date: 0,
                 two_digit_start: 0,
             }));
@@ -138,10 +141,33 @@ fn formatter(this: Id) -> &'static mut DateFormatter {
     }
 }
 
+/// Returns the formatter's active `(locale_id, calendar_name)` pair.
+pub(super) fn effective_locale_and_calendar(this: Id) -> (String, String) {
+    locale_and_calendar(formatter(this))
+}
+
+fn locale_and_calendar(state: &DateFormatter) -> (String, String) {
+    let locale = if state.locale != 0 {
+        state.locale
+    } else {
+        runtime::send(runtime::class_named("NSLocale"), "currentLocale", &[])
+    };
+    let locale_id = string::get(runtime::send(locale, "localeIdentifier", &[]));
+    let calendar_name = if state.calendar != 0 {
+        calendar(state.calendar).identifier.clone()
+    } else {
+        language_data::supplemental::preferred_calendar_for_locale(&locale_id)
+    };
+    (locale_id, calendar_name)
+}
+
 fn formatter_pattern(state: &DateFormatter) -> String {
     match &state.format {
         Some(format) => format.clone(),
-        None => style_pattern(state.date_style, state.time_style),
+        None => {
+            let (locale_id, calendar_name) = locale_and_calendar(state);
+            language_data::dates::style_pattern_for(&locale_id, &calendar_name, state.date_style, state.time_style)
+        }
     }
 }
 
@@ -154,24 +180,49 @@ fn formatter_kind(state: &DateFormatter) -> (Kind, i64, i64) {
             calendar_state.min_days,
         );
     }
-    (Kind::Gregorian, 1, 1)
+    let (locale_id, calendar_name) = locale_and_calendar(state);
+    let kind = kind_of(&calendar_name).unwrap_or(Kind::Gregorian);
+    let (first_weekday, min_days) = if kind == Kind::Iso8601 {
+        (2, 4)
+    } else {
+        language_data::supplemental::week_rules_for_locale(&locale_id)
+    };
+    (kind, first_weekday, min_days)
 }
 
-fn check_locale(locale: Id) {
-    if locale == 0 {
-        return;
-    }
-    let identifier = string::get(runtime::send(locale, "localeIdentifier", &[]));
-    if !identifier.is_empty() && !identifier.starts_with("en") {
-        log_once(format!(
-            "NSDateFormatter locale {identifier}: English names and patterns used"
-        ));
-    }
+fn effective_am_pm(state: &DateFormatter, locale_id: &str, calendar_name: &str) -> (String, String) {
+    let data = language_data::dates::calendar_date_data(locale_id, calendar_name);
+    let am = state
+        .am
+        .clone()
+        .or_else(|| data.day_periods[0].get(&0).cloned())
+        .unwrap_or_else(|| "AM".into());
+    let pm = state
+        .pm
+        .clone()
+        .or_else(|| data.day_periods[0].get(&1).cloned())
+        .unwrap_or_else(|| "PM".into());
+    (am, pm)
+}
+
+fn pattern_needs_day_periods(pattern: &str) -> bool {
+    tokens(pattern)
+        .iter()
+        .any(|token| matches!(token, Token::Field('a' | 'b' | 'B', _)))
 }
 
 fn format_with(state: &DateFormatter, pattern: &str, date: Id) -> String {
     let unix = date_seconds(date) + SINCE_1970;
     let (kind, first_weekday, min_days) = formatter_kind(state);
+    let (locale_id, calendar_name) = locale_and_calendar(state);
+    let (am, pm) = if pattern_needs_day_periods(pattern) {
+        effective_am_pm(state, &locale_id, &calendar_name)
+    } else {
+        (
+            state.am.clone().unwrap_or_else(|| "AM".into()),
+            state.pm.clone().unwrap_or_else(|| "PM".into()),
+        )
+    };
     let moment = Moment {
         kind,
         wall: unix_to_wall(state.zone, unix),
@@ -179,24 +230,27 @@ fn format_with(state: &DateFormatter, pattern: &str, date: Id) -> String {
         zone: Some(or_default(state.zone)),
         first_weekday,
         min_days,
-        am: state.am.clone(),
-        pm: state.pm.clone(),
+        am,
+        pm,
     };
-    format_date(pattern, &moment)
+    format_date_localized(
+        pattern,
+        &moment,
+        &locale_id,
+        &calendar_name,
+        state.am.as_deref(),
+        state.pm.as_deref(),
+    )
 }
 
-/// Returns `"Today"`, `"Yesterday"`, or `"Tomorrow"` for a relative formatter, else `None`.
-fn relative_day(state: &DateFormatter, date: Id) -> Option<&'static str> {
+/// Returns the localized relative day name (`"Today"`, `"Yesterday"`, `"Tomorrow"`, etc.) for a
+/// relative formatter by sharing `relative_date_formatter`'s table, else `None`.
+fn relative_day(state: &DateFormatter, locale_id: &str, date: Id) -> Option<String> {
     let unix = date_seconds(date) + SINCE_1970;
     let now = extras::now_since_2001() + SINCE_1970;
     let day = split_wall(unix_to_wall(state.zone, unix)).0;
     let today = split_wall(unix_to_wall(state.zone, now)).0;
-    match day - today {
-        -1 => Some("Yesterday"),
-        0 => Some("Today"),
-        1 => Some("Tomorrow"),
-        _ => None,
-    }
+    crate::apple::services::everyday::relative_date_formatter::relative_day_word(locale_id, day - today)
 }
 
 extern "C" fn formatter_init(this: Id, _: Sel) -> Id {
@@ -209,18 +263,25 @@ extern "C" fn formatter_string_from_date(this: Id, _: Sel, date: Id) -> Id {
         return 0;
     }
     let state = formatter(this);
-    check_locale(state.locale);
     if state.format.is_none() && state.relative && state.date_style != 0 {
-        if let Some(word) = relative_day(state, date) {
-            let time = style_pattern(0, state.time_style);
+        let (locale_id, calendar_name) = locale_and_calendar(state);
+        if let Some(word) = relative_day(state, &locale_id, date) {
+            let time = language_data::dates::style_pattern_for(&locale_id, &calendar_name, 0, state.time_style);
             if time.is_empty() {
-                return string::make(word);
+                return string::hand_out(&word);
             }
-            let joiner = if state.date_style >= 3 { " at " } else { ", " };
-            return string::make(&format!("{word}{joiner}{}", format_with(state, &time, date)));
+            let formatted_time = format_with(state, &time, date);
+            let cal_data = language_data::dates::calendar_date_data(&locale_id, &calendar_name);
+            let style_index = (state.date_style - 1).clamp(0, 3) as usize;
+            let joiner = cal_data.date_time_at_formats[style_index]
+                .as_deref()
+                .unwrap_or(&cal_data.date_time_formats[style_index])
+                .replace('\'', "");
+            let combined = joiner.replace("{1}", &word).replace("{0}", &formatted_time);
+            return string::hand_out(&combined);
         }
     }
-    string::make(&format_with(state, &formatter_pattern(state), date))
+    string::hand_out(&format_with(state, &formatter_pattern(state), date))
 }
 
 extern "C" fn formatter_date_from_string(this: Id, _: Sel, text: Id) -> Id {
@@ -228,24 +289,36 @@ extern "C" fn formatter_date_from_string(this: Id, _: Sel, text: Id) -> Id {
         return 0;
     }
     let state = formatter(this);
+    let pattern = formatter_pattern(state);
     let (kind, first_weekday, min_days) = formatter_kind(state);
+    let (locale_id, calendar_name) = locale_and_calendar(state);
+    let (am, pm) = if pattern_needs_day_periods(&pattern) {
+        effective_am_pm(state, &locale_id, &calendar_name)
+    } else {
+        (
+            state.am.clone().unwrap_or_else(|| "AM".into()),
+            state.pm.clone().unwrap_or_else(|| "PM".into()),
+        )
+    };
     let two_digit_start = match state.two_digit_start {
         0 => default_two_digit_start(),
         date => unix_to_wall(state.zone, date_seconds(date) + SINCE_1970),
     };
-    let start_year = cal_date(Kind::Gregorian, two_digit_start).year;
+    let start_year = cal_date(kind, two_digit_start).year;
     let text = string::get(text);
     let source = if state.lenient {
         text.trim().to_string()
     } else {
         text.clone()
     };
-    let Some(parsed) = parse_date(
-        &formatter_pattern(state),
+    let Some(parsed) = parse_date_localized(
+        &pattern,
         &source,
         kind,
-        &state.am,
-        &state.pm,
+        &locale_id,
+        &calendar_name,
+        &am,
+        &pm,
         first_weekday,
         start_year,
     ) else {
@@ -279,9 +352,32 @@ extern "C" fn formatter_date_from_string(this: Id, _: Sel, text: Id) -> Id {
     ) else {
         return 0;
     };
-    let unix = match parsed.offset {
-        Some(offset) => wall - offset as f64,
-        None => wall_to_unix(state.zone, wall),
+    let unix = if let Some(zone_id) = &parsed.zone_id {
+        let resolved_zone = zones::find_known(zone_id);
+        if resolved_zone != 0 {
+            wall_to_unix(resolved_zone, wall)
+        } else {
+            wall_to_unix(state.zone, wall)
+        }
+    } else if let Some(metazone) = &parsed.generic_metazone {
+        let formatter_zone = or_default(state.zone);
+        let formatter_iana = zones::canonical_name_of(formatter_zone);
+        if language_data::supplemental::metazone_for_zone(&formatter_iana) == Some(metazone.as_str()) {
+            wall_to_unix(formatter_zone, wall)
+        } else if let Some(golden_zone) = language_data::supplemental::metazone_golden_zone(metazone)
+            .map(zones::find_known)
+            .filter(|&zone| zone != 0)
+        {
+            wall_to_unix(golden_zone, wall)
+        } else if let Some((standard, _)) = language_data::supplemental::metazone_offsets_for(metazone) {
+            wall - standard as f64
+        } else {
+            wall_to_unix(state.zone, wall)
+        }
+    } else if let Some(offset) = parsed.offset {
+        wall - offset as f64
+    } else {
+        wall_to_unix(state.zone, wall)
     };
     extras::date(unix - SINCE_1970)
 }
@@ -303,11 +399,22 @@ extern "C" fn formatter_string_for_object(this: Id, selector: Sel, object: Id) -
 }
 
 extern "C" fn formatter_date_format(this: Id, _: Sel) -> Id {
-    string::make(&formatter_pattern(formatter(this)))
+    string::hand_out(&formatter_pattern(formatter(this)))
 }
 
 extern "C" fn formatter_set_date_format(this: Id, _: Sel, format: Id) {
     formatter(this).format = if format == 0 { None } else { Some(string::get(format)) };
+}
+
+extern "C" fn formatter_set_localized_format_from_template(this: Id, _: Sel, template: Id) {
+    if template == 0 {
+        formatter(this).format = None;
+        return;
+    }
+    let state = formatter(this);
+    let (locale_id, calendar_name) = locale_and_calendar(state);
+    let formatted = language_data::dates::format_from_template(&locale_id, &calendar_name, &string::get(template));
+    state.format = Some(formatted);
 }
 
 extern "C" fn formatter_date_style(this: Id, _: Sel) -> usize {
@@ -338,7 +445,9 @@ extern "C" fn formatter_locale(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn formatter_set_locale(this: Id, _: Sel, locale: Id) {
-    formatter(this).locale = locale;
+    let state = formatter(this);
+    state.locale = locale;
+    state.derived_calendar = 0;
 }
 
 extern "C" fn formatter_time_zone(this: Id, _: Sel) -> Id {
@@ -347,14 +456,31 @@ extern "C" fn formatter_time_zone(this: Id, _: Sel) -> Id {
 
 extern "C" fn formatter_calendar(this: Id, _: Sel) -> Id {
     let state = formatter(this);
-    if state.calendar == 0 {
-        state.calendar = calendar_current(runtime::class_named("NSCalendar"), 0);
+    if state.calendar != 0 {
+        return state.calendar;
     }
-    state.calendar
+    if state.derived_calendar == 0 {
+        let (_, calendar_name) = locale_and_calendar(state);
+        let calendar_object = runtime::send(
+            runtime::class_named("NSCalendar"),
+            "calendarWithIdentifier:",
+            &[string::hand_out(&calendar_name)],
+        );
+        let locale = formatter_locale(this, 0);
+        if calendar_object != 0 {
+            runtime::send(calendar_object, "setLocale:", &[locale]);
+            state.derived_calendar = calendar_object;
+        } else {
+            state.derived_calendar = runtime::send(runtime::class_named("NSCalendar"), "currentCalendar", &[]);
+        }
+    }
+    state.derived_calendar
 }
 
 extern "C" fn formatter_set_calendar(this: Id, _: Sel, value: Id) {
-    formatter(this).calendar = value;
+    let state = formatter(this);
+    state.calendar = value;
+    state.derived_calendar = 0;
 }
 
 extern "C" fn formatter_relative(this: Id, _: Sel) -> bool {
@@ -382,19 +508,23 @@ extern "C" fn formatter_set_behavior(this: Id, _: Sel, value: usize) {
 }
 
 extern "C" fn formatter_am(this: Id, _: Sel) -> Id {
-    string::make(&formatter(this).am)
+    let state = formatter(this);
+    let (locale_id, calendar_name) = locale_and_calendar(state);
+    string::hand_out(&effective_am_pm(state, &locale_id, &calendar_name).0)
 }
 
 extern "C" fn formatter_set_am(this: Id, _: Sel, value: Id) {
-    formatter(this).am = string::get(value);
+    formatter(this).am = if value == 0 { None } else { Some(string::get(value)) };
 }
 
 extern "C" fn formatter_pm(this: Id, _: Sel) -> Id {
-    string::make(&formatter(this).pm)
+    let state = formatter(this);
+    let (locale_id, calendar_name) = locale_and_calendar(state);
+    string::hand_out(&effective_am_pm(state, &locale_id, &calendar_name).1)
 }
 
 extern "C" fn formatter_set_pm(this: Id, _: Sel, value: Id) {
-    formatter(this).pm = string::get(value);
+    formatter(this).pm = if value == 0 { None } else { Some(string::get(value)) };
 }
 
 extern "C" fn formatter_default_date(this: Id, _: Sel) -> Id {
@@ -405,35 +535,6 @@ extern "C" fn formatter_set_default_date(this: Id, _: Sel, value: Id) {
     formatter(this).default_date = value;
 }
 
-extern "C" fn formatter_month_symbols(_this: Id, _: Sel) -> Id {
-    collections::array_from(&MONTHS.iter().map(|month| string::hand_out(month)).collect::<Vec<_>>())
-}
-
-extern "C" fn formatter_short_month_symbols(_this: Id, _: Sel) -> Id {
-    collections::array_from(
-        &(1..=12)
-            .map(|month| string::hand_out(&month_name(Kind::Gregorian, month, 3)))
-            .collect::<Vec<_>>(),
-    )
-}
-
-extern "C" fn formatter_weekday_symbols(_this: Id, _: Sel) -> Id {
-    collections::array_from(
-        &WEEKDAYS
-            .iter()
-            .map(|weekday| string::hand_out(weekday))
-            .collect::<Vec<_>>(),
-    )
-}
-
-extern "C" fn formatter_short_weekday_symbols(_this: Id, _: Sel) -> Id {
-    collections::array_from(
-        &(1..=7)
-            .map(|weekday| string::hand_out(&weekday_name(weekday, 3)))
-            .collect::<Vec<_>>(),
-    )
-}
-
 extern "C" fn formatter_localized_string(class: Class, _: Sel, date: Id, date_style: usize, time_style: usize) -> Id {
     let object = runtime::alloc_instance(class);
     formatter_set_date_style(object, 0, date_style);
@@ -441,88 +542,20 @@ extern "C" fn formatter_localized_string(class: Class, _: Sel, date: Id, date_st
     formatter_string_from_date(object, 0, date)
 }
 
-/// Arranges template fields from `dateFormatFromTemplate:options:locale:` in English order.
-extern "C" fn formatter_format_from_template(_: Class, _: Sel, template: Id, _options: usize, _locale: Id) -> Id {
-    let fields: Vec<(char, usize)> = tokens(&string::get(template))
-        .into_iter()
-        .filter_map(|token| match token {
-            Token::Field(letter, width) => Some((letter, width)),
-            Token::Text(_) => None,
-        })
-        .collect();
-    let find = |letters: &str| {
-        fields
-            .iter()
-            .find(|(letter, _)| letters.contains(*letter))
-            .map(|&(letter, width)| letter.to_string().repeat(width))
-    };
-    let quarter = find("Qq");
-    let (weekday, month, day, year) = (find("Ec"), find("ML"), find("d"), find("yY"));
-    let textual_month = fields
-        .iter()
-        .any(|(letter, width)| "ML".contains(*letter) && *width >= 3);
-    let mut date = String::new();
-    if textual_month {
-        if let Some(weekday) = &weekday {
-            date.push_str(&format!("{weekday}, "));
-        }
-        date.push_str(month.as_deref().unwrap_or(""));
-        if let Some(day) = &day {
-            date.push_str(&format!(" {day}"));
-        }
-        if let Some(year) = &year {
-            date.push_str(&format!("{}{year}", if day.is_some() { ", " } else { " " }));
-        }
+/// Resolves `dateFormatFromTemplate:options:locale:` via CLDR skeleton matching.
+extern "C" fn formatter_format_from_template(_: Class, _: Sel, template: Id, _options: usize, locale: Id) -> Id {
+    if template == 0 {
+        return string::hand_out("");
+    }
+    let effective_locale = if locale != 0 {
+        locale
     } else {
-        let parts: Vec<String> = [month.clone(), day.clone(), year.clone()]
-            .into_iter()
-            .flatten()
-            .collect();
-        if let Some(weekday) = &weekday {
-            date.push_str(&format!("{weekday}, "));
-        }
-        date.push_str(&parts.join("/"));
-    }
-    if let Some(quarter) = quarter {
-        date.insert_str(0, &format!("{quarter} "));
-    }
-    // The letter `j` means the usual clock; two of them ask for the longer AM or PM.
-    let half_day = if find("j").is_some_and(|token| token.len() == 2) {
-        " aaaa"
-    } else {
-        " a"
+        runtime::send(runtime::class_named("NSLocale"), "currentLocale", &[])
     };
-    let hour = find("hHkKj").map(|token| match token.as_str() {
-        "j" | "jj" => "h".to_string(),
-        "H" => "HH".to_string(),
-        _ => token.replace('j', "h"),
-    });
-    let mut time = String::new();
-    if let Some(hour) = &hour {
-        time.push_str(hour);
-        // After an hour, minutes and seconds always have two digits.
-        if find("m").is_some() {
-            time.push_str(":mm");
-        }
-        if find("s").is_some() {
-            time.push_str(":ss");
-        }
-        if hour.starts_with(['h', 'K']) {
-            time.push_str(half_day);
-        }
-    } else if let Some(minute) = find("m") {
-        time = if find("s").is_some() {
-            "mm:ss".to_string()
-        } else {
-            minute
-        };
-    }
-    let joined = match (date.trim().is_empty(), time.is_empty()) {
-        (false, false) => format!("{}, {time}", date.trim()),
-        (false, true) => date.trim().to_string(),
-        _ => time,
-    };
-    string::make(&joined)
+    let locale_id = string::get(runtime::send(effective_locale, "localeIdentifier", &[]));
+    let calendar_name = language_data::supplemental::preferred_calendar_for_locale(&locale_id);
+    let result = language_data::dates::format_from_template(&locale_id, &calendar_name, &string::get(template));
+    string::hand_out(&result)
 }
 
 extern "C" fn formatter_set_default_behavior(_: Class, _: Sel, behavior: usize) {

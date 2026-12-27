@@ -336,25 +336,8 @@ extern "C" fn ubiquity_container(_this: Id, _selector: Sel, _identifier: Id) -> 
 }
 
 extern "C" fn enumerator_at_path(_this: Id, _selector: Sel, path: Id) -> Id {
-    fn walk(base: &Path, here: &Path, out: &mut Vec<String>) {
-        if let Ok(entries) = std::fs::read_dir(here) {
-            let mut entries: Vec<_> = entries.filter_map(|entry| entry.ok()).collect();
-            entries.sort_by_key(|entry| entry.file_name());
-            for entry in entries {
-                let full = entry.path();
-                if let Ok(relative) = full.strip_prefix(base) {
-                    out.push(relative.to_string_lossy().into_owned());
-                }
-                if entry.file_type().map(|file_type| file_type.is_dir()).unwrap_or(false) {
-                    walk(base, &full, out);
-                }
-            }
-        }
-    }
-    let base = std::path::PathBuf::from(path_of(path));
-    let mut names = Vec::new();
-    walk(&base, &base, &mut names);
-    collections::enumerator(names.iter().map(|name| string::make(name)).collect())
+    let base = std::path::PathBuf::from(paths::host_path_string(&path_of(path)));
+    super::directory_enumerator::for_path(base)
 }
 
 /// Converts raw UTF-8 file-system path bytes into an `NSString`.

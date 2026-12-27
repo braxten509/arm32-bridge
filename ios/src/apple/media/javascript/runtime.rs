@@ -448,6 +448,7 @@ extern "C" fn global_context_release(context: ContextHandle) {
         return;
     }
     std::sync::atomic::fence(Ordering::Acquire);
+    super::bigint_and_promises::forget_inspectable_context(context);
     let boxed = unsafe { Box::from_raw(context as *mut ContextRecord) };
     let group_record = unsafe { &*(boxed.group_handle as *const ContextGroup) };
     let raw_runtime = group_record.raw_runtime as *mut quickjs::JSRuntime;

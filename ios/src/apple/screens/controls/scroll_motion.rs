@@ -111,6 +111,30 @@ pub(super) fn forget(view: Id) {
     }
 }
 
+/// Reports whether `view` has an active animated scroll slide.
+pub(super) fn is_sliding(view: Id) -> bool {
+    SLIDES
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|table| table.contains_key(&view))
+}
+
+/// Reports whether `view` is currently coasting after a drag.
+pub(super) fn is_coasting(view: Id) -> bool {
+    COASTING
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|table| table.contains_key(&view))
+}
+
+/// Stops any active slide or inertial coasting on `view`.
+pub(super) fn stop_motion(view: Id) {
+    finish_slide(view);
+    stop_coast(view);
+}
+
 /// Reports whether any scroll view is currently coasting.
 pub(super) fn any_coasting() -> bool {
     COASTING.lock().unwrap().as_ref().is_some_and(|table| !table.is_empty())

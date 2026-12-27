@@ -37,7 +37,7 @@ fn locales_name_languages_countries_and_currencies() {
     );
     assert_eq!(
         name(english, "kCFLocaleIdentifierKey", "zh-Hans"),
-        some("Chinese (Simplified)")
+        some("Chinese, Simplified")
     );
     assert_eq!(name(english, "currency", "EUR"), some("Euro"));
     assert_eq!(name(english, "kCFLocaleCurrencySymbolKey", "GBP"), some("£"));

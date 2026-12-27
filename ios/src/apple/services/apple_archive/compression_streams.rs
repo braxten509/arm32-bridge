@@ -1,19 +1,17 @@
 //! Apple Archive compression and decompression byte streams (`AACompression*`, `AADecompression*`).
 //!
-//! Used by `super::byte_streams` and `super::encryption`. Uses `crate::apple_system::libc::packing`,
-//! `miniz_oxide` and `super::byte_streams` I/O helpers.
+//! Used by `super::byte_streams`. Uses `super::compression_payloads`, `crate::apple_system::libc::packing`
+//! and `super::byte_streams` I/O helpers.
 //!
-//! Main parts, in order: `register`, payload compression helpers, `CompressionWriter`,
+//! Main parts, in order: `register`, the block magic, `CompressionWriter`,
 //! `DecompressionReader` with sequential and random-access block reading, and C entry points.
 
 use super::byte_streams::{
     read_all_bytes, read_at_bytes, read_exact_or_eof, seek_bytes, wrap_stream, write_all_bytes, ByteStream,
     ByteStreamKind,
 };
-use super::{
-    COMPRESSION_LZ4, COMPRESSION_LZBITMAP, COMPRESSION_LZFSE, COMPRESSION_LZMA, COMPRESSION_NONE, COMPRESSION_ZLIB,
-    STATUS_ERROR, STATUS_OK,
-};
+use super::compression_payloads::{algorithm_code_byte, algorithm_from_code_byte, compress_block, decompress_block};
+use super::{COMPRESSION_NONE, STATUS_ERROR, STATUS_OK};
 use crate::apple_system::libc::packing;
 use crate::loader::symbols::Registry;
 
@@ -21,8 +19,6 @@ const BLOCK_MAGIC_PREFIX: [u8; 3] = *b"pbz";
 const BLOCK_HEADER_SIZE: usize = 12;
 const BLOCK_PREFIX_SIZE: usize = 16;
 const DEFAULT_BLOCK_SIZE: usize = 1 << 20;
-/// How hard zlib blocks are packed.
-const ZLIB_LEVEL: u8 = 5;
 
 /// Registers the compression and decompression byte-stream C entry points.
 pub(super) fn register(registry: &mut Registry) {
@@ -41,102 +37,16 @@ pub(super) fn register(registry: &mut Registry) {
     );
 }
 
-/// Returns whether `algorithm` is a supported Apple Archive compression identifier.
-pub(super) fn is_known_compression_algorithm(algorithm: u32) -> bool {
-    resolve_compression_algorithm(algorithm).is_ok()
-}
-
-/// Maps an Apple Archive compression identifier to a `packing` algorithm code, `Ok(None)` for raw,
-/// or `Err(())` for an unknown identifier.
-pub(super) fn resolve_compression_algorithm(algorithm: u32) -> Result<Option<u32>, ()> {
-    match algorithm {
-        COMPRESSION_NONE => Ok(None),
-        COMPRESSION_LZ4 => Ok(Some(packing::LZ4)),
-        COMPRESSION_ZLIB => Ok(Some(packing::ZLIB)),
-        COMPRESSION_LZMA => Ok(Some(packing::LZMA)),
-        COMPRESSION_LZBITMAP => Ok(Some(packing::LZBITMAP)),
-        COMPRESSION_LZFSE => Ok(Some(packing::LZFSE)),
-        _ => Err(()),
-    }
-}
-
-/// Compresses one payload block according to an Apple Archive compression identifier.
-pub(super) fn compress_payload(algorithm: u32, bytes: &[u8]) -> Option<Vec<u8>> {
-    match resolve_compression_algorithm(algorithm).ok()? {
-        None => Some(bytes.to_vec()),
-        Some(code) => packing::pack(code, bytes),
-    }
-}
-
-/// Decompresses one payload block according to an Apple Archive compression identifier.
-pub(super) fn decompress_payload(algorithm: u32, bytes: &[u8]) -> Option<Vec<u8>> {
-    match resolve_compression_algorithm(algorithm).ok()? {
-        None => Some(bytes.to_vec()),
-        Some(code) => packing::unpack(code, bytes, None),
-    }
-}
-
 fn block_magic_for_algorithm(algorithm: u32) -> Option<[u8; 4]> {
-    let suffix = match algorithm {
-        COMPRESSION_NONE => b'-',
-        COMPRESSION_LZ4 => b'4',
-        COMPRESSION_ZLIB => b'z',
-        COMPRESSION_LZMA => b'x',
-        COMPRESSION_LZBITMAP => b'b',
-        COMPRESSION_LZFSE => b'e',
-        _ => return None,
-    };
-    Some([
-        BLOCK_MAGIC_PREFIX[0],
-        BLOCK_MAGIC_PREFIX[1],
-        BLOCK_MAGIC_PREFIX[2],
-        suffix,
-    ])
+    let [first, second, third] = BLOCK_MAGIC_PREFIX;
+    Some([first, second, third, algorithm_code_byte(algorithm)?])
 }
 
 fn algorithm_from_block_magic(magic: &[u8]) -> Option<u32> {
     if magic.len() < 4 || magic[..3] != BLOCK_MAGIC_PREFIX {
         return None;
     }
-    match magic[3] {
-        b'e' => Some(COMPRESSION_LZFSE),
-        b'x' => Some(COMPRESSION_LZMA),
-        b'4' => Some(COMPRESSION_LZ4),
-        b'z' => Some(COMPRESSION_ZLIB),
-        b'b' => Some(COMPRESSION_LZBITMAP),
-        b'-' => Some(COMPRESSION_NONE),
-        _ => None,
-    }
-}
-
-/// Packs one block; unlike `packing`, blocks of the zlib kind have zlib's header and checksum around them.
-fn compress_block(algorithm: u32, bytes: &[u8]) -> Option<Vec<u8>> {
-    if matches!(algorithm, COMPRESSION_ZLIB) {
-        return Some(miniz_oxide::deflate::compress_to_vec_zlib(bytes, ZLIB_LEVEL));
-    }
-    compress_payload(algorithm, bytes)
-}
-
-/// Unpacks one block of a known plain size; zlib blocks are read with and without their header.
-fn decompress_block(algorithm: u32, packed: &[u8], expected_plain_size: usize) -> Option<Vec<u8>> {
-    if packed.len() == expected_plain_size {
-        return Some(packed.to_vec());
-    }
-    if algorithm == COMPRESSION_NONE {
-        return None;
-    }
-    let room = expected_plain_size.saturating_add(1);
-    if matches!(algorithm, COMPRESSION_ZLIB) {
-        if let Ok(unpacked) = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(packed, room) {
-            return (unpacked.len() == expected_plain_size).then_some(unpacked);
-        }
-    }
-    let code = resolve_compression_algorithm(algorithm).ok()??;
-    let unpacked = packing::unpack(code, packed, Some(room))?;
-    if unpacked.len() != expected_plain_size {
-        return None;
-    }
-    Some(unpacked)
+    algorithm_from_code_byte(magic[3])
 }
 
 unsafe fn read_at_exact_or_eof(source: *mut ByteStream, buffer: &mut [u8], offset: i64) -> Result<bool, ()> {

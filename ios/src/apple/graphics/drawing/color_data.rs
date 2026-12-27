@@ -7,13 +7,14 @@
 //! lists, then `CGColorConversionInfo` and its bulk conversion.
 
 use super::color_models::{calibrated_gray, calibrated_rgb, lab, named_model, profile_model, ColorModel};
-use super::color_space::{space_object, space_of};
+use super::color_space::{space_components, space_object, space_of, to_rgba};
 use super::image_objects::{state, wrap};
 use super::named_colors::{name_of, named_space};
 use super::pixel_format::{layout, Space};
 use super::shapes::provider_bytes;
 use crate::apple::core_data::{data, string};
 use crate::apple::shared::object::define_class;
+use crate::apple::shared::type_ids;
 use crate::apple_objects::runtime::{self, Class, Id};
 use crate::loader::symbols::Registry;
 
@@ -110,7 +111,7 @@ extern "C" fn icc_based(components: usize, _range: *const f64, profile: Id, alte
 }
 
 /// A space from a `CFData` with a profile, or from a data provider with one.
-extern "C" fn from_profile(source: Id) -> Id {
+pub(super) extern "C" fn from_profile(source: Id) -> Id {
     if source == 0 {
         return 0;
     }
@@ -145,7 +146,7 @@ extern "C" fn copy_list(space: Id) -> Id {
     }
 }
 
-extern "C" fn from_list(list: Id) -> Id {
+pub(super) extern "C" fn from_list(list: Id) -> Id {
     if string::is_string(list) {
         let name = string::get(list);
         return if name.starts_with(PROFILE_KEY_PREFIX) {
@@ -163,21 +164,57 @@ struct Conversion {
     to: Space,
 }
 
-fn conversion_class() -> Class {
-    static CLASS: std::sync::OnceLock<Class> = std::sync::OnceLock::new();
-    *CLASS.get_or_init(|| define_class("CGColorConversionInfo", "NSObject", 16))
+pub(super) fn conversion_class() -> (Class, usize) {
+    static CLASS: std::sync::OnceLock<(Class, usize)> = std::sync::OnceLock::new();
+    *CLASS.get_or_init(|| {
+        let class = define_class("CGColorConversionInfo", "NSObject", 16);
+        let type_id = type_ids::bind_counted_class(class);
+        (class, type_id)
+    })
 }
 
-extern "C" fn conversion_create(from: Id, to: Id) -> Id {
+pub(super) extern "C" fn conversion_create(from: Id, to: Id) -> Id {
     let (from, to) = (space_of(from), space_of(to));
     if from == Space::None || to == Space::None {
         return 0;
     }
-    wrap(conversion_class(), Conversion { from, to })
+    wrap(conversion_class().0, Conversion { from, to })
 }
 
 extern "C" fn conversion_create_with(from: Id, to: Id, _options: Id) -> Id {
     conversion_create(from, to)
+}
+
+/// What `info` does to a pixel's color numbers, for Metal's image conversion: the source space's
+/// numbers in, the target space's numbers out. With it comes the source's count of color channels.
+pub(crate) fn pixel_conversion(info: Id) -> Option<(impl Fn([f32; 4]) -> [f32; 4] + Send + Sync + 'static, usize)> {
+    let conversion = state::<Conversion>(info, conversion_class().0)?;
+    let (from, to) = (conversion.from, conversion.to);
+    let count = space_components(from).min(4);
+    Some((move |numbers| converted(from, to, numbers), count))
+}
+
+fn converted(from: Space, to: Space, numbers: [f32; 4]) -> [f32; 4] {
+    let count = space_components(from).min(4);
+    // The color numbers, then an alpha of one.
+    let mut given = [0.0; 5];
+    for (slot, number) in given.iter_mut().zip(&numbers[..count]) {
+        *slot = f64::from(*number);
+    }
+    given[count] = 1.0;
+    if matches!(from, Space::Indexed(_)) {
+        given[0] *= 255.0;
+    }
+    let [red, green, blue, _] = to_rgba(from, &given);
+    let made = match to {
+        Space::Managed(model) => model.encode_srgb([red, green, blue]),
+        Space::Gray => {
+            let gray = 0.299 * red + 0.587 * green + 0.114 * blue;
+            [gray, gray, gray, 0.0]
+        }
+        _ => [red, green, blue, 0.0],
+    };
+    made.map(|number| number as f32)
 }
 
 /// `CGColorBufferFormat`: how one buffer of a bulk conversion lays out its pixels.
@@ -200,7 +237,7 @@ extern "C" fn conversion_convert(
     into: BufferFormat,
     _options: Id,
 ) -> bool {
-    let Some(conversion) = state::<Conversion>(info, conversion_class()) else {
+    let Some(conversion) = state::<Conversion>(info, conversion_class().0) else {
         return false;
     };
     if destination.is_null() || source.is_null() {

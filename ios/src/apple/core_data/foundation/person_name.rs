@@ -104,13 +104,38 @@ extern "C" fn hash(this: Id, _: Sel) -> usize {
         })
 }
 
+const DESCRIPTION_KEYS: [&str; 6] = [
+    "givenName",
+    "familyName",
+    "middleName",
+    "namePrefix",
+    "nameSuffix",
+    "nickname",
+];
+
 extern "C" fn describe(this: Id, _: Sel) -> Id {
-    let parts: Vec<String> = TEXT_KEYS
+    let parts: Vec<String> = DESCRIPTION_KEYS
         .iter()
-        .zip(texts(this))
-        .map(|(key, value)| format!("{key} = {}", value.unwrap_or_else(|| "(null)".into())))
+        .map(|&key| {
+            let value = stored(this, key);
+            let text = if value != 0 {
+                string::get(value)
+            } else {
+                "(null)".into()
+            };
+            format!("{key} = {text}")
+        })
         .collect();
-    string::make(&format!("<{CLASS_NAME}: {this:#x}> {{{}}}", parts.join(", ")))
+    let phonetic_value = stored(this, PHONETIC);
+    let phonetic_text = if phonetic_value != 0 {
+        string::get(runtime::send(phonetic_value, "description", &[]))
+    } else {
+        "(null)".into()
+    };
+    string::make(&format!(
+        "<{CLASS_NAME}: {this:#x}> {{{} {PHONETIC} = {phonetic_text} }}",
+        parts.join(", ")
+    ))
 }
 
 extern "C" fn copy(this: Id, _: Sel, _zone: usize) -> Id {

@@ -71,9 +71,11 @@ pub fn register(registry: &mut Registry) {
     core_data::security_key::register(registry);
     graphics::opengl::register(registry);
     graphics::eagl::register(registry);
+    graphics::model_io::register(registry);
     graphics::glkit::register(registry);
     graphics::io_surface::register(registry);
     graphics::metal::register(registry);
+    graphics::metal_fx::register(registry);
     graphics::scene_kit::register(registry);
     core_data::files::register(registry);
     services::services::register(registry);
@@ -92,6 +94,8 @@ pub fn register(registry: &mut Registry) {
     core_data::crypto::register(registry);
     core_data::json::register(registry);
     services::system::register(registry);
+    // After `services::system`: `MPSKeyedUnarchiver` is a kind of `NSKeyedUnarchiver`.
+    graphics::performance_shaders::register(registry);
     screens::touch::register(registry);
     screens::gestures::register();
     graphics::sprite_kit::register(registry);

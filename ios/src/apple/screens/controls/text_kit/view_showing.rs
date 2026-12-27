@@ -218,6 +218,7 @@ fn part(view: Id, key: &'static str, class: &str, at_back: bool) -> Id {
 }
 
 extern "C" fn lay(this: Id, _: Sel) {
+    super::text_kit_two_fragments::sync_attachment_views(this);
     measure(this);
     let dirty = property_get(this, DIRTY).unwrap_or(1) != 0;
     property_set(this, DIRTY, 0);

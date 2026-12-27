@@ -7,8 +7,12 @@
 
 mod coders;
 mod differences;
+mod duration_parts;
 mod durations;
 mod file_handles;
+mod foundation_collections;
+mod foundation_extras;
+mod foundation_files_urls;
 mod key_values;
 mod orthography;
 mod pipes;
@@ -29,4 +33,5 @@ pub fn register() {
     transformers::register();
     coders::register();
     streams::register();
+    foundation_extras::register();
 }

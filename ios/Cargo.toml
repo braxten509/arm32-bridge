@@ -36,6 +36,9 @@ des = "0.8"
 # Ciphers with a proof, key pairs and signatures for Apple's CryptoKit.
 chacha20poly1305 = { version = "0.11", default-features = false }
 ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
+# Comparing secrets in constant time (BSD-3-Clause) and wiping them (used under its MIT license).
+subtle = { version = "2.6", default-features = false }
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 ghash = "0.6"
 ml-dsa = { version = "0.1", default-features = false }
 ml-kem = { version = "0.3", features = ["hazmat"] }

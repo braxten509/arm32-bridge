@@ -13,6 +13,7 @@
 
 mod constants;
 mod descriptor;
+mod extra_symbols;
 mod font;
 mod font_faces;
 mod font_manager;
@@ -92,6 +93,7 @@ pub fn register(registry: &mut Registry) {
     run::register(registry);
     line::register(registry);
     frame::register(registry);
+    extra_symbols::register(registry);
 }
 
 /// Returns the `(Class, CFTypeID)` pair for counted `CGFont` objects, initializing it once.

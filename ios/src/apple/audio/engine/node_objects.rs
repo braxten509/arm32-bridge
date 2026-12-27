@@ -7,7 +7,7 @@
 //! node can do, taps, mixing settings, mixers, 3D rooms, and a game's own sources.
 
 use super::effects::Numbers;
-use super::formats::{format_of, make_format, standard};
+use super::formats::{format_of, make_format, make_format_with_layout, standard};
 use super::graph::{with_graph, with_node, Kind, Node, Room};
 use super::news::Handler;
 use super::running;
@@ -262,16 +262,34 @@ extern "C" fn number_of_outputs(this: Id, _: Sel) -> usize {
 }
 
 extern "C" fn input_format(this: Id, _: Sel, bus: usize) -> Id {
-    let (rate, channels) = with_graph(|graph| {
-        let link = graph.nodes.get(&this).and_then(|node| node.inputs.get(&bus));
-        graph.shape(link.map_or(this, |link| link.from))
+    let (rate, channels, is_mixer) = with_graph(|graph| {
+        let node = graph.nodes.get(&this);
+        let is_mixer = node.is_some_and(|node| matches!(node.kind, Kind::Mixer));
+        let link = node.and_then(|node| node.inputs.get(&bus));
+        let (rate, channels) = graph.shape(link.map_or(this, |link| link.from));
+        (rate, channels, is_mixer)
     });
-    make_format(standard(rate, channels as u32))
+    if is_mixer {
+        make_format_with_layout(standard(rate, channels as u32))
+    } else {
+        make_format(standard(rate, channels as u32))
+    }
 }
 
 extern "C" fn output_format(this: Id, _: Sel, _bus: usize) -> Id {
-    let (rate, channels) = with_graph(|graph| graph.shape(this));
-    make_format(standard(rate, channels as u32))
+    let (rate, channels, is_mixer) = with_graph(|graph| {
+        let is_mixer = graph
+            .nodes
+            .get(&this)
+            .is_some_and(|node| matches!(node.kind, Kind::Mixer));
+        let (rate, channels) = graph.shape(this);
+        (rate, channels, is_mixer)
+    });
+    if is_mixer {
+        make_format_with_layout(standard(rate, channels as u32))
+    } else {
+        make_format(standard(rate, channels as u32))
+    }
 }
 
 extern "C" fn no_name(_: Id, _: Sel, _bus: usize) -> Id {

@@ -308,6 +308,7 @@ extern "C" fn buffer_contents(this: Id, _selector: Sel) -> usize {
         .lock()
         .unwrap()
         .get(&this)
+        .filter(|state| state.storage_mode != STORAGE_MODE_PRIVATE)
         .map(|state| state.raw_pointer() as usize)
         .unwrap_or(0)
 }

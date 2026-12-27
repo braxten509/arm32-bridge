@@ -10,7 +10,7 @@
 //! (`now_since_2001`, `date`, `date_from_unix_seconds`, `date_value`), `register`, and Objective-C
 //! `NSDate` methods.
 
-use crate::apple::core_data::dates::civil_from_days;
+use crate::apple::core_data::dates::apple_gregorian_from_days;
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -213,7 +213,7 @@ extern "C" fn date_later(this: Id, _: Sel, other: Id) -> Id {
 /// The moment at Greenwich, like `2024-12-24 11:30:45 +0000`.
 extern "C" fn date_description(this: Id, _: Sel) -> Id {
     let unix = (date_value(this) + SINCE_1970).floor() as i64;
-    let (year, month, day) = civil_from_days(unix.div_euclid(SECONDS_PER_DAY));
+    let (year, month, day) = apple_gregorian_from_days(unix.div_euclid(SECONDS_PER_DAY));
     let second = unix.rem_euclid(SECONDS_PER_DAY);
     string::make(&format!(
         "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} +0000",

@@ -28,7 +28,7 @@ typealias ReadBlobCallback = @convention(c) (UnsafeMutableRawPointer?, UInt32, U
 func aaFileStream(_ path: UnsafePointer<CChar>, _ flags: Int32, _ mode: UInt16) -> OpaquePointer?
 @_silgen_name("AAFileStreamOpenWithFD")
 func aaDescriptorStream(_ descriptor: Int32, _ closes: Int32) -> OpaquePointer?
-@_silgen_name("AATemporaryFileStreamOpen")
+@_silgen_name("AATempFileStreamOpen")
 func aaTemporaryStream() -> OpaquePointer?
 @_silgen_name("AACompressionOutputStreamOpen")
 func aaCompressionStream(

@@ -48,6 +48,16 @@ pub(super) fn register() {
             ("addResidencySets:count:", keep_many as usize),
             ("removeResidencySet:", nothing_one as usize),
             ("removeResidencySets:count:", nothing_two as usize),
+            ("updateTextureMappings:heap:operations:count:", nothing_four as usize),
+            (
+                "copyTextureMappingsFromTexture:toTexture:operations:count:",
+                nothing_four as usize,
+            ),
+            ("updateBufferMappings:heap:operations:count:", nothing_four as usize),
+            (
+                "copyBufferMappingsFromBuffer:toBuffer:operations:count:",
+                nothing_four as usize,
+            ),
             ("label", label_of as usize),
             ("device", device_of as usize),
         ],
@@ -109,6 +119,7 @@ pub(super) fn register() {
 extern "C" fn nothing(_: Id, _: Sel) {}
 extern "C" fn nothing_one(_: Id, _: Sel, _first: usize) {}
 extern "C" fn nothing_two(_: Id, _: Sel, _first: usize, _second: usize) {}
+extern "C" fn nothing_four(_: Id, _: Sel, _first: usize, _second: usize, _third: usize, _fourth: usize) {}
 
 extern "C" fn label_of(this: Id, _: Sel) -> Id {
     properties::property_get(this, "label").unwrap_or(0) as Id
