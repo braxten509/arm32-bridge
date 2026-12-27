@@ -9,7 +9,7 @@
 
 use std::cell::RefCell;
 
-use super::super::button_layout::{title_shown, BUTTON_TITLE_FONT_SIZE};
+use super::super::button_layout::{title_shown, usual_font};
 use super::super::control::{control_state, state_get};
 use super::super::fonts::{font, text_size, SYSTEM_FONT};
 use super::super::helpers::{class_is, get_float, get_id, set_float, text_of, Insets};
@@ -223,7 +223,7 @@ pub(super) fn baseline(item: Id, last: bool) -> (f64, f64) {
 /// The font of a button's title. Asking the button for its label would make one and lay it out.
 fn title_font(button: Id) -> Id {
     match get_id(button, "titleLabel") {
-        0 => font(SYSTEM_FONT, BUTTON_TITLE_FONT_SIZE),
+        0 => usual_font(button),
         label => runtime::send(label, "font", &[]),
     }
 }

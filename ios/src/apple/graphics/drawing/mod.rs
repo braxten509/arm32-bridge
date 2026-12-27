@@ -62,7 +62,7 @@ use crate::loader::symbols::Registry;
 
 pub use box_pictures::{field_box_picture, BoxLook};
 pub use canvas_state::Canvas;
-pub(crate) use color_extras::is_lab_space;
+pub(crate) use color_extras::{is_gray_color, is_lab_space};
 pub use color_space::{color_rgba, make_color, rgba_if_color, space_create_rgb, space_object, space_of};
 pub use compose::{
     backdrop_picture, box_picture, cg_picture, cg_size, gradient_picture, group_pictures, image_of_pictures,

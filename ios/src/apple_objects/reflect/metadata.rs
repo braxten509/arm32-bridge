@@ -146,7 +146,7 @@ pub(super) extern "C" fn protocol_copy_protocols(protocol: usize, count: *mut u3
 }
 
 extern "C" fn get_protocol(name: *const libc::c_char) -> usize {
-    runtime::protocol_named(&unsafe { cstr(name as usize) })
+    runtime::protocol_or_apples(&unsafe { cstr(name as usize) })
 }
 
 extern "C" fn protocol_get_name(protocol: usize) -> usize {

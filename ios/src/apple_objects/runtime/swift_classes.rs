@@ -6,10 +6,13 @@
 //! `crate::loader::images`.
 //!
 //! Main parts, in order: Mach-O class metadata constants, a class's Swift mark, public
-//! `swift_class_named` and `realize_swift_class`, classes found at their first message, the
+//! `swift_class_named` and `realize_swift_class`, Swift's own set-up of
+//! a class, classes found at their first message, the
 //! recursive realization and stub-merging helpers, and moving a class under another parent.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -21,6 +24,9 @@ const MAX_SUPERCLASS_DEPTH: usize = 256;
 const CLASS_DATA_MASK: usize = !7;
 /// The flag (in the first word of a class's fixed part) that says it is a metaclass.
 const CLASS_RO_META: u32 = 1;
+/// The flag that says a function of Swift's lays out the class before its first use, and where that function is.
+const CLASS_RO_HAS_SWIFT_SET_UP: u32 = 1 << 6;
+const CLASS_RO_SWIFT_SET_UP_OFFSET: usize = 72;
 const CLASS_RO_INSTANCE_START_OFFSET: usize = 4;
 const CLASS_RO_INSTANCE_SIZE_OFFSET: usize = 8;
 const CLASS_RO_NAME_OFFSET: usize = 24;
@@ -86,6 +92,66 @@ pub fn realize_swift_class(class: Class, previously: Class) -> Class {
     class
 }
 
+/// Classes of loaded files that Swift still has to lay out, each with the function that does.
+static WAITING: Mutex<Option<HashMap<Class, usize>>> = Mutex::new(None);
+
+thread_local! {
+    /// Classes this thread is laying out now: Swift's function comes back here for them.
+    static BEING_SET_UP: RefCell<Vec<Class>> = const { RefCell::new(Vec::new()) };
+}
+
+fn waiting() -> MutexGuard<'static, Option<HashMap<Class, usize>>> {
+    WAITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Notes a class of a loaded file whose fields Swift lays out at its first use.
+///
+/// That is so when a field's size is only known while running, as with a type of another library.
+pub(super) unsafe fn note_swift_set_up(class: Class, read_only: usize) {
+    if read::<u32>(read_only) & CLASS_RO_HAS_SWIFT_SET_UP == 0 {
+        return;
+    }
+    let function = read::<usize>(read_only + CLASS_RO_SWIFT_SET_UP_OFFSET);
+    if function != 0 {
+        waiting().get_or_insert_with(HashMap::default).insert(class, function);
+    }
+}
+
+/// Has Swift lay out a class and its parents, parents first, if that is still to be done.
+///
+/// Until then the places of its fields read 0, and the first field written would overwrite the
+/// object's own class. Must be called without the runtime's lock, as Swift's function comes back to it.
+pub(in crate::apple_objects) fn set_up_swift_class(class: Class) {
+    if class == 0 || waiting().as_ref().is_none_or(HashMap::is_empty) {
+        return;
+    }
+    let mut chain = Vec::new();
+    {
+        let runtime = lock();
+        let mut current = class;
+        while let Some(record) = runtime.classes.get(&current) {
+            chain.push(current);
+            current = record.superclass;
+        }
+    }
+    for entry in chain.into_iter().rev() {
+        let function = waiting().as_ref().and_then(|classes| classes.get(&entry).copied());
+        let Some(function) = function else { continue };
+        if BEING_SET_UP.with(|classes| classes.borrow().contains(&entry)) {
+            continue;
+        }
+        BEING_SET_UP.with(|classes| classes.borrow_mut().push(entry));
+        // SAFETY: `Class (*)(Class, void *)`, the shape the class's file promises with the flag.
+        let set_up: extern "C" fn(Class, usize) -> Class = unsafe { std::mem::transmute(function) };
+        set_up(entry, 0);
+        BEING_SET_UP.with(|classes| classes.borrow_mut().retain(|&class| class != entry));
+        // Only now: another thread that comes meanwhile asks Swift too, which makes it wait.
+        if let Some(classes) = waiting().as_mut() {
+            classes.remove(&entry);
+        }
+    }
+}
+
 /// Registers the class behind `receiver` (a class, or an object of one) at its first message.
 ///
 /// Swift's compiler makes some classes that no list of a file names, such as the ready-made
@@ -141,6 +207,9 @@ fn realize_swift_inner(runtime: &mut Runtime, class: Class, previously: Class, d
             .get(&superclass)
             .map(|record| record.instance_size)
             .unwrap_or(0);
+        if !already_realized {
+            note_swift_set_up(class, read_only);
+        }
         if !already_realized && superclass != 0 && super_size > instance_start && !begins_with_swift_count(read_only) {
             instance_size += slide_ivars(read_only, super_size - instance_start);
         }

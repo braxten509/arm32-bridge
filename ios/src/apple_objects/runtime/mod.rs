@@ -43,10 +43,11 @@ pub(crate) use dispatch::{ensure_initialized, find_method};
 pub use dispatch::{imp_for, ios_objc_msgSend, ios_objc_msgSendSuper, ios_objc_msgSendSuper2, responds, send};
 pub use loading::{
     add_protocols, conforms, conforms_itself, game_method_names, image_classes, load_images, protocol_matches,
-    protocol_named, read_class_pair, register_protocol, run_load_methods,
+    protocol_named, protocol_or_apples, read_class_pair, register_protocol, run_load_methods,
 };
 pub use members::{construct_members, destruct_members};
 pub(crate) use method_lists::compiled_methods;
+pub(super) use swift_classes::set_up_swift_class;
 pub use swift_classes::{realize_swift_class, swift_class_named};
 
 const MAX_SUPERCLASS_DEPTH: usize = 256;

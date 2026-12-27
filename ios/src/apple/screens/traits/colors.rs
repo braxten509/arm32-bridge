@@ -15,14 +15,13 @@ use super::collection::{
     current, device_collection, exchange_current, is_special, set_of, Set, DARK_STYLE, LEVEL, STYLE,
 };
 use super::inherited::current_set;
-use crate::apple::screens::views::color;
+use crate::apple::screens::views::{color, is_gray, mark_gray, COLOR_INSTANCE_SIZE};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 
 const CLASS: &str = "UIDynamicProviderColor";
-const INSTANCE_SIZE: usize = 40;
 type Numbers = [f64; 4];
 
 /// Where a changing color gets its numbers.
@@ -48,7 +47,7 @@ fn source_of(object: Id) -> Option<Source> {
 }
 
 pub(super) fn register() {
-    let class = define_class(CLASS, "UIColor", INSTANCE_SIZE);
+    let class = define_class(CLASS, "UIColor", COLOR_INSTANCE_SIZE);
     methods(
         class,
         &[
@@ -74,7 +73,9 @@ fn made(source: Source) -> Id {
         .get_or_insert_with(HashMap::new)
         .insert(object, source);
     let before = exchange_current(0);
-    let numbers = numbers_for(source, set_of(device_collection()));
+    let set = set_of(device_collection());
+    let numbers = numbers_for(source, set);
+    mark_gray(object, is_gray_for(source, set));
     exchange_current(before);
     write(object, numbers);
     object
@@ -140,10 +141,7 @@ fn numbers_for(source: Source, set: Set) -> Numbers {
         }
         Source::Pair(light, _) => light,
         Source::Block(block) => {
-            // SAFETY: a `UIColor *(^)(UITraitCollection *)`.
-            let choose: extern "C" fn(usize, Id) -> Id =
-                unsafe { std::mem::transmute((*(block as *const BlockHeader)).invoke) };
-            let chosen = choose(block, super::collection::object_of(set));
+            let chosen = chosen_by(block, set);
             match source_of(chosen) {
                 _ if chosen == 0 => [0.0; 4],
                 Some(inner) if inner != source => numbers_for(inner, set),
@@ -157,6 +155,32 @@ fn numbers_for(source: Source, set: Set) -> Numbers {
     }
 }
 
+/// Whether a color is a gray for `set`: one of Apple's without a tint, or what a program's block picks.
+fn is_gray_for(source: Source, set: Set) -> bool {
+    match source {
+        Source::Pair(..) | Source::Levels(..) => {
+            let [red, green, blue, _] = numbers_for(source, set);
+            red == green && green == blue
+        }
+        Source::Block(block) => {
+            let chosen = chosen_by(block, set);
+            match source_of(chosen) {
+                Some(inner) if inner != source => is_gray_for(inner, set),
+                _ => chosen != 0 && is_gray(chosen),
+            }
+        }
+        Source::Faded(other, _) => source_of(other).map_or_else(|| is_gray(other), |inner| is_gray_for(inner, set)),
+    }
+}
+
+/// The color a program's block picks for `set`.
+fn chosen_by(block: usize, set: Set) -> Id {
+    // SAFETY: a `UIColor *(^)(UITraitCollection *)`.
+    let choose: extern "C" fn(usize, Id) -> Id =
+        unsafe { std::mem::transmute((*(block as *const BlockHeader)).invoke) };
+    choose(block, super::collection::object_of(set))
+}
+
 /// The numbers of a color for what is being drawn, if that is not the plain device and the color changes with it.
 pub(crate) fn resolved_now(object: Id) -> Option<Numbers> {
     if !is_special() || object == 0 {
@@ -166,14 +190,18 @@ pub(crate) fn resolved_now(object: Id) -> Option<Numbers> {
 }
 
 /// The plain color a changing one is for a collection; it lives as long as that.
-fn plain(object: Id, numbers: Numbers) -> Id {
+fn plain(object: Id, numbers: Numbers, is_gray_now: bool) -> Id {
     let mut plain = PLAIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let known = plain.get_or_insert_with(HashMap::new).entry(object).or_default();
-    if let Some(&one) = known.iter().find(|&&one| read(one) == numbers) {
+    if let Some(&one) = known
+        .iter()
+        .find(|&&one| read(one) == numbers && is_gray(one) == is_gray_now)
+    {
         return one;
     }
     let [red, green, blue, alpha] = numbers;
     let new = color(red, green, blue, alpha);
+    mark_gray(new, is_gray_now);
     known.push(new);
     new
 }
@@ -292,7 +320,7 @@ extern "C" fn core_color(this: Id, _: Sel) -> Id {
         return this;
     };
     let set = set_of(current());
-    plain(this, numbers_for(source, set))
+    plain(this, numbers_for(source, set), is_gray_for(source, set))
 }
 
 extern "C" fn resolved(this: Id, _: Sel, traits: Id) -> Id {
@@ -303,7 +331,7 @@ extern "C" fn resolved(this: Id, _: Sel, traits: Id) -> Id {
     if traits != 0 {
         set = super::collection::merge(set, set_of(traits));
     }
-    plain(this, numbers_for(source, set))
+    plain(this, numbers_for(source, set), is_gray_for(source, set))
 }
 
 extern "C" fn with_alpha(this: Id, _: Sel, alpha: f64) -> Id {

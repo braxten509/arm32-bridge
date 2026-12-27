@@ -10,7 +10,7 @@
 //!
 //! As on an iPhone they are two views inside the scroll view, clear until a finger scrolls or a game asks for them.
 
-use super::control_parts::{paint, round, slide_for};
+use super::control_parts::{round, slide_for};
 use super::helpers::{
     class_is, frame_of, get_flag, get_float, get_id, new_view_named, set_float, set_frame, view_class, Insets,
 };
@@ -18,7 +18,7 @@ use super::scroll::content_offset_of;
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::animation::Value;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
-use crate::apple::screens::views::{animate_here, screen_points, view_state, window_of};
+use crate::apple::screens::views::{animate_here, gray, screen_points, view_state, window_of};
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id};
@@ -45,6 +45,8 @@ const STYLE_BLACK: usize = 1;
 const STYLE_WHITE: usize = 2;
 const DARK_INTERFACE: usize = 2;
 const RIGHT_TO_LEFT: usize = 4;
+/// Flexible width and height.
+const FILLS_PARENT: usize = 2 | 16;
 
 /// One of the two bars, with where its scroll view keeps it and what turns it on.
 pub(super) struct Bar {
@@ -188,11 +190,23 @@ fn view_of(scroll: Id, bar: &Bar) -> Option<Id> {
     Some(get_id(scroll, bar.view)).filter(|&view| view != 0 && view_state(view).superview == scroll)
 }
 
+/// The view inside a bar that has its color and round ends.
+fn inner_of(view: Id) -> Id {
+    view_state(view).subviews.first().copied().unwrap_or(0)
+}
+
 fn make(scroll: Id, bar: &Bar) {
     let view = new_view_named(BAR_CLASS, frame_for(scroll, bar));
     runtime::send(view, "setUserInteractionEnabled:", &[0]);
-    round(view, THICKNESS / 2.0);
     set_alpha(view, 0.0);
+    let size = frame_of(view).size;
+    let inner = new_view_named("UIView", Rect::new(0.0, 0.0, size.width, size.height));
+    runtime::send(inner, "setUserInteractionEnabled:", &[0]);
+    runtime::send(inner, "setAutoresizingMask:", &[FILLS_PARENT]);
+    round(inner, THICKNESS / 2.0);
+    runtime::send(view, "addSubview:", &[inner]);
+    counted::release(inner);
+    color(scroll, view);
     property_set_object(scroll, bar.view, view);
     counted::release(view);
     runtime::send(scroll, "addSubview:", &[view]);
@@ -235,38 +249,41 @@ fn is_shown(view: Id) -> bool {
     get_float(view, "alpha", 1.0) > 0.0
 }
 
-/// Moves the bars that are seen along with the content.
+/// Moves the bars along with the content, also while they are clear, as on an iPhone.
 pub(super) fn follow(scroll: Id) {
     for bar in [&UPRIGHT, &LEVEL] {
-        if let Some(view) = view_of(scroll, bar).filter(|&view| is_shown(view)) {
+        if let Some(view) = view_of(scroll, bar) {
             set_frame(view, frame_for(scroll, bar));
         }
     }
 }
 
-fn color_for(scroll: Id) -> [f64; 4] {
+/// Gives a bar the color that suits its scroll view.
+fn color(scroll: Id, view: Id) {
     let is_dark = || {
         let traits = runtime::send(scroll, "traitCollection", &[]);
         runtime::send(traits, "userInterfaceStyle", &[]) == DARK_INTERFACE
     };
-    match runtime::send(scroll, "indicatorStyle", &[]) {
-        STYLE_BLACK => [0.0, 0.0, 0.0, 0.5],
-        STYLE_WHITE => [1.0, 1.0, 1.0, 0.5],
-        _ if is_dark() => [1.0, 1.0, 1.0, 0.5],
-        _ => [0.0, 0.0, 0.0, 0.35],
-    }
+    let (white, alpha) = match runtime::send(scroll, "indicatorStyle", &[]) {
+        STYLE_BLACK => (0.0, 0.5),
+        STYLE_WHITE => (1.0, 0.5),
+        _ if is_dark() => (1.0, 0.5),
+        _ => (0.0, 0.35),
+    };
+    let made = gray(white, alpha);
+    runtime::send(inner_of(view), "setBackgroundColor:", &[made]);
+    counted::release(made);
 }
 
 /// Shows the bars of the ways there is more to see in, in front of everything else.
 ///
 /// Returns the number of this showing, which `hide_after` needs to leave a later one alone.
 fn show(scroll: Id, is_slow: bool) {
-    let color = color_for(scroll);
     for bar in [&UPRIGHT, &LEVEL] {
         let Some(view) = view_of(scroll, bar).filter(|_| overflows(scroll, bar)) else {
             continue;
         };
-        paint(view, color);
+        color(scroll, view);
         set_alpha(view, 1.0);
         set_frame(view, frame_for(scroll, bar));
         runtime::send(scroll, "bringSubviewToFront:", &[view]);
@@ -337,7 +354,7 @@ pub(super) fn hold(scroll: Id, bar: &Bar, is_held: bool) {
     };
     let change = || {
         set_frame(view, frame_for(scroll, bar));
-        round(view, thickness(scroll, bar) / 2.0);
+        round(inner_of(view), thickness(scroll, bar) / 2.0);
     };
     animate_here(HOLD_SECONDS, None, change, None);
     if is_held {

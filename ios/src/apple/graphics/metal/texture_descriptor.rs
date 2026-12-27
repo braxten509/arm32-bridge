@@ -67,6 +67,9 @@ pub(super) fn register() {
             ("setArrayLength:", descriptor_set_array_length as usize),
             ("usage", descriptor_usage as usize),
             ("setUsage:", descriptor_set_usage as usize),
+            // Apple's own object answers these older names too, and .NET games use them.
+            ("textureUsage", descriptor_usage as usize),
+            ("setTextureUsage:", descriptor_set_usage as usize),
             ("storageMode", descriptor_storage_mode as usize),
             ("setStorageMode:", descriptor_set_storage_mode as usize),
             ("resourceOptions", descriptor_resource_options as usize),

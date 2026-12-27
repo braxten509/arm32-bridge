@@ -198,6 +198,52 @@ fn root_classes_keep_their_own_hierarchy() {
     assert_eq!(call(runtime::alloc_instance(class), "reflectTestRootValue"), 2);
 }
 
+/// A class that Swift lays out while running is laid out once, by its first message and before `+initialize`.
+///
+/// Without this its fields all lie at 0 and overwrite the object's own class.
+#[test]
+fn swift_prepares_classes_before_their_first_use() {
+    use std::sync::Mutex;
+
+    static STEPS: Mutex<Vec<(&str, Class)>> = Mutex::new(Vec::new());
+    extern "C" fn set_up(class: Class, _nothing: usize) -> Class {
+        // Swift asks for the class itself again on the way.
+        runtime::ensure_initialized(class);
+        STEPS.lock().unwrap().push(("set up", class));
+        class
+    }
+    extern "C" fn initialize(class: Class, _: Sel) {
+        STEPS.lock().unwrap().push(("initialize", class));
+    }
+
+    let name = leak_cstr("ReflectTestSwiftRoot");
+    // As `objc_readClassPair` gets it, with the flag (64) and the function behind the list of properties.
+    let class_ro_words = leak([2usize | 64, 8, 0, name, 0, 0, 0, 0, 0, set_up as usize]);
+    let meta_ro_words = leak([3usize, 40, 0, name, 0, 0, 0, 0, 0, 0]);
+    let object = |superclass, data| {
+        leak(ClassObject {
+            isa: 0,
+            superclass,
+            cache: 0,
+            vtable: 0,
+            data,
+        })
+    };
+    let class = object(0, class_ro_words);
+    let meta = object(class, meta_ro_words);
+    unsafe {
+        (*(class as *mut ClassObject)).isa = meta;
+        (*(meta as *mut ClassObject)).isa = meta;
+    }
+    assert_eq!(read_class_pair(class, 0), class);
+    assert!(add_method(meta, runtime::sel("initialize"), initialize as usize, 0));
+    assert!(STEPS.lock().unwrap().is_empty(), "laid out before anyone used it");
+    for _ in 0..2 {
+        runtime::ensure_initialized(class);
+    }
+    assert_eq!(*STEPS.lock().unwrap(), [("set up", class), ("initialize", class)]);
+}
+
 /// A new method's type string is the runtime's own copy.
 #[test]
 fn method_types_outlive_the_callers_buffer() {

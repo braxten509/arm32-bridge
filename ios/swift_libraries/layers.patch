@@ -911,3 +911,21 @@ diff --git a/stdlib/public/Darwin/Foundation/NSValue.swift.gyb b/stdlib/public/D
  
  ${ ObjectiveCBridgeableImplementationForNSValue("NSRange") }
  ${ ObjectiveCBridgeableImplementationForNSValue("CGRect") }
+diff --git a/stdlib/public/Darwin/Dispatch/Block.swift b/stdlib/public/Darwin/Dispatch/Block.swift
+--- a/stdlib/public/Darwin/Dispatch/Block.swift
++++ b/stdlib/public/Darwin/Dispatch/Block.swift
+@@ -56,6 +56,14 @@ public class DispatchWorkItem {
+ 			__dispatch_block_flags_t(rawValue: flags.rawValue), noescapeBlock)
+ 	}
+ 
++	// Apple's library has this one as well, and .NET's Swift support looks for it by name.
++	@usableFromInline
++	internal init(flags: DispatchWorkItemFlags = [], block: @escaping @convention(block) () -> Void) {
++		_block = _swift_dispatch_block_create_with_qos_class(
++			__dispatch_block_flags_t(rawValue: flags.rawValue),
++			DispatchQoS.unspecified.qosClass.rawValue, 0, block)
++	}
++
+ 	public func perform() {
+ 		_block()
+ 	}

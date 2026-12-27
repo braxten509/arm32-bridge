@@ -13,7 +13,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::loader::Loaded;
 
-use super::swift_classes::{note_our_swift, renew_swift_mark};
+use super::swift_classes::{note_our_swift, note_swift_set_up, renew_swift_mark};
 use super::{
     class_protocols, compiled_methods, cstr, lock, read, sel, Class, ClassObject, ClassRec, Id, Imp, Init, Runtime, Sel,
 };
@@ -229,6 +229,14 @@ pub fn game_method_names() -> Vec<(usize, String)> {
 
 pub fn protocol_named(name: &str) -> usize {
     lock().protocols.get(name).copied().unwrap_or(0)
+}
+
+/// The protocol a program asks for by name: one some file has, or any of Apple's.
+pub fn protocol_or_apples(name: &str) -> usize {
+    match protocol_named(name) {
+        0 if class_protocols::is_apple_protocol(name) => crate::apple::shared::object::register_empty_protocol(name),
+        protocol => protocol,
+    }
 }
 
 /// Makes `protocol` (a protocol_t) known by its name, unless one of that
@@ -547,6 +555,7 @@ fn realize(runtime: &mut Runtime, class: Class, game_classes: &HashSet<Class>) -
                 .get_or_insert_with(HashMap::default)
                 .insert(class, implementation);
         }
+        note_swift_set_up(class, read_only);
         let protocols = protocol_list(read::<usize>(read_only + CLASS_RO_PROTOCOLS_OFFSET));
         let meta_super = (*(meta as *const ClassObject)).superclass;
         // A root metaclass's parent is its own class, recorded just below.

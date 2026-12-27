@@ -67,6 +67,8 @@ pub(crate) use accelerometer::{cancel_shake_for_pause, deliver_sample as deliver
 pub(crate) use animations::{animate_evenly, animate_here, may_animate, will_change, without_animation};
 pub use application::ignoring_touches;
 pub use color::color;
+pub(in crate::apple::screens) use color::COLOR_INSTANCE_SIZE;
+pub(crate) use color::{gray, is_gray, mark_gray};
 #[cfg(test)]
 pub(crate) use controller::controller_transition;
 pub(crate) use controller::load_default_view;

@@ -85,6 +85,7 @@ pub(crate) fn look_up_class(name: *const libc::c_char) -> Class {
     let wanted = unsafe { cstr(name as usize) };
     let found = runtime::class_named(&wanted);
     let hook = GET_CLASS_HOOK.load(Ordering::Acquire);
+    runtime::set_up_swift_class(found);
     // As Apple's runtime: the hook is asked only about names not found, and not again
     // for a name this thread is already asking it about.
     if found != 0 || hook == 0 || !ASKING.with(|asking| asking.borrow_mut().insert(wanted.clone())) {

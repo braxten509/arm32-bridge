@@ -442,6 +442,8 @@ extern "C" fn array_mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
 extern "C" fn array_enumerate(this: Id, _: Sel, state: *mut [usize; 8], buffer: *mut Id, length: usize) -> usize {
     unsafe {
         let start = (*state)[0];
+        // Also for an empty list: .NET reads the change counter before it looks at the count.
+        (*state)[2] = (&(*state)[3]) as *const usize as usize;
         let ours = our_list(this);
         let total = if ours { items(this).len() } else { count_of(this) };
         if start >= total {
@@ -454,7 +456,6 @@ extern "C" fn array_enumerate(this: Id, _: Sel, state: *mut [usize; 8], buffer: 
             }
             (*state)[0] = total;
             (*state)[1] = items(this)[start..].as_ptr() as usize;
-            (*state)[2] = (&(*state)[3]) as *const usize as usize;
             return total - start;
         }
         let count = (total - start).min(length);
@@ -467,7 +468,6 @@ extern "C" fn array_enumerate(this: Id, _: Sel, state: *mut [usize; 8], buffer: 
         }
         (*state)[0] = start + count;
         (*state)[1] = buffer as usize;
-        (*state)[2] = (&(*state)[3]) as *const usize as usize;
         count
     }
 }

@@ -6,11 +6,11 @@
 //! Main parts, in order: `register`, hue conversion both ways, constructors, and the getters,
 //! which fill in what the caller asks for.
 
-use super::color::{channels, color};
+use super::color::{channels, color, is_gray, mark_gray};
 use crate::apple::core_data::collections::general_text;
 use crate::apple::core_data::string;
 use crate::apple::graphics::asset_packs::standard_from_wide;
-use crate::apple::graphics::drawing::straight_pixels;
+use crate::apple::graphics::drawing::{is_gray_color, straight_pixels};
 use crate::apple::graphics::layers::is_kind;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
@@ -115,7 +115,10 @@ extern "C" fn with_core_color(_: Class, _: Sel, core: Id) -> Id {
 extern "C" fn init_with_core_color(this: Id, _: Sel, core: Id) -> Id {
     match core {
         0 => 0,
-        _ => fill(this, *channels(core)),
+        _ => {
+            let is_gray = is_gray_color(core);
+            fill_as(this, *channels(core), is_gray)
+        }
     }
 }
 
@@ -161,8 +164,13 @@ extern "C" fn with_provider(_: Class, _: Sel, provider: usize) -> Id {
 }
 
 fn fill(this: Id, values: [f64; 4]) -> Id {
+    fill_as(this, values, false)
+}
+
+fn fill_as(this: Id, values: [f64; 4], is_gray: bool) -> Id {
     if this != 0 {
         *channels(this) = values;
+        mark_gray(this, is_gray);
     }
     this
 }
@@ -172,7 +180,7 @@ extern "C" fn init_with_red(this: Id, _: Sel, red: f64, green: f64, blue: f64, a
 }
 
 extern "C" fn init_with_white(this: Id, _: Sel, white: f64, alpha: f64) -> Id {
-    fill(this, [white, white, white, alpha])
+    fill_as(this, [white, white, white, alpha], true)
 }
 
 extern "C" fn init_with_hue(this: Id, _: Sel, hue: f64, saturation: f64, brightness: f64, alpha: f64) -> Id {
@@ -182,7 +190,9 @@ extern "C" fn init_with_hue(this: Id, _: Sel, hue: f64, saturation: f64, brightn
 
 extern "C" fn with_alpha(this: Id, _: Sel, alpha: f64) -> Id {
     let [red, green, blue, _] = *channels(this);
-    color(red, green, blue, alpha)
+    let made = color(red, green, blue, alpha);
+    mark_gray(made, is_gray_color(this));
+    made
 }
 
 extern "C" fn resolved(this: Id, _: Sel, _traits: Id) -> Id {
@@ -245,7 +255,8 @@ fn from_light(light: f64) -> f64 {
 }
 
 extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
-    this == other || (is_kind(other, "UIColor") && *channels(this) == *channels(other))
+    this == other
+        || (is_kind(other, "UIColor") && *channels(this) == *channels(other) && is_gray(this) == is_gray(other))
 }
 
 extern "C" fn hash(this: Id, _: Sel) -> usize {
@@ -258,7 +269,7 @@ extern "C" fn hash(this: Id, _: Sel) -> usize {
 /// The color space and the numbers, as an iPhone prints them.
 extern "C" fn description(this: Id, _: Sel) -> Id {
     let [red, green, blue, alpha] = channels(this).map(|number| general_text(number, PRINTED_DIGITS));
-    string::make(&if red == green && green == blue {
+    string::make(&if is_gray(this) {
         format!("UIExtendedGrayColorSpace {red} {alpha}")
     } else {
         format!("UIExtendedSRGBColorSpace {red} {green} {blue} {alpha}")

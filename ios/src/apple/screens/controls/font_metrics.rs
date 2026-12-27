@@ -5,11 +5,13 @@
 //!
 //! Main parts, in order: `register` and the methods.
 //!
-//! The text size here is always the default one (Large), so fonts and lengths come back at their
-//! own size, only held under a maximum where one is asked for.
+//! The device's own text size is always the default one (Large): only a trait collection that asks for
+//! another makes fonts and lengths grow or shrink.
 
+use super::dynamic_type::growth;
 use super::fonts::{font, font_name_and_size};
 use super::helpers::{get_id, OBJECT_INSTANCE_SIZE};
+use crate::apple::screens::views::screen_points;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_set_held;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -76,27 +78,38 @@ extern "C" fn scaled_font(_this: Id, _: Sel, original: Id) -> Id {
 }
 
 /// The font, no larger than `maximum` points (0 sets no limit).
-extern "C" fn scaled_font_capped(_this: Id, _: Sel, original: Id, maximum: f64) -> Id {
+extern "C" fn scaled_font_capped(this: Id, selector: Sel, original: Id, maximum: f64) -> Id {
+    scaled_font_capped_for_traits(this, selector, original, maximum, 0)
+}
+
+extern "C" fn scaled_font_for_traits(this: Id, selector: Sel, original: Id, traits: Id) -> Id {
+    scaled_font_capped_for_traits(this, selector, original, 0.0, traits)
+}
+
+/// Scaled fonts get whole sizes; one that does not grow stays as it is.
+extern "C" fn scaled_font_capped_for_traits(this: Id, _: Sel, original: Id, maximum: f64, traits: Id) -> Id {
+    if original == 0 {
+        return 0;
+    }
     let (name, size) = font_name_and_size(original);
-    if original != 0 && maximum > 0.0 && size > maximum {
-        font(&name, maximum)
-    } else {
+    let growth = growth(get_id(this, "textStyle"), traits);
+    let mut wanted = if growth == 1.0 { size } else { (size * growth).round() };
+    if maximum > 0.0 {
+        wanted = wanted.min(maximum);
+    }
+    if wanted == size {
         original
+    } else {
+        font(&name, wanted)
     }
 }
 
-extern "C" fn scaled_font_for_traits(_this: Id, _: Sel, original: Id, _traits: Id) -> Id {
-    original
+extern "C" fn scaled_value(this: Id, selector: Sel, value: f64) -> f64 {
+    scaled_value_for_traits(this, selector, value, 0)
 }
 
-extern "C" fn scaled_font_capped_for_traits(this: Id, selector: Sel, original: Id, maximum: f64, _traits: Id) -> Id {
-    scaled_font_capped(this, selector, original, maximum)
-}
-
-extern "C" fn scaled_value(_this: Id, _: Sel, value: f64) -> f64 {
-    value
-}
-
-extern "C" fn scaled_value_for_traits(_this: Id, _: Sel, value: f64, _traits: Id) -> f64 {
-    value
+/// The length, on the screen's whole pixels.
+extern "C" fn scaled_value_for_traits(this: Id, _: Sel, value: f64, traits: Id) -> f64 {
+    let scale = screen_points().2.max(1.0);
+    (value * growth(get_id(this, "textStyle"), traits) * scale).round() / scale
 }

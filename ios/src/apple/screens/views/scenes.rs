@@ -19,6 +19,7 @@ use super::window::{key_window, windows};
 use crate::apple::core_data::plist::Value;
 use crate::apple::core_data::{collections, foundation, string};
 use crate::apple::graphics::geometry::Rect;
+use crate::apple::screens::storyboard::window_for;
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
@@ -312,10 +313,11 @@ fn storyboard_window(configuration: Id, scene: Id, scene_delegate: Id) -> Id {
         crate::log!("scene storyboard can't be opened");
         return 0;
     }
-    let window = runtime::send(runtime::class_named("UIWindow"), "alloc", &[]);
-    let window = window_init(window, 0, scene);
-    if runtime::responds(scene_delegate, "setWindow:") {
-        runtime::send(scene_delegate, "setWindow:", &[window]);
+    let window = window_for(scene_delegate, || {
+        window_init(runtime::send(runtime::class_named("UIWindow"), "alloc", &[]), 0, scene)
+    });
+    if runtime::send(window, "windowScene", &[]) != scene {
+        runtime::send(window, "setWindowScene:", &[scene]);
     }
     let controller = runtime::send(storyboard, "instantiateInitialViewController", &[]);
     if controller != 0 {

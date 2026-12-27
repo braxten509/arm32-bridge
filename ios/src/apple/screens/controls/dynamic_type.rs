@@ -4,7 +4,8 @@
 //! `screens::views` made `UIApplication`. Uses `super::fonts`, `core_data::string`,
 //! `shared::object`, `apple_objects::runtime`, and `loader::symbols`.
 //!
-//! The device is at Apple's default text size, Large: there is no setting here to change it.
+//! The device is at Apple's default text size, Large: there is no setting here to change it. A trait collection
+//! may ask for any other.
 //!
 //! Main parts, in order: the category, text style and weight tables, `register`, the two content
 //! size category functions, and the `UIFont` and `UIApplication` methods.
@@ -58,22 +59,88 @@ const CONTENT_SIZE_CATEGORIES: [(&str, &str); 13] = [
 const LARGE_CATEGORY: usize = 4;
 const FIRST_ACCESSIBILITY_CATEGORY: usize = 8;
 
-/// Text style strings with their point size and whether they are semibold, at the Large size.
-const TEXT_STYLES: [(&str, f64, bool); 11] = [
-    ("UICTFontTextStyleTitle0", 34.0, false),
-    ("UICTFontTextStyleTitle1", 28.0, false),
-    ("UICTFontTextStyleTitle2", 22.0, false),
-    ("UICTFontTextStyleTitle3", 20.0, false),
-    ("UICTFontTextStyleHeadline", 17.0, true),
-    ("UICTFontTextStyleBody", 17.0, false),
-    ("UICTFontTextStyleCallout", 16.0, false),
-    ("UICTFontTextStyleSubhead", 15.0, false),
-    ("UICTFontTextStyleFootnote", 13.0, false),
-    ("UICTFontTextStyleCaption1", 12.0, false),
-    ("UICTFontTextStyleCaption2", 11.0, false),
+/// What a text style looks like at each text size, from extra small to the largest accessibility one.
+struct TextStyle {
+    name: &'static str,
+    /// Letter sizes in points.
+    sizes: [u8; TEXT_SIZE_COUNT],
+    /// How far lines lie apart; fonts and lengths of a program's own grow as these do.
+    lines: [u8; TEXT_SIZE_COUNT],
+    is_semibold: bool,
+}
+
+/// All categories but "unspecified", which counts as `Large`.
+const TEXT_SIZE_COUNT: usize = CONTENT_SIZE_CATEGORIES.len() - 1;
+const TEXT_STYLES: [TextStyle; 11] = [
+    TextStyle {
+        name: "UICTFontTextStyleTitle0",
+        sizes: [31, 32, 33, 34, 36, 38, 40, 44, 48, 52, 56, 60],
+        lines: [38, 39, 40, 41, 43, 46, 48, 52, 57, 61, 66, 70],
+        is_semibold: false,
+    },
+    TextStyle {
+        name: "UICTFontTextStyleTitle1",
+        sizes: [25, 26, 27, 28, 30, 32, 34, 38, 43, 48, 53, 58],
+        lines: [31, 32, 33, 34, 36, 38, 41, 46, 51, 57, 61, 68],
+        is_semibold: false,
+    },
+    TextStyle {
+        name: "UICTFontTextStyleTitle2",
+        sizes: [19, 20, 21, 22, 24, 26, 28, 34, 39, 44, 50, 56],
+        lines: [24, 25, 26, 28, 30, 32, 34, 41, 47, 52, 59, 66],
+        is_semibold: false,
+    },
+    TextStyle {
+        name: "UICTFontTextStyleTitle3",
+        sizes: [17, 18, 19, 20, 22, 24, 26, 31, 37, 43, 49, 55],
+        lines: [22, 23, 24, 25, 28, 30, 32, 38, 44, 51, 58, 65],
+        is_semibold: false,
+    },
+    TextStyle {
+        name: "UICTFontTextStyleHeadline",
+        sizes: [14, 15, 16, 17, 19, 21, 23, 28, 33, 40, 47, 53],
+        lines: [19, 20, 21, 22, 24, 26, 29, 34, 40, 48, 51, 62],
+        is_semibold: true,
+    },
+    TextStyle {
+        name: "UICTFontTextStyleBody",
+        sizes: [14, 15, 16, 17, 19, 21, 23, 28, 33, 40, 47, 53],
+        lines: [19, 20, 21, 22, 24, 26, 29, 34, 40, 48, 56, 62],
+        is_semibold: false,
+    },
+    TextStyle {
+        name: "UICTFontTextStyleCallout",
+        sizes: [13, 14, 15, 16, 18, 20, 22, 26, 32, 38, 44, 51],
+        lines: [18, 19, 20, 21, 23, 25, 28, 32, 39, 46, 52, 60],
+        is_semibold: false,
+    },
+    TextStyle {
+        name: "UICTFontTextStyleSubhead",
+        sizes: [12, 13, 14, 15, 17, 19, 21, 25, 30, 36, 42, 49],
+        lines: [16, 18, 19, 20, 22, 24, 26, 31, 36, 43, 50, 58],
+        is_semibold: false,
+    },
+    TextStyle {
+        name: "UICTFontTextStyleFootnote",
+        sizes: [12, 12, 12, 13, 15, 17, 19, 23, 27, 33, 38, 44],
+        lines: [16, 16, 16, 18, 20, 22, 24, 29, 33, 40, 46, 52],
+        is_semibold: false,
+    },
+    TextStyle {
+        name: "UICTFontTextStyleCaption1",
+        sizes: [11, 11, 11, 12, 14, 16, 18, 22, 26, 32, 37, 43],
+        lines: [13, 13, 13, 16, 19, 21, 23, 27, 32, 39, 44, 51],
+        is_semibold: false,
+    },
+    TextStyle {
+        name: "UICTFontTextStyleCaption2",
+        sizes: [11, 11, 11, 11, 13, 15, 17, 20, 24, 29, 34, 40],
+        lines: [13, 13, 13, 13, 18, 20, 22, 25, 29, 35, 41, 48],
+        is_semibold: false,
+    },
 ];
-/// The size of a style this table does not know: the Body size.
-const BODY_SIZE: f64 = 17.0;
+/// Where Body stands in `TEXT_STYLES`; a style this table does not know counts as it.
+const BODY_STYLE: usize = 5;
 const TEXT_STYLE_SYMBOLS: [(&str, &str); 11] = [
     ("UIFontTextStyleLargeTitle", "UICTFontTextStyleTitle0"),
     ("UIFontTextStyleTitle1", "UICTFontTextStyleTitle1"),
@@ -128,6 +195,10 @@ pub(super) fn register(registry: &mut Registry) {
         runtime::class_named("UIFont"),
         &[
             ("preferredFontForTextStyle:", preferred_font as usize),
+            (
+                "preferredFontForTextStyle:compatibleWithTraitCollection:",
+                preferred_font_for_traits as usize,
+            ),
             ("systemFontOfSize:weight:", system_font_of_weight as usize),
         ],
     );
@@ -159,18 +230,43 @@ fn category_rank(category: Id) -> usize {
         .unwrap_or(0)
 }
 
-/// Returns `(point_size, is_semibold)` for a Dynamic Type text style at the Large default size.
-pub(super) fn text_style_specification(style: Id) -> (f64, bool) {
+fn text_style(style: Id) -> &'static TextStyle {
     let wanted = if style == 0 { String::new() } else { string::get(style) };
-    TEXT_STYLES
-        .iter()
-        .find(|&&(value, _, _)| value == wanted)
-        .map_or((BODY_SIZE, false), |&(_, size, semibold)| (size, semibold))
+    let found = TEXT_STYLES.iter().find(|listed| listed.name == wanted);
+    found.unwrap_or(&TEXT_STYLES[BODY_STYLE])
 }
 
-/// `+[UIFont preferredFontForTextStyle:]`: the system font at the style's Large size.
-extern "C" fn preferred_font(_: Class, _: Sel, style: Id) -> Id {
-    let (size, semibold) = text_style_specification(style);
+/// The place in a style's lists of the text size a trait collection asks for (0: none, the device's own).
+fn text_size_of(traits: Id) -> usize {
+    let category = match traits {
+        0 => 0,
+        _ => runtime::send(traits, "preferredContentSizeCategory", &[]),
+    };
+    match category_rank(category) {
+        0 => LARGE_CATEGORY - 1,
+        rank => rank - 1,
+    }
+}
+
+/// Returns `(point_size, is_semibold)` for a text style at the text size `traits` ask for.
+pub(super) fn text_style_specification(style: Id, traits: Id) -> (f64, bool) {
+    let style = text_style(style);
+    (f64::from(style.sizes[text_size_of(traits)]), style.is_semibold)
+}
+
+/// How much bigger than usual lengths beside a text style are at the text size `traits` ask for.
+pub(super) fn growth(style: Id, traits: Id) -> f64 {
+    let lines = text_style(style).lines;
+    f64::from(lines[text_size_of(traits)]) / f64::from(lines[LARGE_CATEGORY - 1])
+}
+
+/// `+[UIFont preferredFontForTextStyle:]`: the system font at the style's usual size.
+extern "C" fn preferred_font(class: Class, selector: Sel, style: Id) -> Id {
+    preferred_font_for_traits(class, selector, style, 0)
+}
+
+extern "C" fn preferred_font_for_traits(_: Class, _: Sel, style: Id, traits: Id) -> Id {
+    let (size, semibold) = text_style_specification(style, traits);
     font(if semibold { BOLD_FONT } else { SYSTEM_FONT }, size)
 }
 

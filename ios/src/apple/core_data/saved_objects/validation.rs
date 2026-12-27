@@ -67,7 +67,8 @@ fn against_rules(object: Id, field: &Field, value: Id) -> Id {
         if count == 0 && field.optional {
             return 0;
         }
-        if count < link.least.max(usize::from(!field.optional)) {
+        // A required list may be empty too, unless the model says how many it needs (asked Apple's).
+        if count < link.least {
             return problem(
                 object,
                 name,

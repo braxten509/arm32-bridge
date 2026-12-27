@@ -153,7 +153,7 @@ extern "C" fn protocol_from_string(name: Id) -> usize {
     if name == 0 {
         return 0;
     }
-    runtime::protocol_named(&string::get(name))
+    runtime::protocol_or_apples(&string::get(name))
 }
 
 extern "C" fn string_from_protocol(protocol: usize) -> Id {

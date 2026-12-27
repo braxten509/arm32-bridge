@@ -17,7 +17,9 @@ use super::file_manager_extras::copy_tree;
 pub(super) const KEEP_WHAT_IS_THERE: u32 = 1;
 const SWAP_THE_TWO: u32 = 2;
 
-/// Puts `replacement` in the place of `original`, which first goes to a file named `backup` if one is wanted.
+/// Puts `replacement` in the place of `original`; without an original it just moves there.
+///
+/// The original first goes to a file named `backup` if one is wanted.
 pub(super) fn replace_file(
     original: &Path,
     replacement: &Path,
@@ -28,7 +30,12 @@ pub(super) fn replace_file(
     use std::os::unix::fs::MetadataExt;
 
     let new = fs::symlink_metadata(replacement)?;
-    let old = fs::symlink_metadata(original)?;
+    let old = match fs::symlink_metadata(original) {
+        Err(problem) if problem.kind() == ErrorKind::NotFound => {
+            return rename_with_flags(replacement, original, KEEP_WHAT_IS_THERE);
+        }
+        old => old?,
+    };
     if (new.dev(), new.ino()) == (old.dev(), old.ino()) {
         return Err(ErrorKind::InvalidInput.into());
     }

@@ -368,6 +368,7 @@ pub(crate) fn ensure_initialized(class: Class) {
                     let meta = runtime.classes[&entry].partner;
                     let implementation = runtime.lookup(meta, initialize);
                     drop(runtime);
+                    swift_classes::set_up_swift_class(entry);
                     if let Some(implementation) = implementation {
                         let initializer: extern "C" fn(Id, Sel) -> Id = unsafe { std::mem::transmute(implementation) };
                         initializer(entry, initialize);

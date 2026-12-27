@@ -42,6 +42,8 @@ const STATE_INACTIVE: usize = 1;
 /// `UIApplicationStateBackground`.
 const STATE_BACKGROUND: usize = 2;
 
+/// How much longer than asked a timed run may take before it is ended from outside the run loop.
+const OWN_WAIT_ROOM_SECONDS: f64 = 5.0;
 const BACKGROUND_SETTLE_MAX_STEPS: usize = 60;
 const BACKGROUND_SETTLE_MIN_STEPS: usize = 20;
 const BACKGROUND_SETTLE_STEP_SECONDS: f64 = 0.5;
@@ -348,6 +350,7 @@ extern "C" fn ui_application_main(_argc: i32, _argv: usize, principal: Id, deleg
     if seconds > 0.0 {
         crate::log!("run loop running for {seconds} s");
         let end = monotonic_seconds() + seconds;
+        end_inside_the_games_own_wait(seconds);
         run_loop::run_main_loop(Some(end));
         crate::log!("run loop time is up ({} timer calls)", run_loop::timers_fired());
         // Test switch IOS_HOME_AT_END: leave as through the Home button first
@@ -378,6 +381,19 @@ extern "C" fn ui_application_main(_argc: i32, _argv: usize, principal: Id, deleg
     crate::log!("run loop running");
     run_loop::run_main_loop(None);
     report::finish(0);
+}
+
+/// Ends a timed run that never comes back to our run loop, as when the game shows a message and waits for a tap.
+fn end_inside_the_games_own_wait(seconds: f64) {
+    let limit = std::time::Duration::from_secs_f64(seconds + OWN_WAIT_ROOM_SECONDS);
+    if std::env::var_os("IOS_HOME_AT_END").is_some() {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(limit);
+        crate::log!("run loop time is up, inside a wait of the game's own");
+        report::finish(0);
+    });
 }
 
 /// Creates the application object in the inactive state, matching iOS launch.

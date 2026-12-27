@@ -616,18 +616,18 @@ unsafe extern "C" fn header_set_field_timespec(
     header: *mut ArchiveHeaderData,
     index: u32,
     key: u32,
-    seconds: isize,
-    nanoseconds: isize,
+    value: *const libc::timespec,
 ) -> i32 {
-    if header.is_null() {
+    if header.is_null() || value.is_null() {
         return STATUS_ERROR;
     }
+    let time = value.read_unaligned();
     (*header).set_field(
         index,
         key,
         HeaderValue::Timespec {
-            seconds: seconds as i64,
-            nanoseconds: nanoseconds as i64,
+            seconds: time.tv_sec,
+            nanoseconds: time.tv_nsec,
         },
     );
     STATUS_OK

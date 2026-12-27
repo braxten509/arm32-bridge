@@ -27,10 +27,6 @@ pub(super) fn register() {
     class_methods(
         runtime::class_named("UIFont"),
         &[
-            (
-                "preferredFontForTextStyle:compatibleWithTraitCollection:",
-                preferred_font as usize,
-            ),
             ("systemFontOfSize:weight:width:", font_of_width as usize),
             ("monospacedDigitSystemFontOfSize:weight:", system_font as usize),
             ("monospacedSystemFontOfSize:weight:", even_font as usize),
@@ -82,10 +78,6 @@ extern "C" fn set_usual_look(this: Id, _: Sel, look: Id) {
 }
 
 // ----- Fonts -----
-
-extern "C" fn preferred_font(class: Class, _: Sel, style: Id, _traits: Id) -> Id {
-    runtime::send(class, "preferredFontForTextStyle:", &[style])
-}
 
 extern "C" fn system_font(class: Class, _: Sel, size: f64, weight: f64) -> Id {
     let selector = runtime::sel("systemFontOfSize:weight:");

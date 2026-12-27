@@ -20,6 +20,7 @@ use super::image_objects::{classes, wrap};
 use super::named_colors::named_space;
 use super::pixel_format::Space;
 use crate::apple::core_data::string;
+use crate::apple::screens::views::{is_gray, mark_gray};
 use crate::apple::shared::{counted, type_ids};
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
@@ -248,8 +249,11 @@ pub(super) fn own_numbers(color: Id) -> Option<(*const f64, usize)> {
 }
 
 /// Whether a color was made in a gray space, where it has one number besides the alpha.
-pub(super) fn is_gray_color(color: Id) -> bool {
-    color_meta(color).is_some_and(|meta| meta.pattern == 0 && space_of(meta.space) == Space::Gray)
+pub(crate) fn is_gray_color(color: Id) -> bool {
+    match color_meta(color) {
+        Some(meta) => meta.pattern == 0 && space_of(meta.space) == Space::Gray,
+        None => color != 0 && is_gray(color),
+    }
 }
 
 /// Decrements a `CGColor`'s metadata refcount and releases any retained `CGPattern` at zero.
@@ -389,6 +393,7 @@ extern "C" fn color_create_copy(color: Id) -> Id {
     if let Some(meta) = color_meta(color) {
         keep_copy(copy, meta);
     }
+    mark_gray(copy, is_gray_color(color));
     copy
 }
 
@@ -416,6 +421,7 @@ extern "C" fn color_create_copy_with_alpha(color: Id, alpha: f64) -> Id {
         }
         keep_copy(copy, meta);
     }
+    mark_gray(copy, is_gray_color(color));
     copy
 }
 
@@ -435,7 +441,11 @@ extern "C" fn color_get_color_space(color: Id) -> Id {
     if color == 0 {
         return 0;
     }
-    color_meta(color).map_or_else(|| space_object(Space::Rgb), |meta| meta.space)
+    match color_meta(color) {
+        Some(meta) => meta.space,
+        None if is_gray(color) => space_object(Space::Gray),
+        None => space_object(Space::Rgb),
+    }
 }
 
 extern "C" fn color_create_with_pattern(space: Id, pattern: Id, components: *const f64) -> Id {

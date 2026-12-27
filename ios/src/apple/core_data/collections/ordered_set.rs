@@ -397,6 +397,8 @@ extern "C" fn ordered_fast_enum(
     unsafe {
         let list = entries(this);
         let start = (*state)[0];
+        // Also for an empty list: .NET reads the change counter before it looks at the count.
+        (*state)[2] = (&(*state)[3]) as *const usize as usize;
         if start >= list.len() {
             return 0;
         }
@@ -406,7 +408,6 @@ extern "C" fn ordered_fast_enum(
         }
         (*state)[0] = start + count;
         (*state)[1] = buffer as usize;
-        (*state)[2] = (&(*state)[3]) as *const usize as usize;
         count
     }
 }

@@ -587,11 +587,10 @@ pub fn hand_out(part: &[Id], state: *mut [usize; FAST_ENUMERATION_WORDS], buffer
         for (index, &item) in part.iter().enumerate() {
             *buffer.add(index) = item;
         }
-        if !part.is_empty() {
-            (*state)[0] += part.len();
-            (*state)[1] = buffer as usize;
-            (*state)[2] = (&(*state)[3]) as *const usize as usize;
-        }
+        // Also for an empty list: .NET reads the change counter before it looks at the count.
+        (*state)[0] += part.len();
+        (*state)[1] = buffer as usize;
+        (*state)[2] = (&(*state)[3]) as *const usize as usize;
     }
     part.len()
 }

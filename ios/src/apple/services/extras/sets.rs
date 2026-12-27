@@ -82,6 +82,8 @@ pub(super) fn register() {
             ("member:", set_member as usize),
             ("anyObject", set_any as usize),
             ("allObjects", set_all as usize),
+            ("getObjects:", set_get_all_objects as usize),
+            ("getObjects:count:", set_get_objects as usize),
             ("objectEnumerator", set_enumerator as usize),
             ("copyWithZone:", set_copy as usize),
             ("mutableCopyWithZone:", set_mutable_copy as usize),
@@ -373,6 +375,24 @@ extern "C" fn set_enumerate(
     let start = unsafe { (*state)[0] };
     let part = members(this).part_in_order(start, length.max(1));
     collections::hand_out(&part, state, buffer)
+}
+
+/// Copies every item into the caller's room; Swift reads bridged sets this way.
+extern "C" fn set_get_all_objects(this: Id, selector: Sel, out: *mut Id) {
+    set_get_objects(this, selector, out, usize::MAX);
+}
+
+extern "C" fn set_get_objects(this: Id, _: Sel, out: *mut Id, room: usize) {
+    if out.is_null() {
+        return;
+    }
+    for (index, item) in collections::array_items(runtime::send(this, "allObjects", &[]))
+        .into_iter()
+        .take(room)
+        .enumerate()
+    {
+        unsafe { *out.add(index) = item };
+    }
 }
 
 extern "C" fn set_init_with_array(this: Id, _: Sel, array: Id) -> Id {

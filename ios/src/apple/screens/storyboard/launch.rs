@@ -8,7 +8,7 @@
 //! `crate::apple::screens::views`, `crate::apple_objects::runtime`, `crate::apple_system::system_information`,
 //! and `crate::loader::try_app_folder`.
 //!
-//! Main parts, in order: `main_storyboard_name`, `load_main_interface_from`, `load_main_interface`,
+//! Main parts, in order: `main_storyboard_name`, `load_main_interface_from`, `window_for`, `load_main_interface`,
 //! and `show_main_window`.
 
 use super::coder::framework_imp;
@@ -56,22 +56,19 @@ pub fn load_main_interface_from(info: &Value, bundle: Id, delegate: Id) -> Id {
         return 0;
     }
     let (width, height, _) = views::reported_screen_points();
-    let window = runtime::send(runtime::class_named("UIWindow"), "alloc", &[]);
-    let window = match framework_imp(window, "initWithFrame:") {
-        Some((implementation, selector)) => unsafe {
-            std::mem::transmute::<usize, extern "C" fn(Id, Sel, Rect) -> Id>(implementation)(
-                window,
-                selector,
-                Rect::new(0.0, 0.0, width, height),
-            )
-        },
-        None => window,
-    };
-    if delegate != 0 && runtime::responds(delegate, "setWindow:") {
-        runtime::send(delegate, "setWindow:", &[window]);
-    } else {
-        crate::log!("main storyboard {name}: the app delegate has no window property; the window is kept here");
-    }
+    let window = window_for(delegate, || {
+        let window = runtime::send(runtime::class_named("UIWindow"), "alloc", &[]);
+        match framework_imp(window, "initWithFrame:") {
+            Some((implementation, selector)) => unsafe {
+                std::mem::transmute::<usize, extern "C" fn(Id, Sel, Rect) -> Id>(implementation)(
+                    window,
+                    selector,
+                    Rect::new(0.0, 0.0, width, height),
+                )
+            },
+            None => window,
+        }
+    });
     let controller = runtime::send(storyboard, "instantiateInitialViewController", &[]);
     if controller != 0 {
         runtime::send(window, "setRootViewController:", &[controller]);
@@ -80,6 +77,24 @@ pub fn load_main_interface_from(info: &Value, bundle: Id, delegate: Id) -> Id {
         "main storyboard {name}: window {window:#x}, root {}",
         string::describe_class_of(controller)
     );
+    window
+}
+
+/// The window for a storyboard's first screen: the one the delegate's own `window` hands over, as
+/// Apple documents for windows of an app's own kind, else a new one, which the delegate is given.
+pub(crate) fn window_for(delegate: Id, new_window: impl FnOnce() -> Id) -> Id {
+    if delegate != 0 && runtime::responds(delegate, "window") {
+        let own = runtime::send(delegate, "window", &[]);
+        if own != 0 {
+            return own;
+        }
+    }
+    let window = new_window();
+    if delegate != 0 && runtime::responds(delegate, "setWindow:") {
+        runtime::send(delegate, "setWindow:", &[window]);
+    } else {
+        crate::log!("main storyboard: the delegate has no window property; the window is kept here");
+    }
     window
 }
 

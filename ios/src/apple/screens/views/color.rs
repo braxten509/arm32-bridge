@@ -1,7 +1,7 @@
 //! `UIColor` stand-in storing RGBA channels and providing Apple's named color constructors.
 //!
 //! Used by `views::mod` (`register`) and `graphics::drawing` (which reads the inline
-//! `[f64; 4]` payload at offset `8`). Uses `crate::apple::shared::object` and
+//! `[f64; 4]` payload at offset `8`, and the gray mark behind it). Uses `crate::apple::shared::object` and
 //! `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: layout constants, `register`, RGBA allocation helper, named-color
@@ -12,8 +12,10 @@ use std::sync::OnceLock;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
-const COLOR_INSTANCE_SIZE: usize = 40;
+/// The class, the four numbers, and whether it is a gray.
+pub(in crate::apple::screens) const COLOR_INSTANCE_SIZE: usize = 48;
 const COLOR_CHANNELS_OFFSET: usize = 8;
+const GRAY_MARK_OFFSET: usize = 40;
 
 /// Defines `UIColor` with RGBA, grayscale, named color constructors, and `-CGColor`.
 pub(super) fn register() {
@@ -43,6 +45,22 @@ pub(super) fn channels(color: Id) -> &'static mut [f64; 4] {
     unsafe { &mut *((color + COLOR_CHANNELS_OFFSET) as *mut [f64; 4]) }
 }
 
+/// Whether a color was made as a gray: Apple then tells it in two numbers, how white and how opaque.
+pub(crate) fn is_gray(color: Id) -> bool {
+    unsafe { *((color + GRAY_MARK_OFFSET) as *const u64) != 0 }
+}
+
+pub(crate) fn mark_gray(color: Id, is_gray: bool) {
+    unsafe { *((color + GRAY_MARK_OFFSET) as *mut u64) = u64::from(is_gray) };
+}
+
+/// A gray, as `colorWithWhite:alpha:` makes it.
+pub(crate) fn gray(white: f64, alpha: f64) -> Id {
+    let object = color(white, white, white, alpha);
+    mark_gray(object, true);
+    object
+}
+
 pub fn color(red: f64, green: f64, blue: f64, alpha: f64) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("UIColor"));
     *channels(object) = [red, green, blue, alpha];
@@ -54,7 +72,7 @@ extern "C" fn color_rgba(_class: Class, _selector: Sel, red: f64, green: f64, bl
 }
 
 extern "C" fn color_white_alpha(_class: Class, _selector: Sel, white: f64, alpha: f64) -> Id {
-    color(white, white, white, alpha)
+    gray(white, alpha)
 }
 
 // UIKit's named colours (+blackColor and so on), with Apple's values.
@@ -63,7 +81,14 @@ macro_rules! named_colors {
         $(extern "C" fn $function(_class: Class, _selector: Sel) -> Id {
             // One object for each name, so that games may compare them by address.
             static COLOR: OnceLock<Id> = OnceLock::new();
-            *COLOR.get_or_init(|| color($red, $green, $blue, $alpha))
+            *COLOR.get_or_init(|| {
+                // On an iPhone every one of these without a tint is a gray.
+                if $red == $green && $green == $blue {
+                    gray($red, $alpha)
+                } else {
+                    color($red, $green, $blue, $alpha)
+                }
+            })
         })*
         fn named_colors() -> Vec<(&'static str, usize)> {
             vec![$(($selector, $function as usize)),*]

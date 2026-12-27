@@ -231,8 +231,12 @@ extern "C" fn descriptor_with_name_matrix(_: Class, _: Sel, name: Id, transform:
     make_autoreleased_descriptor(&pairs)
 }
 
-extern "C" fn preferred_descriptor_for_style(_: Class, _: Sel, style: Id) -> Id {
-    let (size, semibold) = text_style_specification(style);
+extern "C" fn preferred_descriptor_for_style(class: Class, selector: Sel, style: Id) -> Id {
+    preferred_descriptor_for_style_traits(class, selector, style, 0)
+}
+
+extern "C" fn preferred_descriptor_for_style_traits(_: Class, _: Sel, style: Id, traits: Id) -> Id {
+    let (size, semibold) = text_style_specification(style, traits);
     let font_name = if semibold { BOLD_FONT } else { SYSTEM_FONT };
     let mut pairs = vec![
         (string::make(ATTRIBUTE_NAME), string::make(font_name)),
@@ -249,15 +253,6 @@ extern "C" fn preferred_descriptor_for_style(_: Class, _: Sel, style: Id) -> Id 
         pairs.push((string::make(ATTRIBUTE_TRAITS), traits_dictionary));
     }
     make_autoreleased_descriptor(&pairs)
-}
-
-extern "C" fn preferred_descriptor_for_style_traits(
-    class: Class,
-    selector: Sel,
-    style: Id,
-    _trait_collection: Id,
-) -> Id {
-    preferred_descriptor_for_style(class, selector, style)
 }
 
 extern "C" fn init(this: Id, _: Sel) -> Id {

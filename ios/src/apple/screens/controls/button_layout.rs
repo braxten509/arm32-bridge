@@ -28,7 +28,9 @@ use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 use crate::loader::linked_sdk::built_with_sdk_at_least;
 
-pub(super) const BUTTON_TITLE_FONT_SIZE: f64 = 15.0;
+/// Letters of the system's button kinds, and of plain ones (`UIButtonTypeCustom`).
+const BUTTON_TITLE_FONT_SIZE: f64 = 15.0;
+const CUSTOM_BUTTON_FONT_SIZE: f64 = 18.0;
 const BUTTON_TITLE_LINE_BREAK_MIDDLE: isize = 5;
 const DRAW_MODE_NORMAL: usize = 0;
 const DRAW_MODE_DISABLED: usize = 1;
@@ -79,9 +81,20 @@ pub fn button_press_pictures(button: Id) -> Vec<Id> {
     pictures
 }
 
+/// The font a button's title has until the game picks one.
+pub(super) fn usual_font(button: Id) -> Id {
+    let is_custom = get_id(button, "buttonType") == 0;
+    let size = if is_custom {
+        CUSTOM_BUTTON_FONT_SIZE
+    } else {
+        BUTTON_TITLE_FONT_SIZE
+    };
+    font(SYSTEM_FONT, size)
+}
+
 /// Creates and attaches `button`'s `UIButtonLabel` once, matching UIKit's `-_setupTitleView`.
 ///
-/// Configured transparent, clipped, 15-point system font, middle-truncated, and zero shadow
+/// Configured transparent, clipped, system font, middle-truncated, and zero shadow
 /// offset, added on top of the button's subviews.
 pub(crate) fn button_title_view(this: Id) -> Id {
     if let Some(label) = property_get(this, "titleLabel") {
@@ -91,7 +104,7 @@ pub(crate) fn button_title_view(this: Id) -> Id {
     let label = new_view_named("UIButtonLabel", frame);
     runtime::send(label, "setOpaque:", &[0]);
     runtime::send(label, "setClipsToBounds:", &[1]);
-    property_set(label, "font", font(SYSTEM_FONT, BUTTON_TITLE_FONT_SIZE) as u64);
+    property_set(label, "font", usual_font(this) as u64);
     property_set(label, "lineBreakMode", BUTTON_TITLE_LINE_BREAK_MIDDLE as u64);
     set_float(label, "shadowOffset.h", 0.0);
     property_set(
@@ -397,7 +410,7 @@ fn place_parts(button: Id, content: Rect) -> (Rect, Rect) {
     let title_font = font_name_and_size(if label != 0 {
         text_font(label, 0)
     } else {
-        font(SYSTEM_FONT, BUTTON_TITLE_FONT_SIZE)
+        usual_font(button)
     });
     let line_break = if label != 0 {
         property_get(label, "lineBreakMode").map_or(BUTTON_TITLE_LINE_BREAK_MIDDLE, |value| value as isize)
