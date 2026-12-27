@@ -289,25 +289,6 @@ pub(super) static EXTRA: &[FilterKind] = &[
         ],
     ),
     kind(
-        "CIQRCodeGenerator",
-        "QR Code Generator",
-        GENERATOR,
-        &[
-            ("inputMessage", Start::Data),
-            ("inputCorrectionLevel", Start::Text("M")),
-        ],
-    ),
-    kind(
-        "CICode128BarcodeGenerator",
-        "Code 128 Barcode Generator",
-        GENERATOR,
-        &[
-            ("inputMessage", Start::Data),
-            number("inputQuietSpace", 10.0),
-            number("inputBarcodeHeight", 32.0),
-        ],
-    ),
-    kind(
         "CIBarsSwipeTransition",
         "Bars Swipe Transition",
         TRANSITION,

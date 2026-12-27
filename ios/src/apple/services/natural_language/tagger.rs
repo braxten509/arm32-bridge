@@ -9,7 +9,7 @@
 
 use super::engine::{
     detect_languages, should_omit, tag_for_token, token_range_at, token_range_for, tokenize, TextToken,
-    OPTION_JOIN_NAMES, UNIT_DOCUMENT, UNIT_PARAGRAPH, UNIT_SENTENCE, UNIT_WORD,
+    OPTION_JOIN_NAMES,
 };
 use super::{autoreleased_string, block_invoke_pointer, TextRange};
 use crate::apple::core_data::{collections, string};
@@ -150,33 +150,60 @@ fn resolve_tag(
     tag_for_token(token, scheme, language)
 }
 
-extern "C" fn available_schemes(_: Class, _: Sel, unit: isize, language: Id) -> Id {
-    let code = if language == 0 {
-        String::new()
+const AVAILABLE_WORD_SCHEMES: &[&str] = &["Language", "Script", "TokenType"];
+const AVAILABLE_OTHER_SCHEMES: &[&str] = &["Language", "Script"];
+
+struct TaggerSnapshot {
+    text: String,
+    overrides: Vec<(TextRange, String)>,
+    gazetteers: Vec<Id>,
+    models: Vec<Id>,
+}
+
+impl Drop for TaggerSnapshot {
+    fn drop(&mut self) {
+        for &item in &self.gazetteers {
+            counted::release(item);
+        }
+        for &item in &self.models {
+            counted::release(item);
+        }
+    }
+}
+
+fn snapshot_tagger(this: Id, scheme: &str) -> Option<TaggerSnapshot> {
+    let states = tagger_states().lock().unwrap();
+    let state = states.get(&this)?;
+    let gazetteers = state.gazetteers.get(scheme).cloned().unwrap_or_default();
+    let models = state.models.get(scheme).cloned().unwrap_or_default();
+    for &item in &gazetteers {
+        counted::retain(item);
+    }
+    for &item in &models {
+        counted::retain(item);
+    }
+    Some(TaggerSnapshot {
+        text: state.text.clone(),
+        overrides: state.language_overrides.clone(),
+        gazetteers,
+        models,
+    })
+}
+
+fn available_scheme_names(unit: isize) -> &'static [&'static str] {
+    if unit == 0 {
+        AVAILABLE_WORD_SCHEMES
     } else {
-        string::get(language).to_lowercase()
-    };
-    let base = code.split(['-', '_']).next().unwrap_or("");
-    let names: Vec<&'static str> = match unit {
-        UNIT_WORD => {
-            let mut list = vec!["TokenType", "Language", "Script"];
-            if matches!(base, "en" | "fr" | "de" | "es" | "it" | "pt" | "ru" | "tr") {
-                list.extend_from_slice(&["LexicalClass", "NameType", "NameTypeOrLexicalClass", "Lemma"]);
-            }
-            list
-        }
-        UNIT_SENTENCE => vec!["TokenType", "Language", "Script"],
-        UNIT_PARAGRAPH => {
-            let mut list = vec!["Language", "Script"];
-            if matches!(base, "en" | "fr" | "de" | "es" | "it" | "pt" | "zh") {
-                list.push("Sentiment");
-            }
-            list
-        }
-        UNIT_DOCUMENT => vec!["Language", "Script"],
-        _ => vec!["TokenType", "Language", "Script"],
-    };
-    let items: Vec<Id> = names.into_iter().map(autoreleased_string).collect();
+        AVAILABLE_OTHER_SCHEMES
+    }
+}
+
+extern "C" fn available_schemes(_: Class, _: Sel, unit: isize, _language: Id) -> Id {
+    let items: Vec<Id> = available_scheme_names(unit)
+        .iter()
+        .copied()
+        .map(autoreleased_string)
+        .collect();
     counted::autorelease(collections::array_from(&items))
 }
 
@@ -188,12 +215,22 @@ extern "C" fn dominant_language_for_string(_: Class, _: Sel, text_object: Id) ->
     ranked.first().map_or(0, |(code, _)| autoreleased_string(code))
 }
 
-extern "C" fn request_assets(_: Class, _: Sel, _language: Id, _scheme: Id, block: usize) {
+extern "C" fn request_assets(_: Class, _: Sel, _language: Id, scheme_object: Id, block: usize) {
     let invoke = unsafe { block_invoke_pointer(block) };
     if invoke != 0 {
-        // Result 0 = NLTaggerAssetsResultAvailable, error = nil.
+        let scheme = if scheme_object == 0 {
+            String::new()
+        } else {
+            string::get(scheme_object)
+        };
+        // 0 = NLTaggerAssetsResultAvailable, 1 = NLTaggerAssetsResultNotAvailable.
+        let result = if AVAILABLE_WORD_SCHEMES.contains(&scheme.as_str()) {
+            0isize
+        } else {
+            1isize
+        };
         let callback: extern "C" fn(usize, isize, Id) = unsafe { std::mem::transmute(invoke) };
-        callback(block, 0, 0);
+        callback(block, result, 0);
     }
 }
 
@@ -230,16 +267,27 @@ extern "C" fn get_string(this: Id, _: Sel) -> Id {
 
 extern "C" fn set_string(this: Id, _: Sel, value: Id) {
     ensure_tracked(this);
-    let text = if value == 0 { String::new() } else { string::get(value) };
-    if value != 0 {
-        counted::retain(value);
-    }
+    let copied = if value == 0 {
+        0
+    } else {
+        let duplicate = runtime::send(value, "copy", &[]);
+        if duplicate != 0 {
+            duplicate
+        } else {
+            counted::retain(value)
+        }
+    };
+    let text = if copied == 0 {
+        String::new()
+    } else {
+        string::get(copied)
+    };
     let old = {
         let mut states = tagger_states().lock().unwrap();
         let entry = states.entry(this).or_default();
         entry.text = text;
         entry.language_overrides.clear();
-        std::mem::replace(&mut entry.text_object, value)
+        std::mem::replace(&mut entry.text_object, copied)
     };
     if old != 0 {
         counted::release(old);
@@ -281,6 +329,65 @@ extern "C" fn token_range_for_range(this: Id, _: Sel, query: TextRange, unit: is
     token_range_for(&text, unit, query)
 }
 
+fn collect_tags(
+    snapshot: &TaggerSnapshot,
+    query: TextRange,
+    unit: isize,
+    scheme: &str,
+    options: usize,
+) -> Vec<(Option<String>, TextRange)> {
+    if query.length == 0 {
+        return Vec::new();
+    }
+    let query_end = query.end();
+    let tokens = tokenize(&snapshot.text, unit);
+    let mut results = Vec::new();
+    let mut index = 0usize;
+    while index < tokens.len() {
+        let token = &tokens[index];
+        index += 1;
+        if token.range.end() <= query.location || token.range.location >= query_end {
+            continue;
+        }
+        if should_omit(token, options) {
+            continue;
+        }
+        let mut range = token.range;
+        let tag_string = resolve_tag(
+            token,
+            scheme,
+            &snapshot.overrides,
+            &snapshot.gazetteers,
+            &snapshot.models,
+        );
+        if options & OPTION_JOIN_NAMES != 0 {
+            if let Some(name_tag) = tag_string.as_deref() {
+                if matches!(name_tag, "PersonalName" | "PlaceName" | "OrganizationName") {
+                    while index + 1 < tokens.len()
+                        && tokens[index].kind == super::engine::TokenKind::Whitespace
+                        && tokens[index].range.end() <= query_end
+                        && tokens[index + 1].range.location < query_end
+                        && resolve_tag(
+                            &tokens[index + 1],
+                            scheme,
+                            &snapshot.overrides,
+                            &snapshot.gazetteers,
+                            &snapshot.models,
+                        )
+                        .as_deref()
+                            == Some(name_tag)
+                    {
+                        range.length = tokens[index + 1].range.end().saturating_sub(range.location);
+                        index += 2;
+                    }
+                }
+            }
+        }
+        results.push((tag_string, range));
+    }
+    results
+}
+
 extern "C" fn tag_at_index(
     this: Id,
     _: Sel,
@@ -294,28 +401,25 @@ extern "C" fn tag_at_index(
     } else {
         string::get(scheme_object)
     };
-    let (text, overrides, gazetteers, models) = {
-        let states = tagger_states().lock().unwrap();
-        let Some(state) = states.get(&this) else {
-            if !range_out.is_null() {
-                unsafe { *range_out = TextRange::not_found() };
-            }
-            return 0;
-        };
-        (
-            state.text.clone(),
-            state.language_overrides.clone(),
-            state.gazetteers.get(&scheme).cloned().unwrap_or_default(),
-            state.models.get(&scheme).cloned().unwrap_or_default(),
-        )
+    let Some(snapshot) = snapshot_tagger(this, &scheme) else {
+        if !range_out.is_null() {
+            unsafe { *range_out = TextRange::not_found() };
+        }
+        return 0;
     };
-    for token in tokenize(&text, unit) {
+    for token in tokenize(&snapshot.text, unit) {
         if index >= token.range.location && index < token.range.end() {
             if !range_out.is_null() {
                 unsafe { *range_out = token.range };
             }
-            return resolve_tag(&token, &scheme, &overrides, &gazetteers, &models)
-                .map_or(0, |tag| autoreleased_string(&tag));
+            return resolve_tag(
+                &token,
+                &scheme,
+                &snapshot.overrides,
+                &snapshot.gazetteers,
+                &snapshot.models,
+            )
+            .map_or(0, |tag| autoreleased_string(&tag));
         }
     }
     if !range_out.is_null() {
@@ -355,37 +459,24 @@ extern "C" fn tags_in_range(
     } else {
         string::get(scheme_object)
     };
-    let (text, overrides, gazetteers, models) = {
-        let states = tagger_states().lock().unwrap();
-        let Some(state) = states.get(&this) else {
-            return counted::autorelease(collections::array_from(&[]));
-        };
-        (
-            state.text.clone(),
-            state.language_overrides.clone(),
-            state.gazetteers.get(&scheme).cloned().unwrap_or_default(),
-            state.models.get(&scheme).cloned().unwrap_or_default(),
-        )
+    let Some(snapshot) = snapshot_tagger(this, &scheme) else {
+        if !ranges_out.is_null() {
+            unsafe { *ranges_out = counted::autorelease(collections::array_from(&[])) };
+        }
+        return counted::autorelease(collections::array_from(&[]));
     };
     let value_class = runtime::class_named("NSValue");
-    let query_end = query.end();
-    let mut tags = Vec::new();
-    let mut ranges = Vec::new();
-    for token in tokenize(&text, unit) {
-        if token.range.end() <= query.location || token.range.location >= query_end {
-            continue;
-        }
-        if should_omit(&token, options) {
-            continue;
-        }
-        let tag = resolve_tag(&token, &scheme, &overrides, &gazetteers, &models)
-            .map_or_else(|| autoreleased_string("Other"), |value| autoreleased_string(&value));
-        tags.push(tag);
+    let entries = collect_tags(&snapshot, query, unit, &scheme, options);
+    let mut tags = Vec::with_capacity(entries.len());
+    let mut ranges = Vec::with_capacity(entries.len());
+    for (tag_string, range) in entries {
+        let text = tag_string.as_deref().unwrap_or("");
+        tags.push(autoreleased_string(text));
         if !ranges_out.is_null() {
             ranges.push(runtime::send(
                 value_class,
                 "valueWithRange:",
-                &[token.range.location, token.range.length],
+                &[range.location, range.length],
             ));
         }
     }
@@ -413,48 +504,14 @@ extern "C" fn enumerate_tags(
     } else {
         string::get(scheme_object)
     };
-    let (text, overrides, gazetteers, models) = {
-        let states = tagger_states().lock().unwrap();
-        let Some(state) = states.get(&this) else {
-            return;
-        };
-        (
-            state.text.clone(),
-            state.language_overrides.clone(),
-            state.gazetteers.get(&scheme).cloned().unwrap_or_default(),
-            state.models.get(&scheme).cloned().unwrap_or_default(),
-        )
+    let Some(snapshot) = snapshot_tagger(this, &scheme) else {
+        return;
     };
+    let entries = collect_tags(&snapshot, query, unit, &scheme, options);
+    drop(snapshot);
     let callback: extern "C" fn(usize, Id, TextRange, *mut u8) = unsafe { std::mem::transmute(invoke) };
-    let query_end = query.end();
-    let tokens = tokenize(&text, unit);
     let mut stop = 0u8;
-    let mut index = 0usize;
-    while index < tokens.len() {
-        let token = &tokens[index];
-        index += 1;
-        if token.range.end() <= query.location || token.range.location >= query_end {
-            continue;
-        }
-        if should_omit(token, options) {
-            continue;
-        }
-        let mut range = token.range;
-        let tag_string = resolve_tag(token, &scheme, &overrides, &gazetteers, &models);
-        if options & OPTION_JOIN_NAMES != 0 {
-            if let Some(name_tag) = tag_string.as_deref() {
-                if matches!(name_tag, "PersonalName" | "PlaceName" | "OrganizationName") {
-                    while index + 1 < tokens.len()
-                        && tokens[index].kind == super::engine::TokenKind::Whitespace
-                        && resolve_tag(&tokens[index + 1], &scheme, &overrides, &gazetteers, &models).as_deref()
-                            == Some(name_tag)
-                    {
-                        range.length = tokens[index + 1].range.end().saturating_sub(range.location);
-                        index += 2;
-                    }
-                }
-            }
-        }
+    for (tag_string, range) in entries {
         let tag = tag_string.map_or(0, |value| autoreleased_string(&value));
         callback(block, tag, range, &mut stop);
         if stop != 0 {
@@ -493,84 +550,69 @@ extern "C" fn set_orthography_range(this: Id, _: Sel, orthography: Id, range: Te
     }
 }
 
-extern "C" fn set_models(this: Id, _: Sel, models_array: Id, scheme_object: Id) {
+fn set_scheme_items(
+    this: Id,
+    items_array: Id,
+    scheme_object: Id,
+    select: fn(&mut TaggerState) -> &mut HashMap<String, Vec<Id>>,
+) {
     ensure_tracked(this);
     if scheme_object == 0 {
         return;
     }
     let scheme = string::get(scheme_object);
-    let items = if models_array == 0 {
+    let items = if items_array == 0 {
         Vec::new()
     } else {
-        collections::array_items(models_array)
+        collections::array_items(items_array)
     };
     for &item in &items {
         counted::retain(item);
     }
-    let old = tagger_states()
-        .lock()
-        .unwrap()
-        .entry(this)
-        .or_default()
-        .models
-        .insert(scheme, items);
+    let mut states = tagger_states().lock().unwrap();
+    let old = select(states.entry(this).or_default()).insert(scheme, items);
+    drop(states);
     for item in old.unwrap_or_default() {
         counted::release(item);
     }
+}
+
+fn get_scheme_items(this: Id, scheme_object: Id, select: fn(&TaggerState) -> &HashMap<String, Vec<Id>>) -> Id {
+    if scheme_object == 0 {
+        return counted::autorelease(collections::array_from(&[]));
+    }
+    let scheme = string::get(scheme_object);
+    let items = {
+        let states = tagger_states().lock().unwrap();
+        let list = states
+            .get(&this)
+            .and_then(|state| select(state).get(&scheme))
+            .cloned()
+            .unwrap_or_default();
+        for &item in &list {
+            counted::retain(item);
+        }
+        list
+    };
+    let array = counted::autorelease(collections::array_from(&items));
+    for item in items {
+        counted::release(item);
+    }
+    array
+}
+
+extern "C" fn set_models(this: Id, _: Sel, models_array: Id, scheme_object: Id) {
+    set_scheme_items(this, models_array, scheme_object, |state| &mut state.models);
 }
 
 extern "C" fn get_models(this: Id, _: Sel, scheme_object: Id) -> Id {
-    if scheme_object == 0 {
-        return counted::autorelease(collections::array_from(&[]));
-    }
-    let scheme = string::get(scheme_object);
-    let items = tagger_states()
-        .lock()
-        .unwrap()
-        .get(&this)
-        .and_then(|state| state.models.get(&scheme))
-        .cloned()
-        .unwrap_or_default();
-    counted::autorelease(collections::array_from(&items))
+    get_scheme_items(this, scheme_object, |state| &state.models)
 }
 
 extern "C" fn set_gazetteers(this: Id, _: Sel, gazetteers_array: Id, scheme_object: Id) {
-    ensure_tracked(this);
-    if scheme_object == 0 {
-        return;
-    }
-    let scheme = string::get(scheme_object);
-    let items = if gazetteers_array == 0 {
-        Vec::new()
-    } else {
-        collections::array_items(gazetteers_array)
-    };
-    for &item in &items {
-        counted::retain(item);
-    }
-    let old = tagger_states()
-        .lock()
-        .unwrap()
-        .entry(this)
-        .or_default()
-        .gazetteers
-        .insert(scheme, items);
-    for item in old.unwrap_or_default() {
-        counted::release(item);
-    }
+    set_scheme_items(this, gazetteers_array, scheme_object, |state| &mut state.gazetteers);
 }
 
 extern "C" fn get_gazetteers(this: Id, _: Sel, scheme_object: Id) -> Id {
-    if scheme_object == 0 {
-        return counted::autorelease(collections::array_from(&[]));
-    }
-    let scheme = string::get(scheme_object);
-    let items = tagger_states()
-        .lock()
-        .unwrap()
-        .get(&this)
-        .and_then(|state| state.gazetteers.get(&scheme))
-        .cloned()
-        .unwrap_or_default();
-    counted::autorelease(collections::array_from(&items))
+    get_scheme_items(this, scheme_object, |state| &state.gazetteers)
 }

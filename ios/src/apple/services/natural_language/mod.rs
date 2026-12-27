@@ -70,8 +70,13 @@ pub(super) fn url_path(url: Id) -> Option<String> {
     }
 }
 
-/// Writes an `NLErrorDomain` `NSError` into `error_out` when non-null.
+/// Writes an `NLNaturalLanguageErrorDomain` `NSError` into `error_out` when non-null.
 pub(super) fn write_error(error_out: *mut Id, code: isize, message: &str) {
+    write_domain_error(error_out, "NLNaturalLanguageErrorDomain", code, message);
+}
+
+/// Writes an `NSError` in `domain` into `error_out` when non-null.
+pub(super) fn write_domain_error(error_out: *mut Id, domain: &str, code: isize, message: &str) {
     if error_out.is_null() {
         return;
     }
@@ -82,7 +87,7 @@ pub(super) fn write_error(error_out: *mut Id, code: isize, message: &str) {
     let error = crate::apple_objects::runtime::send(
         crate::apple_objects::runtime::class_named("NSError"),
         "errorWithDomain:code:userInfo:",
-        &[autoreleased_string("NLErrorDomain"), code as usize, info],
+        &[autoreleased_string(domain), code as usize, info],
     );
     unsafe { *error_out = error };
 }

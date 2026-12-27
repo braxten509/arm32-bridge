@@ -27,7 +27,10 @@ pub mod openal;
 pub mod phase;
 pub mod resample;
 pub mod sequencer;
+pub mod shazam_kit;
 pub mod sound;
+pub mod sound_analysis;
+pub mod speech;
 
 #[cfg(test)]
 mod audio_toolbox_tests;

@@ -74,6 +74,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub use argument_layouts::{ArgumentLayout, ArgumentSlot, HeldKind, HELD_BYTES};
+pub(crate) use bitcode_model::{AirConstant, AirFunction, AirGlobalValue, AirInstruction, AirModule};
 pub(crate) use glsl_shapes::STRAIGHT_MARK;
 pub use linking::{function_number, signatures, Signature};
 pub use reflection::{
@@ -279,6 +280,23 @@ pub fn compile_metallib(bytes: &[u8]) -> Result<ShaderLibrary, String> {
         library.origin = Some(Origin::Archive(bytes.into()));
     }
     Ok(library)
+}
+
+/// Lists all function names stored inside a `.metallib` archive.
+pub(crate) fn list_metallib_names(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let archive = metallib::parse_metallib(bytes)?;
+    Ok(archive.functions.into_iter().map(|entry| entry.name).collect())
+}
+
+/// Decodes one named function's LLVM/AIR module from a `.metallib` archive.
+pub(crate) fn decode_metallib_entry(bytes: &[u8], name: &str) -> Result<AirModule, String> {
+    let archive = metallib::parse_metallib(bytes)?;
+    let entry = archive
+        .functions
+        .iter()
+        .find(|entry| entry.name == name)
+        .ok_or_else(|| format!("metallib has no function named {name}"))?;
+    metallib::unwrap_bitcode(entry.bitcode).and_then(bitcode::decode_bitcode)
 }
 
 fn translate_entry(

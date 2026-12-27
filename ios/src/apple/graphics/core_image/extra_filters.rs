@@ -10,8 +10,7 @@ use std::sync::Arc;
 
 use super::effect::{held, luma_of, mixed, painted, Effect};
 use super::extra_warps::{
-    finite_clamped, finite_point, Code128Generator, Displacement, ExtraTransition, ExtraWarp, ExtraWarpKind,
-    QrCodeGenerator, StarGenerator,
+    finite_clamped, finite_point, Displacement, ExtraTransition, ExtraWarp, ExtraWarpKind, StarGenerator,
 };
 use super::filter_list::Inputs;
 use super::raster::{Area, Raster};
@@ -63,17 +62,6 @@ pub(super) fn build_extra(name: &str, inputs: &dyn Inputs) -> Option<Arc<Recipe>
                 strength: finite_clamped(inputs.number("inputCrossWidth"), 0.5, 4096.0, 2.5),
                 sunbeams: false,
             });
-        }
-        "CIQRCodeGenerator" => {
-            let message = inputs.data("inputMessage");
-            let correction = inputs.text("inputCorrectionLevel");
-            return QrCodeGenerator::new(&message, &correction).and_then(made);
-        }
-        "CICode128BarcodeGenerator" => {
-            let message = inputs.data("inputMessage");
-            let quiet = finite_clamped(inputs.number("inputQuietSpace"), 0.0, 100.0, 10.0).round() as usize;
-            let height = finite_clamped(inputs.number("inputBarcodeHeight"), 1.0, 1024.0, 32.0).round() as usize;
-            return Code128Generator::new(&message, quiet, height).and_then(made);
         }
         _ => {}
     }

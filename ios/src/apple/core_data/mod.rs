@@ -22,6 +22,7 @@ pub mod changes;
 pub mod coalesced;
 pub mod collections;
 pub mod core_foundation;
+pub mod core_ml;
 pub mod crypto;
 pub mod data;
 pub mod dates;

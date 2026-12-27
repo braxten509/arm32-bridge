@@ -46,6 +46,18 @@ pub(crate) fn bitmap_of_buffer(object: Id) -> Option<Bitmap> {
 
 /// Writes premultiplied RGBA rows (top row first) into the top-left of a color buffer.
 pub(super) fn write_buffer(object: Id, rgba: &[u8], width: usize, height: usize) -> bool {
+    write_buffer_at(object, rgba, width, height, 0, 0)
+}
+
+/// Writes premultiplied RGBA rows (top row first) into a color buffer at `(target_x, target_y)`.
+pub(super) fn write_buffer_at(
+    object: Id,
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    target_x: isize,
+    target_y: isize,
+) -> bool {
     with_locked_pixels(object, false, |buffer| {
         // Which source channel each of the four stored bytes takes.
         let order: [usize; 4] = match buffer.format {
@@ -54,19 +66,84 @@ pub(super) fn write_buffer(object: Id, rgba: &[u8], width: usize, height: usize)
             FORMAT_ARGB => [3, 0, 1, 2],
             _ => return false,
         };
-        let plane = buffer.planes[0];
-        let across = width.min(buffer.width);
-        let rows = height.min(buffer.height);
+        let Some(&plane) = buffer.planes.first() else {
+            return false;
+        };
+        let Some(min_stride) = buffer.width.checked_mul(4) else {
+            return false;
+        };
+        if plane.stride < min_stride {
+            return false;
+        }
+        let source_start_x = (-target_x).max(0) as usize;
+        let source_start_y = (-target_y).max(0) as usize;
+        let output_start_x = target_x.max(0) as usize;
+        let output_start_y = target_y.max(0) as usize;
+        let across = width
+            .saturating_sub(source_start_x)
+            .min(buffer.width.saturating_sub(output_start_x));
+        let rows = height
+            .saturating_sub(source_start_y)
+            .min(buffer.height.saturating_sub(output_start_y));
+        if across == 0 || rows == 0 {
+            return true;
+        }
+        let Some(source_row_bytes) = width.checked_mul(4) else {
+            return false;
+        };
         for row in 0..rows {
-            let start = plane.offset + row * plane.stride;
-            let line = &mut buffer.bytes_mut()[start..start + across * 4];
-            let from = &rgba[row * width * 4..][..across * 4];
+            let Some(row_offset) = (output_start_y + row).checked_mul(plane.stride) else {
+                return false;
+            };
+            let Some(column_offset) = output_start_x.checked_mul(4) else {
+                return false;
+            };
+            let Some(start) = plane
+                .offset
+                .checked_add(row_offset)
+                .and_then(|offset| offset.checked_add(column_offset))
+            else {
+                return false;
+            };
+            let Some(copy_bytes) = across.checked_mul(4) else {
+                return false;
+            };
+            let Some(end) = start.checked_add(copy_bytes) else {
+                return false;
+            };
+            let Some(source_column_offset) = source_start_x.checked_mul(4) else {
+                return false;
+            };
+            let Some(source_start) = (source_start_y + row)
+                .checked_mul(source_row_bytes)
+                .and_then(|offset| offset.checked_add(source_column_offset))
+            else {
+                return false;
+            };
+            let Some(from) = rgba.get(source_start..source_start + copy_bytes) else {
+                return false;
+            };
+            let Some(line) = buffer.bytes_mut().get_mut(start..end) else {
+                return false;
+            };
             for (stored, pixel) in line.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
                 for (byte, &channel) in stored.iter_mut().zip(&order) {
                     *byte = pixel[channel];
                 }
             }
         }
+        true
+    })
+    .unwrap_or(false)
+}
+
+/// Zeroes a pixel buffer's backing bytes when it uses a supported color format.
+pub(super) fn clear_buffer(object: Id) -> bool {
+    with_locked_pixels(object, false, |buffer| {
+        if !matches!(buffer.format, FORMAT_BGRA | FORMAT_RGBA | FORMAT_ARGB) {
+            return false;
+        }
+        buffer.bytes_mut().fill(0);
         true
     })
     .unwrap_or(false)

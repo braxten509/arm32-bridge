@@ -13,6 +13,7 @@ pub mod dynamics;
 pub mod focus;
 pub mod gestures;
 pub mod nib;
+pub mod pencil_kit;
 pub mod pickers;
 pub mod pointer;
 pub mod scene_windows;

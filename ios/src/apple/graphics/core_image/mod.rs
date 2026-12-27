@@ -7,17 +7,40 @@
 //! Main parts, in order: submodules, the `Payload` each object carries, `register`, and helpers
 //! that define the classes and make, read and free their objects.
 
-mod code128;
+pub(crate) mod accumulator;
+mod barcode_aztec;
+mod barcode_aztec_decode;
+mod barcode_datamatrix;
+mod barcode_formats;
+mod barcode_linear;
+mod barcode_pdf417;
+mod barcode_pdf417_table;
+mod barcode_qr;
+mod barcode_qr_tables;
+mod barcode_rs;
+pub(crate) mod barcodes;
 mod color;
 mod context;
+mod context_export;
+mod context_render;
+mod custom_kernels;
+pub(crate) mod detector;
 mod effect;
 mod extra_filters;
 mod extra_kinds;
 mod extra_warps;
 mod filter;
+mod filter_generator;
 mod filter_list;
 mod gl_draw;
 mod image;
+mod image_extras;
+mod kernel_ast;
+mod kernel_bitcode;
+mod kernel_effects;
+mod kernel_eval;
+mod kernel_language;
+mod kernel_lexer;
 mod kernels;
 mod looks;
 mod more_filters;
@@ -25,9 +48,14 @@ mod more_kinds;
 mod neighbors;
 mod patterns;
 mod pixels;
-mod qr_code;
+mod processor;
 mod raster;
+mod raw_and_extras;
 mod recipe;
+mod render_target;
+mod shapes;
+mod typed_filter_names;
+mod typed_filters;
 mod variable_blur;
 mod warmth;
 mod warps;
@@ -45,19 +73,43 @@ use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 
-/// Standard `kCIInput*Key` constants not already listed in `sdk_constants.tsv`.
+/// Standard `kCIInput*Key` and newer Core Image constants not already listed in `sdk_constants.tsv`.
 const INPUT_KEY_CONSTANTS: &[(&str, &str)] = &[
+    ("CIRAWDecoderVersion9", "9"),
+    ("CIRAWDecoderVersion9DNG", "9.dng"),
+    ("kCIContextCVMetalTextureCache", "kCIContextCVMetalTextureCache"),
+    ("kCIDynamicRangeStandard", "standard"),
+    ("kCIDynamicRangeConstrainedHigh", "constrainedHigh"),
+    ("kCIDynamicRangeHigh", "high"),
+    ("kCIImageApplyCleanAperture", "kCIImageApplyCleanAperture"),
+    ("kCIImageContentAverageLightLevel", "kCIImageContentAverageLightLevel"),
+    ("kCIImageSubsampleFactor", "kCIImageSubsampleFactor"),
+    ("kCIImageTypeIdentifierHint", "kCIImageTypeIdentifierHint"),
+    ("kCIImageUseHardwareAcceleration", "kCIImageUseHardwareAcceleration"),
     ("kCIInputAngleKey", "inputAngle"),
     ("kCIInputAspectRatioKey", "inputAspectRatio"),
+    ("kCIInputBacksideImageKey", "inputBacksideImage"),
+    ("kCIInputBiasVectorKey", "inputBiasVector"),
     ("kCIInputBrightnessKey", "inputBrightness"),
     ("kCIInputCenterKey", "inputCenter"),
+    ("kCIInputColor0Key", "inputColor0"),
+    ("kCIInputColor1Key", "inputColor1"),
     ("kCIInputColorKey", "inputColor"),
+    ("kCIInputColorSpaceKey", "inputColorSpace"),
     ("kCIInputContrastKey", "inputContrast"),
+    ("kCIInputCountKey", "inputCount"),
     ("kCIInputEVKey", "inputEV"),
     ("kCIInputExtentKey", "inputExtent"),
+    ("kCIInputExtrapolateKey", "inputExtrapolate"),
     ("kCIInputGradientImageKey", "inputGradientImage"),
     ("kCIInputIntensityKey", "inputIntensity"),
     ("kCIInputMaskImageKey", "inputMaskImage"),
+    ("kCIInputPaletteImageKey", "inputPaletteImage"),
+    ("kCIInputPerceptualKey", "inputPerceptual"),
+    ("kCIInputPoint0Key", "inputPoint0"),
+    ("kCIInputPoint1Key", "inputPoint1"),
+    ("kCIInputRadius0Key", "inputRadius0"),
+    ("kCIInputRadius1Key", "inputRadius1"),
     ("kCIInputRadiusKey", "inputRadius"),
     ("kCIInputRefractionKey", "inputRefraction"),
     ("kCIInputSaturationKey", "inputSaturation"),
@@ -65,6 +117,7 @@ const INPUT_KEY_CONSTANTS: &[(&str, &str)] = &[
     ("kCIInputShadingImageKey", "inputShadingImage"),
     ("kCIInputSharpnessKey", "inputSharpness"),
     ("kCIInputTargetImageKey", "inputTargetImage"),
+    ("kCIInputThresholdKey", "inputThreshold"),
     ("kCIInputTimeKey", "inputTime"),
     ("kCIInputTransformKey", "inputTransform"),
     ("kCIInputWidthKey", "inputWidth"),
@@ -96,8 +149,16 @@ pub fn register(registry: &mut Registry) {
     }
     color::register();
     image::register();
+    shapes::register();
     filter::register();
     context::register();
+    custom_kernels::register();
+    processor::register();
+    render_target::register();
+    barcodes::register();
+    detector::register();
+    raw_and_extras::register();
+    typed_filters::register();
 }
 
 /// Defines one of the classes: its objects are counted and freed at their last release.

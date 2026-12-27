@@ -53,6 +53,16 @@ fn rectangle(inputs: &dyn Inputs, key: &'static str) -> Rect {
 /// What the `outputImage` of a filter of `MORE` is; `None` (nil) when a needed input is
 /// missing or unusable.
 pub(super) fn build_more(name: &str, inputs: &dyn Inputs) -> Option<Arc<Recipe>> {
+    if matches!(
+        name,
+        "CIQRCodeGenerator"
+            | "CIAztecCodeGenerator"
+            | "CIPDF417BarcodeGenerator"
+            | "CICode128BarcodeGenerator"
+            | "CIBarcodeGenerator"
+    ) {
+        return super::barcode_linear::build_barcode_filter(name, inputs);
+    }
     if let Some(pattern) = pattern_named(name, inputs) {
         return made(pattern);
     }

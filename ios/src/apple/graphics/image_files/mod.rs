@@ -59,6 +59,18 @@ pub fn type_of_bytes(bytes: &[u8]) -> Option<Id> {
     detect_uti(bytes).map(static_uti_string)
 }
 
+/// Encodes straight RGBA8 pixels using the crate's real encoder for `type_identifier`, if supported.
+pub(crate) fn encode_rgba(
+    type_identifier: &str,
+    width: usize,
+    height: usize,
+    rgba: &[u8],
+    has_alpha: bool,
+    quality: f64,
+) -> Option<Vec<u8>> {
+    destination::encode_rgba(type_identifier, width, height, rgba, has_alpha, quality, [1.0; 3])
+}
+
 /// Identifies an image container's Apple UTI string from its magic header bytes.
 pub(super) fn detect_uti(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {

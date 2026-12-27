@@ -12,6 +12,7 @@ pub mod core_video;
 pub mod javascript;
 #[allow(clippy::module_inception)]
 pub mod media;
+pub mod photo_kit;
 pub mod photo_manager;
 pub mod photos;
 pub mod video_assets;

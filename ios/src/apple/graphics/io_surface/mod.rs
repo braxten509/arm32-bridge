@@ -161,6 +161,100 @@ pub(crate) fn read_plane(surface: Id, plane_index: usize) -> Option<(Vec<u8>, us
     Some((slice.to_vec(), width, height, row_bytes))
 }
 
+/// Writes top-down premultiplied RGBA8 rows into `surface` at `(target_x, target_y)`, clipping to bounds.
+///
+/// Returns `false` for invalid surfaces or unsupported pixel formats.
+pub(crate) fn write_rgba(
+    surface: Id,
+    rgba: &[u8],
+    source_width: usize,
+    source_height: usize,
+    target_x: isize,
+    target_y: isize,
+) -> bool {
+    let Some(lock) = SURFACES.value(surface) else {
+        return false;
+    };
+    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let order: [usize; 4] = match state.pixel_format {
+        FORMAT_BGRA => [2, 1, 0, 3],
+        FORMAT_RGBA => [0, 1, 2, 3],
+        _ => return false,
+    };
+    let (base_offset, width, height, row_bytes) = if state.planes.is_empty() {
+        (state.offset, state.width, state.height, state.bytes_per_row)
+    } else {
+        let Some(plane) = state.planes.first() else {
+            return false;
+        };
+        (plane.offset, plane.width, plane.height, plane.bytes_per_row)
+    };
+    let Some(min_row) = width.checked_mul(4) else {
+        return false;
+    };
+    if row_bytes < min_row {
+        return false;
+    }
+    let Some(plane_bytes) = row_bytes.checked_mul(height) else {
+        return false;
+    };
+    let Some(plane_end) = base_offset.checked_add(plane_bytes) else {
+        return false;
+    };
+    let total_bytes = state.memory.len().saturating_mul(MEMORY_ALIGNMENT);
+    if plane_end > total_bytes {
+        return false;
+    }
+    let source_start_x = (-target_x).max(0) as usize;
+    let source_start_y = (-target_y).max(0) as usize;
+    let output_start_x = target_x.max(0) as usize;
+    let output_start_y = target_y.max(0) as usize;
+    let copy_width = source_width
+        .saturating_sub(source_start_x)
+        .min(width.saturating_sub(output_start_x));
+    let copy_height = source_height
+        .saturating_sub(source_start_y)
+        .min(height.saturating_sub(output_start_y));
+    if copy_width == 0 || copy_height == 0 {
+        return true;
+    }
+    let Some(source_row_bytes) = source_width.checked_mul(4) else {
+        return false;
+    };
+    if rgba.len() < source_row_bytes.saturating_mul(source_height) {
+        return false;
+    }
+    let target_bytes = unsafe { std::slice::from_raw_parts_mut(state.memory.as_mut_ptr() as *mut u8, total_bytes) };
+    for row in 0..copy_height {
+        let target_start = base_offset + (output_start_y + row) * row_bytes + output_start_x * 4;
+        let source_start = (source_start_y + row) * source_row_bytes + source_start_x * 4;
+        let Some(target_line) = target_bytes.get_mut(target_start..target_start + copy_width * 4) else {
+            return false;
+        };
+        let Some(source_line) = rgba.get(source_start..source_start + copy_width * 4) else {
+            return false;
+        };
+        for (stored, pixel) in target_line.chunks_exact_mut(4).zip(source_line.chunks_exact(4)) {
+            for (byte, &lane) in stored.iter_mut().zip(&order) {
+                *byte = pixel[lane];
+            }
+        }
+    }
+    state.seed = state.seed.wrapping_add(1);
+    true
+}
+
+/// Zeroes the backing pixels of an `IOSurface`, returning `true` when cleared.
+pub(crate) fn clear_pixels(surface: Id) -> bool {
+    let Some(lock) = SURFACES.value(surface) else {
+        return false;
+    };
+    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.memory.fill(0);
+    state.seed = state.seed.wrapping_add(1);
+    true
+}
+
 pub(super) fn register_surface_id(id: u32, object: Id) {
     BY_ID
         .lock()

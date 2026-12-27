@@ -89,8 +89,9 @@ extern "C" fn tokens_for_range(this: Id, _: Sel, query: TextRange) -> Id {
     };
     let value_class = runtime::class_named("NSValue");
     let query_end = query.end();
+    let unit = current_unit(this);
     let mut items = Vec::new();
-    for token in tokenize_visible(&text, current_unit(this)) {
+    for token in tokenize_visible(&text, unit) {
         if token.range.location >= query.location && token.range.end() <= query_end {
             let boxed = runtime::send(
                 value_class,
@@ -115,8 +116,9 @@ extern "C" fn enumerate_tokens(this: Id, _: Sel, query: TextRange, block: usize)
     };
     let callback: extern "C" fn(usize, TextRange, usize, *mut u8) = unsafe { std::mem::transmute(invoke) };
     let query_end = query.end();
+    let unit = current_unit(this);
     let mut stop = 0u8;
-    for token in tokenize_visible(&text, current_unit(this)) {
+    for token in tokenize_visible(&text, unit) {
         if token.range.end() <= query.location || token.range.location >= query_end {
             continue;
         }

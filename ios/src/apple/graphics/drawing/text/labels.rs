@@ -257,6 +257,61 @@ pub fn text_pictures(looks: &[&TextLook], scale: f64) -> Vec<Option<String>> {
     made.files_parallel(looks, scale, KEPT_TEXT_FILES, &draw)
 }
 
+/// Renders plain UTF-8 text onto a white-backed top-down RGBA bitmap for thumbnails.
+///
+/// Lays out lines from the top-left margin with word wrapping inside `width` by `height` pixels.
+pub(crate) fn render_plain_text_page(text: &str, width: usize, height: usize, scale: f64) -> Option<Bitmap> {
+    if width == 0 || height == 0 || (width as f64) * (height as f64) > MAX_LABEL_PIXELS {
+        return None;
+    }
+    let scale = scale.clamp(1.0, 3.0);
+    let mut canvas = Canvas::new(
+        std::ptr::null_mut(),
+        width,
+        height,
+        8,
+        0,
+        Space::Rgb,
+        PREMULTIPLIED_LAST,
+    )
+    .ok()?;
+    let full = Rect::new(0.0, 0.0, width as f64, height as f64);
+    canvas.state.fill = [1.0, 1.0, 1.0, 1.0];
+    canvas.fill_rect(full);
+    canvas.state.ctm = Transform {
+        a: scale,
+        b: 0.0,
+        c: 0.0,
+        d: -scale,
+        tx: 0.0,
+        ty: height as f64,
+    };
+    let page_width = width as f64 / scale;
+    let page_height = height as f64 / scale;
+    let margin = (page_width.min(page_height) * 0.07).clamp(4.0, 14.0);
+    let inner_width = (page_width - margin * 2.0).max(8.0);
+    let inner_height = (page_height - margin * 2.0).max(8.0);
+    let font_size = (page_width / 22.0).clamp(6.0, 12.0);
+    let style = Style {
+        font: (".SFUI-Regular".to_string(), font_size),
+        color: Some([0.1, 0.1, 0.1, 1.0]),
+        ..Style::default()
+    };
+    let rich = Rich::plain(text, style);
+    let room = Room {
+        height: inner_height,
+        lines: 0,
+        single: false,
+        line_break: Some(0),
+        ..Room::wide(inner_width)
+    };
+    let laid = lay_out(&rich, &room);
+    let clip = Rect::new(margin, margin, inner_width, inner_height);
+    canvas.state.fill = [0.1, 0.1, 0.1, 1.0];
+    canvas.draw_laid(&laid, (margin, margin), Some(clip));
+    Some(canvas.snapshot())
+}
+
 /// Renders a `TextLook` into a top-down bitmap at `scale` pixels per point.
 fn look_bitmap(look: &TextLook, scale: f64) -> Option<Bitmap> {
     let (width, height) = ((look.size.0 * scale).ceil(), (look.size.1 * scale).ceil());

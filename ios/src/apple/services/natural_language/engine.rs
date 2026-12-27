@@ -38,7 +38,6 @@ pub(super) struct TextToken {
     pub(super) text: String,
     pub(super) kind: TokenKind,
     pub(super) attributes: usize,
-    pub(super) sentence_start: bool,
 }
 
 /// Returns the total number of UTF-16 code units in `input`.
@@ -60,7 +59,6 @@ pub(super) fn tokenize(input: &str, unit: isize) -> Vec<TextToken> {
             text: input.to_string(),
             kind: TokenKind::Word,
             attributes: attributes_for_text(input),
-            sentence_start: true,
         }],
         UNIT_PARAGRAPH => split_paragraphs(input),
         UNIT_SENTENCE => split_sentences(input),
@@ -178,7 +176,6 @@ fn split_words(input: &str) -> Vec<TextToken> {
     }
     let mut tokens = Vec::new();
     let mut index = 0usize;
-    let mut next_starts_sentence = true;
     while index < characters.len() {
         let (byte_start, utf16_start, first) = characters[index];
         let kind = classify_character(first);
@@ -213,12 +210,6 @@ fn split_words(input: &str) -> Vec<TextToken> {
         let byte_end = characters.get(end).map_or(input.len(), |item| item.0);
         let utf16_end = characters.get(end).map_or(utf16_offset, |item| item.1);
         let slice = &input[byte_start..byte_end];
-        let sentence_start = kind == TokenKind::Word && next_starts_sentence;
-        if kind == TokenKind::Word {
-            next_starts_sentence = false;
-        } else if matches!(first, '.' | '!' | '?' | '\u{3002}' | '\u{FF01}' | '\u{FF1F}' | '\n') {
-            next_starts_sentence = true;
-        }
         tokens.push(TextToken {
             range: TextRange {
                 location: utf16_start,
@@ -227,11 +218,19 @@ fn split_words(input: &str) -> Vec<TextToken> {
             text: slice.to_string(),
             kind,
             attributes: attributes_for_text(slice),
-            sentence_start,
         });
         index = end;
     }
     tokens
+}
+
+fn is_abbreviation(text: &str) -> bool {
+    let trimmed = text.trim_end_matches('.');
+    let word = trimmed.rsplit(|ch: char| !ch.is_alphabetic()).next().unwrap_or("");
+    matches!(
+        word,
+        "Dr" | "Mr" | "Mrs" | "Ms" | "Prof" | "Sr" | "Jr" | "St" | "Inc" | "Ltd" | "vs" | "etc"
+    )
 }
 
 fn split_sentences(input: &str) -> Vec<TextToken> {
@@ -240,18 +239,29 @@ fn split_sentences(input: &str) -> Vec<TextToken> {
     let mut start_utf16 = 0usize;
     let mut current_utf16 = 0usize;
     let mut characters = input.char_indices().peekable();
-    while let Some((_, character)) = characters.next() {
+    while let Some((byte_index, character)) = characters.next() {
         current_utf16 += character.len_utf16();
         if matches!(
             character,
             '.' | '!' | '?' | '\u{3002}' | '\u{FF01}' | '\u{FF1F}' | '\n' | '\u{2029}'
         ) {
+            if character == '.' && is_abbreviation(&input[start_byte..=byte_index]) {
+                continue;
+            }
             while let Some(&(_, next_character)) = characters.peek() {
                 if matches!(next_character, ' ' | '\t' | '"' | ')') {
                     current_utf16 += next_character.len_utf16();
                     characters.next();
                 } else {
                     break;
+                }
+            }
+            if character != '\n' && character != '\u{2029}' {
+                if let Some(&(_, next_character)) = characters.peek() {
+                    if next_character == '\n' || next_character == '\u{2029}' {
+                        current_utf16 += next_character.len_utf16();
+                        characters.next();
+                    }
                 }
             }
             let end_byte = characters.peek().map_or(input.len(), |&(next_byte, _)| next_byte);
@@ -265,7 +275,6 @@ fn split_sentences(input: &str) -> Vec<TextToken> {
                     text: slice.to_string(),
                     kind: TokenKind::Word,
                     attributes: attributes_for_text(slice),
-                    sentence_start: true,
                 });
             }
             start_byte = end_byte;
@@ -282,7 +291,6 @@ fn split_sentences(input: &str) -> Vec<TextToken> {
             text: slice.to_string(),
             kind: TokenKind::Word,
             attributes: attributes_for_text(slice),
-            sentence_start: true,
         });
     }
     tokens
@@ -307,7 +315,6 @@ fn split_paragraphs(input: &str) -> Vec<TextToken> {
                 text: slice.to_string(),
                 kind: TokenKind::Word,
                 attributes: attributes_for_text(slice),
-                sentence_start: true,
             });
             start_byte = end_byte;
             start_utf16 = current_utf16;
@@ -323,7 +330,6 @@ fn split_paragraphs(input: &str) -> Vec<TextToken> {
             text: slice.to_string(),
             kind: TokenKind::Word,
             attributes: attributes_for_text(slice),
-            sentence_start: true,
         });
     }
     tokens

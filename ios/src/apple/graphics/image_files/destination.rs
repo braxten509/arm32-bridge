@@ -359,18 +359,42 @@ extern "C" fn image_destination_finalize(destination: Id) -> bool {
     wrote
 }
 
+/// Encodes straight RGBA8 pixels in the requested ImageIO UTI format.
+pub(super) fn encode_rgba(
+    type_identifier: &str,
+    width: usize,
+    height: usize,
+    rgba: &[u8],
+    has_alpha: bool,
+    quality: f64,
+    background: [f64; 3],
+) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 || rgba.len() < width.checked_mul(height)?.checked_mul(4)? {
+        return None;
+    }
+    match type_identifier {
+        UTI_PNG => encode_png(width, height, rgba, has_alpha),
+        UTI_JPEG => encode_jpeg(width, height, rgba, quality, background),
+        UTI_BMP => Some(encode_bmp(width, height, rgba, has_alpha)),
+        UTI_TIFF => Some(encode_tiff(width, height, rgba, has_alpha)),
+        UTI_HEIC | UTI_HEIF => heic::encode_heic(width, height, rgba, quality),
+        _ => None,
+    }
+}
+
 fn encode_image(image: Id, type_identifier: &str, quality: f64, background: [f64; 3]) -> Option<Vec<u8>> {
     let bitmap = image_bitmap(image)?;
     let layout = bitmap.layout()?;
     let rgba = bitmap.straight_rgba()?;
-    match type_identifier {
-        UTI_PNG => encode_png(bitmap.width, bitmap.height, &rgba, layout.has_alpha()),
-        UTI_JPEG => encode_jpeg(bitmap.width, bitmap.height, &rgba, quality, background),
-        UTI_BMP => Some(encode_bmp(bitmap.width, bitmap.height, &rgba, layout.has_alpha())),
-        UTI_TIFF => Some(encode_tiff(bitmap.width, bitmap.height, &rgba, layout.has_alpha())),
-        UTI_HEIC | UTI_HEIF => heic::encode_heic(bitmap.width, bitmap.height, &rgba, quality),
-        _ => None,
-    }
+    encode_rgba(
+        type_identifier,
+        bitmap.width,
+        bitmap.height,
+        &rgba,
+        layout.has_alpha(),
+        quality,
+        background,
+    )
 }
 
 fn encode_jpeg(width: usize, height: usize, rgba: &[u8], quality: f64, background: [f64; 3]) -> Option<Vec<u8>> {

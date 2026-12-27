@@ -96,7 +96,7 @@ pub use pattern_tiles::{
     color_with_pattern_image, has_pattern, init_with_pattern_image, pattern_sheet, set_ui_color, SheetBox,
 };
 pub(crate) use patterns::pattern_is_colored;
-pub(crate) use pdf::pages::{draw_document_page, merge_pdf_documents, pages_as_pdf, read_document};
+pub(crate) use pdf::pages::{draw_document_page, merge_pdf_documents, pages_as_pdf, read_document, render_first_page};
 pub(crate) use pdf::{is_pdf_context, record_pdf_text};
 pub use picture_files::{
     image_cg, noting_unready, picture_file, picture_part_file, pin_files, remove_picture_file, ui_image_clean_up,
@@ -124,11 +124,11 @@ pub(crate) use text::{
     all_available_fonts, apple_face, face_changed, face_with_traits, families, family_of, font_measures,
     has_even_digits, is_custom_font_registered, is_stand_in, letter_of, line_share, load_face_from_bytes,
     load_face_from_path, loaded_face_named, name_for_face, names_in, own_face_with_traits, own_names, plain_name,
-    register_custom_font, stand_in_measures, stand_in_shape, stand_in_widths, symbolic_traits, system_loaded_face,
-    tells_slant, unregister_custom_font, weight_of, with_even_digits, with_line_share, with_told_slant, Design,
-    LetterShape, LetterWidths, LoadedFace, Measures, SystemFace, Weight, Width, BOLD, BOLD_TRAIT, CLASS_TRAITS,
-    COMPOSITE_TRAIT, CONDENSED_TRAIT, EXPANDED_TRAIT, ITALIC_TRAIT, LOOSE_LINES_TRAIT, MONOSPACE_TRAIT, REGULAR,
-    TIGHT_LINES_TRAIT,
+    register_custom_font, render_plain_text_page, stand_in_measures, stand_in_shape, stand_in_widths, symbolic_traits,
+    system_loaded_face, tells_slant, unregister_custom_font, weight_of, with_even_digits, with_line_share,
+    with_told_slant, Design, LetterShape, LetterWidths, LoadedFace, Measures, SystemFace, Weight, Width, BOLD,
+    BOLD_TRAIT, CLASS_TRAITS, COMPOSITE_TRAIT, CONDENSED_TRAIT, EXPANDED_TRAIT, ITALIC_TRAIT, LOOSE_LINES_TRAIT,
+    MONOSPACE_TRAIT, REGULAR, TIGHT_LINES_TRAIT,
 };
 pub(crate) use text::{
     lay_out, letter_at, letters_between, rich_box, Attached, Heights, Kind, Laid, Letter, Line, Measured, Paragraph,

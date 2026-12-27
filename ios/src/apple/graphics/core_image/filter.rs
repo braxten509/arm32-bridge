@@ -93,7 +93,14 @@ fn input_of(filter: Id, key: &str) -> Option<&'static str> {
 }
 
 /// An autoreleased filter with every input at its default, or nil for an unknown name.
+pub(super) fn create_filter_named(class: Class, name: &str) -> Id {
+    new_filter(class, name)
+}
+
 fn new_filter(class: Class, name: &str) -> Id {
+    if let Some(custom) = super::raw_and_extras::custom_filter_named(name) {
+        return custom;
+    }
     let Some(index) = kind_named(name) else { return 0 };
     // Its values are properties; the payload only gets it counted and freed.
     let filter = counted::autorelease(make(class, Payload::Vector(Arc::default())));
@@ -107,7 +114,7 @@ fn apply_defaults(filter: Id) {
     for &(key, start) in kind.inputs {
         let value = match start {
             Start::Image => continue,
-            Start::Data | Start::Space => 0,
+            Start::Data | Start::Space | Start::OptionalNumber | Start::Object(_) => 0,
             other => start_object(other),
         };
         property_set_object(filter, key, value);
@@ -123,7 +130,7 @@ fn start_object(start: Start) -> Id {
         Start::Vector(values) => new_vector(values),
         Start::Color(rgba) => new_color(rgba),
         Start::Transform => collections::value_with(TRANSFORM_ENCODING, &IDENTITY),
-        Start::Image | Start::Data | Start::Space => 0,
+        Start::Image | Start::Data | Start::Space | Start::OptionalNumber | Start::Object(_) => 0,
     }
 }
 
@@ -214,7 +221,9 @@ extern "C" fn names_in_categories(_: Class, _: Sel, categories: Id) -> Id {
 }
 
 extern "C-unwind" fn output_image(this: Id, _: Sel) -> Id {
-    let Some(kind) = kind_of(this) else { return 0 };
+    let Some(kind) = kind_of(this) else {
+        return property_get(this, "inputImage").unwrap_or(0) as Id;
+    };
     // A disabled filter passes its input through.
     if property_get(this, DISABLED) == Some(1) {
         return property_get(this, "inputImage").unwrap_or(0) as Id;
@@ -263,13 +272,14 @@ extern "C" fn output_keys(_this: Id, _: Sel) -> Id {
 fn class_of_start(start: Start) -> &'static str {
     match start {
         Start::Image => "CIImage",
-        Start::Number(_) | Start::Bool(_) => "NSNumber",
+        Start::Number(_) | Start::OptionalNumber | Start::Bool(_) => "NSNumber",
         Start::Text(_) => "NSString",
         Start::Vector(_) => "CIVector",
         Start::Color(_) => "CIColor",
         Start::Transform => "NSValue",
         Start::Data => "NSData",
         Start::Space => "NSObject",
+        Start::Object(name) => name,
     }
 }
 
@@ -370,11 +380,24 @@ impl Inputs for Stored {
     }
 
     fn number(&self, key: &'static str) -> f64 {
+        self.optional_number(key).unwrap_or(0.0)
+    }
+
+    fn optional_number(&self, key: &'static str) -> Option<f64> {
         let value = self.object(key);
         if value != 0 && collections::is_number(value) {
-            collections::number_as_f64(value)
+            Some(collections::number_as_f64(value))
         } else {
-            0.0
+            None
+        }
+    }
+
+    fn text(&self, key: &'static str) -> Option<String> {
+        let value = self.object(key);
+        if value != 0 && string::is_string(value) {
+            Some(string::get(value))
+        } else {
+            None
         }
     }
 
@@ -408,21 +431,32 @@ impl Inputs for Stored {
     }
 
     fn data(&self, key: &'static str) -> Vec<u8> {
+        self.optional_data(key).unwrap_or_default()
+    }
+
+    fn optional_data(&self, key: &'static str) -> Option<Vec<u8>> {
         let value = self.object(key);
         if value != 0 && data::is_data(value) {
-            data::bytes(value)
+            Some(data::bytes(value))
         } else {
-            Vec::new()
+            None
         }
     }
 
-    fn text(&self, key: &'static str) -> String {
+    fn optional_data_bounded(&self, key: &'static str, max_bytes: usize) -> Option<Vec<u8>> {
         let value = self.object(key);
-        if value != 0 {
-            string::get(value)
-        } else {
-            String::new()
+        if value == 0 || !data::is_data(value) {
+            return None;
         }
+        let length = runtime::send(value, "length", &[]);
+        if length > max_bytes {
+            return None;
+        }
+        Some(data::bytes(value))
+    }
+
+    fn object(&self, key: &'static str) -> Id {
+        Stored::object(self, key)
     }
 
     fn has_space(&self, key: &'static str) -> bool {

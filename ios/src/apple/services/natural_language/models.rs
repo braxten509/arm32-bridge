@@ -6,7 +6,7 @@
 //!
 //! Main parts, in order: `register`, `NLModel` and `NLModelConfiguration`, and `NLGazetteer`.
 
-use super::{autoreleased_string, url_path, write_error};
+use super::{autoreleased_string, url_path, write_domain_error, write_error};
 use crate::apple::core_data::plist::{self, Value};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::shared::counted;
@@ -17,6 +17,10 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+const MAX_NL_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const COREML_ERROR_DOMAIN: &str = "com.apple.CoreML";
+const NL_CONTAINER_ERROR_DOMAIN: &str = "com.apple.NLModelContainer";
+
 #[derive(Clone, Default)]
 struct ModelData {
     language: String,
@@ -26,7 +30,7 @@ struct ModelData {
 
 #[derive(Clone, Default)]
 struct GazetteerData {
-    language: String,
+    language: Option<String>,
     labels: HashMap<String, String>,
     raw_data: Vec<u8>,
 }
@@ -49,6 +53,13 @@ pub(super) fn register() {
 
 fn register_model_classes() {
     let configuration = define_class("NLModelConfiguration", "NSObject", 8);
+    class_methods(
+        configuration,
+        &[
+            ("currentRevisionForType:", config_current_revision as usize),
+            ("supportedRevisionsForType:", config_supported_revisions as usize),
+        ],
+    );
     methods(
         configuration,
         &[
@@ -86,6 +97,15 @@ fn register_model_classes() {
     type_ids::bind_counted_class(model);
 }
 
+extern "C" fn config_current_revision(_: Class, _: Sel, _kind: isize) -> usize {
+    1
+}
+
+extern "C" fn config_supported_revisions(_: Class, _: Sel, _kind: isize) -> Id {
+    let index_set = runtime::class_named("NSIndexSet") as Id;
+    runtime::send(index_set, "indexSetWithIndex:", &[1])
+}
+
 extern "C" fn config_type(this: Id, _: Sel) -> isize {
     property_get(this, "nlConfigType").unwrap_or(0) as isize
 }
@@ -100,15 +120,43 @@ extern "C" fn config_revision(this: Id, _: Sel) -> usize {
 
 extern "C" fn model_with_url(class: Class, _: Sel, url: Id, error_out: *mut Id) -> Id {
     let Some(path) = url_path(url) else {
-        write_error(error_out, 1, "Model URL is missing.");
+        write_domain_error(error_out, COREML_ERROR_DOMAIN, 0, "Model URL is missing.");
         return 0;
     };
+    let Ok(metadata) = std::fs::metadata(&path) else {
+        write_domain_error(
+            error_out,
+            COREML_ERROR_DOMAIN,
+            0,
+            "Could not read Natural Language model file.",
+        );
+        return 0;
+    };
+    if metadata.len() > MAX_NL_FILE_BYTES {
+        write_domain_error(
+            error_out,
+            COREML_ERROR_DOMAIN,
+            0,
+            "Natural Language model file exceeds size limit.",
+        );
+        return 0;
+    }
     let Ok(bytes) = std::fs::read(&path) else {
-        write_error(error_out, 2, "Could not read Natural Language model file.");
+        write_domain_error(
+            error_out,
+            COREML_ERROR_DOMAIN,
+            0,
+            "Could not read Natural Language model file.",
+        );
         return 0;
     };
     let Some(Value::Dict(root)) = plist::parse(&bytes) else {
-        write_error(error_out, 3, "Unsupported Natural Language model format.");
+        write_domain_error(
+            error_out,
+            COREML_ERROR_DOMAIN,
+            0,
+            "Unsupported Natural Language model format.",
+        );
         return 0;
     };
     let mut parsed = ModelData {
@@ -239,7 +287,7 @@ fn register_gazetteer_class() {
     type_ids::bind_counted_class(class);
 }
 
-fn encode_gazetteer(dictionary: Id, language: &str) -> (HashMap<String, String>, Vec<u8>) {
+fn encode_gazetteer(dictionary: Id, language: Option<&str>) -> (HashMap<String, String>, Vec<u8>) {
     let mut labels = HashMap::new();
     let mut entries = Vec::new();
     if dictionary != 0 && collections::is_dictionary(dictionary) {
@@ -254,26 +302,35 @@ fn encode_gazetteer(dictionary: Id, language: &str) -> (HashMap<String, String>,
             entries.push((label, Value::Array(terms)));
         }
     }
-    let bytes = plist::to_binary(&Value::Dict(vec![
-        ("language".to_string(), Value::String(language.to_string())),
+    let mut pairs = vec![
+        ("format".to_string(), Value::String("NLGazetteer".to_string())),
         ("entries".to_string(), Value::Dict(entries)),
-    ]));
+    ];
+    if let Some(lang) = language {
+        pairs.push(("language".to_string(), Value::String(lang.to_string())));
+    }
+    let bytes = plist::to_binary(&Value::Dict(pairs));
     (labels, bytes)
 }
 
 fn decode_gazetteer(bytes: &[u8]) -> Option<GazetteerData> {
+    if bytes.is_empty() || bytes.len() as u64 > MAX_NL_FILE_BYTES {
+        return None;
+    }
     let Value::Dict(root) = plist::parse(bytes)? else {
         return None;
     };
+    let mut has_entries = false;
     let mut parsed = GazetteerData {
-        language: "und".to_string(),
+        language: None,
         labels: HashMap::new(),
         raw_data: bytes.to_vec(),
     };
     for (key, value) in root {
         match (key.as_str(), value) {
-            ("language", Value::String(language)) => parsed.language = language,
+            ("language", Value::String(language)) => parsed.language = Some(language),
             ("entries", Value::Dict(entries)) => {
+                has_entries = true;
                 for (label, terms) in entries {
                     if let Value::Array(list) = terms {
                         for item in list {
@@ -286,6 +343,9 @@ fn decode_gazetteer(bytes: &[u8]) -> Option<GazetteerData> {
             }
             _ => {}
         }
+    }
+    if !has_entries {
+        return None;
     }
     Some(parsed)
 }
@@ -321,11 +381,11 @@ extern "C" fn write_gazetteer(
         return false;
     };
     let language = if language_object == 0 {
-        "und".to_string()
+        None
     } else {
-        string::get(language_object)
+        Some(string::get(language_object))
     };
-    let (_, bytes) = encode_gazetteer(dictionary, &language);
+    let (_, bytes) = encode_gazetteer(dictionary, language.as_deref());
     if let Err(problem) = std::fs::write(&path, bytes) {
         write_error(error_out, 2, &format!("Could not write gazetteer: {problem}"));
         return false;
@@ -335,15 +395,48 @@ extern "C" fn write_gazetteer(
 
 extern "C" fn gazetteer_init_url(this: Id, _: Sel, url: Id, error_out: *mut Id) -> Id {
     let Some(path) = url_path(url) else {
-        write_error(error_out, 1, "Gazetteer URL is missing.");
+        write_domain_error(error_out, NL_CONTAINER_ERROR_DOMAIN, 2, "Gazetteer URL is missing.");
+        counted::release(this);
         return 0;
     };
+    let Ok(metadata) = std::fs::metadata(&path) else {
+        write_domain_error(
+            error_out,
+            NL_CONTAINER_ERROR_DOMAIN,
+            2,
+            "Could not read gazetteer file.",
+        );
+        counted::release(this);
+        return 0;
+    };
+    if metadata.len() > MAX_NL_FILE_BYTES {
+        write_domain_error(
+            error_out,
+            NL_CONTAINER_ERROR_DOMAIN,
+            2,
+            "Gazetteer file exceeds size limit.",
+        );
+        counted::release(this);
+        return 0;
+    }
     let Ok(bytes) = std::fs::read(&path) else {
-        write_error(error_out, 2, "Could not read gazetteer file.");
+        write_domain_error(
+            error_out,
+            NL_CONTAINER_ERROR_DOMAIN,
+            2,
+            "Could not read gazetteer file.",
+        );
+        counted::release(this);
         return 0;
     };
     let Some(parsed) = decode_gazetteer(&bytes) else {
-        write_error(error_out, 3, "Gazetteer file is not readable.");
+        write_domain_error(
+            error_out,
+            NL_CONTAINER_ERROR_DOMAIN,
+            2,
+            "Gazetteer file is not readable.",
+        );
+        counted::release(this);
         return 0;
     };
     counted::track(this, |gone| {
@@ -356,7 +449,13 @@ extern "C" fn gazetteer_init_url(this: Id, _: Sel, url: Id, error_out: *mut Id) 
 extern "C" fn gazetteer_init_data(this: Id, _: Sel, data_object: Id, error_out: *mut Id) -> Id {
     let bytes = data::bytes(data_object);
     let Some(parsed) = decode_gazetteer(&bytes) else {
-        write_error(error_out, 3, "Gazetteer data is not readable.");
+        write_domain_error(
+            error_out,
+            NL_CONTAINER_ERROR_DOMAIN,
+            2,
+            "Gazetteer data is not readable.",
+        );
+        counted::release(this);
         return 0;
     };
     counted::track(this, |gone| {
@@ -374,11 +473,11 @@ extern "C" fn gazetteer_init_dictionary(
     _error_out: *mut Id,
 ) -> Id {
     let language = if language_object == 0 {
-        "und".to_string()
+        None
     } else {
-        string::get(language_object)
+        Some(string::get(language_object))
     };
-    let (labels, raw_data) = encode_gazetteer(dictionary, &language);
+    let (labels, raw_data) = encode_gazetteer(dictionary, language.as_deref());
     counted::track(this, |gone| {
         gazetteer_store().lock().unwrap().remove(&gone);
     });
@@ -411,7 +510,8 @@ extern "C" fn gazetteer_language(this: Id, _: Sel) -> Id {
         .lock()
         .unwrap()
         .get(&this)
-        .map_or(0, |entry| autoreleased_string(&entry.language))
+        .and_then(|entry| entry.language.as_deref())
+        .map_or(0, autoreleased_string)
 }
 
 extern "C" fn gazetteer_data(this: Id, _: Sel) -> Id {

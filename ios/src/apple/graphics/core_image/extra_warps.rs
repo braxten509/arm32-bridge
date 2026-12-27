@@ -1,17 +1,15 @@
 //! Spatial warps, displacements, generators, and transitions for Core Image's extra filters.
 //!
-//! Used by `super::extra_filters::build_extra`. Uses `super::{code128, effect, qr_code, raster,
+//! Used by `super::extra_filters::build_extra`. Uses `super::{effect, raster,
 //! recipe}` and `crate::apple::graphics::geometry`.
 //!
 //! Main parts, in order: numeric bounds helpers, `ExtraWarpKind` and `ExtraWarp`, `Displacement`,
-//! `StarGenerator`, `QrCodeGenerator`, `Code128Generator`, and `ExtraTransition`.
+//! `StarGenerator`, and `ExtraTransition`.
 
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-use super::code128::encode_code128;
 use super::effect::{eased, luma_of, mixed, painted, Effect};
-use super::qr_code::{encode_qr, CorrectionLevel, QrSymbol};
 use super::raster::{Area, Raster};
 use super::recipe::{area_within, covering, endless, grown, is_empty, is_endless, premultiplied_color, union, Recipe};
 use crate::apple::graphics::geometry::Rect;
@@ -375,88 +373,6 @@ impl Effect for StarGenerator {
                 (core + cross * 0.5).clamp(0.0, 1.0) as f32
             };
             [tint[0] * glow, tint[1] * glow, tint[2] * glow, glow]
-        })
-    }
-}
-
-/// Core Image `CIQRCodeGenerator` backed by the ISO/IEC 18004 encoder (`super::qr_code`).
-pub(super) struct QrCodeGenerator {
-    symbol: QrSymbol,
-}
-
-impl QrCodeGenerator {
-    pub(super) fn new(message: &[u8], correction: &str) -> Option<Self> {
-        let level = CorrectionLevel::from_text(correction);
-        let symbol = encode_qr(message, level)?;
-        Some(Self { symbol })
-    }
-}
-
-impl Effect for QrCodeGenerator {
-    fn extent(&self) -> Rect {
-        // Apple's `CIQRCodeGenerator` surrounds the symbol with a 1-module white quiet zone.
-        let side = (self.symbol.side + 2) as f64;
-        Rect::new(0.0, 0.0, side, side)
-    }
-
-    fn render(&self, area: Area, _linear: bool) -> Option<Raster> {
-        let extent = self.extent();
-        let side = self.symbol.side as i64;
-        painted(area, extent, |x, y| {
-            let col = x - 1;
-            let row = side - y;
-            let dark = if (0..side).contains(&col) && (0..side).contains(&row) {
-                self.symbol.dark[row as usize * self.symbol.side + col as usize]
-            } else {
-                false
-            };
-            if dark {
-                [0.0, 0.0, 0.0, 1.0]
-            } else {
-                [1.0, 1.0, 1.0, 1.0]
-            }
-        })
-    }
-}
-
-/// Core Image `CICode128BarcodeGenerator` backed by the ISO/IEC 15417 encoder (`super::code128`).
-pub(super) struct Code128Generator {
-    modules: Vec<bool>,
-    quiet: usize,
-    height: usize,
-}
-
-impl Code128Generator {
-    pub(super) fn new(message: &[u8], quiet: usize, height: usize) -> Option<Self> {
-        let modules = encode_code128(message);
-        let total_width = quiet.checked_mul(2)?.checked_add(modules.len())?;
-        if total_width == 0 || total_width > 16384 || height == 0 {
-            return None;
-        }
-        Some(Self { modules, quiet, height })
-    }
-}
-
-impl Effect for Code128Generator {
-    fn extent(&self) -> Rect {
-        let width = self.quiet * 2 + self.modules.len();
-        Rect::new(0.0, 0.0, width as f64, self.height as f64)
-    }
-
-    fn render(&self, area: Area, _linear: bool) -> Option<Raster> {
-        let extent = self.extent();
-        let quiet = self.quiet as i64;
-        painted(area, extent, |x, _y| {
-            let dark = x
-                .checked_sub(quiet)
-                .and_then(|offset| usize::try_from(offset).ok())
-                .and_then(|index| self.modules.get(index).copied())
-                .unwrap_or(false);
-            if dark {
-                [0.0, 0.0, 0.0, 1.0]
-            } else {
-                [1.0, 1.0, 1.0, 1.0]
-            }
         })
     }
 }

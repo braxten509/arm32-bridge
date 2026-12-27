@@ -38,6 +38,7 @@ mod taps;
 mod times;
 mod trouble;
 
+pub(crate) use buffers::samples_of;
 pub use codec_units::register as register_codecs;
 pub(crate) use handles::{
     handle_parameter, handle_parameter_range, read_node_parameter, set_handle_parameter, unit_object_kind,

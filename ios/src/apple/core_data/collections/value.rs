@@ -140,8 +140,8 @@ pub(super) fn register_methods(value_class: Class) {
             ("CMTimeValue", value_time as usize),
             ("CMTimeRangeValue", value_time_range as usize),
             ("CMTimeMappingValue", value_time_mapping as usize),
-            ("MKCoordinateValue", value_double_pair as usize),
-            ("MKCoordinateSpanValue", value_double_pair as usize),
+            ("MKCoordinateValue", value_coordinate as usize),
+            ("MKCoordinateSpanValue", value_coordinate_span as usize),
             ("rangeValue", value_range as usize),
             ("isEqual:", value_is_equal as usize),
             ("isEqualToValue:", value_is_equal as usize),
@@ -277,6 +277,24 @@ extern "C" fn value_edge_insets(this: Id, _: Sel) -> EdgeInsets {
 
 extern "C" fn value_double_pair(this: Id, _: Sel) -> DoublePair {
     value_struct(this)
+}
+
+fn value_typed_pair(this: Id, expected_prefix: &str) -> DoublePair {
+    match boxed(this) {
+        Some(held)
+            if held.bytes.len() == std::mem::size_of::<DoublePair>()
+                && held.kind.to_str().is_ok_and(|kind| kind.starts_with(expected_prefix)) =>
+        unsafe { (held.bytes.as_ptr() as *const DoublePair).read_unaligned() },
+        _ => DoublePair::default(),
+    }
+}
+
+extern "C" fn value_coordinate(this: Id, _: Sel) -> DoublePair {
+    value_typed_pair(this, "{CLLocationCoordinate2D=")
+}
+
+extern "C" fn value_coordinate_span(this: Id, _: Sel) -> DoublePair {
+    value_typed_pair(this, "{MKCoordinateSpan=")
 }
 
 extern "C" fn value_time(this: Id, _: Sel) -> CmTime {

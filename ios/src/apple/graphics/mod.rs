@@ -38,4 +38,5 @@ pub mod scene_kit;
 mod soft_corners;
 pub mod sprite_kit;
 pub mod texture_cache;
+pub mod vision;
 pub mod vsync;

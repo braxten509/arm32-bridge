@@ -62,6 +62,7 @@ pub fn register(registry: &mut Registry) {
     services::unavailable::register(registry);
     screens::storyboard::register(registry);
     graphics::drawing::register(registry);
+    graphics::vision::register(registry);
     graphics::core_text::register(registry);
     graphics::image_files::register(registry);
     graphics::bezier::register();
@@ -128,6 +129,7 @@ pub fn register(registry: &mut Registry) {
     media::video_assets::register(registry);
     media::photos::register(registry);
     media::photo_manager::register(registry);
+    media::photo_kit::register(registry);
     core_data::data::deallocators::register(registry);
     services::file_kinds::register(registry);
     services::refused_functions::register(registry);
@@ -138,7 +140,8 @@ pub fn register(registry: &mut Registry) {
     services::authentication_services::register(registry);
     services::contacts_framework::register(registry);
     services::pass_kit::register();
-    services::photos_ui::register();
+    services::photos_ui::register(registry);
+    core_data::core_ml::register(registry);
     services::natural_language::register();
     services::os_log_store::register();
     services::xpc::register(registry);
@@ -157,8 +160,15 @@ pub fn register(registry: &mut Registry) {
     audio::avfaudio_extras::register(registry);
     audio::audio_units::register(registry);
     audio::phase::register();
+    services::map_kit::register(registry);
     screens::controls::modern::register();
+    screens::pencil_kit::register(registry);
+    services::capture_and_vision_kit::register(registry);
+    audio::speech::register(registry);
+    audio::sound_analysis::register(registry);
+    audio::shazam_kit::register(registry);
     screens::register_late(registry);
+    services::quick_look::register();
     screens::traits::register_owners();
     services::system::register_careful_classes();
     shared::object::register_kind_questions();

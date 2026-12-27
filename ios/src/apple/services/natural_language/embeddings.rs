@@ -90,6 +90,10 @@ pub(super) fn register() {
                 embedding_enumerate_string as usize,
             ),
             (
+                "enumerateNeighborsForString:maximumCount:maximumDistance:distanceType:usingBlock:",
+                embedding_enumerate_string_max as usize,
+            ),
+            (
                 "neighborsForVector:maximumCount:distanceType:",
                 embedding_neighbors_vector as usize,
             ),
@@ -100,6 +104,10 @@ pub(super) fn register() {
             (
                 "enumerateNeighborsForVector:maximumCount:distanceType:usingBlock:",
                 embedding_enumerate_vector as usize,
+            ),
+            (
+                "enumerateNeighborsForVector:maximumCount:maximumDistance:distanceType:usingBlock:",
+                embedding_enumerate_vector_max as usize,
             ),
         ],
     );
@@ -245,19 +253,30 @@ extern "C" fn write_embedding_dictionary(
     true
 }
 
+const MAX_EMBEDDING_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
 extern "C" fn embedding_with_url(class: Class, _: Sel, url: Id, error_out: *mut Id) -> Id {
     let Some(path) = url_path(url) else {
         write_error(error_out, 1, "Embedding URL is missing.");
         return 0;
     };
+    let Ok(metadata) = std::fs::metadata(&path) else {
+        write_error(error_out, 1, "Could not open embedding file.");
+        return 0;
+    };
+    if metadata.len() > MAX_EMBEDDING_FILE_BYTES {
+        write_error(error_out, 1, "Embedding file exceeds size limit.");
+        return 0;
+    }
     let Ok(bytes) = std::fs::read(&path) else {
-        write_error(error_out, 2, "Could not open embedding file.");
+        write_error(error_out, 1, "Could not open embedding file.");
         return 0;
     };
     let Some(Value::Dict(root)) = plist::parse(&bytes) else {
-        write_error(error_out, 3, "Embedding file is not readable.");
+        write_error(error_out, 1, "Embedding file is not readable.");
         return 0;
     };
+    let mut has_vectors = false;
     let mut parsed = EmbeddingData::default();
     for (key, value) in root {
         match (key.as_str(), value) {
@@ -265,6 +284,7 @@ extern "C" fn embedding_with_url(class: Class, _: Sel, url: Id, error_out: *mut 
             ("revision", Value::Integer(revision)) => parsed.revision = revision.max(1) as usize,
             ("dimension", Value::Integer(dimension)) => parsed.dimension = dimension.max(0) as usize,
             ("vectors", Value::Dict(entries)) => {
+                has_vectors = true;
                 for (word, vector_value) in entries {
                     if let Value::Array(numbers) = vector_value {
                         let vector: Vec<f64> = numbers
@@ -284,6 +304,10 @@ extern "C" fn embedding_with_url(class: Class, _: Sel, url: Id, error_out: *mut 
             }
             _ => {}
         }
+    }
+    if !has_vectors {
+        write_error(error_out, 1, "Embedding file has no vectors dictionary.");
+        return 0;
     }
     let instance = runtime::alloc_instance(class);
     counted::track(instance, |gone| {
@@ -433,9 +457,21 @@ extern "C" fn embedding_neighbors_string_max(
 
 extern "C" fn embedding_enumerate_string(
     this: Id,
+    selector: Sel,
+    text_object: Id,
+    maximum: usize,
+    distance_type: isize,
+    block: usize,
+) {
+    embedding_enumerate_string_max(this, selector, text_object, maximum, 2.0, distance_type, block);
+}
+
+extern "C" fn embedding_enumerate_string_max(
+    this: Id,
     _: Sel,
     text_object: Id,
     maximum: usize,
+    maximum_distance: f64,
     _distance_type: isize,
     block: usize,
 ) {
@@ -452,7 +488,7 @@ extern "C" fn embedding_enumerate_string(
         let Some(target) = store.vectors.get(&word) else {
             return;
         };
-        ranked_neighbors(store, target, Some(&word), maximum, 2.0)
+        ranked_neighbors(store, target, Some(&word), maximum, maximum_distance)
     };
     let callback: extern "C" fn(usize, Id, f64, *mut u8) = unsafe { std::mem::transmute(invoke) };
     let mut stop = 0u8;
@@ -502,9 +538,21 @@ extern "C" fn embedding_neighbors_vector_max(
 
 extern "C" fn embedding_enumerate_vector(
     this: Id,
+    selector: Sel,
+    vector_array: Id,
+    maximum: usize,
+    distance_type: isize,
+    block: usize,
+) {
+    embedding_enumerate_vector_max(this, selector, vector_array, maximum, 2.0, distance_type, block);
+}
+
+extern "C" fn embedding_enumerate_vector_max(
+    this: Id,
     _: Sel,
     vector_array: Id,
     maximum: usize,
+    maximum_distance: f64,
     _distance_type: isize,
     block: usize,
 ) {
@@ -518,7 +566,7 @@ extern "C" fn embedding_enumerate_vector(
         let Some(store) = table.get(&this) else {
             return;
         };
-        ranked_neighbors(store, &target, None, maximum, 2.0)
+        ranked_neighbors(store, &target, None, maximum, maximum_distance)
     };
     let callback: extern "C" fn(usize, Id, f64, *mut u8) = unsafe { std::mem::transmute(invoke) };
     let mut stop = 0u8;

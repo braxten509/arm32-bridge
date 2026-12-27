@@ -15,6 +15,7 @@ use super::more_filters::build_more;
 use super::more_kinds::MORE;
 use super::recipe::{is_endless, Recipe};
 use crate::apple::graphics::geometry::{Rect, Transform, IDENTITY};
+use crate::apple_objects::runtime::Id;
 
 pub(super) const COLOR_ADJUSTMENT: &str = "CICategoryColorAdjustment";
 pub(super) const COLOR_EFFECT: &str = "CICategoryColorEffect";
@@ -38,6 +39,9 @@ pub(super) enum Start {
     Image,
     Number(f64),
     Bool(bool),
+    /// An `NSNumber`, nil until set.
+    OptionalNumber,
+    /// An `NSString` with a default value.
     Text(&'static str),
     Vector(&'static [f64]),
     Color([f64; 4]),
@@ -47,6 +51,8 @@ pub(super) enum Start {
     Data,
     /// A `CGColorSpace`, nil until set.
     Space,
+    /// An Objective-C object of the named class, nil until set.
+    Object(&'static str),
 }
 
 pub(super) struct FilterKind {
@@ -95,13 +101,13 @@ static FILTERS: &[FilterKind] = &[
         "CIExposureAdjust",
         "Exposure Adjust",
         COLOR_ADJUSTMENT,
-        [IMAGE, ("inputEV", Start::Number(0.5))]
+        [IMAGE, ("inputEV", Start::Number(0.0))]
     ),
     kind!(
         "CIGammaAdjust",
         "Gamma Adjust",
         COLOR_ADJUSTMENT,
-        [IMAGE, ("inputPower", Start::Number(0.75))]
+        [IMAGE, ("inputPower", Start::Number(1.0))]
     ),
     kind!(
         "CIHueAdjust",
@@ -309,11 +315,15 @@ pub(super) fn kind_at(index: usize) -> Option<&'static FilterKind> {
 pub(super) trait Inputs {
     fn image(&self, key: &'static str) -> Option<Arc<Recipe>>;
     fn number(&self, key: &'static str) -> f64;
+    fn optional_number(&self, key: &'static str) -> Option<f64>;
+    fn text(&self, key: &'static str) -> Option<String>;
     fn vector(&self, key: &'static str) -> Vec<f64>;
     fn color(&self, key: &'static str) -> [f64; 4];
     fn transform(&self, key: &'static str) -> Transform;
     fn data(&self, key: &'static str) -> Vec<u8>;
-    fn text(&self, key: &'static str) -> String;
+    fn optional_data(&self, key: &'static str) -> Option<Vec<u8>>;
+    fn optional_data_bounded(&self, key: &'static str, max_bytes: usize) -> Option<Vec<u8>>;
+    fn object(&self, key: &'static str) -> Id;
     /// Whether a color space input names one (a color cube then looks up in sRGB).
     fn has_space(&self, key: &'static str) -> bool;
 }
