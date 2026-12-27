@@ -1,23 +1,19 @@
-//! Attribute dictionary helpers, transform boxing, and face matching for `UIFontDescriptor`.
+//! Attribute dictionary helpers, query matching, and transform boxing for `UIFontDescriptor`.
 //!
-//! Used by `super::font_descriptor` to read, merge, query, and match descriptor attribute
-//! dictionaries and resolve system or family faces for symbolic traits. Uses `super::fonts`,
-//! `core_data::{collections, string}`, `graphics::{drawing, geometry}`, and `apple_objects::runtime`.
+//! Used by `super::{font_descriptor, font_descriptor_traits}` to read, merge, query, and match descriptor
+//! attribute dictionaries. Uses `core_data::{collections, string}`, `graphics::geometry`, and
+//! `apple_objects::runtime`.
 //!
-//! Main parts, in order: attribute dictionary lookups and mutations, descriptor query matching,
-//! `CGAffineTransform` boxing, and system/family face trait inference.
+//! Main parts, in order: attribute dictionary lookups and mutations, descriptor query matching, and
+//! `CGAffineTransform` boxing.
 
-use super::fonts::{BOLD_FONT, ITALIC_FONT, SYSTEM_FONT};
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::drawing::all_available_fonts;
 use crate::apple::graphics::geometry::Transform;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const ATTRIBUTE_SIZE: &str = "NSFontSizeAttribute";
 const ATTRIBUTE_TRAITS: &str = "NSCTFontTraitsAttribute";
 const TRAIT_SYMBOLIC: &str = "NSCTFontSymbolicTrait";
-const SYMBOLIC_TRAIT_ITALIC: u32 = 1 << 0;
-const SYMBOLIC_TRAIT_BOLD: u32 = 1 << 1;
 
 pub(super) fn dictionary_pairs_safe(dictionary: Id) -> Vec<(Id, Id)> {
     if dictionary != 0 && collections::is_dictionary(dictionary) {
@@ -161,43 +157,4 @@ pub(super) fn transform_from_value(value: Id) -> Option<Transform> {
     let implementation = runtime::imp_for(value, selector)?;
     let function: extern "C" fn(Id, Sel) -> Transform = unsafe { std::mem::transmute(implementation) };
     Some(function(value, selector))
-}
-
-pub(super) fn is_system_font_name(name: &str) -> bool {
-    name == SYSTEM_FONT
-        || name == BOLD_FONT
-        || name == ITALIC_FONT
-        || name.starts_with(".HelveticaNeueInterface")
-        || name.starts_with(".SFUI")
-        || name == ".AppleSystemUIFont"
-}
-
-/// The available font of `name`'s family whose bold and italic are the ones `traits` ask for.
-pub(super) fn family_font_with_traits(name: &str, traits: u32) -> Option<String> {
-    let family = name.split('-').next().unwrap_or(name);
-    let wanted = traits & (SYMBOLIC_TRAIT_BOLD | SYMBOLIC_TRAIT_ITALIC);
-    all_available_fonts()
-        .into_iter()
-        .map(|(candidate, _)| candidate)
-        .filter(|candidate| {
-            candidate.split('-').next() == Some(family) && inferred_symbolic_traits(candidate) == wanted
-        })
-        // The shortest is the plain face, not a condensed or light variation of it.
-        .min_by_key(|candidate| (candidate.len(), candidate.clone()))
-}
-
-pub(super) fn inferred_symbolic_traits(name: &str) -> u32 {
-    let mut traits = 0u32;
-    if name.contains("Italic") || name.contains("Oblique") {
-        traits |= SYMBOLIC_TRAIT_ITALIC;
-    }
-    if name.contains("Bold")
-        || name.contains("MediumP4")
-        || name.contains("Semibold")
-        || name.contains("Heavy")
-        || name.contains("Black")
-    {
-        traits |= SYMBOLIC_TRAIT_BOLD;
-    }
-    traits
 }

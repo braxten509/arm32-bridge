@@ -4,48 +4,48 @@
 //! `core_text::run`, and `core_text::line` to create and inspect `CTFontRef` instances (including
 //! toll-free bridging from `UIFont`).
 //!
-//! Uses `super::{constants, descriptor, font_names, font_tables}`, `crate::apple::core_data::{collections,
-//! string}`, `crate::apple::graphics::{drawing, geometry}`, `crate::apple::screens::controls`,
+//! Uses `super::{constants, descriptor, font_faces, font_names, font_tables, kept_attributes}`,
+//! `crate::apple::core_data::{collections, string}`, `crate::apple::graphics::{drawing, geometry}`, `crate::apple::screens::controls`,
 //! and `crate::loader::symbols`.
 //!
 //! Main parts, in order: font trait/size constants, `FontState` type, `register()`, sibling
-//! font-construction helpers, private trait/descriptor builders, and 22 `CTFont*` C entry points.
+//! font-construction helpers, private descriptor builders, and 22 `CTFont*` C entry points.
 
 use std::sync::OnceLock;
 
 use super::constants::{
     KEY_FONT_CASCADE_LIST, KEY_FONT_CHARACTER_SET, KEY_FONT_DISPLAY_NAME, KEY_FONT_FAMILY_NAME, KEY_FONT_FEATURES,
     KEY_FONT_FEATURE_SETTINGS, KEY_FONT_FIXED_ADVANCE, KEY_FONT_LANGUAGES, KEY_FONT_MATRIX, KEY_FONT_NAME,
-    KEY_FONT_ORIENTATION, KEY_FONT_SIZE, KEY_FONT_SLANT_TRAIT, KEY_FONT_STYLE_NAME, KEY_FONT_SYMBOLIC_TRAIT,
-    KEY_FONT_TRAITS, KEY_FONT_VARIATION, KEY_FONT_WEIGHT_TRAIT, KEY_FONT_WIDTH_TRAIT,
+    KEY_FONT_ORIENTATION, KEY_FONT_SIZE, KEY_FONT_STYLE_NAME, KEY_FONT_SYMBOLIC_TRAIT, KEY_FONT_TRAITS,
+    KEY_FONT_VARIATION, KEY_FONT_WEIGHT_TRAIT,
 };
 use super::descriptor::{descriptor_attributes, descriptor_pairs, make_descriptor_from_pairs};
+use super::font_faces::{face_of_weight, face_with_symbolic_traits, is_own_font, traits_dictionary, traits_of_face};
 use super::font_names::{even_digit_settings, names_of, wants_even_digits};
 use super::font_tables::{
     font_copy_character_set, font_copy_default_cascade_list, font_copy_feature_settings, font_copy_features,
     font_copy_supported_languages, font_copy_variation,
 };
+use super::kept_attributes::KeptAttributes;
 use super::{
     clamp_range, define_counted_class, dictionary_entry, dictionary_f64, dictionary_string, make_counted_object,
     object_state, retained_copy, CfRange,
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{
-    has_even_digits, is_bold_name, loaded_face_named, plain_name, system_loaded_face, with_even_digits, LoadedFace,
-    BOLD, REGULAR,
+    has_even_digits, loaded_face_named, plain_name, stand_in_shape, stand_in_widths, system_loaded_face,
+    with_even_digits, LetterShape, LetterWidths, LoadedFace, SystemFace, BOLD, BOLD_TRAIT, COMPOSITE_TRAIT,
+    ITALIC_TRAIT, LOOSE_LINES_TRAIT, REGULAR, TIGHT_LINES_TRAIT,
 };
 use crate::apple::graphics::geometry::{Transform, IDENTITY};
 use crate::apple::screens::controls;
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{Class, Id};
 use crate::loader::symbols::Registry;
 
 pub(super) const TRAIT_BOLD: u32 = 1 << 1;
 
 const DEFAULT_FONT_SIZE: f64 = 12.0;
-/// The lightest `kCTFontWeightTrait` (semibold) drawn with a bold face.
-const BOLD_FACE_WEIGHT: f64 = 0.3;
-const TRAIT_ITALIC: u32 = 1 << 0;
-const TRAIT_MONOSPACE: u32 = 1 << 10;
 const UI_FONT_FIXED_PITCH: u32 = 1;
 const UI_FONT_SYSTEM: u32 = 2;
 const UI_FONT_EMPHASIZED_SYSTEM: u32 = 3;
@@ -65,7 +65,11 @@ pub(super) struct FontState {
     pub(super) matrix: Transform,
     pub(super) traits: u32,
     pub(super) loaded: Option<LoadedFace>,
-    pub(super) extra_attributes: Vec<(String, Id)>,
+    /// How the letters of `loaded` are reshaped when it stands in for the named font.
+    pub(super) shape: LetterShape,
+    /// How wide the named font's letters are, likewise.
+    pub(super) widths: Option<LetterWidths>,
+    pub(super) extra_attributes: KeptAttributes,
 }
 
 impl FontState {
@@ -80,6 +84,16 @@ impl FontState {
     /// Whether all digits are as wide as each other by a setting.
     pub(super) fn has_even_digits(&self) -> bool {
         has_even_digits(&self.name)
+    }
+
+    /// The same font with letters from `loaded`, another face than the one it was asked for.
+    pub(super) fn with_letters_of(&self, loaded: LoadedFace) -> FontState {
+        FontState {
+            loaded: Some(loaded),
+            shape: LetterShape::PLAIN,
+            widths: None,
+            ..self.clone()
+        }
     }
 }
 
@@ -138,12 +152,18 @@ pub(super) fn resolve_font_state(font: Id) -> Option<FontState> {
         return Some(state.clone());
     }
     let (name, size) = controls::font_name_and_size(font);
-    Some(build_font_state(&name, size, IDENTITY, None, Vec::new()))
+    Some(build_font_state(&name, size, IDENTITY, None, KeptAttributes::default()))
 }
 
 /// Returns a default Helvetica 12pt `FontState` when no font attribute was provided.
 pub(super) fn default_font_state() -> FontState {
-    build_font_state("Helvetica", DEFAULT_FONT_SIZE, IDENTITY, None, Vec::new())
+    build_font_state(
+        "Helvetica",
+        DEFAULT_FONT_SIZE,
+        IDENTITY,
+        None,
+        KeptAttributes::default(),
+    )
 }
 
 /// Builds a `FontState` from `name`, `size`, `matrix`, optional override `loaded`, and attributes.
@@ -152,7 +172,7 @@ pub(super) fn build_font_state(
     size: f64,
     matrix: Transform,
     loaded_override: Option<LoadedFace>,
-    extra_attributes: Vec<(String, Id)>,
+    extra_attributes: KeptAttributes,
 ) -> FontState {
     let resolved_name = if name.is_empty() { "Helvetica" } else { name };
     let resolved_size = if size > 0.0 && size.is_finite() {
@@ -165,24 +185,7 @@ pub(super) fn build_font_state(
         .map(|names| names.family)
         .or_else(|| face_name_record(loaded, 1))
         .unwrap_or_else(|| resolved_name.split('-').next().unwrap_or(resolved_name).to_string());
-    let mut traits = 0u32;
-    let lower = resolved_name.to_lowercase();
-    if is_bold_name(resolved_name) || loaded.is_some_and(|entry| entry.face.is_bold()) {
-        traits |= TRAIT_BOLD;
-    }
-    if lower.contains("italic")
-        || lower.contains("oblique")
-        || loaded.is_some_and(|entry| entry.face.is_italic() || entry.face.is_oblique())
-    {
-        traits |= TRAIT_ITALIC;
-    }
-    if lower.contains("courier")
-        || lower.contains("mono")
-        || lower.contains("menlo")
-        || loaded.is_some_and(|entry| entry.face.is_monospaced())
-    {
-        traits |= TRAIT_MONOSPACE;
-    }
+    let traits = traits_of_face(resolved_name, loaded);
     FontState {
         name: resolved_name.to_string(),
         family,
@@ -190,6 +193,8 @@ pub(super) fn build_font_state(
         matrix,
         traits,
         loaded,
+        shape: loaded.map_or(LetterShape::PLAIN, |loaded| stand_in_shape(resolved_name, loaded)),
+        widths: loaded.and_then(|loaded| stand_in_widths(resolved_name, loaded)),
         extra_attributes,
     }
 }
@@ -213,7 +218,7 @@ fn style_name(state: &FontState) -> String {
     if let Some(names) = names_of(&state.name, state.loaded) {
         return names.style;
     }
-    let style = match (state.traits & TRAIT_BOLD != 0, state.traits & TRAIT_ITALIC != 0) {
+    let style = match (state.traits & TRAIT_BOLD != 0, state.traits & ITALIC_TRAIT != 0) {
         (true, true) => "Bold Italic",
         (true, false) => "Bold",
         (false, true) => "Italic",
@@ -233,9 +238,12 @@ pub(super) fn descriptor_for_font_state(state: &FontState) -> Id {
         ),
         (string::make(KEY_FONT_STYLE_NAME), string::make(&style_name(state))),
         (string::make(KEY_FONT_SIZE), collections::number_float(state.size)),
-        (string::make(KEY_FONT_TRAITS), build_traits_dictionary(state)),
+        (
+            string::make(KEY_FONT_TRAITS),
+            counted::autorelease(traits_dictionary(&state.name, state.traits, state.loaded)),
+        ),
     ];
-    for (key, value) in &state.extra_attributes {
+    for (key, value) in state.extra_attributes.iter() {
         pairs.push((string::make(key), *value));
     }
     if state.has_even_digits()
@@ -254,17 +262,28 @@ pub(super) fn apply_descriptor_to_font(base: &FontState, descriptor: Id) -> Font
     let Some(attributes) = descriptor_attributes(descriptor) else {
         return base.clone();
     };
-    let name = dictionary_string(attributes, KEY_FONT_NAME)
+    let outright = dictionary_string(attributes, KEY_FONT_NAME);
+    let is_named = outright.is_some();
+    let name = outright
         .or_else(|| dictionary_string(attributes, KEY_FONT_FAMILY_NAME))
         .unwrap_or_else(|| base.name.clone());
-    // A wanted weight picks the bold face when no font is named outright.
     let traits_dictionary = dictionary_entry(attributes, KEY_FONT_TRAITS);
-    let wanted_weight = (traits_dictionary != 0)
-        .then(|| dictionary_f64(traits_dictionary, KEY_FONT_WEIGHT_TRAIT))
-        .flatten();
-    let name = match wanted_weight {
-        Some(weight) if weight >= BOLD_FACE_WEIGHT && dictionary_string(attributes, KEY_FONT_NAME).is_none() => {
-            bold_face_name(name)
+    let told = |key: &str| {
+        (traits_dictionary != 0)
+            .then(|| dictionary_f64(traits_dictionary, key))
+            .flatten()
+    };
+    let symbolic = told(KEY_FONT_SYMBOLIC_TRAIT).map(|traits| traits as u32);
+    // A wanted weight or trait picks the face when no font is named outright: a name wins over both.
+    let name = match told(KEY_FONT_WEIGHT_TRAIT) {
+        Some(weight) if !is_named => face_of_weight(name, weight),
+        _ => name,
+    };
+    let name = match symbolic {
+        Some(traits) if !is_named => {
+            let own = traits_of_face(&name, None);
+            let found = face_with_symbolic_traits(&name, own, traits, BOLD_TRAIT | ITALIC_TRAIT);
+            found.map_or(name, |(face, _)| face)
         }
         _ => name,
     };
@@ -279,15 +298,17 @@ pub(super) fn apply_descriptor_to_font(base: &FontState, descriptor: Id) -> Font
         if string::is_string(key) {
             let key_name = string::get(key);
             if !matches!(key_name.as_str(), KEY_FONT_NAME | KEY_FONT_FAMILY_NAME | KEY_FONT_SIZE) {
-                extras.retain(|(existing, _)| existing != &key_name);
-                extras.push((key_name, value));
+                extras.set(key_name, value);
             }
         }
     }
     let mut next = build_font_state(&name, size, base.matrix, None, extras);
-    if traits_dictionary != 0 {
-        if let Some(symbolic) = dictionary_f64(traits_dictionary, KEY_FONT_SYMBOLIC_TRAIT) {
-            next.traits = symbolic as u32;
+    if let Some(symbolic) = symbolic {
+        // An app's own font tells the traits asked for; the others tell their face's, and how close lines lie.
+        if is_own_font(&next.name) {
+            next.traits = symbolic;
+        } else {
+            next.traits |= symbolic & (TIGHT_LINES_TRAIT | LOOSE_LINES_TRAIT);
         }
     }
     next
@@ -297,27 +318,13 @@ fn ensure_font_class() -> (Class, usize) {
     *FONT_CLASS.get_or_init(|| define_counted_class("CTFont"))
 }
 
-fn face_name_record(loaded: Option<LoadedFace>, name_id: u16) -> Option<String> {
+pub(super) fn face_name_record(loaded: Option<LoadedFace>, name_id: u16) -> Option<String> {
     let face = loaded?.face;
     face.names()
         .into_iter()
         .filter(|record| record.name_id == name_id)
         .find_map(|record| record.to_string())
         .filter(|text| !text.is_empty())
-}
-
-/// `name`'s bold face, or `name` itself when no bold face of its family is found (a game's own
-/// font without one would otherwise turn into the system's bold font).
-fn bold_face_name(name: String) -> String {
-    if is_bold_name(&name) {
-        return name;
-    }
-    let bold = format!("{name}-Bold");
-    let family = |face| face_name_record(loaded_face_named(face), 1);
-    match (family(&name), family(&bold)) {
-        (Some(base), Some(candidate)) if base.eq_ignore_ascii_case(&candidate) => bold,
-        _ => name,
-    }
 }
 
 fn name_id_for_key(key: &str) -> Option<u16> {
@@ -343,20 +350,6 @@ fn name_id_for_key(key: &str) -> Option<u16> {
     }
 }
 
-fn build_traits_dictionary(state: &FontState) -> Id {
-    let weight = if state.traits & TRAIT_BOLD != 0 { 0.4 } else { 0.0 };
-    let slant = if state.traits & TRAIT_ITALIC != 0 { 0.2 } else { 0.0 };
-    collections::dictionary_from(&[
-        (
-            string::make(KEY_FONT_SYMBOLIC_TRAIT),
-            collections::number_int(i64::from(state.traits)),
-        ),
-        (string::make(KEY_FONT_WEIGHT_TRAIT), collections::number_float(weight)),
-        (string::make(KEY_FONT_WIDTH_TRAIT), collections::number_float(0.0)),
-        (string::make(KEY_FONT_SLANT_TRAIT), collections::number_float(slant)),
-    ])
-}
-
 extern "C" fn font_get_type_id() -> usize {
     ensure_font_class().1
 }
@@ -376,7 +369,7 @@ extern "C" fn font_create_with_name_and_options(name: Id, size: f64, matrix: *co
         size,
         read_optional_matrix(matrix, IDENTITY),
         None,
-        Vec::new(),
+        KeptAttributes::default(),
     );
     create_font_object(state)
 }
@@ -413,7 +406,8 @@ extern "C" fn font_create_ui_font(interface_type: u32, size: f64, _language: Id)
         _ => ("Helvetica", DEFAULT_FONT_SIZE),
     };
     let resolved_size = if size > 0.0 { size } else { default_size };
-    create_font_object(build_font_state(name, resolved_size, IDENTITY, None, Vec::new()))
+    let state = build_font_state(name, resolved_size, IDENTITY, None, KeptAttributes::default());
+    create_font_object(state)
 }
 
 extern "C" fn font_create_copy_with_attributes(font: Id, size: f64, matrix: *const Transform, attributes: Id) -> Id {
@@ -434,25 +428,19 @@ extern "C" fn font_create_copy_with_symbolic_traits(
     trait_mask: u32,
 ) -> Id {
     let base = resolve_font_state(font).unwrap_or_else(default_font_state);
-    let next_traits = (base.traits & !trait_mask) | (trait_value & trait_mask);
-    let bold = next_traits & TRAIT_BOLD != 0;
-    let italic = next_traits & TRAIT_ITALIC != 0;
-    let suffix = match (bold, italic) {
-        (true, true) => "-BoldOblique",
-        (true, false) => "-Bold",
-        (false, true) => "-Oblique",
-        (false, false) => "",
+    let Some((name, letters)) = face_with_symbolic_traits(&base.name, base.traits, trait_value, trait_mask) else {
+        return 0;
     };
-    let styled_name = format!("{}{}", base.family, suffix);
     let resolved_size = if size > 0.0 { size } else { base.size };
-    let mut state = build_font_state(
-        &styled_name,
+    // The same face keeps the letters it came with.
+    let loaded = letters.or(base.loaded.filter(|_| name == base.name));
+    let state = build_font_state(
+        &name,
         resolved_size,
         read_optional_matrix(matrix, base.matrix),
-        None,
+        loaded,
         base.extra_attributes,
     );
-    state.traits = next_traits;
     create_font_object(state)
 }
 
@@ -488,9 +476,7 @@ extern "C" fn font_create_for_string(current_font: Id, text: Id, range: CfRange)
         });
         if missing {
             if let Some(system) = system_loaded_face(if base.traits & TRAIT_BOLD != 0 { BOLD } else { REGULAR }) {
-                let mut fallback = base.clone();
-                fallback.loaded = Some(system);
-                return create_font_object(fallback);
+                return create_font_object(base.with_letters_of(system));
             }
         }
     }
@@ -514,7 +500,7 @@ extern "C" fn font_copy_attribute(font: Id, attribute: Id) -> Id {
         KEY_FONT_DISPLAY_NAME => font_copy_display_name(font),
         KEY_FONT_STYLE_NAME => retained_copy(string::make(&style_name(&state))),
         KEY_FONT_SIZE => retained_copy(collections::number_float(state.size)),
-        KEY_FONT_TRAITS => retained_copy(build_traits_dictionary(&state)),
+        KEY_FONT_TRAITS => told_traits(&state),
         KEY_FONT_MATRIX => retained_copy(collections::value_with(collections::TRANSFORM_TYPE, &state.matrix)),
         KEY_FONT_CHARACTER_SET => font_copy_character_set(font),
         KEY_FONT_LANGUAGES => font_copy_supported_languages(font),
@@ -545,8 +531,18 @@ extern "C" fn font_get_symbolic_traits(font: Id) -> u32 {
 }
 
 extern "C" fn font_copy_traits(font: Id) -> Id {
-    let state = resolve_font_state(font).unwrap_or_else(default_font_state);
-    retained_copy(build_traits_dictionary(&state))
+    told_traits(&resolve_font_state(font).unwrap_or_else(default_font_state))
+}
+
+/// The traits of a font as an owned dictionary. The system's fonts are put together from several, which only this
+/// dictionary tells.
+fn told_traits(state: &FontState) -> Id {
+    let composite = if SystemFace::of_name(&state.name).is_some() {
+        COMPOSITE_TRAIT
+    } else {
+        0
+    };
+    traits_dictionary(&state.name, state.traits | composite, state.loaded)
 }
 
 extern "C" fn font_copy_postscript_name(font: Id) -> Id {

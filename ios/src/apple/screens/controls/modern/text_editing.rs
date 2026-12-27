@@ -1,12 +1,13 @@
 //! Typing by program into text fields and text views (`insertText:`, `deleteBackward`, …), and `UIFont`'s newer makers.
 //!
-//! Used by `super::register`. Uses `screens::typing`, `controls::{fonts, helpers}`, `core_data::{collections, string}`,
-//! `shared::{object, counted}` and `apple_objects::runtime`.
+//! Used by `super::register`. Uses `screens::typing`, `controls::{dynamic_type, fonts, helpers}`,
+//! `core_data::{collections, string}`, `graphics::drawing`, `shared::{object, counted}` and `apple_objects::runtime`.
 //!
 //! Main parts, in order: `register`, typing, the text's usual look, and fonts.
 
 use crate::apple::core_data::string;
-use crate::apple::graphics::drawing::with_even_digits;
+use crate::apple::graphics::drawing::{with_even_digits, Design, SystemFace, Width};
+use crate::apple::screens::controls::dynamic_type::face_for_weight;
 use crate::apple::screens::controls::fonts::font;
 use crate::apple::screens::controls::helpers::{get_id, text_of};
 use crate::apple::screens::typing;
@@ -91,8 +92,29 @@ extern "C" fn system_font(class: Class, _: Sel, size: f64, weight: f64) -> Id {
     make(class, selector, size, weight)
 }
 
-extern "C" fn font_of_width(class: Class, selector: Sel, size: f64, weight: f64, _width: f64) -> Id {
-    system_font(class, selector, size, weight)
+/// `UIFontWidth`'s values, with the width of letters each stands for.
+const WIDTHS: [(f64, Width); 4] = [
+    (-0.3, Width::Compressed),
+    (-0.2, Width::Condensed),
+    (0.0, Width::Standard),
+    (0.2, Width::Expanded),
+];
+
+extern "C" fn font_of_width(class: Class, selector: Sel, size: f64, weight: f64, width: f64) -> Id {
+    let distance = |listed: f64| (listed - width).abs();
+    let nearest = WIDTHS
+        .iter()
+        .min_by(|left, right| distance(left.0).total_cmp(&distance(right.0)));
+    match nearest {
+        Some(&(_, width)) if width != Width::Standard => {
+            let face = SystemFace {
+                width,
+                ..face_for_weight(weight)
+            };
+            font(&face.name(), size)
+        }
+        _ => system_font(class, selector, size, weight),
+    }
 }
 
 /// The system's letters with digits that are all as wide as each other, so that a clock's text stands still.
@@ -104,11 +126,6 @@ extern "C" fn even_digits_font(class: Class, selector: Sel, size: f64, weight: f
 /// Letters that are all as wide as each other.
 extern "C" fn even_font(class: Class, selector: Sel, size: f64, weight: f64) -> Id {
     let plain = text_of(get_id(system_font(class, selector, size, weight), "fontName"));
-    // The bold system font of old programs' names ends so.
-    let thickness = plain
-        .rsplit('-')
-        .next()
-        .unwrap_or_default()
-        .replace("MediumP4", "Semibold");
-    font(&format!(".AppleSystemUIFontMonospaced-{thickness}"), size)
+    let face = SystemFace::of_name(&plain).unwrap_or(SystemFace::REGULAR);
+    font(&face.designed(Design::Monospaced).name(), size)
 }

@@ -15,7 +15,8 @@ use std::sync::Mutex;
 use super::helpers::{get_float, get_id, set_float, text_of, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{
-    all_available_fonts, families, family_of, font_measures, names_in, plain_name, text_box, Measures,
+    all_available_fonts, families, family_of, font_measures, names_in, plain_name, text_box, Measures, SystemFace,
+    BOLD_TRAIT, ITALIC_TRAIT,
 };
 use crate::apple::graphics::geometry::Size;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -36,8 +37,6 @@ const SYSTEM_FONT_SIZE: f64 = 14.0;
 const LABEL_FONT_SIZE: f64 = 17.0;
 const BUTTON_FONT_SIZE: f64 = 18.0;
 const SMALL_SYSTEM_FONT_SIZE: f64 = 12.0;
-const SYMBOLIC_TRAIT_ITALIC: isize = 1;
-const SYMBOLIC_TRAIT_BOLD: isize = 2;
 
 /// How big `text` is in the font object `font` (0: the system font), in points, rounded up like UIKit.
 ///
@@ -71,6 +70,15 @@ pub(super) fn system_font_name(name: &str) -> &str {
         ".HelveticaNeueInterface-Black" => ".SFUI-Black",
         ".HelveticaNeueInterface-Italic" => ".SFUI-RegularItalic",
         other => other,
+    }
+}
+
+/// The name a program knows a face of the system's font by, old or new with the kit it was built with.
+pub(crate) fn system_face_name(face: SystemFace) -> String {
+    if built_with_sdk_at_least(SFUI_SDK_MAJOR) {
+        face.name()
+    } else {
+        face.old_name()
     }
 }
 
@@ -112,12 +120,11 @@ fn font_exact(name: &str, size: f64, text_style: &str) -> Id {
 
 /// Returns the system font matching `UIFontDescriptor` symbolic traits (1 italic, 2 bold).
 pub fn system_font(traits: isize, size: f64) -> Id {
-    if traits & SYMBOLIC_TRAIT_BOLD != 0 {
-        font(BOLD_FONT, size)
-    } else if traits & SYMBOLIC_TRAIT_ITALIC != 0 {
-        font(ITALIC_FONT, size)
-    } else {
-        font(SYSTEM_FONT, size)
+    match traits as u32 & (BOLD_TRAIT | ITALIC_TRAIT) {
+        0 => font(SYSTEM_FONT, size),
+        BOLD_TRAIT => font(BOLD_FONT, size),
+        ITALIC_TRAIT => font(ITALIC_FONT, size),
+        both => font(&system_face_name(SystemFace::REGULAR.with_traits(both)), size),
     }
 }
 
@@ -186,7 +193,7 @@ pub(super) fn register() {
 
 /// A size below zero, or none at all, becomes the usual one; zero stays.
 fn asked_size(size: f64) -> f64 {
-    if size >= 0.0 {
+    if size >= 0.0 && size.is_finite() {
         size
     } else {
         DEFAULT_NAMED_FONT_SIZE
@@ -269,7 +276,11 @@ extern "C" fn font_names_for_family(_: Class, _: Sel, family: Id) -> Id {
 
 extern "C" fn font_with_size(this: Id, _: Sel, size: f64) -> Id {
     // A size that is none leaves the font as it is.
-    let size = if size > 0.0 { size } else { font_size(this) };
+    let size = if size > 0.0 && size.is_finite() {
+        size
+    } else {
+        font_size(this)
+    };
     font_exact(
         &text_of(get_id(this, "fontName")),
         size,
@@ -298,13 +309,19 @@ extern "C" fn font_name(this: Id, _: Sel) -> Id {
 
 extern "C" fn font_family(this: Id, _: Sel) -> Id {
     let name = text_of(get_id(this, "fontName"));
-    string::make(if name.starts_with(".SFUI") || name == ".AppleSystemUIFont" {
-        ".AppleSystemUIFont"
-    } else if name.starts_with('.') {
+    string::make(family_name_of(&name))
+}
+
+/// The family `UIKit` tells of the font of this name.
+pub(super) fn family_name_of(name: &str) -> &str {
+    let name = plain_name(name);
+    if name.starts_with(".HelveticaNeueInterface") {
         ".Helvetica Neue Interface"
+    } else if name.starts_with('.') {
+        ".AppleSystemUIFont"
     } else {
-        family_of(plain_name(&name)).unwrap_or_else(|| name.split('-').next().unwrap_or(""))
-    })
+        family_of(name).unwrap_or_else(|| name.split('-').next().unwrap_or(""))
+    }
 }
 
 fn measures(this: Id) -> (Measures, f64) {

@@ -99,6 +99,15 @@ const WORDS: &[(&str, u16)] = &[
     ("bold", 700),
     ("heavy", 800),
     ("black", 900),
+    // The Japanese and Chinese fonts number their thickness.
+    ("w3", 300),
+    ("w4", 400),
+    ("w5", 500),
+    ("w6", 600),
+    ("w7", 700),
+    ("w8", 800),
+    // Marker Felt's heavy face.
+    ("wide", 700),
 ];
 
 /// How thick a font's name asks its letters to be.
@@ -113,11 +122,6 @@ pub(crate) fn weight_of(name: &str) -> u16 {
             .map(|(_, weight)| *weight)
     };
     found(style).unwrap_or(REGULAR)
-}
-
-/// Whether a font's name asks for a bold face.
-pub(crate) fn is_bold_name(name: &str) -> bool {
-    weight_of(name) > REGULAR
 }
 
 /// The system's sans-serif face of this thickness, or the nearest there is, with the bytes of its file.

@@ -1,24 +1,21 @@
-//! X.509 certificate parsing, hostname matching, and cryptographic signature verification.
+//! X.509 certificate parsing.
 //!
-//! Used by `super::trust` for chain building and trust evaluation, and by `super::pkcs12`
-//! to pair imported private keys with their matching certificates.
+//! Used by `super::trust` and `super::trust_extras` for what a certificate says, by
+//! `super::certificate_calls`, and by `super::pkcs12` to pair private keys with certificates.
+//! Checking signatures and names is left to the system (`super::trust_chain`).
 //!
-//! Uses `crate::apple::core_data::crypto::Hash` and `super::{der, elliptic_curve, rsa,
-//! rsa_padding}`. Unrecognized signature algorithms or unknown critical extensions are never
-//! accepted during verification.
+//! Uses `super::{der, elliptic_curve, rsa}`.
 //!
-//! Main parts, in order: OID and key-usage constants, `SubjectPublicKey` and `Certificate`
-//! types, public parsing and verification methods, and private DER/extension/time helpers.
-
-use std::net::IpAddr;
-
-use crate::apple::core_data::crypto::Hash;
+//! Main parts, in order: OID and key-usage constants, `SubjectPublicKey` and `Certificate`, reading,
+//! and private DER, extension, name and time helpers.
 
 use super::der::{self, Element, Reader};
-use super::{elliptic_curve, rsa, rsa_padding};
+use super::{elliptic_curve, rsa};
 
 /// `id-at-commonName` (2.5.4.3).
 const OID_COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
+/// `emailAddress` (1.2.840.113549.1.9.1).
+const OID_EMAIL_ADDRESS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x01];
 /// `id-ce-keyUsage` (2.5.29.15).
 const OID_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
 /// `id-ce-subjectAltName` (2.5.29.17).
@@ -38,35 +35,13 @@ const OID_EXT_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
 /// `id-ce-inhibitAnyPolicy` (2.5.29.54).
 const OID_INHIBIT_ANY_POLICY: &[u8] = &[0x55, 0x1d, 0x36];
 
-/// RSA signature algorithm OIDs.
-const OID_SHA1_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x05];
-const OID_SHA256_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
-const OID_SHA384_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c];
-const OID_SHA512_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0d];
-const OID_SHA224_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0e];
-const OID_MGF1: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x08];
-
-/// ECDSA signature algorithm OIDs.
-const OID_ECDSA_SHA1: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x01];
-const OID_ECDSA_SHA224: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x01];
-const OID_ECDSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
-const OID_ECDSA_SHA384: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
-const OID_ECDSA_SHA512: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04];
-
-/// Hash OIDs used inside `RSASSA-PSS-params`.
-const OID_HASH_SHA1: &[u8] = &[0x2b, 0x0e, 0x03, 0x02, 0x1a];
-const OID_HASH_SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
-const OID_HASH_SHA384: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02];
-const OID_HASH_SHA512: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
-const OID_HASH_SHA224: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x04];
-
 /// `keyCertSign` bit inside the X.509 `KeyUsage` bit string (bit 5).
 pub const KEY_USAGE_CERT_SIGN: u16 = 1 << 5;
-const DEFAULT_PSS_SALT_LENGTH: usize = 20;
+/// The `[1]` tag of an e-mail address among the alternative names.
+const IMPLICIT_ONE: u8 = 0x81;
 const SECONDS_PER_DAY: i64 = 86_400;
 const SECONDS_PER_HOUR: i64 = 3_600;
 const SECONDS_PER_MINUTE: i64 = 60;
-const CONTEXT_TWO: u8 = 0xa2;
 
 /// Public key extracted from an X.509 certificate's `SubjectPublicKeyInfo`.
 pub enum SubjectPublicKey {
@@ -75,23 +50,12 @@ pub enum SubjectPublicKey {
     Unsupported,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SignatureAlgorithm {
-    RsaPkcs1(Hash),
-    RsaPss {
-        hash: Hash,
-        mgf_hash: Hash,
-        salt_length: usize,
-    },
-    Ecdsa(Hash),
-    Unknown,
-}
-
 /// Parsed X.509 certificate fields needed for key extraction and chain verification.
 pub struct Certificate {
     pub raw: Vec<u8>,
-    tbs_raw: Vec<u8>,
     pub version: u8,
+    /// The contents of the serial number's `INTEGER`, as the certificate has them.
+    pub serial_number: Vec<u8>,
     pub issuer_raw: Vec<u8>,
     pub subject_raw: Vec<u8>,
     pub common_names: Vec<String>,
@@ -105,11 +69,10 @@ pub struct Certificate {
     pub ext_key_usage: Vec<Vec<u8>>,
     pub san_dns_names: Vec<String>,
     pub san_ip_addresses: Vec<Vec<u8>>,
+    /// From the subject alternative names and then the subject, as Apple lists them.
+    pub email_addresses: Vec<String>,
     pub name_constraints_raw: Option<Vec<u8>>,
     pub has_unknown_critical_extension: bool,
-    tbs_algorithm: SignatureAlgorithm,
-    outer_algorithm: SignatureAlgorithm,
-    signature_bits: Vec<u8>,
 }
 
 impl Certificate {
@@ -120,12 +83,11 @@ impl Certificate {
         if tbs_element.tag != der::SEQUENCE {
             return None;
         }
-        let outer_algorithm = parse_signature_algorithm(outer.expect(der::SEQUENCE)?);
+        outer.expect(der::SEQUENCE)?;
         let signature_field = outer.expect(der::BIT_STRING)?;
         if signature_field.first() != Some(&0) || !outer.is_empty() {
             return None;
         }
-        let signature_bits = signature_field[1..].to_vec();
 
         let mut tbs = Reader::new(tbs_element.body);
         let version = if let Some(version_box) = tbs.optional(der::CONTEXT_ZERO) {
@@ -137,9 +99,9 @@ impl Certificate {
         } else {
             0
         };
-        // Serial number.
-        tbs.expect(der::INTEGER)?;
-        let tbs_algorithm = parse_signature_algorithm(tbs.expect(der::SEQUENCE)?);
+        let serial_number = tbs.expect(der::INTEGER)?.to_vec();
+        // The signature's algorithm.
+        tbs.expect(der::SEQUENCE)?;
         let issuer = tbs.read()?;
         if issuer.tag != der::SEQUENCE {
             return None;
@@ -154,7 +116,7 @@ impl Certificate {
         if subject.tag != der::SEQUENCE {
             return None;
         }
-        let common_names = extract_common_names(subject.body);
+        let common_names = subject_values(subject.body, OID_COMMON_NAME);
         let spki = tbs.read()?;
         if spki.tag != der::SEQUENCE {
             return None;
@@ -175,8 +137,8 @@ impl Certificate {
 
         Some(Certificate {
             raw: bytes.to_vec(),
-            tbs_raw: tbs_element.full.to_vec(),
             version,
+            serial_number,
             issuer_raw: issuer.full.to_vec(),
             subject_raw: subject.full.to_vec(),
             common_names,
@@ -190,82 +152,19 @@ impl Certificate {
             ext_key_usage: extensions.ext_key_usage,
             san_dns_names: extensions.san_dns_names,
             san_ip_addresses: extensions.san_ip_addresses,
+            email_addresses: extensions
+                .san_emails
+                .into_iter()
+                .chain(subject_values(subject.body, OID_EMAIL_ADDRESS))
+                .collect(),
             name_constraints_raw: extensions.name_constraints_raw,
             has_unknown_critical_extension: extensions.has_unknown_critical,
-            tbs_algorithm,
-            outer_algorithm,
-            signature_bits,
         })
     }
 
     /// Reports whether this certificate's validity period includes `unix_seconds`.
     pub fn is_valid_at(&self, unix_seconds: i64) -> bool {
         unix_seconds >= self.not_before && unix_seconds <= self.not_after
-    }
-
-    /// Reports whether this certificate's signature verifies under `issuer`'s public key.
-    pub fn verify_signed_by(&self, issuer: &Certificate) -> bool {
-        if self.tbs_algorithm != self.outer_algorithm {
-            return false;
-        }
-        match (self.outer_algorithm, &issuer.public_key) {
-            (SignatureAlgorithm::RsaPkcs1(hash), SubjectPublicKey::Rsa(public_key)) => {
-                if self.signature_bits.len() != public_key.block_size() {
-                    return false;
-                }
-                let Some(opened) = public_key.raw(&self.signature_bits) else {
-                    return false;
-                };
-                let info = rsa_padding::digest_info(hash, &hash.digest(&self.tbs_raw));
-                let Some(expected) = rsa_padding::signature_block(&info, public_key.block_size()) else {
-                    return false;
-                };
-                opened == expected
-            }
-            (
-                SignatureAlgorithm::RsaPss {
-                    hash,
-                    mgf_hash,
-                    salt_length,
-                },
-                SubjectPublicKey::Rsa(public_key),
-            ) => {
-                if hash != mgf_hash || self.signature_bits.len() != public_key.block_size() {
-                    return false;
-                }
-                let Some(opened) = public_key.raw(&self.signature_bits) else {
-                    return false;
-                };
-                let digest = hash.digest(&self.tbs_raw);
-                rsa_padding::pss_matches(hash, &digest, &opened, public_key.bits(), salt_length)
-            }
-            (SignatureAlgorithm::Ecdsa(hash), SubjectPublicKey::Ec(public_key)) => {
-                let digest = hash.digest(&self.tbs_raw);
-                public_key.verify(&digest, &self.signature_bits)
-            }
-            _ => false,
-        }
-    }
-
-    /// Reports whether this certificate matches `hostname` under RFC 6125 / Apple SSL rules.
-    pub fn matches_hostname(&self, hostname: &str) -> bool {
-        let has_san = !self.san_dns_names.is_empty() || !self.san_ip_addresses.is_empty();
-        if let Ok(address) = hostname.parse::<IpAddr>() {
-            let octets: Vec<u8> = match address {
-                IpAddr::V4(ipv4) => ipv4.octets().to_vec(),
-                IpAddr::V6(ipv6) => ipv6.octets().to_vec(),
-            };
-            return self.san_ip_addresses.iter().any(|candidate| candidate == &octets);
-        }
-        if has_san {
-            self.san_dns_names
-                .iter()
-                .any(|pattern| dns_name_matches(pattern, hostname))
-        } else {
-            self.common_names
-                .iter()
-                .any(|pattern| dns_name_matches(pattern, hostname))
-        }
     }
 
     /// Reports whether this certificate permits signing subordinate certificates.
@@ -290,6 +189,7 @@ struct ParsedExtensions {
     ext_key_usage: Vec<Vec<u8>>,
     san_dns_names: Vec<String>,
     san_ip_addresses: Vec<Vec<u8>>,
+    san_emails: Vec<String>,
     name_constraints_raw: Option<Vec<u8>>,
     has_unknown_critical: bool,
 }
@@ -301,96 +201,6 @@ fn parse_subject_public_key(spki_der: &[u8]) -> SubjectPublicKey {
         SubjectPublicKey::Ec(ec_key)
     } else {
         SubjectPublicKey::Unsupported
-    }
-}
-
-fn parse_signature_algorithm(body: &[u8]) -> SignatureAlgorithm {
-    let mut reader = Reader::new(body);
-    let Some(identifier) = reader.expect(der::OBJECT_ID) else {
-        return SignatureAlgorithm::Unknown;
-    };
-    match identifier {
-        OID_SHA1_RSA => SignatureAlgorithm::RsaPkcs1(Hash::Sha1),
-        OID_SHA224_RSA => SignatureAlgorithm::RsaPkcs1(Hash::Sha224),
-        OID_SHA256_RSA => SignatureAlgorithm::RsaPkcs1(Hash::Sha256),
-        OID_SHA384_RSA => SignatureAlgorithm::RsaPkcs1(Hash::Sha384),
-        OID_SHA512_RSA => SignatureAlgorithm::RsaPkcs1(Hash::Sha512),
-        OID_ECDSA_SHA1 => SignatureAlgorithm::Ecdsa(Hash::Sha1),
-        OID_ECDSA_SHA224 => SignatureAlgorithm::Ecdsa(Hash::Sha224),
-        OID_ECDSA_SHA256 => SignatureAlgorithm::Ecdsa(Hash::Sha256),
-        OID_ECDSA_SHA384 => SignatureAlgorithm::Ecdsa(Hash::Sha384),
-        OID_ECDSA_SHA512 => SignatureAlgorithm::Ecdsa(Hash::Sha512),
-        identifier if identifier == rsa::RSA_PSS => parse_pss_parameters(&mut reader),
-        _ => SignatureAlgorithm::Unknown,
-    }
-}
-
-fn parse_pss_parameters(reader: &mut Reader<'_>) -> SignatureAlgorithm {
-    let mut hash = Hash::Sha1;
-    let mut mgf_hash = Hash::Sha1;
-    let mut salt_length = DEFAULT_PSS_SALT_LENGTH;
-    if let Some(sequence) = reader.optional(der::SEQUENCE) {
-        let mut inner = Reader::new(sequence);
-        if let Some(hash_box) = inner.optional(der::CONTEXT_ZERO) {
-            let Some(parsed) = parse_hash_algorithm_box(hash_box) else {
-                return SignatureAlgorithm::Unknown;
-            };
-            hash = parsed;
-        }
-        if let Some(mgf_box) = inner.optional(der::CONTEXT_ONE) {
-            let Some(mgf_seq) = der::single(mgf_box, der::SEQUENCE) else {
-                return SignatureAlgorithm::Unknown;
-            };
-            let mut mgf = Reader::new(mgf_seq);
-            if mgf.expect(der::OBJECT_ID) != Some(OID_MGF1) {
-                return SignatureAlgorithm::Unknown;
-            }
-            let Some(inner_hash_seq) = mgf.expect(der::SEQUENCE) else {
-                return SignatureAlgorithm::Unknown;
-            };
-            let Some(parsed) = parse_hash_oid_sequence(inner_hash_seq) else {
-                return SignatureAlgorithm::Unknown;
-            };
-            mgf_hash = parsed;
-        }
-        if let Some(salt_box) = inner.optional(CONTEXT_TWO) {
-            let Some(salt_bytes) = der::single(salt_box, der::INTEGER) else {
-                return SignatureAlgorithm::Unknown;
-            };
-            let Some(parsed) = parse_small_usize(salt_bytes) else {
-                return SignatureAlgorithm::Unknown;
-            };
-            salt_length = parsed;
-        }
-        if let Some(trailer_box) = inner.optional(der::CONTEXT_THREE) {
-            if der::single(trailer_box, der::INTEGER).map(der::unsigned) != Some(&[1]) {
-                return SignatureAlgorithm::Unknown;
-            }
-        }
-        if !inner.is_empty() {
-            return SignatureAlgorithm::Unknown;
-        }
-    }
-    SignatureAlgorithm::RsaPss {
-        hash,
-        mgf_hash,
-        salt_length,
-    }
-}
-
-fn parse_hash_algorithm_box(box_body: &[u8]) -> Option<Hash> {
-    parse_hash_oid_sequence(der::single(box_body, der::SEQUENCE)?)
-}
-
-fn parse_hash_oid_sequence(sequence: &[u8]) -> Option<Hash> {
-    let oid = Reader::new(sequence).expect(der::OBJECT_ID)?;
-    match oid {
-        OID_HASH_SHA1 => Some(Hash::Sha1),
-        OID_HASH_SHA224 => Some(Hash::Sha224),
-        OID_HASH_SHA256 => Some(Hash::Sha256),
-        OID_HASH_SHA384 => Some(Hash::Sha384),
-        OID_HASH_SHA512 => Some(Hash::Sha512),
-        _ => None,
     }
 }
 
@@ -460,7 +270,11 @@ fn parse_subject_alt_name(value: &[u8], out: &mut ParsedExtensions) -> Option<()
     let mut reader = Reader::new(der::single(value, der::SEQUENCE)?);
     while !reader.is_empty() {
         let entry = reader.read()?;
-        if entry.tag == der::IMPLICIT_TWO {
+        if entry.tag == IMPLICIT_ONE {
+            if let Ok(address) = std::str::from_utf8(entry.body) {
+                out.san_emails.push(address.to_string());
+            }
+        } else if entry.tag == der::IMPLICIT_TWO {
             if let Ok(name) = std::str::from_utf8(entry.body) {
                 out.san_dns_names.push(name.to_string());
             }
@@ -471,28 +285,28 @@ fn parse_subject_alt_name(value: &[u8], out: &mut ParsedExtensions) -> Option<()
     Some(())
 }
 
-fn extract_common_names(subject_body: &[u8]) -> Vec<String> {
-    let mut names = Vec::new();
+/// The texts of every attribute of one kind in a name, in the name's order.
+fn subject_values(subject_body: &[u8], kind: &[u8]) -> Vec<String> {
+    let mut values = Vec::new();
     let mut rdn_list = Reader::new(subject_body);
     while let Some(rdn_set) = rdn_list.optional(der::SET) {
         let mut set_reader = Reader::new(rdn_set);
         while let Some(pair) = set_reader.optional(der::SEQUENCE) {
             let mut fields = Reader::new(pair);
-            if fields.expect(der::OBJECT_ID) == Some(OID_COMMON_NAME) {
-                if let Some(value) = fields.read() {
-                    let decoded = if value.tag == der::BMP_STRING {
-                        der::decode_bmp_string(value.body)
-                    } else {
-                        std::str::from_utf8(value.body).ok().map(String::from)
-                    };
-                    if let Some(text) = decoded {
-                        names.push(text);
-                    }
-                }
+            if fields.expect(der::OBJECT_ID) != Some(kind) {
+                continue;
+            }
+            if let Some(value) = fields.read() {
+                let decoded = if value.tag == der::BMP_STRING {
+                    der::decode_bmp_string(value.body)
+                } else {
+                    std::str::from_utf8(value.body).ok().map(String::from)
+                };
+                values.extend(decoded);
             }
         }
     }
-    names
+    values
 }
 
 fn parse_small_usize(integer_bytes: &[u8]) -> Option<usize> {
@@ -575,25 +389,4 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let day_of_year = (153 * shifted_month + 2) / 5 + i64::from(day) - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
-}
-
-fn dns_name_matches(pattern: &str, hostname: &str) -> bool {
-    let pattern = pattern.trim_end_matches('.').to_ascii_lowercase();
-    let hostname = hostname.trim_end_matches('.').to_ascii_lowercase();
-    if pattern.is_empty() || hostname.is_empty() {
-        return false;
-    }
-    if pattern == hostname {
-        return true;
-    }
-    let Some(suffix) = pattern.strip_prefix("*.") else {
-        return false;
-    };
-    if suffix.contains('*') || !suffix.contains('.') {
-        return false;
-    }
-    let Some((first_label, host_suffix)) = hostname.split_once('.') else {
-        return false;
-    };
-    !first_label.is_empty() && host_suffix == suffix
 }

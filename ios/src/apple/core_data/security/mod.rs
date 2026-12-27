@@ -3,20 +3,29 @@
 //! Used by `super::security_key` (which delegates registration and key lookup here) and
 //! `super::keychain` (for `SecAccessControlRef` and `SecKeyRef` persistence).
 //!
-//! Uses `crate::apple::services::extras` for `CFError`/`NSError` construction,
-//! `crate::loader::symbols`, and sibling submodules (`access_control`, `big_number`,
-//! `certificate`, `der`, `elliptic_curve`, `keys`, `pkcs12`, `pkcs12_crypto`, `rsa`,
-//! `rsa_padding`, `trust`, `trust_chain`).
+//! Uses `crate::apple::services::extras` for `CFError`/`NSError` construction, `crate::loader::symbols`,
+//! and sibling submodules.
+//!
+//! Keys: `keys`, `key_algorithms`, `key_signing`, `key_encryption`, `key_legacy`, `key_management` and
+//! `key_protection`, with `rsa`, `rsa_padding`, `rsa_rejection` and `elliptic_curve`.
+//!
+//! Certificates: `certificate`, `certificate_calls`, `trust`, `trust_chain` and `trust_extras`. Also
+//! `access_control`, `der`, `pkcs12`, `pkcs12_crypto` and the `sec_protocol` and Secure Transport files.
 //!
 //! Main parts, in order: submodule declarations, shared Security `OSStatus` constants,
 //! `register`, and shared `CFError` and `/dev/urandom` helpers.
 
 pub mod access_control;
-mod big_number;
 mod certificate;
+mod certificate_calls;
 mod der;
 mod elliptic_curve;
+mod key_algorithms;
+mod key_encryption;
+pub mod key_legacy;
 pub mod key_management;
+pub mod key_protection;
+mod key_signing;
 pub mod keys;
 mod pkcs12;
 mod pkcs12_crypto;
@@ -25,6 +34,7 @@ pub mod protocol_options;
 pub mod protocol_types;
 mod rsa;
 mod rsa_padding;
+mod rsa_rejection;
 mod secure_transport;
 mod secure_transport_io;
 mod secure_transport_settings;
@@ -59,9 +69,14 @@ const OS_STATUS_ERROR_DOMAIN: &str = "NSOSStatusErrorDomain";
 /// `sec_protocol_*`, and Secure Transport (`SSL*`) APIs.
 pub fn register(registry: &mut Registry) {
     keys::register(registry);
+    key_algorithms::register(registry);
+    key_signing::register(registry);
+    key_encryption::register(registry);
+    key_legacy::register(registry);
     key_management::register(registry);
     trust::register(registry);
     trust_extras::register(registry);
+    certificate_calls::register(registry);
     pkcs12::register(registry);
     access_control::register(registry);
     protocol_types::register(registry);

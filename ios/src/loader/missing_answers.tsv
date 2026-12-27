@@ -178,8 +178,6 @@ MIDIThruConnectionFind	-4
 MIDIThruConnectionGetParams	-4
 MTAudioProcessingTapCreateWithPreferredFormat	-4
 MTAudioProcessingTapGetSourceAudio	-4
-SecCertificateCopyEmailAddresses	-4
-SecKeyGeneratePair	-4
 SecTrustSetSignedCertificateTimestamps	-4
 TXTRecordGetItemAtIndex	-65563
 TXTRecordRemoveValue	-65563

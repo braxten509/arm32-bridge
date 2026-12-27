@@ -12,7 +12,7 @@ use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 use super::super::canvas_state::Shadow;
 use super::super::{shapes, Bitmap, Canvas};
-use super::fonts::Font;
+use super::fonts::{stand_in_shape, Font, LetterShape};
 use super::layout::{Laid, Line};
 use super::letters::{color_glyph, ColorGlyph};
 use super::pieces::{Kind, Piece};
@@ -46,6 +46,8 @@ struct Pen<'a> {
     /// How much wider than tall letters are drawn, and how far their tops lean over.
     widening: f64,
     slant: f64,
+    /// How much narrower or wider than the face's own the letters are.
+    stretch: f64,
     last: (f64, f64),
 }
 
@@ -54,7 +56,7 @@ impl Pen<'_> {
         let (x, y) = (f64::from(x) * self.scale, f64::from(y) * self.scale);
         geometry::apply(
             self.ctm,
-            self.x + (x + y * self.slant) * self.widening,
+            self.x + (x * self.stretch + y * self.slant) * self.widening,
             self.baseline - y,
         )
     }
@@ -258,6 +260,12 @@ impl Canvas {
         if let (Kind::Letters | Kind::Dots, Some(loaded)) = (piece.kind, piece.stretch.loaded) {
             let size = piece.stretch.size;
             let widening = style.widening.exp();
+            // Letters another font helps out with stay as that font has them.
+            let shape = if piece.stretch.own {
+                stand_in_shape(&style.font.0, loaded)
+            } else {
+                LetterShape::PLAIN
+            };
             let mut pen = Pen {
                 outline: group_for(groups, paint, false),
                 ctm: self.state.ctm,
@@ -265,7 +273,8 @@ impl Canvas {
                 baseline,
                 scale: size / f64::from(loaded.face.units_per_em().max(1)),
                 widening,
-                slant: style.slant,
+                slant: style.slant + shape.lean,
+                stretch: shape.stretch,
                 last: (0.0, 0.0),
             };
             let mut x = left;

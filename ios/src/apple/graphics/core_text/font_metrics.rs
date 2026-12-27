@@ -4,19 +4,20 @@
 //! `core_text::frame` to map UTF-16 characters to glyph indices, measure advances and bounding
 //! boxes, build `CGPath` glyph outlines, and rasterize positioned glyphs into a `CGContext`.
 //!
-//! Uses `super::font`, `ttf_parser`, `crate::apple::core_data::string`,
+//! Uses `super::{font, outline_builders}`, `ttf_parser`, `crate::apple::core_data::string`,
 //! `crate::apple::graphics::{drawing, geometry}`, and `crate::loader::symbols`.
 //!
-//! Main parts, in order: fallback metric constants, `PathOutlineBuilder` and `CanvasOutlineBuilder`
-//! adapters, sibling metric/drawing helpers, `register()`, and `CTFont` metric/glyph C functions.
+//! Main parts, in order: fallback metric constants, `register()`, sibling metric/drawing helpers, and `CTFont`
+//! metric/glyph C functions.
 
-use ttf_parser::{GlyphId, OutlineBuilder};
+use ttf_parser::GlyphId;
 
 use super::font::{default_font_state, resolve_font_state, FontState};
+use super::outline_builders::{CanvasOutlineBuilder, PathOutlineBuilder};
 use crate::apple::core_data::string;
 use crate::apple::graphics::drawing::{
-    context_text_transform, draw_color_glyph_in, draw_glyph_outline_in, letter_of, new_path, path_close, path_curve,
-    path_line, path_move, path_quad, stand_in_measures, stand_in_widths, system_loaded_face, Measures, Outline,
+    context_text_transform, draw_color_glyph_in, draw_glyph_outline_in, letter_of, new_path, stand_in_measures,
+    system_loaded_face, Measures, Outline,
 };
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
 use crate::apple_objects::runtime::Id;
@@ -31,127 +32,6 @@ const FALLBACK_UNITS_PER_EM: u32 = 1000;
 const FALLBACK_UNDERLINE_POSITION_RATIO: f64 = -0.1;
 const FALLBACK_UNDERLINE_THICKNESS_RATIO: f64 = 0.05;
 const ORIENTATION_VERTICAL: u32 = 2;
-const CURVE_PIXELS_PER_STEP: f64 = 2.0;
-const MAX_CURVE_STEPS: f64 = 16.0;
-
-pub(super) struct PathOutlineBuilder {
-    pub(super) path: Id,
-    pub(super) scale: f64,
-    pub(super) transform: Transform,
-}
-
-impl PathOutlineBuilder {
-    fn map(&self, x: f32, y: f32) -> Point {
-        let (mapped_x, mapped_y) =
-            geometry::apply(self.transform, f64::from(x) * self.scale, f64::from(y) * self.scale);
-        Point {
-            x: mapped_x,
-            y: mapped_y,
-        }
-    }
-}
-
-impl OutlineBuilder for PathOutlineBuilder {
-    fn move_to(&mut self, x: f32, y: f32) {
-        path_move(self.path, self.map(x, y));
-    }
-
-    fn line_to(&mut self, x: f32, y: f32) {
-        path_line(self.path, self.map(x, y));
-    }
-
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        path_quad(self.path, self.map(x1, y1), self.map(x, y));
-    }
-
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        path_curve(self.path, self.map(x1, y1), self.map(x2, y2), self.map(x, y));
-    }
-
-    fn close(&mut self) {
-        path_close(self.path);
-    }
-}
-
-struct CanvasOutlineBuilder<'a> {
-    outline: &'a mut Outline,
-    transform: Transform,
-    origin: Point,
-    scale: f64,
-    last: (f64, f64),
-}
-
-impl CanvasOutlineBuilder<'_> {
-    fn map(&self, x: f32, y: f32) -> (f64, f64) {
-        geometry::apply(
-            self.transform,
-            self.origin.x + f64::from(x) * self.scale,
-            self.origin.y + f64::from(y) * self.scale,
-        )
-    }
-
-    fn flatten_curve(&mut self, points: &[(f64, f64)], sample: impl Fn(f64) -> (f64, f64)) {
-        let mut total_length = 0.0;
-        let mut previous = self.last;
-        for &point in points {
-            total_length += ((point.0 - previous.0).powi(2) + (point.1 - previous.1).powi(2)).sqrt();
-            previous = point;
-        }
-        let steps = (total_length / CURVE_PIXELS_PER_STEP)
-            .ceil()
-            .clamp(1.0, MAX_CURVE_STEPS) as usize;
-        for i in 1..=steps {
-            self.outline.line_to(sample(i as f64 / steps as f64));
-        }
-        if let Some(&end) = points.last() {
-            self.last = end;
-        }
-    }
-}
-
-impl OutlineBuilder for CanvasOutlineBuilder<'_> {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.last = self.map(x, y);
-        self.outline.move_to(self.last);
-    }
-
-    fn line_to(&mut self, x: f32, y: f32) {
-        self.last = self.map(x, y);
-        self.outline.line_to(self.last);
-    }
-
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        let (point0, point1, point2) = (self.last, self.map(x1, y1), self.map(x, y));
-        self.flatten_curve(&[point1, point2], |progress| {
-            let inverse = 1.0 - progress;
-            (
-                inverse * inverse * point0.0 + 2.0 * inverse * progress * point1.0 + progress * progress * point2.0,
-                inverse * inverse * point0.1 + 2.0 * inverse * progress * point1.1 + progress * progress * point2.1,
-            )
-        });
-    }
-
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        let (point0, point1, point2, point3) = (self.last, self.map(x1, y1), self.map(x2, y2), self.map(x, y));
-        self.flatten_curve(&[point1, point2, point3], |progress| {
-            let inverse = 1.0 - progress;
-            let (weight0, weight1, weight2, weight3) = (
-                inverse * inverse * inverse,
-                3.0 * inverse * inverse * progress,
-                3.0 * inverse * progress * progress,
-                progress * progress * progress,
-            );
-            (
-                weight0 * point0.0 + weight1 * point1.0 + weight2 * point2.0 + weight3 * point3.0,
-                weight0 * point0.1 + weight1 * point1.1 + weight2 * point2.1 + weight3 * point3.1,
-            )
-        });
-    }
-
-    fn close(&mut self) {
-        self.outline.close();
-    }
-}
 
 /// Registers all 20 `CTFont` glyph lookup, metric, outline, and drawing functions.
 pub(super) fn register(registry: &mut Registry) {
@@ -303,13 +183,14 @@ pub(crate) fn postscript_name_to_character(name: &str) -> Option<char> {
 /// Returns the horizontal advance width of `glyph` in points.
 pub(super) fn glyph_advance(state: &FontState, glyph: u16) -> f64 {
     if let Some(loaded) = state.loaded {
-        let width = stand_in_widths(&state.name, loaded)
+        let width = state
+            .widths
             .and_then(|widths| widths.at(state.size).width(letter_of(loaded, glyph)?));
         if let Some(width) = width {
             return width * state.size;
         }
         let advance = loaded.face.glyph_hor_advance(GlyphId(glyph)).unwrap_or(0);
-        f64::from(advance) * state.scale()
+        f64::from(advance) * state.scale() * state.shape.stretch
     } else if glyph == 0 {
         0.0
     } else {
@@ -321,11 +202,12 @@ pub(super) fn glyph_advance(state: &FontState, glyph: u16) -> f64 {
 pub(super) fn glyph_bounds(state: &FontState, glyph: u16) -> Rect {
     if let Some(loaded) = state.loaded {
         let scale = state.scale();
+        let across = scale * state.shape.stretch;
         if let Some(box_rect) = loaded.face.glyph_bounding_box(GlyphId(glyph)) {
             return Rect::new(
-                f64::from(box_rect.x_min) * scale,
+                f64::from(box_rect.x_min) * across,
                 f64::from(box_rect.y_min) * scale,
-                f64::from(i32::from(box_rect.x_max) - i32::from(box_rect.x_min)) * scale,
+                f64::from(i32::from(box_rect.x_max) - i32::from(box_rect.x_min)) * across,
                 f64::from(i32::from(box_rect.y_max) - i32::from(box_rect.y_min)) * scale,
             );
         }
@@ -372,6 +254,7 @@ pub(super) fn render_glyphs_in_context(
             transform: combined,
             origin: positions[i],
             scale,
+            shape: state.shape,
             last: (0.0, 0.0),
         };
         let _ = loaded.face.outline_glyph(GlyphId(glyphs[i]), &mut builder);
@@ -637,6 +520,7 @@ extern "C" fn font_create_path_for_glyph(font: Id, glyph: u16, transform: *const
         path,
         scale: state.scale(),
         transform: geometry::concat(state.matrix, extra),
+        shape: state.shape,
     };
     if loaded.face.outline_glyph(GlyphId(glyph), &mut builder).is_none() {
         return 0;

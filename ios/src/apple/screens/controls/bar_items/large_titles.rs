@@ -12,7 +12,7 @@
 
 use super::super::bar_appearances::{self, Part};
 use super::super::bar_layout::BAR_HEIGHT;
-use super::super::fonts::{font, BOLD_FONT, SYSTEM_FONT};
+use super::super::fonts::{font, SYSTEM_FONT};
 use super::super::helpers::{
     class_is, frame_of, get_flag, get_float, get_id, new_view_named, set_float, set_frame, Insets,
 };
@@ -31,6 +31,8 @@ const SUBTITLE_ROW: f64 = 20.0;
 const SEARCH_ROW: f64 = 52.0;
 const LARGE_SIZE: f64 = 34.0;
 const SUBTITLE_SIZE: f64 = 15.0;
+/// The large title is in bold, not in the semibold of the bar's other titles.
+const LARGE_FONT: &str = ".HelveticaNeueInterface-Bold";
 const SIDE: f64 = 16.0;
 /// A phone on its side is lower than this, and has no large titles.
 const COMPACT_HEIGHT: f64 = 500.0;
@@ -399,7 +401,7 @@ fn draw_large(bar: Id, item: Id, row: f64, visible: f64, whole: f64) {
     let inner = (width - 2.0 * SIDE).max(0.0);
     // The words move up under the row of buttons.
     let top = visible - whole + 2.0;
-    let usual = font(BOLD_FONT, LARGE_SIZE);
+    let usual = font(LARGE_FONT, LARGE_SIZE);
     let (letters, (color, _)) = bar_appearances::title_look(bar, Part::LargeTitle, usual);
     let title = match get_id(item, "largeTitle") {
         0 => get_id(item, "title"),

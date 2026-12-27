@@ -86,6 +86,7 @@ impl Parser<'_> {
             "base_instance" => MslAttribute::BaseInstance,
             "stage_in" => MslAttribute::StageIn,
             "flat" => MslAttribute::Flat,
+            "center_no_perspective" | "centroid_no_perspective" | "sample_no_perspective" => MslAttribute::Straight,
             "attribute" => MslAttribute::Attribute(index()?),
             "buffer" => MslAttribute::Buffer(index()?),
             "texture" => MslAttribute::Texture(index()?),

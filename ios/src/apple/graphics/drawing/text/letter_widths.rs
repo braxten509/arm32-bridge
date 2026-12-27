@@ -21,6 +21,7 @@ use std::sync::{Mutex, OnceLock};
 use ttf_parser::GlyphId;
 
 use super::fonts::{simple, LoadedFace};
+use super::system_faces::SystemFace;
 use crate::apple::core_data::text_rules::{normalized, Form};
 
 const TABLE: &str = include_str!("letter_widths.tsv");
@@ -36,6 +37,8 @@ const PAIR_ZERO: i32 = 2200;
 const EVEN_DIGIT: char = '\u{E000}';
 /// A name with this behind it has digits that are all as wide as a zero.
 const EVEN_DIGITS: &str = ";digits";
+/// A name with this behind it tells of a slant that its letters do not have, as the condensed text styles do.
+const TOLD_SLANT: &str = ";slanted";
 /// A name with this and a number behind it has lines that lie so far apart, as a share of the size.
 const LINE_SHARE: &str = ";line";
 
@@ -51,8 +54,22 @@ pub(crate) fn has_even_digits(name: &str) -> bool {
 /// The same font with digits that are all equally wide, or with its usual ones.
 pub(crate) fn with_even_digits(name: &str, even: bool) -> String {
     let digits = if even { EVEN_DIGITS } else { "" };
+    let slant = if tells_slant(name) { TOLD_SLANT } else { "" };
     let lines = name.find(LINE_SHARE).map_or("", |start| &name[start..]);
-    format!("{}{digits}{lines}", plain_name(name))
+    format!("{}{digits}{slant}{lines}", plain_name(name))
+}
+
+pub(crate) fn tells_slant(name: &str) -> bool {
+    name.contains(TOLD_SLANT)
+}
+
+/// The same font, telling of a slant that its letters do not have.
+pub(crate) fn with_told_slant(name: &str) -> String {
+    if tells_slant(name) {
+        return name.to_string();
+    }
+    let start = without_line_share(name);
+    format!("{start}{TOLD_SLANT}{}", &name[start.len()..])
 }
 
 /// How far apart the lines of a text style's font lie, as a share of its size; None for other fonts.
@@ -316,6 +333,8 @@ enum Source {
 pub(crate) struct LetterWidths {
     source: Source,
     even_digits: bool,
+    /// How much narrower or wider than the measured letters the face's width makes them.
+    stretch: f64,
 }
 
 impl LetterWidths {
@@ -325,18 +344,25 @@ impl LetterWidths {
         let source = if name.starts_with('.') || name.is_empty() {
             // The bold system font of old programs' names is the one called semibold today.
             let weight = if plain.contains("mediump4") { 600 } else { weight };
-            let design = ["rounded", "mono", "serif", "italic"]
-                .into_iter()
-                .find(|word| plain.contains(word));
+            let design = if plain.contains("newyork") {
+                Some("serif")
+            } else {
+                ["rounded", "mono", "italic"]
+                    .into_iter()
+                    .find(|word| plain.contains(word))
+            };
             Source::System(table().designs.get(design.unwrap_or("default"))?, weight)
         } else {
-            let tries = [String::new(), "regular".to_string(), "mt".to_string()];
-            let found = tries.iter().find_map(|end| table().named.get(&format!("{plain}{end}")));
-            Source::Named(found?)
+            let tries = ["", "regular", "mt"];
+            let named = |plain: &str| tries.iter().find_map(|end| table().named.get(&format!("{plain}{end}")));
+            // A slanted face without widths of its own takes those of its upright one.
+            let upright = || named(&plain.replace("italic", "").replace("oblique", ""));
+            Source::Named(named(&plain).or_else(upright)?)
         };
         Some(LetterWidths {
             source,
             even_digits: has_even_digits(name),
+            stretch: SystemFace::of_name(name).map_or(1.0, SystemFace::width_share),
         })
     }
 
@@ -346,6 +372,7 @@ impl LetterWidths {
             room: 0.0,
             even_digits: self.even_digits,
             accents: true,
+            stretch: self.stretch,
         };
         match self.source {
             Source::Named(own) => {
@@ -376,6 +403,7 @@ pub(crate) struct AtSize {
     even_digits: bool,
     /// Whether letters with accents stand as close as those without.
     accents: bool,
+    stretch: f64,
 }
 
 impl AtSize {
@@ -393,7 +421,7 @@ impl AtSize {
             let own = number(widths, place).filter(|&own| own != MISSING)?;
             width += part * own as f64 * WIDTH_UNIT;
         }
-        Some(width)
+        Some(width * self.stretch)
     }
 
     /// How much closer (or, above 0, further) the second letter stands.
@@ -412,7 +440,7 @@ impl AtSize {
         let own = |(part, _, pairs): &(f64, _, &'static Pairs)| {
             pairs.get(&(first, second)).map_or(0.0, |closer| part * closer)
         };
-        self.parts.iter().map(own).sum()
+        self.parts.iter().map(own).sum::<f64>() * self.stretch
     }
 }
 

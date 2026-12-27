@@ -14,7 +14,6 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetAddress
 import java.security.KeyFactory
-import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.cert.CertPathValidatorException
@@ -442,19 +441,4 @@ internal object IosTlsCodec {
         }
         return STATUS_ERROR_PROTOCOL
     }
-
-    fun generateRsaPrivateKey(input: ByteArray?): ByteArray =
-        try {
-            if (input == null || input.size < 4) {
-                encodeReply(STATUS_ERROR_BAD_CONFIG, ByteArray(0), ByteArray(0))
-            } else {
-                val bits = DataInputStream(ByteArrayInputStream(input)).readInt()
-                val generator = KeyPairGenerator.getInstance("RSA")
-                generator.initialize(bits)
-                val encoded = generator.generateKeyPair().private.encoded
-                encodeReply(STATUS_OK, encoded, ByteArray(0))
-            }
-        } catch (_: Throwable) {
-            encodeReply(STATUS_ERROR_BAD_CONFIG, ByteArray(0), ByteArray(0))
-        }
 }

@@ -81,7 +81,7 @@ pub(super) fn save(context: Id) -> Result<(), Id> {
     if work_of(context).all().is_empty() {
         // Listeners hear of a save with nothing in it too.
         foundation::post(WILL_SAVE, context, 0);
-        foundation::post(DID_SAVE, context, sets(&[]));
+        foundation::post(DID_SAVE, context, sets(context, &[]));
         return Ok(());
     }
     let parent = state().context(context).parent;
@@ -126,11 +126,14 @@ pub(super) fn save(context: Id) -> Result<(), Id> {
         runtime::send(object, "didSave", &[]);
     }
     tell(context);
-    let info = sets(&[
-        ("inserted", &work.inserted),
-        ("updated", &work.updated),
-        ("deleted", &work.deleted),
-    ]);
+    let info = sets(
+        context,
+        &[
+            ("inserted", &work.inserted),
+            ("updated", &work.updated),
+            ("deleted", &work.deleted),
+        ],
+    );
     foundation::post(DID_SAVE, context, info);
     merging::pass_on(context, parent, info);
     contexts::empty(&work.deleted);

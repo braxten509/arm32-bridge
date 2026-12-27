@@ -7,8 +7,8 @@
 //!
 //! Uses `crate::apple::core_data::{collections, data, string}`,
 //! `crate::apple::shared::{counted, object, type_ids}`, `crate::apple_objects::runtime`,
-//! `crate::loader::symbols`, and `super::{certificate, der, elliptic_curve, keys, pkcs12_crypto,
-//! rsa, trust}`.
+//! `crate::apple_system::secret_bytes`, `crate::loader::symbols`, and `super::{certificate, der,
+//! elliptic_curve, keys, pkcs12_crypto, rsa, trust}`.
 //!
 //! Main parts, in order: PKCS#12 bag OIDs, identity and bag structs, `register`, C entry points
 //! (`SecIdentityCopyCertificate`, `SecPKCS12Import`), and private PFX/SafeBag/pairing helpers.
@@ -20,6 +20,7 @@ use crate::apple::shared::counted;
 use crate::apple::shared::object::define_class;
 use crate::apple::shared::type_ids;
 use crate::apple_objects::runtime::{self, Class, Id};
+use crate::apple_system::secret_bytes::SecretBytes;
 use crate::loader::symbols::Registry;
 
 use super::certificate::{Certificate, SubjectPublicKey};
@@ -130,7 +131,7 @@ extern "C" fn sec_pkcs12_import(pkcs12_data: Id, options: Id, items_out: *mut Id
     let passphrase = if options != 0 && collections::is_dictionary(options) {
         let value = collections::dictionary_named(options, "passphrase");
         if value != 0 && string::is_string(value) {
-            Some(string::get(value))
+            Some(SecretBytes::from_vector(string::get(value).into_bytes()))
         } else {
             None
         }
@@ -138,7 +139,8 @@ extern "C" fn sec_pkcs12_import(pkcs12_data: Id, options: Id, items_out: *mut Id
         None
     };
     let raw = data::bytes(pkcs12_data);
-    let bags = match parse_pfx(&raw, passphrase.as_deref()) {
+    let passphrase = passphrase.as_deref().map(std::str::from_utf8).and_then(Result::ok);
+    let bags = match parse_pfx(&raw, passphrase) {
         Ok(bags) => bags,
         Err(status) => return status,
     };
@@ -214,7 +216,8 @@ fn parse_pfx(bytes: &[u8], passphrase: Option<&str>) -> Result<ExtractedBags, i3
         let safe_bytes = if content_type == OID_DATA {
             let wrapped = info.expect_ber(der::CONTEXT_ZERO).ok_or(DECODE_ERROR)?;
             let mut inner = Reader::new(wrapped);
-            der::ber_octet_string(inner.read_ber().ok_or(DECODE_ERROR)?).ok_or(DECODE_ERROR)?
+            let content = der::ber_octet_string(inner.read_ber().ok_or(DECODE_ERROR)?).ok_or(DECODE_ERROR)?;
+            SecretBytes::from_vector(content)
         } else if content_type == OID_ENCRYPTED_DATA {
             let wrapped = info.expect_ber(der::CONTEXT_ZERO).ok_or(DECODE_ERROR)?;
             decrypt_encrypted_data(wrapped, passphrase)?
@@ -236,7 +239,7 @@ fn read_data_content_info(body: &[u8]) -> Option<Vec<u8>> {
     der::ber_octet_string(inner.read_ber()?)
 }
 
-fn decrypt_encrypted_data(wrapped: &[u8], passphrase: Option<&str>) -> Result<Vec<u8>, i32> {
+fn decrypt_encrypted_data(wrapped: &[u8], passphrase: Option<&str>) -> Result<SecretBytes, i32> {
     let mut outer = Reader::new(wrapped);
     let encrypted_data_body = outer.expect_ber(der::SEQUENCE).ok_or(DECODE_ERROR)?;
     let mut encrypted_data = Reader::new(encrypted_data_body);
@@ -296,7 +299,7 @@ fn parse_safe_contents(
     Ok(())
 }
 
-fn decrypt_encrypted_private_key(bag_value: &[u8], passphrase: Option<&str>) -> Result<Vec<u8>, i32> {
+fn decrypt_encrypted_private_key(bag_value: &[u8], passphrase: Option<&str>) -> Result<SecretBytes, i32> {
     let mut outer = Reader::new(bag_value);
     let sequence_body = outer.expect_ber(der::SEQUENCE).ok_or(DECODE_ERROR)?;
     let mut reader = Reader::new(sequence_body);

@@ -71,7 +71,6 @@ pub(crate) enum OutputRole {
     Varying {
         name: String,
         flat: bool,
-        straight: bool,
     },
 }
 
@@ -372,7 +371,6 @@ fn parse_output(description: &Description<'_>, stage: ShaderStage) -> Result<Out
         OutputRole::Varying {
             name: description.link_name("air.vertex_output"),
             flat: description.has("air.flat"),
-            straight: description.has("air.no_perspective"),
         }
     } else {
         return Err("a shader output has a kind the translator does not support".to_string());

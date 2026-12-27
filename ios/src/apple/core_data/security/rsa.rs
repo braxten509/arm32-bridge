@@ -1,15 +1,17 @@
-//! RSA keys and their raw operations (PKCS#1).
+//! RSA keys in their PKCS#1 form; the system does the work with them.
 //!
-//! Used by `super::rsa_padding`, `super::certificate`, `super::identity`, and
-//! `crate::apple::core_data::security_key`. Uses `super::{big_number, der}`.
+//! Used by `super::keys`, `super::certificate`, `super::trust`, `super::pkcs12` and
+//! `super::key_management`. Uses `super::{der, rsa_padding, rsa_rejection}` and
+//! `crate::apple_system::{key_engine, secret_bytes}`.
 //!
-//! The private operation runs in constant time over the key, uses the Chinese remainder theorem,
-//! and checks its own answer with the public exponent before handing it out.
+//! This file only reads and writes the key's numbers. No arithmetic is done with them here.
 //!
 //! Main parts, in order: object identifiers, `PublicKey`, then `PrivateKey`.
 
-use super::big_number::{self, Modulus};
 use super::der::{self, Reader};
+use super::{rsa_padding, rsa_rejection};
+use crate::apple_system::key_engine::{self, Padding};
+use crate::apple_system::secret_bytes::SecretBytes;
 
 /// `rsaEncryption` (1.2.840.113549.1.1.1).
 pub const RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
@@ -17,22 +19,27 @@ pub const RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x
 pub const RSA_PSS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a];
 /// The largest modulus accepted, in bytes (8192 bits).
 const MAXIMUM_MODULUS_BYTES: usize = 1024;
+/// The smallest modulus accepted, in bytes (512 bits).
+const MINIMUM_MODULUS_BYTES: usize = 64;
 
 /// An RSA public key.
 #[derive(Clone)]
 pub struct PublicKey {
-    modulus: Modulus,
+    /// Big-endian, without leading zeros.
+    modulus: Vec<u8>,
     exponent: Vec<u8>,
 }
 
 impl PublicKey {
     pub fn new(modulus: &[u8], exponent: &[u8]) -> Option<PublicKey> {
         let (modulus, exponent) = (der::unsigned(modulus), der::unsigned(exponent));
-        if modulus.len() > MAXIMUM_MODULUS_BYTES || exponent.is_empty() || exponent.len() > modulus.len() {
+        let is_sized = (MINIMUM_MODULUS_BYTES..=MAXIMUM_MODULUS_BYTES).contains(&modulus.len());
+        let is_odd = |number: &[u8]| number.last().is_some_and(|byte| byte & 1 == 1);
+        if !is_sized || !is_odd(modulus) || !is_odd(exponent) || exponent.len() > modulus.len() {
             return None;
         }
         Some(PublicKey {
-            modulus: Modulus::new(modulus)?,
+            modulus: modulus.to_vec(),
             exponent: exponent.to_vec(),
         })
     }
@@ -40,66 +47,90 @@ impl PublicKey {
     /// Parses a PKCS#1 `RSAPublicKey` or an X.509 `SubjectPublicKeyInfo` containing one.
     pub fn from_der(bytes: &[u8]) -> Option<PublicKey> {
         let mut reader = Reader::new(der::single(bytes, der::SEQUENCE)?);
-        let first = reader.read()?;
-        match first.tag {
-            // { algorithm, BIT STRING { RSAPublicKey } }
-            der::SEQUENCE => {
-                let algorithm = Reader::new(first.body).expect(der::OBJECT_ID)?;
-                let bits = reader.expect(der::BIT_STRING)?;
-                let known = algorithm == RSA_ENCRYPTION || algorithm == RSA_PSS;
-                (known && bits.first() == Some(&0)).then(|| PublicKey::from_der(&bits[1..]))?
-            }
-            // { modulus, exponent }
-            der::INTEGER => {
-                let exponent = reader.expect(der::INTEGER)?;
-                PublicKey::new(first.body, exponent)
-            }
-            _ => None,
+        if reader.peek_tag() != Some(der::SEQUENCE) {
+            return PublicKey::from_pkcs1(bytes);
         }
+        // { algorithm, BIT STRING { RSAPublicKey } }
+        let algorithm = Reader::new(reader.expect(der::SEQUENCE)?).expect(der::OBJECT_ID)?;
+        let bits = reader.expect(der::BIT_STRING)?;
+        let known = algorithm == RSA_ENCRYPTION || algorithm == RSA_PSS;
+        (known && bits.first() == Some(&0)).then(|| PublicKey::from_pkcs1(&bits[1..]))?
+    }
+
+    /// Parses a PKCS#1 `RSAPublicKey`, `{ modulus, exponent }`, and nothing wrapped around one.
+    fn from_pkcs1(bytes: &[u8]) -> Option<PublicKey> {
+        let mut reader = Reader::new(der::single(bytes, der::SEQUENCE)?);
+        let modulus = reader.expect(der::INTEGER)?;
+        let exponent = reader.expect(der::INTEGER)?;
+        PublicKey::new(modulus, exponent)
     }
 
     /// The modulus length in bytes (`SecKeyGetBlockSize`), which is also a signature's length.
     pub fn block_size(&self) -> usize {
-        self.modulus.byte_length()
+        self.modulus.len()
     }
 
     pub fn bits(&self) -> usize {
-        self.modulus.bit_length()
+        self.modulus.len() * 8 - self.modulus.first().map_or(8, |byte| byte.leading_zeros() as usize)
     }
 
-    /// Computes `input ^ exponent mod modulus` as big-endian bytes of the key's length.
+    /// The bare public operation on `input`, which is at most one block; the result is one block.
     ///
-    /// Returns `None` when the input is not strictly below the modulus.
+    /// Returns `None` when the number is not below the modulus.
     pub fn raw(&self, input: &[u8]) -> Option<Vec<u8>> {
-        let value = self.modulus.number(input)?;
-        let result = self.modulus.power(&value, &self.exponent);
-        Some(big_number::bytes_from(&result, self.block_size()))
+        let block = whole_block(input, self.block_size())?;
+        let answer = key_engine::rsa_public(&self.to_public_key_info(), Padding::None, &block)?;
+        Some(whole_block(&answer, self.block_size())?.to_vec())
+    }
+
+    /// Encrypts with a padding.
+    pub(super) fn encrypt(&self, padding: Padding, plain: &[u8]) -> Option<Vec<u8>> {
+        if padding == Padding::None {
+            return self.raw(plain);
+        }
+        key_engine::rsa_public(&self.to_public_key_info(), padding, plain)
+    }
+
+    /// "Decrypts" with the public key, as Apple allows: the public operation, then the padding off.
+    pub(super) fn decrypt(&self, padding: Padding, cipher: &[u8]) -> Option<Vec<u8>> {
+        if cipher.len() != self.block_size() {
+            return None;
+        }
+        let block = self.raw(cipher)?;
+        match padding {
+            Padding::None => Some(block),
+            Padding::Pkcs1 => rsa_padding::encrypted_message(&block),
+            Padding::Oaep(hash) => rsa_padding::oaep_message(hash, &block),
+        }
     }
 
     /// The PKCS#1 `RSAPublicKey` encoding.
     pub fn to_der(&self) -> Vec<u8> {
-        let mut body = der::unsigned_element(&self.modulus.bytes());
+        let mut body = der::unsigned_element(&self.modulus);
         body.extend(der::unsigned_element(&self.exponent));
+        der::element(der::SEQUENCE, &body)
+    }
+
+    /// The X.509 `SubjectPublicKeyInfo` encoding.
+    pub fn to_public_key_info(&self) -> Vec<u8> {
+        let mut bits = vec![0];
+        bits.extend(self.to_der());
+        let mut body = algorithm_identifier();
+        body.extend(der::element(der::BIT_STRING, &bits));
         der::element(der::SEQUENCE, &body)
     }
 
     /// Reports whether two RSA public keys have the exact same modulus and public exponent.
     pub fn is_same(&self, other: &PublicKey) -> bool {
-        self.modulus.bytes() == other.modulus.bytes() && self.exponent == other.exponent
+        self.modulus == other.modulus && self.exponent == other.exponent
     }
 }
 
-/// An RSA private key with its two primes.
+/// An RSA private key.
 pub struct PrivateKey {
     pub public: PublicKey,
-    private_exponent: Vec<u8>,
-    prime_first: Modulus,
-    prime_second: Modulus,
-    exponent_first: Vec<u8>,
-    exponent_second: Vec<u8>,
-    /// The inverse of the second prime modulo the first.
-    coefficient: Vec<u64>,
-    coefficient_bytes: Vec<u8>,
+    /// The PKCS#1 `RSAPrivateKey` encoding, written in the shortest form.
+    encoded: SecretBytes,
 }
 
 impl PrivateKey {
@@ -117,96 +148,87 @@ impl PrivateKey {
                 return None;
             }
             let inner = reader.expect(der::OCTET_STRING)?;
-            return PrivateKey::from_pkcs1_der(inner);
+            let mut reader = Reader::new(der::single(inner, der::SEQUENCE)?);
+            if !der::unsigned(reader.expect(der::INTEGER)?).is_empty() {
+                return None;
+            }
+            return PrivateKey::from_numbers(&mut reader);
         }
-        PrivateKey::from_pkcs1_fields(&mut reader)
+        PrivateKey::from_numbers(&mut reader)
     }
 
-    fn from_pkcs1_der(bytes: &[u8]) -> Option<PrivateKey> {
-        let mut reader = Reader::new(der::single(bytes, der::SEQUENCE)?);
-        if !der::unsigned(reader.expect(der::INTEGER)?).is_empty() {
-            return None;
+    /// Reads the eight numbers after the version.
+    fn from_numbers(reader: &mut Reader<'_>) -> Option<PrivateKey> {
+        let mut numbers = [&[][..]; 8];
+        for number in &mut numbers {
+            *number = der::unsigned(reader.expect(der::INTEGER)?);
+            if number.is_empty() || number.len() > MAXIMUM_MODULUS_BYTES {
+                return None;
+            }
         }
-        PrivateKey::from_pkcs1_fields(&mut reader)
-    }
-
-    fn from_pkcs1_fields(reader: &mut Reader<'_>) -> Option<PrivateKey> {
-        let mut fields = [&[][..]; 8];
-        for field in &mut fields {
-            *field = der::unsigned(reader.expect(der::INTEGER)?);
-        }
-        let [modulus, public_exponent, private_exponent, first, second, exponent_first, exponent_second, coefficient] =
-            fields;
-        let public = PublicKey::new(modulus, public_exponent)?;
-        let prime_first = Modulus::new(first)?;
-        let prime_second = Modulus::new(second)?;
-        let product = big_number::multiply_add(
-            &big_number::limbs_from(first, first.len().div_ceil(8)),
-            &big_number::limbs_from(second, second.len().div_ceil(8)),
-            &[],
-        );
-        if big_number::bytes_from(&product, public.block_size()) != public.modulus.bytes()
-            || product
-                .iter()
-                .skip(public.block_size().div_ceil(8))
-                .any(|&limb| limb != 0)
-        {
-            return None;
-        }
-        let coefficient_limbs = prime_first.number(coefficient)?;
+        let public = PublicKey::new(numbers[0], numbers[1])?;
+        let version = der::unsigned_element(&[]);
+        let written = numbers.map(der::secret_unsigned_element);
+        let mut parts = vec![&version[..]];
+        parts.extend(written.iter().map(|number| &number[..]));
         Some(PrivateKey {
             public,
-            private_exponent: private_exponent.to_vec(),
-            exponent_first: exponent_first.to_vec(),
-            exponent_second: exponent_second.to_vec(),
-            coefficient: coefficient_limbs,
-            coefficient_bytes: coefficient.to_vec(),
-            prime_first,
-            prime_second,
+            encoded: der::secret_element(der::SEQUENCE, &parts),
         })
     }
 
     /// Encodes this private key as PKCS#1 `RSAPrivateKey` DER.
-    pub fn to_pkcs1_der(&self) -> Vec<u8> {
-        let mut body = der::unsigned_element(&[]);
-        body.extend(der::unsigned_element(&self.public.modulus.bytes()));
-        body.extend(der::unsigned_element(&self.public.exponent));
-        body.extend(der::unsigned_element(&self.private_exponent));
-        body.extend(der::unsigned_element(&self.prime_first.bytes()));
-        body.extend(der::unsigned_element(&self.prime_second.bytes()));
-        body.extend(der::unsigned_element(&self.exponent_first));
-        body.extend(der::unsigned_element(&self.exponent_second));
-        body.extend(der::unsigned_element(&self.coefficient_bytes));
-        der::element(der::SEQUENCE, &body)
+    pub fn to_pkcs1_der(&self) -> &[u8] {
+        &self.encoded
     }
 
     /// Encodes this private key as PKCS#8 `PrivateKeyInfo` DER.
-    pub fn to_pkcs8_der(&self) -> Vec<u8> {
-        let pkcs1 = self.to_pkcs1_der();
-        let mut algorithm = der::element(der::OBJECT_ID, RSA_ENCRYPTION);
-        algorithm.extend_from_slice(&[0x05, 0x00]);
-        let mut body = der::unsigned_element(&[]);
-        body.extend(der::element(der::SEQUENCE, &algorithm));
-        body.extend(der::element(der::OCTET_STRING, &pkcs1));
-        der::element(der::SEQUENCE, &body)
+    pub(crate) fn to_pkcs8_der(&self) -> SecretBytes {
+        let version = der::unsigned_element(&[]);
+        let key = der::secret_element(der::OCTET_STRING, &[&self.encoded]);
+        der::secret_element(der::SEQUENCE, &[&version, &algorithm_identifier(), &key])
     }
 
-    /// Computes `input ^ private exponent mod modulus`; `None` for input out of range or a bad key.
-    pub fn raw(&self, input: &[u8]) -> Option<Vec<u8>> {
-        let modulus = &self.public.modulus;
-        modulus.number(input)?;
-        let first = &self.prime_first;
-        let second = &self.prime_second;
-        let first_part = first.power(&first.reduce(input), &self.exponent_first);
-        let second_part = second.power(&second.reduce(input), &self.exponent_second);
-        let second_bytes = big_number::bytes_from(&second_part, second.byte_length());
-        let difference = first.subtract(&first_part, &first.reduce(&second_bytes));
-        let factor = first.multiply(&self.coefficient, &difference);
-        let second_prime = big_number::limbs_from(&second.bytes(), second.byte_length().div_ceil(8));
-        let combined = big_number::multiply_add(&factor, &second_prime, &second_part);
-        let out = big_number::bytes_from(&combined, self.public.block_size());
-        let checked = self.public.raw(&out)?;
-        let expected = big_number::bytes_from(&modulus.number(input)?, self.public.block_size());
-        (checked == expected).then_some(out)
+    /// The bare private operation on `input`, which is at most one block; the result is one block.
+    pub(crate) fn raw(&self, input: &[u8]) -> Option<SecretBytes> {
+        let block = whole_block(input, self.public.block_size())?;
+        let answer = key_engine::rsa_private(&self.to_pkcs8_der(), Padding::None, &block)?;
+        whole_block(&answer, self.public.block_size())
     }
+
+    /// Decrypts and takes the padding off; the input is exactly one block.
+    ///
+    /// A wrong v1.5 block still gets an answer: the library's implicit rejection, or ours.
+    pub(super) fn decrypt(&self, padding: Padding, cipher: &[u8]) -> Option<SecretBytes> {
+        if cipher.len() != self.public.block_size() {
+            return None;
+        }
+        match padding {
+            Padding::None => self.raw(cipher),
+            Padding::Pkcs1 if !key_engine::has_implicit_rejection() => {
+                rsa_rejection::message(&self.encoded, cipher, &self.raw(cipher)?)
+            }
+            _ => key_engine::rsa_private(&self.to_pkcs8_der(), padding, cipher),
+        }
+    }
+}
+
+/// `AlgorithmIdentifier { rsaEncryption, NULL }`.
+fn algorithm_identifier() -> Vec<u8> {
+    let mut body = der::element(der::OBJECT_ID, RSA_ENCRYPTION);
+    body.extend_from_slice(&[0x05, 0x00]);
+    der::element(der::SEQUENCE, &body)
+}
+
+/// `number` as exactly `size` bytes, or `None` when it does not fit.
+fn whole_block(number: &[u8], size: usize) -> Option<SecretBytes> {
+    let number = if number.len() > size {
+        der::unsigned(number)
+    } else {
+        number
+    };
+    let zeros = size.checked_sub(number.len())?;
+    let mut block = SecretBytes::zeroed(size);
+    block[zeros..].copy_from_slice(number);
+    Some(block)
 }

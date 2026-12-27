@@ -10,8 +10,8 @@
 //! `NSObject` root (`object`).
 //!
 //! Then shared property storage (`properties`), auto-generated SDK constants (`sdk_constants`),
-//! classes that count their own references (`self_counted`), remembered settings (`stored_settings`), no-op stubs (`stubs`), and
-//! dynamic CoreFoundation type IDs (`type_ids`).
+//! classes that count their own references (`self_counted`), remembered settings (`stored_settings`), no-op stubs (`stubs`),
+//! dynamic CoreFoundation type IDs (`type_ids`) and whether the owner can be checked (`user_check`).
 //!
 //! For tests only: how they wait for another thread (`test_gate`).
 
@@ -40,3 +40,4 @@ pub mod sweeper;
 #[cfg(test)]
 pub mod test_gate;
 pub mod type_ids;
+pub(crate) mod user_check;

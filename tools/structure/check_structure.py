@@ -56,6 +56,8 @@ DEFAULT_SETTINGS = {
 }
 FILE_NAME = re.compile(r"^\.?[a-z0-9_]+(?:\.[a-z0-9_]+)*$")
 TOOL_OUTPUT_LINES = 40
+# How many bytes of file names one command gets; Linux refuses a single text of 128 KiB.
+COMMAND_FILES_BYTES = 100_000
 
 
 # ---- reading STRUCTURE.md ----
@@ -234,6 +236,21 @@ def file_problems(path: str, rules: Rules) -> list[str]:
 # ---- the style tool lines ----
 
 
+def commands_with_files(command: str, files: list[str]) -> list[str]:
+    """The command once for the whole project, or as often as its files need: the system limits a command's length."""
+    if "{files}" not in command:
+        return [command]
+    groups: list[list[str]] = [[]]
+    length = 0
+    for name in map(shlex.quote, files):
+        length += len(name.encode()) + 1
+        if groups[-1] and length > COMMAND_FILES_BYTES:
+            groups.append([])
+            length = len(name.encode()) + 1
+        groups[-1].append(name)
+    return [command.replace("{files}", " ".join(group)) for group in groups]
+
+
 def style_problems(rules: Rules, files: list[str], file_lines_only: bool = False) -> list[str]:
     """Run each style tool line (`pattern | command`) on its matching files; one problem per failing line.
 
@@ -246,16 +263,17 @@ def style_problems(rules: Rules, files: list[str], file_lines_only: bool = False
         if not matching or ("{files}" not in command and file_lines_only):
             continue
         line = f"{pattern} | {command}"
-        if "{files}" in command:
-            command = command.replace("{files}", " ".join(shlex.quote(path) for path in matching))
-        result = subprocess.run(command, shell=True, cwd=ROOT, capture_output=True, text=True)
-        if result.returncode == 127:
+        runs = [
+            subprocess.run(one, shell=True, cwd=ROOT, capture_output=True, text=True)
+            for one in commands_with_files(command, matching)
+        ]
+        if any(run.returncode == 127 for run in runs):
             problems.append(
                 f"style tool line '{line}': the tool is not installed. Install it, "
                 "or take the line out of STRUCTURE.md's style block"
             )
-        elif result.returncode != 0:
-            output = (result.stdout + result.stderr).strip().splitlines()
+        elif any(run.returncode != 0 for run in runs):
+            output = "\n".join((run.stdout + run.stderr).strip() for run in runs if run.returncode != 0).splitlines()
             shown = "\n      ".join(output[:TOOL_OUTPUT_LINES])
             more = (
                 f"\n      ... {len(output) - TOOL_OUTPUT_LINES} more lines" if len(output) > TOOL_OUTPUT_LINES else ""

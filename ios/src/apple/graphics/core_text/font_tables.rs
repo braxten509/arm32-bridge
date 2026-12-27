@@ -18,6 +18,7 @@ use super::font::{
     read_optional_matrix, resolve_font_state, TRAIT_BOLD,
 };
 use super::font_names::even_digit_settings;
+use super::kept_attributes::KeptAttributes;
 use super::{graphics_font_state, make_graphics_font, retained_copy};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::graphics::drawing::plain_name;
@@ -213,7 +214,8 @@ extern "C" fn font_create_with_graphics_font(
     let (name, loaded) = graphics_font_state(graphics_font)
         .map(|entry| (entry.name.clone(), entry.loaded))
         .unwrap_or_else(|| ("Helvetica".to_string(), None));
-    let mut state = build_font_state(&name, size, read_optional_matrix(matrix, IDENTITY), loaded, Vec::new());
+    let matrix = read_optional_matrix(matrix, IDENTITY);
+    let mut state = build_font_state(&name, size, matrix, loaded, KeptAttributes::default());
     if attributes != 0 {
         let updated = apply_descriptor_to_font(&state, attributes);
         state.extra_attributes = updated.extra_attributes;

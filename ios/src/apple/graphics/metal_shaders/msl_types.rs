@@ -34,6 +34,8 @@ pub(crate) enum MslAttribute {
     BaseInstance,
     StageIn,
     Flat,
+    /// Blended in a straight line on the screen, whatever the distance.
+    Straight,
     Attribute(u32),
     Buffer(u32),
     Texture(u32),

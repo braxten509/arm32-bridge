@@ -20,7 +20,9 @@ const FOUND_CACHE_SIZE: usize = 64;
 const FOUND_CACHE_MASK: usize = FOUND_CACHE_SIZE - 1;
 const CLASS_HASH_SHIFT: usize = 4;
 const SELECTOR_HASH_SHIFT: usize = 3;
-const MAX_WORD_ARGUMENTS: usize = 6;
+const MAX_WORD_ARGUMENTS: usize = 12;
+/// How many of them fit in the registers after the receiver and the selector (x2-x7).
+const REGISTER_WORD_ARGUMENTS: usize = 6;
 
 static INIT_DONE: Condvar = Condvar::new();
 
@@ -459,10 +461,14 @@ fn found_slot(class: Class, selector: Sel) -> usize {
 /// A method that takes more arguments than were sent (such as a 32-bit game method typed
 /// with three objects, called through `performSelector:withObject:`) reads nil for the rest
 /// instead of stale register values. Extra registers are harmless to methods taking fewer.
+/// Words after the sixth go on the stack, where the called method looks for them.
 fn call_with_words(implementation: Imp, receiver: Id, selector: Sel, arguments: &[usize]) -> usize {
     assert!(arguments.len() <= MAX_WORD_ARGUMENTS, "send: too many arguments");
     let mut words = [0usize; MAX_WORD_ARGUMENTS];
     words[..arguments.len()].copy_from_slice(arguments);
+    if arguments.len() > REGISTER_WORD_ARGUMENTS {
+        return unsafe { call_with_stack_words(implementation, receiver, selector, &words) };
+    }
     unsafe {
         std::mem::transmute::<Imp, extern "C-unwind" fn(Id, Sel, usize, usize, usize, usize, usize, usize) -> usize>(
             implementation,
@@ -470,4 +476,35 @@ fn call_with_words(implementation: Imp, receiver: Id, selector: Sel, arguments: 
             receiver, selector, words[0], words[1], words[2], words[3], words[4], words[5],
         )
     }
+}
+
+/// Calls `implementation` with six words in registers and six on the stack.
+#[cold]
+unsafe fn call_with_stack_words(
+    implementation: Imp,
+    receiver: Id,
+    selector: Sel,
+    words: &[usize; MAX_WORD_ARGUMENTS],
+) -> usize {
+    type ManyWords = extern "C-unwind" fn(
+        Id,
+        Sel,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+    ) -> usize;
+    let [first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth] = *words;
+    std::mem::transmute::<Imp, ManyWords>(implementation)(
+        receiver, selector, first, second, third, fourth, fifth, sixth, seventh, eighth, ninth, tenth, eleventh,
+        twelfth,
+    )
 }

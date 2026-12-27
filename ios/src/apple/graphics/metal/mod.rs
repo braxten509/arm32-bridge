@@ -46,6 +46,7 @@ mod gles_symbols;
 mod gles_textures;
 mod gles_uniforms;
 mod gles_values;
+mod gles_varyings;
 mod gles_views;
 mod gles_visibility;
 mod handlers;

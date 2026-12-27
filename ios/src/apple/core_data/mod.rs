@@ -34,6 +34,8 @@ pub mod invocation;
 pub mod json;
 mod json_reader;
 pub mod keychain;
+mod keychain_file;
+pub(crate) mod keychain_keys;
 pub mod locks;
 pub mod newer;
 pub mod numbers;

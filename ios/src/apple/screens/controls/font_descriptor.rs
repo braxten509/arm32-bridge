@@ -3,27 +3,30 @@
 //! Used by `controls::register` and `controls::fonts` (`+fontWithDescriptor:size:` and
 //! `-fontDescriptor`). Interoperates with CoreText's shared attribute key strings.
 //!
-//! Uses `super::{dynamic_type, fonts, helpers}`, `crate::apple::core_data::{collections, string}`,
+//! Uses `super::{dynamic_type, font_descriptor_traits, fonts, helpers, text_styles}`, `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::graphics::{drawing, geometry}`, `crate::apple::shared::{object, properties}`,
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: attribute key constants, `register`, `UIFont` bridge helpers,
 //! `UIFontDescriptor` class methods, instance methods, and private dictionary/matching helpers.
 
-use super::dynamic_type::{line_share_of_style, text_style_specification};
+use super::dynamic_type::{line_share_of_style, preferred};
 use super::font_descriptor_matching::{
-    attribute_float, attribute_string, attributes_match_query, dictionary_pairs_safe, family_font_with_traits,
-    inferred_symbolic_traits, is_system_font_name, lookup_attribute, mandatory_key_names, merge_attribute_pairs,
-    remove_attribute_key, symbolic_traits_from_attributes, transform_from_value, upsert_pair, value_with_transform,
+    attribute_float, attribute_string, attributes_match_query, dictionary_pairs_safe, lookup_attribute,
+    mandatory_key_names, merge_attribute_pairs, remove_attribute_key, symbolic_traits_from_attributes,
+    transform_from_value, upsert_pair, value_with_transform,
 };
-use super::fonts::{
-    font, font_name_and_size, font_with_style, system_font, system_font_name, BOLD_FONT, ITALIC_FONT, SYSTEM_FONT,
+use super::font_descriptor_traits::{
+    attributes_with_design, attributes_with_traits, font_of_attributes, traits_of_attributes,
 };
-use super::helpers::{class_is, get_id, OBJECT_INSTANCE_SIZE};
+use super::fonts::{family_name_of, font, font_name_and_size, font_with_style, SYSTEM_FONT};
+use super::helpers::{class_is, get_id, text_of, OBJECT_INSTANCE_SIZE};
+use super::text_styles::{StyleForm, LINE_STEP};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::core_text::{even_digit_settings, wants_even_digits};
 use crate::apple::graphics::drawing::{
-    all_available_fonts, has_even_digits, plain_name, with_even_digits, with_line_share,
+    all_available_fonts, has_even_digits, plain_name, symbolic_traits as traits_of_font, tells_slant, with_even_digits,
+    with_line_share, with_told_slant, SystemFace, ITALIC_TRAIT, LOOSE_LINES_TRAIT, TIGHT_LINES_TRAIT,
 };
 use crate::apple::graphics::geometry::{Transform, IDENTITY};
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -33,27 +36,25 @@ use crate::loader::symbols::{leak, Registry};
 
 const KEY_ATTRIBUTES: &str = "fontDescriptor.attributes";
 
-const ATTRIBUTE_NAME: &str = "NSFontNameAttribute";
-const ATTRIBUTE_FAMILY: &str = "NSFontFamilyAttribute";
-const ATTRIBUTE_FACE: &str = "NSFontFaceAttribute";
+pub(super) const ATTRIBUTE_NAME: &str = "NSFontNameAttribute";
+pub(super) const ATTRIBUTE_FAMILY: &str = "NSFontFamilyAttribute";
+pub(super) const ATTRIBUTE_FACE: &str = "NSFontFaceAttribute";
 const ATTRIBUTE_VISIBLE_NAME: &str = "NSFontVisibleNameAttribute";
-const ATTRIBUTE_SIZE: &str = "NSFontSizeAttribute";
+pub(super) const ATTRIBUTE_SIZE: &str = "NSFontSizeAttribute";
 const ATTRIBUTE_MATRIX: &str = "NSFontMatrixAttribute";
 const ATTRIBUTE_CHARACTER_SET: &str = "NSCTFontCharacterSetAttribute";
 const ATTRIBUTE_CASCADE_LIST: &str = "NSCTFontCascadeListAttribute";
-const ATTRIBUTE_TRAITS: &str = "NSCTFontTraitsAttribute";
+pub(super) const ATTRIBUTE_TRAITS: &str = "NSCTFontTraitsAttribute";
 const ATTRIBUTE_FIXED_ADVANCE: &str = "NSCTFontFixedAdvanceAttribute";
 const ATTRIBUTE_FEATURE_SETTINGS: &str = "NSCTFontFeatureSettingsAttribute";
-const ATTRIBUTE_TEXT_STYLE: &str = "NSCTFontUIUsageAttribute";
-const TRAIT_SYMBOLIC: &str = "NSCTFontSymbolicTrait";
+pub(super) const ATTRIBUTE_TEXT_STYLE: &str = "NSCTFontUIUsageAttribute";
+pub(super) const TRAIT_SYMBOLIC: &str = "NSCTFontSymbolicTrait";
 const FEATURE_TYPE_IDENTIFIER: &str = "CTFeatureTypeIdentifier";
 const FEATURE_SELECTOR_IDENTIFIER: &str = "CTFeatureSelectorIdentifier";
 
 const CODER_KEY_ATTRIBUTES: &str = "UIFontDescriptorAttributes";
 const CODER_KEY_LEGACY_ATTRIBUTES: &str = "NSAttributes";
 
-const SYMBOLIC_TRAIT_ITALIC: u32 = 1 << 0;
-const SYMBOLIC_TRAIT_BOLD: u32 = 1 << 1;
 const DEFAULT_FALLBACK_POINT_SIZE: f64 = 12.0;
 
 /// UIKit descriptor constants not already published by `graphics::core_text::constants`.
@@ -112,6 +113,7 @@ pub(super) fn register(registry: &mut Registry) {
                 "fontDescriptorWithSymbolicTraits:",
                 descriptor_with_symbolic_traits as usize,
             ),
+            ("fontDescriptorWithDesign:", descriptor_with_design as usize),
             ("fontDescriptorWithSize:", descriptor_with_size as usize),
             ("fontDescriptorWithMatrix:", descriptor_with_matrix as usize),
             ("fontDescriptorWithFace:", descriptor_with_face as usize),
@@ -132,9 +134,9 @@ pub(super) fn register(registry: &mut Registry) {
 
 /// Builds a `UIFontDescriptor` describing a `UIFont` with `name`, `size`, and optional `text_style`.
 pub(super) fn descriptor_for_font(name: &str, size: f64, text_style: &str) -> Id {
-    let (name, even_digits) = (plain_name(name), has_even_digits(name));
+    let (name, even_digits, told_slant) = (plain_name(name), has_even_digits(name), tells_slant(name));
     let family = if name.starts_with('.') {
-        ".Helvetica Neue Interface"
+        family_name_of(name)
     } else {
         name.split('-').next().unwrap_or(name)
     };
@@ -143,14 +145,30 @@ pub(super) fn descriptor_for_font(name: &str, size: f64, text_style: &str) -> Id
         (string::make(ATTRIBUTE_FAMILY), string::make(family)),
         (string::make(ATTRIBUTE_SIZE), collections::number_float(size)),
     ];
-    if !text_style.is_empty() {
-        pairs.push((string::make(ATTRIBUTE_TEXT_STYLE), string::make(text_style)));
+    let form = StyleForm::of_name(text_style);
+    let usage = match form {
+        Some(_) => Some(text_style.to_string()),
+        None => SystemFace::of_name(name).and_then(|face| {
+            let demi = SystemFace::of_usage_name(text_style).is_some_and(|asked| asked.demi);
+            SystemFace { demi, ..face }.usage_name()
+        }),
+    };
+    if let Some(usage) = usage {
+        pairs.push((string::make(ATTRIBUTE_TEXT_STYLE), string::make(&usage)));
     }
     if even_digits {
         pairs.push((string::make(ATTRIBUTE_FEATURE_SETTINGS), even_digit_settings()));
     }
-    let traits = inferred_symbolic_traits(name);
-    if traits != 0 {
+    // A text style's font tells the traits of its face and of its lines; its face may have other than its name says.
+    let traits = match form {
+        Some(form) => {
+            SystemFace::of_name(name).map_or_else(|| form.symbolic_traits(), |face| form.traits_with_face(face))
+        }
+        None => traits_of_font(name),
+    };
+    let traits = traits | if told_slant { ITALIC_TRAIT } else { 0 };
+    // No traits need saying so where the face's own name says otherwise, as with a condensed text style.
+    if traits != 0 || traits_of_font(name) != 0 {
         let traits_dictionary =
             collections::dictionary_from(&[(string::make(TRAIT_SYMBOLIC), collections::number_int(i64::from(traits)))]);
         pairs.push((string::make(ATTRIBUTE_TRAITS), traits_dictionary));
@@ -173,87 +191,57 @@ pub(super) fn font_from_descriptor(descriptor: Id, requested_size: f64) -> Id {
     } else {
         crate::apple::graphics::core_text::descriptor_attributes(descriptor).unwrap_or(0)
     };
-    let effective_size = if requested_size > 0.0 {
+    let is_size = |size: f64| size > 0.0 && size.is_finite();
+    let effective_size = if is_size(requested_size) {
         requested_size
     } else {
         let stored_size = attribute_float(attributes, ATTRIBUTE_SIZE).unwrap_or(0.0);
-        if stored_size > 0.0 {
+        if is_size(stored_size) {
             stored_size
         } else {
             DEFAULT_FALLBACK_POINT_SIZE
         }
     };
-    let found = font_from_attributes(attributes, effective_size);
+    let found = font_of_attributes(attributes, effective_size);
     let (name, size) = font_name_and_size(found);
     // Only the system's fonts have digits of two kinds, and lines as a text style wants them.
     let text_style = attribute_string(attributes, ATTRIBUTE_TEXT_STYLE).unwrap_or_default();
+    let form = StyleForm::of_name(&text_style);
     let even_digits = wants_even_digits(attributes) == Some(true);
-    if !name.starts_with('.') || (!even_digits && text_style.is_empty()) {
+    if !name.starts_with('.') || (!even_digits && form.is_none()) {
         return found;
     }
     let mut name = with_even_digits(&name, even_digits);
-    if !text_style.is_empty() {
+    let mut kept = text_of(get_id(found, "textStyle"));
+    if let Some(form) = form {
         let share = line_share_of_style(&text_style, size);
-        name = with_line_share(&name, share + closer_lines(attributes) / size);
+        // The short and tall forms have their lines in the name already.
+        let more = if form.tight || form.loose {
+            0.0
+        } else {
+            closer_lines(attributes)
+        };
+        // A tiny size would put the lines endlessly far apart.
+        let added = more / size;
+        name = with_line_share(&name, share + if added.is_finite() { added } else { 0.0 });
+        if form.is_condensed() && traits_of_attributes(attributes) & ITALIC_TRAIT != 0 {
+            name = with_told_slant(&name);
+        }
+        kept = text_style;
     }
-    font_with_style(&name, size, &text_style)
+    font_with_style(&name, size, &kept)
 }
 
 /// How many points closer or wider than usual the traits want lines.
 fn closer_lines(attributes: Id) -> f64 {
-    const TIGHT: u32 = 1 << 15;
-    const LOOSE: u32 = 1 << 16;
-    const POINTS: f64 = 2.0;
     let traits = symbolic_traits_from_attributes(attributes);
-    if traits & TIGHT != 0 {
-        -POINTS
-    } else if traits & LOOSE != 0 {
-        POINTS
+    if traits & TIGHT_LINES_TRAIT != 0 {
+        -LINE_STEP
+    } else if traits & LOOSE_LINES_TRAIT != 0 {
+        LINE_STEP
     } else {
         0.0
     }
-}
-
-/// The font the name, family and traits among `attributes` ask for.
-fn font_from_attributes(attributes: Id, effective_size: f64) -> Id {
-    let traits = symbolic_traits_from_attributes(attributes);
-    let text_style = attribute_string(attributes, ATTRIBUTE_TEXT_STYLE).unwrap_or_default();
-    if let Some(name) = attribute_string(attributes, ATTRIBUTE_NAME) {
-        if !name.is_empty() {
-            if is_system_font_name(&name) && traits != 0 {
-                let face = if traits & SYMBOLIC_TRAIT_BOLD != 0 {
-                    BOLD_FONT
-                } else if traits & SYMBOLIC_TRAIT_ITALIC != 0 {
-                    ITALIC_FONT
-                } else {
-                    SYSTEM_FONT
-                };
-                return font_with_style(face, effective_size, &text_style);
-            }
-            return font_with_style(&name, effective_size, &text_style);
-        }
-    }
-    if let Some(family) = attribute_string(attributes, ATTRIBUTE_FAMILY) {
-        if !family.is_empty() {
-            let resolved = if let Some(face) = attribute_string(attributes, ATTRIBUTE_FACE) {
-                if !face.is_empty() {
-                    format!("{family}-{face}")
-                } else {
-                    family
-                }
-            } else if traits & SYMBOLIC_TRAIT_BOLD != 0 && traits & SYMBOLIC_TRAIT_ITALIC != 0 {
-                format!("{family}-BoldItalic")
-            } else if traits & SYMBOLIC_TRAIT_BOLD != 0 {
-                format!("{family}-Bold")
-            } else if traits & SYMBOLIC_TRAIT_ITALIC != 0 {
-                format!("{family}-Italic")
-            } else {
-                family
-            };
-            return font(&resolved, effective_size);
-        }
-    }
-    system_font(traits as isize, effective_size)
 }
 
 extern "C" fn supports_secure_coding(_: Class, _: Sel) -> bool {
@@ -294,19 +282,18 @@ extern "C" fn preferred_descriptor_for_style(class: Class, selector: Sel, style:
 }
 
 extern "C" fn preferred_descriptor_for_style_traits(_: Class, _: Sel, style: Id, traits: Id) -> Id {
-    let (size, semibold) = text_style_specification(style, traits);
-    let font_name = system_font_name(if semibold { BOLD_FONT } else { SYSTEM_FONT });
+    let wanted = preferred(style, traits);
     let mut pairs = vec![
-        (string::make(ATTRIBUTE_NAME), string::make(font_name)),
-        (string::make(ATTRIBUTE_SIZE), collections::number_float(size)),
+        (string::make(ATTRIBUTE_NAME), string::make(&wanted.face)),
+        (string::make(ATTRIBUTE_SIZE), collections::number_float(wanted.size)),
     ];
-    if style != 0 && string::is_string(style) {
-        pairs.push((string::make(ATTRIBUTE_TEXT_STYLE), style));
+    if let Some(name) = wanted.style.as_ref().filter(|_| style != 0) {
+        pairs.push((string::make(ATTRIBUTE_TEXT_STYLE), string::make(name)));
     }
-    if semibold {
+    if wanted.traits != 0 {
         let traits_dictionary = collections::dictionary_from(&[(
             string::make(TRAIT_SYMBOLIC),
-            collections::number_int(i64::from(SYMBOLIC_TRAIT_BOLD)),
+            collections::number_int(i64::from(wanted.traits)),
         )]);
         pairs.push((string::make(ATTRIBUTE_TRAITS), traits_dictionary));
     }
@@ -352,7 +339,7 @@ extern "C" fn matrix(this: Id, _: Sel) -> Transform {
 }
 
 extern "C" fn symbolic_traits(this: Id, _: Sel) -> u32 {
-    symbolic_traits_from_attributes(font_attributes(this, 0))
+    traits_of_attributes(font_attributes(this, 0))
 }
 
 extern "C" fn object_for_key(this: Id, _: Sel, key: Id) -> Id {
@@ -372,39 +359,14 @@ extern "C" fn descriptor_by_adding_attributes(this: Id, _: Sel, additions: Id) -
     make_autoreleased_descriptor(&merged)
 }
 
+/// Nil where the font's family has no face with these traits.
 extern "C" fn descriptor_with_symbolic_traits(this: Id, _: Sel, traits: u32) -> Id {
-    let current = font_attributes(this, 0);
-    let existing_traits = lookup_attribute(current, ATTRIBUTE_TRAITS);
-    let mut trait_pairs = dictionary_pairs_safe(existing_traits);
-    upsert_pair(
-        &mut trait_pairs,
-        string::make(TRAIT_SYMBOLIC),
-        collections::number_int(i64::from(traits)),
-    );
-    let mut pairs = dictionary_pairs_safe(current);
-    upsert_pair(
-        &mut pairs,
-        string::make(ATTRIBUTE_TRAITS),
-        collections::dictionary_from(&trait_pairs),
-    );
-    if let Some(name) = attribute_string(current, ATTRIBUTE_NAME) {
-        if is_system_font_name(&name) {
-            let updated_name = system_font_name(if traits & SYMBOLIC_TRAIT_BOLD != 0 {
-                BOLD_FONT
-            } else if traits & SYMBOLIC_TRAIT_ITALIC != 0 {
-                ITALIC_FONT
-            } else {
-                SYSTEM_FONT
-            });
-            upsert_pair(&mut pairs, string::make(ATTRIBUTE_NAME), string::make(updated_name));
-        } else if inferred_symbolic_traits(&name) != traits & (SYMBOLIC_TRAIT_BOLD | SYMBOLIC_TRAIT_ITALIC) {
-            // The name wins over the traits when the font is made, so name the matching face.
-            if let Some(face_name) = family_font_with_traits(&name, traits) {
-                upsert_pair(&mut pairs, string::make(ATTRIBUTE_NAME), string::make(&face_name));
-            }
-        }
-    }
-    make_autoreleased_descriptor(&pairs)
+    attributes_with_traits(font_attributes(this, 0), traits).map_or(0, |pairs| make_autoreleased_descriptor(&pairs))
+}
+
+/// Nil for another font than the system's.
+extern "C" fn descriptor_with_design(this: Id, _: Sel, design: Id) -> Id {
+    attributes_with_design(font_attributes(this, 0), design).map_or(0, |pairs| make_autoreleased_descriptor(&pairs))
 }
 
 extern "C" fn descriptor_with_size(this: Id, _: Sel, size: f64) -> Id {

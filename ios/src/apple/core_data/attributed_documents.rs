@@ -15,7 +15,7 @@ use super::html_text::{self, TextStyle};
 use super::rich_text::{self, attributes, facts};
 use crate::apple::core_data::files::{file_error, give, Doing};
 use crate::apple::core_data::{collections, data, file_wrapper, string};
-use crate::apple::graphics::drawing::make_color;
+use crate::apple::graphics::drawing::{apple_face, face_with_traits, make_color};
 use crate::apple::screens::controls;
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
@@ -517,7 +517,10 @@ fn font_of(style: &TextStyle) -> Id {
         // Their slanted faces are called Oblique.
         "sans-serif" | "helvetica" => format!("Helvetica{}", suffix.replace("Italic", "Oblique")),
         "monospace" | "courier" => format!("Courier{}", suffix.replace("Italic", "Oblique")),
-        _ => format!("{family}{suffix}"),
+        // Apple's families name their bold and slanted faces in many ways; others follow the usual one.
+        _ => apple_face(family)
+            .and_then(|plain| face_with_traits(plain, traits as u32))
+            .map_or_else(|| format!("{family}{suffix}"), str::to_string),
     };
     controls::font(&name, style.size)
 }

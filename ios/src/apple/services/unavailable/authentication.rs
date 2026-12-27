@@ -11,6 +11,7 @@ use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::define_property;
 use crate::apple::shared::stubs;
+use crate::apple::shared::user_check;
 use crate::apple_objects::runtime::{Id, Sel};
 use crate::apple_system::mach::{self, block_copy, block_release, BlockHeader};
 use crate::loader::symbols::Registry;
@@ -99,11 +100,12 @@ fn la_error_for_policy(policy: isize) -> Id {
 }
 
 extern "C" fn la_can_evaluate_policy(_this: Id, _: Sel, policy: isize, error_out: *mut Id) -> bool {
-    if !error_out.is_null() {
+    let can_check = user_check::check_owner().is_ok();
+    if !can_check && !error_out.is_null() {
         let error = la_error_for_policy(policy);
         unsafe { *error_out = counted::autorelease(error) };
     }
-    false
+    can_check
 }
 
 fn dispatch_la_failure(policy: isize, reply: usize) {

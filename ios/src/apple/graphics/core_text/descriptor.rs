@@ -98,9 +98,9 @@ pub(super) fn register(registry: &mut Registry) {
 
 /// Creates a new `CTFontDescriptorRef` populated with `(key, value)` pairs.
 pub(super) fn make_descriptor_from_pairs(pairs: &[(Id, Id)]) -> Id {
+    // The new dictionary's one reference is the descriptor's, which gives it up as it ends.
     let dictionary = collections::dictionary_from(pairs);
     let (class, _) = ensure_descriptor_class();
-    counted::retain(dictionary);
     make_counted_object(class, DescriptorState { attributes: dictionary })
 }
 
@@ -155,9 +155,7 @@ fn copy_dictionary_pairs(dictionary: Id) -> Id {
     } else {
         Vec::new()
     };
-    let created = collections::dictionary_from(&pairs);
-    counted::retain(created);
-    created
+    collections::dictionary_from(&pairs)
 }
 
 fn merged_pairs(base: Id, additions: Id) -> Vec<(Id, Id)> {
@@ -398,7 +396,7 @@ extern "C" fn descriptor_match_with_progress(
 
 extern "C" fn descriptor_copy_attributes(descriptor: Id) -> Id {
     let Some(attributes) = descriptor_attributes(descriptor) else {
-        return retained_copy(collections::dictionary_from(&[]));
+        return collections::dictionary_from(&[]);
     };
     copy_dictionary_pairs(attributes)
 }

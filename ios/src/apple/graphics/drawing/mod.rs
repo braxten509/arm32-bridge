@@ -117,10 +117,14 @@ pub use symbols::{
     SIDE_PER_POINT,
 };
 pub(crate) use text::{
-    all_available_fonts, families, family_of, font_measures, has_even_digits, is_bold_name, is_custom_font_registered,
-    is_stand_in, letter_of, load_face_from_bytes, load_face_from_path, loaded_face_named, name_for_face, names_in,
-    own_names, plain_name, register_custom_font, stand_in_measures, stand_in_widths, system_loaded_face,
-    unregister_custom_font, weight_of, with_even_digits, with_line_share, LoadedFace, Measures, BOLD, REGULAR,
+    all_available_fonts, apple_face, face_changed, face_with_traits, families, family_of, font_measures,
+    has_even_digits, is_custom_font_registered, is_stand_in, letter_of, line_share, load_face_from_bytes,
+    load_face_from_path, loaded_face_named, name_for_face, names_in, own_face_with_traits, own_names, plain_name,
+    register_custom_font, stand_in_measures, stand_in_shape, stand_in_widths, symbolic_traits, system_loaded_face,
+    tells_slant, unregister_custom_font, weight_of, with_even_digits, with_line_share, with_told_slant, Design,
+    LetterShape, LetterWidths, LoadedFace, Measures, SystemFace, Weight, Width, BOLD, BOLD_TRAIT, CLASS_TRAITS,
+    COMPOSITE_TRAIT, CONDENSED_TRAIT, EXPANDED_TRAIT, ITALIC_TRAIT, LOOSE_LINES_TRAIT, MONOSPACE_TRAIT, REGULAR,
+    TIGHT_LINES_TRAIT,
 };
 pub(crate) use text::{
     lay_out, letter_at, letters_between, rich_box, Attached, Heights, Kind, Laid, Letter, Line, Measured, Paragraph,

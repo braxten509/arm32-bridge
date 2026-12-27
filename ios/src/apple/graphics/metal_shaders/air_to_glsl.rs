@@ -22,7 +22,7 @@ use super::air_samplers::TextureUse;
 use super::air_values::{Buffer, Emitter, Operand, Pointer};
 use super::bitcode_model::{AirFunction, AirModule, AirType};
 use super::glsl_memory::{Offset, Words};
-use super::glsl_shapes::{header, stage_prefix, with_extensions, Scalar, Shape};
+use super::glsl_shapes::{header, stage_prefix, straight_value, with_extensions, Scalar, Shape};
 use super::reflection::{reflect_buffer, reflect_sampler, reflect_texture, ReflectedArgument};
 use super::{
     ArgumentLayout, ConstantValues, ResourceBinding, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction,
@@ -235,7 +235,7 @@ fn bind_arguments(
                     collected.flat_inputs.push(name.clone());
                 }
                 let read = if *straight && qualifier.is_empty() {
-                    format!("({name} * gl_FragCoord.w)")
+                    straight_value(&mut collected.declarations, name)
                 } else {
                     name.clone()
                 };
@@ -379,7 +379,7 @@ fn declare_outputs(declarations: &mut String, interface: &AirEntryInterface) -> 
                     output.shape.declare(&format!("frag_color_{location}"))
                 );
             }
-            OutputRole::Varying { name, flat, .. } => {
+            OutputRole::Varying { name, flat } => {
                 let integer = output.shape.base().is_some_and(|base| !base.is_float());
                 let qualifier = if *flat || integer { "flat " } else { "" };
                 let _ = writeln!(declarations, "{qualifier}out {};", output.shape.declare(name));

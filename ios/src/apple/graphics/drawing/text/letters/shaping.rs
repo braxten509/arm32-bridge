@@ -41,6 +41,8 @@ pub(crate) struct Wish {
     pub(crate) kern: Option<f64>,
     /// Whether letters like "fi" may join.
     pub(crate) joined: bool,
+    /// How much narrower or wider than the face's own the font's letters are.
+    pub(crate) stretch: f64,
 }
 
 /// One glyph, measured in points.
@@ -95,6 +97,12 @@ pub(crate) fn shape(units: &[u16], range: Range<usize>, wish: &Wish, backward: b
             Some(loaded) => shaped(units, &part, loaded, wish, backward, paired),
             None => guessed(units, &part, wish.size, backward),
         };
+        if part.own {
+            for glyph in &mut glyphs {
+                glyph.advance *= wish.stretch;
+                glyph.right *= wish.stretch;
+            }
+        }
         if let Some(widths) = &widths {
             let paired = paired && wish.kern != Some(0.0);
             stand_as(&mut glyphs, units, &part, widths, wish.size, backward, paired);
@@ -480,6 +488,7 @@ mod tests {
             widths: None,
             kern: Some(2.0),
             joined: true,
+            stretch: 1.0,
         };
         let text = units("a😀\nb");
         let made = shape(&text, 0..text.len(), &wish, false);

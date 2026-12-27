@@ -9,14 +9,14 @@
 use super::{Color, ListLevel, Look, Paragraph, Shadow, Tab, DEFAULT_FONT, DEFAULT_SIZE};
 use crate::apple::core_data::paragraphs::{list, style, tab};
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::drawing::{families, family_of, make_color, names_in, rgba_if_color};
+use crate::apple::graphics::drawing::{
+    apple_face, face_with_traits, families, family_of, make_color, names_in, rgba_if_color, BOLD_TRAIT, ITALIC_TRAIT,
+};
 use crate::apple::screens::controls;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 
 /// The traits a system font is asked for by.
-const ITALIC_TRAIT: isize = 1;
-const BOLD_TRAIT: isize = 2;
 /// Apple has this older Japanese font without listing it.
 const HIDDEN_FAMILY: &str = "HiraKakuProN-";
 
@@ -52,6 +52,12 @@ fn full_name(name: &str, bold: bool, italic: bool) -> String {
             return string::get(first);
         }
     }
+    // The face of the family with these traits, as `UIFont` picks it.
+    let traits = if bold { BOLD_TRAIT } else { 0 } | if italic { ITALIC_TRAIT } else { 0 };
+    let plain = apple_face(family.unwrap_or(DEFAULT_FONT));
+    if let Some(face) = plain.and_then(|plain| face_with_traits(plain, traits)) {
+        return face.to_string();
+    }
     let faces = names_in(family.unwrap_or(DEFAULT_FONT));
     let fitting = faces.iter().filter(|face| traits_of(face) == (bold, italic));
     // The plainest face has the shortest name: "Helvetica" rather than "Helvetica-Light".
@@ -64,7 +70,7 @@ fn full_name(name: &str, bold: bool, italic: bool) -> String {
 
 fn font(look: &Look) -> Option<Id> {
     let name = look.font.as_deref()?;
-    let traits = if look.bold { BOLD_TRAIT } else { 0 } | if look.italic { ITALIC_TRAIT } else { 0 };
+    let traits = (if look.bold { BOLD_TRAIT } else { 0 } | if look.italic { ITALIC_TRAIT } else { 0 }) as isize;
     if name.starts_with('.') && traits != 0 && traits_of(name) != (look.bold, look.italic) {
         return Some(controls::system_font(traits, look.size));
     }

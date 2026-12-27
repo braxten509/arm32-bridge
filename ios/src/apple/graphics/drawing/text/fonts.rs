@@ -1,6 +1,6 @@
 //! TrueType/OpenType font loading, UIAppFonts matching, system fallback, and glyph metrics.
 //!
-//! Used by `text::layout`, `text::string_drawing`, `text::labels`, and `text_tests` to resolve
+//! Used by `text::{layout, string_drawing, labels, painting, font_traits}` and `text_tests` to resolve
 //! `UIFont` names against the app bundle's `Info.plist` `UIAppFonts` and `super::system_fonts`,
 //! falling back to system glyphs when a game font lacks a character.
 //!
@@ -9,12 +9,15 @@
 
 use std::collections::HashMap;
 use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use ttf_parser::Face;
 
 use super::apple_fonts::{family_of, measures_of, Measures};
-use super::letter_widths::{line_share, without_line_share, LetterWidths};
+use super::font_traits::traits_by_name;
+use super::letter_widths::{line_share, plain_name, without_line_share, LetterWidths};
+use super::system_faces::{SystemFace, ITALIC_TRAIT};
 use super::system_fonts::{stand_in_face, system_loaded_face, weight_of, BOLD, REGULAR, THICKNESS};
 use crate::apple::core_data::plist::{self, Value};
 
@@ -23,6 +26,8 @@ const FALLBACK_ASCENDER_RATIO: f64 = 0.952;
 const FALLBACK_LINE_HEIGHT_RATIO: f64 = 6.0 / 5.0;
 const FALLBACK_CAPITAL_RATIO: f64 = 0.714;
 const FALLBACK_SMALL_RATIO: f64 = 0.517;
+/// How far the tops of letters lean when an upright face stands in for a slanted one: 12 degrees, as in Helvetica.
+const SLANT: f64 = 0.2126;
 
 /// Parsed font face paired with its leaked raw SFNT/TrueType/OpenType bytes.
 #[derive(Clone, Copy)]
@@ -39,15 +44,39 @@ struct RegisteredFont {
 }
 
 static REGISTERED_FONTS: Mutex<Vec<RegisteredFont>> = Mutex::new(Vec::new());
+/// How the letters of a face are reshaped when it stands in for another font.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct LetterShape {
+    /// How far the letters have to lean to look as slanted as those of the name.
+    pub(crate) lean: f64,
+    /// How much narrower or wider than the face's own the letters are.
+    pub(crate) stretch: f64,
+}
+
+impl LetterShape {
+    /// The face's letters as they are.
+    pub(crate) const PLAIN: LetterShape = LetterShape {
+        lean: 0.0,
+        stretch: 1.0,
+    };
+}
+
 /// The face for a name, and what Apple's font of that name measures when the face only stands in for it.
 #[derive(Clone, Copy)]
 struct Known {
     loaded: Option<LoadedFace>,
     measures: Option<Measures>,
     widths: Option<LetterWidths>,
+    shape: LetterShape,
+    /// Whether the face is one the app brought along or registered.
+    is_games_own: bool,
+    /// The symbolic traits of the font of this name.
+    traits: u32,
 }
 
 static FACE_CACHE: Mutex<Option<HashMap<String, Known>>> = Mutex::new(None);
+/// Counts the changes to the registered fonts, so that a lookup begun before one is not kept after it.
+static REGISTRATIONS: AtomicU64 = AtomicU64::new(0);
 
 /// A UIFont at its size, measuring in points.
 pub(super) struct Font {
@@ -59,6 +88,8 @@ pub(super) struct Font {
     measures: Option<Measures>,
     /// How wide the letters of Apple's font are, likewise.
     pub(super) widths: Option<LetterWidths>,
+    /// How much narrower or wider than the face's own its letters are.
+    pub(super) stretch: f64,
     /// How far apart lines lie, as a share of the size, if the font is one of a text style.
     line_share: Option<f64>,
 }
@@ -75,6 +106,7 @@ impl Font {
             weight: weight_of(name),
             measures: known.measures,
             widths: known.widths,
+            stretch: known.shape.stretch,
             line_share,
         }
     }
@@ -228,6 +260,9 @@ pub(crate) fn name_for_face(loaded: LoadedFace) -> String {
             loaded: Some(loaded),
             measures: None,
             widths: None,
+            shape: LetterShape::PLAIN,
+            is_games_own: true,
+            traits: 0,
         },
     );
     name
@@ -256,13 +291,7 @@ pub(crate) fn register_custom_font(tag: &str, fallback_name: &str, loaded: Loade
         display_name,
         loaded,
     });
-    if let Some(cache) = FACE_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_mut()
-    {
-        cache.clear();
-    }
+    forget_known();
     true
 }
 
@@ -273,29 +302,23 @@ pub(crate) fn unregister_custom_font(tag: &str) -> bool {
     registry.retain(|entry| entry.tag != tag);
     let removed = registry.len() != before;
     if removed {
-        if let Some(cache) = FACE_CACHE
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_mut()
-        {
-            cache.clear();
-        }
+        forget_known();
     }
     removed
 }
 
+/// Forgets what names led to, after the registered fonts changed.
+fn forget_known() {
+    let mut cache = FACE_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    REGISTRATIONS.fetch_add(1, Ordering::SeqCst);
+    if let Some(cache) = cache.as_mut() {
+        cache.clear();
+    }
+}
+
 /// Returns all known available `(name, LoadedFace)` entries (registered, app bundle, and system).
 pub(crate) fn all_available_fonts() -> Vec<(String, LoadedFace)> {
-    let mut list = Vec::new();
-    {
-        let registry = REGISTERED_FONTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        for entry in registry.iter() {
-            list.push((entry.display_name.clone(), entry.loaded));
-        }
-    }
-    for (display, _, loaded) in app_fonts() {
-        list.push((display.clone(), *loaded));
-    }
+    let mut list = games_fonts();
     if let Some(regular) = system_loaded_face(REGULAR) {
         list.push(("Helvetica".to_string(), regular));
     }
@@ -306,7 +329,7 @@ pub(crate) fn all_available_fonts() -> Vec<(String, LoadedFace)> {
 }
 
 /// The font of this name the game brought along or registered.
-fn games_own(name: &str) -> Option<LoadedFace> {
+pub(super) fn games_own(name: &str) -> Option<LoadedFace> {
     let wanted = simple(name);
     let registered = REGISTERED_FONTS
         .lock()
@@ -349,37 +372,99 @@ pub(crate) fn stand_in_widths(name: &str, loaded: LoadedFace) -> Option<LetterWi
     known.widths.filter(|_| is_that)
 }
 
+/// How the letters of `loaded` are reshaped when it stands in for the font of this name.
+pub(crate) fn stand_in_shape(name: &str, loaded: LoadedFace) -> LetterShape {
+    let known = known(without_line_share(name));
+    let is_that = known.loaded.is_some_and(|own| std::ptr::eq(own.face, loaded.face));
+    if is_that {
+        known.shape
+    } else {
+        LetterShape::PLAIN
+    }
+}
+
+/// The symbolic traits of the font of this name, as looked up with its face.
+pub(super) fn known_traits(name: &str) -> u32 {
+    known(name).traits
+}
+
+/// Whether the font of this name is one the app brought along or registered.
+pub(super) fn is_games_own(name: &str) -> bool {
+    known(name).is_games_own
+}
+
 /// Looked up once per name.
 fn known(name: &str) -> Known {
-    if let Some(&found) = FACE_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .get(name)
-    {
-        return found;
+    loop {
+        if let Some(&found) = FACE_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .get(name)
+        {
+            return found;
+        }
+        let registrations = REGISTRATIONS.load(Ordering::SeqCst);
+        let found = look_up(name);
+        let mut cache = FACE_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // A font registered meanwhile may be the one this name stands for.
+        if REGISTRATIONS.load(Ordering::SeqCst) == registrations {
+            cache.get_or_insert_with(HashMap::new).insert(name.to_string(), found);
+            return found;
+        }
     }
-    let found = match games_own(name) {
+}
+
+fn look_up(name: &str) -> Known {
+    let own = games_own(name);
+    let traits = traits_by_name(name, own);
+    let found = match own {
         Some(own) => Known {
             loaded: Some(own),
             measures: None,
             widths: None,
+            shape: LetterShape::PLAIN,
+            is_games_own: true,
+            traits,
         },
-        None => Known {
-            loaded: stand_in_face(name),
-            measures: measures_of(name),
-            widths: LetterWidths::of(name, weight_of(name)),
-        },
+        None => {
+            let loaded = stand_in_face(name);
+            let is_upright = loaded.is_some_and(|own| !own.face.is_italic() && !own.face.is_oblique());
+            let is_slanted = traits & ITALIC_TRAIT != 0;
+            let width = SystemFace::of_name(plain_name(name)).map_or(1.0, SystemFace::width_share);
+            Known {
+                loaded,
+                measures: measures_of(name),
+                widths: LetterWidths::of(name, weight_of(name)),
+                shape: LetterShape {
+                    lean: if is_slanted && is_upright { SLANT } else { 0.0 },
+                    stretch: width,
+                },
+                is_games_own: false,
+                traits,
+            }
+        }
     };
     if found.loaded.is_none() {
         crate::log!("font {name}: no font file found; text is measured but not drawn");
     }
-    FACE_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .insert(name.to_string(), found);
     found
+}
+
+/// The fonts the app brought along or registered, each with the name programs know it by.
+pub(super) fn games_fonts() -> Vec<(String, LoadedFace)> {
+    let registered = REGISTERED_FONTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut fonts: Vec<(String, LoadedFace)> = registered
+        .iter()
+        .map(|entry| (entry.display_name.clone(), entry.loaded))
+        .collect();
+    drop(registered);
+    fonts.extend(
+        app_fonts()
+            .iter()
+            .map(|(display, _, loaded)| (display.clone(), *loaded)),
+    );
+    fonts
 }
 
 /// A font name to compare: lower case, letters and digits only, no file

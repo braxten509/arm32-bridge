@@ -1,20 +1,22 @@
 //! `CCHmacInit`, `CCHmacUpdate`, and `CCHmacFinal`: an HMAC fed to CommonCrypto piece by piece.
 //!
 //! Registered by `super::register`. Uses the block functions and starting values of `super::digest`
-//! and `super::wide_digest`, `super::{read_bytes, write_bytes}`, and `crate::loader::symbols`.
+//! and `super::wide_digest`, `super::{read_bytes, write_bytes}`, `crate::apple_system::secret_bytes`
+//! and `crate::loader::symbols`.
 //!
 //! The game owns a `CCHmacContext` of 384 bytes, usually on its stack. Everything is kept inside
 //! it, so a context that never reaches `CCHmacFinal` leaks nothing. `CCHmacFinal` uses the
 //! context up and wipes what came from the key.
 //!
 //! Main parts, in order: Apple's sizes and algorithm numbers, the context's contents, `register`,
-//! the three C entry points, wiping, and the per-algorithm hashing steps.
+//! the three C entry points, and the per-algorithm hashing steps.
 
 use super::digest::{
     md5, md5_block, sha1, sha1_block, sha224, sha256, sha256_block, MD5_START, SHA1_START, SHA224_START, SHA256_START,
 };
 use super::wide_digest::{self, sha384, sha512, SHA384_START, SHA512_START, WIDE_BLOCK_BYTES};
 use super::{read_bytes, write_bytes};
+use crate::apple_system::secret_bytes::wipe;
 use crate::loader::symbols::Registry;
 
 /// The size of Apple's `CCHmacContext` (96 words).
@@ -160,13 +162,6 @@ extern "C" fn hmac_final(context: *mut u8, out: *mut u8) {
         write_bytes(out, &digest);
         std::ptr::write_bytes(context, 0, std::mem::size_of::<Context>());
         (context as *mut u32).write_unaligned(ALGORITHM_SPENT);
-    }
-}
-
-/// Zeroes key material in a way the compiler may not leave out.
-fn wipe(bytes: &mut [u8]) {
-    for byte in bytes {
-        unsafe { std::ptr::write_volatile(byte, 0) };
     }
 }
 

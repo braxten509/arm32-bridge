@@ -1339,6 +1339,7 @@ fn generated_functions() -> Vec<(&'static str, arm32_bridge::engine::runtime::Ha
         "CTFontDescriptorCopyLocalizedAttribute" => fn(p0: Obj, p1: Obj, p2: ObjOut) -> Obj;
         "CTFontDescriptorCreateCopyWithAttributes" => fn(p0: Obj, p1: Obj) -> Obj;
         "CTFontDescriptorCreateCopyWithFeature" => fn(p0: Obj, p1: Obj, p2: Obj) -> Obj;
+        "CTFontDescriptorCreateCopyWithSymbolicTraits" => fn(p0: Obj, p1: U32, p2: U32) -> Obj;
         "CTFontDescriptorCreateCopyWithVariation" => fn(p0: Obj, p1: Obj, p2: Float) -> Obj;
         "CTFontDescriptorCreateMatchingFontDescriptor" => fn(p0: Obj, p1: Obj) -> Obj;
         "CTFontDescriptorCreateMatchingFontDescriptors" => fn(p0: Obj, p1: Obj) -> Obj;

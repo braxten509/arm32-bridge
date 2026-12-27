@@ -20,11 +20,12 @@ use ttf_parser::{GlyphId, OutlineBuilder};
 use super::color_extras::cmyk_to_rgba;
 use super::color_space::{space_components, to_rgba};
 use super::context_calls::{canvas, set_context_text_position};
-use super::graphics_font::{create_graphics_font_named, font_loaded_face};
+use super::graphics_font::{create_graphics_font_named, font_loaded_face, font_shape};
 use super::pattern_tiles::pattern_tile;
 use super::patterns::pattern_is_colored;
 use super::pixel_format::Space;
 use super::shapes::Outline;
+use super::text::LetterShape;
 use crate::apple::graphics::geometry::{self, Point, Size, Transform};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
@@ -80,6 +81,8 @@ struct GlyphOutlineCollector<'a> {
     transform: Transform,
     origin: Point,
     scale: f64,
+    /// How the letters are reshaped, for a face that stands in for another font.
+    shape: LetterShape,
     last: (f64, f64),
 }
 
@@ -87,7 +90,7 @@ impl GlyphOutlineCollector<'_> {
     fn map(&self, x: f64, y: f64) -> (f64, f64) {
         geometry::apply(
             self.transform,
-            self.origin.x + x * self.scale,
+            self.origin.x + (x * self.shape.stretch + y * self.shape.lean) * self.scale,
             self.origin.y + y * self.scale,
         )
     }
@@ -341,6 +344,7 @@ fn show_glyphs_internal(context: Id, glyphs: &[u16], positions: Option<&[Point]>
     };
     let combined = geometry::concat(text_matrix, ctm);
     let mut outline = Outline::default();
+    let shape = font_shape(extras.font);
     let mut pen_x = 0.0f64;
     let mut pen_y = 0.0f64;
     for (index, &glyph) in glyphs.iter().enumerate() {
@@ -354,6 +358,7 @@ fn show_glyphs_internal(context: Id, glyphs: &[u16], positions: Option<&[Point]>
             transform: combined,
             origin,
             scale,
+            shape,
             last: (0.0, 0.0),
         };
         let _ = loaded.face.outline_glyph(GlyphId(glyph), &mut collector);
@@ -361,7 +366,8 @@ fn show_glyphs_internal(context: Id, glyphs: &[u16], positions: Option<&[Point]>
             pen_x += advance_list[index].width + extras.character_spacing;
             pen_y += advance_list[index].height;
         } else {
-            let advance = f64::from(loaded.face.glyph_hor_advance(GlyphId(glyph)).unwrap_or(0)) * scale;
+            let units = f64::from(loaded.face.glyph_hor_advance(GlyphId(glyph)).unwrap_or(0));
+            let advance = units * scale * shape.stretch;
             pen_x += advance + extras.character_spacing;
         }
     }

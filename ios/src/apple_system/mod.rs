@@ -15,7 +15,10 @@ mod free_runs;
 pub mod groups;
 pub mod heap;
 pub mod io;
+#[cfg(target_os = "android")]
+pub(crate) mod java_bytes;
 pub(crate) mod kernel_queue;
+pub(crate) mod key_engine;
 pub mod libc;
 pub mod logging;
 pub mod mach;
@@ -28,6 +31,7 @@ pub(crate) mod phone_models;
 pub mod priority;
 pub mod processes;
 pub mod program_arguments;
+pub(crate) mod secret_bytes;
 pub mod secure_channel;
 mod signal_calls;
 pub mod signal_sets;

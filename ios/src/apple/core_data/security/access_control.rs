@@ -25,6 +25,9 @@ use super::{
     SSL_CRYPTO, SUCCESS, VERIFY_FAILED,
 };
 
+/// Where a keychain item keeps the flags of its access control, next to `kSecAttrAccessible`.
+pub const ACCESS_CONTROL_FLAGS_KEY: &str = "gb_accc_flags";
+
 const INSTANCE_SIZE: usize = 16;
 const PAYLOAD_OFFSET: usize = 8;
 
@@ -85,7 +88,7 @@ pub fn access_control_parts(object: Id) -> Option<(String, usize)> {
 }
 
 /// Reports whether a stored keychain item matches a query's `SecAccessControlRef`.
-pub fn matches_item(item: &[(String, plist::Value)], flags_key: &str, wanted: Id) -> bool {
+pub fn matches_item(item: &[(String, plist::Value)], wanted: Id) -> bool {
     let Some((protection, flags)) = access_control_parts(wanted) else {
         return false;
     };
@@ -93,15 +96,15 @@ pub fn matches_item(item: &[(String, plist::Value)], flags_key: &str, wanted: Id
         .iter()
         .any(|(key, value)| key == "pdmn" && matches!(value, plist::Value::String(text) if text == &protection));
     let same_flags = item.iter().any(|(key, value)| {
-        key == flags_key && matches!(value, plist::Value::Integer(stored) if *stored == flags as i64)
+        key == ACCESS_CONTROL_FLAGS_KEY && matches!(value, plist::Value::Integer(stored) if *stored == flags as i64)
     });
     same_protection && same_flags
 }
 
 /// Reconstructs a retained `SecAccessControlRef` from a stored keychain item, if present.
-pub fn from_item(item: &[(String, plist::Value)], flags_key: &str) -> Id {
-    let Some(plist::Value::Integer(flags)) = item.iter().find(|(key, _)| key == flags_key).map(|(_, value)| value)
-    else {
+pub fn from_item(item: &[(String, plist::Value)]) -> Id {
+    let entry = item.iter().find(|(key, _)| key == ACCESS_CONTROL_FLAGS_KEY);
+    let Some(plist::Value::Integer(flags)) = entry.map(|(_, value)| value) else {
         return 0;
     };
     let Some(plist::Value::String(protection)) = item.iter().find(|(key, _)| key == "pdmn").map(|(_, value)| value)

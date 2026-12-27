@@ -1,13 +1,13 @@
 //! The measures of the iPhone's own fonts, so that text drawn with another font still sits where it does there.
 //!
-//! Used by `super::fonts`, `crate::apple::graphics::core_text` and `crate::apple::screens::controls`. Uses
-//! `super::fonts::simple`.
+//! Used by `super::{fonts, font_traits}`, `crate::apple::graphics::core_text` and `crate::apple::screens::controls`.
+//! Uses `super::fonts::simple`.
 //!
 //! The phone has none of Apple's fonts. Their names, families and measures were read on a Mac with `UIFont`'s public
 //! methods; `apple_fonts.tsv` keeps them as shares of the size: name, family, ascender, descender, leading, height
 //! of capitals and of an x.
 //!
-//! Main parts, in order: `Measures`, the table, `measures_of`, `families` and `names_in`.
+//! Main parts, in order: `Measures`, the table, `measures_of`, `face_named`, `families` and `names_in`.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -18,6 +18,8 @@ const TABLE: &str = include_str!("apple_fonts.tsv");
 const COLUMNS: usize = 7;
 /// The row for the system's own font, whose names begin with a dot.
 const SYSTEM: &str = "system";
+/// Apple has this family's fonts without listing it among its families.
+const UNLISTED_FAMILY: &str = "Courier";
 /// `UIFont` tells of this family with more room above its letters than the font itself has.
 const ROOMY_FAMILY: &str = "Helvetica";
 const EXTRA_ROOM: f64 = 0.15;
@@ -67,12 +69,12 @@ fn row(line: &'static str) -> Option<Row> {
 }
 
 /// By plain name; a family's name stands for its first plain font.
-fn by_name() -> &'static HashMap<String, Measures> {
-    static FOUND: OnceLock<HashMap<String, Measures>> = OnceLock::new();
+fn by_name() -> &'static HashMap<String, &'static Row> {
+    static FOUND: OnceLock<HashMap<String, &'static Row>> = OnceLock::new();
     FOUND.get_or_init(|| {
-        let mut found: HashMap<String, Measures> = HashMap::new();
+        let mut found: HashMap<String, &'static Row> = HashMap::new();
         for row in rows() {
-            found.insert(simple(row.name), row.measures);
+            found.insert(simple(row.name), row);
         }
         for row in rows() {
             let family = simple(row.family);
@@ -93,7 +95,15 @@ pub(super) fn measures_of(name: &str) -> Option<Measures> {
     } else {
         simple(name)
     };
-    by_name().get(&plain).copied()
+    by_name().get(&plain).map(|row| row.measures)
+}
+
+/// Apple's font that this name stands for, by its own name or as the plain font of a family; not the system's.
+pub(super) fn face_named(name: &str) -> Option<&'static str> {
+    if name.starts_with('.') {
+        return None;
+    }
+    by_name().get(&simple(name)).map(|row| row.name)
 }
 
 /// The names of the iPhone's font families.
@@ -101,7 +111,7 @@ pub(crate) fn families() -> Vec<&'static str> {
     let mut found: Vec<&'static str> = rows()
         .iter()
         .map(|row| row.family)
-        .filter(|family| !family.starts_with('.'))
+        .filter(|family| !family.starts_with('.') && *family != UNLISTED_FAMILY)
         .collect();
     found.dedup();
     found

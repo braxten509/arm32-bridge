@@ -1,13 +1,13 @@
 //! Dynamic OpenSSL 3 symbol loader (`dlopen("libssl.so.3")`) and ABI constants for PC builds.
 //!
-//! Used by `super::openssl`, `super::openssl_verify`, and `super::generate_rsa_private_key_der`
+//! Used by `super::openssl` and `super::openssl_verify` (and `load_symbol` by `crate::apple_system::key_engine`)
 //! when `not(target_os = "android")`. Resolves every required `libssl.so.3` and `libcrypto.so.3`
 //! function pointer once at runtime with no compile-time or link-time OpenSSL dependency.
 //!
 //! Uses `super::ChannelError` and `libc`.
 //!
 //! Main parts, in order: OpenSSL control/verify/error constants, `OpenSslApi` function table,
-//! `load_openssl`, error code mappers, and `generate_rsa_private_key_der`.
+//! `load_openssl`, error code mappers, and `load_symbol`.
 
 use std::ffi::{c_char, c_int, c_long, c_uchar, c_uint, c_ulong, c_void, CStr};
 use std::sync::OnceLock;
@@ -142,8 +142,6 @@ pub(super) struct OpenSslApi {
     pub(super) i2d_x509: unsafe extern "C" fn(*mut c_void, *mut *mut c_uchar) -> c_int,
     pub(super) x509_free: unsafe extern "C" fn(*mut c_void),
     pub(super) d2i_auto_private_key: unsafe extern "C" fn(*mut *mut c_void, *mut *const c_uchar, c_long) -> *mut c_void,
-    pub(super) i2d_private_key: unsafe extern "C" fn(*const c_void, *mut *mut c_uchar) -> c_int,
-    pub(super) evp_pkey_q_keygen: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, ...) -> *mut c_void,
     pub(super) evp_pkey_get_security_bits: unsafe extern "C" fn(*const c_void) -> c_int,
     pub(super) evp_pkey_free: unsafe extern "C" fn(*mut c_void),
     pub(super) x509_get0_pubkey: unsafe extern "C" fn(*const c_void) -> *mut c_void,
@@ -254,29 +252,6 @@ pub(super) fn map_ssl_queue_error(packed: c_ulong) -> Option<ChannelError> {
     }
 }
 
-/// Generates an RSA private key via OpenSSL 3 and returns its DER encoding.
-pub(super) fn generate_rsa_private_key_der(bits: usize) -> Option<Vec<u8>> {
-    let api = load_openssl()?;
-    let key = unsafe { (api.evp_pkey_q_keygen)(std::ptr::null_mut(), std::ptr::null(), c"RSA".as_ptr(), bits) };
-    if key.is_null() {
-        return None;
-    }
-    let length = unsafe { (api.i2d_private_key)(key, std::ptr::null_mut()) };
-    if length <= 0 {
-        unsafe { (api.evp_pkey_free)(key) };
-        return None;
-    }
-    let mut bytes = vec![0u8; length as usize];
-    let mut output_pointer = bytes.as_mut_ptr();
-    let written = unsafe { (api.i2d_private_key)(key, &mut output_pointer) };
-    unsafe { (api.evp_pkey_free)(key) };
-    if written <= 0 {
-        return None;
-    }
-    bytes.truncate(written as usize);
-    Some(bytes)
-}
-
 fn resolve_openssl_api() -> Option<OpenSslApi> {
     let ssl_handle = unsafe { libc::dlopen(c"libssl.so.3".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
     if ssl_handle.is_null() {
@@ -344,8 +319,6 @@ fn resolve_openssl_api() -> Option<OpenSslApi> {
             i2d_x509: load_symbol(crypto_lookup, c"i2d_X509")?,
             x509_free: load_symbol(crypto_lookup, c"X509_free")?,
             d2i_auto_private_key: load_symbol(crypto_lookup, c"d2i_AutoPrivateKey")?,
-            i2d_private_key: load_symbol(crypto_lookup, c"i2d_PrivateKey")?,
-            evp_pkey_q_keygen: load_symbol(crypto_lookup, c"EVP_PKEY_Q_keygen")?,
             evp_pkey_get_security_bits: load_symbol(crypto_lookup, c"EVP_PKEY_get_security_bits")?,
             evp_pkey_free: load_symbol(crypto_lookup, c"EVP_PKEY_free")?,
             x509_get0_pubkey: load_symbol(crypto_lookup, c"X509_get0_pubkey")?,
@@ -392,7 +365,8 @@ fn resolve_openssl_api() -> Option<OpenSslApi> {
     }
 }
 
-unsafe fn load_symbol<Symbol: Copy>(handle: *mut c_void, name: &CStr) -> Option<Symbol> {
+/// The named function of a loaded library, or `None` when it is not there.
+pub(crate) unsafe fn load_symbol<Symbol: Copy>(handle: *mut c_void, name: &CStr) -> Option<Symbol> {
     let address = libc::dlsym(handle, name.as_ptr());
     if address.is_null() {
         return None;

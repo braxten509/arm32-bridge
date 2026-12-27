@@ -13,10 +13,14 @@
 use ttf_parser::GlyphId;
 
 use super::shapes::provider_bytes;
-use super::text::{load_face_from_bytes, loaded_face_named, system_loaded_face, weight_of, LoadedFace, REGULAR};
+use super::text::{
+    load_face_from_bytes, loaded_face_named, stand_in_shape, system_loaded_face, weight_of, LetterShape, LoadedFace,
+    REGULAR,
+};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::graphics::core_text::{
     ensure_graphics_font_class, graphics_font_state, make_graphics_font, postscript_name_to_character, sfnt_tables,
+    GraphicsFontState,
 };
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::shared::counted;
@@ -88,6 +92,21 @@ pub(super) fn font_loaded_face(font: Id) -> Option<LoadedFace> {
     graphics_font_state(font)
         .and_then(|state| state.loaded)
         .or_else(|| system_loaded_face(REGULAR))
+}
+
+/// How the letters of this `CGFontRef` are reshaped, when its face stands in for the named font.
+pub(super) fn font_shape(font: Id) -> LetterShape {
+    graphics_font_state(font).map_or(LetterShape::PLAIN, shape_of)
+}
+
+fn shape_of(state: &GraphicsFontState) -> LetterShape {
+    let loaded = state.loaded;
+    loaded.map_or(LetterShape::PLAIN, |loaded| stand_in_shape(&state.name, loaded))
+}
+
+/// A length across in font units, as wide as the letters are drawn.
+fn across(units: i32, shape: LetterShape) -> f64 {
+    f64::from(units) * shape.stretch
 }
 
 /// Creates a `CGFontRef` by PostScript or family name (used by `CGContextSelectFont`).
@@ -286,11 +305,14 @@ extern "C" fn font_get_glyph_advances(font: Id, glyphs: *const u16, count: usize
     };
     let glyph_slice = unsafe { std::slice::from_raw_parts(glyphs, count) };
     let out_slice = unsafe { std::slice::from_raw_parts_mut(advances, count) };
+    let shape = shape_of(state);
     for (index, &glyph) in glyph_slice.iter().enumerate() {
         out_slice[index] = state
             .loaded
             .and_then(|loaded| loaded.face.glyph_hor_advance(GlyphId(glyph)))
-            .map_or(DEFAULT_GLYPH_ADVANCE, i32::from);
+            .map_or(DEFAULT_GLYPH_ADVANCE, |advance| {
+                across(i32::from(advance), shape).round() as i32
+            });
     }
     true
 }
@@ -307,15 +329,16 @@ extern "C" fn font_get_glyph_bboxes(font: Id, glyphs: *const u16, count: usize, 
     };
     let glyph_slice = unsafe { std::slice::from_raw_parts(glyphs, count) };
     let out_slice = unsafe { std::slice::from_raw_parts_mut(bboxes, count) };
+    let shape = shape_of(state);
     for (index, &glyph) in glyph_slice.iter().enumerate() {
         out_slice[index] = state
             .loaded
             .and_then(|loaded| loaded.face.glyph_bounding_box(GlyphId(glyph)))
             .map_or_else(Rect::default, |box_rect| {
                 Rect::new(
-                    f64::from(box_rect.x_min),
+                    across(i32::from(box_rect.x_min), shape),
                     f64::from(box_rect.y_min),
-                    f64::from(i32::from(box_rect.x_max) - i32::from(box_rect.x_min)),
+                    across(i32::from(box_rect.x_max) - i32::from(box_rect.x_min), shape),
                     f64::from(i32::from(box_rect.y_max) - i32::from(box_rect.y_min)),
                 )
             });

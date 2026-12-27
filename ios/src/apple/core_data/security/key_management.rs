@@ -1,53 +1,61 @@
-//! Key generation, public-key extraction, attributes, external export, and identity bridging.
+//! Making keys and asking about them, and turning identities into what a connection presents.
 //!
 //! Used by `super::register`, `super::protocol_options`, `super::secure_transport`, and
-//! `crate::apple::media::web::socket_stream` to expose `SecKeyGetTypeID`, `SecKeyCopyPublicKey`,
-//! `SecKeyCopyAttributes`, `SecKeyCreateRandomKey`, and `SecKeyCopyExternalRepresentation`, plus
-//! `LocalIdentity` extraction from `SecIdentityRef` and `CFArrayRef` certificate lists.
+//! `crate::apple::media::web::socket_stream`. Uses `super::{keys, key_algorithms, key_protection,
+//! elliptic_curve, rsa, pkcs12, trust}`, `crate::apple::core_data::{collections, data, keychain_keys,
+//! string}` and `crate::apple_system::{key_engine, secret_bytes, secure_channel}`.
 //!
-//! Uses `crate::apple::core_data::{collections, data, string}`, `crate::apple::shared::counted`,
-//! `crate::apple_objects::runtime::Id`, `crate::apple_system::secure_channel`,
-//! `crate::loader::symbols`, and `super::{elliptic_curve, fill_random, keys, pkcs12, rsa, trust}`.
+//! There is no Secure Enclave here: a key asked for in it is an ordinary key made by the system's
+//! library and kept by us, as in Apple's simulator. Its private bytes are never handed to the game, but
+//! they are in the app's memory and, when the key is permanent, in the app's keychain file. Only the
+//! 256-bit curve is taken, and data cannot be imported into it (`errSecUnimplemented`).
 //!
-//! Main parts, in order: attribute constants, `register`, Rust key/identity conversion helpers,
-//! and exported `SecKey*` C entry points.
+//! Main parts, in order: `register`, identities, what a new key is asked to be, generating,
+//! `SecKeyCreateWithData`, and the calls that describe a key.
 
-use crate::apple::core_data::{collections, data, string};
+use crate::apple::core_data::{collections, data, keychain_keys, string};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
-use crate::apple_system::secure_channel::{self, LocalIdentity};
+use crate::apple_system::key_engine;
+use crate::apple_system::secret_bytes::SecretBytes;
+use crate::apple_system::secure_channel::LocalIdentity;
 use crate::loader::symbols::Registry;
 
-use super::keys::{key_of, key_type_id, make_key_object, Key};
+use super::key_algorithms::Refusal;
+use super::key_protection::Protection;
+use super::keys::{key_item_of, key_of, key_type_id, make_key_item_object, Key, KeyItem};
+use super::keys::{SECURE_ENCLAVE, TYPE_CURVE, TYPE_CURVE_OLD, TYPE_RSA};
 use super::pkcs12::identity_parts;
 use super::trust::certificate_of;
-use super::{elliptic_curve, fill_random, rsa, set_cf_error, PARAM_ERROR};
+use super::{elliptic_curve, rsa};
 
-const KEY_TYPE_RSA: &str = "42";
-const KEY_TYPE_EC_PRIME_RANDOM: &str = "73";
-const KEY_TYPE_EC_LEGACY: &str = "43";
-const KEY_CLASS_PUBLIC: &str = "0";
-const KEY_CLASS_PRIVATE: &str = "1";
+/// `errSecUnimplemented`.
+const UNIMPLEMENTED: i32 = -4;
 
-const MIN_RSA_BITS: usize = 1024;
-const MAX_RSA_BITS: usize = 8192;
+const SMALLEST_RSA_BITS: i64 = 512;
+const LARGEST_RSA_BITS: i64 = 8192;
+/// The only curve the Secure Enclave holds.
+const ENCLAVE_CURVE_BITS: i64 = 256;
 
-/// Registers `SecKeyGetTypeID`, `SecKeyCopyPublicKey`, `SecKeyCopyAttributes`,
-/// `SecKeyCreateRandomKey`, and `SecKeyCopyExternalRepresentation`.
 pub(super) fn register(registry: &mut Registry) {
-    registry.function("SecKeyGetTypeID", sec_key_get_type_id as usize);
-    registry.function("SecKeyCopyPublicKey", sec_key_copy_public_key as usize);
-    registry.function("SecKeyCopyAttributes", sec_key_copy_attributes as usize);
-    registry.function("SecKeyCreateRandomKey", sec_key_create_random_key as usize);
+    registry.function("SecKeyGetTypeID", get_type_id as usize);
+    registry.function("SecKeyGetBlockSize", get_block_size as usize);
+    registry.function("SecKeyCreateWithData", create_with_data as usize);
+    registry.function("SecKeyCreateRandomKey", create_random_key as usize);
+    registry.function("SecKeyGeneratePair", generate_pair as usize);
+    registry.function("SecKeyCopyPublicKey", copy_public_key as usize);
+    registry.function("SecKeyCopyAttributes", copy_attributes as usize);
     registry.function(
         "SecKeyCopyExternalRepresentation",
-        sec_key_copy_external_representation as usize,
+        copy_external_representation as usize,
     );
 }
 
 /// Encodes a `SecKeyRef` private key into PKCS#8 DER for `SecureChannel::LocalIdentity`.
-pub fn private_key_to_pkcs8_der(key_object: Id) -> Option<Vec<u8>> {
-    match key_of(key_object)? {
+///
+/// A connection signs with it, so it is given only when the key may be used now.
+pub(crate) fn private_key_to_pkcs8_der(key_object: Id) -> Option<SecretBytes> {
+    match key_item_of(key_object)?.usable().ok()? {
         Key::RsaPrivate(private_key) => Some(private_key.to_pkcs8_der()),
         Key::EcPrivate(private_key) => Some(private_key.to_pkcs8_der()),
         Key::RsaPublic(_) | Key::EcPublic(_) => None,
@@ -85,138 +93,254 @@ pub fn local_identity_from_cf_array(array: Id) -> Option<LocalIdentity> {
     local_identity_from_sec_identity(first, rest)
 }
 
-extern "C" fn sec_key_get_type_id() -> usize {
-    key_type_id()
+fn is_dictionary(object: Id) -> bool {
+    object != 0 && collections::is_dictionary(object)
 }
 
-extern "C" fn sec_key_copy_public_key(key: Id) -> Id {
-    let Some(parsed) = key_of(key) else {
-        return 0;
-    };
-    let public = match parsed {
-        Key::RsaPrivate(private_key) => Key::RsaPublic(private_key.public.clone()),
-        Key::RsaPublic(public_key) => Key::RsaPublic(public_key.clone()),
-        Key::EcPrivate(private_key) => Key::EcPublic(private_key.public.clone()),
-        Key::EcPublic(public_key) => Key::EcPublic(public_key.clone()),
-    };
-    make_key_object(public).unwrap_or(0)
+fn text_named(dictionary: Id, name: &str) -> Option<String> {
+    let value = collections::dictionary_named(dictionary, name);
+    (value != 0 && string::is_string(value)).then(|| string::get(value))
 }
 
-extern "C" fn sec_key_copy_attributes(key: Id) -> Id {
-    let Some(parsed) = key_of(key) else {
-        return 0;
-    };
-    let (key_type, key_class, can_sign, can_verify, can_encrypt, can_decrypt) = match parsed {
-        Key::RsaPublic(_) => (KEY_TYPE_RSA, KEY_CLASS_PUBLIC, false, true, true, false),
-        Key::RsaPrivate(_) => (KEY_TYPE_RSA, KEY_CLASS_PRIVATE, true, false, false, true),
-        Key::EcPublic(_) => (KEY_TYPE_EC_PRIME_RANDOM, KEY_CLASS_PUBLIC, false, true, false, false),
-        Key::EcPrivate(_) => (KEY_TYPE_EC_PRIME_RANDOM, KEY_CLASS_PRIVATE, true, false, false, false),
-    };
-    let bits = parsed.bits() as i64;
-    let block_size = parsed.block_size() as i64;
-    let type_object = string::make(key_type);
-    let class_object = string::make(key_class);
-    let bits_object = collections::number_int(bits);
-    let effective_bits_object = collections::number_int(bits);
-    let block_object = collections::number_int(block_size);
-    let sign_object = collections::number_bool(can_sign);
-    let verify_object = collections::number_bool(can_verify);
-    let encrypt_object = collections::number_bool(can_encrypt);
-    let decrypt_object = collections::number_bool(can_decrypt);
-    let permanent_object = collections::number_bool(false);
-
-    let pairs = [
-        (string::make("type"), type_object),
-        (string::make("kcls"), class_object),
-        (string::make("bsiz"), bits_object),
-        (string::make("esiz"), effective_bits_object),
-        (string::make("blks"), block_object),
-        (string::make("sign"), sign_object),
-        (string::make("vrfy"), verify_object),
-        (string::make("encr"), encrypt_object),
-        (string::make("decr"), decrypt_object),
-        (string::make("perm"), permanent_object),
-    ];
-    let dictionary = collections::dictionary_from(&pairs);
-    for (key_string, value_object) in pairs {
-        counted::release(key_string);
-        counted::release(value_object);
+/// A number, which callers also give as text.
+fn number_named(dictionary: Id, name: &str) -> Option<i64> {
+    let value = collections::dictionary_named(dictionary, name);
+    if value != 0 && collections::is_number(value) {
+        Some(collections::number_as_i64(value))
+    } else {
+        text_named(dictionary, name)?.parse().ok()
     }
-    dictionary
 }
 
-extern "C" fn sec_key_create_random_key(parameters: Id, error_out: *mut Id) -> Id {
-    if parameters == 0 || !collections::is_dictionary(parameters) {
-        set_cf_error(error_out, PARAM_ERROR, "Invalid key generation parameters");
-        return 0;
+/// Whether the attributes ask for the Secure Enclave.
+fn asks_for_enclave(dictionary: Id) -> bool {
+    is_dictionary(dictionary) && text_named(dictionary, "tkid").as_deref() == Some(SECURE_ENCLAVE)
+}
+
+/// Whether one half of a new pair is to be kept (`kSecAttrIsPermanent`); its own word counts last.
+fn is_kept(parameters: Id, half: &str) -> bool {
+    [parameters, collections::dictionary_named(parameters, half)]
+        .into_iter()
+        .rfind(|&dictionary| is_dictionary(dictionary) && collections::dictionary_named(dictionary, "perm") != 0)
+        .is_some_and(|dictionary| number_named(dictionary, "perm").is_some_and(|flag| flag != 0))
+}
+
+/// How one half of a new pair is protected: the shared attributes, then its own.
+///
+/// Apple ignores them on an ordinary key that is not kept: it is made, exported and used. An enclave
+/// key and a kept key have them. One that needs its owner, who cannot be checked, is refused at once:
+/// then no key is made.
+fn protection_of(parameters: Id, half: &str, is_in_enclave: bool) -> Result<Protection, Refusal> {
+    let mut protection = Protection {
+        is_in_enclave,
+        ..Protection::default()
+    };
+    if !is_in_enclave && !is_kept(parameters, half) {
+        return Ok(protection);
     }
-    let key_type = read_string_attribute(parameters, "type");
-    let key_bits = read_integer_attribute(parameters, "bsiz").unwrap_or(0) as usize;
-    let generated = match key_type.as_deref() {
-        Some(KEY_TYPE_EC_PRIME_RANDOM | KEY_TYPE_EC_LEGACY) => {
-            let bits = if key_bits == 0 { 256 } else { key_bits };
-            let Some(curve) = elliptic_curve::curve_for_bits(bits) else {
-                set_cf_error(error_out, PARAM_ERROR, "Unsupported EC key size");
-                return 0;
-            };
-            elliptic_curve::PrivateKey::generate(curve, fill_random).map(Key::EcPrivate)
+    protection.read_attributes(parameters).map_err(unreadable_protection)?;
+    let own = collections::dictionary_named(parameters, half);
+    if is_dictionary(own) {
+        protection.read_attributes(own).map_err(unreadable_protection)?;
+    }
+    protection.check_owner().map_err(owner_not_checked)?;
+    Ok(protection)
+}
+
+fn unreadable_protection(status: i32) -> Refusal {
+    Refusal {
+        status,
+        reason: "The access control is not one.",
+    }
+}
+
+fn owner_not_checked(status: i32) -> Refusal {
+    Refusal {
+        status,
+        reason: "Nobody can be checked here, so a key that needs its owner cannot be made.",
+    }
+}
+
+/// Reads what one half of a new pair is to be: the shared attributes, then its own (`private`, `public`).
+fn wished(parameters: Id, half: &str, key: Key) -> KeyItem {
+    let mut item = KeyItem::new(key);
+    for dictionary in [parameters, collections::dictionary_named(parameters, half)] {
+        if !is_dictionary(dictionary) {
+            continue;
         }
-        Some(KEY_TYPE_RSA) => {
-            let bits = if key_bits == 0 { 2048 } else { key_bits };
-            if !(MIN_RSA_BITS..=MAX_RSA_BITS).contains(&bits) || bits % 8 != 0 {
-                set_cf_error(error_out, PARAM_ERROR, "Unsupported RSA key size");
-                return 0;
+        let tag = collections::dictionary_named(dictionary, "atag");
+        if tag != 0 && data::is_data(tag) {
+            item.application_tag = Some(data::bytes(tag));
+        } else if tag != 0 && string::is_string(tag) {
+            item.application_tag = Some(string::get(tag).into_bytes());
+        }
+        if let Some(label) = text_named(dictionary, "labl") {
+            item.label = Some(label);
+        }
+    }
+    item.is_permanent = is_kept(parameters, half);
+    item
+}
+
+/// A new private key of the asked type and size.
+fn new_private_key(parameters: Id) -> Result<Key, Refusal> {
+    let failed = Refusal::parameter("The key could not be made.");
+    let size = Refusal::parameter("This key size is missing or not supported.");
+    let bits = number_named(parameters, "bsiz");
+    match text_named(parameters, "type").as_deref() {
+        Some(TYPE_CURVE | TYPE_CURVE_OLD) => {
+            let bits = bits.and_then(|bits| usize::try_from(bits).ok()).unwrap_or(0);
+            let curve = elliptic_curve::curve_for_bits(bits).ok_or(size)?;
+            elliptic_curve::PrivateKey::generate(curve)
+                .map(Key::EcPrivate)
+                .ok_or(failed)
+        }
+        Some(TYPE_RSA) => {
+            let Some(bits) = bits else {
+                return Err(size);
+            };
+            if !(SMALLEST_RSA_BITS..=LARGEST_RSA_BITS).contains(&bits) || bits % 8 != 0 {
+                return Err(size);
             }
-            secure_channel::generate_rsa_private_key_der(bits)
+            key_engine::generate_rsa(bits as usize)
                 .and_then(|der| rsa::PrivateKey::from_der(&der))
                 .map(|key| Key::RsaPrivate(Box::new(key)))
+                .ok_or(failed)
         }
-        _ => {
-            set_cf_error(error_out, PARAM_ERROR, "Unsupported key type");
-            return 0;
+        _ => Err(Refusal::parameter("This key type is not supported.")),
+    }
+}
+
+/// Makes a pair, keeping in the keychain the halves asked to be permanent.
+fn new_pair(parameters: Id) -> Result<(KeyItem, KeyItem), Refusal> {
+    if !is_dictionary(parameters) {
+        return Err(Refusal::parameter("The key parameters are missing."));
+    }
+    let in_enclave =
+        asks_for_enclave(parameters) || asks_for_enclave(collections::dictionary_named(parameters, "private"));
+    if in_enclave {
+        let is_curve = matches!(
+            text_named(parameters, "type").as_deref(),
+            Some(TYPE_CURVE | TYPE_CURVE_OLD)
+        );
+        if !is_curve || number_named(parameters, "bsiz") != Some(ENCLAVE_CURVE_BITS) {
+            return Err(Refusal::parameter(
+                "The Secure Enclave holds only 256-bit elliptic-curve keys.",
+            ));
         }
-    };
-    let Some(key) = generated else {
-        set_cf_error(error_out, PARAM_ERROR, "Key generation failed");
-        return 0;
-    };
-    match make_key_object(key) {
-        Some(object) => object,
-        None => {
-            set_cf_error(error_out, PARAM_ERROR, "Failed to allocate key object");
+    }
+    let private_protection = protection_of(parameters, "private", in_enclave)?;
+    let public_protection = protection_of(parameters, "public", false)?;
+    let private = new_private_key(parameters)?;
+    let public = private.public_key();
+    let mut private = wished(parameters, "private", private);
+    private.protection = private_protection;
+    let mut public = wished(parameters, "public", public);
+    public.protection = public_protection;
+    let kept: Vec<&KeyItem> = [&private, &public]
+        .into_iter()
+        .filter(|item| item.is_permanent)
+        .collect();
+    // In one step: a pair is never left half kept.
+    keychain_keys::store(&kept).map_err(|status| Refusal {
+        status,
+        reason: "The keys could not be kept in the keychain.",
+    })?;
+    Ok((private, public))
+}
+
+/// Puts a key into a new object, reporting when that fails.
+fn object_of(result: Result<KeyItem, Refusal>, error_out: *mut Id) -> Id {
+    match result.and_then(|item| make_key_item_object(item).ok_or(Refusal::parameter("No key object."))) {
+        Ok(object) => object,
+        Err(refusal) => {
+            refusal.report(error_out);
             0
         }
     }
 }
 
-extern "C" fn sec_key_copy_external_representation(key: Id, error_out: *mut Id) -> Id {
-    let Some(parsed) = key_of(key) else {
-        set_cf_error(error_out, PARAM_ERROR, "Invalid SecKeyRef");
+extern "C" fn create_random_key(parameters: Id, error_out: *mut Id) -> Id {
+    // Apple gives no key and no error object when the type is not said at all.
+    if is_dictionary(parameters) && collections::dictionary_named(parameters, "type") == 0 {
+        return 0;
+    }
+    object_of(new_pair(parameters).map(|(private, _)| private), error_out)
+}
+
+extern "C" fn generate_pair(parameters: Id, public_out: *mut Id, private_out: *mut Id) -> i32 {
+    let (private, public) = match new_pair(parameters) {
+        Ok(pair) => pair,
+        Err(refusal) => return refusal.status,
+    };
+    for (item, out) in [(private, private_out), (public, public_out)] {
+        if !out.is_null() {
+            unsafe { *out = object_of(Ok(item), std::ptr::null_mut()) };
+        }
+    }
+    super::SUCCESS
+}
+
+fn key_from_data(key_data: Id, attributes: Id) -> Result<KeyItem, Refusal> {
+    if key_data == 0 || !data::is_data(key_data) || !is_dictionary(attributes) {
+        return Err(Refusal::parameter("Key data and attributes were expected."));
+    }
+    if asks_for_enclave(attributes) {
+        return Err(Refusal {
+            status: UNIMPLEMENTED,
+            reason: "Keys cannot be imported into the Secure Enclave.",
+        });
+    }
+    let key_type = text_named(attributes, "type").ok_or(Refusal::parameter("The key type is missing."))?;
+    let key_class = text_named(attributes, "kcls").ok_or(Refusal::parameter("The key class is missing."))?;
+    let bytes = SecretBytes::from_vector(data::bytes(key_data));
+    let key = Key::from_external(&bytes, Some(&key_type), Some(&key_class))
+        .ok_or(Refusal::parameter("The data is not a key of this type and class."))?;
+    // An imported key is an ordinary key that is not kept, so Apple ignores any protection asked for it.
+    Ok(KeyItem::new(key))
+}
+
+extern "C" fn create_with_data(key_data: Id, attributes: Id, error_out: *mut Id) -> Id {
+    object_of(key_from_data(key_data, attributes), error_out)
+}
+
+extern "C" fn get_type_id() -> usize {
+    key_type_id()
+}
+
+extern "C" fn get_block_size(key: Id) -> usize {
+    key_of(key).map_or(0, Key::block_size)
+}
+
+extern "C" fn copy_public_key(key: Id) -> Id {
+    let Some(item) = key_item_of(key) else {
         return 0;
     };
-    let bytes = match parsed {
-        Key::RsaPublic(public_key) => public_key.to_der(),
-        Key::RsaPrivate(private_key) => private_key.to_pkcs1_der(),
-        Key::EcPublic(public_key) => public_key.encoded.clone(),
-        Key::EcPrivate(private_key) => private_key.to_x963(),
+    let mut public = KeyItem::new(item.key.public_key());
+    public.label.clone_from(&item.label);
+    public.application_tag.clone_from(&item.application_tag);
+    make_key_item_object(public).unwrap_or(0)
+}
+
+/// The key's attributes, with its bytes only when they may be exported.
+extern "C" fn copy_attributes(key: Id) -> Id {
+    let Some(item) = key_item_of(key) else {
+        return 0;
     };
-    data::make(&bytes)
+    let bytes = item.exported().ok();
+    let pair = bytes.map(|bytes| (string::make("v_Data"), data::make(&bytes)));
+    keychain_keys::dictionary_of(item.attributes(), pair)
 }
 
-fn read_string_attribute(dictionary: Id, name: &str) -> Option<String> {
-    let value = collections::dictionary_named(dictionary, name);
-    if value != 0 && string::is_string(value) {
-        Some(string::get(value))
-    } else {
-        None
-    }
-}
-
-fn read_integer_attribute(dictionary: Id, name: &str) -> Option<i64> {
-    let value = collections::dictionary_named(dictionary, name);
-    if value != 0 && collections::is_number(value) {
-        Some(collections::number_as_i64(value))
-    } else {
-        None
+extern "C" fn copy_external_representation(key: Id, error_out: *mut Id) -> Id {
+    let bytes = key_item_of(key)
+        .ok_or(Refusal::parameter("This is not a key."))
+        .and_then(KeyItem::exported);
+    match bytes {
+        Ok(bytes) => data::make(&bytes),
+        Err(refusal) => {
+            refusal.report(error_out);
+            0
+        }
     }
 }

@@ -14,12 +14,14 @@
 
 pub mod cipher_suites;
 
+use super::secret_bytes::SecretBytes;
+
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(not(target_os = "android"))]
 mod openssl;
 #[cfg(not(target_os = "android"))]
-mod openssl_api;
+pub(crate) mod openssl_api;
 #[cfg(not(target_os = "android"))]
 mod openssl_setup;
 #[cfg(not(target_os = "android"))]
@@ -67,7 +69,7 @@ pub const VERIFY_FAILURE_REVOCATION_INCOMPLETE: u32 = 1 << 6;
 #[derive(Clone)]
 pub struct LocalIdentity {
     pub certificate_chain_der: Vec<Vec<u8>>,
-    pub private_key_der: Vec<u8>,
+    pub(crate) private_key_der: SecretBytes,
 }
 
 /// Settings for creating a `SecureChannel`; peer certificate and hostname checks default to true.
@@ -465,17 +467,5 @@ pub fn verify_certificate_chain(request: &TrustVerifyRequest<'_>) -> TrustVerify
     #[cfg(target_os = "android")]
     {
         android::verify_certificate_chain(request)
-    }
-}
-
-/// Generates an RSA private key using the platform crypto library and returns DER bytes.
-pub fn generate_rsa_private_key_der(bits: usize) -> Option<Vec<u8>> {
-    #[cfg(not(target_os = "android"))]
-    {
-        openssl_api::generate_rsa_private_key_der(bits)
-    }
-    #[cfg(target_os = "android")]
-    {
-        android::generate_rsa_private_key_der(bits)
     }
 }

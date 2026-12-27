@@ -6,10 +6,10 @@
 //!
 //! Uses `super::{cipher_suites, ChannelError, ChannelMetadata, ChannelSettings, HandshakeOutcome,
 //! ReadOutcome, TrustPolicyRequest, TrustVerifyOutcome, TrustVerifyRequest}`,
-//! `crate::loader::android::current_java_environment`, and `jni_sys`.
+//! `crate::apple_system::java_bytes`, and `jni_sys`.
 //!
 //! Main parts, in order: wire action/status constants, `AndroidChannel` methods, `SecTrust` chain
-//! verification, binary envelope encoders/decoders, and exception-checked JNI call helpers.
+//! verification, binary envelope encoders/decoders, and the call into the activity.
 
 use std::collections::VecDeque;
 
@@ -21,7 +21,8 @@ use super::{
     TrustVerifyOutcome, TrustVerifyRequest, TLS_VERSION_1_0, TLS_VERSION_1_1, TLS_VERSION_1_2, TLS_VERSION_1_3,
     VERIFY_FAILURE_UNTRUSTED_ROOT,
 };
-use crate::loader::android::current_java_environment;
+use crate::apple_system::java_bytes::{call_activity_with_bytes, call_activity_with_secret_bytes, JavaFailure};
+use crate::apple_system::secret_bytes::SecretBytes;
 
 const ACTION_FEED_AND_HANDSHAKE: jint = 1;
 const ACTION_WRITE_PLAIN: jint = 2;
@@ -29,7 +30,6 @@ const ACTION_READ_PLAIN: jint = 3;
 const ACTION_CLOSE: jint = 4;
 const ACTION_METADATA: jint = 5;
 const ACTION_DESTROY: jint = 6;
-const ACTION_GENERATE_RSA: jint = 7;
 const ACTION_VERIFY_CHAIN: jint = 8;
 const ACTION_APPROVE_PEER: jint = 9;
 
@@ -311,7 +311,8 @@ fn drain_plain(queue: &mut VecDeque<u8>, output: &mut [u8]) -> usize {
     count
 }
 
-fn encode_settings(settings: &ChannelSettings) -> Vec<u8> {
+/// The settings as `IosTlsChannel.kt` reads them. They hold the private key, so they are wiped after use.
+fn encode_settings(settings: &ChannelSettings) -> SecretBytes {
     let mut bytes = Vec::new();
     let flags = u8::from(settings.is_server)
         | (u8::from(settings.verify_peer) << 1)
@@ -352,11 +353,13 @@ fn encode_settings(settings: &ChannelSettings) -> Vec<u8> {
         for der in &identity.certificate_chain_der {
             write_bytes(&mut bytes, der);
         }
+        // Room is made before the key goes in, so that no copy of it is left behind by growing.
+        bytes.reserve(std::mem::size_of::<u32>() + identity.private_key_der.len());
         write_bytes(&mut bytes, &identity.private_key_der);
     } else {
         bytes.push(0);
     }
-    bytes
+    SecretBytes::from_vector(bytes)
 }
 
 fn write_u32(target: &mut Vec<u8>, value: u32) {
@@ -441,7 +444,8 @@ fn map_status_error(status: u8) -> ChannelError {
 }
 
 fn call_tls_create(encoded_settings: &[u8]) -> Result<jlong, ChannelError> {
-    let reply = call_tls_step(0, 0, encoded_settings)?;
+    let request = tls_request(0, 0, encoded_settings);
+    let reply = call_activity_with_secret_bytes(c"tlsChannelCall", &request).map_err(channel_error)?;
     if reply.len() < 8 {
         return Err(ChannelError::BadConfiguration);
     }
@@ -451,111 +455,20 @@ fn call_tls_create(encoded_settings: &[u8]) -> Result<jlong, ChannelError> {
 }
 
 fn call_tls_step(handle: jlong, action: jint, input: &[u8]) -> Result<Vec<u8>, ChannelError> {
-    let total_length = 12usize.checked_add(input.len()).ok_or(ChannelError::BadConfiguration)?;
-    if total_length > jsize::MAX as usize {
-        return Err(ChannelError::BadConfiguration);
-    }
-    let mut request = Vec::with_capacity(total_length);
-    request.extend_from_slice(&handle.to_be_bytes());
-    request.extend_from_slice(&action.to_be_bytes());
-    request.extend_from_slice(input);
-    unsafe {
-        let (environment, activity) = current_java_environment().ok_or(ChannelError::LibraryUnavailable)?;
-        let functions = &**environment;
-        let class = (functions.GetObjectClass.unwrap())(environment, activity);
-        if clear_if_exception(environment) || class.is_null() {
-            if !class.is_null() {
-                (functions.DeleteLocalRef.unwrap())(environment, class);
-            }
-            return Err(ChannelError::LibraryUnavailable);
-        }
-        let method =
-            (functions.GetMethodID.unwrap())(environment, class, c"tlsChannelCall".as_ptr(), c"([B)[B".as_ptr());
-        (functions.DeleteLocalRef.unwrap())(environment, class);
-        if clear_if_exception(environment) || method.is_null() {
-            return Err(ChannelError::LibraryUnavailable);
-        }
-        let java_request = make_java_byte_array(environment, &request)?;
-        let arguments = [jvalue { l: java_request }];
-        let result_object = (functions.CallObjectMethodA.unwrap())(environment, activity, method, arguments.as_ptr());
-        (functions.DeleteLocalRef.unwrap())(environment, java_request);
-        if clear_if_exception(environment) {
-            if !result_object.is_null() {
-                (functions.DeleteLocalRef.unwrap())(environment, result_object);
-            }
-            return Err(ChannelError::Protocol);
-        }
-        if result_object.is_null() {
-            return Err(ChannelError::Internal);
-        }
-        let byte_array = result_object as jbyteArray;
-        let raw_length = (functions.GetArrayLength.unwrap())(environment, byte_array);
-        if clear_if_exception(environment) || raw_length < 0 {
-            (functions.DeleteLocalRef.unwrap())(environment, result_object);
-            return Err(ChannelError::Internal);
-        }
-        let length = raw_length as usize;
-        let mut bytes = vec![0u8; length];
-        if length > 0 {
-            (functions.GetByteArrayRegion.unwrap())(
-                environment,
-                byte_array,
-                0,
-                raw_length,
-                bytes.as_mut_ptr() as *mut jbyte,
-            );
-            if clear_if_exception(environment) {
-                (functions.DeleteLocalRef.unwrap())(environment, result_object);
-                return Err(ChannelError::Internal);
-            }
-        }
-        (functions.DeleteLocalRef.unwrap())(environment, result_object);
-        Ok(bytes)
-    }
+    let request = tls_request(handle, action, input);
+    call_activity_with_bytes(c"tlsChannelCall", &request).map_err(channel_error)
 }
 
-unsafe fn clear_if_exception(environment: *mut JNIEnv) -> bool {
-    let functions = &**environment;
-    if (functions.ExceptionCheck.unwrap())(environment) != 0 {
-        (functions.ExceptionClear.unwrap())(environment);
-        true
-    } else {
-        false
-    }
+/// The handle, the action and its input, in memory reserved once.
+fn tls_request(handle: jlong, action: jint, input: &[u8]) -> SecretBytes {
+    SecretBytes::concat(&[&handle.to_be_bytes(), &action.to_be_bytes(), input])
 }
 
-unsafe fn make_java_byte_array(environment: *mut JNIEnv, bytes: &[u8]) -> Result<jobject, ChannelError> {
-    if bytes.len() > jsize::MAX as usize {
-        return Err(ChannelError::BadConfiguration);
+fn channel_error(failure: JavaFailure) -> ChannelError {
+    match failure {
+        JavaFailure::Unavailable => ChannelError::LibraryUnavailable,
+        JavaFailure::Thrown => ChannelError::Protocol,
+        JavaFailure::Internal => ChannelError::Internal,
+        JavaFailure::TooLarge => ChannelError::BadConfiguration,
     }
-    let functions = &**environment;
-    let array = (functions.NewByteArray.unwrap())(environment, bytes.len() as jsize);
-    if clear_if_exception(environment) || array.is_null() {
-        if !array.is_null() {
-            (functions.DeleteLocalRef.unwrap())(environment, array as jobject);
-        }
-        return Err(ChannelError::Internal);
-    }
-    if !bytes.is_empty() {
-        (functions.SetByteArrayRegion.unwrap())(
-            environment,
-            array,
-            0,
-            bytes.len() as jsize,
-            bytes.as_ptr() as *const jbyte,
-        );
-        if clear_if_exception(environment) {
-            (functions.DeleteLocalRef.unwrap())(environment, array as jobject);
-            return Err(ChannelError::Internal);
-        }
-    }
-    Ok(array as jobject)
-}
-
-/// Generates an RSA private key on Android via Java `KeyPairGenerator` and returns PKCS#8 DER.
-pub(super) fn generate_rsa_private_key_der(bits: usize) -> Option<Vec<u8>> {
-    let bits_bytes = (bits as u32).to_be_bytes();
-    let reply = call_tls_step(0, ACTION_GENERATE_RSA, &bits_bytes).ok()?;
-    let (status, der, _) = decode_step_reply(&reply).ok()?;
-    (status == STATUS_OK && !der.is_empty()).then_some(der)
 }

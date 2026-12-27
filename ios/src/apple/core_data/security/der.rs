@@ -1,10 +1,14 @@
 //! A small reader (and writer) for DER and BER, the byte formats of keys, certificates, and PKCS#12.
 //!
-//! Used by `super::{rsa, elliptic_curve, certificate, pkcs12}`. Uses only the standard library.
+//! Used by `super::{rsa, elliptic_curve, certificate, pkcs12}`. Uses the standard library and
+//! `crate::apple_system::secret_bytes`.
+//!
 //! Every read checks its length against the bytes that remain, so damaged input gives `None`.
 //!
-//! Main parts, in order: the tag numbers, `Element` and `Reader`, then `single`, `unsigned`,
-//! `element`, `unsigned_element`, `ber_octet_string`, and PEM/base64 helpers.
+//! Main parts, in order: the tag numbers, `Element` and `Reader`, then `single`, `unsigned`, the
+//! encoders (plain and for secrets), `ber_octet_string` and `BMPString` reading.
+
+use crate::apple_system::secret_bytes::SecretBytes;
 
 pub const BOOLEAN: u8 = 0x01;
 pub const INTEGER: u8 = 0x02;
@@ -130,16 +134,38 @@ pub fn unsigned(body: &[u8]) -> &[u8] {
 
 /// Encodes one element.
 pub fn element(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = header(tag, body.len());
+    out.extend_from_slice(body);
+    out
+}
+
+/// Encodes one element from the parts of its contents, in memory reserved once, so that no copy of a
+/// secret is left behind.
+pub(super) fn secret_element(tag: u8, parts: &[&[u8]]) -> SecretBytes {
+    let header = header(tag, parts.iter().map(|part| part.len()).sum());
+    let mut all = vec![&header[..]];
+    all.extend_from_slice(parts);
+    SecretBytes::concat(&all)
+}
+
+/// Encodes big-endian bytes that are secret as a nonnegative `INTEGER`.
+pub(super) fn secret_unsigned_element(big_endian: &[u8]) -> SecretBytes {
+    let digits = unsigned(big_endian);
+    let needs_zero = digits.first().is_none_or(|&byte| byte & 0x80 != 0);
+    let zero: &[u8] = if needs_zero { &[0] } else { &[] };
+    secret_element(INTEGER, &[zero, digits])
+}
+
+fn header(tag: u8, length: usize) -> Vec<u8> {
     let mut out = vec![tag];
-    if body.len() < SHORT_LENGTH {
-        out.push(body.len() as u8);
+    if length < SHORT_LENGTH {
+        out.push(length as u8);
     } else {
-        let bytes = body.len().to_be_bytes();
+        let bytes = length.to_be_bytes();
         let bytes = unsigned(&bytes);
         out.push((SHORT_LENGTH + bytes.len()) as u8);
         out.extend_from_slice(bytes);
     }
-    out.extend_from_slice(body);
     out
 }
 

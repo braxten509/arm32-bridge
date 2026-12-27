@@ -4,7 +4,8 @@
 //! does, and pick legal identifiers, literals and shader headers. Uses `ResourceKind` and
 //! `ShaderStage` from the parent module.
 //!
-//! Main parts, in order: reserved GLSL words, `Scalar`, `Shape` and `StructShape`, and helpers for headers, struct declarations, identifiers and literals.
+//! Main parts, in order: reserved GLSL words, `Scalar`, `Shape` and `StructShape`, and helpers for headers, struct declarations, identifiers and literals, and values blended straight
+//! across the screen.
 
 pub(crate) use super::glsl_textures::TextureShape;
 use std::collections::HashSet;
@@ -450,4 +451,14 @@ pub(crate) fn int_literal(value: i32) -> String {
 /// Three-lane vectors occupy four lanes in Metal buffers.
 fn vector_slots(lanes: u32) -> u64 {
     u64::from(if lanes == 3 { 4 } else { lanes })
+}
+
+/// Starts the comment line by which a fragment shader names a value that is blended straight across the screen.
+pub(crate) const STRAIGHT_MARK: &str = "// straight: ";
+
+/// Reads a value that is blended straight across the screen, whatever the distance, and marks it for the
+/// step that joins the two halves: there the vertex half gets its part of the correction.
+pub(super) fn straight_value(declarations: &mut String, name: &str) -> String {
+    let _ = writeln!(declarations, "{STRAIGHT_MARK}{name}");
+    format!("({name} * gl_FragCoord.w)")
 }

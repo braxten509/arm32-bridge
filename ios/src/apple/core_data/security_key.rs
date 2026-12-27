@@ -256,7 +256,7 @@ pub extern "C" fn sec_key_raw_verify(
     signature: *const u8,
     signature_length: usize,
 ) -> i32 {
-    security::keys::sec_key_raw_verify(key, padding, data, length, signature, signature_length)
+    security::key_legacy::sec_key_raw_verify(key, padding, data, length, signature, signature_length)
 }
 
 /// Registers Security key, random, certificate, policy, trust, PKCS#12, and access control C APIs.

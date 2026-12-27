@@ -3,13 +3,15 @@
 //! Used by `super::pkcs12` during `SecPKCS12Import` to authenticate PFX archives and decrypt
 //! encrypted bags (AES-CBC, 3DES-CBC, DES-CBC, RC2-CBC, and RC4).
 //!
-//! Uses `crate::apple::core_data::crypto::{self, Hash}`, `super::der`, and status codes from
-//! `super`.
+//! Uses `crate::apple::core_data::crypto::{self, Hash}`, `crate::apple_system::secret_bytes`,
+//! `super::der`, and status codes from `super`. Passwords, derived keys and what is decrypted are
+//! kept in buffers that wipe themselves.
 //!
 //! Main parts, in order: PBE/cipher/hash OIDs and RC2 permutation table, public `verify_mac_data`
 //! and `decrypt_pbe` functions, and private KDF, PBES2, RC2-CBC, and OID helpers.
 
 use crate::apple::core_data::crypto::{self, Hash};
+use crate::apple_system::secret_bytes::SecretBytes;
 
 use super::der::{self, Reader};
 use super::{AUTH_FAILED, DECODE_ERROR};
@@ -100,7 +102,11 @@ pub(super) fn verify_mac_data(mac_body: &[u8], content: &[u8], passphrase: Optio
 }
 
 /// Decrypts PBES1 (PKCS#12 PBE) or PBES2 encrypted bag data using `passphrase`.
-pub(super) fn decrypt_pbe(algorithm_body: &[u8], ciphertext: &[u8], passphrase: Option<&str>) -> Result<Vec<u8>, i32> {
+pub(super) fn decrypt_pbe(
+    algorithm_body: &[u8],
+    ciphertext: &[u8],
+    passphrase: Option<&str>,
+) -> Result<SecretBytes, i32> {
     let mut reader = Reader::new(algorithm_body);
     let oid = reader.expect_ber(der::OBJECT_ID).ok_or(DECODE_ERROR)?;
     if oid == OID_PBES2 {
@@ -126,18 +132,23 @@ fn decrypt_pkcs12_pbe_once(
     salt: &[u8],
     iterations: u32,
     ciphertext: &[u8],
-) -> Result<Vec<u8>, i32> {
+) -> Result<SecretBytes, i32> {
+    let decrypted = |algorithm, options, key: &[u8], iv: Option<&[u8]>| {
+        crypto::crypt(true, algorithm, options, key, iv, ciphertext)
+            .map(SecretBytes::from_vector)
+            .map_err(|_| AUTH_FAILED)
+    };
     match oid {
         OID_PBE_SHA1_3DES_3KEY => {
             let key = pkcs12_kdf(Hash::Sha1, KDF_ID_KEY, password_bmp, salt, iterations, 24);
             let iv = pkcs12_kdf(Hash::Sha1, KDF_ID_IV, password_bmp, salt, iterations, 8);
-            crypto::crypt(true, CC_ALG_3DES, CC_OPT_PKCS7, &key, Some(&iv), ciphertext).map_err(|_| AUTH_FAILED)
+            decrypted(CC_ALG_3DES, CC_OPT_PKCS7, &key, Some(&iv))
         }
         OID_PBE_SHA1_3DES_2KEY => {
             let key_part = pkcs12_kdf(Hash::Sha1, KDF_ID_KEY, password_bmp, salt, iterations, 16);
-            let key = [&key_part[..16], &key_part[..8]].concat();
+            let key = SecretBytes::concat(&[&key_part[..16], &key_part[..8]]);
             let iv = pkcs12_kdf(Hash::Sha1, KDF_ID_IV, password_bmp, salt, iterations, 8);
-            crypto::crypt(true, CC_ALG_3DES, CC_OPT_PKCS7, &key, Some(&iv), ciphertext).map_err(|_| AUTH_FAILED)
+            decrypted(CC_ALG_3DES, CC_OPT_PKCS7, &key, Some(&iv))
         }
         OID_PBE_SHA1_RC2_128 => {
             let key = pkcs12_kdf(Hash::Sha1, KDF_ID_KEY, password_bmp, salt, iterations, 16);
@@ -151,17 +162,17 @@ fn decrypt_pkcs12_pbe_once(
         }
         OID_PBE_SHA1_RC4_128 => {
             let key = pkcs12_kdf(Hash::Sha1, KDF_ID_KEY, password_bmp, salt, iterations, 16);
-            crypto::crypt(true, CC_ALG_RC4, 0, &key, None, ciphertext).map_err(|_| AUTH_FAILED)
+            decrypted(CC_ALG_RC4, 0, &key, None)
         }
         OID_PBE_SHA1_RC4_40 => {
             let key = pkcs12_kdf(Hash::Sha1, KDF_ID_KEY, password_bmp, salt, iterations, 5);
-            crypto::crypt(true, CC_ALG_RC4, 0, &key, None, ciphertext).map_err(|_| AUTH_FAILED)
+            decrypted(CC_ALG_RC4, 0, &key, None)
         }
         _ => Err(DECODE_ERROR),
     }
 }
 
-fn decrypt_pbes2(parameters_body: &[u8], ciphertext: &[u8], passphrase: &str) -> Result<Vec<u8>, i32> {
+fn decrypt_pbes2(parameters_body: &[u8], ciphertext: &[u8], passphrase: &str) -> Result<SecretBytes, i32> {
     let mut reader = Reader::new(parameters_body);
     let kdf_body = reader.expect_ber(der::SEQUENCE).ok_or(DECODE_ERROR)?;
     let cipher_body = reader.expect_ber(der::SEQUENCE).ok_or(DECODE_ERROR)?;
@@ -208,9 +219,11 @@ fn decrypt_pbes2(parameters_body: &[u8], ciphertext: &[u8], passphrase: &str) ->
     if key_length != default_key_length {
         return Err(DECODE_ERROR);
     }
-    let mut key = vec![0u8; key_length];
+    let mut key = SecretBytes::zeroed(key_length);
     crypto::pbkdf2(prf_hash, passphrase.as_bytes(), salt, iterations, &mut key);
-    crypto::crypt(true, algorithm, CC_OPT_PKCS7, &key, Some(iv), ciphertext).map_err(|_| AUTH_FAILED)
+    crypto::crypt(true, algorithm, CC_OPT_PKCS7, &key, Some(iv), ciphertext)
+        .map(SecretBytes::from_vector)
+        .map_err(|_| AUTH_FAILED)
 }
 
 /// RFC 7292 Appendix B.2 PKCS#12 key/IV/MAC derivation.
@@ -221,28 +234,25 @@ fn pkcs12_kdf(
     salt: &[u8],
     iterations: u32,
     output_length: usize,
-) -> Vec<u8> {
+) -> SecretBytes {
     let block_bytes = hash.block_bytes();
     let diversifier = vec![id_byte; block_bytes];
-    let mut combined = repeat_padded(salt, block_bytes);
-    combined.extend(repeat_padded(password_bmp, block_bytes));
+    let padded_password = SecretBytes::from_vector(repeat_padded(password_bmp, block_bytes));
+    let mut combined = SecretBytes::concat(&[&repeat_padded(salt, block_bytes), &padded_password]);
 
-    let mut derived = Vec::with_capacity(output_length);
-    while derived.len() < output_length {
-        let mut digest = hash.digest(&[&diversifier[..], &combined[..]].concat());
+    let mut derived = SecretBytes::zeroed(output_length);
+    for part in derived.chunks_mut(hash.length()) {
+        let start = SecretBytes::concat(&[&diversifier, &combined]);
+        let mut digest = SecretBytes::from_vector(hash.digest(&start));
         for _ in 1..iterations {
-            digest = hash.digest(&digest);
+            digest = SecretBytes::from_vector(hash.digest(&digest));
         }
-        derived.extend_from_slice(&digest);
-        if derived.len() >= output_length {
-            break;
-        }
-        let adjustment = repeat_exact(&digest, block_bytes);
+        part.copy_from_slice(&digest[..part.len()]);
+        let adjustment = SecretBytes::from_vector(repeat_exact(&digest, block_bytes));
         for chunk in combined.chunks_mut(block_bytes) {
             add_one_and_block(chunk, &adjustment);
         }
     }
-    derived.truncate(output_length);
     derived
 }
 
@@ -267,23 +277,24 @@ fn add_one_and_block(target: &mut [u8], addend: &[u8]) {
     }
 }
 
-fn pkcs12_password_variants(passphrase: Option<&str>) -> Vec<Vec<u8>> {
+fn pkcs12_password_variants(passphrase: Option<&str>) -> Vec<SecretBytes> {
+    let fixed = |bytes: &[u8]| SecretBytes::copy_of(bytes);
     match passphrase {
-        None => vec![Vec::new(), vec![0, 0]],
-        Some("") => vec![vec![0, 0], Vec::new()],
+        None => vec![fixed(&[]), fixed(&[0, 0])],
+        Some("") => vec![fixed(&[0, 0]), fixed(&[])],
         Some(text) => {
             let mut bytes = Vec::with_capacity((text.len() + 1) * 2);
             for unit in text.encode_utf16() {
                 bytes.extend_from_slice(&unit.to_be_bytes());
             }
             bytes.extend_from_slice(&[0, 0]);
-            vec![bytes]
+            vec![SecretBytes::from_vector(bytes)]
         }
     }
 }
 
 /// Decrypts RC2-CBC with PKCS#7 padding (RFC 2268).
-fn rc2_cbc_decrypt(key: &[u8], effective_bits: usize, iv: &[u8], ciphertext: &[u8]) -> Option<Vec<u8>> {
+fn rc2_cbc_decrypt(key: &[u8], effective_bits: usize, iv: &[u8], ciphertext: &[u8]) -> Option<SecretBytes> {
     if key.is_empty()
         || key.len() > 128
         || iv.len() != 8
@@ -293,15 +304,15 @@ fn rc2_cbc_decrypt(key: &[u8], effective_bits: usize, iv: &[u8], ciphertext: &[u
         return None;
     }
     let round_keys = rc2_expand_key(key, effective_bits);
-    let mut output = Vec::with_capacity(ciphertext.len());
+    let mut output = SecretBytes::zeroed(ciphertext.len());
     let mut previous = [0u8; 8];
     previous.copy_from_slice(iv);
-    for chunk in ciphertext.chunks_exact(8) {
+    for (chunk, plain) in ciphertext.chunks_exact(8).zip(output.chunks_exact_mut(8)) {
         let mut block = rc2_decrypt_block(chunk, &round_keys);
         for (byte, mask) in block.iter_mut().zip(&previous) {
             *byte ^= *mask;
         }
-        output.extend_from_slice(&block);
+        plain.copy_from_slice(&block);
         previous.copy_from_slice(chunk);
     }
     let pad = *output.last()? as usize;
@@ -313,7 +324,8 @@ fn rc2_cbc_decrypt(key: &[u8], effective_bits: usize, iv: &[u8], ciphertext: &[u
     {
         return None;
     }
-    output.truncate(output.len() - pad);
+    let length = output.len() - pad;
+    output.truncate(length);
     Some(output)
 }
 

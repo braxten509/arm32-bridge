@@ -29,7 +29,6 @@ internal object IosTlsChannel {
     private const val ACTION_CLOSE = 4
     private const val ACTION_METADATA = 5
     private const val ACTION_DESTROY = 6
-    private const val ACTION_GENERATE_RSA = 7
     private const val ACTION_VERIFY_CHAIN = 8
     private const val ACTION_APPROVE_PEER = 9
 
@@ -66,9 +65,15 @@ internal object IosTlsChannel {
         val stream = DataInputStream(ByteArrayInputStream(request))
         val handle = stream.readLong()
         val action = stream.readInt()
-        val payload = stream.readBytes()
+        // One copy of its own, not one read through buffers: the settings of a new channel hold a private key.
+        val payload = request.copyOfRange(request.size - stream.available(), request.size)
         if (action == 0) {
-            return ByteBuffer.allocate(8).putLong(create(payload)).array()
+            try {
+                return ByteBuffer.allocate(8).putLong(create(payload)).array()
+            } finally {
+                payload.fill(0)
+                request.fill(0)
+            }
         }
         return step(handle, action, if (payload.isEmpty()) null else payload)
     }
@@ -100,10 +105,14 @@ internal object IosTlsChannel {
             val trustManagers =
                 IosTlsCodec.buildTrustManagers(verifyPeer, allowAnyRoot, deferPeerVerification, customAnchors, gate)
             val keyManagers =
-                if (identityChain != null && identityKey != null) {
-                    IosTlsCodec.buildKeyManagers(identityChain, identityKey)
-                } else {
-                    null
+                try {
+                    if (identityChain != null && identityKey != null) {
+                        IosTlsCodec.buildKeyManagers(identityChain, identityKey)
+                    } else {
+                        null
+                    }
+                } finally {
+                    identityKey?.fill(0)
                 }
 
             val sslContext = SSLContext.getInstance("TLS")
@@ -164,9 +173,6 @@ internal object IosTlsChannel {
         if (action == ACTION_DESTROY) {
             sessions.remove(handle)?.let { releaseSession(it) }
             return IosTlsCodec.encodeReply(STATUS_OK, ByteArray(0), ByteArray(0))
-        }
-        if (action == ACTION_GENERATE_RSA) {
-            return IosTlsCodec.generateRsaPrivateKey(input)
         }
         if (action == ACTION_VERIFY_CHAIN) {
             return IosTlsVerify.verify(input)

@@ -14,13 +14,16 @@
 mod constants;
 mod descriptor;
 mod font;
+mod font_faces;
 mod font_manager;
 mod font_metrics;
 mod font_names;
 mod font_tables;
 mod frame;
+mod kept_attributes;
 mod letter_outlines;
 mod line;
+mod outline_builders;
 mod paragraph;
 mod run;
 mod setting;
@@ -82,6 +85,7 @@ pub fn register(registry: &mut Registry) {
     descriptor::register(registry);
     font_manager::register(registry);
     font::register(registry);
+    font_faces::register(registry);
     font_tables::register(registry);
     font_metrics::register(registry);
     paragraph::register(registry);

@@ -299,6 +299,7 @@ extern "C" fn refresh_all(this: Id, _: Sel) {
         let changed = state().objects.get(&object).is_some_and(|held| held.touched());
         refresh(object, changed);
     }
+    telling::tell(this);
 }
 
 extern "C" fn detect(_: Id, _: Sel, _object: Id) {}
@@ -308,7 +309,12 @@ extern "C" fn process(this: Id, _: Sel) {
 }
 
 extern "C" fn reset(this: Id, _: Sel) {
-    let all: Vec<Id> = state().context(this).registered.values().copied().collect();
+    let (keys, all): (Vec<Key>, Vec<Id>) = {
+        let mut state = state();
+        let registered = &state.context(this).registered;
+        registered.iter().map(|(&key, &object)| (key, object)).unzip()
+    };
+    let gone: Vec<Id> = keys.into_iter().map(names::name_of).collect();
     let_go(this, &all);
     let mut state = state();
     let known = state.context(this);
@@ -317,22 +323,37 @@ extern "C" fn reset(this: Id, _: Sel) {
     known.news = News::default();
     drop(state);
     generations::follow_newest(this);
+    telling::tell_emptied(this, &gone);
 }
 
 /// Undoes everything since the last save.
+///
+/// What the app wasn't told yet it hears first; then new objects are deleted ones, deleted ones are back,
+/// and changed ones are changed again.
 extern "C" fn rollback(this: Id, _: Sel) {
-    let touched: Vec<(Id, bool)> = {
+    telling::tell(this);
+    let touched: Vec<(Id, bool, bool)> = {
         let state = state();
         let all = state.touched(this, |_| true);
         all.into_iter()
-            .map(|object| (object, state.objects[&object].inserted))
+            .map(|object| {
+                let held = &state.objects[&object];
+                (object, held.inserted, held.deleted)
+            })
             .collect()
     };
-    let new: Vec<Id> = touched
-        .iter()
-        .filter(|(_, new)| *new)
-        .map(|(object, _)| *object)
-        .collect();
+    let mut news = News::default();
+    let mut new: Vec<Id> = Vec::new();
+    for &(object, is_new, is_deleted) in &touched {
+        if is_new {
+            new.push(object);
+            news.deleted.add(object);
+        } else if is_deleted {
+            news.inserted.add(object);
+        } else {
+            news.updated.add(object);
+        }
+    }
     // Apple's rollback deletes the new ones, and tells them so.
     for &object in &new {
         if let Some(held) = state().objects.get_mut(&object) {
@@ -340,23 +361,15 @@ extern "C" fn rollback(this: Id, _: Sel) {
         }
         runtime::send(object, "prepareForDeletion", &[]);
     }
-    {
-        let mut state = state();
-        let known = state.context(this);
-        known.deleting.clear();
-        let news = &mut known.news;
-        new.iter().for_each(|&object| news.deleted.add(object));
-        news.inserted.clear();
-    }
+    state().context(this).deleting.clear();
     let_go(this, &new);
-    for (object, new) in touched {
-        if !new {
+    for (object, is_new, _) in touched {
+        if !is_new {
             refresh(object, false);
-            state().context(this).news.updated.add(object);
         }
     }
     // Before the new ones really go.
-    telling::tell(this);
+    telling::tell_going_back(this, &news);
 }
 
 fn ask_undo_manager(this: Id, message: &str) {

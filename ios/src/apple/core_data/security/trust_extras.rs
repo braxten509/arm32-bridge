@@ -41,10 +41,6 @@ pub(super) fn register(registry: &mut Registry) {
         "SecCertificateCopySubjectSummary",
         sec_certificate_copy_subject_summary as usize,
     );
-    registry.function(
-        "SecCertificateCopyCommonName",
-        sec_certificate_copy_common_name as usize,
-    );
     registry.function("SecPolicyGetTypeID", sec_policy_get_type_id as usize);
     registry.function("SecPolicyCreateRevocation", sec_policy_create_revocation as usize);
     registry.function("SecTrustGetTypeID", sec_trust_get_type_id as usize);
@@ -94,25 +90,12 @@ extern "C" fn sec_certificate_copy_subject_summary(certificate: Id) -> Id {
     let Some(parsed) = certificate_of(certificate) else {
         return 0;
     };
-    let summary = parsed
-        .common_names
-        .first()
-        .or_else(|| parsed.san_dns_names.first())
-        .map(String::as_str)
-        .unwrap_or("");
-    string::make(summary)
-}
-
-extern "C" fn sec_certificate_copy_common_name(certificate: Id, common_name_out: *mut Id) -> i32 {
-    if common_name_out.is_null() {
-        return PARAM_ERROR;
+    // Apple names every common name, the last one first.
+    let mut names: Vec<&str> = parsed.common_names.iter().rev().map(String::as_str).collect();
+    if names.is_empty() {
+        names.extend(parsed.san_dns_names.first().map(String::as_str));
     }
-    let Some(parsed) = certificate_of(certificate) else {
-        return PARAM_ERROR;
-    };
-    let value = parsed.common_names.first().map(|name| string::make(name)).unwrap_or(0);
-    unsafe { *common_name_out = value };
-    SUCCESS
+    string::make(&names.join(", "))
 }
 
 extern "C" fn sec_policy_get_type_id() -> usize {

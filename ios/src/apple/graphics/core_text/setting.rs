@@ -112,12 +112,17 @@ impl SetText {
                 let attributes = self.attributes(piece.stretch.units.start);
                 let own = font_of(attributes);
                 let stand_in = piece.stretch.loaded.filter(|_| !piece.stretch.own);
-                let font = stand_in.map_or(own.clone(), |loaded| FontState {
-                    name: own_names(&loaded).0,
-                    family: own_names(&loaded).1,
-                    loaded: Some(loaded),
-                    ..own
-                });
+                let font = stand_in.map_or_else(
+                    || own.clone(),
+                    |loaded| {
+                        let (name, family) = own_names(&loaded);
+                        FontState {
+                            name,
+                            family,
+                            ..own.with_letters_of(loaded)
+                        }
+                    },
+                );
                 // A run tells the font its letters are really drawn in.
                 let told = stand_in.map(|_| create_font_object(font.clone()));
                 let attributes = retained_attributes(attributes, told);

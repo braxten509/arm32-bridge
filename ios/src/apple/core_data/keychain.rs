@@ -1,19 +1,22 @@
 //! Apple keychain item storage plus CoreFoundation type-ID and retain/release entry points.
 //!
-//! Used by `crate::apple::register` at startup so games can store and query passwords or public
-//! keys in `Library/keychain.plist` and inspect or retain/release toll-free bridged CF objects.
+//! Used by `crate::apple::register` at startup so games can store and query passwords or keys
+//! (see `super::keychain_keys`) and inspect or retain/release toll-free bridged CF objects. The items
+//! are read and written by `super::keychain_file`.
 //!
-//! Uses `super::{collections, data, foundation, plist, security, string}`,
+//! Uses `super::{collections, data, keychain_file, keychain_keys, plist, security, string}`,
 //! `crate::apple::media::core_video`, `crate::apple::shared::counted`, `crate::apple_objects`,
 //! `crate::apple::drawing::drawing`, and `crate::loader::symbols`.
 //!
-//! Main parts, in order: status/key/type-ID constants and types, `register`, keychain file and
-//! query helpers, `SecItem*` C entry points, CoreFoundation type-ID/memory functions, and tests.
+//! Main parts, in order: status/key/type-ID constants, `register`, query helpers, `SecItem*` C entry
+//! points, CoreFoundation type-ID/memory functions, and tests.
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 
-use super::{collections, data, foundation, plist, security, string};
+use super::keychain_file::{load, save, wipe_value, Item, Items};
+use super::security::access_control::{self, ACCESS_CONTROL_FLAGS_KEY};
+use super::{collections, data, keychain_keys, plist, string};
 use crate::apple::graphics::drawing;
 use crate::apple::media::core_video;
 use crate::apple::shared::counted;
@@ -24,12 +27,9 @@ const SUCCESS: i32 = 0;
 const NOT_FOUND: i32 = -25300;
 const DUPLICATE: i32 = -25299;
 const BAD_PARAMETER: i32 = -50;
-const IO_ERROR: i32 = -36;
 
 /// Internal row identifier saved with each item so persistent references stay stable across updates.
 const ROW_KEY: &str = "gb_row";
-/// Internal access-control flags saved alongside `pdmn` when `kSecAttrAccessControl` is used.
-const ACCESS_CONTROL_FLAGS_KEY: &str = "gb_accc_flags";
 
 const CONTROL_KEYS: &[&str] = &[
     "r_Data",
@@ -59,8 +59,6 @@ const TYPE_BOOLEAN: usize = 21;
 const TYPE_NUMBER: usize = 22;
 
 static LOCK: Mutex<()> = Mutex::new(());
-
-type Item = Vec<(String, plist::Value)>;
 
 /// Registers `SecItem*` functions, `kSec*` string constants, and CoreFoundation type/memory calls.
 pub fn register(registry: &mut Registry) {
@@ -127,39 +125,6 @@ pub fn register(registry: &mut Registry) {
     registry.function("CFRelease", cf_release as usize);
 }
 
-fn keychain_path() -> String {
-    format!("{}/Library/keychain.plist", foundation::home())
-}
-
-/// Reads stored keychain items from disk.
-///
-/// A missing file yields an empty keychain; an unreadable or corrupt file returns `IO_ERROR`
-/// so callers never overwrite damaged data.
-fn load() -> Result<Vec<Item>, i32> {
-    let path = keychain_path();
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            crate::log!("keychain: can't read {path}: {error}; leaving it untouched");
-            return Err(IO_ERROR);
-        }
-    };
-    match plist::parse(&bytes) {
-        Some(plist::Value::Array(items)) => Ok(items
-            .into_iter()
-            .filter_map(|value| match value {
-                plist::Value::Dict(entries) => Some(entries),
-                _ => None,
-            })
-            .collect()),
-        _ => {
-            crate::log!("keychain: {path} is damaged; leaving it untouched");
-            Err(IO_ERROR)
-        }
-    }
-}
-
 /// Attributes that distinguish two keychain items (Apple's primary keys per item class).
 fn identity_keys(class: &str) -> &'static [&'static str] {
     match class {
@@ -193,15 +158,6 @@ fn identity(item: &Item) -> Vec<(String, String)> {
         .collect()
 }
 
-fn save(items: &[Item]) -> bool {
-    let value = plist::Value::Array(items.iter().cloned().map(plist::Value::Dict).collect());
-    let path = keychain_path();
-    let temporary = format!("{path}.part");
-    std::fs::write(&temporary, plist::to_xml(&value))
-        .and_then(|_| std::fs::rename(&temporary, &path))
-        .is_ok()
-}
-
 fn query_pairs(query: Id) -> Vec<(String, Id)> {
     collections::dictionary_pairs(query)
         .into_iter()
@@ -214,9 +170,15 @@ fn truthy(value: Id) -> bool {
 }
 
 fn same_value(stored: &plist::Value, wanted: Id) -> bool {
-    match plist::from_object(wanted) {
-        Some(converted) => format!("{stored:?}") == format!("{converted:?}"),
-        None => false,
+    match (stored, plist::from_object(wanted)) {
+        // Data is compared as it is: written out as text it would leave a copy of a secret.
+        (plist::Value::Data(stored), Some(mut converted)) => {
+            let same = matches!(&converted, plist::Value::Data(wanted) if wanted == stored);
+            wipe_value(&mut converted);
+            same
+        }
+        (_, Some(converted)) => format!("{stored:?}") == format!("{converted:?}"),
+        (_, None) => false,
     }
 }
 
@@ -231,7 +193,10 @@ fn matches(item: &Item, query: &[(String, Id)]) -> bool {
                 return true;
             }
             if key == "accc" {
-                return security::access_control::matches_item(item, ACCESS_CONTROL_FLAGS_KEY, *wanted);
+                return access_control::matches_item(item, *wanted);
+            }
+            if key == "v_Ref" {
+                return keychain_keys::matches_reference(item, *wanted);
             }
             item.iter()
                 .any(|(entry_key, entry_value)| entry_key == key && same_value(entry_value, *wanted))
@@ -278,20 +243,6 @@ fn next_row(items: &[Item]) -> i64 {
     row
 }
 
-/// Builds a `SecKeyRef` from a `kSecClassKey` item's stored key bytes, if applicable.
-fn key_reference(item: &Item) -> Id {
-    let text_attribute = |name: &str| match item.iter().find(|(key, _)| key == name).map(|(_, value)| value) {
-        Some(plist::Value::String(text)) => Some(text.as_str()),
-        _ => None,
-    };
-    match item.iter().find(|(key, _)| key == "v_Data").map(|(_, value)| value) {
-        Some(plist::Value::Data(bytes)) if item_class(item) == "keys" => {
-            security::keys::key_object_from_bytes(bytes, text_attribute("type"), text_attribute("kcls")).unwrap_or(0)
-        }
-        _ => 0,
-    }
-}
-
 fn result_for(item: &Item, query: &[(String, Id)]) -> Id {
     let get = |name: &str| {
         query
@@ -309,12 +260,8 @@ fn result_for(item: &Item, query: &[(String, Id)]) -> Id {
         .filter(|&&wanted| wanted)
         .count();
     if want_reference && kinds == 1 {
-        return key_reference(item);
+        return keychain_keys::key_reference(item);
     }
-    let stored_data = || match item.iter().find(|(key, _)| key == "v_Data").map(|(_, value)| value) {
-        Some(plist::Value::Data(bytes)) => data::make(bytes),
-        _ => data::make(&[]),
-    };
     if want_persistent && kinds == 1 {
         return data::make(&persistent_reference(item));
     }
@@ -336,36 +283,37 @@ fn result_for(item: &Item, query: &[(String, Id)]) -> Id {
         if want_persistent {
             entries.push(("v_PersistentRef".into(), plist::Value::Data(persistent_reference(item))));
         }
-        let dictionary = plist::to_object(&plist::Value::Dict(entries));
-        let key = if want_reference { key_reference(item) } else { 0 };
-        let access_control = if want_attributes {
-            security::access_control::from_item(item, ACCESS_CONTROL_FLAGS_KEY)
-        } else {
-            0
-        };
-        if key == 0 && access_control == 0 {
-            return dictionary;
+        let mut objects = Vec::new();
+        if want_reference {
+            let key = keychain_keys::key_reference(item);
+            if key != 0 {
+                objects.push((string::make("v_Ref"), key));
+            }
         }
-        let mut pairs = collections::dictionary_pairs(dictionary);
-        if key != 0 {
-            pairs.push((string::make("v_Ref"), key));
+        if want_attributes {
+            let control = access_control::from_item(item);
+            if control != 0 {
+                objects.push((string::make("accc"), control));
+            }
         }
-        if access_control != 0 {
-            pairs.push((string::make("accc"), access_control));
-        }
-        let combined = collections::dictionary_from(&pairs);
-        if key != 0 {
-            counted::release(key);
-        }
-        if access_control != 0 {
-            counted::release(access_control);
-        }
-        return combined;
+        return keychain_keys::dictionary_of(entries, objects);
     }
     if want_data {
-        return stored_data();
+        return keychain_keys::stored_data(item);
     }
     0
+}
+
+/// Whether what a query asks back about an item can be given: its bytes and its key.
+fn may_answer(item: &Item, query: &[(String, Id)]) -> Result<(), i32> {
+    let asks = |name: &str| query.iter().any(|(key, value)| key == name && truthy(*value));
+    if asks("r_Data") {
+        keychain_keys::may_give_data(item)?;
+    }
+    if asks("r_Ref") {
+        keychain_keys::may_give_reference(item)?;
+    }
+    Ok(())
 }
 
 extern "C" fn copy_matching(query: Id, result: *mut Id) -> i32 {
@@ -378,11 +326,15 @@ extern "C" fn copy_matching(query: Id, result: *mut Id) -> i32 {
         Ok(items) => items,
         Err(code) => return code,
     };
-    let found: Vec<Item> = items.into_iter().filter(|item| matches(item, &query)).collect();
+    let limit = if all { usize::MAX } else { 1 };
+    let found: Vec<&Item> = items.iter().filter(|item| matches(item, &query)).take(limit).collect();
     if found.is_empty() {
         return NOT_FOUND;
     }
     if !result.is_null() {
+        if let Err(code) = found.iter().try_for_each(|item| may_answer(item, &query)) {
+            return code;
+        }
         let value = if all {
             let list: Vec<Id> = found.iter().map(|item| result_for(item, &query)).collect();
             let array = collections::array_from(&list);
@@ -390,26 +342,27 @@ extern "C" fn copy_matching(query: Id, result: *mut Id) -> i32 {
             list.iter().for_each(|&item| counted::release(item));
             array
         } else {
-            result_for(&found[0], &query)
+            result_for(found[0], &query)
         };
         unsafe { *result = value };
     }
     SUCCESS
 }
 
-fn item_from(attributes: &[(String, Id)]) -> Result<Item, i32> {
+fn item_from(attributes: &[(String, Id)]) -> Result<Items, i32> {
     let has_access_control = attributes.iter().any(|(key, _)| key == "accc");
     let has_accessible = attributes.iter().any(|(key, _)| key == "pdmn");
     if has_access_control && has_accessible {
         return Err(BAD_PARAMETER);
     }
-    let mut item = Vec::new();
+    let mut items = Items(vec![Vec::new()]);
+    let item = &mut items[0];
     for (key, value) in attributes {
-        if is_control(key) && key != "v_Data" {
+        if (is_control(key) && key != "v_Data") || key == "v_Ref" {
             continue;
         }
         if key == "accc" {
-            let Some((protection, flags)) = security::access_control::access_control_parts(*value) else {
+            let Some((protection, flags)) = access_control::access_control_parts(*value) else {
                 return Err(BAD_PARAMETER);
             };
             item.push(("pdmn".into(), plist::Value::String(protection)));
@@ -420,42 +373,71 @@ fn item_from(attributes: &[(String, Id)]) -> Result<Item, i32> {
             item.push((key.clone(), converted));
         }
     }
-    Ok(item)
+    Ok(items)
 }
 
 extern "C" fn add(attributes: Id, result: *mut Id) -> i32 {
     let _guard = LOCK.lock().unwrap();
     let attributes = query_pairs(attributes);
-    let mut items = match load() {
-        Ok(items) => items,
-        Err(code) => return code,
-    };
-    let mut new_item = match item_from(&attributes) {
-        Ok(item) => item,
-        Err(code) => return code,
-    };
-    let new_identity = identity(&new_item);
-    if items.iter().any(|item| identity(item) == new_identity) {
-        return DUPLICATE;
+    let reference = attributes
+        .iter()
+        .find(|(key, _)| key == "v_Ref")
+        .map(|(_, value)| *value);
+    let saved = item_from(&attributes).and_then(|mut new_items| {
+        keychain_keys::complete_item(&mut new_items[0], reference)?;
+        // Before saving: an item is not kept when what was asked back about it cannot be given.
+        if !result.is_null() {
+            may_answer(&new_items[0], &attributes)?;
+        }
+        insert(new_items)
+    });
+    match saved {
+        Ok(items) => {
+            if !result.is_null() {
+                // Return whichever representation was requested (key reference, persistent reference, etc.).
+                if let Some(saved) = items.last() {
+                    unsafe { *result = result_for(saved, &attributes) };
+                }
+            }
+            SUCCESS
+        }
+        Err(code) => code,
     }
-    new_item.push((ROW_KEY.into(), plist::Value::Integer(next_row(&items))));
-    if !result.is_null() {
-        // Return whichever representation was requested (key reference, persistent reference, etc.).
-        unsafe { *result = result_for(&new_item, &attributes) };
+}
+
+/// Saves new items, all or none, and gives the whole keychain with them last. Called under `LOCK`.
+///
+/// None is saved when one has the identity of an item that is there, or of another new one.
+fn insert(mut new_items: Items) -> Result<Items, i32> {
+    let mut items = load()?;
+    for mut new_item in std::mem::take(&mut new_items.0) {
+        let new_identity = identity(&new_item);
+        let is_there = items.iter().any(|item| identity(item) == new_identity);
+        // Added before the answer either way, so that it is wiped with the others.
+        new_item.push((ROW_KEY.into(), plist::Value::Integer(next_row(&items))));
+        items.push(new_item);
+        if is_there {
+            return Err(DUPLICATE);
+        }
     }
-    items.push(new_item);
     if save(&items) {
-        SUCCESS
+        Ok(items)
     } else {
-        BAD_PARAMETER
+        Err(BAD_PARAMETER)
     }
+}
+
+/// Saves items the Security framework made itself, all or none, answering an `OSStatus`.
+pub(super) fn add_items(new_items: Vec<Item>) -> i32 {
+    let _guard = LOCK.lock().unwrap();
+    insert(Items(new_items)).map_or_else(|code| code, |_| SUCCESS)
 }
 
 extern "C" fn update(query: Id, changes: Id) -> i32 {
     let _guard = LOCK.lock().unwrap();
     let query = query_pairs(query);
     let changes = match item_from(&query_pairs(changes)) {
-        Ok(item) => item,
+        Ok(items) => items,
         Err(code) => return code,
     };
     let mut items = match load() {
@@ -465,9 +447,15 @@ extern "C" fn update(query: Id, changes: Id) -> i32 {
     let mut found = false;
     for item in items.iter_mut().filter(|item| matches(item, &query)) {
         found = true;
-        for (key, value) in &changes {
+        if let Err(code) = keychain_keys::check_update(item, &changes[0]) {
+            return code;
+        }
+        for (key, value) in &changes[0] {
             match item.iter_mut().find(|(entry_key, _)| entry_key == key) {
-                Some(entry) => entry.1 = value.clone(),
+                Some(entry) => {
+                    wipe_value(&mut entry.1);
+                    entry.1 = value.clone();
+                }
                 None => item.push((key.clone(), value.clone())),
             }
         }
@@ -494,12 +482,14 @@ extern "C" fn delete(query: Id) -> i32 {
         Ok(items) => items,
         Err(code) => return code,
     };
-    let before = items.len();
-    items.retain(|item| !matches(item, &query));
-    if items.len() == before {
+    let (removed, kept): (Vec<Item>, Vec<Item>) = std::mem::take(&mut items.0)
+        .into_iter()
+        .partition(|item| matches(item, &query));
+    let (removed, kept) = (Items(removed), Items(kept));
+    if removed.is_empty() {
         return NOT_FOUND;
     }
-    if save(&items) {
+    if save(&kept) {
         SUCCESS
     } else {
         BAD_PARAMETER

@@ -12,10 +12,10 @@ use super::cells::{taken, to_plain};
 use super::errors::{self, failure, give};
 use super::saving::Going;
 use super::settling::Settled;
-use super::shapes::{shape_of, Sort};
+use super::shapes::{shape_of, Rule, Sort};
 use super::state::{state, Cell, Identity, Key};
 use super::stores::{self, Change, Refusal};
-use super::{fetching, history, history_storage, merging, names, sharing, unique};
+use super::{contexts, fetching, history, history_storage, merging, names, sharing, unique};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::Fill;
@@ -118,8 +118,20 @@ extern "C" fn insert_named(class: Class, _: Sel, name: Id, objects: Id) -> Id {
 
 pub(super) fn execute(context: Id, request: Id, error: *mut Id) -> Id {
     let is = |class: &str| runtime::is_kind_of(request, runtime::class_named(class));
+    if !only_databases(context) {
+        let class = string::get(runtime::send(runtime::send(request, "class", &[]), "description", &[]));
+        errors::complain(
+            "NSInternalInconsistencyException",
+            format!("Unknown command type <{class}>"),
+        );
+        return 0;
+    }
     let (done, result) = if is("NSBatchDeleteRequest") {
-        (delete(context, request), "NSBatchDeleteResult")
+        let done = match denying_link(context) {
+            Some(link) => refuse_delete(request, link),
+            None => delete(context, request),
+        };
+        (done, "NSBatchDeleteResult")
     } else if is("NSBatchUpdateRequest") {
         (update(context, request), "NSBatchUpdateResult")
     } else if is("NSBatchInsertRequest") {
@@ -150,6 +162,44 @@ pub(super) fn execute(context: Id, request: Id, error: *mut Id) -> Id {
             0
         }
     }
+}
+
+/// Whether all stores of a context are databases, the only ones that know requests for many rows.
+fn only_databases(context: Id) -> bool {
+    let coordinator = contexts::coordinator_of(context);
+    let state = state();
+    let stores = state.coordinators.get(&coordinator).map(|known| &known.stores);
+    let mut known = stores.into_iter().flatten().filter_map(|store| state.stores.get(store));
+    known.all(|store| store.type_name == "SQLite")
+}
+
+/// A relationship of the context's models that refuses to lose its other side (the "deny" rule), if there is one.
+///
+/// One is enough, on any entity, for Apple's databases to refuse every batch delete.
+fn denying_link(context: Id) -> Option<Id> {
+    let coordinator = contexts::coordinator_of(context);
+    let state = state();
+    let stores = state.coordinators.get(&coordinator)?.stores.iter();
+    let mut fields = stores
+        .filter_map(|store| state.stores.get(store))
+        .flat_map(|store| store.model.shapes.iter())
+        .flat_map(|shape| shape.fields.iter());
+    fields
+        .find(|field| field.link().is_some_and(|link| link.rule == Rule::Deny))
+        .map(|field| field.property)
+}
+
+/// The answer to a batch delete that a relationship forbids: an error, or no names when names were asked for.
+fn refuse_delete(request: Id, link: Id) -> Result<Vec<Key>, Id> {
+    if runtime::send(request, "resultType", &[]) == NAMES {
+        return Ok(Vec::new());
+    }
+    let reason = counted::autorelease(string::make("Delete rule is not supported for batch deletes"));
+    Err(failure(
+        errors::UNSUPPORTED_FEATURE,
+        "A Core Data error occurred.",
+        &[("Reason", reason), ("Relationship", link)],
+    ))
 }
 
 /// Commits changes store by store; objects that contexts have already stay as they are, as on Apple's phones.

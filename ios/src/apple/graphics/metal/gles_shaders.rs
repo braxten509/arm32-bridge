@@ -5,13 +5,12 @@
 //! by `binding.name` so stage-prefixed Step 3A GLSL declarations match cleanly; written textures
 //! are image uniforms, bound by the unit their declaration names.
 //!
-//! Uses `super::{backend, gles_backend, gles_symbols}` and
+//! Uses `super::{backend, gles_backend, gles_symbols, gles_varyings}` and
 //! `crate::apple::graphics::{metal_shaders, opengl}`.
 //!
 //! Main parts, in order: shader constants, `build_render_pipeline`, `build_compute_pipeline`,
 //! and private GLSL rewrite, compile, and link helpers.
 
-use std::collections::HashMap;
 use std::ffi::CString;
 
 use super::backend::RenderPipelineSpec;
@@ -21,6 +20,7 @@ use super::gles_symbols::{
     glDeleteProgram, glGetUniformBlockIndex, glUniformBlockBinding, target_for_resource_kind, GL_COMPUTE_SHADER,
     GL_INVALID_INDEX,
 };
+use super::gles_varyings::{align_varying_interpolation, straighten_values};
 use crate::apple::graphics::metal_shaders::{
     ResourceKind, ShaderStage, TranslatedFunction, FIRST_INSTANCE, FIRST_VERTEX, SAMPLE_POSITIONS, STORAGE_START,
     TARGET_LAYER, TARGET_VIEWPORT,
@@ -154,6 +154,7 @@ fn build_render_pipeline_inner(
     }
     let clip_planes = clip_planes(&mut vertex_source);
     vertex_source = align_varying_interpolation(&vertex_source, &fragment_source);
+    vertex_source = straighten_values(vertex_source, &fragment_source);
     let vertex_storage_count = count_storage_blocks(&vertex_source);
     if vertex_storage_count > 0 {
         fragment_source = shift_storage_bindings(&fragment_source, vertex_storage_count);
@@ -350,78 +351,6 @@ fn clip_planes(source: &mut String) -> u32 {
         .filter(|line| !line.contains("gl_ClipDistance") && !line.contains(CLIP_EXTENSION));
     *source = kept.collect::<Vec<_>>().join("\n");
     0
-}
-
-/// Rewrites vertex shader `out` varying interpolation qualifiers to agree with the fragment shader.
-///
-/// Metal chooses interpolation (`flat`, `smooth`, `centroid`, `sample`) in the fragment function,
-/// whereas OpenGL ES requires matching qualifiers on both stages at link time.
-fn align_varying_interpolation(vertex_source: &str, fragment_source: &str) -> String {
-    let mut fragment_qualifiers: HashMap<&str, &str> = HashMap::new();
-    for line in fragment_source.lines() {
-        if let Some((qualifiers, _, name)) = parse_varying_line(line, "in") {
-            fragment_qualifiers.insert(name, qualifiers);
-        }
-    }
-    if fragment_qualifiers.is_empty() {
-        return vertex_source.to_string();
-    }
-    let mut output = String::with_capacity(vertex_source.len() + 64);
-    for line in vertex_source.lines() {
-        if let Some((_, rest, name)) = parse_varying_line(line, "out") {
-            if let Some(&fragment_prefix) = fragment_qualifiers.get(name) {
-                output.push_str(fragment_prefix);
-                output.push_str(rest);
-                output.push('\n');
-                continue;
-            }
-        }
-        output.push_str(line);
-        output.push('\n');
-    }
-    output
-}
-
-/// Parses a top-level varying declaration (`[qualifiers] <direction> <type> <name>[N];`).
-///
-/// Returns `(qualifiers_with_trailing_space, slice_starting_at_direction, varying_name)`.
-fn parse_varying_line<'a>(line: &'a str, direction: &str) -> Option<(&'a str, &'a str, &'a str)> {
-    if line.starts_with([' ', '\t']) {
-        return None;
-    }
-    let trimmed = line.trim_end();
-    let without_semicolon = trimmed.strip_suffix(';')?;
-    if without_semicolon.contains('(') || without_semicolon.contains('{') {
-        return None;
-    }
-    let mut cursor = 0usize;
-    let bytes = without_semicolon.as_bytes();
-    while cursor < bytes.len() {
-        let word_start = cursor;
-        while cursor < bytes.len() && !bytes[cursor].is_ascii_whitespace() {
-            cursor += 1;
-        }
-        let word = &without_semicolon[word_start..cursor];
-        let is_qualifier = matches!(word, "flat" | "smooth" | "centroid" | "sample" | "noperspective");
-        if is_qualifier {
-            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-                cursor += 1;
-            }
-            continue;
-        }
-        if word != direction {
-            return None;
-        }
-        let qualifiers = &trimmed[..word_start];
-        let rest = &trimmed[word_start..];
-        let last_word = without_semicolon.split_whitespace().last()?;
-        let name = last_word.split('[').next().unwrap_or("");
-        if name.is_empty() || name.starts_with("gl_") {
-            return None;
-        }
-        return Some((qualifiers, rest, name));
-    }
-    None
 }
 
 /// Counts `std430` storage buffer declarations in a shader source.

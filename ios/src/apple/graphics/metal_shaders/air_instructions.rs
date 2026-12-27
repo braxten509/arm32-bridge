@@ -420,9 +420,6 @@ fn jump(emitter: &mut Emitter<'_>, from_block: usize, target_block: usize) -> Re
 fn emit_outputs(emitter: &mut Emitter<'_>, outputs: &[Output], returned: usize) -> Result<(), String> {
     let shape = emitter.value_shape(returned)?;
     let value = emitter.value(returned)?;
-    let position = outputs
-        .iter()
-        .position(|output| matches!(output.role, OutputRole::Position));
     let parts: Vec<String> = match &shape {
         Shape::Struct(fields) => fields
             .fields
@@ -434,7 +431,6 @@ fn emit_outputs(emitter: &mut Emitter<'_>, outputs: &[Output], returned: usize) 
     if parts.len() != outputs.len() {
         return Err("shader result does not match its described outputs".to_string());
     }
-    let depth = position.map(|index| format!("({}).w", parts[index]));
     for (output, part) in outputs.iter().zip(parts.iter()) {
         // A constructor converts between the signed values held here and the declared type.
         let typed = format!("{}({part})", output.shape.glsl());
@@ -460,13 +456,6 @@ fn emit_outputs(emitter: &mut Emitter<'_>, outputs: &[Output], returned: usize) 
                 emitter.line(&format!("frag_color_{location}.{lanes} = {typed};"));
             }
             OutputRole::Color(location) => emitter.line(&format!("frag_color_{location} = {typed};")),
-            // GLSL ES always corrects for distance; this and the fragment shader undo it.
-            OutputRole::Varying {
-                name, straight: true, ..
-            } => match &depth {
-                Some(depth) => emitter.line(&format!("{name} = {typed} * {depth};")),
-                None => emitter.line(&format!("{name} = {typed};")),
-            },
             OutputRole::Varying { name, .. } => emitter.line(&format!("{name} = {typed};")),
         }
     }

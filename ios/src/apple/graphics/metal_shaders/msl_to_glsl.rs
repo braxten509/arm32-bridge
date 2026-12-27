@@ -11,7 +11,9 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use super::glsl_memory::{Offset, Words};
-use super::glsl_shapes::{header, identifier, stage_prefix, struct_declaration, with_extensions, Shape, TextureShape};
+use super::glsl_shapes::{
+    header, identifier, stage_prefix, straight_value, struct_declaration, with_extensions, Shape, TextureShape,
+};
 use super::glsl_textures::CUBE_DIRECTION;
 use super::msl_pointers::collect_mutated_names;
 use super::msl_resources::{
@@ -534,6 +536,9 @@ fn bind_stage_in(
             )?;
             if flat {
                 interface.corner_varyings.push(varying.clone());
+            } else if field.attributes.contains(&MslAttribute::Straight) {
+                items.push(straight_value(&mut interface.declarations, &varying));
+                continue;
             }
             items.push(varying);
         }

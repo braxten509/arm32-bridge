@@ -8,7 +8,9 @@
 use ttf_parser::GlyphId;
 
 use super::font::{build_font_state, resolve_font_state, FontState};
-use super::font_metrics::{font_metrics_tuple, glyph_advance, glyph_for_character, PathOutlineBuilder};
+use super::font_metrics::{font_metrics_tuple, glyph_advance, glyph_for_character};
+use super::kept_attributes::KeptAttributes;
+use super::outline_builders::PathOutlineBuilder;
 use crate::apple::graphics::drawing::{new_path, path_lines};
 use crate::apple::graphics::geometry::{self, Point, Rect, Transform, IDENTITY};
 use crate::apple::shared::counted;
@@ -120,8 +122,8 @@ fn shortened(state: &FontState, line: &str, wide: f64, cut: Cut) -> String {
 /// just above 0; in a frame the first one is at the top, and lines that find no room are left out. `size` is for a text
 /// without a font.
 pub(crate) fn text_outlines(font: Id, size: f64, text: &str, setting: &Setting) -> Vec<Vec<Vec<Point>>> {
-    let state =
-        resolve_font_state(font).unwrap_or_else(|| build_font_state("Helvetica", size, IDENTITY, None, Vec::new()));
+    let state = resolve_font_state(font)
+        .unwrap_or_else(|| build_font_state("Helvetica", size, IDENTITY, None, KeptAttributes::default()));
     let (ascent, descent, leading) = font_metrics_tuple(&state);
     let name = state.name.to_lowercase();
     let is_roomy = ROOMY_FAMILIES
@@ -186,6 +188,7 @@ fn letter_at(state: &FontState, glyph: u16, x: f64, y: f64) -> Vec<Vec<Point>> {
             path,
             scale: state.scale(),
             transform: geometry::concat(state.matrix, place),
+            shape: state.shape,
         };
         loaded.face.outline_glyph(GlyphId(glyph), &mut builder);
     }

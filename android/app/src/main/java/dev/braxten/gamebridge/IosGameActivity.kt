@@ -559,6 +559,8 @@ class IosGameActivity :
     @Suppress("unused")
     fun tlsChannelCall(request: ByteArray): ByteArray = IosTlsChannel.call(request)
 
+    fun keyCall(request: ByteArray): ByteArray = IosSecKeys.call(request)
+
     private external fun nativeDownloadProgress(
         task: Long,
         count: Long,

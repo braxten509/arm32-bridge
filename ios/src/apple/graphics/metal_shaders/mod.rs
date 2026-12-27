@@ -74,6 +74,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub use argument_layouts::{ArgumentLayout, ArgumentSlot, HeldKind, HELD_BYTES};
+pub(crate) use glsl_shapes::STRAIGHT_MARK;
 pub use linking::{function_number, signatures, Signature};
 pub use reflection::{
     ReflectedArgument, ReflectedArgumentKind, ReflectedArray, ReflectedMember, ReflectedStruct, DATA_TYPE_ARRAY,

@@ -328,7 +328,13 @@ pub(super) fn refresh(object: Id, merge: bool) {
         }
     }
     let mut state = state();
-    state.context(context).news.refreshed.add(object);
+    // An object that keeps its changes is still a changed one.
+    let is_changed = merge && state.objects.get(&object).is_some_and(|held| held.touched());
+    let news = &mut state.context(context).news;
+    news.refreshed.add(object);
+    if is_changed {
+        news.updated.add(object);
+    }
     drop(state);
     telling::tell_later(context);
 }
