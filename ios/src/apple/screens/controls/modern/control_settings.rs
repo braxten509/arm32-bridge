@@ -80,19 +80,14 @@ const NEW: &[Described] = &[
 const CONTROLS: &[Described] = &[
     Described {
         name: "UIControl",
-        properties: &[("toolTip", Copied), ("contextMenuInteractionEnabled", Flag(false))],
-        of_object: &[
-            ("contextMenuInteraction", Nothing),
-            ("isSymbolAnimationEnabled", Nothing),
-        ],
+        properties: &[("toolTip", Copied)],
+        of_object: &[("isSymbolAnimationEnabled", Nothing)],
         ..BARE
     },
     Described {
         name: "UIButton",
         properties: &[
-            ("menu", Copied),
             ("role", Kind::Whole(0)),
-            ("changesSelectionAsPrimaryAction", Flag(false)),
             ("preferredMenuElementOrder", Kind::Whole(0)),
             ("pointerInteractionEnabled", Flag(false)),
             ("automaticallyUpdatesConfiguration", Flag(true)),

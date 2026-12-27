@@ -20,6 +20,7 @@ mod view_showing;
 mod view_touches;
 
 pub(crate) use view::{replace_typed, selection_changed};
+pub(crate) use view_touches::word_around;
 
 pub(super) fn register() {
     containers::register();

@@ -266,6 +266,7 @@ fn make_bar_button(item: Id, bar: Id) -> (Id, f64) {
             &[target, action, TOUCH_UP_INSIDE],
         );
     }
+    super::menus::give_menu(button, item);
     (button, width)
 }
 

@@ -42,6 +42,7 @@ mod haptics;
 mod helpers;
 mod keyboard_and_pointer;
 mod labels;
+mod menus;
 pub(crate) mod modern;
 mod motion_effects;
 mod navigation;
@@ -117,6 +118,7 @@ pub use helpers::{call_block_later, call_block_later_releasing, later, not_drawn
 pub(crate) use helpers::{colored as color_of, relayout_holding_stack};
 pub(crate) use labels::label_draws_plainly;
 pub use labels::label_look;
+pub(crate) use menus::offer as offer_text_commands;
 pub(crate) use newer_views::{chosen_tint, tint_moved, tint_of};
 pub use notifications::{app_current_notification_settings, app_register_user_notification_settings};
 #[cfg(test)]

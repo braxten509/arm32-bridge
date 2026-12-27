@@ -23,7 +23,9 @@ const REGION_INSTANCE_SIZE: usize = REGION_RECT_OFFSET + std::mem::size_of::<Rec
 
 /// Registers the shortcut and pointer classes.
 pub(super) fn register() {
-    let command = define_class("UIKeyCommand", "NSObject", OBJECT_INSTANCE_SIZE);
+    define_class("UIMenuElement", "NSObject", OBJECT_INSTANCE_SIZE);
+    define_class("UICommand", "UIMenuElement", OBJECT_INSTANCE_SIZE);
+    let command = define_class("UIKeyCommand", "UICommand", OBJECT_INSTANCE_SIZE);
     class_methods(
         command,
         &[
@@ -45,7 +47,6 @@ pub(super) fn register() {
     stored_settings(
         command,
         &[
-            ("title", Setting::Copied),
             ("discoverabilityTitle", Setting::Copied),
             ("image", Setting::Object),
             ("attributes", Setting::Integer(0)),

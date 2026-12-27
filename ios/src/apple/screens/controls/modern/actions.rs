@@ -32,6 +32,7 @@ const ACTION: &[Described] = &[Described {
         ("discoverabilityTitle", Copied),
         ("selectedImage", Kind::Strong),
         ("sender", Weak),
+        ("handler", Copied),
     ],
     ..BARE
 }];
@@ -61,7 +62,7 @@ pub(super) fn register() {
             ("removeActionForIdentifier:forControlEvents:", remove_named as usize),
             ("sendAction:", send_action as usize),
             ("actionsForTarget:forControlEvent:", actions_for_target as usize),
-            ("enumerateEventHandlers:", nothing_for as usize),
+            ("enumerateEventHandlers:", enumerate_handlers as usize),
         ],
     );
     let button = runtime::class_named("UIButton");
@@ -82,8 +83,6 @@ pub(super) fn register() {
         ],
     );
 }
-
-extern "C" fn nothing_for(_: Id, _: Sel, _: Id) {}
 
 // ----- UIAction -----
 
@@ -222,6 +221,26 @@ extern "C" fn actions_for_target(this: Id, _: Sel, target: Id, events: usize) ->
         0
     } else {
         list(&names)
+    }
+}
+
+/// Calls a block with an action, or a target and its message, for each thing the control tells.
+extern "C" fn enumerate_handlers(this: Id, _: Sel, block: usize) {
+    if block == 0 {
+        return;
+    }
+    let header = block as *const BlockHeader;
+    let call: extern "C" fn(usize, Id, Id, Sel, usize, *mut bool) = unsafe { std::mem::transmute((*header).invoke) };
+    let run = runtime::sel(RUN);
+    let mut stop = false;
+    for (target, message, events) in super::super::control::targets_of(this) {
+        match message == run {
+            true => call(block, target, 0, 0, events, &mut stop),
+            false => call(block, 0, target, message, events, &mut stop),
+        }
+        if stop {
+            return;
+        }
     }
 }
 

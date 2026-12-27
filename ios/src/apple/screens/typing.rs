@@ -385,14 +385,28 @@ extern "C" fn can_become_first_responder(this: Id, _: Sel) -> bool {
 /// Starts editing when a tap finishes inside a `UITextField`.
 extern "C" fn field_touches_ended(this: Id, selector: Sel, touches: Id, event: Id) {
     let tracking = runtime::send(this, "isTracking", &[]) & 0xFF != 0;
+    let was_edited = has_focus(this);
     controls::control_touches_ended(this, selector, touches, event);
     if tracking && flag(this, "touchInside", false) {
         if touched_at(this, touches).is_some_and(|at| controls::is_on_clear(this, at)) {
             clear(this);
         } else {
             runtime::send(this, "becomeFirstResponder", &[]);
+            if was_edited {
+                field_tapped_again(this, runtime::send(touches, "anyObject", &[]));
+            }
         }
     }
+}
+
+/// A field that is being edited offers its commands with a tap, and takes a word with two.
+fn field_tapped_again(field: Id, touch: Id) {
+    match runtime::send(touch, "tapCount", &[]) {
+        2 => runtime::send(field, "select:", &[0]),
+        3 => runtime::send(field, "selectAll:", &[0]),
+        _ => 0,
+    };
+    controls::offer_text_commands(field);
 }
 
 /// Where in a field a touch is.

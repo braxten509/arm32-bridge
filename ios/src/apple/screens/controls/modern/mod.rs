@@ -43,4 +43,5 @@ pub fn register() {
     screen_settings::register();
     control_settings::register();
     super::text_kit::register();
+    super::menus::register();
 }

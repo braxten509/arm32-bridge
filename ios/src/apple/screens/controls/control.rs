@@ -83,8 +83,23 @@ pub(super) fn actions_of(this: Id, target: Id, events: usize) -> Vec<Sel> {
         .unwrap_or_default()
 }
 
+/// Everything `this` tells its targets: target, message and events, in the order they were added.
+pub(super) fn targets_of(this: Id) -> Vec<(Id, Sel, usize)> {
+    let table = TARGETS.lock().unwrap();
+    let list = table.as_ref().and_then(|table| table.get(&this));
+    list.into_iter()
+        .flatten()
+        .map(|entry| (entry.target, entry.action, entry.events))
+        .collect()
+}
+
 /// Sends every target/action matching `events` through `-sendAction:to:forEvent:`.
+///
+/// A menu that opens from the control takes its touches first.
 pub(crate) fn send_actions(this: Id, events: usize, event: Id) {
+    if super::menus::control_event(this, events, event) && events & (TOUCH_UP_INSIDE | TOUCH_UP_OUTSIDE) != 0 {
+        return;
+    }
     let calls: Vec<(Id, Sel)> = TARGETS
         .lock()
         .unwrap()

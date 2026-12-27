@@ -2,7 +2,7 @@
 //!
 //! Used by `super::view`. Uses `super::{view_found, view_places, view_showing}`, `core_data` and `screens::typing`.
 //!
-//! Main parts, in order: `register`, taps, links and pictures, words, and copying, cutting and pasting.
+//! Main parts, in order: `register`, taps, links and pictures, and words.
 
 use std::ops::Range as Units;
 
@@ -10,29 +10,32 @@ use super::view::parts;
 use super::view_found::link_at;
 use super::view_places::Shown;
 use super::view_showing::show_range;
+use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::graphics::geometry::Point;
 use crate::apple::screens::controls::helpers::get_flag;
+use crate::apple::screens::controls::menus;
 use crate::apple::screens::typing;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
+use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// `UITextItemInteractionInvokeDefaultAction`
 const INTERACTION: usize = 0;
+/// A finger that rests this long asks for the commands.
+const REST_SECONDS: f64 = 0.5;
+const DOWN_AT: &str = "touchDownAt";
+const WAS_OFFERED: &str = "commandsWereOffered";
 
 pub(super) fn register(class: Class) {
     methods(
         class,
         &[
-            ("touchesBegan:withEvent:", nothing as usize),
+            ("touchesBegan:withEvent:", touches_began as usize),
             ("touchesMoved:withEvent:", nothing as usize),
             ("touchesCancelled:withEvent:", nothing as usize),
             ("touchesEnded:withEvent:", touches_ended as usize),
-            ("copy:", copy as usize),
-            ("cut:", cut as usize),
-            ("paste:", paste as usize),
-            ("select:", select as usize),
         ],
     );
 }
@@ -49,12 +52,21 @@ fn place_of(touch: Id, view: Id) -> Option<Point> {
     Some(method(touch, selector, view))
 }
 
+/// Notes when the finger came and whether the bar of commands was there; that touch hides it.
+extern "C" fn touches_began(this: Id, _: Sel, _touches: Id, _event: Id) {
+    property_set(this, DOWN_AT, run_loop::media_time().to_bits());
+    property_set(this, WAS_OFFERED, menus::is_offered().into());
+}
+
 extern "C" fn touches_ended(this: Id, _: Sel, touches: Id, _event: Id) {
     let touch = runtime::send(touches, "anyObject", &[]);
     let Some(point) = place_of(touch, this).filter(|_| touch != 0) else {
         return;
     };
     let shown = Shown::of(this);
+    let down = property_get(this, DOWN_AT).map_or(f64::INFINITY, f64::from_bits);
+    let rested = run_loop::media_time() - down >= REST_SECONDS;
+    let was_edited = typing::is_edited(this);
     let selectable = get_flag(this, "selectable", true);
     let editable = get_flag(this, "editable", true);
     if selectable && !typing::is_edited(this) && open_item(this, &shown, point) {
@@ -68,14 +80,20 @@ extern "C" fn touches_ended(this: Id, _: Sel, touches: Id, _event: Id) {
     }
     let offset = shown.offset_near(point);
     let units = &shown.settled.rich.units;
+    let before = typing::selection(this, units);
     let chosen = match runtime::send(touch, "tapCount", &[]) {
+        _ if rested && !editable => word_around(units, shown.letter_at(point).unwrap_or(offset)),
         2 => word_around(units, shown.letter_at(point).unwrap_or(offset)),
         3 => paragraph_around(units, offset),
         _ => offset..offset,
     };
     if editable || !chosen.is_empty() {
+        let is_again = was_edited && chosen == before && property_get(this, WAS_OFFERED) != Some(1);
         typing::store_selection(this, chosen.clone());
-        show_range(this, chosen);
+        show_range(this, chosen.clone());
+        if rested || is_again || !chosen.is_empty() {
+            menus::offer(this);
+        }
     }
 }
 
@@ -161,7 +179,7 @@ fn is_word_unit(unit: u16) -> bool {
 }
 
 /// The word at a place, or the one letter there if it is in none.
-fn word_around(units: &[u16], at: usize) -> Units<usize> {
+pub(crate) fn word_around(units: &[u16], at: usize) -> Units<usize> {
     let at = at.min(units.len().saturating_sub(1));
     if units.get(at).is_none_or(|&unit| !is_word_unit(unit)) {
         return at..(at + 1).min(units.len());
@@ -176,41 +194,6 @@ fn paragraph_around(units: &[u16], at: usize) -> Units<usize> {
     let before = units[..at].iter().rposition(ends);
     let after = units[at..].iter().position(ends);
     before.map_or(0, |place| place + 1)..after.map_or(units.len(), |place| at + place)
-}
-
-// ----- Copying, cutting and pasting -----
-
-fn board() -> Id {
-    runtime::send(runtime::class_named("UIPasteboard"), "generalPasteboard", &[])
-}
-
-extern "C" fn copy(this: Id, _: Sel, _sender: Id) {
-    let range = runtime::send(this, "selectedTextRange", &[]);
-    let text = runtime::send(this, "textInRange:", &[range]);
-    if !string::get(text).is_empty() {
-        runtime::send(board(), "setString:", &[text]);
-    }
-}
-
-extern "C" fn cut(this: Id, selector: Sel, sender: Id) {
-    let units = string::units(runtime::send(this, "text", &[])).to_vec();
-    if get_flag(this, "editable", true) && !typing::selection(this, &units).is_empty() {
-        copy(this, selector, sender);
-        runtime::send(this, "deleteBackward", &[]);
-    }
-}
-
-extern "C" fn paste(this: Id, _: Sel, _sender: Id) {
-    let text = runtime::send(board(), "string", &[]);
-    if text != 0 && get_flag(this, "editable", true) {
-        runtime::send(this, "insertText:", &[text]);
-    }
-}
-
-extern "C" fn select(this: Id, _: Sel, _sender: Id) {
-    let units = string::units(runtime::send(this, "text", &[])).to_vec();
-    let caret = typing::selection(this, &units).start;
-    typing::store_selection(this, word_around(&units, caret));
 }
 
 #[cfg(test)]

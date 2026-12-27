@@ -277,6 +277,11 @@ pub(crate) fn colored(rgba: [f64; 4]) -> Id {
         .or_insert_with(|| counted::retain(make_color(rgba)))
 }
 
+/// Sends a message with one `CGFloat` to `object`.
+pub(super) fn set_float_of(object: Id, name: &str, value: f64) {
+    crate::apple::graphics::layers::send_struct(object, name, value);
+}
+
 /// Defines a `UIView` subclass with standard view instance size.
 pub(super) fn view_class(name: &str, parent: &str) -> Class {
     define_class(name, parent, VIEW_INSTANCE_SIZE)

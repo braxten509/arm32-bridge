@@ -17,11 +17,7 @@ pub(super) fn register() {
     for class in ["UITextField", "UITextView"] {
         methods(
             runtime::class_named(class),
-            &[
-                ("hasText", has_text as usize),
-                ("select:", nothing_for_sender as usize),
-                ("markedTextRange", nothing as usize),
-            ],
+            &[("hasText", has_text as usize), ("markedTextRange", nothing as usize)],
         );
     }
     methods(
@@ -48,8 +44,6 @@ pub(super) fn register() {
 extern "C" fn nothing(_: Id, _: Sel) -> Id {
     0
 }
-
-extern "C" fn nothing_for_sender(_: Id, _: Sel, _sender: Id) {}
 
 extern "C" fn has_text(this: Id, _: Sel) -> bool {
     !string::get(runtime::send(this, "text", &[])).is_empty()

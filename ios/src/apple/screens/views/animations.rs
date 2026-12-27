@@ -357,6 +357,23 @@ fn animate(timing: BlockTiming, animations: usize, completion: usize) {
     });
 }
 
+/// Animates the changes `work` makes, on a spring of this damping if one is given, then calls `done`.
+pub(crate) fn animate_here(
+    seconds: f64,
+    damping: Option<f64>,
+    work: impl FnOnce(),
+    done: Option<Box<dyn FnOnce(bool) + Send>>,
+) {
+    let mut timing = view_timing(seconds, 0.0, 0);
+    timing.spring = damping.map(|damping| Spring::lasting(seconds, damping, 0.0));
+    open_block(timing);
+    work();
+    let started = close_block();
+    if let Some(done) = done {
+        when_all_stopped(started, done, |work| run_loop::post(Work::Native(work)));
+    }
+}
+
 extern "C" fn animate_simple(_class: Class, _selector: Sel, duration: f64, animations: usize) {
     animate(view_timing(duration, 0.0, 0), animations, 0);
 }

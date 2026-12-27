@@ -29,13 +29,6 @@ pub(super) fn register() {
         describe(table);
     }
     methods(
-        runtime::class_named("UIMenuController"),
-        &[
-            ("setTargetRect:inView:", ignore_place as usize),
-            ("showMenuFromView:rect:", ignore_view_place as usize),
-        ],
-    );
-    methods(
         runtime::class_named("UIAccessibilityElement"),
         &[
             ("accessibilityFrame", spoken_frame as usize),
@@ -74,14 +67,6 @@ const MENUS: &[Described] = &[
         name: "UIMenuController",
         properties: &[("menuItems", Copied), ("arrowDirection", Number(0))],
         of_class: &[("sharedMenuController", Shared)],
-        of_object: &[
-            ("isMenuVisible", Whole(NO)),
-            ("setMenuVisible:", Nothing),
-            ("setMenuVisible:animated:", Nothing),
-            ("hideMenu", Nothing),
-            ("hideMenuFromView:", Nothing),
-            ("update", Nothing),
-        ],
         ..BARE
     },
     Described {
@@ -139,26 +124,13 @@ const MENUS: &[Described] = &[
     Described {
         name: "UIContextMenuInteraction",
         properties: &[("delegate", Weak), ("view", Weak), ("menuAppearance", Number(0))],
-        of_object: &[
-            ("initWithDelegate:", Fill(&["delegate"])),
-            ("willMoveToView:", Nothing),
-            ("didMoveToView:", Nothing),
-            ("dismissMenu", Nothing),
-            ("updateVisibleMenuWithBlock:", Nothing),
-        ],
+        of_object: &[("initWithDelegate:", Fill(&["delegate"]))],
         ..BARE
     },
     Described {
         name: "UIEditMenuInteraction",
         properties: &[("delegate", Weak), ("view", Weak)],
-        of_object: &[
-            ("initWithDelegate:", Fill(&["delegate"])),
-            ("willMoveToView:", Nothing),
-            ("didMoveToView:", Nothing),
-            ("presentEditMenuWithConfiguration:", Nothing),
-            ("dismissMenu", Nothing),
-            ("reloadVisibleMenu", Nothing),
-        ],
+        of_object: &[("initWithDelegate:", Fill(&["delegate"]))],
         ..BARE
     },
     Described {
@@ -533,10 +505,6 @@ const LANGUAGES: &[Described] = &[
 ];
 
 // ----- more than a table can say -----
-
-extern "C" fn ignore_place(_this: Id, _: Sel, _place: Rect, _view: Id) {}
-
-extern "C" fn ignore_view_place(_this: Id, _: Sel, _view: Id, _place: Rect) {}
 
 const FRAME: [&str; 4] = ["spoken.x", "spoken.y", "spoken.width", "spoken.height"];
 
