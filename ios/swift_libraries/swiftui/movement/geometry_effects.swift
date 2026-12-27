@@ -6,6 +6,7 @@
 
 import CoreGraphics
 import QuartzCore
+import UIKit
 
 @frozen
 public struct ProjectionTransform {
@@ -191,6 +192,23 @@ public struct _OffsetEffect: GeometryEffect, Equatable {
     nonisolated public var animatableData: CGSize.AnimatableData {
         get { return offset.animatableData }
         set { offset.animatableData = newValue }
+    }
+    nonisolated public static func _makeView(
+        modifier: _GraphValue<_OffsetEffect>, inputs: _ViewInputs,
+        body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
+    ) -> _ViewOutputs {
+        let offset = moved(modifier.value, inputs, "effect").offset
+        // Places keep to whole pixels; what is left of the way is drawn as a transform.
+        let scale = UIScreen.main.scale
+        let step = CGSize(
+            width: (offset.width * scale).rounded() / scale, height: (offset.height * scale).rounded() / scale)
+        let rest = _OffsetEffect(offset: CGSize(width: offset.width - step.width, height: offset.height - step.height))
+        return body(_Graph(), inputs).changing { item in
+            let shifted = rest.offset == .zero ? item : item.transformed { rest.effectValue(size: $0) }
+            return shifted.placed { whole, look, host, place in
+                place(whole.moved(step.width, step.height), look, host)
+            }
+        }
     }
 }
 

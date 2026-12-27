@@ -17,10 +17,11 @@ use super::coder::{
     super_init_with_coder,
 };
 use crate::apple::core_data::{collections, string};
-use crate::apple::screens::views::{property_set, property_set_object, view_state};
+use crate::apple::screens::views::{built_for_ios6, property_get, property_set, property_set_object, view_state};
 use crate::apple::screens::{controls, tables};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::loader::linked_sdk::built_with_sdk_at_least;
 
 const ROOT_INSTANCE_SIZE: usize = 8;
 
@@ -501,6 +502,14 @@ extern "C" fn cell_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
         }
     }
     let content = runtime::send(this, "contentView", &[]);
+    if !built_for_ios6() && built_with_sdk_at_least(11) {
+        if property_get(this, "preservesSuperviewLayoutMargins").is_none() {
+            property_set(this, "preservesSuperviewLayoutMargins", 1);
+        }
+        if content != 0 && property_get(content, "preservesSuperviewLayoutMargins").is_none() {
+            property_set(content, "preservesSuperviewLayoutMargins", 1);
+        }
+    }
     let separator_type = runtime::class_named("_UITableViewCellSeparatorView");
     for &child in &view_state(this).subviews {
         if runtime::is_kind_of(child, separator_type) {
@@ -516,6 +525,10 @@ extern "C" fn cell_init_with_coder(this: Id, _: Sel, coder: Id) -> Id {
         // A view the nib couldn't make (nil) is left out.
         if let Some(view) = object_for(coder, key).filter(|&view| view != 0) {
             property_set(this, stored, view as u64);
+            if stored == "textLabel" && !built_for_ios6() && get_id(view, "textColor") == 0 {
+                let color = runtime::send(runtime::class_named("UIColor"), "labelColor", &[]);
+                own_send(view, "setTextColor:", &[color]);
+            }
             if view_state(view).superview == 0 {
                 own_send(content, "addSubview:", &[view]);
             }

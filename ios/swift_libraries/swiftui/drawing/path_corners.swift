@@ -7,6 +7,15 @@
 
 import CoreGraphics
 
+private let circularCornerControl: CGFloat = 0.4477152502
+private let continuousCornerReach: CGFloat = 1.528665
+private let continuousFirstControl: CGFloat = 1.088492 / continuousCornerReach
+private let continuousSecondControl: CGFloat = 0.868407 / continuousCornerReach
+private let continuousMiddlePointAlong: CGFloat = 0.631494 / continuousCornerReach
+private let continuousMiddlePointAcross: CGFloat = 0.074911 / continuousCornerReach
+private let continuousArcControlAlong: CGFloat = 0.372824 / continuousCornerReach
+private let continuousArcControlAcross: CGFloat = 0.169060 / continuousCornerReach
+
 public enum RoundedCornerStyle: Hashable, Sendable {
     case circular
     case continuous
@@ -116,7 +125,7 @@ struct CornerSizes: Equatable {
     func outline(_ rect: CGRect, _ style: RoundedCornerStyle) -> CGPath {
         let outline = CGMutablePath()
         guard rect.size.width >= 0, rect.size.height >= 0 else { return outline }
-        let reach: CGFloat = style == .continuous ? 1.5287 : 1
+        let reach: CGFloat = style == .continuous ? continuousCornerReach : 1
         let widths = sizes.map { max(0, $0.width) * reach }
         let heights = sizes.map { max(0, $0.height) * reach }
         let largestWidth = max(widths[0] + widths[1], widths[2] + widths[3])
@@ -130,24 +139,36 @@ struct CornerSizes: Equatable {
         ]
         let horizontalSigns: [CGFloat] = [1, -1, -1, 1]
         let verticalSigns: [CGFloat] = [1, 1, -1, -1]
-        for index in vertices.indices {
+        let cornerOrder = [2, 3, 0, 1]
+        outline.move(to: CGPoint(x: rect.right, y: (rect.top + rect.bottom) / 2))
+        for index in cornerOrder {
             let vertex = vertices[index]
             let width = widths[index] * horizontalSigns[index] * factor
             let height = heights[index] * verticalSigns[index] * factor
-            let reverse = index.isMultiple(of: 2)
-            func point(_ first: CGFloat, _ second: CGFloat) -> CGPoint {
-                let (horizontal, vertical) = reverse ? (second, first) : (first, second)
+            let entersVertically = index.isMultiple(of: 2)
+            func point(_ alongEnter: CGFloat, _ alongExit: CGFloat) -> CGPoint {
+                let (horizontal, vertical) = entersVertically ? (alongExit, alongEnter) : (alongEnter, alongExit)
                 return CGPoint(x: vertex.x + width * horizontal, y: vertex.y + height * vertical)
             }
-            let start = point(1, 0)
-            if index == 0 { outline.move(to: start) } else { outline.addLine(to: start) }
+            outline.addLine(to: point(1, 0))
             if style == .circular {
-                let control: CGFloat = 0.4477152502
-                outline.addCurve(to: point(0, 1), control1: point(control, 0), control2: point(0, control))
+                outline.addCurve(
+                    to: point(0, 1),
+                    control1: point(circularCornerControl, 0),
+                    control2: point(0, circularCornerControl))
             } else {
-                outline.addCurve(to: point(0.284, 0.066), control1: point(0.68, 0), control2: point(0.439, 0))
-                outline.addCurve(to: point(0.066, 0.284), control1: point(0.17, 0.115), control2: point(0.115, 0.17))
-                outline.addCurve(to: point(0, 1), control1: point(0, 0.439), control2: point(0, 0.68))
+                outline.addCurve(
+                    to: point(continuousMiddlePointAlong, continuousMiddlePointAcross),
+                    control1: point(continuousFirstControl, 0),
+                    control2: point(continuousSecondControl, 0))
+                outline.addCurve(
+                    to: point(continuousMiddlePointAcross, continuousMiddlePointAlong),
+                    control1: point(continuousArcControlAlong, continuousArcControlAcross),
+                    control2: point(continuousArcControlAcross, continuousArcControlAlong))
+                outline.addCurve(
+                    to: point(0, 1),
+                    control1: point(0, continuousSecondControl),
+                    control2: point(0, continuousFirstControl))
             }
         }
         outline.closeSubpath()

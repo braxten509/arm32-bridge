@@ -95,7 +95,9 @@ public struct Path: Equatable, LosslessStringConvertible, @unchecked Sendable {
         init(_ path: CGPath) { self.path = path }
 
         @usableFromInline
-        package static func == (first: PathBox, second: PathBox) -> Bool { return first.path == second.path }
+        package static func == (first: PathBox, second: PathBox) -> Bool {
+            return first.path == second.path || pathElements(first.path) == pathElements(second.path)
+        }
     }
 
     @usableFromInline
@@ -168,7 +170,7 @@ public struct Path: Equatable, LosslessStringConvertible, @unchecked Sendable {
     }
 
     public static func == (first: Path, second: Path) -> Bool {
-        return first.storage == second.storage || first.cgPath == second.cgPath
+        return first.storage == second.storage
     }
 
     @frozen
@@ -283,4 +285,21 @@ public struct Path: Equatable, LosslessStringConvertible, @unchecked Sendable {
     public func offsetBy(dx: CGFloat, dy: CGFloat) -> Path {
         return applying(CGAffineTransform(moving: dx, dy))
     }
+}
+
+private func pathElements(_ path: CGPath) -> [Path.Element] {
+    var elements: [Path.Element] = []
+    path.applyWithBlock { element in
+        let part = element.pointee
+        let points = part.points
+        switch part.type {
+        case .moveToPoint: elements.append(.move(to: points[0]))
+        case .addLineToPoint: elements.append(.line(to: points[0]))
+        case .addQuadCurveToPoint: elements.append(.quadCurve(to: points[1], control: points[0]))
+        case .addCurveToPoint: elements.append(.curve(to: points[2], control1: points[0], control2: points[1]))
+        case .closeSubpath: elements.append(.closeSubpath)
+        @unknown default: break
+        }
+    }
+    return elements
 }

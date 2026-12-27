@@ -38,6 +38,9 @@ const RESIZING_MODE_TILE: isize = 0;
 /// The app folder's files, listed once per folder (an app's bundle files do not change).
 static APP_FILES: Mutex<Option<HashMap<String, HashSet<String>>>> = Mutex::new(None);
 
+/// Draws a picture whose pixels nobody has asked for yet; answers a `CGImage` that the asker retains.
+pub type DrawnLater = Arc<dyn Fn() -> Id + Send + Sync>;
+
 /// Metadata and lazily decoded backing handles stored on every `UIImage` instance.
 #[derive(Default)]
 pub struct ImageInfo {
@@ -45,6 +48,8 @@ pub struct ImageInfo {
     pub path: String,
     /// Raw file bytes kept until `CGImage` is first decoded, then dropped to avoid holding pixels twice.
     pub bytes: Mutex<Option<Arc<Vec<u8>>>>,
+    /// Stands for a file: draws the picture when `CGImage` is first asked for, as with symbols.
+    pub drawn_later: Option<DrawnLater>,
     pub pixels: (u32, u32),
     pub scale: f64,
     /// `UIImageOrientation` (`0` = up).
@@ -256,7 +261,7 @@ pub(crate) fn image_changed(image: Id, change: impl FnOnce(&mut ImageInfo)) -> I
     if let Some(&picture) = info.cg.get() {
         counted::retain(picture);
         let _ = cg.set(picture);
-    } else if bytes.is_none() {
+    } else if bytes.is_none() && info.drawn_later.is_none() {
         let picture = drawing::image_cg(image);
         counted::retain(picture);
         let _ = cg.set(picture);
@@ -264,6 +269,7 @@ pub(crate) fn image_changed(image: Id, change: impl FnOnce(&mut ImageInfo)) -> I
     let mut copy = ImageInfo {
         path: info.path.clone(),
         bytes: Mutex::new(bytes),
+        drawn_later: info.drawn_later.clone(),
         pixels: info.pixels,
         scale: info.scale,
         orientation: info.orientation,

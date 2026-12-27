@@ -6,20 +6,15 @@
 //! Main parts, in order: `show_selection`, the methods, `tap_row` and `leave_row`.
 
 use super::cells::set_cell_selected;
-use super::{changes, flag, get_id, rows_of, tell};
+use super::{changes, flag, get_id, parts_of, rows_of, tell};
 use crate::apple::screens::controls;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// Syncs every displayed cell's selected flag with the table's current selection set.
 fn show_selection(table: Id) {
-    let selection = controls::selected(table);
-    for (cell, path) in rows_of(table) {
-        set_cell_selected(
-            cell,
-            selection
-                .iter()
-                .any(|&selected_path| controls::same_path(selected_path, path)),
-        );
+    let selection: Vec<(usize, usize)> = controls::selected(table).into_iter().map(parts_of).collect();
+    for (cell, place) in rows_of(table) {
+        set_cell_selected(cell, selection.contains(&place));
     }
 }
 

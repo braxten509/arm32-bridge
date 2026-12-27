@@ -142,6 +142,9 @@ pub fn image_cg(picture: Id) -> Id {
         return 0;
     };
     *info.cg.get_or_init(|| {
+        if let Some(draw) = &info.drawn_later {
+            return counted::retain(draw());
+        }
         // Consume initial bytes once so compressed data is not retained alongside pixels.
         let bytes = info
             .bytes

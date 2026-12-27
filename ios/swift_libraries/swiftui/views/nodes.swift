@@ -132,7 +132,8 @@ final class Node {
     func remaking<Answer>(_ work: () -> Answer) -> Answer {
         used = []
         let answer = work()
-        for (key, child) in children where !used.contains(key) {
+        let dropped = children.filter { !used.contains($0.key) }.sorted { $0.value.number < $1.value.number }
+        for (key, child) in dropped {
             children[key] = nil
             letGo(child, key)
         }

@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use super::control;
+use super::fonts::{font, SYSTEM_FONT};
 use super::helpers::{
     call_rect, class_is, copied, frame_of, get_flag, get_id, new_view_named, screen_rect, set_frame, tell, text_of,
     view_class, OBJECT_INSTANCE_SIZE,
@@ -29,13 +30,15 @@ use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::loader::linked_sdk::built_with_sdk_at_least;
 
 const DEFAULT_ROW_HEIGHT: f64 = 44.0;
-/// What lies behind the rows: plain tables, then grouped ones since iOS 7 and before.
-const WHITE: Shade = ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
-const GROUPED_GRAY: Shade = ([0.94, 0.94, 0.96, 1.0], [0.0, 0.0, 0.0, 1.0]);
+const AUTO_HEIGHT_SDK: u32 = 11;
+const VALUE2_FONT_SIZE: f64 = 13.0;
+const SUBTITLE_DETAIL_FONT_SIZE: f64 = 12.0;
+const ALIGNMENT_RIGHT: usize = 2;
+/// iOS 6 grouped table background.
 const GROUPED_BLUE: Shade = ([0.77, 0.8, 0.83, 1.0], [0.77, 0.8, 0.83, 1.0]);
-const DEFAULT_SECTION_HEIGHT: f64 = 22.0;
 /// `UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight`.
 const FLEXIBLE_SIZE: usize = 2 | 16;
 
@@ -145,6 +148,17 @@ pub(crate) fn deselect_path(view: Id, path: Id) {
     keep_selected(view, list);
 }
 
+/// Replaces `view`'s selected index paths in one step, preserving multi-selection regardless of mode.
+pub(crate) fn replace_selection(view: Id, list: Vec<Id>) {
+    let mut unique = Vec::with_capacity(list.len());
+    for path in list {
+        if path != 0 && !unique.iter().any(|&existing| same_path(existing, path)) {
+            unique.push(path);
+        }
+    }
+    keep_selected(view, unique);
+}
+
 /// Clears all selected rows or items for `view` (called on `-reloadData`).
 pub(crate) fn clear_selection(view: Id) {
     keep_selected(view, Vec::new());
@@ -164,12 +178,6 @@ pub(super) fn register() {
             ("setTableHeaderView:", table_set_header as usize),
             ("tableFooterView", table_footer as usize),
             ("setTableFooterView:", table_set_footer as usize),
-            ("rowHeight", table_row_height as usize),
-            ("setRowHeight:", table_set_row_height as usize),
-            ("sectionHeaderHeight", table_section_header_height as usize),
-            ("setSectionHeaderHeight:", table_set_section_header_height as usize),
-            ("sectionFooterHeight", table_section_footer_height as usize),
-            ("setSectionFooterHeight:", table_set_section_footer_height as usize),
             ("separatorStyle", table_separator_style as usize),
             ("setSeparatorStyle:", table_set_separator_style as usize),
             ("separatorColor", table_separator_color as usize),
@@ -198,6 +206,7 @@ pub(super) fn register() {
             ("init", table_controller_init as usize),
             ("initWithStyle:", table_controller_init_style as usize),
             ("loadView", table_controller_load_view as usize),
+            ("viewWillAppear:", table_controller_view_will_appear as usize),
             ("tableView", table_controller_table as usize),
             ("setTableView:", table_controller_set_table as usize),
             ("clearsSelectionOnViewWillAppear", controller_clears_selection as usize),
@@ -276,6 +285,9 @@ pub(super) fn cell_content_view(this: Id) -> Id {
             size,
         },
     );
+    if !built_for_ios6() && built_with_sdk_at_least(AUTO_HEIGHT_SDK) && class_is(this, "UITableViewCell") {
+        property_set(view, "preservesSuperviewLayoutMargins", 1);
+    }
     property_set(this, "contentView", view as u64);
     runtime::send(this, "addSubview:", &[view]);
     view
@@ -301,27 +313,6 @@ define_property!(table_style, table_set_style_unused, "style", isize, 0);
 define_property!(table_data_source, table_set_data_source, "dataSource", assign, 0);
 define_property!(table_header, keep_header, "tableHeaderView", id, 0);
 define_property!(table_footer, keep_footer, "tableFooterView", id, 0);
-define_property!(
-    table_row_height,
-    table_set_row_height,
-    "rowHeight",
-    f64,
-    DEFAULT_ROW_HEIGHT
-);
-define_property!(
-    table_section_header_height,
-    table_set_section_header_height,
-    "sectionHeaderHeight",
-    f64,
-    DEFAULT_SECTION_HEIGHT
-);
-define_property!(
-    table_section_footer_height,
-    table_set_section_footer_height,
-    "sectionFooterHeight",
-    f64,
-    DEFAULT_SECTION_HEIGHT
-);
 define_property!(
     table_separator_style,
     table_set_separator_style,
@@ -488,11 +479,11 @@ extern "C" fn table_init_with_frame(this: Id, _: Sel, frame: Rect) -> Id {
 fn start_table(this: Id, frame: Rect) -> Id {
     let this = scroll_init_with_frame(this, 0, frame);
     let color = match (property_get(this, "style").unwrap_or(0), built_for_ios6()) {
-        (0, _) => WHITE,
-        (_, false) => GROUPED_GRAY,
-        (_, true) => GROUPED_BLUE,
+        (0, _) => runtime::send(runtime::class_named("UIColor"), "systemBackgroundColor", &[]),
+        (_, false) => runtime::send(runtime::class_named("UIColor"), "systemGroupedBackgroundColor", &[]),
+        (_, true) => shade_color(GROUPED_BLUE),
     };
-    runtime::send(this, "setBackgroundColor:", &[shade_color(color)]);
+    runtime::send(this, "setBackgroundColor:", &[color]);
     this
 }
 
@@ -571,9 +562,27 @@ extern "C" fn table_controller_load_view(this: Id, _: Sel) {
     let imp = runtime::imp_for(table, selector).expect("UITableView initWithFrame:style:");
     let function: extern "C" fn(Id, Sel, Rect, usize) -> Id = unsafe { std::mem::transmute(imp) };
     let table = function(table, selector, screen_rect(), style);
-    property_set(table, "dataSource", this as u64);
+    if get_id(this, "staticDataSource") != 0 {
+        property_set(table, "dataSource", this as u64);
+    }
     property_set(table, "delegate", this as u64);
     runtime::send(this, "setView:", &[table]);
+}
+
+extern "C" fn table_controller_view_will_appear(this: Id, selector: Sel, animated: u8) {
+    let view = get_id(this, "view");
+    let is_subclass = runtime::lock().class_of(this) != runtime::class_named("UITableViewController");
+    if is_subclass
+        && class_is(view, "UITableView")
+        && get_id(view, "dataSource") == 0
+        && property_get(view, "dataSource").is_none()
+    {
+        runtime::send(view, "setDataSource:", &[this]);
+    }
+    if let Some(super_imp) = runtime::lock().lookup(runtime::class_named("UIViewController"), selector) {
+        let super_method: extern "C" fn(Id, Sel, u8) = unsafe { std::mem::transmute(super_imp) };
+        super_method(this, selector, animated);
+    }
 }
 
 extern "C" fn table_controller_table(this: Id, _: Sel) -> Id {
@@ -594,9 +603,8 @@ extern "C" fn cell_init_with_style(this: Id, _: Sel, style: isize, identifier: I
     property_set(this, "reuseIdentifier", copied(identifier) as u64);
     let (w, _, _) = screen_points();
     let this = call_rect(this, "initWithFrame:", Rect::new(0.0, 0.0, w, DEFAULT_ROW_HEIGHT));
-    // Before iOS 7 the table showed through its rows.
-    if this != 0 && !built_for_ios6() {
-        runtime::send(this, "setBackgroundColor:", &[shade_color(WHITE)]);
+    if this != 0 && !built_for_ios6() && built_with_sdk_at_least(AUTO_HEIGHT_SDK) {
+        property_set(this, "preservesSuperviewLayoutMargins", 1);
     }
     this
 }
@@ -616,15 +624,51 @@ fn cell_child(this: Id, key: &'static str, class: &str) -> Id {
 }
 
 extern "C" fn cell_text_label(this: Id, _: Sel) -> Id {
-    cell_child(this, "textLabel", "UILabel")
+    let existing = property_get(this, "textLabel").unwrap_or(0) as Id;
+    if existing != 0 {
+        return existing;
+    }
+    let label = cell_child(this, "textLabel", "UILabel");
+    if !built_for_ios6() && class_is(this, "UITableViewCell") {
+        let color = runtime::send(runtime::class_named("UIColor"), "labelColor", &[]);
+        runtime::send(label, "setTextColor:", &[color]);
+        if property_get(this, "cellStyle").unwrap_or(0) == 2 {
+            runtime::send(label, "setFont:", &[font(SYSTEM_FONT, VALUE2_FONT_SIZE)]);
+            runtime::send(label, "setTextAlignment:", &[ALIGNMENT_RIGHT]);
+        }
+    }
+    label
 }
 
 /// Returns `detailTextLabel`, or nil for default cell style (`0`), matching UIKit.
 extern "C" fn cell_detail_label(this: Id, _: Sel) -> Id {
-    if property_get(this, "cellStyle").unwrap_or(0) == 0 {
+    let style = property_get(this, "cellStyle").unwrap_or(0);
+    if style == 0 {
         return 0;
     }
-    cell_child(this, "detailTextLabel", "UILabel")
+    let existing = property_get(this, "detailTextLabel").unwrap_or(0) as Id;
+    if existing != 0 {
+        return existing;
+    }
+    let label = cell_child(this, "detailTextLabel", "UILabel");
+    if !built_for_ios6() {
+        let color_name = if style == 1 {
+            "secondaryLabelColor"
+        } else {
+            "labelColor"
+        };
+        let color = runtime::send(runtime::class_named("UIColor"), color_name, &[]);
+        runtime::send(label, "setTextColor:", &[color]);
+        if style == 2 || style == 3 {
+            let size = if style == 2 {
+                VALUE2_FONT_SIZE
+            } else {
+                SUBTITLE_DETAIL_FONT_SIZE
+            };
+            runtime::send(label, "setFont:", &[font(SYSTEM_FONT, size)]);
+        }
+    }
+    label
 }
 
 extern "C" fn cell_image_view(this: Id, _: Sel) -> Id {

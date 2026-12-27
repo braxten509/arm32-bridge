@@ -79,10 +79,14 @@ final class LazyLines {
     /// Where the list began in what is scrolled, when it was last placed.
     private var lastStart: CGFloat = 0
     private var shown: [LaterKey: LaterView] = [:]
+    /// Whether the view itself was rebuilt since its last placement, allowing off-screen rows to be dropped.
+    private var wasRebuilt = true
     /// The first line that was seen, to keep it where it is when those above it turn out otherwise.
     private var firstSeen: (key: PartKey, start: CGFloat)?
 
     init(_ node: Node) { self.node = node }
+
+    func markRebuilt() { wasRebuilt = true }
 
     /// All the lines as one part. `entries` gives what they hold now.
     func item(
@@ -199,39 +203,48 @@ final class LazyLines {
     ) -> Laid {
         let columns = style.columns?(across) ?? []
         var known = lengths[across] ?? [:]
+        var frozenUsual: CGFloat?
         var measured: Set<PartKey> = []
         var laid = Laid(slots: [], lines: [], columns: columns, length: 0, seen: 0..<0)
-        for _ in 0..<200 {
+        var passes = 0
+        // Every pass opens one more line at most, so there may be as many as there are lines, and some to settle.
+        while passes < 200 + laid.lines.count {
+            passes += 1
             laid.slots = open(entries)
             laid.lines = lines(laid.slots, style, max(columns.count, 1))
-            // Lines that weren't seen yet are taken to be as long as the others.
-            let content = laid.lines.filter { $0.role == .content }.compactMap {
-                known[laid.slots[$0.slots.lowerBound].key]
-            }
-            let lengths = content.isEmpty ? Array(known.values) : content
-            let usual = lengths.isEmpty ? estimate : lengths.reduce(0, +) / CGFloat(lengths.count)
+            let mean = meanLength(laid, known)
+            let hasEstimate = mean != nil || estimate > 0
+            // Held from when the first two lines are known, so that the guesses don't move while lines are made.
+            if frozenUsual == nil, known.count >= min(2, laid.lines.count) { frozenUsual = mean }
+            let usual = frozenUsual ?? mean ?? estimate
             var end: CGFloat = 0
             var (first, last): (Int?, Int) = (nil, 0)
             for index in laid.lines.indices {
                 laid.lines[index].start = end + laid.lines[index].gap
                 laid.lines[index].length = known[laid.slots[laid.lines[index].slots.lowerBound].key] ?? usual
                 end = laid.lines[index].start + laid.lines[index].length
-                // A line without a length counts as seen, or a list of empty views would never be made.
+                guard hasEstimate else { continue }
                 let start = laid.lines[index].start
-                var isSeen =
-                    start < seen.upperBound && (end > seen.lowerBound || end == start && end >= seen.lowerBound)
-                // One that is there already stays until it is quite out of sight.
-                if !isSeen, start <= seen.upperBound, end >= seen.lowerBound {
-                    isSeen = laid.slots[laid.lines[index].slots].contains {
-                        $0.later.map { shown[$0.key] != nil } ?? false
-                    }
+                let length = laid.lines[index].length
+                let wasShown = laid.slots[laid.lines[index].slots].contains {
+                    $0.later.map { shown[$0.key] != nil } ?? false
+                }
+                // A newly entered row waits until its middle crosses the leading edge;
+                // one already shown stays while overlapping.
+                let isSeen: Bool
+                if wasShown {
+                    let reachesPast = end > seen.lowerBound || end == start && end >= seen.lowerBound
+                    isSeen = start < seen.upperBound && reachesPast
+                } else {
+                    let passesStart = length > 0 ? start + length / 2 >= seen.lowerBound : end >= seen.lowerBound
+                    isSeen = start < seen.upperBound && passesStart
                 }
                 if isSeen { (first, last) = (first ?? index, index) }
             }
             laid.length = end
             laid.seen = first.map { $0..<last + 1 } ?? 0..<0
             var isDone = true
-            // The first two are always known, to guess the rest from.
+            // The first two are always measured, to guess the rest from.
             let guides = known.count < 2 ? Set(0..<min(2, laid.lines.count)) : []
             for index in guides.union(wanted(laid, style)).sorted() {
                 let line = laid.lines[index]
@@ -239,7 +252,7 @@ final class LazyLines {
                 if !missing.isEmpty {
                     missing.forEach { _ = $0.later?.openedOut() }
                     isDone = false
-                    continue
+                    break
                 }
                 let key = laid.slots[line.slots.lowerBound].key
                 guard measured.insert(key).inserted else { continue }
@@ -251,9 +264,34 @@ final class LazyLines {
             }
             if isDone { break }
         }
+        guessRest(&laid, known)
         lengths[across] = known
         if lengths.count > 4 { lengths = [across: known] }
         return laid
+    }
+
+    /// How long the lines that were measured are on average, headers and footers aside if there are others.
+    private func meanLength(_ laid: Laid, _ known: [PartKey: CGFloat]) -> CGFloat? {
+        let content = laid.lines.filter { $0.role == .content }.compactMap {
+            known[laid.slots[$0.slots.lowerBound].key]
+        }
+        let measured = content.isEmpty ? Array(known.values) : content
+        return measured.isEmpty ? nil : measured.reduce(0, +) / CGFloat(measured.count)
+    }
+
+    /// Guesses the lines after those seen once more, from all that was measured by now.
+    ///
+    /// Lines before and among the seen ones stay where they are, so that nothing in sight moves.
+    private func guessRest(_ laid: inout Laid, _ known: [PartKey: CGFloat]) {
+        guard let usual = meanLength(laid, known) else { return }
+        let first = laid.seen.isEmpty ? 0 : laid.seen.upperBound
+        var end = first > 0 ? laid.lines[first - 1].start + laid.lines[first - 1].length : 0
+        for index in first..<laid.lines.count {
+            laid.lines[index].start = end + laid.lines[index].gap
+            laid.lines[index].length = known[laid.slots[laid.lines[index].slots.lowerBound].key] ?? usual
+            end = laid.lines[index].start + laid.lines[index].length
+        }
+        laid.length = end
     }
 
     /// The lines to have ready: those that are seen, and the headers and footers that stay in sight with them.
@@ -309,7 +347,18 @@ final class LazyLines {
         }
         var (items, places): ([Item], [Place]) = ([], [])
         var now: [LaterKey: LaterView] = [:]
-        for index in wanted(laid, style) {
+        var active = wanted(laid, style)
+        let activeKeys = Set(active.flatMap { laid.slots[laid.lines[$0].slots].compactMap { $0.later?.key } })
+        let hasNewRow = activeKeys.contains { shown[$0] == nil }
+        let hasKeptRow = activeKeys.contains { shown[$0] != nil }
+        if !wasRebuilt, !hasNewRow, hasKeptRow {
+            let kept = laid.lines.indices.filter { index in
+                laid.slots[laid.lines[index].slots].contains { $0.later.map { shown[$0.key] != nil } ?? false }
+            }
+            active = Array(Set(active).union(kept)).sorted()
+        }
+        wasRebuilt = false
+        for index in active {
             let line = laid.lines[index]
             let isPinned = isPinned(line, style)
             let start = isPinned ? pinned(line, laid, seen) : line.start

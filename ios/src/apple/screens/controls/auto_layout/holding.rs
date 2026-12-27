@@ -172,6 +172,21 @@ pub(super) fn deactivate(rule: Id) {
 
 // ----- Marking trees as changed -----
 
+/// Reports whether `view` or any descendant uses Auto Layout rules.
+pub(in crate::apple::screens) fn has_rules_in_subtree(view: Id) -> bool {
+    fn walk(view: Id, depth: usize) -> bool {
+        if view == 0 || depth > MOST_PARENTS {
+            return false;
+        }
+        let state = view_state(view);
+        if !state.automatic.rules.is_empty() || (depth > 0 && state.automatic.placed_by_rules) {
+            return true;
+        }
+        state.subviews.iter().any(|&child| walk(child, depth + 1))
+    }
+    walk(view, 0)
+}
+
 /// Has the tree around `view` worked out again before the next layout.
 pub(in crate::apple::screens) fn layout_changed(view: Id) {
     IN_USE.store(true, Ordering::Relaxed);
@@ -206,10 +221,12 @@ pub(crate) fn own_size_changed(view: Id) {
             layout_changed(view);
         }
     }
+    crate::apple::screens::tables::note_invalidation(view, true);
 }
 
 /// Hears that `view` has a new frame that `super::passes` did not set.
 pub(crate) fn geometry_changed(view: Id) {
+    super::margins::view_geometry_changed(view);
     if !in_use() {
         return;
     }
@@ -239,6 +256,7 @@ pub(crate) fn offset_changed(view: Id) {
 
 /// Hears that `view` has a new superview.
 pub(crate) fn joined(view: Id) {
+    super::margins::view_joined(view);
     /// The method name `updateConstraints`, and what `UIView` itself does for it.
     static PLAIN: OnceLock<(Sel, Option<usize>)> = OnceLock::new();
     let (update, plain) = *PLAIN.get_or_init(|| {

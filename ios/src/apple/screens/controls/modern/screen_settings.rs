@@ -5,12 +5,13 @@
 //!
 //! Main parts, in order: the tables, `register`, and the few methods a table can't say.
 
-use crate::apple::screens::controls::helpers::{call_block_later, call_block_later_releasing, insets_property};
+use crate::apple::screens::controls::helpers::{call_block_later, call_block_later_releasing, insets_property, Insets};
 use crate::apple::services::extras;
 use crate::apple::shared::described::Answer::{EmptyList, Itself, Nothing, Part, Real, Whole};
 use crate::apple::shared::described::Kind::{self, Copied, Flag, Strong, Weak};
 use crate::apple::shared::described::{describe, extend, Described, BARE};
 use crate::apple::shared::object::methods;
+use crate::apple::shared::properties::property_set;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// `NSFeatureUnsupportedError`.
@@ -192,6 +193,10 @@ pub(super) fn register() {
             ("additionalSafeAreaInsets", extra_insets as usize),
             ("setAdditionalSafeAreaInsets:", set_extra_insets as usize),
             ("systemMinimumLayoutMargins", least_margins as usize),
+            (
+                "setViewRespectsSystemMinimumLayoutMargins:",
+                set_respects_minimum_margins as usize,
+            ),
             ("viewWillTransitionToSize:withTransitionCoordinator:", new_size as usize),
         ],
     );
@@ -206,7 +211,15 @@ pub(super) fn register() {
 }
 
 insets_property!(extra_insets, set_extra_insets, "additionalSafeAreaInsets");
-insets_property!(least_margins, _set_least_margins, "systemMinimumLayoutMargins");
+
+extern "C" fn least_margins(this: Id, _: Sel) -> Insets {
+    crate::apple::screens::controls::system_minimum_margins(this)
+}
+
+extern "C" fn set_respects_minimum_margins(this: Id, _: Sel, respects: u8) {
+    property_set(this, "viewRespectsSystemMinimumLayoutMargins", u64::from(respects != 0));
+    crate::apple::screens::controls::controller_respects_changed(this);
+}
 
 extern "C" fn load_view_if_needed(this: Id, _: Sel) {
     runtime::send(this, "view", &[]);

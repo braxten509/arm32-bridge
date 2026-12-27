@@ -12,14 +12,6 @@ extension _OffsetEffect {
         let found = try decoder.floats()
         self.init(offset: CGSize(width: CGFloat(found[1] ?? 0), height: CGFloat(found[2] ?? 0)))
     }
-
-    nonisolated public static func _makeView(
-        modifier: _GraphValue<_OffsetEffect>, inputs: _ViewInputs,
-        body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
-    ) -> _ViewOutputs {
-        let effect = moved(modifier.value, inputs, "effect")
-        return body(_Graph(), inputs).changing { item in item.transformed { effect.effectValue(size: $0) } }
-    }
 }
 
 extension _RotationEffect {

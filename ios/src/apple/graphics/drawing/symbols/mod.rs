@@ -18,15 +18,15 @@ mod wheel;
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use super::context_calls::{
     graphics_begin_image_context_with_options, graphics_end_image_context,
     graphics_get_image_from_current_image_context,
 };
-use super::current_context;
+use super::{current_context, image_cg};
 use crate::apple::graphics::geometry::{Point, Size};
-use crate::apple::screens::views;
+use crate::apple::screens::views::{self, ImageInfo};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 
@@ -81,7 +81,7 @@ pub fn symbol_picture(name: &str, points: f64, weight: f64) -> Id {
         width: side,
         height: side,
     };
-    kept_picture(name, &look, size, TEMPLATE)
+    picture_later(name, &look, size, TEMPLATE)
 }
 
 /// Such a picture that is exactly this big.
@@ -94,7 +94,7 @@ pub fn symbol_picture_sized(name: &str, size: Size, weight: f64) -> Id {
         colors: None,
         value: None,
     };
-    kept_picture(name, &look, size, TEMPLATE)
+    picture_later(name, &look, size, TEMPLATE)
 }
 
 /// An autoreleased picture of a symbol as large as Apple's, or 0 for a name that isn't one.
@@ -105,46 +105,68 @@ pub fn symbol_picture_in(name: &str, look: &SymbolLook) -> Id {
         width: metrics.width,
         height: metrics.height,
     };
-    let picture = if look.colors.is_some() {
-        // They keep their colors wherever they show.
-        let picture = drawn_symbol(name, size, look);
-        views::image_changed(picture, |info| info.rendering_mode = ORIGINAL)
-    } else {
-        kept_picture(name, look, size, AUTOMATIC)
-    };
+    // Those with colors keep them wherever they show.
+    let mode = if look.colors.is_some() { ORIGINAL } else { AUTOMATIC };
+    let picture = picture_later(name, look, size, mode);
     views::image_changed(picture, |info| {
         info.aligned = metrics.insets;
         info.baseline = Some(metrics.baseline);
     })
 }
 
-/// Each look without colors is drawn once, and every caller gets an image of its own with those pixels.
-fn kept_picture(name: &str, look: &SymbolLook, size: Size, mode: i64) -> Id {
-    static DRAWN: Mutex<Option<HashMap<Kept, Id>>> = Mutex::new(None);
-    let numbers = [
-        size.width,
-        size.height,
-        look.weight,
-        views::screen_points().2.max(1.0),
-        look.value.unwrap_or(-1.0),
-    ];
-    let kept = (name.to_string(), numbers.map(f64::to_bits));
-    let drawn = || DRAWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let known = drawn().as_ref().and_then(|all| all.get(&kept).copied());
-    let picture = known.unwrap_or_else(|| {
-        let picture = drawn_symbol(name, size, look);
-        let mut all = drawn();
-        let all = all.get_or_insert_with(HashMap::new);
-        // One that isn't kept is just drawn again the next time.
-        if picture != 0 && all.len() < MOST_KEPT {
-            all.entry(kept).or_insert_with(|| counted::retain(picture));
-        }
-        picture
-    });
-    views::image_changed(picture, |info| info.rendering_mode = mode)
+/// A picture of a symbol that is painted when it is first shown: programs make many that never are.
+///
+/// Each look without colors is painted once, and every image of that look has those pixels.
+fn picture_later(name: &str, look: &SymbolLook, size: Size, mode: i64) -> Id {
+    if reading::read(name).is_none() {
+        return 0;
+    }
+    let scale = views::screen_points().2.max(1.0);
+    let pixels = |side: f64| (side * scale).ceil().max(1.0) as u32;
+    let (name, look) = (name.to_string(), *look);
+    counted::autorelease(views::make_image(ImageInfo {
+        pixels: (pixels(size.width), pixels(size.height)),
+        scale,
+        rendering_mode: mode,
+        drawn_later: Some(Arc::new(move || {
+            if look.colors.is_some() {
+                painted(&name, size, &look, scale)
+            } else {
+                kept_pixels(&name, size, &look, scale)
+            }
+        })),
+        ..Default::default()
+    }))
 }
 
-fn drawn_symbol(name: &str, size: Size, look: &SymbolLook) -> Id {
+/// The pixels of a look, painted by the first who asks for them.
+fn kept_pixels(name: &str, size: Size, look: &SymbolLook, scale: f64) -> Id {
+    static PAINTED: Mutex<Option<HashMap<Kept, Id>>> = Mutex::new(None);
+    let numbers = [size.width, size.height, look.weight, scale, look.value.unwrap_or(-1.0)];
+    let kept = (name.to_string(), numbers.map(f64::to_bits));
+    let all_painted = || PAINTED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let known = all_painted().as_ref().and_then(|all| all.get(&kept).copied());
+    known.unwrap_or_else(|| {
+        let pixels = painted(name, size, look, scale);
+        let mut all = all_painted();
+        let all = all.get_or_insert_with(HashMap::new);
+        // One that isn't kept is just painted again the next time.
+        if pixels != 0 && all.len() < MOST_KEPT {
+            all.entry(kept).or_insert_with(|| counted::retain(pixels));
+        }
+        pixels
+    })
+}
+
+/// Paints a symbol; an autoreleased `CGImage`.
+fn painted(name: &str, size: Size, look: &SymbolLook, scale: f64) -> Id {
+    let mark = counted::pool_mark();
+    let pixels = counted::retain(image_cg(drawn_symbol(name, size, look, scale)));
+    counted::pool_drain(mark);
+    counted::autorelease(pixels)
+}
+
+fn drawn_symbol(name: &str, size: Size, look: &SymbolLook, scale: f64) -> Id {
     let Some(symbol) = reading::read(name) else {
         return 0;
     };
@@ -153,7 +175,7 @@ fn drawn_symbol(name: &str, size: Size, look: &SymbolLook) -> Id {
         x: (size.width - side) * 0.5,
         y: (size.height - side) * 0.5,
     };
-    graphics_begin_image_context_with_options(size, false, 0.0);
+    graphics_begin_image_context_with_options(size, false, scale);
     let brush = painting::Brush {
         context: current_context(),
         origin,

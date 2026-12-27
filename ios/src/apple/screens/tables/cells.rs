@@ -7,27 +7,31 @@
 //! it (accessories and the line), `cell_fill`, being chosen, and touches.
 
 use super::choosing::tap_row;
-use super::{editing, flag, frame_of, get_id, is_instance, new_view, rows_of, set_frame, string, tell};
+use super::sizing::{
+    self, cell_separator_inset, is_grouped, is_inset_grouped, layout_standard_parts, modern_table_margins, round_pixel,
+};
+use super::{editing, flag, frame_of, get_id, is_instance, new_view, path_of, rows_of, set_frame, tell};
+use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
-use crate::apple::screens::controls::{self, configurations, swipe_actions, text_size, Insets};
+use crate::apple::screens::controls::{self, configurations, swipe_actions};
 use crate::apple::screens::touch;
-use crate::apple::screens::views::{built_for_ios6, image_points, image_view_shown, screen_points, view_state};
+use crate::apple::screens::views::{built_for_ios6, screen_points, view_state};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 
-/// UIKit horizontal margin on the left and right of a cell's labels, since iOS 7 and before.
-const CELL_MARGINS: [f64; 2] = [15.0, 10.0];
 /// Maximum finger travel on a row before the touch stops counting as a tap.
 const TAP_SLOP: f64 = 10.0;
 /// How much further in a row is for each level.
 const INDENTATION: f64 = 10.0;
 /// How far a finger has to go to the left for the button that deletes a row.
 const SWIPE: f64 = 30.0;
-const CELL_STYLE_VALUE1: u64 = 1;
-const CELL_STYLE_VALUE2: u64 = 2;
-const CELL_STYLE_SUBTITLE: u64 = 3;
+/// Corner radius of inset grouped table sections on modern iOS.
+const INSET_CORNER_RADIUS: f64 = 10.0;
+/// `CACornerMask` bits for top and bottom corner pairs.
+const TOP_CORNERS: usize = 0b0011;
+const BOTTOM_CORNERS: usize = 0b1100;
 
 const SELECTION_STYLE_NONE: u64 = 0;
 const SELECTION_STYLE_BLUE: u64 = 1;
@@ -71,7 +75,6 @@ pub(super) fn register() {
 /// Lays out a cell's content view, image view, and text labels according to its `UITableViewCellStyle`.
 pub(super) fn layout_cell(cell: Id, table: Id) {
     configurations::settle(cell);
-    let margin = CELL_MARGINS[usize::from(built_for_ios6())];
     let size = frame_of(cell).size;
     let start = editing::lay_control(cell, size);
     let end = lay_accessory(
@@ -79,58 +82,97 @@ pub(super) fn layout_cell(cell: Id, table: Id) {
         size.width - editing::lay_delete_button(cell, table, size),
         size.height,
     );
-    let size = Size {
+    let content_size = Size {
         width: (end - start).max(0.0),
-        ..size
+        height: size.height,
     };
     let content = runtime::send(cell, "contentView", &[]);
     if content != 0 {
-        set_frame(content, Rect::new(start, 0.0, size.width, size.height));
+        set_frame(content, Rect::new(start, 0.0, content_size.width, content_size.height));
     }
     lay_line(cell, table);
     let chosen = get_id(cell, "selectedBackgroundView");
     if chosen != 0 {
         if view_state(chosen).superview == cell {
-            set_frame(chosen, Rect::new(0.0, 0.0, frame_of(cell).size.width, size.height));
+            set_frame(chosen, Rect::new(0.0, 0.0, size.width, size.height));
         } else {
             show_cell_state(cell);
         }
     }
-    let level = property_get(cell, "indentationLevel").unwrap_or(0) as i64 as f64;
-    let mut left = margin + level * property_get(cell, "indentationWidth").map_or(INDENTATION, f64::from_bits);
-    let right = size.width - margin;
-    let image_view = get_id(cell, "imageView");
-    if image_view != 0 && get_id(image_view, "image") != 0 {
-        let shown = image_view_shown(image_view);
-        let picture = image_points(shown);
-        let (width, height) = (picture.width.min(size.height), picture.height.min(size.height));
-        set_frame(
-            image_view,
-            Rect::new(left, ((size.height - height) / 2.0).round(), width, height),
+    if content != 0 {
+        layout_standard_parts(cell, content, content_size);
+    }
+}
+
+/// Applies inset-grouped clipping and section-edge rounded corners to `cell`.
+pub(super) fn apply_group_corners(cell: Id, table: Id, is_first: bool, is_last: bool) {
+    if !is_inset_grouped(table) || built_for_ios6() {
+        return;
+    }
+    runtime::send(cell, "setClipsToBounds:", &[1]);
+    let mut corners = 0usize;
+    if is_first {
+        corners |= TOP_CORNERS;
+    }
+    if is_last {
+        corners |= BOTTOM_CORNERS;
+    }
+    property_set(cell, "insetLastRow", u64::from(is_last));
+    let layer = runtime::send(cell, "layer", &[]);
+    if layer != 0 {
+        send_struct(
+            layer,
+            "setCornerRadius:",
+            if corners == 0 { 0.0 } else { INSET_CORNER_RADIUS },
         );
-        left += width + margin;
+        runtime::send(layer, "setMaskedCorners:", &[corners]);
     }
-    let text = get_id(cell, "textLabel");
-    let detail = get_id(cell, "detailTextLabel");
-    let room = (right - left).max(0.0);
-    match property_get(cell, "cellStyle").unwrap_or(0) {
-        CELL_STYLE_VALUE1 | CELL_STYLE_VALUE2 if text != 0 && detail != 0 => {
-            let detail_width = text_width(detail).min(room);
-            set_frame(detail, Rect::new(right - detail_width, 0.0, detail_width, size.height));
-            set_frame(
-                text,
-                Rect::new(left, 0.0, (room - detail_width - margin).max(0.0), size.height),
-            );
+}
+
+/// Width reserved on the right of `cell` by its active accessory (excluding delete confirmation).
+pub(super) fn accessory_taken_width(cell: Id, cell_width: f64) -> f64 {
+    let is_editing = flag(cell, "editing", false);
+    let (usual, edited) = (get_id(cell, "accessoryView"), get_id(cell, "editingAccessoryView"));
+    let own = if is_editing { edited } else { usual };
+    if own != 0 {
+        let size = frame_of(own).size;
+        if built_for_ios6() {
+            return ACCESSORY_ROOM + size.width;
         }
-        CELL_STYLE_SUBTITLE if text != 0 && detail != 0 => {
-            let (text_height, detail_height) = (line_height(text), line_height(detail));
-            let top = ((size.height - text_height - detail_height) / 2.0).max(0.0).round();
-            set_frame(text, Rect::new(left, top, room, text_height));
-            set_frame(detail, Rect::new(left, top + text_height, room, detail_height));
-        }
-        _ if text != 0 => set_frame(text, Rect::new(left, 0.0, room, size.height)),
-        _ => {}
+        let right_margin = controls::margins_of(cell).right;
+        return (right_margin + size.width).min(cell_width);
     }
+    let kind = if is_editing {
+        property_get(cell, "editingAccessoryType").unwrap_or(ACCESSORY_NONE)
+    } else {
+        property_get(cell, "accessoryType").unwrap_or(ACCESSORY_NONE)
+    };
+    if kind == ACCESSORY_NONE {
+        return 0.0;
+    }
+    if built_for_ios6() {
+        let width = match kind {
+            ACCESSORY_ARROW => 8.0,
+            ACCESSORY_CHECKMARK => 15.0,
+            ACCESSORY_BUTTON => BUTTON_SIDE,
+            ACCESSORY_BUTTON_AND_ARROW => BUTTON_SIDE + ACCESSORY_ROOM + 8.0,
+            _ => 0.0,
+        };
+        return width + 2.0 * ACCESSORY_ROOM;
+    }
+    let right_margin = if modern_table_margins() {
+        controls::margins_of(cell).right
+    } else {
+        15.0
+    };
+    let body = match kind {
+        ACCESSORY_ARROW => ARROW_BODY_WIDTH,
+        ACCESSORY_CHECKMARK => 20.0,
+        ACCESSORY_BUTTON => BUTTON_SIDE + 8.0,
+        ACCESSORY_BUTTON_AND_ARROW => BUTTON_SIDE + ACCESSORY_ROOM + ARROW_BODY_WIDTH,
+        _ => 0.0,
+    };
+    round_pixel(right_margin + body).min(cell_width)
 }
 
 // ----- at the right and below -----
@@ -141,8 +183,10 @@ const ACCESSORY_ARROW: u64 = 1;
 const ACCESSORY_BUTTON_AND_ARROW: u64 = 2;
 const ACCESSORY_CHECKMARK: u64 = 3;
 const ACCESSORY_BUTTON: u64 = 4;
-/// The room on either side of an accessory.
+/// The room on either side of an accessory on iOS 6.
 const ACCESSORY_ROOM: f64 = 10.0;
+/// Space taken by a disclosure arrow beyond the cell's trailing margin (31/3 = 10.3333 pt).
+const ARROW_BODY_WIDTH: f64 = 31.0 / 3.0;
 const ARROW: [Point; 3] = [
     Point { x: 1.0, y: 1.0 },
     Point { x: 7.0, y: 7.0 },
@@ -160,7 +204,6 @@ const MORE_ABOUT: usize = 2;
 const ARROW_COLORS: [[f64; 4]; 2] = [[0.78, 0.78, 0.8, 1.0], [0.5, 0.5, 0.5, 1.0]];
 const MARK_COLORS: [[f64; 4]; 2] = [[0.0, 0.48, 1.0, 1.0], [0.22, 0.33, 0.53, 1.0]];
 const LINE_COLORS: [[f64; 4]; 2] = [[0.78, 0.78, 0.8, 1.0], [0.88, 0.88, 0.88, 1.0]];
-const LINE_LEFT: f64 = 15.0;
 
 define_property!(accessory_type, keep_accessory_type, "accessoryType", isize, 0);
 define_property!(accessory_view, keep_accessory_view, "accessoryView", id, 0);
@@ -219,10 +262,21 @@ fn lay_accessory(cell: Id, end: f64, height: f64) -> f64 {
         runtime::send(cell, "addSubview:", &[view]);
     }
     let size = frame_of(view).size;
-    let left = end - ACCESSORY_ROOM - size.width;
-    let top = ((height - size.height) / 2.0).round();
+    if built_for_ios6() {
+        let left = end - ACCESSORY_ROOM - size.width;
+        let top = ((height - size.height) / 2.0).round();
+        set_frame(view, Rect::new(left, top, size.width, size.height));
+        return left - if own != 0 { 0.0 } else { ACCESSORY_ROOM };
+    }
+    let right_margin = controls::margins_of(cell).right;
+    let left = round_pixel(end - right_margin - size.width);
+    let top = round_pixel((height - size.height) / 2.0);
     set_frame(view, Rect::new(left, top, size.width, size.height));
-    left - if own != 0 { 0.0 } else { ACCESSORY_ROOM }
+    if own != 0 {
+        left
+    } else {
+        round_pixel(end - accessory_taken_width(cell, end))
+    }
 }
 
 /// Gives a check mark the tint color of its row.
@@ -308,7 +362,8 @@ extern "C" fn accessory_tapped(this: Id, _: Sel) {
 
 /// The line between a row and the next one.
 fn lay_line(cell: Id, table: Id) {
-    let is_wanted = table != 0 && property_get(table, "separatorStyle").unwrap_or(1) != 0;
+    let hide_last = is_inset_grouped(table) && flag(cell, "insetLastRow", false);
+    let is_wanted = table != 0 && property_get(table, "separatorStyle").unwrap_or(1) != 0 && !hide_last;
     let mut line = get_id(cell, "separatorPart");
     if !is_wanted {
         if line != 0 {
@@ -329,14 +384,8 @@ fn lay_line(cell: Id, table: Id) {
         color => color,
     };
     runtime::send(line, "setBackgroundColor:", &[color]);
-    let told = [cell, table]
-        .into_iter()
-        .find_map(|owner| property_get(owner, "separatorInset"));
-    let (left, right) = match told.map(|pointer| unsafe { *(pointer as *const Insets) }) {
-        Some(inset) => (inset.left, inset.right),
-        None if built_for_ios6() => (0.0, 0.0),
-        None => (LINE_LEFT, 0.0),
-    };
+    let inset = cell_separator_inset(cell);
+    let (left, right) = (inset.left, inset.right);
     let size = frame_of(cell).size;
     let thick = if built_for_ios6() {
         1.0
@@ -347,36 +396,46 @@ fn lay_line(cell: Id, table: Id) {
     set_frame(line, Rect::new(left, size.height - thick, width, thick));
 }
 
-/// Returns the fill colour for a selected or highlighted cell without a `selectedBackgroundView`.
+/// Returns the fill colour for a cell: selection fill or implicit style ground when none is set.
 pub fn cell_fill(cell: Id) -> Option<[f64; 4]> {
     let shown = flag(cell, "selected", false) || flag(cell, "highlighted", false);
-    if !shown || get_id(cell, "selectedBackgroundView") != 0 {
+    if shown && get_id(cell, "selectedBackgroundView") == 0 {
+        match property_get(cell, "selectionStyle").unwrap_or(SELECTION_STYLE_BLUE) {
+            SELECTION_STYLE_NONE => {}
+            SELECTION_STYLE_GREY if built_for_ios6() => return Some(SELECTED_GREY),
+            _ if built_for_ios6() => return Some(SELECTED_BLUE),
+            _ => {
+                let color = runtime::send(runtime::class_named("UIColor"), "systemGray4Color", &[]);
+                return drawing::color_rgba(color);
+            }
+        }
+    }
+    if built_for_ios6() {
         return None;
     }
-    match property_get(cell, "selectionStyle").unwrap_or(SELECTION_STYLE_BLUE) {
-        SELECTION_STYLE_NONE => None,
-        SELECTION_STYLE_GREY => Some(SELECTED_GREY),
-        _ => Some(SELECTED_BLUE),
+    if get_id(cell, "background") != 0
+        || get_id(cell, "backgroundView") != 0
+        || get_id(cell, "configuredBackgroundView") != 0
+    {
+        return None;
     }
+    let table = table_of(cell);
+    if table == 0 {
+        return None;
+    }
+    let name = if is_grouped(table) {
+        "secondarySystemGroupedBackgroundColor"
+    } else {
+        "systemBackgroundColor"
+    };
+    let color = runtime::send(runtime::class_named("UIColor"), name, &[]);
+    drawing::color_rgba(color)
 }
 
 // ----- being chosen and touched -----
 
-fn line_height(label: Id) -> f64 {
-    text_size("X", runtime::send(label, "font", &[]), f64::INFINITY, 1).height
-}
-
-fn text_width(label: Id) -> f64 {
-    let text = get_id(label, "text");
-    let font = runtime::send(label, "font", &[]);
-    if text == 0 {
-        0.0
-    } else {
-        text_size(&string::get(text), font, f64::INFINITY, 1).width
-    }
-}
-
 extern "C" fn cell_layout_subviews(this: Id, _: Sel) {
+    let _ = sizing::table_style;
     layout_cell(this, table_of(this));
 }
 
@@ -430,7 +489,7 @@ extern "C" fn cell_set_highlighted_animated(this: Id, _: Sel, highlighted: u8, _
 }
 
 /// The enclosing `UITableView`, or 0.
-fn table_of(cell: Id) -> Id {
+pub(super) fn table_of(cell: Id) -> Id {
     let mut table = view_state(cell).superview;
     while table != 0 && !is_instance(table, "UITableView") {
         table = view_state(table).superview;
@@ -441,11 +500,11 @@ fn table_of(cell: Id) -> Id {
 /// Finds the enclosing `UITableView` and the cell's current index path.
 pub(super) fn table_and_path(cell: Id) -> Option<(Id, Id)> {
     let table = table_of(cell);
-    let path = rows_of(table)
+    let (section, row) = rows_of(table)
         .into_iter()
         .find(|&(candidate_cell, _)| candidate_cell == cell)?
         .1;
-    Some((table, path))
+    Some((table, path_of(section, row)))
 }
 
 fn finger_location(touches: Id) -> Point {

@@ -109,6 +109,7 @@ private nonisolated struct ListRows<Value: Hashable>: View {
         let drawing = node.kept["rows"] as? ListRowDrawing ?? ListRowDrawing()
         node.kept["lines"] = lines
         node.kept["rows"] = drawing
+        lines.markRebuilt()
 
         let area = inputs.around.scrolled
         var environment = inputs.environment

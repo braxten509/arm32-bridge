@@ -434,23 +434,69 @@ private struct GridSharing {
     }
 
     /// Makes columns wider for views that lie over several and need more.
+    ///
+    /// Spans sharing the same column range are combined by taking the widest cell, kept in order of
+    /// first appearance. Columns linked by overlapping spans form connected groups.
+    ///
+    /// When a span runs after another column in its group was already widened past its single-column
+    /// width, its added width is capped so the group does not grow past that row's own cells and gaps.
+    /// Any remaining deficit goes equally to empty columns in the span, or to all columns if none are empty.
+    ///
+    /// Apple's answers differ in a few grids where a narrower span comes before wider ones that overlap
+    /// it: Apple then adds less than this, by a rule that isn't known.
     private mutating func widen() {
         let alone = columns.lengths
+        var grouped: [(range: Range<Int>, width: CGFloat, row: Int)] = []
+        var positionByRange: [Range<Int>: Int] = [:]
         for (cell, size) in zip(cells, sizes) where cell.columns.count > 1 {
-            let before = 0..<cell.columns.lowerBound
-            var more = size.width - columns.length(cell.columns)
-            // What an earlier row gained in the columns before counts for this one too.
-            if before.contains(where: { columns.lengths[$0] > alone[$0] }) {
-                let own = cells.indices.filter {
-                    cells[$0].row == cell.row && cells[$0].columns.lowerBound < cell.columns.lowerBound
+            if let existing = positionByRange[cell.columns] {
+                if size.width > grouped[existing].width {
+                    grouped[existing] = (cell.columns, size.width, cell.row)
                 }
-                let end = own.reduce(size.width) { $0 + sizes[$1].width } + columns.gaps[before].reduce(0, +)
-                more = min(more, end - columns.length(0..<cell.columns.upperBound))
+            } else {
+                positionByRange[cell.columns] = grouped.count
+                grouped.append((cell.columns, size.width, cell.row))
+            }
+        }
+        guard !grouped.isEmpty else { return }
+        var parent = Array(columns.lengths.indices)
+        func root(of column: Int) -> Int {
+            var current = column
+            while parent[current] != current {
+                parent[current] = parent[parent[current]]
+                current = parent[current]
+            }
+            return current
+        }
+        for span in grouped {
+            let base = root(of: span.range.lowerBound)
+            for column in span.range.dropFirst() { parent[root(of: column)] = base }
+        }
+        for span in grouped {
+            var more = span.width - columns.length(span.range)
+            let groupRoot = root(of: span.range.lowerBound)
+            let group = columns.lengths.indices.filter { root(of: $0) == groupRoot }
+            if group.contains(where: { !span.range.contains($0) && columns.lengths[$0] > alone[$0] }) {
+                let rowIndices = cells.indices.filter {
+                    cells[$0].row == span.row && !cells[$0].columns.isEmpty
+                        && root(of: cells[$0].columns.lowerBound) == groupRoot
+                }
+                let rowCellsWidth = rowIndices.reduce(CGFloat(0)) { $0 + sizes[$1].width }
+                let rowGapIndices = rowIndices.dropLast().compactMap { index -> Int? in
+                    let boundary = cells[index].columns.upperBound - 1
+                    return boundary >= 0 && boundary < columns.gaps.count ? boundary : nil
+                }
+                let rowWidth = rowCellsWidth + rowGapIndices.reduce(CGFloat(0)) { $0 + columns.gaps[$1] }
+                let groupColumnWidth = group.reduce(CGFloat(0)) { $0 + columns.lengths[$1] }
+                let groupGapWidth = group.dropLast().reduce(CGFloat(0)) { total, column in
+                    return column < columns.gaps.count ? total + columns.gaps[column] : total
+                }
+                more = min(more, rowWidth - (groupColumnWidth + groupGapWidth))
             }
             guard more > 0 else { continue }
             // Columns that no view has alone take it all, or else each the same.
-            let empty = cell.columns.filter { columns.lengths[$0] == 0 }
-            let wider = empty.isEmpty ? Array(cell.columns) : empty
+            let empty = span.range.filter { columns.lengths[$0] == 0 }
+            let wider = empty.isEmpty ? Array(span.range) : empty
             for column in wider { columns.lengths[column] += more / CGFloat(wider.count) }
         }
     }

@@ -19,6 +19,7 @@ mod formats;
 mod gathering;
 mod guides;
 mod holding;
+mod margins;
 mod own_sizes;
 mod passes;
 mod places;
@@ -30,11 +31,14 @@ mod tracking;
 
 use rustc_hash::FxHashSet;
 
-pub(in crate::apple::screens) use guides::{
-    bounds_of, has_own_margins, has_usual_margins, keyboard_layout_changed, margins_of, set_usual_margins,
-};
-pub(in crate::apple::screens) use holding::{adopt_rules, layout_changed, place_by_rules};
+pub(in crate::apple::screens) use fitting::fitting_size;
+pub(in crate::apple::screens) use guides::{bounds_of, keyboard_layout_changed};
+pub(in crate::apple::screens) use holding::{adopt_rules, has_rules_in_subtree, layout_changed, place_by_rules};
 pub(crate) use holding::{ended, geometry_changed, joined, leaving, offset_changed, own_size_changed};
+pub(in crate::apple::screens) use margins::{
+    controller_respects_changed, has_own_margins, has_usual_margins, margins_of, set_usual_margins,
+    system_minimum_margins,
+};
 pub(in crate::apple::screens::controls) use own_sizes::picture_frame_size;
 pub(in crate::apple::screens) use own_sizes::set_strengths;
 pub(crate) use passes::{place_children, refresh, take_own_size};
@@ -72,6 +76,10 @@ pub struct LayoutNotes {
 impl LayoutNotes {
     pub(in crate::apple::screens) fn is_placed_by_rules(&self) -> bool {
         self.placed_by_rules
+    }
+
+    pub(in crate::apple::screens) fn has_rules(&self) -> bool {
+        !self.rules.is_empty()
     }
 }
 

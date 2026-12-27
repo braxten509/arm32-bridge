@@ -135,7 +135,8 @@ use crate::loader::symbols::Registry;
 pub(crate) use alert_room::{box_above_keyboard, box_back};
 pub use alerts::Buttons;
 pub(in crate::apple::screens) use auto_layout::{
-    adopt_rules, bounds_of, keyboard_layout_changed, place_by_rules, set_strengths,
+    adopt_rules, bounds_of, controller_respects_changed, fitting_size, has_rules_in_subtree, keyboard_layout_changed,
+    layout_changed, margins_of, place_by_rules, set_strengths, system_minimum_margins,
 };
 pub(crate) use auto_layout::{
     ended, geometry_changed, joined, leaving, offset_changed, own_size_changed, place_children, refresh,
@@ -172,7 +173,7 @@ pub use presses::{hardware_key, KeyFromPhone};
 #[cfg(test)]
 pub(crate) use scroll::set_test_tracking;
 pub(crate) use scroll::{
-    clamp_content_offset, content_offset_of, scroll_to_offset, scrolling, stay_within_end, tracking,
+    clamp_content_offset, content_offset_of, insets_around, scroll_to_offset, scrolling, stay_within_end, tracking,
 };
 pub(crate) use scroll_bars::scroll_view_came;
 pub(crate) use scroll_drag::{finger_came, finger_left, forget_scrolling};
@@ -180,6 +181,7 @@ pub(crate) use scroll_gestures::{
     make_scroll_gestures, scroll_gesture_may_begin, scroll_gesture_takes, scroll_gesture_told,
 };
 pub(crate) use scroll_motion::frame_delay;
+pub(in crate::apple::screens) use scroll_motion::update_slide_target;
 pub use shadow::{make_shadow, shadow_parts};
 pub(crate) use spinners::spinner_show;
 pub(crate) use tint::{chosen_tint, tint_moved, tint_of};
@@ -189,7 +191,8 @@ pub(crate) mod script_content {
     pub(crate) use super::web_kit_scripts::{handler, handler_names, scripts_of_view, world_of_pages};
 }
 pub(crate) use tables::{
-    add_path, clear_selection, deselect_path, heading_parts, registered_class, same_path, select_path, selected,
+    add_path, clear_selection, deselect_path, heading_parts, registered_class, replace_selection, same_path,
+    select_path, selected,
 };
 pub(crate) use text_drag::selection_made as text_selection_made;
 pub(crate) use text_kit::{replace_typed, selection_changed};

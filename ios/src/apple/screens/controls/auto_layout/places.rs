@@ -150,7 +150,7 @@ impl Places {
             GuideKind::Own => self.all_unknown(guide),
             GuideKind::Whole => inside(self, [0.0; 2], [0.0; 2]),
             GuideKind::Margins => {
-                let margins = guides::margins_of(owner);
+                let margins = super::margins::margins_of(owner);
                 inside(self, [margins.left, margins.top], [margins.right, margins.bottom])
             }
             GuideKind::Top | GuideKind::Bottom => {
@@ -251,7 +251,7 @@ impl Places {
             return self.of(item).length[axis].clone();
         }
         let (start, length) = self.span(item, axis, around);
-        let margins = guides::margins_of(view_of(item));
+        let margins = super::margins::margins_of(view_of(item));
         let (near, far) = match axis {
             0 => (margins.left, margins.right),
             _ => (margins.top, margins.bottom),

@@ -45,9 +45,30 @@ struct ScrollGoal {
     let transaction: Transaction
 }
 
+/// A scroll view that adds SwiftUI's safe-area insets through `adjustedContentInset`,
+/// leaving `contentInset` to margins.
+private final class ScrolledView: UIScrollView {
+    var safeInsets = UIEdgeInsets.zero
+
+    override var safeAreaInsets: UIEdgeInsets {
+        let base = super.safeAreaInsets
+        return UIEdgeInsets(
+            top: base.top + safeInsets.top, left: base.left + safeInsets.left,
+            bottom: base.bottom + safeInsets.bottom, right: base.right + safeInsets.right)
+    }
+
+    override var adjustedContentInset: UIEdgeInsets {
+        let base = super.adjustedContentInset
+        return UIEdgeInsets(
+            top: base.top + safeInsets.top, left: base.left + safeInsets.left,
+            bottom: base.bottom + safeInsets.bottom, right: base.right + safeInsets.right)
+    }
+}
+
 final class ScrolledArea: NSObject, UIScrollViewDelegate {
     let axes: Axis.Set
-    let view = UIScrollView(frame: .zero)
+    private let scrolledView: ScrolledView
+    let view: UIScrollView
     let content = PartsView()
     private unowned let node: Node
     private(set) var settings = ScrollSettings()
@@ -71,6 +92,9 @@ final class ScrolledArea: NSObject, UIScrollViewDelegate {
     init(_ axes: Axis.Set, _ node: Node) {
         self.axes = axes
         self.node = node
+        let scrolledView = ScrolledView(frame: .zero)
+        self.scrolledView = scrolledView
+        self.view = scrolledView
         super.init()
         view.addSubview(content)
         view.delegate = self
@@ -107,13 +131,13 @@ final class ScrolledArea: NSObject, UIScrollViewDelegate {
     }
 
     /// What the last placing was like, to repeat it for the content when only that moves.
-    private var last: (size: CGSize, covered: EdgeInsets, direction: LayoutDirection)?
+    private var last: (size: CGSize, offer: ProposedViewSize, covered: EdgeInsets, direction: LayoutDirection)?
 
     func place(_ whole: Place, _ look: Look, _ host: PartsView, _ inputs: _ViewInputs) {
         // It reaches under what is covered, and keeps its content out of there while at rest.
         let covered = look.room?.insets(of: whole.rectangle) ?? EdgeInsets()
         host.show(view, whole.rectangle.inset(by: -covered), look, inputs)
-        last = (whole.rectangle.size, covered, inputs.environment.layoutDirection)
+        last = (whole.rectangle.size, whole.offer, covered, inputs.environment.layoutDirection)
         setUp()
         arrangeContent()
     }
@@ -214,10 +238,14 @@ final class ScrolledArea: NSObject, UIScrollViewDelegate {
             if isRoomAsked { node.updates.arrangeAgain() }
         }
         let isMirrored = last.direction == .rightToLeft
-        let inset = UIEdgeInsets(
-            top: insets.top, left: isMirrored ? insets.trailing : insets.leading, bottom: insets.bottom,
-            right: isMirrored ? insets.leading : insets.trailing)
-        if view.contentInset != inset { view.contentInset = inset }
+        let marginInset = UIEdgeInsets(
+            top: margins.top, left: isMirrored ? margins.trailing : margins.leading, bottom: margins.bottom,
+            right: isMirrored ? margins.leading : margins.trailing)
+        if view.contentInset != marginInset { view.contentInset = marginInset }
+        let safeInset = UIEdgeInsets(
+            top: along.top, left: isMirrored ? along.trailing : along.leading, bottom: along.bottom,
+            right: isMirrored ? along.leading : along.trailing)
+        scrolledView.safeInsets = safeInset
         let indicators = settings.indicatorMargins + along
         let indicatorInset = UIEdgeInsets(
             top: indicators.top, left: indicators.leading, bottom: indicators.bottom, right: indicators.trailing)
@@ -231,7 +259,10 @@ final class ScrolledArea: NSObject, UIScrollViewDelegate {
 
         let item = items()
         let offer = contentOffer(containerSize.width, containerSize.height)
-        let size = item.size(offer)
+        let measureOffer = contentOffer(
+            last.offer.width.map { $0 - margins.width } ?? containerSize.width,
+            last.offer.height.map { $0 - margins.height } ?? containerSize.height)
+        let size = item.size(measureOffer)
         let isOther = size != contentSize || !wasArranged
         if isOther {
             let held = heldAnchors()
@@ -282,7 +313,7 @@ final class ScrolledArea: NSObject, UIScrollViewDelegate {
 
     /// The least and the furthest offset.
     func ends(_ axis: Axis) -> (least: CGFloat, most: CGFloat) {
-        let (inset, size) = (view.contentInset, view.bounds.size)
+        let (inset, size) = (view.adjustedContentInset, view.bounds.size)
         let least = axis == .horizontal ? -inset.left : -inset.top
         let end = contentSize[axis] + (axis == .horizontal ? inset.right : inset.bottom) - size[axis]
         guard end < least else { return (least, end) }
@@ -323,8 +354,8 @@ final class ScrolledArea: NSObject, UIScrollViewDelegate {
                 offset[axis] = max(min(offset[axis], ends.most), ends.least)
             }
         }
-        if !scrolls(.horizontal) { offset.x = -view.contentInset.left }
-        if !scrolls(.vertical) { offset.y = -view.contentInset.top }
+        if !scrolls(.horizontal) { offset.x = -view.adjustedContentInset.left }
+        if !scrolls(.vertical) { offset.y = -view.adjustedContentInset.top }
         if offset != view.contentOffset { view.contentOffset = offset }
     }
 
@@ -431,7 +462,7 @@ final class ScrolledArea: NSObject, UIScrollViewDelegate {
             if let y { set(.vertical, y) }
         case let .view(name, anchor):
             guard let place = place(of: name)?.moved(content.frame.left, content.frame.top) else { return nil }
-            let inset = view.contentInset
+            let inset = view.adjustedContentInset
             for axis in Axis.allCases where scrolls(axis) {
                 let before = axis == .horizontal ? inset.left : inset.top
                 let room = view.bounds.size[axis] - before - (axis == .horizontal ? inset.right : inset.bottom)
@@ -574,7 +605,7 @@ final class ScrolledArea: NSObject, UIScrollViewDelegate {
         }
         guard let behavior = settings.target else { return }
         // A behavior counts from where the content is at rest.
-        let least = CGPoint(x: -scrollView.contentInset.left, y: -scrollView.contentInset.top)
+        let least = CGPoint(x: -scrollView.adjustedContentInset.left, y: -scrollView.adjustedContentInset.top)
         func target(_ offset: CGPoint) -> ScrollTarget {
             return ScrollTarget(
                 rect: CGRect(origin: CGPoint(x: offset.x - least.x, y: offset.y - least.y), size: containerSize),

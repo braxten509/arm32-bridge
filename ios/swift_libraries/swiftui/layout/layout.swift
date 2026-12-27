@@ -217,8 +217,16 @@ func layers(
 
 func layerPlaces(_ items: [Item], _ alignment: Alignment, _ size: CGSize) -> [Place] {
     let offer = ProposedViewSize(size)
+    let priorities = items.map { $0.trait(LayoutPriorityTraitKey.self) }
+    let highest = priorities.max() ?? 0
     let all = items.map { $0.dimensions(offer) }
-    return zip(stacked(all, alignment).corners, all).map { Place(CGRect(origin: $0, size: $1.size), offer) }
+    let first = zip(all, priorities).filter { $1 == highest }.map { $0.0 }
+    let left = first.map { $0[alignment.horizontal] }.max() ?? 0
+    let above = first.map { $0[alignment.vertical] }.max() ?? 0
+    return all.map { dimensions in
+        let corner = CGPoint(x: left - dimensions[alignment.horizontal], y: above - dimensions[alignment.vertical])
+        return Place(CGRect(origin: corner, size: dimensions.size), offer)
+    }
 }
 
 /// Parts on top of each other.

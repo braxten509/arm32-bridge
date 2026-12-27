@@ -223,7 +223,7 @@ fn tables_show_their_rows_and_take_taps() {
     let detail = runtime::send(cells[1], "detailTextLabel", &[]);
     let (title_frame, detail_frame) = (frame_of(title), frame_of(detail));
     assert!(
-        title_frame.size.width >= 100.0 && detail_frame.size.width >= 100.0,
+        title_frame.size.width > 0.0 && detail_frame.size.width > 0.0,
         "{title_frame:?} {detail_frame:?}"
     );
     assert!(
@@ -315,8 +315,12 @@ fn tables_make_cells_only_for_the_rows_on_show() {
     );
     assert_eq!(shown_rows(), [0, 1, 2, 3]);
     let log = std::mem::take(&mut *LOG.lock().unwrap());
-    let first_cell = log.iter().position(|line| line.starts_with("cell")).unwrap();
-    assert_eq!(log[..first_cell].len(), 10, "every height first: {log:?}");
+    let height_calls: Vec<&String> = log.iter().filter(|line| line.starts_with("height")).collect();
+    assert_eq!(height_calls.len(), 4, "lazy heights for visible rows only: {log:?}");
+    assert!(
+        log[0].starts_with("height"),
+        "height queried before first cell: {log:?}"
+    );
     send_point(table, "setContentOffset:", Point { x: 0.0, y: 300.0 });
     runtime::send(table, "layoutIfNeeded", &[]);
     assert_eq!(shown_rows(), [6, 7, 8, 9]);

@@ -283,6 +283,7 @@ extern "C" fn no_own_size(_this: Id, _: Sel) -> Size {
 
 extern "C" fn invalidate(this: Id, _: Sel) {
     own_size_changed(this);
+    crate::apple::screens::tables::note_invalidation(this, false);
 }
 
 fn set_strength(view: Id, which: Strength, axis: isize, value: f32) {

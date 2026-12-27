@@ -6,25 +6,42 @@
 // Main parts, in order: writing commands and reading commands.
 
 import CoreGraphics
+import Darwin
+
+private let pathNumberBufferSize = 64
 
 extension Path {
     public var description: String {
         var words: [String] = []
+        var hasSubpath = false
         func write(_ point: CGPoint) {
-            words.append(String(Double(point.x)))
-            words.append(String(Double(point.y)))
+            words.append(formatPathNumber(point.x))
+            words.append(formatPathNumber(point.y))
         }
         forEach { element in
             switch element {
-            case let .move(point): write(point); words.append("m")
-            case let .line(point): write(point); words.append("l")
-            case let .quadCurve(point, control): write(control); write(point); words.append("q")
+            case let .move(point):
+                hasSubpath = true
+                write(point)
+                words.append("m")
+            case let .line(point):
+                guard hasSubpath else { return }
+                write(point)
+                words.append("l")
+            case let .quadCurve(point, control):
+                guard hasSubpath else { return }
+                write(control)
+                write(point)
+                words.append("q")
             case let .curve(point, first, second):
+                guard hasSubpath else { return }
                 write(first)
                 write(second)
                 write(point)
                 words.append("c")
-            case .closeSubpath: words.append("h")
+            case .closeSubpath:
+                guard hasSubpath else { return }
+                words.append("h")
             }
         }
         return words.joined(separator: " ")
@@ -50,7 +67,17 @@ extension Path {
             }
             numbers.removeAll(keepingCapacity: true)
         }
-        guard numbers.isEmpty else { return nil }
         self.init(outline)
     }
+}
+
+private func formatPathNumber(_ value: CGFloat) -> String {
+    let number = value == 0 ? 0.0 : Double(value)
+    var buffer = [CChar](repeating: 0, count: pathNumberBufferSize)
+    _ = buffer.withUnsafeMutableBufferPointer { storage in
+        withVaList([number]) { arguments in
+            vsnprintf(storage.baseAddress, storage.count, "%g", arguments)
+        }
+    }
+    return String(cString: buffer)
 }

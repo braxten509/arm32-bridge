@@ -167,7 +167,8 @@ struct Sides {
 
 /// How far the outline the row is in moves its contents.
 fn indentation(this: Id) -> f64 {
-    let usual = if configurations::is_in_sidebar(this) {
+    // Only the levels of an outline are wider in a sidebar, not one the program gave.
+    let usual = if configurations::is_in_sidebar(this) && !get_flag(this, OWN_LEVEL, false) {
         20.0
     } else {
         10.0

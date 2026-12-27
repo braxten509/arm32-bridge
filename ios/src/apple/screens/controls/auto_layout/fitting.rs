@@ -42,7 +42,7 @@ pub(super) fn register() {
 }
 
 /// The size `view` takes when it is wished to be `wanted`, with a strength for each direction.
-fn fitting_size(view: Id, wanted: Size, strengths: [f64; 2]) -> Size {
+pub(in crate::apple::screens) fn fitting_size(view: Id, wanted: Size, strengths: [f64; 2]) -> Size {
     passes::update_rules(view, 0);
     let insets = alignment_insets_of(view);
     // As Apple's: the wish is for what the insets leave, so a view asked to be 100 wide becomes wider by them.

@@ -7,6 +7,16 @@
 
 import CoreGraphics
 
+private let trimFlatnessTolerance: CGFloat = 0.05
+private let trimMaximumDepth = 12
+private let quadraticElevationRatio: CGFloat = 2.0 / 3.0
+
+struct CurveSegment {
+    let start: CGFloat
+    let end: CGFloat
+    let length: CGFloat
+}
+
 func pathMix(_ first: CGPoint, _ second: CGPoint, _ amount: CGFloat) -> CGPoint {
     return CGPoint(x: first.x + (second.x - first.x) * amount, y: first.y + (second.y - first.y) * amount)
 }
@@ -22,6 +32,13 @@ struct PathCurve {
     var start: CGPoint { return points[0] }
     var end: CGPoint { return points[points.count - 1] }
 
+    func elevatedToCubic() -> PathCurve {
+        guard points.count == 3 else { return self }
+        let firstControl = pathMix(points[0], points[1], quadraticElevationRatio)
+        let secondControl = pathMix(points[2], points[1], quadraticElevationRatio)
+        return PathCurve(points: [points[0], firstControl, secondControl, points[2]])
+    }
+
     func split(_ amount: CGFloat) -> (PathCurve, PathCurve) {
         var working = points
         var left = [start]
@@ -34,25 +51,36 @@ struct PathCurve {
         return (PathCurve(points: left), PathCurve(points: Array(right.reversed())))
     }
 
-    func measure(_ depth: Int = 0) -> CGFloat {
+    func measureSegments(
+        from startParameter: CGFloat = 0, to endParameter: CGFloat = 1, depth: Int = 0
+    ) -> [CurveSegment] {
         let direct = pathDistance(start, end)
+        if points.count == 2 {
+            return [CurveSegment(start: startParameter, end: endParameter, length: direct)]
+        }
         let broken = zip(points, points.dropFirst()).reduce(CGFloat.zero) { $0 + pathDistance($1.0, $1.1) }
-        if depth >= 12 || broken - direct <= 0.0001 { return (broken + direct) / 2 }
+        if depth >= trimMaximumDepth || broken - direct <= trimFlatnessTolerance {
+            return [CurveSegment(start: startParameter, end: endParameter, length: (broken + direct) / 2)]
+        }
+        let middle = (startParameter + endParameter) / 2
         let (left, right) = split(0.5)
-        return left.measure(depth + 1) + right.measure(depth + 1)
+        return left.measureSegments(from: startParameter, to: middle, depth: depth + 1)
+            + right.measureSegments(from: middle, to: endParameter, depth: depth + 1)
     }
 
-    func parameter(at distance: CGFloat, length: CGFloat) -> CGFloat {
+    func parameter(at distance: CGFloat, in segments: [CurveSegment], length: CGFloat) -> CGFloat {
         if distance <= 0 { return 0 }
         if distance >= length { return 1 }
         if points.count == 2 { return distance / length }
-        var low: CGFloat = 0
-        var high: CGFloat = 1
-        for _ in 0..<20 {
-            let middle = (low + high) / 2
-            if split(middle).0.measure() < distance { low = middle } else { high = middle }
+        var covered: CGFloat = 0
+        for segment in segments {
+            if covered + segment.length >= distance, segment.length > 0 {
+                let fraction = (distance - covered) / segment.length
+                return segment.start + (segment.end - segment.start) * fraction
+            }
+            covered += segment.length
         }
-        return (low + high) / 2
+        return 1
     }
 
     func add(to path: CGMutablePath) {
@@ -114,21 +142,35 @@ func trimmedOutline(_ path: Path, _ from: CGFloat, _ to: CGFloat) -> CGPath {
     let result = CGMutablePath()
     guard from.isFinite, to.isFinite, to > from, to > 0, from < 1 else { return result }
     if from <= 0 && to >= 1 { return path.cgPath }
-    let parts = path.outlineParts
-    let lengths = parts.map { $0.curves.map { $0.measure() } }
-    let total = lengths.reduce(CGFloat.zero) { $0 + $1.reduce(0, +) }
+    let parts = path.outlineParts.map { part in
+        OutlinePart(
+            start: part.start,
+            curves: part.curves.map { $0.elevatedToCubic() },
+            closed: part.closed)
+    }
+    let measured = parts.map { part in
+        part.curves.map { curve -> ([CurveSegment], CGFloat) in
+            let segments = curve.measureSegments()
+            let totalLength = segments.reduce(CGFloat.zero) { $0 + $1.length }
+            return (segments, totalLength)
+        }
+    }
+    let total = measured.reduce(CGFloat.zero) { sum, part in
+        sum + part.reduce(CGFloat.zero) { $0 + $1.1 }
+    }
     guard total > 0 else { return result }
     let start = max(0, from) * total
     let end = min(1, to) * total
     var traversed: CGFloat = 0
-    for (part, lengths) in zip(parts, lengths) {
+    for (part, entries) in zip(parts, measured) {
         let firstDistance = traversed
         var hasStarted = false
-        for (curve, length) in zip(part.curves, lengths) {
+        for (curve, entry) in zip(part.curves, entries) {
+            let (segments, length) = entry
             defer { traversed += length }
             guard length > 0, traversed < end, traversed + length > start else { continue }
-            let first = curve.parameter(at: start - traversed, length: length)
-            let last = curve.parameter(at: end - traversed, length: length)
+            let first = curve.parameter(at: start - traversed, in: segments, length: length)
+            let last = curve.parameter(at: end - traversed, in: segments, length: length)
             guard last > first else { continue }
             let shortened = curve.split(last).0.split(first / last).1
             if !hasStarted {

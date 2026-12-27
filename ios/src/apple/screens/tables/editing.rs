@@ -7,11 +7,11 @@
 //! the buttons and where they lie, and opening and closing "Delete".
 
 use super::cells::table_and_path;
-use super::{flag, frame_of, get_id, new_view, rows_of, set_frame, string, tell};
+use super::{flag, frame_of, get_id, new_view, path_of, rows_of, set_frame, string, tell};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls;
-use crate::apple::screens::views::view_state;
+use crate::apple::screens::views::{built_for_ios6, view_state};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -22,8 +22,8 @@ const STYLE_DELETE: usize = 1;
 const STYLE_INSERT: usize = 2;
 const RED: [f64; 4] = [1.0, 0.23, 0.19, 1.0];
 const GREEN: [f64; 4] = [0.3, 0.85, 0.39, 1.0];
-/// The room the round button takes at the left, and its size.
-const CONTROL_ROOM: f64 = 38.0;
+/// The room the round button takes at the left since iOS 7 and before, and its size.
+const CONTROL_ROOM: [f64; 2] = [40.0, 38.0];
 const CONTROL_SIDE: f64 = 22.0;
 /// The room on either side of the word "Delete".
 const WORD_ROOM: f64 = 15.0;
@@ -119,8 +119,8 @@ extern "C" fn table_edit_animated(this: Id, _: Sel, editing: u8, _animated: u8) 
     }
     controls::swipe_actions::close_open(this);
     property_set(this, "editing", u64::from(editing != 0));
-    for (cell, path) in rows_of(this) {
-        show_state(this, cell, path);
+    for (cell, (section, row)) in rows_of(this) {
+        show_state(this, cell, path_of(section, row));
     }
 }
 
@@ -190,6 +190,17 @@ fn part_for(cell: Id, key: &'static str, made_key: &'static str, wanted: u64, ma
     get_id(cell, key)
 }
 
+/// Width the editing control reserves at the leading edge of `cell`.
+pub(super) fn control_taken_width(cell: Id) -> f64 {
+    let style = property_get(cell, "editingStyle").unwrap_or(0);
+    let is_shown = flag(cell, "editing", false) && (style == STYLE_DELETE as u64 || style == STYLE_INSERT as u64);
+    if is_shown && flag(cell, "shouldIndentWhileEditing", true) {
+        CONTROL_ROOM[usize::from(built_for_ios6())]
+    } else {
+        0.0
+    }
+}
+
 /// Places the round button at the left of a cell, and says where its content starts.
 pub(super) fn lay_control(cell: Id, size: Size) -> f64 {
     let style = property_get(cell, "editingStyle").unwrap_or(0);
@@ -206,11 +217,12 @@ pub(super) fn lay_control(cell: Id, size: Size) -> f64 {
     if control == 0 {
         return 0.0;
     }
-    let left = (CONTROL_ROOM - CONTROL_SIDE) / 2.0;
+    let room = CONTROL_ROOM[usize::from(built_for_ios6())];
+    let left = (room - CONTROL_SIDE) / 2.0;
     let top = ((size.height - CONTROL_SIDE) / 2.0).round();
     set_frame(control, Rect::new(left, top, CONTROL_SIDE, CONTROL_SIDE));
     if flag(cell, "shouldIndentWhileEditing", true) {
-        CONTROL_ROOM
+        room
     } else {
         0.0
     }
@@ -274,7 +286,7 @@ pub(super) fn open_delete_button(cell: Id, by_swipe: bool) {
 /// Closes every open "Delete" of a table, and says whether one was open.
 pub(super) fn close_delete_buttons(table: Id) -> bool {
     let mut was_open = false;
-    for (cell, path) in rows_of(table) {
+    for (cell, (section, row)) in rows_of(table) {
         if !flag(cell, "deleteOpen", false) {
             continue;
         }
@@ -283,6 +295,7 @@ pub(super) fn close_delete_buttons(table: Id) -> bool {
         runtime::send(cell, "setNeedsLayout", &[]);
         if !flag(table, "editing", false) {
             let name = "tableView:didEndEditingRowAtIndexPath:";
+            let path = path_of(section, row);
             tell(get_id(table, "delegate"), name, &[table, path]);
         }
     }

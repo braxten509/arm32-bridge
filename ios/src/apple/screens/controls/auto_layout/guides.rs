@@ -1,18 +1,17 @@
-//! Layout guides and margins: areas of a view that rules can count on.
+//! Layout guides: areas of a view that rules can count on.
 //!
-//! Used by `super::{register, places, solve, holding}` and `super::super::stack_view` (margins).
-//! Uses `super::holding`, `super::super::helpers`, `crate::apple::core_data::collections`,
+//! Used by `super::{register, places, solve, holding}`.
+//! Uses `super::{holding, margins}`, `super::super::helpers`, `crate::apple::core_data::collections`,
 //! `crate::apple::{graphics::geometry, screens::views, shared}` and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: `GuideKind`, `register`, a view's own guides, the frames of guides, margins,
+//! Main parts, in order: `GuideKind`, `register`, a view's own guides, the frames of guides,
 //! and the guides games add.
 //!
 //! The safe area is the whole view: the phone app hides bars and cutouts.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
-use super::super::helpers::{class_is, get_float, get_id, set_float, Insets};
+use super::super::helpers::{get_float, get_id, set_float, Insets};
 use super::holding::{self, layout_changed};
+use super::margins::{margins, margins_of, set_margins};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{invert, Rect};
 use crate::apple::screens::{touch, typing, views};
@@ -21,18 +20,10 @@ use crate::apple::shared::properties::{property_get, property_set, property_set_
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Id, Sel};
+use std::sync::atomic::{AtomicBool, Ordering};
 use views::view_state;
 
 const INSTANCE_SIZE: usize = 8;
-/// `layoutMargins` of a new view, on every side.
-const DEFAULT_MARGIN: f64 = 8.0;
-/// Where a view of our own keeps the margins it has unless the program sets some: top, left, bottom, right.
-const USUAL: [&str; 4] = [
-    "usualMarginTop",
-    "usualMarginLeft",
-    "usualMarginBottom",
-    "usualMarginRight",
-];
 const KIND: &str = "guideKind";
 /// The guides every view has, made when they are asked for.
 const OWN_GUIDES: [&str; 6] = [
@@ -319,68 +310,6 @@ extern "C" fn no_length(_this: Id, _: Sel) -> f64 {
 
 extern "C" fn no_insets(_this: Id, _: Sel) -> Insets {
     Insets::default()
-}
-
-// ----- Margins -----
-
-/// The room `view` keeps free at its edges. A stack view starts without any.
-pub(in crate::apple::screens) fn margins_of(view: Id) -> Insets {
-    let usual = match property_get(view, USUAL[0]) {
-        Some(_) => USUAL.map(|name| get_float(view, name, 0.0)),
-        None if class_is(view, "UIStackView") => [0.0; 4],
-        None => [DEFAULT_MARGIN; 4],
-    };
-    Insets {
-        top: get_float(view, "marginTop", usual[0]),
-        left: get_float(view, "marginLeft", usual[1]),
-        bottom: get_float(view, "marginBottom", usual[2]),
-        right: get_float(view, "marginRight", usual[3]),
-    }
-}
-
-/// Whether a view of our own has margins that depend on its place.
-pub(in crate::apple::screens) fn has_usual_margins(view: Id) -> bool {
-    property_get(view, USUAL[0]).is_some()
-}
-
-/// Whether the program chose the margins of a view.
-pub(in crate::apple::screens) fn has_own_margins(view: Id) -> bool {
-    property_get(view, "marginLeft").is_some()
-}
-
-/// Gives a view the margins it has as long as the program sets none.
-pub(in crate::apple::screens) fn set_usual_margins(view: Id, margins: Insets) {
-    let old = margins_of(view);
-    let values = [margins.top, margins.left, margins.bottom, margins.right];
-    for (name, value) in USUAL.iter().zip(values) {
-        set_float(view, name, value);
-    }
-    if margins_of(view) != old {
-        margins_changed(view);
-    }
-}
-
-extern "C" fn margins(this: Id, _: Sel) -> Insets {
-    margins_of(this)
-}
-
-extern "C" fn set_margins(this: Id, _: Sel, value: Insets) {
-    if margins_of(this) == value {
-        return;
-    }
-    set_float(this, "marginTop", value.top);
-    set_float(this, "marginLeft", value.left);
-    set_float(this, "marginBottom", value.bottom);
-    set_float(this, "marginRight", value.right);
-    margins_changed(this);
-}
-
-fn margins_changed(view: Id) {
-    if holding::in_use() {
-        layout_changed(view);
-    }
-    runtime::send(view, "layoutMarginsDidChange", &[]);
-    runtime::send(view, "setNeedsLayout", &[]);
 }
 
 // ----- Guides games add -----

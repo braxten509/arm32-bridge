@@ -164,7 +164,7 @@ pub(crate) fn content_offset_of(view: Id) -> Point {
 }
 
 /// The empty room around a scroll view's content: the game's, and what a bar and a refresh control take above.
-pub(super) fn insets_around(view: Id) -> Insets {
+pub(crate) fn insets_around(view: Id) -> Insets {
     let own: Insets = match property_get(view, "contentInset") {
         Some(pointer) => unsafe { *(pointer as *const Insets) },
         None => Insets::default(),

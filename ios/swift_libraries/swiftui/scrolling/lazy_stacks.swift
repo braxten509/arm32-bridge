@@ -13,6 +13,7 @@ private func lazyLines<Content: View>(
     let node = inputs.node
     let lines = node.kept["lines"] as? LazyLines ?? LazyLines(node)
     node.kept["lines"] = lines
+    lines.markRebuilt()
     var inside = inputs
     inside.around = inside.around.alone
     (inside.around.isLazy, inside.around.isListed, inside.around.isMarkingTargets) = (true, true, false)

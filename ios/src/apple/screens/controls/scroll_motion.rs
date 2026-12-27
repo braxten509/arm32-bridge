@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use super::helpers::{get_flag, get_float, get_id, send_point, tell};
+use super::helpers::{class_is, get_flag, get_float, get_id, send_point, tell};
 use super::scroll::{clamp_content_offset, content_offset_of, movable_axes, AXIS_HORIZONTAL, AXIS_VERTICAL};
 use super::scroll_bars;
 use super::scroll_drag::ends_of;
@@ -106,6 +106,9 @@ fn coast_from(view: Id, velocity: Point) -> Coast {
 pub(super) fn forget(view: Id) {
     COASTING.lock().unwrap().as_mut().and_then(|table| table.remove(&view));
     SLIDES.lock().unwrap().as_mut().and_then(|table| table.remove(&view));
+    if class_is(view, "UITableView") {
+        crate::apple::screens::tables::clear_scroll_target(view);
+    }
 }
 
 /// Reports whether any scroll view is currently coasting.
@@ -120,6 +123,9 @@ pub(super) fn any_sliding() -> bool {
 
 /// Begins sliding `view` smoothly from its current offset to `to`.
 pub(super) fn start_slide(view: Id, to: Point) {
+    if class_is(view, "UITableView") {
+        crate::apple::screens::tables::clear_scroll_target(view);
+    }
     finish_slide(view);
     stop_coast(view);
     let slide = Slide {
@@ -133,6 +139,13 @@ pub(super) fn start_slide(view: Id, to: Point) {
         .get_or_insert_with(HashMap::new)
         .insert(view, slide);
     run_loop::post_after(frame_delay(), Box::new(move || slide_tick(view)));
+}
+
+/// Updates the destination of an active slide on `view` without restarting its timing.
+pub(in crate::apple::screens) fn update_slide_target(view: Id, to: Point) {
+    if let Some(slide) = SLIDES.lock().unwrap().as_mut().and_then(|table| table.get_mut(&view)) {
+        slide.to = to;
+    }
 }
 
 /// Advances an active slide to `now` along its curve, returning `false` once finished.
@@ -153,6 +166,9 @@ pub(super) fn slide_step(view: Id, now: f64) -> bool {
         y: slide.from.y + (slide.to.y - slide.from.y) * eased,
     };
     send_point(view, "setContentOffset:", at);
+    if class_is(view, "UITableView") {
+        crate::apple::screens::tables::adjust_scroll_target(view, fraction >= 1.0);
+    }
     if fraction >= 1.0 {
         finish_slide(view);
         return false;

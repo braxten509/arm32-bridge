@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use super::super::controls;
 use super::super::controls::drag_and_drop::extra_rows;
-use super::{get_id, is_instance, parts_of, path_of, rows_of, tell};
+use super::{get_id, is_instance, path_of, rows_of, tell};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set};
@@ -207,7 +207,7 @@ pub(super) extern "C" fn table_dequeue_for_path(this: Id, _: Sel, identifier: Id
 
 /// Has the game fill the cell of a row on show once more, without taking another.
 pub(super) fn fill_again(table: Id, place: (usize, usize)) {
-    let shown = rows_of(table).into_iter().find(|row| parts_of(row.1) == place);
+    let shown = rows_of(table).into_iter().find(|row| row.1 == place);
     let known = extra_rows::standing_at(table, place).ok();
     if let (Some((cell, _)), Some((section, row))) = (shown, known) {
         property_set(table, FILLED_AGAIN, cell as u64);
