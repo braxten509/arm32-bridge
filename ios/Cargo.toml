@@ -79,6 +79,8 @@ texture2ddecoder = "0.1.2"
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "pcm", "aac", "alac", "isomp4"] }
 # Embedded QuickJS engine backing Apple's JavaScriptCore C and Objective-C APIs.
 rquickjs-sys = { version = "0.15", features = ["bindgen"] }
+# RFC 6455 WebSocket handshake and frame codec for Apple's Network framework (plain TCP; no TLS).
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 
 [build-dependencies]
 cc = "1"

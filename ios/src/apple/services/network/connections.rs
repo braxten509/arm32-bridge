@@ -32,6 +32,9 @@ use super::socket_helpers::{query_tcp_buffers, set_nonblocking, WakePipe, DARWIN
 use super::support::{
     bytes_from_dispatch_data, copy_block, create_posix_error, define_network_class, release_block, ERROR_DOMAIN_POSIX,
 };
+use super::websocket_frames::{
+    create_connection_websocket_metadata, extract_context_websocket_metadata, WebSocketSendMetadata,
+};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Class, Id};
 use crate::apple_system::mach;
@@ -49,7 +52,9 @@ pub(super) const STREAM_MESSAGE_CHUNK_BYTES: usize = 65536;
 pub(super) struct PendingSend {
     pub(super) bytes: Vec<u8>,
     pub(super) offset: usize,
+    pub(super) is_complete: bool,
     pub(super) is_final_close: bool,
+    pub(super) websocket: Option<WebSocketSendMetadata>,
     pub(super) completion: usize,
 }
 
@@ -91,6 +96,8 @@ pub(super) struct ConnectionCore {
     pub(super) cancel_current_attempt: bool,
     pub(super) restart_requested: bool,
     pub(super) eof_reached: bool,
+    /// Why the connection failed (a Darwin error), or what a cancelled one reports.
+    pub(super) failure_code: i32,
     pub(super) batch_depth: usize,
     pub(super) socket_descriptor: RawFd,
     pub(super) local_address: Option<SocketAddr>,
@@ -100,6 +107,7 @@ pub(super) struct ConnectionCore {
     pub(super) viability_handler: usize,
     pub(super) better_path_handler: usize,
     pub(super) path_handler: usize,
+    pub(super) websocket_server_response: Id,
     pub(super) pending_sends: VecDeque<PendingSend>,
     pub(super) pending_receives: VecDeque<PendingReceive>,
 }
@@ -247,6 +255,7 @@ fn allocate_connection(endpoint: Id, parameters: ParametersSnapshot, transport: 
             cancel_current_attempt: false,
             restart_requested: false,
             eof_reached: false,
+            failure_code: DARWIN_ECANCELED,
             batch_depth: 0,
             socket_descriptor: -1,
             local_address: None,
@@ -256,6 +265,7 @@ fn allocate_connection(endpoint: Id, parameters: ParametersSnapshot, transport: 
             viability_handler: 0,
             better_path_handler: 0,
             path_handler: 0,
+            websocket_server_response: 0,
             pending_sends: VecDeque::new(),
             pending_receives: VecDeque::new(),
         }),
@@ -341,7 +351,7 @@ fn enqueue_receive(connection: Id, minimum_length: usize, maximum_length: usize,
     let (rejected_queue, eof_queue, should_wake) = {
         let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if core.cancelled || core.failing || core.state == CONNECTION_STATE_FAILED {
-            (Some(core.queue), None, false)
+            (Some((core.queue, core.failure_code)), None, false)
         } else if core.eof_reached {
             (None, Some(core.queue), false)
         } else {
@@ -355,8 +365,8 @@ fn enqueue_receive(connection: Id, minimum_length: usize, maximum_length: usize,
             (None, None, core.batch_depth == 0)
         }
     };
-    if let Some(queue) = rejected_queue {
-        let error = create_posix_error(DARWIN_ECANCELED);
+    if let Some((queue, code)) = rejected_queue {
+        let error = create_posix_error(code);
         deliver_receive_completion(queue, completion_copy, None, 0, true, error);
     } else if let Some(queue) = eof_queue {
         let context = create_received_context(true, Vec::new());
@@ -410,12 +420,20 @@ extern "C" fn connection_copy_protocol_metadata(connection: Id, definition: Id) 
     else {
         return 0;
     };
-    let (descriptor, transport_kind, service_class) = {
+    let (descriptor, transport_kind, service_class, has_websocket, server_response) = {
         let core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let response = if wanted_kind == ProtocolKind::WebSocket && core.websocket_server_response != 0 {
+            counted::retain(core.websocket_server_response);
+            core.websocket_server_response
+        } else {
+            0
+        };
         (
             core.socket_descriptor,
             core.parameters.stack.transport_kind,
             core.parameters.service_class,
+            core.parameters.stack.websocket_options.is_some(),
+            response,
         )
     };
     match wanted_kind {
@@ -436,7 +454,13 @@ extern "C" fn connection_copy_protocol_metadata(connection: Id, definition: Id) 
             }))
         }
         ProtocolKind::Udp if transport_kind == Some(ProtocolKind::Udp) => allocate_metadata(ProtocolMetadataState::Udp),
-        _ => 0,
+        ProtocolKind::WebSocket if has_websocket => create_connection_websocket_metadata(server_response),
+        _ => {
+            if server_response != 0 {
+                counted::release(server_response);
+            }
+            0
+        }
     }
 }
 
@@ -579,15 +603,20 @@ extern "C" fn connection_send(connection: Id, content: Id, context: Id, is_compl
     };
     let bytes = bytes_from_dispatch_data(content);
     let is_final_close = is_complete && context_is_final(context);
+    let websocket = extract_context_websocket_metadata(context);
+    let mut rejected_pong = None;
     let (rejected_queue, should_wake) = {
         let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if core.cancelled || core.failing || core.state == CONNECTION_STATE_FAILED {
+            rejected_pong = websocket.and_then(|metadata| metadata.pong_callback);
             (Some(core.queue), false)
         } else {
             core.pending_sends.push_back(PendingSend {
                 bytes,
                 offset: 0,
+                is_complete,
                 is_final_close,
+                websocket,
                 completion: completion_copy,
             });
             (None, core.batch_depth == 0)
@@ -596,6 +625,9 @@ extern "C" fn connection_send(connection: Id, content: Id, context: Id, is_compl
     if let Some(queue) = rejected_queue {
         let error = create_posix_error(DARWIN_ECANCELED);
         deliver_send_completion(queue, completion_copy, error);
+        if let Some(callback) = rejected_pong {
+            callback.deliver(create_posix_error(DARWIN_ECANCELED));
+        }
     } else if should_wake {
         inner.wake();
     }

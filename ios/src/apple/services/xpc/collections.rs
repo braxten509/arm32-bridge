@@ -19,6 +19,26 @@ use std::ffi::{CStr, CString};
 
 const ARRAY_APPEND: usize = usize::MAX;
 
+struct RetainedValues(Vec<Id>);
+
+impl Drop for RetainedValues {
+    fn drop(&mut self) {
+        for item in self.0.drain(..) {
+            xpc_release(item);
+        }
+    }
+}
+
+struct RetainedEntries(Vec<(CString, Id)>);
+
+impl Drop for RetainedEntries {
+    fn drop(&mut self) {
+        for (_, value) in self.0.drain(..) {
+            xpc_release(value);
+        }
+    }
+}
+
 /// Registers all `xpc_array_*` and `xpc_dictionary_*` C entry points.
 pub(super) fn register(registry: &mut Registry) {
     registry.function("xpc_array_create", array_create as usize);
@@ -116,12 +136,18 @@ unsafe extern "C" fn array_apply(array: Id, block: usize) -> bool {
     if invoke == 0 {
         return false;
     }
-    let snapshot = match xpc_store().lock().unwrap().get(&array) {
-        Some(XpcValue::Array(items)) => items.clone(),
-        _ => return false,
+    let snapshot = {
+        let store = xpc_store().lock().unwrap();
+        let Some(XpcValue::Array(items)) = store.get(&array) else {
+            return false;
+        };
+        for &item in items {
+            xpc_retain(item);
+        }
+        RetainedValues(items.clone())
     };
     let callback: extern "C" fn(usize, usize, Id) -> u8 = std::mem::transmute(invoke);
-    for (index, item) in snapshot.into_iter().enumerate() {
+    for (index, &item) in snapshot.0.iter().enumerate() {
         if callback(block, index, item) == 0 {
             return false;
         }
@@ -151,18 +177,26 @@ unsafe extern "C" fn dictionary_create(keys: *const *const libc::c_char, values:
     allocate_object(XpcValue::Dictionary {
         entries,
         remote_connection: 0,
+        request_token: None,
+        reply_token: None,
     })
 }
 
 extern "C" fn dictionary_create_reply(original: Id) -> Id {
-    let remote = match xpc_store().lock().unwrap().get(&original) {
-        Some(XpcValue::Dictionary { remote_connection, .. }) if *remote_connection != 0 => *remote_connection,
+    let (remote, token) = match xpc_store().lock().unwrap().get(&original) {
+        Some(XpcValue::Dictionary {
+            remote_connection,
+            request_token,
+            ..
+        }) if *remote_connection != 0 => (*remote_connection, *request_token),
         _ => return 0,
     };
     xpc_retain(remote);
     allocate_object(XpcValue::Dictionary {
         entries: Vec::new(),
         remote_connection: remote,
+        request_token: None,
+        reply_token: token,
     })
 }
 
@@ -231,19 +265,26 @@ unsafe extern "C" fn dictionary_apply(dictionary: Id, block: usize) -> bool {
     if invoke == 0 {
         return false;
     }
-    let snapshot: Vec<(CString, Id)> = match xpc_store().lock().unwrap().get(&dictionary) {
-        Some(XpcValue::Dictionary { entries, .. }) => entries.clone(),
-        Some(XpcValue::Error { description_object }) => {
-            vec![(
-                CString::new("XPCErrorDescription").unwrap_or_default(),
-                *description_object,
-            )]
+    let snapshot = {
+        let store = xpc_store().lock().unwrap();
+        let entries: Vec<(CString, Id)> = match store.get(&dictionary) {
+            Some(XpcValue::Dictionary { entries, .. }) => entries.clone(),
+            Some(XpcValue::Error { description_object }) => {
+                vec![(
+                    CString::new("XPCErrorDescription").unwrap_or_default(),
+                    *description_object,
+                )]
+            }
+            _ => return false,
+        };
+        for &(_, value) in &entries {
+            xpc_retain(value);
         }
-        _ => return false,
+        RetainedEntries(entries)
     };
     let callback: extern "C" fn(usize, *const libc::c_char, Id) -> u8 = std::mem::transmute(invoke);
-    for (key, value) in snapshot {
-        if callback(block, key.as_ptr(), value) == 0 {
+    for (key, value) in &snapshot.0 {
+        if callback(block, key.as_ptr(), *value) == 0 {
             return false;
         }
     }
@@ -257,25 +298,54 @@ extern "C" fn dictionary_get_remote_connection(dictionary: Id) -> Id {
     }
 }
 
-/// Associates a borrowed `remote_connection` with a dictionary delivered over an XPC connection.
-pub(super) fn set_dictionary_remote_connection(dictionary: Id, connection: Id) {
+/// Associates `connection` and an optional request token with a dictionary before peer delivery.
+pub(super) fn prepare_dictionary_delivery(dictionary: Id, connection: Id, token: Option<u64>) -> bool {
     if dictionary == 0 || connection == 0 {
-        return;
+        return false;
     }
     xpc_retain(connection);
     let previous = {
         let mut store = xpc_store().lock().unwrap();
         match store.get_mut(&dictionary) {
-            Some(XpcValue::Dictionary { remote_connection, .. }) => {
+            Some(XpcValue::Dictionary {
+                remote_connection,
+                request_token,
+                reply_token,
+                ..
+            }) => {
+                *request_token = token;
+                *reply_token = None;
                 Some(std::mem::replace(remote_connection, connection))
             }
             _ => None,
         }
     };
     match previous {
-        Some(old) if old != 0 => xpc_release(old),
-        None => xpc_release(connection),
-        _ => {}
+        Some(old) => {
+            if old != 0 {
+                xpc_release(old);
+            }
+            true
+        }
+        None => {
+            xpc_release(connection);
+            false
+        }
+    }
+}
+
+/// Returns the reply token attached by `xpc_dictionary_create_reply`, if this dictionary is a reply.
+pub(super) fn dictionary_reply_token(dictionary: Id) -> Option<u64> {
+    match xpc_store().lock().unwrap().get(&dictionary) {
+        Some(XpcValue::Dictionary { reply_token, .. }) => *reply_token,
+        _ => None,
+    }
+}
+
+/// Clears the reply token once a reply dictionary has been routed to its waiting sender.
+pub(super) fn clear_dictionary_reply_token(dictionary: Id) {
+    if let Some(XpcValue::Dictionary { reply_token, .. }) = xpc_store().lock().unwrap().get_mut(&dictionary) {
+        *reply_token = None;
     }
 }
 

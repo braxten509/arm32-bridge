@@ -124,6 +124,7 @@ pub(super) struct ProtocolStackSnapshot {
     pub(super) ip_options: IpOptionsState,
     pub(super) tcp_options: TcpOptionsState,
     pub(super) udp_options: UdpOptionsState,
+    pub(super) websocket_options: Option<super::websocket_frames::WebSocketOptionsSnapshot>,
 }
 
 struct ProtocolStackState {
@@ -360,12 +361,17 @@ pub(super) fn stack_snapshot(stack: Id) -> ProtocolStackSnapshot {
         || applications
             .iter()
             .any(|protocol| matches!(options.get(protocol), Some(ProtocolOptionsState::Tls { .. })));
+    let websocket_options = applications.iter().find_map(|protocol| match options.get(protocol) {
+        Some(ProtocolOptionsState::WebSocket(state)) => Some(super::websocket::snapshot_ws_options(state)),
+        _ => None,
+    });
     ProtocolStackSnapshot {
         transport_kind,
         has_tls,
         ip_options,
         tcp_options,
         udp_options,
+        websocket_options,
     }
 }
 
@@ -565,7 +571,7 @@ extern "C" fn metadata_is_tls(metadata: Id) -> bool {
     metadata_kind(metadata) == Some(ProtocolKind::Tls)
 }
 
-extern "C" fn stack_prepend_application_protocol(stack: Id, protocol: Id) {
+pub(super) extern "C" fn stack_prepend_application_protocol(stack: Id, protocol: Id) {
     if stack == 0 || protocol == 0 {
         return;
     }
@@ -628,7 +634,7 @@ extern "C" fn stack_copy_transport_protocol(stack: Id) -> Id {
     protocol
 }
 
-extern "C" fn stack_set_transport_protocol(stack: Id, protocol: Id) {
+pub(super) extern "C" fn stack_set_transport_protocol(stack: Id, protocol: Id) {
     if stack == 0 {
         return;
     }

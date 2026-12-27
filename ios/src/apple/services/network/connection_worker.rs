@@ -5,7 +5,7 @@
 //! state, viability, path, send, and receive completion blocks.
 //!
 //! Uses `super::{connection_io, connection_pumps, connections, endpoints, path_monitor,
-//! protocols, socket_helpers, support}`, `crate::apple::shared::counted`,
+//! protocols, socket_helpers, support, websocket_transport}`, `crate::apple::shared::counted`,
 //! `crate::apple_objects::runtime`, and `crate::apple_system::mach::BlockHeader`.
 //!
 //! Main parts, in order: timeout constant, worker entry point (`run_connection_worker`),
@@ -34,6 +34,7 @@ use super::support::{
     copy_block, create_error, create_posix_error, dispatch_closure, dispatch_data_from_bytes, release_block,
     ERROR_DOMAIN_POSIX, ERROR_DOMAIN_TLS, TLS_ERROR_PROTOCOL,
 };
+use super::websocket_transport::run_websocket_connection;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::apple_system::mach::BlockHeader;
@@ -94,12 +95,13 @@ impl ConnectionInnerHandle {
 
 /// Releases every socket, queue, endpoint, channel, and block held by a finalized connection.
 pub(super) fn clean_up_connection_inner(inner: &Arc<ConnectionInner>) {
-    let (endpoint, queue, blocks, sends, receives, descriptor, udp_channel) = {
+    let (endpoint, queue, server_response, blocks, sends, receives, descriptor, udp_channel) = {
         let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         core.cancelled = true;
         core.force_cancelled = true;
         let endpoint = std::mem::replace(&mut core.endpoint, 0);
         let queue = std::mem::replace(&mut core.queue, 0);
+        let server_response = std::mem::replace(&mut core.websocket_server_response, 0);
         let blocks = [
             std::mem::replace(&mut core.state_handler, 0),
             std::mem::replace(&mut core.viability_handler, 0),
@@ -124,7 +126,16 @@ pub(super) fn clean_up_connection_inner(inner: &Arc<ConnectionInner>) {
             }
             ConnectionTransport::Outbound => {}
         }
-        (endpoint, queue, blocks, sends, receives, descriptor, udp_channel)
+        (
+            endpoint,
+            queue,
+            server_response,
+            blocks,
+            sends,
+            receives,
+            descriptor,
+            udp_channel,
+        )
     };
     if let Some(channel) = udp_channel {
         let mut guard = channel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -140,6 +151,9 @@ pub(super) fn clean_up_connection_inner(inner: &Arc<ConnectionInner>) {
     }
     if queue != 0 {
         counted::release(queue);
+    }
+    if server_response != 0 {
+        counted::release(server_response);
     }
     for block in blocks {
         release_block(block);
@@ -176,7 +190,11 @@ pub(super) fn run_connection_worker(inner: Arc<ConnectionInner>) {
                 core.endpoint,
             )
         };
-        if has_tls {
+        let (url_scheme, url_path) = endpoints::endpoint_url_details(endpoint_id);
+        let wants_secure_url = url_scheme
+            .as_deref()
+            .is_some_and(|scheme| scheme == "wss" || scheme == "https");
+        if has_tls || wants_secure_url {
             finish_worker_failed(&inner, ERROR_DOMAIN_TLS, TLS_ERROR_PROTOCOL);
             return;
         }
@@ -186,10 +204,24 @@ pub(super) fn run_connection_worker(inner: Arc<ConnectionInner>) {
         }
 
         if let Some(accepted) = take_accepted_transport(&inner) {
-            mark_ready(&inner);
             match accepted {
-                AcceptedReady::Tcp => run_socket_io_loop(&inner, is_udp),
-                AcceptedReady::Udp(channel) => run_inbound_udp_loop(&inner, channel),
+                AcceptedReady::Tcp => {
+                    if let Some(websocket_options) = parameters_snapshot.stack.websocket_options {
+                        let descriptor = inner
+                            .core
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .socket_descriptor;
+                        run_websocket_connection(&inner, descriptor, true, websocket_options, None, None);
+                        return;
+                    }
+                    mark_ready(&inner);
+                    run_socket_io_loop(&inner, is_udp);
+                }
+                AcceptedReady::Udp(channel) => {
+                    mark_ready(&inner);
+                    run_inbound_udp_loop(&inner, channel);
+                }
             }
             finish_worker_exit(&inner);
             return;
@@ -269,6 +301,19 @@ pub(super) fn run_connection_worker(inner: Arc<ConnectionInner>) {
                     core.remote_address = remote_address;
                     core.is_loopback = is_loopback;
                 }
+                if !is_udp {
+                    if let Some(websocket_options) = parameters_snapshot.stack.websocket_options {
+                        run_websocket_connection(
+                            &inner,
+                            descriptor,
+                            false,
+                            websocket_options,
+                            Some(&endpoint_kind),
+                            url_path,
+                        );
+                        return;
+                    }
+                }
                 mark_ready(&inner);
                 run_socket_io_loop(&inner, is_udp);
                 finish_worker_exit(&inner);
@@ -289,6 +334,11 @@ pub(super) fn run_connection_worker(inner: Arc<ConnectionInner>) {
 /// Fails all pending I/O operations and moves the connection to `nw_connection_state_failed`.
 pub(super) fn fail_connection_io(inner: &Arc<ConnectionInner>, darwin_code: i32) {
     let error = create_posix_error(darwin_code);
+    inner
+        .core
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .failure_code = darwin_code;
     fail_all_pending(inner, ERROR_DOMAIN_POSIX, darwin_code);
     emit_not_viable(inner);
     transition_state(inner, CONNECTION_STATE_FAILED, error);
@@ -437,7 +487,7 @@ fn take_accepted_transport(inner: &Arc<ConnectionInner>) -> Option<AcceptedReady
     None
 }
 
-fn mark_ready(inner: &Arc<ConnectionInner>) {
+pub(super) fn mark_ready(inner: &Arc<ConnectionInner>) {
     let (queue, viability_handler, path_handler, local_address, remote_address, is_loopback) = {
         let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         core.viable = true;
@@ -479,7 +529,7 @@ pub(super) fn finish_worker_failed(inner: &Arc<ConnectionInner>, domain: i32, co
     finish_worker_exit(inner);
 }
 
-fn finish_worker_exit(inner: &Arc<ConnectionInner>) {
+pub(super) fn finish_worker_exit(inner: &Arc<ConnectionInner>) {
     let should_finalize_cancel = {
         let mut core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         core.worker_exited = true;
@@ -549,6 +599,9 @@ fn fail_all_pending(inner: &Arc<ConnectionInner>, domain: i32, code: i32) {
         if send.completion != 0 {
             let error = create_error(domain, code);
             deliver_send_completion(queue, send.completion, error);
+        }
+        if let Some(callback) = send.websocket.and_then(|metadata| metadata.pong_callback) {
+            callback.deliver(create_error(domain, code));
         }
     }
     for receive in receives {

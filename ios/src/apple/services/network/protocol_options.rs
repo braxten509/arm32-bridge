@@ -209,7 +209,7 @@ extern "C" fn ip_options_set_calculate_receive_time(options: Id, calculate_recei
     }
 }
 
-extern "C" fn tcp_create_options() -> Id {
+pub(super) extern "C" fn tcp_create_options() -> Id {
     allocate_options(ProtocolOptionsState::Tcp(TcpOptionsState::default()))
 }
 
@@ -301,7 +301,7 @@ extern "C" fn tcp_options_set_disable_ecn(options: Id, disable_ecn: bool) {
     update_tcp_options(options, |state| state.disable_ecn = disable_ecn);
 }
 
-extern "C" fn udp_create_options() -> Id {
+pub(super) extern "C" fn udp_create_options() -> Id {
     allocate_options(ProtocolOptionsState::Udp(UdpOptionsState::default()))
 }
 
@@ -323,7 +323,7 @@ fn update_tcp_options(options: Id, update: impl FnOnce(&mut TcpOptionsState)) {
     }
 }
 
-extern "C" fn tls_create_options() -> Id {
+pub(super) extern "C" fn tls_create_options() -> Id {
     let sec_options = allocate_sec_options();
     allocate_options(ProtocolOptionsState::Tls { sec_options })
 }

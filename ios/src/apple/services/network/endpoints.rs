@@ -56,6 +56,8 @@ pub(super) enum EndpointKind {
 struct EndpointState {
     kind: EndpointKind,
     interface: Id,
+    url_scheme: Option<String>,
+    url_path: Option<String>,
 }
 
 static ENDPOINT_CLASS: OnceLock<Class> = OnceLock::new();
@@ -128,7 +130,18 @@ pub(super) fn create_bonjour_endpoint_rust(name: &str, service_type: &str, domai
 pub(super) fn create_url_endpoint_rust(url: &str) -> Id {
     let trimmed = url.trim();
     let (scheme, rest) = trimmed.split_once("://").unwrap_or(("http", trimmed));
-    let authority = rest.split('/').next().unwrap_or("");
+    let scheme_lower = scheme.to_ascii_lowercase();
+    let without_fragment = rest.split('#').next().unwrap_or(rest);
+    let authority_end = without_fragment.find(['/', '?']).unwrap_or(without_fragment.len());
+    let authority = &without_fragment[..authority_end];
+    let path_tail = &without_fragment[authority_end..];
+    let url_path = if path_tail.is_empty() {
+        "/".to_string()
+    } else if path_tail.starts_with('?') {
+        format!("/{path_tail}")
+    } else {
+        path_tail.to_string()
+    };
     let authority = authority.rsplit('@').next().unwrap_or(authority);
     let (host, port) = if let Some(bracket_end) = authority.strip_prefix('[').and_then(|value| value.find(']')) {
         let host_part = &authority[1..1 + bracket_end];
@@ -145,7 +158,20 @@ pub(super) fn create_url_endpoint_rust(url: &str) -> Id {
     let Ok(hostname) = CString::new(host) else {
         return 0;
     };
-    allocate_endpoint(EndpointKind::Host { hostname, port })
+    allocate_endpoint_with_url(
+        EndpointKind::Host { hostname, port },
+        Some(scheme_lower),
+        Some(url_path),
+    )
+}
+
+/// Returns the parsed URL scheme and request path/query if `endpoint` came from a URL.
+pub(super) fn endpoint_url_details(endpoint: Id) -> (Option<String>, Option<String>) {
+    endpoints()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&endpoint)
+        .map_or((None, None), |state| (state.url_scheme.clone(), state.url_path.clone()))
 }
 
 /// Returns a cloned snapshot of an endpoint's kind if `endpoint` is valid.
@@ -245,6 +271,10 @@ pub(super) fn parse_port_string(port_text: &str) -> u16 {
 }
 
 fn allocate_endpoint(kind: EndpointKind) -> Id {
+    allocate_endpoint_with_url(kind, None, None)
+}
+
+fn allocate_endpoint_with_url(kind: EndpointKind, url_scheme: Option<String>, url_path: Option<String>) -> Id {
     let Some(&class) = ENDPOINT_CLASS.get() else {
         return 0;
     };
@@ -255,7 +285,15 @@ fn allocate_endpoint(kind: EndpointKind) -> Id {
     endpoints()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(object_id, EndpointState { kind, interface: 0 });
+        .insert(
+            object_id,
+            EndpointState {
+                kind,
+                interface: 0,
+                url_scheme,
+                url_path,
+            },
+        );
     counted::track(object_id, clean_up_endpoint);
     object_id
 }

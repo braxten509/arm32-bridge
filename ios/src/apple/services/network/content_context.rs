@@ -119,6 +119,26 @@ pub(super) fn context_is_final(context: Id) -> bool {
         .is_some_and(|state| state.is_final)
 }
 
+/// Returns a `+1` retained protocol metadata object for `wanted_kind` stored on `context`, or `0`.
+pub(super) fn copy_context_metadata(context: Id, wanted_kind: ProtocolKind) -> Id {
+    let found = contexts()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&context)
+        .and_then(|state| {
+            state
+                .metadata
+                .iter()
+                .find(|(kind, _)| *kind == wanted_kind)
+                .map(|(_, metadata)| *metadata)
+        })
+        .unwrap_or(0);
+    if found != 0 {
+        counted::retain(found);
+    }
+    found
+}
+
 /// Returns a `+1` retained receive content context carrying optional protocol metadata entries.
 pub(super) fn create_received_context(is_final: bool, metadata: Vec<(ProtocolKind, Id)>) -> Id {
     if metadata.is_empty() {
@@ -329,22 +349,7 @@ extern "C" fn content_context_copy_protocol_metadata(context: Id, protocol: Id) 
     let Some(wanted_kind) = protocols::definition_kind(protocol) else {
         return 0;
     };
-    let found = contexts()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&context)
-        .and_then(|state| {
-            state
-                .metadata
-                .iter()
-                .find(|(kind, _)| *kind == wanted_kind)
-                .map(|(_, metadata)| *metadata)
-        })
-        .unwrap_or(0);
-    if found != 0 {
-        counted::retain(found);
-    }
-    found
+    copy_context_metadata(context, wanted_kind)
 }
 
 extern "C" fn content_context_foreach_protocol_metadata(context: Id, foreach_block: usize) {

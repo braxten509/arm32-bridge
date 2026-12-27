@@ -68,6 +68,8 @@ enum XpcValue {
     Dictionary {
         entries: Vec<(CString, Id)>,
         remote_connection: Id,
+        request_token: Option<u64>,
+        reply_token: Option<u64>,
     },
     Error {
         description_object: Id,
@@ -228,6 +230,7 @@ fn release_children(value: XpcValue) {
         XpcValue::Dictionary {
             entries,
             remote_connection,
+            ..
         } => {
             for (_, item) in entries {
                 counted::release(item);

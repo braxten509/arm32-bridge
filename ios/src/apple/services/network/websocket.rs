@@ -1,27 +1,49 @@
 //! Network framework WebSocket protocol options, metadata, requests, and server responses (`nw_ws_*`).
 //!
-//! Used by `super::register` and `super::protocols`. Uses `super::{protocols, support}`,
-//! `crate::apple::shared::counted`, `crate::apple_objects::runtime`,
+//! Used by `super::register`, `super::protocols`, `super::websocket_frames`,
+//! `super::websocket_handshake`, and `super::websocket_transport`. Uses `super::{protocols,
+//! support, websocket_frames}`, `crate::apple::shared::counted`, `crate::apple_objects::runtime`,
 //! `crate::apple_system::mach::BlockHeader`, and `crate::loader::symbols`.
 //!
-//! Main parts, in order: default close-code constants, state structs and tables, `register`,
-//! protocol definition/options/metadata C entry points, and request/response C entry points.
+//! Main parts, in order: opcode/close/response constants, state structs and global tables,
+//! `register`, internal option/metadata/request/response helpers, and exported C entry points.
 
 use std::collections::HashMap;
 use std::ffi::CString;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::protocols::{
     allocate_metadata, allocate_options, create_definition, metadata_kind, metadata_table, options_table, ProtocolKind,
     ProtocolMetadataState, ProtocolOptionsState,
 };
 use super::support::{copy_block, define_network_class, read_cstring, release_block};
+use super::websocket_frames::{ClientRequestHandler, PongCallback, WebSocketOptionsSnapshot, WebSocketSendMetadata};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Class, Id};
 use crate::apple_system::mach::BlockHeader;
 use crate::loader::symbols::Registry;
 
-const CLOSE_CODE_NORMAL: u16 = 1000;
+/// `nw_ws_opcode_t` values matching `<Network/ws_options.h>`.
+pub(super) const OPCODE_INVALID: i32 = -1;
+pub(super) const OPCODE_CONTINUATION: i32 = 0;
+pub(super) const OPCODE_TEXT: i32 = 1;
+pub(super) const OPCODE_BINARY: i32 = 2;
+pub(super) const OPCODE_CLOSE: i32 = 8;
+pub(super) const OPCODE_PING: i32 = 9;
+pub(super) const OPCODE_PONG: i32 = 10;
+
+/// `nw_ws_close_code_t` values matching `<Network/ws_options.h>` and RFC 6455 section 7.4.1.
+pub(super) const CLOSE_CODE_NORMAL: u16 = 1000;
+pub(super) const CLOSE_CODE_PROTOCOL_ERROR: u16 = 1002;
+pub(super) const CLOSE_CODE_NO_STATUS_RECEIVED: u16 = 1005;
+pub(super) const CLOSE_CODE_INVALID_PAYLOAD: u16 = 1007;
+pub(super) const CLOSE_CODE_MESSAGE_TOO_BIG: u16 = 1009;
+
+/// `nw_ws_response_status_t` values matching `<Network/ws_options.h>`.
+pub(super) const RESPONSE_STATUS_ACCEPT: i32 = 1;
+
+/// Apple Network framework's default 1 MiB WebSocket maximum message size.
+pub(super) const DEFAULT_MAXIMUM_MESSAGE_SIZE: usize = 1024 * 1024;
 
 #[derive(Clone, Default)]
 pub(super) struct WebSocketOptionsState {
@@ -165,6 +187,156 @@ pub(super) fn clone_ws_options(state: &WebSocketOptionsState) -> WebSocketOption
         client_request_queue: state.client_request_queue,
         client_request_handler: copy_block(state.client_request_handler),
     }
+}
+
+/// Captures an owned worker snapshot of `WebSocketOptionsState`, retaining any request handler.
+pub(super) fn snapshot_ws_options(state: &WebSocketOptionsState) -> WebSocketOptionsSnapshot {
+    let client_request_handler = if state.client_request_handler != 0 {
+        if state.client_request_queue != 0 {
+            counted::retain(state.client_request_queue);
+        }
+        Some(Arc::new(ClientRequestHandler {
+            queue: state.client_request_queue,
+            handler: copy_block(state.client_request_handler),
+        }))
+    } else {
+        None
+    };
+    WebSocketOptionsSnapshot {
+        auto_reply_ping: state.auto_reply_ping,
+        skip_handshake: state.skip_handshake,
+        maximum_message_size: state.maximum_message_size,
+        additional_headers: state.additional_headers.clone(),
+        subprotocols: state.subprotocols.clone(),
+        client_request_handler,
+    }
+}
+
+/// Extracts outgoing WebSocket frame fields and any Pong callback from a metadata object.
+pub(super) fn extract_ws_send_metadata(metadata: Id) -> Option<WebSocketSendMetadata> {
+    let table = metadata_table().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(ProtocolMetadataState::WebSocket(state)) = table.get(&metadata) else {
+        return None;
+    };
+    let pong_callback = if state.pong_handler != 0 {
+        if state.pong_queue != 0 {
+            counted::retain(state.pong_queue);
+        }
+        Some(PongCallback {
+            queue: state.pong_queue,
+            handler: copy_block(state.pong_handler),
+        })
+    } else {
+        None
+    };
+    Some(WebSocketSendMetadata {
+        opcode: state.opcode,
+        close_code: state.close_code,
+        pong_callback,
+    })
+}
+
+/// Allocates a `+1` retained WebSocket protocol metadata object, retaining `server_response`.
+pub(super) fn create_ws_metadata(opcode: i32, close_code: u16, server_response: Id) -> Id {
+    if server_response != 0 {
+        counted::retain(server_response);
+    }
+    let metadata = allocate_metadata(ProtocolMetadataState::WebSocket(WebSocketMetadataState {
+        opcode,
+        close_code,
+        pong_queue: 0,
+        pong_handler: 0,
+        server_response,
+    }));
+    if metadata == 0 && server_response != 0 {
+        counted::release(server_response);
+    }
+    metadata
+}
+
+/// Allocates a `+1` retained `OS_nw_ws_request` exposing a client's subprotocols and headers.
+pub(super) fn create_ws_request(subprotocols: Vec<String>, headers: Vec<(String, String)>) -> Id {
+    let Some(&class) = REQUEST_CLASS.get() else {
+        return 0;
+    };
+    let object_id = runtime::alloc_instance(class);
+    if object_id == 0 {
+        return 0;
+    }
+    let cstring_subprotocols = subprotocols
+        .into_iter()
+        .filter_map(|value| CString::new(value).ok())
+        .collect();
+    let cstring_headers = headers
+        .into_iter()
+        .filter_map(|(name, value)| Some((CString::new(name).ok()?, CString::new(value).ok()?)))
+        .collect();
+    requests()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            object_id,
+            WebSocketRequestState {
+                subprotocols: cstring_subprotocols,
+                headers: cstring_headers,
+            },
+        );
+    counted::track(object_id, clean_up_request);
+    object_id
+}
+
+/// Allocates a `+1` retained `OS_nw_ws_response` carrying status, subprotocol, and headers.
+pub(super) fn create_ws_response(
+    status: i32,
+    selected_subprotocol: Option<&str>,
+    headers: Vec<(String, String)>,
+) -> Id {
+    let Some(&class) = RESPONSE_CLASS.get() else {
+        return 0;
+    };
+    let object_id = runtime::alloc_instance(class);
+    if object_id == 0 {
+        return 0;
+    }
+    let selected = selected_subprotocol.and_then(|text| CString::new(text).ok());
+    let cstring_headers = headers
+        .into_iter()
+        .filter_map(|(name, value)| Some((CString::new(name).ok()?, CString::new(value).ok()?)))
+        .collect();
+    responses()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            object_id,
+            WebSocketResponseState {
+                status,
+                selected_subprotocol: selected,
+                headers: cstring_headers,
+            },
+        );
+    counted::track(object_id, clean_up_response);
+    object_id
+}
+
+/// Reads status, selected subprotocol, and additional headers from an `OS_nw_ws_response`.
+pub(super) fn read_ws_response(response: Id) -> Option<(i32, Option<String>, Vec<(String, String)>)> {
+    let table = responses().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let state = table.get(&response)?;
+    let selected = state
+        .selected_subprotocol
+        .as_ref()
+        .map(|text| text.to_string_lossy().into_owned());
+    let headers = state
+        .headers
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    Some((state.status, selected, headers))
 }
 
 fn clean_up_request(object_id: Id) {
@@ -355,7 +527,6 @@ extern "C" fn ws_request_enumerate_headers(request: Id, block: usize) -> bool {
             return false;
         }
     }
-    let _ = clean_up_request;
     true
 }
 

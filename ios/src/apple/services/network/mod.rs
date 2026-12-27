@@ -10,8 +10,8 @@
 //!
 //! Main parts, in order: job submodules (`connection_io`, `connection_pumps`, `connection_worker`,
 //! `connections`, `content_context`, `endpoints`, `interfaces`, `listener_worker`, `listeners`,
-//! `parameters`, `path_monitor`, `protocol_options`, `protocols`, `socket_helpers`, `support`)
-//! and `register`.
+//! `parameters`, `path_monitor`, `protocol_options`, `protocols`, `socket_helpers`, `support`,
+//! `websocket`, `websocket_frames`, `websocket_handshake`, `websocket_transport`) and `register`.
 
 mod browser;
 mod connection_groups;
@@ -26,6 +26,7 @@ mod interfaces;
 mod listener_worker;
 mod listeners;
 mod parameters;
+mod parameters_creation;
 pub(super) mod path_monitor;
 mod privacy;
 mod protocol_options;
@@ -37,6 +38,9 @@ mod socket_helpers;
 pub(crate) mod support;
 mod text_records;
 mod websocket;
+mod websocket_frames;
+mod websocket_handshake;
+mod websocket_transport;
 
 use crate::loader::symbols::Registry;
 pub(crate) use proxy_configs::{proxy_of, Proxy};
@@ -52,6 +56,7 @@ pub fn register(registry: &mut Registry) {
     framer::register(registry);
     quic::register(registry);
     parameters::register(registry);
+    parameters_creation::register(registry);
     content_context::register(registry);
     path_monitor::register(registry);
     connections::register(registry);

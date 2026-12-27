@@ -384,7 +384,7 @@ extern "C" fn parameters_copy(parameters: Id) -> Id {
     })
 }
 
-extern "C" fn parameters_copy_default_protocol_stack(parameters: Id) -> Id {
+pub(super) extern "C" fn parameters_copy_default_protocol_stack(parameters: Id) -> Id {
     let stack = parameters_table()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

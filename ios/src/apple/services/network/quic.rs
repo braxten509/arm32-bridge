@@ -218,7 +218,7 @@ extern "C" fn metadata_is_quic(metadata: Id) -> bool {
     metadata_kind(metadata) == Some(ProtocolKind::Quic)
 }
 
-extern "C" fn quic_create_options() -> Id {
+pub(super) extern "C" fn quic_create_options() -> Id {
     let sec_options = allocate_sec_options();
     allocate_options(ProtocolOptionsState::Quic(QuicOptionsState {
         sec_options,

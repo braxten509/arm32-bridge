@@ -22,6 +22,8 @@ use crate::apple_system::io::apple_errno;
 pub(super) const DARWIN_ENETUNREACH: i32 = 51;
 /// Darwin `ECANCELED` (89), reported to pending operations on cancellation.
 pub(super) const DARWIN_ECANCELED: i32 = 89;
+/// Darwin `ENOTCONN` (57), reported once both ends of a WebSocket said goodbye.
+pub(super) const DARWIN_ENOTCONN: i32 = 57;
 /// Darwin `EINVAL` (22).
 pub(super) const DARWIN_EINVAL: i32 = 22;
 /// Darwin `ETIMEDOUT` (60).
