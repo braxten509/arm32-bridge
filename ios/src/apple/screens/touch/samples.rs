@@ -4,8 +4,7 @@
 //! Joins pending moves, saves history for replay, and builds touch samples when requested.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::objects::{point_of, set_point, Phase};
 use crate::apple::core_data::collections;
@@ -20,47 +19,84 @@ pub struct Sample {
     pub stamp: f64,
 }
 
-type PendingMove = Arc<Mutex<Option<Vec<Sample>>>>;
-static WAITING: Mutex<Option<HashMap<i32, PendingMove>>> = Mutex::new(None);
+/// One finger's way since it was last told of.
+pub(super) struct Move {
+    pub(super) finger: i32,
+    pub(super) sample: Sample,
+    pub(super) history: Vec<Sample>,
+}
 
-/// Moves only coalesce while they are queued. Any finger going down or up closes that batch.
-pub(super) fn waiting_change(
-    finger: i32,
-    phase: Phase,
-    current: Sample,
-    mut history: Vec<Sample>,
-    work: impl FnOnce(Sample, Vec<Sample>) + Send + 'static,
-) -> Box<dyn FnOnce() + Send> {
-    let mut table = WAITING.lock().unwrap();
-    let waiting = table.get_or_insert_with(HashMap::new);
-    if phase != Phase::Moved {
-        waiting.clear();
-        return Box::new(move || work(current, history));
+/// Moves that wait for their turn in the run loop, all fingers' together.
+pub(super) struct Batch(Mutex<Option<Vec<Move>>>);
+
+struct Queue {
+    /// Fingers of one change that is still being told.
+    gathering: Vec<Move>,
+    /// The batch that later moves may still join.
+    open: Option<Arc<Batch>>,
+}
+
+static QUEUE: Mutex<Queue> = Mutex::new(Queue {
+    gathering: Vec::new(),
+    open: None,
+});
+
+fn queue() -> MutexGuard<'static, Queue> {
+    QUEUE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A finger going down or up: what moved before it is told before it.
+pub(super) fn close_batch() {
+    queue().open = None;
+}
+
+/// Puts a finger's move with those that wait. Answers a new batch, which the caller has to queue, once the
+/// last finger of a change is here and no batch is waiting.
+pub(super) fn join_batch(moved: Move, is_last: bool) -> Option<Arc<Batch>> {
+    let mut queue = queue();
+    queue.gathering.push(moved);
+    if !is_last {
+        return None;
     }
-    let mut samples = waiting
-        .remove(&finger)
-        .and_then(|older| older.lock().unwrap().take())
-        .unwrap_or_default();
-    samples.append(&mut history);
-    samples.push(current);
-    let pending = Arc::new(Mutex::new(Some(samples)));
-    waiting.insert(finger, pending.clone());
-    Box::new(move || {
-        let samples = {
-            let mut table = WAITING.lock().unwrap();
-            if let Some(waiting) = table.as_mut() {
-                if waiting.get(&finger).is_some_and(|entry| Arc::ptr_eq(entry, &pending)) {
-                    waiting.remove(&finger);
-                }
-            }
-            pending.lock().unwrap().take()
-        };
-        if let Some(mut samples) = samples {
-            if let Some(current) = samples.pop() {
-                work(current, samples);
-            }
+    let change = std::mem::take(&mut queue.gathering);
+    if let Some(open) = &queue.open {
+        let mut waiting = open.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(waiting) = waiting.as_mut() {
+            change.into_iter().for_each(|moved| add(waiting, moved));
+            return None;
         }
-    })
+    }
+    let batch = Arc::new(Batch(Mutex::new(Some(change))));
+    queue.open = Some(batch.clone());
+    Some(batch)
+}
+
+/// Joins a move to an earlier one of the same finger, whose places become its history.
+fn add(waiting: &mut Vec<Move>, moved: Move) {
+    match waiting.iter_mut().find(|earlier| earlier.finger == moved.finger) {
+        Some(earlier) => {
+            earlier.history.push(earlier.sample);
+            earlier.history.extend(moved.history);
+            earlier.sample = moved.sample;
+        }
+        None => waiting.push(moved),
+    }
+}
+
+impl Batch {
+    /// Its moves, once its turn has come; later ones no longer join it.
+    pub(super) fn take(&self) -> Vec<Move> {
+        let mut queue = queue();
+        if queue
+            .open
+            .as_ref()
+            .is_some_and(|open| std::ptr::eq(Arc::as_ptr(open), self))
+        {
+            queue.open = None;
+        }
+        let mut moves = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        moves.take().unwrap_or_default()
+    }
 }
 
 #[derive(Clone)]
@@ -72,7 +108,8 @@ pub(super) struct History {
 }
 
 thread_local! {
-    static HISTORY: RefCell<Option<History>> = const { RefCell::new(None) };
+    /// One for each finger of the message that is being told.
+    static HISTORY: RefCell<Vec<History>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(super) fn history_for(object: Id, event: Id, samples: Vec<Sample>) -> Option<History> {
@@ -84,26 +121,27 @@ pub(super) fn history_for(object: Id, event: Id, samples: Vec<Sample>) -> Option
     })
 }
 
-pub(super) fn current_history() -> Option<History> {
+pub(super) fn current_history() -> Vec<History> {
     HISTORY.with(|history| history.borrow().clone())
 }
 
-struct RestoreHistory(Option<History>);
+struct RestoreHistory(Vec<History>);
 
 impl Drop for RestoreHistory {
     fn drop(&mut self) {
-        HISTORY.with(|history| history.replace(self.0.take()));
+        HISTORY.with(|history| history.replace(std::mem::take(&mut self.0)));
     }
 }
 
 /// A nested touch or replay may temporarily replace the singleton events' current samples.
-pub(super) fn with_history<T>(history: Option<History>, work: impl FnOnce() -> T) -> T {
+pub(super) fn with_history<T>(history: Vec<History>, work: impl FnOnce() -> T) -> T {
     let _restore = RestoreHistory(HISTORY.with(|current| current.replace(history)));
     work()
 }
 
 pub(crate) fn coalesced_touches(event: Id, touch: Id) -> Id {
-    let history = current_history().filter(|history| history.event == event && history.original == touch);
+    let is_wanted = |history: &History| history.event == event && history.original == touch;
+    let history = current_history().into_iter().find(is_wanted);
     let mut touches = Vec::new();
     if let Some(history) = history {
         let mut previous = history.previous;

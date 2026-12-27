@@ -14,6 +14,7 @@
 mod delivery;
 mod geometry;
 mod hit_test;
+mod moves;
 mod objects;
 mod samples;
 mod test_pinches;

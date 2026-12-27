@@ -14,7 +14,7 @@ private const val SAMPLE_FIELDS = 3
 
 internal fun forwardIosTouches(
     event: MotionEvent,
-    deliver: (Int, Int, Float, Float, Long, DoubleArray?) -> Unit,
+    deliver: (Int, Int, Float, Float, Long, DoubleArray?, Boolean) -> Unit,
 ) {
     val phase =
         when (event.actionMasked) {
@@ -44,6 +44,7 @@ internal fun forwardIosTouches(
             event.getY(finger),
             event.eventTime,
             history,
+            finger == fingers.last,
         )
     }
 }

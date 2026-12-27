@@ -637,6 +637,7 @@ class IosGameActivity :
         y: Float,
         time: Long,
         history: DoubleArray?,
+        isLast: Boolean,
     )
 
     private external fun nativeControllerJoined(

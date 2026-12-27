@@ -39,26 +39,32 @@ pub(super) struct Step {
 pub(super) fn step(
     recognizer: &mut Recognizer,
     settings: &Settings,
-    finger: i32,
     phase: Phase,
-    point: Point,
+    changes: &[(i32, Point)],
     now: f64,
 ) -> Step {
     let mut outcome = Step::default();
     if recognizer.waiting.is_some() {
-        step_waiting(recognizer, finger, phase, point, now);
+        step_waiting(recognizer, phase, changes, now);
         return outcome;
     }
     if matches!(recognizer.state, FAILED | CANCELLED) {
         if matches!(phase, Phase::Ended | Phase::Cancelled) {
-            recognizer.fingers.remove(&finger);
+            for (finger, _) in changes {
+                recognizer.fingers.remove(finger);
+            }
         }
         return outcome;
     }
-    match phase {
-        Phase::Began => step_began(recognizer, settings, finger, point, now, &mut outcome),
-        Phase::Moved => step_moved(recognizer, settings, finger, point, now, &mut outcome),
-        Phase::Ended | Phase::Cancelled => step_ended(recognizer, settings, finger, phase, point, now, &mut outcome),
+    if phase == Phase::Moved {
+        step_moved(recognizer, settings, changes, now, &mut outcome);
+    } else {
+        for &(finger, point) in changes {
+            match phase {
+                Phase::Began => step_began(recognizer, settings, finger, point, now, &mut outcome),
+                _ => step_ended(recognizer, settings, finger, phase, point, now, &mut outcome),
+            }
+        }
     }
     if outcome.recognized {
         recognizer.recognized_at = now;
@@ -67,27 +73,31 @@ pub(super) fn step(
 }
 
 /// Tracks active fingers while a recognizer waits for required recognizers to fail.
-fn step_waiting(recognizer: &mut Recognizer, finger: i32, phase: Phase, point: Point, now: f64) {
-    match phase {
-        Phase::Began => drop(recognizer.fingers.insert(
-            finger,
-            Finger {
-                start: point,
-                now: point,
-            },
-        )),
-        Phase::Moved => {
-            let before = recognizer.centroid();
-            if let Some(tracked) = recognizer.fingers.get_mut(&finger) {
-                tracked.now = point;
+fn step_waiting(recognizer: &mut Recognizer, phase: Phase, changes: &[(i32, Point)], now: f64) {
+    let before = recognizer.centroid();
+    for &(finger, point) in changes {
+        match phase {
+            Phase::Began => drop(recognizer.fingers.insert(
+                finger,
+                Finger {
+                    start: point,
+                    now: point,
+                },
+            )),
+            Phase::Moved => {
+                if let Some(tracked) = recognizer.fingers.get_mut(&finger) {
+                    tracked.now = point;
+                }
             }
-            let centroid = recognizer.centroid();
-            recognizer.last_step = Point {
-                x: centroid.x - before.x,
-                y: centroid.y - before.y,
-            };
+            Phase::Ended | Phase::Cancelled => drop(recognizer.fingers.remove(&finger)),
         }
-        Phase::Ended | Phase::Cancelled => drop(recognizer.fingers.remove(&finger)),
+    }
+    if phase == Phase::Moved {
+        let centroid = recognizer.centroid();
+        recognizer.last_step = Point {
+            x: centroid.x - before.x,
+            y: centroid.y - before.y,
+        };
     }
     if !recognizer.fingers.is_empty() {
         recognizer.last = (recognizer.centroid(), now);
@@ -154,14 +164,15 @@ fn follow_fingers(recognizer: &mut Recognizer, before: Point) {
 fn step_moved(
     recognizer: &mut Recognizer,
     settings: &Settings,
-    finger: i32,
-    point: Point,
+    changes: &[(i32, Point)],
     now: f64,
     outcome: &mut Step,
 ) {
     let before = recognizer.centroid();
-    if let Some(tracked) = recognizer.fingers.get_mut(&finger) {
-        tracked.now = point;
+    for (finger, point) in changes {
+        if let Some(tracked) = recognizer.fingers.get_mut(finger) {
+            tracked.now = *point;
+        }
     }
     let centroid = recognizer.centroid();
     recognizer.last_step = Point {

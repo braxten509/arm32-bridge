@@ -24,6 +24,7 @@ mod gestures_tests;
 #[cfg(test)]
 pub(crate) use dispatch::{held, tap_gap_passed};
 pub use dispatch::{touch_changed, touch_changed_in, Verdict};
+pub(crate) use dispatch::{touches_moved_in, MovedTouch};
 pub use methods::recognizers_of;
 pub(crate) use methods::{add_own, view_ended};
 #[cfg(test)]

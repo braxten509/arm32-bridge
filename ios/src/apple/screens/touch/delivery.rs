@@ -19,11 +19,12 @@ use super::super::gestures::{self, Verdict};
 use super::super::views::{self, ignoring_touches, key_window, modal_transition_running, view_state, window_turn};
 use super::geometry::screen_to_window_with;
 use super::hit_test::{hit_test, hit_test_with};
+use super::moves::{deliver_moves, tell_of_moves};
 use super::objects::{
     make_event, now, point_of, record_last_tap, selector_for, set_point, tap_count, Message, Phase, Snapshot,
     STATIONARY,
 };
-use super::samples::{waiting_change, with_history, Sample};
+use super::samples::{close_batch, join_batch, with_history, Move, Sample};
 use super::test_taps::taps_armed;
 use crate::apple::core_data::{run_loop, string};
 use crate::apple::graphics::geometry::{apply, Point};
@@ -38,26 +39,26 @@ const MAX_SCROLL_ANCESTORS: usize = 256;
 const LOGGED_INITIAL_TOUCHES: usize = 12;
 
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
-static TOUCHES: Mutex<Option<HashMap<i32, Touch>>> = Mutex::new(None);
-static HELD: Mutex<Option<HashMap<i32, Held>>> = Mutex::new(None);
+pub(super) static TOUCHES: Mutex<Option<HashMap<i32, Touch>>> = Mutex::new(None);
+pub(super) static HELD: Mutex<Option<HashMap<i32, Held>>> = Mutex::new(None);
 
-struct Touch {
-    object: Id,
-    view: Id,
+pub(super) struct Touch {
+    pub(super) object: Id,
+    pub(super) view: Id,
     /// A gesture recognizer claimed this touch, so the view received cancel and hears no more.
-    taken: bool,
+    pub(super) taken: bool,
     /// The view received `touchesBegan:withEvent:` and therefore needs cancel if claimed later.
-    began_sent: bool,
+    pub(super) began_sent: bool,
     /// Messages held back by an enclosing scroll view's `delaysContentTouches`, in order.
-    delayed: Option<Vec<Message>>,
+    pub(super) delayed: Option<Vec<Message>>,
     /// Second finger on a single-touch view (`multipleTouchEnabled` off): only its recognizers hear of it.
-    ignored: bool,
+    pub(super) ignored: bool,
     /// Monotonic touch sequence number so reused finger numbers do not fire stale timers.
-    sequence: u64,
+    pub(super) sequence: u64,
 }
 
 /// Touch messages held back from a view by delaying gesture recognizers, per finger.
-struct Held {
+pub(super) struct Held {
     view: Id,
     object: Id,
     began_sent: bool,
@@ -73,17 +74,24 @@ pub fn fingers_down() -> bool {
         .is_some_and(|touches| !touches.is_empty())
 }
 
-/// Queues Android's current sample and any history already attached to that event.
-pub fn deliver(finger: i32, phase: Phase, sample: Sample, history: Vec<Sample>) {
-    run_loop::post(run_loop::Work::Native(waiting_change(
-        finger,
-        phase,
-        sample,
-        history,
-        move |sample, history| {
-            deliver_samples(finger, phase, sample, history);
-        },
-    )));
+/// Queues Android's current sample and any history already attached to that event. `is_last` is false while more
+/// fingers of the same change follow.
+pub fn deliver(finger: i32, phase: Phase, sample: Sample, history: Vec<Sample>, is_last: bool) {
+    let work: Box<dyn FnOnce() + Send> = if phase == Phase::Moved {
+        let moved = Move {
+            finger,
+            sample,
+            history,
+        };
+        let Some(batch) = join_batch(moved, is_last) else {
+            return;
+        };
+        Box::new(move || deliver_moves(batch.take()))
+    } else {
+        close_batch();
+        Box::new(move || deliver_samples(finger, phase, sample, history))
+    };
+    run_loop::post(run_loop::Work::Native(work));
 }
 
 /// The view that has heard of a finger and still hears of it.
@@ -219,7 +227,15 @@ fn deliver_samples_in(window: Id, finger: i32, phase: Phase, sample: Sample, his
     if window == 0 {
         return;
     }
-    with_history(None, || deliver_finger(window, finger, phase, sample, history));
+    if phase == Phase::Moved {
+        let moved = Move {
+            finger,
+            sample,
+            history,
+        };
+        return tell_of_moves(vec![moved]);
+    }
+    with_history(Vec::new(), || deliver_finger(window, finger, phase, sample, history));
 }
 
 fn deliver_finger(window: Id, finger: i32, phase: Phase, sample: Sample, history: Vec<Sample>) {
@@ -310,7 +326,7 @@ fn deliver_finger(window: Id, finger: i32, phase: Phase, sample: Sample, history
     }
 
     let event = make_event(&active, stamp);
-    let history = super::samples::history_for(object, event, history);
+    let history = Vec::from_iter(super::samples::history_for(object, event, history));
     if ignored {
         // The view takes one finger only, but its recognizers see all of them.
         with_history(history, || {
@@ -416,7 +432,7 @@ pub(super) fn active_touch_object(finger: i32) -> Option<Id> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn deliver_after_verdict(
+pub(super) fn deliver_after_verdict(
     view: Id,
     finger: i32,
     object: Id,
@@ -494,7 +510,7 @@ fn deliver_after_verdict(
     }
 }
 
-fn mark_touch(finger: i32, update: impl FnOnce(&mut Touch)) {
+pub(super) fn mark_touch(finger: i32, update: impl FnOnce(&mut Touch)) {
     if let Some(touch) = TOUCHES
         .lock()
         .unwrap()
@@ -566,7 +582,7 @@ fn take_delayed(finger: i32) -> Vec<Message> {
 }
 
 /// Walks the responder chain from `view` to send `selector`, logging the first few or test taps.
-fn send_to_view(view: Id, finger: i32, selector: &'static str, changed: Id, event: Id) {
+pub(super) fn send_to_view(view: Id, finger: i32, selector: &'static str, changed: Id, event: Id) {
     let first_touch = runtime::send(changed, "anyObject", &[]);
     let point = if first_touch == 0 {
         Point::default()

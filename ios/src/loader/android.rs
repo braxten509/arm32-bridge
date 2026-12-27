@@ -471,7 +471,8 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeResize(
     WINDOW_HEIGHT.store(height.max(1) as u32, Ordering::Relaxed);
 }
 
-/// Receives one pointer change and any historical samples supplied by Android.
+/// Receives one pointer change and any historical samples supplied by Android. More pointers of the same event
+/// follow until `is_last`.
 #[no_mangle]
 pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeTouch(
     environment: *mut JNIEnv,
@@ -482,6 +483,7 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeTouch
     y: jfloat,
     time: jlong,
     history: jdoubleArray,
+    is_last: jboolean,
 ) {
     use crate::apple::screens::touch::{self, Phase, Sample};
     let phase = match phase {
@@ -514,7 +516,13 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeTouch
             .map(|value| sample(value[0], value[1], value[2]))
             .collect()
     };
-    touch::deliver(finger, phase, sample(f64::from(x), f64::from(y), time as f64), history);
+    touch::deliver(
+        finger,
+        phase,
+        sample(f64::from(x), f64::from(y), time as f64),
+        history,
+        is_last != 0,
+    );
 }
 
 pub(super) unsafe fn java_string(environment: *mut JNIEnv, value: jstring) -> String {

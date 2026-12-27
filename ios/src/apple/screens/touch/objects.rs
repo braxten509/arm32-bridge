@@ -89,7 +89,7 @@ pub(super) struct Message {
     pub(super) changed: Id,
     pub(super) event: Id,
     pub(super) state: Snapshot,
-    pub(super) history: Option<History>,
+    pub(super) history: Vec<History>,
 }
 
 impl Message {

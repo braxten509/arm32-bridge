@@ -14,8 +14,9 @@ use super::super::gestures;
 use super::super::typing::TEST_LOCK;
 use super::super::views::send_rect;
 use super::delivery::{active_touch_object, deliver_in};
+use super::moves::tell_of_moves;
 use super::objects::{current_event, Phase};
-use super::samples::{waiting_change, Sample};
+use super::samples::{close_batch, join_batch, Batch, Move, Sample};
 use crate::apple::core_data::{run_loop, string};
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::shared::object::{define_class, methods};
@@ -496,55 +497,86 @@ fn single_touch_view_hears_only_its_first_finger() {
     assert_eq!(two_fingers(742, 743), ["began", "began", "ended", "ended"]);
 }
 
-/// A queued move can be joined without dropping its timestamp or skipping a tap edge.
+/// Queued moves are joined, all fingers' together, without dropping a sample or passing a finger that goes down.
 #[test]
-fn newer_move_keeps_the_fingers_waiting_samples() {
+fn newer_moves_join_those_that_wait() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    type Delivery = (i32, Phase, u32, Vec<u32>);
-    static RAN: Mutex<Vec<Delivery>> = Mutex::new(Vec::new());
     let sample = |time: u32| Sample {
         point: Point::default(),
         stamp: f64::from(time),
     };
-    let change = |finger, phase, time, history: &[u32]| {
-        waiting_change(
+    let moved = |finger: i32, times: &[u32]| {
+        let (last, history) = times.split_last().unwrap();
+        Move {
             finger,
-            phase,
-            sample(time),
-            history.iter().copied().map(sample).collect(),
-            move |current, history| {
-                let stamps = history.into_iter().map(|sample| sample.stamp as u32).collect();
-                RAN.lock().unwrap().push((finger, phase, current.stamp as u32, stamps));
-            },
-        )
+            sample: sample(*last),
+            history: history.iter().copied().map(sample).collect(),
+        }
     };
-    let queue = [
-        change(950, Phase::Began, 1, &[]),
-        change(951, Phase::Began, 2, &[]),
-        change(950, Phase::Moved, 4, &[3]),
-        change(951, Phase::Moved, 5, &[]),
-        change(950, Phase::Moved, 7, &[6]),
-        change(952, Phase::Began, 8, &[]),
-        change(952, Phase::Ended, 9, &[]),
-        change(951, Phase::Moved, 10, &[]),
-        change(950, Phase::Ended, 11, &[]),
-    ];
-    for work in queue {
-        work();
-    }
-    assert_eq!(
-        std::mem::take(&mut *RAN.lock().unwrap()),
-        [
-            (950, Phase::Began, 1, vec![]),
-            (951, Phase::Began, 2, vec![]),
-            (951, Phase::Moved, 5, vec![]),
-            (950, Phase::Moved, 7, vec![3, 4, 6]),
-            (952, Phase::Began, 8, vec![]),
-            (952, Phase::Ended, 9, vec![]),
-            (951, Phase::Moved, 10, vec![]),
-            (950, Phase::Ended, 11, vec![]),
-        ]
+    let taken = |batch: &Batch| -> Vec<(i32, Vec<u32>)> {
+        let times = |moved: Move| {
+            let samples = moved.history.into_iter().chain([moved.sample]);
+            (moved.finger, samples.map(|sample| sample.stamp as u32).collect())
+        };
+        batch.take().into_iter().map(times).collect()
+    };
+    close_batch();
+    assert!(
+        join_batch(moved(950, &[3, 4]), false).is_none(),
+        "another finger follows"
     );
+    let first = join_batch(moved(951, &[5]), true).expect("a new batch");
+    assert!(
+        join_batch(moved(950, &[6, 7]), true).is_none(),
+        "joins the one that waits"
+    );
+    close_batch();
+    let second = join_batch(moved(951, &[10]), true).expect("a finger came or went between");
+    assert_eq!(taken(&first), [(950, vec![3, 4, 6, 7]), (951, vec![5])]);
+    assert_eq!(taken(&second), [(951, vec![10])]);
+    let third = join_batch(moved(951, &[11]), true).expect("nothing joins what was told");
+    assert_eq!(taken(&third), [(951, vec![11])]);
+}
+
+/// Games read a pinch from the touches of one message: two fingers that move at once must come together.
+#[test]
+fn fingers_that_move_at_once_are_told_at_once() {
+    let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    static ONCE: Once = Once::new();
+    ONCE.call_once(run::setup);
+    static HEARD: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    extern "C" fn note(_this: Id, _: Sel, touches: Id, _event: Id) {
+        HEARD.lock().unwrap().push(runtime::send(touches, "count", &[]));
+    }
+    let class = define_class("MovesTogetherTestView", "UIView", 8);
+    methods(class, &[("touchesMoved:withEvent:", note as usize)]);
+    let new_view = |class: Class| {
+        let object = runtime::send(class, "alloc", &[]);
+        send_rect(object, "initWithFrame:", Rect::new(0.0, 0.0, 300.0, 300.0));
+        object
+    };
+    let window = new_view(runtime::class_named("UIWindow"));
+    count_as_shown(window);
+    let view = new_view(class);
+    runtime::send(view, "setMultipleTouchEnabled:", &[1]);
+    runtime::send(window, "addSubview:", &[view]);
+    let place = |x: f64| Point { x, y: 50.0 };
+    let moved = |finger: i32, x: f64| Move {
+        finger,
+        sample: Sample {
+            point: place(x),
+            stamp: 1.0,
+        },
+        history: Vec::new(),
+    };
+    deliver_in(window, 960, Phase::Began, place(50.0));
+    deliver_in(window, 961, Phase::Began, place(150.0));
+    tell_of_moves(vec![moved(960, 40.0), moved(961, 160.0)]);
+    tell_of_moves(vec![moved(960, 40.0), moved(961, 170.0)]);
+    deliver_in(window, 960, Phase::Ended, place(40.0));
+    deliver_in(window, 961, Phase::Ended, place(170.0));
+    let heard = std::mem::take(&mut *HEARD.lock().unwrap());
+    assert_eq!(heard, [2, 1], "both fingers, then only the one that still moves");
 }
 
 /// Checks that unhandled touches bubble from a view up the responder chain to its controller.

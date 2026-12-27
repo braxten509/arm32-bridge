@@ -397,15 +397,15 @@ fn swipes_go_the_way_their_view_sees() {
         view_from_window: turned,
     };
     let mut right = Recognizer::new(Kind::Swipe);
-    step(&mut right, &settings(1), 1, Phase::Began, point(100.0, 100.0), 0.0);
+    step(&mut right, &settings(1), Phase::Began, &[(1, point(100.0, 100.0))], 0.0);
     assert!(
-        step(&mut right, &settings(1), 1, Phase::Moved, point(100.0, 160.0), 0.1).recognized,
+        step(&mut right, &settings(1), Phase::Moved, &[(1, point(100.0, 160.0))], 0.1).recognized,
         "right on screen"
     );
     let mut down = Recognizer::new(Kind::Swipe);
-    step(&mut down, &settings(8), 1, Phase::Began, point(100.0, 100.0), 0.0);
+    step(&mut down, &settings(8), Phase::Began, &[(1, point(100.0, 100.0))], 0.0);
     assert!(
-        !step(&mut down, &settings(8), 1, Phase::Moved, point(100.0, 160.0), 0.1).recognized,
+        !step(&mut down, &settings(8), Phase::Moved, &[(1, point(100.0, 160.0))], 0.1).recognized,
         "not down on screen"
     );
 }
@@ -426,29 +426,29 @@ fn multi_taps_count_their_taps() {
     };
     let mut double = Recognizer::new(Kind::Tap);
     let location = point(5.0, 5.0);
-    step(&mut double, &settings(2), 1, Phase::Began, location, 0.0);
-    let first = step(&mut double, &settings(2), 1, Phase::Ended, location, 0.1);
+    step(&mut double, &settings(2), Phase::Began, &[(1, location)], 0.0);
+    let first = step(&mut double, &settings(2), Phase::Ended, &[(1, location)], 0.1);
     assert!(!first.tell && first.tap_gap, "waits for the next tap");
-    step(&mut double, &settings(2), 1, Phase::Began, location, 0.2);
-    assert!(step(&mut double, &settings(2), 1, Phase::Ended, location, 0.3).recognized);
+    step(&mut double, &settings(2), Phase::Began, &[(1, location)], 0.2);
+    assert!(step(&mut double, &settings(2), Phase::Ended, &[(1, location)], 0.3).recognized);
     let mut slow = Recognizer::new(Kind::Tap);
-    step(&mut slow, &settings(2), 1, Phase::Began, location, 0.0);
-    step(&mut slow, &settings(2), 1, Phase::Ended, location, 0.1);
-    step(&mut slow, &settings(2), 1, Phase::Began, location, 1.0);
+    step(&mut slow, &settings(2), Phase::Began, &[(1, location)], 0.0);
+    step(&mut slow, &settings(2), Phase::Ended, &[(1, location)], 0.1);
+    step(&mut slow, &settings(2), Phase::Began, &[(1, location)], 1.0);
     assert!(
-        !step(&mut slow, &settings(2), 1, Phase::Ended, location, 1.1).recognized,
+        !step(&mut slow, &settings(2), Phase::Ended, &[(1, location)], 1.1).recognized,
         "too slow"
     );
     // A swipe right: 50 points mostly across, quickly.
     let mut swipe = Recognizer::new(Kind::Swipe);
-    step(&mut swipe, &settings(1), 1, Phase::Began, point(0.0, 0.0), 0.0);
-    assert!(!step(&mut swipe, &settings(1), 1, Phase::Moved, point(30.0, 2.0), 0.1).recognized);
-    assert!(step(&mut swipe, &settings(1), 1, Phase::Moved, point(60.0, 5.0), 0.2).recognized);
+    step(&mut swipe, &settings(1), Phase::Began, &[(1, point(0.0, 0.0))], 0.0);
+    assert!(!step(&mut swipe, &settings(1), Phase::Moved, &[(1, point(30.0, 2.0))], 0.1).recognized);
+    assert!(step(&mut swipe, &settings(1), Phase::Moved, &[(1, point(60.0, 5.0))], 0.2).recognized);
     // A pinch: two fingers spreading to twice as far apart.
     let mut pinch = Recognizer::new(Kind::Pinch);
-    step(&mut pinch, &settings(1), 1, Phase::Began, point(0.0, 0.0), 0.0);
-    step(&mut pinch, &settings(1), 2, Phase::Began, point(20.0, 0.0), 0.0);
-    assert!(step(&mut pinch, &settings(1), 2, Phase::Moved, point(40.0, 0.0), 0.1).recognized);
+    step(&mut pinch, &settings(1), Phase::Began, &[(1, point(0.0, 0.0))], 0.0);
+    step(&mut pinch, &settings(1), Phase::Began, &[(2, point(20.0, 0.0))], 0.0);
+    assert!(step(&mut pinch, &settings(1), Phase::Moved, &[(2, point(40.0, 0.0))], 0.1).recognized);
     assert!((pinch.scale - 2.0).abs() < 1e-9);
 }
 
@@ -467,31 +467,31 @@ fn pinch_and_rotation_count_from_scale_the_game_set() {
         view_from_window: IDENTITY,
     };
     let mut pinch = Recognizer::new(Kind::Pinch);
-    step(&mut pinch, &settings, 1, Phase::Began, point(0.0, 0.0), 0.0);
-    step(&mut pinch, &settings, 2, Phase::Began, point(20.0, 0.0), 0.0);
-    step(&mut pinch, &settings, 2, Phase::Moved, point(40.0, 0.0), 0.1);
+    step(&mut pinch, &settings, Phase::Began, &[(1, point(0.0, 0.0))], 0.0);
+    step(&mut pinch, &settings, Phase::Began, &[(2, point(20.0, 0.0))], 0.0);
+    step(&mut pinch, &settings, Phase::Moved, &[(2, point(40.0, 0.0))], 0.1);
     assert!((pinch.scale - 2.0).abs() < 1e-9);
     set_spread_value(&mut pinch, 1.0);
-    step(&mut pinch, &settings, 2, Phase::Moved, point(60.0, 0.0), 0.2);
+    step(&mut pinch, &settings, Phase::Moved, &[(2, point(60.0, 0.0))], 0.2);
     assert!(
         (pinch.scale - 1.5).abs() < 1e-9,
         "40 to 60 points apart since it was set: {}",
         pinch.scale
     );
-    step(&mut pinch, &settings, 3, Phase::Began, point(100.0, 100.0), 0.3);
-    step(&mut pinch, &settings, 2, Phase::Moved, point(60.0, 0.0), 0.35);
+    step(&mut pinch, &settings, Phase::Began, &[(3, point(100.0, 100.0))], 0.3);
+    step(&mut pinch, &settings, Phase::Moved, &[(2, point(60.0, 0.0))], 0.35);
     assert!((pinch.scale - 1.5).abs() < 1e-9, "a third finger: {}", pinch.scale);
-    step(&mut pinch, &settings, 2, Phase::Ended, point(60.0, 0.0), 0.8);
+    step(&mut pinch, &settings, Phase::Ended, &[(2, point(60.0, 0.0))], 0.8);
     assert_eq!(pinch.state, ENDED);
     assert_eq!(pinch.velocity.x, 0.0, "held still before lifting");
 
     let mut turn = Recognizer::new(Kind::Rotation);
-    step(&mut turn, &settings, 1, Phase::Began, point(0.0, 0.0), 0.0);
-    step(&mut turn, &settings, 2, Phase::Began, point(10.0, 0.0), 0.0);
-    step(&mut turn, &settings, 2, Phase::Moved, point(0.0, 10.0), 0.1);
+    step(&mut turn, &settings, Phase::Began, &[(1, point(0.0, 0.0))], 0.0);
+    step(&mut turn, &settings, Phase::Began, &[(2, point(10.0, 0.0))], 0.0);
+    step(&mut turn, &settings, Phase::Moved, &[(2, point(0.0, 10.0))], 0.1);
     assert!((turn.rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
     set_spread_value(&mut turn, 0.0);
-    step(&mut turn, &settings, 2, Phase::Moved, point(-10.0, 0.0), 0.2);
+    step(&mut turn, &settings, Phase::Moved, &[(2, point(-10.0, 0.0))], 0.2);
     assert!(
         (turn.rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-9,
         "a quarter turn since it was set: {}",

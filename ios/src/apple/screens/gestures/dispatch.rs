@@ -32,6 +32,13 @@ const MAX_VIEW_ANCESTORS: usize = 256;
 const EDGE_WIDTH: f64 = 20.0;
 const MAX_RESOLVE_PASSES: usize = 16;
 
+/// A finger that moved, with its touch object and position.
+pub(crate) struct MovedTouch {
+    pub(crate) object: Id,
+    pub(crate) finger: i32,
+    pub(crate) point: Point,
+}
+
 /// What `screens::touch` does with a view's touch once recognizers inspect a change.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Verdict {
@@ -50,7 +57,20 @@ pub fn touch_changed(view: Id, active_touch: Id, finger: i32, phase: Phase, poin
 
 /// Feeds a finger change and its `UIEvent` to recognizers before the hit view receives it.
 pub fn touch_changed_in(view: Id, active_touch: Id, event: Id, finger: i32, phase: Phase, point: Point) -> Verdict {
+    if phase == Phase::Moved {
+        let moved = MovedTouch {
+            object: active_touch,
+            finger,
+            point,
+        };
+        return touches_moved_in(&[moved], event)[0];
+    }
     on_main(|| decide_touch(view, active_touch, event, finger, phase, point))
+}
+
+/// Feeds the moves of several fingers at once to their recognizers, and answers for each of them.
+pub(crate) fn touches_moved_in(moved: &[MovedTouch], event: Id) -> Vec<Verdict> {
+    on_main(|| decide_moves(moved, event))
 }
 
 /// Fails a multi-tap recognizer whose inter-tap window expired and unblocks dependent waiters.
@@ -131,9 +151,7 @@ pub(super) fn turn_on_or_off(this: Id, selector: Sel, value: u8) {
 }
 
 fn decide_touch(view: Id, active_touch: Id, event: Id, finger: i32, phase: Phase, point: Point) -> Verdict {
-    let now = property_get(active_touch, "timestamp")
-        .map(f64::from_bits)
-        .unwrap_or_else(run_loop::media_time);
+    let now = time_of(active_touch);
     if phase == Phase::Began {
         let list: Vec<Id> = recognizers_for(view)
             .into_iter()
@@ -155,69 +173,20 @@ fn decide_touch(view: Id, active_touch: Id, event: Id, finger: i32, phase: Phase
             .get_or_insert_with(HashMap::new)
             .insert(finger, list);
     }
-    let list = FINGERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .and_then(|fingers| fingers.get(&finger))
-        .cloned()
-        .unwrap_or_default();
-    tell_recognizers(&list, active_touch, event, phase);
+    let list = followers_of(finger);
+    for &recognizer in &list {
+        tell_recognizer(recognizer, &[active_touch], event, phase);
+    }
     let mut took = false;
     for &recognizer in &list {
         let settings = settings_of(recognizer);
-        let Some(mut outcome) = with(recognizer, |record| step(record, &settings, finger, phase, point, now)) else {
+        let change = [(finger, point)];
+        let Some(outcome) = with(recognizer, |record| step(record, &settings, phase, &change, now)) else {
             continue;
         };
-        if outcome.recognized && !may_begin(recognizer) {
-            with(recognizer, |record| {
-                (record.state, record.recognized_at) = (FAILED, f64::NEG_INFINITY)
-            });
-            outcome = Step::default();
-        }
-        if outcome.recognized && kind_of(recognizer) == Kind::Pan {
-            remove_hysteresis(recognizer);
-        }
-        if outcome.recognized {
-            let rivals: Vec<Id> = list.iter().copied().filter(|&other| other != recognizer).collect();
-            let first = must_wait_for(recognizer, &rivals);
-            with(recognizer, |record| record.requires_now = first);
-        }
-        if outcome.recognized && with(recognizer, |record| record.waits()).unwrap_or(false) {
-            // Defer recognition until required recognizers fail (checked in `resolve`).
-            with(recognizer, |record| {
-                record.waiting = Some(record.state);
-                (record.state, record.wait_since, record.recognized_at) =
-                    (POSSIBLE, record.began_at, f64::NEG_INFINITY);
-            });
-            (outcome.recognized, outcome.tell) = (false, false);
-        }
-        let claims = if outcome.recognized {
-            let fingers = claimed_fingers(recognizer, finger);
-            take_touch(recognizer, &fingers).then_some(fingers)
-        } else {
-            None
-        };
-        if outcome.tell {
-            fire(recognizer);
-        }
-        if let Some(fingers) = claims {
+        if let Some(fingers) = act_on(recognizer, outcome, &list, finger) {
             took = true;
             touch::take_from_views(fingers.into_iter().filter(|&other| other != finger), event);
-        }
-        if outcome.tap_gap {
-            let stamp = with(recognizer, |record| record.last_tap).unwrap_or(0.0);
-            run_loop::post_after(
-                TAP_GAP,
-                Box::new(move || {
-                    if with(recognizer, |record| record.last_tap == stamp) == Some(true) {
-                        tap_gap_passed(recognizer);
-                    }
-                }),
-            );
-        }
-        if let Some(seconds) = outcome.hold_check {
-            run_loop::post_after(seconds, Box::new(move || held(recognizer, finger)));
         }
     }
     if matches!(phase, Phase::Ended | Phase::Cancelled) {
@@ -232,6 +201,11 @@ fn decide_touch(view: Id, active_touch: Id, event: Id, finger: i32, phase: Phase
     if took {
         return Verdict::Took;
     }
+    pass_or_hold(finger, list, phase, now)
+}
+
+/// Whether a view hears of its finger now, or once its recognizers have decided.
+fn pass_or_hold(finger: i32, list: Vec<Id>, phase: Phase, now: f64) -> Verdict {
     let delays = |candidate: Id| {
         if matches!(phase, Phase::Began | Phase::Moved) {
             delays_touches_began(candidate)
@@ -256,9 +230,122 @@ fn decide_touch(view: Id, active_touch: Id, event: Id, finger: i32, phase: Phase
     }
 }
 
-/// Forwards touch callbacks (`touchesBegan:withEvent:` etc.) to every recognizer following a finger.
-fn tell_recognizers(list: &[Id], active_touch: Id, event: Id, phase: Phase) {
-    if active_touch == 0 {
+fn decide_moves(moved: &[MovedTouch], event: Id) -> Vec<Verdict> {
+    let lists: Vec<Vec<Id>> = moved.iter().map(|touch| followers_of(touch.finger)).collect();
+    let mut all: Vec<Id> = Vec::new();
+    for &recognizer in lists.iter().flatten() {
+        if !all.contains(&recognizer) {
+            all.push(recognizer);
+        }
+    }
+    let followed = |recognizer: Id| {
+        let pairs = moved.iter().zip(&lists);
+        pairs.filter(move |(_, list)| list.contains(&recognizer))
+    };
+    for &recognizer in &all {
+        let touches: Vec<Id> = followed(recognizer).map(|(touch, _)| touch.object).collect();
+        tell_recognizer(recognizer, &touches, event, Phase::Moved);
+    }
+    let now = moved.iter().map(|touch| time_of(touch.object)).fold(0.0, f64::max);
+    let mut taken = Vec::new();
+    for &recognizer in &all {
+        let changes: Vec<(i32, Point)> = followed(recognizer)
+            .map(|(touch, _)| (touch.finger, touch.point))
+            .collect();
+        let settings = settings_of(recognizer);
+        let Some(outcome) = with(recognizer, |record| {
+            step(record, &settings, Phase::Moved, &changes, now)
+        }) else {
+            continue;
+        };
+        let list: Vec<Id> = followed(recognizer)
+            .flat_map(|(_, list)| list.iter().copied())
+            .collect();
+        if let Some(fingers) = act_on(recognizer, outcome, &list, changes[0].0) {
+            let moves = |finger: &i32| moved.iter().any(|touch| touch.finger == *finger);
+            touch::take_from_views(fingers.iter().copied().filter(|finger| !moves(finger)), event);
+            taken.extend(fingers);
+        }
+    }
+    resolve();
+    let pairs = moved.iter().zip(lists);
+    pairs
+        .map(|(touch, list)| match taken.contains(&touch.finger) {
+            true => Verdict::Took,
+            false => pass_or_hold(touch.finger, list, Phase::Moved, now),
+        })
+        .collect()
+}
+
+fn time_of(active_touch: Id) -> f64 {
+    property_get(active_touch, "timestamp")
+        .map(f64::from_bits)
+        .unwrap_or_else(run_loop::media_time)
+}
+
+/// The recognizers that have followed a finger since it came.
+fn followers_of(finger: i32) -> Vec<Id> {
+    let all = FINGERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    all.as_ref()
+        .and_then(|fingers| fingers.get(&finger))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// What follows from a recognizer's step: it may have to wait or fail after all, and its actions run. Answers the
+/// fingers it takes from their views. `list` has all recognizers of its fingers.
+fn act_on(recognizer: Id, mut outcome: Step, list: &[Id], finger: i32) -> Option<Vec<i32>> {
+    if outcome.recognized && !may_begin(recognizer) {
+        with(recognizer, |record| {
+            (record.state, record.recognized_at) = (FAILED, f64::NEG_INFINITY)
+        });
+        outcome = Step::default();
+    }
+    if outcome.recognized && kind_of(recognizer) == Kind::Pan {
+        remove_hysteresis(recognizer);
+    }
+    if outcome.recognized {
+        let rivals: Vec<Id> = list.iter().copied().filter(|&other| other != recognizer).collect();
+        let first = must_wait_for(recognizer, &rivals);
+        with(recognizer, |record| record.requires_now = first);
+    }
+    if outcome.recognized && with(recognizer, |record| record.waits()).unwrap_or(false) {
+        // Defer recognition until required recognizers fail (checked in `resolve`).
+        with(recognizer, |record| {
+            record.waiting = Some(record.state);
+            (record.state, record.wait_since, record.recognized_at) = (POSSIBLE, record.began_at, f64::NEG_INFINITY);
+        });
+        (outcome.recognized, outcome.tell) = (false, false);
+    }
+    let claims = if outcome.recognized {
+        let fingers = claimed_fingers(recognizer, finger);
+        take_touch(recognizer, &fingers).then_some(fingers)
+    } else {
+        None
+    };
+    if outcome.tell {
+        fire(recognizer);
+    }
+    if outcome.tap_gap {
+        let stamp = with(recognizer, |record| record.last_tap).unwrap_or(0.0);
+        run_loop::post_after(
+            TAP_GAP,
+            Box::new(move || {
+                if with(recognizer, |record| record.last_tap == stamp) == Some(true) {
+                    tap_gap_passed(recognizer);
+                }
+            }),
+        );
+    }
+    if let Some(seconds) = outcome.hold_check {
+        run_loop::post_after(seconds, Box::new(move || held(recognizer, finger)));
+    }
+    claims
+}
+
+/// Forwards touch callbacks (`touchesBegan:withEvent:` etc.) to a recognizer that follows these fingers.
+fn tell_recognizer(recognizer: Id, touches: &[Id], event: Id, phase: Phase) {
+    if touches.contains(&0) {
         return;
     }
     let name = match phase {
@@ -267,10 +354,7 @@ fn tell_recognizers(list: &[Id], active_touch: Id, event: Id, phase: Phase) {
         Phase::Ended => "touchesEnded:withEvent:",
         Phase::Cancelled => "touchesCancelled:withEvent:",
     };
-    let touches = extras::set_from(&[active_touch]);
-    for &recognizer in list {
-        runtime::send(recognizer, name, &[touches, event]);
-    }
+    runtime::send(recognizer, name, &[extras::set_from(touches), event]);
 }
 
 /// Collects enabled recognizers on `view` and each of its superviews, deepest first.
