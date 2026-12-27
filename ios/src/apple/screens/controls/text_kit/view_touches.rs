@@ -6,6 +6,7 @@
 
 use std::ops::Range as Units;
 
+use super::items;
 use super::view::parts;
 use super::view_found::link_at;
 use super::view_places::Shown;
@@ -27,6 +28,8 @@ const INTERACTION: usize = 0;
 const REST_SECONDS: f64 = 0.5;
 const DOWN_AT: &str = "touchDownAt";
 const WAS_OFFERED: &str = "commandsWereOffered";
+/// `UITextItemTagAttributeName`
+const TAG_ATTRIBUTE: &str = "UITextItemTagAttribute";
 
 pub(super) fn register(class: Class) {
     methods(
@@ -69,8 +72,13 @@ extern "C" fn touches_ended(this: Id, _: Sel, touches: Id, _event: Id) {
     let was_edited = typing::is_edited(this);
     let selectable = get_flag(this, "selectable", true);
     let editable = get_flag(this, "editable", true);
-    if selectable && !typing::is_edited(this) && open_item(this, &shown, point) {
-        return;
+    if selectable && !typing::is_edited(this) {
+        if rested && !editable && item_at(this, &shown, point).is_some_and(|found| items::held(this, &shown, &found)) {
+            return;
+        }
+        if open_item(this, &shown, point) {
+            return;
+        }
     }
     if editable && !typing::is_edited(this) && runtime::send(this, "becomeFirstResponder", &[]) & 0xFF == 0 {
         return;
@@ -140,32 +148,61 @@ fn follow(view: Id, link: Id, opens: Id, range: Range) {
     }
 }
 
-/// Follows the link or picture at a point, if there is one the program does not take care of itself.
-fn open_item(view: Id, shown: &Shown, point: Point) -> bool {
-    let Some(unit) = shown.letter_at(point) else {
-        return false;
-    };
+/// The link, picture or tagged stretch at a point, as a `UITextItem` would name it.
+fn item_at(view: Id, shown: &Shown, point: Point) -> Option<items::Found> {
+    let unit = shown.letter_at(point)?;
     let store = parts(view).store;
+    let found = |kind, value, range: Range| items::Found {
+        kind,
+        value,
+        units: range.location..range.location + range.length,
+    };
     if let Some((link, range)) = attribute(store, "NSLink", unit) {
         let link = match runtime::is_kind_of(link, runtime::class_named("NSURL")) {
             true => link,
             false => runtime::send(runtime::class_named("NSURL"), "URLWithString:", &[link]),
         };
-        follow(view, link, link, range);
-        return true;
+        return Some(found(items::LINK, link, range));
     }
-    if let Some(found) = link_at(view, unit) {
-        follow(view, found.told, found.opens, found.range);
-        return true;
+    if let Some(link) = link_at(view, unit) {
+        return Some(found(items::LINK, link.told, link.range));
     }
     if let Some((picture, range)) = attribute(store, "NSAttachment", unit) {
-        let names = [
-            "textView:shouldInteractWithTextAttachment:inRange:interaction:",
-            "textView:shouldInteractWithTextAttachment:inRange:",
-        ];
-        return asked(view, names, picture, range).is_some();
+        return Some(found(items::ATTACHMENT, picture, range));
     }
-    false
+    attribute(store, TAG_ATTRIBUTE, unit).map(|(tag, range)| found(items::TAG, tag, range))
+}
+
+/// Follows the link or picture at a point, if there is one the program does not take care of itself.
+fn open_item(view: Id, shown: &Shown, point: Point) -> bool {
+    let Some(found) = item_at(view, shown, point) else {
+        return false;
+    };
+    if items::tapped(view, &found) {
+        return true;
+    }
+    let range = Range {
+        location: found.units.start,
+        length: found.units.len(),
+    };
+    match found.kind {
+        items::LINK => {
+            // A detected number or date opens something else than what the delegate hears of.
+            match link_at(view, found.units.start).filter(|link| link.told == found.value) {
+                Some(link) => follow(view, link.told, link.opens, range),
+                None => follow(view, found.value, found.value, range),
+            }
+            true
+        }
+        items::ATTACHMENT => {
+            let names = [
+                "textView:shouldInteractWithTextAttachment:inRange:interaction:",
+                "textView:shouldInteractWithTextAttachment:inRange:",
+            ];
+            asked(view, names, found.value, range).is_some()
+        }
+        _ => false,
+    }
 }
 
 // ----- Words -----

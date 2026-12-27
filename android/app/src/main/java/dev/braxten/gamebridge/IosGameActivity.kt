@@ -66,6 +66,7 @@ class IosGameActivity :
     private val video: IosVideo by lazy {
         IosVideo(this, audioSession, root, { pictures.bringToFront() }, videoNews)
     }
+    private val printing by lazy { IosPrinting(this) }
     private val videoNews =
         IosVideo.News(::nativeVideoPrepared, ::nativeVideoClock, ::nativeVideoSeekFinished, ::nativeVideoEnded)
 
@@ -162,7 +163,7 @@ class IosGameActivity :
         setContentView(root)
         // The keyboard covers the game's lower part; the game's window keeps its size.
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
-        useTopRefreshRate()
+        useTopScreenRate()
         window.insetsController?.let {
             it.hide(WindowInsets.Type.systemBars())
             it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -232,7 +233,7 @@ class IosGameActivity :
         nativeSetReport(name, reports.path)
         // The settings on in its card's Settings… (saved, so they hold after a restart).
         nativeSetSettings(GameSettings.env(filesDir, gameId(File(app))))
-        nativeSetScreenRate(Math.round(topRefreshRate()))
+        nativeSetScreenRate(topScreenRate())
         sensors?.let {
             nativeSetSensors(
                 it.hasAccelerometer,
@@ -262,27 +263,6 @@ class IosGameActivity :
         if (visibleScreen !== this) nativeLifecycle(false, false)
         syncSensors()
         watchForStop(name)
-    }
-
-    /** The screen's fastest mode at its current resolution. */
-    private fun topMode(): android.view.Display.Mode? {
-        val display = display ?: return null
-        val now = display.mode
-        return display.supportedModes
-            .filter { it.physicalWidth == now.physicalWidth && it.physicalHeight == now.physicalHeight }
-            .maxByOrNull { it.refreshRate }
-    }
-
-    private fun topRefreshRate(): Float = topMode()?.refreshRate ?: 60f
-
-    /**
-     * Asks for the screen's fastest mode while a game plays: frame rates are
-     * unlocked, so the display link runs at that rate (ios/src/fw/runloop.rs)
-     * and Unreal Engine 3 games get it as their frame limit (fw/paths.rs).
-     */
-    private fun useTopRefreshRate() {
-        val mode = topMode() ?: return
-        window.attributes = window.attributes.apply { preferredDisplayModeId = mode.modeId }
     }
 
     private fun info(folder: File) = runCatching { Plist.read(File(folder, "Info.plist")) as? Map<*, *> }.getOrNull()
@@ -468,7 +448,8 @@ class IosGameActivity :
 
     // Before anything on screen sees them, so a controller never moves Android's own focus or goes back.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        (started && controllers?.key(event) == true) || super.dispatchKeyEvent(event)
+        (started && (controllers?.key(event) == true || forwardIosKey(event))) ||
+            super.dispatchKeyEvent(event)
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
         (started && controllers?.motion(event) == true) || super.dispatchGenericMotionEvent(event)
@@ -522,6 +503,15 @@ class IosGameActivity :
         buzz: Float,
         milliseconds: Int,
     ) = vibration.feel(device, tap, tapSharpness, buzz, milliseconds)
+
+    /** Called by the game (any thread): a step of a print job (IosPrinting.step). */
+    @Suppress("unused")
+    fun print(
+        step: Int,
+        number: Long,
+        text: String,
+        value: Int,
+    ) = runOnUiThread { printing.step(step, number, text, value) }
 
     /** Called by the game (any thread): hold the video where it is. */
     @Suppress("unused")

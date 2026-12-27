@@ -14,8 +14,11 @@
 mod context;
 mod document;
 mod objects;
+pub(in crate::apple::graphics::drawing) mod pages;
 mod parser;
 mod scanner;
+mod uikit;
+mod writer;
 
 use crate::apple::shared::counted;
 use crate::apple::shared::object::define_class;
@@ -24,6 +27,7 @@ use crate::apple_objects::runtime::{self, lock, Class, Id};
 use crate::loader::symbols::Registry;
 
 pub(super) use context::{begin_page_with_rect, draw_pdf_page_on_context, end_page, finalize_pdf_context_on_drop};
+pub(super) use uikit::register_renderer;
 
 const INSTANCE_SIZE: usize = 16;
 const PAYLOAD_OFFSET: usize = 8;
@@ -34,6 +38,7 @@ pub(super) fn register(registry: &mut Registry) {
     document::register(registry);
     scanner::register(registry);
     context::register(registry);
+    uikit::register(registry);
 }
 
 /// Defines a reference-counted `CGPDF*` Objective-C class and returns `(Class, CFTypeID)`.

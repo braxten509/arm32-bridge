@@ -5,7 +5,8 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use super::super::{controls, views::screen_points};
+use super::super::controls::{self, input_views};
+use super::super::views::screen_points;
 use super::{with_keyboard_responder, INPUT_WINDOW};
 use crate::apple::core_data::{collections, foundation, run_loop, string};
 use crate::apple::graphics::geometry::{Point, Rect};
@@ -20,6 +21,8 @@ static HOST: OnceLock<fn(bool)> = OnceLock::new();
 static STATE: Mutex<State> = Mutex::new(State {
     shown: false,
     height: None,
+    own: None,
+    bar: 0.0,
     sequence: 0,
     pending: None,
 });
@@ -27,6 +30,9 @@ static STATE: Mutex<State> = Mutex::new(State {
 struct State {
     shown: bool,
     height: Option<(bool, f64)>,
+    /// The height of a program's own keyboard (none: the phone's), and of the bar above it.
+    own: Option<f64>,
+    bar: f64,
     sequence: usize,
     pending: Option<Slide>,
 }
@@ -43,23 +49,35 @@ pub fn set_keyboard_screen(show: fn(bool)) {
     let _ = HOST.set(show);
 }
 
-fn frame(up: bool, measured: Option<(bool, f64)>) -> Rect {
+fn usual_height() -> f64 {
+    let (wide, high, _) = screen_points();
+    if wide < high {
+        PORTRAIT_KEYBOARD_HEIGHT
+    } else {
+        LANDSCAPE_KEYBOARD_HEIGHT
+    }
+}
+
+fn frame(up: bool, state: &State) -> Rect {
     let (wide, high, _) = screen_points();
     let portrait = wide < high;
-    let height = match measured {
-        Some((measured_portrait, height)) if measured_portrait == portrait => height,
-        _ if portrait => PORTRAIT_KEYBOARD_HEIGHT,
-        _ => LANDSCAPE_KEYBOARD_HEIGHT,
+    let keyboard = match (state.own, state.height) {
+        (Some(own), _) => own,
+        (None, Some((measured_portrait, height))) if measured_portrait == portrait => height,
+        _ => usual_height(),
     };
+    let height = keyboard + state.bar;
     Rect::new(0.0, if up { high - height } else { high }, wide, height)
 }
 
 pub(crate) fn shown_frame() -> Option<Rect> {
-    let (shown, height) = {
-        let state = STATE.lock().unwrap();
-        (state.shown, state.height)
-    };
-    shown.then(|| frame(true, height))
+    let state = STATE.lock().unwrap();
+    state.shown.then(|| frame(true, &state))
+}
+
+/// How high the keyboard on the screen is, with what lies on it; 0 while there is none.
+pub(crate) fn keyboard_height() -> f64 {
+    shown_frame().map_or(0.0, |frame| frame.size.height)
 }
 
 /// Reports Android IME insets, including system-initiated dismissal.
@@ -69,34 +87,56 @@ pub fn keyboard_reaches(top: Option<f64>) {
     };
     let (wide, high, _) = screen_points();
     let measured = top.map(|top| (wide < high, (high - top).clamp(0.0, high)));
-    if measured.is_some_and(|(_, height)| height < 1.0) {
+    if measured.is_some_and(|(_, height)| height < 1.0) || STATE.lock().unwrap().own.is_some() {
         return;
     }
-    if let Some(change) = move_to(measured.is_some(), measured) {
+    if let Some(change) = move_to(measured.is_some(), measured, None) {
         announce(window, change);
+    }
+    let bar = STATE.lock().unwrap().bar;
+    if let Some(frame) = shown_frame() {
+        input_views::move_to(frame, bar);
     }
 }
 
 pub(super) fn show(object: Id, window: Id) {
-    if let Some(change) = move_to(true, None) {
-        request_host(true);
+    let views = input_views::show(object, window, usual_height());
+    // A responder that takes no text brings up its own views only.
+    let own = views
+        .keyboard
+        .or_else(|| (!super::accepts_keyboard(object)).then_some(0.0));
+    let was_own = STATE.lock().unwrap().own.is_some();
+    let change = move_to(true, None, Some((own, views.bar)));
+    if change.is_some() || was_own != own.is_some() {
+        request_host(own.is_none());
+    }
+    if let Some(change) = change {
         announce(window, change);
     } else if let Some(frame) = shown_frame() {
         controls::box_above_keyboard(object, frame.size.height);
     }
+    if let Some(frame) = shown_frame() {
+        input_views::move_to(frame, views.bar);
+    }
 }
 
 pub(super) fn hide(window: Id) {
-    if let Some(change) = move_to(false, None) {
+    if let Some(change) = move_to(false, None, None) {
         request_host(false);
         announce(window, change);
     }
+    input_views::clear();
+    let mut state = STATE.lock().unwrap();
+    (state.own, state.bar) = (None, 0.0);
 }
 
 fn request_host(up: bool) {
     if let Some(&show) = HOST.get() {
         controls::later(move || {
-            let current = STATE.lock().unwrap().shown;
+            let current = {
+                let state = STATE.lock().unwrap();
+                state.shown && state.own.is_none()
+            };
             if current == up {
                 show(up);
             }
@@ -105,17 +145,21 @@ fn request_host(up: bool) {
 }
 
 /// Keeps the same frame pair for both notifications, even if the keyboard moves again.
-fn move_to(up: bool, measured: Option<(bool, f64)>) -> Option<Slide> {
+///
+/// `views` are the new heights of a program's own keyboard and bar; none leaves them as they are.
+fn move_to(up: bool, measured: Option<(bool, f64)>, views: Option<(Option<f64>, f64)>) -> Option<Slide> {
     let mut state = STATE.lock().unwrap();
-    let begin = frame(state.shown, state.height);
+    let begin = frame(state.shown, &state);
     let visibility = (state.shown != up).then_some(up);
-    let height = measured.or(state.height);
-    let end = frame(up, height);
+    state.height = measured.or(state.height);
+    if let Some((own, bar)) = views {
+        (state.own, state.bar) = (own, bar);
+    }
+    let end = frame(up, &state);
     if visibility.is_none() && begin.origin.y == end.origin.y {
         return None;
     }
     state.shown = up;
-    state.height = height;
     state.sequence += 1;
     Some(Slide {
         begin,
@@ -141,11 +185,11 @@ fn announce(window: Id, change: Slide) {
             } else {
                 "UIKeyboardWillHideNotification"
             },
-            0,
+            notifier(),
             info,
         );
     }
-    foundation::post("UIKeyboardWillChangeFrameNotification", 0, info);
+    foundation::post("UIKeyboardWillChangeFrameNotification", notifier(), info);
     {
         let mut state = STATE.lock().unwrap();
         if state.sequence != change.sequence {
@@ -181,7 +225,7 @@ fn settle(sequence: usize) {
 
 fn did_move(change: Slide) {
     let info = keyboard_info(change.begin, change.end);
-    foundation::post("UIKeyboardDidChangeFrameNotification", 0, info);
+    foundation::post("UIKeyboardDidChangeFrameNotification", notifier(), info);
     if let Some(up) = change.visibility {
         foundation::post(
             if up {
@@ -189,7 +233,7 @@ fn did_move(change: Slide) {
             } else {
                 "UIKeyboardDidHideNotification"
             },
-            0,
+            notifier(),
             info,
         );
     }
@@ -199,6 +243,16 @@ fn did_move(change: Slide) {
 pub(crate) fn keyboard_settled() {
     let sequence = STATE.lock().unwrap().sequence;
     settle(sequence);
+}
+
+/// The screen the keyboard is on, which programs built with iOS 16.1 or later get as the notification's object.
+fn notifier() -> Id {
+    let (_, sdk) = crate::loader::linked_sdk::program_versions();
+    // Versions pack the major number over the minor one; no version means a program of today.
+    if sdk != 0 && sdk < (16 << 16 | 1 << 8) {
+        return 0;
+    }
+    runtime::send(runtime::class_named("UIScreen"), "mainScreen", &[])
 }
 
 /// Builds the `userInfo` dictionary for `UIKeyboard` notifications of a move from `begin` to `end`.

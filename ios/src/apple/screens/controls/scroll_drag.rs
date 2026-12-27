@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 use super::helpers::{class_is, frame_of, get_flag, get_id, send_point, tell};
+use super::keyboard_dismissal;
 use super::scroll::{clamp_content_offset, content_offset_of, movable_axes, AXIS_HORIZONTAL, AXIS_VERTICAL};
 use super::scroll_motion::{
     self, coast_end, page_target, start_coast, start_slowing, start_turn, stop_all_coasting, will_end_dragging,
@@ -176,6 +177,7 @@ pub(super) fn dragged(scroll: Id, motion: &Motion) {
             property_set(scroll, "dragging", 1);
             tell(get_id(scroll, "delegate"), "scrollViewWillBeginDragging:", &[scroll]);
             super::swipe_actions::close_open(scroll);
+            keyboard_dismissal::drag_began(scroll);
             scroll_bars::scrolling_began(scroll);
             follow(scroll, motion, false);
         }
@@ -199,6 +201,7 @@ fn follow(scroll: Id, motion: &Motion, keeps_lock: bool) {
         };
     }
     send_point(scroll, "setContentOffset:", dragged_offset(scroll, way));
+    keyboard_dismissal::finger_moved(scroll, motion.now);
 }
 
 fn drag_axis(scroll: Id) -> u8 {

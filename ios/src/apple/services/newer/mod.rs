@@ -19,7 +19,7 @@ mod waited_for;
 
 use crate::apple::shared::described::Answer::{EmptyList, Nothing, Part, Tell, Whole as Number};
 use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Text, Weak, Whole};
-use crate::apple::shared::described::Told::{EmptyList as NoList, Failure, Whole as Says};
+use crate::apple::shared::described::Told::{Failure, Whole as Says};
 use crate::apple::shared::described::{describe, extend, Described, BARE};
 
 /// `WKErrorUnknown`.
@@ -116,18 +116,6 @@ const ADDED: &[Described] = &[
     Described {
         name: "NSSortDescriptor",
         of_object: &[("allowEvaluation", Nothing)],
-        ..BARE
-    },
-    Described {
-        name: "UIPasteboard",
-        of_object: &[
-            ("itemProviders", EmptyList),
-            // Nothing is looked for in what the player copied.
-            (
-                "detectPatternsForPatterns:completionHandler:",
-                Tell(1, &[NoList, Says(0)]),
-            ),
-        ],
         ..BARE
     },
     Described {

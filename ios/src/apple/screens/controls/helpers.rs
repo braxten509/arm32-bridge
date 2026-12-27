@@ -115,6 +115,24 @@ pub fn later(work: impl FnOnce() + Send + 'static) {
     post(Work::Native(Box::new(work)));
 }
 
+/// The view controller that can present over the key window.
+pub(super) fn presenter() -> Id {
+    let application = runtime::send(runtime::class_named("UIApplication"), "sharedApplication", &[]);
+    let window = runtime::send(application, "keyWindow", &[]);
+    if window == 0 {
+        return 0;
+    }
+    let mut controller = runtime::send(window, "rootViewController", &[]);
+    while controller != 0 {
+        let next = runtime::send(controller, "presentedViewController", &[]);
+        if next == 0 {
+            break;
+        }
+        controller = next;
+    }
+    controller
+}
+
 /// Sends a delegate message if `delegate` is non-nil and responds to `name`.
 pub fn tell(delegate: Id, name: &str, arguments: &[usize]) -> Option<usize> {
     if delegate != 0 && runtime::responds(delegate, name) {

@@ -1,18 +1,16 @@
 //! Core Graphics `CGPDFContext` writer and `CGContextDrawPDFPage` rendering hook.
 //!
-//! Used by `pdf::register`, `context_calls::free_context`, and `context_extras` to create writable
-//! PDF contexts backed by a `CGDataConsumer` or file `CFURL`, record pages/boxes/links/metadata,
-//! emit a valid `%PDF-1.4` document on close or release, and draw parsed PDF pages.
+//! Used by `pdf::register`, `pdf::uikit`, `context_calls::free_context` and `context_extras` to create
+//! writable PDF contexts backed by a `CGDataConsumer` or file `CFURL`, record pages, boxes, links and
+//! metadata, have `super::writer` make the document on close or release, and draw parsed PDF pages.
 //!
-//! Uses `super::document::pdf_page_state`, `super::super::{canvas_state, color_space, constants,
-//! context_calls, image_extras, pixel_format, shapes}`, `crate::apple::core_data::{collections,
-//! data, string}`, `crate::apple::graphics::geometry`, `crate::apple::shared::counted`,
-//! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
+//! Uses `super::writer`, `super::document::pdf_page_state`, `super::super::{canvas_state, color_space,
+//! constants, context_calls, image_extras, pixel_format, shapes}`, `core_data::{collections, data, string}`,
+//! `graphics::geometry`, `shared::counted`, `apple_objects::runtime` and `loader::symbols`.
 //!
 //! Main parts, in order: default Letter page constants, `PdfContextState` and page/link structs,
 //! `register()`, context lifecycle hooks (`begin_page_with_rect`, `end_page`,
-//! `finalize_pdf_context_on_drop`, `draw_pdf_page_on_context`), `%PDF-1.4` serializer, and all 9
-//! `CGPDFContext*` C entry points.
+//! `finalize_pdf_context_on_drop`, `draw_pdf_page_on_context`), and the `CGPDFContext*` C entry points.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -22,6 +20,7 @@ use super::objects::{
     pdf_dictionary_find_handle, pdf_dictionary_state, pdf_object_state, pdf_stream_decoded_bytes, PDF_TYPE_DICTIONARY,
     PDF_TYPE_INTEGER, PDF_TYPE_NAME, PDF_TYPE_STREAM,
 };
+use super::writer::build_pdf_bytes;
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::graphics::drawing::color_space::space_create_rgb;
 use crate::apple::graphics::drawing::constants::{
@@ -45,43 +44,52 @@ const BACKING_BITS_PER_COMPONENT: usize = 8;
 const BACKING_BYTES_PER_PIXEL: usize = 4;
 const RGB_BYTES_PER_PIXEL: usize = 3;
 const RGBA_BITS_PER_PIXEL: usize = 32;
-const MAX_BACKING_DIMENSION: usize = 1024;
+const MAX_BACKING_DIMENSION: usize = 2048;
 const RECT_DATA_BYTES: usize = 32;
-const FIRST_PAGE_OBJECT_NUMBER: usize = 3;
 const PDF_DEFLATE_LEVEL: u8 = 6;
 const FULL_BYTE_U8: u8 = 255;
 
+/// Where a link leads.
 #[derive(Clone)]
-struct PdfLink {
-    rect: Rect,
-    url: String,
+pub(super) enum Target {
+    Address(String),
+    /// A destination by name, somewhere in the document.
+    Destination(String),
 }
 
 #[derive(Clone)]
-struct PageRaster {
-    width: usize,
-    height: usize,
-    compressed_rgb: Vec<u8>,
+pub(super) struct PdfLink {
+    pub(super) rect: Rect,
+    pub(super) target: Target,
 }
 
 #[derive(Clone)]
-struct RecordedPage {
-    media_box: Rect,
-    links: Vec<PdfLink>,
-    raster: Option<PageRaster>,
+pub(super) struct PageRaster {
+    pub(super) width: usize,
+    pub(super) height: usize,
+    pub(super) compressed_rgb: Vec<u8>,
 }
 
-struct PdfContextState {
+#[derive(Clone)]
+pub(super) struct RecordedPage {
+    pub(super) media_box: Rect,
+    pub(super) links: Vec<PdfLink>,
+    /// The named places on this page that links can lead to.
+    pub(super) destinations: Vec<(String, Point)>,
+    pub(super) raster: Option<PageRaster>,
+}
+
+pub(super) struct PdfContextState {
     consumer: Id,
     output_path: Option<String>,
     default_media_box: Rect,
-    title: Option<String>,
-    author: Option<String>,
-    subject: Option<String>,
-    keywords: Option<String>,
-    creator: Option<String>,
+    pub(super) title: Option<String>,
+    pub(super) author: Option<String>,
+    pub(super) subject: Option<String>,
+    pub(super) keywords: Option<String>,
+    pub(super) creator: Option<String>,
     metadata: Vec<u8>,
-    pages: Vec<RecordedPage>,
+    pub(super) pages: Vec<RecordedPage>,
     active_page: Option<RecordedPage>,
     closed: bool,
 }
@@ -133,6 +141,7 @@ pub(in crate::apple::graphics::drawing) fn begin_page_with_rect(context: Id, med
     state.active_page = Some(RecordedPage {
         media_box: override_rect.unwrap_or(state.default_media_box),
         links: Vec::new(),
+        destinations: Vec::new(),
         raster: None,
     });
 }
@@ -291,9 +300,11 @@ fn decode_page_xobject_image(page_dictionary: Id) -> Option<Id> {
     None
 }
 
-fn create_backing_context(media_box: Rect) -> Id {
-    let width = (media_box.size.width.ceil() as usize).clamp(1, MAX_BACKING_DIMENSION);
-    let height = (media_box.size.height.ceil() as usize).clamp(1, MAX_BACKING_DIMENSION);
+/// The bitmap that pages are drawn into, `resolution` pixels to the point.
+fn create_backing_context(media_box: Rect, resolution: f64) -> Id {
+    let pixels = |points: f64| ((points * resolution).ceil() as usize).clamp(1, MAX_BACKING_DIMENSION);
+    let width = pixels(media_box.size.width);
+    let height = pixels(media_box.size.height);
     let space = space_create_rgb();
     bitmap_context_create(
         std::ptr::null_mut(),
@@ -334,160 +345,6 @@ fn page_info_media_box(dictionary: Id) -> Option<Rect> {
     None
 }
 
-fn escape_pdf_string(input: &str) -> String {
-    let mut escaped = String::with_capacity(input.len());
-    for character in input.chars() {
-        match character {
-            '\\' | '(' | ')' => {
-                escaped.push('\\');
-                escaped.push(character);
-            }
-            other => escaped.push(other),
-        }
-    }
-    escaped
-}
-
-fn build_pdf_bytes(state: &PdfContextState) -> Vec<u8> {
-    let mut output = Vec::new();
-    let mut offsets: Vec<usize> = Vec::new();
-    output.extend_from_slice(b"%PDF-1.4\n");
-
-    let page_count = state.pages.len();
-    let mut next_object_id = FIRST_PAGE_OBJECT_NUMBER;
-    let mut page_layout = Vec::with_capacity(page_count);
-    for page in &state.pages {
-        let page_id = next_object_id;
-        let content_id = next_object_id + 1;
-        next_object_id += 2;
-        let image_id = if page.raster.is_some() {
-            let id = next_object_id;
-            next_object_id += 1;
-            Some(id)
-        } else {
-            None
-        };
-        page_layout.push((page_id, content_id, image_id));
-    }
-    let has_info = state.title.is_some()
-        || state.author.is_some()
-        || state.subject.is_some()
-        || state.keywords.is_some()
-        || state.creator.is_some();
-    let info_id = has_info.then_some(next_object_id);
-
-    // Object 1: Catalog
-    offsets.push(output.len());
-    output.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-
-    // Object 2: Pages
-    offsets.push(output.len());
-    let kids = page_layout
-        .iter()
-        .map(|(page_id, _, _)| format!("{page_id} 0 R"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    output.extend_from_slice(
-        format!("2 0 obj\n<< /Type /Pages /Kids [ {kids} ] /Count {page_count} >>\nendobj\n").as_bytes(),
-    );
-
-    // Page objects, content streams, and optional raster XObjects.
-    for (page, &(page_id, content_id, image_id)) in state.pages.iter().zip(&page_layout) {
-        offsets.push(output.len());
-        let x0 = page.media_box.origin.x;
-        let y0 = page.media_box.origin.y;
-        let x1 = x0 + page.media_box.size.width;
-        let y1 = y0 + page.media_box.size.height;
-        let mut body = format!(
-            "{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [ {x0} {y0} {x1} {y1} ] /Contents {content_id} 0 R"
-        );
-        if let Some(xobject_id) = image_id {
-            body.push_str(&format!(" /Resources << /XObject << /Im1 {xobject_id} 0 R >> >>"));
-        }
-        if !page.links.is_empty() {
-            body.push_str(" /Annots [ ");
-            for link in &page.links {
-                let lx0 = link.rect.origin.x;
-                let ly0 = link.rect.origin.y;
-                let lx1 = lx0 + link.rect.size.width;
-                let ly1 = ly0 + link.rect.size.height;
-                let uri = escape_pdf_string(&link.url);
-                body.push_str(&format!(
-                    "<< /Type /Annot /Subtype /Link /Rect [ {lx0} {ly0} {lx1} {ly1} ] /A << /S /URI /URI ({uri}) >> >> "
-                ));
-            }
-            body.push(']');
-        }
-        body.push_str(" >>\nendobj\n");
-        output.extend_from_slice(body.as_bytes());
-
-        // Content stream object
-        offsets.push(output.len());
-        let content_bytes = if image_id.is_some() {
-            format!(
-                "q {} 0 0 {} {} {} cm /Im1 Do Q\n",
-                page.media_box.size.width, page.media_box.size.height, x0, y0
-            )
-            .into_bytes()
-        } else {
-            Vec::new()
-        };
-        output.extend_from_slice(
-            format!("{content_id} 0 obj\n<< /Length {} >>\nstream\n", content_bytes.len()).as_bytes(),
-        );
-        output.extend_from_slice(&content_bytes);
-        output.extend_from_slice(b"\nendstream\nendobj\n");
-
-        // Optional image XObject stream
-        if let (Some(xobject_id), Some(raster)) = (image_id, &page.raster) {
-            offsets.push(output.len());
-            output.extend_from_slice(
-                format!(
-                    "{xobject_id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
-                    raster.width,
-                    raster.height,
-                    raster.compressed_rgb.len()
-                )
-                .as_bytes(),
-            );
-            output.extend_from_slice(&raster.compressed_rgb);
-            output.extend_from_slice(b"\nendstream\nendobj\n");
-        }
-    }
-
-    if let Some(id) = info_id {
-        offsets.push(output.len());
-        let mut dict = format!("{id} 0 obj\n<<");
-        for (key, value) in [
-            ("Title", &state.title),
-            ("Author", &state.author),
-            ("Subject", &state.subject),
-            ("Keywords", &state.keywords),
-            ("Creator", &state.creator),
-        ] {
-            if let Some(text) = value {
-                dict.push_str(&format!(" /{key} ({})", escape_pdf_string(text)));
-            }
-        }
-        dict.push_str(" >>\nendobj\n");
-        output.extend_from_slice(dict.as_bytes());
-    }
-
-    let xref_offset = output.len();
-    let total_objects = offsets.len() + 1;
-    output.extend_from_slice(format!("xref\n0 {total_objects}\n0000000000 65535 f \n").as_bytes());
-    for offset in &offsets {
-        output.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
-    }
-    let mut trailer = format!("trailer\n<< /Size {total_objects} /Root 1 0 R");
-    if let Some(id) = info_id {
-        trailer.push_str(&format!(" /Info {id} 0 R"));
-    }
-    trailer.push_str(&format!(" >>\nstartxref\n{xref_offset}\n%%EOF\n"));
-    output.extend_from_slice(trailer.as_bytes());
-    output
-}
-
 fn flush_pdf_state(state: &mut PdfContextState) {
     if state.closed {
         return;
@@ -504,13 +361,19 @@ fn flush_pdf_state(state: &mut PdfContextState) {
     }
 }
 
-fn make_pdf_context(consumer: Id, output_path: Option<String>, media_box: *const Rect, auxiliary_info: Id) -> Id {
+pub(super) fn make_pdf_context(
+    consumer: Id,
+    output_path: Option<String>,
+    media_box: *const Rect,
+    auxiliary_info: Id,
+    resolution: f64,
+) -> Id {
     let default_box = if media_box.is_null() {
         Rect::new(0.0, 0.0, DEFAULT_LETTER_WIDTH, DEFAULT_LETTER_HEIGHT)
     } else {
         unsafe { *media_box }
     };
-    let context = create_backing_context(default_box);
+    let context = create_backing_context(default_box, resolution);
     if context == 0 {
         return 0;
     }
@@ -543,17 +406,17 @@ extern "C" fn pdf_context_create(consumer: Id, media_box: *const Rect, auxiliary
     if consumer == 0 {
         return 0;
     }
-    make_pdf_context(consumer, None, media_box, auxiliary_info)
+    make_pdf_context(consumer, None, media_box, auxiliary_info, 1.0)
 }
 
 extern "C" fn pdf_context_create_with_url(url: Id, media_box: *const Rect, auxiliary_info: Id) -> Id {
     let Some(path) = file_path_from_url(url) else {
         return 0;
     };
-    make_pdf_context(0, Some(path), media_box, auxiliary_info)
+    make_pdf_context(0, Some(path), media_box, auxiliary_info, 1.0)
 }
 
-extern "C" fn pdf_context_close(context: Id) {
+pub(super) extern "C" fn pdf_context_close(context: Id) {
     let raster = capture_and_clear_backing(context);
     let mut table = PDF_CONTEXTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some(state) = table.as_mut().and_then(|map| map.get_mut(&context)) else {
@@ -592,6 +455,7 @@ extern "C" fn pdf_context_begin_page(context: Id, page_info: Id) {
     state.active_page = Some(RecordedPage {
         media_box: custom_box.unwrap_or(state.default_media_box),
         links: Vec::new(),
+        destinations: Vec::new(),
         raster: None,
     });
 }
@@ -600,32 +464,58 @@ extern "C" fn pdf_context_end_page(context: Id) {
     end_page(context);
 }
 
-extern "C" fn pdf_context_set_url_for_rect(context: Id, url: Id, rect: Rect) {
-    let url_text = if url != 0 && string::is_string(url) {
-        string::get(url)
-    } else if url != 0 && runtime::responds(url, "absoluteString") {
-        let abs = runtime::send(url, "absoluteString", &[]);
-        if abs != 0 && string::is_string(abs) {
-            string::get(abs)
-        } else {
-            return;
-        }
-    } else {
-        return;
-    };
+/// Changes the page being drawn, if there is one.
+fn on_page(context: Id, change: impl FnOnce(&mut RecordedPage)) {
     let mut table = PDF_CONTEXTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(active) = table
         .as_mut()
         .and_then(|map| map.get_mut(&context))
         .and_then(|state| state.active_page.as_mut())
     {
-        active.links.push(PdfLink { rect, url: url_text });
+        change(active);
     }
 }
 
-extern "C" fn pdf_context_add_destination_at_point(_context: Id, _name: Id, _point: Point) {}
+/// The box of the page being drawn, or the one pages have unless they say otherwise; and the backing's size.
+pub(super) fn page_box(context: Id) -> Option<Rect> {
+    let table = PDF_CONTEXTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let state = table.as_ref()?.get(&context)?;
+    Some(
+        state
+            .active_page
+            .as_ref()
+            .map_or(state.default_media_box, |page| page.media_box),
+    )
+}
 
-extern "C" fn pdf_context_set_destination_for_rect(_context: Id, _name: Id, _rect: Rect) {}
+pub(super) extern "C" fn pdf_context_set_url_for_rect(context: Id, url: Id, rect: Rect) {
+    let address = if url != 0 && string::is_string(url) {
+        url
+    } else if url != 0 && runtime::responds(url, "absoluteString") {
+        runtime::send(url, "absoluteString", &[])
+    } else {
+        0
+    };
+    if address == 0 || !string::is_string(address) {
+        return;
+    }
+    let target = Target::Address(string::get(address));
+    on_page(context, |page| page.links.push(PdfLink { rect, target }));
+}
+
+pub(super) extern "C" fn pdf_context_add_destination_at_point(context: Id, name: Id, point: Point) {
+    if name != 0 && string::is_string(name) {
+        let name = string::get(name);
+        on_page(context, |page| page.destinations.push((name, point)));
+    }
+}
+
+pub(super) extern "C" fn pdf_context_set_destination_for_rect(context: Id, name: Id, rect: Rect) {
+    if name != 0 && string::is_string(name) {
+        let target = Target::Destination(string::get(name));
+        on_page(context, |page| page.links.push(PdfLink { rect, target }));
+    }
+}
 
 extern "C" fn pdf_context_add_document_metadata(context: Id, metadata: Id) {
     if metadata == 0 || !data::is_data(metadata) {

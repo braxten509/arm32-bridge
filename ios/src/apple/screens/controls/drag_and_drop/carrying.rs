@@ -16,6 +16,7 @@ use crate::apple::graphics::geometry::{Point, Rect, Size, Transform, IDENTITY};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::helpers::{frame_of, get_flag, get_id, new_view_named, tell};
 use crate::apple::screens::controls::menus::{picture_of, place_in_window, tell_with_animator, Animator};
+use crate::apple::screens::controls::text_drag;
 use crate::apple::screens::touch::{hit_test, point_in_view};
 use crate::apple::screens::views::{animate_here, may_animate};
 use crate::apple::shared::asking::ask;
@@ -252,6 +253,8 @@ fn taker(session: Id, window: Id, finger: Point) -> Id {
     let class = runtime::class_named(DROP);
     let mut view = hit_test(window, finger);
     while view != 0 {
+        // A text field or view takes drops without the program asking for it.
+        text_drag::join(view);
         let interactions = collections::array_items(runtime::send(view, "interactions", &[]));
         let mut drops = interactions.into_iter().filter(|&one| runtime::is_kind_of(one, class));
         let takes = |&drop: &Id| {

@@ -4,11 +4,9 @@
 //!
 //! Main parts, in order: short names for the tables, `register`, and one table for each group.
 
-use crate::apple::shared::described::Answer::{EmptyList, Itself, Make, Nothing, Part, Shared, Whole};
-use crate::apple::shared::described::Kind::{Copied, Strong, Weak};
+use crate::apple::shared::described::Answer::{EmptyList, Itself, Make, Nothing, Part};
+use crate::apple::shared::described::Kind::{Copied, Strong};
 use crate::apple::shared::described::{describe, Described, Kind, BARE};
-
-const NO: isize = 0;
 
 pub(super) fn register() {
     for table in [BARS, SCREENS] {
@@ -124,31 +122,6 @@ const BARS: &[Described] = &[
 ];
 
 const SCREENS: &[Described] = &[
-    Described {
-        name: "UIPrintInteractionController",
-        properties: &[
-            ("printInfo", Strong),
-            ("delegate", Weak),
-            ("printingItem", Copied),
-            ("printingItems", Copied),
-            ("printFormatter", Strong),
-            ("printPageRenderer", Strong),
-        ],
-        of_class: &[
-            ("isPrintingAvailable", Whole(NO)),
-            ("sharedPrintController", Shared),
-            ("canPrintURL:", Whole(NO)),
-            ("canPrintData:", Whole(NO)),
-            ("printableUTIs", EmptyList),
-        ],
-        of_object: &[
-            ("presentAnimated:completionHandler:", Whole(NO)),
-            ("presentFromRect:inView:animated:completionHandler:", Whole(NO)),
-            ("presentFromBarButtonItem:animated:completionHandler:", Whole(NO)),
-            ("dismissAnimated:", Nothing),
-        ],
-        ..BARE
-    },
     Described {
         name: "NSFileCoordinator",
         properties: &[("purposeIdentifier", Copied)],

@@ -371,7 +371,7 @@ fn label_fitting_size(this: Id, bounds: Size) -> Size {
     } else {
         f64::INFINITY
     };
-    fitting(this, width, lines)
+    super::selection::roomier(this, fitting(this, width, lines))
 }
 
 extern "C" fn label_size_that_fits(this: Id, _: Sel, size: Size) -> Size {

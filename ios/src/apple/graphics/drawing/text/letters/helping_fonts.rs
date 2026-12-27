@@ -1,7 +1,8 @@
 //! The phone's fonts for letters the asked font lacks: other writings, signs and picture letters.
 //!
-//! Used by `super::shaping` and `core_text::font`. Uses `text::fonts` for faces, `core_data::files::locale` for the
-//! language the player reads, and the phone's own list of fonts (`fonts.xml`); on a computer the usual font folders.
+//! Used by `super::shaping` and `core_text::font`. Uses `text::{fonts, system_fonts}` for faces,
+//! `core_data::files::locale` for the language the player reads, and the phone's own list of fonts (`fonts.xml`); on a
+//! computer the usual font folders.
 //!
 //! Main parts, in order: where fonts are, `Asked` and `face_for`, the list of families, and reading the phone's list.
 
@@ -9,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::super::fonts::{load_face_from_file, LoadedFace};
+use super::super::system_fonts::system_loaded_face;
 use crate::apple::core_data::files::locale::language_preferences;
 
 /// Newer phones keep the list of families in the first file.
@@ -78,6 +80,10 @@ pub(crate) fn face_for(asked: Asked) -> Option<LoadedFace> {
 
 fn search(asked: Asked) -> Option<LoadedFace> {
     let holds = |face: &LoadedFace| face.face.glyph_index(asked.letter).is_some();
+    // A game's own font may lack plain letters: the system font has those.
+    if let Some(system) = system_loaded_face(asked.weight).filter(|face| !asked.picture && holds(face)) {
+        return Some(system);
+    }
     let eastern = matches!(asked.letter as u32, 0x2E80..=0xA4CF | 0xAC00..=0xD7FF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F
         | 0xFF00..=0xFFEF | 0x1_F200..=0x1_F2FF | 0x2_0000..=0x3_FFFF);
     let wanted = eastern_wanted();

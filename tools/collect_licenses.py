@@ -77,6 +77,11 @@ OTHER_PARTS = (
         (CXX_SOURCES / "llvm-19.1.7/libcxx/LICENSE.TXT",),
     ),
     (
+        "SCOWL's English word lists, behind spell checking (free to use with its notices)",
+        "http://wordlist.aspell.net",
+        ("ios/src/apple/screens/controls/spelling/license.txt",),
+    ),
+    (
         "Tabler Icons, behind the names of iPhone symbols (MIT)",
         "https://github.com/tabler/tabler-icons",
         ("docs/licenses/tabler_icons.txt",),

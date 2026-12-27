@@ -13,6 +13,8 @@ mod archiver;
 mod encoding;
 mod motion;
 mod pasteboard;
+mod pasteboard_detection;
+mod pasteboard_providers;
 pub(crate) mod saved_classes;
 pub(crate) mod saved_colors;
 pub(crate) mod saved_entries;
@@ -23,6 +25,7 @@ pub(crate) mod unarchiver;
 #[cfg(test)]
 mod archive_tests;
 
+pub(crate) use pasteboard_providers::apply_options;
 pub(crate) use secure_archives::register_careful_classes;
 use std::sync::{Mutex, MutexGuard};
 
@@ -74,6 +77,8 @@ pub fn register(registry: &mut Registry) {
 
     time_zone::register();
     pasteboard::register(registry);
+    pasteboard_providers::register();
+    pasteboard_detection::register();
     motion::register(registry);
 }
 

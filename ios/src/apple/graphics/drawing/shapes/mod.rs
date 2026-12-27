@@ -4,7 +4,7 @@
 //! `apple::graphics::bezier` for `CGPath`, `UIBezierPath`, `CGContext` path/state APIs,
 //! PDF/Porter-Duff blending, `CGDataProvider`, and `CGImageCreate`/`CGImageMaskCreate`.
 //!
-//! Main parts, in order: job submodules (`blend`, `canvas_drawing`, `consumers`, `context_state`,
+//! Main parts, in order: job submodules (`blend`, `canvas_drawing`, `consumers`, `context_state`, `coverage`,
 //! `outline`, `paths`, `providers`, `stroke`), companion tests, public and drawing-internal
 //! re-exports, and `register()`.
 
@@ -12,6 +12,7 @@ mod blend;
 mod canvas_drawing;
 mod consumers;
 mod context_state;
+mod coverage;
 mod outline;
 mod path_extras;
 mod path_views;

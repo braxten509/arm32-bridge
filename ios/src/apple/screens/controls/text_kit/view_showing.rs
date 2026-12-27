@@ -17,6 +17,7 @@ use crate::apple::core_data::collections;
 use crate::apple::core_data::string::Range;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::controls::auto_layout::own_size_changed;
+use crate::apple::screens::controls::find;
 use crate::apple::screens::controls::helpers::{
     get_flag, get_float, get_id, new_view_named, set_float, set_frame, view_class, Insets,
 };
@@ -259,6 +260,9 @@ extern "C" fn lay(this: Id, _: Sel) {
         counted::release(tile);
     }
     show_selection(this, &shown, dirty);
+    if dirty {
+        find::redraw(this);
+    }
 }
 
 fn tile_frame(at: isize, width: f64) -> Rect {

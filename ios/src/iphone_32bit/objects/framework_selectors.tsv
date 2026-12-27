@@ -60,6 +60,7 @@ JSONObjectWithStream:options:error:	@@:@I^@
 MIMEType	@@:
 MKCoordinateSpanValue	{MKCoordinateSpan=dd}@:
 MKCoordinateValue	{CLLocationCoordinate2D=dd}@:
+PDFDataWithActions:	@@:@?
 PMSymbol	@@:
 PNGDataWithActions:	@@:@?
 PNGRepresentationOfImage:format:colorSpace:options:	@@:@i^{CGColorSpace=}@
@@ -292,6 +293,7 @@ addConstraints:	v@:@
 addContact:	c@:@
 addCurveToPoint:controlPoint1:controlPoint2:	v@:{CGPoint=ff}{CGPoint=ff}{CGPoint=ff}
 addDependency:	v@:@
+addDestinationWithName:atPoint:	v@:@{CGPoint=ff}
 addElement:boundingRectMin:boundingRectMax:splitStrategy:	v@:@ddi
 addElement:withPoint:	@@:@d	class:GKQuadtree
 addElement:withQuad:	@@:@{CLLocationCoordinate2D=dd}
@@ -311,6 +313,7 @@ addIssueWithName:date:	@@:@@
 addItem:	v@:@
 addItems:	v@:@
 addJoint:	v@:@
+addKeyCommand:	v@:@
 addKeyframeValue:time:	v@:@f
 addKeyframeWithRelativeStartTime:relativeDuration:animations:	v@:dd@?
 addLayoutGuide:	v@:@
@@ -394,6 +397,7 @@ addressComponents	@@:
 addressDictionary	@@:
 addresses	@@:
 addsContentToExistingCollection	c@:
+adjustTextPositionByCharacterOffset:	v@:i
 adjustedContentInset	{UIEdgeInsets=ffff}@:
 adjustsFontSizeToFitWidth	c@:
 adjustsImageWhenDisabled	c@:
@@ -401,6 +405,7 @@ adjustsImageWhenHighlighted	c@:
 adjustsLetterSpacingToFitWidth	c@:
 administrativeArea	@@:
 advanceSimulationTime:	v@:d
+advanceToNextInputMode	v@:
 advanceToNextItem	v@:
 advertisedAppStoreItemIdentifier	@@:
 advertisingIdentifier	@@:
@@ -454,6 +459,7 @@ allLanguages	@@:
 allMetadata	@@:
 allObjects	@@:
 allPhotos	@@:
+allPresses	@@:
 allScripts	@@:
 allTargets	@@:
 allTouches	@@:
@@ -490,6 +496,7 @@ allowsExternalBinaryDataStorage	c@:
 allowsExternalPlayback	c@:
 allowsFloats	c@:
 allowsFontSubpixelQuantization	c@:
+allowsHidingShortcuts	c@:
 allowsImageEditing	c@:
 allowsImageOutput	c@:
 allowsInlineMediaPlayback	c@:
@@ -505,6 +512,7 @@ allowsReverseTransformation	c@:
 allowsRotation	c@:
 allowsSelection	c@:
 allowsSelectionDuringEditing	c@:
+allowsSelfSizing	c@:
 allowsTransparency	c@:
 allowsVOIP	c@:
 allowsWeakReference	c@:
@@ -930,6 +938,8 @@ beginGeneratingLibraryChangeNotifications	v@:
 beginGeneratingPlaybackNotifications	v@:
 beginIgnoringInteractionEvents	v@:
 beginInterruption	v@:
+beginPage	v@:
+beginPageWithBounds:pageInfo:	v@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 beginReceivingRemoteControlEvents	v@:
 beginRefreshing	v@:
 beginSeekingBackward	v@:
@@ -1135,6 +1145,7 @@ canInitWithRequest:	c@:@
 canInsertItem:afterItem:	c@:@@
 canMakePayments	c@:
 canOpenURL:	c@:@
+canPasteItemProviders:	c@:@
 canPerformAction:withSender:	c@::@
 canPerformUnwindSegueAction:fromViewController:withSender:	c@::@@
 canPerformWithActivityItems:	c@:@
@@ -1563,6 +1574,7 @@ contactNormal	{CGVector=ff}@:
 contactNormal	{SCNVector3=fff}@:	class:SCNPhysicsContact
 contactPoint	{CGPoint=ff}@:
 contactPoint	{SCNVector3=fff}@:	class:SCNPhysicsContact
+contactPrinter:	v@:@?
 contactTestBetweenBody:andBody:options:	@@:@@@
 contactTestBitMask	I@:
 contactTestWithBody:options:	@@:@@
@@ -2215,12 +2227,14 @@ discoverCharacteristics:forService:	v@:@@
 discoverDescriptorsForCharacteristic:	v@:@
 discoverIncludedServices:forService:	v@:@@
 discoverServices:	v@:@
+discoverabilityTitle	@@:
 discreteProgressWithTotalUnitCount:	@@:q
 diskCapacity	I@:
 dismiss	v@:
 dismissAnimated:	v@:c
 dismissButtonStyle	i@:
 dismissHeadingCalibrationDisplay	v@:
+dismissKeyboard	v@:
 dismissMenuAnimated:	v@:c
 dismissModalViewControllerAnimated:	v@:c
 dismissMoviePlayerViewControllerAnimated	v@:
@@ -2237,6 +2251,7 @@ displayGamut	i@:
 displayIfNeeded	v@:
 displayLayer:	v@:@
 displayLinkWithTarget:selector:	@@:@:
+displayLocation	@@:
 displayName	@@:
 displayNameAtPath:	@@:@
 displayNameForKey:value:	@@:@@
@@ -2260,6 +2275,10 @@ distributionForDieWithSideCount:	@@:i
 distributionWithLowestValue:highestValue:	@@:ii
 dividerImageForLeftSegmentState:rightSegmentState:	@@:II
 dividerImageForLeftSegmentState:rightSegmentState:barMetrics:	@@:IIi
+documentContextAfterInput	@@:
+documentContextBeforeInput	@@:
+documentInfo	@@:
+documentInputMode	@@:
 documentInteractionController:canPerformAction:	c@:@:
 documentInteractionController:didEndSendingToApplication:	v@:@@
 documentInteractionController:performAction:	c@:@:
@@ -2276,6 +2295,7 @@ documentInteractionControllerWillPresentOptionsMenu:	v@:@
 documentMenuWasCancelled:	v@:@
 documentPickerWasCancelled:	v@:@
 documentState	I@:
+documentText	@@:
 doesNotRecognizeSelector:	v@::
 doesRelativeDateFormatting	c@:
 domain	@@:
@@ -2515,6 +2535,7 @@ entityMappingsByName	@@:
 entityMigrationPolicyClassName	@@:
 entityName	@@:
 entityVersionHashesByName	@@:
+entries	@@:
 enumerateAssetsAtIndexes:options:usingBlock:	v@:@I@?
 enumerateAssetsUsingBlock:	v@:@?
 enumerateAssetsWithOptions:usingBlock:	v@:I@?
@@ -2916,6 +2937,7 @@ fontWithSize:	@@:f
 footerHeight	f@:
 footerReferenceSize	{CGSize=ff}@:
 footerViewForSection:	@@:i
+force	f@:
 forceTouchCapability	i@:
 foregroundColor	^{CGColor=}@:
 formIntersectionWithCharacterSet:	v@:@
@@ -3158,6 +3180,7 @@ halfExtent	{SCNVector3=fff}@:
 handleError:userInteractionPermitted:	v@:@c
 handleFailureInFunction:file:lineNumber:description:	v@:@@i@	format
 handleFailureInMethod:object:file:lineNumber:description:	v@::@@i@	format
+handleInputModeListFromView:withEvent:	v@:@@
 handleInviteFromGameCenter:	v@:@
 handleMachMessage:	v@:^v
 handleMatchEnded:	v@:@
@@ -3179,6 +3202,7 @@ hasAttitudeAndRotationRate	c@:
 hasBytesAvailable	c@:
 hasChanges	c@:
 hasColors	c@:
+hasDictationKey	c@:
 hasDifferentColorAppearanceComparedToTraitCollection:	c@:@
 hasDirectoryPath	c@:
 hasFaultForRelationshipNamed:	c@:@
@@ -3472,6 +3496,7 @@ initWithAsset:error:	@@:@^@
 initWithAsset:presetName:	@@:@@
 initWithAssetWriterInput:sourcePixelBufferAttributes:	@@:@@
 initWithAttributedString:	@@:@
+initWithAttributedText:	@@:@
 initWithAudioEngine:	@@:@
 initWithAudioResourceID:parameters:relativeTime:	@@:I@d
 initWithAudioResourceID:parameters:relativeTime:duration:	@@:I@dd
@@ -3629,6 +3654,7 @@ initWithFrame:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}
 initWithFrame:collectionViewLayout:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 initWithFrame:configuration:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 initWithFrame:context:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}@
+initWithFrame:inputViewStyle:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}i
 initWithFrame:options:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 initWithFrame:primaryAction:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}@
 initWithFrame:reuseIdentifier:	@@:{CGRect={CGPoint=ff}{CGSize=ff}}@
@@ -3953,6 +3979,7 @@ inlandWater	@@:
 innerRadius	f@:
 input	@@:
 inputAccessoryView	@@:
+inputAssistantItem	@@:
 inputConnectionPointForNode:inputBus:	@@:@I
 inputDataSource	@@:
 inputDataSources	@@:
@@ -3975,6 +4002,7 @@ inputStreamWithData:	@@:@
 inputStreamWithFileAtPath:	@@:@
 inputStreamWithURL:	@@:@
 inputView	@@:
+inputViewStyle	i@:
 inputs	@@:
 insertArrangedSubview:atIndex:	v@:@I
 insertAttributedString:atIndex:	v@:@I
@@ -4494,6 +4522,7 @@ key	@@:
 keyChangedHandler	@?@:
 keyCommandWithInput:modifierFlags:action:	@@:@i:
 keyCommandWithInput:modifierFlags:action:discoverabilityTitle:	@@:@i:@
+keyCommands	@@:
 keyEnumerator	@@:
 keyForFileWrapper:	@@:@
 keyPath	@@:
@@ -4587,6 +4616,7 @@ leaderboardTimeScope	i@:
 leaderboardViewControllerDidFinish:	v@:@
 leading	f@:
 leadingAnchor	@@:
+leadingBarButtonGroups	@@:
 learnWord:	v@:@
 left	@@:
 leftAnchor	@@:
@@ -4864,6 +4894,7 @@ mainQueue	@@:
 mainRunLoop	@@:
 mainScreen	@@:
 mainThread	@@:
+makeAndModel	@@:
 makeKeyAndVisible	v@:
 makeKeyWindow	v@:
 makeLogHandleWithCategory:	@@:@
@@ -5709,6 +5740,7 @@ paymentQueue:updatedTransactions:	v@:@@
 paymentQueueRestoreCompletedTransactionsFinished:	v@:@
 paymentWithProduct:	@@:@
 paymentWithProductIdentifier:	@@:@
+pdfContextBounds	{CGRect={CGPoint=ff}{CGSize=ff}}@:
 peakHoldLevel	f@:	float-result
 peakPowerForChannel:	f@:I	float-result
 peerID	@@:
@@ -5723,6 +5755,7 @@ peoplePickerNavigationController:shouldContinueAfterSelectingPerson:	c@:@^v
 peoplePickerNavigationController:shouldContinueAfterSelectingPerson:property:identifier:	c@:@^vii
 peoplePickerNavigationControllerDidCancel:	v@:@
 perMillSymbol	@@:
+perPageContentInsets	{UIEdgeInsets=ffff}@:
 percentComplete	d@:
 percentEncodedFragment	@@:
 percentEncodedHost	@@:
@@ -6121,6 +6154,7 @@ pressesBegan:withEvent:	v@:@@
 pressesCancelled:withEvent:	v@:@@
 pressesChanged:withEvent:	v@:@@
 pressesEnded:withEvent:	v@:@@
+pressesForGestureRecognizer:	@@:@
 previewController:frameForPreviewItem:inSourceView:	{CGRect={CGPoint=ff}{CGSize=ff}}@:@@^@
 previewController:previewItemAtIndex:	@@:@i
 previewController:shouldOpenURL:forPreviewItem:	c@:@@@
@@ -6159,6 +6193,8 @@ printRect	{CGRect={CGPoint=ff}{CGSize=ff}}@:
 printableRect	{CGRect={CGPoint=ff}{CGSize=ff}}@:
 printableUTIs	@@:
 printerID	@@:
+printerPickerControllerWithInitiallySelectedPrinter:	@@:@
+printerWithURL:	@@:@
 printingItem	@@:
 printingItems	@@:
 priority	f@:	float-result
@@ -6573,6 +6609,7 @@ removeItem:	v@:@
 removeItemAtPath:error:	c@:@^@
 removeItemAtURL:error:	c@:@^@
 removeJoint:	v@:@
+removeKeyCommand:	v@:@
 removeKeyframeAtIndex:	v@:I
 removeLastKeyframe	v@:
 removeLastObject	v@:
@@ -6746,6 +6783,7 @@ requestReviewInScene:	v@:@
 requestSceneSessionActivation:userActivity:options:errorHandler:	v@:@@@@?
 requestSiriAuthorization:	v@:@?
 requestStartDate	@@:
+requestSupplementaryLexiconWithCompletion:	v@:@?
 requestThumbnailImagesAtTimes:timeOption:	v@:@i
 requestTrackingAuthorizationWithCompletionHandler:	v@:@?
 requestTransaction:completion:	v@:@@?
@@ -6814,6 +6852,7 @@ resourceValuesForKeys:error:	@@:@^@
 resourceValuesForKeys:fromBookmarkData:	@@:@@
 respondToRequest:withResult:	v@:@i
 respondWithData:	v@:@
+responder	@@:
 respondsToSelector:	c@::
 response	@@:
 responseEndDate	@@:
@@ -7179,6 +7218,7 @@ selectedImageTintColor	@@:
 selectedIndex	I@:	not-found
 selectedItem	@@:
 selectedMediaOptionInMediaSelectionGroup:	@@:@
+selectedPrinter	@@:
 selectedRange	{_NSRange=II}@:
 selectedRowInComponent:	i@:i
 selectedScopeButtonIndex	i@:
@@ -7343,6 +7383,7 @@ setAllowsExternalBinaryDataStorage:	v@:c
 setAllowsExternalPlayback:	v@:c
 setAllowsFloats:	v@:c
 setAllowsFontSubpixelQuantization:	v@:c
+setAllowsHidingShortcuts:	v@:c
 setAllowsImageEditing:	v@:c
 setAllowsInlineMediaPlayback:	v@:c
 setAllowsMultipleSelection:	v@:c
@@ -7355,6 +7396,7 @@ setAllowsPictureInPicturePlayback:	v@:c
 setAllowsRotation:	v@:c
 setAllowsSelection:	v@:c
 setAllowsSelectionDuringEditing:	v@:c
+setAllowsSelfSizing:	v@:c
 setAllowsTransparency:	v@:c
 setAlpha:	v@:f
 setAlphaRange:	v@:f	float
@@ -7747,6 +7789,7 @@ setDesiredConnectionLatency:forCentral:	v@:i@
 setDestinationEntity:	v@:@
 setDestinationEntityName:	v@:@
 setDestinationEntityVersionHash:	v@:@
+setDestinationWithName:forRect:	v@:@{CGRect={CGPoint=ff}{CGSize=ff}}
 setDestructiveButtonIndex:	v@:i
 setDetectsPhoneNumbers:	v@:c
 setDeviceMotionUpdateInterval:	v@:d
@@ -7999,6 +8042,7 @@ setHTTPShouldUsePipelining:	v@:c
 setHalfExtent:	v@:{SCNVector3=fff}
 setHandlerQueue:	v@:@
 setHasAction:	v@:c
+setHasDictationKey:	v@:c
 setHashFunction:	v@:^?
 setHavingPredicate:	v@:@
 setHeadIndent:	v@:f
@@ -8131,6 +8175,7 @@ setLeaderboardCategory:	v@:@
 setLeaderboardDelegate:	v@:@
 setLeaderboardIdentifier:	v@:@
 setLeaderboardTimeScope:	v@:i
+setLeadingBarButtonGroups:	v@:@
 setLeapMonth:	v@:c
 setLeftBarButtonItem:	v@:@
 setLeftBarButtonItem:animated:	v@:@c
@@ -8455,6 +8500,7 @@ setPaddingPosition:	v@:I
 setPageIndicatorTintColor:	v@:@
 setPagingEnabled:	v@:c
 setPan:	v@:f	float
+setPaperRect:	v@:{CGRect={CGPoint=ff}{CGSize=ff}}
 setParagraphSpacing:	v@:f
 setParagraphSpacingBefore:	v@:f
 setParagraphStyle:	v@:@
@@ -8510,6 +8556,7 @@ setPausesOutgoingScene:	v@:c
 setPausingHandler:	v@:@?
 setPeoplePickerDelegate:	v@:@
 setPerMillSymbol:	v@:@
+setPerPageContentInsets:	v@:{UIEdgeInsets=ffff}
 setPercentComplete:	v@:d
 setPercentEncodedFragment:	v@:@
 setPercentEncodedHost:	v@:@
@@ -8618,6 +8665,7 @@ setPrintFormatter:	v@:@
 setPrintFormatters:	v@:@
 setPrintInfo:	v@:@
 setPrintPageRenderer:	v@:@
+setPrintableRect:	v@:{CGRect={CGPoint=ff}{CGSize=ff}}
 setPrinterID:	v@:@
 setPrintingItem:	v@:@
 setPrintingItems:	v@:@
@@ -9143,6 +9191,7 @@ setTrackID:	v@:i
 setTrackImage:	v@:@
 setTrackTintColor:	v@:@
 setTracking:	v@:c
+setTrailingBarButtonGroups:	v@:@
 setTransform3D:	v@:{CATransform3D=ffffffffffffffff}
 setTransform:	v@:{CGAffineTransform=ffffff}
 setTransform:	v@:@	class:GLKEffectPropertyLight
@@ -9171,6 +9220,7 @@ setTypingAttributes:	v@:@
 setURL:	v@:@
 setURL:forKey:	v@:@@
 setURL:forPersistentStore:	c@:@@
+setURL:forRect:	v@:@{CGRect={CGPoint=ff}{CGSize=ff}}
 setURLSchemeHandler:forURLScheme:	v@:@@
 setURLs:	v@:@
 setUTI:	v@:@
@@ -9880,11 +9930,14 @@ supportedEventAvailabilities	I@:
 supportedFileTypes	@@:
 supportedInterfaceOrientations	I@:
 supportedInterfaceOrientationsForWindow:	I@:@
+supportedJobTypes	i@:
 supportedLocalities	@@:
 supportsAVCaptureSessionPreset:	c@:@
 supportsAudio	c@:
+supportsColor	c@:
 supportsContentExtensions	c@:
 supportsContinuationStreams	c@:
+supportsDuplex	c@:
 supportsHIDDevice:	c@:I
 supportsHaptics	c@:
 supportsMultipleScenes	c@:
@@ -10024,7 +10077,9 @@ textContainerForGlyphAtIndex:effectiveRange:	@@:I^{_NSRange=II}
 textContainerForGlyphAtIndex:effectiveRange:withoutAdditionalLayout:	@@:I^{_NSRange=II}c
 textContainerInset	{UIEdgeInsets=ffff}@:
 textContainers	@@:
+textContentType	@@:
 textDidChange:	v@:@
+textDocumentProxy	@@:
 textEncodingName	@@:
 textField:shouldChangeCharactersInRange:replacementString:	c@:@{_NSRange=II}@
 textFieldAtIndex:	@@:i
@@ -10265,6 +10320,7 @@ tracks	@@:
 tracksWithMediaCharacteristic:	@@:@
 tracksWithMediaType:	@@:@
 trailingAnchor	@@:
+trailingBarButtonGroups	@@:
 traitCollection	@@:
 traitCollectionDidChange:	v@:@
 traitCollectionWithAccessibilityContrast:	@@:i
@@ -10341,6 +10397,7 @@ type	i@:	class:UIApplicationShortcutIcon
 type	i@:	class:UITouch
 type	i@:	class:SCNPhysicsBody
 type	i@:	class:UIInterpolatingMotionEffect
+type	i@:	class:UIPress
 typeIdentifier	@@:
 types	I@:
 typingAttributes	@@:
@@ -10466,6 +10523,7 @@ userData	@@:
 userDismissible	c@:
 userInfo	@@:
 userInfoValueProviderForDomain:	@?@:@
+userInput	@@:
 userInteractionNoLongerPermittedForError:	v@:@
 userInterfaceIdiom	i@:
 userInterfaceLayoutDirection	i@:
@@ -10815,6 +10873,7 @@ writeImageToSavedPhotosAlbum:orientation:completionBlock:	v@:^{CGImage=}i@?
 writeJSONObject:toStream:options:error:	i@:@@I^@
 writeModifiedImageDataToSavedPhotosAlbum:metadata:completionBlock:	v@:@@@?
 writeModifiedVideoAtPathToSavedPhotosAlbum:completionBlock:	v@:@@?
+writePDFToURL:withActions:error:	c@:@@?^@
 writePropertyList:toStream:format:options:error:	i@:@@II^@
 writeToFile:atomically:	c@:@c
 writeToFile:atomically:encoding:error:	c@:@cI^@

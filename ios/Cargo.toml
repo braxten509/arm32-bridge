@@ -63,6 +63,8 @@ rustc-hash = "2.1"
 ttf-parser = { version = "0.25", default-features = false, features = ["std", "variable-fonts", "gvar-alloc"] }
 # Letters into glyphs as their writing asks (joined Arabic, Indian signs, pairs moved closer), and mixed directions.
 rustybuzz = { version = "0.20.1", default-features = false, features = ["std"] }
+# Checks spelling for UITextChecker with Hunspell word lists.
+spellbook = "0.4"
 unicode-bidi = { version = "0.3", default-features = false, features = ["std", "hardcoded-data"] }
 # Which writing a letter belongs to.
 unicode-script = "0.5.8"

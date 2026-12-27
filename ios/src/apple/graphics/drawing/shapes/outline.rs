@@ -1,11 +1,10 @@
-//! Flattened 2D path outlines and 4x4 scanline pixel coverage rasterization.
+//! Flattened 2D path outlines.
 //!
 //! Used across `drawing` (`mod.rs`, `render`, `compose`, `text`, and `shapes` submodules) to
-//! build subpaths (lines, arcs, rectangles, rounded rectangles, ellipses) and compute per-pixel
-//! fill and clip coverage. Uses `apple::graphics::geometry::Rect` and `drawing::standard`.
+//! build subpaths (lines, arcs, rectangles, rounded rectangles, ellipses). Uses `super::coverage`,
+//! `apple::graphics::geometry::Rect` and `drawing::standard`.
 //!
-//! Main parts, in order: geometry and sampling constants, `Outline` and `Figure` types with
-//! path-building methods, `coverage()` scanline rasterizer, and axis-aligned rectangle fast path.
+//! Main parts, in order: geometry constants, and `Outline` and `Figure` with path-building methods.
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -13,6 +12,7 @@ use crate::apple::graphics::geometry::Rect;
 use crate::apple::graphics::layers::{BOTTOM_LEFT, BOTTOM_RIGHT, TOP_LEFT, TOP_RIGHT};
 
 use super::super::standard;
+use super::coverage::coverage;
 
 /// Number of line segments used to approximate an ellipse perimeter.
 const ELLIPSE_SEGMENTS: usize = 64;
@@ -28,11 +28,6 @@ const MAX_ARC_SEGMENTS: usize = 256;
 /// Numeric tolerances for degenerate tangent directions and straight corner angles.
 const DIRECTION_EPSILON: f64 = 1e-12;
 const ANGLE_EPSILON: f64 = 1e-9;
-
-/// Supersampling grid dimensions (4x4 samples per device pixel).
-const SUBPIXEL_GRID: f64 = 4.0;
-const SUBPIXEL_STEPS: usize = 4;
-const SUBPIXEL_WEIGHT: f32 = 1.0 / 16.0;
 
 /// Original unflattened path command recorded alongside flattened figures for `CGPathApply`.
 #[derive(Clone, Copy, Debug)]
@@ -321,6 +316,7 @@ impl Outline {
     /// How much (0..1) of each device pixel (rows from the bottom) the filled shape covers.
     pub(in crate::apple::graphics::drawing) fn cover(&self, even_odd: bool, width: usize, height: usize) -> Vec<f32> {
         coverage(&self.edges(), even_odd, width, height)
+            .whole(width, height)
             .into_iter()
             .map(|value| value.min(1.0))
             .collect()
@@ -508,122 +504,4 @@ impl Outline {
         }
         edges
     }
-}
-
-/// Coverage (0..1) of each device pixel (rows from the bottom) by the shape
-/// with these edges, 4x4 samples per pixel.
-pub(super) fn coverage(edges: &[((f64, f64), (f64, f64))], even_odd: bool, width: usize, height: usize) -> Vec<f32> {
-    let mut mask = vec![0f32; width * height];
-    if edges.is_empty() || width == 0 || height == 0 {
-        return mask;
-    }
-    if let Some((x0, y0, x1, y1)) = axis_aligned_rect(edges) {
-        return rect_coverage(x0, y0, x1, y1, width, height);
-    }
-    let min_y = edges
-        .iter()
-        .map(|edge| edge.0 .1.min(edge.1 .1))
-        .fold(f64::INFINITY, f64::min)
-        .max(0.0);
-    let max_y = edges
-        .iter()
-        .map(|edge| edge.0 .1.max(edge.1 .1))
-        .fold(f64::NEG_INFINITY, f64::max)
-        .min(height as f64);
-    if min_y >= max_y || min_y.is_nan() || max_y.is_nan() {
-        return mask;
-    }
-    let mut crossings: Vec<(f64, i32)> = Vec::new();
-    for row in
-        (min_y * SUBPIXEL_GRID).floor() as usize..((max_y * SUBPIXEL_GRID).ceil() as usize).min(height * SUBPIXEL_STEPS)
-    {
-        let y = (row as f64 + 0.5) / SUBPIXEL_GRID;
-        crossings.clear();
-        for &((x0, y0), (x1, y1)) in edges {
-            if (y0 <= y && y < y1) || (y1 <= y && y < y0) {
-                crossings.push((x0 + (y - y0) * (x1 - x0) / (y1 - y0), if y1 > y0 { 1 } else { -1 }));
-            }
-        }
-        crossings.sort_by(|left, right| left.0.total_cmp(&right.0));
-        let mut winding = 0;
-        for i in 0..crossings.len().saturating_sub(1) {
-            winding += crossings[i].1;
-            let inside = if even_odd { winding % 2 != 0 } else { winding != 0 };
-            if !inside {
-                continue;
-            }
-            // Samples at (sample + 0.5) / 4 between the two crossings.
-            let first = ((crossings[i].0 * SUBPIXEL_GRID - 0.5).ceil().max(0.0)) as usize;
-            let end = ((crossings[i + 1].0 * SUBPIXEL_GRID - 0.5).ceil().max(0.0) as usize).min(width * SUBPIXEL_STEPS);
-            let line = &mut mask[(row / SUBPIXEL_STEPS) * width..(row / SUBPIXEL_STEPS + 1) * width];
-            for sample in first..end {
-                line[sample / SUBPIXEL_STEPS] += SUBPIXEL_WEIGHT;
-            }
-        }
-    }
-    mask
-}
-
-/// The edges of a plain axis-aligned rectangle (two vertical, two horizontal
-/// lines), as its bounds in device space; None for any other shape.
-fn axis_aligned_rect(edges: &[((f64, f64), (f64, f64))]) -> Option<(f64, f64, f64, f64)> {
-    if edges.len() != 4 {
-        return None;
-    }
-    let (mut x_values, mut y_values) = ([f64::NAN; 2], [f64::NAN; 2]);
-    let (mut x_count, mut y_count) = (0usize, 0usize);
-    for &((x0, y0), (x1, y1)) in edges {
-        if x0 == x1 && y0 != y1 {
-            if x_count == 2 {
-                return None;
-            }
-            x_values[x_count] = x0;
-            x_count += 1;
-        } else if y0 == y1 && x0 != x1 {
-            if y_count == 2 {
-                return None;
-            }
-            y_values[y_count] = y0;
-            y_count += 1;
-        } else {
-            return None;
-        }
-    }
-    if x_count != 2 || y_count != 2 || x_values[0] == x_values[1] || y_values[0] == y_values[1] {
-        return None;
-    }
-    Some((
-        x_values[0].min(x_values[1]),
-        y_values[0].min(y_values[1]),
-        x_values[0].max(x_values[1]),
-        y_values[0].max(y_values[1]),
-    ))
-}
-
-/// Coverage of an axis-aligned rectangle: whole pixels inside are 1, outside
-/// 0, and an edge pixel the fraction of it the rectangle covers. This is the
-/// exact area (not the 4x4 sample count), so the two may differ by fractions
-/// at an edge; that is fine, only the interior and outside must be exact.
-fn rect_coverage(x0: f64, y0: f64, x1: f64, y1: f64, width: usize, height: usize) -> Vec<f32> {
-    let mut mask = vec![0f32; width * height];
-    let (min_x, max_x) = (x0.max(0.0).min(width as f64), x1.max(0.0).min(width as f64));
-    let (min_y, max_y) = (y0.max(0.0).min(height as f64), y1.max(0.0).min(height as f64));
-    if !(min_x < max_x && min_y < max_y) {
-        return mask;
-    }
-    let (x_start, x_end) = (min_x.floor() as usize, (max_x.ceil() as usize).min(width));
-    let (y_start, y_end) = (min_y.floor() as usize, (max_y.ceil() as usize).min(height));
-    // A column's share of the rectangle, worked out once (only the first and
-    // last columns can be a fraction; the rest are 1).
-    let column: Vec<f32> = (x_start..x_end)
-        .map(|x| (((x as f64 + 1.0).min(max_x) - (x as f64).max(min_x)).clamp(0.0, 1.0)) as f32)
-        .collect();
-    for y in y_start..y_end {
-        let cover_y = (((y as f64 + 1.0).min(max_y) - (y as f64).max(min_y)).clamp(0.0, 1.0)) as f32;
-        let row = &mut mask[y * width..(y + 1) * width];
-        for (i, &cover_x) in column.iter().enumerate() {
-            row[x_start + i] = cover_x * cover_y;
-        }
-    }
-    mask
 }

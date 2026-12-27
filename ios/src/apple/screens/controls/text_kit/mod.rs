@@ -8,6 +8,7 @@
 //! One glyph index stands for one UTF-16 unit of the text, as in Apple's own answers.
 
 mod containers;
+mod items;
 mod manager;
 mod manager_answers;
 mod manager_changes;
@@ -20,6 +21,7 @@ mod view_showing;
 mod view_touches;
 
 pub(crate) use view::{replace_typed, selection_changed};
+pub(super) use view_places::selection_rect_objects;
 pub(crate) use view_touches::word_around;
 
 pub(super) fn register() {
@@ -29,4 +31,5 @@ pub(super) fn register() {
     manager_changes::register();
     manager_drawing::register();
     view::register();
+    items::register();
 }

@@ -6,6 +6,7 @@
 //! Main parts, in order: `register`, reading the items by kind, texts, addresses, pictures, colors, and items.
 
 use crate::apple::core_data::{collections, string};
+use crate::apple::services::system;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -158,9 +159,13 @@ extern "C" fn set_colors(this: Id, _: Sel, list: Id) {
     set_values(this, COLOR, &collections::array_items(list));
 }
 
-/// The options say who else may see the items and until when; here only the game itself does, until it ends.
-extern "C" fn set_items(this: Id, _: Sel, list: Id, _options: Id) {
+/// The options say whether the items stay on this device and until when they last.
+extern "C" fn set_items(this: Id, _: Sel, list: Id, options: Id) {
     runtime::send(this, "setItems:", &[list]);
+    let option = |name: &str| collections::dictionary_named(options, name);
+    let local = option("localOnly");
+    let local_only = local != 0 && runtime::send(local, "boolValue", &[]) & 0xFF != 0;
+    system::apply_options(this, local_only, option("expirationDate"));
 }
 
 extern "C" fn add_items(this: Id, _: Sel, list: Id) {

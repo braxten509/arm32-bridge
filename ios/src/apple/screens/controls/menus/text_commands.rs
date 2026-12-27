@@ -12,6 +12,7 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::controls::helpers::{frame_of, get_flag};
 use crate::apple::screens::controls::text_kit::word_around;
+use crate::apple::screens::controls::{find, formatting, text_drag};
 use crate::apple::screens::touch::view_to_window;
 use crate::apple::screens::typing;
 use crate::apple::screens::views::{convert_rect, window_of};
@@ -22,13 +23,14 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 pub(super) type Command = (String, Sel);
 
 /// What the system itself offers, in its order.
-const OWN: [(&str, &str); 6] = [
+const OWN: [(&str, &str); 7] = [
     ("cut:", "Cut"),
     ("copy:", "Copy"),
     ("paste:", "Paste"),
     ("delete:", "Delete"),
     ("select:", "Select"),
     ("selectAll:", "Select All"),
+    ("_showTextFormatting:", "Format"),
 ];
 
 pub(super) fn register() {
@@ -102,6 +104,10 @@ fn take_space_too(text: Id) {
 }
 
 extern "C" fn paste(this: Id, _: Sel, _sender: Id) {
+    // A paste delegate shapes what arrives, so it takes the clipboard's items itself.
+    if text_drag::paste_through_delegate(this) {
+        return;
+    }
     let text = runtime::send(board(), "string", &[]);
     if text != 0 && is_editable(this) {
         let text = with_spaces(this, &string::get(text));
@@ -164,6 +170,14 @@ extern "C" fn can_perform(this: Id, _: Sel, action: Sel, _sender: Id) -> bool {
         "select:" => chosen.is_empty() && !units.is_empty(),
         "selectAll:" if is_field(this) => !units.is_empty() && chosen.is_empty(),
         "selectAll:" => !units.is_empty() && chosen != (0..units.len()),
+        "find:" | "findNext:" | "findPrevious:" => find::is_enabled(this),
+        "findAndReplace:" => find::is_enabled(this) && editable,
+        "_showTextFormatting:" => formatting::may_format(this) && !chosen.is_empty(),
+        "toggleBoldface:" | "toggleItalics:" | "toggleUnderline:" | "increaseSize:" | "decreaseSize:" => {
+            formatting::may_format(this)
+        }
+        "alignLeft:" | "alignCenter:" | "alignRight:" | "alignJustified:" => formatting::may_format(this),
+        "useSelectionForFind:" => find::is_enabled(this) && !chosen.is_empty(),
         _ => runtime::imp_for(this, action).is_some(),
     }
 }
@@ -218,7 +232,8 @@ pub(crate) fn offer(text: Id) {
             }
         }
     }
-    edit_bar::show(menu_with(&commands), text, window_of(text), place, Box::new(|| {}));
+    let menu = super::builder::context_menu(menu_with(&commands), text);
+    edit_bar::show(menu, text, window_of(text), place, Box::new(|| {}));
 }
 
 pub(crate) fn is_offered() -> bool {

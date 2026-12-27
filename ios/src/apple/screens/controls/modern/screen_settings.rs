@@ -25,7 +25,6 @@ const VIEWS: &[Described] = &[
             ("inputAccessoryView", Nothing),
             ("inputViewController", Nothing),
             ("inputAccessoryViewController", Nothing),
-            ("textInputMode", Nothing),
             ("inputAssistantItem", Nothing),
             ("reloadInputViews", Nothing),
             ("keyCommands", Nothing),

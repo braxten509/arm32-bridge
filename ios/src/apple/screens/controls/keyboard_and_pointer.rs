@@ -1,18 +1,17 @@
-//! `UIKeyCommand` (keyboard shortcuts) and `UIPointerInteraction` (a mouse or trackpad pointer).
+//! `UIPointerInteraction`, its regions and styles: a mouse or trackpad pointer.
 //!
-//! Both are for iPads with a keyboard or a mouse. A phone has neither, so the objects keep what the
-//! game gives them and answer it back, and nothing ever triggers a shortcut or moves a pointer.
+//! A phone has no pointer, so the objects keep what the game gives them and answer it back.
 //!
 //! Used by `super::register`. Uses `super::helpers`, `crate::apple::shared` and
 //! `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: `register`, key commands, and pointer regions and styles.
+//! Main parts, in order: `register`, and pointer regions and styles.
 
-use super::helpers::{copied, OBJECT_INSTANCE_SIZE};
+use super::helpers::OBJECT_INSTANCE_SIZE;
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -21,42 +20,8 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 const REGION_RECT_OFFSET: usize = 8;
 const REGION_INSTANCE_SIZE: usize = REGION_RECT_OFFSET + std::mem::size_of::<Rect>();
 
-/// Registers the shortcut and pointer classes.
+/// Registers the pointer classes.
 pub(super) fn register() {
-    define_class("UIMenuElement", "NSObject", OBJECT_INSTANCE_SIZE);
-    define_class("UICommand", "UIMenuElement", OBJECT_INSTANCE_SIZE);
-    let command = define_class("UIKeyCommand", "UICommand", OBJECT_INSTANCE_SIZE);
-    class_methods(
-        command,
-        &[
-            ("keyCommandWithInput:modifierFlags:action:", command_with as usize),
-            (
-                "keyCommandWithInput:modifierFlags:action:discoverabilityTitle:",
-                command_with_title as usize,
-            ),
-        ],
-    );
-    methods(
-        command,
-        &[
-            ("input", command_input as usize),
-            ("modifierFlags", command_modifiers as usize),
-            ("action", command_action as usize),
-        ],
-    );
-    stored_settings(
-        command,
-        &[
-            ("discoverabilityTitle", Setting::Copied),
-            ("image", Setting::Object),
-            ("attributes", Setting::Integer(0)),
-            ("state", Setting::Integer(0)),
-            ("wantsPriorityOverSystemBehavior", Setting::Flag(false)),
-            ("allowsAutomaticLocalization", Setting::Flag(true)),
-            ("allowsAutomaticMirroring", Setting::Flag(true)),
-        ],
-    );
-
     let interaction = define_class("UIPointerInteraction", "NSObject", OBJECT_INSTANCE_SIZE);
     methods(
         interaction,
@@ -94,36 +59,6 @@ pub(super) fn register() {
             ("styleWithShape:constrainedAxes:", style_with as usize),
         ],
     );
-}
-
-fn new_command(class: Class, input: Id, modifiers: isize, action: Sel) -> Id {
-    let command = runtime::alloc_instance(class);
-    property_set_object(command, "input", copied(input));
-    property_set(command, "modifierFlags", modifiers as u64);
-    property_set(command, "action", action as u64);
-    command
-}
-
-extern "C" fn command_with(class: Class, _: Sel, input: Id, modifiers: isize, action: Sel) -> Id {
-    counted::autorelease(new_command(class, input, modifiers, action))
-}
-
-extern "C" fn command_with_title(class: Class, _: Sel, input: Id, modifiers: isize, action: Sel, title: Id) -> Id {
-    let command = new_command(class, input, modifiers, action);
-    runtime::send(command, "setDiscoverabilityTitle:", &[title]);
-    counted::autorelease(command)
-}
-
-extern "C" fn command_input(this: Id, _: Sel) -> Id {
-    property_get(this, "input").unwrap_or(0) as Id
-}
-
-extern "C" fn command_modifiers(this: Id, _: Sel) -> isize {
-    property_get(this, "modifierFlags").unwrap_or(0) as isize
-}
-
-extern "C" fn command_action(this: Id, _: Sel) -> Sel {
-    property_get(this, "action").unwrap_or(0) as Sel
 }
 
 extern "C" fn interaction_init(this: Id, _: Sel, delegate: Id) -> Id {

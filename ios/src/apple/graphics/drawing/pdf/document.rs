@@ -152,7 +152,7 @@ fn ensure_page_class() -> (Class, usize) {
     *PAGE_CLASS.get_or_init(|| define_counted_class("CGPDFPage"))
 }
 
-fn parse_pdf_document(bytes: &[u8]) -> Option<Id> {
+pub(super) fn parse_pdf_document(bytes: &[u8]) -> Option<Id> {
     let header_offset = find_subslice(bytes, b"%PDF-")?;
     let (major, minor) = parse_version(&bytes[header_offset + 5..]);
     let objects = parse_indirect_objects(bytes);
@@ -426,11 +426,11 @@ extern "C" fn document_allows_copying(document: Id) -> bool {
     object_state::<PdfDocumentState>(document, ensure_document_class().0).is_some()
 }
 
-extern "C" fn document_get_number_of_pages(document: Id) -> usize {
+pub(super) extern "C" fn document_get_number_of_pages(document: Id) -> usize {
     object_state::<PdfDocumentState>(document, ensure_document_class().0).map_or(0, |state| state.pages.len())
 }
 
-extern "C" fn document_get_page(document: Id, page_number: usize) -> Id {
+pub(super) extern "C" fn document_get_page(document: Id, page_number: usize) -> Id {
     if page_number == 0 {
         return 0;
     }
@@ -495,7 +495,7 @@ extern "C" fn page_get_rotation_angle(page: Id) -> i32 {
     pdf_page_state(page).map_or(0, |state| state.rotation)
 }
 
-extern "C" fn page_get_drawing_transform(
+pub(super) extern "C" fn page_get_drawing_transform(
     page: Id,
     box_kind: i32,
     rect: Rect,

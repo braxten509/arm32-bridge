@@ -22,6 +22,8 @@ use crate::apple::shared::properties::{property_get, property_set, property_set_
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const SECONDS: f64 = 0.15;
+/// `UIEditMenuArrowDirectionUp`: the arrow points up, so the menu lies below.
+const ARROW_UP: usize = 1;
 const OPEN: &str = "openConfiguration";
 
 const CLASSES: &[Described] = &[Described {
@@ -146,6 +148,7 @@ extern "C" fn present(this: Id, selector: Sel, configuration: Id) {
     };
     let name = "editMenuInteraction:willPresentMenuForConfiguration:animator:";
     tell_with_animator(delegate, name, this, configuration, SECONDS);
+    edit_bar::put_next_below(runtime::send(configuration, "preferredArrowDirection", &[]) == ARROW_UP);
     if edit_bar::show(menu, view, window_of(view), place, Box::new(closing)) {
         property_set_object(this, OPEN, configuration);
     }

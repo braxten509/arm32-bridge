@@ -139,6 +139,7 @@ extern "C" fn init_with_container(this: Id, _: Sel, frame: Rect, container: Id) 
 }
 
 extern "C" fn dealloc(this: Id, selector: Sel) {
+    crate::apple::screens::controls::find::forget(this);
     let manager = get_id(this, MANAGER);
     if manager != 0 {
         property_set(manager, VIEW, 0);

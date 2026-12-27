@@ -10,7 +10,6 @@
 //! that need more than a table: places of spoken elements and the words of a keyboard's language.
 
 use crate::apple::core_data::collections;
-use crate::apple::core_data::string::Range;
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::{EmptyList, Fill, Itself, Leave, Make, Nothing, Shared, Whole};
@@ -42,17 +41,6 @@ pub(super) fn register() {
             ("currentInputMode", language_now as usize),
             ("activeInputModes", languages as usize),
         ],
-    );
-    class_methods(
-        runtime::class_named("UITextChecker"),
-        &[("hasLearnedWord:", has_learned as usize)],
-    );
-    methods(
-        runtime::class_named("UITextChecker"),
-        &[(
-            "rangeOfMisspelledWordInString:range:startingAt:wrap:language:",
-            no_mistake as usize,
-        )],
     );
 }
 
@@ -107,31 +95,6 @@ const MENUS: &[Described] = &[
         name: "UIPreviewInteraction",
         properties: &[("delegate", Weak), ("view", Weak)],
         of_object: &[("initWithView:", Fill(&["view"])), ("cancelInteraction", Nothing)],
-        ..BARE
-    },
-    Described {
-        name: "UIPencilInteraction",
-        properties: &[("delegate", Weak), ("view", Weak), ("enabled", Flag(true))],
-        of_class: &[
-            ("preferredTapAction", Whole(NO)),
-            ("preferredSqueezeAction", Whole(NO)),
-            ("prefersPencilOnlyDrawing", Whole(NO)),
-        ],
-        of_object: &[
-            ("initWithDelegate:", Fill(&["delegate"])),
-            ("willMoveToView:", Nothing),
-            ("didMoveToView:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "UIKey",
-        properties: &[
-            ("characters", Text("")),
-            ("charactersIgnoringModifiers", Text("")),
-            ("modifierFlags", Number(0)),
-            ("keyCode", Number(0)),
-        ],
         ..BARE
     },
 ];
@@ -378,21 +341,6 @@ const LANGUAGES: &[Described] = &[
         ..BARE
     },
     Described {
-        name: "UITextChecker",
-        properties: &[("ignoredWords", Copied)],
-        of_class: &[
-            ("availableLanguages", EmptyList),
-            ("learnWord:", Nothing),
-            ("unlearnWord:", Nothing),
-        ],
-        of_object: &[
-            ("guessesForWordRange:inString:language:", EmptyList),
-            ("completionsForPartialWordRange:inString:language:", EmptyList),
-            ("ignoreWord:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
         name: "UITextInputPasswordRules",
         properties: &[("passwordRulesDescriptor", Copied)],
         of_class: &[("passwordRulesWithDescriptor:", Make(&["passwordRulesDescriptor"]))],
@@ -420,21 +368,12 @@ const LANGUAGES: &[Described] = &[
         ..BARE
     },
     Described {
-        name: "UIInputView",
-        parent: "UIView",
-        properties: &[("inputViewStyle", Number(0)), ("allowsSelfSizing", Flag(false))],
-        ..BARE
-    },
-    Described {
         name: "UIPasteConfiguration",
         properties: &[("acceptableTypeIdentifiers", Copied)],
-        of_object: &[
-            (
-                "initWithAcceptableTypeIdentifiers:",
-                Fill(&["acceptableTypeIdentifiers"]),
-            ),
-            ("addAcceptableTypeIdentifiers:", Nothing),
-        ],
+        of_object: &[(
+            "initWithAcceptableTypeIdentifiers:",
+            Fill(&["acceptableTypeIdentifiers"]),
+        )],
         ..BARE
     },
 ];
@@ -480,16 +419,4 @@ extern "C" fn language_now(class: Class, _: Sel) -> Id {
 
 extern "C" fn languages(class: Class, selector: Sel) -> Id {
     collections::array_autoreleased(&[language_now(class, selector)])
-}
-
-extern "C" fn has_learned(_class: Class, _: Sel, _word: Id) -> bool {
-    false
-}
-
-/// `{NSNotFound, 0}`: without a word list every word is right.
-extern "C" fn no_mistake(_this: Id, _: Sel, _text: Id, _start: usize, _length: usize) -> Range {
-    Range {
-        location: isize::MAX as usize,
-        length: 0,
-    }
 }

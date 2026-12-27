@@ -7,6 +7,7 @@
 //!
 //! It lies on a cover that lets every touch beside the bar through, and closes with it.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use super::elements::{self, Entry, Kind};
@@ -55,11 +56,20 @@ struct Bar {
     pages: Vec<Vec<Entry>>,
     page: usize,
     target: Rect,
+    /// The program asked for the bar below what it belongs to.
+    below: bool,
     source: Id,
     closing: Box<dyn FnOnce() + Send>,
 }
 
 static BAR: Mutex<Option<Bar>> = Mutex::new(None);
+/// Whether the bar that opens next is wanted below its target (`UIEditMenuArrowDirectionUp`).
+static NEXT_BELOW: AtomicBool = AtomicBool::new(false);
+
+/// Says for the next bar that it should lie below what it belongs to.
+pub(super) fn put_next_below(below: bool) {
+    NEXT_BELOW.store(below, Ordering::Relaxed);
+}
 
 fn with_bar<Output>(work: impl FnOnce(&mut Bar) -> Output) -> Option<Output> {
     let mut bar = BAR.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -103,6 +113,7 @@ pub(super) fn show(menu: Id, source: Id, window: Id, target: Rect, closing: Box<
         pages: pages_of(entries, size.width - 2.0 * MARGIN),
         page: 0,
         target,
+        below: NEXT_BELOW.swap(false, Ordering::Relaxed),
         source: counted::retain(source),
         closing,
     };
@@ -158,7 +169,7 @@ fn show_page(page: usize) {
                 Button::Back | Button::Further => ARROW_WIDTH,
             })
             .collect();
-        let frame = place(bar.target, widths.iter().sum(), frame_of(bar.cover));
+        let frame = place(bar.target, widths.iter().sum(), frame_of(bar.cover), bar.below);
         let blur = runtime::send(runtime::class_named("UIBlurEffect"), "effectWithStyle:", &[MATERIAL]);
         let view = runtime::send(runtime::class_named("UIVisualEffectView"), "alloc", &[]);
         let view = runtime::send(view, "initWithEffect:", &[blur]);
@@ -193,16 +204,19 @@ fn show_page(page: usize) {
     animate_here(SHOW_SECONDS, None, || set_float_of(view, "setAlpha:", 1.0), None);
 }
 
-fn place(target: Rect, width: f64, cover: Rect) -> Rect {
+fn place(target: Rect, width: f64, cover: Rect, wants_below: bool) -> Rect {
     let middle = target.origin.x + target.size.width / 2.0;
     let left = (middle - width / 2.0)
         .min(cover.size.width - MARGIN - width)
         .max(MARGIN);
     let above = target.origin.y - MARGIN - HEIGHT;
     let below = target.origin.y + target.size.height + MARGIN;
-    let top = if above >= MARGIN {
+    let fits_below = below + HEIGHT + MARGIN <= cover.size.height;
+    let top = if wants_below && fits_below {
+        below
+    } else if above >= MARGIN {
         above
-    } else if below + HEIGHT + MARGIN <= cover.size.height {
+    } else if fits_below {
         below
     } else {
         (cover.size.height - HEIGHT) / 2.0

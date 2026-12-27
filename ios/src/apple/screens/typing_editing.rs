@@ -61,6 +61,11 @@ pub(crate) fn store_selection(object: Id, range: Range<usize>) {
     if kept != (Some(start), length) && kind_of(object).is_some_and(|kind| !kind.field) {
         controls::selection_changed(object, range);
     }
+    if kept != (Some(start), length) {
+        controls::selection_left_marked(object, &(start as usize..(start + length) as usize));
+        controls::text_selection_made(object, length == 0);
+        controls::input_views::text_changed(object);
+    }
 }
 
 /// Clamps untrusted offsets without splitting a UTF-16 surrogate pair.
@@ -115,6 +120,7 @@ fn replace(object: Id, mut units: Vec<u16>, range: Range<usize>, inserted: &str)
 
 extern "C" fn insert_text(object: Id, _: Sel, replacement: Id) {
     if replacement != 0 {
+        controls::replaces_marked(object);
         let units = text(object);
         let range = selection(object, &units);
         replace(object, units, range, &string::get(replacement));

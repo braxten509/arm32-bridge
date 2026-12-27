@@ -87,7 +87,7 @@ pub(in crate::apple::screens) use layout::{layout_wanted, set_needs_layout};
 pub use presentation::modal_transition_running;
 pub(super) use presentation::{close_shown, complete_after};
 pub(super) use responder::{clear_focus, has_focus, responder_window, retained_first_responder, take_focus};
-pub(crate) use responder::{first_responder_for, next_responder, pass_touch};
+pub(crate) use responder::{first_responder_for, key_target, next_responder, pass_touch};
 pub(crate) use scenes::{connect_launch_scene, scene_state_changed, uses_scenes};
 pub(crate) use screen::wants_dark;
 pub use screen::{display, reported_screen_points, screen_points};

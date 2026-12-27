@@ -1,4 +1,4 @@
-//! JNI helpers for Android's keyboard: its UTF-16 text (`nativeType`) and its place (`nativeKeyboardTop`).
+//! JNI helpers for Android's keyboards: typed text, real keys, and where the one on the screen is.
 //!
 //! Used by `IosGameActivity` on Android and by unit tests (`type_through_jni`).
 //! Uses `jni_sys` and posts typed text onto `crate::apple::core_data::run_loop` for `crate::apple::screens::typing`.
@@ -57,6 +57,34 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeDeleteText(
             );
         })));
     }
+}
+
+/// nativeKey(...) of `IosKeys.kt`: a key of a real keyboard went down or came up.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosKeysKt_nativeKey(
+    _environment: *mut JNIEnv,
+    _file: jclass,
+    code: jint,
+    down: jboolean,
+    repeated: jboolean,
+    cancelled: jboolean,
+    meta: jint,
+    letter: jint,
+    plain: jint,
+) {
+    let key = crate::apple::screens::controls::KeyFromPhone {
+        code,
+        down: down != 0,
+        repeated: repeated != 0,
+        cancelled: cancelled != 0,
+        meta: meta as u32,
+        letter: letter as u32,
+        plain: plain as u32,
+    };
+    crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Native(Box::new(move || {
+        crate::apple::screens::controls::hardware_key(key)
+    })));
 }
 
 /// Reports the keyboard's top edge in window pixels, with a negative value when it hides.

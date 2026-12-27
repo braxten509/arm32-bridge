@@ -15,7 +15,8 @@ use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
 use super::super::{canvas, classes, complain, premultiply, scaled, state, Area, Blend, Canvas, Gradient};
-use super::outline::{coverage, Outline};
+use super::coverage::{coverage, Cover};
+use super::outline::Outline;
 use super::paths::{path_state, StrokeStyle};
 use super::stroke::{oriented_edges, stroke_polygons, Pen};
 
@@ -45,8 +46,8 @@ impl Canvas {
 
     /// Fills `outline` with the current fill color using nonzero or even-odd winding.
     pub(in crate::apple::graphics::drawing) fn fill_outline(&mut self, outline: &Outline, even_odd: bool) {
-        let mask = coverage(&outline.edges(), even_odd, self.width, self.height);
-        self.paint_mask(&mask, self.state.fill);
+        let cover = coverage(&outline.edges(), even_odd, self.width, self.height);
+        self.paint_cover(&cover, self.state.fill);
     }
 
     /// The pixels filling (or stroking, with the pen's reach) `outline` can touch.
@@ -107,13 +108,14 @@ impl Canvas {
             .into_iter()
             .map(|polygon| polygon.into_iter().map(|(x, y)| geometry::apply(ctm, x, y)).collect())
             .collect();
-        let mask = coverage(&oriented_edges(&polygons), false, self.width, self.height);
-        self.paint_mask(&mask, self.state.stroke);
+        let cover = coverage(&oriented_edges(&polygons), false, self.width, self.height);
+        self.paint_cover(&cover, self.state.stroke);
     }
 
     /// Intersects the current clip mask with the coverage of `outline`.
     pub(in crate::apple::graphics::drawing) fn clip_to(&mut self, outline: &Outline, even_odd: bool) {
-        let mut mask = coverage(&outline.edges(), even_odd, self.width, self.height);
+        let cover = coverage(&outline.edges(), even_odd, self.width, self.height);
+        let mut mask = cover.whole(self.width, self.height);
         for value in mask.iter_mut() {
             *value = value.min(1.0);
         }
@@ -139,14 +141,13 @@ impl Canvas {
             .map(Arc::new);
     }
 
-    /// Paints `color` (straight) where `mask` covers.
-    fn paint_mask(&mut self, mask: &[f32], color: [f64; 4]) {
+    /// Paints `color` (straight) where a shape covers.
+    fn paint_cover(&mut self, cover: &Cover, color: [f64; 4]) {
         let color = scaled(premultiply(color), self.state.alpha as f32);
-        for y in 0..self.height {
-            for x in 0..self.width {
-                let cover = mask[y * self.width + x];
-                if cover > 0.0 {
-                    self.blend(x, y, color, cover.min(1.0), &Blend::Over);
+        for (row, shares) in cover.rows() {
+            for (column, &share) in shares.iter().enumerate() {
+                if share > 0.0 {
+                    self.blend(cover.left + column, row, color, share.min(1.0), &Blend::Over);
                 }
             }
         }

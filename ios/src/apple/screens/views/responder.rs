@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use super::hierarchy::window_of;
 use super::view::view_state;
 use super::window::key_window;
+use crate::apple::screens::controls::input_views;
 use crate::apple::screens::typing;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
@@ -111,6 +112,11 @@ pub(super) fn resign_if_first_responder(view: Id, window: Id) {
         child = view_state(child).superview;
     }
     counted::release(current);
+}
+
+/// What in `window` hears of keys while nothing is first responder, and whether it is retained for the caller.
+pub(crate) fn key_target(window: Id) -> (Id, bool) {
+    active_motion_responder(window)
 }
 
 /// The caller owns a retained reference to the responder until it finishes using it.
@@ -296,7 +302,7 @@ pub(crate) fn has_focus(this: Id) -> bool {
 
 extern "C" fn responder_become_first(this: Id, _selector: Sel) -> bool {
     let window = responder_window(this);
-    if typing::accepts_keyboard(this) {
+    if typing::accepts_keyboard(this) || input_views::has_input_views(this) {
         return typing::take_keyboard_focus(this, window);
     }
     take_focus(this, window)
@@ -304,7 +310,8 @@ extern "C" fn responder_become_first(this: Id, _selector: Sel) -> bool {
 
 extern "C" fn responder_resign_first(this: Id, _selector: Sel) -> bool {
     let window = responder_window(this);
-    if clear_focus(this, window) && typing::accepts_keyboard(this) {
+    let writes = typing::accepts_keyboard(this) || input_views::has_input_views(this);
+    if clear_focus(this, window) && writes {
         typing::keyboard_focus_ended(window);
     }
     true

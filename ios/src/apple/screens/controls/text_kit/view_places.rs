@@ -179,7 +179,11 @@ extern "C" fn first_rect(this: Id, _: Sel, range: Id) -> Rect {
 
 extern "C" fn selection_rects(this: Id, _: Sel, range: Id) -> Id {
     let units = range_of(this, range).unwrap_or(0..0);
-    let boxes = Shown::of(this).selection(units);
+    selection_rect_objects(&Shown::of(this).selection(units))
+}
+
+/// The `UITextSelectionRect`s for the boxes of a selection, in an autoreleased array.
+pub(crate) fn selection_rect_objects(boxes: &[Rect]) -> Id {
     let last = boxes.len().saturating_sub(1);
     let class = runtime::class_named("UITextSelectionRect");
     let made: Vec<Id> = boxes

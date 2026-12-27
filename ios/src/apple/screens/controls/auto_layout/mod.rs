@@ -25,6 +25,7 @@ mod rules;
 mod solve;
 mod stacks;
 mod tableau;
+mod tracking;
 
 use rustc_hash::FxHashSet;
 
@@ -33,6 +34,7 @@ pub(in crate::apple::screens) use holding::{adopt_rules, layout_changed, place_b
 pub(crate) use holding::{ended, geometry_changed, joined, leaving, offset_changed, own_size_changed};
 pub(in crate::apple::screens) use own_sizes::set_strengths;
 pub(crate) use passes::{place_children, refresh, take_own_size};
+pub(super) use tracking::padding_over as keyboard_dismiss_padding;
 
 use crate::apple::graphics::geometry::Rect;
 use crate::apple_objects::runtime::Id;
@@ -94,6 +96,7 @@ pub(crate) fn register_layout() {
     rules::register();
     anchors::register();
     guides::register();
+    tracking::register();
     holding::register();
     own_sizes::register();
     fitting::register();

@@ -93,8 +93,6 @@ fn register_view_extras() {
             ("hasAmbiguousLayout", stubs::return_false as usize),
             ("exerciseAmbiguityInLayout", stubs::return_nothing as usize),
             ("gestureRecognizerShouldBegin:", return_true_for_object as usize),
-            ("viewPrintFormatter", stubs::return_nil as usize),
-            ("drawRect:forViewPrintFormatter:", ignore_rect_object as usize),
         ],
     );
 }
@@ -395,5 +393,3 @@ extern "C" fn button_set_shadow_offset(this: Id, _: Sel, offset: Size) {
 extern "C" fn return_true_for_object(_this: Id, _: Sel, _object: Id) -> bool {
     true
 }
-
-extern "C" fn ignore_rect_object(_this: Id, _: Sel, _rect: Rect, _object: Id) {}

@@ -44,5 +44,14 @@ pub fn register() {
     control_settings::register();
     super::text_kit::register();
     super::menus::register();
+    super::presses::register();
+    super::find::register();
+    super::formatting::register();
+    super::text_protocol::register();
+    super::selection::register();
+    super::writing::register();
     super::drag_and_drop::register();
+    super::text_drag::register();
+    super::printing::register();
+    super::spelling::register();
 }

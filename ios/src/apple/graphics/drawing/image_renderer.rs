@@ -55,6 +55,7 @@ pub(super) fn register() {
         ],
     );
     register_contexts();
+    super::pdf::register_renderer();
 }
 
 fn register_formats() {

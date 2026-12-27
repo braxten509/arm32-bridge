@@ -148,6 +148,7 @@ const CONTROLS: &[Described] = &[
 
 const TYPING: &[(&str, Kind)] = &[
     ("textContentType", Copied),
+    ("passwordRules", Copied),
     ("smartQuotesType", Kind::Whole(0)),
     ("smartDashesType", Kind::Whole(0)),
     ("smartInsertDeleteType", Kind::Whole(0)),

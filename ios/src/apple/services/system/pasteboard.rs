@@ -13,8 +13,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use crate::apple::core_data::collections;
-use crate::apple::core_data::string;
+use super::pasteboard_providers::{data_of, expired};
+use crate::apple::core_data::{collections, data, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple::shared::stubs;
@@ -73,7 +73,7 @@ pub(super) fn register(registry: &mut Registry) {
             ("hasImages", pasteboard_has_images as usize),
             ("hasColors", pasteboard_has_colors as usize),
             ("dataForPasteboardType:", pasteboard_data_for_type as usize),
-            ("valueForPasteboardType:", pasteboard_data_for_type as usize),
+            ("valueForPasteboardType:", pasteboard_value_for_type as usize),
             ("setData:forPasteboardType:", pasteboard_set_data as usize),
             ("setValue:forPasteboardType:", pasteboard_set_data as usize),
             ("changeCount", pasteboard_change_count as usize),
@@ -99,15 +99,61 @@ fn board(class: Class, name: &str, create: bool) -> Id {
     made
 }
 
-/// Items: an array of dictionaries (type -> value).
+/// Items: an array of dictionaries (type -> value), or nothing once they have passed their expiry date.
 fn items(this: Id) -> Id {
+    if expired(this) {
+        property_set(this, "expiry", 0);
+        set_items(this, 0);
+    }
     property_get(this, "items").unwrap_or(0) as Id
 }
 
+/// The kinds the items of a list have.
+fn kinds_in(list: Id) -> Vec<String> {
+    let mut kinds: Vec<String> = collections::array_items(list)
+        .into_iter()
+        .flat_map(collections::dictionary_pairs)
+        .map(|(kind, _)| string::get(kind))
+        .collect();
+    kinds.sort();
+    kinds.dedup();
+    kinds
+}
+
 fn set_items(this: Id, list: Id) {
+    let before = kinds_in(property_get(this, "items").unwrap_or(0) as Id);
     property_set_held(this, "items", list);
     let count = property_get(this, "changeCount").unwrap_or(0) + 1;
     property_set(this, "changeCount", count);
+    let after = kinds_in(list);
+    let named = |from: &[String], without: &[String]| {
+        let names: Vec<Id> = from
+            .iter()
+            .filter(|kind| !without.contains(kind))
+            .map(|kind| string::hand_out(kind))
+            .collect();
+        collections::array_autoreleased(&names)
+    };
+    let facts = collections::dictionary_from(&[
+        (
+            string::hand_out("UIPasteboardChangedTypesAddedKey"),
+            named(&after, &before),
+        ),
+        (
+            string::hand_out("UIPasteboardChangedTypesRemovedKey"),
+            named(&before, &after),
+        ),
+    ]);
+    post("UIPasteboardChangedNotification", this, facts);
+    runtime::send(facts, "release", &[]);
+}
+
+fn post(name: &str, board: Id, facts: Id) {
+    let center = runtime::send(runtime::class_named("NSNotificationCenter"), "defaultCenter", &[]);
+    if center != 0 {
+        let parts = [string::hand_out(name), board, facts];
+        runtime::send(center, "postNotificationName:object:userInfo:", &parts);
+    }
 }
 
 fn first_value(this: Id, kind: Option<&str>) -> Id {
@@ -142,8 +188,13 @@ extern "C" fn pasteboard_with_unique_name(class: Class, _: Sel) -> Id {
 }
 
 extern "C" fn pasteboard_remove(_: Class, _: Sel, name: Id) {
-    if let Some(boards) = BOARDS.lock().unwrap().as_mut() {
-        boards.remove(&string::get(name));
+    let removed = BOARDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|boards| boards.remove(&string::get(name)));
+    if let Some(board) = removed {
+        post("UIPasteboardRemovedNotification", board, 0);
     }
 }
 
@@ -213,7 +264,17 @@ extern "C" fn pasteboard_has_colors(this: Id, _: Sel) -> bool {
 }
 
 extern "C" fn pasteboard_data_for_type(this: Id, _: Sel, kind: Id) -> Id {
-    first_value(this, Some(&string::get(kind)))
+    data_of(first_value(this, Some(&string::get(kind))))
+}
+
+/// The value as an object: text kept as data is read back as a string.
+extern "C" fn pasteboard_value_for_type(this: Id, _: Sel, kind: Id) -> Id {
+    let kind = string::get(kind);
+    let value = first_value(this, Some(&kind));
+    if value != 0 && data::is_data(value) && kind.ends_with("text") {
+        return string::hand_out(&String::from_utf8_lossy(&data::bytes(value)));
+    }
+    value
 }
 
 extern "C" fn pasteboard_set_data(this: Id, _: Sel, value: Id, kind: Id) {

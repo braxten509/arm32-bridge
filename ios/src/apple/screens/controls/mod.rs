@@ -36,13 +36,17 @@ mod documents;
 pub(super) mod drag_and_drop;
 mod dynamic_type;
 mod field_looks;
+mod find;
 mod focus_and_attribution;
 mod font_descriptor;
 mod font_metrics;
 mod fonts;
+mod formatting;
 mod haptics;
 mod helpers;
+pub(crate) mod input_views;
 mod keyboard_and_pointer;
+mod keyboard_dismissal;
 mod labels;
 mod list_cells;
 mod menus;
@@ -54,6 +58,8 @@ mod notifications;
 mod page_and_split;
 mod picture_picker;
 pub(super) mod presenting;
+mod presses;
+pub mod printing;
 mod refresh_control;
 mod scroll;
 mod scroll_bar_drag;
@@ -67,9 +73,11 @@ mod search_bar;
 pub(super) mod section_index;
 mod segmented_control;
 mod segments;
+mod selection;
 mod shadow;
 mod sharing;
 mod sliders;
+mod spelling;
 mod spinners;
 mod stack_view;
 mod steppers;
@@ -77,8 +85,10 @@ pub(super) mod swipe_actions;
 mod switches;
 mod tables;
 mod tabs;
+mod text_drag;
 mod text_inputs;
 mod text_kit;
+mod text_protocol;
 mod view_extras;
 pub(crate) mod virtual_pad;
 mod visual_effects;
@@ -90,6 +100,7 @@ mod web_loading;
 mod web_views;
 mod wheel_motion;
 mod wheel_picker;
+mod writing;
 
 #[cfg(test)]
 mod alerts_tests;
@@ -124,6 +135,7 @@ pub(crate) use control_parts::slide;
 pub(crate) use field_looks::field_words;
 pub(crate) use field_looks::{field_pieces, is_on_clear};
 pub use fonts::{font, font_name_and_size, system_font, text_size};
+pub(crate) use formatting::dismiss as end_formatting;
 pub use helpers::{call_block_later, call_block_later_releasing, later, not_drawn, tell, Insets};
 pub(crate) use helpers::{colored as color_of, relayout_holding_stack};
 pub(in crate::apple::screens) use helpers::{get_id, object_dealloc};
@@ -132,6 +144,7 @@ pub use labels::label_look;
 pub(crate) use menus::offer as offer_text_commands;
 pub(crate) use newer_views::{chosen_tint, tint_moved, tint_of};
 pub use notifications::{app_current_notification_settings, app_register_user_notification_settings};
+pub use presses::{hardware_key, KeyFromPhone};
 #[cfg(test)]
 pub(crate) use scroll::set_test_tracking;
 pub(crate) use scroll::{
@@ -148,7 +161,9 @@ pub(crate) use spinners::spinner_show;
 pub(crate) use tables::{
     add_path, clear_selection, deselect_path, heading_parts, registered_class, same_path, select_path, selected,
 };
+pub(crate) use text_drag::selection_made as text_selection_made;
 pub(crate) use text_kit::{replace_typed, selection_changed};
+pub(crate) use text_protocol::{replaces_marked, selection_moved as selection_left_marked};
 pub(super) use wheel_picker::pieces as picker_pieces;
 
 /// Registers all UIKit control, text, scrolling, navigation, table, collection, alert, and picker classes.
@@ -211,4 +226,5 @@ pub fn register(registry: &mut Registry) {
     data_asset::register();
     focus_and_attribution::register();
     keyboard_and_pointer::register();
+    input_views::register();
 }

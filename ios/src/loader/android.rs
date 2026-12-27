@@ -106,6 +106,7 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeStart
     if (functions.GetJavaVM.unwrap())(environment, &mut virtual_machine) == 0 {
         let activity = (functions.NewGlobalRef.unwrap())(environment, activity_object);
         *JAVA.lock().unwrap() = Some((virtual_machine as usize, activity as usize));
+        super::android_print::register();
         super::android_video::register();
         crate::apple::graphics::pictures::set_picture_screen(crate::apple::graphics::pictures::PictureScreen {
             show: show_pictures,

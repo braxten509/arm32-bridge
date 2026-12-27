@@ -11,8 +11,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use super::fonts;
 use super::helpers::{frame_of, get_flag, get_id, set_frame, text_of};
+use super::{fonts, text_protocol};
 use crate::apple::core_data::attributed;
 use crate::apple::graphics::drawing::{
     color_rgba, field_box_picture, symbol_picture, tinted_image, BoxLook, Paragraph, Rich, Style, TextLook,
@@ -43,7 +43,7 @@ const GLASS_PICTURE: f64 = 14.0;
 const GLASS_LEFT: f64 = 8.0;
 const GLASS_ROOM: f64 = 20.0;
 const GLASS_COLOR: Shade = ([0.55, 0.55, 0.57, 1.0], [0.6, 0.6, 0.62, 1.0]);
-const CARET_WIDTH: f64 = 2.0;
+const HIGHLIGHT_COLOR: Shade = ([0.0, 0.48, 1.0, 0.25], [0.04, 0.518, 1.0, 0.35]);
 const CARET_COLOR: Shade = ([0.0, 0.48, 1.0, 1.0], [0.04, 0.518, 1.0, 1.0]);
 const BLACK: Shade = ([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]);
 /// `NSLineBreakByClipping`: a text field's text is never cut with dots.
@@ -127,7 +127,7 @@ pub(super) extern "C" fn words_rect(field: Id, _: Sel, bounds: Rect) -> Rect {
 }
 
 /// Asks a field for a place, so that a game's own method is heard.
-fn ask(field: Id, name: &str, bounds: Rect) -> Rect {
+pub(super) fn ask(field: Id, name: &str, bounds: Rect) -> Rect {
     let selector = runtime::sel(name);
     match runtime::imp_for(field, selector) {
         Some(implementation) => {
@@ -139,7 +139,7 @@ fn ask(field: Id, name: &str, bounds: Rect) -> Rect {
     }
 }
 
-fn own_bounds(field: Id) -> Rect {
+pub(super) fn own_bounds(field: Id) -> Rect {
     let size = view_state(field).frame.size;
     Rect::new(0.0, 0.0, size.width, size.height)
 }
@@ -209,9 +209,10 @@ pub(crate) fn field_pieces(field: Id, bounds: Rect) -> Vec<Piece> {
         ));
     }
     let words = field_words(field);
-    let caret = caret(field, words.as_ref());
+    pieces.extend(selected(field));
     pieces.extend(words.map(|(look, rect)| Piece::Text(look, rect)));
-    pieces.extend(caret);
+    let under = text_protocol::field_underline(field);
+    pieces.extend(under.map(|place| Piece::Color(shade(CARET_COLOR), place)));
     if shows_clear(field) {
         let room = ask(field, "clearButtonRectForBounds:", bounds);
         let inset = (room.size.width - CLEAR_PICTURE) / 2.0;
@@ -246,37 +247,15 @@ fn small_picture(name: &'static str, color: [f64; 4]) -> Id {
     picture
 }
 
-/// The line after the last letter while the field is edited.
-fn caret(field: Id, words: Option<&(TextLook, Rect)>) -> Option<Piece> {
+/// The box behind selected letters, or the caret, while the field is edited.
+fn selected(field: Id) -> Option<Piece> {
     if !is_editing(field) {
         return None;
     }
-    let is_empty = text_of(get_id(field, "text")).is_empty();
-    let rect = match words {
-        Some((_, rect)) => *rect,
-        None => ask(field, "editingRectForBounds:", own_bounds(field)),
-    };
-    let font = runtime::send(field, "font", &[]);
-    let height = fonts::text_size("Ag", font, f64::MAX, 1).height.min(rect.size.height);
-    let width = match words {
-        Some((look, _)) if !is_empty => fonts::text_size(&look.text, font, f64::MAX, 1)
-            .width
-            .min(rect.size.width),
-        _ => 0.0,
-    };
-    let room = (rect.size.width - width).max(0.0);
-    // `NSTextAlignment`: left, middle, right.
-    let start = match property_get(field, "textAlignment").unwrap_or(0) {
-        1 => room / 2.0,
-        2 => room - CARET_WIDTH,
-        _ => 0.0,
-    };
-    let left = (rect.origin.x + start + width).max(rect.origin.x);
-    let top = rect.origin.y + (rect.size.height - height) / 2.0;
-    Some(Piece::Color(
-        shade(CARET_COLOR),
-        Rect::new(left, top, CARET_WIDTH, height),
-    ))
+    match text_protocol::field_highlight(field) {
+        Some(place) => Some(Piece::Color(shade(HIGHLIGHT_COLOR), place)),
+        None => text_protocol::field_caret(field).map(|place| Piece::Color(shade(CARET_COLOR), place)),
+    }
 }
 
 /// The words a field shows (its text, dots for a password, or the gray placeholder), and where.

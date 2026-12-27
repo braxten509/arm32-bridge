@@ -3,7 +3,8 @@
 //! Used by `super::{panel, showing, edit_menu}`. Uses `shared::{answer_blocks, properties}`, `core_data::collections`
 //! and `apple_objects::runtime`.
 //!
-//! Main parts, in order: `register`, which elements are the same, `Entry` and `Section`, `sections_of`, elements that arrive later, and `run`.
+//! Main parts, in order: `register`, which elements are the same, `Entry` and `Section`, `sections_of`, elements
+//! that arrive later, and `run`.
 
 use crate::apple::core_data::{collections, string};
 use crate::apple::screens::controls::helpers::{get_id, text_of};
@@ -31,7 +32,15 @@ const ANSWER: &str = "deferredAnswer";
 const ASKED: &str = "deferredAsked";
 const UNCACHED: &str = "uncached";
 
+extern "C" fn perform_command(this: Id, _: Sel, _sender: Id, target: Id) {
+    let action = runtime::send(this, "action", &[]);
+    let application = runtime::send(runtime::class_named("UIApplication"), "sharedApplication", &[]);
+    runtime::send(application, "sendAction:to:from:forEvent:", &[action, target, this, 0]);
+}
+
 pub(super) fn register() {
+    let command = runtime::class_named("UICommand");
+    methods(command, &[("performWithSender:target:", perform_command as usize)]);
     let class = runtime::class_named("UIDeferredMenuElement");
     class_methods(class, &[("elementWithUncachedProvider:", uncached as usize)]);
     for name in ["UIAction", "UIMenu", "UICommand"] {
@@ -265,11 +274,7 @@ fn entry_of(element: Id, choice_of: Id) -> Option<Entry> {
         true => text_of(runtime::send(element, name, &[])),
         false => String::new(),
     };
-    let image = if runtime::responds(element, "image") {
-        runtime::send(element, "image", &[])
-    } else {
-        0
-    };
+    let image = picture_of(element);
     let destructive = match is_menu {
         true => whole(element, "options") & DESTRUCTIVE_MENU != 0,
         false => attributes & DESTRUCTIVE != 0,
@@ -287,6 +292,23 @@ fn entry_of(element: Id, choice_of: Id) -> Option<Entry> {
         keeps_menu: attributes & KEEPS_MENU != 0,
         choice_of,
     })
+}
+
+/// `UIMenuElementImageVisibilityHidden`
+const PICTURE_HIDDEN: usize = 2;
+
+/// The picture an element shows: the one for being on while it is, and none if the program hides it.
+fn picture_of(element: Id) -> Id {
+    if whole(element, "preferredImageVisibility") == PICTURE_HIDDEN || !runtime::responds(element, "image") {
+        return 0;
+    }
+    if runtime::responds(element, "selectedImage") && whole(element, "state") == ON {
+        match runtime::send(element, "selectedImage", &[]) {
+            0 => {}
+            selected => return selected,
+        }
+    }
+    runtime::send(element, "image", &[])
 }
 
 // ----- Elements that arrive later -----
@@ -340,10 +362,15 @@ pub(super) fn run(entry: &Entry, sender: Id) {
     if is(entry.element, "UICommand") {
         let action = runtime::send(entry.element, "action", &[]) as Sel;
         let application = runtime::send(runtime::class_named("UIApplication"), "sharedApplication", &[]);
+        // The command goes along the chain from what the menu belongs to; its sender is the command.
+        let target = match runtime::responds(sender, "targetForAction:withSender:") {
+            true => runtime::send(sender, "targetForAction:withSender:", &[action, entry.element]),
+            false => 0,
+        };
         runtime::send(
             application,
             "sendAction:to:from:forEvent:",
-            &[action, 0, entry.element, 0],
+            &[action, target, entry.element, 0],
         );
     } else if runtime::responds(entry.element, "performWithSender:target:") {
         runtime::send(entry.element, "performWithSender:target:", &[sender, 0]);

@@ -28,7 +28,8 @@ use super::context_state::{
     begin_transparency_layer, end_transparency_layer, set_blend_mode, set_fill_color, set_line_cap, set_line_dash,
     set_line_width, set_shadow_with_color,
 };
-use super::outline::{coverage, Outline};
+use super::coverage::coverage;
+use super::outline::Outline;
 use super::paths::{fill_path_in, new_path, path_rect};
 use super::providers::{
     data_provider_create_with_data, data_provider_release, data_provider_retain, image_create, image_mask_create,
@@ -40,7 +41,7 @@ fn filled_and_stroked_shapes_cover_the_right_pixels() {
     // A unit-free square from (2, 2) to (6, 6): inside fully, outside not at all.
     let mut square = Outline::default();
     square.rect(Rect::new(2.0, 2.0, 4.0, 4.0), &|point| point);
-    let mask = coverage(&square.edges(), false, 8, 8);
+    let mask = coverage(&square.edges(), false, 8, 8).whole(8, 8);
     assert_eq!(mask[3 * 8 + 3], 1.0);
     assert_eq!(mask[8 + 1], 0.0);
     assert_eq!(mask.iter().sum::<f32>(), 16.0);
@@ -55,7 +56,7 @@ fn filled_and_stroked_shapes_cover_the_right_pixels() {
         miter_limit: 10.0,
         dash: None,
     };
-    let mask = coverage(&oriented_edges(&stroke_polygons(&line, &pen)), false, 8, 8);
+    let mask = coverage(&oriented_edges(&stroke_polygons(&line, &pen)), false, 8, 8).whole(8, 8);
     assert_eq!(mask.iter().sum::<f32>(), 12.0);
     assert_eq!(mask[3 * 8 + 4], 1.0);
     // A clockwise arc a quarter turn round: from angle 0 down to -90 degrees.

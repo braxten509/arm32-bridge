@@ -33,6 +33,7 @@ use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 use crate::loader::symbols::Registry;
 pub(crate) use editing::{offset_of, position_at, range_of, register_text_editing, selection, store_selection};
+pub(crate) use keyboard::keyboard_height;
 #[cfg(test)]
 pub(crate) use keyboard::keyboard_settled;
 pub(super) use keyboard::shown_frame;
@@ -115,6 +116,18 @@ fn with_keyboard_responder<T>(use_responder: impl FnOnce(Id) -> T) -> T {
     let result = use_responder(object);
     counted::release(object);
     result
+}
+
+/// Gives `use_responder` what the keyboard writes into, or 0.
+pub(crate) fn with_responder(use_responder: impl FnOnce(Id)) {
+    with_keyboard_responder(use_responder);
+}
+
+/// Shows again what a first responder wants at the bottom of the screen.
+pub(crate) fn reload_input_views(object: Id) {
+    if has_focus(object) {
+        keyboard::show(object, responder_window(object));
+    }
 }
 
 #[cfg(test)]
@@ -295,7 +308,7 @@ pub(super) fn resign_for_removal(object: Id) {
     runtime::send(object, "resignFirstResponder", &[]);
     if kind_of(object).is_some() {
         resign_first_responder(object, 0);
-    } else if has_focus(object) && accepts_keyboard(object) {
+    } else if has_focus(object) && (accepts_keyboard(object) || controls::input_views::has_input_views(object)) {
         keyboard_focus_ended(responder_window(object));
     }
     REMOVING.with(|removing| removing.set(before));
@@ -348,6 +361,7 @@ extern "C" fn resign_first_responder(this: Id, _: Sel) -> bool {
     if !clear_focus(this, window) {
         return true;
     }
+    controls::end_formatting(this);
     keyboard_focus_ended(window);
     runtime::send(this, "setNeedsLayout", &[]);
     if kind.field {

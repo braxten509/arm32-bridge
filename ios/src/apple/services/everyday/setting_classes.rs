@@ -222,6 +222,7 @@ const SHORTCUTS: &[Described] = &[
             ("subtitle", Copied),
             ("image", Strong),
             ("identifier", Copied),
+            ("preferredImageVisibility", Kind::Whole(0)),
         ],
         ..BARE
     },
@@ -232,6 +233,7 @@ const SHORTCUTS: &[Described] = &[
             ("options", Kind::Whole(0)),
             ("children", Copied),
             ("preferredElementSize", Kind::Whole(2)),
+            ("displayPreferences", Copied),
         ],
         of_class: &[
             ("menuWithTitle:children:", Make(&["title", "children"])),

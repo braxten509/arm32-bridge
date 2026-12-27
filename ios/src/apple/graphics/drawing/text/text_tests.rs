@@ -386,7 +386,9 @@ fn rect_text_wraps_before_the_line_limit_and_stays_in_its_width() {
     );
     let short = Rect::new(0.0, 0.0, one.width + 2.0, one.height);
     let (both, _) = draw("one two", short, 0, 0);
-    assert_eq!((both.width, both.height), (one.width, one.height), "only \"one\" fits");
+    // The space after "one" counts as far as the rect goes, as Apple's line boxes show.
+    let fits = both.height == one.height && (one.width..=short.size.width).contains(&both.width);
+    assert!(fits, "only \"one\" fits: {}x{}", both.width, both.height);
     // One letter is always drawn, even wider than the rect: cut at its edge.
     let (_, painted) = draw("W", Rect::new(0.0, 0.0, 6.0, CANVAS_HEIGHT as f64), 0, 0);
     let x = columns(&painted);

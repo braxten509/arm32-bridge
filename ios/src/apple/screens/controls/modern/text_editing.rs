@@ -15,10 +15,7 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 pub(super) fn register() {
     typing::register_text_editing();
     for class in ["UITextField", "UITextView"] {
-        methods(
-            runtime::class_named(class),
-            &[("hasText", has_text as usize), ("markedTextRange", nothing as usize)],
-        );
+        methods(runtime::class_named(class), &[("hasText", has_text as usize)]);
     }
     methods(
         runtime::class_named("UITextField"),
@@ -39,10 +36,6 @@ pub(super) fn register() {
             ("monospacedSystemFontOfSize:weight:", even_font as usize),
         ],
     );
-}
-
-extern "C" fn nothing(_: Id, _: Sel) -> Id {
-    0
 }
 
 extern "C" fn has_text(this: Id, _: Sel) -> bool {
