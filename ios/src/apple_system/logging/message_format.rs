@@ -16,13 +16,40 @@
 //! As on an iPhone with no debugger attached, `os_log` shows `<private>` for text, objects, and
 //! data that the game did not mark `{public}`, and for anything it marked private.
 //!
-//! Main parts, in order: the buffer's numbers, `Source` (where arguments come from), the two
-//! public functions, parsing one conversion, and writing one conversion.
+//! Main parts, in order: the buffer's numbers, `Source` (where arguments come from), structured
+//! component types, the formatting entry points, parsing one conversion, and writing one conversion.
 
 use std::ffi::CString;
 use std::fmt::Write;
 
 use crate::loader::varargs::{self, Args};
+
+/// Typed payload stored on an `OSLogMessageComponent` (redacted arguments stay `Undefined`).
+#[derive(Clone, Debug)]
+pub(crate) enum RecordedArgument {
+    Undefined,
+    Data(Vec<u8>),
+    Double(f64),
+    Signed(i64),
+    Text(String),
+    Unsigned(u64),
+}
+
+/// One formatted placeholder segment captured for `OSLogStore`.
+#[derive(Clone, Debug)]
+pub(crate) struct RecordedComponent {
+    pub(crate) format_substring: String,
+    pub(crate) placeholder: String,
+    pub(crate) composed_message: String,
+    pub(crate) argument: RecordedArgument,
+}
+
+/// Complete formatted message together with its structured components.
+#[derive(Clone, Debug)]
+pub(crate) struct FormattedLog {
+    pub(crate) message: String,
+    pub(crate) components: Vec<RecordedComponent>,
+}
 
 /// The buffer starts with a summary byte and an argument count.
 const BUFFER_HEADER_BYTES: usize = 2;
@@ -158,28 +185,66 @@ impl<'a> Source<'a> {
 
 /// Formats `format` with the arguments of `source`. `saved_errno` is what `%m` names, and
 /// `redact` hides private values the way `os_log` does.
-pub(super) fn format_message(format: &[u8], mut source: Source, saved_errno: i32, redact: bool) -> String {
+pub(super) fn format_message(format: &[u8], source: Source, saved_errno: i32, redact: bool) -> String {
+    format_message_structured(format, source, saved_errno, redact).message
+}
+
+/// Formats `format` and records each placeholder's typed component while keeping private values redacted.
+pub(super) fn format_message_structured(
+    format: &[u8],
+    mut source: Source,
+    saved_errno: i32,
+    redact: bool,
+) -> FormattedLog {
     let mut out = Vec::with_capacity(format.len());
+    let mut components = Vec::new();
+    let mut literal = Vec::new();
     let mut position = 0;
     while position < format.len() {
         if format[position] != b'%' {
             out.push(format[position]);
+            literal.push(format[position]);
             position += 1;
             continue;
         }
         if format.get(position + 1) == Some(&b'%') {
             out.push(b'%');
+            literal.push(b'%');
             position += 2;
             continue;
         }
         let Some((conversion, end)) = parse_conversion(format, position + 1) else {
             out.extend_from_slice(&format[position..]);
+            literal.extend_from_slice(&format[position..]);
             break;
         };
-        write_conversion(&mut out, &conversion, &mut source, saved_errno, redact);
+        let placeholder = String::from_utf8_lossy(&format[position..end]).into_owned();
+        let start = out.len();
+        let argument = write_conversion(&mut out, &conversion, &mut source, saved_errno, redact);
+        let composed_message = String::from_utf8_lossy(&out[start..]).into_owned();
+        let format_substring = String::from_utf8_lossy(&literal).into_owned();
+        literal.clear();
+        components.push(RecordedComponent {
+            format_substring,
+            placeholder,
+            composed_message,
+            argument,
+        });
         position = end;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    if !literal.is_empty() {
+        let trailing = String::from_utf8_lossy(&literal).into_owned();
+        components.push(RecordedComponent {
+            format_substring: trailing.clone(),
+            placeholder: String::new(),
+            composed_message: trailing,
+            argument: RecordedArgument::Undefined,
+        });
+    }
+    FormattedLog {
+        message: String::from_utf8_lossy(&out).into_owned(),
+        components,
+    }
 }
 
 /// Apple's message for an Apple error number.
@@ -265,8 +330,14 @@ fn take_number(format: &[u8], position: &mut usize) -> Number {
     }
 }
 
-/// Takes the conversion's arguments from `source` and appends its text.
-fn write_conversion(out: &mut Vec<u8>, conversion: &Conversion, source: &mut Source, saved_errno: i32, redact: bool) {
+/// Takes the conversion's arguments from `source`, appends its text, and returns its typed value.
+fn write_conversion(
+    out: &mut Vec<u8>,
+    conversion: &Conversion,
+    source: &mut Source,
+    saved_errno: i32,
+    redact: bool,
+) -> RecordedArgument {
     while source.next_kind() == Some(KIND_MASK) {
         source.next(None);
     }
@@ -291,22 +362,60 @@ fn write_conversion(out: &mut Vec<u8>, conversion: &Conversion, source: &mut Sou
             .filter(|&precision| precision >= 0),
     };
     if conversion.letter == b'm' {
-        out.extend(error_text(errno_of(source, saved_errno)).bytes());
-        return;
+        let message = error_text(errno_of(source, saved_errno));
+        out.extend(message.bytes());
+        return RecordedArgument::Text(message);
     }
     let Some(argument) = source.next(conversion.position) else {
         out.extend_from_slice(b"<missing argument>");
-        return;
+        return RecordedArgument::Undefined;
     };
     if redact && hidden(conversion, argument.flags) {
         out.extend_from_slice(PRIVATE_TEXT.as_bytes());
-        return;
+        return RecordedArgument::Undefined;
     }
     if !safe_to_follow(conversion.letter, argument.item) {
         out.extend_from_slice(b"<decode: mismatch>");
-        return;
+        return RecordedArgument::Undefined;
     }
+    let start = out.len();
     write_value(out, conversion, argument.value, width, precision);
+    recorded_argument_for(conversion, argument.value, precision, &out[start..])
+}
+
+fn recorded_argument_for(
+    conversion: &Conversion,
+    value: u64,
+    precision: Option<i32>,
+    formatted: &[u8],
+) -> RecordedArgument {
+    let noted = |word: &str| conversion.notes.contains(&word);
+    if noted("BOOL") || noted("bool") || noted("errno") || noted("darwin.errno") || noted("time_t") {
+        return RecordedArgument::Text(String::from_utf8_lossy(formatted).into_owned());
+    }
+    match conversion.letter {
+        b'd' | b'i' => {
+            let signed = if matches!(conversion.length, "l" | "ll" | "q" | "j" | "z" | "t") {
+                value as i64
+            } else {
+                i64::from(value as i32)
+            };
+            RecordedArgument::Signed(signed)
+        }
+        b'u' | b'x' | b'X' | b'o' | b'p' => RecordedArgument::Unsigned(value),
+        b'f' | b'F' | b'e' | b'E' | b'g' | b'G' | b'a' | b'A' => RecordedArgument::Double(f64::from_bits(value)),
+        b'P' => {
+            if value == 0 {
+                RecordedArgument::Data(Vec::new())
+            } else {
+                let length = precision.map_or(0, |count| count.max(0) as usize);
+                let slice = unsafe { std::slice::from_raw_parts(value as *const u8, length) };
+                RecordedArgument::Data(slice.to_vec())
+            }
+        }
+        b's' | b'S' | b'@' | b'c' => RecordedArgument::Text(String::from_utf8_lossy(formatted).into_owned()),
+        _ => RecordedArgument::Undefined,
+    }
 }
 
 /// The error number `%m` names. Apple's compiler stores an empty errno item and `saved_errno`

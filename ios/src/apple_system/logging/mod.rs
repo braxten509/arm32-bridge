@@ -14,6 +14,8 @@ mod signposts;
 mod system_log;
 
 use crate::loader::symbols::Registry;
+pub(crate) use message_format::{RecordedArgument, RecordedComponent};
+pub(crate) use os_log::{launch_epoch, snapshot_entries, StoredLogEntry};
 
 /// Defines the log class and `_os_log_default`; `NSObject` must exist already.
 pub fn define_log_class(registry: &mut Registry) {

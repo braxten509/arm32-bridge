@@ -3,17 +3,21 @@
 //! Used by `fw::register`, `loader::android`, and Apple frameworks needing app state, device
 //! paths, or system settings. Uses `apple::shared`, `apple_objects`, `apple_system`, and `loader`.
 //!
-//! Main parts, in order: `accessibility`, `app`, `background_scheduler`, `contacts`, `contact_access`, `credentials`, `extras`, `file_kinds`, `game_center`, `game_controller`,
-//! `gameplay_kit`, `haptics`, `item_providers`, `map_math`, `network`, `newer`, `paths`, `services`, `small_classes`, `store_kit`, `system`,
-//! `unavailable`, and `user_activity`.
+//! Main parts, in order: `accessibility`, `app`, `apple_archive`, `authentication_services`, `background_scheduler`, `branded_buttons`, `contacts`, `contacts_framework`, `contact_access`, `credentials`, `extras`, `file_kinds`, `game_center`, `game_controller`,
+//! `gameplay_kit`, `haptics`, `item_providers`, `map_math`, `natural_language`, `network`, `newer`, `os_log_store`, `pass_kit`, `paths`, `photos_ui`, `services`, `small_classes`, `store_kit`, `system`,
+//! `unavailable`, `user_activity`, `web_kit`, and `xpc`.
 
 pub mod accessibility;
 pub mod app;
+pub(crate) mod apple_archive;
+pub(crate) mod authentication_services;
 pub(crate) mod background_scheduler;
 pub(crate) mod background_tasks;
+pub(crate) mod branded_buttons;
 pub(crate) mod connectivity;
 mod contact_access;
 pub mod contacts;
+pub(crate) mod contacts_framework;
 mod credentials;
 pub mod everyday;
 pub mod extras;
@@ -24,10 +28,14 @@ pub mod gameplay_kit;
 pub mod haptics;
 pub mod item_providers;
 pub mod map_math;
+pub(crate) mod natural_language;
 pub mod network;
 pub mod newer;
 pub mod older_calls;
+pub(crate) mod os_log_store;
+pub(crate) mod pass_kit;
 pub mod paths;
+pub(crate) mod photos_ui;
 pub(crate) mod reachability;
 pub mod refused_functions;
 #[allow(clippy::module_inception)]
@@ -37,3 +45,5 @@ pub mod store_kit;
 pub mod system;
 pub mod unavailable;
 pub mod user_activity;
+pub(crate) mod web_kit;
+pub(crate) mod xpc;

@@ -1,16 +1,18 @@
-//! `WKWebsiteDataStore` and its `WKHTTPCookieStore`.
+//! `WKWebsiteDataStore` and its `WKHTTPCookieStore`, whose lasting cookies are kept in a file.
 //!
 //! Used by `web_kit_settings`. Uses `super::helpers`, `core_data::{collections, string}`,
 //! `services::extras`, `shared`, `loader`, and `apple_objects::runtime`.
 //!
-//! Main parts, in order: the data type names, `register`, the data stores, and the cookie store.
+//! Main parts, in order: the data type names, `register`, the data stores, records, and the cookie store.
 //!
-//! No web engine stores anything, so there are never data records. Cookies the game puts into a
-//! cookie store are kept until the app closes.
+//! Cookies are the only website data there is: no web engine keeps caches or page storage.
+
+mod records;
 
 use super::helpers::{call_block_later, get_id, text_of, OBJECT_INSTANCE_SIZE};
-use crate::apple::core_data::{collections, string};
+use crate::apple::core_data::{collections, foundation, string};
 use crate::apple::services::extras;
+use crate::apple::shared::asking::ask;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -45,20 +47,12 @@ pub(super) fn register(registry: &mut Registry) {
             ("allWebsiteDataTypes", all_types as usize),
         ],
     );
+    records::register(store);
     methods(
         store,
         &[
             ("isPersistent", persistent as usize),
             ("httpCookieStore", cookie_store as usize),
-            ("fetchDataRecordsOfTypes:completionHandler:", fetch_records as usize),
-            (
-                "removeDataOfTypes:modifiedSince:completionHandler:",
-                remove_since as usize,
-            ),
-            (
-                "removeDataOfTypes:forDataRecords:completionHandler:",
-                remove_records as usize,
-            ),
         ],
     );
     let cookies = define_class("WKHTTPCookieStore", "NSObject", OBJECT_INSTANCE_SIZE);
@@ -66,6 +60,11 @@ pub(super) fn register(registry: &mut Registry) {
         cookies,
         &[
             ("getAllCookies:", all_cookies as usize),
+            ("_allCookies", cookies_now as usize),
+            ("getCookiesForURL:completionHandler:", cookies_for_url as usize),
+            ("setCookies:completionHandler:", set_cookies as usize),
+            ("setCookiePolicy:completionHandler:", set_cookie_policy as usize),
+            ("getCookiePolicy:", cookie_policy as usize),
             ("setCookie:completionHandler:", set_cookie as usize),
             ("deleteCookie:completionHandler:", delete_cookie as usize),
             ("addObserver:", add_observer as usize),
@@ -84,6 +83,7 @@ pub(super) fn default_store() -> Id {
     *STORE.get_or_init(|| {
         let store = new_of("WKWebsiteDataStore");
         property_set(store, "persistent", 1);
+        keep_in_file(store, "WebKitCookies");
         store
     })
 }
@@ -116,28 +116,59 @@ extern "C" fn cookie_store(this: Id, _: Sel) -> Id {
     }
 }
 
-/// Answers later with an empty list: `void (^)(NSArray<WKWebsiteDataRecord *> *)`.
-extern "C" fn fetch_records(_this: Id, _: Sel, _types: Id, handler: usize) {
-    call_block_later(handler, [collections::array_from(&[]), 0, 0]);
+/// Gives a lasting data store the file its cookies are kept in, and reads them from it.
+fn keep_in_file(data_store: Id, name: &str) {
+    let store = cookie_store(data_store, 0);
+    let path = format!("{}/Library/Cookies/{name}.plist", foundation::home());
+    let held = string::make(&path);
+    property_set_object(store, "cookieFile", held);
+    runtime::send(held, "release", &[]);
+    let saved = runtime::send(
+        runtime::class_named("NSArray"),
+        "arrayWithContentsOfFile:",
+        &[get_id(store, "cookieFile")],
+    );
+    let cookies: Vec<Id> = collections::array_items(saved)
+        .into_iter()
+        .map(|properties| {
+            let class = runtime::class_named("NSHTTPCookie");
+            runtime::send(class, "cookieWithProperties:", &[properties])
+        })
+        .filter(|&cookie| cookie != 0 && !has_ended(cookie))
+        .collect();
+    let list = collections::array_from(&cookies);
+    property_set_object(store, "cookies", list);
+    runtime::send(list, "release", &[]);
 }
 
-/// Removing cookies empties the cookie store; `void (^)(void)` is called later.
-fn remove(this: Id, types: Id, handler: usize) {
-    let cookies = string::make("WKWebsiteDataTypeCookies");
-    if types != 0 && runtime::send(types, "containsObject:", &[cookies]) & 0xFF != 0 {
-        let store = cookie_store(this, runtime::sel("httpCookieStore"));
-        property_set_object(store, "cookies", 0);
+fn has_ended(cookie: Id) -> bool {
+    let date = runtime::send(cookie, "expiresDate", &[]);
+    date != 0 && ask::<f64>(date, "timeIntervalSinceNow") <= 0.0
+}
+
+/// Writes the cookies that outlast the app; ones without an end date go when it does.
+fn save(store: Id) {
+    let file = get_id(store, "cookieFile");
+    if file == 0 {
+        return;
     }
-    call_block_later(handler, [0, 0, 0]);
-}
-
-extern "C" fn remove_since(this: Id, _: Sel, types: Id, _since: Id, handler: usize) {
-    remove(this, types, handler);
-}
-
-/// No records exist, so removing the given ones removes nothing.
-extern "C" fn remove_records(_this: Id, _: Sel, _types: Id, _records: Id, handler: usize) {
-    call_block_later(handler, [0, 0, 0]);
+    let path = text_of(file);
+    if let Some(folder) = std::path::Path::new(&path).parent() {
+        if let Err(problem) = std::fs::create_dir_all(folder) {
+            crate::log!("web cookies can't be kept: {problem}");
+            return;
+        }
+    }
+    let lasting: Vec<Id> = cookies_of(store)
+        .into_iter()
+        .filter(|&cookie| runtime::send(cookie, "expiresDate", &[]) != 0 && !has_ended(cookie))
+        .map(|cookie| runtime::send(cookie, "properties", &[]))
+        .collect();
+    let list = collections::array_from(&lasting);
+    if runtime::send(list, "writeToFile:atomically:", &[file, 1]) & 0xFF == 0 {
+        crate::log!("web cookies can't be written to {path}");
+    }
+    runtime::send(list, "release", &[]);
 }
 
 fn cookies_of(this: Id) -> Vec<Id> {
@@ -151,7 +182,10 @@ fn identity(cookie: Id) -> [String; 3] {
 
 /// Stores the cookies, then tells the observers and the completion handler later.
 fn keep_cookies(this: Id, cookies: &[Id], handler: usize) {
-    property_set_object(this, "cookies", collections::array_from(cookies));
+    let list = collections::array_from(cookies);
+    property_set_object(this, "cookies", list);
+    runtime::send(list, "release", &[]);
+    save(this);
     for observer in collections::array_items(get_id(this, "observers")) {
         runtime::send(observer, "retain", &[]);
         super::helpers::later(move || {
@@ -167,13 +201,49 @@ extern "C" fn all_cookies(this: Id, _: Sel, handler: usize) {
 }
 
 extern "C" fn set_cookie(this: Id, _: Sel, cookie: Id, handler: usize) {
+    store_cookies(this, &[cookie], handler);
+}
+
+/// Adds cookies, replacing same ones; one that has ended takes the old away.
+fn store_cookies(this: Id, new: &[Id], handler: usize) {
     let mut cookies = cookies_of(this);
-    if cookie != 0 {
-        let new = identity(cookie);
-        cookies.retain(|&kept| identity(kept) != new);
-        cookies.push(cookie);
+    for &cookie in new.iter().filter(|&&cookie| cookie != 0) {
+        let same = identity(cookie);
+        cookies.retain(|&kept| identity(kept) != same);
+        if !has_ended(cookie) && get_id(this, "cookiesRefused") == 0 {
+            cookies.push(cookie);
+        }
     }
     keep_cookies(this, &cookies, handler);
+}
+
+extern "C" fn set_cookies(this: Id, _: Sel, cookies: Id, handler: usize) {
+    store_cookies(this, &collections::array_items(cookies), handler);
+}
+
+extern "C" fn cookies_now(this: Id, _: Sel) -> Id {
+    let fresh: Vec<Id> = cookies_of(this)
+        .into_iter()
+        .filter(|&cookie| !has_ended(cookie))
+        .collect();
+    collections::array_autoreleased(&fresh)
+}
+
+extern "C" fn cookies_for_url(this: Id, _: Sel, url: Id, handler: usize) {
+    let matching = crate::apple::services::web_kit::matching_cookies(this, url);
+    call_block_later(handler, [collections::array_autoreleased(&matching), 0, 0]);
+}
+
+/// `WKCookiePolicyDisallow` is 1.
+extern "C" fn set_cookie_policy(this: Id, _: Sel, policy: isize, handler: usize) {
+    let refused = if policy == 1 { this } else { 0 };
+    property_set(this, "cookiesRefused", refused as u64);
+    call_block_later(handler, [0, 0, 0]);
+}
+
+extern "C" fn cookie_policy(this: Id, _: Sel, handler: usize) {
+    let policy = usize::from(get_id(this, "cookiesRefused") != 0);
+    call_block_later(handler, [policy, 0, 0]);
 }
 
 extern "C" fn delete_cookie(this: Id, _: Sel, cookie: Id, handler: usize) {

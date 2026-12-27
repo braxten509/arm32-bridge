@@ -166,10 +166,11 @@ pub(super) fn run_connection_worker(inner: Arc<ConnectionInner>) {
         }
         transition_state(&inner, CONNECTION_STATE_PREPARING, 0);
 
-        let (has_tls, is_udp, parameters_snapshot, endpoint_id) = {
+        let (has_tls, is_quic, is_udp, parameters_snapshot, endpoint_id) = {
             let core = inner.core.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             (
                 core.parameters.stack.has_tls,
+                core.parameters.stack.transport_kind == Some(ProtocolKind::Quic),
                 core.parameters.stack.transport_kind == Some(ProtocolKind::Udp),
                 core.parameters.clone(),
                 core.endpoint,
@@ -177,6 +178,10 @@ pub(super) fn run_connection_worker(inner: Arc<ConnectionInner>) {
         };
         if has_tls {
             finish_worker_failed(&inner, ERROR_DOMAIN_TLS, TLS_ERROR_PROTOCOL);
+            return;
+        }
+        if is_quic {
+            finish_worker_failed(&inner, ERROR_DOMAIN_POSIX, super::socket_helpers::DARWIN_ENOTSUP);
             return;
         }
 

@@ -386,27 +386,6 @@ const OLD_NEARBY: &[Described] = &[
 
 const WALLET: &[Described] = &[
     Described {
-        name: "PKPaymentAuthorizationViewController",
-        parent: "UIViewController",
-        properties: &[("delegate", Weak)],
-        of_class: &[
-            ("canMakePayments", Whole(NO)),
-            ("canMakePaymentsUsingNetworks:", Whole(NO)),
-            ("canMakePaymentsUsingNetworks:capabilities:", Whole(NO)),
-        ],
-        // Apple gives nothing where paying is not possible.
-        of_object: &[("initWithPaymentRequest:", Nothing)],
-    },
-    Described {
-        name: "PKPassLibrary",
-        of_class: &[
-            ("isPassLibraryAvailable", Whole(NO)),
-            ("isPaymentPassActivationAvailable", Whole(NO)),
-        ],
-        of_object: &[("passes", EmptyList), ("containsPass:", Whole(NO))],
-        ..BARE
-    },
-    Described {
         name: "SKCloudServiceController",
         of_class: &[
             ("authorizationStatus", Whole(1)),

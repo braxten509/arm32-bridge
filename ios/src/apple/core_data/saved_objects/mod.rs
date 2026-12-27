@@ -41,6 +41,7 @@ mod sharing;
 mod snapshots;
 mod sqlite_file;
 mod state;
+mod store_registry;
 mod stores;
 mod tables;
 mod telling;

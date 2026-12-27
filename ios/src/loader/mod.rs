@@ -14,7 +14,8 @@
 //!
 //! Last the runtime glue (`symbols`, `trap`, `run`, `translator_link`, `output`, `varargs`, `cxx`,
 //! `cxx_newer`), and
-//! Android bridge helpers (`android`, `android_controllers`, `android_print`, `android_video`, `java_text`).
+//! Android bridge helpers (`android`, `android_controllers`, `android_photos`, `android_pointing`,
+//! `android_print`, `android_video`, `java_text`).
 
 mod byte_reader;
 mod chained_fixups;
@@ -84,6 +85,8 @@ pub mod android;
 mod android_controllers;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub mod android_http;
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+pub(crate) mod android_photos;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod android_pointing;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]

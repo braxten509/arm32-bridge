@@ -24,13 +24,16 @@ pub(super) const IP_VERSION_ANY: u32 = 0;
 pub(super) const IP_VERSION_4: u32 = 4;
 pub(super) const IP_VERSION_6: u32 = 6;
 
-/// Distinguishes the four built-in Network framework protocols.
+/// Distinguishes the built-in and custom Network framework protocols.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ProtocolKind {
     Ip,
     Tcp,
     Udp,
     Tls,
+    WebSocket,
+    Framer(Id),
+    Quic,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -84,6 +87,9 @@ pub(super) enum ProtocolOptionsState {
     Tcp(TcpOptionsState),
     Udp(UdpOptionsState),
     Tls { sec_options: Id },
+    WebSocket(super::websocket::WebSocketOptionsState),
+    Framer { definition: Id },
+    Quic(super::quic::QuicOptionsState),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -104,6 +110,11 @@ pub(super) enum ProtocolMetadataState {
     Ip(IpMetadataState),
     Tcp(TcpMetadataState),
     Udp,
+    WebSocket(super::websocket::WebSocketMetadataState),
+    Framer(super::framer::FramerMessageState),
+    /// Kept for QUIC metadata accessors even though QUIC transport is unavailable offline.
+    #[allow(dead_code)]
+    Quic(super::quic::QuicMetadataState),
 }
 
 #[derive(Clone)]
@@ -194,16 +205,6 @@ pub(super) fn register(registry: &mut Registry) {
         "nw_protocol_stack_copy_internet_protocol",
         stack_copy_internet_protocol as usize,
     );
-
-    registry.function("nw_tls_create_options", tls_create_options as usize);
-    registry.function(
-        "nw_tls_copy_sec_protocol_options",
-        tls_copy_sec_protocol_options as usize,
-    );
-    registry.function(
-        "nw_tls_copy_sec_protocol_metadata",
-        tls_copy_sec_protocol_metadata as usize,
-    );
 }
 
 /// Allocates a `+1` retained `nw_protocol_definition_t` for `kind`.
@@ -276,6 +277,9 @@ pub(super) fn metadata_kind(metadata: Id) -> Option<ProtocolKind> {
             ProtocolMetadataState::Ip(_) => ProtocolKind::Ip,
             ProtocolMetadataState::Tcp(_) => ProtocolKind::Tcp,
             ProtocolMetadataState::Udp => ProtocolKind::Udp,
+            ProtocolMetadataState::WebSocket(_) => ProtocolKind::WebSocket,
+            ProtocolMetadataState::Framer(framer) => ProtocolKind::Framer(framer.definition_id),
+            ProtocolMetadataState::Quic(_) => ProtocolKind::Quic,
         })
 }
 
@@ -347,6 +351,9 @@ pub(super) fn stack_snapshot(stack: Id) -> ProtocolStackSnapshot {
         Some(ProtocolOptionsState::Tls { .. }) => {
             transport_kind = Some(ProtocolKind::Tls);
         }
+        Some(ProtocolOptionsState::Quic(_)) => {
+            transport_kind = Some(ProtocolKind::Quic);
+        }
         _ => {}
     }
     let has_tls = transport_kind == Some(ProtocolKind::Tls)
@@ -394,11 +401,23 @@ fn clone_options(options: Id) -> Id {
             }
             allocate_options(ProtocolOptionsState::Tls { sec_options })
         }
+        Some(ProtocolOptionsState::WebSocket(state)) => allocate_options(ProtocolOptionsState::WebSocket(
+            super::websocket::clone_ws_options(&state),
+        )),
+        Some(ProtocolOptionsState::Framer { definition }) => {
+            if definition != 0 {
+                counted::retain(definition);
+            }
+            allocate_options(ProtocolOptionsState::Framer { definition })
+        }
+        Some(ProtocolOptionsState::Quic(state)) => {
+            allocate_options(ProtocolOptionsState::Quic(super::quic::clone_quic_options(&state)))
+        }
         None => 0,
     }
 }
 
-fn allocate_sec_options() -> Id {
+pub(super) fn allocate_sec_options() -> Id {
     let Some(&class) = SEC_OPTIONS_CLASS.get() else {
         return 0;
     };
@@ -414,10 +433,13 @@ fn clean_up_plain_object(object_id: Id) {
 }
 
 fn clean_up_definition(object_id: Id) {
-    definitions()
+    let removed = definitions()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&object_id);
+    if matches!(removed, Some(ProtocolKind::Framer(_))) {
+        super::framer::clean_up_framer_definition(object_id);
+    }
     runtime::object_finished(object_id);
 }
 
@@ -426,19 +448,35 @@ fn clean_up_options(object_id: Id) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&object_id);
-    if let Some(ProtocolOptionsState::Tls { sec_options }) = removed {
-        if sec_options != 0 {
-            counted::release(sec_options);
+    match removed {
+        Some(ProtocolOptionsState::Tls { sec_options }) => {
+            if sec_options != 0 {
+                counted::release(sec_options);
+            }
         }
+        Some(ProtocolOptionsState::WebSocket(state)) => super::websocket::clean_up_ws_options(state),
+        Some(ProtocolOptionsState::Framer { definition }) => {
+            if definition != 0 {
+                counted::release(definition);
+            }
+        }
+        Some(ProtocolOptionsState::Quic(state)) => super::quic::clean_up_quic_options(state),
+        _ => {}
     }
     runtime::object_finished(object_id);
 }
 
 fn clean_up_metadata(object_id: Id) {
-    metadata_table()
+    let removed = metadata_table()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(&object_id);
+    match removed {
+        Some(ProtocolMetadataState::WebSocket(state)) => super::websocket::clean_up_ws_metadata(state),
+        Some(ProtocolMetadataState::Framer(state)) => super::framer::clean_up_framer_message(state),
+        Some(ProtocolMetadataState::Quic(state)) => super::quic::clean_up_quic_metadata(state),
+        _ => {}
+    }
     runtime::object_finished(object_id);
 }
 
@@ -500,8 +538,15 @@ extern "C" fn options_copy_definition(options: Id) -> Id {
             ProtocolOptionsState::Tcp(_) => ProtocolKind::Tcp,
             ProtocolOptionsState::Udp(_) => ProtocolKind::Udp,
             ProtocolOptionsState::Tls { .. } => ProtocolKind::Tls,
+            ProtocolOptionsState::WebSocket(_) => ProtocolKind::WebSocket,
+            ProtocolOptionsState::Framer { definition } => ProtocolKind::Framer(*definition),
+            ProtocolOptionsState::Quic(_) => ProtocolKind::Quic,
         });
-    kind.map_or(0, create_definition)
+    match kind {
+        Some(ProtocolKind::Framer(definition)) if definition != 0 => counted::retain(definition),
+        Some(other) => create_definition(other),
+        None => 0,
+    }
 }
 
 extern "C" fn metadata_is_ip(metadata: Id) -> bool {
@@ -612,30 +657,4 @@ extern "C" fn stack_copy_internet_protocol(stack: Id) -> Id {
         counted::retain(protocol);
     }
     protocol
-}
-
-extern "C" fn tls_create_options() -> Id {
-    let sec_options = allocate_sec_options();
-    allocate_options(ProtocolOptionsState::Tls { sec_options })
-}
-
-extern "C" fn tls_copy_sec_protocol_options(options: Id) -> Id {
-    let sec_options = options_table()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&options)
-        .and_then(|state| match state {
-            ProtocolOptionsState::Tls { sec_options } => Some(*sec_options),
-            _ => None,
-        })
-        .unwrap_or(0);
-    if sec_options != 0 {
-        counted::retain(sec_options);
-    }
-    sec_options
-}
-
-extern "C" fn tls_copy_sec_protocol_metadata(_metadata: Id) -> Id {
-    // TLS handshakes are not performed on raw sockets here, so no TLS session metadata is produced.
-    0
 }

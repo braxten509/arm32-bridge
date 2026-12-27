@@ -50,6 +50,7 @@ mod network_tests;
 mod web_tests;
 
 pub use network_constants::CFStreamError;
+pub(crate) use transport::build_ns_http_response;
 
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;

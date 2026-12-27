@@ -118,23 +118,6 @@ const CLOUD_CALLS: &[Described] = &[
 
 const GAME_CALLS: &[Described] = &[
     Described {
-        name: "GKAccessPoint",
-        of_object: &[
-            ("triggerAccessPointWithAchievementID:handler:", Tell(1, &[])),
-            ("triggerAccessPointWithLeaderboardSetID:handler:", Tell(1, &[])),
-            (
-                "triggerAccessPointWithLeaderboardID:playerScope:timeScope:handler:",
-                Tell(3, &[]),
-            ),
-            ("triggerAccessPointWithPlayer:handler:", Tell(1, &[])),
-            ("triggerAccessPointForChallengesWithHandler:", Tell(0, &[])),
-            ("triggerAccessPointForFriendingWithHandler:", Tell(0, &[])),
-            ("triggerAccessPointForPlayTogetherWithHandler:", Tell(0, &[])),
-            ("triggerAccessPointForArcadeWithHandler:", Tell(0, &[])),
-        ],
-        ..BARE
-    },
-    Described {
         name: "GKMatchmaker",
         of_object: &[
             (
@@ -301,14 +284,6 @@ const OTHER_CALLS: &[Described] = &[
                 "renewCredentialsForAccount:completion:",
                 TellElsewhere(1, &[Says(2), NO_ACCOUNT]),
             ),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "WKHTTPCookieStore",
-        of_object: &[
-            ("setCookies:completionHandler:", Tell(1, &[])),
-            ("getCookiesForURL:completionHandler:", Tell(1, &[EmptyList])),
         ],
         ..BARE
     },

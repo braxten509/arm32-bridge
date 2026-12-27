@@ -15,8 +15,14 @@ const OBJECT_NOT_FOUND: i32 = -10842;
 const LENGTH_OFFSET: usize = 8;
 const BYTES_OFFSET: usize = 10;
 const PACKET_STEP: usize = 4;
-/// A `MIDIPacketList` starts with its packet count.
+/// A `MIDIPacketList` starts with its packet count; a `MIDIEventList` starts with protocol and count.
 const FIRST_PACKET: usize = 4;
+const EVENT_LIST_COUNT_OFFSET: usize = 4;
+const FIRST_EVENT_PACKET: usize = 8;
+const EVENT_WORD_COUNT_OFFSET: usize = 8;
+const EVENT_WORDS_OFFSET: usize = 12;
+const MAXIMUM_EVENT_WORDS: usize = 64;
+const EVENT_WORD_BYTES: usize = 4;
 /// Starts a message of any length, which no other message may share a packet with.
 const SYSTEM_EXCLUSIVE: u8 = 0xF0;
 
@@ -45,6 +51,7 @@ pub fn register(registry: &mut Registry) {
         "MIDIObjectGetDictionaryProperty": no_property, "MIDIObjectGetProperties": no_property,
         "MIDIObjectFindByUniqueID": not_found,
         "MIDIPacketListInit": start_packets, "MIDIPacketListAdd": add_packet,
+        "MIDIEventListInit": start_event_list, "MIDIEventListAdd": add_event_packet,
     );
 }
 
@@ -139,5 +146,100 @@ unsafe extern "C" fn add_packet(
         .add(LENGTH_OFFSET)
         .cast::<u16>()
         .write_unaligned((start + count) as u16);
+    packet
+}
+
+// ----- MIDI 1.0/2.0 Universal MIDI Packet event lists -----
+
+/// Stores the MIDI protocol, resets `numPackets` to zero, and returns the first packet slot.
+unsafe extern "C" fn start_event_list(list: *mut u8, protocol: i32) -> *mut u8 {
+    if list.is_null() {
+        return std::ptr::null_mut();
+    }
+    list.cast::<i32>().write_unaligned(protocol);
+    list.add(EVENT_LIST_COUNT_OFFSET).cast::<u32>().write_unaligned(0);
+    list.add(FIRST_EVENT_PACKET)
+}
+
+/// Appends `word_count` 32-bit UMP words to `list`, preserving `list` and returning null on overflow.
+unsafe extern "C" fn add_event_packet(
+    list: *mut u8,
+    list_size: usize,
+    current: *mut u8,
+    time: u64,
+    word_count: usize,
+    words: *const u32,
+) -> *mut u8 {
+    if list.is_null() || current.is_null() || word_count > MAXIMUM_EVENT_WORDS {
+        return std::ptr::null_mut();
+    }
+    if word_count > 0 && words.is_null() {
+        return std::ptr::null_mut();
+    }
+    let list_start = list as usize;
+    let Some(list_end) = list_start.checked_add(list_size) else {
+        return std::ptr::null_mut();
+    };
+    let current_address = current as usize;
+    if current_address < list_start + FIRST_EVENT_PACKET || current_address > list_end {
+        return std::ptr::null_mut();
+    }
+    let packets = list.add(EVENT_LIST_COUNT_OFFSET).cast::<u32>().read_unaligned();
+    let existing_words = if packets == 0 {
+        0usize
+    } else {
+        if current_address
+            .checked_add(EVENT_WORDS_OFFSET)
+            .is_none_or(|end| end > list_end)
+        {
+            return std::ptr::null_mut();
+        }
+        current.add(EVENT_WORD_COUNT_OFFSET).cast::<u32>().read_unaligned() as usize
+    };
+    let shares = packets > 0
+        && current.cast::<u64>().read_unaligned() == time
+        && existing_words.saturating_add(word_count) <= MAXIMUM_EVENT_WORDS;
+    let (packet, start_words) = if shares {
+        (current, existing_words)
+    } else if packets == 0 {
+        (current, 0)
+    } else {
+        let Some(packet_bytes) = existing_words
+            .checked_mul(EVENT_WORD_BYTES)
+            .and_then(|bytes| bytes.checked_add(EVENT_WORDS_OFFSET))
+        else {
+            return std::ptr::null_mut();
+        };
+        let Some(next_start) = current_address.checked_add(packet_bytes) else {
+            return std::ptr::null_mut();
+        };
+        (next_start.next_multiple_of(PACKET_STEP) as *mut u8, 0)
+    };
+    let Some(total_words) = start_words.checked_add(word_count) else {
+        return std::ptr::null_mut();
+    };
+    let Some(needed_end) = (packet as usize)
+        .checked_add(EVENT_WORDS_OFFSET)
+        .and_then(|base| base.checked_add(total_words.checked_mul(EVENT_WORD_BYTES)?))
+    else {
+        return std::ptr::null_mut();
+    };
+    if needed_end > list_end {
+        return std::ptr::null_mut();
+    }
+    if !shares {
+        packet.cast::<u64>().write_unaligned(time);
+        list.add(EVENT_LIST_COUNT_OFFSET)
+            .cast::<u32>()
+            .write_unaligned(packets + 1);
+    }
+    if word_count > 0 {
+        let destination = packet.add(EVENT_WORDS_OFFSET + start_words * EVENT_WORD_BYTES);
+        std::ptr::copy_nonoverlapping(words.cast::<u8>(), destination, word_count * EVENT_WORD_BYTES);
+    }
+    packet
+        .add(EVENT_WORD_COUNT_OFFSET)
+        .cast::<u32>()
+        .write_unaligned(total_words as u32);
     packet
 }

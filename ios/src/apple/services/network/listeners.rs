@@ -142,6 +142,7 @@ pub(super) fn publish_bonjour_if_configured(inner: &Arc<ListenerInner>, bound_ad
         &descriptor.service_type,
         &descriptor.name,
         bound_address,
+        &descriptor.text_record,
     );
     if handler != 0 {
         let endpoint = create_bonjour_endpoint_rust(&descriptor.name, &descriptor.service_type, &descriptor.domain);
@@ -278,6 +279,7 @@ fn clean_up_listener(object_id: Id) {
             release_block(block);
         }
     }
+    super::privacy::forget_extra_listener(object_id);
     runtime::object_finished(object_id);
 }
 

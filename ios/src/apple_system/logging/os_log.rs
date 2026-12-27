@@ -16,15 +16,56 @@
 //! Main parts, in order: message types, the log objects, the pack header and notes,
 //! `define_log_class`, `register`, the C entry points, the pack functions, and writing a line.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::keeping_errno;
-use super::message_format::{format_message, Source};
+use super::message_format::{format_message_structured, FormattedLog, RecordedComponent, Source};
 use crate::apple::shared::object::define_class;
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
 use crate::loader::varargs;
+
+const STORED_LOG_CAPACITY: usize = 4096;
+
+/// One structured in-process log entry retained for `OSLogStore`.
+#[derive(Clone, Debug)]
+pub(crate) struct StoredLogEntry {
+    pub(crate) timestamp: f64,
+    pub(crate) level: isize,
+    pub(crate) process_id: i32,
+    pub(crate) thread_id: u64,
+    pub(crate) subsystem: String,
+    pub(crate) category: String,
+    pub(crate) format_string: String,
+    pub(crate) composed_message: String,
+    pub(crate) components: Vec<RecordedComponent>,
+}
+
+static HISTORY: Mutex<Option<VecDeque<StoredLogEntry>>> = Mutex::new(None);
+static LAUNCH_EPOCH: OnceLock<f64> = OnceLock::new();
+
+fn current_epoch_seconds() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |duration| duration.as_secs_f64())
+}
+
+/// Returns the Unix timestamp when the logging subsystem started.
+pub(crate) fn launch_epoch() -> f64 {
+    *LAUNCH_EPOCH.get_or_init(current_epoch_seconds)
+}
+
+/// Returns a chronological snapshot of in-process `os_log` entries.
+pub(crate) fn snapshot_entries() -> Vec<StoredLogEntry> {
+    HISTORY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .map(|ring| ring.iter().cloned().collect())
+        .unwrap_or_default()
+}
 
 /// `os_log_type_t` values.
 const TYPE_INFO: u8 = 0x01;
@@ -128,9 +169,9 @@ extern "C" fn log_packed_buffer(
         } else {
             unsafe { std::slice::from_raw_parts(buffer, size as usize) }
         };
-        let format = unsafe { varargs::null_terminated_bytes(format) };
-        let message = format_message(format, Source::packed(bytes), saved_errno, true);
-        write_line(log, kind, &message);
+        let format_bytes = unsafe { varargs::null_terminated_bytes(format) };
+        let formatted = format_message_structured(format_bytes, Source::packed(bytes), saved_errno, true);
+        write_line(log, kind, format_bytes, formatted);
     });
 }
 
@@ -149,10 +190,10 @@ unsafe extern "C" fn ios_os_log_internal_impl(
         return;
     }
     keeping_errno(|saved_errno| {
-        let format = unsafe { varargs::null_terminated_bytes(format) };
+        let format_bytes = unsafe { varargs::null_terminated_bytes(format) };
         let source = Source::variadic(arguments);
-        let message = format_message(format, source, saved_errno, true);
-        write_line(log, kind, &message);
+        let formatted = format_message_structured(format_bytes, source, saved_errno, true);
+        write_line(log, kind, format_bytes, formatted);
     });
 }
 
@@ -214,9 +255,9 @@ extern "C" fn pack_send(pack: *const u8, log: Id, kind: u8) {
     keeping_errno(|_| {
         let header = unsafe { (pack as *const PackHeader).read_unaligned() };
         let bytes = unsafe { std::slice::from_raw_parts(pack.add(PACK_HEADER_BYTES), note.buffer_bytes) };
-        let format = unsafe { varargs::null_terminated_bytes(header.format) };
-        let message = format_message(format, Source::packed(bytes), note.saved_errno, true);
-        write_line(log, kind, &message);
+        let format_bytes = unsafe { varargs::null_terminated_bytes(header.format) };
+        let formatted = format_message_structured(format_bytes, Source::packed(bytes), note.saved_errno, true);
+        write_line(log, kind, format_bytes, formatted);
     });
 }
 
@@ -224,19 +265,56 @@ fn pack_notes() -> std::sync::MutexGuard<'static, Option<HashMap<usize, PackNote
     PACK_NOTES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn write_line(log: Id, kind: u8, message: &str) {
-    let name = LOGS
+fn write_line(log: Id, kind: u8, format_bytes: &[u8], formatted: FormattedLog) {
+    let raw_name = LOGS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .iter()
         .find(|(object, _)| *object == log)
-        .map(|(_, name)| format!(" [{name}]"))
+        .map(|(_, name)| name.clone())
         .unwrap_or_default();
+    let (subsystem, category) = raw_name
+        .split_once(':')
+        .map_or((String::new(), String::new()), |(first, second)| {
+            (first.to_string(), second.to_string())
+        });
+    let _ = launch_epoch();
+    let entry_level = match kind {
+        TYPE_DEBUG => 1,
+        TYPE_INFO => 2,
+        TYPE_ERROR => 4,
+        TYPE_FAULT => 5,
+        _ => 3,
+    };
+    let entry = StoredLogEntry {
+        timestamp: current_epoch_seconds(),
+        level: entry_level,
+        process_id: unsafe { libc::getpid() },
+        thread_id: unsafe { libc::pthread_self() } as u64,
+        subsystem,
+        category,
+        format_string: String::from_utf8_lossy(format_bytes).into_owned(),
+        composed_message: formatted.message.clone(),
+        components: formatted.components,
+    };
+    {
+        let mut guard = HISTORY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ring = guard.get_or_insert_with(|| VecDeque::with_capacity(STORED_LOG_CAPACITY));
+        if ring.len() >= STORED_LOG_CAPACITY {
+            ring.pop_front();
+        }
+        ring.push_back(entry);
+    }
+    let name = if raw_name.is_empty() {
+        String::new()
+    } else {
+        format!(" [{raw_name}]")
+    };
     let level = match kind {
         TYPE_INFO => " Info",
         TYPE_ERROR => " Error",
         TYPE_FAULT => " Fault",
         _ => "",
     };
-    crate::log!("os_log{name}{level}: {message}");
+    crate::log!("os_log{name}{level}: {}", formatted.message);
 }

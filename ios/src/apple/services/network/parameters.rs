@@ -182,6 +182,11 @@ pub(super) fn register(registry: &mut Registry) {
     );
 }
 
+/// Allocates a `+1` retained default `nw_parameters_t`.
+pub(super) fn create_default_parameters() -> Id {
+    parameters_create()
+}
+
 /// Captures an immutable snapshot of `parameters` for connection or listener setup.
 pub(super) fn snapshot(parameters: Id) -> ParametersSnapshot {
     let extracted = {
@@ -279,6 +284,7 @@ fn clean_up_parameters(object_id: Id) {
             }
         }
     }
+    super::privacy::forget_extra_parameters(object_id);
     runtime::object_finished(object_id);
 }
 

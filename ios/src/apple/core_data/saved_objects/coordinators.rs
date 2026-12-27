@@ -53,7 +53,6 @@ pub(super) fn register() {
     class_methods(
         class,
         &[
-            ("registeredStoreTypes", store_types as usize),
             ("metadataForPersistentStoreOfType:URL:error:", metadata_at as usize),
             (
                 "metadataForPersistentStoreOfType:URL:options:error:",
@@ -62,6 +61,7 @@ pub(super) fn register() {
             ("metadataForPersistentStoreWithURL:error:", metadata_at_place as usize),
         ],
     );
+    super::store_registry::register();
     methods(
         class,
         &[
@@ -119,7 +119,7 @@ fn text(words: &str) -> Id {
     counted::autorelease(string::make(words))
 }
 
-fn path_of(url: Id) -> String {
+pub(super) fn path_of(url: Id) -> String {
     match url {
         0 => String::new(),
         url => match runtime::send(url, "path", &[]) {
@@ -143,7 +143,7 @@ fn is_on(options: Id, name: &str) -> bool {
     value != 0 && collections::is_number(value) && collections::number_as_i64(value) != 0
 }
 
-fn kind_of(type_name: &str) -> Option<StoreKind> {
+pub(super) fn kind_of(type_name: &str) -> Option<StoreKind> {
     match type_name {
         "SQLite" => Some(StoreKind::Database),
         "Binary" | "XML" => Some(StoreKind::Whole),
@@ -541,12 +541,6 @@ extern "C" fn perform_and_wait(_: Id, _: Sel, block: usize) {
 }
 
 // ----- Asking about a file -----
-
-extern "C" fn store_types(_: Class, _: Sel) -> Id {
-    let class = runtime::class_named("NSPersistentStore");
-    let pairs = ["SQLite", "Binary", "InMemory"].map(|name| (text(name), class));
-    counted::autorelease(collections::dictionary_from(&pairs))
-}
 
 fn metadata_in(path: &str, type_name: &str) -> Result<Id, Id> {
     if !std::path::Path::new(path).exists() {

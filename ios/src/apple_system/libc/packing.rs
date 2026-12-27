@@ -1,11 +1,11 @@
 //! Apple's compression library (`compression.h`): packing and unpacking data in one go or in pieces.
 //!
-//! Newer games and video players unpack their downloads with it. The ways known here are zlib's plain
-//! deflate, LZFSE and LZ4 with or without Apple's block marks; LZMA and Brotli fail, as they do on Apple
-//! when data is damaged, so the game hears about it.
+//! Newer games and video players unpack their downloads with it. Supports zlib's plain deflate,
+//! LZFSE, LZ4 (marked or raw), LZMA (XZ/LZMA2), LZBITMAP, and Brotli.
 //!
-//! Used by `super::register` and `crate::apple::core_data::newer` (`NSData`'s own packing calls). Uses
-//! the `lzfse_rust` and `miniz_oxide` crates, `super::lz4_blocks` and `crate::loader::symbols`.
+//! Used by `super::register`, `crate::apple::core_data::newer` (`NSData`'s own packing calls), and
+//! `crate::apple::services::apple_archive`. Uses `lzfse_rust`, `miniz_oxide`,
+//! `super::{brotli_blocks, lz4_blocks, lzbitmap_blocks, xz_blocks}`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: the ways, `register`, whole buffers, streams, and the packers themselves.
 
@@ -15,14 +15,17 @@ use miniz_oxide::inflate::stream::{inflate, InflateState};
 use miniz_oxide::inflate::{decompress_to_vec, TINFLStatus};
 use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
 
-use super::lz4_blocks;
+use super::{brotli_blocks, lz4_blocks, lzbitmap_blocks, xz_blocks};
 use crate::loader::symbols::Registry;
 
 /// `compression_algorithm`.
-const LZ4: u32 = 0x100;
+pub(crate) const LZ4: u32 = 0x100;
 const LZ4_RAW: u32 = 0x101;
-const ZLIB: u32 = 0x205;
-const LZFSE: u32 = 0x801;
+pub(crate) const ZLIB: u32 = 0x205;
+pub(crate) const LZMA: u32 = 0x306;
+pub(crate) const LZBITMAP: u32 = 0x702;
+pub(crate) const LZFSE: u32 = 0x801;
+pub(crate) const BROTLI: u32 = 0xB02;
 /// zlib level 5 is what Apple's encoder uses.
 const LEVEL: u8 = 5;
 /// `compression_stream_operation` and `compression_stream_flags`.
@@ -125,7 +128,7 @@ struct State {
 /// Leaves the buffers as they are: a game may set them before or after. Apple streams no plain LZ4,
 /// which can't show where it ends.
 unsafe extern "C" fn stream_init(stream: *mut Stream, operation: u32, algorithm: u32) -> i32 {
-    let known = matches!(algorithm, LZ4 | ZLIB | LZFSE);
+    let known = matches!(algorithm, LZ4 | ZLIB | LZMA | LZBITMAP | LZFSE | BROTLI);
     if stream.is_null() || !known || !matches!(operation, ENCODE | DECODE) {
         crate::log!("compression_stream_init: way {algorithm:#x} is not known here");
         // The game may still use and close the stream, whose memory it never cleared.
@@ -228,7 +231,9 @@ impl State {
     fn may_be_whole(&self) -> bool {
         match self.algorithm {
             LZFSE => self.came.ends_with(b"bvx$"),
-            _ => self.came.ends_with(lz4_blocks::END),
+            LZ4 => self.came.ends_with(lz4_blocks::END),
+            LZMA => self.came.len() >= 24 && self.came.ends_with(&[0x59, 0x5A]),
+            _ => false,
         }
     }
 
@@ -242,11 +247,12 @@ impl State {
 
 // ----- The packers -----
 
-/// The way behind an `NSDataCompressionAlgorithm`; LZMA, its third, is not known here.
+/// The way behind an `NSDataCompressionAlgorithm`.
 pub(crate) fn way_of_data(kind: isize) -> Option<u32> {
     match kind {
         0 => Some(LZFSE),
         1 => Some(LZ4),
+        2 => Some(LZMA),
         3 => Some(ZLIB),
         _ => None,
     }
@@ -264,6 +270,9 @@ pub(crate) fn pack(algorithm: u32, bytes: &[u8]) -> Option<Vec<u8>> {
         LZ4 => Some(lz4_blocks::pack_marked(bytes)),
         LZ4_RAW if bytes.is_empty() => None,
         LZ4_RAW => Some(lz4_blocks::pack(bytes)),
+        LZMA => Some(xz_blocks::pack(bytes)),
+        LZBITMAP => Some(lzbitmap_blocks::pack(bytes)),
+        BROTLI => Some(brotli_blocks::pack(bytes)),
         _ => None,
     }
 }
@@ -290,6 +299,9 @@ pub(crate) fn unpack(algorithm: u32, bytes: &[u8], most: Option<usize>) -> Optio
             lz4_blocks::unpack(bytes, &mut whole, most)?;
             Some(whole)
         }
+        LZMA => xz_blocks::unpack(bytes, most),
+        LZBITMAP => lzbitmap_blocks::unpack(bytes, most),
+        BROTLI => brotli_blocks::unpack(bytes, most),
         _ => {
             crate::log!("packed data of kind {algorithm:#x} can't be read or written here");
             None

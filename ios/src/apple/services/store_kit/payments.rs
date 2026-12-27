@@ -89,7 +89,8 @@ pub(super) fn register() {
             ("productIdentifier", stored as usize),
             ("applicationUsername", stored as usize),
             ("requestData", stored as usize),
-            ("simulatesAskToBuyInSandbox", stubs::return_false as usize),
+            ("paymentDiscount", stored as usize),
+            ("simulatesAskToBuyInSandbox", payment_simulates_ask as usize),
         ],
     );
 
@@ -101,7 +102,8 @@ pub(super) fn register() {
             ("setProductIdentifier:", store_value as usize),
             ("setApplicationUsername:", store_value as usize),
             ("setRequestData:", store_value as usize),
-            ("setSimulatesAskToBuyInSandbox:", stubs::ignore_object as usize),
+            ("setPaymentDiscount:", store_value as usize),
+            ("setSimulatesAskToBuyInSandbox:", payment_set_simulates_ask as usize),
         ],
     );
 
@@ -136,6 +138,13 @@ define_property!(
     "quantity",
     isize,
     DEFAULT_PAYMENT_QUANTITY
+);
+define_property!(
+    payment_simulates_ask,
+    payment_set_simulates_ask,
+    "simulatesAskToBuyInSandbox",
+    bool,
+    false
 );
 
 fn payment_for(identifier: &str) -> Id {

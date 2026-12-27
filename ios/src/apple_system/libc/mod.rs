@@ -25,6 +25,7 @@ macro_rules! variadic {
 pub(crate) use variadic;
 
 mod availability;
+mod brotli_blocks;
 mod bsd_text;
 mod characters;
 mod checked_buffers;
@@ -37,6 +38,8 @@ mod error_messages;
 mod format;
 mod large_atomics;
 mod lz4_blocks;
+mod lzbitmap_blocks;
+mod lzma_decoder;
 mod maths;
 mod maths_more;
 mod numbers_and_lists;
@@ -57,6 +60,7 @@ mod vector_maths;
 mod vector_matrices;
 mod wide_streams;
 mod wide_text;
+pub(crate) mod xz_blocks;
 
 pub(crate) use error_messages::error_message;
 pub use format::stdout_file;

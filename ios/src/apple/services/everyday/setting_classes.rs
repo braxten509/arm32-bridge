@@ -7,13 +7,10 @@
 //!
 //! Main parts, in order: short names for the tables, `register`, and one table for each group.
 
-use crate::apple::shared::described::Answer::{
-    Fill, Itself, Make, NoPlace, Nothing, Part, Sent, Shared, Tell, TellElsewhere, Whole,
-};
-use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Weak};
+use crate::apple::shared::described::Answer::{Fill, Itself, Make, Nothing, Part, Sent, Shared, TellElsewhere};
+use crate::apple::shared::described::Kind::{Copied, Flag, Strong};
 use crate::apple::shared::described::{describe, Described, Kind, Told, BARE};
 
-const NO: isize = 0;
 const YES: isize = 1;
 const NIL: Told = Told::Whole(0);
 
@@ -361,24 +358,6 @@ const DOWNLOADS: &[Described] = &[
             ),
             ("endAccessingResources", Nothing),
             ("progress", Part("NSProgress")),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "GKAccessPoint",
-        properties: &[
-            ("active", Flag(false)),
-            ("showHighlights", Flag(false)),
-            ("location", Kind::Whole(0)),
-            ("parentWindow", Weak),
-        ],
-        of_class: &[("shared", Shared)],
-        of_object: &[
-            ("isVisible", Whole(NO)),
-            ("isPresentingGameCenter", Whole(NO)),
-            ("frameInScreenCoordinates", NoPlace),
-            ("triggerAccessPointWithHandler:", Tell(0, &[])),
-            ("triggerAccessPointWithState:handler:", Tell(1, &[])),
         ],
         ..BARE
     },

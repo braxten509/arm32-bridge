@@ -79,20 +79,10 @@ const ADDED: &[Described] = &[
         ..BARE
     },
     Described {
-        name: "AVAudioEngine",
-        properties: &[("musicSequence", Weak)],
-        ..BARE
-    },
-    Described {
         name: "AVSpeechSynthesizer",
         properties: &[("outputChannels", Copied)],
         // Speech goes to the phone's own voice, so there is no sound to hand out.
         of_object: &[("writeUtterance:toBufferCallback:", Nothing)],
-        ..BARE
-    },
-    Described {
-        name: "GCController",
-        of_object: &[("input", Number(0))],
         ..BARE
     },
     Described {

@@ -153,13 +153,9 @@ fn build_with_cmake() {
 
 fn watch_source_files() {
     let current_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    let project_root = std::path::Path::new(&current_dir)
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
+    // arm32-bridge: the C sources are beside this file; Cargo builds again every time for a watched
+    // file that is missing (see ARM32-BRIDGE.md, 13).
+    let project_root = std::path::Path::new(&current_dir);
 
     println!(
         "cargo:rerun-if-changed={}",
@@ -173,6 +169,10 @@ fn watch_source_files() {
     println!(
         "cargo:rerun-if-changed={}",
         project_root.join("qemu/configure").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        project_root.join("CMakeLists.txt").display()
     );
 
     // Directories to watch for changes

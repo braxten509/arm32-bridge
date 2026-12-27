@@ -8,9 +8,7 @@
 //!
 //! Main parts, in order: short names for the tables, `register`, and one table for each group.
 
-use crate::apple::shared::described::Answer::{
-    Close, EmptyList, Fill, Itself, Make, Nothing, Shared, Tell, TellElsewhere, Whole,
-};
+use crate::apple::shared::described::Answer::{Close, EmptyList, Make, Nothing, Shared, Tell, TellElsewhere, Whole};
 use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Weak};
 use crate::apple::shared::described::Told::{self, Failure};
 use crate::apple::shared::described::{describe, Described, Kind, BARE};
@@ -20,7 +18,6 @@ const NIL: Told = Told::Whole(0);
 /// What most of these frameworks count as "the player said no".
 const DENIED: isize = 2;
 const NO_PHOTOS: Told = Failure("PHPhotosErrorDomain", 3311, "Access to photos was denied.");
-const NO_CONTACTS: Told = Failure("CNErrorDomain", 100, "Access Denied");
 const NO_CALENDAR: Told = Failure("EKErrorDomain", 1, "Access denied");
 const NO_HEALTH: Told = Failure("com.apple.healthkit", 1, "Health data is unavailable on this device");
 const NO_MOTION: Told = Failure("CMErrorDomain", 109, "Not available on this device");
@@ -127,73 +124,9 @@ const PHOTOS: &[Described] = &[
         parent: "PHChangeRequest",
         ..BARE
     },
-    Described {
-        name: "PHPickerFilter",
-        of_class: &[
-            ("imagesFilter", Shared),
-            ("videosFilter", Shared),
-            ("livePhotosFilter", Shared),
-            ("anyFilterMatchingSubfilters:", Shared),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "PHPickerConfiguration",
-        properties: &[
-            ("preferredAssetRepresentationMode", Kind::Whole(0)),
-            ("selection", Kind::Whole(0)),
-            ("selectionLimit", Kind::Whole(1)),
-            ("filter", Copied),
-            ("preselectedAssetIdentifiers", Copied),
-        ],
-        of_object: &[("initWithPhotoLibrary:", Itself)],
-        ..BARE
-    },
-    Described {
-        name: "PHPickerViewController",
-        parent: "UIViewController",
-        properties: &[("configuration", Copied), ("delegate", Weak)],
-        of_object: &[
-            ("initWithConfiguration:", Fill(&["configuration"])),
-            (
-                "gamebridgeAnswerShown",
-                Close("delegate", "picker:didFinishPicking:", Told::EmptyList),
-            ),
-        ],
-        ..BARE
-    },
 ];
 
 const PEOPLE: &[Described] = &[
-    Described {
-        name: "CNContactStore",
-        of_class: &[("authorizationStatusForEntityType:", Whole(DENIED))],
-        of_object: &[
-            (
-                "requestAccessForEntityType:completionHandler:",
-                TellElsewhere(1, &[NIL, NO_CONTACTS]),
-            ),
-            ("unifiedContactsMatchingPredicate:keysToFetch:error:", Nothing),
-            ("unifiedContactWithIdentifier:keysToFetch:error:", Nothing),
-            ("containersMatchingPredicate:error:", Nothing),
-            ("defaultContainerIdentifier", Nothing),
-            ("enumerateContactsWithFetchRequest:error:usingBlock:", Whole(NO)),
-            ("executeSaveRequest:error:", Whole(NO)),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "CNContactFetchRequest",
-        properties: &[
-            ("keysToFetch", Copied),
-            ("predicate", Copied),
-            ("mutableObjects", Flag(false)),
-            ("unifyResults", Flag(true)),
-            ("sortOrder", Kind::Whole(0)),
-        ],
-        of_object: &[("initWithKeysToFetch:", Fill(&["keysToFetch"]))],
-        ..BARE
-    },
     Described {
         name: "CNContactPickerViewController",
         parent: "UIViewController",

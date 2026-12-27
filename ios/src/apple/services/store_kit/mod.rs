@@ -12,6 +12,7 @@ mod modern;
 mod payments;
 mod requests;
 mod storage;
+mod values;
 
 #[cfg(test)]
 mod store_kit_tests;
@@ -43,6 +44,7 @@ pub fn register(registry: &mut Registry) {
     requests::register();
     payments::register();
     modern::register(registry);
+    values::register();
 }
 
 /// Posts StoreKit callbacks to the main run loop, or to the active test loop under `cfg(test)`.

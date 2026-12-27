@@ -10,6 +10,7 @@
 //! Main parts, in order: submodule declarations and re-exports, error-code constants,
 //! `register`, shared error/callback helpers, and common offline completion stubs.
 
+mod activities;
 mod matches;
 mod newer_leaderboards;
 mod player;
@@ -53,6 +54,7 @@ pub fn register(registry: &mut Registry) {
     }
     player::register();
     newer_leaderboards::register();
+    activities::register();
     screens::register();
     matches::register();
     voice::register();

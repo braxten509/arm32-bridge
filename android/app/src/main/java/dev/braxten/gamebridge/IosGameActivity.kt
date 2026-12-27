@@ -1,6 +1,6 @@
 // The full-screen Android screen that runs an iPhone game, in its own process.
 // Used by IphoneGames.kt (it starts the screen); its native methods are called from the Rust iPhone layer (ios/src/android.rs).
-// Uses IosPicturesView.kt, IosSensors.kt, IosControllers.kt, IosVibration.kt, KeyboardInput.kt, IphoneScreen.kt, GameSettings.kt and Plist.kt.
+// Uses IosPicturesView.kt, IosSensors.kt, IosControllers.kt, IosVibration.kt, KeyboardInput.kt, IosPhotoPicker.kt, IosActivityHelpers.kt, IphoneScreen.kt, GameSettings.kt and Plist.kt.
 // Main parts: lifecycle (create, pause, resume), the game surface, touches, controllers, video, sound interruptions, and the native calls.
 
 package dev.braxten.gamebridge
@@ -8,7 +8,6 @@ package dev.braxten.gamebridge
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.os.Bundle
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -159,6 +158,26 @@ class IosGameActivity :
         }
     }
 
+    private val photos = IosPhotoPicker(this) { token, files -> nativeMediaPicked(token, files) }
+
+    /** Called by the game (any thread): the player is to choose pictures or videos. */
+    @Suppress("unused")
+    fun pickMedia(
+        token: Long,
+        kinds: String,
+        limit: Int,
+    ) {
+        runOnUiThread { photos.open(token, kinds, limit) }
+    }
+
+    override fun onActivityResult(
+        request: Int,
+        result: Int,
+        data: android.content.Intent?,
+    ) {
+        if (!photos.chosen(request, result, data)) super.onActivityResult(request, result, data)
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         // Android brings a closed game screen back with the request it first opened with; the newest one says which game.
@@ -208,20 +227,13 @@ class IosGameActivity :
             return
         }
         if (!screenRules.surfaceReady(width, height)) return
-        val app =
-            appFolder(intent) ?: run {
-                finish()
-                return
-            }
+        val app = appFolder(intent) ?: return finish()
         val home = File(filesDir, "ios/" + File(app).nameWithoutExtension).path
-        val name = gameName(File(app))
-        // Where a report goes when the game stops by mistake, readable without root.
-        val reports =
-            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Game Bridge/logs")
+        val name = iosGameName(this, File(app))
         System.loadLibrary(Games.iphoneEngine(File(app)))
-        nativeSetReport(name, reports.path)
+        nativeSetReport(name, iosReportFolder().path)
         // The settings on in its card's Settings… (saved, so they hold after a restart).
-        nativeSetSettings(GameSettings.env(filesDir, gameId(File(app))))
+        nativeSetSettings(GameSettings.env(filesDir, iosGameId(File(app))))
         nativeSetScreenRate(topScreenRate())
         nativeAccessibility(iosAccessibilitySwitches(this))
         sensors?.let {
@@ -252,14 +264,6 @@ class IosGameActivity :
         network = gameNetwork.also { it.start() }
         if (visibleScreen !== this) nativeLifecycle(false, false)
         syncSensors()
-        watchForStop(name)
-    }
-
-    private fun gameId(folder: File): String = iosGameId(folder)
-
-    private fun gameName(folder: File): String = iosGameName(this, folder)
-
-    private fun watchForStop(name: String) {
         stopPipe =
             watchIosStopPipe(this, name, nativeNoticeFd()) {
                 crashed = true
@@ -588,6 +592,11 @@ class IosGameActivity :
     private external fun nativePrepareShutdown()
 
     private external fun nativeMemoryWarning()
+
+    private external fun nativeMediaPicked(
+        token: Long,
+        files: String,
+    )
 
     private external fun nativeConnectivity(transport: Int)
 

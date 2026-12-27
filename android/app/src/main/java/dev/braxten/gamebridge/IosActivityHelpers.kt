@@ -1,6 +1,6 @@
-// Display refresh-rate selection and crash-notice pipe watcher helpers for IosGameActivity.
+// What IosGameActivity reads about a game, and the watcher of its crash-notice pipe.
 // Used by IosGameActivity. Uses Android Display, Looper MessageQueue, AlertDialog, and ParcelFileDescriptor.
-// Main parts, in order: fastest display mode helpers and crash stop-pipe monitoring.
+// Main parts, in order: the game's identifier, name and report folder, its screen rules, and crash stop-pipe monitoring.
 
 package dev.braxten.gamebridge
 
@@ -8,6 +8,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.os.Environment
 import android.os.Looper
 import android.os.MessageQueue
 import android.os.ParcelFileDescriptor
@@ -30,6 +31,10 @@ internal fun iosGameName(
     return IphoneGames.customName(context, iosGameId(folder))
         ?: text("CFBundleDisplayName") ?: text("CFBundleName") ?: folder.nameWithoutExtension
 }
+
+/** Where a report goes when a game stops by mistake, readable without root. */
+internal fun iosReportFolder(): File =
+    File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Game Bridge/logs")
 
 /** Screen rules read from a game's Info.plist, or defaults when missing. */
 internal fun iosScreenRules(folderPath: String?): IphoneScreen.Rules {

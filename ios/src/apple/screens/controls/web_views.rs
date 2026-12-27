@@ -74,8 +74,6 @@ pub(super) fn register() {
         &[
             ("initWithFrame:", web_view_init_with_frame as usize),
             ("initWithFrame:configuration:", wk_init_with_configuration as usize),
-            ("navigationDelegate", web_delegate as usize),
-            ("setNavigationDelegate:", web_set_delegate as usize),
             ("scrollView", web_scroll_view as usize),
         ],
     );
@@ -188,7 +186,7 @@ fn html_to_plain_text(html: &str) -> String {
 }
 
 /// Shows a page as plain text.
-pub(super) fn show_page(view: Id, html: &str) {
+pub(crate) fn show_page(view: Id, html: &str) {
     property_set_object(view, "lastHtml", string::make(html));
     let plain = html_to_plain_text(html);
     let bounds = frame_of(view).size;

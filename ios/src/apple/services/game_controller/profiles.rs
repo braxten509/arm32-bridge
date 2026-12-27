@@ -166,6 +166,15 @@ pub(super) fn lookup_element(profile: Id, name: &str) -> Id {
         .unwrap_or(0)
 }
 
+/// Returns `(buttons, axes, dpads)` entries registered on `profile`.
+pub(super) fn profile_element_entries(profile: Id) -> (Vec<(String, Id)>, Vec<(String, Id)>, Vec<(String, Id)>) {
+    table()
+        .as_ref()
+        .and_then(|table| table.get(&profile))
+        .map(|maps| (maps.buttons.clone(), maps.axes.clone(), maps.direction_pads.clone()))
+        .unwrap_or_default()
+}
+
 /// Updates `lastEventTimestamp` on `profile` to the current monotonic media time.
 pub(super) fn touch_timestamp(profile: Id) {
     if profile != 0 {

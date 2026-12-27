@@ -14,9 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use super::{
-    dispatch_on_queue, gamepads, main_queue_handle, profiles, BATTERY_STATE_FULL, CATEGORY_MFI, CATEGORY_TOUCH,
-    CONTROLLER_DID_BECOME_CURRENT, CONTROLLER_DID_CONNECT, CONTROLLER_DID_DISCONNECT, CONTROLLER_DID_STOP_CURRENT,
-    FULL_BATTERY_LEVEL, INSTANCE_SIZE, UNSET_PLAYER_INDEX,
+    dispatch_on_queue, gamepads, live_input, main_queue_handle, profiles, BATTERY_STATE_FULL, CATEGORY_MFI,
+    CATEGORY_TOUCH, CONTROLLER_DID_BECOME_CURRENT, CONTROLLER_DID_CONNECT, CONTROLLER_DID_DISCONNECT,
+    CONTROLLER_DID_STOP_CURRENT, FULL_BATTERY_LEVEL, INSTANCE_SIZE, UNSET_PLAYER_INDEX,
 };
 use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple::core_data::{collections, foundation, string};
@@ -123,6 +123,7 @@ pub(super) fn register() -> usize {
             ("gamepad", controller_legacy_gamepad as usize),
             ("microGamepad", controller_micro_gamepad as usize),
             ("physicalInputProfile", controller_physical_profile as usize),
+            ("input", controller_live_input as usize),
             ("battery", controller_battery as usize),
             ("haptics", controller_haptics as usize),
             ("motion", stubs::return_nil as usize),
@@ -465,6 +466,10 @@ extern "C" fn controller_physical_profile(this: Id, _: Sel) -> Id {
         0 => controller_micro_gamepad(this, 0),
         gamepad => gamepad,
     }
+}
+
+extern "C" fn controller_live_input(this: Id, _: Sel) -> Id {
+    live_input::live_input_for(this)
 }
 
 extern "C" fn controller_battery(this: Id, _: Sel) -> Id {

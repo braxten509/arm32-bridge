@@ -1,21 +1,19 @@
-//! Loading a page into a `UIWebView` or `WKWebView`, and telling the game how that goes.
+//! Loading a page into a `UIWebView`, and telling the game how that goes.
 //!
 //! A page is fetched on a thread of its own: a slow server must not hold the game still. The game
 //! hears of everything on its main thread. No web engine runs here, so a page shows as plain text.
 //!
-//! Used by `super::web_views` and `super::web_kit_calls`. Uses `super::helpers`,
+//! Used by `super::web_views`; `WKWebView` loads in `services::web_kit`. Uses `super::helpers`,
 //! `crate::apple::media::web` (fetching), `crate::apple::shared` (`object`, `done_blocks`,
 //! `counted`, `properties`), `services::extras` and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: `register`, which load is the current one, fetching, `UIWebView`'s
-//! loads, and `WKWebView`'s.
+//! Main parts, in order: `register`, which load is the current one, fetching and the loads.
 
 use super::helpers::{get_id, later, tell, text_of};
 use super::web_views::show_page;
-use crate::apple::core_data::string;
 use crate::apple::services::extras;
-use crate::apple::shared::object::{changing, methods, tells_itself};
-use crate::apple::shared::properties::{property_get, property_set, property_set_held, property_set_object};
+use crate::apple::shared::object::methods;
+use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple::shared::{counted, done_blocks};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -26,11 +24,8 @@ const URL_ERROR_NOT_CONNECTED: isize = -1009;
 /// The number of the load a view is busy with (0: none), and of its newest one.
 const LOAD_KEY: &str = "pageLoad";
 const NEWEST_KEY: &str = "newestPageLoad";
-const PROGRESS_KEY: &str = "loadProgress";
-/// WebKit's bar starts here as soon as a load does.
-const STARTED: f64 = 0.1;
 
-/// Adds the loading methods to both classes.
+/// Adds the loading methods.
 pub(super) fn register() {
     let old = runtime::class_named("UIWebView");
     methods(
@@ -39,18 +34,6 @@ pub(super) fn register() {
             ("loadRequest:", load_request as usize),
             ("isLoading", is_loading as usize),
             ("stopLoading", stop_old as usize),
-        ],
-    );
-    let new = runtime::class_named("WKWebView");
-    tells_itself(new, &["URL", "loading", "estimatedProgress"]);
-    methods(
-        new,
-        &[
-            ("loadRequest:", load_navigation as usize),
-            ("isLoading", is_loading as usize),
-            ("stopLoading", stop_new as usize),
-            ("URL", address as usize),
-            ("estimatedProgress", progress as usize),
         ],
     );
 }
@@ -162,7 +145,7 @@ fn load_error(code: isize) -> Id {
     counted::autorelease(extras::error("NSURLErrorDomain", code, text))
 }
 
-// ----- `UIWebView` -----
+// ----- Loads -----
 
 extern "C" fn load_request(this: Id, _: Sel, request: Id) {
     property_set_held(this, "request", request);
@@ -226,110 +209,5 @@ fn later_failed(view: Id, code: isize) {
 extern "C" fn stop_old(this: Id, _: Sel) {
     if stop(this) {
         later_failed(this, URL_ERROR_CANCELLED);
-    }
-}
-
-// ----- `WKWebView` -----
-
-fn set_progress(view: Id, share: f64) {
-    changing(view, "estimatedProgress", || {
-        property_set(view, PROGRESS_KEY, share.to_bits())
-    });
-}
-
-extern "C" fn progress(this: Id, _: Sel) -> f64 {
-    property_get(this, PROGRESS_KEY).map_or(0.0, f64::from_bits)
-}
-
-extern "C" fn address(this: Id, _: Sel) -> Id {
-    match get_id(this, "request") {
-        0 => 0,
-        request => runtime::send(request, "URL", &[]),
-    }
-}
-
-extern "C" fn load_navigation(this: Id, _: Sel, request: Id) -> Id {
-    let number = start_navigation(this, request);
-    later_in(Kept::new(this, request), number, move || {
-        tell_navigation(this, "webView:didStartProvisionalNavigation:");
-        fetch_aside(this, request, number, move |page| {
-            let code = match page {
-                Page::Text(text) => return finish_navigation(this, &text),
-                Page::Offline => URL_ERROR_NOT_CONNECTED,
-                Page::Missing => URL_ERROR_RESOURCE_UNAVAILABLE,
-            };
-            set_progress(this, 1.0);
-            changing(this, "loading", || stop(this));
-            navigation_failed(this, code);
-        });
-    });
-    0
-}
-
-/// Shows a page the game has itself; `base` is the address it is said to come from.
-pub(super) fn load_own(view: Id, text: String, base: Id) {
-    let base = match base {
-        0 => runtime::send(
-            runtime::class_named("NSURL"),
-            "URLWithString:",
-            &[string::make("about:blank")],
-        ),
-        base => base,
-    };
-    let request = runtime::send(runtime::class_named("NSURLRequest"), "requestWithURL:", &[base]);
-    let number = start_navigation(view, request);
-    later_in(Kept::new(view, 0), number, move || {
-        tell_navigation(view, "webView:didStartProvisionalNavigation:");
-        if is_current(view, number) {
-            finish_navigation(view, &text);
-        }
-    });
-}
-
-fn start_navigation(view: Id, request: Id) -> u64 {
-    stop_new(view, 0);
-    set_progress(view, STARTED);
-    changing(view, "URL", || property_set_held(view, "request", request));
-    changing(view, "loading", || begin(view))
-}
-
-fn finish_navigation(view: Id, text: &str) {
-    tell_navigation(view, "webView:didCommitNavigation:");
-    show_page(view, text);
-    set_progress(view, 1.0);
-    changing(view, "loading", || stop(view));
-    changing(view, "title", || {
-        property_set_object(view, "title", string::make(title_of(text)))
-    });
-    tell_navigation(view, "webView:didFinishNavigation:");
-}
-
-/// What stands between a page's title marks, or nothing.
-fn title_of(page: &str) -> &str {
-    let lower = page.to_ascii_lowercase();
-    let start = lower
-        .find("<title")
-        .and_then(|mark| Some(mark + lower[mark..].find('>')? + 1));
-    let end = lower.find("</title>");
-    match (start, end) {
-        (Some(start), Some(end)) if start <= end => page[start..end].trim(),
-        _ => "",
-    }
-}
-
-fn tell_navigation(view: Id, message: &str) {
-    tell(get_id(view, "delegate"), message, &[view, 0]);
-}
-
-fn navigation_failed(view: Id, code: isize) {
-    let message = "webView:didFailProvisionalNavigation:withError:";
-    tell(get_id(view, "delegate"), message, &[view, 0, load_error(code)]);
-}
-
-extern "C" fn stop_new(this: Id, _: Sel) {
-    if is_loading(this, 0) {
-        changing(this, "loading", || stop(this));
-        let kept = Kept::new(this, 0);
-        later(move || navigation_failed(kept.0[0], URL_ERROR_CANCELLED));
     }
 }

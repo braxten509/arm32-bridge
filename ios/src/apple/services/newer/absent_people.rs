@@ -146,61 +146,6 @@ const CLOUD: &[Described] = &[
 
 const PEOPLE: &[Described] = &[
     Described {
-        name: "CNLabeledValue",
-        properties: &[("identifier", Copied), ("label", Copied), ("value", Copied)],
-        of_class: &[
-            ("labeledValueWithLabel:value:", Make(&["label", "value"])),
-            ("localizedStringForLabel:", Nothing),
-        ],
-        of_object: &[("initWithLabel:value:", Fill(&["label", "value"]))],
-        ..BARE
-    },
-    Described {
-        name: "CNPhoneNumber",
-        properties: &[("stringValue", Copied)],
-        of_class: &[("phoneNumberWithStringValue:", Make(&["stringValue"]))],
-        of_object: &[("initWithStringValue:", Fill(&["stringValue"]))],
-        ..BARE
-    },
-    Described {
-        name: "CNContact",
-        properties: &[
-            ("identifier", Copied),
-            ("contactType", Number(0)),
-            ("givenName", Text("")),
-            ("middleName", Text("")),
-            ("familyName", Text("")),
-            ("nickname", Text("")),
-            ("organizationName", Text("")),
-            ("jobTitle", Text("")),
-            ("note", Text("")),
-            ("imageData", Copied),
-            ("thumbnailImageData", Copied),
-            ("phoneNumbers", Copied),
-            ("emailAddresses", Copied),
-            ("postalAddresses", Copied),
-            ("urlAddresses", Copied),
-            ("birthday", Copied),
-        ],
-        of_class: &[("descriptorForAllComparatorKeys", Nothing)],
-        of_object: &[
-            ("isKeyAvailable:", Whole(NO)),
-            ("areKeysAvailable:", Whole(NO)),
-            ("imageDataAvailable", Whole(NO)),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "CNContactFormatter",
-        properties: &[("style", Number(0))],
-        of_class: &[
-            ("stringFromContact:style:", Nothing),
-            ("descriptorForRequiredKeysForStyle:", Nothing),
-        ],
-        of_object: &[("stringFromContact:", Nothing)],
-        ..BARE
-    },
-    Described {
         name: "ABPeoplePickerNavigationController",
         parent: "UINavigationController",
         properties: &[
@@ -434,43 +379,6 @@ const GAMES: &[Described] = &[
             ("disconnect", Nothing),
             ("chooseBestHostingPlayerWithCompletionHandler:", Tell(0, &[NIL])),
         ],
-        ..BARE
-    },
-    Described {
-        name: "SKStorefront",
-        properties: &[("countryCode", Text("USA")), ("identifier", Text("143441"))],
-        ..BARE
-    },
-    Described {
-        name: "SKPaymentDiscount",
-        properties: &[
-            ("identifier", Copied),
-            ("keyIdentifier", Copied),
-            ("nonce", Copied),
-            ("signature", Copied),
-            ("timestamp", Strong),
-        ],
-        of_object: &[(
-            "initWithIdentifier:keyIdentifier:nonce:signature:timestamp:",
-            Fill(&["identifier", "keyIdentifier", "nonce", "signature", "timestamp"]),
-        )],
-        ..BARE
-    },
-    Described {
-        name: "SKDownload",
-        properties: &[
-            ("contentIdentifier", Copied),
-            ("contentURL", Copied),
-            ("contentVersion", Copied),
-            ("transaction", Strong),
-            ("error", Strong),
-        ],
-        of_class: &[
-            ("contentURLForProductID:", Nothing),
-            ("deleteContentForProductID:", Nothing),
-        ],
-        // Failed.
-        of_object: &[("downloadState", Whole(4)), ("state", Whole(4))],
         ..BARE
     },
     Described {

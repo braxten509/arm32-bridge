@@ -130,6 +130,15 @@ pub fn register(registry: &mut Registry) {
     services::refused_functions::register(registry);
     services::user_activity::register(registry);
     services::item_providers::register(registry);
+    services::web_kit::register(registry);
+    services::apple_archive::register(registry);
+    services::authentication_services::register(registry);
+    services::contacts_framework::register(registry);
+    services::pass_kit::register();
+    services::photos_ui::register();
+    services::natural_language::register();
+    services::os_log_store::register();
+    services::xpc::register(registry);
     services::accessibility::register(registry);
     services::everyday::register();
     services::haptics::register(registry);

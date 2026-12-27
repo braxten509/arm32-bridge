@@ -9,9 +9,10 @@
 //! and UDP option/metadata functions.
 
 use super::protocols::{
-    allocate_metadata, allocate_options, metadata_table, options_table, IpMetadataState, ProtocolMetadataState,
-    ProtocolOptionsState, TcpOptionsState, UdpOptionsState,
+    allocate_metadata, allocate_options, allocate_sec_options, metadata_table, options_table, IpMetadataState,
+    ProtocolMetadataState, ProtocolOptionsState, TcpOptionsState, UdpOptionsState,
 };
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
@@ -107,6 +108,15 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function(
         "nw_udp_options_set_prefer_no_checksum",
         udp_options_set_prefer_no_checksum as usize,
+    );
+    registry.function("nw_tls_create_options", tls_create_options as usize);
+    registry.function(
+        "nw_tls_copy_sec_protocol_options",
+        tls_copy_sec_protocol_options as usize,
+    );
+    registry.function(
+        "nw_tls_copy_sec_protocol_metadata",
+        tls_copy_sec_protocol_metadata as usize,
     );
 }
 
@@ -311,4 +321,29 @@ fn update_tcp_options(options: Id, update: impl FnOnce(&mut TcpOptionsState)) {
     if let Some(ProtocolOptionsState::Tcp(tcp_state)) = table.get_mut(&options) {
         update(tcp_state);
     }
+}
+
+extern "C" fn tls_create_options() -> Id {
+    let sec_options = allocate_sec_options();
+    allocate_options(ProtocolOptionsState::Tls { sec_options })
+}
+
+extern "C" fn tls_copy_sec_protocol_options(options: Id) -> Id {
+    let sec_options = options_table()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&options)
+        .and_then(|state| match state {
+            ProtocolOptionsState::Tls { sec_options } => Some(*sec_options),
+            _ => None,
+        })
+        .unwrap_or(0);
+    if sec_options != 0 {
+        counted::retain(sec_options);
+    }
+    sec_options
+}
+
+extern "C" fn tls_copy_sec_protocol_metadata(_metadata: Id) -> Id {
+    0
 }

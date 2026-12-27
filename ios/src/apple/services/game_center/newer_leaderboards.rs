@@ -64,8 +64,19 @@ pub(super) fn register() {
             super::class_two_lists_error_only as usize,
         )],
     );
-    // Nobody is ever given an entry, but games name the class.
-    define_class("GKLeaderboardEntry", "NSObject", 8);
+    // Nobody is ever given an entry offline, but games name the class and its fields.
+    let entry = define_class("GKLeaderboardEntry", "NSObject", 8);
+    methods(
+        entry,
+        &[
+            ("player", player as usize),
+            ("rank", entry_rank as usize),
+            ("score", entry_score as usize),
+            ("formattedScore", entry_formatted_score as usize),
+            ("context", context as usize),
+            ("date", entry_date as usize),
+        ],
+    );
     let score = define_class("GKLeaderboardScore", "NSObject", 8);
     methods(
         score,
@@ -123,3 +134,13 @@ define_property!(player, set_player, "player", id, 0);
 define_property!(value, set_value, "value", isize, 0);
 define_property!(context, set_context, "context", isize, 0);
 define_property!(leaderboard_name, set_leaderboard_name, "leaderboardID", copy, 0);
+define_property!(entry_rank, _set_entry_rank, "rank", isize, 0);
+define_property!(entry_score, _set_entry_score, "score", isize, 0);
+define_property!(
+    entry_formatted_score,
+    _set_entry_formatted_score,
+    "formattedScore",
+    copy,
+    0
+);
+define_property!(entry_date, _set_entry_date, "date", copy, 0);

@@ -65,3 +65,6 @@ Copied from crates.io; speed patches and one fix for arm32-bridge:
     (an Arch `unicorn` 2.1.4 package made it link `/usr/lib` without a static
     library, and would have dropped the fixes above): the patched copy here is
     always built with CMake.
+13. `build.rs`: the watched C sources are looked for beside the script. Upstream counts three folders up,
+    where they are not in this copy, and Cargo runs a build script again on every build while a watched
+    file is missing: Unicorn and everything above it was compiled again each time.

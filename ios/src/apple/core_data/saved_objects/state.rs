@@ -20,7 +20,7 @@ use super::shapes::{Model, Shape};
 use super::sqlite_file::Database;
 use crate::apple::core_data::plist;
 use crate::apple::shared::counted;
-use crate::apple_objects::runtime::Id;
+use crate::apple_objects::runtime::{Class, Id};
 
 /// A saved or new object's number; 0 is none.
 pub(super) type Key = u32;
@@ -231,6 +231,7 @@ pub(super) struct State {
     pub(super) stores: HashMap<Id, Store>,
     pub(super) coordinators: HashMap<Id, Coordinator>,
     pub(super) models: HashMap<Id, (Arc<Model>, usize)>,
+    pub(super) custom_store_classes: HashMap<String, Class>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);

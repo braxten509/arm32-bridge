@@ -17,6 +17,9 @@ mod dual_sense;
 mod elements;
 mod gamepads;
 mod keyboard_mouse;
+mod live_element_methods;
+mod live_elements;
+mod live_input;
 pub mod phone_input;
 mod profiles;
 mod scripted;
@@ -143,6 +146,7 @@ pub fn register(registry: &mut Registry) {
     dual_sense::register();
     profiles::register();
     gamepads::register();
+    live_input::register();
     small_classes::register();
     let device_protocol = devices::register();
     keyboard_mouse::register(device_protocol);
@@ -175,6 +179,7 @@ pub fn update_button(controller: Id, input_name: &str, value: f32, pressed: bool
             elements::apply_button_input(button, clamped, pressed, touched, queue);
         }
     }
+    live_input::notify_button(controller, input_name, clamped, pressed, touched, queue);
     if is_menu && pressed && !was_pressed {
         devices::dispatch_paused_handler(controller, queue);
     }
@@ -194,6 +199,7 @@ pub fn update_axis(controller: Id, input_name: &str, value: f32) {
             elements::apply_axis_input(axis, clamped, queue);
         }
     }
+    live_input::notify_axis(controller, input_name, clamped, queue);
 }
 
 /// Updates a named direction pad or thumbstick on `controller` and dispatches its handlers.
@@ -211,6 +217,7 @@ pub fn update_dpad(controller: Id, input_name: &str, x: f32, y: f32) {
             direction_pads::apply_dpad_input(dpad, clamped_x, clamped_y, queue);
         }
     }
+    live_input::notify_dpad(controller, input_name, clamped_x, clamped_y, queue);
 }
 
 /// Returns the `_dispatch_main_q` handle registered by `apple_system::mach`, or `0` if unavailable.

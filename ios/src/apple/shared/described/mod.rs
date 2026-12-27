@@ -7,14 +7,16 @@
 //! One set of C functions serves all of them. Each finds out what to do from the class that owns the
 //! method and the method's name.
 //!
-//! `screens` has what only screens, views and layers need.
+//! `screens` has what only screens, views and layers need, and `coding` lets them be archived.
 //!
 //! Main parts, in order: the tables' types (`Described`, `Kind`, `Answer`, `Told`), `describe`, `extend`, the
 //! lookup, getters and setters, answers, and makers.
 
+mod coding;
 mod screens;
 mod types;
 
+pub(crate) use coding::add_coding;
 pub use types::{encoding, wide_encoding};
 
 use std::collections::hash_map::Entry;
@@ -301,7 +303,7 @@ fn answer_of(object: Id, selector: Sel) -> Option<Answer> {
 }
 
 /// The described properties of an object, its parents' too.
-fn all_properties(object: Id) -> Vec<(&'static str, Kind)> {
+pub(crate) fn all_properties(object: Id) -> Vec<(&'static str, Kind)> {
     let own = OWN.read().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some(own) = own.as_ref() else {
         return Vec::new();

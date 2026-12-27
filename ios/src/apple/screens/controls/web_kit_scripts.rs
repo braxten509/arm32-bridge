@@ -1,13 +1,12 @@
 //! WebKit's script classes: content controller, user script, content world, and script message.
 //!
 //! Used by `web_kit_settings`. Uses `super::helpers`, `core_data::{collections, string}`,
-//! `shared::{object, properties, stubs}`, `apple_objects::runtime`, and `loader`.
+//! `shared::{object, properties}`, `apple_objects::runtime`, and `loader`.
 //!
-//! Main parts, in order: `register`, content worlds, user scripts, message handlers, and script
-//! messages.
+//! Main parts, in order: `register`, content worlds, user scripts, message handlers, script
+//! messages, and what the script runner asks.
 //!
-//! There is no JavaScript engine here: handlers and scripts are kept as asked, but no script runs,
-//! so no message ever arrives.
+//! The scripts run in `services::web_kit`, which asks here for the handlers and the app's scripts.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -16,7 +15,6 @@ use super::helpers::{copied, get_id, text_of, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
-use crate::apple::shared::stubs;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const PAGE_WORLD: &str = "gamebridge.page";
@@ -36,7 +34,7 @@ pub(super) fn register() {
             ("body", message_body as usize),
             ("name", message_name as usize),
             ("webView", message_web_view as usize),
-            ("frameInfo", stubs::return_nil as usize),
+            ("frameInfo", message_frame as usize),
             ("world", message_world as usize),
         ],
     );
@@ -63,8 +61,6 @@ pub(super) fn register() {
                 "removeAllScriptMessageHandlersFromContentWorld:",
                 remove_world_handlers as usize,
             ),
-            // No rule list can be made here, so there are never any to remove.
-            ("removeAllContentRuleLists", stubs::return_nothing as usize),
         ],
     );
 }
@@ -138,7 +134,8 @@ extern "C" fn script_init(this: Id, _: Sel, source: Id, time: isize, main_only: 
     this
 }
 
-extern "C" fn script_init_in_world(this: Id, selector: Sel, source: Id, time: isize, main_only: u8, _world: Id) -> Id {
+extern "C" fn script_init_in_world(this: Id, selector: Sel, source: Id, time: isize, main_only: u8, world: Id) -> Id {
+    property_set_object(this, "scriptWorld", world);
     script_init(this, selector, source, time, main_only)
 }
 
@@ -240,9 +237,60 @@ extern "C" fn message_web_view(this: Id, _: Sel) -> Id {
     get_id(this, "messageWebView")
 }
 
+extern "C" fn message_frame(this: Id, _: Sel) -> Id {
+    get_id(this, "messageFrame")
+}
+
 extern "C" fn message_world(this: Id, _: Sel) -> Id {
     match get_id(this, "messageWorld") {
         0 => world(PAGE_WORLD, None),
         world => world,
     }
+}
+
+// ----- For the script runner of `services::web_kit` -----
+
+/// The world a page's own scripts run in.
+pub(crate) fn world_of_pages() -> Id {
+    world(PAGE_WORLD, None)
+}
+
+/// The names a world's scripts can post messages to, for the view's content controller.
+pub(crate) fn handler_names(view: Id, world: Id) -> Vec<String> {
+    let controller = controller_of(view);
+    let handlers = HANDLERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    handlers
+        .keys()
+        .filter(|key| key.0 == controller && key.1 == world)
+        .map(|key| key.2.clone())
+        .collect()
+}
+
+/// The handler under `name`, or 0.
+pub(crate) fn handler(controller: Id, world: Id, name: &str) -> Id {
+    let handlers = HANDLERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    handlers
+        .get(&(controller, world, name.to_string()))
+        .copied()
+        .unwrap_or(0)
+}
+
+/// The app's scripts for a view: world, source and injection time (0 at the start).
+pub(crate) fn scripts_of_view(view: Id) -> Vec<(Id, String, isize)> {
+    let controller = controller_of(view);
+    collections::array_items(get_id(controller, "userScripts"))
+        .into_iter()
+        .map(|script| {
+            let world = match get_id(script, "scriptWorld") {
+                0 => world_of_pages(),
+                world => world,
+            };
+            (world, text_of(script_source(script, 0)), script_time(script, 0))
+        })
+        .collect()
+}
+
+fn controller_of(view: Id) -> Id {
+    let configuration = runtime::send(view, "configuration", &[]);
+    runtime::send(configuration, "userContentController", &[])
 }

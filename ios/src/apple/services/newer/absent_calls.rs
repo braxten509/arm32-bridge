@@ -4,16 +4,12 @@
 //!
 //! Main parts, in order: short names for the tables, `register`, and the tables.
 
-use crate::apple::shared::described::Answer::{
-    Close, EmptyList, Fails, Fill, Itself, Nothing, Part, Shared, Tell, Whole,
-};
+use crate::apple::shared::described::Answer::{EmptyList, Fill, Itself, Nothing, Part, Shared, Tell, Whole};
 use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Weak, Whole as Number};
 use crate::apple::shared::described::Told::{self, Failure};
 use crate::apple::shared::described::{describe, Described, BARE};
 
 const NO: isize = 0;
-const NIL: Told = Told::Whole(0);
-const SHOWN: &str = "gamebridgeAnswerShown";
 const NO_CALLS: Told = Failure("com.apple.CallKit.error.requesttransaction", 1, "Not available");
 const NO_VOICE: Told = Failure("IntentsErrorDomain", 1, "Not available");
 
@@ -92,43 +88,6 @@ const CALLS: &[Described] = &[
         properties: &[("delegate", Weak), ("desiredPushTypes", Copied)],
         of_object: &[("initWithQueue:", Itself), ("pushTokenForType:", Nothing)],
         ..BARE
-    },
-    Described {
-        name: "PKPaymentRequest",
-        properties: &[
-            ("merchantIdentifier", Copied),
-            ("countryCode", Copied),
-            ("currencyCode", Copied),
-            ("supportedNetworks", Copied),
-            ("paymentSummaryItems", Copied),
-            ("shippingMethods", Copied),
-            ("merchantCapabilities", Number(0)),
-            ("requiredBillingContactFields", Copied),
-            ("requiredShippingContactFields", Copied),
-            ("applicationData", Copied),
-        ],
-        of_class: &[("availableNetworks", EmptyList)],
-        ..BARE
-    },
-    // Without a wallet no file is a pass.
-    Described {
-        name: "PKPass",
-        of_object: &[(
-            "initWithData:error:",
-            Fails(1, "PKPassKitErrorDomain", 1, "The pass cannot be read."),
-        )],
-        ..BARE
-    },
-    Described {
-        name: "PKAddPassesViewController",
-        parent: "UIViewController",
-        properties: &[("delegate", Weak)],
-        of_class: &[("canAddPasses", Whole(NO))],
-        of_object: &[
-            ("initWithPass:", Itself),
-            ("initWithPasses:", Itself),
-            (SHOWN, Close("delegate", "addPassesViewControllerDidFinish:", NIL)),
-        ],
     },
     Described {
         name: "EAAccessoryManager",

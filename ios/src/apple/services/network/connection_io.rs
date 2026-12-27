@@ -41,6 +41,7 @@ const SOCKADDR_UN_MAX_PATH: usize = 107;
 #[derive(Clone)]
 struct LocalBonjourEntry {
     address: SocketAddr,
+    text_record: Vec<u8>,
 }
 
 /// Outcome of resolving an endpoint under the active parameters and offline policy.
@@ -67,22 +68,53 @@ fn bonjour_directory() -> &'static Mutex<HashMap<(String, String, String), Local
 }
 
 /// Registers an in-process Bonjour service advertised by a local `nw_listener_t`.
-pub(super) fn register_local_bonjour(domain: &str, service_type: &str, name: &str, address: SocketAddr) {
+pub(super) fn register_local_bonjour(
+    domain: &str,
+    service_type: &str,
+    name: &str,
+    address: SocketAddr,
+    text_record: &[u8],
+) {
     bonjour_directory()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(
             (domain.to_string(), service_type.to_string(), name.to_string()),
-            LocalBonjourEntry { address },
+            LocalBonjourEntry {
+                address,
+                text_record: text_record.to_vec(),
+            },
         );
+    super::browser::notify_service_added(domain, service_type, name, text_record);
 }
 
 /// Removes an in-process Bonjour service when its listener stops or cancels.
 pub(super) fn unregister_local_bonjour(domain: &str, service_type: &str, name: &str) {
+    let removed = bonjour_directory()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&(domain.to_string(), service_type.to_string(), name.to_string()))
+        .is_some();
+    if removed {
+        super::browser::notify_service_removed(domain, service_type, name);
+    }
+}
+
+/// Lists all currently advertised local Bonjour services as `(domain, type, name, txt_bytes)`.
+pub(super) fn list_local_bonjour() -> Vec<(String, String, String, Vec<u8>)> {
     bonjour_directory()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(&(domain.to_string(), service_type.to_string(), name.to_string()));
+        .iter()
+        .map(|((domain, service_type, name), entry)| {
+            (
+                domain.clone(),
+                service_type.clone(),
+                name.clone(),
+                entry.text_record.clone(),
+            )
+        })
+        .collect()
 }
 
 /// Checks interface requirements/prohibitions and resolves `endpoint` under offline rules.

@@ -26,6 +26,8 @@ pub(super) const DARWIN_ECANCELED: i32 = 89;
 pub(super) const DARWIN_EINVAL: i32 = 22;
 /// Darwin `ETIMEDOUT` (60).
 pub(super) const DARWIN_ETIMEDOUT: i32 = 60;
+/// Darwin `ENOTSUP` (45).
+pub(super) const DARWIN_ENOTSUP: i32 = 45;
 
 /// Linux/Android `SO_NO_CHECK` (`asm-generic/socket.h`), omitted from `libc` on Android.
 const SOCKET_OPTION_NO_CHECK: i32 = 11;

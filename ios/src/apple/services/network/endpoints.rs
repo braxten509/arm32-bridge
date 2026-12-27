@@ -124,6 +124,30 @@ pub(super) fn create_bonjour_endpoint_rust(name: &str, service_type: &str, domai
     })
 }
 
+/// Allocates a `+1` retained host/port endpoint parsed from a URL string.
+pub(super) fn create_url_endpoint_rust(url: &str) -> Id {
+    let trimmed = url.trim();
+    let (scheme, rest) = trimmed.split_once("://").unwrap_or(("http", trimmed));
+    let authority = rest.split('/').next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let (host, port) = if let Some(bracket_end) = authority.strip_prefix('[').and_then(|value| value.find(']')) {
+        let host_part = &authority[1..1 + bracket_end];
+        let after = &authority[2 + bracket_end..];
+        let parsed = after
+            .strip_prefix(':')
+            .map_or(parse_port_string(scheme), parse_port_string);
+        (host_part, parsed)
+    } else if let Some((host_part, port_part)) = authority.rsplit_once(':') {
+        (host_part, parse_port_string(port_part))
+    } else {
+        (authority, parse_port_string(scheme))
+    };
+    let Ok(hostname) = CString::new(host) else {
+        return 0;
+    };
+    allocate_endpoint(EndpointKind::Host { hostname, port })
+}
+
 /// Returns a cloned snapshot of an endpoint's kind if `endpoint` is valid.
 pub(super) fn endpoint_kind(endpoint: Id) -> Option<EndpointKind> {
     endpoints()

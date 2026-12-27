@@ -77,6 +77,10 @@ pub(super) fn register(registry: &mut Registry) {
         advertise_descriptor_create_bonjour_service as usize,
     );
     registry.function(
+        "nw_advertise_descriptor_create_application_service",
+        advertise_descriptor_create_application_service as usize,
+    );
+    registry.function(
         "nw_advertise_descriptor_set_txt_record",
         advertise_descriptor_set_text_record as usize,
     );
@@ -232,6 +236,36 @@ extern "C" fn advertise_descriptor_create_bonjour_service(
                 name: name_text,
                 service_type: type_text,
                 domain: domain_text,
+                text_record: Vec::new(),
+            },
+        );
+    counted::track(object_id, clean_up_advertise_descriptor);
+    object_id
+}
+
+extern "C" fn advertise_descriptor_create_application_service(application_service: *const libc::c_char) -> Id {
+    let Some(name_text) = read_cstring(application_service) else {
+        return 0;
+    };
+    if name_text.is_empty() {
+        return 0;
+    }
+    let Some(&class) = ADVERTISE_DESCRIPTOR_CLASS.get() else {
+        return 0;
+    };
+    let object_id = runtime::alloc_instance(class);
+    if object_id == 0 {
+        return 0;
+    }
+    advertise_descriptors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            object_id,
+            AdvertiseDescriptorSnapshot {
+                name: name_text,
+                service_type: "_applicationservice".to_string(),
+                domain: "local.".to_string(),
                 text_record: Vec::new(),
             },
         );

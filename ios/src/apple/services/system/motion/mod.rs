@@ -15,6 +15,7 @@ mod altimeter;
 mod attitude;
 mod dispatch;
 mod manager;
+mod records;
 mod samples;
 
 #[cfg(test)]
@@ -300,6 +301,7 @@ pub(super) fn register(registry: &mut Registry) {
     register_sample_classes();
     manager::register_manager();
     altimeter::register();
+    records::register();
 }
 
 /// Clears all motion hub samples, availability flags, and active managers between unit tests.

@@ -172,6 +172,11 @@ pub(crate) use scroll_gestures::{
 pub(crate) use scroll_motion::frame_delay;
 pub use shadow::{make_shadow, shadow_parts};
 pub(crate) use spinners::spinner_show;
+pub(crate) use web_views::show_page as show_web_page;
+/// The content controller's handlers and scripts, for running them.
+pub(crate) mod script_content {
+    pub(crate) use super::web_kit_scripts::{handler, handler_names, scripts_of_view, world_of_pages};
+}
 pub(crate) use tables::{
     add_path, clear_selection, deselect_path, heading_parts, registered_class, same_path, select_path, selected,
 };

@@ -156,6 +156,23 @@ pub(super) fn register() {
             ("incompleteAchievementImage", placeholder_achievement_image as usize),
         ],
     );
+    methods(
+        description,
+        &[
+            ("identifier", identifier as usize),
+            ("setIdentifier:", set_identifier as usize),
+            ("groupIdentifier", description_group as usize),
+            ("title", description_title as usize),
+            ("achievedDescription", description_achieved as usize),
+            ("unachievedDescription", description_unachieved as usize),
+            ("maximumPoints", description_maximum_points as usize),
+            ("isHidden", description_is_hidden as usize),
+            ("isReplayable", description_is_replayable as usize),
+            ("rarityPercent", description_rarity_percent as usize),
+            ("setRarityPercent:", description_set_rarity_percent as usize),
+            ("loadImageWithCompletionHandler:", nothing_then_error as usize),
+        ],
+    );
 
     let score = define_class("GKScore", "NSObject", 8);
     class_methods(
@@ -250,6 +267,44 @@ pub(super) fn register() {
 }
 
 define_property!(identifier, set_identifier, "identifier", copy, 0);
+define_property!(description_group, _set_description_group, "groupIdentifier", copy, 0);
+define_property!(description_title, _set_description_title, "title", copy, 0);
+define_property!(
+    description_achieved,
+    _set_description_achieved,
+    "achievedDescription",
+    copy,
+    0
+);
+define_property!(
+    description_unachieved,
+    _set_description_unachieved,
+    "unachievedDescription",
+    copy,
+    0
+);
+define_property!(
+    description_maximum_points,
+    _set_description_maximum_points,
+    "maximumPoints",
+    isize,
+    0
+);
+define_property!(description_is_hidden, _set_description_is_hidden, "hidden", bool, false);
+define_property!(
+    description_is_replayable,
+    _set_description_is_replayable,
+    "replayable",
+    bool,
+    false
+);
+define_property!(
+    description_rarity_percent,
+    description_set_rarity_percent,
+    "rarityPercent",
+    id,
+    0
+);
 define_property!(percent_complete, set_percent_complete, "percentComplete", f64, 0.0);
 define_property!(
     leaderboard_player_scope,

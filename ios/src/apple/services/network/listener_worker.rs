@@ -51,6 +51,11 @@ pub(super) fn run_listener_worker(inner: Arc<ListenerInner>) {
         finish_listener_failed(&inner, error);
         return;
     }
+    if parameters_snapshot.stack.transport_kind == Some(ProtocolKind::Quic) {
+        let error = create_posix_error(super::socket_helpers::DARWIN_ENOTSUP);
+        finish_listener_failed(&inner, error);
+        return;
+    }
 
     let is_udp = parameters_snapshot.stack.transport_kind == Some(ProtocolKind::Udp);
     let bind_address = choose_bind_address(requested_port, &parameters_snapshot);
