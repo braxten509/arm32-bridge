@@ -1,7 +1,7 @@
 //! `UIScene` and `UIWindowScene`: the app's one scene, and the launch of apps that use scenes.
 //!
 //! Used by `views::register` and `services::app` (launch and going to the background or back).
-//! Uses `super::{screen, window, traits}`, `core_data::{collections, foundation, plist, string}`,
+//! Uses `super::{screen, window}`, `core_data::{collections, foundation, plist, string}`,
 //! `graphics::geometry`, `services::extras`, `shared`, `loader`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: constants, `register`, the manifest, the one scene and its session,
@@ -15,7 +15,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::screen::app_info;
-use super::traits::device_collection;
 use super::window::{key_window, windows};
 use crate::apple::core_data::plist::Value;
 use crate::apple::core_data::{collections, foundation, string};
@@ -107,7 +106,6 @@ fn register_scene_classes() {
             ("windows", scene_windows as usize),
             ("keyWindow", scene_key_window as usize),
             ("interfaceOrientation", orientation as usize),
-            ("traitCollection", traits as usize),
             ("sizeRestrictions", stubs::return_nil as usize),
             (
                 "requestGeometryUpdateWithPreferences:errorHandler:",
@@ -505,10 +503,6 @@ extern "C" fn scene_key_window(this: Id, _: Sel) -> Id {
 extern "C" fn orientation(_this: Id, _: Sel) -> isize {
     let app = runtime::send(runtime::class_named("UIApplication"), "sharedApplication", &[]);
     runtime::send(app, "statusBarOrientation", &[]) as isize
-}
-
-extern "C" fn traits(_this: Id, _: Sel) -> Id {
-    device_collection()
 }
 
 /// The screen cannot be turned on request: asking for the way it already faces succeeds.

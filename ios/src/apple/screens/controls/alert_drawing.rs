@@ -19,6 +19,7 @@ use super::scroll::scroll_resize_content;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{glossy_image, Gloss};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
+use crate::apple::screens::traits::{shade, shade_color, Look, Shade};
 use crate::apple::screens::views::{built_for_ios6, key_window, place_upright, view_state};
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Id};
@@ -36,15 +37,18 @@ const EDITING_CHANGED: usize = 1 << 17;
 const EDITING_DID_END_ON_EXIT: usize = 1 << 19;
 
 /// iOS 7 system blue tint for alert buttons.
-const TINT: [f64; 4] = [0.0, 0.478, 1.0, 1.0];
-const DESTRUCTIVE: [f64; 4] = [1.0, 0.231, 0.188, 1.0];
+const TINT: Shade = ([0.0, 0.478, 1.0, 1.0], [0.04, 0.518, 1.0, 1.0]);
+const DESTRUCTIVE: Shade = ([1.0, 0.231, 0.188, 1.0], [1.0, 0.271, 0.227, 1.0]);
 const DISABLED_TITLE: [f64; 4] = [0.6, 0.6, 0.6, 1.0];
-const LINE: [f64; 4] = [0.8, 0.8, 0.8, 1.0];
+const LINE: Shade = ([0.8, 0.8, 0.8, 1.0], [0.33, 0.33, 0.345, 1.0]);
 const WHITE: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
 const BLACK: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
+/// The words, and the ground of a text field.
+const TEXT: Shade = ([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]);
+const FIELD: Shade = ([1.0, 1.0, 1.0, 1.0], [0.11, 0.11, 0.118, 1.0]);
 const BACKDROP: [f64; 4] = [0.0, 0.0, 0.0, 0.4];
-const PANEL_BACKGROUND: [f64; 4] = [0.97, 0.97, 0.97, 1.0];
-const SHEET_TITLE_COLOR: [f64; 4] = [0.56, 0.56, 0.58, 1.0];
+const PANEL_BACKGROUND: Shade = ([0.97, 0.97, 0.97, 1.0], [0.145, 0.145, 0.155, 1.0]);
+const SHEET_TITLE_COLOR: Shade = ([0.56, 0.56, 0.58, 1.0], [0.56, 0.56, 0.58, 1.0]);
 
 const IOS6_ALERT_WIDTH: f64 = 284.0;
 const IOS6_ALERT_MARGIN: f64 = 11.0;
@@ -101,6 +105,7 @@ pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
     for child in view_state(this).subviews.clone() {
         runtime::send(child, "removeFromSuperview", &[]);
     }
+    let _look = Look::of(window);
     place_upright(window, this);
     let area = view_state(this).frame.size;
     runtime::send(this, "setBackgroundColor:", &[colored(BACKDROP)]);
@@ -114,7 +119,7 @@ pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
         ALERT_WIDTH
     };
     let inner = width - 2.0 * ALERT_MARGIN;
-    let panel = add_view(this, "UIView", Rect::default(), Some(PANEL_BACKGROUND));
+    let panel = add_view(this, "UIView", Rect::default(), Some(shade(PANEL_BACKGROUND)));
 
     let (title, message) = (text_of(get_id(this, "title")), text_of(get_id(this, "message")));
     let mut y = if title.is_empty() && message.is_empty() {
@@ -123,15 +128,15 @@ pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
         20.0
     };
     let (title_font, title_color) = if sheet {
-        (font(SYSTEM_FONT, 13.0), SHEET_TITLE_COLOR)
+        (font(SYSTEM_FONT, 13.0), shade(SHEET_TITLE_COLOR))
     } else {
-        (font(BOLD_FONT, 17.0), BLACK)
+        (font(BOLD_FONT, 17.0), shade(TEXT))
     };
     y += add_alert_label(panel, &title, title_font, title_color, y, inner);
     if !title.is_empty() && !message.is_empty() {
         y += 4.0;
     }
-    y += add_alert_label(panel, &message, font(SYSTEM_FONT, 13.0), BLACK, y, inner);
+    y += add_alert_label(panel, &message, font(SYSTEM_FONT, 13.0), shade(TEXT), y, inner);
     let fields = collections::array_items(get_id(this, "textFields"));
     for (index, &field) in fields.iter().enumerate() {
         y += if index == 0 { 14.0 } else { 0.0 };
@@ -140,10 +145,10 @@ pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
             panel,
             "UIView",
             Rect::new(frame.origin.x - 0.5, y - 0.5, inner + 1.0, ALERT_FIELD_HEIGHT + 1.0),
-            Some(LINE),
+            Some(shade(LINE)),
         );
         set_frame(field, frame);
-        runtime::send(field, "setBackgroundColor:", &[colored(WHITE)]);
+        runtime::send(field, "setBackgroundColor:", &[shade_color(FIELD)]);
         runtime::send(field, "setBorderStyle:", &[3]);
         if get_id(field, "font") == 0 {
             runtime::send(field, "setFont:", &[font(SYSTEM_FONT, 13.0)]);
@@ -170,14 +175,14 @@ pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
             panel,
             "UIView",
             Rect::new(frame.origin.x, frame.origin.y, frame.size.width, 0.5),
-            Some(LINE),
+            Some(shade(LINE)),
         );
         if side_by_side && index == 1 {
             add_view(
                 panel,
                 "UIView",
                 Rect::new(frame.origin.x, frame.origin.y, 0.5, frame.size.height),
-                Some(LINE),
+                Some(shade(LINE)),
             );
         }
         let button = runtime::send(runtime::class_named("UIButton"), "buttonWithType:", &[0]);
@@ -185,9 +190,9 @@ pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
         runtime::send(button, "setTitle:forState:", &[string::make(title), 0]);
         let signed_index = index as isize;
         let color = if signed_index == buttons.destructive {
-            DESTRUCTIVE
+            shade(DESTRUCTIVE)
         } else {
-            TINT
+            shade(TINT)
         };
         runtime::send(button, "setTitleColor:forState:", &[colored(color), 0]);
         runtime::send(button, "setTitleColor:forState:", &[colored(DISABLED_TITLE), 2]);
@@ -210,7 +215,12 @@ pub(super) fn alert_draw(this: Id, sheet: bool) -> bool {
     let whole = y + rows as f64 * ALERT_BUTTON_HEIGHT;
     let [text_shown, height] = keep_on_screen(panel, width, [y, whole], area.height, ALERT_LEAST_BUTTONS);
     if height < whole {
-        add_view(panel, "UIView", Rect::new(0.0, text_shown, width, 0.5), Some(LINE));
+        add_view(
+            panel,
+            "UIView",
+            Rect::new(0.0, text_shown, width, 0.5),
+            Some(shade(LINE)),
+        );
     }
     let top = if sheet {
         area.height - height - 8.0

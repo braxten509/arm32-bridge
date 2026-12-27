@@ -15,6 +15,7 @@ use super::helpers::{class_is, colored, frame_of, get_flag, get_float, get_id, n
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{symbol_picture, SIDE_PER_POINT};
 use crate::apple::graphics::geometry::Rect;
+use crate::apple::screens::traits::{is_dark_for, shade_color, Shade};
 use crate::apple::screens::views::{
     built_for_ios6, image_changed, image_info, image_points, screen_points, view_state,
 };
@@ -51,7 +52,7 @@ const EDGE_RGBA: [f64; 4] = [0.0, 0.0, 0.0, 0.3];
 const LIGHT_TEXT_RGBA: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
 const DARK_TEXT_RGBA: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
 const DISABLED_TEXT_RGBA: [f64; 4] = [0.6, 0.6, 0.6, 1.0];
-const TINT_BLUE_RGBA: [f64; 4] = [0.0, 0.48, 1.0, 1.0];
+const TINT_BLUE_RGBA: Shade = ([0.0, 0.48, 1.0, 1.0], [0.04, 0.518, 1.0, 1.0]);
 
 /// Rebuilds the managed label and button subviews for a `UINavigationBar` or `UIToolbar`.
 pub(super) fn refresh_bar(bar: Id) {
@@ -93,7 +94,7 @@ pub(super) fn apply_bar_background(bar: Id) {
 }
 
 fn is_dark_bar(bar: Id) -> bool {
-    property_get(bar, "barStyle").unwrap_or(0) as isize != 0
+    property_get(bar, "barStyle").unwrap_or(0) as isize != 0 || is_dark_for(bar)
 }
 
 fn remove_managed_subviews(bar: Id) {
@@ -185,7 +186,7 @@ fn button_tint(item: Id, bar: Id) -> Id {
     if is_dark_bar(bar) && built_for_ios6() {
         return colored(LIGHT_TEXT_RGBA);
     }
-    colored(TINT_BLUE_RGBA)
+    shade_color(TINT_BLUE_RGBA)
 }
 
 /// The font and color in a dictionary of text attributes, 0 for those it doesn't have.

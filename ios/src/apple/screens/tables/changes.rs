@@ -19,6 +19,7 @@ use crate::apple::core_data::collections;
 use crate::apple::graphics::animation::Value;
 use crate::apple::graphics::geometry::Point;
 use crate::apple::screens::controls;
+use crate::apple::screens::controls::drag_and_drop::extra_rows;
 use crate::apple::screens::views::may_animate;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::property_set;
@@ -135,6 +136,7 @@ pub(super) fn register() {
             ("insertRowsAtIndexPaths:withRowAnimation:", insert_rows as usize),
             ("deleteRowsAtIndexPaths:withRowAnimation:", delete_rows as usize),
             ("reloadRowsAtIndexPaths:withRowAnimation:", reload_rows as usize),
+            ("reconfigureRowsAtIndexPaths:", refill_rows as usize),
             ("moveRowAtIndexPath:toIndexPath:", move_row as usize),
             ("insertSections:withRowAnimation:", insert_sections as usize),
             ("deleteSections:withRowAnimation:", delete_sections as usize),
@@ -163,8 +165,31 @@ extern "C" fn end(this: Id, _: Sel) {
         (changes.open == 0).then(|| gathered.remove(&this)).flatten()
     });
     if let Some(changes) = done {
-        make(this, &changes);
+        make(this, &with_extra_rows(this, changes));
     }
+}
+
+/// The changes with the places on screen instead of the data source's, and those of rows only the table knows.
+fn with_extra_rows(table: Id, mut changes: Changes) -> Changes {
+    use extra_rows::Change;
+    let new = std::mem::take(&mut changes.new_rows).into_iter().map(Change::Insert);
+    let gone = std::mem::take(&mut changes.gone_rows).into_iter().map(Change::Delete);
+    let moved = std::mem::take(&mut changes.moved_rows).into_iter();
+    let told: Vec<Change> = new
+        .chain(gone)
+        .chain(moved.map(|(from, to)| Change::Move(from, to)))
+        .collect();
+    for place in &mut changes.read_again {
+        *place = extra_rows::shown_before(table, *place);
+    }
+    for change in extra_rows::made(table, &told) {
+        match change {
+            Change::Insert(new) => changes.new_rows.push(new),
+            Change::Delete(gone) => changes.gone_rows.push(gone),
+            Change::Move(from, to) => changes.moved_rows.push((from, to)),
+        }
+    }
+    changes
 }
 
 /// Adds a change to those gathered, or makes it right away.
@@ -207,6 +232,14 @@ extern "C" fn delete_rows(this: Id, _: Sel, paths: Id, animation: isize) {
 extern "C" fn reload_rows(this: Id, _: Sel, paths: Id, animation: isize) {
     let places = places_in(paths);
     gather(this, animation, |changes| changes.read_again.extend(places));
+}
+
+/// Fills the cells of these rows again where they are, then gives each the height it needs now.
+extern "C" fn refill_rows(this: Id, _: Sel, paths: Id) {
+    for place in places_in(paths) {
+        super::reuse::fill_again(this, extra_rows::shown_before(this, place));
+    }
+    super::lay_out_again(this);
 }
 
 extern "C" fn move_row(this: Id, _: Sel, from: Id, to: Id) {

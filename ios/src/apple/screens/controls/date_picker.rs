@@ -28,6 +28,7 @@ use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::pictures;
 use crate::apple::screens::touch;
+use crate::apple::screens::traits::{shade, Shade};
 use crate::apple::services::extras;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set};
@@ -42,8 +43,8 @@ const TEXT_SIZE: f64 = 21.0;
 const BAND_CORNER: f64 = 7.0;
 const BAND_INSET: f64 = 8.0;
 const FADED_ALPHA: f64 = 0.45;
-const TEXT_COLOR: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
-const BAND_COLOR: [f64; 4] = [0.463, 0.463, 0.502, 0.12];
+const TEXT_COLOR: Shade = ([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]);
+const BAND_COLOR: Shade = ([0.463, 0.463, 0.502, 0.12], [0.463, 0.463, 0.502, 0.24]);
 const UNIX_AT_2001: f64 = 978_307_200.0;
 const SECONDS_PER_DAY: f64 = 86_400.0;
 const SECONDS_PER_MINUTE: f64 = 60.0;
@@ -214,7 +215,7 @@ fn refresh(this: Id) {
         band,
         Rect::new(BAND_INSET, middle, (size.width - 2.0 * BAND_INSET).max(0.0), ROW_HEIGHT),
     );
-    paint(band, BAND_COLOR);
+    paint(band, shade(BAND_COLOR));
     round(band, BAND_CORNER);
     let wheels = columns(mode(this));
     let value = wheel_value(this);
@@ -238,7 +239,7 @@ fn refresh(this: Id) {
                     turned(column, value, offset, step_minutes(this)).map(|row| text(column, row, today))
                 })
                 .unwrap_or_default();
-            let mut color = color_or(this, "textColor", TEXT_COLOR);
+            let mut color = color_or(this, "textColor", shade(TEXT_COLOR));
             let away = offset as f64 - past;
             // A row gets its full color as it comes to the middle.
             color[3] *= if away.abs() < 1.0 {

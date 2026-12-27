@@ -169,6 +169,7 @@ pub(crate) fn scroll_touch(
             property_set(scroll, "dragging", 1);
             property_set(scroll, "tracking", 1);
             tell(get_id(scroll, "delegate"), "scrollViewWillBeginDragging:", &[scroll]);
+            super::swipe_actions::close_open(scroll);
             scroll_bars::scrolling_began(scroll);
             send_point(scroll, "setContentOffset:", dragged_offset(scroll, delta));
             with_drag(finger, |entry| {

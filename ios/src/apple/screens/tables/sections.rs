@@ -12,9 +12,10 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Mutex;
 
+use super::reuse::{from_nib, put_aside_as, take_waiting};
 use super::{
-    ask_f64, ensure_rows, frame_of, from_nib, get_id, headings, is_turn, parts_of, place_at, places_between,
-    put_aside_as, rows_of, set_frame, string, take_waiting, tell,
+    ask_f64, ensure_rows, frame_of, get_id, headings, is_turn, parts_of, place_at, places_between, rows_of, set_frame,
+    string, tell,
 };
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{Point, Rect};
@@ -375,7 +376,7 @@ pub(super) fn register() {
 
 extern "C" fn register_heading_nib(this: Id, _: Sel, nib: Id, identifier: Id) {
     if identifier != 0 {
-        super::register_nib(this, &format!("{WAITING}{}", string::get(identifier)), nib, 0);
+        super::reuse::register_nib(this, &format!("{WAITING}{}", string::get(identifier)), nib, 0);
     }
 }
 

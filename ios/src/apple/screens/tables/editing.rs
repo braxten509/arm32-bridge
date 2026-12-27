@@ -117,6 +117,7 @@ extern "C" fn table_edit_animated(this: Id, _: Sel, editing: u8, _animated: u8) 
         }
         return;
     }
+    controls::swipe_actions::close_open(this);
     property_set(this, "editing", u64::from(editing != 0));
     for (cell, path) in rows_of(this) {
         show_state(this, cell, path);
@@ -134,6 +135,7 @@ extern "C" fn cell_edit_animated(this: Id, selector: Sel, editing: u8, _animated
 
 /// Tells a cell whether its table is being edited, and what can be done with its row.
 pub(super) fn show_state(table: Id, cell: Id, path: Id) {
+    controls::swipe_actions::watch(table);
     let is_editing = flag(table, "editing", false);
     let was_open = flag(cell, "deleteOpen", false);
     set_cell_open(cell, 0, 0);
@@ -298,7 +300,12 @@ extern "C" fn edit_tapped(this: Id, _: Sel) {
     if property_get(this, "editingStyle").unwrap_or(0) == STYLE_INSERT as u64 {
         commit(this, STYLE_INSERT);
     } else {
-        open_delete_button(this, false);
+        match table_and_path(this) {
+            Some((table, path)) if controls::swipe_actions::watches(table) => {
+                controls::swipe_actions::open_trailing(table, path, this);
+            }
+            _ => open_delete_button(this, false),
+        }
     }
 }
 

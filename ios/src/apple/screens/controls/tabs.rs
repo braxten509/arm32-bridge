@@ -11,11 +11,12 @@
 //! and layout methods, and `UITabBarController` stack/selection logic.
 
 use super::helpers::{
-    colored, copied, frame_of, get_flag, get_id, new_object, new_view_named, pair_property, set_frame,
-    super_init_frame, tell, text_of, view_class, OBJECT_INSTANCE_SIZE,
+    copied, frame_of, get_flag, get_id, new_object, new_view_named, pair_property, set_frame, super_init_frame, tell,
+    text_of, view_class, OBJECT_INSTANCE_SIZE,
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
+use crate::apple::screens::traits::{shade_color, Shade};
 use crate::apple::screens::views::{load_default_view, screen_points, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
@@ -28,9 +29,9 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 const TAB_BAR_HEIGHT: f64 = 49.0;
 const TOUCH_UP_INSIDE: usize = 1 << 6;
 const NOT_FOUND: usize = usize::MAX;
-const TAB_BAR_RGBA: [f64; 4] = [0.96, 0.96, 0.97, 0.96];
-const TAB_ACTIVE_RGBA: [f64; 4] = [0.0, 0.48, 1.0, 1.0];
-const TAB_INACTIVE_RGBA: [f64; 4] = [0.42, 0.42, 0.46, 1.0];
+const TAB_BAR_RGBA: Shade = ([0.96, 0.96, 0.97, 0.96], [0.09, 0.09, 0.09, 0.96]);
+const TAB_ACTIVE_RGBA: Shade = ([0.0, 0.48, 1.0, 1.0], [0.04, 0.518, 1.0, 1.0]);
+const TAB_INACTIVE_RGBA: Shade = ([0.42, 0.42, 0.46, 1.0], [0.46, 0.46, 0.46, 1.0]);
 
 /// Registers `UITabBarItem`, `UITabBar`, and `UITabBarController`.
 pub(super) fn register() {
@@ -260,7 +261,7 @@ fn refresh_tab_bar(bar: Id) {
         property_set(
             bar,
             "background",
-            if fill != 0 { fill } else { colored(TAB_BAR_RGBA) } as u64,
+            if fill != 0 { fill } else { shade_color(TAB_BAR_RGBA) } as u64,
         );
     }
     for child in view_state(bar).subviews.clone() {
@@ -300,7 +301,7 @@ fn refresh_tab_bar(bar: Id) {
         if image != 0 {
             runtime::send(button, "setImage:forState:", &[image, 0]);
         }
-        let color = colored(if active { TAB_ACTIVE_RGBA } else { TAB_INACTIVE_RGBA });
+        let color = shade_color(if active { TAB_ACTIVE_RGBA } else { TAB_INACTIVE_RGBA });
         runtime::send(button, "setTitleColor:forState:", &[color, 0]);
         runtime::send(button, "setEnabled:", &[usize::from(get_flag(item, "enabled", true))]);
         runtime::send(

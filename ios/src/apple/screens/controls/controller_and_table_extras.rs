@@ -153,7 +153,6 @@ fn register_table_extras() {
                 "setSectionIndexMinimumDisplayRowCount:",
                 table_set_index_minimum_rows as usize,
             ),
-            ("reloadSectionIndexTitles", stubs::return_nothing as usize),
             (
                 "registerClass:forHeaderFooterViewReuseIdentifier:",
                 table_register_header_footer_class as usize,

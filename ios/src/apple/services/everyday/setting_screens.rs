@@ -133,7 +133,6 @@ const SCREENS: &[Described] = &[
             ("presentingViewController", Strong),
             ("presentedViewController", Weak),
             ("delegate", Weak),
-            ("overrideTraitCollection", Copied),
             ("containerView", Weak),
         ],
         of_object: &[

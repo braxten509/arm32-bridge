@@ -20,6 +20,7 @@ use crate::apple::graphics::drawing::{
 };
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::screens::pickers::Piece;
+use crate::apple::screens::traits::{shade, Shade};
 use crate::apple::screens::typing::{is_editing, PLACEHOLDER};
 use crate::apple::screens::views::view_state;
 use crate::apple::shared::counted;
@@ -36,15 +37,15 @@ pub(super) const IS_SEARCH: &str = "isSearchField";
 const CLEAR_ROOM: f64 = 27.0;
 const CLEAR_SIDE: f64 = 19.0;
 const CLEAR_PICTURE: f64 = 15.0;
-const CLEAR_COLOR: [f64; 4] = [0.78, 0.78, 0.8, 1.0];
+const CLEAR_COLOR: Shade = ([0.78, 0.78, 0.8, 1.0], [0.6, 0.6, 0.62, 1.0]);
 /// The magnifying glass of a search bar.
 const GLASS_PICTURE: f64 = 14.0;
 const GLASS_LEFT: f64 = 8.0;
 const GLASS_ROOM: f64 = 20.0;
-const GLASS_COLOR: [f64; 4] = [0.55, 0.55, 0.57, 1.0];
+const GLASS_COLOR: Shade = ([0.55, 0.55, 0.57, 1.0], [0.6, 0.6, 0.62, 1.0]);
 const CARET_WIDTH: f64 = 2.0;
-const CARET_COLOR: [f64; 4] = [0.0, 0.48, 1.0, 1.0];
-const BLACK: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
+const CARET_COLOR: Shade = ([0.0, 0.48, 1.0, 1.0], [0.04, 0.518, 1.0, 1.0]);
+const BLACK: Shade = ([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]);
 /// `NSLineBreakByClipping`: a text field's text is never cut with dots.
 const LINE_BREAK_CLIPPING: isize = 2;
 
@@ -202,7 +203,10 @@ pub(crate) fn field_pieces(field: Id, bounds: Rect) -> Vec<Piece> {
     if is_search {
         let top = (bounds.size.height - GLASS_PICTURE) / 2.0;
         let place = Rect::new(GLASS_LEFT, top, GLASS_PICTURE, GLASS_PICTURE);
-        pieces.push(Piece::Picture(small_picture("magnifyingglass", GLASS_COLOR), place));
+        pieces.push(Piece::Picture(
+            small_picture("magnifyingglass", shade(GLASS_COLOR)),
+            place,
+        ));
     }
     let words = field_words(field);
     let caret = caret(field, words.as_ref());
@@ -217,7 +221,10 @@ pub(crate) fn field_pieces(field: Id, bounds: Rect) -> Vec<Piece> {
             CLEAR_PICTURE,
             CLEAR_PICTURE,
         );
-        pieces.push(Piece::Picture(small_picture("xmark.circle.fill", CLEAR_COLOR), place));
+        pieces.push(Piece::Picture(
+            small_picture("xmark.circle.fill", shade(CLEAR_COLOR)),
+            place,
+        ));
     }
     pieces
 }
@@ -266,7 +273,10 @@ fn caret(field: Id, words: Option<&(TextLook, Rect)>) -> Option<Piece> {
     };
     let left = (rect.origin.x + start + width).max(rect.origin.x);
     let top = rect.origin.y + (rect.size.height - height) / 2.0;
-    Some(Piece::Color(CARET_COLOR, Rect::new(left, top, CARET_WIDTH, height)))
+    Some(Piece::Color(
+        shade(CARET_COLOR),
+        Rect::new(left, top, CARET_WIDTH, height),
+    ))
 }
 
 /// The words a field shows (its text, dots for a password, or the gray placeholder), and where.
@@ -282,7 +292,7 @@ pub(crate) fn field_words(field: Id) -> Option<(TextLook, Rect)> {
         place = "placeholderRectForBounds:";
         (text_of(get_id(field, "placeholder")), PLACEHOLDER)
     } else {
-        let color = color_rgba(get_id(field, "textColor")).unwrap_or(BLACK);
+        let color = color_rgba(get_id(field, "textColor")).unwrap_or(shade(BLACK));
         if secret {
             ("•".repeat(text.chars().count()), color)
         } else {

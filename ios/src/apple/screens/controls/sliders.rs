@@ -20,6 +20,7 @@ use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::tint_of;
 use crate::apple::screens::touch;
+use crate::apple::screens::traits::{shade, Shade};
 use crate::apple::screens::views::{image_points, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
@@ -40,7 +41,7 @@ const TOUCH_MARGIN: f64 = 12.0;
 const DISABLED_ALPHA: f64 = 0.5;
 const WHITE: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
 const BLUE: [f64; 4] = [0.0, 122.0 / 255.0, 1.0, 1.0];
-const TRACK_GRAY: [f64; 4] = [0.89, 0.89, 0.898, 1.0];
+const TRACK_GRAY: Shade = ([0.89, 0.89, 0.898, 1.0], [0.224, 0.224, 0.239, 1.0]);
 
 const THUMB_PICTURE: &str = "sliderThumb";
 const LEFT_PICTURE: &str = "sliderMinimumTrack";
@@ -146,7 +147,7 @@ fn refresh(this: Id, slides: bool) {
     let blue = color_rgba(tint_of(this)).unwrap_or(BLUE);
     let sides = [
         (left, LEFT_PICTURE, "minimumTrackTintColor", blue),
-        (right, RIGHT_PICTURE, "maximumTrackTintColor", TRACK_GRAY),
+        (right, RIGHT_PICTURE, "maximumTrackTintColor", shade(TRACK_GRAY)),
     ];
     for (part, picture, tint, usual) in sides {
         let image = state_get(this, picture, state);

@@ -15,5 +15,6 @@ pub mod pickers;
 pub mod storyboard;
 pub mod tables;
 pub mod touch;
+pub(crate) mod traits;
 pub mod typing;
 pub mod views;

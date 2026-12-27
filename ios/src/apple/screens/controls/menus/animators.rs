@@ -14,13 +14,15 @@ use crate::apple::shared::properties::{property_get, property_set, property_set_
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach;
 
+/// The class of the animators.
+pub(in crate::apple::screens::controls) const CLASS: &str = "_UIMenuAnimator";
 const CHANGES: &str = "menuChanges";
 const AFTERWARDS: &str = "menuAfterwards";
 const PREVIEW: &str = "previewViewController";
 const COMMIT_STYLE: &str = "preferredCommitStyle";
 
 pub(super) fn register() {
-    let class = define_class("_UIMenuAnimator", "NSObject", 8);
+    let class = define_class(CLASS, "NSObject", 8);
     methods(
         class,
         &[
@@ -34,11 +36,11 @@ pub(super) fn register() {
 }
 
 /// An animator while its menu comes or goes.
-pub(super) struct Animator(pub(super) Id);
+pub(in crate::apple::screens::controls) struct Animator(pub(in crate::apple::screens::controls) Id);
 
 impl Animator {
-    pub(super) fn new(preview: Id) -> Animator {
-        let object = new_object("_UIMenuAnimator");
+    pub(in crate::apple::screens::controls) fn new(preview: Id) -> Animator {
+        let object = new_object(CLASS);
         property_set_object(object, PREVIEW, preview);
         Animator(object)
     }
@@ -49,7 +51,7 @@ impl Animator {
     }
 
     /// Runs the program's changes in `seconds`, then what it wants done afterwards.
-    pub(super) fn run(self, seconds: f64) {
+    pub(in crate::apple::screens::controls) fn run(self, seconds: f64) {
         let object = self.0;
         let call = |key: &'static str| {
             for block in collections::array_items(get_id(object, key)) {
@@ -100,7 +102,13 @@ extern "C" fn set_commit_style(this: Id, _: Sel, style: usize) {
 }
 
 /// Tells a delegate that a menu comes or goes, with an animator that then runs.
-pub(super) fn tell_with_animator(delegate: Id, message: &str, first: Id, second: Id, seconds: f64) {
+pub(in crate::apple::screens::controls) fn tell_with_animator(
+    delegate: Id,
+    message: &str,
+    first: Id,
+    second: Id,
+    seconds: f64,
+) {
     if delegate != 0 && runtime::responds(delegate, message) {
         let animator = Animator::new(0);
         runtime::send(delegate, message, &[first, second, animator.0]);

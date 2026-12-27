@@ -602,7 +602,7 @@ pub(super) fn close() {
 }
 
 /// The place of a view in its window, and the window.
-pub(super) fn place_in_window(view: Id) -> Option<(Id, Rect)> {
+pub(in crate::apple::screens::controls) fn place_in_window(view: Id) -> Option<(Id, Rect)> {
     let window = window_of(view);
     let size = frame_of(view).size;
     let whole = Rect::new(0.0, 0.0, size.width, size.height);

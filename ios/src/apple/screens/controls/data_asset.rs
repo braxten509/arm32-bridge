@@ -17,7 +17,6 @@ use std::path::{Path, PathBuf};
 use super::helpers::{copied, get_id, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{data, string};
 use crate::apple::graphics::asset_packs;
-use crate::apple::screens::views;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::property_set_object;
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -63,7 +62,7 @@ extern "C" fn init_with_name_and_bundle(this: Id, _: Sel, name: Id, bundle: Id) 
         runtime::send(runtime::class_named("NSBundle"), "mainBundle", &[])
     };
     let folder = string::get(runtime::send(target_bundle, "resourcePath", &[]));
-    let packed = asset_packs::data(&folder, &name_text, &views::wanted_traits(0));
+    let packed = asset_packs::data(&folder, &name_text, &crate::apple::screens::traits::wanted(0));
     let loose = || {
         let (bytes, path) = find_asset_bytes(target_bundle, &name_text)?;
         Some((bytes, Some(infer_type_identifier(&path).to_string())))

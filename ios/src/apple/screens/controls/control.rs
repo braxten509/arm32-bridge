@@ -334,11 +334,6 @@ pub(super) fn selected_getter() -> usize {
     control_selected as usize
 }
 
-/// Returns the shared `setSelected:` setter pointer for collection cells.
-pub(super) fn selected_setter() -> usize {
-    control_set_selected as usize
-}
-
 define_property!(control_selected, control_set_selected, "selected", bool, false);
 define_property!(
     control_horizontal,

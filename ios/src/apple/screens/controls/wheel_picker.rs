@@ -25,6 +25,7 @@ use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::pictures;
 use crate::apple::screens::pickers::Piece;
 use crate::apple::screens::touch;
+use crate::apple::screens::traits::{shade, Shade};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_set};
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -37,9 +38,9 @@ const PICKER_SIZE: Size = Size {
 /// Space at each side of a picker and between adjacent components.
 const COMPONENT_GAP: f64 = 8.0;
 const TITLE_SIZE: f64 = 21.0;
-const SEPARATOR_COLOR: [f64; 4] = [0.78, 0.78, 0.8, 1.0];
+const SEPARATOR_COLOR: Shade = ([0.78, 0.78, 0.8, 1.0], [0.33, 0.33, 0.345, 0.6]);
 const SEPARATOR_THICKNESS: f64 = 0.5;
-const TITLE_COLOR: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
+const TITLE_COLOR: Shade = ([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]);
 const UNSELECTED_TITLE_ALPHA: f64 = 0.45;
 const TEXT_ALIGNMENT_CENTER: isize = 1;
 const LINE_BREAK_TRUNCATE_TAIL: isize = 4;
@@ -546,7 +547,12 @@ pub(in crate::apple::screens) fn pieces(this: Id) -> Vec<Piece> {
         row_height(this, 0)
     };
     let top = (size.height - band) / 2.0;
-    let line = |y: f64| Piece::Color(SEPARATOR_COLOR, Rect::new(0.0, y, size.width, SEPARATOR_THICKNESS));
+    let line = |y: f64| {
+        Piece::Color(
+            shade(SEPARATOR_COLOR),
+            Rect::new(0.0, y, size.width, SEPARATOR_THICKNESS),
+        )
+    };
     let mut output = vec![line(top), line(top + band - SEPARATOR_THICKNESS)];
     let delegate = delegate(this, 0);
     if delegate != 0 && runtime::responds(delegate, "pickerView:viewForRow:forComponent:reusingView:") {
@@ -558,7 +564,7 @@ pub(in crate::apple::screens) fn pieces(this: Id) -> Vec<Piece> {
             let Some((text, color)) = title(this, row, component).filter(|(text, _)| !text.is_empty()) else {
                 continue;
             };
-            let mut color = color.unwrap_or(TITLE_COLOR);
+            let mut color = color.unwrap_or(shade(TITLE_COLOR));
             // A row gets its full color as it comes to the middle.
             let away = (row as f64 - wheel.motion.place).abs().min(1.0);
             color[3] *= 1.0 - away * (1.0 - UNSELECTED_TITLE_ALPHA);

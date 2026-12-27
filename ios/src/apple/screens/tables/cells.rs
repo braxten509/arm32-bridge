@@ -10,7 +10,7 @@ use super::choosing::tap_row;
 use super::{editing, flag, frame_of, get_id, is_instance, new_view, rows_of, set_frame, string, tell};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
-use crate::apple::screens::controls::{self, text_size, Insets};
+use crate::apple::screens::controls::{self, configurations, swipe_actions, text_size, Insets};
 use crate::apple::screens::touch;
 use crate::apple::screens::views::{built_for_ios6, image_points, screen_points, view_state};
 use crate::apple::shared::object::methods;
@@ -69,6 +69,7 @@ pub(super) fn register() {
 
 /// Lays out a cell's content view, image view, and text labels according to its `UITableViewCellStyle`.
 pub(super) fn layout_cell(cell: Id, table: Id) {
+    configurations::settle(cell);
     let margin = CELL_MARGINS[usize::from(built_for_ios6())];
     let size = frame_of(cell).size;
     let start = editing::lay_control(cell, size);
@@ -393,6 +394,7 @@ pub(super) fn set_cell_selected(cell: Id, selected: bool) {
 extern "C" fn cell_set_selected(this: Id, _: Sel, selected: u8) {
     property_set(this, "selected", (selected != 0) as u64);
     show_cell_state(this);
+    configurations::need_update(this);
 }
 
 extern "C" fn cell_set_selected_animated(this: Id, _: Sel, selected: u8, _animated: u8) {
@@ -402,6 +404,7 @@ extern "C" fn cell_set_selected_animated(this: Id, _: Sel, selected: u8, _animat
 extern "C" fn cell_set_highlighted(this: Id, _: Sel, highlighted: u8) {
     property_set(this, "highlighted", (highlighted != 0) as u64);
     show_cell_state(this);
+    configurations::need_update(this);
 }
 
 extern "C" fn cell_set_highlighted_animated(this: Id, _: Sel, highlighted: u8, _animated: u8) {
@@ -438,7 +441,7 @@ extern "C" fn cell_touches_began(this: Id, _: Sel, touches: Id, _event: Id) {
     property_set(this, "tapStart.y", location.y.to_bits());
     let found = table_and_path(this);
     // A touch beside an open "Delete" button only closes it.
-    if found.is_some_and(|(table, _)| editing::close_delete_buttons(table)) {
+    if found.is_some_and(|(table, _)| editing::close_delete_buttons(table) || swipe_actions::close_open(table)) {
         property_set(this, "tapping", 0);
         return;
     }
@@ -466,7 +469,8 @@ extern "C" fn cell_touches_moved(this: Id, _: Sel, touches: Id, _event: Id) {
         runtime::send(this, "setHighlighted:animated:", &[0, 0]);
     }
     let (left, off) = (start.x - location.x, (location.y - start.y).abs());
-    if flag(this, "swiping", false) && left > SWIPE && left > 2.0 * off {
+    let is_swipe = flag(this, "swiping", false) && left > SWIPE && left > 2.0 * off;
+    if is_swipe && !swipe_actions::watches(table_of(this)) {
         property_set(this, "swiping", 0);
         editing::open_delete_button(this, true);
     }

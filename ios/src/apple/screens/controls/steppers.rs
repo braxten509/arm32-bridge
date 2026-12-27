@@ -18,6 +18,7 @@ use crate::apple::core_data::{collections, run_loop};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::touch;
+use crate::apple::screens::traits::{shade, Shade};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set};
@@ -34,10 +35,10 @@ const DEFAULT_MAXIMUM: f64 = 100.0;
 const REPEAT_AFTER_SECONDS: f64 = 0.5;
 const REPEAT_EVERY_SECONDS: f64 = 0.1;
 const DISABLED_ALPHA: f64 = 0.5;
-const BACKGROUND: [f64; 4] = [0.933, 0.933, 0.937, 1.0];
-const DIVIDER: [f64; 4] = [0.76, 0.76, 0.78, 1.0];
-const SIGN: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
-const SIGN_OFF: [f64; 4] = [0.0, 0.0, 0.0, 0.25];
+const BACKGROUND: Shade = ([0.933, 0.933, 0.937, 1.0], [0.224, 0.224, 0.239, 1.0]);
+const DIVIDER: Shade = ([0.76, 0.76, 0.78, 1.0], [0.33, 0.33, 0.345, 1.0]);
+const SIGN: Shade = ([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]);
+const SIGN_OFF: Shade = ([0.0, 0.0, 0.0, 0.25], [1.0, 1.0, 1.0, 0.25]);
 /// The minus and plus sides.
 const SIDES: [isize; 2] = [-1, 1];
 /// `UIViewContentModeCenter`.
@@ -121,7 +122,7 @@ fn refresh(this: Id) {
     let picture = state_get(this, "backgroundImage", 0);
     runtime::send(background, "setImage:", &[picture]);
     if picture == 0 {
-        paint(background, BACKGROUND);
+        paint(background, shade(BACKGROUND));
         round(background, CORNER);
     } else {
         runtime::send(background, "setBackgroundColor:", &[0]);
@@ -130,7 +131,7 @@ fn refresh(this: Id) {
         divider,
         Rect::new(HALF - 0.5, (HEIGHT - DIVIDER_HEIGHT) / 2.0, 1.0, DIVIDER_HEIGHT),
     );
-    paint(divider, DIVIDER);
+    paint(divider, shade(DIVIDER));
     for (side, label_key, picture_key, image_key, sign) in [
         (SIDES[0], "minusSign", "minusPicture", "decrementImage", "\u{2212}"),
         (SIDES[1], "plusSign", "plusPicture", "incrementImage", "+"),
@@ -141,9 +142,9 @@ fn refresh(this: Id) {
         let image = state_get(this, image_key, 0);
         let enabled = can_step(this, side);
         let color = if enabled {
-            color_or(this, "tintColor", SIGN)
+            color_or(this, "tintColor", shade(SIGN))
         } else {
-            SIGN_OFF
+            shade(SIGN_OFF)
         };
         let shown = if image == 0 { sign } else { "" };
         write(label, area, shown, font(SYSTEM_FONT, SIGN_SIZE), color);

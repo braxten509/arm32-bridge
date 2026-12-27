@@ -15,9 +15,10 @@ use super::alert_actions::{run_handler, STYLE_CANCEL, STYLE_DESTRUCTIVE};
 use super::alert_drawing::alert_draw;
 use super::alerts::{with_buttons, Buttons};
 use super::fonts::{font, BOLD_FONT, SYSTEM_FONT};
-use super::helpers::{colored, copied, get_id, new_view_named, text_of, view_class, OBJECT_INSTANCE_SIZE};
+use super::helpers::{copied, get_id, new_view_named, text_of, view_class, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{collections, run_loop};
 use crate::apple::graphics::geometry::Rect;
+use crate::apple::screens::traits::{shade_color, Shade};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
@@ -28,7 +29,7 @@ const SHEET: isize = 0;
 /// The pause before a chosen action's handler runs, while the alert goes away.
 const DISMISS_SECONDS: f64 = 0.25;
 const BUTTON_TEXT_SIZE: f64 = 17.0;
-const DESTRUCTIVE_COLOR: [f64; 4] = [1.0, 0.231, 0.188, 1.0];
+const DESTRUCTIVE_COLOR: Shade = ([1.0, 0.231, 0.188, 1.0], [1.0, 0.271, 0.227, 1.0]);
 
 /// Registers `UIAlertController` and the view that draws it.
 pub(super) fn register() {
@@ -282,7 +283,7 @@ fn draw(this: Id) {
     let shown = collections::array_items(get_id(view, "shownButtons"));
     for (&action, &button) in order.iter().zip(&shown) {
         if destructive(&action) {
-            runtime::send(button, "setTitleColor:forState:", &[colored(DESTRUCTIVE_COLOR), 0]);
+            runtime::send(button, "setTitleColor:forState:", &[shade_color(DESTRUCTIVE_COLOR), 0]);
         }
         if preferred != 0 {
             let weight = if action == preferred { BOLD_FONT } else { SYSTEM_FONT };

@@ -70,42 +70,6 @@ const MENUS: &[Described] = &[
         ..BARE
     },
     Described {
-        name: "UIContextualAction",
-        properties: &[
-            ("style", Number(0)),
-            ("title", Copied),
-            ("handler", Copied),
-            ("backgroundColor", Strong),
-            ("image", Strong),
-        ],
-        of_class: &[(
-            "contextualActionWithStyle:title:handler:",
-            Make(&["style", "title", "handler"]),
-        )],
-        ..BARE
-    },
-    Described {
-        name: "UISwipeActionsConfiguration",
-        properties: &[("actions", Copied), ("performsFirstActionWithFullSwipe", Flag(true))],
-        of_class: &[("configurationWithActions:", Make(&["actions"]))],
-        ..BARE
-    },
-    Described {
-        name: "UITableViewRowAction",
-        properties: &[
-            ("style", Number(0)),
-            ("title", Copied),
-            ("handler", Copied),
-            ("backgroundColor", Strong),
-            ("backgroundEffect", Strong),
-        ],
-        of_class: &[(
-            "rowActionWithStyle:title:handler:",
-            Make(&["style", "title", "handler"]),
-        )],
-        ..BARE
-    },
-    Described {
         name: "UIContextMenuConfiguration",
         properties: &[
             ("identifier", Strong),
@@ -143,35 +107,6 @@ const MENUS: &[Described] = &[
         name: "UIPreviewInteraction",
         properties: &[("delegate", Weak), ("view", Weak)],
         of_object: &[("initWithView:", Fill(&["view"])), ("cancelInteraction", Nothing)],
-        ..BARE
-    },
-    Described {
-        name: "UIDragInteraction",
-        properties: &[
-            ("delegate", Weak),
-            ("view", Weak),
-            ("enabled", Flag(false)),
-            ("allowsSimultaneousRecognitionDuringLift", Flag(false)),
-        ],
-        of_object: &[
-            ("initWithDelegate:", Fill(&["delegate"])),
-            ("willMoveToView:", Nothing),
-            ("didMoveToView:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "UIDropInteraction",
-        properties: &[
-            ("delegate", Weak),
-            ("view", Weak),
-            ("allowsSimultaneousDropSessions", Flag(false)),
-        ],
-        of_object: &[
-            ("initWithDelegate:", Fill(&["delegate"])),
-            ("willMoveToView:", Nothing),
-            ("didMoveToView:", Nothing),
-        ],
         ..BARE
     },
     Described {

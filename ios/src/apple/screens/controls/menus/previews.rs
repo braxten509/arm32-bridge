@@ -338,7 +338,7 @@ fn darkened(size: Size) -> Id {
 }
 
 /// A picture of the lifted view in the shape its parameters give it, with a shadow.
-fn picture_of(source: Id, preview: Id, size: Size) -> Id {
+pub(in crate::apple::screens::controls) fn picture_of(source: Id, preview: Id, size: Size) -> Id {
     let holder = new_view_named("UIView", Rect::new(0.0, 0.0, size.width, size.height));
     let picture = runtime::send(source, "snapshotViewAfterScreenUpdates:", &[0]);
     runtime::send(holder, "addSubview:", &[picture]);

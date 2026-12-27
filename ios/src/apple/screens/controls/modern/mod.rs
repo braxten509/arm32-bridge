@@ -13,9 +13,9 @@ mod pictures;
 mod saved_pictures;
 mod screen_settings;
 mod symbol_effects;
+mod symbol_looks;
 mod symbol_motion;
 mod symbols;
-mod system_colors;
 mod text_editing;
 mod touch_details;
 mod view_details;
@@ -30,13 +30,13 @@ fn list(items: &[Id]) -> Id {
 }
 
 pub fn register() {
-    system_colors::register();
     touch_details::register();
     view_details::register();
     text_editing::register();
     actions::register();
     button_looks::register();
     menus::register();
+    symbol_looks::register();
     pictures::register();
     symbol_effects::register();
     symbol_motion::register();
@@ -44,4 +44,5 @@ pub fn register() {
     control_settings::register();
     super::text_kit::register();
     super::menus::register();
+    super::drag_and_drop::register();
 }

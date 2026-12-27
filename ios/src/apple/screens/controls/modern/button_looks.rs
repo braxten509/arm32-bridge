@@ -20,57 +20,42 @@ use crate::apple::shared::properties::{property_get, property_set, property_set_
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, BlockHeader};
 
-const TABLE: &[Described] = &[
-    Described {
-        name: "UIBackgroundConfiguration",
-        properties: &[
-            ("backgroundColor", Strong),
-            ("image", Strong),
-            ("cornerRadius", Real(0.0)),
-            ("strokeColor", Strong),
-            ("strokeWidth", Real(0.0)),
-            ("customView", Strong),
-            ("visualEffect", Copied),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "UIButtonConfiguration",
-        properties: &[
-            ("title", Copied),
-            ("attributedTitle", Copied),
-            ("subtitle", Copied),
-            ("attributedSubtitle", Copied),
-            ("image", Strong),
-            ("baseForegroundColor", Strong),
-            ("baseBackgroundColor", Strong),
-            ("cornerStyle", Kind::Whole(0)),
-            ("buttonSize", Kind::Whole(0)),
-            ("macIdiomStyle", Kind::Whole(0)),
-            ("imagePlacement", Kind::Whole(2)),
-            ("imagePadding", Real(0.0)),
-            ("titlePadding", Real(1.0)),
-            ("titleAlignment", Kind::Whole(0)),
-            ("showsActivityIndicator", Flag(false)),
-            ("automaticallyUpdateForSelection", Flag(true)),
-            ("preferredSymbolConfigurationForImage", Copied),
-            ("titleTextAttributesTransformer", Copied),
-            ("subtitleTextAttributesTransformer", Copied),
-            ("imageColorTransformer", Copied),
-            // Ours, in the table so that copies have them.
-            (FILLING, Kind::Whole(0)),
-            ("contentInsetsTop", Real(7.0)),
-            ("contentInsetsLeft", Real(12.0)),
-            ("contentInsetsBottom", Real(7.0)),
-            ("contentInsetsRight", Real(12.0)),
-        ],
-        of_object: &[
-            ("background", Part("UIBackgroundConfiguration")),
-            ("updatedConfigurationForButton:", Itself),
-        ],
-        ..BARE
-    },
-];
+const TABLE: &[Described] = &[Described {
+    name: "UIButtonConfiguration",
+    properties: &[
+        ("title", Copied),
+        ("attributedTitle", Copied),
+        ("subtitle", Copied),
+        ("attributedSubtitle", Copied),
+        ("image", Strong),
+        ("baseForegroundColor", Strong),
+        ("baseBackgroundColor", Strong),
+        ("cornerStyle", Kind::Whole(0)),
+        ("buttonSize", Kind::Whole(0)),
+        ("macIdiomStyle", Kind::Whole(0)),
+        ("imagePlacement", Kind::Whole(2)),
+        ("imagePadding", Real(0.0)),
+        ("titlePadding", Real(1.0)),
+        ("titleAlignment", Kind::Whole(0)),
+        ("showsActivityIndicator", Flag(false)),
+        ("automaticallyUpdateForSelection", Flag(true)),
+        ("preferredSymbolConfigurationForImage", Copied),
+        ("titleTextAttributesTransformer", Copied),
+        ("subtitleTextAttributesTransformer", Copied),
+        ("imageColorTransformer", Copied),
+        // Ours, in the table so that copies have them.
+        (FILLING, Kind::Whole(0)),
+        ("contentInsetsTop", Real(7.0)),
+        ("contentInsetsLeft", Real(12.0)),
+        ("contentInsetsBottom", Real(7.0)),
+        ("contentInsetsRight", Real(12.0)),
+    ],
+    of_object: &[
+        ("background", Part("UIBackgroundConfiguration")),
+        ("updatedConfigurationForButton:", Itself),
+    ],
+    ..BARE
+}];
 
 /// Under which name a configuration keeps how it is filled.
 const FILLING: &str = "gamebridgeFilling";

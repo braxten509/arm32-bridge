@@ -152,7 +152,7 @@ pub fn call_block_later_releasing(block: usize, arguments: [usize; 3], made: Vec
 }
 
 /// Reads an object identifier property, defaulting to nil (`0`).
-pub(super) fn get_id(this: Id, key: &'static str) -> Id {
+pub(in crate::apple::screens) fn get_id(this: Id, key: &'static str) -> Id {
     property_get(this, key).unwrap_or(0) as Id
 }
 
@@ -192,6 +192,16 @@ pub(super) fn call_rect(this: Id, name: &str, rect: Rect) -> Id {
     }
 }
 
+/// The end of our own `dealloc`: what `NSObject` does.
+pub(in crate::apple::screens) fn object_dealloc(this: Id, selector: Sel) {
+    let parent = runtime::class_named("NSObject");
+    let up = runtime::lock().lookup(parent, selector);
+    if let Some(up) = up {
+        let up: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(up) };
+        up(this, selector);
+    }
+}
+
 /// Invokes `[super initWithFrame:]` starting lookup at `parent`.
 pub(super) fn super_init_frame(this: Id, parent: &str, frame: Rect) -> Id {
     let selector = runtime::sel("initWithFrame:");
@@ -210,6 +220,11 @@ pub(super) fn new_view(class: Class, frame: Rect) -> Id {
 /// Allocates and initializes a view of the named class with `frame`.
 pub(super) fn new_view_named(class: &str, frame: Rect) -> Id {
     new_view(runtime::class_named(class), frame)
+}
+
+/// Whether what is in a view goes from right to left, as in Arabic.
+pub(super) fn reads_leftwards(view: Id) -> bool {
+    runtime::send(view, "effectiveUserInterfaceLayoutDirection", &[]) == 1
 }
 
 /// Allocates and initializes a plain Objective-C object of the named class.

@@ -15,14 +15,15 @@ use std::sync::Mutex;
 
 use super::control;
 use super::helpers::{
-    call_rect, class_is, colored, copied, frame_of, get_flag, get_id, new_view_named, screen_rect, set_frame, tell,
-    text_of, view_class, OBJECT_INSTANCE_SIZE,
+    call_rect, class_is, copied, frame_of, get_flag, get_id, new_view_named, screen_rect, set_frame, tell, text_of,
+    view_class, OBJECT_INSTANCE_SIZE,
 };
 use super::labels;
 use super::scroll::scroll_init_with_frame;
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::screens::tables;
+use crate::apple::screens::traits::{shade_color, Shade};
 use crate::apple::screens::views::{built_for_ios6, screen_points, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
@@ -31,9 +32,9 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const DEFAULT_ROW_HEIGHT: f64 = 44.0;
 /// What lies behind the rows: plain tables, then grouped ones since iOS 7 and before.
-const WHITE: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
-const GROUPED_GRAY: [f64; 4] = [0.94, 0.94, 0.96, 1.0];
-const GROUPED_BLUE: [f64; 4] = [0.77, 0.8, 0.83, 1.0];
+const WHITE: Shade = ([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
+const GROUPED_GRAY: Shade = ([0.94, 0.94, 0.96, 1.0], [0.0, 0.0, 0.0, 1.0]);
+const GROUPED_BLUE: Shade = ([0.77, 0.8, 0.83, 1.0], [0.77, 0.8, 0.83, 1.0]);
 const DEFAULT_SECTION_HEIGHT: f64 = 22.0;
 /// `UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight`.
 const FLEXIBLE_SIZE: usize = 2 | 16;
@@ -285,16 +286,6 @@ pub(super) fn reuse_identifier_getter() -> usize {
     cell_reuse_identifier as usize
 }
 
-/// Returns the shared `backgroundView` and `selectedBackgroundView` methods for collection cells.
-pub(super) fn cell_background_methods() -> [(&'static str, usize); 4] {
-    [
-        ("backgroundView", cell_background_view as usize),
-        ("setBackgroundView:", cell_set_background_view as usize),
-        ("selectedBackgroundView", cell_selected_background_view as usize),
-        ("setSelectedBackgroundView:", cell_set_selected_background_view as usize),
-    ]
-}
-
 /// Returns the shared `clearsSelectionOnViewWillAppear` methods for collection view controllers.
 pub(super) fn clears_selection_methods() -> [(&'static str, usize); 2] {
     [
@@ -488,7 +479,7 @@ fn start_table(this: Id, frame: Rect) -> Id {
         (_, false) => GROUPED_GRAY,
         (_, true) => GROUPED_BLUE,
     };
-    runtime::send(this, "setBackgroundColor:", &[colored(color)]);
+    runtime::send(this, "setBackgroundColor:", &[shade_color(color)]);
     this
 }
 
@@ -580,7 +571,7 @@ extern "C" fn cell_init_with_style(this: Id, _: Sel, style: isize, identifier: I
     let this = call_rect(this, "initWithFrame:", Rect::new(0.0, 0.0, w, DEFAULT_ROW_HEIGHT));
     // Before iOS 7 the table showed through its rows.
     if this != 0 && !built_for_ios6() {
-        runtime::send(this, "setBackgroundColor:", &[colored(WHITE)]);
+        runtime::send(this, "setBackgroundColor:", &[shade_color(WHITE)]);
     }
     this
 }

@@ -243,36 +243,6 @@ const SHORTCUTS: &[Described] = &[
         ],
         ..BARE
     },
-    Described {
-        name: "UIImageConfiguration",
-        of_object: &[("configurationByApplyingConfiguration:", Itself)],
-        properties: &[("traitCollection", Strong)],
-        ..BARE
-    },
-    Described {
-        name: "UIImageSymbolConfiguration",
-        parent: "UIImageConfiguration",
-        properties: &[
-            ("pointSize", Kind::Real(0.0)),
-            ("weight", Kind::Whole(0)),
-            ("scale", Kind::Whole(-1)),
-            ("textStyle", Copied),
-        ],
-        of_class: &[
-            ("unspecifiedConfiguration", Shared),
-            ("configurationWithScale:", Make(&["scale"])),
-            ("configurationWithPointSize:", Make(&["pointSize"])),
-            ("configurationWithWeight:", Make(&["weight"])),
-            ("configurationWithPointSize:weight:", Make(&["pointSize", "weight"])),
-            (
-                "configurationWithPointSize:weight:scale:",
-                Make(&["pointSize", "weight", "scale"]),
-            ),
-            ("configurationWithTextStyle:", Make(&["textStyle"])),
-            ("configurationWithTextStyle:scale:", Make(&["textStyle", "scale"])),
-        ],
-        ..BARE
-    },
 ];
 
 const REMOTE: &[Described] = &[

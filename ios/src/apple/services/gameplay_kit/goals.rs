@@ -271,7 +271,8 @@ extern "C" fn remove_all(this: Id, _: Sel) {
 }
 
 extern "C" fn copy_behavior(this: Id, _: Sel, _zone: usize) -> Id {
-    let copied = runtime::send(allocated(runtime::lock().class_of(this)), "init", &[]);
+    let class = runtime::lock().class_of(this);
+    let copied = runtime::send(allocated(class), "init", &[]);
     for part in list_of(this, PARTS) {
         weigh(copied, part, weight_of(this, part).unwrap_or(0.0));
     }

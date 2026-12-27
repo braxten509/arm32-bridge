@@ -161,6 +161,7 @@ extern "C" fn detail_label(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn lay_out(this: Id, _: Sel) {
+    controls::configurations::settle(this);
     let size = frame_of(this).size;
     let whole = Rect::new(0.0, 0.0, size.width, size.height);
     let background = get_id(this, "backgroundView");

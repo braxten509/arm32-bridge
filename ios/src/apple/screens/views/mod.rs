@@ -34,8 +34,8 @@ mod responder;
 mod scenes;
 mod screen;
 mod timing_parameters;
-mod traits;
 mod transitions;
+mod updates;
 mod view;
 mod window;
 
@@ -63,7 +63,7 @@ pub use crate::apple::shared::properties::{
 #[cfg(test)]
 pub(crate) use accelerometer::reset_for_tests as reset_accelerometer_for_tests;
 pub(crate) use accelerometer::{cancel_shake_for_pause, deliver_sample as deliver_accelerometer_sample};
-pub(crate) use animations::{animate_here, may_animate, will_change};
+pub(crate) use animations::{animate_here, may_animate, will_change, without_animation};
 pub use application::ignoring_touches;
 pub use color::color;
 #[cfg(test)]
@@ -87,9 +87,9 @@ pub use presentation::modal_transition_running;
 pub(super) use responder::{clear_focus, has_focus, responder_window, retained_first_responder, take_focus};
 pub(crate) use responder::{first_responder_for, next_responder, pass_touch};
 pub(crate) use scenes::{connect_launch_scene, scene_state_changed, uses_scenes};
+pub(crate) use screen::wants_dark;
 pub use screen::{display, reported_screen_points, screen_points};
 pub(crate) use screen::{place_upright, sdk_of_app, window_turn};
-pub(crate) use traits::wanted as wanted_traits;
 pub(in crate::apple::screens) use view::view_state_raw;
 pub(crate) use view::{content_scale, send_rect, view_frame};
 pub use view::{view_state, view_state_mut, ViewState};
@@ -110,13 +110,15 @@ pub fn register(registry: &mut Registry) {
     property_animator::register();
     window::register(registry);
     controller::register();
+    updates::register();
     layer::register();
     color::register();
+    super::traits::register_colors();
     image::register();
     image_view::register();
     accelerometer::register();
     application::register(registry);
-    traits::register();
+    super::traits::register();
     named_images::register();
     scenes::register(registry);
     coordinate_spaces::register();

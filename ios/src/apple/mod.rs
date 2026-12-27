@@ -137,6 +137,7 @@ pub fn register(registry: &mut Registry) {
     core_data::saved_objects::register(registry);
     services::newer::register();
     screens::controls::modern::register();
+    screens::traits::register_owners();
     services::system::register_careful_classes();
     shared::object::register_kind_questions();
 }

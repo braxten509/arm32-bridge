@@ -35,9 +35,7 @@ pub use geometry::window_to_points;
 #[cfg(test)]
 pub(crate) use geometry::{origin_in_window, screen_to_window_with};
 pub(crate) use geometry::{point_in_view, view_step, view_to_screen, view_to_window, window_to_screen};
-#[cfg(test)]
-pub(crate) use hit_test::hit_test;
-pub(crate) use hit_test::{view_hit_test, view_point_inside};
+pub(crate) use hit_test::{hit_test, view_hit_test, view_point_inside};
 pub(crate) use objects::make_motion_event;
 pub use objects::{location_in, Phase};
 pub(crate) use samples::coalesced_touches;

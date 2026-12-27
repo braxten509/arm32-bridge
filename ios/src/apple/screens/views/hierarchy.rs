@@ -21,7 +21,7 @@ use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
 use crate::apple::media::media;
 use crate::apple::screens::controls;
-use crate::apple::screens::touch;
+use crate::apple::screens::{touch, traits};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set};
@@ -216,6 +216,8 @@ pub(super) fn attach_with_geometry(parent: Id, view: Id, index: Option<usize>, g
     if moving {
         controls::leaving(view);
     }
+    // Another parent may have another look for it.
+    let traits_before = (moving && traits::has_overrides()).then(|| traits::remember(view));
     // The new superview holds it before the old one lets go.
     counted::retain(view);
     let tint = controls::chosen_tint(view);
@@ -242,6 +244,9 @@ pub(super) fn attach_with_geometry(parent: Id, view: Id, index: Option<usize>, g
         }
         runtime::send(view, "didMoveToSuperview", &[]);
         runtime::send(parent, "didAddSubview:", &[view]);
+    }
+    if let Some(before) = traits_before {
+        traits::tell_changes(before);
     }
     disappeared(leaving);
     appeared(arriving);

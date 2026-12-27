@@ -28,6 +28,8 @@ use crate::apple_objects::runtime::{self, Id};
 const SWIPE_STEPS: usize = 6;
 const SWIPE_STEP_MILLIS: u64 = 25;
 const TAP_HOLD_MILLIS: u64 = 80;
+/// Longer than a long press takes.
+const LIFT_MILLIS: u64 = 800;
 const FRAME_POLL_MILLIS: u64 = 20;
 const MAX_FRAME_POLL_ATTEMPTS: usize = 1500;
 
@@ -61,6 +63,8 @@ pub(super) struct TestTap {
     pub(super) armed: bool,
     /// `settled x,y` (with `every=`): waits after its line for the next settled touchable screen.
     pub(super) settled: bool,
+    /// `lift x,y>x2,y2`: rests long enough to pick something up, carries it over and rests again.
+    pub(super) lifts: bool,
     pub(super) due: bool,
 }
 
@@ -142,7 +146,7 @@ pub(super) fn taps_lock_available() -> bool {
 ///
 /// Steps are separated by `;` and formatted as `<trigger>=><place>`. Triggers support `on=`,
 /// `after=`, `jump=`, `every=`, and `ready`; places support swipes (`x,y>x2,y2`), holds
-/// (`x,y until <text>`), and `settled x,y` with `every=`. Malformed steps are skipped.
+/// (`x,y until <text>`), carrying (`lift x,y>x2,y2`), and `settled x,y` with `every=`. Malformed steps are skipped.
 pub(super) fn parse_test_taps(text: &str) -> Vec<TestTap> {
     let parse_point = |coords: &str| -> Option<Point> {
         let (x, y) = coords.split_once(',')?;
@@ -176,6 +180,10 @@ pub(super) fn parse_test_taps(text: &str) -> Vec<TestTap> {
                 Some(rest) if every => (true, rest.trim()),
                 _ => (false, place),
             };
+            let (lifts, place) = match place.strip_prefix("lift ") {
+                Some(rest) => (true, rest.trim()),
+                None => (false, place),
+            };
             let (from, to) = match place.split_once('>') {
                 Some((from, to)) => (parse_point(from)?, parse_point(to)?),
                 None => (parse_point(place)?, parse_point(place)?),
@@ -189,6 +197,7 @@ pub(super) fn parse_test_taps(text: &str) -> Vec<TestTap> {
                 every,
                 armed: true,
                 settled,
+                lifts,
                 due: false,
             })
         })
@@ -380,10 +389,15 @@ fn send_test_tap(tap: TestTap) {
         pressed_at.store(eagl::frames_shown(), Ordering::SeqCst);
     })));
     std::thread::spawn(move || {
+        let steps = if tap.lifts { SWIPE_STEPS * 6 } else { SWIPE_STEPS };
+        let rest = Duration::from_millis(if tap.lifts { LIFT_MILLIS } else { SWIPE_STEP_MILLIS });
+        if tap.lifts {
+            std::thread::sleep(rest);
+        }
         if swipe {
-            for step in 1..=SWIPE_STEPS {
+            for step in 1..=steps {
                 std::thread::sleep(Duration::from_millis(SWIPE_STEP_MILLIS));
-                let fraction = step as f64 / SWIPE_STEPS as f64;
+                let fraction = step as f64 / steps as f64;
                 send(
                     Phase::Moved,
                     Point {
@@ -392,7 +406,7 @@ fn send_test_tap(tap: TestTap) {
                     },
                 );
             }
-            std::thread::sleep(Duration::from_millis(SWIPE_STEP_MILLIS));
+            std::thread::sleep(rest);
         } else {
             std::thread::sleep(Duration::from_millis(TAP_HOLD_MILLIS));
         }

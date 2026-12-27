@@ -407,6 +407,13 @@ extern "C" fn perform_without_animation(_class: Class, _selector: Sel, actions: 
     ANIMATIONS_ENABLED.store(previous, Ordering::Relaxed);
 }
 
+/// Runs our own work with animations off, like `performWithoutAnimation:` a game's.
+pub fn without_animation(work: impl FnOnce()) {
+    let previous = ANIMATIONS_ENABLED.swap(false, Ordering::Relaxed);
+    work();
+    ANIMATIONS_ENABLED.store(previous, Ordering::Relaxed);
+}
+
 extern "C" fn set_animations_enabled(_class: Class, _selector: Sel, value: u8) {
     ANIMATIONS_ENABLED.store(value != 0, Ordering::Relaxed);
 }

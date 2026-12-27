@@ -12,6 +12,7 @@ use crate::apple::core_data::string;
 use crate::apple::graphics::asset_packs::standard_from_wide;
 use crate::apple::graphics::drawing::straight_pixels;
 use crate::apple::graphics::layers::is_kind;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -151,16 +152,12 @@ fn average_color(pixels: &[u8]) -> [f64; 4] {
     [red, green, blue, opacity / (pixels.len() / 4) as f64]
 }
 
-/// Asked once, for the traits in force now; the look never changes while a game runs.
+/// The block is asked for each look something is drawn in.
 extern "C" fn with_provider(_: Class, _: Sel, provider: usize) -> Id {
-    use crate::apple_system::mach::BlockHeader;
     if provider == 0 {
         return 0;
     }
-    let traits = runtime::send(runtime::class_named("UITraitCollection"), "currentTraitCollection", &[]);
-    let header = provider as *const BlockHeader;
-    let choose: extern "C" fn(usize, Id) -> Id = unsafe { std::mem::transmute((*header).invoke) };
-    choose(provider, traits)
+    counted::autorelease(crate::apple::screens::traits::make_dynamic(provider))
 }
 
 fn fill(this: Id, values: [f64; 4]) -> Id {

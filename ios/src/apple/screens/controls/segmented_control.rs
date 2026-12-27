@@ -24,6 +24,7 @@ use crate::apple::graphics::animation::Value;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::touch;
+use crate::apple::screens::traits::{shade, Shade};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -39,11 +40,11 @@ const TITLE_SIZE: f64 = 13.0;
 const SEGMENT_PADDING: f64 = 24.0;
 const DIVIDER_HEIGHT: f64 = 16.0;
 const DISABLED_ALPHA: f64 = 0.5;
-const FILL: [f64; 4] = [0.463, 0.463, 0.502, 0.12];
-const PILL: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
-const DIVIDER: [f64; 4] = [0.56, 0.56, 0.58, 0.3];
-const TITLE: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
-const DISABLED_TITLE: [f64; 4] = [0.0, 0.0, 0.0, 0.3];
+const FILL: Shade = ([0.463, 0.463, 0.502, 0.12], [0.463, 0.463, 0.502, 0.24]);
+const PILL: Shade = ([1.0, 1.0, 1.0, 1.0], [0.388, 0.388, 0.4, 1.0]);
+const DIVIDER: Shade = ([0.56, 0.56, 0.58, 0.3], [0.56, 0.56, 0.58, 0.3]);
+const TITLE: Shade = ([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]);
+const DISABLED_TITLE: Shade = ([0.0, 0.0, 0.0, 0.3], [1.0, 1.0, 1.0, 0.3]);
 /// `UIControlStateNormal` and `UIControlStateSelected`, the title looks a game may set.
 const STATE_NORMAL: usize = 0;
 const STATE_SELECTED: usize = 4;
@@ -123,7 +124,7 @@ fn title_look(this: Id, chosen: bool) -> (Id, [f64; 4]) {
         0 => font(if chosen { BOLD_FONT } else { SYSTEM_FONT }, TITLE_SIZE),
         own => own,
     };
-    let color = crate::apple::graphics::drawing::color_rgba(entry("NSColor")).unwrap_or(TITLE);
+    let color = crate::apple::graphics::drawing::color_rgba(entry("NSColor")).unwrap_or(shade(TITLE));
     (title_font, color)
 }
 
@@ -255,7 +256,7 @@ pub(super) fn refresh(this: Id, from: Option<Point>) {
     let background = state_get(this, "backgroundImage", STATE_NORMAL);
     if background == 0 {
         runtime::send(parts.background_image, "setHidden:", &[1]);
-        paint(body, color_or(this, "segmentBackground", FILL));
+        paint(body, color_or(this, "segmentBackground", shade(FILL)));
         round(body, CORNER);
     } else {
         set_frame(parts.background_image, full);
@@ -284,7 +285,7 @@ pub(super) fn refresh(this: Id, from: Option<Point>) {
                 (size.height - 2.0 * PILL_INSET).max(0.0),
             );
             set_frame(parts.pill, inside);
-            let color = color_or(this, "pillTintColor", color_or(this, "tintColor", PILL));
+            let color = color_or(this, "pillTintColor", color_or(this, "tintColor", shade(PILL)));
             paint(parts.pill, color);
             round(parts.pill, PILL_CORNER);
             shadow(parts.pill, 0.12, 4.0, 2.0);
@@ -296,7 +297,7 @@ pub(super) fn refresh(this: Id, from: Option<Point>) {
         } else if index > 0 && index as isize != selected + 1 {
             let line = Rect::new(x - 0.5, (size.height - DIVIDER_HEIGHT) / 2.0, 1.0, DIVIDER_HEIGHT);
             set_frame(divider, line);
-            paint(divider, DIVIDER);
+            paint(divider, shade(DIVIDER));
             runtime::send(divider, "setHidden:", &[0]);
         } else {
             runtime::send(divider, "setHidden:", &[1]);
@@ -309,7 +310,7 @@ pub(super) fn refresh(this: Id, from: Option<Point>) {
         );
         let (title_font, mut color) = title_look(this, chosen);
         if !segment.enabled {
-            color = DISABLED_TITLE;
+            color = shade(DISABLED_TITLE);
         }
         let label = parts.labels[index];
         let image = parts.images[index];

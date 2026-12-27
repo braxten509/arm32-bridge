@@ -243,7 +243,8 @@ extern "C" fn dealloc(this: Id, selector: Sel) {
     let gone = table().as_mut().and_then(|all| all.remove(&this));
     drop(gone);
     handler_blocks::set(this, PREVIEW, 0);
-    let parent = runtime::lock().lookup(runtime::class_named("NSObject"), selector);
+    let parent = runtime::class_named("NSObject");
+    let parent = runtime::lock().lookup(parent, selector);
     if let Some(implementation) = parent {
         let finish: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(implementation) };
         finish(this, selector);

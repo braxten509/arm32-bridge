@@ -1,0 +1,437 @@
+//! What shows the accessories of a list cell: symbols, buttons, a label, a menu button, a handle to drag.
+//!
+//! Used by `super::{register, cell}`. Uses `super::accessories`, `controls::{diffable, helpers}`, `shared` and
+//! `apple_objects::runtime`.
+//!
+//! Main parts, in order: `Made`, `make`, one view for each kind, and what a finger on them does.
+
+use super::accessories::{Kind, STANDARD_WIDTH};
+use crate::apple::core_data::string;
+use crate::apple::graphics::geometry::{Point, Rect, Size};
+use crate::apple::graphics::layers::send_struct;
+use crate::apple::screens::controls::helpers::{frame_of, get_flag, get_float, get_id, new_view_named, view_class};
+use crate::apple::screens::controls::{diffable, swipe_actions};
+use crate::apple::shared::asking::ask;
+use crate::apple::shared::counted;
+use crate::apple::shared::object::methods;
+use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::apple_system::mach::BlockHeader;
+
+const CLASS: &str = "_UICellAccessoryButton";
+const ACCESSORY: &str = "accessory";
+/// The cell, which holds the view, so the view does not hold it.
+const CELL: &str = "accessoryCell";
+/// How wide the room of a symbol is, for each point of the row's text.
+const ROOM: f64 = 1.3;
+const TEXT_POINTS: f64 = 17.0;
+/// `UIImageSymbolScaleSmall`, `…Medium` and `…Large`.
+const SMALL: usize = 1;
+const LARGE: usize = 3;
+/// `UIFontWeightRegular` and `UIFontWeightSemibold`
+const REGULAR: f64 = 0.0;
+const HEAVY: f64 = 0.3;
+
+pub(super) fn register() {
+    methods(
+        view_class(CLASS, "UIControl"),
+        &[
+            ("sizeThatFits:", size_that_fits as usize),
+            ("layoutSubviews", lay_out as usize),
+            ("touchesBegan:withEvent:", began as usize),
+            ("touchesMoved:withEvent:", moved as usize),
+            ("touchesEnded:withEvent:", ended as usize),
+            ("touchesCancelled:withEvent:", cancelled as usize),
+            ("_menuChanged", menu_changed as usize),
+        ],
+    );
+}
+
+/// A view for an accessory and the room it takes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Made {
+    pub(super) view: Id,
+    pub(super) size: Size,
+    pub(super) room: f64,
+}
+
+/// How a cell stands, as far as its accessories show it.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub(super) struct Marks {
+    pub(super) is_chosen: bool,
+    pub(super) is_open: bool,
+}
+
+// ----- Making -----
+
+/// The view for an accessory of `cell`; the one from last time is used again if it is for an equal one.
+pub(super) fn make(cell: Id, kind: Kind, accessory: Id, marks: Marks, old: &[Id]) -> Made {
+    if kind == Kind::Custom {
+        return custom(accessory);
+    }
+    let same = |view: &&Id| {
+        let shown = get_id(**view, ACCESSORY);
+        shown != 0 && runtime::send(shown, "isEqual:", &[accessory]) as u8 != 0
+    };
+    let view = match old.iter().find(same) {
+        Some(&view) => view,
+        None => {
+            let view = counted::autorelease(new_view_named(CLASS, Rect::default()));
+            property_set(view, CELL, cell as u64);
+            fill(view, kind, accessory);
+            view
+        }
+    };
+    property_set_object(view, ACCESSORY, accessory);
+    show_marks(view, kind, accessory, marks);
+    let size: Size = natural(view);
+    let usual = match kind {
+        Kind::Label | Kind::PopUp => size.width,
+        _ => size.width.max((TEXT_POINTS * ROOM).round()),
+    };
+    let room = match get_float(accessory, "reservedLayoutWidth", 0.0) {
+        0.0 => usual,
+        STANDARD_WIDTH => (TEXT_POINTS * ROOM).round(),
+        own => own,
+    };
+    Made { view, size, room }
+}
+
+fn custom(accessory: Id) -> Made {
+    let view = get_id(accessory, "customView");
+    let own = frame_of(view).size;
+    let size = if get_flag(accessory, "maintainsFixedSize", false) || own.width > 0.0 {
+        own
+    } else {
+        ask(view, "intrinsicContentSize")
+    };
+    let room = match get_float(accessory, "reservedLayoutWidth", 0.0) {
+        0.0 => size.width,
+        STANDARD_WIDTH => (TEXT_POINTS * ROOM).round(),
+        room => room,
+    };
+    Made { view, size, room }
+}
+
+fn color(name: &str) -> Id {
+    runtime::send(runtime::class_named("UIColor"), name, &[])
+}
+
+fn symbol(name: &str, points: f64, weight: f64, scale: usize) -> Id {
+    let class = runtime::class_named("UIImageSymbolConfiguration");
+    let selector = runtime::sel("configurationWithPointSize:weight:scale:");
+    // `UIImageSymbolWeight` counts from 1 for ultra light; 4 is regular and 6 semibold.
+    let weight: usize = if weight > REGULAR { 6 } else { 4 };
+    let look = match runtime::imp_for(class, selector) {
+        Some(function) => {
+            let make: extern "C" fn(Id, Sel, f64, usize, usize) -> Id = unsafe { std::mem::transmute(function) };
+            make(class, selector, points, weight, scale)
+        }
+        None => 0,
+    };
+    let message = "systemImageNamed:withConfiguration:";
+    let name = string::hand_out(name);
+    runtime::send(runtime::class_named("UIImage"), message, &[name, look])
+}
+
+fn add(view: Id, inner: Id) {
+    property_set_object(view, "shown", inner);
+    runtime::send(inner, "setUserInteractionEnabled:", &[0]);
+    runtime::send(view, "addSubview:", &[inner]);
+}
+
+fn put_symbol(view: Id, image: Id, tint: Id) {
+    if get_id(view, "shown") == 0 {
+        let picture = new_view_named("UIImageView", Rect::default());
+        add(view, picture);
+        counted::release(picture);
+    }
+    let picture = get_id(view, "shown");
+    runtime::send(picture, "setImage:", &[image]);
+    runtime::send(picture, "setTintColor:", &[tint]);
+}
+
+/// The symbol, its size, weight and scale, and the color of each kind that is only a symbol.
+fn looks_of(kind: Kind) -> Option<(&'static str, f64, f64, usize, &'static str)> {
+    Some(match kind {
+        Kind::Disclosure => ("chevron.forward", TEXT_POINTS, HEAVY, SMALL, "tertiaryLabelColor"),
+        Kind::Checkmark => ("checkmark", TEXT_POINTS, HEAVY, SMALL, ""),
+        Kind::Detail => ("info.circle", TEXT_POINTS, REGULAR, LARGE, ""),
+        Kind::Reorder => ("line.3.horizontal", TEXT_POINTS, REGULAR, LARGE, "tertiaryLabelColor"),
+        Kind::Outline => ("chevron.forward", TEXT_POINTS, HEAVY, SMALL, ""),
+        _ => return None,
+    })
+}
+
+fn fill(view: Id, kind: Kind, accessory: Id) {
+    let own = get_id(accessory, "tintColor");
+    if let Some((name, points, weight, scale, tint)) = looks_of(kind) {
+        let tint = match (own, tint) {
+            (0, "") => 0,
+            (0, name) => color(name),
+            (own, _) => own,
+        };
+        put_symbol(view, symbol(name, points, weight, scale), tint);
+        return;
+    }
+    match kind {
+        Kind::Delete | Kind::Insert => {
+            let (name, usual) = if kind == Kind::Delete {
+                ("minus.circle.fill", "systemRedColor")
+            } else {
+                ("plus.circle.fill", "systemGreenColor")
+            };
+            let fill = match get_id(accessory, "backgroundColor") {
+                0 => color(usual),
+                own => own,
+            };
+            let front = if own == 0 { color("whiteColor") } else { own };
+            put_two_colors(view, name, front, fill);
+        }
+        Kind::Label => {
+            let label = new_view_named("UILabel", Rect::default());
+            let font = match get_id(accessory, "font") {
+                0 => {
+                    let style = string::hand_out("UICTFontTextStyleBody");
+                    runtime::send(runtime::class_named("UIFont"), "preferredFontForTextStyle:", &[style])
+                }
+                own => own,
+            };
+            runtime::send(label, "setFont:", &[font]);
+            runtime::send(label, "setText:", &[get_id(accessory, "text")]);
+            let color = if own == 0 { color("secondaryLabelColor") } else { own };
+            runtime::send(label, "setTextColor:", &[color]);
+            add(view, label);
+            counted::release(label);
+        }
+        Kind::PopUp => fill_menu(view, accessory, own),
+        _ => {}
+    }
+}
+
+fn put_two_colors(view: Id, name: &str, front: Id, fill: Id) {
+    let image = symbol(name, TEXT_POINTS, REGULAR, LARGE);
+    let class = runtime::class_named("UIImageSymbolConfiguration");
+    let colors = crate::apple::core_data::collections::array_autoreleased(&[front, fill]);
+    let look = runtime::send(class, "configurationWithPaletteColors:", &[colors]);
+    let colored = runtime::send(image, "imageByApplyingSymbolConfiguration:", &[look]);
+    put_symbol(view, if colored == 0 { image } else { colored }, fill);
+}
+
+/// A button that shows the chosen element of its menu and opens it.
+fn fill_menu(view: Id, accessory: Id, tint: Id) {
+    let class = runtime::class_named("UIButton");
+    let button = runtime::send(class, "buttonWithType:", &[1]);
+    let tint = if tint == 0 { color("secondaryLabelColor") } else { tint };
+    runtime::send(button, "setTintColor:", &[tint]);
+    runtime::send(button, "setMenu:", &[get_id(accessory, "menu")]);
+    runtime::send(button, "setShowsMenuAsPrimaryAction:", &[1]);
+    runtime::send(button, "setChangesSelectionAsPrimaryAction:", &[1]);
+    /// `UIControlEventMenuActionTriggered`
+    const CHOSEN: usize = 1 << 14;
+    let target = [view, runtime::sel("_menuChanged"), CHOSEN];
+    runtime::send(button, "addTarget:action:forControlEvents:", &target);
+    property_set_object(view, "shown", button);
+    runtime::send(view, "addSubview:", &[button]);
+}
+
+/// Shows whether the cell is chosen or open.
+fn show_marks(view: Id, kind: Kind, accessory: Id, marks: Marks) {
+    match kind {
+        Kind::Multiselect if marks.is_chosen => {
+            let fill = match get_id(accessory, "backgroundColor") {
+                0 => runtime::send(view, "tintColor", &[]),
+                own => own,
+            };
+            let front = match get_id(accessory, "tintColor") {
+                0 => color("whiteColor"),
+                own => own,
+            };
+            put_two_colors(view, "checkmark.circle.fill", front, fill);
+        }
+        Kind::Multiselect => {
+            let image = symbol("circle", TEXT_POINTS, REGULAR, LARGE);
+            put_symbol(view, image, color("tertiaryLabelColor"));
+        }
+        Kind::Outline => {
+            let angle: f64 = if marks.is_open {
+                std::f64::consts::FRAC_PI_2
+            } else {
+                0.0
+            };
+            let turn = crate::apple::graphics::geometry::Transform {
+                a: angle.cos(),
+                b: angle.sin(),
+                c: -angle.sin(),
+                d: angle.cos(),
+                tx: 0.0,
+                ty: 0.0,
+            };
+            send_struct(get_id(view, "shown"), "setTransform:", turn);
+        }
+        _ => {}
+    }
+}
+
+fn natural(view: Id) -> Size {
+    let shown = get_id(view, "shown");
+    if shown == 0 {
+        return Size::default();
+    }
+    let selector = runtime::sel("sizeThatFits:");
+    let Some(function) = runtime::imp_for(shown, selector) else {
+        return Size::default();
+    };
+    let fits: extern "C" fn(Id, Sel, Size) -> Size = unsafe { std::mem::transmute(function) };
+    let room = Size {
+        width: f64::MAX,
+        height: f64::MAX,
+    };
+    fits(shown, selector, room)
+}
+
+extern "C" fn size_that_fits(this: Id, _: Sel, _room: Size) -> Size {
+    natural(this)
+}
+
+/// The symbol lies in the middle; a turned one keeps its own size.
+extern "C" fn lay_out(this: Id, _: Sel) {
+    let shown = get_id(this, "shown");
+    if shown == 0 {
+        return;
+    }
+    let room = frame_of(this).size;
+    let size = natural(this);
+    let whole = Rect {
+        size: Size {
+            width: size.width.min(room.width),
+            height: size.height,
+        },
+        ..Rect::default()
+    };
+    send_struct(shown, "setBounds:", whole);
+    let middle = Point {
+        x: room.width / 2.0,
+        y: room.height / 2.0,
+    };
+    send_struct(shown, "setCenter:", middle);
+}
+
+// ----- A finger -----
+
+fn cell_of(this: Id) -> Id {
+    property_get(this, CELL).unwrap_or(0) as Id
+}
+
+/// The collection view around the cell and the cell's path in it.
+pub(super) fn place_of(cell: Id) -> Option<(Id, Id)> {
+    let class = runtime::class_named("UICollectionView");
+    let mut view = runtime::send(cell, "superview", &[]);
+    while view != 0 && !runtime::is_kind_of(view, class) {
+        view = runtime::send(view, "superview", &[]);
+    }
+    let path = if view == 0 {
+        0
+    } else {
+        runtime::send(view, "indexPathForCell:", &[cell])
+    };
+    (path != 0).then_some((view, path))
+}
+
+fn kind_of(this: Id) -> Option<Kind> {
+    match get_id(this, ACCESSORY) {
+        0 => None,
+        accessory => Kind::of(accessory),
+    }
+}
+
+/// Where a finger is in the view the cell scrolls in.
+fn finger(view: Id, touches: Id) -> Point {
+    let touch = runtime::send(touches, "anyObject", &[]);
+    let selector = runtime::sel("locationInView:");
+    runtime::imp_for(touch, selector).map_or(Point::default(), |function| {
+        let place: extern "C" fn(Id, Sel, Id) -> Point = unsafe { std::mem::transmute(function) };
+        place(touch, selector, view)
+    })
+}
+
+/// Those that do something keep the finger; on the others it belongs to the cell.
+fn passes_on(this: Id) -> bool {
+    matches!(
+        kind_of(this),
+        Some(Kind::Disclosure | Kind::Checkmark | Kind::Label | Kind::Multiselect) | None
+    )
+}
+
+fn pass_on(this: Id, name: &str, touches: Id, event: Id) {
+    runtime::send(cell_of(this), name, &[touches, event]);
+}
+
+extern "C" fn began(this: Id, _: Sel, touches: Id, event: Id) {
+    if passes_on(this) {
+        return pass_on(this, "touchesBegan:withEvent:", touches, event);
+    }
+    if kind_of(this) == Some(Kind::Reorder) {
+        if let Some((view, path)) = place_of(cell_of(this)) {
+            runtime::send(view, "beginInteractiveMovementForItemAtIndexPath:", &[path]);
+        }
+        return;
+    }
+    send_struct(this, "setAlpha:", 0.4f64);
+}
+
+extern "C" fn moved(this: Id, _: Sel, touches: Id, event: Id) {
+    if passes_on(this) {
+        return pass_on(this, "touchesMoved:withEvent:", touches, event);
+    }
+    if let (Some(Kind::Reorder), Some((view, _))) = (kind_of(this), place_of(cell_of(this))) {
+        let mut place = finger(view, touches);
+        // The row moves up and down only.
+        place.x = ask::<Point>(cell_of(this), "center").x;
+        send_struct(view, "updateInteractiveMovementTargetPosition:", place);
+    }
+}
+
+extern "C" fn cancelled(this: Id, _: Sel, touches: Id, event: Id) {
+    if passes_on(this) {
+        return pass_on(this, "touchesCancelled:withEvent:", touches, event);
+    }
+    if let (Some(Kind::Reorder), Some((view, _))) = (kind_of(this), place_of(cell_of(this))) {
+        runtime::send(view, "cancelInteractiveMovement", &[]);
+    }
+    send_struct(this, "setAlpha:", 1.0f64);
+}
+
+extern "C" fn ended(this: Id, _: Sel, touches: Id, event: Id) {
+    if passes_on(this) {
+        return pass_on(this, "touchesEnded:withEvent:", touches, event);
+    }
+    send_struct(this, "setAlpha:", 1.0f64);
+    let Some((view, path)) = place_of(cell_of(this)) else {
+        return;
+    };
+    if kind_of(this) == Some(Kind::Reorder) {
+        runtime::send(view, "endInteractiveMovement", &[]);
+        return;
+    }
+    let block = get_id(get_id(this, ACCESSORY), "actionHandler");
+    if block != 0 {
+        unsafe { crate::apple_system::mach::call_block(block) };
+        return;
+    }
+    match kind_of(this) {
+        Some(Kind::Outline) => diffable::toggle(view, path),
+        Some(Kind::Delete) => swipe_actions::open_trailing(view, path, cell_of(this)),
+        _ => {}
+    }
+}
+
+extern "C" fn menu_changed(this: Id, _: Sel) {
+    let block = get_id(get_id(this, ACCESSORY), "selectedElementDidChangeHandler");
+    if block != 0 {
+        // SAFETY: a `void (^)(UIMenu *)`.
+        let invoke: extern "C" fn(usize, Id) = unsafe { std::mem::transmute((*(block as *const BlockHeader)).invoke) };
+        invoke(block, runtime::send(get_id(this, "shown"), "menu", &[]));
+    }
+    runtime::send(cell_of(this), "setNeedsLayout", &[]);
+}

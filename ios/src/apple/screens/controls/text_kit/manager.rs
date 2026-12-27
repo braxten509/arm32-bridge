@@ -82,7 +82,8 @@ extern "C" fn dealloc(this: Id, selector: Sel) {
         runtime::send(container, "setLayoutManager:", &[0]);
     }
     let parent = runtime::class_named("NSObject");
-    if let Some(imp) = runtime::lock().lookup(parent, selector) {
+    let found = runtime::lock().lookup(parent, selector);
+    if let Some(imp) = found {
         let dealloc: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(imp) };
         dealloc(this, selector);
     }

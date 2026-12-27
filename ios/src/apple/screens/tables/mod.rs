@@ -6,17 +6,18 @@
 //! `loader::symbols`.
 //!
 //! `cells` lays out and touches a cell, `headings` is the view of a section's title, `sections` places and
-//! shows headings, `changes` adds, moves and deletes rows and scrolls to them, and `editing` lets the player
-//! delete rows, and `choosing` has rows chosen.
+//! shows headings, `changes` adds, moves and deletes rows and scrolls to them, `editing` lets the player
+//! delete rows, `choosing` has rows chosen, and `reuse` makes cells and keeps those to use again.
 //!
-//! Main parts, in order: the global row, nib and reuse tables, public API (`register_nib`, `cell_from_nib`,
-//! `load_rows`, `ensure_rows`, `register`), helpers, making cells, and the visible rows.
+//! Main parts, in order: the global row tables, public API (`load_rows`, `ensure_rows`, `register`), helpers, and
+//! the visible rows.
 
 mod cells;
 mod changes;
 mod choosing;
 mod editing;
 mod headings;
+mod reuse;
 mod sections;
 
 use std::collections::HashMap;
@@ -24,9 +25,12 @@ use std::sync::Mutex;
 
 pub use cells::cell_fill;
 use cells::{layout_cell, set_cell_selected};
+pub use reuse::register_nib;
+use reuse::{put_aside, table_dequeue, table_dequeue_for_path, table_register_nib};
 use sections::{Edge, Section};
 
 use super::controls;
+use super::controls::drag_and_drop::{extra_cell, extra_rows};
 use super::views::view_state;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::Rect;
@@ -39,55 +43,16 @@ use crate::loader::symbols::Registry;
 const DEFAULT_ROW_HEIGHT: f64 = 44.0;
 const CELL_CLASS_INSTANCE_SIZE: usize = 8;
 
-/// `(table, reuse identifier) -> (nib, external objects)`.
-static NIBS: Mutex<Option<HashMap<(Id, String), (Id, Id)>>> = Mutex::new(None);
-/// Off-screen cells waiting to be dequeued again, keyed by `(table, reuse identifier)`.
-static REUSE: Mutex<Option<HashMap<(Id, String), Vec<Id>>>> = Mutex::new(None);
 /// Cells currently displayed in each table, paired with their index paths top to bottom.
 static ROWS: Mutex<Option<HashMap<Id, Vec<(Id, Id)>>>> = Mutex::new(None);
 /// Each table's row geometry `(index_path, top, height)` in content points, top to bottom.
 static PLACES: Mutex<Option<HashMap<Id, Vec<(Id, f64, f64)>>>> = Mutex::new(None);
 
-/// Registers a prototype or external cell nib for `identifier` on `table`; no nib takes the old one away.
-pub fn register_nib(table: Id, identifier: &str, nib: Id, externals: Id) {
-    counted::retain(nib);
-    counted::retain(externals);
-    let old = {
-        let mut nibs = NIBS.lock().unwrap();
-        let nibs = nibs.get_or_insert_with(HashMap::new);
-        let key = (table, identifier.to_string());
-        match nib {
-            0 => nibs.remove(&key),
-            _ => nibs.insert(key, (nib, externals)),
-        }
-    };
-    if let Some((nib, externals)) = old {
-        counted::release(nib);
-        counted::release(externals);
-    }
-}
-
 /// Lets go of all that is kept for a table that is no more.
 fn forget_table(table: Id) {
+    extra_rows::forget(table);
     let mut held: Vec<Id> = Vec::new();
-    if let Some(nibs) = NIBS.lock().unwrap().as_mut() {
-        nibs.retain(|key, &mut (nib, externals)| {
-            let stays = key.0 != table;
-            if !stays {
-                held.extend([nib, externals]);
-            }
-            stays
-        });
-    }
-    if let Some(waiting) = REUSE.lock().unwrap().as_mut() {
-        waiting.retain(|key, views| {
-            let stays = key.0 != table;
-            if !stays {
-                held.append(views);
-            }
-            stays
-        });
-    }
+    reuse::forget_table(table, &mut held);
     if let Some(rows) = ROWS.lock().unwrap().as_mut() {
         rows.remove(&table);
     }
@@ -117,33 +82,6 @@ fn begin_turn(table: Id) -> u64 {
 
 fn is_turn(table: Id, turn: u64) -> bool {
     property_get(table, "tableTurn") == Some(turn)
-}
-
-/// Instantiates a fresh `UITableViewCell` from the nib registered for `identifier`, or returns `0`.
-pub fn cell_from_nib(table: Id, identifier: &str) -> Id {
-    from_nib(table, identifier, "UITableViewCell")
-}
-
-/// The first view of `class` in the nib registered for `identifier`, or `0`.
-fn from_nib(table: Id, identifier: &str, class: &str) -> Id {
-    let Some((nib, externals)) = NIBS
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|table_map| table_map.get(&(table, identifier.to_string())).copied())
-    else {
-        return 0;
-    };
-    let options = if externals == 0 {
-        0
-    } else {
-        collections::dictionary_from(&[(string::make("UINibExternalObjects"), externals)])
-    };
-    let objects = collections::array_items(runtime::send(nib, "instantiateWithOwner:options:", &[0, options]));
-    objects
-        .into_iter()
-        .find(|&object| is_instance(object, class))
-        .unwrap_or(0)
 }
 
 /// Lays the table out anew and makes the cells and headings on show again.
@@ -407,102 +345,6 @@ fn tell(receiver: Id, name: &str, args: &[usize]) -> Option<usize> {
     (receiver != 0 && runtime::responds(receiver, name)).then(|| runtime::send(receiver, name, args))
 }
 
-// ----- prototype cells and reuse queue -----
-
-extern "C" fn table_register_nib(this: Id, _: Sel, nib: Id, identifier: Id) {
-    if identifier != 0 {
-        register_nib(this, &string::get(identifier), nib, 0);
-    }
-}
-
-/// Removes a cell from the table and queues it for reuse under its reuse identifier.
-fn put_aside(table: Id, cell: Id) {
-    put_aside_as(table, cell, "");
-}
-
-/// Like `put_aside`, for a view whose identifier has `kind` before it in the queue.
-fn put_aside_as(table: Id, view: Id, kind: &str) {
-    // Games may answer this themselves.
-    let identifier = tell(view, "reuseIdentifier", &[]).unwrap_or(0);
-    // The reuse queue retains the view before its superview lets go.
-    if identifier != 0 {
-        counted::retain(view);
-    }
-    runtime::send(view, "removeFromSuperview", &[]);
-    if identifier == 0 {
-        return;
-    }
-    REUSE
-        .lock()
-        .unwrap()
-        .get_or_insert_with(HashMap::new)
-        .entry((table, format!("{kind}{}", string::get(identifier))))
-        .or_default()
-        .push(view);
-}
-
-/// A view waiting under `name`, made ready to be used again; 0 for none.
-fn take_waiting(table: Id, name: &str) -> Id {
-    let waiting = REUSE
-        .lock()
-        .unwrap()
-        .as_mut()
-        .and_then(|table_map| table_map.get_mut(&(table, name.to_string())))
-        .and_then(|list| list.pop());
-    let Some(view) = waiting else {
-        return 0;
-    };
-    // Out of the queue, handed back autoreleased (+0), as UIKit does.
-    counted::autorelease(view);
-    if runtime::responds(view, "prepareForReuse") {
-        runtime::send(view, "prepareForReuse", &[]);
-    }
-    view
-}
-
-/// Returns a recycled cell (after `-prepareForReuse`), a nib/class cell, or `0` when unregistered.
-fn make_cell(table: Id, identifier: Id) -> Id {
-    let name = if identifier == 0 {
-        String::new()
-    } else {
-        string::get(identifier)
-    };
-    let waiting = take_waiting(table, &name);
-    if waiting != 0 {
-        return waiting;
-    }
-    match cell_from_nib(table, &name) {
-        0 => match controls::registered_class(table, &format!("cell:{name}")) {
-            Some(class) => counted::autorelease(runtime::send(
-                runtime::send(class, "alloc", &[]),
-                "initWithStyle:reuseIdentifier:",
-                &[0, identifier],
-            )),
-            None => 0,
-        },
-        cell => cell,
-    }
-}
-
-extern "C" fn table_dequeue(this: Id, _: Sel, identifier: Id) -> Id {
-    make_cell(this, identifier)
-}
-
-extern "C" fn table_dequeue_for_path(this: Id, _: Sel, identifier: Id, _path: Id) -> Id {
-    let cell = make_cell(this, identifier);
-    if cell == 0 {
-        crate::log!(
-            "table {this:#x}: no cell class or nib registered for \"{}\"",
-            if identifier == 0 {
-                String::new()
-            } else {
-                string::get(identifier)
-            }
-        );
-    }
-    cell
-}
-
 // ----- visible rows and selection -----
 
 fn rows_of(table: Id) -> Vec<(Id, Id)> {
@@ -551,13 +393,23 @@ fn row_count(table: Id, section: usize) -> usize {
     )
     .map_or(0, |count| count as isize)
     .max(0) as usize
+        + extra_rows::count(table, section)
 }
 
 fn row_height(table: Id, path: Id) -> f64 {
+    let place = extra_rows::standing_at(table, parts_of(path));
+    let path = match place {
+        Err(row) if row.height > 0.0 => return row.height,
+        Err(_) => 0,
+        Ok((section, row)) if (section, row) != parts_of(path) => path_of(section, row),
+        Ok(_) => path,
+    };
     // `UITableViewAutomaticDimension` is negative and stands for the usual height.
     let told = |height: &f64| height.is_finite() && *height >= 0.0;
     let delegate = get_id(table, "delegate");
-    ask_f64(delegate, "tableView:heightForRowAtIndexPath:", table, path)
+    Some(path)
+        .filter(|&path| path != 0)
+        .and_then(|path| ask_f64(delegate, "tableView:heightForRowAtIndexPath:", table, path))
         .filter(told)
         .or_else(|| property_get(table, "rowHeight").map(f64::from_bits).filter(told))
         .unwrap_or(DEFAULT_ROW_HEIGHT)
@@ -617,12 +469,30 @@ fn show_new_row(table: Id, path: Id, place: Rect, turn: u64) -> bool {
     if source == 0 {
         return false;
     }
-    let cell = runtime::send(source, "tableView:cellForRowAtIndexPath:", &[table, path]);
+    let standing = extra_rows::standing_at(table, parts_of(path));
+    let is_same = |place: &(usize, usize)| *place == parts_of(path);
+    let known = standing.ok().map(|place| {
+        if is_same(&place) {
+            path
+        } else {
+            path_of(place.0, place.1)
+        }
+    });
+    let cell = match standing {
+        Ok(_) => runtime::send(
+            source,
+            "tableView:cellForRowAtIndexPath:",
+            &[table, known.unwrap_or(path)],
+        ),
+        Err(row) => extra_cell(table, row, place),
+    };
     if cell == 0 || !is_turn(table, turn) {
         return false;
     }
     set_frame(cell, place);
-    editing::show_state(table, cell, path);
+    if let Some(known) = known {
+        editing::show_state(table, cell, known);
+    }
     layout_cell(cell, table);
     let selection = controls::selected(table);
     set_cell_selected(cell, selection.iter().any(|&chosen| controls::same_path(chosen, path)));
@@ -632,8 +502,10 @@ fn show_new_row(table: Id, path: Id, place: Rect, turn: u64) -> bool {
     let at = rows.partition_point(|row| order(row) < parts_of(path));
     rows.insert(at, (cell, path));
     set_rows(table, rows);
-    let name = "tableView:willDisplayCell:forRowAtIndexPath:";
-    tell(get_id(table, "delegate"), name, &[table, cell, path]);
+    if let Some(known) = known {
+        let name = "tableView:willDisplayCell:forRowAtIndexPath:";
+        tell(get_id(table, "delegate"), name, &[table, cell, known]);
+    }
     true
 }
 
@@ -658,6 +530,8 @@ fn show_background(table: Id) {
 
 /// Marks the table for reload at the next layout pass or cell query (`-reloadData`).
 extern "C" fn table_reload(this: Id, _: Sel) {
+    extra_rows::forget(this);
+    controls::section_index::forget(this);
     controls::clear_selection(this);
     property_set(this, "needsReload", 1);
     runtime::send(this, "setNeedsLayout", &[]);
@@ -670,6 +544,7 @@ extern "C" fn table_layout_subviews(this: Id, _: Sel) {
     } else {
         show_rows(this);
     }
+    controls::section_index::lay_out(this);
 }
 
 extern "C" fn table_set_data_source(this: Id, _: Sel, source: Id) {

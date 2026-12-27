@@ -171,6 +171,16 @@ pub(super) fn app_info() -> Option<&'static plist::Value> {
     .as_ref()
 }
 
+/// Whether a program made for iOS 13 or newer asks for the dark look all the time.
+pub(crate) fn wants_dark() -> bool {
+    const FIRST_WITH_LOOKS: u32 = 13;
+    static WANTS: OnceLock<bool> = OnceLock::new();
+    *WANTS.get_or_init(|| {
+        plist_text(app_info(), "UIUserInterfaceStyle") == Some("Dark")
+            && sdk_of_app().is_none_or(|major| major >= FIRST_WITH_LOOKS)
+    })
+}
+
 pub(super) fn plist_text<'a>(info: Option<&'a plist::Value>, key: &str) -> Option<&'a str> {
     match info.and_then(|value| value.get(key)) {
         Some(plist::Value::String(text)) => Some(text),

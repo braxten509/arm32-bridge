@@ -25,7 +25,6 @@ use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 
 const BLACK: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
-const WHITE: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
 /// `UIImageRenderingModeAlwaysTemplate`: symbols take the color of what shows them.
 const TEMPLATE: i64 = 2;
 /// How wide a symbol's square is for the size of the letters beside it.
@@ -106,7 +105,7 @@ pub fn symbol_picture(name: &str, points: f64, weight: f64) -> Id {
     let drawn = || DRAWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let known = drawn().as_ref().and_then(|all| all.get(&look).copied());
     let picture = known.unwrap_or_else(|| {
-        let picture = drawn_symbol(name, side, weight);
+        let picture = drawn_symbol(name, side, weight, None);
         let mut all = drawn();
         let all = all.get_or_insert_with(HashMap::new);
         // One that isn't kept is just drawn again the next time.
@@ -118,7 +117,15 @@ pub fn symbol_picture(name: &str, points: f64, weight: f64) -> Id {
     views::image_changed(picture, |info| info.rendering_mode = TEMPLATE)
 }
 
-fn drawn_symbol(name: &str, side: f64, weight: f64) -> Id {
+/// The same in colors of its own: what the symbol says, and what is around that. It keeps them wherever it shows.
+pub fn colored_symbol_picture(name: &str, points: f64, weight: f64, colors: [[f64; 4]; 2]) -> Id {
+    const ORIGINAL: i64 = 1;
+    let side = (points * SIDE_PER_POINT * 8.0).round().clamp(8.0, 8192.0) / 8.0;
+    let picture = drawn_symbol(name, side, weight, Some(colors));
+    views::image_changed(picture, |info| info.rendering_mode = ORIGINAL)
+}
+
+fn drawn_symbol(name: &str, side: f64, weight: f64, colors: Option<[[f64; 4]; 2]>) -> Id {
     let symbol = symbol(name).unwrap_or(Symbol {
         marks: &[],
         around: Around::Circle,
@@ -131,13 +138,14 @@ fn drawn_symbol(name: &str, side: f64, weight: f64) -> Id {
     };
     graphics_begin_image_context_with_options(size, false, 0.0);
     let context = current_context();
-    draw(context, &symbol, side, weight);
+    draw(context, &symbol, side, weight, colors);
     let picture = graphics_get_image_from_current_image_context();
     graphics_end_image_context();
     picture
 }
 
-fn draw(context: Id, symbol: &Symbol, side: f64, weight: f64) {
+fn draw(context: Id, symbol: &Symbol, side: f64, weight: f64, colors: Option<[[f64; 4]; 2]>) {
+    let [front, behind] = colors.unwrap_or([BLACK; 2]);
     let style = |width: f64| StrokeStyle {
         width: width * side,
         cap: ROUND,
@@ -146,7 +154,7 @@ fn draw(context: Id, symbol: &Symbol, side: f64, weight: f64) {
         dash: None,
     };
     let line = LINE * weight;
-    let mut color = BLACK;
+    let mut erase = false;
     // What is around takes the drawing's edges; the drawing itself shrinks to fit inside.
     let (shift, part) = match symbol.around {
         Around::Nothing => (0.0, 1.0),
@@ -179,21 +187,20 @@ fn draw(context: Id, symbol: &Symbol, side: f64, weight: f64) {
             path_rounded_rect(path, whole, corner * whole.size.width);
         }
         if symbol.filled {
-            set_fill_in(context, BLACK);
+            set_fill_in(context, behind);
             fill_path_in(context, path, false);
-            // The drawing is cut out in white: a template only counts how see-through it is, so it is erased.
-            color = WHITE;
+            // The drawing is cut out: a template only counts how see-through it is.
+            erase = colors.is_none();
         }
-        set_stroke_in(context, BLACK);
+        set_stroke_in(context, behind);
         stroke_path_in(context, path, &style(line));
         counted::release(path);
     }
-    let erase = color == WHITE;
     if erase {
         super::context_calls::set_alpha_and_blend(context, 1.0, ERASE);
     }
-    set_fill_in(context, BLACK);
-    set_stroke_in(context, BLACK);
+    set_fill_in(context, front);
+    set_stroke_in(context, front);
     let at = |(x, y): (f64, f64)| Point {
         x: (shift + x * part) * side,
         y: (shift + lower + y * part) * side,

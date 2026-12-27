@@ -1,12 +1,12 @@
 //! CommonCrypto's remaining hashes and keys: SHA-384 and SHA-512 in pieces, MD2, MD4, wrapped keys.
 //!
-//! Used by `super::register`. Uses `super::{cipher, wide_digest, digest}`, `super::{read_bytes,
+//! Used by `super::register`. Uses `super::{keys, wide_digest, digest}`, `super::{read_bytes,
 //! write_bytes, sha256}` and `crate::loader::symbols`.
 //!
 //! Main parts, in order: Apple's context for the wide hashes, `register`, the wide hashes, MD2 and
 //! MD4, key wrapping (RFC 3394), and the measure of key derivation rounds.
 
-use super::cipher::crypt;
+use super::keys::wrapping::{unwrapped, wrapped, Refusal, PIECE, WRAP_START};
 use super::wide_digest::{compress, SHA384_START, SHA512_START, WIDE_BLOCK_BYTES};
 use super::{read_bytes, write_bytes};
 use crate::loader::symbols::Registry;
@@ -23,12 +23,6 @@ const SUCCESS: i32 = 0;
 const PARAMETER_ERROR: i32 = -4300;
 const BUFFER_TOO_SMALL: i32 = -4301;
 const DECODE_ERROR: i32 = -4304;
-const AES: u32 = 0;
-/// `kCCOptionECBMode`, and no filling up of the last block.
-const BLOCK_BY_BLOCK: u32 = 2;
-/// Wrapped keys come in pieces of this size, with one more in front.
-const PIECE: usize = 8;
-const WRAP_ROUNDS: u64 = 6;
 
 pub(super) fn register(registry: &mut Registry) {
     macro_rules! functions {
@@ -228,8 +222,6 @@ unsafe extern "C" fn digest_md4(data: *const u8, length: u32, out: *mut u8) -> *
 
 // ----- Wrapped keys (RFC 3394) -----
 
-const WRAP_START: [u8; PIECE] = [0xA6; PIECE];
-
 extern "C" fn wrapped_size(_algorithm: u32, raw_length: usize) -> usize {
     raw_length + PIECE
 }
@@ -238,11 +230,28 @@ extern "C" fn unwrapped_size(_algorithm: u32, wrapped_length: usize) -> usize {
     wrapped_length.saturating_sub(PIECE)
 }
 
-/// One AES block with the wrapping key, or None for a key of the wrong size.
-fn one_block(decrypt: bool, key: &[u8], block: &[u8]) -> Option<Vec<u8>> {
-    crypt(decrypt, AES, BLOCK_BY_BLOCK, key, None, block)
-        .ok()
-        .filter(|out| out.len() == block.len())
+/// The status of a refused key.
+const fn refusal(refused: Refusal) -> i32 {
+    match refused {
+        Refusal::Size => PARAMETER_ERROR,
+        Refusal::Changed => DECODE_ERROR,
+    }
+}
+
+/// Hands out `made` when there is room for it, and says how long it is.
+unsafe fn hand_out(made: Result<Vec<u8>, Refusal>, out: *mut u8, out_length: *mut usize) -> i32 {
+    match made {
+        Ok(made) if *out_length < made.len() => {
+            *out_length = made.len();
+            BUFFER_TOO_SMALL
+        }
+        Ok(made) => {
+            write_bytes(out, &made);
+            *out_length = made.len();
+            SUCCESS
+        }
+        Err(refused) => refusal(refused),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -257,35 +266,13 @@ unsafe extern "C" fn wrap_key(
     out: *mut u8,
     out_length: *mut usize,
 ) -> i32 {
-    let raw = read_bytes(raw_key, raw_key_length);
-    if start_length != PIECE || raw.len() < 2 * PIECE || raw.len() % PIECE != 0 {
-        return PARAMETER_ERROR;
-    }
-    if *out_length < raw.len() + PIECE {
-        *out_length = raw.len() + PIECE;
-        return BUFFER_TOO_SMALL;
-    }
     let key = read_bytes(wrapping_key, wrapping_key_length);
-    let mut check = read_bytes(start, start_length).to_vec();
-    let mut pieces = raw.to_vec();
-    let mut step = 0u64;
-    for _ in 0..WRAP_ROUNDS {
-        for piece in pieces.chunks_exact_mut(PIECE) {
-            step += 1;
-            let Some(block) = one_block(false, key, &[&check[..], piece].concat()) else {
-                return PARAMETER_ERROR;
-            };
-            check = block[..PIECE]
-                .iter()
-                .zip(step.to_be_bytes())
-                .map(|(byte, count)| byte ^ count)
-                .collect();
-            piece.copy_from_slice(&block[PIECE..]);
-        }
-    }
-    write_bytes(out, &[check, pieces].concat());
-    *out_length = raw.len() + PIECE;
-    SUCCESS
+    let made = wrapped(
+        key,
+        read_bytes(start, start_length),
+        read_bytes(raw_key, raw_key_length),
+    );
+    hand_out(made, out, out_length)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -300,40 +287,13 @@ unsafe extern "C" fn unwrap_key(
     out: *mut u8,
     out_length: *mut usize,
 ) -> i32 {
-    let wrapped = read_bytes(wrapped_key, wrapped_key_length);
-    if start_length != PIECE || wrapped.len() < 3 * PIECE || wrapped.len() % PIECE != 0 {
-        return PARAMETER_ERROR;
-    }
-    let length = wrapped.len() - PIECE;
-    if *out_length < length {
-        *out_length = length;
-        return BUFFER_TOO_SMALL;
-    }
     let key = read_bytes(wrapping_key, wrapping_key_length);
-    let mut check = wrapped[..PIECE].to_vec();
-    let mut pieces = wrapped[PIECE..].to_vec();
-    let mut step = WRAP_ROUNDS * (length / PIECE) as u64;
-    for _ in 0..WRAP_ROUNDS {
-        for piece in pieces.chunks_exact_mut(PIECE).rev() {
-            let counted: Vec<u8> = check
-                .iter()
-                .zip(step.to_be_bytes())
-                .map(|(byte, count)| byte ^ count)
-                .collect();
-            let Some(block) = one_block(true, key, &[&counted[..], piece].concat()) else {
-                return PARAMETER_ERROR;
-            };
-            check = block[..PIECE].to_vec();
-            piece.copy_from_slice(&block[PIECE..]);
-            step -= 1;
-        }
-    }
-    if check != read_bytes(start, start_length) {
-        return DECODE_ERROR;
-    }
-    write_bytes(out, &pieces);
-    *out_length = length;
-    SUCCESS
+    let made = unwrapped(
+        key,
+        read_bytes(start, start_length),
+        read_bytes(wrapped_key, wrapped_key_length),
+    );
+    hand_out(made, out, out_length)
 }
 
 /// `CCCalibratePBKDF`: how many rounds take about `milliseconds`, measured with a small run.

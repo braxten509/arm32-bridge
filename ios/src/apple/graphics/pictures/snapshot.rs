@@ -128,6 +128,7 @@ pub(super) fn z_of(view: Id) -> f64 {
 
 /// The view tree under `view`, built from scratch (no cache).
 fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
+    let _look = crate::apple::screens::traits::Look::of(view);
     // Rows a table makes here missed this turn's layout pass: laid out now,
     // so buttons in them show their parts in this picture.
     if Classes::is(view, classes.table) && tables::ensure_rows(view) {

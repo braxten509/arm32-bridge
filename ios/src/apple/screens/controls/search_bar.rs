@@ -14,11 +14,12 @@ use std::sync::OnceLock;
 use super::field_looks::IS_SEARCH;
 use super::fonts;
 use super::helpers::{
-    colored, frame_of, get_flag, get_id, new_object, new_view_named, set_frame, super_init_frame, tell, text_of,
-    view_class, OBJECT_INSTANCE_SIZE,
+    frame_of, get_flag, get_id, new_object, new_view_named, set_frame, super_init_frame, tell, text_of, view_class,
+    OBJECT_INSTANCE_SIZE,
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Rect, Size};
+use crate::apple::screens::traits::{shade_color, Shade};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -28,8 +29,8 @@ const SEARCH_PADDING: f64 = 8.0;
 const SEARCH_FONT_SIZE: f64 = 14.0;
 const CANCEL_WIDTH: f64 = 64.0;
 const TOUCH_UP_INSIDE: usize = 1 << 6;
-const CANCEL_RGBA: [f64; 4] = [0.0, 0.48, 1.0, 1.0];
-const SEARCH_BACKGROUND_RGBA: [f64; 4] = [0.79, 0.80, 0.82, 1.0];
+const CANCEL_RGBA: Shade = ([0.0, 0.48, 1.0, 1.0], [0.04, 0.518, 1.0, 1.0]);
+const SEARCH_BACKGROUND_RGBA: Shade = ([0.79, 0.80, 0.82, 1.0], [0.11, 0.11, 0.12, 1.0]);
 
 static COLLATION_SINGLETON: OnceLock<Id> = OnceLock::new();
 
@@ -271,7 +272,7 @@ fn layout_search_bar(bar: Id) {
         } else {
             let created = new_view_named("UIButton", Rect::default());
             runtime::send(created, "setTitle:forState:", &[string::make("Cancel"), 0]);
-            runtime::send(created, "setTitleColor:forState:", &[colored(CANCEL_RGBA), 0]);
+            runtime::send(created, "setTitleColor:forState:", &[shade_color(CANCEL_RGBA), 0]);
             runtime::send(
                 created,
                 "addTarget:action:forControlEvents:",
@@ -298,7 +299,7 @@ fn layout_search_bar(bar: Id) {
 
 extern "C" fn search_init(this: Id, _: Sel, frame: Rect) -> Id {
     super_init_frame(this, "UIView", frame);
-    property_set(this, "background", colored(SEARCH_BACKGROUND_RGBA) as u64);
+    property_set(this, "background", shade_color(SEARCH_BACKGROUND_RGBA) as u64);
     layout_search_bar(this);
     this
 }

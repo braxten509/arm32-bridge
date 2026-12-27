@@ -14,6 +14,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::screen::screen_points;
+use super::updates;
 use super::view::{
     send_rect, view_bounds, view_content_mode, view_content_scale, view_hidden, view_layer, view_state, view_state_raw,
 };
@@ -21,6 +22,7 @@ use super::window::drawn_windows;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::{drawing, glkit};
 use crate::apple::screens::controls;
+use crate::apple::screens::traits::Look;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::property_get;
@@ -52,6 +54,7 @@ impl Drop for ActiveLayout {
 
 /// Runs the main run loop's deferred layout pass over all shown windows.
 pub fn layout_pass() {
+    updates::update_marked();
     if LAYOUT_PENDING.swap(false, Ordering::SeqCst) {
         for window in drawn_windows() {
             controls::refresh(window);
@@ -244,18 +247,30 @@ fn on_pixels(frame: Rect, mask: u64) -> Rect {
 }
 
 fn lay_out(view: Id) {
+    let _look = Look::of(view);
     let controller = property_get(view, "viewController").unwrap_or(0) as Id;
+    updates::update(controller);
+    updates::update(view);
     if controller != 0 {
-        runtime::send(controller, "viewWillLayoutSubviews", &[]);
+        let step = "viewWillLayoutSubviews";
+        let step = updates::watched(controller, step, "_viewWillLayoutSubviewsTracked");
+        runtime::send(controller, step, &[]);
     }
     controls::place_children(view);
-    runtime::send(view, "layoutSubviews", &[]);
+    let plain = runtime::imp_for(view, runtime::sel("layoutSubviews")) == Some(view_layout_subviews as usize);
+    let step = if plain {
+        "layoutSubviews"
+    } else {
+        updates::watched(view, "layoutSubviews", "_layoutSubviewsTracked")
+    };
+    runtime::send(view, step, &[]);
     if controller != 0 {
         runtime::send(controller, "viewDidLayoutSubviews", &[]);
     }
 }
 
 fn draw_view(view: Id) {
+    let _look = Look::of(view);
     let bounds = view_bounds(view, 0);
     let layer = view_layer(view, 0);
     if !(bounds.size.width > 0.0 && bounds.size.height > 0.0) {
@@ -264,7 +279,7 @@ fn draw_view(view: Id) {
     }
     let scale = view_content_scale(view, 0);
     let picture = drawing::draw_picture(bounds.size, scale, bounds.origin, || {
-        send_rect(view, "drawRect:", bounds)
+        send_rect(view, updates::watched(view, "drawRect:", "_drawRectTracked:"), bounds)
     });
     let set_scale = runtime::sel("setContentsScale:");
     if let Some(implementation) = runtime::imp_for(layer, set_scale) {

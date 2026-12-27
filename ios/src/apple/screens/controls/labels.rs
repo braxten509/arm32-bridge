@@ -21,6 +21,7 @@ use super::helpers::{
 use crate::apple::core_data::{attributed, string};
 use crate::apple::graphics::drawing::{color_rgba, draw_text_here, rich_box, Paragraph, Rich, Style, TextLook};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
+use crate::apple::screens::traits::{shade, Shade};
 use crate::apple::screens::views::{built_for_ios6, screen_points, send_rect, view_state, view_state_mut};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
@@ -29,7 +30,7 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 const DEFAULT_LABEL_FONT_SIZE: f64 = 17.0;
 const DEFAULT_SHADOW_OFFSET_Y: f64 = -1.0;
 const DEFAULT_LINE_BREAK_MODE: isize = 4;
-const DEFAULT_TEXT_COLOR: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
+const DEFAULT_TEXT_COLOR: Shade = ([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]);
 const ALIGNMENT_CENTER: isize = 1;
 const ALIGNMENT_RIGHT: isize = 2;
 
@@ -62,7 +63,7 @@ pub fn label_look(label: Id) -> Option<TextLook> {
     let rich = in_force.map(|attributed_object| {
         let usual = Style {
             font: font_name_and_size(text_font(label, 0)),
-            color: Some(color_parts(get_id(label, "textColor")).unwrap_or(DEFAULT_TEXT_COLOR)),
+            color: Some(color_parts(get_id(label, "textColor")).unwrap_or(shade(DEFAULT_TEXT_COLOR))),
             paragraph: Arc::new(Paragraph {
                 alignment,
                 ..Paragraph::default()
@@ -84,7 +85,7 @@ pub fn label_look(label: Id) -> Option<TextLook> {
     Some(TextLook {
         text,
         font: font_name_and_size(label_font),
-        color: color_parts(color).unwrap_or(DEFAULT_TEXT_COLOR),
+        color: color_parts(color).unwrap_or(shade(DEFAULT_TEXT_COLOR)),
         shadow: color_parts(get_id(label, "shadowColor")).map(|shadow| (shadow, offset)),
         alignment,
         line_break: line_break(label),

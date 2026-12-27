@@ -17,7 +17,10 @@ mod previews;
 mod showing;
 mod text_commands;
 
+pub(super) use animators::{tell_with_animator, Animator, CLASS as ANIMATOR};
 pub(crate) use buttons::{control_event, give_menu};
+pub(super) use previews::picture_of;
+pub(super) use showing::place_in_window;
 pub(crate) use text_commands::{is_offered, offer};
 
 use crate::apple::shared::described::Answer::Make;

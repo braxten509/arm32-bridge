@@ -176,7 +176,8 @@ pub(super) fn coast_end(view: Id, velocity: Point) -> Point {
 pub(super) fn will_end_dragging(view: Id, velocity: Point, target: Point) -> Point {
     let delegate = get_id(view, "delegate");
     let name = "scrollViewWillEndDragging:withVelocity:targetContentOffset:";
-    let mut chosen = target;
+    // A collection view's layout chooses first, as those do that stop at whole cells.
+    let mut chosen = super::collections::target_after_dragging(view, target, velocity);
     if delegate != 0 && runtime::responds(delegate, name) {
         let selector = runtime::sel(name);
         if let Some(imp) = runtime::imp_for(delegate, selector) {

@@ -8,7 +8,8 @@
 //!
 //! Uses `crate::loader::symbols::Registry` and delegates hashing to `digest` and `wide_digest`,
 //! ciphers to `cipher` (via `cipher_calls`), streaming HMAC to `streaming_hmac`, PBKDF2 to
-//! `derivation`, hash dispatch to `hash_kind`, and `CCRandomGenerateBytes` to `random_bytes`.
+//! `derivation`, hash dispatch to `hash_kind`, `CCRandomGenerateBytes` to `random_bytes`, and what
+//! our CryptoKit needs to `keys`.
 //!
 //! Main parts, in order: submodule declarations, public re-exports, `register`, and shared raw
 //! byte-slice helpers used by both submodules.
@@ -18,6 +19,7 @@ mod cipher_calls;
 mod derivation;
 mod digest;
 mod hash_kind;
+mod keys;
 mod random_bytes;
 mod streaming_hmac;
 mod wide_digest;
@@ -42,6 +44,7 @@ pub fn register(registry: &mut Registry) {
     random_bytes::register(registry);
     streaming_hmac::register(registry);
     wide_streams::register(registry);
+    keys::register(registry);
 }
 
 /// Views a raw pointer and length as an immutable byte slice, returning `&[]` if null or empty.

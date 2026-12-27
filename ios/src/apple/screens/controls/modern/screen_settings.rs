@@ -43,7 +43,6 @@ const VIEWS: &[Described] = &[
     Described {
         name: "UIView",
         properties: &[
-            ("overrideUserInterfaceStyle", Kind::Whole(0)),
             ("largeContentTitle", Copied),
             ("largeContentImage", Strong),
             ("showsLargeContentViewer", Flag(false)),
@@ -87,7 +86,6 @@ const CONTROLLERS: &[Described] = &[
         name: "UIViewController",
         properties: &[
             ("transitioningDelegate", Weak),
-            ("overrideUserInterfaceStyle", Kind::Whole(0)),
             ("modalInPresentation", Flag(false)),
             ("extendedLayoutIncludesOpaqueBars", Flag(false)),
             ("automaticallyAdjustsScrollViewInsets", Flag(true)),
@@ -117,8 +115,6 @@ const CONTROLLERS: &[Described] = &[
             ("sheetPresentationController", Nothing),
             ("transitionCoordinator", Nothing),
             ("willTransitionToTraitCollection:withTransitionCoordinator:", Nothing),
-            ("setOverrideTraitCollection:forChildViewController:", Nothing),
-            ("overrideTraitCollectionForChildViewController:", Nothing),
             ("extensionContext", Nothing),
             ("unwindForSegue:towardsViewController:", Nothing),
             ("contentScrollViewForEdge:", Nothing),
@@ -182,11 +178,6 @@ const CONTROLLERS: &[Described] = &[
             ("isFullScreen", Whole(1)),
             ("pointerLockState", Nothing),
         ],
-        ..BARE
-    },
-    Described {
-        name: "UITraitCollection",
-        of_object: &[("activeAppearance", Whole(1)), ("sceneCaptureState", Whole(0))],
         ..BARE
     },
 ];

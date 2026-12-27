@@ -4,7 +4,7 @@
 //! picture is kept for good once found.
 //!
 //! Used by `super::register`, and by `screens::controls` through UIKit's own methods. Uses
-//! `super::{color, image, traits}`, `crate::apple::graphics::{asset_packs, drawing}`,
+//! `super::image`, `screens::traits`, `crate::apple::graphics::{asset_packs, drawing}`,
 //! `crate::apple::core_data::string`, `crate::apple::shared` and `crate::loader::app_folder`.
 //!
 //! Main parts, in order: `register`, `named_image` with the packed and the loose lookup, the picture
@@ -14,11 +14,12 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::image::{app_has_file, image_changed, image_from_path, image_info, make_image, ImageInfo};
-use super::{color, property_get, property_set_object, traits};
+use super::{property_get, property_set_object};
 use crate::apple::core_data::string;
 use crate::apple::graphics::asset_packs::{self, Picture, Wanted};
 use crate::apple::graphics::drawing;
 use crate::apple::screens::controls::Insets;
+use crate::apple::screens::traits;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -233,8 +234,15 @@ extern "C" fn color_named_in_bundle(_: Class, _: Sel, name: Id, bundle: Id, coll
     if name == 0 {
         return 0;
     }
-    match asset_packs::color(&folder_of(bundle), &string::get(name), &traits::wanted(collection)) {
-        Some([red, green, blue, alpha]) => color(red, green, blue, alpha),
-        None => 0,
+    let (folder, name) = (folder_of(bundle), string::get(name));
+    let mut wanted = traits::wanted(collection);
+    let mut look = |dark: bool| {
+        wanted.dark = dark;
+        asset_packs::color(&folder, &name, &wanted)
+    };
+    match (look(false), look(true)) {
+        (Some(light), Some(dark)) => counted::autorelease(traits::dynamic_pair(light, dark)),
+        (Some(one), None) | (None, Some(one)) => counted::autorelease(traits::dynamic_pair(one, one)),
+        _ => 0,
     }
 }

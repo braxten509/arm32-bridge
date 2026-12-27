@@ -18,6 +18,7 @@ use crate::apple::graphics::animation::Value;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::touch;
+use crate::apple::screens::traits::{shade, Shade};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_set};
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -32,8 +33,8 @@ const DRAG_DISTANCE: f64 = 10.0;
 const TOUCH_MARGIN: f64 = 70.0;
 const DISABLED_ALPHA: f64 = 0.5;
 const STYLE_SLIDING: isize = 2;
-const ON_GREEN: [f64; 4] = [0.204, 0.78, 0.349, 1.0];
-const OFF_GRAY: [f64; 4] = [0.914, 0.914, 0.918, 1.0];
+const ON_GREEN: Shade = ([0.204, 0.78, 0.349, 1.0], [0.188, 0.82, 0.345, 1.0]);
+const OFF_GRAY: Shade = ([0.914, 0.914, 0.918, 1.0], [0.224, 0.224, 0.239, 1.0]);
 const WHITE: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
 
 /// Registers `UISwitch`.
@@ -88,14 +89,14 @@ fn refresh(this: Id, animated: bool) {
     let thumb = kept_part(this, "switchThumb", body, "UIView");
     let on = get_flag(this, "on", false);
     let was_at = center_of(thumb);
-    let was_color = color_or(this, "trackShown", OFF_GRAY);
+    let was_color = color_or(this, "trackShown", shade(OFF_GRAY));
     let whole = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
     set_frame(body, whole);
     set_frame(track, whole);
     let color = if on {
-        color_or(this, "onTintColor", ON_GREEN)
+        color_or(this, "onTintColor", shade(ON_GREEN))
     } else {
-        OFF_GRAY
+        shade(OFF_GRAY)
     };
     paint(track, color);
     property_set(this, "trackShown", runtime::send(track, "backgroundColor", &[]) as u64);
