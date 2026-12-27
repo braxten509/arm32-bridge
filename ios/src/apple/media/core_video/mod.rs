@@ -26,6 +26,7 @@ mod core_video_tests;
 use crate::apple::shared::object::define_class;
 use crate::loader::symbols::Registry;
 
+pub use attachments::note_text;
 pub(crate) use block_memory::{BorrowedMemory, MemoryRelease};
 pub use lifetime::{released, retained};
 pub use pixel_buffer::{

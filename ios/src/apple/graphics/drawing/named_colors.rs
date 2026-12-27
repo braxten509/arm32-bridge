@@ -92,7 +92,8 @@ pub(super) fn named_space(name: &str) -> Id {
         })
 }
 
-fn name_of(space: Id) -> Option<String> {
+/// The name of a color space that Core Graphics names; none for any other object.
+pub(crate) fn name_of(space: Id) -> Option<String> {
     if space == 0 {
         return None;
     }

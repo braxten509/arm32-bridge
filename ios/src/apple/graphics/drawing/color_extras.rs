@@ -252,6 +252,11 @@ fn ensure_type_ids() -> &'static CoreTypeIds {
     })
 }
 
+/// Whether a color space holds Lab numbers.
+pub(crate) fn is_lab_space(space: Id) -> bool {
+    space_meta(space).is_some_and(|meta| meta.model == MODEL_LAB)
+}
+
 fn space_meta(space: Id) -> Option<ColorSpaceMeta> {
     if space == 0 {
         return None;

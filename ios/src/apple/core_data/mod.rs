@@ -3,13 +3,10 @@
 //! Used by `fw::register` and every higher Apple framework (`screens`, `graphics`, `audio`,
 //! `media`, `services`). Uses `apple::shared`, `apple_objects`, `apple_system`, and `loader`.
 //!
-//! Main parts, in order: text (with `NSTextStorage` and attachments) and collections, dates/numbers/data formats, run loop and async
-//! primitives, and predicates/CoreFoundation/files/security modules.
+//! Main parts, in order: text (with `NSTextStorage` and attachments) and collections, dates/numbers/data formats,
+//! run loop and async primitives, and predicates/CoreFoundation/files/security modules.
 
 pub mod accelerate;
-mod accelerate_image_filters;
-mod accelerate_images;
-mod accelerate_matrix;
 #[cfg(test)]
 mod accelerate_tests;
 pub mod attributed;

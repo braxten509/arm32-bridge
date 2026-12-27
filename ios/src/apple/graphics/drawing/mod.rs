@@ -57,6 +57,7 @@ use crate::loader::symbols::Registry;
 
 pub use box_pictures::{field_box_picture, BoxLook};
 pub use canvas_state::Canvas;
+pub(crate) use color_extras::is_lab_space;
 pub use color_space::{color_rgba, make_color, rgba_if_color, space_create_rgb, space_object, space_of};
 pub use compose::{
     backdrop_picture, box_picture, cg_picture, cg_size, gradient_picture, group_pictures, image_of_pictures,
@@ -79,6 +80,7 @@ pub use generated_images::{
 pub use image_decode::{decode, file_orientation, orientation_from_exif};
 pub use image_objects::{image_bitmap, is_from_file, make_image, make_image_shared, set_image_release, set_image_type};
 pub(crate) use image_renderer::layer_picture;
+pub(crate) use named_colors::name_of as space_name_of;
 pub(crate) use patterns::pattern_is_colored;
 pub(crate) use pdf::pages::{draw_document_page, merge_pdf_documents, pages_as_pdf, read_document};
 pub use picture_files::{

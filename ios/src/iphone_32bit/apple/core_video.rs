@@ -9,8 +9,8 @@
 //! and `super::super::{alloc, alloc_permanent, free, function}`.
 //!
 //! Main parts, in order: guest-mirror tables, public `register` (pixel buffer lock/base/release,
-//! texture cache creation, block-buffer pointer, and audio format description), and private mirror
-//! helpers.
+//! texture cache creation, block-buffer pointer, and audio format description), and the mirror
+//! helpers, two of which `super::accelerate` also uses.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -276,6 +276,20 @@ fn ensure_pixel_mirror(buffer: usize) -> Option<PixelMirror> {
     let mirror = PixelMirror { guest, size, host_base };
     map.insert(buffer, mirror);
     Some(mirror)
+}
+
+/// The guest mirror of the byte at `host` in a pixel buffer, for the planes a `vImage` call names;
+/// 0 when the byte is not the buffer's.
+pub(super) fn mirrored_address(buffer: usize, host: u64) -> u32 {
+    ensure_pixel_mirror(buffer).map_or(0, |mirror| match (host as usize).checked_sub(mirror.host_base) {
+        Some(offset) if offset < mirror.size => mirror.guest + offset as u32,
+        _ => 0,
+    })
+}
+
+/// Shows the game the pixels a host call has just written into a pixel buffer.
+pub(super) fn refresh_mirror(buffer: usize) {
+    sync_host_to_guest(buffer);
 }
 
 fn sync_host_to_guest(buffer: usize) {

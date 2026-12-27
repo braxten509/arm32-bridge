@@ -61,6 +61,16 @@ fn release_notes(gone: Vec<Note>) {
     }
 }
 
+/// The text a program attached to `buffer` under the key whose text is `name`.
+pub fn note_text(buffer: Id, name: &str) -> Option<String> {
+    let value = {
+        let table = notes();
+        let list = table.as_ref()?.get(&buffer)?;
+        list.iter().find(|note| note.name == name)?.value
+    };
+    Some(string::get(value))
+}
+
 /// Lets go of a dead buffer's notes.
 pub(super) fn forget(buffer: Id) {
     let gone = notes().as_mut().and_then(|table| table.remove(&buffer));
