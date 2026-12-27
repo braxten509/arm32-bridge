@@ -92,6 +92,8 @@ extension Optional: TableColumnContent where Wrapped: TableColumnContent {
 }
 
 extension _ConditionalContent: TableRowContent where TrueContent: TableRowContent, FalseContent: TableRowContent {
+    nonisolated public init(storage: Storage) { self.storage = storage }
+
     public typealias TableRowValue = TrueContent.TableRowValue
     public typealias TableRowBody = Never
 
@@ -110,6 +112,8 @@ extension _ConditionalContent: TableRowContent where TrueContent: TableRowConten
 
 extension _ConditionalContent: TableColumnContent
 where TrueContent: TableColumnContent, FalseContent: TableColumnContent {
+    nonisolated public init(storage: Storage) { self.storage = storage }
+
     public typealias TableRowValue = TrueContent.TableRowValue
     public typealias TableColumnSortComparator = TrueContent.TableColumnSortComparator
     public typealias TableColumnBody = Never

@@ -147,6 +147,11 @@ final class HostingView: PartsView {
     }
     var measuresIntrinsicSize = false
     var didArrange: (() -> Void)?
+    var shortcuts: () -> [InstalledShortcut] = { [] }
+
+    override var canBecomeFirstResponder: Bool { return !shortcuts().isEmpty }
+    override var keyCommands: [UIKeyCommand]? { return shortcutCommands(shortcuts()) }
+
     weak var controller: UIViewController?
     /// The highest node of what it shows.
     weak var top: Node?

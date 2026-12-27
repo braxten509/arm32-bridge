@@ -5,9 +5,17 @@
 //
 // Main parts, in order: element actions, attachments, and modifier entry points.
 
+import Accessibility
 import UIKit
 
 final class AccessiblePartsView: PartsView {
+    var accessibilityContent: UIView?
+    var chartDescriptor: AXChartDescriptor?
+    var describesChart = false
+    var readingEnvironment = EnvironmentValues()
+    var spokenDetails: [(String, AXCustomContent)] = []
+    var dragPoints: [(UnitPoint, String)] = []
+    var dropPoints: [(UnitPoint, String)] = []
     var actions: [(AccessibilityActionKind, () -> Void)] = []
     var adjust: ((AccessibilityAdjustmentDirection) -> Void)?
     var scroll: ((Edge) -> Void)?
@@ -15,6 +23,12 @@ final class AccessiblePartsView: PartsView {
     var zoom: ((AccessibilityZoomGestureAction) -> Void)?
     var scrollStatus: String?
     var sortPriority = 0.0
+    var pairedLabel: LabeledPairKey?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        speakPairedLabel()
+    }
 
     override func accessibilityZoomIn(at point: CGPoint) -> Bool { return runZoom(.zoomIn, at: point) }
     override func accessibilityZoomOut(at point: CGPoint) -> Bool { return runZoom(.zoomOut, at: point) }
@@ -66,13 +80,23 @@ struct AccessibilityDescription {
     func apply(_ view: AccessiblePartsView) {
         view.isAccessibilityElement = behavior?.mode != .contain && (makesElement || behavior != nil)
         view.accessibilityElementsHidden = false
+        view.accessibilityContent = nil
+        view.accessibilityElements = nil
+        view.describesChart = false
         view.actions = []
+        view.spokenDetails = []
+        view.dragPoints = []
+        view.dropPoints = []
+        if view.responds(to: NSSelectorFromString("setAccessibilityUserInputLabels:")) {
+            view.accessibilityUserInputLabels = nil
+        }
         view.adjust = nil
         view.scroll = nil
         view.changedFocus = nil
         view.zoom = nil
         view.scrollStatus = nil
         view.sortPriority = 0
+        view.pairedLabel = nil
         view.accessibilityLabel = nil
         view.accessibilityHint = nil
         view.accessibilityValue = nil
@@ -83,6 +107,8 @@ struct AccessibilityDescription {
             view.accessibilityCustomRotors = nil
         }
         changes.forEach { $0(view) }
+        if !view.describesChart { view.chartDescriptor = nil }
+        view.applySpokenDetails()
         guard view.responds(to: NSSelectorFromString("setAccessibilityCustomActions:")) else { return }
         view.accessibilityCustomActions = view.actions.compactMap { kind, action in
             guard case let .named(name) = kind.mode else { return nil }
@@ -107,7 +133,10 @@ nonisolated public struct AccessibilityAttachmentModifier: ViewModifier {
             return body(_Graph(), inputs).gathering { items in
                 guard !items.isEmpty else { return items }
                 let item = items.count == 1 ? items[0] : layered(items, .center)
-                return [grouped(item, inputs, "accessible group") { _ in modifier.value.description.apply(view) }]
+                return [grouped(item, inputs, "accessible group") { _ in
+                    view.readingEnvironment = inputs.environment
+                    modifier.value.description.apply(view)
+                }]
             }
         }
     }
@@ -125,7 +154,7 @@ extension View {
     }
 
     nonisolated public func accessibilityIgnoresInvertColors(_ active: Bool = true) -> some View {
-        return accessibilityAttachment(element: false) { $0.accessibilityIgnoresInvertColors = active }
+        return modifier(_AccessibilityIgnoresInvertColorsViewModifier(active: active))
     }
 }
 

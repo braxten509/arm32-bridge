@@ -89,7 +89,8 @@ extension AttributeScopes.UIKitAttributes {
         public static let name = "CTTracking"
     }
 
-    @frozen public enum StrikethroughStyleAttribute: CodableAttributedStringKey, ObjectiveCConvertibleAttributedStringKey {
+    @frozen public enum StrikethroughStyleAttribute: CodableAttributedStringKey,
+    ObjectiveCConvertibleAttributedStringKey {
         public typealias Value = NSUnderlineStyle
         public typealias ObjectiveCValue = NSNumber
         public static let name = "NSStrikethrough"

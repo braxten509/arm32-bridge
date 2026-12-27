@@ -7,7 +7,8 @@
 
 import CoreGraphics
 
-nonisolated public struct Gauge<Label: View, CurrentValueLabel: View, BoundsLabel: View, MarkedValueLabels: View>: View {
+nonisolated public struct Gauge<Label: View, CurrentValueLabel: View, BoundsLabel: View,
+MarkedValueLabels: View>: View {
     private let normalized: Double
     private let title: Label
     private let current: CurrentValueLabel?

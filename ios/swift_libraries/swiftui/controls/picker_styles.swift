@@ -236,13 +236,15 @@ private struct DisplayedPicker<Value: Hashable>: View {
                 }
             }
             return make(PickerPresentation(title: picker.model.label, current: picker.model.currentLabel,
-                                           options: options, selection: selection, set: set, treatment: picker.treatment),
+                                           options: options, selection: selection, set: set, treatment: picker.treatment
+                                       ),
                         "picker presentation", inputs)
         }
     }
 }
 
 private struct PickerPresentation<Value: Hashable>: View {
+    @Environment(\.[setting: SettingKind<PaletteEffectKey>()]) private var paletteEffect
     let title: AnyView
     let current: AnyView?
     let options: [PickerOption<Value>]
@@ -297,10 +299,18 @@ private struct PickerPresentation<Value: Hashable>: View {
         case .palette:
             HStack(spacing: 4) {
                 ForEach(options.indices, id: \.self) { index in
-                    Button { set(index) } label: { PickerItem(item: options[index].item) }
+                    Button { set(index) } label: {
+                        if selection == index, case let .symbolVariant(variant) = paletteEffect.kind {
+                            PickerItem(item: options[index].item).symbolVariant(variant)
+                        } else {
+                            PickerItem(item: options[index].item)
+                        }
+                    }
                         .buttonStyle(BorderedButtonStyle())
                         .background {
-                            if selection == index { Capsule().fill(TintShapeStyle().opacity(0.14)) }
+                            if selection == index, paletteEffect.kind == .automatic {
+                                Capsule().fill(TintShapeStyle().opacity(0.14))
+                            }
                         }
                 }
             }

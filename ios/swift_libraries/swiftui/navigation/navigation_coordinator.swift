@@ -241,7 +241,8 @@ final class NavigationCoordinator: NSObject, UINavigationControllerDelegate {
     }
 
     func navigationController(
-        _ navigationController: UINavigationController, animationControllerFor operation: UINavigationController.Operation,
+        _ navigationController: UINavigationController,
+        animationControllerFor operation: UINavigationController.Operation,
         from fromController: UIViewController, to toController: UIViewController
     ) -> (any UIViewControllerAnimatedTransitioning)? {
         let page = (operation == .pop ? fromController : toController) as? NavigationPage

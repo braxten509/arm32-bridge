@@ -68,7 +68,9 @@ private nonisolated struct StyledControlGroup: View {
             if collects { return make(configuration.content, "group actions", inside) }
             let style = view.value.usesInstalledStyle ? inputs.environment[ControlGroupStyleKey.self] : nil
             let content = inputs.node.reading {
-                style?(configuration, inputs.node) ?? AnyView(AutomaticControlGroupStyle().makeBody(configuration: configuration))
+                style?(configuration, inputs.node) ?? AnyView(
+                    AutomaticControlGroupStyle().makeBody(configuration: configuration)
+                )
             }
             return make(content, "styled controlgroup", inside)
         }

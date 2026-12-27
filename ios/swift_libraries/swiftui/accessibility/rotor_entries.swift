@@ -136,6 +136,7 @@ extension Never: AccessibilityRotorContent {
 
 extension AccessibilityRotorEntry: AccessibilityRotorContent {
     public typealias Body = Never
+    public var body: Never { return fatalError("A rotor entry has no body") }
 
     nonisolated public static func _makeEntries(
         content: _GraphValue<Self>, inputs: _AccessibilityRotorEntryInputs
@@ -160,6 +161,7 @@ func rotorEntries<Content: AccessibilityRotorContent>(_ value: Content) -> [Roto
 internal struct AccessibilityOptionalRotorContent<Content: AccessibilityRotorContent>: AccessibilityRotorContent {
     @usableFromInline var content: Content?
     @usableFromInline typealias Body = Never
+    @usableFromInline var body: Never { return fatalError("An optional rotor entry has no body") }
     @usableFromInline init(_ content: Content?) { self.content = content }
 
     @usableFromInline nonisolated static func _makeEntries(
@@ -173,6 +175,7 @@ internal struct AccessibilityOptionalRotorContent<Content: AccessibilityRotorCon
 internal struct AccessibilityTupleRotorContent<Values>: AccessibilityRotorContent {
     @usableFromInline var value: Values
     @usableFromInline typealias Body = Never
+    @usableFromInline var body: Never { return fatalError("A list of rotor entries has no body") }
     @usableFromInline init(_ value: Values) { self.value = value }
 
     @usableFromInline nonisolated static func _entryCount(inputs: _AccessibilityRotorEntryInputs) -> Int? {
@@ -193,6 +196,8 @@ internal struct AccessibilityTupleRotorContent<Values>: AccessibilityRotorConten
 }
 
 extension Group: AccessibilityRotorContent where Content: AccessibilityRotorContent {
+    @MainActor @preconcurrency public var body: Never { return fatalError("A rotor group has no body") }
+
     public init(@AccessibilityRotorContentBuilder content: () -> Content) { self.init(_content: content()) }
     nonisolated public static func _makeEntries(
         content: _GraphValue<Group<Content>>, inputs: _AccessibilityRotorEntryInputs
@@ -202,6 +207,8 @@ extension Group: AccessibilityRotorContent where Content: AccessibilityRotorCont
 }
 
 extension ForEach: AccessibilityRotorContent where Content: AccessibilityRotorContent {
+    @MainActor @preconcurrency public var body: Never { return fatalError("A rotor group has no body") }
+
     public init(
         _ data: Data, id: KeyPath<Data.Element, ID>,
         @AccessibilityRotorContentBuilder content: @escaping (Data.Element) -> Content
@@ -212,6 +219,34 @@ extension ForEach: AccessibilityRotorContent where Content: AccessibilityRotorCo
         let list = content.value
         return onMain {
             _AccessibilityRotorEntryOutputs(entries: list.data.flatMap { rotorEntries(list.content($0)) })
+        }
+    }
+
+    nonisolated public static func _entryCount(inputs: _AccessibilityRotorEntryInputs) -> Int? { return nil }
+}
+
+extension Optional: AccessibilityRotorContent where Wrapped: AccessibilityRotorContent {
+    @_implements(AccessibilityRotorContent, Body) public typealias RotorBody = Never
+
+    nonisolated public static func _makeEntries(
+        content: _GraphValue<Wrapped?>, inputs: _AccessibilityRotorEntryInputs
+    ) -> _AccessibilityRotorEntryOutputs {
+        return onMain { _AccessibilityRotorEntryOutputs(entries: content.value.map { rotorEntries($0) } ?? []) }
+    }
+}
+
+extension TupleContent: AccessibilityRotorContent where repeat each Content: AccessibilityRotorContent {
+    @_implements(AccessibilityRotorContent, Body) public typealias RotorBody = Never
+
+    nonisolated public static func _entryCount(inputs: _AccessibilityRotorEntryInputs) -> Int? { return nil }
+
+    nonisolated public static func _makeEntries(
+        content: _GraphValue<TupleContent<repeat each Content>>, inputs: _AccessibilityRotorEntryInputs
+    ) -> _AccessibilityRotorEntryOutputs {
+        return onMain {
+            var entries: [RotorDestination] = []
+            for part in repeat each content.value.content { entries.append(contentsOf: rotorEntries(part)) }
+            return _AccessibilityRotorEntryOutputs(entries: entries)
         }
     }
 }

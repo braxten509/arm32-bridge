@@ -295,6 +295,22 @@ nonisolated public struct _ZStackLayout: _VariadicView.UnaryViewRoot, Animatable
     }
 }
 
+extension _ZStackLayout: Layout {
+    public typealias Cache = Void
+    public static var layoutProperties: LayoutProperties { return LayoutProperties() }
+
+    public func spacing(subviews: Subviews, cache: inout Cache) -> ViewSpacing {
+        return ZStackLayout(alignment: alignment).spacing(subviews: subviews, cache: &cache)
+    }
+    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        return ZStackLayout(alignment: alignment).sizeThatFits(proposal: proposal, subviews: subviews, cache: &cache)
+    }
+    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        ZStackLayout(alignment: alignment).placeSubviews(
+            in: bounds, proposal: proposal, subviews: subviews, cache: &cache)
+    }
+}
+
 @frozen
 nonisolated public struct ZStack<Content: View>: View {
     @usableFromInline

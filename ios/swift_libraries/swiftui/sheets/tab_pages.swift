@@ -74,7 +74,9 @@ final class TabPagesController: UIViewController, UIPageViewControllerDataSource
             0, bounds.size.height - view.safeAreaInsets.bottom - height, bounds.size.width, height)
     }
 
-    func change(_ controllers: [UIViewController], selected destination: UIViewController?, environment: EnvironmentValues) {
+    func change(
+        _ controllers: [UIViewController], selected destination: UIViewController?, environment: EnvironmentValues
+    ) {
         order = controllers
         indicator.numberOfPages = controllers.count
         indicator.isHidden = style == .never || (style == .automatic && controllers.count < 2)
@@ -116,7 +118,9 @@ final class TabPagesController: UIViewController, UIPageViewControllerDataSource
     func pageViewController(
         _ pageViewController: UIPageViewController, viewControllerAfter viewController: UIViewController
     ) -> UIViewController? {
-        guard let current = order.firstIndex(where: { $0 === viewController }), current + 1 < order.count else { return nil }
+        guard let current = order.firstIndex(where: { $0 === viewController }), current + 1 < order.count else {
+            return nil
+        }
         return order[current + 1]
     }
 

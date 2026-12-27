@@ -147,3 +147,64 @@ extension View {
 
     nonisolated public func digitalCrownAccessory(_ visibility: Visibility) -> some View { return self }
 }
+
+
+public struct PencilPreferredAction: Hashable {
+    let code: Int
+
+    public static let ignore = Self(code: 0)
+    public static let switchEraser = Self(code: 1)
+    public static let switchPrevious = Self(code: 2)
+    public static let showColorPalette = Self(code: 3)
+    public static let showInkAttributes = Self(code: 4)
+    public static let showContextualPalette = Self(code: 5)
+    public static let runSystemShortcut = Self(code: 6)
+
+    init(code: Int) { self.code = (0...6).contains(code) ? code : 0 }
+
+    public static func == (a: PencilPreferredAction, b: PencilPreferredAction) -> Bool { return a.code == b.code }
+    public func hash(into hasher: inout Hasher) { hasher.combine(code) }
+    public var hashValue: Int { return hashed(self) }
+}
+
+extension EnvironmentValues {
+    public var preferredPencilDoubleTapAction: PencilPreferredAction {
+        return onMain { PencilPreferredAction(code: UIPencilInteraction.preferredTapAction.rawValue) }
+    }
+
+    public var preferredPencilSqueezeAction: PencilPreferredAction {
+        return onMain { PencilPreferredAction(code: UIPencilInteraction.preferredSqueezeAction.rawValue) }
+    }
+}
+
+public struct HandGestureShortcut: Sendable, Equatable {
+    public static let primaryAction = Self()
+
+    public static func == (a: HandGestureShortcut, b: HandGestureShortcut) -> Bool { return true }
+}
+
+public struct ScrollGestureAxisLock: Hashable, Sendable {
+    private let mode: Int
+    public static var automatic: Self { return Self(mode: 0) }
+    public static var directional: Self { return Self(mode: 1) }
+    public static var disabled: Self { return Self(mode: 2) }
+
+    public static func == (a: ScrollGestureAxisLock, b: ScrollGestureAxisLock) -> Bool { return a.mode == b.mode }
+    public func hash(into hasher: inout Hasher) { hasher.combine(mode) }
+    public var hashValue: Int { return hashed(self) }
+}
+
+struct ScrollGestureAxisLockSetting: EnvironmentKey {
+    static let defaultValue = ScrollGestureAxisLock.automatic
+}
+
+extension View {
+    nonisolated public func handGestureShortcut(_ shortcut: HandGestureShortcut, isEnabled: Bool = true) -> some View {
+        return self
+    }
+
+    @MainActor @preconcurrency
+    public func scrollGestureAxisLock(_ lock: ScrollGestureAxisLock) -> some View {
+        return environment(\.[setting: SettingKind<ScrollGestureAxisLockSetting>()], lock)
+    }
+}

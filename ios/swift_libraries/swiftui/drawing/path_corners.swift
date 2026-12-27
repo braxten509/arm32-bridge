@@ -31,6 +31,20 @@ extension Edge {
             public static let leading: Set = [.topLeading, .bottomLeading]
             public static let trailing: Set = [.topTrailing, .bottomTrailing]
             public static let all: Set = [.top, .bottom]
+
+            public var debugDescription: String {
+                let names = Corner.allCases.filter { contains($0) }.map { $0.debugDescription }
+                return "[\(names.joined(separator: ", "))]"
+            }
+        }
+
+        public var debugDescription: String {
+            switch self {
+            case .topLeading: return "topLeading"
+            case .topTrailing: return "topTrailing"
+            case .bottomLeading: return "bottomLeading"
+            case .bottomTrailing: return "bottomTrailing"
+            }
         }
     }
 }

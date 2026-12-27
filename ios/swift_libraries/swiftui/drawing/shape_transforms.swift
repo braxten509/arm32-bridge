@@ -32,7 +32,7 @@ extension Shape {
     nonisolated public func trim(from startFraction: CGFloat = 0, to endFraction: CGFloat = 1) -> some Shape {
         return _TrimmedShape(shape: self, startFraction: startFraction, endFraction: endFraction)
     }
-    nonisolated public func size(_ size: CGSize) -> some Shape { return self.size(size, anchor: .topLeading) }
+    nonisolated public func size(_ size: CGSize) -> some Shape { return _SizedShape(shape: self, size: size) }
     nonisolated public func size(_ size: CGSize, anchor: UnitPoint) -> some Shape {
         return SizedOutline(shape: self, size: size, anchor: anchor)
     }
@@ -175,6 +175,24 @@ public struct _StrokedShape<Content: Shape>: Shape {
     nonisolated public var animatableData: AnimatablePair<Content.AnimatableData, StrokeStyle.AnimatableData> {
         get { return .init(shape.animatableData, style.animatableData) }
         set { (shape.animatableData, style.animatableData) = (newValue.first, newValue.second) }
+    }
+}
+
+@frozen
+public struct _SizedShape<Content: Shape>: Shape {
+    public var shape: Content
+    public var size: CGSize
+
+    public init(shape: Content, size: CGSize) { (self.shape, self.size) = (shape, size) }
+
+    nonisolated public static var role: ShapeRole { return Content.role }
+    nonisolated public var layoutDirectionBehavior: LayoutDirectionBehavior { return shape.layoutDirectionBehavior }
+    nonisolated public func path(in rect: CGRect) -> Path {
+        return shape.path(in: CGRect(origin: rect.origin, size: size))
+    }
+    nonisolated public var animatableData: AnimatablePair<Content.AnimatableData, CGSize.AnimatableData> {
+        get { return .init(shape.animatableData, size.animatableData) }
+        set { (shape.animatableData, size.animatableData) = (newValue.first, newValue.second) }
     }
 }
 

@@ -87,7 +87,9 @@ extension SystemFormatStyle {
 
         public init(
             to anchor: Date,
-            allowedFields: Set<Date.ComponentsFormatStyle.Field> = [.year, .month, .week, .day, .hour, .minute, .second],
+            allowedFields: Set<Date.ComponentsFormatStyle.Field> = [
+                .year, .month, .week, .day, .hour, .minute, .second
+            ],
             maxFieldCount: Int = 2, sign: NumberFormatStyleConfiguration.SignDisplayStrategy = .automatic
         ) {
             difference = DateDifference(anchor: anchor, fields: allowedFields, maximumFields: maxFieldCount)

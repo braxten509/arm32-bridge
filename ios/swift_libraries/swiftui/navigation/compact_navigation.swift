@@ -150,7 +150,9 @@ nonisolated public struct NavigationSplitView<Sidebar: View, Content: View, Deta
 
     public init(columnVisibility: Binding<NavigationSplitViewVisibility>, @ViewBuilder sidebar: () -> Sidebar,
                 @ViewBuilder content: () -> Content, @ViewBuilder detail: () -> Detail) {
-        self.init(sidebar: sidebar(), content: content(), detail: detail(), visibility: columnVisibility, preferred: nil)
+        self.init(
+            sidebar: sidebar(), content: content(), detail: detail(), visibility: columnVisibility, preferred: nil
+        )
     }
 
     public init(preferredCompactColumn: Binding<NavigationSplitViewColumn>, @ViewBuilder sidebar: () -> Sidebar,
@@ -177,7 +179,9 @@ nonisolated public struct NavigationSplitView<Sidebar: View, Content: View, Deta
 
     public init(preferredCompactColumn: Binding<NavigationSplitViewColumn>, @ViewBuilder sidebar: () -> Sidebar,
                 @ViewBuilder detail: () -> Detail) where Content == EmptyView {
-        self.init(sidebar: sidebar(), content: nil, detail: detail(), visibility: nil, preferred: preferredCompactColumn)
+        self.init(
+            sidebar: sidebar(), content: nil, detail: detail(), visibility: nil, preferred: preferredCompactColumn
+        )
     }
 
     public init(columnVisibility: Binding<NavigationSplitViewVisibility>,
@@ -200,7 +204,9 @@ nonisolated public struct NavigationSplitView<Sidebar: View, Content: View, Deta
 
 extension View {
     nonisolated public func navigationSplitViewStyle<Style: NavigationSplitViewStyle>(_ style: Style) -> some View {
-        return environment(\.[setting: SettingKind<SplitNavigationStyleKey>()], { AnyView(style.makeBody(configuration: $0)) })
+        return environment(
+            \.[setting: SettingKind<SplitNavigationStyleKey>()], { AnyView(style.makeBody(configuration: $0)) }
+        )
     }
 
     nonisolated public func navigationSplitViewColumnWidth(_ width: CGFloat) -> some View {

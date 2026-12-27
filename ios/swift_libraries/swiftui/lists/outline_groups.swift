@@ -14,7 +14,8 @@ public struct OutlineGroup<Data: RandomAccessCollection, ID: Hashable, Parent, L
     let leaf: (Data.Element) -> Leaf
 }
 
-extension OutlineGroup where Parent: View, Parent == Leaf, Subgroup == DisclosureGroup<Parent, OutlineSubgroupChildren> {
+extension OutlineGroup where Parent: View, Parent == Leaf, Subgroup == DisclosureGroup<Parent,
+OutlineSubgroupChildren> {
     public init<Element>(
         _ root: Element, id: KeyPath<Element, ID>, children: KeyPath<Element, Data?>,
         @ViewBuilder content: @escaping (Element) -> Leaf

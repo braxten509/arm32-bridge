@@ -77,7 +77,7 @@ private final class PlacedMatch {
     var key: MatchedPlaceKey?
 }
 
-private nonisolated struct MatchGeometry: ViewModifier {
+nonisolated struct MatchGeometry: ViewModifier {
     let key: MatchedPlaceKey
     let properties: MatchedGeometryProperties
     let anchor: UnitPoint
@@ -162,6 +162,33 @@ private nonisolated struct MatchGeometry: ViewModifier {
     }
 }
 
+@frozen
+nonisolated public struct _MatchedGeometryEffect<ID: Hashable>: ViewModifier {
+    public var id: ID
+    public var namespace: Namespace.ID
+    public var args: (properties: MatchedGeometryProperties, anchor: UnitPoint, isSource: Bool)
+    public typealias Body = Never
+
+    @inlinable
+    nonisolated public init(
+        id: ID, namespace: Namespace.ID, properties: MatchedGeometryProperties, anchor: UnitPoint, isSource: Bool
+    ) {
+        (self.id, self.namespace) = (id, namespace)
+        args = (properties: properties, anchor: anchor, isSource: isSource)
+    }
+
+    public static func _makeView(
+        modifier: _GraphValue<_MatchedGeometryEffect<ID>>, inputs: _ViewInputs,
+        body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
+    ) -> _ViewOutputs {
+        let effect = modifier.value
+        let match = MatchGeometry(
+            key: MatchedPlaceKey(namespace: effect.namespace, id: AnyHashable(effect.id)),
+            properties: effect.args.properties, anchor: effect.args.anchor, isSource: effect.args.isSource)
+        return MatchGeometry._makeView(modifier: _GraphValue(match), inputs: inputs, body: body)
+    }
+}
+
 extension View {
     nonisolated public func matchedGeometryEffect<ID: Hashable>(
         id: ID, in namespace: Namespace.ID, properties: MatchedGeometryProperties = .frame,
@@ -172,9 +199,16 @@ extension View {
     }
 }
 
-public protocol MatchedTransitionSourceConfiguration: Sendable {}
+public protocol MatchedTransitionSourceConfiguration: Sendable {
+    func _update(configuration: inout _ResolvedMatchedTransitionSourceConfiguration)
+}
 
-public struct EmptyMatchedTransitionSourceConfiguration: MatchedTransitionSourceConfiguration {}
+/// What programs hand on between configurations; the styles themselves are read from the configuration.
+public struct _ResolvedMatchedTransitionSourceConfiguration: Sendable {}
+
+public struct EmptyMatchedTransitionSourceConfiguration: MatchedTransitionSourceConfiguration {
+    public func _update(configuration: inout _ResolvedMatchedTransitionSourceConfiguration) {}
+}
 
 private struct StyledTransitionSource: MatchedTransitionSourceConfiguration, @unchecked Sendable {
     let prior: any MatchedTransitionSourceConfiguration
@@ -184,6 +218,8 @@ private struct StyledTransitionSource: MatchedTransitionSourceConfiguration, @un
 }
 
 extension MatchedTransitionSourceConfiguration {
+    public func _update(configuration: inout _ResolvedMatchedTransitionSourceConfiguration) {}
+
     public func clipShape(_ shape: RoundedRectangle) -> some MatchedTransitionSourceConfiguration {
         return StyledTransitionSource(prior: self, clippingSize: shape.cornerSize)
     }

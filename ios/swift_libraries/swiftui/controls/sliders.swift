@@ -30,7 +30,8 @@ nonisolated public struct Slider<Label: View, ValueLabel: View>: View {
 
     nonisolated public init<Value: BinaryFloatingPoint>(
         value: Binding<Value>, in bounds: ClosedRange<Value> = 0...1,
-        onEditingChanged: @escaping (Bool) -> Void = { _ in }, minimumValueLabel: ValueLabel, maximumValueLabel: ValueLabel,
+        onEditingChanged: @escaping (Bool) -> Void = { _ in }, minimumValueLabel: ValueLabel,
+        maximumValueLabel: ValueLabel,
         @ViewBuilder label: () -> Label
     ) where Value.Stride: BinaryFloatingPoint {
         self.init(value: value, bounds: bounds, enabled: nil, step: nil, neutral: nil, ticks: [],
@@ -40,7 +41,8 @@ nonisolated public struct Slider<Label: View, ValueLabel: View>: View {
 
     nonisolated public init<Value: BinaryFloatingPoint>(
         value: Binding<Value>, in bounds: ClosedRange<Value>, step: Value.Stride = 1,
-        onEditingChanged: @escaping (Bool) -> Void = { _ in }, minimumValueLabel: ValueLabel, maximumValueLabel: ValueLabel,
+        onEditingChanged: @escaping (Bool) -> Void = { _ in }, minimumValueLabel: ValueLabel,
+        maximumValueLabel: ValueLabel,
         @ViewBuilder label: () -> Label
     ) where Value.Stride: BinaryFloatingPoint {
         self.init(value: value, bounds: bounds, enabled: nil, step: Double(step), neutral: nil, ticks: [],
@@ -216,6 +218,16 @@ private struct NativeSlider: View {
             node.kept["slider"] = control
             control.isEnabled = inputs.environment.isEnabled
             control.minimumTrackTintColor = inputs.environment.controlTint
+            let visibility = inputs.environment[SliderThumbKey.self]
+            let old = node.kept["thumb visibility"] as? Visibility
+            if old != visibility {
+                let thumb = visibility == .hidden
+                    ? UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in } : nil
+                control.setThumbImage(thumb, for: .normal)
+                control.setThumbImage(thumb, for: .highlighted)
+                control.setThumbImage(thumb, for: .disabled)
+                node.kept["thumb visibility"] = visibility
+            }
             control.value = Float(node.reading { model.fraction.wrappedValue })
             let events = ControlEvents.attach(to: control, in: node, tracksTouch: true)
             events.edit = model.editing
@@ -256,5 +268,13 @@ private struct NativeSlider: View {
                 }]
             })
         }
+    }
+}
+
+private struct SliderThumbKey: EnvironmentKey { static let defaultValue = Visibility.automatic }
+
+extension View {
+    nonisolated public func sliderThumbVisibility(_ visibility: Visibility) -> some View {
+        return environment(\.[setting: SettingKind<SliderThumbKey>()], visibility)
     }
 }

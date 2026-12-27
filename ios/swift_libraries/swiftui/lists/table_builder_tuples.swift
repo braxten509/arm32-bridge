@@ -336,7 +336,9 @@ extension TableColumnBuilder {
         _ eighth: Part8,
         _ ninth: Part9,
         _ tenth: Part10
-    ) -> TupleTableColumnContent<RowValue, Sort, (Part1, Part2, Part3, Part4, Part5, Part6, Part7, Part8, Part9, Part10)>
+    ) -> TupleTableColumnContent<
+        RowValue, Sort, (Part1, Part2, Part3, Part4, Part5, Part6, Part7, Part8, Part9, Part10)
+    >
     where
         Part1: TableColumnContent, Part1.TableRowValue == RowValue,
         Part2: TableColumnContent, Part2.TableRowValue == RowValue,

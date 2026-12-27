@@ -19,7 +19,8 @@ import Foundation
         )
         {
             let design = DocumentLaunchDesign(
-                title: Text(title), actions: AnyView(actions()), background: AnyView(Rectangle().fill(BackgroundStyle())),
+                title: Text(title), actions: AnyView(actions()),
+                background: AnyView(Rectangle().fill(BackgroundStyle())),
                 behind: nil, inFront: nil)
             self.init(launch: design, types: contentTypes, open: onDocumentOpen)
         }
@@ -45,7 +46,8 @@ import Foundation
         )
         {
             let design = DocumentLaunchDesign(
-                title: Text(verbatim: String(title)), actions: AnyView(actions()), background: AnyView(Rectangle().fill(BackgroundStyle())),
+                title: Text(verbatim: String(title)), actions: AnyView(actions()),
+                background: AnyView(Rectangle().fill(BackgroundStyle())),
                 behind: nil, inFront: nil)
             self.init(launch: design, types: contentTypes, open: onDocumentOpen)
         }
@@ -239,7 +241,8 @@ import Foundation
         )
         {
             let design = DocumentLaunchDesign(
-                title: Text(title), actions: AnyView(actions()), background: AnyView(Rectangle().fill(BackgroundStyle())),
+                title: Text(title), actions: AnyView(actions()),
+                background: AnyView(Rectangle().fill(BackgroundStyle())),
                 behind: { AnyView(backgroundAccessoryView($0)) }, inFront: nil)
             self.init(launch: design, types: contentTypes, open: onDocumentOpen)
         }
@@ -267,7 +270,8 @@ import Foundation
         )
         {
             let design = DocumentLaunchDesign(
-                title: Text(verbatim: String(title)), actions: AnyView(actions()), background: AnyView(Rectangle().fill(BackgroundStyle())),
+                title: Text(verbatim: String(title)), actions: AnyView(actions()),
+                background: AnyView(Rectangle().fill(BackgroundStyle())),
                 behind: { AnyView(backgroundAccessoryView($0)) }, inFront: nil)
             self.init(launch: design, types: contentTypes, open: onDocumentOpen)
         }
@@ -282,7 +286,8 @@ import Foundation
         )
         {
             let design = DocumentLaunchDesign(
-                title: Text(title), actions: AnyView(actions()), background: AnyView(Rectangle().fill(BackgroundStyle())),
+                title: Text(title), actions: AnyView(actions()),
+                background: AnyView(Rectangle().fill(BackgroundStyle())),
                 behind: { AnyView(backgroundAccessoryView($0)) }, inFront: { AnyView(overlayAccessoryView($0)) })
             self.init(launch: design, types: contentTypes, open: onDocumentOpen)
         }

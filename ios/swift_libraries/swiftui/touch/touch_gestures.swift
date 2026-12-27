@@ -125,7 +125,10 @@ public struct DragGesture: Gesture {
         }
     }
 
-    private var kinds: GestureInputKinds = .all
+    var kinds: GestureInputKinds = .all
+    /// The ways a drag may start out in, and how long the finger must rest first.
+    var directions = _EventDirections.all
+    var holdDuration = 0.0
     public var minimumDistance: CGFloat
     public var coordinateSpace: CoordinateSpace
     public typealias Body = Never
@@ -147,16 +150,21 @@ public struct DragGesture: Gesture {
             let space = gesture.value.coordinateSpace
             let distance = gesture.value.minimumDistance
             let kinds = gesture.value.kinds
+            let directions = gesture.value.directions
+            let wait = gesture.value.holdDuration
             var start: CGPoint?
+            var startTime = 0.0
             var previous: (point: CGPoint, time: TimeInterval)?
             var velocity = CGSize.zero
             var recognized = false
             return _GestureOutputs { sample in
                 guard sample.phase != .cancelled, kinds.contains(sample.kind) else { return .failed }
-                guard sample.phase != .clock else { return .waiting }
+                // A clock sample only matters to a drag that waits for the finger to have rested long enough.
+                guard sample.phase != .clock || (wait > 0 && !recognized) else { return .waiting }
                 let point = inputs.location(sample.position, space)
                 if sample.phase == .began {
                     start = point
+                    startTime = sample.time
                     previous = nil
                     recognized = false
                     velocity = .zero
@@ -169,12 +177,31 @@ public struct DragGesture: Gesture {
                         height: (point.y - previous.point.y) / elapsed)
                 }
                 previous = (point, sample.time)
-                recognized = recognized || touchDistance(start, point) >= distance
+                if !recognized {
+                    let moved = touchDistance(start, point)
+                    let isHeld = sample.time - startTime >= wait
+                    // Moving away before the rest is over is some other gesture's business.
+                    if !isHeld && moved > 10 { return .failed }
+                    if isHeld && moved >= distance {
+                        guard moved == 0 || directions.allows(start, point) else { return .failed }
+                        recognized = true
+                    }
+                }
                 guard recognized else { return sample.phase == .ended ? .failed : .waiting }
                 let value = Value(time: sample.date, location: point, startLocation: start, velocity: velocity)
                 return sample.phase == .ended ? .ended(value) : .changed(value)
             }
         }
+    }
+}
+
+extension _EventDirections {
+    /// Whether a movement between two points goes mostly along one of these ways.
+    func allows(_ start: CGPoint, _ end: CGPoint) -> Bool {
+        let horizontal = end.x - start.x
+        let vertical = end.y - start.y
+        if abs(horizontal) > abs(vertical) { return contains(horizontal < 0 ? .left : .right) }
+        return contains(vertical < 0 ? .up : .down)
     }
 }
 

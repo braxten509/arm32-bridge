@@ -66,6 +66,7 @@ final class ScrolledArea: NSObject, UIScrollViewDelegate {
     private var isArranging = false
     /// What there is to do when it is scrolled, besides moving the content.
     private var isFollowed = false
+    var scrollLayoutFollowsOffset = false
 
     init(_ axes: Axis.Set, _ node: Node) {
         self.axes = axes
@@ -119,6 +120,47 @@ final class ScrolledArea: NSObject, UIScrollViewDelegate {
 
     func use(_ settings: ScrollSettings) { self.settings = settings }
 
+    private var legacy: LegacyScroll?
+    private var lastLegacyOffset: CGPoint?
+    private var requestedLegacyOffset: CGPoint?
+    private var proxyCompletion: ((Bool) -> Void)?
+
+    func useLegacy(_ legacy: LegacyScroll?) {
+        self.legacy = legacy
+        guard let legacy else { return }
+        switch legacy.config.contentOffset {
+        case let .initially(offset):
+            if lastLegacyOffset == nil {
+                lastLegacyOffset = offset
+                requestedLegacyOffset = offset
+            }
+        case let .binding(binding):
+            let offset = node.reading { binding.wrappedValue }
+            if offset != lastLegacyOffset {
+                lastLegacyOffset = offset
+                requestedLegacyOffset = offset
+            }
+        }
+    }
+
+    func scrollFromProxy(to point: CGPoint, animated: Bool, completion: ((Bool) -> Void)?) {
+        completeProxyScroll(false)
+        guard point != view.contentOffset else {
+            if let completion { node.updates.afterwards(.changed) { completion(true) } }
+            return
+        }
+        proxyCompletion = completion
+        if animated { change(to: .animating) }
+        view.setContentOffset(point, animated: animated)
+        if !animated { completeProxyScroll(true) }
+    }
+
+    private func completeProxyScroll(_ finished: Bool) {
+        guard let completion = proxyCompletion else { return }
+        proxyCompletion = nil
+        node.updates.afterwards(.changed) { completion(finished) }
+    }
+
     private func setUp() {
         let settings = settings
         let fits = [Axis.horizontal, .vertical].allSatisfy { contentSize[$0] <= containerSize[$0] }
@@ -132,12 +174,21 @@ final class ScrolledArea: NSObject, UIScrollViewDelegate {
             if view[keyPath: path] != value { view[keyPath: path] = value }
         }
         set(\.isScrollEnabled, settings.isEnabled && environment.isEnabled)
+        set(\.isDirectionalLockEnabled, environment[ScrollGestureAxisLockSetting.self] == .directional)
         set(\.clipsToBounds, settings.isClipped)
         set(\.showsVerticalScrollIndicator, scrolls(.vertical) && settings.verticalIndicator.isShown)
         set(\.showsHorizontalScrollIndicator, scrolls(.horizontal) && settings.horizontalIndicator.isShown)
         set(\.alwaysBounceVertical, bounces(settings.verticalBounce, .vertical))
         set(\.alwaysBounceHorizontal, bounces(settings.horizontalBounce, .horizontal))
-        set(\.decelerationRate, properties?.isFast == true ? .fast : .normal)
+        let rate = legacy.map { UIScrollView.DecelerationRate(rawValue: CGFloat($0.config.decelerationRate)) }
+        set(\.decelerationRate, rate ?? (properties?.isFast == true ? .fast : .normal))
+        if let config = legacy?.config {
+            let proxy = _ScrollViewProxy(area: self, config: config)
+            let directions = config.gestureProvider.scrollableDirections(proxy: proxy)
+            set(\.delaysContentTouches, !config.stopDraggingImmediately)
+            set(\.isScrollEnabled, settings.isEnabled && environment.isEnabled && !directions.isEmpty
+                && config.gestureProvider.gestureMask(proxy: proxy).contains(.gesture))
+        }
         set(\.isPagingEnabled, properties?.isPaging == true)
         switch settings.keyboard.kind {
         case .immediately: set(\.keyboardDismissMode, .onDrag)
@@ -188,6 +239,11 @@ final class ScrolledArea: NSObject, UIScrollViewDelegate {
             view.contentSize = size
             settle(held)
         }
+        if let requested = requestedLegacyOffset {
+            requestedLegacyOffset = nil
+            let request = ScrollGoal(place: .point(x: requested.x, y: requested.y), transaction: .now)
+            if let offset = offset(for: request) { view.contentOffset = offset }
+        }
         follow(movingGoal: true)
         // Content that is smaller than its room across the scrolling lies in the middle of it.
         var shift = CGPoint(
@@ -225,7 +281,7 @@ final class ScrolledArea: NSObject, UIScrollViewDelegate {
     // MARK: Where it is
 
     /// The least and the furthest offset.
-    private func ends(_ axis: Axis) -> (least: CGFloat, most: CGFloat) {
+    func ends(_ axis: Axis) -> (least: CGFloat, most: CGFloat) {
         let (inset, size) = (view.contentInset, view.bounds.size)
         let least = axis == .horizontal ? -inset.left : -inset.top
         let end = contentSize[axis] + (axis == .horizontal ? inset.right : inset.bottom) - size[axis]
@@ -475,13 +531,25 @@ final class ScrolledArea: NSObject, UIScrollViewDelegate {
     // MARK: UIKit's news
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if let config = legacy?.config, case let .binding(binding) = config.contentOffset {
+            let offset = scrollView.contentOffset
+            if offset != lastLegacyOffset {
+                lastLegacyOffset = offset
+                node.updates.afterwards(.changed) { [weak self] in
+                    guard self?.lastLegacyOffset == offset else { return }
+                    if binding.wrappedValue != offset { binding.wrappedValue = offset }
+                }
+            }
+        }
         guard !isArranging, wasArranged else { return }
         let updates = node.updates
-        guard isFollowed || updates.isWatching || watchers.contains(where: { $0.isInterested }) else { return }
+        guard isFollowed || scrollLayoutFollowsOffset || updates.isWatching
+            || watchers.contains(where: { $0.isInterested }) else { return }
         updates.arrangeNow { updates.arranging { arrangeContent() } }
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        completeProxyScroll(false)
         start = scrollView.contentOffset
         way = nil
         goal = nil
@@ -496,6 +564,14 @@ final class ScrolledArea: NSObject, UIScrollViewDelegate {
         targetContentOffset: UnsafeMutablePointer<CGPoint>
     ) {
         self.velocity = CGVector(dx: velocity.x, dy: velocity.y)
+        if let target = legacy?.decelerationTarget(
+            targetContentOffset.pointee, start,
+            _Velocity(valuePerSecond: CGSize(width: velocity.x, height: velocity.y)),
+            containerSize
+        ) {
+            targetContentOffset.pointee = target
+            return
+        }
         guard let behavior = settings.target else { return }
         // A behavior counts from where the content is at rest.
         let least = CGPoint(x: -scrollView.contentInset.left, y: -scrollView.contentInset.top)
@@ -532,6 +608,12 @@ final class ScrolledArea: NSObject, UIScrollViewDelegate {
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         velocity = .zero
         change(to: .idle)
+        node.updates.finish()
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        change(to: .idle)
+        completeProxyScroll(true)
         node.updates.finish()
     }
 

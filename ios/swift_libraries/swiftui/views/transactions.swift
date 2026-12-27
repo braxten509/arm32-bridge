@@ -20,7 +20,13 @@ extension TransactionKey where Value: Equatable {
 
 @usableFromInline
 @frozen
-package struct PropertyList {
+package struct PropertyList: CustomStringConvertible {
+    package var data: AnyObject? { return elements }
+    package var isEmpty: Bool { return elements == nil }
+    package func isIdentical(to other: PropertyList) -> Bool { return elements === other.elements }
+
+    @usableFromInline
+    package var description: String { return elements?.description ?? "[]" }
     @usableFromInline
     internal var elements: Element?
 
@@ -29,7 +35,20 @@ package struct PropertyList {
 
     /// One kept value and those kept before it.
     @usableFromInline
-    package class Element {
+    package class Element: CustomStringConvertible {
+        @usableFromInline
+        package var description: String {
+            var kept: [String] = []
+            var next: Element? = self
+            var seen: Set<ObjectIdentifier> = []
+            while let element = next {
+                if seen.insert(element.key).inserted {
+                    kept.append(String(describing: element.value))
+                }
+                next = element.before
+            }
+            return "[" + kept.joined(separator: ", ") + "]"
+        }
         fileprivate let key: ObjectIdentifier
         fileprivate let value: Any
         fileprivate let before: Element?
@@ -49,6 +68,19 @@ package struct PropertyList {
 
     fileprivate mutating func set(_ key: ObjectIdentifier, _ value: Any) {
         elements = Element(key, value, elements)
+    }
+}
+
+extension PropertyList {
+    @usableFromInline
+    package final class Tracker: @unchecked Sendable {
+        private var current = PropertyList()
+
+        func update(_ next: PropertyList) -> Bool {
+            guard !current.isIdentical(to: next) else { return false }
+            current = next
+            return true
+        }
     }
 }
 

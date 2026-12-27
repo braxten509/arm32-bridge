@@ -70,7 +70,9 @@ extension Tab where Value: Hashable, Content: View, Label: View {
     {
         self.init(
             tabValue: .some(value), content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(image)), role: nil)
+            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(image)),
+            role: nil
+        )
     }
 
     nonisolated public init<T>(
@@ -83,7 +85,9 @@ extension Tab where Value: Hashable, Content: View, Label: View {
     {
         self.init(
             tabValue: .some(.some(value)), content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(image)), role: nil)
+            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(image)),
+            role: nil
+        )
     }
 
     nonisolated public init(
@@ -153,7 +157,9 @@ extension Tab where Value: Hashable, Content: View, Label: View {
     {
         self.init(
             tabValue: .some(value), content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(image)), role: role)
+            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(image)),
+            role: role
+        )
     }
 
     nonisolated public init<T>(
@@ -167,7 +173,9 @@ extension Tab where Value: Hashable, Content: View, Label: View {
     {
         self.init(
             tabValue: .some(.some(value)), content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(image)), role: role)
+            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(image)),
+            role: role
+        )
     }
 
     nonisolated public init(
@@ -193,7 +201,9 @@ extension Tab where Value: Hashable, Content: View, Label: View {
     {
         self.init(
             tabValue: .some(.some(value)), content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(title)), image: Image(systemName: systemImage)), role: nil)
+            label: DefaultTabLabel(title: Text(verbatim: String(title)), image: Image(systemName: systemImage)),
+            role: nil
+        )
     }
 
     nonisolated public init<S>(
@@ -206,7 +216,9 @@ extension Tab where Value: Hashable, Content: View, Label: View {
     {
         self.init(
             tabValue: .some(value), content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(title)), image: Image(systemName: systemImage)), role: nil)
+            label: DefaultTabLabel(title: Text(verbatim: String(title)), image: Image(systemName: systemImage)),
+            role: nil
+        )
     }
 
     nonisolated public init<T>(
@@ -232,7 +244,11 @@ extension Tab where Value: Hashable, Content: View, Label: View {
     {
         self.init(
             tabValue: .some(value), content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(systemName: systemImage)), role: nil)
+            label: DefaultTabLabel(
+                title: Text(verbatim: String(localized: titleResource)), image: Image(systemName: systemImage)
+            ),
+            role: nil
+        )
     }
 
     nonisolated public init<T>(
@@ -245,7 +261,11 @@ extension Tab where Value: Hashable, Content: View, Label: View {
     {
         self.init(
             tabValue: .some(.some(value)), content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(systemName: systemImage)), role: nil)
+            label: DefaultTabLabel(
+                title: Text(verbatim: String(localized: titleResource)), image: Image(systemName: systemImage)
+            ),
+            role: nil
+        )
     }
 
     nonisolated public init(
@@ -273,7 +293,9 @@ extension Tab where Value: Hashable, Content: View, Label: View {
     {
         self.init(
             tabValue: .some(.some(value)), content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(title)), image: Image(systemName: systemImage)), role: role)
+            label: DefaultTabLabel(title: Text(verbatim: String(title)), image: Image(systemName: systemImage)),
+            role: role
+        )
     }
 
     nonisolated public init<S>(
@@ -287,7 +309,9 @@ extension Tab where Value: Hashable, Content: View, Label: View {
     {
         self.init(
             tabValue: .some(value), content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(title)), image: Image(systemName: systemImage)), role: role)
+            label: DefaultTabLabel(title: Text(verbatim: String(title)), image: Image(systemName: systemImage)),
+            role: role
+        )
     }
 
     nonisolated public init<T>(
@@ -315,7 +339,11 @@ extension Tab where Value: Hashable, Content: View, Label: View {
     {
         self.init(
             tabValue: .some(value), content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(systemName: systemImage)), role: role)
+            label: DefaultTabLabel(
+                title: Text(verbatim: String(localized: titleResource)), image: Image(systemName: systemImage)
+            ),
+            role: role
+        )
     }
 
     nonisolated public init<T>(
@@ -329,7 +357,11 @@ extension Tab where Value: Hashable, Content: View, Label: View {
     {
         self.init(
             tabValue: .some(.some(value)), content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(systemName: systemImage)), role: role)
+            label: DefaultTabLabel(
+                title: Text(verbatim: String(localized: titleResource)), image: Image(systemName: systemImage)
+            ),
+            role: role
+        )
     }
 
     nonisolated public init(
@@ -449,7 +481,9 @@ extension Tab where Value == Never, Content: View, Label: View {
     {
         self.init(
             tabValue: nil, content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(image)), role: nil)
+            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(image)),
+            role: nil
+        )
     }
 
     nonisolated public init(
@@ -488,7 +522,9 @@ extension Tab where Value == Never, Content: View, Label: View {
     {
         self.init(
             tabValue: nil, content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(image)), role: role)
+            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(image)),
+            role: role
+        )
     }
 
     nonisolated public init(
@@ -512,7 +548,9 @@ extension Tab where Value == Never, Content: View, Label: View {
     {
         self.init(
             tabValue: nil, content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(title)), image: Image(systemName: systemImage)), role: nil)
+            label: DefaultTabLabel(title: Text(verbatim: String(title)), image: Image(systemName: systemImage)),
+            role: nil
+        )
     }
 
     nonisolated public init(
@@ -524,7 +562,11 @@ extension Tab where Value == Never, Content: View, Label: View {
     {
         self.init(
             tabValue: nil, content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(systemName: systemImage)), role: nil)
+            label: DefaultTabLabel(
+                title: Text(verbatim: String(localized: titleResource)), image: Image(systemName: systemImage)
+            ),
+            role: nil
+        )
     }
 
     nonisolated public init(
@@ -550,7 +592,9 @@ extension Tab where Value == Never, Content: View, Label: View {
     {
         self.init(
             tabValue: nil, content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(title)), image: Image(systemName: systemImage)), role: role)
+            label: DefaultTabLabel(title: Text(verbatim: String(title)), image: Image(systemName: systemImage)),
+            role: role
+        )
     }
 
     nonisolated public init(
@@ -563,7 +607,11 @@ extension Tab where Value == Never, Content: View, Label: View {
     {
         self.init(
             tabValue: nil, content: content(),
-            label: DefaultTabLabel(title: Text(verbatim: String(localized: titleResource)), image: Image(systemName: systemImage)), role: role)
+            label: DefaultTabLabel(
+                title: Text(verbatim: String(localized: titleResource)), image: Image(systemName: systemImage)
+            ),
+            role: role
+        )
     }
 
     nonisolated public init(

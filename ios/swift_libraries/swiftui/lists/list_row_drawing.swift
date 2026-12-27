@@ -22,7 +22,9 @@ final class ListRowDrawing {
         selected: Bool, action: (() -> Void)?, editing: Bool
     ) -> Item {
         let environment = inputs.environment
-        let edge = style.outerInset
+        let margins = source.section?.mark.containerValues.listMargins ?? [:]
+        let leading = margins[.leading] ?? style.outerInset
+        let trailing = margins[.trailing] ?? style.outerInset
         let role = source.section?.role ?? .content
         let isRow = role == .content
         let horizontal: CGFloat = style == .sidebar ? 10 : 16
@@ -51,14 +53,14 @@ final class ListRowDrawing {
         let decoration = listRowDecoration(source, badge, sectionToggle, editing, inputs, key)
 
         func face(_ whole: CGRect) -> CGRect {
-            return whole.inset(by: EdgeInsets(top: gap, leading: edge, bottom: spacing, trailing: edge))
+            return whole.inset(by: EdgeInsets(top: gap, leading: leading, bottom: spacing, trailing: trailing))
         }
 
         let shown = source.changed(
             size: { offer, item in
                 let size = decoration?.size(.unspecified) ?? .zero
                 let reserved = size.width > 0 ? size.width + 8 : 0
-                let insets = padding.width + edge * 2 + reserved
+                let insets = padding.width + leading + trailing + reserved
                 let child = item.size(ProposedViewSize(width: offer.width.map { max(0, $0 - insets) }, height: nil))
                 let height = max(minimum, max(child.height, size.height) + padding.height) + spacing + gap
                 return CGSize(width: offer.width ?? child.width + insets, height: height)

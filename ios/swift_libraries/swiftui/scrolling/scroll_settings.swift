@@ -8,6 +8,7 @@ import CoreGraphics
 
 /// Everything a scrolled view is told by the views above.
 struct ScrollSettings {
+    var legacy: _ScrollViewConfig?
     var isEnabled = true
     var isClipped = true
     var verticalIndicator = ScrollIndicatorVisibility.automatic

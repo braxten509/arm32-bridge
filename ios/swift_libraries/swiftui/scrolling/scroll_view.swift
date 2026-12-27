@@ -64,6 +64,7 @@ nonisolated public struct ScrollView<Content: View>: View {
 struct ScrolledContent<Content: View>: View {
     let axes: Axis.Set
     let content: Content
+    var legacy: LegacyScroll? = nil
     let change: (inout ScrollSettings) -> Void
     typealias Body = Never
 
@@ -77,6 +78,7 @@ struct ScrolledContent<Content: View>: View {
         var settings = inputs.environment.scroll
         scrolled.change(&settings)
         area.use(settings)
+        area.useLegacy(scrolled.legacy)
         area.environment = inputs.environment
         area.watchers = inputs.around.scrollWatchers
         inputs.around.scrollFinders.forEach { $0.add(area) }
@@ -104,7 +106,10 @@ struct ScrolledContent<Content: View>: View {
             area.place(whole, look, host, inputs)
         }
         item.spacing = ViewSpacing()
-        return _ViewOutputs(items: { [item] }, preferences: made.preferences)
+        let outputs = _ViewOutputs(items: { [item] }, preferences: made.preferences)
+        guard let legacy = scrolled.legacy else { return outputs }
+        let proxy = _ScrollViewProxy(area: area, config: legacy.config)
+        return outputs.telling(_ContainedScrollViewKey.self) { _ in [Kept(value: Optional(proxy))] }
     }
 }
 
@@ -115,6 +120,7 @@ extension ScrollSettings {
         (inside.contentMargins, inside.indicatorMargins) = (EdgeInsets(), EdgeInsets())
         (inside.initialAnchor, inside.changeAnchor, inside.alignmentAnchor) = (nil, nil, nil)
         inside.target = nil
+        inside.legacy = nil
         return inside
     }
 }

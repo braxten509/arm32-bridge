@@ -170,6 +170,7 @@ def declared_names(path: Path, language: Language) -> list[tuple[int, str]]:
     name_first = language.family in NAME_FIRST
     found = []
     extern_depth: int | None = None
+    public_protocol_depth: int | None = None
     # Programs look these up by the names Apple gave them.
     fixed_by_apple = language.family == "swift" and "swift_libraries" in path.parts
     for number, line, depth in _joined_lines(lines):
@@ -183,8 +184,20 @@ def declared_names(path: Path, language: Language) -> list[tuple[int, str]]:
                 if line.count("{") > line.count("}"):
                     extern_depth = depth
                 continue
-        if fixed_by_apple and re.match(r"\s*(?:@\S+\s+|nonisolated\s+|prefix\s+)*(?:public|package)\b", line):
-            continue
+        if fixed_by_apple:
+            if public_protocol_depth is not None:
+                if depth <= public_protocol_depth:
+                    public_protocol_depth = None
+                else:
+                    continue
+            if re.match(r"\s*(?:@\S+\s+|nonisolated\s+|prefix\s+)*public\s+protocol\b", line):
+                if line.count("{") > line.count("}"):
+                    public_protocol_depth = depth
+                continue
+            if re.match(r"\s*(?:@\S+\s+|nonisolated\s+|prefix\s+)*(?:public|package)\b", line):
+                continue
+            if re.search(r"@usableFromInline\b", line):
+                continue
         for pattern in patterns:
             if depth > 0 and pattern.pattern.startswith("^"):
                 continue

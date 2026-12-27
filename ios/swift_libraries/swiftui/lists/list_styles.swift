@@ -109,12 +109,26 @@ public struct PlainListStyle: ListStyle {
 }
 
 public struct GroupedListStyle: ListStyle {
+    private var sectionInset: EdgeInsets?
     public init() {}
+
+    public static func _sectionInset(_ sectionInset: EdgeInsets) -> GroupedListStyle {
+        var style = GroupedListStyle()
+        style.sectionInset = sectionInset
+        return style
+    }
 
     nonisolated public static func _makeView<SelectionValue: Hashable>(
         value: _GraphValue<_ListValue<Self, SelectionValue>>, inputs: _ViewInputs
     ) -> _ViewOutputs {
-        return makeList(value.value.content, value.value.selection, .grouped, inputs)
+        var content = value.value.content
+        // The static call has no style to ask, so the one that was chosen is read from the settings.
+        if let inset = (inputs.environment.currentListStyle as? GroupedListStyle)?.sectionInset {
+            content = AnyView(
+                content.listSectionMargins(.top, inset.top).listSectionMargins(.leading, inset.leading)
+                    .listSectionMargins(.bottom, inset.bottom).listSectionMargins(.trailing, inset.trailing))
+        }
+        return makeList(content, value.value.selection, .grouped, inputs)
     }
 
     nonisolated public static func _makeViewList<SelectionValue: Hashable>(

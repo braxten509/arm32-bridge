@@ -30,7 +30,9 @@ public struct SliderTick<Value: BinaryFloatingPoint>: SliderTickContent, Identif
     }
 
     public init(_ title: LocalizedStringKey, _ value: Value) { self.init(value) { Text(title) } }
-    public init(_ title: LocalizedStringResource, _ value: Value) { self.init(value) { Text(verbatim: String(localized: title)) } }
+    public init(_ title: LocalizedStringResource, _ value: Value) {
+        self.init(value) { Text(verbatim: String(localized: title)) }
+    }
 
     @_disfavoredOverload public init<Title: StringProtocol>(_ title: Title, _ value: Value) {
         self.init(value) { Text(title) }
@@ -148,7 +150,9 @@ public struct SliderTick<Value: BinaryFloatingPoint>: SliderTickContent, Identif
           Part3: SliderTickContent, Part3.Value == Value,
           Part4: SliderTickContent, Part4.Value == Value,
           Part5: SliderTickContent, Part5.Value == Value {
-        return TupleSliderTickContent<Value, (Part0, Part1, Part2, Part3, Part4, Part5)>((part0, part1, part2, part3, part4, part5))
+        return TupleSliderTickContent<Value, (Part0, Part1, Part2, Part3, Part4, Part5)>(
+            (part0, part1, part2, part3, part4, part5)
+        )
     }
 
     public static func buildBlock<Part0, Part1, Part2, Part3, Part4, Part5, Part6>(
@@ -167,7 +171,9 @@ public struct SliderTick<Value: BinaryFloatingPoint>: SliderTickContent, Identif
           Part4: SliderTickContent, Part4.Value == Value,
           Part5: SliderTickContent, Part5.Value == Value,
           Part6: SliderTickContent, Part6.Value == Value {
-        return TupleSliderTickContent<Value, (Part0, Part1, Part2, Part3, Part4, Part5, Part6)>((part0, part1, part2, part3, part4, part5, part6))
+        return TupleSliderTickContent<Value, (Part0, Part1, Part2, Part3, Part4, Part5, Part6)>(
+            (part0, part1, part2, part3, part4, part5, part6)
+        )
     }
 
     public static func buildBlock<Part0, Part1, Part2, Part3, Part4, Part5, Part6, Part7>(
@@ -188,7 +194,9 @@ public struct SliderTick<Value: BinaryFloatingPoint>: SliderTickContent, Identif
           Part5: SliderTickContent, Part5.Value == Value,
           Part6: SliderTickContent, Part6.Value == Value,
           Part7: SliderTickContent, Part7.Value == Value {
-        return TupleSliderTickContent<Value, (Part0, Part1, Part2, Part3, Part4, Part5, Part6, Part7)>((part0, part1, part2, part3, part4, part5, part6, part7))
+        return TupleSliderTickContent<Value, (Part0, Part1, Part2, Part3, Part4, Part5, Part6, Part7)>(
+            (part0, part1, part2, part3, part4, part5, part6, part7)
+        )
     }
 
     public static func buildBlock<Part0, Part1, Part2, Part3, Part4, Part5, Part6, Part7, Part8>(
@@ -211,7 +219,9 @@ public struct SliderTick<Value: BinaryFloatingPoint>: SliderTickContent, Identif
           Part6: SliderTickContent, Part6.Value == Value,
           Part7: SliderTickContent, Part7.Value == Value,
           Part8: SliderTickContent, Part8.Value == Value {
-        return TupleSliderTickContent<Value, (Part0, Part1, Part2, Part3, Part4, Part5, Part6, Part7, Part8)>((part0, part1, part2, part3, part4, part5, part6, part7, part8))
+        return TupleSliderTickContent<Value, (Part0, Part1, Part2, Part3, Part4, Part5, Part6, Part7, Part8)>(
+            (part0, part1, part2, part3, part4, part5, part6, part7, part8)
+        )
     }
 
     public static func buildBlock<Part0, Part1, Part2, Part3, Part4, Part5, Part6, Part7, Part8, Part9>(
@@ -236,7 +246,9 @@ public struct SliderTick<Value: BinaryFloatingPoint>: SliderTickContent, Identif
           Part7: SliderTickContent, Part7.Value == Value,
           Part8: SliderTickContent, Part8.Value == Value,
           Part9: SliderTickContent, Part9.Value == Value {
-        return TupleSliderTickContent<Value, (Part0, Part1, Part2, Part3, Part4, Part5, Part6, Part7, Part8, Part9)>((part0, part1, part2, part3, part4, part5, part6, part7, part8, part9))
+        return TupleSliderTickContent<Value, (Part0, Part1, Part2, Part3, Part4, Part5, Part6, Part7, Part8, Part9)>(
+            (part0, part1, part2, part3, part4, part5, part6, part7, part8, part9)
+        )
     }
 }
 
@@ -274,7 +286,8 @@ public struct SliderTickContentForEach<Data: RandomAccessCollection, ID: Hashabl
     private let content: (Data.Element) -> Content
 
     nonisolated public init(
-        _ data: Data, id: KeyPath<Data.Element, ID>, @SliderTickBuilder<Value> content: @escaping (Data.Element) -> Content
+        _ data: Data, id: KeyPath<Data.Element, ID>,
+        @SliderTickBuilder<Value> content: @escaping (Data.Element) -> Content
     ) where Data.Element == Value {
         (self.data, self.content) = (data, content)
     }

@@ -6,7 +6,7 @@
 // Main parts, in order: line measurement, fitting, drawing, and the Text view.
 
 import CoreGraphics
-import CoreText
+@_spi(GameBridge) import CoreText
 import Foundation
 import UIKit
 
@@ -33,6 +33,7 @@ struct DrawnTextLine {
         let advance = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
         width = max(CGFloat(advance - CTLineGetTrailingWhitespaceWidth(line)), 0)
         var paragraphHeight: CGFloat = 0
+        var heightRule = fallback[textParagraphHeight] as? AttributedString.LineHeight
         var baselineExpansion: CGFloat = 0
         var adjustment: CGFloat = 0
         var alignment: CTTextAlignment?
@@ -49,8 +50,8 @@ struct DrawnTextLine {
             if let height = attributes[textParagraphAdvance.rawValue] as? CGFloat {
                 paragraphHeight = max(paragraphHeight, height)
             }
-            if let custom = attributes[textParagraphHeight.rawValue] as? CGFloat {
-                paragraphHeight = max(paragraphHeight, custom)
+            if let custom = attributes[textParagraphHeight.rawValue] as? AttributedString.LineHeight {
+                heightRule = custom
             }
             if let extra = attributes[textParagraphLeading.rawValue] as? CGFloat { adjustment = extra }
             if alignment == nil { alignment = attributes[textParagraphAlignment.rawValue] as? CTTextAlignment }
@@ -67,6 +68,14 @@ struct DrawnTextLine {
         self.descent = descent
         self.alignment = alignment
         let lineHeight = ascent + descent
+        if let heightRule {
+            switch heightRule.rule {
+            case .variable: paragraphHeight = lineHeight
+            case let .multiple(factor): paragraphHeight = lineHeight * factor
+            case let .leading(increase): paragraphHeight = lineHeight + increase
+            case let .exact(points): paragraphHeight = points
+            }
+        }
         self.leading = (paragraphHeight > 0 ? paragraphHeight + baselineExpansion - lineHeight : 0) + adjustment
     }
 
@@ -156,7 +165,9 @@ struct DrawnText {
                                 from: NSRange(location: position, length: availableCount)))
                             while prefix.string.last?.isWhitespace == true {
                                 let chars = prefix.string as NSString
-                                prefix.deleteCharacters(in: chars.rangeOfComposedCharacterSequence(at: chars.length - 1))
+                                prefix.deleteCharacters(
+                                    in: chars.rangeOfComposedCharacterSequence(at: chars.length - 1)
+                                )
                             }
                             prefix.append(token)
                             let withToken = CTLineCreateWithAttributedString(prefix as CFAttributedString)

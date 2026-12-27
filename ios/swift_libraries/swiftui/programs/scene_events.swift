@@ -231,6 +231,8 @@ private struct BackgroundSessionEvent {
 
 public struct BackgroundTask<Request, Response>: Sendable {
     let request: @Sendable (String) -> Request?
+    /// The name the system's task scheduler runs this work by, and what to hand the work then.
+    var scheduled: (name: String, request: @Sendable () -> Request)? = nil
 }
 
 extension BackgroundTask {
@@ -269,6 +271,14 @@ private nonisolated struct BackgroundSceneEvent<Request: Sendable, Response: Sen
                 event.finished()
             }
             return true
+        }
+        if let scheduled = handler.task.scheduled {
+            keepScheduledTask(scheduled.name) { finished in
+                Task { @MainActor in
+                    _ = await handler.run(scheduled.request())
+                    finished()
+                }
+            }
         }
         if let listener = inputs.node.kept["session"] as? EventListener<BackgroundSessionEvent> {
             listener.run = receive

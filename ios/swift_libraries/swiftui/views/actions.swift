@@ -205,22 +205,29 @@ where PublisherType.Failure == Never {
     }
 }
 
+final class RunningViewTask {
+    var task: Task<Void, Never>?
+}
+
+func stopTask(_ node: Node) {
+    let state = node.kept.removeValue(forKey: "task") as? RunningViewTask
+    state?.task?.cancel()
+}
+
 /// Starts work that goes on beside the screen, and stops it with its view.
-private func start(_ node: Node, _ work: @escaping () -> Task<Void, Never>) {
+func startViewTask(_ node: Node, _ work: @escaping () -> Task<Void, Never>) {
     let begin = { [weak node] in
         guard let node, node.kept["task"] == nil else { return }
-        node.kept["task"] = true
-        node.updates.afterwards { [weak node] in
-            guard let node, !node.isGone, node.kept["task"] != nil else { return }
-            node.kept["task"] = work()
+        let state = RunningViewTask()
+        node.kept["task"] = state
+        node.updates.afterwards { [weak node, weak state] in
+            guard let node, let state, !node.isGone, node.kept["task"] as? RunningViewTask === state else { return }
+            state.task = work()
         }
     }
     node.cameBack = begin
     if node.wentAway == nil {
-        let stop = { [unowned node] in
-            (node.kept["task"] as? Task<Void, Never>)?.cancel()
-            node.kept["task"] = nil
-        }
+        let stop = { [unowned node] in stopTask(node) }
         node.wentAway = stop
         node.atEnd(stop)
     }
@@ -243,7 +250,7 @@ nonisolated public struct _TaskModifier: ViewModifier {
         body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
     ) -> _ViewOutputs {
         let (action, priority) = (modifier.value.action, modifier.value.priority)
-        start(inputs.node) { Task(priority: priority) { @MainActor in await action() } }
+        startViewTask(inputs.node) { Task(priority: priority) { @MainActor in await action() } }
         return body(_Graph(), inputs)
     }
 }
@@ -251,6 +258,7 @@ nonisolated public struct _TaskModifier: ViewModifier {
 nonisolated public struct _TaskModifier2: ViewModifier {
     public typealias Body = Never
     private let priority: TaskPriority
+    private let executor: (any TaskExecutor)?
     private let action: @isolated(any) () async -> Void
 
     @usableFromInline
@@ -259,6 +267,7 @@ nonisolated public struct _TaskModifier2: ViewModifier {
         action: sending @escaping @isolated(any) () async -> Void
     ) {
         self.priority = priority
+        executor = taskExecutor
         self.action = action
     }
 
@@ -268,7 +277,59 @@ nonisolated public struct _TaskModifier2: ViewModifier {
     ) -> _ViewOutputs {
         nonisolated(unsafe) let action = modifier.value.action
         let priority = modifier.value.priority
-        start(inputs.node) { Task(priority: priority) { await action() } }
+        let executor = modifier.value.executor
+        startViewTask(inputs.node) { Task(executorPreference: executor, priority: priority) { await action() } }
         return body(_Graph(), inputs)
+    }
+}
+
+private nonisolated struct IdentifiedViewTask<Value: Equatable>: ViewModifier {
+    let identity: Value
+    let task: _TaskModifier2
+    typealias Body = Never
+
+    static func _makeView(
+        modifier: _GraphValue<Self>, inputs: _ViewInputs, body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
+    ) -> _ViewOutputs {
+        let value = modifier.value
+        if inputs.node.kept["task identity"] as? Value != Optional(value.identity) {
+            stopTask(inputs.node)
+            inputs.node.kept["task identity"] = value.identity
+        }
+        return _TaskModifier2._makeView(modifier: _GraphValue(value.task), inputs: inputs, body: body)
+    }
+}
+
+extension View {
+    nonisolated public func task(
+        priority: TaskPriority = .userInitiated, _ action: @escaping @Sendable () async -> Void
+    ) -> some View {
+        return modifier(_TaskModifier(priority: priority, action: action))
+    }
+
+    nonisolated public func task<Value: Equatable>(
+        id value: Value, priority: TaskPriority = .userInitiated, _ action: @escaping @Sendable () async -> Void
+    ) -> some View {
+        let task = _TaskModifier2(name: "", executorPreference: nil, priority: priority, action: action)
+        return modifier(IdentifiedViewTask(identity: value, task: task))
+    }
+
+    nonisolated public func task(
+        name: String? = nil, executorPreference taskExecutor: any TaskExecutor,
+        priority: TaskPriority = .userInitiated, file: String = #fileID, line: Int = #line,
+        action: sending @escaping @isolated(any) () async -> Void
+    ) -> some View {
+        return modifier(_TaskModifier2(
+            name: name ?? "\(file):\(line)", executorPreference: taskExecutor, priority: priority, action: action))
+    }
+
+    nonisolated public func task<Value: Equatable>(
+        id: Value, name: String? = nil, executorPreference taskExecutor: any TaskExecutor,
+        priority: TaskPriority = .userInitiated, file: String = #fileID, line: Int = #line,
+        _ action: sending @escaping @isolated(any) () async -> Void
+    ) -> some View {
+        let task = _TaskModifier2(
+            name: name ?? "\(file):\(line)", executorPreference: taskExecutor, priority: priority, action: action)
+        return modifier(IdentifiedViewTask(identity: id, task: task))
     }
 }

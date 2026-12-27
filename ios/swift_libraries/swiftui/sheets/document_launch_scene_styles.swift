@@ -21,7 +21,8 @@ import Foundation
             where B : ShapeStyle
         {
             let design = DocumentLaunchDesign(
-                title: Text(verbatim: String(title)), actions: AnyView(actions()), background: AnyView(Rectangle().fill(backgroundStyle)),
+                title: Text(verbatim: String(title)), actions: AnyView(actions()),
+                background: AnyView(Rectangle().fill(backgroundStyle)),
                 behind: { AnyView(backgroundAccessoryView($0)) }, inFront: { AnyView(overlayAccessoryView($0)) })
             self.init(launch: design)
         }
@@ -63,7 +64,8 @@ import Foundation
             where B : ShapeStyle
         {
             let design = DocumentLaunchDesign(
-                title: Text(verbatim: String(title)), actions: AnyView(actions()), background: AnyView(Rectangle().fill(backgroundStyle)),
+                title: Text(verbatim: String(title)), actions: AnyView(actions()),
+                background: AnyView(Rectangle().fill(backgroundStyle)),
                 behind: nil, inFront: { AnyView(overlayAccessoryView($0)) })
             self.init(launch: design)
         }

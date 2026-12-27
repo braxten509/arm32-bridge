@@ -153,7 +153,8 @@ extension Stepper where Label == Text {
     }
 
     nonisolated public init<Format: ParseableFormatStyle>(
-        _ title: LocalizedStringKey, value: Binding<Format.FormatInput>, step: Format.FormatInput.Stride = 1, format: Format,
+        _ title: LocalizedStringKey, value: Binding<Format.FormatInput>, step: Format.FormatInput.Stride = 1,
+        format: Format,
         onEditingChanged: @escaping (Bool) -> Void = { _ in }
     ) where Format.FormatInput: BinaryFloatingPoint, Format.FormatOutput == String {
         self.init(value: value, step: step, format: format, label: { Text(title) },
@@ -228,7 +229,13 @@ extension Stepper where Label == Text {
         _ title: LocalizedStringResource, value: Binding<Value>, step: Value.Stride = 1,
         onEditingChanged: @escaping (Bool) -> Void = { _ in }
     ) {
-        self.init(value: value, bounds: nil, step: step, label: Text(verbatim: String(localized: title)), editing: onEditingChanged)
+        self.init(
+            value: value,
+            bounds: nil,
+            step: step,
+            label: Text(verbatim: String(localized: title)),
+            editing: onEditingChanged
+        )
     }
 
     @_disfavoredOverload
@@ -237,12 +244,19 @@ extension Stepper where Label == Text {
         in bounds: ClosedRange<Value>, step: Value.Stride = 1,
         onEditingChanged: @escaping (Bool) -> Void = { _ in }
     ) {
-        self.init(value: value, bounds: bounds, step: step, label: Text(verbatim: String(localized: title)), editing: onEditingChanged)
+        self.init(
+            value: value,
+            bounds: bounds,
+            step: step,
+            label: Text(verbatim: String(localized: title)),
+            editing: onEditingChanged
+        )
     }
 
     @_disfavoredOverload
     nonisolated public init<Format: ParseableFormatStyle>(
-        _ title: LocalizedStringResource, value: Binding<Format.FormatInput>, step: Format.FormatInput.Stride = 1, format: Format,
+        _ title: LocalizedStringResource, value: Binding<Format.FormatInput>, step: Format.FormatInput.Stride = 1,
+        format: Format,
         onEditingChanged: @escaping (Bool) -> Void = { _ in }
     ) where Format.FormatInput: BinaryFloatingPoint, Format.FormatOutput == String {
         self.init(value: value, step: step, format: format, label: { Text(verbatim: String(localized: title)) },
@@ -255,7 +269,8 @@ extension Stepper where Label == Text {
         in bounds: ClosedRange<Format.FormatInput>, step: Format.FormatInput.Stride = 1, format: Format,
         onEditingChanged: @escaping (Bool) -> Void = { _ in }
     ) where Format.FormatInput: BinaryFloatingPoint, Format.FormatOutput == String {
-        self.init(value: value, in: bounds, step: step, format: format, label: { Text(verbatim: String(localized: title)) },
+        self.init(value: value, in: bounds, step: step, format: format,
+        label: { Text(verbatim: String(localized: title)) },
                   onEditingChanged: onEditingChanged)
     }
 

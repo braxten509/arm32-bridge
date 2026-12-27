@@ -64,7 +64,9 @@ public struct TextInputDictationBehavior: Equatable, Sendable {
     private let kind: Kind
     public static let automatic = Self(kind: .automatic)
     public static let preventDictation = Self(kind: .prevent)
-    public static func inline(activation: TextInputDictationActivation) -> Self { return Self(kind: .inline(activation)) }
+    public static func inline(activation: TextInputDictationActivation) -> Self {
+        return Self(kind: .inline(activation))
+    }
 }
 
 public struct TextInputFormattingControlPlacement: Sendable {
@@ -138,7 +140,9 @@ extension View {
         return textInputAutocapitalization(TextInputAutocapitalization(style))
     }
 
-    nonisolated public func textInputAutocapitalization(_ autocapitalization: TextInputAutocapitalization?) -> some View {
+    nonisolated public func textInputAutocapitalization(
+        _ autocapitalization: TextInputAutocapitalization?
+    ) -> some View {
         return transformEnvironment(\.textControlSettings) { $0.capitalization = autocapitalization }
     }
 
@@ -176,7 +180,9 @@ extension View {
         _ visibility: Visibility, for placement: TextInputFormattingControlPlacement.Set
     ) -> some View {
         return transformEnvironment(\.textControlSettings) { settings in
-            for part in [TextInputFormattingControlPlacement.Set.accessoryBar, .contextMenu, .inputAssistant, .fontPanel]
+            for part in [
+                TextInputFormattingControlPlacement.Set.accessoryBar, .contextMenu, .inputAssistant, .fontPanel
+            ]
             where placement.contains(part) {
                 settings.formatting[part.rawValue] = visibility
             }

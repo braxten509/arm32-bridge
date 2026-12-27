@@ -96,3 +96,47 @@ extension UIKeyCommand {
         self.state = state
     }
 }
+
+@available(iOS 27.0, *)
+extension UIAction {
+    @MainActor @preconcurrency public convenience init(
+        title: String = "", subtitle: String? = nil, image: UIImage? = nil, selectedImage: UIImage? = nil,
+        preferredImageVisibility: UIMenuElement.ImageVisibility = .automatic,
+        identifier: UIAction.Identifier? = nil, discoverabilityTitle: String? = nil,
+        attributes: UIMenuElement.Attributes = [], state: UIMenuElement.State = .off,
+        handler: @escaping UIActionHandler
+    ) {
+        self.init(
+            title: title, image: image, identifier: identifier, discoverabilityTitle: discoverabilityTitle,
+            attributes: attributes, state: state, handler: handler)
+        self.subtitle = subtitle
+        self.selectedImage = selectedImage
+        self.preferredImageVisibility = preferredImageVisibility
+    }
+}
+
+@available(iOS 16.0, *)
+extension UIMenu {
+    @_disfavoredOverload @MainActor @preconcurrency public convenience init(
+        title: String = "", subtitle: String? = nil, image: UIImage? = nil, identifier: UIMenu.Identifier? = nil,
+        options: UIMenu.Options = [], preferredElementSize: UIMenu.ElementSize = .automatic,
+        children: [UIMenuElement] = []
+    ) {
+        self.init(title: title, image: image, identifier: identifier, options: options, children: children)
+        self.subtitle = subtitle
+        self.preferredElementSize = preferredElementSize
+    }
+
+    @available(iOS 27.0, *)
+    @MainActor @preconcurrency public convenience init(
+        title: String = "", subtitle: String? = nil, image: UIImage? = nil,
+        preferredImageVisibility: UIMenuElement.ImageVisibility = .automatic,
+        identifier: UIMenu.Identifier? = nil, options: UIMenu.Options = [],
+        preferredElementSize: UIMenu.ElementSize = .automatic, children: [UIMenuElement] = []
+    ) {
+        self.init(title: title, image: image, identifier: identifier, options: options, children: children)
+        self.subtitle = subtitle
+        self.preferredImageVisibility = preferredImageVisibility
+        self.preferredElementSize = preferredElementSize
+    }
+}

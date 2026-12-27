@@ -219,6 +219,7 @@ struct TextRunStyle {
         underline = settings.underline
         strike = settings.strike
         language = environment.typesettingLanguage.identifier
+        scale = environment[ViewTextScaleKey.self]
     }
 
     mutating func apply(_ modifier: Text.Modifier, _ environment: EnvironmentValues) {
@@ -278,6 +279,12 @@ struct TextRunStyle {
             ?? foregroundStyle.color.map { UIColor(cgColor: $0.cgColor) }
             ?? UIColor.label.resolvedColor(with: environment.traits)
         var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        if let height = environment[ViewLineHeightKey.self] { attributes[textParagraphHeight] = height }
+        if !environment[ViewWritingDirectionKey.self].usesContent {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.baseWritingDirection = environment.layoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
+            attributes[.paragraphStyle] = paragraph
+        }
         let choice = self.font.provider.choice
         if choice.name == nil && choice.size == nil, let textStyle = choice.style {
             attributes[textParagraphAdvance] =

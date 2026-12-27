@@ -251,6 +251,19 @@ public struct GraphicsContext {
     public func draw(_ symbol: ResolvedSymbol, in rect: CGRect) {
         drawImage(symbol.image, rect)
     }
+    public func resolve(_ image: Image) -> ResolvedImage {
+        let picture = onMain { image.resolved(environment) } ?? UIImage()
+        return ResolvedImage(image: picture, baseline: picture.size.height - inlinePictureDescent(picture))
+    }
+
+    public func draw(_ image: Image, at point: CGPoint, anchor: UnitPoint = .center) {
+        draw(resolve(image), at: point, anchor: anchor)
+    }
+
+    public func draw(_ image: Image, in rect: CGRect, style: FillStyle = FillStyle()) {
+        draw(resolve(image), in: rect, style: style)
+    }
+
     public func draw(_ image: ResolvedImage, at point: CGPoint, anchor: UnitPoint = .center) {
         draw(image, in: imageRectangle(at: point, size: image.size, anchor: anchor))
     }

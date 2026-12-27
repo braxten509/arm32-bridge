@@ -29,6 +29,33 @@ public struct AccessibilityTraits: OptionSet {
     public static let isTabBar = Self(rawValue: UIAccessibilityTraits.tabBar.rawValue)
     public static let isToggle = Self(rawValue: 1 << 50)
     public static let isModal = Self(rawValue: 1 << 63)
+
+    public func contains(_ member: Self) -> Bool { return rawValue & member.rawValue == member.rawValue }
+    public func union(_ other: Self) -> Self { return Self(rawValue: rawValue | other.rawValue) }
+    public func intersection(_ other: Self) -> Self { return Self(rawValue: rawValue & other.rawValue) }
+    public func symmetricDifference(_ other: Self) -> Self { return Self(rawValue: rawValue ^ other.rawValue) }
+    public mutating func formUnion(_ other: Self) { self = union(other) }
+    public mutating func formIntersection(_ other: Self) { self = intersection(other) }
+    public mutating func formSymmetricDifference(_ other: Self) { self = symmetricDifference(other) }
+
+    public mutating func insert(_ newMember: Self) -> (inserted: Bool, memberAfterInsert: Self) {
+        let inserted = !contains(newMember)
+        formUnion(newMember)
+        return (inserted, newMember)
+    }
+
+    public mutating func remove(_ member: Self) -> Self? {
+        guard contains(member) else { return nil }
+        self = Self(rawValue: rawValue ^ member.rawValue)
+        return member
+    }
+
+    public mutating func update(with newMember: Self) -> Self? {
+        let insertion = insert(newMember)
+        return insertion.inserted ? nil : newMember
+    }
+
+    public static func == (a: AccessibilityTraits, b: AccessibilityTraits) -> Bool { return a.rawValue == b.rawValue }
 }
 
 public struct AccessibilityTechnologies: OptionSet {
@@ -37,6 +64,35 @@ public struct AccessibilityTechnologies: OptionSet {
     public init() { self.init(rawValue: 0) }
     public static let voiceOver = Self(rawValue: 1)
     public static let switchControl = Self(rawValue: 2)
+
+    public func contains(_ member: Self) -> Bool { return rawValue & member.rawValue == member.rawValue }
+    public func union(_ other: Self) -> Self { return Self(rawValue: rawValue | other.rawValue) }
+    public func intersection(_ other: Self) -> Self { return Self(rawValue: rawValue & other.rawValue) }
+    public func symmetricDifference(_ other: Self) -> Self { return Self(rawValue: rawValue ^ other.rawValue) }
+    public mutating func formUnion(_ other: Self) { self = union(other) }
+    public mutating func formIntersection(_ other: Self) { self = intersection(other) }
+    public mutating func formSymmetricDifference(_ other: Self) { self = symmetricDifference(other) }
+
+    public mutating func insert(_ newMember: Self) -> (inserted: Bool, memberAfterInsert: Self) {
+        let inserted = !contains(newMember)
+        formUnion(newMember)
+        return (inserted, newMember)
+    }
+
+    public mutating func remove(_ member: Self) -> Self? {
+        guard contains(member) else { return nil }
+        self = Self(rawValue: rawValue ^ member.rawValue)
+        return member
+    }
+
+    public mutating func update(with newMember: Self) -> Self? {
+        let insertion = insert(newMember)
+        return insertion.inserted ? nil : newMember
+    }
+
+    public static func == (a: AccessibilityTechnologies, b: AccessibilityTechnologies) -> Bool {
+        return a.rawValue == b.rawValue
+    }
 }
 
 public struct AccessibilityChildBehavior: Hashable {
@@ -72,6 +128,9 @@ public struct AccessibilityZoomGestureAction {
 public struct AccessibilityActionKind: Equatable, Sendable {
     enum Mode: Equatable, Sendable { case activate, escape, magicTap, named(String) }
     let mode: Mode
+    init(mode: Mode) { self.mode = mode }
+    public init(named name: Text) { self.init(mode: .named(name._resolveText(in: EnvironmentValues()))) }
+
     public static let `default` = Self(mode: .activate)
     public static let escape = Self(mode: .escape)
     public static let magicTap = Self(mode: .magicTap)

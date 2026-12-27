@@ -143,7 +143,7 @@ private nonisolated struct ListRows<Value: Hashable>: View {
                         return editing ? listMoving(swiping, key, inputs, handle: false) : swiping
                     }
                 }
-                let item = lines.item(lineStyle, rows, inputs, isMarking: true, estimate: 44)
+                let item = lines.item(lineStyle, applySectionMargins(rows), inputs, isMarking: true, estimate: 44)
                 return [listIndex(entries, item: item, inputs: inputs)]
             }, preferences: made.preferences)
     }

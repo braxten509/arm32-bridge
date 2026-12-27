@@ -43,6 +43,7 @@ nonisolated public struct BlurReplaceTransition: Transition {
 
     public var configuration: Configuration
     nonisolated public init(configuration: Configuration) { self.configuration = configuration }
+    nonisolated public func _makeContentTransition(transition: inout _Transition_ContentTransition) {}
     nonisolated public func body(content: Content, phase: TransitionPhase) -> some View {
         let isLarge = configuration.growsBothWays && phase == .didDisappear
         return

@@ -27,7 +27,9 @@ extension View {
         @ViewBuilder menuItems: () -> MenuItems, @ViewBuilder preview: () -> Preview
     ) -> some View {
         let preview = preview()
-        return modifier(AttachedContextMenu(items: menuItems(), preview: Preview.self == EmptyView.self ? nil : preview))
+        return modifier(
+            AttachedContextMenu(items: menuItems(), preview: Preview.self == EmptyView.self ? nil : preview)
+        )
     }
 
     nonisolated public func contextMenu<Identity: Hashable, MenuItems: View>(

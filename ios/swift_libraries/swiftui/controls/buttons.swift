@@ -152,14 +152,19 @@ extension Button where Label == SwiftUI.Label<Text, Image> {
     @preconcurrency nonisolated public init(
         _ title: LocalizedStringResource, systemImage: String, action: @escaping @MainActor () -> Void
     ) {
-        self.init(role: nil, action: action) { Label { Text(verbatim: String(localized: title)) } icon: { Image(systemName: systemImage) } }
+        self.init(role: nil, action: action) {
+            Label { Text(verbatim: String(localized: title)) } icon: { Image(systemName: systemImage) }
+        }
     }
 
     @_disfavoredOverload
     @preconcurrency nonisolated public init(
-        _ title: LocalizedStringResource, systemImage: String, role: ButtonRole?, action: @escaping @MainActor () -> Void
+        _ title: LocalizedStringResource, systemImage: String, role: ButtonRole?,
+        action: @escaping @MainActor () -> Void
     ) {
-        self.init(role: role, action: action) { Label { Text(verbatim: String(localized: title)) } icon: { Image(systemName: systemImage) } }
+        self.init(role: role, action: action) {
+            Label { Text(verbatim: String(localized: title)) } icon: { Image(systemName: systemImage) }
+        }
     }
 
 }
@@ -195,14 +200,19 @@ extension Button where Label == SwiftUI.Label<Text, Image> {
     @preconcurrency nonisolated public init(
         _ title: LocalizedStringResource, image: ImageResource, action: @escaping @MainActor () -> Void
     ) {
-        self.init(role: nil, action: action) { Label { Text(verbatim: String(localized: title)) } icon: { Image(image) } }
+        self.init(role: nil, action: action) {
+            Label { Text(verbatim: String(localized: title)) } icon: { Image(image) }
+        }
     }
 
     @_disfavoredOverload
     @preconcurrency nonisolated public init(
-        _ title: LocalizedStringResource, image: ImageResource, role: ButtonRole?, action: @escaping @MainActor () -> Void
+        _ title: LocalizedStringResource, image: ImageResource, role: ButtonRole?,
+        action: @escaping @MainActor () -> Void
     ) {
-        self.init(role: role, action: action) { Label { Text(verbatim: String(localized: title)) } icon: { Image(image) } }
+        self.init(role: role, action: action) {
+            Label { Text(verbatim: String(localized: title)) } icon: { Image(image) }
+        }
     }
 
 }
@@ -318,18 +328,31 @@ private struct ButtonSurface<Label: View>: View {
             let installed = inputs.environment.installedButtonStyle
             var inside = inputs
             inside.environment.installedButtonStyle = nil
-            if case let .press(style) = installed {
-                let label = ButtonStyleConfiguration.Label(content: AnyView(button.label))
-                return make(PressableControl(action: button.action) { pressed in
-                    style(.init(role: button.role, label: label, isPressed: pressed))
-                }, "button style", inside)
+            func styled() -> _ViewOutputs {
+                if case let .press(style) = installed {
+                    let label = ButtonStyleConfiguration.Label(content: AnyView(button.label))
+                    return make(PressableControl(action: button.action) { pressed in
+                        style(.init(role: button.role, label: label, isPressed: pressed))
+                    }, "button style", inside)
+                }
+                let label = PrimitiveButtonStyleConfiguration.Label(content: AnyView(button.label))
+                let configuration = PrimitiveButtonStyleConfiguration(
+                    role: button.role, label: label, action: button.action
+                )
+                if case let .primitive(style) = installed {
+                    let body = inputs.node.reading { onMain { style(configuration) } }
+                    return make(body, "primitive button style", inside)
+                }
+                return make(DefaultButtonStyle().makeBody(configuration: configuration), "default button style", inside)
             }
-            let label = PrimitiveButtonStyleConfiguration.Label(content: AnyView(button.label))
-            let configuration = PrimitiveButtonStyleConfiguration(role: button.role, label: label, action: button.action)
-            if case let .primitive(style) = installed {
-                return make(inputs.node.reading { style(configuration) }, "primitive button style", inside)
+            let output = styled()
+            guard inputs.environment.isEnabled, let shortcut = inside.environment[ButtonShortcutKey.self] else {
+                return output
             }
-            return make(DefaultButtonStyle().makeBody(configuration: configuration), "default button style", inside)
+            return output.addingShortcut(shortcut) { [weak node = inputs.node] in
+                guard let node, !node.isGone, !node.isAway, node.environment.isEnabled else { return }
+                button.action()
+            }
         }
     }
 }

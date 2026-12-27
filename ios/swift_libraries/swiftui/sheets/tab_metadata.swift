@@ -210,7 +210,8 @@ extension TabContent {
     ) -> some TabContent<TabValue> {
         return transformTab {
             AnyView($0.popoverCore(
-                item: item, attachmentAnchor: attachmentAnchor, arrowEdges: arrowEdge.map(Edge.Set.init), content: content))
+                item: item, attachmentAnchor: attachmentAnchor,
+                arrowEdges: arrowEdge.map(Edge.Set.init), content: content))
         }
     }
 }

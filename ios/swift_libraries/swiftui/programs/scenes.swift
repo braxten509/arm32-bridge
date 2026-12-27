@@ -111,7 +111,7 @@ public struct SceneBuilder {
 
 public struct _EmptyScene: Scene {
     public typealias Body = Never
-    nonisolated init() {}
+    @usableFromInline nonisolated init() {}
     nonisolated public static func _makeScene(
         scene: _GraphValue<_EmptyScene>, inputs: _SceneInputs
     ) -> _SceneOutputs { return _SceneOutputs() }
@@ -121,6 +121,7 @@ public struct _EmptyScene: Scene {
 public struct _TupleScene<Scenes>: Scene {
     public var value: Scenes
     public typealias Body = Never
+    nonisolated public var body: Never { return fatalError("A scene tuple has no body") }
     @inlinable
     nonisolated public init(_ value: Scenes) { self.value = value }
 
@@ -163,6 +164,27 @@ extension _SceneModifier {
     }
 }
 
+extension _SceneModifier {
+    public func concat<Modifier>(_ modifier: Modifier) -> ModifiedContent<Self, Modifier> {
+        return ModifiedContent(content: self, modifier: modifier)
+    }
+}
+
+extension ModifiedContent: _SceneModifier where Content: _SceneModifier, Modifier: _SceneModifier {
+    public static func _makeScene(
+        modifier: _GraphValue<Self>, inputs: _SceneInputs, body: @escaping (_Graph, _SceneInputs) -> _SceneOutputs
+    ) -> _SceneOutputs {
+        let pair = modifier.value
+        return Modifier._makeScene(modifier: _GraphValue(pair.modifier), inputs: inputs) { _, updated in
+            let node = updated.node.child("inner scene modifier", Content.self)
+            return node.remaking {
+                Content._makeScene(modifier: _GraphValue(pair.content),
+                                   inputs: _SceneInputs(node: node, environment: updated.environment), body: body)
+            }
+        }
+    }
+}
+
 extension _SceneModifier where Body == Never {
     public func body(content: SceneContent) -> Never { fatalError("\(Self.self) has no body") }
 }
@@ -176,6 +198,8 @@ nonisolated public struct _SceneModifier_Content<Modifier: _SceneModifier>: Scen
 }
 
 extension ModifiedContent: Scene where Content: Scene, Modifier: _SceneModifier {
+    nonisolated public var body: Never { return fatalError("A modified scene has no body") }
+
     nonisolated public static func _makeScene(
         scene: _GraphValue<ModifiedContent<Content, Modifier>>, inputs: _SceneInputs
     ) -> _SceneOutputs {
@@ -243,7 +267,17 @@ public struct UIApplicationDelegateAdaptor<DelegateType: NSObject & UIApplicatio
 }
 
 extension UIApplicationDelegateAdaptor where DelegateType: ObservableObject {
+    public init(_ delegateType: DelegateType.Type = DelegateType.self) {
+        RunningApp.delegateClass = delegateType
+    }
+
     public var projectedValue: ObservedObject<DelegateType>.Wrapper { return .init(root: wrappedValue) }
+}
+
+extension UIApplicationDelegateAdaptor where DelegateType: Observable {
+    public init(_ delegateType: DelegateType.Type = DelegateType.self) {
+        RunningApp.delegateClass = delegateType
+    }
 }
 
 private final class PlainDelegate: UIResponder, UIApplicationDelegate {

@@ -10,6 +10,10 @@ import CoreGraphics
 import Foundation
 import UIKit
 
+#if canImport(DeveloperToolsSupport)
+    import DeveloperToolsSupport
+#endif
+
 /// The curve between a screen's numbers and the light they stand for.
 private func lightFromScreen(_ value: Float) -> Float {
     let size = abs(value)
@@ -249,5 +253,23 @@ extension Color: View {
             shown.isUserInteractionEnabled = false
             return _ViewOutputs { [.filling(shown, inputs)] }
         }
+    }
+}
+
+#if canImport(DeveloperToolsSupport)
+extension Color {
+    public init(_ resource: ColorResource) { self.init(resource.name, bundle: resource.bundle) }
+}
+#endif
+
+extension Color {
+    @usableFromInline
+    func _linearScale(_ factor: Float) -> Color {
+        return Color(provider: ChangedColor([self], Double(factor)) { colors, amount in
+            let base = colors[0]
+            let scale = Float(amount)
+            return Resolved(
+                light: base.linearRed * scale, base.linearGreen * scale, base.linearBlue * scale, base.opacity)
+        })
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Swift's open libraries for the iPhone, on a Mac with Xcode, into $OUT (40 files).
+# Builds Swift's open libraries for the iPhone, on a Mac with Xcode, into $OUT.
 # See README.md. `build.rs` packs them into Game Bridge.
 #
 #   build.sh           everything
@@ -13,7 +13,7 @@ OUT=${SWIFT_LIBRARIES:-$HOME/.cache/gamebridge/swift-libraries}
 SDK=$(xcrun -sdk iphoneos --show-sdk-path)
 RUNTIMES=$CACHE/core/Runtimes
 BUILD=$CACHE/build/core
-EXTRAS=(StringProcessing Synchronization Observation)
+EXTRAS=(StringProcessing Synchronization Observation Distributed)
 
 build_core() {
     local cmake=$CACHE/cmake/CMake.app/Contents/bin/cmake
@@ -35,7 +35,7 @@ build_core() {
     "$CACHE/ninja" -C "$BUILD"
 }
 
-# Text searching, locks without waiting, and watched objects: small libraries on top of the core.
+# Text searching, locks without waiting, watched objects and distant actors: small libraries on the core.
 build_extras() {
     local cmake=$CACHE/cmake/CMake.app/Contents/bin/cmake name
     for name in "${EXTRAS[@]}"; do
@@ -57,7 +57,7 @@ pack() {
     local file name needed changes
     mkdir -p "$OUT"
     for file in "$BUILD"/{Core,SwiftOnoneSupport,Concurrency}/*.dylib "$CACHE"/build/layers/libraries/*.dylib \
-        "$CACHE"/build/StringProcessing/*/*.dylib "$CACHE"/build/{Synchronization,Observation}/*.dylib; do
+        "$CACHE"/build/StringProcessing/*/*.dylib "$CACHE"/build/{Synchronization,Observation,Distributed}/*.dylib; do
         name=$(basename "$file")
         cp "$file" "$OUT/$name.partial"
         changes=()

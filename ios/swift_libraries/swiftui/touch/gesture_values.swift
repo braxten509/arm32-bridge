@@ -18,6 +18,7 @@ struct TouchSample {
     var kind: GestureInputKinds
     var modifiers: EventModifiers
     var separation: CGVector?
+    var contacts: [SpatialEventCollection.Event] = []
 }
 
 enum GestureReading<Value> {

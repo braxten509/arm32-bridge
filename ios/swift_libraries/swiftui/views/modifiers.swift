@@ -153,6 +153,16 @@ public struct ModifiedContent<Content, Modifier> {
 }
 
 extension ModifiedContent: View where Content: View, Modifier: ViewModifier {
+    nonisolated public static func _makeViewList(
+        view: _GraphValue<Self>, inputs: _ViewListInputs
+    ) -> _ViewListOutputs {
+        return _ViewListOutputs(made: _makeView(view: view, inputs: inputs.inputs))
+    }
+
+    nonisolated public static func _viewListCount(inputs: _ViewListCountInputs) -> Int? {
+        return Modifier._viewListCount(inputs: inputs, body: Content._viewListCount)
+    }
+
     nonisolated public static func _makeView(
         view: _GraphValue<ModifiedContent<Content, Modifier>>, inputs: _ViewInputs
     ) -> _ViewOutputs {
@@ -164,6 +174,19 @@ extension ModifiedContent: View where Content: View, Modifier: ViewModifier {
 }
 
 extension ModifiedContent: ViewModifier where Content: ViewModifier, Modifier: ViewModifier {
+    nonisolated public static func _makeViewList(
+        modifier: _GraphValue<Self>, inputs: _ViewListInputs,
+        body: @escaping (_Graph, _ViewListInputs) -> _ViewListOutputs
+    ) -> _ViewListOutputs {
+        return listOutputs(inputs, body) { _makeView(modifier: modifier, inputs: $0, body: $1) }
+    }
+
+    nonisolated public static func _viewListCount(
+        inputs: _ViewListCountInputs, body: (_ViewListCountInputs) -> Int?
+    ) -> Int? {
+        return Modifier._viewListCount(inputs: inputs) { Content._viewListCount(inputs: $0, body: body) }
+    }
+
     nonisolated public static func _makeView(
         modifier: _GraphValue<ModifiedContent<Content, Modifier>>, inputs: _ViewInputs,
         body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
@@ -199,4 +222,14 @@ extension View {
     nonisolated public func modifier<Modifier>(_ modifier: Modifier) -> ModifiedContent<Self, Modifier> {
         return .init(content: self, modifier: modifier)
     }
+}
+
+extension ModifiedContent: Equatable where Content: Equatable, Modifier: Equatable {
+    nonisolated public static func == (first: Self, second: Self) -> Bool {
+        return first.content == second.content && first.modifier == second.modifier
+    }
+}
+
+extension ModifiedContent: DynamicViewContent where Content: DynamicViewContent, Modifier: ViewModifier {
+    nonisolated public var data: Content.Data { return content.data }
 }

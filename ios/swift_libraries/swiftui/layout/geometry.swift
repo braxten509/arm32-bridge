@@ -237,9 +237,62 @@ nonisolated public struct _GeometryActionModifier<Value: Equatable & Sendable>: 
         modifier: _GraphValue<_GeometryActionModifier<Value>>, inputs: _ViewInputs,
         body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
     ) -> _ViewOutputs {
-        let action = modifier.value.action
-        return watched(inputs, body, modifier.value.value) { action($1) }
+        let action = modifier.value[keyPath: \.action]
+        return watched(inputs, body, modifier.value[keyPath: \.value]) { action($1) }
     }
+
+    public func value(geometry: GeometryProxy) -> Value { return value(geometry) }
+    public func action(oldValue: Value, newValue: Value) { action(newValue) }
+}
+
+@frozen
+@preconcurrency
+nonisolated public struct _GeometryActionModifier2<Value: Equatable & Sendable>: ViewModifier {
+    @usableFromInline
+    internal var _value: @Sendable (GeometryProxy) -> Value
+    nonisolated public var value: @Sendable (GeometryProxy) -> Value {
+        get { return _value }
+        set { _value = newValue }
+    }
+    public var action: (Value, Value) -> Void
+    public typealias Body = Never
+    @preconcurrency
+    @inlinable
+    nonisolated public init(
+        value: @escaping @Sendable (GeometryProxy) -> Value, action: @escaping (Value, Value) -> Void
+    ) {
+        _value = value
+        self.action = action
+    }
+
+    public static func _makeView(
+        modifier: _GraphValue<_GeometryActionModifier2<Value>>, inputs: _ViewInputs,
+        body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
+    ) -> _ViewOutputs {
+        return watched(inputs, body, modifier.value[keyPath: \.value], modifier.value[keyPath: \.action])
+    }
+
+    public func value(geometry: GeometryProxy) -> Value { return value(geometry) }
+    public func action(oldValue: Value, newValue: Value) { action(oldValue, newValue) }
+}
+
+/// Lets the size and place of what is inside change as one, which our layout does anyway.
+@frozen
+public struct _GeometryGroupEffect: Equatable, ViewModifier, Animatable, Sendable {
+    public typealias AnimatableData = EmptyAnimatableData
+    public typealias Body = Never
+    @inlinable
+    nonisolated public init() {}
+
+    nonisolated public static func _makeView(
+        modifier: _GraphValue<_GeometryGroupEffect>, inputs: _ViewInputs,
+        body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
+    ) -> _ViewOutputs { return body(_Graph(), inputs) }
+}
+
+extension View {
+    @export(implementation)
+    nonisolated public func geometryGroup() -> some View { return modifier(_GeometryGroupEffect()) }
 }
 
 /// Tells `action` whenever `value` of the place that `body` has changes, and once at first.

@@ -19,7 +19,9 @@ public struct _NavigationDestinationCollection {
 enum NavigationDestinationKey: PreferenceKey {
     static let defaultValue = _NavigationDestinationCollection()
 
-    static func reduce(value: inout _NavigationDestinationCollection, nextValue: () -> _NavigationDestinationCollection) {
+    static func reduce(
+        value: inout _NavigationDestinationCollection, nextValue: () -> _NavigationDestinationCollection
+    ) {
         value.destinations.append(contentsOf: nextValue().destinations)
     }
 }

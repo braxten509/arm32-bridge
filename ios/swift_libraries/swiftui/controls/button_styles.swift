@@ -199,29 +199,6 @@ extension PrimitiveButtonStyle where Self == BorderedProminentButtonStyle {
     nonisolated public static var borderedProminent: Self { return Self() }
 }
 
-public struct Glass: Equatable, Sendable {
-    fileprivate enum Kind: Equatable, Sendable { case regular, clear, identity }
-    fileprivate var kind: Kind
-    fileprivate var color: Color?
-    fileprivate var respondsToTouch = false
-
-    public static var regular: Self { return Self(kind: .regular) }
-    public static var clear: Self { return Self(kind: .clear) }
-    public static var identity: Self { return Self(kind: .identity) }
-
-    public func tint(_ color: Color?) -> Self {
-        var glass = self
-        glass.color = color
-        return glass
-    }
-
-    public func interactive(_ isEnabled: Bool = true) -> Self {
-        var glass = self
-        glass.respondsToTouch = isEnabled
-        return glass
-    }
-}
-
 nonisolated public struct GlassButtonStyle: PrimitiveButtonStyle {
     private let glass: Glass
 

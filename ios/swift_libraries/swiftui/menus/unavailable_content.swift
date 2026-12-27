@@ -49,7 +49,9 @@ extension ContentUnavailableView where Label == SwiftUI.Label<Text, Image>, Desc
         self.init(label: { Label(title, systemImage: name) }, description: { description })
     }
 
-    @_disfavoredOverload public init<Title: StringProtocol>(_ title: Title, image name: String, description: Text? = nil) {
+    @_disfavoredOverload public init<Title: StringProtocol>(
+        _ title: Title, image name: String, description: Text? = nil
+    ) {
         self.init(label: { Label(title, image: name) }, description: { description })
     }
 

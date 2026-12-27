@@ -1,0 +1,190 @@
+// A diffable data source for a table view.
+//
+// Used by games that update lists by item identifier.
+// Uses UIKit batch updates and Swift snapshots.
+//
+// Main parts, in order: applying snapshots, reading positions, and serving views.
+
+import Foundation
+
+@preconcurrency @MainActor open class UITableViewDiffableDataSource<SectionIdentifierType, ItemIdentifierType>:
+    NSObject, UITableViewDataSource
+where SectionIdentifierType: Hashable & Sendable, ItemIdentifierType: Hashable & Sendable {
+    public typealias CellProvider = (
+        _ tableView: UITableView, _ indexPath: IndexPath, _ itemIdentifier: ItemIdentifierType
+    ) -> UITableViewCell?
+    typealias Snapshot = NSDiffableDataSourceSnapshot<SectionIdentifierType, ItemIdentifierType>
+
+    private weak var tableView: UITableView?
+    private let cellProvider: CellProvider
+    private let updates = DiffableUpdates<Snapshot>()
+    var current = Snapshot()
+
+    @MainActor @preconcurrency public var defaultRowAnimation: UITableView.RowAnimation = .automatic
+
+    @MainActor @preconcurrency public init(tableView: UITableView, cellProvider: @escaping CellProvider) {
+        self.tableView = tableView
+        self.cellProvider = cellProvider
+        super.init()
+        tableView.dataSource = self
+    }
+
+    @MainActor @preconcurrency open func apply(
+        _ snapshot: NSDiffableDataSourceSnapshot<SectionIdentifierType, ItemIdentifierType>,
+        animatingDifferences: Bool = true, completion: (() -> Void)? = nil
+    ) {
+        enqueue(snapshot, animate: animatingDifferences, reload: false, completion: completion)
+    }
+
+    @MainActor @preconcurrency open func apply(
+        _ snapshot: NSDiffableDataSourceSnapshot<SectionIdentifierType, ItemIdentifierType>,
+        animatingDifferences: Bool = true
+    ) async {
+        await withCheckedContinuation { continuation in
+            apply(snapshot, animatingDifferences: animatingDifferences) { continuation.resume() }
+        }
+    }
+
+    @MainActor @preconcurrency open func applySnapshotUsingReloadData(
+        _ snapshot: NSDiffableDataSourceSnapshot<SectionIdentifierType, ItemIdentifierType>,
+        completion: (() -> Void)? = nil
+    ) {
+        enqueue(snapshot, animate: false, reload: true, completion: completion)
+    }
+
+    @MainActor @preconcurrency open func applySnapshotUsingReloadData(
+        _ snapshot: NSDiffableDataSourceSnapshot<SectionIdentifierType, ItemIdentifierType>
+    ) async {
+        await withCheckedContinuation { continuation in
+            applySnapshotUsingReloadData(snapshot) { continuation.resume() }
+        }
+    }
+
+    private func enqueue(_ snapshot: Snapshot, animate: Bool, reload: Bool, completion: (() -> Void)?) {
+        updates.append(snapshot) { [self] next, finished in
+            install(next, animate: animate, reload: reload) {
+                completion?()
+                finished()
+            }
+        }
+    }
+
+    private func install(_ next: Snapshot, animate: Bool, reload: Bool, completion: @escaping () -> Void) {
+        guard let tableView else {
+            current = next
+            completion()
+            return
+        }
+        let difference = DiffableChanges(from: current, to: next)
+        if reload {
+            current = next
+            tableView.reloadData()
+            completion()
+            return
+        }
+
+        let change = {
+            tableView.performBatchUpdates({
+                self.current = next
+                tableView.deleteSections(difference.removedSections, with: self.defaultRowAnimation)
+                tableView.insertSections(difference.addedSections, with: self.defaultRowAnimation)
+                tableView.deleteRows(at: difference.removedItems, with: self.defaultRowAnimation)
+                tableView.insertRows(at: difference.addedItems, with: self.defaultRowAnimation)
+            }, completion: { _ in
+                tableView.reloadSections(difference.reloadedSections, with: self.defaultRowAnimation)
+                tableView.reloadRows(at: difference.reloadedItems, with: self.defaultRowAnimation)
+                tableView.reconfigureRows(at: difference.reconfiguredItems)
+                completion()
+            })
+        }
+        if animate { change() } else { UIView.performWithoutAnimation(change) }
+    }
+
+    @MainActor @preconcurrency open func snapshot()
+        -> NSDiffableDataSourceSnapshot<SectionIdentifierType, ItemIdentifierType> { current }
+
+    @MainActor @preconcurrency open func sectionIdentifier(for index: Int) -> SectionIdentifierType? {
+        current.sectionIdentifiers[whenPresent: index]
+    }
+
+    @MainActor @preconcurrency open func index(for sectionIdentifier: SectionIdentifierType) -> Int? {
+        current.indexOfSection(sectionIdentifier)
+    }
+
+    @MainActor @preconcurrency open func itemIdentifier(for indexPath: IndexPath) -> ItemIdentifierType? {
+        guard indexPath.count == 2, let section = sectionIdentifier(for: indexPath.section) else { return nil }
+        return current.itemIdentifiers(inSection: section)[whenPresent: indexPath.row]
+    }
+
+    @MainActor @preconcurrency open func indexPath(for itemIdentifier: ItemIdentifierType) -> IndexPath? {
+        guard let section = current.sectionIdentifier(containingItem: itemIdentifier),
+            let sectionIndex = index(for: section),
+            let itemIndex = current.itemIdentifiers(inSection: section).firstIndex(of: itemIdentifier)
+        else { return nil }
+        return IndexPath(row: itemIndex, section: sectionIndex)
+    }
+
+    @MainActor @preconcurrency @objc open func numberOfSections(in tableView: UITableView) -> Int {
+        current.numberOfSections
+    }
+
+    @MainActor @preconcurrency @objc open func tableView(
+        _ tableView: UITableView, numberOfRowsInSection section: Int
+    ) -> Int {
+        guard let identifier = sectionIdentifier(for: section) else { return 0 }
+        return current.numberOfItems(inSection: identifier)
+    }
+
+    @MainActor @preconcurrency @objc open func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath)
+        -> UITableViewCell {
+        guard let identifier = itemIdentifier(for: indexPath),
+            let cell = cellProvider(tableView, indexPath, identifier)
+        else { preconditionFailure("The cell provider must return a cell for each item.") }
+        return cell
+    }
+
+    @MainActor @preconcurrency @objc open func tableView(
+        _ tableView: UITableView, titleForHeaderInSection section: Int
+    ) -> String? { nil }
+
+    @MainActor @preconcurrency @objc open func tableView(
+        _ tableView: UITableView, titleForFooterInSection section: Int
+    ) -> String? { nil }
+
+    @MainActor @preconcurrency @objc open func tableView(
+        _ tableView: UITableView, canEditRowAt indexPath: IndexPath
+    ) -> Bool { false }
+
+    @MainActor @preconcurrency @objc open func tableView(
+        _ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath
+    ) {
+        guard editingStyle == .delete, let item = itemIdentifier(for: indexPath) else { return }
+        var next = current
+        next.deleteItems([item])
+        apply(next)
+    }
+
+    @MainActor @preconcurrency @objc open func tableView(
+        _ tableView: UITableView, canMoveRowAt indexPath: IndexPath
+    ) -> Bool { false }
+
+    @MainActor @preconcurrency @objc open func tableView(
+        _ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath
+    ) {
+        guard let item = itemIdentifier(for: sourceIndexPath),
+            let section = sectionIdentifier(for: destinationIndexPath.section),
+            sourceIndexPath != destinationIndexPath
+        else { return }
+        current.place(item, in: section, at: destinationIndexPath.row)
+    }
+
+    @MainActor @preconcurrency @objc open func sectionIndexTitles(for tableView: UITableView) -> [String]? { nil }
+
+    @MainActor @preconcurrency @objc open func tableView(
+        _ tableView: UITableView, sectionForSectionIndexTitle title: String, at index: Int
+    ) -> Int { index }
+
+    @MainActor @preconcurrency public func description() -> String {
+        "<\(type(of: self)); \(current.numberOfSections) sections; \(current.numberOfItems) items>"
+    }
+}

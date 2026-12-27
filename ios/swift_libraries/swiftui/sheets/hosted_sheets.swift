@@ -151,7 +151,8 @@ private final class HostedSheetController: UIHostingController<HostedSheetRoot>,
         } else if modalPresentationStyle == .popover, previousSize == .unspecified {
             preferredContentSize = measurePresentation(.unspecified)
         }
-        guard let sheet = sheetPresentationController ?? popoverPresentationController?.adaptiveSheetPresentationController
+        guard let sheet = sheetPresentationController
+            ?? popoverPresentationController?.adaptiveSheetPresentationController
         else { return }
         sheet.delegate = self
         sheet.preferredCornerRadius = options.cornerRadius
@@ -205,7 +206,9 @@ private final class HostedSheetController: UIHostingController<HostedSheetRoot>,
 
     func sheetPresentationControllerDidChangeSelectedDetentIdentifier(_ controller: UISheetPresentationController) {
         guard let key = controller.selectedDetentIdentifier, let detent = detentsByIdentifier[key] else { return }
-        if let selection = settings.options.selection, selection.wrappedValue != detent { selection.wrappedValue = detent }
+        if let selection = settings.options.selection, selection.wrappedValue != detent {
+            selection.wrappedValue = detent
+        }
     }
 
     func presentationControllerShouldDismiss(_ presentationController: UIPresentationController) -> Bool {
@@ -332,7 +335,9 @@ extension View {
         item: Binding<Item?>, attachmentAnchor: PopoverAttachmentAnchor = .rect(.bounds), arrowEdge: Edge,
         @ViewBuilder content: @escaping (Item) -> Content
     ) -> some View {
-        return popoverCore(item: item, attachmentAnchor: attachmentAnchor, arrowEdges: Edge.Set(arrowEdge), content: content)
+        return popoverCore(
+            item: item, attachmentAnchor: attachmentAnchor, arrowEdges: Edge.Set(arrowEdge), content: content
+        )
     }
 
     nonisolated public func popover<Item: Identifiable, Content: View>(

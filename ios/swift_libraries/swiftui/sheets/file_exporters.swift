@@ -133,7 +133,8 @@ import Foundation
             ) -> some View {
                 let items = item.map { [$0] } ?? []
                 return exportTransferItems(
-                    isPresented: isPresented, items: items, contentTypes: contentTypes, defaultFilename: defaultFilename,
+                    isPresented: isPresented, items: items, contentTypes: contentTypes,
+                    defaultFilename: defaultFilename,
                     onCompletion: { onCompletion(firstPicked($0)) }, onCancellation: onCancellation)
             }
 

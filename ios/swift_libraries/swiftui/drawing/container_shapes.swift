@@ -182,13 +182,44 @@ private struct ContainerOutline<Bounds: InsettableShape>: ViewModifier {
     }
 }
 
+@frozen
+nonisolated public struct _ContainerShapeModifier<Bounds: InsettableShape>: ViewModifier {
+    public var shape: Bounds
+    public typealias Body = Never
+
+    nonisolated public init(shape: Bounds) { self.shape = shape }
+
+    nonisolated public static func _makeView(
+        modifier: _GraphValue<Self>, inputs: _ViewInputs, body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
+    ) -> _ViewOutputs {
+        let outline = ContainerOutline(shape: modifier.value.shape, corners: { _ in nil })
+        return ContainerOutline<Bounds>._makeView(modifier: _GraphValue(outline), inputs: inputs, body: body)
+    }
+}
+
+@frozen
+nonisolated public struct _ContainerRoundedRectangularShapeModifier<Bounds: RoundedRectangularShape>: ViewModifier {
+    public var shape: Bounds
+    public typealias Body = Never
+
+    nonisolated public init(shape: Bounds) { self.shape = shape }
+
+    nonisolated public static func _makeView(
+        modifier: _GraphValue<Self>, inputs: _ViewInputs, body: @escaping (_Graph, _ViewInputs) -> _ViewOutputs
+    ) -> _ViewOutputs {
+        let shape = modifier.value.shape
+        let outline = ContainerOutline(shape: shape, corners: { shape.corners(in: $0) })
+        return ContainerOutline<Bounds>._makeView(modifier: _GraphValue(outline), inputs: inputs, body: body)
+    }
+}
+
 extension View {
     @_disfavoredOverload
     nonisolated public func containerShape<Bounds: InsettableShape>(_ shape: Bounds) -> some View {
-        return modifier(ContainerOutline(shape: shape, corners: { _ in nil }))
+        return modifier(_ContainerShapeModifier(shape: shape))
     }
     nonisolated public func containerShape(_ shape: some RoundedRectangularShape) -> some View {
-        return modifier(ContainerOutline(shape: shape, corners: { shape.corners(in: $0) }))
+        return modifier(_ContainerRoundedRectangularShapeModifier(shape: shape))
     }
 }
 

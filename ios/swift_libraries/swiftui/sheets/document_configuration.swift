@@ -158,7 +158,9 @@ import Observation
                 let wrapper = try await makeFileWrapper(snapshot, old)
                 work.complete(count: 1)
                 try Task.checkCancellation()
-                try wrapper.write(to: destination, options: .atomic, originalContentsURL: old == nil ? nil : destination)
+                try wrapper.write(
+                    to: destination, options: .atomic, originalContentsURL: old == nil ? nil : destination
+                )
                 work.complete(count: 1)
             }
         #endif

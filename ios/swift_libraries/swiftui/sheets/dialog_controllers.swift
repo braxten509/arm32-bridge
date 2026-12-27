@@ -144,7 +144,8 @@ nonisolated struct PresentationDialog: ViewModifier {
         }
         let delivery = DeliveredPresentation {
             guard let description = modifier.value.description else { return nil }
-            return PresentationRequest(identity: description.identity, clear: description.clear, build: { delivery, owner in
+            return PresentationRequest(identity: description.identity, clear: description.clear, build: { delivery,
+            owner in
                 let title = description.title?._resolveText(in: environment)
                 let message = description.message?._resolveText(in: environment)
                 let alert = UIAlertController(

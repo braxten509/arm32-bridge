@@ -52,7 +52,8 @@ nonisolated public struct ArrangementView<Primary: View, Secondary: View>: View 
     }
 
     public init(_ configuration: ArrangementViewStyleConfiguration)
-    where Primary == ArrangementViewStyleConfiguration.Primary, Secondary == ArrangementViewStyleConfiguration.Secondary {
+    where Primary == ArrangementViewStyleConfiguration.Primary,
+    Secondary == ArrangementViewStyleConfiguration.Secondary {
         primary = configuration.primary
         secondary = configuration.secondary
     }
@@ -61,7 +62,9 @@ nonisolated public struct ArrangementView<Primary: View, Secondary: View>: View 
         let configuration = ArrangementViewStyleConfiguration(primary: .init(view: AnyView(primary)),
                                                               secondary: .init(view: AnyView(secondary)))
         return onMain {
-            return style?(configuration) ?? AnyView(AutomaticArrangementViewStyle().makeBody(configuration: configuration))
+            return style?(configuration) ?? AnyView(
+                AutomaticArrangementViewStyle().makeBody(configuration: configuration)
+            )
         }
     }
 }
@@ -171,7 +174,9 @@ extension EnvironmentValues {
 
 extension View {
     nonisolated public func arrangementViewStyle(_ style: some ArrangementViewStyle) -> some View {
-        return environment(\.[setting: SettingKind<ArrangementStyleKey>()], { AnyView(style.makeBody(configuration: $0)) })
+        return environment(
+            \.[setting: SettingKind<ArrangementStyleKey>()], { AnyView(style.makeBody(configuration: $0)) }
+        )
     }
 
     nonisolated public func overlayArrangementEdge(_ edge: HorizontalEdge?) -> some View {
@@ -182,7 +187,9 @@ extension View {
         return modifier(ArrangementSettingsModifier { $0.verticalEdge = edge })
     }
 
-    nonisolated public func splitArrangementFixedLayoutSize(horizontal: Bool = true, vertical: Bool = true) -> some View {
+    nonisolated public func splitArrangementFixedLayoutSize(
+        horizontal: Bool = true, vertical: Bool = true
+    ) -> some View {
         return modifier(ArrangementSettingsModifier {
             $0.fixed = []
             if horizontal { $0.fixed.insert(.horizontal) }
@@ -255,15 +262,23 @@ private nonisolated struct ArrangementPlacement: View {
             let lateral = !overlay && axis == .horizontal
             let vertical = !overlay && axis == .vertical
             let fore = CGSize(width: min(width ?? .infinity, lateral || overlay ? frontWidth : width ?? frontWidth),
-                              height: min(height ?? .infinity, vertical || overlay ? frontHeight : height ?? frontHeight))
+                              height: min(
+                                  height ?? .infinity, vertical || overlay ? frontHeight : height ?? frontHeight
+                              )
+                          )
             let rear = back.size(ProposedViewSize(width: width.map { max(0, $0 - (lateral ? fore.width : 0)) },
                                                   height: height.map { max(0, $0 - (vertical ? fore.height : 0)) }))
             return (rear, fore)
         }
         return Item(size: { offer in
             let (rear, fore) = sizes(offer)
-            return CGSize(width: !overlay && axis == .horizontal ? rear.width + fore.width : max(rear.width, fore.width),
-                          height: !overlay && axis == .vertical ? rear.height + fore.height : max(rear.height, fore.height))
+            return CGSize(width: !overlay && axis == .horizontal ? rear.width + fore.width : max(
+                rear.width, fore.width
+            ),
+                          height: !overlay && axis == .vertical ? rear.height + fore.height : max(
+                              rear.height, fore.height
+                          )
+                      )
         }, place: { place, look, host in
             let rectangle = place.rectangle
             let (_, fore) = sizes(ProposedViewSize(rectangle.size))

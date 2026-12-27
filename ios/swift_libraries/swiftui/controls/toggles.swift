@@ -130,7 +130,9 @@ extension Toggle where Label == SwiftUI.Label<Text, Image> {
         _ title: LocalizedStringResource, systemImage: String,
         isOn: Binding<Bool>
     ) {
-        self.init(isOn: isOn) { Label { Text(verbatim: String(localized: title)) } icon: { Image(systemName: systemImage) } }
+        self.init(isOn: isOn) {
+            Label { Text(verbatim: String(localized: title)) } icon: { Image(systemName: systemImage) }
+        }
     }
 
     @_disfavoredOverload
@@ -138,7 +140,9 @@ extension Toggle where Label == SwiftUI.Label<Text, Image> {
         _ title: LocalizedStringResource, systemImage: String, sources: Sources,
         isOn: KeyPath<Sources.Element, Binding<Bool>>
     ) {
-        self.init(sources: sources, isOn: isOn) { Label { Text(verbatim: String(localized: title)) } icon: { Image(systemName: systemImage) } }
+        self.init(sources: sources, isOn: isOn) {
+            Label { Text(verbatim: String(localized: title)) } icon: { Image(systemName: systemImage) }
+        }
     }
 
 }
@@ -187,7 +191,9 @@ extension Toggle where Label == SwiftUI.Label<Text, Image> {
         _ title: LocalizedStringResource, image: ImageResource, sources: Sources,
         isOn: KeyPath<Sources.Element, Binding<Bool>>
     ) {
-        self.init(sources: sources, isOn: isOn) { Label { Text(verbatim: String(localized: title)) } icon: { Image(image) } }
+        self.init(sources: sources, isOn: isOn) {
+            Label { Text(verbatim: String(localized: title)) } icon: { Image(image) }
+        }
     }
 
 }

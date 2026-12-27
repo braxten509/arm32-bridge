@@ -19,6 +19,8 @@ public final class ImageRenderer<Content: View>: ObservableObject {
     @MainActor public var isOpaque = false { didSet { changed() } }
     @MainActor public var colorMode = ColorRenderingMode.nonLinear { didSet { changed() } }
 
+    @MainActor public var allowedDynamicRange: Image.DynamicRange? { didSet { changed() } }
+
     @MainActor public init(content view: Content) { content = view }
 
     @MainActor public var uiImage: UIImage? {
@@ -28,7 +30,8 @@ public final class ImageRenderer<Content: View>: ObservableObject {
             let format = UIGraphicsImageRendererFormat()
             format.scale = scale
             format.opaque = isOpaque
-            format.preferredRange = colorMode == .extendedLinear ? .extended : .standard
+            let highRange = allowedDynamicRange.map { $0 != .standard } ?? (colorMode == .extendedLinear)
+            format.preferredRange = highRange ? .extended : .standard
             result = UIGraphicsImageRenderer(size: size, format: format).image { context in
                 let graphics = context.cgContext
                 graphics.saveGState()

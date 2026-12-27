@@ -59,6 +59,8 @@ extension TableColumnContent where TableRowValue == TableColumnBody.TableRowValu
 }
 
 extension Never: TableColumnContent {
+    nonisolated public var tableColumnBody: Never { return fatalError("Never has no table column body") }
+
     public typealias TableColumnSortComparator = Never
     public typealias TableColumnBody = Never
 

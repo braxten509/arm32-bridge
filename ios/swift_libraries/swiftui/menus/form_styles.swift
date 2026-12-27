@@ -55,7 +55,9 @@ private nonisolated struct StyledForm: View {
             let configuration = view.value.configuration
             let style = view.value.usesInstalledStyle ? inputs.environment[FormStyleKey.self] : nil
             let content = inputs.node.reading {
-                style?(configuration, inputs.node) ?? AnyView(AutomaticFormStyle().makeBody(configuration: configuration))
+                style?(configuration, inputs.node) ?? AnyView(
+                    AutomaticFormStyle().makeBody(configuration: configuration)
+                )
             }
             return make(content, "styled form", inside)
         }

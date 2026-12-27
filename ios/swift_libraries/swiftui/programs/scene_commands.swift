@@ -51,6 +51,15 @@ extension Commands {
     public func _resolve(into resolved: inout _ResolvedCommands) { body._resolve(into: &resolved) }
 }
 
+/// What a command group adds, asked through the type's own entry point.
+func resolvedCommands<Content: Commands>(_ content: Content) -> _CommandsOutputs {
+    return onMain {
+        var resolved = _ResolvedCommands()
+        content._resolve(into: &resolved)
+        return _CommandsOutputs(resolved: resolved)
+    }
+}
+
 extension Commands where Body == Never {
     public var body: Never { fatalError("A command group has no body") }
 }
@@ -60,12 +69,25 @@ extension Never: Commands {
 }
 
 extension EmptyView: Commands {
+    nonisolated public static func _makeCommands(
+        content: _GraphValue<EmptyView>, inputs: _CommandsInputs
+    ) -> _CommandsOutputs {
+        return resolvedCommands(content.value)
+    }
+
     public func _resolve(into resolved: inout _ResolvedCommands) {}
 }
 
 nonisolated public struct EmptyCommands: Commands {
     public typealias Body = Never
     public init() {}
+
+    nonisolated public static func _makeCommands(
+        content: _GraphValue<EmptyCommands>, inputs: _CommandsInputs
+    ) -> _CommandsOutputs {
+        return resolvedCommands(content.value)
+    }
+
     nonisolated public func _resolve(into resolved: inout _ResolvedCommands) {}
 }
 
@@ -149,6 +171,12 @@ nonisolated public struct CommandGroup<Content: View>: Commands {
 
     nonisolated public var body: some Commands { return EmptyCommands() }
 
+    nonisolated public static func _makeCommands(
+        content: _GraphValue<CommandGroup<Content>>, inputs: _CommandsInputs
+    ) -> _CommandsOutputs {
+        return resolvedCommands(content.value)
+    }
+
     nonisolated public func _resolve(into resolved: inout _ResolvedCommands) {
         onMain { resolved.add(.init(placement: group, relation: relation, title: nil, content: AnyView(content))) }
     }
@@ -204,4 +232,127 @@ extension Scene {
             onMain { commands._resolve(into: &resolved) }
         }
     }
+}
+
+extension Group: Commands where Content: Commands {
+    @_implements(Commands, Body) public typealias CommandsBody = Never
+
+    nonisolated public static func _makeCommands(
+        content: _GraphValue<Group<Content>>, inputs: _CommandsInputs
+    ) -> _CommandsOutputs {
+        return resolvedCommands(content.value)
+    }
+
+    public func _resolve(into resolved: inout _ResolvedCommands) { content._resolve(into: &resolved) }
+}
+
+extension TupleContent: Commands where repeat each Content: Commands {
+    @_implements(Commands, Body) public typealias CommandsBody = Never
+
+    nonisolated public static func _makeCommands(
+        content: _GraphValue<TupleContent<repeat each Content>>, inputs: _CommandsInputs
+    ) -> _CommandsOutputs {
+        return resolvedCommands(content.value)
+    }
+
+    public func _resolve(into resolved: inout _ResolvedCommands) {
+        for part in repeat each content { part._resolve(into: &resolved) }
+    }
+}
+
+extension _ConditionalContent: Commands where TrueContent: Commands, FalseContent: Commands {
+    @_implements(Commands, Body) public typealias CommandsBody = Never
+
+    nonisolated public init(storage: Storage) { self.init(storage) }
+
+    nonisolated public static func _makeCommands(
+        content: _GraphValue<_ConditionalContent<TrueContent, FalseContent>>, inputs: _CommandsInputs
+    ) -> _CommandsOutputs {
+        return resolvedCommands(content.value)
+    }
+
+    public func _resolve(into resolved: inout _ResolvedCommands) {
+        switch storage {
+        case let .trueContent(content): content._resolve(into: &resolved)
+        case let .falseContent(content): content._resolve(into: &resolved)
+        }
+    }
+}
+
+extension Optional: Commands where Wrapped: Commands {
+    @_implements(Commands, Body) public typealias CommandsBody = Never
+
+    nonisolated public static func _makeCommands(
+        content: _GraphValue<Wrapped?>, inputs: _CommandsInputs
+    ) -> _CommandsOutputs {
+        return resolvedCommands(content.value)
+    }
+
+    public func _resolve(into resolved: inout _ResolvedCommands) { self?._resolve(into: &resolved) }
+}
+
+@usableFromInline internal class LimitedAvailabilityCommandContentStorageBase {
+    let resolve: @MainActor (inout _ResolvedCommands) -> Void
+
+    init<Content: Commands>(_ content: Content) { resolve = { content._resolve(into: &$0) } }
+}
+
+@frozen @usableFromInline
+nonisolated internal struct LimitedAvailabilityCommandContent: Commands {
+    @usableFromInline let storage: LimitedAvailabilityCommandContentStorageBase
+    @usableFromInline typealias Body = Never
+    public var body: Never { return fatalError("This command has no body") }
+
+    @usableFromInline init<Content: Commands>(erasing commands: Content) {
+        storage = LimitedAvailabilityCommandContentStorageBase(commands)
+    }
+
+    public static func _makeCommands(content: _GraphValue<Self>, inputs: _CommandsInputs) -> _CommandsOutputs {
+        return onMain {
+            var resolved = _ResolvedCommands()
+            content.value.storage.resolve(&resolved)
+            return _CommandsOutputs(resolved: resolved)
+        }
+    }
+
+    @usableFromInline @MainActor
+    func _resolve(into resolved: inout _ResolvedCommands) { storage.resolve(&resolved) }
+}
+
+@usableFromInline @MainActor @preconcurrency
+internal struct TupleCommandContent<T>: Commands {
+    private let value: T
+
+    @usableFromInline init(_ value: T) { self.value = value }
+    @usableFromInline var body: Never { return fatalError("A command tuple has no body") }
+
+    @usableFromInline
+    nonisolated static func _makeCommands(content: _GraphValue<Self>, inputs: _CommandsInputs) -> _CommandsOutputs {
+        return onMain {
+            var resolved = _ResolvedCommands()
+            content.value._resolve(into: &resolved)
+            return _CommandsOutputs(resolved: resolved)
+        }
+    }
+
+    @usableFromInline func _resolve(into resolved: inout _ResolvedCommands) {
+        for case let (_, command as any Commands) in Mirror(reflecting: value).children {
+            command._resolve(into: &resolved)
+        }
+    }
+}
+
+nonisolated public struct SidebarCommands: Commands {
+    public init() {}
+    public var body: some Commands { return EmptyCommands() }
+}
+
+nonisolated public struct TextEditingCommands: Commands {
+    public init() {}
+    public var body: some Commands { return EmptyCommands() }
+}
+
+nonisolated public struct TextFormattingCommands: Commands {
+    public init() {}
+    public var body: some Commands { return EmptyCommands() }
 }
