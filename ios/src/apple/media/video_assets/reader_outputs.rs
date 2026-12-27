@@ -190,8 +190,8 @@ extern "C" fn video_comp_set(this: Id, _: Sel, composition: Id) {
     counted::release(copied);
 }
 
-extern "C" fn video_comp_custom(_this: Id, _: Sel) -> Id {
-    0
+extern "C" fn video_comp_custom(this: Id, _: Sel) -> Id {
+    property_get(this, "customVideoCompositor").unwrap_or(0) as Id
 }
 
 extern "C" fn sample_ref_make(class: Class, _: Sel, track: Id) -> Id {

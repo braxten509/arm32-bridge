@@ -21,10 +21,10 @@ use super::video_player;
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::drawing::{make_image, Bitmap, Space, ALPHA_LAST};
 use crate::apple::media::core_video;
-use crate::apple::media::video_assets::resolve_composition_video_time;
+use crate::apple::media::video_assets::{resolve_composition_video_time, VideoCompositorSession};
 use crate::apple::media::video_toolbox::{pictures, pixel_buffer_from_frame, VideoStream};
 use crate::apple::shared::counted;
-use crate::apple::shared::properties::property_get;
+use crate::apple::shared::properties::{property_get, property_set_held};
 use crate::apple_objects::runtime::{self, Id};
 use crate::apple_system::mach;
 
@@ -42,11 +42,15 @@ struct LayerPlaybackState {
     item: WeakSlot,
     asset_key: Id,
     asset: WeakSlot,
+    video_composition: Id,
+    compositor_session: Option<VideoCompositorSession>,
+    frame_interval: f64,
     generation: u64,
     paused: bool,
     total_duration: f64,
     decode_cache: Option<DecodeCache>,
     last_frame_key: Option<(String, Option<i32>, usize)>,
+    last_composed_bucket: Option<i64>,
     cleared_gap: bool,
     last_layer_set: Vec<Id>,
     last_image: Id,
@@ -54,24 +58,46 @@ struct LayerPlaybackState {
 
 impl Drop for LayerPlaybackState {
     fn drop(&mut self) {
+        counted::release(self.video_composition);
         counted::release(self.last_image);
     }
 }
 
 static PLAYBACKS: Mutex<Option<HashMap<Id, LayerPlaybackState>>> = Mutex::new(None);
 
-/// Starts or resumes on-screen `AVPlayerLayer` frame playback for an edited composition.
-pub(super) fn start(player: Id, item: Id, asset: Id, total_duration: f64) {
+/// Starts or resumes on-screen `AVPlayerLayer` frame playback for an edited or `AVVideoComposition` item.
+pub(super) fn start(player: Id, item: Id, asset: Id, video_composition: Id, total_duration: f64) {
     if player == 0 || item == 0 || asset == 0 {
         return;
     }
+    let compositor_session = if video_composition != 0 {
+        match VideoCompositorSession::new(asset, video_composition, false, false) {
+            Ok(session) => {
+                let custom = session.custom_compositor();
+                if custom != 0 {
+                    property_set_held(item, "customVideoCompositor", custom);
+                }
+                Some(session)
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let frame_interval = compositor_session.as_ref().map_or(FRAME_INTERVAL_SECONDS, |session| {
+        session.frame_duration_seconds().clamp(1.0 / 120.0, 0.25)
+    });
     let (generation, replaced) = {
         let mut guard = PLAYBACKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let table = guard.get_or_insert_with(HashMap::new);
         if let Some(existing) = table.get_mut(&player) {
-            if existing.item_key == item && existing.asset_key == asset {
+            if existing.item_key == item
+                && existing.asset_key == asset
+                && existing.video_composition == video_composition
+            {
                 existing.paused = false;
                 existing.total_duration = total_duration;
+                existing.frame_interval = frame_interval;
                 existing.generation = existing.generation.wrapping_add(1);
                 (existing.generation, None)
             } else {
@@ -84,11 +110,15 @@ pub(super) fn start(player: Id, item: Id, asset: Id, total_duration: f64) {
                         item: WeakSlot::new(item),
                         asset_key: asset,
                         asset: WeakSlot::new(asset),
+                        video_composition: counted::retain(video_composition),
+                        compositor_session,
+                        frame_interval,
                         generation: next_generation,
                         paused: false,
                         total_duration,
                         decode_cache: None,
                         last_frame_key: None,
+                        last_composed_bucket: None,
                         cleared_gap: false,
                         last_layer_set: Vec::new(),
                         last_image: 0,
@@ -105,11 +135,15 @@ pub(super) fn start(player: Id, item: Id, asset: Id, total_duration: f64) {
                     item: WeakSlot::new(item),
                     asset_key: asset,
                     asset: WeakSlot::new(asset),
+                    video_composition: counted::retain(video_composition),
+                    compositor_session,
+                    frame_interval,
                     generation: 1,
                     paused: false,
                     total_duration,
                     decode_cache: None,
                     last_frame_key: None,
+                    last_composed_bucket: None,
                     cleared_gap: false,
                     last_layer_set: Vec::new(),
                     last_image: 0,
@@ -162,6 +196,7 @@ pub(super) fn did_seek(item: Id) {
             .filter(|(_, entry)| entry.item_key == item)
             .map(|(&player, entry)| {
                 entry.last_frame_key = None;
+                entry.last_composed_bucket = None;
                 entry.cleared_gap = false;
                 (player, entry.generation)
             })
@@ -221,8 +256,11 @@ struct StepSnapshot {
     item: Id,
     asset: Id,
     total_duration: f64,
+    frame_interval: f64,
+    compositor_session: Option<VideoCompositorSession>,
     decode_cache: Option<DecodeCache>,
     last_frame_key: Option<(String, Option<i32>, usize)>,
+    last_composed_bucket: Option<i64>,
     cleared_gap: bool,
     last_layer_set: Vec<Id>,
     cached_image: Id,
@@ -260,8 +298,11 @@ fn take_step_snapshot(player_key: Id, expected_generation: u64, schedule_next: b
                 item,
                 asset,
                 total_duration: entry.total_duration,
+                frame_interval: entry.frame_interval,
+                compositor_session: entry.compositor_session.take(),
                 decode_cache: entry.decode_cache.take(),
                 last_frame_key: entry.last_frame_key.clone(),
+                last_composed_bucket: entry.last_composed_bucket,
                 cleared_gap: entry.cleared_gap,
                 last_layer_set: entry.last_layer_set.clone(),
                 cached_image: counted::retain(entry.last_image),
@@ -302,45 +343,64 @@ fn render_step(player_key: Id, expected_generation: u64, schedule_next: bool) {
     let layers_changed = current_layer_ids != step.last_layer_set;
 
     if !suppressed && !live_layers.is_empty() {
-        match resolve_composition_video_time(step.asset, current_seconds) {
-            Some(Some((path, track_id, source_seconds))) => {
-                let wanted_track = (track_id > 0).then_some(track_id);
-                ensure_stream(&mut step.decode_cache, &path, wanted_track);
-                let sample_index = step
-                    .decode_cache
-                    .as_ref()
-                    .and_then(|cache| cache.stream.as_ref())
-                    .and_then(|stream| stream.track.sample_index_at_time(source_seconds));
-                let frame_key = sample_index.map(|index| (path.clone(), wanted_track, index));
-                if frame_key.is_some() && frame_key == step.last_frame_key && step.cached_image != 0 {
-                    if layers_changed {
-                        apply_image_to_layers(&live_layers, step.cached_image);
-                    }
-                } else if let Some(stream) = step.decode_cache.as_mut().and_then(|cache| cache.stream.as_mut()) {
-                    if let Some((frame, _)) = stream.frame_at_seconds(source_seconds) {
-                        let image = image_from_decoded_frame(&frame);
-                        if image != 0 {
-                            apply_image_to_layers(&live_layers, image);
-                            counted::release(step.cached_image);
-                            step.cached_image = image;
-                            step.last_frame_key = frame_key;
-                            step.cleared_gap = false;
+        if let Some(session) = step.compositor_session.as_mut() {
+            let bucket = (current_seconds / step.frame_interval.max(1e-3)).floor() as i64;
+            if step.last_composed_bucket == Some(bucket) && step.cached_image != 0 {
+                if layers_changed {
+                    apply_image_to_layers(&live_layers, step.cached_image);
+                }
+            } else if let Ok(pixel_buffer) = session.render_pixel_buffer(current_seconds) {
+                let image = image_from_pixel_buffer(pixel_buffer);
+                core_video::released(pixel_buffer);
+                if image != 0 {
+                    apply_image_to_layers(&live_layers, image);
+                    counted::release(step.cached_image);
+                    step.cached_image = image;
+                    step.last_composed_bucket = Some(bucket);
+                    step.cleared_gap = false;
+                }
+            }
+        } else {
+            match resolve_composition_video_time(step.asset, current_seconds) {
+                Some(Some((path, track_id, source_seconds))) => {
+                    let wanted_track = (track_id > 0).then_some(track_id);
+                    ensure_stream(&mut step.decode_cache, &path, wanted_track);
+                    let sample_index = step
+                        .decode_cache
+                        .as_ref()
+                        .and_then(|cache| cache.stream.as_ref())
+                        .and_then(|stream| stream.track.sample_index_at_time(source_seconds));
+                    let frame_key = sample_index.map(|index| (path.clone(), wanted_track, index));
+                    if frame_key.is_some() && frame_key == step.last_frame_key && step.cached_image != 0 {
+                        if layers_changed {
+                            apply_image_to_layers(&live_layers, step.cached_image);
+                        }
+                    } else if let Some(stream) = step.decode_cache.as_mut().and_then(|cache| cache.stream.as_mut()) {
+                        if let Some((frame, _)) = stream.frame_at_seconds(source_seconds) {
+                            let image = image_from_decoded_frame(&frame);
+                            if image != 0 {
+                                apply_image_to_layers(&live_layers, image);
+                                counted::release(step.cached_image);
+                                step.cached_image = image;
+                                step.last_frame_key = frame_key;
+                                step.cleared_gap = false;
+                            }
                         }
                     }
                 }
-            }
-            Some(None) => {
-                if !step.cleared_gap || layers_changed {
-                    for &layer in &live_layers {
-                        runtime::send(layer, "setContents:", &[0]);
+                Some(None) => {
+                    if !step.cleared_gap || layers_changed {
+                        for &layer in &live_layers {
+                            runtime::send(layer, "setContents:", &[0]);
+                        }
                     }
+                    counted::release(step.cached_image);
+                    step.cached_image = 0;
+                    step.last_frame_key = None;
+                    step.cleared_gap = true;
                 }
-                counted::release(step.cached_image);
-                step.cached_image = 0;
-                step.last_frame_key = None;
-                step.cleared_gap = true;
+                None => {}
             }
-            None => {}
         }
     }
 
@@ -351,7 +411,7 @@ fn render_step(player_key: Id, expected_generation: u64, schedule_next: bool) {
     counted::release(step.item);
     counted::release(step.player);
 
-    let (should_continue, stale_cache, stale_image) = {
+    let (should_continue, next_delay, stale_session, stale_cache, stale_image) = {
         let mut guard = PLAYBACKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         match guard
             .as_mut()
@@ -359,22 +419,37 @@ fn render_step(player_key: Id, expected_generation: u64, schedule_next: bool) {
             .filter(|entry| entry.generation == expected_generation)
         {
             Some(entry) => {
+                entry.compositor_session = step.compositor_session;
                 entry.decode_cache = step.decode_cache;
                 entry.last_frame_key = step.last_frame_key;
+                entry.last_composed_bucket = step.last_composed_bucket;
                 entry.cleared_gap = step.cleared_gap;
                 entry.last_layer_set = current_layer_ids;
                 let replaced_image = std::mem::replace(&mut entry.last_image, step.cached_image);
-                (schedule_next && !entry.paused, None, replaced_image)
+                (
+                    schedule_next && !entry.paused,
+                    entry.frame_interval,
+                    None,
+                    None,
+                    replaced_image,
+                )
             }
-            None => (false, step.decode_cache, step.cached_image),
+            None => (
+                false,
+                FRAME_INTERVAL_SECONDS,
+                step.compositor_session,
+                step.decode_cache,
+                step.cached_image,
+            ),
         }
     };
+    drop(stale_session);
     drop(stale_cache);
     counted::release(stale_image);
 
     if should_continue {
         run_loop::post_after(
-            FRAME_INTERVAL_SECONDS,
+            next_delay,
             Box::new(move || render_step(player_key, expected_generation, true)),
         );
     }
@@ -396,13 +471,8 @@ fn ensure_stream(cache: &mut Option<DecodeCache>, path: &str, track_id: Option<i
     });
 }
 
-fn image_from_decoded_frame(frame: &crate::apple::media::video_toolbox::DecodedFrame) -> Id {
-    let Some(pixel_buffer) = pixel_buffer_from_frame(frame, core_video::FORMAT_BGRA) else {
-        return 0;
-    };
-    let picture = pictures::read(pixel_buffer);
-    core_video::released(pixel_buffer);
-    let Some(picture) = picture else {
+fn image_from_pixel_buffer(pixel_buffer: Id) -> Id {
+    let Some(picture) = pictures::read(pixel_buffer) else {
         return 0;
     };
     make_image(Bitmap {
@@ -416,14 +486,23 @@ fn image_from_decoded_frame(frame: &crate::apple::media::video_toolbox::DecodedF
     })
 }
 
-fn retained_layers_of(player: Id) -> Vec<Id> {
+pub(super) fn image_from_decoded_frame(frame: &crate::apple::media::video_toolbox::DecodedFrame) -> Id {
+    let Some(pixel_buffer) = pixel_buffer_from_frame(frame, core_video::FORMAT_BGRA) else {
+        return 0;
+    };
+    let image = image_from_pixel_buffer(pixel_buffer);
+    core_video::released(pixel_buffer);
+    image
+}
+
+pub(super) fn retained_layers_of(player: Id) -> Vec<Id> {
     video_player::watching::layers_of(player)
         .into_iter()
         .filter(|&layer| layer != 0 && counted::try_retain_live(layer) == Some(true))
         .collect()
 }
 
-fn apply_image_to_layers(layers: &[Id], image: Id) {
+pub(super) fn apply_image_to_layers(layers: &[Id], image: Id) {
     for &layer in layers {
         apply_image_to_layer(layer, image);
     }
@@ -441,7 +520,7 @@ fn apply_image_to_layer(layer: Id, image: Id) {
     runtime::send(layer, "setContents:", &[image]);
 }
 
-fn item_suppresses_rendering(item: Id) -> bool {
+pub(super) fn item_suppresses_rendering(item: Id) -> bool {
     let Some(outputs) = property_get(item, "videoOutputs").filter(|&list| list != 0) else {
         return false;
     };

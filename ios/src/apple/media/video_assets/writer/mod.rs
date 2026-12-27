@@ -13,13 +13,11 @@ mod asset_writer;
 mod boxes;
 mod caption_adaptors;
 mod captions;
+mod edit_list;
 mod encoding;
 mod inputs;
 mod metadata;
 mod movie;
-mod planning;
-mod planning_assembly;
-mod planning_requests;
 mod sound_track;
 mod tagged_adaptor;
 
@@ -33,7 +31,6 @@ pub(super) fn register() {
     inputs::register();
     adaptors::register();
     tagged_adaptor::register();
-    planning::register();
     captions::register();
     caption_adaptors::register();
 }

@@ -22,6 +22,7 @@ use super::reader_audio::{
     FRAMES_PER_SAMPLE,
 };
 use super::tracks::{asset_path, asset_tracks, track_media_type, track_of};
+use super::video_composition::VideoCompositionReader;
 use super::video_reader::VideoTrackReader;
 use super::{AUDIO, ERROR_DECODER_NOT_FOUND, ERROR_DOMAIN, ERROR_FILE_FAILED_TO_PARSE, ERROR_UNKNOWN, VIDEO};
 use crate::apple::audio::audio_file::{self, Asbd};
@@ -54,6 +55,7 @@ enum TrackReader {
     Audio(Box<SoundReader>),
     CompositionAudio(Box<CompositionAudioReader>),
     Video(Box<VideoTrackReader>),
+    VideoComposition(Box<VideoCompositionReader>),
 }
 
 /// Registers `AVAssetReader`, `AVAssetReaderOutput`, and `AVAssetReaderTrackOutput`.
@@ -231,15 +233,19 @@ fn output_format(settings: Id, source: &Asbd, rate: f64) -> Result<Option<Asbd>,
             DEFAULT_INTEGER_BITS
         });
     let big_endian = number("AVLinearPCMIsBigEndianKey").is_some_and(|value| value != 0.0);
-    if number("AVLinearPCMIsNonInterleaved").is_some_and(|value| value != 0.0) {
-        return Err("non-interleaved output isn't supported".into());
-    }
-    let output = audio_file::pcm(rate, channels.min(MAX_OUTPUT_CHANNELS), bits, float, big_endian);
+    let non_interleaved = number("AVLinearPCMIsNonInterleaved").is_some_and(|value| value != 0.0);
+    let mut output = audio_file::pcm(rate, channels.min(MAX_OUTPUT_CHANNELS), bits, float, big_endian);
     if !audio_queue::pcm_supported(&output) {
         return Err(format!(
             "{bits}-bit {} output isn't supported",
             if float { "float" } else { "integer" }
         ));
+    }
+    if non_interleaved {
+        let sample_bytes = bits.div_ceil(8).max(1);
+        output.flags |= audio_file::FLAG_NON_INTERLEAVED;
+        output.bytes_per_frame = sample_bytes;
+        output.bytes_per_packet = sample_bytes;
     }
     Ok(Some(output))
 }
@@ -254,6 +260,25 @@ extern "C" fn reader_start(this: Id, selector: Sel) -> bool {
     for output in collections::array_items(reader_outputs(this, selector)) {
         let track = property_get(output, "track").unwrap_or(0) as Id;
         let settings = property_get(output, "settings").unwrap_or(0) as Id;
+        let video_composition = if runtime::responds(output, "videoComposition") {
+            runtime::send(output, "videoComposition", &[])
+        } else {
+            0
+        };
+        if video_composition != 0 {
+            match VideoCompositionReader::open(asset, video_composition, range) {
+                Ok(comp_reader) => {
+                    let custom = comp_reader.custom_compositor();
+                    property_set_held(output, "customVideoCompositor", custom);
+                    opened.push((output, TrackReader::VideoComposition(Box::new(comp_reader))));
+                    continue;
+                }
+                Err(error) => {
+                    fail(this, ERROR_DECODER_NOT_FOUND, &error);
+                    return false;
+                }
+            }
+        }
         if let Some(video_clips) = video_segments_for_track(track) {
             let media = string::get(runtime::send(track, "mediaType", &[]));
             let track_id = runtime::send(track, "trackID", &[]) as i32;
@@ -510,6 +535,7 @@ extern "C" fn output_copy_next(this: Id, _selector: Sel) -> Id {
         Ready(Id),
         DecodedAudio(DecodedAudioChunk),
         Done,
+        Failed(String),
     }
     let result = {
         let mut guard = READERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -548,11 +574,20 @@ extern "C" fn output_copy_next(this: Id, _selector: Sel) -> Id {
                 Some(buffer) => NextResult::Ready(buffer),
                 None => NextResult::Done,
             },
+            TrackReader::VideoComposition(comp_reader) => match comp_reader.next_sample_buffer() {
+                Ok(Some(buffer)) => NextResult::Ready(buffer),
+                Ok(None) => NextResult::Done,
+                Err(reason) => NextResult::Failed(reason),
+            },
         }
     };
     match result {
         NextResult::Ready(buffer) => buffer,
         NextResult::DecodedAudio(chunk) => finalize_audio_chunk(chunk),
+        NextResult::Failed(reason) => {
+            fail(reader, ERROR_UNKNOWN, &reason);
+            0
+        }
         NextResult::Done => {
             // Drop any removed reader outside the READERS lock so tap `unprepare` never runs locked.
             let removed = READERS

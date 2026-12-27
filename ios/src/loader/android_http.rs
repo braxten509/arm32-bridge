@@ -117,6 +117,7 @@ pub(crate) fn perform_live_http(
             .map(i32::from_be_bytes)
         {
             Some(-1001) => Err(Failure::Timeout),
+            Some(-1003) => Err(Failure::UnknownHost),
             Some(-3003) => Err(Failure::WriteFile),
             _ => decode_live_http_envelope(&bytes).ok_or(Failure::Connect),
         }

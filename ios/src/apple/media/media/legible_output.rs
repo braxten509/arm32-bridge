@@ -12,10 +12,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use super::legible_parse::{
-    load_hls_webvtt_cues, load_vtt_or_subtitle_playlist, parse_mp4_subtitle_cues, parse_webvtt, read_bounded_text,
-    SubtitleCue,
-};
+use super::legible_parse::{load_hls_webvtt_cues, load_vtt_or_subtitle_playlist, parse_mp4_subtitle_cues, SubtitleCue};
 use super::player_video_output::WeakSlot;
 use super::video_player;
 use crate::apple::core_data::{collections, run_loop, string};
@@ -49,6 +46,8 @@ struct LegibleState {
 
 static LEGIBLE_OUTPUTS: Mutex<Option<HashMap<Id, LegibleState>>> = Mutex::new(None);
 static ITEM_SUBTITLE_SELECTION: Mutex<Option<HashMap<Id, SubtitleSelection>>> = Mutex::new(None);
+/// Cues of remote videos, which arrive while they play.
+static STREAMED_CUES: Mutex<Option<HashMap<Id, Vec<SubtitleCue>>>> = Mutex::new(None);
 
 /// Attaches a legible output to `item`, parses its subtitle cues, and starts delivery polling.
 pub(super) fn attach_output(output: Id, item: Id) {
@@ -95,6 +94,36 @@ pub(super) fn detach_output(output: Id) {
         .map(|table| table.remove(&output));
 }
 
+/// Takes the cues a remote video has loaded so far and delivers what is now due.
+pub(super) fn set_streaming_cues(item: Id, cues: Vec<SubtitleCue>) {
+    STREAMED_CUES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(item, cues);
+    let cues = load_cues_for_item(item, &selection_for_item(item));
+    let affected: Vec<Id> = {
+        let mut guard = LEGIBLE_OUTPUTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(table) = guard.as_mut() else {
+            return;
+        };
+        let mut list = Vec::new();
+        for (&output, state) in table.iter_mut() {
+            if state.item_key != item {
+                continue;
+            }
+            // New cues come after the known ones; a shorter list means another track.
+            if cues.len() < state.cues.len() {
+                state.last_active.clear();
+            }
+            state.cues.clone_from(&cues);
+            list.push(output);
+        }
+        list
+    };
+    affected.into_iter().for_each(deliver_at_current_time);
+}
+
 /// Updates subtitle selection for `item` (switching track/URI or disabling subtitles when `disabled`).
 pub(in crate::apple::media) fn selection_changed(item: Id, track_id: Option<i32>, uri: Option<String>, disabled: bool) {
     if item == 0 {
@@ -114,6 +143,11 @@ pub(in crate::apple::media) fn selection_changed(item: Id, track_id: Option<i32>
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_or_insert_with(HashMap::new)
         .insert(item, selection.clone());
+    let address = match &selection {
+        SubtitleSelection::Uri(uri) => Some(uri.clone()),
+        _ => None,
+    };
+    super::streaming::select(item, false, address, disabled);
     let cues = load_cues_for_item(item, &selection);
     let affected: Vec<Id> = {
         let mut guard = LEGIBLE_OUTPUTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -326,6 +360,14 @@ fn load_cues_for_item(item: Id, selection: &SubtitleSelection) -> Vec<SubtitleCu
     if matches!(selection, SubtitleSelection::Disabled) {
         return Vec::new();
     }
+    if super::streaming::is_streaming(item) {
+        return STREAMED_CUES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|table| table.get(&item).cloned())
+            .unwrap_or_default();
+    }
     let asset = property_get(item, "asset").unwrap_or(0) as Id;
     let Some(path) = asset_path(asset) else {
         return Vec::new();
@@ -343,9 +385,8 @@ fn load_cues_for_item(item: Id, selection: &SubtitleSelection) -> Vec<SubtitleCu
         return load_vtt_or_subtitle_playlist(&resolved);
     }
     if path.ends_with(".vtt") || path.ends_with(".webvtt") {
-        return read_bounded_text(&path)
-            .map(|text| parse_webvtt(&text))
-            .unwrap_or_default();
+        // Apple's AVPlayerItem does not deliver cues from a standalone local WebVTT file.
+        return Vec::new();
     }
     if path.ends_with(".m3u8") || path.ends_with(".m3u") {
         return load_hls_webvtt_cues(&path);

@@ -102,7 +102,7 @@ pub(super) fn encode_and_write_picture(state: &mut InputState, pixel_buffer: Id,
                 state.encoder = Some(encoder);
             }
             Err(error) => {
-                asset_writer::fail_writer(state.writer, -11800, &error);
+                state.failure = Some(error);
                 return false;
             }
         }
@@ -116,7 +116,7 @@ pub(super) fn encode_and_write_picture(state: &mut InputState, pixel_buffer: Id,
     let encoded = match state.encoder.as_mut().unwrap().encode(&picture, time_us, false) {
         Ok(frames) => frames,
         Err(error) => {
-            asset_writer::fail_writer(state.writer, -11800, &error);
+            state.failure = Some(error);
             return false;
         }
     };
@@ -124,6 +124,9 @@ pub(super) fn encode_and_write_picture(state: &mut InputState, pixel_buffer: Id,
     let (hevc, width, height) = (state.hevc, state.width as u32, state.height as u32);
     let duration = 1.0 / f64::from(state.frame_rate.max(1.0));
     asset_writer::with_movie(state.writer, |movie, session_start| {
+        if presentation_time.is_numeric() {
+            movie.maybe_adjust_video_scale(track_index, presentation_time.timescale);
+        }
         if let Some(track) = movie.tracks.get_mut(track_index) {
             if let Media::Video {
                 width: track_width,
@@ -144,6 +147,7 @@ pub(super) fn encode_and_write_picture(state: &mut InputState, pixel_buffer: Id,
                 present: seconds,
                 decode: seconds,
                 duration,
+                explicit_duration: false,
                 key: frame.keyframe,
             };
             movie

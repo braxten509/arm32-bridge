@@ -14,6 +14,7 @@ use std::fs::File;
 use std::io::Read;
 use std::sync::Arc;
 
+use super::super::media::{asset_summary, remote_url_of_asset, resolve_url};
 use super::media_selection::option_identity;
 use super::tracks::asset_path;
 use crate::apple::core_data::{collections, string};
@@ -196,6 +197,16 @@ pub(super) fn allows_hls_playlist(asset: Id) -> bool {
     matches!(scheme.as_str(), "http" | "https")
 }
 
+/// The playlist of an asset and the address its entries are read against.
+fn playlist_of(asset: Id) -> Option<(String, String)> {
+    if remote_url_of_asset(asset).is_some() {
+        return asset_summary(asset)?.playlist.clone();
+    }
+    let path = asset_path(asset)?;
+    let contents = read_bounded_playlist(&path)?;
+    Some((path, contents))
+}
+
 /// Reads up to `MAX_PLAYLIST_BYTES` of a UTF-8 playlist file.
 pub(super) fn read_bounded_playlist(path: &str) -> Option<String> {
     let file = File::open(path).ok()?;
@@ -364,8 +375,13 @@ fn parse_hls_variants(playlist: &str, base_url_path: &str) -> Vec<Id> {
         };
         let variant_url = if entry.uri.is_empty() {
             0
-        } else if entry.uri.contains("://") {
-            let text = counted::autorelease(string::make(&entry.uri));
+        } else if entry.uri.contains("://") || base_url_path.contains("://") {
+            let address = if entry.uri.contains("://") {
+                entry.uri
+            } else {
+                resolve_url(base_url_path, &entry.uri)
+            };
+            let text = counted::autorelease(string::make(&address));
             counted::retain(runtime::send(runtime::class_named("NSURL"), "URLWithString:", &[text]))
         } else {
             let full = if base_directory.is_empty() {
@@ -500,10 +516,7 @@ extern "C" fn url_asset_variants(this: Id, _: Sel) -> Id {
     if !allows_hls_playlist(this) {
         return collections::array_autoreleased(&[]);
     }
-    let Some(path) = asset_path(this) else {
-        return collections::array_autoreleased(&[]);
-    };
-    let Some(contents) = read_bounded_playlist(&path) else {
+    let Some((path, contents)) = playlist_of(this) else {
         return collections::array_autoreleased(&[]);
     };
     if !contents.contains("#EXTM3U") {

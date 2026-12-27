@@ -7,7 +7,7 @@
 //! builders, MP3/ADTS/MP4 parsers, and private MP3 frame and LAME gapless-tag readers.
 
 use super::{
-    checked, compressed, four, read_be32, Asbd, Packet, Parsed, INVALID_FILE, UNSUPPORTED_DATA_FORMAT,
+    checked, compressed, four, mp4_pcm, read_be32, Asbd, Packet, Parsed, INVALID_FILE, UNSUPPORTED_DATA_FORMAT,
     UNSUPPORTED_FILE_TYPE,
 };
 
@@ -27,6 +27,26 @@ struct Mp3Frame {
     /// MPEG version and sample rate bits: the same for every frame of a stream.
     kind: u32,
     mpeg1: bool,
+}
+
+/// What one MP3 frame holds, for readers that take a stream apart as it arrives.
+pub struct Mp3Header {
+    /// Bytes of the whole frame, header included.
+    pub length: usize,
+    /// Sound frames it unpacks to.
+    pub frames: u32,
+    pub rate: u32,
+    pub channels: u32,
+}
+
+/// The MP3 frame starting at the head of `bytes`, if one does.
+pub fn mp3_frame_at(bytes: &[u8]) -> Option<Mp3Header> {
+    mp3_frame(bytes, 0).map(|frame| Mp3Header {
+        length: frame.length,
+        frames: frame.frames,
+        rate: frame.rate,
+        channels: frame.channels,
+    })
 }
 
 /// Builds a two-byte MPEG-4 `AudioSpecificConfig` for plain AAC.
@@ -217,7 +237,11 @@ pub(super) fn parse_adts(bytes: &[u8]) -> Option<Parsed> {
 /// Parses an in-memory MP4/M4A buffer.
 pub(super) fn parse_mp4(bytes: &[u8]) -> Result<Parsed, i32> {
     let file_type = four(if &bytes[8..11] == b"M4A" { b"m4af" } else { b"mp4f" });
-    parse_mp4_from(Box::new(std::io::Cursor::new(bytes.to_vec())), file_type).and_then(checked)
+    match parse_mp4_from(Box::new(std::io::Cursor::new(bytes.to_vec())), file_type).and_then(checked) {
+        Ok(parsed) => Ok(parsed),
+        Err(_) => mp4_pcm::parse_mp4_pcm_reader(&mut std::io::Cursor::new(bytes), bytes.len() as u64, file_type)
+            .and_then(checked),
+    }
 }
 
 /// Demuxes the first audio track of an ISO MP4/M4A stream into AAC, ALAC, or MP3 packets.

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use super::{player_item, showing, watching, CmTime, VIDEO_SCREEN};
-use crate::apple::core_data::{collections, run_loop, string};
+use crate::apple::core_data::{collections, run_loop};
 use crate::apple::media::{core_video, video_assets};
 use crate::apple::services::extras;
 use crate::apple::shared::object::methods;
@@ -82,7 +82,8 @@ pub(super) fn prepare_show_video(
         super::super::audio_mix_player::start_for_player(player, item, start_seconds, desired, volume, muted);
     super::super::audio_mix_player::set_rate_for_player(player, desired);
     super::super::audio_mix_player::set_volume_and_mute(player, volume, muted);
-    if is_composition && video_assets::composition_is_edited(asset) {
+    let video_composition = property_get(item, "videoComposition").unwrap_or(0) as Id;
+    if (is_composition && video_assets::composition_is_edited(asset)) || video_composition != 0 {
         let video_output_class = runtime::class_named("AVPlayerItemVideoOutput");
         let has_item_video_output = property_get(item, "videoOutputs").is_some_and(|list| {
             list != 0
@@ -97,11 +98,22 @@ pub(super) fn prepare_show_video(
         note_rate(item, f64::from(desired));
         watching::settle(player);
         if VIDEO_SCREEN.get().is_some() || has_layer {
-            let total_duration = video_assets::composition_duration_seconds(asset);
+            let total_duration = if is_composition {
+                video_assets::composition_duration_seconds(asset)
+            } else {
+                let selector = runtime::sel("duration");
+                runtime::imp_for(item, selector)
+                    .map(|imp| {
+                        let query: extern "C" fn(Id, Sel) -> CmTime = unsafe { std::mem::transmute(imp) };
+                        super::cm_time_get_seconds(query(item, selector))
+                    })
+                    .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+                    .unwrap_or(0.0)
+            };
             if total_duration <= 0.0 {
                 return ShowPreparation::CompositionHandled(true);
             }
-            super::super::composition_layer::start(player, item, asset, total_duration);
+            super::super::composition_layer::start(player, item, asset, video_composition, total_duration);
             return ShowPreparation::CompositionHandled(false);
         }
         return ShowPreparation::CompositionHandled(!has_video_output);
@@ -110,6 +122,10 @@ pub(super) fn prepare_show_video(
 }
 
 pub(super) fn probe_item(item: Id, asset: Id) {
+    // A remote video is loaded and judged by its own loader thread.
+    if super::super::streaming::probe(item, asset) {
+        return;
+    }
     counted::retain(item);
     counted::retain(asset);
     let work = move || {
@@ -148,7 +164,7 @@ pub(super) fn probe_item(item: Id, asset: Id) {
     }
 }
 
-pub(super) fn set_status(item: Id, failure: Option<&str>) {
+pub(in crate::apple::media::media) fn set_status(item: Id, failure: Option<&str>) {
     if item == 0 {
         return;
     }
@@ -186,8 +202,34 @@ pub(super) extern "C" fn item_error(item: Id, _: Sel) -> Id {
 }
 
 fn remember_time(item: Id, time: CmTime) {
-    property_set(item, "positionMicros", (super::cm_time_get_seconds(time) * 1e6) as u64);
+    let micros = (super::cm_time_get_seconds(time) * 1e6) as u64;
+    moved_to(item, micros);
+    property_set(item, "positionMicros", micros);
     property_set(item, "clockHostNanos", mach::now_nanos());
+}
+
+/// The property of an item that keeps where its end was last told.
+pub(super) const END_TOLD: &str = "endToldMicros";
+/// Going back this far before the end lets it be told again.
+const PLAYED_AGAIN_MICROS: u64 = 250_000;
+
+/// Forgets a told end once the clock is well before it again.
+fn moved_to(item: Id, micros: u64) {
+    if property_get(item, END_TOLD).is_some_and(|told| micros + PLAYED_AGAIN_MICROS < told) {
+        property_set(item, END_TOLD, 0);
+    }
+}
+
+/// Puts the item's clock at `seconds`, running at `rate` from now on.
+pub(in crate::apple::media::media) fn set_clock(item: Id, seconds: f64, rate: f64) {
+    if item == 0 {
+        return;
+    }
+    let micros = (seconds.max(0.0) * 1e6) as u64;
+    moved_to(item, micros);
+    property_set(item, "positionMicros", micros);
+    property_set(item, "clockHostNanos", mach::now_nanos());
+    property_set(item, "clockRate", rate.to_bits());
 }
 
 /// Records the current playback speed on `item` and updates its position anchor.
@@ -278,6 +320,14 @@ pub(super) extern "C" fn cancel_seek(item: Id, _: Sel) {
 
 pub(super) fn seek(item: Id, time: CmTime, completion: usize) {
     if item != 0 {
+        // A film from a server that failed: a playlist never answers, a file says it is done.
+        if let Some(answers) = super::super::streaming::seek_after_failure(item) {
+            if answers {
+                let block = mach::block_copy(completion as *mut BlockHeader) as usize;
+                complete(Seek { number: 0, time, block }, true);
+            }
+            return;
+        }
         let duration = super::cm_time_get_seconds(time);
         if duration.is_finite() && duration >= 0.0 && item_status(item, 0) != FAILED {
             super::super::metrics_events::publish_seek(
@@ -295,6 +345,13 @@ pub(super) fn seek(item: Id, time: CmTime, completion: usize) {
             let old = seeks().get_or_insert_with(HashMap::new).insert(item, seek);
             if let Some(old) = old {
                 complete(old, false);
+            }
+            if super::super::streaming::is_streaming(item) {
+                // Done once the picture there has come from the server, or it has failed.
+                remember_time(item, time);
+                let finished = Box::new(move |reached| finish(item, number, reached));
+                super::super::streaming::seek_then(item, duration, finished);
+                return;
             }
             if let (Some(current), Some(screen)) = (active.filter(|current| current.item == item), VIDEO_SCREEN.get()) {
                 if !(screen.seek)(current.token, number, (duration * 1000.0).round() as i64) {
@@ -336,7 +393,8 @@ fn finish(item: Id, number: u64, finished: bool) {
         })
     };
     if let Some(seek) = seek {
-        if finished && VIDEO_SCREEN.get().is_none() {
+        // A film from a server keeps its own clock.
+        if finished && VIDEO_SCREEN.get().is_none() && !super::super::streaming::is_streaming(item) {
             remember_time(item, seek.time);
         }
         if finished {
@@ -458,66 +516,6 @@ extern "C" fn player_seek_to_time_tolerance_completion(
     seek(property_get(this, "item").unwrap_or(0) as Id, time, completion);
 }
 
-/// Registers playback-speed, time-pitch, and frame-stepping methods on `AVPlayerItem`.
-pub(super) fn register_speed_methods(item: Class) {
-    methods(
-        item,
-        &[
-            ("audioTimePitchAlgorithm", item_pitch_algorithm as usize),
-            ("setAudioTimePitchAlgorithm:", item_set_pitch_algorithm as usize),
-            ("canPlayFastForward", item_yes as usize),
-            ("canPlaySlowForward", item_yes as usize),
-            ("canPlayReverse", item_yes as usize),
-            ("canPlaySlowReverse", item_yes as usize),
-            ("canPlayFastReverse", item_yes as usize),
-            ("canStepForward", item_yes as usize),
-            ("canStepBackward", item_yes as usize),
-            ("stepByCount:", item_step_by_count as usize),
-        ],
-    );
-}
-
-pub(super) extern "C" fn player_default_rate(this: Id, _selector: Sel) -> f32 {
-    property_get(this, "defaultRate")
-        .map(|bits| f32::from_bits(bits as u32))
-        .unwrap_or(1.0)
-}
-
-pub(super) extern "C" fn player_set_default_rate(this: Id, _selector: Sel, rate: f32) {
-    if rate.is_finite() {
-        property_set(this, "defaultRate", u64::from(rate.to_bits()));
-    }
-}
-
-extern "C" fn item_pitch_algorithm(this: Id, _selector: Sel) -> Id {
-    match property_get(this, "audioTimePitchAlgorithm") {
-        Some(value) if value != 0 => value as Id,
-        _ => counted::autorelease(string::make("Spectral")),
-    }
-}
-
-extern "C" fn item_set_pitch_algorithm(this: Id, _selector: Sel, algorithm: Id) {
-    let copied = if algorithm != 0 {
-        runtime::send(algorithm, "copy", &[])
-    } else {
-        0
-    };
-    property_set_held(this, "audioTimePitchAlgorithm", copied);
-    if copied != 0 {
-        counted::release_new_copy(algorithm, copied);
-    }
-}
-
-extern "C" fn item_yes(_this: Id, _selector: Sel) -> bool {
-    true
-}
-
-extern "C" fn item_step_by_count(this: Id, _selector: Sel, count: isize) {
-    let current = property_get(this, "positionMicros").unwrap_or(0) as i64;
-    let delta = (count as i64).saturating_mul(33_333);
-    property_set(this, "positionMicros", current.saturating_add(delta).max(0) as u64);
-}
-
 fn item_duration_seconds(item: Id) -> f64 {
     if item == 0 {
         return f64::NAN;
@@ -551,7 +549,7 @@ fn schedule_headless_end(player: Id, item: Id, rate: f32) {
         Box::new(move || {
             if property_get(item, "skipGeneration").unwrap_or(0) == generation && super::player_item(player, 0) == item
             {
-                super::end(player, item);
+                super::end(player, item, true);
             }
         }),
     );

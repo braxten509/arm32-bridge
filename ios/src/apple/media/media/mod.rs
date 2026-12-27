@@ -12,6 +12,7 @@ mod audio_mix_decode;
 mod audio_mix_player;
 mod audio_route;
 mod audio_session;
+mod composed_output;
 mod composition_layer;
 mod integrated_timeline;
 mod interstitials;
@@ -26,6 +27,7 @@ mod player_video_output;
 mod player_view_controller;
 mod queue_player;
 mod sample_renderers;
+mod streaming;
 mod tap_preparing;
 mod video_output;
 mod video_player;
@@ -43,6 +45,11 @@ pub use audio_route::audio_route_changed;
 pub use audio_session::audio_interruption;
 pub(in crate::apple::media) use legible_output::selection_changed as legible_selection_changed;
 pub use sample_renderers::mix_renderers as mix_sample_renderers;
+pub use streaming::mix_streaming_audio;
+pub(in crate::apple::media) use streaming::{
+    asset_summary, duration as streaming_duration, load_failure, reload_summary, remote_url_of_asset, resolve_url,
+    size as streaming_size,
+};
 pub use video_output::newest_video_frame;
 pub(in crate::apple::media) use video_player::{audio_mix_set, refresh_screen_volume_for_item};
 pub use video_player::{
@@ -64,6 +71,7 @@ pub fn register(registry: &mut Registry) {
     integrated_timeline::register();
     player_video_output::register();
     sample_renderers::register();
+    streaming::register();
     metrics_events::register();
     interstitials::register();
     media_extras::register();

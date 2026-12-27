@@ -5,9 +5,10 @@
 //! H.264/HEVC video tracks decode for real while camera capture reports iOS-standard unavailability.
 //!
 //! Main parts, in order: job submodules (`audio_mix`, `camera`, `capture_discovery`, `capture_extras`,
-//! `composition_sources`, `compositions`, `game_fed`, `later_answers`, `reader`, `reader_outputs`, `tracks`, `video_reader`,
+//! `composition_sources`, `compositions`, `game_fed`, `later_answers`, `player_items`, `reader`, `reader_outputs`, `tracks`, `video_reader`,
 //! `writer`), companion tests (`video_assets_tests`), shared error/media constants, and `register`.
 
+mod asset_loading;
 mod asset_metadata;
 mod audio_mix;
 mod camera;
@@ -30,6 +31,7 @@ mod movie_track_edits;
 mod movie_tracks;
 mod movies;
 mod mutable_movies;
+mod player_items;
 mod reader;
 mod reader_audio;
 mod reader_outputs;
@@ -37,6 +39,7 @@ mod segments;
 mod tracks;
 mod variant_qualifiers;
 mod variants;
+pub(crate) mod video_composition;
 mod video_reader;
 pub(crate) mod writer;
 
@@ -55,8 +58,10 @@ pub(in crate::apple::media) use compositions::{
     is_composition, resolve_composition_video_time, AudioSegmentClip,
 };
 pub(super) use game_fed::{gather_then, is_ready};
+pub(in crate::apple::media) use movie_header::{aac_samples, SoundSample};
 pub(super) use tracks::asset_path;
 pub use tracks::{file_tracks, mp4_tracks, TrackInfo};
+pub(in crate::apple::media) use video_composition::VideoCompositorSession;
 
 pub(super) const VIDEO: &str = "vide";
 pub(super) const AUDIO: &str = "soun";
@@ -69,6 +74,7 @@ pub(super) const ERROR_NOT_AUTHORIZED: isize = -11852;
 /// Registers AVFoundation track, movie, composition, reader, writer, and capture classes.
 pub fn register(registry: &mut Registry) {
     tracks::register();
+    player_items::register();
     segments::register();
     compositions::register();
     movie_tracks::register();
@@ -79,6 +85,7 @@ pub fn register(registry: &mut Registry) {
     reader::register();
     reader_outputs::register();
     writer::register();
+    video_composition::register();
     asset_metadata::register();
     variants::register();
     media_selection::register();

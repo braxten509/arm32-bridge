@@ -552,7 +552,7 @@ extern "C" fn track_language_code(this: Id, _: Sel) -> Id {
 
 extern "C" fn track_extended_language_tag(this: Id, _: Sel) -> Id {
     track_detail_for(this)
-        .and_then(|(_, detail)| detail.extended_language_tag.or(detail.language_code))
+        .and_then(|(_, detail)| detail.language_tag())
         .map_or(0, |tag| counted::autorelease(string::make(&tag)))
 }
 

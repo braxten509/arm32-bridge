@@ -25,12 +25,13 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 #[path = "video_playback.rs"]
 mod playback;
+#[path = "video_speed.rs"]
+mod speed;
 #[path = "video_watching.rs"]
 pub(super) mod watching;
 pub(in crate::apple::media) use playback::audio_mix_set;
-pub(super) use playback::item_time_at_host;
-use playback::{cancel_seek, item_error, item_status, set_status};
-use playback::{item_current_time, player_current_time};
+use playback::{cancel_seek, item_current_time, item_error, item_status, player_current_time};
+pub(super) use playback::{item_time_at_host, set_clock, set_status};
 pub use playback::{video_clock, video_prepared, video_seek_finished};
 
 const TIME_VALID: u32 = 1;
@@ -144,7 +145,10 @@ pub fn layer_shows_video(layer: Id) -> bool {
         return false;
     }
     let player = property_get(layer, "player").unwrap_or(0) as Id;
-    if player == 0 || super::composition_layer::is_active_for_player(player) {
+    if player == 0
+        || super::composition_layer::is_active_for_player(player)
+        || super::streaming::is_active_for_player(player)
+    {
         return false;
     }
     runtime::send(layer, "isKindOfClass:", &[runtime::class_named("AVPlayerLayer") as Id]) & BOOL_BYTE_MASK != 0
@@ -152,7 +156,7 @@ pub fn layer_shows_video(layer: Id) -> bool {
 
 /// Stops any active video when `UIView -removeFromSuperview` removes its hosting view.
 pub fn view_removed(view: Id) {
-    if showing().is_none() && !super::composition_layer::any_active() {
+    if showing().is_none() && !super::composition_layer::any_active() && !super::streaming::any_active() {
         return;
     }
     if let Some(player) = property_get(view, "moviePlayerOf") {
@@ -255,7 +259,7 @@ pub(super) fn register(registry: &mut Registry) {
             ("currentTime", item_current_time as usize),
         ],
     );
-    playback::register_speed_methods(item);
+    speed::register_speed_methods(item);
     let player = define_class("AVPlayer", "NSObject", 8);
     class_methods(player, &[("playerWithPlayerItem:", player_with_item as usize)]);
     methods(
@@ -268,8 +272,8 @@ pub(super) fn register(registry: &mut Registry) {
             ("pause", player_pause as usize),
             ("rate", player_rate as usize),
             ("setRate:", player_set_rate as usize),
-            ("defaultRate", playback::player_default_rate as usize),
-            ("setDefaultRate:", playback::player_set_default_rate as usize),
+            ("defaultRate", speed::player_default_rate as usize),
+            ("setDefaultRate:", speed::player_set_default_rate as usize),
             ("volume", player_volume as usize),
             ("setVolume:", player_set_volume as usize),
             ("isMuted", player_is_muted as usize),
@@ -291,6 +295,7 @@ extern "C" fn player_set_action_at_end(this: Id, _: Sel, action: isize) {
 pub(super) fn close_video_of(player: Id) {
     super::composition_layer::stop(player);
     super::audio_mix_player::stop_for_player(player);
+    super::streaming::detach(player);
     watching::clear_waiting(player);
     let item = player_item(player, 0);
     playback::note_rate(item, 0.0);
@@ -321,8 +326,15 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
     let desired = property_get(player, "requestedRate")
         .map(|bits| f32::from_bits(bits as u32))
         .filter(|rate| *rate != 0.0)
-        .unwrap_or_else(|| playback::player_default_rate(player, 0));
+        .unwrap_or_else(|| speed::player_default_rate(player, 0));
     watching::set_rate(player, desired);
+    // A remote video is never handed to the platform's player, which would not keep the offline rule.
+    if super::streaming::start(player, item) {
+        // While it waits for data its time stands still; it starts to run with the first pictures.
+        let held = super::streaming::is_waiting(item);
+        playback::note_rate(item, if held { 0.0 } else { f64::from(desired) });
+        return;
+    }
     let mix_owns_sound = match playback::prepare_show_video(
         player,
         item,
@@ -406,6 +418,7 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
 pub(super) fn pause_video_of(player: Id) {
     super::composition_layer::pause(player);
     super::audio_mix_player::pause_for_player(player);
+    super::streaming::pause(player);
     watching::clear_waiting(player);
     let item = player_item(player, 0);
     playback::note_rate(item, 0.0);
@@ -443,7 +456,7 @@ pub(super) fn tell_ended(player: Id, item: Id) {
             REPEATED_VIDEO_SKIP_DELAY_SECONDS,
             Box::new(move || {
                 if property_get(item, "skipGeneration").unwrap_or(0) == generation {
-                    end(player, item);
+                    end(player, item, true);
                 }
             }),
         );
@@ -454,7 +467,7 @@ pub(super) fn tell_ended(player: Id, item: Id) {
     let block = make_callback(ended, |data| {
         let Ended(player, item, expected) = *unsafe { Box::from_raw(data as *mut Ended) };
         if property_get(item, "skipGeneration").unwrap_or(0) == expected {
-            end(player, item);
+            end(player, item, true);
         }
     });
     run_loop::post(run_loop::Work::Block(block));
@@ -463,8 +476,12 @@ pub(super) fn tell_ended(player: Id, item: Id) {
 /// Finishes an active composition playback when its timeline reaches `clamped_seconds`.
 pub(super) fn finish_composition_playback(player: Id, item: Id, clamped_seconds: f64) {
     playback::note_rate(item, 0.0);
-    property_set(item, "positionMicros", (clamped_seconds.max(0.0) * 1e6) as u64);
-    end(player, item);
+    let micros = (clamped_seconds.max(0.0) * 1e6) as u64;
+    property_set(item, "positionMicros", micros);
+    // The end is told once each time it is played up to; a jump back allows it again.
+    let news = property_get(item, playback::END_TOLD) != Some(micros);
+    property_set(item, playback::END_TOLD, micros);
+    end(player, item, news);
 }
 
 /// Returns the current playback rate of `player`.
@@ -473,14 +490,19 @@ pub(super) fn rate_of(player: Id) -> f32 {
 }
 
 /// The video stopped by itself: the player's rate falls, the game hears of the end, then of the pause.
-pub(super) fn end(player: Id, item: Id) {
+pub(super) fn end(player: Id, item: Id, news: bool) {
     super::composition_layer::stop(player);
     super::audio_mix_player::stop_for_player(player);
+    super::streaming::pause(player);
     playback::note_rate(item, 0.0);
     watching::clear_waiting(player);
-    watching::reach_end(player, item);
+    if news {
+        watching::reach_end(player, item);
+    }
     watching::set_rate(player, 0.0);
-    announce_end(player, item);
+    if news {
+        announce_end(player, item);
+    }
     watching::settle(player);
 }
 
@@ -548,7 +570,7 @@ extern "C" fn player_replace_item(this: Id, _selector: Sel, item: Id) {
 }
 
 extern "C" fn player_play(this: Id, _selector: Sel) {
-    let desired = playback::player_default_rate(this, 0);
+    let desired = speed::player_default_rate(this, 0);
     let rate = if desired != 0.0 { desired } else { 1.0 };
     play_at_rate(this, rate);
 }
@@ -620,6 +642,7 @@ fn send_volume(player: Id) {
     let muted = player_is_muted(player, 0);
     let volume = if muted { 0.0 } else { player_volume(player, 0) };
     super::audio_mix_player::set_volume_and_mute(player, player_volume(player, 0), muted);
+    super::streaming::volume_changed(player);
     let item = player_item(player, 0);
     let screen_volume =
         if super::audio_mix_player::owns_audio(player) || super::audio_mix_player::item_audio_disabled(item) {

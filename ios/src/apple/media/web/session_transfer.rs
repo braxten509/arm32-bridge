@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use gamebridge_offline::{answer_global, global_mode, record_global_exchange, OfflineMode, Request, Response};
 
 use super::conversation::{converse, Jar};
+use super::film_fetch;
 use super::session_delivery::{self, TaskKind};
 use crate::apple::core_data::foundation;
 use crate::apple::services::connectivity;
@@ -78,13 +79,18 @@ pub(crate) enum Failure {
     WriteFile,
     TooManyRedirects,
     Cancelled,
+    UnknownHost,
+    InsecureRedirect,
+    TooLarge,
 }
 
 impl Failure {
     /// A connection that failed while the phone has no network is told as "offline", as on the iPhone.
-    fn told(self) -> Self {
+    pub(super) fn told(self) -> Self {
         match self {
-            Self::Connect if connectivity::current() == connectivity::Path::Unavailable => Self::Offline,
+            Self::Connect | Self::UnknownHost if connectivity::current() == connectivity::Path::Unavailable => {
+                Self::Offline
+            }
             other => other,
         }
     }
@@ -98,6 +104,9 @@ impl Failure {
             Self::WriteFile => -3003,
             Self::TooManyRedirects => -1007,
             Self::Cancelled => -999,
+            Self::UnknownHost => -1003,
+            Self::InsecureRedirect => -1022,
+            Self::TooLarge => -1103,
         }
     }
 }
@@ -105,7 +114,8 @@ impl Failure {
 pub(super) struct Download(PathBuf);
 
 impl Download {
-    fn new() -> Result<(Self, File), Failure> {
+    /// A new empty file of its own.
+    pub(super) fn new() -> Result<(Self, File), Failure> {
         static NEXT: AtomicUsize = AtomicUsize::new(1);
         let folder = Path::new(&foundation::home()).join("tmp");
         std::fs::create_dir_all(&folder).map_err(|_| Failure::CreateFile)?;
@@ -231,8 +241,10 @@ fn copy_pieces(
 ) -> Result<u64, Failure> {
     let mut piece = vec![0; CHUNK_BYTES];
     let mut total = 0u64;
+    // A film's piece has no task to cancel it, only a size it must not pass.
+    let film = film_fetch::limit();
     loop {
-        if session_delivery::cancelled(task) {
+        if film.is_none() && session_delivery::cancelled(task) {
             return Err(Failure::Cancelled);
         }
         if started.elapsed() >= limit {
@@ -242,20 +254,26 @@ fn copy_pieces(
         if count == 0 {
             return Ok(total);
         }
-        output.write_all(&piece[..count]).map_err(|_| Failure::WriteFile)?;
         total += count as u64;
+        if film.is_some_and(|most| total > most) {
+            return Err(Failure::TooLarge);
+        }
+        output.write_all(&piece[..count]).map_err(|_| Failure::WriteFile)?;
         session_delivery::download_progress(task, count as u64, total, known);
     }
 }
 
 #[cfg(target_os = "android")]
-fn live(request: &Request, limits: Limits, path: Option<&Path>, task: Id) -> Result<Response, Failure> {
+pub(super) fn live(request: &Request, limits: Limits, path: Option<&Path>, task: Id) -> Result<Response, Failure> {
     crate::loader::android_http::perform_live_http(request, limits, path, task)
 }
 
 /// Receives progress from Android after a download chunk reaches disk.
 #[cfg(target_os = "android")]
 pub(crate) fn android_progress(task: Id, count: u64, total: u64, expected: Option<u64>) -> bool {
+    if let Some(most) = film_fetch::limit() {
+        return total <= most;
+    }
     if session_delivery::cancelled(task) {
         return false;
     }
@@ -264,7 +282,7 @@ pub(crate) fn android_progress(task: Id, count: u64, total: u64, expected: Optio
 }
 
 #[cfg(not(target_os = "android"))]
-fn live(request: &Request, limits: Limits, path: Option<&Path>, task: Id) -> Result<Response, Failure> {
+pub(super) fn live(request: &Request, limits: Limits, path: Option<&Path>, task: Id) -> Result<Response, Failure> {
     use std::process::{Command, Stdio};
 
     let (head, _) = Download::new()?;
@@ -332,6 +350,8 @@ fn live(request: &Request, limits: Limits, path: Option<&Path>, task: Id) -> Res
             copied
         } else if status.code() == Some(28) {
             Err(Failure::Timeout)
+        } else if status.code() == Some(6) {
+            Err(Failure::UnknownHost)
         } else {
             copied.and(Err(Failure::Connect))
         }

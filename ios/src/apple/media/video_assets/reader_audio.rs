@@ -159,14 +159,9 @@ impl CompositionAudioReader {
                 continue;
             };
             let source_rate = decoder.rate.max(1.0);
-            let speed_scale = if clip.target_duration_seconds.is_finite()
-                && clip.source_duration_seconds.is_finite()
-                && clip.target_duration_seconds > 0.0
-            {
-                (clip.source_duration_seconds / clip.target_duration_seconds).clamp(0.1, 16.0)
-            } else {
-                1.0
-            };
+            let speed_scale = Some(clip.source_duration_seconds / clip.target_duration_seconds)
+                .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+                .unwrap_or(1.0);
             let source_offset = clip.source_start_seconds + (clipped_start - clip.target_start_seconds) * speed_scale;
             let source_end_seconds = source_offset + visible_target * speed_scale;
             let skip = (source_offset * source_rate).round() as u64 + parsed.priming as u64;
@@ -242,60 +237,61 @@ impl CompositionAudioReader {
 
 fn read_active_clip_chunk(active: &mut ActiveAudioClip, out_channels: usize) -> Option<(Vec<f32>, usize)> {
     let source_channels = active.parsed.format.channels.max(1) as usize;
-    let wanted_source = (FRAMES_PER_SAMPLE as f64 * active.step).ceil() as usize + 2;
-    while active.pending.len() / source_channels < active.position as usize + wanted_source
-        && active.decoded_frames < active.end
-    {
-        let Some(packet) = active.parsed.packet(active.next_packet) else {
-            break;
-        };
-        active.next_packet += 1;
-        let mut decoded = Vec::new();
-        active.decoder.decode(
-            active
-                .parsed
-                .data
-                .get(packet.offset..packet.offset + packet.size as usize)
-                .unwrap_or(&[]),
-            packet.frames,
-            &mut decoded,
-        );
-        let frames = (decoded.len() / source_channels) as u64;
-        let first = active.decoded_frames;
-        active.decoded_frames += frames;
-        let from = active.skip.saturating_sub(first).min(frames) as usize;
-        let to = active.end.saturating_sub(first).min(frames) as usize;
-        if to > from {
-            active
-                .pending
-                .extend_from_slice(&decoded[from * source_channels..to * source_channels]);
-        }
-    }
-    let available = active.pending.len() / source_channels;
     let mut frames = Vec::new();
     let mut made = 0;
     while made < FRAMES_PER_SAMPLE {
-        let cursor = active.position + made as f64 * active.step;
-        let index = cursor as usize;
-        if index >= available || (index + 1 >= available && active.step != 1.0 && active.decoded_frames < active.end) {
+        // The source is decoded as far as this frame needs, keeping nothing already passed: a clip
+        // played very fast would otherwise have the whole of it held.
+        while active.pending.len() / source_channels < active.position as usize + 2
+            && active.decoded_frames < active.end
+        {
+            let passed = (active.position as usize).min(active.pending.len() / source_channels);
+            active.pending.drain(..passed * source_channels);
+            active.position -= passed as f64;
+            let Some(packet) = active.parsed.packet(active.next_packet) else {
+                active.end = active.decoded_frames;
+                break;
+            };
+            active.next_packet += 1;
+            let mut decoded = Vec::new();
+            active.decoder.decode(
+                active
+                    .parsed
+                    .data
+                    .get(packet.offset..packet.offset + packet.size as usize)
+                    .unwrap_or(&[]),
+                packet.frames,
+                &mut decoded,
+            );
+            let frames = (decoded.len() / source_channels) as u64;
+            let first = active.decoded_frames;
+            active.decoded_frames += frames;
+            let from = active.skip.saturating_sub(first).min(frames) as usize;
+            let to = active.end.saturating_sub(first).min(frames) as usize;
+            if to > from {
+                active
+                    .pending
+                    .extend_from_slice(&decoded[from * source_channels..to * source_channels]);
+            }
+        }
+        let available = active.pending.len() / source_channels;
+        let index = active.position as usize;
+        if index >= available {
             break;
         }
         let next = (index + 1).min(available - 1);
-        let fraction = (cursor - index as f64) as f32;
+        let fraction = (active.position - index as f64) as f32;
         for channel in 0..source_channels {
             let first = active.pending[index * source_channels + channel];
             let second = active.pending[next * source_channels + channel];
             frames.push(first + (second - first) * fraction);
         }
         made += 1;
+        active.position += active.step;
     }
     if made == 0 {
         return None;
     }
-    let end = active.position + made as f64 * active.step;
-    let used = (end as usize).min(available);
-    active.pending.drain(..used * source_channels);
-    active.position = end - used as f64;
     let mut remapped = Vec::with_capacity(made * out_channels);
     audio_queue::remap(&frames, source_channels, out_channels, &mut remapped);
     Some((remapped, made))
@@ -442,13 +438,67 @@ pub(super) fn next_decoded_floats(reader: &mut SoundReader) -> Option<DecodedAud
     })
 }
 
+/// Packs interleaved float samples into interleaved or non-interleaved PCM bytes matching `format`.
+fn pack_interleaved_pcm(samples: &[f32], frames: usize, format: &Asbd) -> Vec<u8> {
+    if format.flags & audio_file::FLAG_NON_INTERLEAVED == 0 {
+        let mut bytes = vec![0u8; frames * format.bytes_per_frame as usize];
+        audio_queue::write_pcm(samples, format, &mut bytes);
+        return bytes;
+    }
+    let channels = format.channels.max(1) as usize;
+    let plane_bytes = frames * format.bytes_per_frame.max(1) as usize;
+    let mono_format = Asbd {
+        flags: format.flags & !audio_file::FLAG_NON_INTERLEAVED,
+        channels: 1,
+        ..*format
+    };
+    let mut bytes = vec![0u8; channels * plane_bytes];
+    let mut channel_floats = vec![0.0f32; frames];
+    for channel in 0..channels {
+        for frame in 0..frames {
+            channel_floats[frame] = samples[frame * channels + channel];
+        }
+        let start = channel * plane_bytes;
+        audio_queue::write_pcm(&channel_floats, &mono_format, &mut bytes[start..start + plane_bytes]);
+    }
+    bytes
+}
+
+/// Packs planar per-channel float buffers into interleaved or non-interleaved PCM bytes matching `format`.
+fn pack_planar_pcm(planar: &[Vec<f32>], frames: usize, format: &Asbd) -> Vec<u8> {
+    if format.flags & audio_file::FLAG_NON_INTERLEAVED != 0 {
+        let channels = format.channels.max(1) as usize;
+        let plane_bytes = frames * format.bytes_per_frame.max(1) as usize;
+        let mono_format = Asbd {
+            flags: format.flags & !audio_file::FLAG_NON_INTERLEAVED,
+            channels: 1,
+            ..*format
+        };
+        let mut bytes = vec![0u8; channels * plane_bytes];
+        for (channel, plane) in planar.iter().take(channels).enumerate() {
+            let start = channel * plane_bytes;
+            audio_queue::write_pcm(&plane[..frames], &mono_format, &mut bytes[start..start + plane_bytes]);
+        }
+        return bytes;
+    }
+    let channels = format.channels.max(1) as usize;
+    let mut interleaved = Vec::with_capacity(frames * channels);
+    for frame in 0..frames {
+        for channel_buffer in planar.iter().take(channels) {
+            interleaved.push(channel_buffer[frame]);
+        }
+    }
+    let mut bytes = vec![0u8; frames * format.bytes_per_frame as usize];
+    audio_queue::write_pcm(&interleaved, format, &mut bytes);
+    bytes
+}
+
 /// Applies audio-mix volume ramps and `MTAudioProcessingTap` outside any lock, then packs PCM.
 pub(super) fn finalize_audio_chunk(chunk: DecodedAudioChunk) -> Id {
     let rate = chunk.format.rate.max(1.0);
     let scale = rate.round().clamp(1.0, i32::MAX as f64) as i32;
     if chunk.mix_parameters == 0 && chunk.tap == 0 {
-        let mut bytes = vec![0u8; chunk.frames * chunk.format.bytes_per_frame as usize];
-        audio_queue::write_pcm(&chunk.samples, &chunk.format, &mut bytes);
+        let bytes = pack_interleaved_pcm(&chunk.samples, chunk.frames, &chunk.format);
         return core_video::make_audio_sample(
             bytes,
             chunk.format,
@@ -500,14 +550,7 @@ pub(super) fn finalize_audio_chunk(chunk: DecodedAudioChunk) -> Id {
     counted::release(chunk.tap);
 
     let out_frames = planar.first().map_or(0, Vec::len);
-    let mut interleaved = Vec::with_capacity(out_frames * channels);
-    for frame in 0..out_frames {
-        for channel_buffer in &planar {
-            interleaved.push(channel_buffer[frame]);
-        }
-    }
-    let mut bytes = vec![0u8; out_frames * chunk.format.bytes_per_frame as usize];
-    audio_queue::write_pcm(&interleaved, &chunk.format, &mut bytes);
+    let bytes = pack_planar_pcm(&planar, out_frames, &chunk.format);
     core_video::make_audio_sample(
         bytes,
         chunk.format,

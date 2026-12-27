@@ -128,14 +128,10 @@ impl VideoTrackReader {
             let Ok(mut stream) = VideoStream::open(path, track_id, !self.compressed_only) else {
                 continue;
             };
-            let time_scale = if clip.target_duration_seconds.is_finite()
-                && clip.source_duration_seconds.is_finite()
-                && clip.source_duration_seconds > 0.0
-            {
-                (clip.target_duration_seconds / clip.source_duration_seconds).clamp(0.05, 20.0)
-            } else {
-                1.0
-            };
+            // However far the clip is stretched: pictures are read one at a time.
+            let time_scale = Some(clip.target_duration_seconds / clip.source_duration_seconds)
+                .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+                .unwrap_or(1.0);
             let clipped_target_start = clip.target_start_seconds.max(self.start_seconds);
             let clipped_target_end = clip_end.min(self.end_seconds);
             let source_start =

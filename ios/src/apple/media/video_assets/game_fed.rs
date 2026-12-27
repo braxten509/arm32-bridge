@@ -163,9 +163,12 @@ pub(in crate::apple::media) fn is_ready(asset: Id) -> bool {
 
 /// Gets the film on another thread, then runs `work` there.
 pub(in crate::apple::media) fn gather_then(asset: Id, work: impl FnOnce() + Send + 'static) {
+    // The game may let go of the asset while this runs.
+    counted::retain(asset);
     let gathering = closure_block(Box::new(move || {
         film_file(asset);
         work();
+        counted::release(asset);
     }));
     send_copied(dispatch_get_global_queue(0, 0), gathering);
 }

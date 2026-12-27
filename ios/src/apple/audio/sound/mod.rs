@@ -66,6 +66,7 @@ pub fn mix(out: &mut [f32], rate: u32) {
     super::engine::mix(out, frames, rate as f64);
     crate::apple::media::media::mix_sample_renderers(out, frames, rate as f64);
     crate::apple::media::media::mix_audio_mix_players(out, frames, rate as f64);
+    crate::apple::media::media::mix_streaming_audio(out, frames, rate as f64);
     if is_interrupted() {
         out.fill(0.0);
         return;

@@ -11,7 +11,7 @@
 
 use crate::apple::core_data::collections;
 use crate::apple::media::core_video::{
-    combine_times, compare_times, time_from_seconds, CmTime, CmTimeMapping, CmTimeRange,
+    combine_times, compare_times, time_from_seconds, CmTime, CmTimeMapping, CmTimeRange, TIME_INDEFINITE, TIME_VALID,
 };
 use crate::apple::shared::counted;
 use crate::apple::shared::held::Kind;
@@ -71,7 +71,7 @@ impl TrackSegmentRecord {
 
     /// Reports whether this segment represents empty time (invalid source range).
     pub(super) fn is_empty(&self) -> bool {
-        !self.mapping.source.start.is_numeric() || !self.mapping.source.duration.is_numeric()
+        self.mapping.source.start.flags & TIME_VALID == 0 || self.mapping.source.duration.flags & TIME_VALID == 0
     }
 }
 
@@ -189,16 +189,18 @@ pub(super) fn make_track_group(track_ids: Vec<i32>) -> Id {
     TRACK_GROUPS.make(GroupState { track_ids })
 }
 
-/// Returns total duration of `records` in seconds.
+/// Returns total duration of `records` in seconds (`NaN` if any segment has indefinite duration).
 pub(super) fn total_duration_seconds(records: &[TrackSegmentRecord]) -> f64 {
-    records
-        .iter()
-        .map(|record| {
-            let start = record.mapping.target.start.seconds().max(0.0);
-            let length = record.mapping.target.duration.seconds().max(0.0);
-            start + length
-        })
-        .fold(0.0, f64::max)
+    let mut total = 0.0f64;
+    for record in records {
+        if record.mapping.target.duration.flags & TIME_INDEFINITE != 0 {
+            return f64::NAN;
+        }
+        let start = record.mapping.target.start.seconds().max(0.0);
+        let length = record.mapping.target.duration.seconds().max(0.0);
+        total = total.max(start + length);
+    }
+    total
 }
 
 fn range_contains_exact(range: &CmTimeRange, track_time: &CmTime) -> bool {
@@ -254,6 +256,14 @@ pub(super) fn segment_index_for_time(mappings: &[CmTimeMapping], track_time: CmT
 pub(super) fn normalize_targets(records: &mut [TrackSegmentRecord]) {
     let mut cursor = 0.0f64;
     for record in records.iter_mut() {
+        if record.mapping.target.duration.flags & TIME_INDEFINITE != 0 {
+            let scale = record.mapping.target.start.timescale.max(DEFAULT_EDIT_TIMESCALE);
+            record.mapping.target = CmTimeRange {
+                start: time_from_seconds(cursor, scale),
+                duration: CmTime::INDEFINITE,
+            };
+            continue;
+        }
         let scale = record.mapping.target.duration.timescale.max(DEFAULT_EDIT_TIMESCALE);
         let duration = record.mapping.target.duration.seconds().max(0.0);
         record.mapping.target = CmTimeRange {
@@ -482,9 +492,9 @@ extern "C" fn segment_time_mapping(this: Id, _: Sel) -> CmTimeMapping {
 }
 
 extern "C" fn segment_is_empty(this: Id, _: Sel) -> bool {
-    SEGMENTS
-        .value(this)
-        .is_none_or(|state| !state.mapping.source.start.is_numeric() || !state.mapping.source.duration.is_numeric())
+    SEGMENTS.value(this).is_none_or(|state| {
+        state.mapping.source.start.flags & TIME_VALID == 0 || state.mapping.source.duration.flags & TIME_VALID == 0
+    })
 }
 
 extern "C" fn segment_is_equal(this: Id, _: Sel, other: Id) -> bool {

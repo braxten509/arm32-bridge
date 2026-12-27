@@ -32,6 +32,9 @@ pub(super) const STATUS_COMPLETED: isize = 2;
 pub(super) const STATUS_FAILED: isize = 3;
 pub(super) const STATUS_CANCELLED: isize = 4;
 
+/// `AVErrorFileAlreadyExists`.
+const ERROR_FILE_ALREADY_EXISTS: isize = -11823;
+
 const FILE_TYPE_QUICKTIME: &str = "com.apple.quicktime-movie";
 const FILE_TYPE_MP4: &str = "public.mpeg-4";
 const FILE_TYPE_APPLE_VIDEO: &str = "com.apple.m4v-video";
@@ -66,13 +69,11 @@ struct WriterState {
 
 impl Drop for WriterState {
     fn drop(&mut self) {
-        if let Some(movie) = self.movie.take() {
-            movie.discard();
-        }
         counted::release(self.url);
         counted::release(self.file_type);
         counted::release(self.error);
         for input in self.inputs.drain(..) {
+            inputs::detach_if_owned(input);
             counted::release(input);
         }
         for group in self.input_groups.drain(..) {
@@ -163,19 +164,25 @@ pub(super) fn with_movie<Output>(
     work(movie, session_start)
 }
 
-/// Transitions `writer` into `STATUS_FAILED` with an `AVFoundationErrorDomain` error.
+/// Transitions `writer` into `STATUS_FAILED` with an `AVFoundationErrorDomain` error, and throws
+/// its unfinished file away. A writer that ended already stays as it ended.
 pub(super) fn fail_writer(writer: Id, code: isize, message: &str) {
     let Some(lock) = WRITERS.value(writer) else {
         return;
     };
     will_change(writer, "status");
     will_change(writer, "error");
-    let old_error = {
+    let (old_error, movie) = {
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.status = STATUS_FAILED;
-        let new_error = extras::error(ERROR_DOMAIN, code, message);
-        std::mem::replace(&mut state.error, new_error)
+        if matches!(state.status, STATUS_UNKNOWN | STATUS_WRITING) {
+            state.status = STATUS_FAILED;
+            let new_error = extras::error(ERROR_DOMAIN, code, message);
+            (std::mem::replace(&mut state.error, new_error), state.movie.take())
+        } else {
+            (0, None)
+        }
     };
+    drop(movie);
     counted::release(old_error);
     did_change(writer, "error");
     did_change(writer, "status");
@@ -450,7 +457,12 @@ extern "C" fn writer_start_writing(this: Id, _: Sel) -> bool {
     let mut movie = match Movie::create(&path, quicktime) {
         Ok(movie) => movie,
         Err(error) => {
-            fail_writer(this, ERROR_UNKNOWN, &format!("Cannot create movie file: {error}"));
+            let code = if error.kind() == std::io::ErrorKind::AlreadyExists {
+                ERROR_FILE_ALREADY_EXISTS
+            } else {
+                ERROR_UNKNOWN
+            };
+            fail_writer(this, code, &format!("Cannot create movie file: {error}"));
             return false;
         }
     };
@@ -503,20 +515,20 @@ extern "C" fn writer_cancel_writing(this: Id, _: Sel) {
         return;
     };
     will_change(this, "status");
+    // A finish under way sees this and throws its file away.
     let (movie, input_list) = {
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if matches!(state.status, STATUS_COMPLETED | STATUS_FAILED | STATUS_CANCELLED) {
-            return;
+        if matches!(state.status, STATUS_UNKNOWN | STATUS_WRITING) {
+            state.status = STATUS_CANCELLED;
+            (state.movie.take(), state.inputs.clone())
+        } else {
+            (None, Vec::new())
         }
-        state.status = STATUS_CANCELLED;
-        (state.movie.take(), state.inputs.clone())
     };
     for input in input_list {
         inputs::mark_input_finished(input);
     }
-    if let Some(movie) = movie {
-        movie.discard();
-    }
+    drop(movie);
     did_change(this, "status");
 }
 
@@ -525,7 +537,7 @@ fn finish_sync(writer: Id) -> bool {
         return false;
     };
     let optimize = (runtime::send(writer, "shouldOptimizeForNetworkUse", &[]) & 0xFF) != 0;
-    let (mut movie, input_list, session_start) = {
+    let (mut movie, input_list, session_start, session_end) = {
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if state.status != STATUS_WRITING {
             return state.status == STATUS_COMPLETED;
@@ -533,26 +545,31 @@ fn finish_sync(writer: Id) -> bool {
         let Some(movie) = state.movie.take() else {
             return false;
         };
-        (movie, state.inputs.clone(), state.session_start)
+        (movie, state.inputs.clone(), state.session_start, state.session_end)
     };
     for input in input_list {
         if let Err(error) = inputs::finish_input(input, &mut movie, session_start) {
-            movie.discard();
             fail_writer(writer, ERROR_UNKNOWN, &error);
             return false;
         }
     }
+    movie.finalize_timings(session_start, session_end);
     if let Err(error) = movie.finish(optimize) {
         fail_writer(writer, ERROR_UNKNOWN, &format!("Cannot finish movie file: {error}"));
         return false;
     }
     will_change(writer, "status");
-    {
+    let completed = {
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.status = STATUS_COMPLETED;
-    }
+        let completed = state.status == STATUS_WRITING;
+        if completed {
+            state.status = STATUS_COMPLETED;
+            movie.keep();
+        }
+        completed
+    };
     did_change(writer, "status");
-    true
+    completed
 }
 
 extern "C" fn writer_finish_writing(this: Id, _: Sel) -> bool {

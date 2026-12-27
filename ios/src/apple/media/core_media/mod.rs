@@ -5,7 +5,7 @@
 //!
 //! Main parts, in order: job submodules, shared retain and release, `register`, and `forget`.
 
-mod audio_formats;
+pub(in crate::apple::media) mod audio_formats;
 mod audio_tap;
 mod buffer_queue;
 mod constants;

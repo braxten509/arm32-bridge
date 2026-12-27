@@ -66,6 +66,18 @@ pub(super) fn forget(object: Id) {
     }
 }
 
+/// Returns a copy of the stored native-endian `AudioChannelLayout` bytes for `description`, if any.
+pub(in crate::apple::media) fn channel_layout_bytes(description: Id) -> Vec<u8> {
+    if description == 0 {
+        return Vec::new();
+    }
+    kept()
+        .as_ref()
+        .and_then(|table| table.get(&description))
+        .map(|entry| entry.layout.as_ref().clone())
+        .unwrap_or_default()
+}
+
 /// Registers the sound description functions.
 pub(super) fn register(registry: &mut Registry) {
     for (name, function) in [

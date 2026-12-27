@@ -79,6 +79,24 @@ extern "C" fn tagged_adaptor_init(this: Id, _: Sel, input: Id, attributes: Id) -
         );
         return 0;
     }
+    let settings = runtime::send(input, "outputSettings", &[]);
+    let compression = if settings != 0 {
+        collections::dictionary_named(settings, "AVVideoCompressionPropertiesKey")
+    } else {
+        0
+    };
+    let layer_ids = if compression != 0 {
+        collections::dictionary_named(compression, "MVHEVCVideoLayerIDs")
+    } else {
+        0
+    };
+    if layer_ids == 0 {
+        collections::raise_named(
+            "NSInvalidArgumentException",
+            "*** -[AVAssetWriterInputTaggedPixelBufferGroupAdaptor initWithAssetWriterInput:sourcePixelBufferAttributes:] Cannot create a new tagged buffer group adaptor with missing value for kVTCompressionPropertyKey_MVHEVCVideoLayerIDs key in the writer input's outputSettings".to_string(),
+        );
+        return 0;
+    }
     let copied = if attributes != 0 {
         runtime::send(attributes, "copy", &[])
     } else {

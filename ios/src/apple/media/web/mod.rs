@@ -15,6 +15,7 @@ mod conversation;
 mod cookie_lines;
 mod cookies_and_cache;
 mod escape;
+mod film_fetch;
 mod ftp_stream;
 mod http_authentication;
 mod http_message;
@@ -52,6 +53,7 @@ mod network_tests;
 #[cfg(test)]
 mod web_tests;
 
+pub(crate) use film_fetch::fetch_film;
 pub use network_constants::CFStreamError;
 pub(crate) use transport::build_ns_http_response;
 

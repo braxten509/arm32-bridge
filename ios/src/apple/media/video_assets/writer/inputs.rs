@@ -14,7 +14,7 @@ use super::asset_writer::{self, STATUS_WRITING};
 use super::encoding::{encode_and_write_picture, parse_video_settings, update_video_atom};
 use super::movie::{Media, Movie, Packet};
 use super::sound_track::{Place, SoundTrack};
-use crate::apple::core_data::string;
+use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Size, Transform, IDENTITY};
 use crate::apple::media::core_video::{self, CmTime};
 use crate::apple::media::video_toolbox::encoder::VideoEncoder;
@@ -66,6 +66,8 @@ pub(super) struct InputState {
     pub(super) key_interval: u32,
     sound: SoundTrack,
     finished: bool,
+    /// Why the movie can't go on, to be told once the input's lock is let go.
+    pub(super) failure: Option<String>,
     transform: Transform,
     natural_size: Size,
     pending_pull: Option<(usize, DoneBlock)>,
@@ -149,6 +151,12 @@ pub(super) fn attach_to_writer(input: Id, writer: Id) {
     }
 }
 
+pub(super) fn detach_if_owned(input: Id) {
+    if let Some(lock) = INPUTS.value(input) {
+        lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).writer = 0;
+    }
+}
+
 pub(super) fn dimensions_of(input: Id) -> (usize, usize) {
     INPUTS
         .value(input)
@@ -173,6 +181,8 @@ pub(super) fn prepare_track(input: Id, movie: &mut Movie) {
         return;
     };
     let language = string::get(runtime::send(input, "languageCode", &[]));
+    let media_time_scale = runtime::send(input, "mediaTimeScale", &[]) as i32;
+    let explicit_scale = (media_time_scale > 0).then_some(media_time_scale as u32);
     let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let media = match state.media_kind.as_str() {
         VIDEO => Media::Video {
@@ -193,7 +203,7 @@ pub(super) fn prepare_track(input: Id, movie: &mut Movie) {
         state.transform.tx,
         state.transform.ty,
     ];
-    state.track_index = Some(movie.add_track(media, transform, &language));
+    state.track_index = Some(movie.add_track(media, transform, &language, explicit_scale));
 }
 
 /// Fires any stored `requestMediaDataWhenReadyOnQueue:usingBlock:` callback once ready.
@@ -238,6 +248,7 @@ pub(super) fn finish_input(input: Id, movie: &mut Movie, session_start: Option<f
                 present: seconds,
                 decode: seconds,
                 duration: frame_duration,
+                explicit_duration: false,
                 key: frame.keyframe,
             };
             movie
@@ -268,11 +279,28 @@ fn append_sound(state: &mut InputState, sample: Id) -> bool {
             },
         )
     });
-    if let Err(reason) = &written {
-        crate::log!("AVAssetWriter: {reason}");
-        asset_writer::fail_writer(writer, ERROR_UNKNOWN, reason);
+    match written {
+        Ok(()) => true,
+        Err(reason) => {
+            crate::log!("AVAssetWriter: {reason}");
+            state.failure = Some(reason);
+            false
+        }
     }
-    written.is_ok()
+}
+
+/// Runs `work` on the input's state, then tells the writer of a failure with no lock held: its
+/// observers may ask the input things.
+fn locked_then_told(lock: &Mutex<InputState>, work: impl FnOnce(&mut InputState) -> bool) -> bool {
+    let (done, writer, failure) = {
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let done = work(&mut state);
+        (done, state.writer, state.failure.take())
+    };
+    if let Some(reason) = failure {
+        asset_writer::fail_writer(writer, ERROR_UNKNOWN, &reason);
+    }
+    done
 }
 
 /// Appends a pixel buffer from `AVAssetWriterInputPixelBufferAdaptor`.
@@ -280,11 +308,11 @@ pub(super) fn append_pixel_buffer(input: Id, pixel_buffer: Id, presentation_time
     let Some(lock) = INPUTS.value(input) else {
         return false;
     };
-    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if state.finished || asset_writer::status_of(state.writer) != STATUS_WRITING {
-        return false;
-    }
-    encode_and_write_picture(&mut state, pixel_buffer, presentation_time)
+    locked_then_told(lock, |state| {
+        !state.finished
+            && asset_writer::status_of(state.writer) == STATUS_WRITING
+            && encode_and_write_picture(state, pixel_buffer, presentation_time)
+    })
 }
 
 /// Appends raw timed bytes (captions or metadata) directly to `input`'s track.
@@ -315,6 +343,7 @@ pub(super) fn append_raw_packet(input: Id, bytes: &[u8], start: CmTime, duration
             present: relative,
             decode: relative,
             duration: duration_seconds,
+            explicit_duration: true,
             key: true,
         };
         movie
@@ -340,6 +369,26 @@ extern "C" fn input_init(this: Id, _: Sel, media_type: Id, settings: Id) -> Id {
 
 extern "C" fn input_init_hint(this: Id, _: Sel, media_type: Id, settings: Id, hint: Id) -> Id {
     let media_kind = string::get(media_type);
+    if media_kind == VIDEO && settings != 0 {
+        let codec_value = collections::dictionary_named(settings, "AVVideoCodecKey");
+        let codec_text = if codec_value != 0 && string::is_string(codec_value) {
+            string::get(codec_value)
+        } else {
+            String::new()
+        };
+        if codec_text == "hvc1" || codec_text == "hev1" {
+            let compression = collections::dictionary_named(settings, "AVVideoCompressionPropertiesKey");
+            if compression != 0 && collections::dictionary_named(compression, "MVHEVCViewIDs") != 0 {
+                collections::raise_named(
+                    "NSInvalidArgumentException",
+                    format!(
+                        "*** -[AVAssetWriterInput initWithMediaType:outputSettings:sourceFormatHint:] Compression property MVHEVCViewIDs is not supported for video codec type {codec_text}"
+                    ),
+                );
+                return 0;
+            }
+        }
+    }
     let (hevc, width, height, bit_rate, frame_rate, key_interval) = parse_video_settings(settings);
     let copied_settings = if settings != 0 {
         runtime::send(settings, "copy", &[])
@@ -368,8 +417,9 @@ extern "C" fn input_init_hint(this: Id, _: Sel, media_type: Id, settings: Id, hi
         bit_rate,
         frame_rate,
         key_interval,
-        sound: SoundTrack::new(settings),
+        sound: SoundTrack::new(settings, hint),
         finished: false,
+        failure: None,
         transform: IDENTITY,
         natural_size: Size::default(),
         pending_pull: None,
@@ -447,18 +497,21 @@ extern "C" fn input_append_sample(this: Id, _: Sel, sample: Id) -> bool {
     let Some(lock) = INPUTS.value(this) else {
         return false;
     };
-    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    locked_then_told(lock, |state| append_to(state, sample))
+}
+
+fn append_to(state: &mut InputState, sample: Id) -> bool {
     if state.finished || asset_writer::status_of(state.writer) != STATUS_WRITING {
         return false;
     }
     let image = core_video::with_sample_ref(sample, |entry| (entry.image, entry.time));
     if let Some((pixel_buffer, time)) = image {
         if pixel_buffer != 0 {
-            return encode_and_write_picture(&mut state, pixel_buffer, time);
+            return encode_and_write_picture(state, pixel_buffer, time);
         }
     }
     if state.media_kind == AUDIO {
-        return append_sound(&mut state, sample);
+        return append_sound(state, sample);
     }
     let Some((bytes, presentation_time, duration, description)) = read_sample_packet(sample) else {
         return false;
@@ -477,7 +530,8 @@ extern "C" fn input_append_sample(this: Id, _: Sel, sample: Id) -> bool {
     } else {
         present_seconds
     };
-    let duration_seconds = if duration.is_numeric() && duration.seconds() > 0.0 {
+    let explicit_duration = duration.is_numeric() && duration.seconds() > 0.0;
+    let duration_seconds = if explicit_duration {
         duration.seconds()
     } else {
         1.0 / f64::from(state.frame_rate.max(1.0))
@@ -487,6 +541,9 @@ extern "C" fn input_append_sample(this: Id, _: Sel, sample: Id) -> bool {
         .flatten();
     let hevc = state.hevc;
     asset_writer::with_movie(state.writer, |movie, session_start| {
+        if presentation_time.is_numeric() {
+            movie.maybe_adjust_video_scale(track_index, presentation_time.timescale);
+        }
         if let Some(config) = config {
             update_video_atom(movie, track_index, hevc, &config.parameter_sets);
         }
@@ -496,6 +553,7 @@ extern "C" fn input_append_sample(this: Id, _: Sel, sample: Id) -> bool {
             present: (present_seconds - base).max(0.0),
             decode: (decode_seconds - base).max(0.0),
             duration: duration_seconds,
+            explicit_duration,
             key: true,
         };
         movie

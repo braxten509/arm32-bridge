@@ -1,6 +1,6 @@
-//! MP4/MOV and audio-file track inspection, `AVAsset`, `AVAssetTrack`, and `AVPlayerItemTrack`.
+//! MP4/MOV and audio-file track inspection, `AVAsset`, and `AVAssetTrack`.
 //!
-//! Used by `super::{audio_mix, mod, reader, video_assets_tests}`. Uses `super::{audio_mix, game_fed}`,
+//! Used by `super::{audio_mix, mod, player_items, reader, video_assets_tests}`. Uses `super::game_fed`,
 //! `super::super::core_video`, `crate::apple::audio::{audio_file, sound}`,
 //! `crate::apple::shared::{object, properties, stubs}`, `crate::apple_objects::runtime`, and
 //! `crate::fw::{collections, geometry, string}`.
@@ -9,23 +9,20 @@
 //! and `file_tracks`, `register`, module-internal track lookups, and Objective-C handlers.
 
 use super::super::core_video::{self, CmTime, CmTimeRange};
+use super::super::media::{asset_summary, remote_url_of_asset};
 use super::super::video_toolbox::Mp4VideoTrack;
-use super::audio_mix::volume_at;
-use super::{compositions, game_fed, AUDIO, VIDEO};
+use super::asset_loading::{asset_load_values, asset_status_of_value};
+use super::{game_fed, AUDIO, VIDEO};
 use crate::apple::audio::audio_file::{self, Asbd};
 use crate::apple::audio::sound;
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{self, Size, Transform};
-use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
-use crate::apple::shared::done_blocks;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
-use crate::apple::shared::stored_settings::{stored_settings, Setting};
 use crate::apple::shared::stubs::return_true;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::Mutex;
@@ -33,12 +30,12 @@ use std::sync::Mutex;
 const BOX_HEADER_SIZE: usize = 8;
 const EXTENDED_BOX_HEADER_SIZE: usize = 16;
 const FIXED_POINT_SCALE: f64 = 65_536.0;
-/// `AVKeyValueStatusLoaded`.
-const KEY_VALUE_STATUS_LOADED: isize = 2;
+/// Time scale of the lengths of remote videos.
+const REMOTE_TIMESCALE: i32 = 600;
 const BOOL_BYTE_MASK: usize = 0xFF;
 const STEREO: u32 = 2;
 /// Kept on an asset once its duration was asked for, from when on items made from it know it too.
-const DURATION_READ: &str = "durationRead";
+pub(super) const DURATION_READ: &str = "durationRead";
 
 static TRACKS: Mutex<Option<HashMap<Id, (Id, TrackInfo)>>> = Mutex::new(None);
 
@@ -253,27 +250,6 @@ pub(super) fn register() {
             ("formatDescriptions", track_format_descriptions as usize),
         ],
     );
-    let item = runtime::class_named("AVPlayerItem");
-    stored_settings(item, &[("audioTimePitchAlgorithm", Setting::Copied)]);
-    methods(
-        item,
-        &[
-            ("duration", item_duration as usize),
-            ("tracks", item_tracks as usize),
-            ("presentationSize", item_presentation_size as usize),
-            ("audioMix", item_audio_mix as usize),
-            ("setAudioMix:", item_set_audio_mix as usize),
-        ],
-    );
-    let item_track = define_class("AVPlayerItemTrack", "NSObject", 8);
-    methods(
-        item_track,
-        &[
-            ("assetTrack", item_track_asset_track as usize),
-            ("isEnabled", item_track_enabled as usize),
-            ("setEnabled:", item_track_set_enabled as usize),
-        ],
-    );
 }
 
 /// Splits top-level ISO BMFF boxes directly inside `bytes` into `(kind, payload)` slices.
@@ -331,7 +307,15 @@ pub(super) fn asset_tracks(asset: Id) -> Vec<Id> {
     if property_get(asset, "url").unwrap_or(0) == 0 {
         return Vec::new();
     }
-    let infos = match asset_path(asset).map(|path| file_tracks(&path)) {
+    // A remote file tells its tracks over the network; a failed load is tried again later.
+    let found = match remote_url_of_asset(asset) {
+        Some(_) => match asset_summary(asset) {
+            Some(summary) => Some(Ok(summary.tracks.clone())),
+            None => return Vec::new(),
+        },
+        None => asset_path(asset).map(|path| file_tracks(&path)),
+    };
+    let infos = match found {
         Some(Ok(tracks)) => tracks,
         Some(Err(error)) => {
             crate::log!("AVAsset: {error}");
@@ -422,6 +406,9 @@ extern "C" fn asset_track_with_id(this: Id, _selector: Sel, id: i32) -> Id {
 /// Returns the MP4 movie-header duration when present, otherwise the longest track's duration.
 extern "C" fn asset_duration(this: Id, _selector: Sel) -> CmTime {
     property_set(this, DURATION_READ, 1);
+    if let Some(summary) = asset_summary(this) {
+        return remote_time(summary.duration);
+    }
     if let Some(path) = asset_path(this) {
         if let Ok(Some(moov)) = read_moov_bytes(&path) {
             if let Some((duration, timescale)) = mp4_movie_duration(&moov) {
@@ -446,10 +433,17 @@ extern "C" fn asset_is_readable(this: Id, _selector: Sel) -> bool {
 
 /// Reports whether the asset has tracks and can therefore be played.
 extern "C" fn asset_is_playable(this: Id, _selector: Sel) -> bool {
+    if remote_url_of_asset(this).is_some() {
+        return asset_summary(this).is_some();
+    }
     !asset_tracks(this).is_empty()
 }
 
 extern "C" fn asset_natural_size(this: Id, _selector: Sel) -> Size {
+    // An HLS asset has no tracks; its playlist names the size.
+    if let Some(summary) = asset_summary(this).filter(|summary| summary.playlist.is_some()) {
+        return summary.size;
+    }
     asset_tracks(this)
         .into_iter()
         .filter_map(track_of)
@@ -462,32 +456,6 @@ extern "C" fn asset_natural_size(this: Id, _selector: Sel) -> Size {
             width: 0.0,
             height: 0.0,
         })
-}
-
-/// Loads asset tracks and invokes `handler` later on the main thread.
-extern "C" fn asset_load_values(this: Id, _selector: Sel, keys: Id, handler: usize) {
-    if collections::array_items(keys)
-        .into_iter()
-        .any(|key| string::get(key) == "duration")
-    {
-        property_set(this, DURATION_READ, 1);
-    }
-    if !game_fed::is_game_fed(this) {
-        asset_tracks(this);
-        return done_blocks::tell(handler, &[]);
-    }
-    // The game may take a while to hand over its film, and may need this thread for it.
-    let handler = block_copy(handler as *mut BlockHeader) as usize;
-    game_fed::gather_then(this, move || {
-        asset_tracks(this);
-        done_blocks::tell(handler, &[]);
-        block_release(handler as *mut BlockHeader);
-    });
-}
-
-/// Returns `AVKeyValueStatusLoaded` (`2`).
-extern "C" fn asset_status_of_value(_this: Id, _selector: Sel, _key: Id, _error: *mut Id) -> isize {
-    KEY_VALUE_STATUS_LOADED
 }
 
 extern "C" fn track_id(this: Id, _selector: Sel) -> i32 {
@@ -589,84 +557,13 @@ fn sound_format(path: Option<String>, info: &TrackInfo) -> Asbd {
     )
 }
 
-fn item_is_ready(item: Id) -> bool {
-    property_get(item, "loadStatus") == Some(1)
-}
-
-/// The item's duration, which its asset tells: a composition has its own way.
-///
-/// Before the item is ready it is known only for a composition, and for a file whose length was asked for already.
-extern "C" fn item_duration(this: Id, _selector: Sel) -> CmTime {
-    let asset = property_get(this, "asset").unwrap_or(0) as Id;
-    let is_known =
-        item_is_ready(this) || compositions::is_composition(asset) || property_get(asset, DURATION_READ) == Some(1);
-    if asset == 0 || !is_known {
-        return CmTime {
+/// A remote video's length; indefinite for a live one.
+pub(super) fn remote_time(seconds: Option<f64>) -> CmTime {
+    match seconds {
+        Some(seconds) => CmTime::new((seconds * f64::from(REMOTE_TIMESCALE)).round() as i64, REMOTE_TIMESCALE),
+        None => CmTime {
             flags: core_video::TIME_VALID | core_video::TIME_INDEFINITE,
             ..CmTime::INVALID
-        };
+        },
     }
-    ask(asset, "duration")
-}
-
-/// The item's tracks: a composition's at once, a file's when the item is ready.
-extern "C" fn item_tracks(this: Id, _selector: Sel) -> Id {
-    let asset = property_get(this, "asset").unwrap_or(0) as Id;
-    if !item_is_ready(this) && !compositions::is_composition(asset) {
-        return collections::array_autoreleased(&[]);
-    }
-    if let Some(list) = property_get(this, "itemTracks") {
-        return list as Id;
-    }
-    let list: Vec<Id> = collections::array_items(runtime::send(asset, "tracks", &[]))
-        .into_iter()
-        .map(|track| {
-            let item_track = runtime::alloc_instance(runtime::class_named("AVPlayerItemTrack"));
-            property_set(item_track, "assetTrack", track as u64);
-            item_track
-        })
-        .collect();
-    let array = collections::array_from(&list);
-    property_set(this, "itemTracks", array as u64);
-    array
-}
-
-extern "C" fn item_presentation_size(this: Id, _selector: Sel) -> Size {
-    let asset = property_get(this, "asset").unwrap_or(0) as Id;
-    if asset == 0 || !item_is_ready(this) {
-        Size {
-            width: 0.0,
-            height: 0.0,
-        }
-    } else {
-        ask(asset, "naturalSize")
-    }
-}
-
-extern "C" fn item_set_audio_mix(this: Id, _selector: Sel, mix: Id) {
-    property_set_held(this, "audioMix", mix);
-    crate::apple::media::media::audio_mix_set(this);
-    let volumes: Vec<f32> = collections::array_items(property_get(mix, "inputParameters").unwrap_or(0) as Id)
-        .into_iter()
-        .map(|parameters| volume_at(parameters, 0.0))
-        .collect();
-    crate::log!(
-        "AVPlayerItem: audio mix set (track volumes at the start: {volumes:?}); the phone's video player plays the movie's own sound level"
-    );
-}
-
-extern "C" fn item_audio_mix(this: Id, _selector: Sel) -> Id {
-    property_get(this, "audioMix").unwrap_or(0) as Id
-}
-
-extern "C" fn item_track_asset_track(this: Id, _selector: Sel) -> Id {
-    property_get(this, "assetTrack").unwrap_or(0) as Id
-}
-
-extern "C" fn item_track_enabled(this: Id, _selector: Sel) -> bool {
-    property_get(this, "disabled").unwrap_or(0) == 0
-}
-
-extern "C" fn item_track_set_enabled(this: Id, _selector: Sel, enabled: bool) {
-    property_set(this, "disabled", (!enabled) as u64);
 }

@@ -11,6 +11,7 @@
 
 use std::sync::Mutex;
 
+use super::super::media::{asset_summary, remote_url_of_asset};
 use super::media_selection_options::{
     self, group_allows_empty_of, group_characteristic, group_default_option_of, is_group, make_group, make_option,
     option_media_target, OptionState,
@@ -160,6 +161,14 @@ fn asset_has_playlist_extension(asset: Id, path: &str) -> bool {
 }
 
 fn build_groups_for_asset(asset: Id) -> Vec<(String, Id)> {
+    // A remote playlist names its renditions; a remote file has no groups until it is here.
+    if remote_url_of_asset(asset).is_some() {
+        let summary = asset_summary(asset);
+        return match summary.as_ref().and_then(|summary| summary.playlist.as_ref()) {
+            Some((_, text)) => build_hls_groups(&parse_hls_media_renditions(text)),
+            None => Vec::new(),
+        };
+    }
     let Some(path) = asset_path(asset) else {
         return Vec::new();
     };
@@ -179,7 +188,7 @@ fn build_groups_for_asset(asset: Id) -> Vec<(String, Id)> {
     let mut audio_options = Vec::new();
     let mut legible_options = Vec::new();
     for detail in details {
-        let language = detail.extended_language_tag.or(detail.language_code);
+        let language = detail.language_tag();
         let display_name = detail
             .display_name
             .or_else(|| language.clone())

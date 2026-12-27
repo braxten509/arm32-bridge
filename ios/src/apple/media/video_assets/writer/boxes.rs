@@ -6,10 +6,11 @@
 //! Main parts, in order: box-packing primitives, `file_type`, `movie_header`, track box builders,
 //! sample-table builders (`stsd`, `stts`, `ctts`, `stss`, `stsc`, `stsz`, `co64`), and metadata boxes.
 
+use super::edit_list::{build_edts, Placement};
 use super::movie::{Entry, Media, Track, MOVIE_SCALE};
 
 const FULL_BOX_FLAGS_ENABLED: u32 = 0x0000_0003;
-const FIXED_ONE: u32 = 0x0001_0000;
+pub(super) const FIXED_ONE: u32 = 0x0001_0000;
 const FIXED_W_ONE: u32 = 0x4000_0000;
 const SOUND_FULL_VOLUME: u16 = 0x0100;
 const DEFAULT_VIDEO_DEPTH: u16 = 0x0018;
@@ -38,7 +39,11 @@ pub(super) fn file_type(quicktime: bool) -> Vec<u8> {
 
 /// Builds the complete `moov` box; every chunk offset is shifted forward by `shift` bytes.
 pub(super) fn movie_header(tracks: &[Track], facts: &[(String, String)], quicktime: bool, shift: u64) -> Vec<u8> {
-    let movie_duration = tracks.iter().map(track_duration_in_movie_scale).max().unwrap_or(0);
+    let movie_duration = tracks
+        .iter()
+        .map(|track| Placement::of(track).duration())
+        .max()
+        .unwrap_or(0);
     let next_track_id = (tracks.len() as u32).saturating_add(1).max(1);
     let mut body = Vec::new();
     body.extend_from_slice(&build_mvhd(movie_duration, next_track_id));
@@ -52,7 +57,7 @@ pub(super) fn movie_header(tracks: &[Track], facts: &[(String, String)], quickti
     wrap_box(b"moov", &body)
 }
 
-fn wrap_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+pub(super) fn wrap_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let total = (body.len() + 8) as u32;
     let mut bytes = Vec::with_capacity(body.len() + 8);
     bytes.extend_from_slice(&total.to_be_bytes());
@@ -61,7 +66,7 @@ fn wrap_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn wrap_full_box(kind: &[u8; 4], version: u8, flags: u32, body: &[u8]) -> Vec<u8> {
+pub(super) fn wrap_full_box(kind: &[u8; 4], version: u8, flags: u32, body: &[u8]) -> Vec<u8> {
     let mut payload = Vec::with_capacity(body.len() + 4);
     payload.push(version);
     payload.extend_from_slice(&flags.to_be_bytes()[1..4]);
@@ -108,7 +113,7 @@ fn track_duration_ticks(track: &Track) -> u64 {
     last_end.max(0) as u64
 }
 
-fn track_duration_in_movie_scale(track: &Track) -> u64 {
+pub(super) fn track_duration_in_movie_scale(track: &Track) -> u64 {
     let ticks = track_duration_ticks(track);
     let scale = u64::from(track.scale.max(1));
     (ticks.saturating_mul(u64::from(MOVIE_SCALE)) + scale / 2) / scale
@@ -143,9 +148,12 @@ fn build_mvhd(duration: u64, next_track_id: u32) -> Vec<u8> {
 }
 
 fn build_trak(track: &Track, track_id: u32, movie_duration: u64, quicktime: bool, shift: u64) -> Vec<u8> {
-    let track_movie_duration = track_duration_in_movie_scale(track).min(movie_duration);
+    let placement = Placement::of(track);
     let mut body = Vec::new();
-    body.extend_from_slice(&build_tkhd(track, track_id, track_movie_duration));
+    body.extend_from_slice(&build_tkhd(track, track_id, placement.duration().min(movie_duration)));
+    if let Some(edits) = build_edts(track, &placement) {
+        body.extend_from_slice(&edits);
+    }
     body.extend_from_slice(&build_mdia(track, quicktime, shift));
     wrap_box(b"trak", &body)
 }
@@ -170,7 +178,10 @@ fn build_tkhd(track: &Track, track_id: u32, duration: u64) -> Vec<u8> {
     push_transform_matrix(&mut body, track.transform);
     body.extend_from_slice(&(width << 16).to_be_bytes());
     body.extend_from_slice(&(height << 16).to_be_bytes());
-    wrap_full_box(b"tkhd", 1, FULL_BOX_FLAGS_ENABLED, &body)
+    // A track that lies wholly past the session's end is kept, switched off.
+    let hidden = !track.entries.is_empty() && Placement::of(track).shown == 0;
+    let flags = if hidden { 0 } else { FULL_BOX_FLAGS_ENABLED };
+    wrap_full_box(b"tkhd", 1, flags, &body)
 }
 
 fn build_mdia(track: &Track, quicktime: bool, shift: u64) -> Vec<u8> {
@@ -254,8 +265,19 @@ fn build_stsd(media: &Media) -> Vec<u8> {
             height,
             atom,
         } => build_video_sample_entry(*codec, *width as u16, *height as u16, atom),
-        Media::Pcm { rate, channels } => build_audio_sample_entry(b"sowt", *rate, *channels, None),
-        Media::Aac { rate, channels, setup } => build_audio_sample_entry(b"mp4a", *rate, *channels, Some(setup)),
+        Media::Pcm {
+            rate,
+            channels,
+            bits,
+            flags,
+            channel_layout,
+        } => build_lpcm_sample_entry(*rate, *channels, *bits, *flags, channel_layout),
+        Media::Aac {
+            rate,
+            channels,
+            setup,
+            channel_layout,
+        } => build_audio_sample_entry(b"mp4a", *rate, *channels, Some(setup), channel_layout),
         Media::Text => build_text_sample_entry(),
         Media::Metadata { keys } => build_metadata_sample_entry(keys),
     };
@@ -290,7 +312,43 @@ fn build_video_sample_entry(codec: [u8; 4], width: u16, height: u16, atom: &[u8]
     wrap_box(&codec, &body)
 }
 
-fn build_audio_sample_entry(codec: &[u8; 4], rate: u32, channels: u16, aac_setup: Option<&[u8]>) -> Vec<u8> {
+/// Builds a QuickTime Sound Sample Description Version 2 (`lpcm`) box matching Apple's writer.
+fn build_lpcm_sample_entry(rate: u32, channels: u16, bits: u16, flags: u32, channel_layout: &[u8]) -> Vec<u8> {
+    let channel_count = u32::from(channels.max(1));
+    let bit_depth = u32::from(bits.max(8));
+    let bytes_per_packet = channel_count * bit_depth.div_ceil(8);
+    let mut body = Vec::with_capacity(64 + channel_layout.len());
+    body.extend_from_slice(&[0u8; 6]);
+    body.extend_from_slice(&1u16.to_be_bytes());
+    body.extend_from_slice(&2u16.to_be_bytes());
+    body.extend_from_slice(&0u16.to_be_bytes());
+    body.extend_from_slice(&0u32.to_be_bytes());
+    body.extend_from_slice(&3u16.to_be_bytes());
+    body.extend_from_slice(&16u16.to_be_bytes());
+    body.extend_from_slice(&(-2i16).to_be_bytes());
+    body.extend_from_slice(&0u16.to_be_bytes());
+    body.extend_from_slice(&FIXED_ONE.to_be_bytes());
+    body.extend_from_slice(&72u32.to_be_bytes());
+    body.extend_from_slice(&f64::from(rate.max(1)).to_be_bytes());
+    body.extend_from_slice(&channel_count.to_be_bytes());
+    body.extend_from_slice(&0x7F00_0000u32.to_be_bytes());
+    body.extend_from_slice(&bit_depth.to_be_bytes());
+    body.extend_from_slice(&flags.to_be_bytes());
+    body.extend_from_slice(&bytes_per_packet.to_be_bytes());
+    body.extend_from_slice(&1u32.to_be_bytes());
+    if !channel_layout.is_empty() {
+        body.extend_from_slice(&build_chan_box(channel_layout));
+    }
+    wrap_box(b"lpcm", &body)
+}
+
+fn build_audio_sample_entry(
+    codec: &[u8; 4],
+    rate: u32,
+    channels: u16,
+    aac_setup: Option<&[u8]>,
+    channel_layout: &[u8],
+) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(&[0u8; 6]);
     body.extend_from_slice(&1u16.to_be_bytes());
@@ -303,7 +361,40 @@ fn build_audio_sample_entry(codec: &[u8; 4], rate: u32, channels: u16, aac_setup
     if let Some(setup) = aac_setup {
         body.extend_from_slice(&build_esds(setup));
     }
+    if !channel_layout.is_empty() {
+        body.extend_from_slice(&build_chan_box(channel_layout));
+    }
     wrap_box(codec, &body)
+}
+
+/// Serializes a native-endian CoreAudio `AudioChannelLayout` into a big-endian QuickTime `chan` box.
+fn build_chan_box(layout: &[u8]) -> Vec<u8> {
+    if layout.len() < 12 {
+        return Vec::new();
+    }
+    let tag = u32::from_ne_bytes(layout[0..4].try_into().unwrap());
+    let bitmap = u32::from_ne_bytes(layout[4..8].try_into().unwrap());
+    let count = u32::from_ne_bytes(layout[8..12].try_into().unwrap());
+    let mut body = Vec::with_capacity(12 + (count as usize) * 20);
+    body.extend_from_slice(&tag.to_be_bytes());
+    body.extend_from_slice(&bitmap.to_be_bytes());
+    body.extend_from_slice(&count.to_be_bytes());
+    for index in 0..count as usize {
+        let base = 12 + index * 20;
+        if base + 20 > layout.len() {
+            break;
+        }
+        let label = u32::from_ne_bytes(layout[base..base + 4].try_into().unwrap());
+        let flags = u32::from_ne_bytes(layout[base + 4..base + 8].try_into().unwrap());
+        body.extend_from_slice(&label.to_be_bytes());
+        body.extend_from_slice(&flags.to_be_bytes());
+        for coord in 0..3 {
+            let offset = base + 8 + coord * 4;
+            let value = f32::from_ne_bytes(layout[offset..offset + 4].try_into().unwrap());
+            body.extend_from_slice(&value.to_be_bytes());
+        }
+    }
+    wrap_full_box(b"chan", 0, 0, &body)
 }
 
 /// Builds an MPEG-4 `esds` descriptor wrapping raw `AudioSpecificConfig` bytes.
@@ -462,8 +553,8 @@ fn build_stsc(entries: &[Entry]) -> Vec<u8> {
 }
 
 fn build_stsz(media: &Media, entries: &[Entry]) -> Vec<u8> {
-    if let Media::Pcm { channels, .. } = *media {
-        let frame_bytes = u32::from(channels.max(1)) * 2;
+    if let Media::Pcm { channels, bits, .. } = *media {
+        let frame_bytes = u32::from(channels.max(1)) * u32::from(bits.max(8)).div_ceil(8);
         let total_samples: u32 = entries.iter().map(|entry| entry.count).sum();
         let mut body = Vec::with_capacity(8);
         body.extend_from_slice(&frame_bytes.to_be_bytes());

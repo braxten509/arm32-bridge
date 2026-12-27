@@ -409,7 +409,10 @@ unsafe extern "C" fn copy_sound_into_list(sample: Id, first: i32, count: i32, li
     let frame = format.bytes_per_frame as usize;
     let (start, length) = (first as usize * frame, count as usize * frame);
     let room = list.cast::<u32>().read_unaligned() as usize;
-    for (index, place) in places.iter().enumerate().take(room) {
+    if room < places.len() {
+        return SAMPLE_ARRAY_TOO_SMALL;
+    }
+    for (index, place) in places.iter().enumerate() {
         let slot = list.add(LIST_HEADER).cast::<AudioBuffer>().add(index);
         let target = slot.read_unaligned();
         if start + length > place.byte_count as usize || target.data == 0 || (target.byte_count as usize) < length {

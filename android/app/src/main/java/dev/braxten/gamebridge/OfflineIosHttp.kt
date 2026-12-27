@@ -14,6 +14,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -93,6 +94,8 @@ object OfflineIosHttp {
             encodeResponse(status, responseHeaders, responseBody)
         } catch (_: SocketTimeoutException) {
             encodeResponse(-1001, emptyList(), ByteArray(0))
+        } catch (_: UnknownHostException) {
+            encodeResponse(-1003, emptyList(), ByteArray(0))
         } catch (_: CannotWriteFile) {
             encodeResponse(-3003, emptyList(), ByteArray(0))
         } catch (_: IOException) {

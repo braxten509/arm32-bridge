@@ -21,7 +21,9 @@ use super::tracks::asset_tracks;
 use super::{AUDIO, ERROR_DOMAIN, ERROR_UNKNOWN, VIDEO};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::Size;
-use crate::apple::media::core_video::{time_from_seconds, CmTime, CmTimeRange};
+use crate::apple::media::core_video::{
+    time_from_seconds, CmTime, CmTimeRange, TIME_INDEFINITE, TIME_POSITIVE_INFINITY, TIME_VALID,
+};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::held::Kind;
@@ -161,19 +163,33 @@ pub(super) fn video_segments_for_track(track: Id) -> Option<Vec<VideoSegmentClip
     Some(records.iter().map(video_clip_from_record).collect())
 }
 
-/// Resolves a composition timeline timestamp to `(source_path, source_track_id, source_seconds)`.
-///
-/// Returns `None` if `asset` is not a composition, `Some(None)` if `timeline_seconds` falls in an
-/// empty gap or past the end, and `Some(Some(...))` when mapped to a concrete source frame time.
-pub(in crate::apple::media) fn resolve_composition_video_time(
+/// Returns the track IDs of all enabled video tracks in a composition.
+pub(super) fn composition_video_track_ids(asset: Id) -> Vec<i32> {
+    composition_tracks_for_media(asset, VIDEO)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(track_id_of)
+        .collect()
+}
+
+/// Resolves a composition timeline timestamp for a specific `wanted_track_id` (or the first video track if <= 0).
+pub(super) fn resolve_composition_video_time_for_track(
     asset: Id,
+    wanted_track_id: i32,
     timeline_seconds: f64,
 ) -> Option<Option<(String, i32, f64)>> {
     let tracks = composition_tracks_for_media(asset, VIDEO)?;
-    let Some(&first) = tracks.first() else {
+    let chosen = if wanted_track_id > 0 {
+        tracks
+            .into_iter()
+            .find(|&track| track_id_of(track) == Some(wanted_track_id))
+    } else {
+        tracks.into_iter().next()
+    };
+    let Some(track) = chosen else {
         return Some(None);
     };
-    let records = track_segments_snapshot(first)?;
+    let records = track_segments_snapshot(track)?;
     for record in &records {
         let target_start = record.mapping.target.start.seconds().max(0.0);
         let target_dur = record.mapping.target.duration.seconds().max(0.0);
@@ -193,6 +209,17 @@ pub(in crate::apple::media) fn resolve_composition_video_time(
         }
     }
     Some(None)
+}
+
+/// Resolves a composition timeline timestamp to `(source_path, source_track_id, source_seconds)`.
+///
+/// Returns `None` if `asset` is not a composition, `Some(None)` if `timeline_seconds` falls in an
+/// empty gap or past the end, and `Some(Some(...))` when mapped to a concrete source frame time.
+pub(in crate::apple::media) fn resolve_composition_video_time(
+    asset: Id,
+    timeline_seconds: f64,
+) -> Option<Option<(String, i32, f64)>> {
+    resolve_composition_video_time_for_track(asset, 0, timeline_seconds)
 }
 
 /// Reports whether a composition contains edits (multiple clips, gaps, non-zero offset, or rate scaling).
@@ -480,7 +507,14 @@ extern "C" fn composition_duration(this: Id, _: Sel) -> CmTime {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .tracks
         .clone();
-    let max_seconds = list.into_iter().map(track_duration_of).fold(0.0, f64::max);
+    let mut max_seconds = 0.0f64;
+    for track in list {
+        let length = track_duration_of(track);
+        if length.is_nan() {
+            return CmTime::INDEFINITE;
+        }
+        max_seconds = max_seconds.max(length);
+    }
     time_from_seconds(max_seconds, DEFAULT_TIMESCALE)
 }
 
@@ -572,7 +606,10 @@ extern "C" fn insert_asset_range(
     start_time: CmTime,
     error: *mut Id,
 ) -> bool {
-    if asset == 0 || !time_range.start.is_numeric() || !time_range.duration.is_numeric() || !start_time.is_numeric() {
+    let duration_allowed = time_range.duration.is_numeric()
+        || (time_range.duration.flags & TIME_VALID != 0
+            && time_range.duration.flags & (TIME_INDEFINITE | TIME_POSITIVE_INFINITY) != 0);
+    if asset == 0 || !time_range.start.is_numeric() || !duration_allowed || !start_time.is_numeric() {
         make_error(error, "Invalid asset or time range for composition insertion");
         return false;
     }

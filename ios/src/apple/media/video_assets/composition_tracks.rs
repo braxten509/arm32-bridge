@@ -17,9 +17,12 @@ use super::segments::{
     insert_record, make_composition_segment, map_track_time, record_from_segment, remove_range, scale_range,
     segment_index_for_time, total_duration_seconds, validate_records, TrackSegmentRecord,
 };
+use super::tracks::track_of;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{self, Size, Transform};
-use crate::apple::media::core_video::{time_from_seconds, CmTime, CmTimeMapping, CmTimeRange};
+use crate::apple::media::core_video::{
+    time_from_seconds, CmTime, CmTimeMapping, CmTimeRange, TIME_INDEFINITE, TIME_POSITIVE_INFINITY, TIME_VALID,
+};
 use crate::apple::shared::counted;
 use crate::apple::shared::held::Kind;
 use crate::apple::shared::object::{define_class, methods};
@@ -299,7 +302,11 @@ extern "C" fn track_time_range(this: Id, _: Sel) -> CmTimeRange {
     let total = total_duration_seconds(&state.segments);
     CmTimeRange {
         start: CmTime::new(0, scale),
-        duration: time_from_seconds(total, scale),
+        duration: if total.is_nan() {
+            CmTime::INDEFINITE
+        } else {
+            time_from_seconds(total, scale)
+        },
     }
 }
 
@@ -427,17 +434,33 @@ pub(super) extern "C" fn insert_track_range(
     start_time: CmTime,
     error: *mut Id,
 ) -> bool {
+    insert_range(this, time_range, source_track, start_time, error).is_some()
+}
+
+/// The insertion, telling how long what went in is: a range may reach past its source's end.
+fn insert_range(
+    this: Id,
+    time_range: CmTimeRange,
+    source_track: Id,
+    start_time: CmTime,
+    error: *mut Id,
+) -> Option<CmTime> {
     let Some(lock) = COMPOSITION_TRACKS.value(this) else {
         make_error(error, "Composition track is not initialized");
-        return false;
+        return None;
     };
-    if !time_range.start.is_numeric() || !time_range.duration.is_numeric() || !start_time.is_numeric() {
+    let duration_is_indefinite =
+        time_range.duration.flags & TIME_VALID != 0 && time_range.duration.flags & TIME_INDEFINITE != 0;
+    let duration_is_infinite =
+        time_range.duration.flags & TIME_VALID != 0 && time_range.duration.flags & TIME_POSITIVE_INFINITY != 0;
+    let duration_allowed = time_range.duration.is_numeric() || duration_is_indefinite || duration_is_infinite;
+    if !time_range.start.is_numeric() || !duration_allowed || !start_time.is_numeric() {
         make_error(error, "Invalid time range or start time");
-        return false;
+        return None;
     }
-    if time_range.duration.seconds() <= 0.0 {
+    if time_range.duration.is_numeric() && time_range.duration.seconds() <= 0.0 {
         make_error(error, "Nothing to insert");
-        return false;
+        return None;
     }
     if source_track == 0 {
         track_insert_empty(
@@ -448,10 +471,34 @@ pub(super) extern "C" fn insert_track_range(
                 duration: time_range.duration,
             },
         );
-        return true;
+        return Some(time_range.duration);
     }
-    let source_asset = runtime::send(source_track, "asset", &[]);
-    let source_track_id = runtime::send(source_track, "trackID", &[]) as i32;
+    let (source_asset, source_track_id, source_length_seconds) = if let Some((asset, info)) = track_of(source_track) {
+        (asset, info.id, info.seconds())
+    } else {
+        let asset = runtime::send(source_track, "asset", &[]);
+        let id = runtime::send(source_track, "trackID", &[]) as i32;
+        (asset, id, 0.0)
+    };
+    let effective_duration = if duration_is_indefinite {
+        CmTime::INDEFINITE
+    } else if duration_is_infinite {
+        let available = (source_length_seconds - time_range.start.seconds().max(0.0)).max(0.0);
+        time_from_seconds(available, time_range.start.timescale.max(DEFAULT_TIMESCALE))
+    } else if source_length_seconds > 0.0 {
+        let available = (source_length_seconds - time_range.start.seconds().max(0.0)).max(0.0);
+        if time_range.duration.seconds() > available {
+            time_from_seconds(available, time_range.duration.timescale.max(DEFAULT_TIMESCALE))
+        } else {
+            time_range.duration
+        }
+    } else {
+        time_range.duration
+    };
+    let effective_source = CmTimeRange {
+        start: time_range.start,
+        duration: effective_duration,
+    };
     let source_scale = runtime::send(source_track, "naturalTimeScale", &[]) as i32;
     let source_url = if source_asset != 0 {
         property_get(source_asset, "url").unwrap_or(0) as Id
@@ -465,13 +512,13 @@ pub(super) extern "C" fn insert_track_range(
         }
         let target = CmTimeRange {
             start: start_time,
-            duration: time_range.duration,
+            duration: effective_duration,
         };
         let record = TrackSegmentRecord::with_source(
             source_url,
             source_track_id,
             CmTimeMapping {
-                source: time_range,
+                source: effective_source,
                 target,
             },
         );
@@ -480,7 +527,7 @@ pub(super) extern "C" fn insert_track_range(
     };
     note_primary_source_url(composition, source_asset);
     property_set(composition, "tracks", 0);
-    true
+    Some(effective_duration)
 }
 
 extern "C" fn insert_track_ranges(
@@ -507,10 +554,13 @@ extern "C" fn insert_track_ranges(
         let read_range: extern "C" fn(Id, Sel) -> CmTimeRange = unsafe { std::mem::transmute(implementation) };
         let range = read_range(range_value, selector);
         let at = time_from_seconds(cursor, DEFAULT_TIMESCALE);
-        if !insert_track_range(this, 0, range, source_track, at, error) {
+        let Some(inserted) = insert_range(this, range, source_track, at, error) else {
             return false;
-        }
-        cursor += range.duration.seconds().max(0.0);
+        };
+        // An endless or unknown length moves nothing on.
+        cursor += Some(inserted.seconds())
+            .filter(|seconds| seconds.is_finite())
+            .map_or(0.0, |seconds| seconds.max(0.0));
     }
     true
 }

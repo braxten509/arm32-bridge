@@ -17,6 +17,7 @@ use super::{close_video_of, player_item, player_rate, CmTime, TIME_INDEFINITE, T
 use crate::apple::core_data::run_loop::{post, post_after, Work};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Rect, Size};
+use crate::apple::media::media::streaming;
 use crate::apple::shared::object::{class_methods, define_class, kvo_notify, methods, tells_itself};
 use crate::apple::shared::properties::{
     define_property, property_get, property_set, property_set_held, property_set_object,
@@ -64,7 +65,7 @@ pub(super) fn register() {
             ("isPlaybackBufferEmpty", is_empty as usize),
             ("isPlaybackBufferFull", is_full as usize),
             ("loadedTimeRanges", loaded as usize),
-            ("seekableTimeRanges", loaded as usize),
+            ("seekableTimeRanges", seekable as usize),
             ("forwardPlaybackEndTime", no_time as usize),
             ("reversePlaybackEndTime", no_time as usize),
         ],
@@ -207,7 +208,7 @@ fn boxed_zero_size() -> Id {
 }
 
 /// Tells everybody that `item` can be played, or can't; its status already says so.
-pub(super) fn tell_status(item: Id, old: isize) {
+pub(in crate::apple::media::media) fn tell_status(item: Id, old: isize) {
     let status = item_status(item, 0);
     let players = noted(item, PLAYERS);
     for &player in &players {
@@ -242,19 +243,39 @@ pub(super) fn tell_status(item: Id, old: isize) {
 }
 
 extern "C" fn keeps_up(item: Id, _: Sel) -> bool {
-    item_status(item, 0) == READY
+    match streaming::buffering(item) {
+        Some(buffer) => buffer.likely_to_keep_up,
+        None => item_status(item, 0) == READY,
+    }
 }
 
 extern "C" fn is_empty(item: Id, selector: Sel) -> bool {
-    !keeps_up(item, selector)
+    match streaming::buffering(item) {
+        Some(buffer) => buffer.empty,
+        None => !keeps_up(item, selector),
+    }
 }
 
-extern "C" fn is_full(_: Id, _: Sel) -> bool {
-    false
+extern "C" fn is_full(item: Id, _: Sel) -> bool {
+    streaming::buffering(item).is_some_and(|buffer| buffer.full)
 }
 
-/// All of the video once it is ready, as it lies on the phone.
+/// What is buffered of a remote video; all of a local one once it is ready, as it lies on the phone.
 extern "C" fn loaded(item: Id, _: Sel) -> Id {
+    match streaming::ranges(item, false) {
+        Some(ranges) => time_ranges(&ranges),
+        None => whole_video(item),
+    }
+}
+
+extern "C" fn seekable(item: Id, _: Sel) -> Id {
+    match streaming::ranges(item, true) {
+        Some(ranges) => time_ranges(&ranges),
+        None => whole_video(item),
+    }
+}
+
+fn whole_video(item: Id) -> Id {
     if item_status(item, 0) != READY {
         return collections::array_autoreleased(&[]);
     }
@@ -263,13 +284,58 @@ extern "C" fn loaded(item: Id, _: Sel) -> Id {
         return collections::array_autoreleased(&[]);
     };
     let duration: extern "C" fn(Id, Sel) -> CmTime = unsafe { std::mem::transmute(implementation) };
-    let range = [CmTime::valid(0, 1), duration(item, selector)];
-    let range = runtime::send(
-        runtime::class_named("NSValue"),
-        "valueWithCMTimeRange:",
-        &[range.as_ptr() as usize],
-    );
-    collections::array_autoreleased(&[range])
+    range_values(&[[CmTime::valid(0, 1), duration(item, selector)]])
+}
+
+/// `(start, length)` pairs in seconds as `NSValue`s holding `CMTimeRange`s.
+fn time_ranges(ranges: &[(f64, f64)]) -> Id {
+    let time = |seconds: f64| CmTime::valid((seconds * 1e6).round() as i64, 1_000_000);
+    let ranges: Vec<[CmTime; 2]> = ranges
+        .iter()
+        .map(|&(start, length)| [time(start), time(length)])
+        .collect();
+    range_values(&ranges)
+}
+
+fn range_values(ranges: &[[CmTime; 2]]) -> Id {
+    let values: Vec<Id> = ranges
+        .iter()
+        .map(|range| {
+            runtime::send(
+                runtime::class_named("NSValue"),
+                "valueWithCMTimeRange:",
+                &[range.as_ptr() as usize],
+            )
+        })
+        .collect();
+    collections::array_autoreleased(&values)
+}
+
+/// A remote video buffered more or ran out: tells of the buffer and brings the player's state up to date.
+pub(in crate::apple::media::media) fn buffering_changed(item: Id, player: Id) {
+    let Some(buffer) = streaming::buffering(item) else {
+        return;
+    };
+    if item_status(item, 0) != READY {
+        return;
+    }
+    for (key, stored, now) in [
+        ("playbackBufferEmpty", "toldBufferEmpty", buffer.empty),
+        ("playbackLikelyToKeepUp", "toldKeepsUp", buffer.likely_to_keep_up),
+        ("playbackBufferFull", "toldBufferFull", buffer.full),
+    ] {
+        let told = property_get(item, stored).unwrap_or(0) != 0;
+        if told != now {
+            property_set(item, stored, u64::from(now));
+            kvo_notify(item, key, number(isize::from(told)), number(isize::from(now)));
+        }
+    }
+    let nothing = collections::array_autoreleased(&[]);
+    kvo_notify(item, "loadedTimeRanges", nothing, value(item, "loadedTimeRanges"));
+    kvo_notify(item, "seekableTimeRanges", nothing, value(item, "seekableTimeRanges"));
+    if player != 0 {
+        settle(player);
+    }
 }
 
 extern "C" fn no_time(_: Id, _: Sel) -> CmTime {
@@ -324,9 +390,9 @@ pub(super) fn clear_waiting(player: Id) {
 }
 
 /// Brings the player's state and its layers up to date, telling of what changed.
-pub(super) fn settle(player: Id) {
+pub(in crate::apple::media::media) fn settle(player: Id) {
     let item = player_item(player, 0);
-    let ready = item != 0 && item_status(item, 0) == READY;
+    let ready = item != 0 && item_status(item, 0) == READY && !streaming::is_waiting(item);
     let evaluating = property_get(player, "waitingEvaluating").unwrap_or(0) != 0;
     let new = match (player_rate(player, 0) != 0.0, ready && !evaluating) {
         (false, _) => PAUSED,
@@ -351,6 +417,9 @@ extern "C" fn why_waiting(player: Id, selector: Sel) -> Id {
     }
     let item = player_item(player, 0);
     let evaluating = property_get(player, "waitingEvaluating").unwrap_or(0) != 0;
+    if item != 0 && item_status(item, 0) == READY && !evaluating {
+        return counted::autorelease(string::make("AVPlayerWaitingToMinimizeStallsReason"));
+    }
     let reason = if item == 0 || item_status(item, 0) == 2 {
         "AVPlayerWaitingWithNoItemToPlayReason"
     } else if evaluating || item_status(item, 0) == 0 {
@@ -399,6 +468,7 @@ fn put_on(layer: Id, player: Id) {
         settle_layer(layer);
         if player != 0 {
             super::super::composition_layer::layer_attached(player, layer);
+            streaming::layer_attached(player);
         }
         counted::release(layer);
     })));

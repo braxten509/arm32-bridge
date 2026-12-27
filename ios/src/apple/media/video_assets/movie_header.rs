@@ -123,6 +123,46 @@ pub(super) fn parse_moov_details(moov: &[u8]) -> (u32, Vec<TrackDetail>) {
     (movie_timescale, details)
 }
 
+/// Where one sound sample lies in its file, and when it plays.
+#[derive(Clone, Copy)]
+pub(in crate::apple::media) struct SoundSample {
+    pub(in crate::apple::media) offset: u64,
+    pub(in crate::apple::media) size: u32,
+    /// Seconds, with the edit list's start taken off.
+    pub(in crate::apple::media) time: f64,
+}
+
+/// The `moov` payload and every sample of the first AAC sound track of the MP4/MOV file at `path`.
+pub(in crate::apple::media) fn aac_samples(path: &str) -> Option<(Vec<u8>, Vec<SoundSample>)> {
+    let moov = read_moov_from_path(path)?;
+    let (_, tracks) = parse_moov_details(&moov);
+    let track = tracks
+        .into_iter()
+        .find(|track| track.media_type == "soun" && track.codec == u32::from_be_bytes(*b"mp4a"))?;
+    let scale = f64::from(track.timescale.max(1));
+    let start = track
+        .edits
+        .iter()
+        .find(|edit| edit.media_time >= 0)
+        .map_or(0, |edit| edit.media_time);
+    let mut decoded = -start;
+    let samples = track
+        .sample_table
+        .entries
+        .iter()
+        .map(|entry| {
+            let sample = SoundSample {
+                offset: entry.offset,
+                size: entry.size,
+                time: decoded as f64 / scale,
+            };
+            decoded += i64::from(entry.duration);
+            sample
+        })
+        .collect();
+    Some((moov, samples))
+}
+
 /// Scans an MP4/MOV file at `path` for `moov`/`mvex` and every appended `moof` fragment.
 pub(super) fn scan_fragments_path(path: &str) -> Option<FragmentScan> {
     let mut file = File::open(path).ok()?;
@@ -250,6 +290,14 @@ fn child_box<'a>(bytes: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
         .map(|(_, payload)| payload)
 }
 
+impl TrackDetail {
+    /// The track's own long language name, or its short one unless that says "undetermined".
+    pub(super) fn language_tag(&self) -> Option<String> {
+        let short = || self.language_code.as_ref().filter(|code| *code != "und");
+        self.extended_language_tag.as_ref().or_else(short).cloned()
+    }
+}
+
 fn decode_iso_language(packed: u16) -> Option<String> {
     let first = ((packed >> 10) & 0x1F) as u8;
     let second = ((packed >> 5) & 0x1F) as u8;
@@ -257,8 +305,7 @@ fn decode_iso_language(packed: u16) -> Option<String> {
     if first == 0 || second == 0 || third == 0 {
         return None;
     }
-    let code = String::from_utf8(vec![first + 0x60, second + 0x60, third + 0x60]).ok()?;
-    (code != "und").then_some(code)
+    String::from_utf8(vec![first + 0x60, second + 0x60, third + 0x60]).ok()
 }
 
 fn parse_trak_detail(trak: &[u8]) -> Option<TrackDetail> {

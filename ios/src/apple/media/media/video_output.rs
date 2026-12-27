@@ -178,6 +178,7 @@ fn ensure_output_stream(output: Id) -> bool {
 fn close_output_stream(output: Id) {
     let removed = output_streams().as_mut().and_then(|table| table.remove(&output));
     drop(removed);
+    super::composed_output::close(output);
 }
 
 extern "C" fn init_with_settings(this: Id, _: Sel, settings: Id) -> Id {
@@ -213,6 +214,13 @@ extern "C" fn has_new_buffer(this: Id, _: Sel, time: CmTime) -> bool {
     }
     let item = property_get(this, ITEM).unwrap_or(0) as Id;
     let target_seconds = time.seconds().max(0.0);
+    if let Some(answer) = super::streaming::has_new_picture(this, item) {
+        return answer;
+    }
+    let video_composition = property_get(item, "videoComposition").unwrap_or(0) as Id;
+    if video_composition != 0 {
+        return super::composed_output::has_new(this, item, video_composition, target_seconds);
+    }
     let Some((path, track_id, source_seconds)) = resolve_item_source(item, target_seconds) else {
         return false;
     };
@@ -240,6 +248,24 @@ extern "C" fn copy_buffer(this: Id, _: Sel, time: CmTime, shown_at: *mut CmTime)
     }
     let item = property_get(this, ITEM).unwrap_or(0) as Id;
     let target_seconds = time.seconds().max(0.0);
+    if let Some(picture) = super::streaming::copy_picture(this, item) {
+        let Some((pixel_buffer, seconds)) = picture else {
+            return 0;
+        };
+        if !shown_at.is_null() {
+            unsafe { *shown_at = time_from_seconds(seconds, 600) };
+        }
+        return pixel_buffer;
+    }
+    let video_composition = property_get(item, "videoComposition").unwrap_or(0) as Id;
+    if video_composition != 0 {
+        let asset = property_get(item, "asset").unwrap_or(0) as Id;
+        let pixel_buffer = super::composed_output::copy(this, item, asset, video_composition, target_seconds);
+        if pixel_buffer != 0 && !shown_at.is_null() {
+            unsafe { *shown_at = time_from_seconds(target_seconds, 600) };
+        }
+        return pixel_buffer;
+    }
     let Some((path, track_id, source_seconds)) = resolve_item_source(item, target_seconds) else {
         return 0;
     };

@@ -144,6 +144,7 @@ pub(in crate::apple::media) fn audio_selection_changed(item: Id, _track_id: i32,
     if item == 0 {
         return;
     }
+    super::streaming::select(item, true, uri.clone(), disabled);
     ITEM_AUDIO_SELECTION
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

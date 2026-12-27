@@ -8,8 +8,10 @@
 
 use super::encoding::dictionary_number;
 use super::movie::{Media, Movie, Packet};
-use crate::apple::audio::audio_file::{self, Asbd};
+use crate::apple::audio::audio_file::{self, Asbd, FLAG_BIG_ENDIAN, FLAG_FLOAT, FLAG_PACKED, FLAG_SIGNED};
 use crate::apple::audio::{audio_queue, resample};
+use crate::apple::core_data::{collections, data};
+use crate::apple::media::core_media::audio_formats;
 use crate::apple::media::core_video::{self, CmTime};
 use crate::apple::media::video_toolbox::sample_buffers::read_sample_packet;
 use crate::apple::media::video_toolbox::sound_encoder::{decoder_setup, SoundEncoder, SoundSettings, PACKET_FRAMES};
@@ -39,6 +41,7 @@ struct Given {
     /// The size of each packet, or one for all, or none.
     sizes: Vec<usize>,
     format: Asbd,
+    channel_layout: Vec<u8>,
     start: f64,
     duration: f64,
 }
@@ -57,38 +60,48 @@ impl Given {
             (entry.format.as_deref().copied(), entry.sample_sizes.clone())
         });
         let (own, sizes) = own.unwrap_or_default();
+        let resolved_description = match description {
+            0 => core_video::sample_format_description(sample),
+            given => given,
+        };
         let format = own.or_else(|| {
-            let description = match description {
-                0 => core_video::sample_format_description(sample),
-                given => given,
-            };
-            core_video::with_part_ref(description, |part| part.format.as_deref().copied()).flatten()
+            core_video::with_part_ref(resolved_description, |part| part.format.as_deref().copied()).flatten()
         });
+        let channel_layout = audio_formats::channel_layout_bytes(resolved_description);
         Some(Given {
             bytes,
             sizes,
             format: format.unwrap_or(usual),
+            channel_layout,
             start: seconds(start),
             duration: seconds(duration),
         })
     }
 
-    /// The packets of packed sound, one by one.
-    fn packets(&self) -> Vec<&[u8]> {
+    /// The packets of packed sound, one by one; an error when the sizes don't fit the bytes.
+    fn packets(&self) -> Result<Vec<&[u8]>, String> {
         let mut rest = self.bytes.as_slice();
         let mut packets = Vec::new();
         let mut sizes = self.sizes.iter().copied();
         let same = (self.sizes.len() == 1).then(|| self.sizes[0]);
         while !rest.is_empty() {
-            let size = same.or_else(|| sizes.next()).unwrap_or(rest.len());
-            if size == 0 {
-                continue;
+            // With no sizes at all the whole is one packet.
+            let size = match same.or_else(|| sizes.next()) {
+                Some(size) => size,
+                None if self.sizes.is_empty() => rest.len(),
+                None => return Err("the sound holds more than its packet sizes say".into()),
+            };
+            if size == 0 || size > rest.len() {
+                return Err("the sound holds an empty or cut off packet".into());
             }
-            let (packet, after) = rest.split_at(size.min(rest.len()));
+            let (packet, after) = rest.split_at(size);
             packets.push(packet);
             rest = after;
         }
-        packets
+        if self.sizes.len() > 1 && packets.len() < self.sizes.len() {
+            return Err("the sound ends before its last packet".into());
+        }
+        Ok(packets)
     }
 }
 
@@ -194,7 +207,8 @@ impl Maker {
         if made.is_empty() {
             return Ok(());
         }
-        let mut bytes = vec![0; made.len() * 2];
+        let sample_bytes = (self.target.bits.max(8).div_ceil(8)) as usize;
+        let mut bytes = vec![0; made.len() * sample_bytes];
         audio_queue::write_pcm(made, &self.target, &mut bytes);
         match &mut self.encoder {
             Some(encoder) => {
@@ -259,6 +273,7 @@ impl Place<'_> {
             present: start,
             decode: start,
             duration,
+            explicit_duration: true,
             key: true,
         };
         self.movie
@@ -275,10 +290,32 @@ impl Place<'_> {
     }
 }
 
-fn aac_media(rate: u32, channels: u16) -> Result<Media, String> {
+fn aac_media(rate: u32, channels: u16, channel_layout: Vec<u8>) -> Result<Media, String> {
     let setup = decoder_setup(rate, channels)
         .ok_or_else(|| format!("AAC has no way to hold {channels} channels at {rate} Hz"))?;
-    Ok(Media::Aac { rate, channels, setup })
+    Ok(Media::Aac {
+        rate,
+        channels,
+        setup,
+        channel_layout,
+    })
+}
+
+fn layout_channel_count(layout: &[u8]) -> Option<u16> {
+    if layout.len() < 12 {
+        return None;
+    }
+    let tag = u32::from_ne_bytes(layout[0..4].try_into().ok()?);
+    let bitmap = u32::from_ne_bytes(layout[4..8].try_into().ok()?);
+    let descriptions = u32::from_ne_bytes(layout[8..12].try_into().ok()?);
+    let count = if tag == 0 {
+        descriptions
+    } else if tag == 0x0001_0000 {
+        bitmap.count_ones()
+    } else {
+        tag & 0xFFFF
+    };
+    (count > 0).then(|| count.min(MOST_CHANNELS) as u16)
 }
 
 /// A sound input's settings and what it has under way.
@@ -286,23 +323,75 @@ pub(super) struct SoundTrack {
     wanted: Wanted,
     rate: Option<u32>,
     channels: Option<u16>,
+    bits: Option<u16>,
+    float: Option<bool>,
+    big_endian: Option<bool>,
+    channel_layout: Vec<u8>,
     bit_rate: Option<u32>,
     maker: Option<Maker>,
 }
 
 impl SoundTrack {
-    pub(super) fn new(settings: Id) -> SoundTrack {
+    pub(super) fn new(settings: Id, format_hint: Id) -> SoundTrack {
         let number = |key: &str| dictionary_number(settings, key).filter(|&value| value > 0.0);
+        let flag = |key: &str| dictionary_number(settings, key).map(|value| value != 0.0);
         let wanted = match number("AVFormatIDKey").map(|format| format as u32) {
             _ if settings == 0 => Wanted::AsItComes,
             None | Some(audio_file::LPCM) => Wanted::Plain,
             Some(AUDIO_FORMAT_AAC) => Wanted::Aac,
             Some(other) => Wanted::Other(other),
         };
+        let hint_asbd = if format_hint != 0 {
+            core_video::with_part_ref(format_hint, |part| part.format.as_deref().copied()).flatten()
+        } else {
+            None
+        };
+        let settings_layout = if settings != 0 {
+            let value = collections::dictionary_named(settings, "AVChannelLayoutKey");
+            if value != 0 {
+                data::bytes(value)
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        let channel_layout = if !settings_layout.is_empty() {
+            settings_layout
+        } else {
+            audio_formats::channel_layout_bytes(format_hint)
+        };
+        let rate = number("AVSampleRateKey").map(|value| value.round() as u32).or_else(|| {
+            hint_asbd
+                .filter(|format| format.rate > 0.0)
+                .map(|format| format.rate.round() as u32)
+        });
+        let channels = number("AVNumberOfChannelsKey")
+            .map(|count| (count as u32).min(MOST_CHANNELS) as u16)
+            .or_else(|| layout_channel_count(&channel_layout))
+            .or_else(|| {
+                hint_asbd
+                    .filter(|format| format.channels > 0)
+                    .map(|format| format.channels.min(MOST_CHANNELS) as u16)
+            });
+        let bits = number("AVLinearPCMBitDepthKey")
+            .map(|value| (value.round() as u16).clamp(8, 32))
+            .or_else(|| {
+                hint_asbd
+                    .filter(|format| format.bits > 0)
+                    .map(|format| format.bits.clamp(8, 32) as u16)
+            });
+        let float = flag("AVLinearPCMIsFloatKey").or_else(|| hint_asbd.map(|format| format.flags & FLAG_FLOAT != 0));
+        let big_endian =
+            flag("AVLinearPCMIsBigEndianKey").or_else(|| hint_asbd.map(|format| format.flags & FLAG_BIG_ENDIAN != 0));
         SoundTrack {
             wanted,
-            rate: number("AVSampleRateKey").map(|rate| rate.round() as u32),
-            channels: number("AVNumberOfChannelsKey").map(|count| (count as u32).min(MOST_CHANNELS) as u16),
+            rate,
+            channels,
+            bits,
+            float,
+            big_endian,
+            channel_layout,
             bit_rate: number("AVEncoderBitRateKey").map(|bits| bits as u32),
             maker: None,
         }
@@ -310,9 +399,24 @@ impl SoundTrack {
 
     /// What the track is said to hold before its first sample.
     pub(super) fn first_media(&self) -> Media {
+        let bits = self.bits.unwrap_or(16);
+        let float = self.float.unwrap_or(false);
+        let big_endian = self.big_endian.unwrap_or(false);
+        let mut flags = FLAG_PACKED;
+        if float {
+            flags |= FLAG_FLOAT;
+        } else if bits > 8 {
+            flags |= FLAG_SIGNED;
+        }
+        if big_endian && bits > 8 {
+            flags |= FLAG_BIG_ENDIAN;
+        }
         Media::Pcm {
             rate: self.rate.unwrap_or(DEFAULT_AUDIO_RATE),
             channels: self.channels.unwrap_or(DEFAULT_AUDIO_CHANNELS),
+            bits,
+            flags,
+            channel_layout: self.channel_layout.clone(),
         }
     }
 
@@ -358,10 +462,49 @@ impl SoundTrack {
                 self.channels.unwrap_or(given.format.channels as u16),
             ),
         };
-        let mut media = Media::Pcm { rate, channels };
+        let channel_layout = if !self.channel_layout.is_empty() {
+            self.channel_layout.clone()
+        } else {
+            given.channel_layout.clone()
+        };
+        let target_bits = if self.wanted == Wanted::Aac {
+            16
+        } else {
+            self.bits.unwrap_or_else(|| {
+                if given.format.bits > 0 {
+                    given.format.bits.clamp(8, 32) as u16
+                } else {
+                    16
+                }
+            })
+        };
+        let target_float = if self.wanted == Wanted::Aac {
+            false
+        } else {
+            self.float.unwrap_or(given.format.flags & FLAG_FLOAT != 0)
+        };
+        let target_big_endian = if self.wanted == Wanted::Aac {
+            false
+        } else {
+            self.big_endian.unwrap_or(given.format.flags & FLAG_BIG_ENDIAN != 0)
+        };
+        let target_asbd = audio_file::pcm(
+            f64::from(rate),
+            u32::from(channels),
+            u32::from(target_bits),
+            target_float,
+            target_big_endian,
+        );
+        let mut media = Media::Pcm {
+            rate,
+            channels,
+            bits: target_bits,
+            flags: target_asbd.flags,
+            channel_layout: channel_layout.clone(),
+        };
         let mut encoder = None;
         if self.wanted == Wanted::Aac {
-            let aac = aac_media(rate, channels)?;
+            let aac = aac_media(rate, channels, channel_layout)?;
             let settings = SoundSettings {
                 rate,
                 channels,
@@ -379,7 +522,7 @@ impl SoundTrack {
                 rate: given_rate,
                 ..given.format
             },
-            target: audio_file::pcm(f64::from(rate), u32::from(channels), 16, false, false),
+            target: target_asbd,
             rate: Rate::new(given_rate, f64::from(rate), usize::from(channels)),
             encoder,
             start: given.start,
@@ -396,8 +539,13 @@ impl SoundTrack {
             return Err(format!("sound packed as '{name}' can't be written this way"));
         }
         let rate = format.rate.round().max(1.0) as u32;
-        to.describe(aac_media(rate, format.channels as u16)?, rate);
-        let packets = given.packets();
+        let channel_layout = if !self.channel_layout.is_empty() {
+            self.channel_layout.clone()
+        } else {
+            given.channel_layout.clone()
+        };
+        to.describe(aac_media(rate, format.channels as u16, channel_layout)?, rate);
+        let packets = given.packets()?;
         let length = match packets.len() {
             1 if given.duration > 0.0 => given.duration,
             _ => PACKET_FRAMES as f64 / f64::from(rate),

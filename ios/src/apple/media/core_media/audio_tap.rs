@@ -70,17 +70,19 @@ struct TapHandle {
 
 impl Drop for TapHandle {
     fn drop(&mut self) {
-        let (object, callbacks, was_prepared) = {
+        let (object, unprepare_address, finalize_address, was_prepared) = {
             let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let was_prepared = std::mem::replace(&mut state.prepared, false);
-            (state.object, state.callbacks, was_prepared)
+            let unprepare_address = state.callbacks.unprepare;
+            let finalize_address = state.callbacks.finalize;
+            (state.object, unprepare_address, finalize_address, was_prepared)
         };
-        if was_prepared && callbacks.unprepare != 0 {
-            let unprepare: extern "C" fn(Id) = unsafe { std::mem::transmute(callbacks.unprepare) };
+        if was_prepared && unprepare_address != 0 {
+            let unprepare: extern "C" fn(Id) = unsafe { std::mem::transmute(unprepare_address) };
             unprepare(object);
         }
-        if callbacks.finalize != 0 {
-            let finalize: extern "C" fn(Id) = unsafe { std::mem::transmute(callbacks.finalize) };
+        if finalize_address != 0 {
+            let finalize: extern "C" fn(Id) = unsafe { std::mem::transmute(finalize_address) };
             finalize(object);
         }
     }
@@ -374,7 +376,11 @@ unsafe extern "C" fn tap_create(
         return TAP_INVALID_ARGUMENT;
     }
     let callbacks = callbacks_pointer.read_unaligned();
-    if callbacks.version != TAP_CALLBACKS_VERSION_0 || callbacks.process == 0 {
+    let version = callbacks.version;
+    let process_address = callbacks.process;
+    let init_address = callbacks.init;
+    let client_info = callbacks.client_info;
+    if version != TAP_CALLBACKS_VERSION_0 || process_address == 0 {
         return TAP_INVALID_ARGUMENT;
     }
     if flags & !VALID_CREATION_FLAGS != 0 {
@@ -387,7 +393,7 @@ unsafe extern "C" fn tap_create(
             storage: 0,
             prepared: false,
         }),
-        process_address: AtomicUsize::new(callbacks.process),
+        process_address: AtomicUsize::new(process_address),
         post_effects: AtomicBool::new(flags & CREATION_FLAG_POST_EFFECTS != 0),
     });
     if let Some(handle) = TAPS.value(tap) {
@@ -397,10 +403,10 @@ unsafe extern "C" fn tap_create(
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .object = tap;
     }
-    if callbacks.init != 0 {
+    if init_address != 0 {
         let mut storage: usize = 0;
-        let init: extern "C" fn(Id, usize, *mut usize) = std::mem::transmute(callbacks.init);
-        init(tap, callbacks.client_info, &mut storage);
+        let init: extern "C" fn(Id, usize, *mut usize) = std::mem::transmute(init_address);
+        init(tap, client_info, &mut storage);
         if let Some(handle) = TAPS.value(tap) {
             handle
                 .state

@@ -12,26 +12,20 @@
 use crate::apple::core_data::{collections, run_loop};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
-use crate::apple::shared::described::Answer::{
-    self, EmptyList, Fill, Itself, Make, Nothing, Real, Tell, Trouble, Whole,
-};
+use crate::apple::shared::described::Answer::{self, EmptyList, Fill, Itself, Make, Nothing, Real, Tell, Whole};
 use crate::apple::shared::described::Kind::{Copied, Flag, Single, Strong, Weak, Whole as Number};
 use crate::apple::shared::described::Told::{self, Failure};
 use crate::apple::shared::described::{describe, Described, Kind, BARE};
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::apple_system::mach;
 
 const NO: isize = 0;
-/// `AVAssetExportSessionStatusFailed`.
-const EXPORT_FAILED: isize = 4;
 /// How quiet a microphone is that hears nothing, in decibels.
 const SILENCE: f32 = -160.0;
 /// Why a film can't be cut or written; `AVErrorUnknown` is its number.
 const DOMAIN: &str = "AVFoundationErrorDomain";
 const CANNOT: isize = -11800;
 const CANNOT_TEXT: &str = "The operation could not be completed";
-const WHY: Answer = Trouble(DOMAIN, CANNOT, CANNOT_TEXT);
 
 /// Fails with that error, which goes to the argument of this place.
 const fn cannot(place: usize) -> Answer {
@@ -62,13 +56,6 @@ pub(super) fn register() {
     methods(
         runtime::class_named("AVCaptureMovieFileOutput"),
         &[("startRecordingToOutputFileURL:recordingDelegate:", no_film as usize)],
-    );
-    methods(
-        runtime::class_named("AVAssetImageGenerator"),
-        &[(
-            "generateCGImagesAsynchronouslyForTimes:completionHandler:",
-            no_images as usize,
-        )],
     );
 }
 
@@ -164,147 +151,13 @@ const FILMING: &[Described] = &[
     },
 ];
 
-const CUTTING: &[Described] = &[
-    Described {
-        name: "AVAssetImageGenerator",
-        properties: &[
-            ("asset", Strong),
-            ("appliesPreferredTrackTransform", Flag(false)),
-            ("maximumSize", Kind::Pair("maximumHeight")),
-            ("apertureMode", Copied),
-            ("videoComposition", Copied),
-        ],
-        of_class: &[("assetImageGeneratorWithAsset:", Make(&["asset"]))],
-        of_object: &[
-            ("initWithAsset:", Fill(&["asset"])),
-            ("copyCGImageAtTime:actualTime:error:", cannot(2)),
-            ("cancelAllCGImageGeneration", Nothing),
-            ("setRequestedTimeToleranceBefore:", Nothing),
-            ("setRequestedTimeToleranceAfter:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "AVAssetExportSession",
-        properties: &[
-            ("asset", Strong),
-            ("presetName", Copied),
-            ("outputURL", Copied),
-            ("outputFileType", Copied),
-            ("shouldOptimizeForNetworkUse", Flag(false)),
-            ("videoComposition", Copied),
-            ("audioMix", Copied),
-            ("metadata", Copied),
-        ],
-        of_class: &[
-            ("exportSessionWithAsset:presetName:", Make(&["asset", "presetName"])),
-            ("allExportPresets", EmptyList),
-            ("exportPresetsCompatibleWithAsset:", EmptyList),
-            (
-                "determineCompatibilityOfExportPreset:withAsset:outputFileType:completionHandler:",
-                Tell(3, &[Told::Whole(NO)]),
-            ),
-        ],
-        of_object: &[
-            ("initWithAsset:presetName:", Fill(&["asset", "presetName"])),
-            ("status", Whole(EXPORT_FAILED)),
-            ("error", WHY),
-            ("progress", Answer::Single(0.0)),
-            ("supportedFileTypes", EmptyList),
-            ("exportAsynchronouslyWithCompletionHandler:", Tell(0, &[])),
-            ("cancelExport", Nothing),
-            ("setTimeRange:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "AVVideoComposition",
-        properties: &[
-            ("instructions", Copied),
-            ("renderSize", Kind::Pair("renderHeight")),
-            ("animationTool", Strong),
-            ("renderScale", Single(1.0)),
-        ],
-        of_class: &[
-            ("videoComposition", Make(&[])),
-            ("videoCompositionWithPropertiesOfAsset:", Make(&[])),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "AVMutableVideoComposition",
-        parent: "AVVideoComposition",
-        of_object: &[("setFrameDuration:", Nothing)],
-        ..BARE
-    },
-    Described {
-        name: "AVVideoCompositionInstruction",
-        properties: &[
-            ("layerInstructions", Copied),
-            ("enablePostProcessing", Flag(true)),
-            ("backgroundColor", Number(0)),
-        ],
-        of_class: &[("videoCompositionInstruction", Make(&[]))],
-        of_object: &[("setTimeRange:", Nothing)],
-        ..BARE
-    },
-    Described {
-        name: "AVMutableVideoCompositionInstruction",
-        parent: "AVVideoCompositionInstruction",
-        ..BARE
-    },
-    Described {
-        name: "AVVideoCompositionLayerInstruction",
-        properties: &[("trackID", Number(0))],
-        of_class: &[
-            ("videoCompositionLayerInstruction", Make(&[])),
-            ("videoCompositionLayerInstructionWithAssetTrack:", Make(&[])),
-        ],
-        of_object: &[
-            ("setTransform:atTime:", Nothing),
-            ("setOpacity:atTime:", Nothing),
-            ("setTransformRampFromStartTransform:toEndTransform:timeRange:", Nothing),
-            ("setOpacityRampFromStartOpacity:toEndOpacity:timeRange:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "AVMutableVideoCompositionLayerInstruction",
-        parent: "AVVideoCompositionLayerInstruction",
-        ..BARE
-    },
-    Described {
-        name: "AVVideoCompositionCoreAnimationTool",
-        of_class: &[
-            (
-                "videoCompositionCoreAnimationToolWithPostProcessingAsVideoLayer:inLayer:",
-                Make(&[]),
-            ),
-            (
-                "videoCompositionCoreAnimationToolWithAdditionalLayer:asTrackID:",
-                Make(&[]),
-            ),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "AVSynchronizedLayer",
-        parent: "CALayer",
-        properties: &[("playerItem", Strong)],
-        of_class: &[("synchronizedLayerWithPlayerItem:", Make(&["playerItem"]))],
-        ..BARE
-    },
-    Described {
-        name: "AVPlayerItemAccessLog",
-        of_object: &[("events", EmptyList)],
-        ..BARE
-    },
-    Described {
-        name: "AVPlayerItemErrorLog",
-        of_object: &[("events", EmptyList)],
-        ..BARE
-    },
-];
+const CUTTING: &[Described] = &[Described {
+    name: "AVSynchronizedLayer",
+    parent: "CALayer",
+    properties: &[("playerItem", Strong)],
+    of_class: &[("synchronizedLayerWithPlayerItem:", Make(&["playerItem"]))],
+    ..BARE
+}];
 
 /// Music written as notes, which needs a bank of instruments this phone doesn't have.
 const NOTES: &[Described] = &[
@@ -356,9 +209,9 @@ fn tell_failure(output: Id, listener: Id, messages: &'static [&'static str], mid
     held.iter().for_each(|&object| counted::keep(object));
     let work = move || {
         let error = if denied {
-            extras::error_autoreleased(DOMAIN, -11852, "This app is not authorized to use the camera.")
+            extras::error(DOMAIN, -11852, "This app is not authorized to use the camera.")
         } else {
-            extras::error_autoreleased(DOMAIN, CANNOT, CANNOT_TEXT)
+            extras::error(DOMAIN, CANNOT, CANNOT_TEXT)
         };
         for message in messages {
             if runtime::responds(listener, message) {
@@ -384,47 +237,4 @@ extern "C" fn no_film(this: Id, _: Sel, place: Id, delegate: Id) {
     let messages = &["captureOutput:didFinishRecordingToOutputFileAtURL:fromConnections:error:"];
     let none = counted::autorelease(collections::array_from(&[]));
     tell_failure(this, delegate, messages, vec![place, none], true);
-}
-
-/// `CMTime`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Time {
-    value: i64,
-    scale: i32,
-    flags: u32,
-    epoch: i64,
-}
-
-/// `AVAssetImageGeneratorFailed`.
-const IMAGE_FAILED: isize = 1;
-
-/// Tells for each time that there is no picture of it.
-extern "C" fn no_images(_this: Id, _: Sel, times: Id, block: usize) {
-    if block == 0 {
-        return;
-    }
-    let selector = runtime::sel("CMTimeValue");
-    let moments = collections::array_items(times).into_iter().filter_map(|value| {
-        let found = runtime::imp_for(value, selector)?;
-        // SAFETY: the method takes nothing and answers a `CMTime`.
-        let ask: extern "C" fn(Id, Sel) -> Time = unsafe { std::mem::transmute(found) };
-        Some(ask(value, selector))
-    });
-    let moments: Vec<Time> = moments.collect();
-    let block = mach::block_copy(block as *mut mach::BlockHeader) as usize;
-    let work = move || {
-        for time in moments {
-            let error = extras::error(DOMAIN, CANNOT, CANNOT_TEXT);
-            // SAFETY: a block starts with this header, and this one takes a time, a picture, the time the
-            // picture is really of, how it went and an error. Such large values are passed by address.
-            let header = block as *const mach::BlockHeader;
-            let tell: extern "C" fn(usize, Time, Id, Time, isize, Id) =
-                unsafe { std::mem::transmute((*header).invoke) };
-            tell(block, time, 0, time, IMAGE_FAILED, error);
-            counted::release(error);
-        }
-        mach::block_release(block as *mut mach::BlockHeader);
-    };
-    run_loop::post(run_loop::Work::Native(Box::new(work)));
 }

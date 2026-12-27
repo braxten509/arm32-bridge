@@ -10,6 +10,7 @@
 mod containers;
 mod global_info;
 mod handles;
+mod mp4_pcm;
 mod streams;
 mod writer;
 
@@ -17,7 +18,7 @@ use std::io::Read;
 
 pub(crate) use handles::{append_bytes_to_file, property, snapshot_file};
 pub use handles::{read_packets, register};
-pub use streams::{audio_specific_config, config_info, esds_cookie};
+pub use streams::{audio_specific_config, config_info, esds_cookie, mp3_frame_at};
 pub(crate) use writer::serialize_container;
 
 pub const LPCM: u32 = four(b"lpcm");
@@ -200,7 +201,10 @@ pub fn parse_path(path: &str) -> Result<Parsed, i32> {
         return std::panic::catch_unwind(|| {
             let file = std::fs::File::open(path).map_err(|_| FILE_NOT_FOUND)?;
             let file_type = four(if &head[8..11] == b"M4A" { b"m4af" } else { b"mp4f" });
-            streams::parse_mp4_from(Box::new(file), file_type).and_then(checked)
+            match streams::parse_mp4_from(Box::new(file), file_type).and_then(checked) {
+                Ok(parsed) => Ok(parsed),
+                Err(_) => mp4_pcm::parse_mp4_pcm_path(path, file_type).and_then(checked),
+            }
         })
         .unwrap_or(Err(INVALID_FILE));
     }
