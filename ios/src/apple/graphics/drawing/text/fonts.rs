@@ -14,7 +14,8 @@ use std::sync::{Mutex, OnceLock};
 use ttf_parser::Face;
 
 use super::apple_fonts::{measures_of, Measures};
-use super::system_fonts::{system_loaded_face, weight_of, BOLD, REGULAR, THICKNESS};
+use super::letter_widths::LetterWidths;
+use super::system_fonts::{stand_in_face, system_loaded_face, weight_of, BOLD, REGULAR, THICKNESS};
 use crate::apple::core_data::plist::{self, Value};
 
 /// Metric estimates used when no font file is available on the host.
@@ -39,7 +40,13 @@ struct RegisteredFont {
 
 static REGISTERED_FONTS: Mutex<Vec<RegisteredFont>> = Mutex::new(Vec::new());
 /// The face for a name, and what Apple's font of that name measures when the face only stands in for it.
-type Known = (Option<LoadedFace>, Option<Measures>);
+#[derive(Clone, Copy)]
+struct Known {
+    loaded: Option<LoadedFace>,
+    measures: Option<Measures>,
+    widths: Option<LetterWidths>,
+}
+
 static FACE_CACHE: Mutex<Option<HashMap<String, Known>>> = Mutex::new(None);
 
 /// A UIFont at its size, measuring in points.
@@ -50,17 +57,20 @@ pub(super) struct Font {
     pub(super) weight: u16,
     /// What Apple's font measures, when another one stands in for it.
     measures: Option<Measures>,
+    /// How wide the letters of Apple's font are, likewise.
+    pub(super) widths: Option<LetterWidths>,
 }
 
 impl Font {
     /// Resolves a font by family/PostScript name and point size.
     pub(super) fn named(name: &str, size: f64) -> Font {
-        let (loaded, measures) = known(name);
+        let known = known(name);
         Font {
-            loaded,
+            loaded: known.loaded,
             size,
             weight: weight_of(name),
-            measures,
+            measures: known.measures,
+            widths: known.widths,
         }
     }
 
@@ -196,9 +206,14 @@ pub(crate) fn own_names(loaded: &LoadedFace) -> (String, String) {
 pub(crate) fn name_for_face(loaded: LoadedFace) -> String {
     let name = format!("face at {:p}", loaded.face);
     let mut faces = FACE_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    faces
-        .get_or_insert_with(HashMap::new)
-        .insert(name.clone(), (Some(loaded), None));
+    faces.get_or_insert_with(HashMap::new).insert(
+        name.clone(),
+        Known {
+            loaded: Some(loaded),
+            measures: None,
+            widths: None,
+        },
+    );
     name
 }
 
@@ -293,12 +308,19 @@ fn games_own(name: &str) -> Option<LoadedFace> {
 
 /// Resolves a font by PostScript, family, or filename, returning both face and raw SFNT bytes.
 pub(crate) fn loaded_face_named(name: &str) -> Option<LoadedFace> {
-    known(name).0
+    known(name).loaded
 }
 
 /// What Apple's font of this name measures, when another one stands in for it.
 pub(crate) fn stand_in_measures(name: &str) -> Option<Measures> {
-    known(name).1
+    known(name).measures
+}
+
+/// How wide the letters of Apple's font of this name are, when `loaded` stands in for it.
+pub(crate) fn stand_in_widths(name: &str, loaded: LoadedFace) -> Option<LetterWidths> {
+    let known = known(name);
+    let is_that = known.loaded.is_some_and(|own| std::ptr::eq(own.face, loaded.face));
+    known.widths.filter(|_| is_that)
 }
 
 /// Looked up once per name.
@@ -312,10 +334,18 @@ fn known(name: &str) -> Known {
         return found;
     }
     let found = match games_own(name) {
-        Some(own) => (Some(own), None),
-        None => (system_loaded_face(weight_of(name)), measures_of(name)),
+        Some(own) => Known {
+            loaded: Some(own),
+            measures: None,
+            widths: None,
+        },
+        None => Known {
+            loaded: stand_in_face(name),
+            measures: measures_of(name),
+            widths: LetterWidths::of(name, weight_of(name)),
+        },
     };
-    if found.0.is_none() {
+    if found.loaded.is_none() {
         crate::log!("font {name}: no font file found; text is measured but not drawn");
     }
     FACE_CACHE

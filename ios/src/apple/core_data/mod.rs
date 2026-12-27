@@ -56,7 +56,7 @@ pub mod string;
 pub mod system_version;
 mod text_attachment;
 pub(crate) mod text_encodings;
-mod text_rules;
+pub(super) mod text_rules;
 mod text_storage;
 pub mod unicode;
 mod unicode_calls;

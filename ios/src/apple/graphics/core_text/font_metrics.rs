@@ -15,8 +15,8 @@ use ttf_parser::{GlyphId, OutlineBuilder};
 use super::font::{default_font_state, resolve_font_state, FontState};
 use crate::apple::core_data::string;
 use crate::apple::graphics::drawing::{
-    context_text_transform, draw_color_glyph_in, draw_glyph_outline_in, new_path, path_close, path_curve, path_line,
-    path_move, path_quad, stand_in_measures, system_loaded_face, Measures, Outline,
+    context_text_transform, draw_color_glyph_in, draw_glyph_outline_in, letter_of, new_path, path_close, path_curve,
+    path_line, path_move, path_quad, stand_in_measures, stand_in_widths, system_loaded_face, Measures, Outline,
 };
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
 use crate::apple_objects::runtime::Id;
@@ -303,6 +303,11 @@ pub(crate) fn postscript_name_to_character(name: &str) -> Option<char> {
 /// Returns the horizontal advance width of `glyph` in points.
 pub(super) fn glyph_advance(state: &FontState, glyph: u16) -> f64 {
     if let Some(loaded) = state.loaded {
+        let width = stand_in_widths(&state.name, loaded)
+            .and_then(|widths| widths.at(state.size).width(letter_of(loaded, glyph)?));
+        if let Some(width) = width {
+            return width * state.size;
+        }
         let advance = loaded.face.glyph_hor_advance(GlyphId(glyph)).unwrap_or(0);
         f64::from(advance) * state.scale()
     } else if glyph == 0 {

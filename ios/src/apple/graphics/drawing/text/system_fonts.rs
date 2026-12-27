@@ -42,6 +42,47 @@ const FILES: &[(u16, &str)] = &[
     (700, "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"),
 ];
 
+/// Letters that are all as wide as each other, and letters with feet, for the fonts that have such.
+const EVEN_FILES: &[(u16, &str)] = &[
+    (400, "/system/fonts/DroidSansMono.ttf"),
+    (400, "/usr/share/fonts/liberation/LiberationMono-Regular.ttf"),
+    (700, "/usr/share/fonts/liberation/LiberationMono-Bold.ttf"),
+    (400, "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"),
+    (700, "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf"),
+    (400, "/usr/share/fonts/TTF/DejaVuSansMono.ttf"),
+    (700, "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf"),
+];
+const FOOTED_FILES: &[(u16, &str)] = &[
+    (400, "/system/fonts/NotoSerif-Regular.ttf"),
+    (700, "/system/fonts/NotoSerif-Bold.ttf"),
+    (400, "/usr/share/fonts/liberation/LiberationSerif-Regular.ttf"),
+    (700, "/usr/share/fonts/liberation/LiberationSerif-Bold.ttf"),
+    (400, "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf"),
+    (700, "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"),
+    (400, "/usr/share/fonts/TTF/DejaVuSerif.ttf"),
+    (700, "/usr/share/fonts/TTF/DejaVuSerif-Bold.ttf"),
+];
+/// Words in the names of Apple's fonts of these kinds.
+const EVEN_WORDS: &[&str] = &["courier", "menlo", "mono"];
+const FOOTED_WORDS: &[&str] = &[
+    "americantypewriter",
+    "baskerville",
+    "bodoni",
+    "charter",
+    "cochin",
+    "didot",
+    "georgia",
+    "hoefler",
+    "iowan",
+    "newyork",
+    "palatino",
+    "rockwell",
+    "serif",
+    "superclarendon",
+    "times",
+];
+const KINDS: [&[(u16, &str)]; 3] = [FILES, EVEN_FILES, FOOTED_FILES];
+
 /// Words in names of fonts, longer ones before those they hold.
 const WORDS: &[(&str, u16)] = &[
     ("ultralight", 100),
@@ -81,13 +122,32 @@ pub(crate) fn is_bold_name(name: &str) -> bool {
 
 /// The system's sans-serif face of this thickness, or the nearest there is, with the bytes of its file.
 pub(crate) fn system_loaded_face(weight: u16) -> Option<LoadedFace> {
-    static FACES: [OnceLock<Option<LoadedFace>>; THICKEST] = [const { OnceLock::new() }; THICKEST];
-    let place = usize::from(weight / 100).clamp(1, THICKEST) - 1;
-    *FACES[place].get_or_init(|| find_face((place as u16 + 1) * 100))
+    face_of_kind(0, weight)
 }
 
-fn find_face(weight: u16) -> Option<LoadedFace> {
-    let regular = FILES
+/// The face that stands in for one of Apple's fonts: with feet, or evenly wide, where that one is so too.
+pub(super) fn stand_in_face(name: &str) -> Option<LoadedFace> {
+    let plain = super::fonts::simple(name);
+    let has = |words: &[&str]| words.iter().any(|word| plain.contains(word));
+    let kind = match () {
+        () if has(EVEN_WORDS) => 1,
+        () if has(FOOTED_WORDS) => 2,
+        () => 0,
+    };
+    let weight = weight_of(name);
+    face_of_kind(kind, weight).or_else(|| system_loaded_face(weight))
+}
+
+/// Looked up once per kind and hundred of thickness.
+fn face_of_kind(kind: usize, weight: u16) -> Option<LoadedFace> {
+    static FACES: [[OnceLock<Option<LoadedFace>>; THICKEST]; KINDS.len()] =
+        [const { [const { OnceLock::new() }; THICKEST] }; KINDS.len()];
+    let place = usize::from(weight / 100).clamp(1, THICKEST) - 1;
+    *FACES[kind][place].get_or_init(|| find_face(KINDS[kind], (place as u16 + 1) * 100))
+}
+
+fn find_face(files: &'static [(u16, &'static str)], weight: u16) -> Option<LoadedFace> {
+    let regular = files
         .iter()
         .filter(|(own, _)| *own == REGULAR)
         .find_map(|(_, path)| load_face_from_path(path))?;
@@ -106,13 +166,13 @@ fn find_face(weight: u16) -> Option<LoadedFace> {
         (true, true) | (false, false) => own.abs_diff(weight),
         _ => u16::MAX,
     };
-    let nearest = FILES.iter().map(|(own, _)| far(*own)).filter(|far| *far < u16::MAX);
+    let nearest = files.iter().map(|(own, _)| far(*own)).filter(|far| *far < u16::MAX);
     let mut steps: Vec<u16> = nearest.collect();
     steps.sort_unstable();
     steps.dedup();
     steps
         .into_iter()
-        .flat_map(|step| FILES.iter().filter(move |(own, _)| far(*own) == step))
+        .flat_map(|step| files.iter().filter(move |(own, _)| far(*own) == step))
         .find_map(|(_, path)| load_face_from_path(path))
         .or(Some(regular))
 }

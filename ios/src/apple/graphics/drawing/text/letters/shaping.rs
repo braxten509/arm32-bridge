@@ -1,7 +1,7 @@
 //! Letters into placed glyphs: joined, moved closer in pairs, right to left, and each from a font that has it.
 //!
-//! Used by `text::{fonts, layout}` and `core_text::run`. Uses `super::helping_fonts`, `rustybuzz`, `unicode_bidi` and
-//! `unicode_script`.
+//! Used by `text::{fonts, layout}` and `core_text::run`. Uses `super::helping_fonts`, `text::letter_widths`,
+//! `core_data::text_rules`, `rustybuzz`, `unicode_bidi` and `unicode_script`.
 //!
 //! Main parts, in order: `Wish`, `Glyph` and `Stretch`, `directions`, `shape`, picking fonts letter by letter, and
 //! asking `rustybuzz`.
@@ -17,7 +17,9 @@ use unicode_bidi::Level;
 use unicode_script::{Script, UnicodeScript};
 
 use super::super::fonts::LoadedFace;
+use super::super::letter_widths::{AtSize, LetterWidths};
 use super::helping_fonts::{face_for, Asked};
+use crate::apple::core_data::text_rules::{normalized, Form};
 
 /// Letters' width where the computer has no font at all, as a share of their size.
 const GUESSED_ADVANCE: f64 = 11.0 / 20.0;
@@ -33,6 +35,8 @@ pub(crate) struct Wish {
     pub(crate) size: f64,
     /// How thick letters from other fonts should be.
     pub(crate) weight: u16,
+    /// How wide the letters shall stand, where the font only stands in for another one.
+    pub(crate) widths: Option<LetterWidths>,
     /// Room added after each letter; Some also when it is 0, which leaves pairs as wide as they are.
     pub(crate) kern: Option<f64>,
     /// Whether letters like "fi" may join.
@@ -83,11 +87,18 @@ pub(crate) fn directions(units: &[u16], backward: Option<bool>) -> (Vec<u8>, boo
 /// The glyphs for `range` of `units`, which lies in one direction, as stretches in the order one reads them.
 pub(crate) fn shape(units: &[u16], range: Range<usize>, wish: &Wish, backward: bool) -> Vec<Stretch> {
     let mut stretches: Vec<Stretch> = Vec::new();
+    let widths = wish.widths.map(|widths| widths.at(wish.size));
     for part in parts(units, range, wish) {
+        // Pairs of a font that stands in are measured with its own letters, not with those of the asked one.
+        let paired = !backward && widths.as_ref().is_some_and(|widths| all_measured(units, &part, widths));
         let mut glyphs = match part.loaded {
-            Some(loaded) => shaped(units, &part, loaded, wish, backward),
+            Some(loaded) => shaped(units, &part, loaded, wish, backward, paired),
             None => guessed(units, &part, wish.size, backward),
         };
+        if let Some(widths) = &widths {
+            let paired = paired && wish.kern != Some(0.0);
+            stand_as(&mut glyphs, units, &part, widths, wish.size, backward, paired);
+        }
         if let Some(kern) = wish.kern.filter(|kern| *kern != 0.0) {
             spread(&mut glyphs, kern, backward);
         }
@@ -255,7 +266,8 @@ fn shaper(loaded: LoadedFace) -> Shaper {
         .or_insert_with(|| Box::leak(Box::new(rustybuzz::Face::from_face(loaded.face.clone()))))
 }
 
-fn shaped(units: &[u16], part: &Part, loaded: LoadedFace, wish: &Wish, backward: bool) -> Vec<Glyph> {
+/// `measured`: the letters get the room and the pairs of another font afterwards.
+fn shaped(units: &[u16], part: &Part, loaded: LoadedFace, wish: &Wish, backward: bool, measured: bool) -> Vec<Glyph> {
     let mut buffer = UnicodeBuffer::new();
     let mut place = part.units.start;
     for letter in char::decode_utf16(units[part.units.clone()].iter().copied()) {
@@ -276,11 +288,11 @@ fn shaped(units: &[u16], part: &Part, loaded: LoadedFace, wish: &Wish, backward:
     });
     let off = |name: &[u8; 4]| Feature::new(Tag::from_bytes(name), 0, ..);
     let mut features = Vec::new();
-    if wish.kern == Some(0.0) {
+    if wish.kern == Some(0.0) || measured {
         features.push(off(b"kern"));
     }
     // Letters that stand apart don't join either.
-    if !wish.joined || wish.kern.is_some_and(|kern| kern != 0.0) {
+    if !wish.joined || measured || wish.kern.is_some_and(|kern| kern != 0.0) {
         features.extend([off(b"liga"), off(b"clig")]);
     }
     let made = rustybuzz::shape(shaper(loaded), &features, buffer);
@@ -303,6 +315,103 @@ fn shaped(units: &[u16], part: &Part, loaded: LoadedFace, wish: &Wish, backward:
             }
         })
         .collect()
+}
+
+fn letters_in(units: &[u16], range: Range<usize>) -> impl Iterator<Item = char> + '_ {
+    char::decode_utf16(units[range].iter().copied()).map(|letter| letter.unwrap_or(char::REPLACEMENT_CHARACTER))
+}
+
+/// Whether the widths of all letters of this writing are known.
+fn all_measured(units: &[u16], part: &Part, widths: &AtSize) -> bool {
+    letters_in(units, part.units.clone()).all(|letter| is_shared(letter.script()) || widths.width(letter).is_some())
+}
+
+/// Gives glyphs the room the letters have in the font that was asked for, and puts them in the middle of it.
+///
+/// `paired`: letters also stand as close to each other as there.
+fn stand_as(
+    glyphs: &mut [Glyph],
+    units: &[u16],
+    part: &Part,
+    widths: &AtSize,
+    size: f64,
+    backward: bool,
+    paired: bool,
+) {
+    let mut first = 0;
+    while first < glyphs.len() {
+        // A letter and its marks have one place in the text.
+        let unit = glyphs[first].unit;
+        let after = first + glyphs[first..].iter().take_while(|glyph| glyph.unit == unit).count();
+        let next = if backward { first.checked_sub(1) } else { Some(after) };
+        let next = next.and_then(|next| glyphs.get(next));
+        let end = next.map_or(part.units.end, |next| next.unit);
+        let own = &mut glyphs[first..after];
+        first = after;
+        if end <= unit || is_empty_letter(units[unit]) {
+            continue;
+        }
+        let Some(mut room) = room_of(units, unit..end, widths) else {
+            continue;
+        };
+        if paired && end < part.units.end {
+            room += closer(units, part, unit..end, widths);
+        }
+        let change = room * size - own.iter().map(|glyph| glyph.advance).sum::<f64>();
+        for glyph in own.iter_mut() {
+            glyph.right += change / 2.0;
+        }
+        if let Some(last) = own.last_mut() {
+            last.advance += change;
+        }
+    }
+}
+
+/// The letters in `range` as they are laid out: joined with their marks, which take no room of their own.
+fn laid_letters(units: &[u16], range: Range<usize>) -> Vec<char> {
+    let is_mark = |letter: &char| letter.script() == Script::Inherited;
+    let mut letters: Vec<char> = letters_in(units, range.clone()).collect();
+    if letters.iter().any(is_mark) {
+        let joined = normalized(&units[range], Form::Composed);
+        letters = letters_in(&joined, 0..joined.len()).collect();
+        letters.retain(|letter| !is_mark(letter));
+    }
+    letters
+}
+
+/// How wide the letters in `range` are; None if that was not measured.
+fn room_of(units: &[u16], range: Range<usize>, widths: &AtSize) -> Option<f64> {
+    let letters = laid_letters(units, range);
+    (!letters.is_empty()).then_some(())?;
+    letters.into_iter().map(|letter| widths.width(shown(letter))).sum()
+}
+
+/// How much closer the next letter stands to the one in `range`.
+fn closer(units: &[u16], part: &Part, range: Range<usize>, widths: &AtSize) -> f64 {
+    let next = laid_letters(units, range.end..next_end(units, range.end, part.units.end));
+    let last = laid_letters(units, range.clone()).pop();
+    let (Some(last), Some(&next)) = (last, next.first()) else {
+        return 0.0;
+    };
+    // The colon of a clock's time stands higher, and no closer to one digit than to another.
+    let is_digit = |unit: u16| (u16::from(b'0')..=u16::from(b'9')).contains(&unit);
+    let after_digit = range.start > part.units.start && is_digit(units[range.start - 1]);
+    if last == ':' && next.is_ascii_digit() && after_digit {
+        return 0.0;
+    }
+    widths.pair(last, next)
+}
+
+/// Where the marks end that belong to the letter at `start`.
+fn next_end(units: &[u16], start: usize, end: usize) -> usize {
+    let mut place = start;
+    for letter in letters_in(units, start..end) {
+        if place > start && letter.script() != Script::Inherited {
+            break;
+        }
+        place += letter.len_utf16();
+    }
+    place
 }
 
 /// Measures for text where there is no font file.
@@ -368,6 +477,7 @@ mod tests {
             loaded: None,
             size: 20.0,
             weight: 400,
+            widths: None,
             kern: Some(2.0),
             joined: true,
         };

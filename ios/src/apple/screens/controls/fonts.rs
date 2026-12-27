@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use super::helpers::{get_float, get_id, set_float, text_of, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{
-    all_available_fonts, families, family_of, font_measures, names_in, text_box, Measures,
+    all_available_fonts, families, family_of, font_measures, names_in, text_box, Measures, EVEN_DIGITS,
 };
 use crate::apple::graphics::geometry::Size;
 use crate::apple::shared::object::{class_methods, define_class, methods};
@@ -231,7 +231,11 @@ extern "C" fn font_point_size(this: Id, _: Sel) -> f64 {
 }
 
 extern "C" fn font_name(this: Id, _: Sel) -> Id {
-    get_id(this, "fontName")
+    let own = get_id(this, "fontName");
+    match text_of(own).strip_suffix(EVEN_DIGITS) {
+        Some(plain) => string::hand_out(plain),
+        None => own,
+    }
 }
 
 extern "C" fn font_family(this: Id, _: Sel) -> Id {

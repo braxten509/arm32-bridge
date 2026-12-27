@@ -1,11 +1,14 @@
 //! Typing by program into text fields and text views (`insertText:`, `deleteBackward`, …), and `UIFont`'s newer makers.
 //!
-//! Used by `super::register`. Uses `screens::typing`, `core_data::{collections, string}`,
+//! Used by `super::register`. Uses `screens::typing`, `controls::{fonts, helpers}`, `core_data::{collections, string}`,
 //! `shared::{object, counted}` and `apple_objects::runtime`.
 //!
 //! Main parts, in order: `register`, typing, the text's usual look, and fonts.
 
 use crate::apple::core_data::string;
+use crate::apple::graphics::drawing::EVEN_DIGITS;
+use crate::apple::screens::controls::fonts::font;
+use crate::apple::screens::controls::helpers::{get_id, text_of};
 use crate::apple::screens::typing;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
@@ -28,7 +31,7 @@ pub(super) fn register() {
         runtime::class_named("UIFont"),
         &[
             ("systemFontOfSize:weight:width:", font_of_width as usize),
-            ("monospacedDigitSystemFontOfSize:weight:", system_font as usize),
+            ("monospacedDigitSystemFontOfSize:weight:", even_digits_font as usize),
             ("monospacedSystemFontOfSize:weight:", even_font as usize),
         ],
     );
@@ -92,16 +95,20 @@ extern "C" fn font_of_width(class: Class, selector: Sel, size: f64, weight: f64,
     system_font(class, selector, size, weight)
 }
 
+/// The system's letters with digits that are all as wide as each other, so that a clock's text stands still.
+extern "C" fn even_digits_font(class: Class, selector: Sel, size: f64, weight: f64) -> Id {
+    let plain = system_font(class, selector, size, weight);
+    font(&format!("{}{EVEN_DIGITS}", text_of(get_id(plain, "fontName"))), size)
+}
+
 /// Letters that are all as wide as each other.
-extern "C" fn even_font(class: Class, _: Sel, size: f64, weight: f64) -> Id {
-    /// From `UIFontWeightSemibold` on.
-    const BOLD_FROM: f64 = 0.3;
-    let name = if weight >= BOLD_FROM { "Courier-Bold" } else { "Courier" };
-    let name = counted::autorelease(string::make(name));
-    let selector = runtime::sel("fontWithName:size:");
-    let Some(found) = runtime::imp_for(class, selector) else {
-        return 0;
-    };
-    let make: extern "C" fn(Class, Sel, Id, f64) -> Id = unsafe { std::mem::transmute(found) };
-    make(class, selector, name, size)
+extern "C" fn even_font(class: Class, selector: Sel, size: f64, weight: f64) -> Id {
+    let plain = text_of(get_id(system_font(class, selector, size, weight), "fontName"));
+    // The bold system font of old programs' names ends so.
+    let thickness = plain
+        .rsplit('-')
+        .next()
+        .unwrap_or_default()
+        .replace("MediumP4", "Semibold");
+    font(&format!(".AppleSystemUIFontMonospaced-{thickness}"), size)
 }

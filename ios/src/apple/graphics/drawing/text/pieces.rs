@@ -84,6 +84,7 @@ fn wish(style: &Style, font: &Font) -> Wish {
         loaded: font.loaded,
         size: font.size,
         weight: font.weight,
+        widths: font.widths,
         kern: style.kern,
         joined: style.joined,
     }
