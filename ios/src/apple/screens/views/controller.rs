@@ -28,9 +28,7 @@ use crate::apple::screens::storyboard;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{changing, class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set};
-use crate::apple::shared::stubs::{
-    ignore_bool, ignore_integer, ignore_object, return_nil, return_nothing, return_true,
-};
+use crate::apple::shared::stubs::{ignore_bool, ignore_object, return_nil, return_nothing, return_true};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::{self, BlockHeader};
 
@@ -134,7 +132,6 @@ pub(super) fn register() {
             ("prefersStatusBarHidden", return_true as usize),
             ("setWantsFullScreenLayout:", ignore_bool as usize),
             ("wantsFullScreenLayout", return_true as usize),
-            ("setModalPresentationStyle:", ignore_integer as usize),
             (
                 "modalTransitionStyle",
                 storyboard::controller_modal_transition_style as usize,

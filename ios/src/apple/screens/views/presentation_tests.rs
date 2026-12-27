@@ -45,7 +45,7 @@ fn dismissing_closes_the_stack_and_animations_complete() {
         property_set(from, "presented", to as u64);
         property_set(to, "presenting", from as u64);
     }
-    dismiss(first, false);
+    dismiss(first, false, 0);
     for (object, key) in [
         (first, "presented"),
         (second, "presented"),
@@ -59,7 +59,7 @@ fn dismissing_closes_the_stack_and_animations_complete() {
     property_set(second, "presenting", first as u64);
     property_set(second, "presented", third as u64);
     property_set(third, "presenting", second as u64);
-    dismiss(third, false);
+    dismiss(third, false, 0);
     assert_eq!(
         (property_get(second, "presented"), property_get(first, "presented")),
         (Some(0), Some(second as u64))

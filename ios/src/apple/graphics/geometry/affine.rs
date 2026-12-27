@@ -34,6 +34,13 @@ pub struct Transform {
     pub ty: f64,
 }
 
+impl Default for Transform {
+    /// Leaves everything where it is.
+    fn default() -> Self {
+        IDENTITY
+    }
+}
+
 /// Moves the point `(x, y)` by `transform`.
 pub fn apply(transform: Transform, x: f64, y: f64) -> (f64, f64) {
     (

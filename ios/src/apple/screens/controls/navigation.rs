@@ -14,6 +14,7 @@ use super::helpers::{
     copied, get_flag, get_id, later, new_object, new_view, new_view_named, pair_property, set_frame, tell,
     OBJECT_INSTANCE_SIZE,
 };
+use super::presenting::navigation_motion::{self, Change};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::screens::views::{load_default_view, screen_points, view_state};
@@ -39,8 +40,6 @@ pub(super) fn register() {
             ),
             ("hidesBottomBarWhenPushed", controller_hides_bottom_bar as usize),
             ("setHidesBottomBarWhenPushed:", controller_set_hides_bottom_bar as usize),
-            ("modalPresentationStyle", controller_modal_style as usize),
-            ("setModalPresentationStyle:", controller_set_modal_style as usize),
             ("contentSizeForViewInPopover", controller_popover_size as usize),
             ("setContentSizeForViewInPopover:", controller_set_popover_size as usize),
             ("preferredContentSize", controller_popover_size as usize),
@@ -104,13 +103,6 @@ define_property!(
     "hidesBottomBarWhenPushed",
     bool,
     false
-);
-define_property!(
-    controller_modal_style,
-    controller_set_modal_style,
-    "modalPresentationStyle",
-    isize,
-    0
 );
 pair_property!(
     controller_popover_size,
@@ -211,6 +203,12 @@ extern "C" fn nav_shown(this: Id, _: Sel) {
     }
 }
 
+/// Where the top screen's view belongs in the container.
+fn hosted_place(this: Id) -> Rect {
+    let size = view_state(get_id(this, "view")).frame.size;
+    Rect::new(0.0, 0.0, size.width, size.height)
+}
+
 /// Resizes the hosted top controller view and any attached navigation bar or toolbar to fit.
 fn layout_hosted_view(this: Id) {
     let container = get_id(this, "view");
@@ -219,8 +217,8 @@ fn layout_hosted_view(this: Id) {
     }
     let size = view_state(container).frame.size;
     let hosted = get_id(this, "hostedView");
-    if hosted != 0 {
-        let content_frame = Rect::new(0.0, 0.0, size.width, size.height);
+    if hosted != 0 && !get_flag(this, "isMoving", false) {
+        let content_frame = hosted_place(this);
         if view_state(hosted).frame != content_frame {
             set_frame(hosted, content_frame);
         }
@@ -306,6 +304,10 @@ fn sync_top_view(this: Id) {
     if container == 0 {
         return;
     }
+    if get_flag(this, "isMoving", false) {
+        return sync_bars(this);
+    }
+    navigation_motion::watch(this, container);
     let top = nav_stack(this).last().copied().unwrap_or(0);
     let new_view = if top != 0 { runtime::send(top, "view", &[]) } else { 0 };
     // Loading `top.view` may push or pop re-entrantly; let the newer stack win.
@@ -330,7 +332,10 @@ fn sync_top_view(this: Id) {
 }
 
 /// Replaces the navigation stack, links child controllers, swaps hosted views, and notifies delegates.
+///
+/// Animated, the old screen's view and controllers leave only once the new one is there; a swipe may call that off.
 fn nav_set_stack(this: Id, list: &[Id], animated: bool) {
+    navigation_motion::finish_now(this);
     let old = nav_stack(this);
     let removed: Vec<Id> = old
         .iter()
@@ -355,36 +360,58 @@ fn nav_set_stack(this: Id, list: &[Id], animated: bool) {
         property_set(controller, "movingIn", 1);
         runtime::send(this, "addChildViewController:", &[controller]);
     }
-    property_set(this, "viewControllers", collections::array_from(list) as u64);
-    // Autorelease old stack members so a popped controller stays alive for its caller.
-    old.iter().for_each(|&controller| _ = counted::autorelease(controller));
+    keep_stack(this, &old, list);
     let top = list.last().copied().unwrap_or(0);
-    if old.last().copied().unwrap_or(0) != top {
-        let delegate = if get_flag(this, "onScreen", false) && top != 0 {
-            get_id(this, "delegate")
-        } else {
-            0
-        };
-        let arguments = [this, top, animated as usize];
-        if delegate != 0 {
-            tell(
-                delegate,
-                "navigationController:willShowViewController:animated:",
-                &arguments,
-            );
-        }
-        sync_top_view(this);
-        if delegate != 0 {
-            later(move || {
-                tell(
-                    delegate,
-                    "navigationController:didShowViewController:animated:",
-                    &arguments,
-                );
-            });
-        }
+    let before = old.last().copied().unwrap_or(0);
+    if before == top {
+        return settle_children(this, &removed, &added);
     }
-    for &controller in &removed {
+    let is_on_screen = get_flag(this, "onScreen", false);
+    let delegate = if is_on_screen && top != 0 {
+        get_id(this, "delegate")
+    } else {
+        0
+    };
+    let arguments = [this, top, animated as usize];
+    tell(
+        delegate,
+        "navigationController:willShowViewController:animated:",
+        &arguments,
+    );
+    let tell_shown = move || {
+        tell(
+            delegate,
+            "navigationController:didShowViewController:animated:",
+            &arguments,
+        );
+    };
+    if animated && is_on_screen && navigation_motion::can_move(this, before, top) {
+        let list = list.to_vec();
+        return move_to(this, (before, top), old.contains(&top), move |is_finished| {
+            if is_finished {
+                settle_children(this, &removed, &added);
+                tell_shown();
+            } else {
+                stay(this, &old, &list, &removed, &added);
+            }
+        });
+    }
+    sync_top_view(this);
+    if delegate != 0 {
+        later(tell_shown);
+    }
+    settle_children(this, &removed, &added);
+}
+
+/// Stores a new stack; those of the old one stay alive for the caller, who may just have popped one.
+fn keep_stack(this: Id, old: &[Id], list: &[Id]) {
+    property_set(this, "viewControllers", collections::array_from(list) as u64);
+    old.iter().for_each(|&controller| _ = counted::autorelease(controller));
+}
+
+/// Lets go of controllers that left a stack, and tells those that came that they are there.
+fn settle_children(this: Id, removed: &[Id], added: &[Id]) {
+    for &controller in removed {
         if get_id(controller, "navigationController") == this {
             property_set(controller, "navigationController", 0);
         }
@@ -394,11 +421,46 @@ fn nav_set_stack(this: Id, list: &[Id], animated: bool) {
             _ = counted::autorelease(controller);
         }
     }
-    for &controller in &added {
+    for &controller in added {
         if get_id(controller, "parentController") == this {
             runtime::send(controller, "didMoveToParentViewController:", &[this]);
         }
     }
+}
+
+/// Moves from one screen to the next; the stack is the new one already.
+fn move_to(this: Id, (from, to): (Id, Id), goes_back: bool, done: impl FnOnce(bool) + Send + 'static) {
+    let view = runtime::send(to, "view", &[]);
+    property_set(this, "hostedView", view as u64);
+    property_set(this, "isMoving", 1);
+    counted::retain(this);
+    let change = Change {
+        navigation: this,
+        from,
+        to,
+        goes_back,
+        place: hosted_place(this),
+        done: Box::new(move |is_finished| {
+            property_set(this, "isMoving", 0);
+            done(is_finished);
+            counted::release(this);
+        }),
+    };
+    navigation_motion::change(change, || sync_bars(this));
+}
+
+/// A swipe back was called off: everything is as it was before.
+fn stay(this: Id, old: &[Id], list: &[Id], removed: &[Id], added: &[Id]) {
+    keep_stack(this, list, old);
+    for &controller in removed {
+        property_set(controller, "movingOut", 0);
+        runtime::send(controller, "didMoveToParentViewController:", &[this]);
+    }
+    for &controller in added {
+        runtime::send(controller, "removeFromParentViewController", &[]);
+        property_set(controller, "navigationController", 0);
+    }
+    sync_top_view(this);
 }
 
 extern "C" fn nav_init(this: Id, _: Sel) -> Id {

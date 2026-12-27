@@ -125,7 +125,7 @@ fn window_ended(object: Id) {
 }
 
 /// Sends `-viewWillAppear:` unless `controller` is already shown or appearing; returns whether sent.
-pub(super) fn will_appear(controller: Id, animated: bool) -> bool {
+pub(in crate::apple::screens) fn will_appear(controller: Id, animated: bool) -> bool {
     if controller == 0
         || property_get(controller, "appeared") == Some(1)
         || property_get(controller, "appearing") == Some(1)
@@ -147,14 +147,14 @@ fn mark_appeared(controller: Id) -> bool {
 }
 
 /// Marks `controller` appeared and tells it, at the end of a transition.
-pub(super) fn did_appear(controller: Id, animated: bool) {
+pub(in crate::apple::screens) fn did_appear(controller: Id, animated: bool) {
     if mark_appeared(controller) {
         tell_did_appear(controller, animated);
     }
 }
 
 /// Marks `controller` appeared, which was shown at once; it is told when the turn is done.
-pub(super) fn appeared_at_once(controller: Id) {
+pub(in crate::apple::screens) fn appeared_at_once(controller: Id) {
     if mark_appeared(controller) {
         tell_later(controller, Told::Appeared);
     }
@@ -179,7 +179,7 @@ pub(super) fn tell_did_appear(controller: Id, animated: bool) {
 }
 
 /// Sends `-viewWillDisappear:` if `controller` is shown and not already leaving; returns whether sent.
-pub(super) fn will_disappear(controller: Id, animated: bool) -> bool {
+pub(in crate::apple::screens) fn will_disappear(controller: Id, animated: bool) -> bool {
     if controller == 0
         || property_get(controller, "appeared") != Some(1)
         || property_get(controller, "disappearing") == Some(1)
@@ -203,16 +203,34 @@ fn mark_disappeared(controller: Id) -> bool {
 }
 
 /// Marks `controller` gone and tells it, at the end of a transition.
-pub(super) fn did_disappear(controller: Id, animated: bool) {
+pub(in crate::apple::screens) fn did_disappear(controller: Id, animated: bool) {
     if mark_disappeared(controller) {
         tell_did_disappear(controller, animated);
     }
 }
 
 /// Marks `controller` gone, which left at once; it is told when the turn is done.
-pub(super) fn disappeared_at_once(controller: Id) {
+pub(in crate::apple::screens) fn disappeared_at_once(controller: Id) {
     if mark_disappeared(controller) {
         tell_later(controller, Told::Disappeared);
+    }
+}
+
+/// Tells a controller that was told it goes that it stays: its transition was called off.
+pub(in crate::apple::screens) fn stays_after_all(controller: Id) {
+    property_set(controller, "disappearing", 0);
+    property_set(controller, "appeared", 0);
+    if will_appear(controller, true) {
+        did_appear(controller, true);
+    }
+}
+
+/// Tells a controller that was told it comes that it doesn't.
+pub(in crate::apple::screens) fn leaves_after_all(controller: Id) {
+    property_set(controller, "appearing", 0);
+    property_set(controller, "appeared", 1);
+    if will_disappear(controller, true) {
+        did_disappear(controller, true);
     }
 }
 
@@ -290,7 +308,7 @@ pub(super) fn disappeared(controllers: Vec<Id>) {
 }
 
 /// Removes `view` from its superview while delivering UIKit move and appearance callbacks.
-pub(super) fn take_out(view: Id) {
+pub(in crate::apple::screens) fn take_out(view: Id) {
     let parent = view_state(view).superview;
     if parent == 0 {
         return;
@@ -406,7 +424,7 @@ pub(super) extern "C" fn window_set_root_controller(this: Id, _selector: Sel, co
     if old != 0 && old != controller {
         // What the old root presented goes with it (else dismissing it later
         // would put the old root's view back over the new one).
-        close_presented(old, false, false);
+        close_presented(old, false, false, 0);
         let hiding = shown && will_disappear(old, false);
         if let Some(view) = property_get(old, "view")
             .map(|view| view as Id)

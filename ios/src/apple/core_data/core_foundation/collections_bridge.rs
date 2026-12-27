@@ -92,6 +92,11 @@ pub unsafe fn number_get_value(integer: Option<i64>, float: f64, kind: isize, ou
     }
 }
 
+/// What the header's `CFRangeMake` calls in programs built without it being inlined.
+extern "C" fn make_range(location: isize, length: isize) -> CFRange {
+    CFRange { location, length }
+}
+
 /// Registers CoreFoundation number, array, dictionary, data, plist, and generic object calls.
 pub(super) fn register(registry: &mut Registry) {
     registry.function(
@@ -102,6 +107,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("CFNumberGetValue", cf_number_get_value as usize);
     registry.function("CFNumberCreate", cf_number_create as usize);
     registry.function("CFArrayGetCount", count as usize);
+    registry.function("__CFRangeMake", make_range as usize);
     registry.function("CFArrayGetValues", cf_array_get_values as usize);
     registry.function("CFArrayGetValueAtIndex", cf_array_get_value_at_index as usize);
     registry.function("CFDictionaryGetCount", count as usize);

@@ -166,7 +166,7 @@ pub(super) fn controller_child_frame(
     }
 }
 
-pub(super) fn attach(parent: Id, view: Id, index: Option<usize>) {
+pub(in crate::apple::screens) fn attach(parent: Id, view: Id, index: Option<usize>) {
     attach_with_geometry(parent, view, index, current_geometry());
 }
 
@@ -266,6 +266,16 @@ pub(super) extern "C" fn view_convert_rect_from(this: Id, _selector: Sel, rect: 
 
 pub(super) extern "C" fn view_convert_rect_to(this: Id, _selector: Sel, rect: Rect, other: Id) -> Rect {
     convert_rect(conversion(this, other, this), rect)
+}
+
+/// A point of one view as another has it.
+pub(in crate::apple::screens) fn convert_point_between(from: Id, to: Id, point: Point) -> Point {
+    convert_point(conversion(from, to, from), point)
+}
+
+/// A rectangle of one view as another has it.
+pub(in crate::apple::screens) fn convert_rect_between(from: Id, to: Id, rect: Rect) -> Rect {
+    convert_rect(conversion(from, to, from), rect)
 }
 
 fn correct_controller_child_frame(parent: Id, view: Id, geometry: Geometry) {

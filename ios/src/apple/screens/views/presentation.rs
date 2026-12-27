@@ -1,9 +1,9 @@
-//! Modal `UIViewController` presentation, dismissal, transition animations, and touch blocking.
+//! Modal `UIViewController` presentation and dismissal, with plain full screens done here.
 //!
 //! Used by `views::mod` (re-exporting `modal_transition_running`), `views::controller`
 //! (`register_methods`), `views::window` (`close_presented`), and `screens::touch`.
 //!
-//! Uses `super::{animations, hierarchy, screen, transitions, view, window}`,
+//! Uses `super::{animations, hierarchy, screen, transitions, view, window}`, `controls::presenting`,
 //! `crate::apple::core_data::{run_loop, string}`, `crate::apple::graphics::{animation, geometry}`,
 //! `crate::apple::shared::{counted, object, properties}`, `crate::apple_objects::runtime`, and
 //! `crate::apple_system::mach`.
@@ -27,6 +27,7 @@ use super::window::{
 use crate::apple::core_data::{run_loop, string};
 use crate::apple::graphics::animation::{self, Value};
 use crate::apple::graphics::geometry::{self, Point, IDENTITY};
+use crate::apple::screens::controls::presenting::{self, Leaving};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set};
@@ -42,6 +43,7 @@ const MODAL_DURATION_CURL: f64 = 0.6;
 /// How long a controller drawn over the window (an alert) takes to come or go.
 const OVERLAY_SECONDS: f64 = 0.25;
 const MAX_MODAL_STACK_DEPTH: usize = 64;
+const MAX_PARENTS: usize = 64;
 
 /// A modal transition whose completion callback has not yet fired.
 ///
@@ -62,11 +64,12 @@ static MODAL_COUNT: AtomicU64 = AtomicU64::new(0);
 ///
 /// While active, UIKit's transition view blocks new touches in that window.
 pub fn modal_transition_running(window: Id) -> bool {
-    MODAL_ENDS
+    let is_running = MODAL_ENDS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .iter()
-        .any(|end| end.window == window)
+        .any(|end| end.window == window);
+    is_running || presenting::blocks_touches(window)
 }
 
 /// Registers modal presentation and dismissal Objective-C methods on `UIViewController`.
@@ -92,7 +95,7 @@ pub(super) fn register_methods(controller_class: Class) {
 }
 
 /// Schedules a zero-argument completion block after `seconds` (or next run-loop turn if `0`).
-pub(super) fn complete_after(seconds: f64, completion: usize) {
+pub(in crate::apple::screens) fn complete_after(seconds: f64, completion: usize) {
     if completion == 0 {
         return;
     }
@@ -162,6 +165,12 @@ pub(super) fn show_presented(presenter: Id, controller: Id, animated: bool) -> f
         return 0.0;
     }
     property_set(controller, "beingPresented", 1);
+    let seconds = if animated { modal_seconds(controller) } else { 0.0 };
+    let coordinator = if animated {
+        presenting::accompany(presenter, (presenter, controller), window, seconds)
+    } else {
+        0
+    };
     let hiding = covered != 0 && will_disappear(presenter, animated);
     let showing = will_appear(controller, animated);
     // It fills the screen as the root's view does (turned in an old app's
@@ -182,60 +191,100 @@ pub(super) fn show_presented(presenter: Id, controller: Id, animated: bool) -> f
         if hiding {
             gone(presenter, animated);
         }
+        presenting::over(coordinator);
     };
     if !animated {
         finish();
         return 0.0;
     }
-    let seconds = modal_seconds(controller);
     modal_motion(controller, view, seconds, false);
+    presenting::go_along(coordinator);
     modal_end_after(controller, presenter, window, seconds, Box::new(finish));
     seconds
 }
 
-/// Dismisses controllers presented by `this` (or `this` itself when it presents nothing).
+/// Dismisses controllers presented by `this` or one around it, or `this` itself when they present nothing.
 ///
-/// Refuses dismissal and returns `None` if a modal transition is already in progress.
-pub(super) fn dismiss(this: Id, animated: bool) -> Option<f64> {
-    let owner = match property_get(this, "presented") {
-        Some(shown) if shown != 0 => this,
-        _ => property_get(this, "presenting").unwrap_or(0) as Id,
+/// Refuses, and never calls `completion`, while a modal transition is already in progress.
+pub(super) fn dismiss(this: Id, animated: bool, completion: usize) {
+    let owner = match around(this, "presented") {
+        0 => match around(this, "presenting") {
+            0 => 0,
+            shown => property_get(shown, "presenting").unwrap_or(0) as Id,
+        },
+        presenter => presenter,
     };
-    if modal_busy(this) || (owner != 0 && modal_busy(owner)) {
+    if is_busy(this) || (owner != 0 && is_busy(owner)) {
         crate::log!(
             "Warning: Attempt to dismiss from view controller {this:#x} while a presentation or dismiss is in progress!"
         );
-        return None;
+        return;
     }
-    Some(if owner != 0 {
-        close_presented(owner, animated, true)
+    if owner == 0 {
+        complete_after(0.0, completion);
     } else {
-        0.0
-    })
+        close_presented(owner, animated, true, completion);
+    }
+}
+
+/// The nearest controller around `controller`, or itself, that has something under `key`; or 0.
+fn around(controller: Id, key: &'static str) -> Id {
+    let mut current = controller;
+    for _ in 0..MAX_PARENTS {
+        if current == 0 || property_get(current, key).is_some_and(|value| value != 0) {
+            return current;
+        }
+        current = property_get(current, "parentController").unwrap_or(0) as Id;
+    }
+    0
+}
+
+/// Everything presented above `owner`, lowest first.
+fn stack_above(owner: Id) -> Vec<Id> {
+    let mut shown = property_get(owner, "presented").unwrap_or(0) as Id;
+    let mut stack = Vec::new();
+    while shown != 0 && stack.len() < MAX_MODAL_STACK_DEPTH {
+        stack.push(shown);
+        shown = property_get(shown, "presented").unwrap_or(0) as Id;
+    }
+    stack
 }
 
 /// Closes every controller presented above `owner`, top first, and restores `owner`'s view if requested.
 ///
 /// Only the top-most presented screen animates out; intermediate screens are removed immediately.
-pub(super) fn close_presented(owner: Id, animated: bool, restore: bool) -> f64 {
-    let mut shown = property_get(owner, "presented").unwrap_or(0) as Id;
-    property_set(owner, "presented", 0);
-    // Walk up the stack: A shows B shows C; dismissing from A closes B and C.
-    let mut closed = Vec::new();
-    for _ in 0..MAX_MODAL_STACK_DEPTH {
-        if shown == 0 {
-            break;
-        }
-        closed.push(shown);
-        shown = property_get(shown, "presented").unwrap_or(0) as Id;
+pub(super) fn close_presented(owner: Id, animated: bool, restore: bool, completion: usize) {
+    let mut closed = stack_above(owner);
+    let is_overlay = |controller: Id| runtime::responds(controller, "gamebridgeHideOverlay");
+    let lowest = closed.iter().copied().find(|&controller| !is_overlay(controller));
+    if lowest.is_some_and(presenting::is_shown_so) {
+        let block = if completion == 0 {
+            0
+        } else {
+            mach::block_copy(completion as *mut _) as usize
+        };
+        let done = move |_| {
+            complete_after(0.0, block);
+            mach::block_release(block as *mut _);
+        };
+        return close_shown(owner, animated, restore, Box::new(done));
     }
+    // Sheets and the like above a plain screen go at once; the plain one below them is what moves.
+    closed.retain(|&controller| {
+        let is_shown_so = presenting::is_shown_so(controller);
+        if is_shown_so {
+            hide_above(controller, false);
+        }
+        !is_shown_so
+    });
+    property_set(owner, "presented", 0);
     // Hide any alert overlays first, then dismiss the remaining screens top first so
     // the top non-overlay screen restores `owner`'s covered view instead of an overlay
     // swallowing `restore = true`.
     let mut seconds = 0.0f64;
     let mut screens = Vec::new();
     for &controller in closed.iter().rev() {
-        if runtime::responds(controller, "gamebridgeHideOverlay") {
+        if is_overlay(controller) {
             seconds = seconds.max(hide_presented(controller, controller, 0, animated, false));
         } else {
             screens.push(controller);
@@ -267,7 +316,54 @@ pub(super) fn close_presented(owner: Id, animated: bool, restore: bool) -> f64 {
     } else {
         let_go();
     }
-    seconds
+    complete_after(seconds, completion);
+}
+
+/// Hides something that lies above another screen that goes as well.
+fn hide_above(controller: Id, animated: bool) {
+    let owner = property_get(controller, "presenting").unwrap_or(0) as Id;
+    if presenting::is_shown_so(controller) {
+        let leaving = Leaving {
+            owner,
+            is_animated: animated,
+            restores: false,
+            steering: 0,
+            done: Box::new(move |_| presenting::unlink(owner, controller)),
+        };
+        presenting::hide(controller, leaving);
+    } else {
+        hide_presented(controller, controller, 0, animated, false);
+        presenting::unlink(owner, controller);
+    }
+}
+
+/// Closes a screen that a presentation controller shows, with all above it; `done` hears whether it is gone.
+pub(in crate::apple::screens) fn close_shown(
+    owner: Id,
+    animated: bool,
+    restore: bool,
+    done: Box<dyn FnOnce(bool) + Send>,
+) {
+    let stack = stack_above(owner);
+    let Some(&lowest) = stack.first() else {
+        return done(true);
+    };
+    for (index, &controller) in stack.iter().enumerate().skip(1).rev() {
+        hide_above(controller, animated && index + 1 == stack.len());
+    }
+    let leaving = Leaving {
+        owner,
+        is_animated: animated,
+        restores: restore,
+        steering: 0,
+        done: Box::new(move |is_finished| {
+            if is_finished {
+                presenting::unlink(owner, lowest);
+            }
+            done(is_finished);
+        }),
+    };
+    presenting::hide(lowest, leaving);
 }
 
 /// Completes any still-running modal transition for `controller` before a new one starts.
@@ -387,16 +483,28 @@ fn overlay_seconds(animated: bool) -> f64 {
     }
 }
 
-/// Links `controller` as presented by `this` and displays it unless `this` is already busy.
-fn present(this: Id, controller: Id, animated: bool) -> Option<f64> {
+/// Whether a presentation or dismissal by `owner` is under way.
+fn is_busy(owner: Id) -> bool {
+    modal_busy(owner) || presenting::is_busy(owner)
+}
+
+/// Links `controller` as presented by `source`, or the controller around it that presents for it, and shows it.
+///
+/// Refused while that one is busy or presents something already; the completion never runs then, as UIKit's.
+fn present(source: Id, controller: Id, animated: bool, completion: usize) -> bool {
+    let this = if controller == 0 {
+        source
+    } else {
+        presenting::presenter_for(source, controller)
+    };
     let shown = property_get(this, "presented").unwrap_or(0) as Id;
     if controller != 0 && shown != 0 {
         crate::log!("Warning: Attempt to present {controller:#x} on {this:#x} which is already presenting {shown:#x}");
-        return None;
+        return false;
     }
-    if controller != 0 && modal_busy(this) {
+    if controller != 0 && is_busy(this) {
         crate::log!("Warning: Attempt to present {controller:#x} on {this:#x} while a presentation is in progress!");
-        return None;
+        return false;
     }
     crate::log!(
         "view controller {this:#x} shows {} {controller:#x} on top",
@@ -406,20 +514,27 @@ fn present(this: Id, controller: Id, animated: bool) -> Option<f64> {
     // retains what it presents).
     counted::retain(controller);
     property_set(this, "presented", controller as u64);
-    let mut seconds = 0.0;
-    if controller != 0 {
-        property_set(controller, "presenting", this as u64);
-        if runtime::responds(controller, "gamebridgeShowOverlay") {
-            // An alert draws itself over the window; nothing slides in.
-            runtime::send(controller, "gamebridgeShowOverlay", &[]);
-            seconds = overlay_seconds(animated);
-        } else if !runtime::responds(controller, "gamebridgeAnswerShown") {
-            // Screens for services this phone doesn't offer have nothing to show.
-            seconds = show_presented(this, controller, animated);
-        }
-        put_on_screen(controller);
+    if controller == 0 {
+        complete_after(0.0, completion);
+        return true;
     }
-    Some(seconds)
+    property_set(controller, "presenting", this as u64);
+    // As on iOS: the presentation finishes (completion block) before the
+    // user can close the screen. The run loop keeps this order.
+    if runtime::responds(controller, "gamebridgeShowOverlay") {
+        // An alert draws itself over the window; nothing slides in.
+        runtime::send(controller, "gamebridgeShowOverlay", &[]);
+        complete_after(overlay_seconds(animated), completion);
+    } else if runtime::responds(controller, "gamebridgeAnswerShown") {
+        // Screens for services this phone doesn't offer have nothing to show.
+        complete_after(0.0, completion);
+    } else if presenting::is_plain(controller) {
+        complete_after(show_presented(this, controller, animated), completion);
+    } else {
+        presenting::show(this, source, controller, animated, completion);
+    }
+    put_on_screen(controller);
+    true
 }
 
 /// Removes a presented controller's view from its window and optionally restores the covered view.
@@ -439,6 +554,17 @@ fn hide_presented(controller: Id, bottom: Id, uncovered: Id, animated: bool, res
     let covered = property_get(bottom, "coveredView").unwrap_or(0) as Id;
     property_set(bottom, "coveredView", 0);
     property_set(controller, "beingDismissed", 1);
+    let in_window = view != 0 && view_state(view).superview == window;
+    let seconds = if animated && in_window {
+        modal_seconds(controller)
+    } else {
+        0.0
+    };
+    let coordinator = if seconds > 0.0 {
+        presenting::accompany(uncovered, (controller, uncovered), window, seconds)
+    } else {
+        0
+    };
     let hiding = will_disappear(controller, animated);
     let showing = restore && covered != 0 && will_appear(uncovered, animated);
     if restore && covered != 0 && view_state(covered).superview != window {
@@ -447,12 +573,6 @@ fn hide_presented(controller: Id, bottom: Id, uncovered: Id, animated: bool, res
     }
     property_set(controller, "presentedInWindow", 0);
     property_set(controller, "coveredView", 0);
-    let in_window = view != 0 && view_state(view).superview == window;
-    let seconds = if animated && in_window {
-        modal_seconds(controller)
-    } else {
-        0.0
-    };
     let center = if view != 0 {
         view_center(view, 0)
     } else {
@@ -472,9 +592,11 @@ fn hide_presented(controller: Id, bottom: Id, uncovered: Id, animated: bool, res
         if hiding {
             gone(controller, animated);
         }
+        presenting::over(coordinator);
     };
     if seconds > 0.0 {
         modal_motion(controller, view, seconds, true);
+        presenting::go_along(coordinator);
         // Only the top screen closes animated: `uncovered` is the dismissing one.
         modal_end_after(controller, uncovered, window, seconds, Box::new(finish));
     } else {
@@ -493,35 +615,28 @@ fn answer_shown_later(controller: Id) {
 }
 
 extern "C" fn controller_present(this: Id, _selector: Sel, controller: Id, animated: u8) {
-    if present(this, controller, animated != 0).is_some() {
-        answer_shown_later(controller);
-    }
+    controller_present_completion(this, 0, controller, animated, 0);
 }
 
 extern "C" fn controller_present_completion(this: Id, _selector: Sel, controller: Id, animated: u8, completion: usize) {
-    // Refused, the completion never runs (as UIKit's).
-    if let Some(seconds) = present(this, controller, animated != 0) {
-        // As on iOS: the presentation finishes (completion block) before the
-        // user can close the screen. The run loop keeps this order.
-        complete_after(seconds, completion);
+    if present(this, controller, animated != 0, completion) {
         answer_shown_later(controller);
     }
 }
 
 extern "C" fn controller_dismiss(this: Id, _selector: Sel, animated: u8) {
-    dismiss(this, animated != 0);
+    dismiss(this, animated != 0, 0);
 }
 
 extern "C" fn controller_dismiss_completion(this: Id, _selector: Sel, animated: u8, completion: usize) {
-    if let Some(seconds) = dismiss(this, animated != 0) {
-        complete_after(seconds, completion);
-    }
+    dismiss(this, animated != 0, completion);
 }
 
+/// A controller inside another is asked for the one around it.
 extern "C" fn controller_presenting(this: Id, _selector: Sel) -> Id {
-    property_get(this, "presenting").unwrap_or(0) as Id
+    property_get(around(this, "presenting"), "presenting").unwrap_or(0) as Id
 }
 
 extern "C" fn controller_presented(this: Id, _selector: Sel) -> Id {
-    property_get(this, "presented").unwrap_or(0) as Id
+    property_get(around(this, "presented"), "presented").unwrap_or(0) as Id
 }

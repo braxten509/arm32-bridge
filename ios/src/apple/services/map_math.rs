@@ -1,4 +1,4 @@
-//! MapKit's C functions: map points, map rectangles, distances, and regions.
+//! MapKit's and Core Location's C functions: places, map points, map rectangles, distances, and regions.
 //!
 //! Used by `crate::apple::register`. Uses `crate::apple::graphics::geometry` and `crate::loader::symbols`.
 //!
@@ -49,6 +49,8 @@ struct Region {
 /// Registers the functions.
 pub fn register(registry: &mut Registry) {
     for (name, function) in [
+        ("CLLocationCoordinate2DMake", make_place as usize),
+        ("CLLocationCoordinate2DIsValid", is_on_earth as usize),
         ("MKMapPointForCoordinate", point_of as usize),
         ("MKCoordinateForMapPoint", place_of as usize),
         ("MKMetersPerMapPointAtLatitude", meters_per_point as usize),
@@ -100,8 +102,16 @@ fn latitude_of(row: f64) -> f64 {
     (2.0 * (PI - 2.0 * PI * row / SIDE).exp().atan() - PI / 2.0).to_degrees()
 }
 
+extern "C" fn make_place(latitude: f64, longitude: f64) -> Place {
+    Place { latitude, longitude }
+}
+
+extern "C" fn is_on_earth(place: Place) -> bool {
+    place.latitude.abs() <= 90.0 && place.longitude.abs() <= 180.0
+}
+
 extern "C" fn point_of(place: Place) -> Point {
-    if !(place.latitude.abs() <= 90.0 && place.longitude.abs() <= 180.0) {
+    if !is_on_earth(place) {
         return NOWHERE;
     }
     Point {

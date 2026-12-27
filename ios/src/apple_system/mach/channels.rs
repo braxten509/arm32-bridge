@@ -11,7 +11,7 @@
 //! use, the C entry points, then the descriptor helpers.
 
 use super::blocks::{block_copy, block_release, BlockHeader};
-use super::channel_transfers::{self, Direction, Operation, Reply};
+use super::channel_transfers::{self, Direction, Meeting, Operation, Reply, Step};
 use super::object_classes::{self, ObjectKind};
 use super::{data_objects, queue_functions, queue_records, queues};
 use crate::apple::shared::counted;
@@ -76,7 +76,7 @@ pub(super) struct ChannelState {
 
 #[derive(Default)]
 pub(super) struct Lane {
-    pub waiting: VecDeque<Operation>,
+    pub waiting: VecDeque<Step>,
     pub running: bool,
 }
 
@@ -91,6 +91,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("dispatch_io_create_with_io", io_create_with_io as usize);
     registry.function("dispatch_io_read", io_read as usize);
     registry.function("dispatch_io_write", io_write as usize);
+    registry.function("dispatch_io_barrier", io_barrier as usize);
+    registry.function("dispatch_io_get_descriptor", io_descriptor as usize);
     registry.function("dispatch_io_close", io_close as usize);
     registry.function("dispatch_io_set_interval", io_set_interval as usize);
     registry.function("dispatch_io_set_low_water", io_set_low_water as usize);
@@ -372,7 +374,7 @@ fn submit(object: usize, channel: &Arc<Channel>, mut operation: Operation) {
         drop(state);
         return channel_transfers::refuse(operation, refused);
     }
-    state.lanes[lane].waiting.push_back(operation);
+    state.lanes[lane].waiting.push_back(Step::Run(operation));
     let start = !std::mem::replace(&mut state.lanes[lane].running, true);
     drop(state);
     if start {
@@ -423,6 +425,37 @@ extern "C" fn io_write(object: usize, offset: i64, data: usize, queue: usize, ha
     let length = channel_transfers::size_of(data);
     let operation = Operation::new(Direction::Write, offset, length, data, queue, reply);
     submit(object, &channel, operation);
+}
+
+/// Runs a block alone: after all that was asked for before it, and before all that comes later.
+extern "C" fn io_barrier(object: usize, block: usize) {
+    let Some(channel) = channel_of(object) else {
+        crate::log!("dispatch_io_barrier: not a channel");
+        return;
+    };
+    counted::retain(object);
+    let meeting = Arc::new(Meeting::new(block_copy(block as *mut BlockHeader) as usize, object));
+    let mut state = channel.state.lock().unwrap();
+    let idle: Vec<usize> = (0..state.lanes.len())
+        .filter(|&lane| {
+            state.lanes[lane].waiting.push_back(Step::Meet(meeting.clone()));
+            !std::mem::replace(&mut state.lanes[lane].running, true)
+        })
+        .collect();
+    drop(state);
+    for lane in idle {
+        channel_transfers::start(channel.clone(), lane);
+    }
+}
+
+/// The file a channel works on, or -1 when it is closed; one named by a path is opened for it.
+extern "C" fn io_descriptor(object: usize) -> i32 {
+    let Some(channel) = channel_of(object) else { return -1 };
+    let mut state = channel.state.lock().unwrap();
+    if state.closed {
+        return -1;
+    }
+    channel_transfers::descriptor_of(&mut state, channel.random).unwrap_or(-1)
 }
 
 /// Runs one operation on a channel of its own, closed behind it.

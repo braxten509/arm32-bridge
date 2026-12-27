@@ -63,7 +63,7 @@ pub use crate::apple::shared::properties::{
 #[cfg(test)]
 pub(crate) use accelerometer::reset_for_tests as reset_accelerometer_for_tests;
 pub(crate) use accelerometer::{cancel_shake_for_pause, deliver_sample as deliver_accelerometer_sample};
-pub(crate) use animations::{animate_here, may_animate, will_change, without_animation};
+pub(crate) use animations::{animate_evenly, animate_here, may_animate, will_change, without_animation};
 pub use application::ignoring_touches;
 pub use color::color;
 #[cfg(test)]
@@ -74,6 +74,7 @@ pub(crate) use controller::warn_loaded_controllers;
 #[cfg(test)]
 pub(crate) use device::reset_orientation_for_tests;
 pub(crate) use device::{built_for_ios6, reported_system_version, update_orientation_from_gravity};
+pub(super) use hierarchy::{attach, convert_point_between, convert_rect_between};
 pub(crate) use hierarchy::{convert_rect, detach, window_of};
 #[cfg(test)]
 pub use image::clear_app_files;
@@ -84,17 +85,23 @@ pub use layout::{display_pass, layout_pass};
 pub(crate) use layout::{display_tree, draws_itself};
 pub(in crate::apple::screens) use layout::{layout_wanted, set_needs_layout};
 pub use presentation::modal_transition_running;
+pub(super) use presentation::{close_shown, complete_after};
 pub(super) use responder::{clear_focus, has_focus, responder_window, retained_first_responder, take_focus};
 pub(crate) use responder::{first_responder_for, next_responder, pass_touch};
 pub(crate) use scenes::{connect_launch_scene, scene_state_changed, uses_scenes};
 pub(crate) use screen::wants_dark;
 pub use screen::{display, reported_screen_points, screen_points};
 pub(crate) use screen::{place_upright, sdk_of_app, window_turn};
+pub(super) use transitions::add_view_transition;
 pub(in crate::apple::screens) use view::view_state_raw;
 pub(crate) use view::{content_scale, send_rect, view_frame};
 pub use view::{view_state, view_state_mut, ViewState};
 #[cfg(test)]
 pub(crate) use window::count_as_shown;
+pub(super) use window::{
+    appeared_at_once, did_appear, did_disappear, disappeared_at_once, leaves_after_all, stays_after_all, take_out,
+    will_appear, will_disappear,
+};
 pub(crate) use window::{drawn_windows, overlay, set_overlay};
 pub use window::{key_window, windows};
 

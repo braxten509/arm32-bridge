@@ -420,6 +420,27 @@ pub(super) fn remove_where(matches: impl Fn(&Running) -> bool) {
     }
 }
 
+/// Takes all animations off these layers and tells at once, before anything is drawn, that they didn't finish.
+pub fn call_off(layers: &[Id]) {
+    let mut gone = Vec::new();
+    running().retain(|entry| {
+        let is_meant = layers.contains(&entry.layer);
+        if is_meant {
+            gone.push((entry.layer, entry.animation, entry.stopped, entry.tells));
+        }
+        !is_meant
+    });
+    for (layer, animation, stopped, tells) in gone {
+        changes::changed(layer);
+        if !stopped {
+            tell_stopped(animation, false, tells);
+            small_classes::animation_finished(animation);
+            stopped_now(animation, false);
+        }
+        let_go(animation);
+    }
+}
+
 /// Arms `wake` for animation timestamp `at` if sooner than the current wake, posting the real-time delay.
 pub(super) fn arm(wake: &Mutex<f64>, at: f64, post: impl FnOnce(f64, Box<dyn FnOnce() + Send>)) {
     let mut set = wake.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

@@ -4,10 +4,10 @@
 //! named (through a serial queue of the channel's when that one is concurrent). Used by
 //! `super::channels`. Uses `super::{data_objects, queue_functions, queue_records, queues}` and `io`.
 //!
-//! Main parts, in order: constants, `Operation` and its parts, `start` and `refuse`, the read and
+//! Main parts, in order: constants, `Operation` and its parts, `Step` and `Meeting`, `start` and `refuse`, the read and
 //! write loops, waiting, and delivery to the handler.
 
-use super::blocks::{block_release, BlockHeader};
+use super::blocks::{block_release, call_block, BlockHeader};
 use super::channels::{self, Channel, ChannelState, Marks};
 use super::dispatch::WORKERS;
 use super::kernel::now_nanos;
@@ -15,7 +15,7 @@ use super::{data_objects, queue_functions, queue_records, queues};
 use crate::apple::shared::counted;
 use crate::apple_system::io;
 use crate::apple_system::source_monitors::{wait_for_descriptor, Ready};
-use std::sync::Arc;
+use std::sync::{Arc, Barrier, Mutex};
 
 /// Most bytes moved by one system call.
 const CHUNK_BYTES: usize = 256 * 1024;
@@ -82,6 +82,45 @@ impl Operation {
     }
 }
 
+/// What a lane has to do next.
+pub(super) enum Step {
+    Run(Operation),
+    /// Waits for the other lane, to run a block while neither moves anything.
+    Meet(Arc<Meeting>),
+}
+
+/// Where the two lanes of a channel meet.
+pub(super) struct Meeting {
+    /// The game's block, held, until it ran.
+    block: Mutex<Option<usize>>,
+    arrived: Barrier,
+    /// The channel, held until the block ran.
+    channel_object: usize,
+}
+
+impl Meeting {
+    pub(super) fn new(block: usize, channel_object: usize) -> Meeting {
+        Meeting {
+            block: Mutex::new(Some(block)),
+            arrived: Barrier::new(2),
+            channel_object,
+        }
+    }
+
+    /// The first to take the block runs it; the other goes on only after that.
+    fn arrive(&self) {
+        self.arrived.wait();
+        let mut waiting = self.block.lock().unwrap();
+        let Some(block) = waiting.take() else { return };
+        if block != 0 {
+            unsafe { call_block(block) };
+            block_release(block as *mut BlockHeader);
+        }
+        drop(waiting);
+        counted::release(self.channel_object);
+    }
+}
+
 /// The number of bytes in a data object.
 pub(super) fn size_of(data: usize) -> usize {
     data_objects::contiguous(data).1
@@ -98,10 +137,11 @@ pub(super) fn start(channel: Arc<Channel>, lane: usize) {
             }
             next
         };
-        let Some(operation) = operation else {
-            return channels::finish_if_done(&channel);
-        };
-        perform(&channel, operation);
+        match operation {
+            None => return channels::finish_if_done(&channel),
+            Some(Step::Run(operation)) => perform(&channel, operation),
+            Some(Step::Meet(meeting)) => meeting.arrive(),
+        }
     }));
 }
 
@@ -129,7 +169,7 @@ fn end(operation: Operation) {
 }
 
 /// Opens a path channel's file the first time it is needed; returns the descriptor or an error.
-fn descriptor_of(state: &mut ChannelState, random: bool) -> Result<i32, i32> {
+pub(super) fn descriptor_of(state: &mut ChannelState, random: bool) -> Result<i32, i32> {
     if state.error != 0 {
         return Err(state.error);
     }

@@ -27,6 +27,8 @@ use crate::apple_system::mach::{self, BlockHeader};
 
 /// `UIViewAnimationOptions` flags honored by block animations.
 const LAYOUT_SUBVIEWS: usize = 1 << 0;
+/// `UIViewAnimationOptionCurveLinear`.
+const LINEAR_OPTION: usize = 3 << 16;
 pub(super) const BEGIN_FROM_CURRENT_STATE: usize = 1 << 2;
 const REPEAT_OPTION: usize = 1 << 3;
 const AUTOREVERSE_OPTION: usize = 1 << 4;
@@ -372,6 +374,14 @@ pub(crate) fn animate_here(
     if let Some(done) = done {
         when_all_stopped(started, done, |work| run_loop::post(Work::Native(work)));
     }
+}
+
+/// Like `animate_here`, all the way at one speed, for a change that a finger steers.
+pub(crate) fn animate_evenly(seconds: f64, work: impl FnOnce(), done: Box<dyn FnOnce(bool) + Send>) {
+    open_block(view_timing(seconds, 0.0, LINEAR_OPTION));
+    work();
+    let started = close_block();
+    when_all_stopped(started, done, |work| run_loop::post(Work::Native(work)));
 }
 
 extern "C" fn animate_simple(_class: Class, _selector: Sel, duration: f64, animations: usize) {

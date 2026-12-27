@@ -4,14 +4,11 @@
 //!
 //! Main parts, in order: short names for the tables, `register`, and one table for each group.
 
-use crate::apple::shared::described::Answer::{
-    EmptyList, Fill, Itself, Make, NoPlace, Nothing, Part, Real, Shared, Whole,
-};
-use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Weak};
+use crate::apple::shared::described::Answer::{EmptyList, Itself, Make, Nothing, Part, Shared, Whole};
+use crate::apple::shared::described::Kind::{Copied, Strong, Weak};
 use crate::apple::shared::described::{describe, Described, Kind, BARE};
 
 const NO: isize = 0;
-const YES: isize = 1;
 
 pub(super) fn register() {
     for table in [BARS, SCREENS] {
@@ -127,70 +124,6 @@ const BARS: &[Described] = &[
 ];
 
 const SCREENS: &[Described] = &[
-    Described {
-        name: "UIPresentationController",
-        properties: &[
-            ("presentingViewController", Strong),
-            ("presentedViewController", Weak),
-            ("delegate", Weak),
-            ("containerView", Weak),
-        ],
-        of_object: &[
-            (
-                "initWithPresentedViewController:presentingViewController:",
-                Fill(&["presentedViewController", "presentingViewController"]),
-            ),
-            ("presentationStyle", Whole(-1)),
-            ("adaptivePresentationStyle", Whole(-1)),
-            ("shouldPresentInFullscreen", Whole(YES)),
-            ("shouldRemovePresentersView", Whole(NO)),
-            ("frameOfPresentedViewInContainerView", NoPlace),
-            ("containerViewWillLayoutSubviews", Nothing),
-            ("containerViewDidLayoutSubviews", Nothing),
-            ("presentationTransitionWillBegin", Nothing),
-            ("presentationTransitionDidEnd:", Nothing),
-            ("dismissalTransitionWillBegin", Nothing),
-            ("dismissalTransitionDidEnd:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "UIPopoverPresentationController",
-        parent: "UIPresentationController",
-        properties: &[
-            ("permittedArrowDirections", Kind::Whole(15)),
-            ("sourceView", Strong),
-            ("barButtonItem", Strong),
-            ("backgroundColor", Copied),
-            ("passthroughViews", Copied),
-            ("canOverlapSourceViewRect", Flag(false)),
-        ],
-        of_object: &[
-            ("arrowDirection", Whole(0)),
-            ("setSourceRect:", Nothing),
-            ("sourceRect", NoPlace),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "UIPercentDrivenInteractiveTransition",
-        properties: &[
-            ("completionSpeed", Kind::Real(1.0)),
-            ("completionCurve", Kind::Whole(0)),
-            ("wantsInteractiveStart", Flag(true)),
-            ("timingCurve", Strong),
-        ],
-        of_object: &[
-            ("duration", Real(0.0)),
-            ("percentComplete", Real(0.0)),
-            ("updateInteractiveTransition:", Nothing),
-            ("cancelInteractiveTransition", Nothing),
-            ("finishInteractiveTransition", Nothing),
-            ("pauseInteractiveTransition", Nothing),
-            ("startInteractiveTransition:", Nothing),
-        ],
-        ..BARE
-    },
     Described {
         name: "UIPrintInteractionController",
         properties: &[

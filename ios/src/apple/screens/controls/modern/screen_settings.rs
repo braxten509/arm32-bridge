@@ -109,11 +109,6 @@ const CONTROLLERS: &[Described] = &[
             ("viewSafeAreaInsetsDidChange", Nothing),
             ("viewLayoutMarginsDidChange", Nothing),
             ("viewIsAppearing:", Nothing),
-            ("popoverPresentationController", Nothing),
-            ("presentationController", Nothing),
-            ("activePresentationController", Nothing),
-            ("sheetPresentationController", Nothing),
-            ("transitionCoordinator", Nothing),
             ("willTransitionToTraitCollection:withTransitionCoordinator:", Nothing),
             ("extensionContext", Nothing),
             ("unwindForSegue:towardsViewController:", Nothing),
@@ -138,9 +133,7 @@ const CONTROLLERS: &[Described] = &[
             ("hidesBarsWhenKeyboardAppears", Flag(false)),
             ("hidesBarsWhenVerticallyCompact", Flag(false)),
         ],
-        // Swiping back is not there, so neither is what notices it.
         of_object: &[
-            ("interactivePopGestureRecognizer", Nothing),
             ("barHideOnTapGestureRecognizer", Nothing),
             ("barHideOnSwipeGestureRecognizer", Nothing),
         ],
