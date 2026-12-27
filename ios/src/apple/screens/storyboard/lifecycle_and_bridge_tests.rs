@@ -67,14 +67,14 @@ fn transition_lays_out_the_arriving_view_after_will_appear() {
         let mut told: Vec<String> = events_of(&[to]).into_iter().map(|entry| entry.1).collect();
         assert_eq!(
             told.first().map(String::as_str),
-            Some("viewWillAppear: YES"),
+            Some("viewWillAppear: NO"),
             "nothing laid out before it"
         );
         run_loop::run_main_loop_after(0.0);
         told.extend(events_of(&[to]).into_iter().map(|entry| entry.1));
         assert_eq!(
             told,
-            ["viewWillAppear: YES", "viewDidLayoutSubviews", "viewDidAppear: YES"]
+            ["viewWillAppear: NO", "viewDidLayoutSubviews", "viewDidAppear: NO"]
         );
     });
 }
@@ -232,12 +232,12 @@ fn transitions_and_stacked_dismissals_tell_the_right_controllers() {
         assert_eq!(
             heard,
             [
-                event(from, "viewWillDisappear: YES"),
-                event(to, "viewWillAppear: YES"),
-                event(inside, "viewWillAppear: YES"),
-                event(from, "viewDidDisappear: YES"),
-                event(to, "viewDidAppear: YES"),
-                event(inside, "viewDidAppear: YES"),
+                event(from, "viewWillDisappear: NO"),
+                event(to, "viewWillAppear: NO"),
+                event(inside, "viewWillAppear: NO"),
+                event(to, "viewDidAppear: NO"),
+                event(inside, "viewDidAppear: NO"),
+                event(from, "viewDidDisappear: NO"),
             ],
             "the starts, then the ends"
         );

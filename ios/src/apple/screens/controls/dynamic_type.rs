@@ -12,7 +12,7 @@
 
 use std::sync::OnceLock;
 
-use super::fonts::{font, BOLD_FONT, SYSTEM_FONT};
+use super::fonts::{font, font_with_style, system_font_name, BOLD_FONT, SYSTEM_FONT};
 use crate::apple::core_data::string;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -232,7 +232,14 @@ fn category_rank(category: Id) -> usize {
 
 fn text_style(style: Id) -> &'static TextStyle {
     let wanted = if style == 0 { String::new() } else { string::get(style) };
-    let found = TEXT_STYLES.iter().find(|listed| listed.name == wanted);
+    let canonical = match wanted.as_str() {
+        "UICTFontTextStyleEmphasizedSubhead" => "UICTFontTextStyleSubhead",
+        "UICTFontTextStyleShortFootnote" => "UICTFontTextStyleFootnote",
+        "UICTFontTextStyleEmphasizedTitle2" => "UICTFontTextStyleTitle2",
+        "UICTFontTextStyleEmphasizedTitle3" => "UICTFontTextStyleTitle3",
+        other => other,
+    };
+    let found = TEXT_STYLES.iter().find(|listed| listed.name == canonical);
     found.unwrap_or(&TEXT_STYLES[BODY_STYLE])
 }
 
@@ -250,8 +257,27 @@ fn text_size_of(traits: Id) -> usize {
 
 /// Returns `(point_size, is_semibold)` for a text style at the text size `traits` ask for.
 pub(super) fn text_style_specification(style: Id, traits: Id) -> (f64, bool) {
-    let style = text_style(style);
-    (f64::from(style.sizes[text_size_of(traits)]), style.is_semibold)
+    let wanted = if style == 0 { String::new() } else { string::get(style) };
+    let entry = text_style(style);
+    let emphasized = entry.is_semibold || wanted.contains("Emphasized");
+    (f64::from(entry.sizes[text_size_of(traits)]), emphasized)
+}
+
+/// Returns the system font name nearest to `weight`.
+pub(super) fn font_name_for_weight(weight: f64) -> &'static str {
+    let distance = |listed: f32| (f64::from(listed) - weight).abs();
+    let legacy = FONT_WEIGHTS
+        .iter()
+        .min_by(|left, right| distance(left.1).total_cmp(&distance(right.1)))
+        .map_or(SYSTEM_FONT, |&(_, _, name)| name);
+    system_font_name(legacy)
+}
+
+/// Returns a font with `text_style` and explicit `weight` at the default content size category.
+pub(super) fn styled_font_with_weight(style_name: &str, weight: f64) -> Id {
+    let style_id = string::hand_out(style_name);
+    let (size, _) = text_style_specification(style_id, 0);
+    font_with_style(font_name_for_weight(weight), size, style_name)
 }
 
 /// How much bigger than usual lengths beside a text style are at the text size `traits` ask for.
@@ -267,17 +293,17 @@ extern "C" fn preferred_font(class: Class, selector: Sel, style: Id) -> Id {
 
 extern "C" fn preferred_font_for_traits(_: Class, _: Sel, style: Id, traits: Id) -> Id {
     let (size, semibold) = text_style_specification(style, traits);
-    font(if semibold { BOLD_FONT } else { SYSTEM_FONT }, size)
+    let style_name = if style == 0 {
+        TEXT_STYLES[BODY_STYLE].name.to_string()
+    } else {
+        string::get(style)
+    };
+    font_with_style(if semibold { BOLD_FONT } else { SYSTEM_FONT }, size, &style_name)
 }
 
 /// `+[UIFont systemFontOfSize:weight:]`: the system font of the nearest of the nine weights.
 extern "C" fn system_font_of_weight(_: Class, _: Sel, size: f64, weight: f64) -> Id {
-    let distance = |listed: f32| (f64::from(listed) - weight).abs();
-    let name = FONT_WEIGHTS
-        .iter()
-        .min_by(|left, right| distance(left.1).total_cmp(&distance(right.1)))
-        .map_or(SYSTEM_FONT, |&(_, _, name)| name);
-    font(name, size)
+    font(font_name_for_weight(weight), size)
 }
 
 /// `-[UIApplication preferredContentSizeCategory]`.

@@ -131,7 +131,7 @@ impl Flow {
             true => swap_insets(wish.inset),
             false => wish.inset,
         };
-        let head = Rect::new(0.0, top, self.wide, wish.head);
+        let head = Rect::new(0.0, top, if wish.head > 0.0 { self.wide } else { 0.0 }, wish.head);
         let mut part = Part {
             top,
             bottom: top,
@@ -146,6 +146,10 @@ impl Flow {
             Sizes::Same(size) => turn(*size),
             Sizes::Each(sizes) => turn(sizes.get(item).copied().unwrap_or_default()),
         };
+        let is_same = match &wish.sizes {
+            Sizes::Same(_) => true,
+            Sizes::Each(all) => all.first().is_none_or(|head| all.iter().all(|other| other == head)),
+        };
         let mut first = 0;
         let mut last_gap = None;
         while first < wish.count {
@@ -154,7 +158,6 @@ impl Flow {
             }
             let sizes = one_line(first..wish.count, room, wish.item_gap, &size_of);
             let end = first + sizes.len();
-            let is_same = matches!(wish.sizes, Sizes::Same(_));
             let spread = match end == wish.count {
                 false => Spread::Wide,
                 true if is_same => last_gap.map_or(Spread::AsIfFull, Spread::Gap),
@@ -177,7 +180,7 @@ impl Flow {
             (first, below) = (end, bottom);
         }
         below += inset.bottom;
-        part.foot = Rect::new(0.0, below, self.wide, wish.foot);
+        part.foot = Rect::new(0.0, below, if wish.foot > 0.0 { self.wide } else { 0.0 }, wish.foot);
         part.bottom = below + wish.foot;
         part
     }
@@ -306,7 +309,7 @@ impl Row {
         let is_alone = match spread {
             Spread::AsIfFull => first + least + first > self.room,
             Spread::Wide => sizes.len() == 1,
-            Spread::Gap(gap) => gap.is_infinite(),
+            Spread::Gap(gap) => gap.is_infinite() || (sizes.len() == 1 && first + least + first > self.room),
         };
         let gap = match spread {
             _ if is_alone => f64::INFINITY,

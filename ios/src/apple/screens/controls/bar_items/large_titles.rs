@@ -257,13 +257,29 @@ fn own_inset(scroll: Id) -> f64 {
     }
 }
 
+fn set_bar_inset(scroll: Id, inset: f64) {
+    let before = get_float(scroll, "barInsetTop", 0.0);
+    if inset != before {
+        set_float(scroll, "barInsetTop", inset);
+        let offset = content_offset_of(scroll);
+        // Content that stood at its old top stays at the top.
+        if offset.y <= 0.5 - (before + own_inset(scroll)) {
+            let top = Point {
+                x: offset.x,
+                y: -(inset + own_inset(scroll)),
+            };
+            send_struct(scroll, "setContentOffset:", top);
+        }
+    }
+}
+
 /// Insets `hosted`'s scroll view under the bar and follows its scrolling; 0 stops following.
 pub(in crate::apple::screens::controls) fn watch(bar: Id, hosted: Id) {
     let scroll = content_scroll(hosted);
     let previous = get_id(bar, "watchedScroll");
-    if previous != 0 && previous != scroll {
+    if previous != 0 && previous != scroll && get_id(previous, "barWatcher") == bar {
         property_set(previous, "barWatcher", 0);
-        set_float(previous, "barInsetTop", 0.0);
+        set_bar_inset(previous, 0.0);
     }
     property_set(bar, "watchedScroll", scroll as u64);
     let item = items_of(bar).last().copied().unwrap_or(0);
@@ -282,20 +298,8 @@ pub(in crate::apple::screens::controls) fn watch(bar: Id, hosted: Id) {
         true => 0.0,
         false => top_row(bar) + full_extra(bar),
     };
-    let before = get_float(scroll, "barInsetTop", 0.0);
     property_set(scroll, "barWatcher", bar as u64);
-    if inset != before {
-        set_float(scroll, "barInsetTop", inset);
-        let offset = content_offset_of(scroll);
-        // Content that stood at its old top stays at the top.
-        if offset.y <= 0.5 - (before + own_inset(scroll)) {
-            let top = Point {
-                x: offset.x,
-                y: -(inset + own_inset(scroll)),
-            };
-            send_struct(scroll, "setContentOffset:", top);
-        }
-    }
+    set_bar_inset(scroll, inset);
     scrolled(bar, scroll);
 }
 

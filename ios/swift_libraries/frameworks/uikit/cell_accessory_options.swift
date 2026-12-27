@@ -28,11 +28,11 @@ extension UICellAccessory {
         case standard
         case custom(CGFloat)
 
-        /// UIKit's own number for it: 0 for the view's own width, the largest for the standard one.
+        /// UIKit's own number for it: 0 for the view's own width, the lowest one for the standard width.
         var nativeWidth: CGFloat {
             switch self {
             case .actual: return 0
-            case .standard: return .greatestFiniteMagnitude
+            case .standard: return -CGFloat.greatestFiniteMagnitude
             case .custom(let width): return width
             }
         }

@@ -17,8 +17,10 @@ use super::font::{
     apply_descriptor_to_font, build_font_state, create_font_object, default_font_state, descriptor_for_font_state,
     read_optional_matrix, resolve_font_state, TRAIT_BOLD,
 };
+use super::font_names::even_digit_settings;
 use super::{graphics_font_state, make_graphics_font, retained_copy};
 use crate::apple::core_data::{collections, data, string};
+use crate::apple::graphics::drawing::plain_name;
 use crate::apple::graphics::geometry::{Transform, IDENTITY};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
@@ -112,7 +114,10 @@ pub(super) extern "C" fn font_copy_feature_settings(font: Id) -> Id {
         .iter()
         .find(|(key, _)| key == KEY_FONT_FEATURE_SETTINGS)
         .map_or_else(
-            || retained_copy(collections::array_from(&[])),
+            || match state.has_even_digits() {
+                true => retained_copy(even_digit_settings()),
+                false => retained_copy(collections::array_from(&[])),
+            },
             |(_, value)| retained_copy(*value),
         )
 }
@@ -196,7 +201,7 @@ extern "C" fn font_copy_graphics_font(font: Id, out_attributes: *mut Id) -> Id {
     if !out_attributes.is_null() {
         unsafe { *out_attributes = descriptor_for_font_state(&state) };
     }
-    make_graphics_font(state.name, state.loaded)
+    make_graphics_font(plain_name(&state.name).to_string(), state.loaded)
 }
 
 extern "C" fn font_create_with_graphics_font(

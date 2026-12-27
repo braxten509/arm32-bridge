@@ -257,6 +257,16 @@ pub(super) fn screen_rect() -> Rect {
     Rect::new(0.0, 0.0, w, h)
 }
 
+/// How far tables and lists this wide keep their contents from the sides.
+pub(super) fn side_room(width: f64) -> f64 {
+    const NARROW: f64 = 320.0;
+    if width > NARROW {
+        20.0
+    } else {
+        16.0
+    }
+}
+
 /// Reads a view's current frame rectangle.
 pub(super) fn frame_of(view: Id) -> Rect {
     view_state(view).frame

@@ -5,13 +5,13 @@
 //!
 //! Main parts, in order: `Rows`, `register`, lines, the background, and the views for both.
 
-use super::list::{automatic_insets, is_inset, GROUPED, INSET_GROUPED, PLAIN, SETTINGS, SIDE, SIDEBAR};
+use super::list::{automatic_insets, is_inset, GROUPED, INSET_GROUPED, PLAIN, SETTINGS, SIDEBAR};
 use super::sections::{Laid, Room, Spot};
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::controls::collections::calls::{path_id, path_of};
 use crate::apple::screens::controls::collections::{showing, Category, Element};
-use crate::apple::screens::controls::helpers::{frame_of, get_id, set_frame, view_class, Insets};
+use crate::apple::screens::controls::helpers::{frame_of, get_id, set_frame, side_room, view_class, Insets};
 use crate::apple::screens::controls::list_cells;
 use crate::apple::screens::views::screen_points;
 use crate::apple::shared::asking::ask;
@@ -23,9 +23,11 @@ use crate::apple_system::mach::BlockHeader;
 
 const ABOVE: &str = "UICollectionViewListLayoutElementKindTopSeparator";
 const BELOW: &str = "UICollectionViewListLayoutElementKindBottomSeparator";
+const SWIPE_ACTIONS: &str = "UICollectionViewListLayoutElementKindSwipeActions";
 const BACKGROUND: &str = "_UICollectionViewListLayoutSectionBackgroundColorDecorationElementKind";
 const LINE_CLASS: &str = "_UICollectionViewListSeparatorView";
 const BACKGROUND_CLASS: &str = "_UICollectionViewListLayoutSectionBackgroundColorDecorationView";
+const SWIPE_DEPTH: isize = 5;
 const ROW_DEPTH: isize = 10;
 const LINE_DEPTH: isize = 100;
 /// How far lines of a sidebar begin from a row's side.
@@ -82,6 +84,15 @@ impl Rows {
                 };
                 laid.spots.push(self.line(room.section, *row, place, is_above));
             }
+            laid.spots.push(Spot {
+                element: Element::beside(Category::Decoration, SWIPE_ACTIONS, vec![room.section, item]),
+                frame: *row,
+                depth: SWIPE_DEPTH,
+                free: (false, false),
+                hidden: true,
+                sticks: None,
+                inner: false,
+            });
         }
         laid.spots.push(self.background(laid, room));
     }
@@ -91,7 +102,7 @@ impl Rows {
     fn line(&self, section: usize, row: Rect, place: Place, is_above: bool) -> Spot {
         let thick = 1.0 / screen_points().2.max(1.0);
         let looks = separators_for(self.settings, section, place.item);
-        let (seen, insets) = self.usual_line(place, is_above);
+        let (seen, insets) = self.usual_line(place, is_above, row.size.width);
         let wanted = match is_above {
             true => runtime::send(looks, "topSeparatorVisibility", &[]),
             false => runtime::send(looks, "bottomSeparatorVisibility", &[]),
@@ -130,19 +141,25 @@ impl Rows {
     }
 
     /// Whether a line shows if nobody says anything, and how far it stays from the row's sides.
-    fn usual_line(&self, place: Place, is_above: bool) -> (bool, Insets) {
+    fn usual_line(&self, place: Place, is_above: bool, width: f64) -> (bool, Insets) {
         let from = |left: f64| Insets {
             left,
             ..Insets::default()
         };
-        let side = if self.appearance >= SIDEBAR { SIDEBAR_SIDE } else { SIDE };
+        let side = if self.appearance >= SIDEBAR {
+            SIDEBAR_SIDE
+        } else {
+            side_room(width)
+        };
         match (self.appearance, is_above) {
             _ if place.is_head => (false, from(0.0)),
             (GROUPED, true) => (place.is_first, from(0.0)),
             (GROUPED, false) if place.is_last => (true, from(0.0)),
             (INSET_GROUPED, true) => (false, from(0.0)),
             (INSET_GROUPED, false) if place.is_last => (false, from(0.0)),
-            (SIDEBAR, _) => (false, from(if is_above { 0.0 } else { side })),
+            (SIDEBAR, true) => (false, from(0.0)),
+            (SIDEBAR, false) if place.is_last => (false, from(0.0)),
+            (SIDEBAR, false) => (false, from(side)),
             (PLAIN, true) => (false, from(side)),
             (_, true) => (false, from(side)),
             (_, false) => (true, from(side)),
@@ -154,7 +171,11 @@ impl Rows {
     /// The color behind a section; the first and the last one reach far beyond, where the content bounces.
     fn background(&self, laid: &Laid, room: &Room) -> Spot {
         let beyond = 2.0 * room.view.height;
-        let side = if is_inset(self.appearance) { SIDE } else { 0.0 };
+        let side = if is_inset(self.appearance) {
+            side_room(room.view.width)
+        } else {
+            0.0
+        };
         let is_first = laid.start <= 0.0;
         let top = laid.start - if is_first { beyond } else { 0.0 };
         let bottom = laid.end + if room.is_last { beyond } else { 0.0 };
@@ -242,7 +263,7 @@ pub(in crate::apple::screens::controls::collections) fn row_place(owner: Id, pat
     let look = match appearance {
         _ if item < head => RowLook::Head,
         GROUPED | INSET_GROUPED => RowLook::Grouped,
-        SIDEBAR => RowLook::Sidebar,
+        _ if appearance >= SIDEBAR => RowLook::Sidebar,
         _ => RowLook::Plain,
     };
     Some(RowPlace {

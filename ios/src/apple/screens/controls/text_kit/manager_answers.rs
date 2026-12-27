@@ -352,9 +352,14 @@ extern "C" fn location(this: Id, _: Sel, index: usize) -> Point {
         true => letter.left,
         false => letter.end(),
     });
+    let y = if letters.is_empty() {
+        line.height
+    } else {
+        line.baseline - line.row.0
+    };
     Point {
         x: left + filled.padding - filled.span(line).0,
-        y: line.baseline - line.row.0,
+        y,
     }
 }
 

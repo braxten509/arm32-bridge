@@ -7,13 +7,14 @@
 //! begin.
 
 use super::accessories::of_side;
-use super::views::{self, Made, Marks};
+use super::views::{self, Made, Marks, BETWEEN};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::layers::send_struct;
+use crate::apple::screens::controls::auto_layout::{has_own_margins, set_usual_margins};
 use crate::apple::screens::controls::collections::{path_id, row_place, swipe_provider, text_moved};
 use crate::apple::screens::controls::helpers::{
-    frame_of, get_flag, get_float, get_id, reads_leftwards, set_frame, view_class, Insets,
+    frame_of, get_flag, get_float, get_id, reads_leftwards, set_frame, side_room, view_class, Insets,
 };
 use crate::apple::screens::controls::{configurations, diffable, swipe_actions};
 use crate::apple::screens::views::screen_points;
@@ -34,10 +35,16 @@ const LAYING: &str = "isBeingLaidOut";
 const LEVEL: &str = "indentationLevel";
 /// Set when the program chose the level itself instead of the outline the row is in.
 const OWN_LEVEL: &str = "ownIndentationLevel";
-/// Between two accessories, and between the last one and the contents.
-const BETWEEN: f64 = 12.0;
-/// The least room behind the last accessory.
-const LAST_ROOM: f64 = 16.0;
+/// Between two accessories at the leading side.
+const BETWEEN_LEADING: f64 = 16.0;
+/// How far a sidebar's rows keep their contents from the sides.
+const SIDEBAR_SIDE: f64 = 8.0;
+/// The margins of the contents above and below, and next to accessories at either side.
+const ABOVE_CONTENTS: f64 = 11.0;
+const BESIDE_LEADING: f64 = 16.0;
+const BESIDE_TRAILING: f64 = 8.0;
+/// Minimum height of a list cell row in points.
+const MINIMUM_ROW_HEIGHT: f64 = 44.0;
 
 pub(super) fn register() {
     let class = view_class(CLASS, "UICollectionViewCell");
@@ -126,6 +133,7 @@ pub(in crate::apple::screens::controls) fn stands(cell: Id, view: Id, path: &[us
     if [true, false].iter().any(|&side| swipe_provider(view, path, side) != 0) {
         swipe_actions::watch(view);
     }
+    take_margins(cell, frame_of(cell).size.width);
     let standing = diffable::level_at(view, path);
     if !get_flag(cell, OWN_LEVEL, false) {
         put_level(cell, standing.level as u64);
@@ -157,7 +165,55 @@ struct Sides {
     right: f64,
 }
 
-/// The room before the first and behind the last accessory.
+/// How far the outline the row is in moves its contents.
+fn indentation(this: Id) -> f64 {
+    let usual = if configurations::is_in_sidebar(this) {
+        20.0
+    } else {
+        10.0
+    };
+    level(this, 0) as f64 * get_float(this, "indentationWidth", usual)
+}
+
+/// Gives the cell the margins of a row this wide.
+fn take_margins(this: Id, width: f64) {
+    let side = if configurations::is_in_sidebar(this) {
+        SIDEBAR_SIDE
+    } else {
+        side_room(width)
+    };
+    set_usual_margins(this, sided(this, 0.0, side + indentation(this), side));
+}
+
+/// Gives the contents their margins; they are smaller next to accessories.
+fn take_content_margins(this: Id, has_leading: bool, has_trailing: bool) {
+    let in_sidebar = configurations::is_in_sidebar(this);
+    let [before, behind] = margins(this);
+    let leading = if has_leading && !in_sidebar {
+        BESIDE_LEADING
+    } else {
+        before
+    };
+    let trailing = if has_trailing { BESIDE_TRAILING } else { behind };
+    let content = runtime::send(this, "contentView", &[]);
+    set_usual_margins(content, sided(this, ABOVE_CONTENTS, leading, trailing));
+}
+
+fn sided(this: Id, down: f64, leading: f64, trailing: f64) -> Insets {
+    let [left, right] = if reads_leftwards(this) {
+        [trailing, leading]
+    } else {
+        [leading, trailing]
+    };
+    Insets {
+        top: down,
+        left,
+        bottom: down,
+        right,
+    }
+}
+
+/// The room before the first and behind the last accessory, without the indentation.
 fn margins(this: Id) -> [f64; 2] {
     let margins: Insets = ask(this, "layoutMargins");
     let [before, behind] = if reads_leftwards(this) {
@@ -165,7 +221,8 @@ fn margins(this: Id) -> [f64; 2] {
     } else {
         [margins.left, margins.right]
     };
-    [before, behind.max(LAST_ROOM)]
+    let within = if has_own_margins(this) { 0.0 } else { indentation(this) };
+    [before - within, behind]
 }
 
 fn sides(this: Id, width: f64) -> Sides {
@@ -177,27 +234,39 @@ fn sides(this: Id, width: f64) -> Sides {
     let marks = Marks {
         is_chosen: get_flag(this, "selected", false),
         is_open: get_flag(this, "expanded", false),
+        has_before: false,
+        in_sidebar: configurations::is_in_sidebar(this),
     };
     let editing = is_editing(this);
     let made = |is_leading: bool| -> Vec<Made> {
-        let side = of_side(&list, is_leading, editing).into_iter();
-        side.map(|(kind, accessory)| views::make(this, kind, accessory, marks, &old))
-            .collect()
+        let side = of_side(&list, is_leading, editing).into_iter().enumerate();
+        side.map(|(index, (kind, accessory))| {
+            let item_marks = Marks {
+                has_before: !is_leading && index > 0,
+                ..marks
+            };
+            views::make(this, kind, accessory, item_marks, &old)
+        })
+        .collect()
     };
     let (leading, trailing) = (made(true), made(false));
     let [before, behind] = margins(this);
-    let room = |side: &[Made]| side.iter().map(|made| made.room + BETWEEN).sum::<f64>();
-    let indentation = level(this, 0) as f64 * get_float(this, "indentationWidth", 10.0);
+    take_content_margins(this, !leading.is_empty(), !trailing.is_empty());
+    let room = |side: &[Made], between: f64| {
+        let taken = side.iter().map(|made| made.line_room + made.room + between);
+        taken.sum::<f64>() - between
+    };
+    let indentation = indentation(this);
     let left = indentation
         + if leading.is_empty() {
             0.0
         } else {
-            before + room(&leading) - BETWEEN
+            before + room(&leading, BETWEEN_LEADING)
         };
     let right = if trailing.is_empty() {
         0.0
     } else {
-        behind + room(&trailing) - BETWEEN
+        behind + room(&trailing, BETWEEN)
     };
     Sides {
         leading,
@@ -210,6 +279,7 @@ fn sides(this: Id, width: f64) -> Sides {
 extern "C" fn lay_out(this: Id, _: Sel) {
     configurations::settle(this);
     let size = frame_of(this).size;
+    take_margins(this, size.width);
     let sides = sides(this, size.width);
     let turned = reads_leftwards(this);
     let put = |view: Id, mut place: Rect| {
@@ -219,16 +289,17 @@ extern "C" fn lay_out(this: Id, _: Sel) {
         set_frame(view, place);
     };
     keep_shown(this, &sides);
-    let indentation = level(this, 0) as f64 * get_float(this, "indentationWidth", 10.0);
+    let indentation = indentation(this);
     let [before, _] = margins(this);
     let indents = get_flag(this, "indentsAccessories", true);
     let mut start = before + if indents { indentation } else { 0.0 };
     for made in &sides.leading {
         put(made.view, middle(made, start, size.height));
-        start += made.room + BETWEEN;
+        start += made.room + BETWEEN_LEADING;
     }
     let mut start = sides.right;
     for made in &sides.trailing {
+        start += made.line_room;
         put(made.view, middle(made, start, size.height));
         start += made.room + BETWEEN;
     }
@@ -276,17 +347,23 @@ fn tell_text_start(this: Id) {
     }
 }
 
-/// Where a view lies in its room: in the middle.
+/// Where a view lies in its room: in the middle, even if it is wider than the room.
 fn middle(made: &Made, start: f64, height: f64) -> Rect {
+    /// Keeps a value that is whole but for a rounding error whole.
+    const NEARLY: f64 = 1e-6;
     let scale = screen_points().2.max(1.0);
-    let whole = |value: f64| (value * scale).round() / scale;
-    let width = made.size.width.min(made.room);
-    Rect::new(
-        whole(start + (made.room - width) / 2.0),
-        whole((height - made.size.height) / 2.0),
-        width,
-        made.size.height,
-    )
+    let left = start + (made.room - made.size.width) / 2.0;
+    if made.is_high {
+        return Rect::new(left, 0.0, made.size.width, height);
+    }
+    let top = if made.rounds_up {
+        ((height - made.size.height) / 2.0 * scale + 0.5 + NEARLY).floor()
+    } else {
+        let center = (height / 2.0 * scale + NEARLY).floor();
+        (center - made.size.height / 2.0 * scale + NEARLY).floor()
+    };
+    let top = top / scale;
+    Rect::new(left, top, made.size.width, made.size.height)
 }
 
 /// Takes away the views nothing stands for any more, and puts in the new ones.
@@ -320,6 +397,7 @@ fn keep_shown(this: Id, sides: &Sides) {
 extern "C" fn fitting(this: Id, _: Sel, wanted: Size, across: f32, down: f32) -> Size {
     const REQUIRED: f32 = 1000.0;
     configurations::update_if_needed(this);
+    take_margins(this, wanted.width);
     let sides = sides(this, wanted.width);
     let content = runtime::send(this, "contentView", &[]);
     let message = "systemLayoutSizeFittingSize:withHorizontalFittingPriority:verticalFittingPriority:";
@@ -345,7 +423,7 @@ extern "C" fn fitting(this: Id, _: Sel, wanted: Size, across: f32, down: f32) ->
         height: if down >= REQUIRED {
             wanted.height
         } else {
-            size.height.max(highest)
+            size.height.max(highest).max(MINIMUM_ROW_HEIGHT)
         },
     }
 }
@@ -394,12 +472,20 @@ extern "C" fn separator_guide(this: Id, _: Sel) -> Id {
         for (anchor, other) in [
             ("leadingAnchor", from),
             ("trailingAnchor", this),
-            ("topAnchor", this),
             ("bottomAnchor", this),
         ] {
             let [one, two] = [made, other].map(|item| runtime::send(item, anchor, &[]));
             let rule = runtime::send(one, "constraintEqualToAnchor:", &[two]);
             // Weaker than what a program says about it.
+            send_struct(rule, "setPriority:", 250.0f32);
+            runtime::send(rule, "setActive:", &[1]);
+        }
+        let thickness = 1.0 / screen_points().2.max(1.0);
+        let height_anchor = runtime::send(made, "heightAnchor", &[]);
+        let selector = runtime::sel("constraintEqualToConstant:");
+        if let Some(function) = runtime::imp_for(height_anchor, selector) {
+            let make_rule: extern "C" fn(Id, Sel, f64) -> Id = unsafe { std::mem::transmute(function) };
+            let rule = make_rule(height_anchor, selector, thickness);
             send_struct(rule, "setPriority:", 250.0f32);
             runtime::send(rule, "setActive:", &[1]);
         }

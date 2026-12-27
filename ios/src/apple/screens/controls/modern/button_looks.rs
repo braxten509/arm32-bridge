@@ -111,6 +111,9 @@ pub(super) fn register() {
     methods(
         configuration,
         &[
+            ("copyWithZone:", copy_configuration as usize),
+            ("isEqual:", is_equal as usize),
+            ("hash", hash as usize),
             ("contentInsets", room as usize),
             ("setContentInsets:", set_room as usize),
             ("setDefaultContentInsets", usual_room as usize),
@@ -190,6 +193,44 @@ pub(super) extern "C" fn room(this: Id, _: Sel) -> Insets {
     }
 }
 
+extern "C" fn copy_configuration(this: Id, _: Sel, _zone: usize) -> Id {
+    let class = runtime::lock().class_of(this);
+    let copy = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
+    for &(name, kind) in TABLE[0].properties {
+        match kind {
+            Kind::Strong | Kind::Copied => {
+                let value = held(this, name);
+                if value != 0 {
+                    if matches!(kind, Kind::Copied) && runtime::responds(value, "copy") {
+                        let copied = runtime::send(value, "copy", &[]);
+                        property_set_object(copy, name, copied);
+                        counted::release(copied);
+                    } else {
+                        property_set_object(copy, name, value);
+                    }
+                }
+            }
+            _ => {
+                if let Some(value) = property_get(this, name) {
+                    property_set(copy, name, value);
+                }
+            }
+        }
+    }
+    let background = held(this, "background");
+    if background != 0 {
+        let copied = runtime::send(background, "copy", &[]);
+        property_set_object(copy, "background", copied);
+        counted::release(copied);
+    }
+    for key in INSET_KEYS {
+        if let Some(value) = property_get(this, key) {
+            property_set(copy, key, value);
+        }
+    }
+    copy
+}
+
 extern "C" fn set_room(this: Id, _: Sel, room: Insets) {
     let sides = [room.top, room.left, room.bottom, room.right];
     for (key, side) in INSET_KEYS.iter().zip(sides) {
@@ -201,6 +242,82 @@ extern "C" fn usual_room(this: Id, _: Sel) {
     for (key, side) in INSET_KEYS.iter().zip(size_room(this)) {
         property_set(this, key, side.to_bits());
     }
+}
+
+fn same_object(first: Id, second: Id) -> bool {
+    first == second || (first != 0 && second != 0 && runtime::send(first, "isEqual:", &[second]) & 0xFF != 0)
+}
+
+extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
+    if this == other {
+        return true;
+    }
+    if other == 0 || !runtime::is_kind_of(other, runtime::class_named("UIButtonConfiguration")) {
+        return false;
+    }
+    for &(name, kind) in TABLE[0].properties {
+        let same = match kind {
+            Kind::Strong | Kind::Copied => same_object(held(this, name), held(other, name)),
+            Kind::Whole(default) => {
+                property_get(this, name).unwrap_or(default as u64)
+                    == property_get(other, name).unwrap_or(default as u64)
+            }
+            Kind::Flag(default) => {
+                property_get(this, name).map_or(default, |value| value != 0)
+                    == property_get(other, name).map_or(default, |value| value != 0)
+            }
+            Kind::Real(default) => {
+                let first = property_get(this, name).map_or(default, f64::from_bits);
+                let second = property_get(other, name).map_or(default, f64::from_bits);
+                first == second || (first.is_nan() && second.is_nan())
+            }
+            _ => property_get(this, name) == property_get(other, name),
+        };
+        if !same {
+            return false;
+        }
+    }
+    let first_room = room(this, 0);
+    let second_room = room(other, 0);
+    if [first_room.top, first_room.left, first_room.bottom, first_room.right]
+        != [second_room.top, second_room.left, second_room.bottom, second_room.right]
+    {
+        return false;
+    }
+    if held(this, "background") != 0 || held(other, "background") != 0 {
+        let first_bg = runtime::send(this, "background", &[]);
+        let second_bg = runtime::send(other, "background", &[]);
+        if !same_object(first_bg, second_bg) {
+            return false;
+        }
+    }
+    true
+}
+
+extern "C" fn hash(this: Id, _: Sel) -> usize {
+    let mut sum = 0usize;
+    for &(name, default) in &[
+        (FILLING, 0u64),
+        ("cornerStyle", 0),
+        ("buttonSize", 0),
+        ("imagePlacement", 2),
+        ("titleAlignment", 0),
+        ("showsActivityIndicator", 0),
+    ] {
+        let value = property_get(this, name).unwrap_or(default) as usize;
+        sum = sum.rotate_left(7) ^ value;
+    }
+    for name in ["title", "subtitle"] {
+        let text = held(this, name);
+        let value = if text == 0 { 0 } else { runtime::send(text, "hash", &[]) };
+        sum = sum.rotate_left(7) ^ value;
+    }
+    let insets = room(this, 0);
+    for side in [insets.top, insets.left, insets.bottom, insets.right] {
+        let bits = (side + 0.0).to_bits() as usize;
+        sum = sum.rotate_left(7) ^ bits;
+    }
+    sum
 }
 
 // ----- A button with one -----
@@ -229,14 +346,6 @@ extern "C" fn configuration_of(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn set_configuration(this: Id, selector: Sel, configuration: Id) {
-    let had_configuration = held(this, CONFIGURATION) != 0;
-    if !had_configuration && configuration != 0 {
-        let title = runtime::send(this, "titleForState:", &[0]);
-        let image = runtime::send(this, "imageForState:", &[0]);
-        property_set_object(this, "savedNormalTitle", title);
-        property_set_object(this, "savedNormalImage", image);
-        property_set(this, "savedBeforeConfig", 1);
-    }
     let own = match configuration {
         0 => 0,
         configuration => runtime::send(configuration, "copy", &[]),
@@ -310,29 +419,8 @@ extern "C" fn update(this: Id, _: Sel) {
     apply(this);
 }
 
-/// Puts the configuration's title and picture where the button keeps them, and has it drawn again.
+/// Notifies layout that the button's configuration changed without mutating legacy state titles/images.
 fn apply(button: Id) {
-    let configuration = held(button, CONFIGURATION);
-    if configuration == 0 {
-        if property_get(button, "savedBeforeConfig") == Some(1) {
-            let title = held(button, "savedNormalTitle");
-            let image = held(button, "savedNormalImage");
-            runtime::send(button, "setTitle:forState:", &[title, 0]);
-            runtime::send(button, "setImage:forState:", &[image, 0]);
-            property_set_object(button, "savedNormalTitle", 0);
-            property_set_object(button, "savedNormalImage", 0);
-            property_set(button, "savedBeforeConfig", 0);
-            crate::apple::screens::controls::own_size_changed(button);
-            runtime::send(button, "setNeedsLayout", &[]);
-        }
-        return;
-    }
-    let title = match held(configuration, "attributedTitle") {
-        0 => held(configuration, "title"),
-        text => runtime::send(text, "string", &[]),
-    };
-    runtime::send(button, "setTitle:forState:", &[title, 0]);
-    runtime::send(button, "setImage:forState:", &[held(configuration, "image"), 0]);
     crate::apple::screens::controls::own_size_changed(button);
     runtime::send(button, "setNeedsLayout", &[]);
 }

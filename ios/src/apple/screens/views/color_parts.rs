@@ -62,6 +62,9 @@ const PRINTED_DIGITS: i32 = 6;
 // ----- Hue, saturation and brightness -----
 
 fn from_hue(hue: f64, saturation: f64, brightness: f64) -> [f64; 3] {
+    if hue < 0.0 {
+        return [0.0, 0.0, 0.0];
+    }
     let sector = hue.rem_euclid(1.0) * 6.0;
     let saturation = saturation.clamp(0.0, 1.0);
     // How far each channel is from full: 0 at its own hue, 1 on the other side of the circle.

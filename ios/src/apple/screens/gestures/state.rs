@@ -33,8 +33,10 @@ pub const CANCELLED: isize = 4;
 /// `UIGestureRecognizerStateFailed`.
 pub const FAILED: isize = 5;
 
-/// Points a finger may move and still qualify as a tap or long press.
+/// Points a finger may move and still qualify as a long press.
 pub(super) const ALLOWED_MOVEMENT: f64 = 10.0;
+/// Points a finger may move and still qualify as a tap (`UITapGestureRecognizer`).
+const TAP_ALLOWED_MOVEMENT: f64 = 45.0;
 /// Points fingers must move before a pan or pinch begins.
 pub(super) const PAN_START: f64 = 10.0;
 /// Distance in points a swipe must travel along its direction.
@@ -281,6 +283,22 @@ pub(super) fn start(recognizer: Id) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_or_insert_with(HashMap::new)
         .insert(recognizer, Recognizer::new(kind));
+    let is_screen_edge = {
+        let runtime_state = lock();
+        let class = runtime_state.class_of(recognizer);
+        runtime_state
+            .by_name
+            .get("UIScreenEdgePanGestureRecognizer")
+            .is_some_and(|&edge| runtime_state.is_subclass(class, edge))
+    };
+    if is_screen_edge {
+        if property_get(recognizer, "delaysTouchesBegan").is_none() {
+            set_delays_began(recognizer, 0, 1);
+        }
+        if property_get(recognizer, "maximumNumberOfTouches").is_none() {
+            set_maximum_touches(recognizer, 0, 1);
+        }
+    }
 }
 
 /// Lets go of what is kept about a recognizer that ends.
@@ -378,7 +396,11 @@ pub(super) fn delegate_of(recognizer: Id) -> Id {
 }
 
 pub(super) fn allowed_movement_of(recognizer: Id) -> f64 {
-    allowed_movement(recognizer, 0)
+    if kind_of(recognizer) == Kind::Tap {
+        tap_allowed_movement(recognizer, 0)
+    } else {
+        allowed_movement(recognizer, 0)
+    }
 }
 
 #[cfg(test)]
@@ -409,6 +431,8 @@ pub(super) fn register_properties(base: Class, tap: Class, pan: Class, swipe: Cl
             ("setNumberOfTapsRequired:", set_taps_required as usize),
             ("numberOfTouchesRequired", touches_required as usize),
             ("setNumberOfTouchesRequired:", set_touches_required as usize),
+            ("allowableMovement", tap_allowed_movement as usize),
+            ("setAllowableMovement:", set_tap_allowed_movement as usize),
         ],
     );
     methods(
@@ -487,4 +511,11 @@ define_property!(
     "allowableMovement",
     f64,
     ALLOWED_MOVEMENT
+);
+define_property!(
+    tap_allowed_movement,
+    set_tap_allowed_movement,
+    "allowableMovement",
+    f64,
+    TAP_ALLOWED_MOVEMENT
 );

@@ -178,17 +178,24 @@ pub(super) fn push_to(presentation: Id, share: f64) {
             return;
         }
         property_set(view, "isPushedBack", 1);
-        let layer = layer_of(view);
+        let target = wrap_in_window(view);
+        let layer = layer_of(target);
         set_float(view, "cornerBefore", ask::<f64>(layer, "cornerRadius"));
         property_set(
             view,
             "clipsBefore",
-            (runtime::send(view, "clipsToBounds", &[]) & 0xFF) as u64,
+            (runtime::send(target, "clipsToBounds", &[]) & 0xFF) as u64,
         );
-        runtime::send(view, "setClipsToBounds:", &[1]);
-        put_black_behind(view);
+        runtime::send(target, "setClipsToBounds:", &[1]);
+        put_black_behind(target);
     }
-    let size = ask::<Rect>(view, "bounds").size;
+    let wrapper = get_id(view, "pushWrapper");
+    let target = if wrapper != 0 && view_state(view).superview == wrapper {
+        wrapper
+    } else {
+        view
+    };
+    let size = ask::<Rect>(target, "bounds").size;
     let on_card = get_id(presenting_of(presentation), SHOWN_BY) != 0;
     let full = 1.0 - 2.0 * BEHIND_MARGIN / size.width.max(1.0);
     let scale = 1.0 - (1.0 - full) * share;
@@ -205,26 +212,44 @@ pub(super) fn push_to(presentation: Id, share: f64) {
         ty: if share == 0.0 { 0.0 } else { down },
         ..IDENTITY
     };
-    send_struct(view, "setTransform:", turned);
+    send_struct(target, "setTransform:", turned);
     let before = get_float(view, "cornerBefore", 0.0);
     send_struct(
-        layer_of(view),
+        layer_of(target),
         "setCornerRadius:",
         before + (BEHIND_CORNER - before) * share,
     );
 }
 
-/// Around a screen that is pushed back it is black.
-fn put_black_behind(view: Id) {
+/// Wraps a root view inside a `UIDropShadowView` while pushed back so its own frame stays intact.
+fn wrap_in_window(view: Id) -> Id {
     let above = view_state(view).superview;
+    if above == 0 || !class_is(above, "UIWindow") {
+        return view;
+    }
+    let place = ask::<Rect>(view, "frame");
+    let wrapper = new_view_named(CARD, place);
+    let index = view_state(above).subviews.iter().position(|&child| child == view);
+    runtime::send(above, "insertSubview:atIndex:", &[wrapper, index.unwrap_or(0)]);
+    runtime::send(wrapper, "addSubview:", &[view]);
+    set_frame(view, Rect::new(0.0, 0.0, place.size.width, place.size.height));
+    // Unretained: the window retains `wrapper` while it sits in the hierarchy, avoiding a cycle with `view`.
+    property_set(view, "pushWrapper", wrapper as u64);
+    counted::release(wrapper);
+    wrapper
+}
+
+/// Around a screen that is pushed back it is black.
+fn put_black_behind(target: Id) {
+    let above = view_state(target).superview;
     if above == 0 || !class_is(above, "UIWindow") {
         return;
     }
     let black = new_view_named("UIView", ask(above, "bounds"));
     runtime::send(black, "setAutoresizingMask:", &[FILLS]);
     runtime::send(black, "setBackgroundColor:", &[colored([0.0, 0.0, 0.0, 1.0])]);
-    runtime::send(above, "insertSubview:belowSubview:", &[black, view]);
-    property_set_object(view, "blackBehind", black);
+    runtime::send(above, "insertSubview:belowSubview:", &[black, target]);
+    property_set_object(target, "blackBehind", black);
     counted::release(black);
 }
 
@@ -235,13 +260,34 @@ pub(super) fn restore(presentation: Id) {
         return;
     }
     push_to(presentation, 0.0);
+    let wrapper = get_id(view, "pushWrapper");
+    let wrapper = if wrapper != 0 && view_state(view).superview == wrapper {
+        wrapper
+    } else {
+        property_set(view, "pushWrapper", 0);
+        0
+    };
+    let target = if wrapper != 0 { wrapper } else { view };
     property_set(view, "isPushedBack", 0);
     let clips = property_get(view, "clipsBefore").unwrap_or(0) as usize;
-    runtime::send(view, "setClipsToBounds:", &[clips]);
-    let black = get_id(view, "blackBehind");
+    runtime::send(target, "setClipsToBounds:", &[clips]);
+    let black = get_id(target, "blackBehind");
     if black != 0 {
         runtime::send(black, "removeFromSuperview", &[]);
-        property_set_object(view, "blackBehind", 0);
+        property_set_object(target, "blackBehind", 0);
+    }
+    if wrapper != 0 {
+        counted::retain(wrapper);
+        let above = view_state(wrapper).superview;
+        let place = ask::<Rect>(wrapper, "frame");
+        if above != 0 {
+            let index = view_state(above).subviews.iter().position(|&child| child == wrapper);
+            runtime::send(above, "insertSubview:atIndex:", &[view, index.unwrap_or(0)]);
+            set_frame(view, place);
+        }
+        runtime::send(wrapper, "removeFromSuperview", &[]);
+        property_set(view, "pushWrapper", 0);
+        counted::release(wrapper);
     }
 }
 

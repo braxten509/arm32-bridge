@@ -20,7 +20,7 @@ mod unavailable;
 mod unavailable_places;
 mod unavailable_view;
 
-pub(super) use hosting::stands_in_list;
+pub(super) use hosting::{is_in_sidebar, stands_in_list};
 pub(in crate::apple::screens) use hosting::{need_update, settle, update_if_needed};
 
 use crate::apple::core_data::string;
@@ -39,12 +39,22 @@ pub(super) fn register(registry: &mut Registry) {
     unavailable_view::register();
 }
 
+/// Registers configuration hosting on classes created later (such as `UITableViewHeaderFooterView`).
+pub(super) fn register_late() {
+    hosting::register_late();
+}
+
 /// A color of the system by its message, or nothing for an empty name.
 fn system_color(name: &str) -> Id {
     match name {
         "" => 0,
         name => runtime::send(runtime::class_named("UIColor"), name, &[]),
     }
+}
+
+/// The system's font for a text style with an explicit `UIFontWeight`.
+fn text_style_font_weighted(style: &str, weight: f64) -> Id {
+    crate::apple::screens::controls::dynamic_type::styled_font_with_weight(style, weight)
 }
 
 /// The system's font for a text style, maybe bold.

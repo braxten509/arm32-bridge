@@ -4,7 +4,7 @@
 //! `core_text::run`, and `core_text::line` to create and inspect `CTFontRef` instances (including
 //! toll-free bridging from `UIFont`).
 //!
-//! Uses `super::{constants, descriptor, font_tables}`, `crate::apple::core_data::{collections,
+//! Uses `super::{constants, descriptor, font_names, font_tables}`, `crate::apple::core_data::{collections,
 //! string}`, `crate::apple::graphics::{drawing, geometry}`, `crate::apple::screens::controls`,
 //! and `crate::loader::symbols`.
 //!
@@ -19,7 +19,8 @@ use super::constants::{
     KEY_FONT_ORIENTATION, KEY_FONT_SIZE, KEY_FONT_SLANT_TRAIT, KEY_FONT_STYLE_NAME, KEY_FONT_SYMBOLIC_TRAIT,
     KEY_FONT_TRAITS, KEY_FONT_VARIATION, KEY_FONT_WEIGHT_TRAIT, KEY_FONT_WIDTH_TRAIT,
 };
-use super::descriptor::{descriptor_pairs, descriptor_state, make_descriptor_from_pairs};
+use super::descriptor::{descriptor_attributes, descriptor_pairs, make_descriptor_from_pairs};
+use super::font_names::{even_digit_settings, names_of, wants_even_digits};
 use super::font_tables::{
     font_copy_character_set, font_copy_default_cascade_list, font_copy_feature_settings, font_copy_features,
     font_copy_supported_languages, font_copy_variation,
@@ -29,7 +30,9 @@ use super::{
     object_state, retained_copy, CfRange,
 };
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::drawing::{is_bold_name, loaded_face_named, system_loaded_face, LoadedFace, BOLD, REGULAR};
+use crate::apple::graphics::drawing::{
+    is_bold_name, loaded_face_named, plain_name, system_loaded_face, LoadedFace, BOLD, EVEN_DIGITS, REGULAR,
+};
 use crate::apple::graphics::geometry::{Transform, IDENTITY};
 use crate::apple::screens::controls;
 use crate::apple_objects::runtime::{Class, Id};
@@ -43,6 +46,7 @@ const BOLD_FACE_WEIGHT: f64 = 0.3;
 const TRAIT_ITALIC: u32 = 1 << 0;
 const TRAIT_MONOSPACE: u32 = 1 << 10;
 const UI_FONT_FIXED_PITCH: u32 = 1;
+const UI_FONT_SYSTEM: u32 = 2;
 const UI_FONT_EMPHASIZED_SYSTEM: u32 = 3;
 const UI_FONT_SMALL_SYSTEM: u32 = 4;
 const UI_FONT_SMALL_EMPHASIZED: u32 = 5;
@@ -70,6 +74,11 @@ impl FontState {
             .loaded
             .map_or(1000.0, |entry| f64::from(entry.face.units_per_em().max(1)));
         self.size / units
+    }
+
+    /// Whether all digits are as wide as each other by a setting.
+    pub(super) fn has_even_digits(&self) -> bool {
+        self.name.ends_with(EVEN_DIGITS)
     }
 }
 
@@ -151,7 +160,9 @@ pub(super) fn build_font_state(
         DEFAULT_FONT_SIZE
     };
     let loaded = loaded_override.or_else(|| loaded_face_named(resolved_name));
-    let family = face_name_record(loaded, 1)
+    let family = names_of(resolved_name, loaded)
+        .map(|names| names.family)
+        .or_else(|| face_name_record(loaded, 1))
         .unwrap_or_else(|| resolved_name.split('-').next().unwrap_or(resolved_name).to_string());
     let mut traits = 0u32;
     let lower = resolved_name.to_lowercase();
@@ -197,37 +208,51 @@ pub(super) fn read_optional_matrix(matrix: *const Transform, fallback: Transform
     }
 }
 
+fn style_name(state: &FontState) -> String {
+    if let Some(names) = names_of(&state.name, state.loaded) {
+        return names.style;
+    }
+    let style = match (state.traits & TRAIT_BOLD != 0, state.traits & TRAIT_ITALIC != 0) {
+        (true, true) => "Bold Italic",
+        (true, false) => "Bold",
+        (false, true) => "Italic",
+        (false, false) => "Regular",
+    };
+    style.to_string()
+}
+
 /// Builds a `CTFontDescriptorRef` summarizing `state`.
 pub(super) fn descriptor_for_font_state(state: &FontState) -> Id {
-    let style_name = if state.traits & TRAIT_BOLD != 0 && state.traits & TRAIT_ITALIC != 0 {
-        "Bold Italic"
-    } else if state.traits & TRAIT_BOLD != 0 {
-        "Bold"
-    } else if state.traits & TRAIT_ITALIC != 0 {
-        "Italic"
-    } else {
-        "Regular"
-    };
     let mut pairs = vec![
-        (string::make(KEY_FONT_NAME), string::make(&state.name)),
+        (string::make(KEY_FONT_NAME), string::make(plain_name(&state.name))),
         (string::make(KEY_FONT_FAMILY_NAME), string::make(&state.family)),
-        (string::make(KEY_FONT_DISPLAY_NAME), string::make(&state.name)),
-        (string::make(KEY_FONT_STYLE_NAME), string::make(style_name)),
+        (
+            string::make(KEY_FONT_DISPLAY_NAME),
+            string::make(plain_name(&state.name)),
+        ),
+        (string::make(KEY_FONT_STYLE_NAME), string::make(&style_name(state))),
         (string::make(KEY_FONT_SIZE), collections::number_float(state.size)),
         (string::make(KEY_FONT_TRAITS), build_traits_dictionary(state)),
     ];
     for (key, value) in &state.extra_attributes {
         pairs.push((string::make(key), *value));
     }
+    if state.has_even_digits()
+        && !state
+            .extra_attributes
+            .iter()
+            .any(|(key, _)| key == KEY_FONT_FEATURE_SETTINGS)
+    {
+        pairs.push((string::make(KEY_FONT_FEATURE_SETTINGS), even_digit_settings()));
+    }
     make_descriptor_from_pairs(&pairs)
 }
 
 /// Applies attributes from `descriptor` onto a copy of `base`.
 pub(super) fn apply_descriptor_to_font(base: &FontState, descriptor: Id) -> FontState {
-    let Some(descriptor_entry) = descriptor_state(descriptor) else {
+    let Some(attributes) = descriptor_attributes(descriptor) else {
         return base.clone();
     };
-    let attributes = descriptor_entry.attributes;
     let name = dictionary_string(attributes, KEY_FONT_NAME)
         .or_else(|| dictionary_string(attributes, KEY_FONT_FAMILY_NAME))
         .unwrap_or_else(|| base.name.clone());
@@ -241,6 +266,12 @@ pub(super) fn apply_descriptor_to_font(base: &FontState, descriptor: Id) -> Font
             bold_face_name(name)
         }
         _ => name,
+    };
+    // Only the system's fonts have digits of two kinds.
+    let name = match wants_even_digits(attributes) {
+        Some(true) if name.starts_with('.') => format!("{}{EVEN_DIGITS}", plain_name(&name)),
+        Some(_) => plain_name(&name).to_string(),
+        None => name,
     };
     let size = dictionary_f64(attributes, KEY_FONT_SIZE).unwrap_or(base.size);
     let mut extras = base.extra_attributes.clone();
@@ -370,13 +401,15 @@ extern "C" fn font_create_with_descriptor_and_options(
 }
 
 extern "C" fn font_create_ui_font(interface_type: u32, size: f64, _language: Id) -> Id {
+    let (plain, bold) = controls::system_font_names();
     let (name, default_size) = match interface_type {
         UI_FONT_FIXED_PITCH => ("Courier", DEFAULT_FONT_SIZE),
-        UI_FONT_EMPHASIZED_SYSTEM => ("Helvetica-Bold", DEFAULT_FONT_SIZE),
-        UI_FONT_SMALL_SYSTEM => ("Helvetica", SMALL_SYSTEM_SIZE),
-        UI_FONT_SMALL_EMPHASIZED => ("Helvetica-Bold", SMALL_SYSTEM_SIZE),
-        UI_FONT_MINI_SYSTEM => ("Helvetica", MINI_SYSTEM_SIZE),
-        UI_FONT_MINI_EMPHASIZED => ("Helvetica-Bold", MINI_SYSTEM_SIZE),
+        UI_FONT_SYSTEM => (plain, DEFAULT_FONT_SIZE),
+        UI_FONT_EMPHASIZED_SYSTEM => (bold, DEFAULT_FONT_SIZE),
+        UI_FONT_SMALL_SYSTEM => (plain, SMALL_SYSTEM_SIZE),
+        UI_FONT_SMALL_EMPHASIZED => (bold, SMALL_SYSTEM_SIZE),
+        UI_FONT_MINI_SYSTEM => (plain, MINI_SYSTEM_SIZE),
+        UI_FONT_MINI_EMPHASIZED => (bold, MINI_SYSTEM_SIZE),
         _ => ("Helvetica", DEFAULT_FONT_SIZE),
     };
     let resolved_size = if size > 0.0 { size } else { default_size };
@@ -476,9 +509,10 @@ extern "C" fn font_copy_attribute(font: Id, attribute: Id) -> Id {
     let state = resolve_font_state(font).unwrap_or_else(default_font_state);
     let key = string::get(attribute);
     match key.as_str() {
-        KEY_FONT_NAME => retained_copy(string::make(&state.name)),
+        KEY_FONT_NAME => retained_copy(string::make(plain_name(&state.name))),
         KEY_FONT_FAMILY_NAME => retained_copy(string::make(&state.family)),
         KEY_FONT_DISPLAY_NAME => font_copy_display_name(font),
+        KEY_FONT_STYLE_NAME => retained_copy(string::make(&style_name(&state))),
         KEY_FONT_SIZE => retained_copy(collections::number_float(state.size)),
         KEY_FONT_TRAITS => retained_copy(build_traits_dictionary(&state)),
         KEY_FONT_MATRIX => retained_copy(collections::value_with(collections::TRANSFORM_TYPE, &state.matrix)),
@@ -517,7 +551,10 @@ extern "C" fn font_copy_traits(font: Id) -> Id {
 
 extern "C" fn font_copy_postscript_name(font: Id) -> Id {
     let state = resolve_font_state(font).unwrap_or_else(default_font_state);
-    let postscript = face_name_record(state.loaded, 6).unwrap_or(state.name);
+    let postscript = match names_of(&state.name, state.loaded) {
+        Some(names) => names.postscript,
+        None => face_name_record(state.loaded, 6).unwrap_or(state.name),
+    };
     retained_copy(string::make(&postscript))
 }
 
@@ -528,7 +565,10 @@ extern "C" fn font_copy_family_name(font: Id) -> Id {
 
 extern "C" fn font_copy_full_name(font: Id) -> Id {
     let state = resolve_font_state(font).unwrap_or_else(default_font_state);
-    let full = face_name_record(state.loaded, 4).unwrap_or(state.name);
+    let full = match names_of(&state.name, state.loaded) {
+        Some(names) => names.full,
+        None => face_name_record(state.loaded, 4).unwrap_or(state.name),
+    };
     retained_copy(string::make(&full))
 }
 
@@ -545,6 +585,16 @@ extern "C" fn font_copy_name(font: Id, name_key: Id) -> Id {
     let Some(name_id) = name_id_for_key(&key) else {
         return 0;
     };
+    if let Some(names) = names_of(&state.name, state.loaded) {
+        let found = match name_id {
+            1 => names.family,
+            2 => names.style,
+            4 => names.full,
+            6 => names.postscript,
+            _ => return 0,
+        };
+        return retained_copy(string::make(&found));
+    }
     if let Some(found) = face_name_record(state.loaded, name_id) {
         return retained_copy(string::make(&found));
     }
@@ -555,7 +605,7 @@ extern "C" fn font_copy_name(font: Id, name_key: Id) -> Id {
         } else {
             "Regular"
         })),
-        4 | 6 => retained_copy(string::make(&state.name)),
+        4 | 6 => retained_copy(string::make(plain_name(&state.name))),
         _ => 0,
     }
 }

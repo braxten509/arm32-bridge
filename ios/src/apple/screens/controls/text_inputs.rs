@@ -26,6 +26,7 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 const DEFAULT_TEXT_FIELD_FONT_SIZE: f64 = 17.0;
 /// Before iOS 7 a field's letters were smaller.
 const OLD_TEXT_FIELD_FONT_SIZE: f64 = 12.0;
+const DEFAULT_MINIMUM_FONT_SIZE: f64 = 14.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -46,6 +47,8 @@ pub(super) fn register_text_field() {
             ("initWithFrame:", text_field_init_with_frame as usize),
             ("text", text_or_empty as usize),
             ("font", text_field_font as usize),
+            ("textColor", text_field_color as usize),
+            ("minimumFontSize", text_field_minimum_font as usize),
             ("placeholder", text_placeholder as usize),
             ("setPlaceholder:", text_set_placeholder as usize),
             ("attributedPlaceholder", text_attributed_placeholder as usize),
@@ -78,7 +81,7 @@ pub(super) fn register_text_field() {
             ("borderRectForBounds:", rect_identity as usize),
             ("layoutSubviews", field_looks::lay_side_views as usize),
             ("textRectForBounds:", field_looks::words_rect as usize),
-            ("placeholderRectForBounds:", field_looks::words_rect as usize),
+            ("placeholderRectForBounds:", field_looks::placeholder_rect as usize),
             ("editingRectForBounds:", field_looks::words_rect as usize),
             ("clearButtonRectForBounds:", field_looks::clear_rect as usize),
             ("leftViewRectForBounds:", field_looks::left_rect as usize),
@@ -306,6 +309,17 @@ extern "C" fn text_field_font(this: Id, _: Sel) -> Id {
         0 => font(SYSTEM_FONT, DEFAULT_TEXT_FIELD_FONT_SIZE),
         field_font => field_font,
     }
+}
+
+extern "C" fn text_field_color(this: Id, _: Sel) -> Id {
+    match get_id(this, "textColor") {
+        0 => runtime::send(runtime::class_named("UIColor"), "labelColor", &[]),
+        color => color,
+    }
+}
+
+extern "C" fn text_field_minimum_font(this: Id, _: Sel) -> f64 {
+    property_get(this, "minimumFontSize").map_or(DEFAULT_MINIMUM_FONT_SIZE, f64::from_bits)
 }
 
 extern "C" fn text_set_plain(this: Id, selector: Sel, value: Id) {

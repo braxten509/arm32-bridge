@@ -8,7 +8,8 @@
 //!
 //! Main parts, in order: `register`, settings, pictures and offsets, layout, and the field's messages.
 
-use super::{controller, controller_of};
+use super::bar_events::register_events;
+pub(super) use super::bar_events::report;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::controls::field_looks::IS_SEARCH;
@@ -22,7 +23,7 @@ use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
-const HEIGHT: f64 = 44.0;
+const HEIGHT: f64 = 56.0;
 const SCOPE_HEIGHT: f64 = 44.0;
 const PROMPT_HEIGHT: f64 = 30.0;
 const PADDING: f64 = 8.0;
@@ -39,6 +40,8 @@ const BOOKMARK_ICON: usize = 2;
 const RESULTS_ICON: usize = 3;
 const BACKGROUND_RGBA: Shade = ([0.93, 0.93, 0.94, 1.0], [0.11, 0.11, 0.12, 1.0]);
 const CLEAR: [f64; 4] = [0.0, 0.0, 0.0, 0.0];
+const BAR_STYLE_BLACK: u64 = 1;
+const BLACK_BAR_TEXT_GRAY: f64 = 0.47;
 
 /// Generates the getter and setter of an object the bar holds, copied where Apple copies.
 macro_rules! object {
@@ -244,26 +247,9 @@ pub(super) fn register() {
             ("imageForSearchBarIcon:state:", icon as usize),
             ("setSearchFieldBackgroundImage:forState:", set_field_picture as usize),
             ("searchFieldBackgroundImageForState:", field_picture as usize),
-            ("becomeFirstResponder", become_first as usize),
-            ("resignFirstResponder", resign_first as usize),
-            ("isFirstResponder", is_first as usize),
-            ("textFieldShouldBeginEditing:", should_begin as usize),
-            ("textFieldDidBeginEditing:", did_begin as usize),
-            ("textFieldShouldEndEditing:", should_end as usize),
-            ("textFieldDidEndEditing:", did_end as usize),
-            (
-                "textField:shouldChangeCharactersInRange:replacementString:",
-                should_change as usize,
-            ),
-            ("textFieldShouldReturn:", should_return as usize),
-            ("textFieldShouldClear:", should_clear as usize),
-            ("gamebridgeTextChanged:", text_changed as usize),
-            ("gamebridgeCancelTapped:", cancel_tapped as usize),
-            ("gamebridgeBookmarkTapped:", bookmark_tapped as usize),
-            ("gamebridgeResultsTapped:", results_tapped as usize),
-            ("gamebridgeScopeChanged:", scope_changed as usize),
         ],
     );
+    register_events(bar);
 }
 
 // ----- Settings -----
@@ -289,6 +275,7 @@ pub(super) fn field_of(bar: Id) -> Id {
     runtime::send(field, "setBorderStyle:", &[3]);
     runtime::send(field, "setClearButtonMode:", &[1]);
     runtime::send(field, "setFont:", &[fonts::font(fonts::SYSTEM_FONT, FONT_SIZE)]);
+    sync_field_text_color(bar, field);
     // `UIReturnKeySearch`.
     runtime::send(field, "setReturnKeyType:", &[6]);
     runtime::send(field, "setDelegate:", &[bar]);
@@ -425,9 +412,26 @@ fn shown(part: Id, frame: Rect) {
     set_frame(part, frame);
 }
 
+fn sync_field_text_color(bar: Id, field: Id) {
+    let current = get_id(field, "textColor");
+    let previous = get_id(field, "searchDefaultTextColor");
+    if current != 0 && current != previous {
+        return;
+    }
+    let color = if property_get(bar, "barStyle") == Some(BAR_STYLE_BLACK) {
+        let made = crate::apple::screens::views::gray(BLACK_BAR_TEXT_GRAY, 1.0);
+        counted::autorelease(made)
+    } else {
+        runtime::send(runtime::class_named("UIColor"), "blackColor", &[])
+    };
+    property_set_object(field, "searchDefaultTextColor", color);
+    runtime::send(field, "setTextColor:", &[color]);
+}
+
 fn set_background(bar: Id) {
     let color = match get_id(bar, "barTintColor") {
         _ if property_get(bar, "searchBarStyle") == Some(MINIMAL as u64) => colored(CLEAR),
+        0 if property_get(bar, "barStyle") == Some(BAR_STYLE_BLACK) => colored(BACKGROUND_RGBA.1),
         0 => shade_color(BACKGROUND_RGBA),
         own => own,
     };
@@ -459,6 +463,7 @@ fn layout_bar(bar: Id) {
     let field = field_of(bar);
     let size = frame_of(bar).size;
     set_background(bar);
+    sync_field_text_color(bar, field);
     let mut top = 0.0;
     let prompt = get_id(bar, "prompt");
     if prompt != 0 {
@@ -555,119 +560,5 @@ fn layout_bar(bar: Id) {
         );
     } else {
         hide(bar, "scopeControl");
-    }
-}
-
-// ----- What the field says -----
-
-fn ask(bar: Id, name: &str, arguments: &[usize]) -> bool {
-    let listener = get_id(bar, "delegate");
-    listener == 0 || !runtime::responds(listener, name) || runtime::send(listener, name, arguments) & 0xFF != 0
-}
-
-fn tell(bar: Id, name: &str, arguments: &[usize]) {
-    let listener = get_id(bar, "delegate");
-    if listener != 0 && runtime::responds(listener, name) {
-        runtime::send(listener, name, arguments);
-    }
-}
-
-extern "C" fn become_first(this: Id, _: Sel) -> bool {
-    runtime::send(field_of(this), "becomeFirstResponder", &[]) & 0xFF != 0
-}
-
-extern "C" fn resign_first(this: Id, _: Sel) -> bool {
-    runtime::send(field_of(this), "resignFirstResponder", &[]) & 0xFF != 0
-}
-
-extern "C" fn is_first(this: Id, _: Sel) -> bool {
-    runtime::send(field_of(this), "isFirstResponder", &[]) & 0xFF != 0
-}
-
-extern "C" fn should_begin(this: Id, _: Sel, _field: Id) -> bool {
-    ask(this, "searchBarShouldBeginEditing:", &[this])
-}
-
-extern "C" fn did_begin(this: Id, _: Sel, _field: Id) {
-    let owner = controller_of(this);
-    if owner != 0 {
-        controller::began(owner);
-    }
-    tell(this, "searchBarTextDidBeginEditing:", &[this]);
-}
-
-extern "C" fn should_end(this: Id, _: Sel, _field: Id) -> bool {
-    ask(this, "searchBarShouldEndEditing:", &[this])
-}
-
-extern "C" fn did_end(this: Id, _: Sel, _field: Id) {
-    tell(this, "searchBarTextDidEndEditing:", &[this]);
-}
-
-extern "C" fn should_change(this: Id, _: Sel, _field: Id, location: usize, length: usize, text: Id) -> bool {
-    let name = "searchBar:shouldChangeTextInRange:replacementText:";
-    let listener = get_id(this, "delegate");
-    if listener == 0 || !runtime::responds(listener, name) {
-        return true;
-    }
-    runtime::send(listener, name, &[this, location, length, text]) & 0xFF != 0
-}
-
-extern "C" fn should_return(this: Id, _: Sel, _field: Id) -> bool {
-    tell(this, "searchBarSearchButtonClicked:", &[this]);
-    true
-}
-
-/// Emptying the field with its button changes the text like any typing.
-extern "C" fn should_clear(this: Id, _: Sel, field: Id) -> bool {
-    runtime::send(field, "setText:", &[string::hand_out("")]);
-    report(this);
-    false
-}
-
-/// Tells the delegate and the search controller that the text is another.
-pub(super) fn report(bar: Id) {
-    tell(
-        bar,
-        "searchBar:textDidChange:",
-        &[bar, runtime::send(field_of(bar), "text", &[])],
-    );
-    let owner = controller_of(bar);
-    if owner != 0 {
-        controller::changed(owner);
-    }
-}
-
-extern "C" fn text_changed(this: Id, _: Sel, _field: Id) {
-    report(this);
-}
-
-extern "C" fn cancel_tapped(this: Id, _: Sel, _sender: Id) {
-    let field = field_of(this);
-    runtime::send(field, "setText:", &[string::hand_out("")]);
-    runtime::send(field, "resignFirstResponder", &[]);
-    report(this);
-    tell(this, "searchBarCancelButtonClicked:", &[this]);
-    let owner = controller_of(this);
-    if owner != 0 {
-        controller::cancelled(owner);
-    }
-}
-
-extern "C" fn bookmark_tapped(this: Id, _: Sel, _sender: Id) {
-    tell(this, "searchBarBookmarkButtonClicked:", &[this]);
-}
-
-extern "C" fn results_tapped(this: Id, _: Sel, _sender: Id) {
-    tell(this, "searchBarResultsListButtonClicked:", &[this]);
-}
-
-extern "C" fn scope_changed(this: Id, _: Sel, choice: Id) {
-    let picked = runtime::send(choice, "selectedSegmentIndex", &[]);
-    property_set(this, "selectedScopeButtonIndex", picked as u64);
-    tell(this, "searchBar:selectedScopeButtonIndexDidChange:", &[this, picked]);
-    let owner = controller_of(this);
-    if owner != 0 {
-        controller::changed(owner);
     }
 }

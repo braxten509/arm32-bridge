@@ -140,6 +140,16 @@ pub(super) fn register() {
         screen_edge,
         &[("edges", edges as usize), ("setEdges:", set_edges as usize)],
     );
+    define_class(
+        "UIScrollViewPanGestureRecognizer",
+        "UIPanGestureRecognizer",
+        RECOGNIZER_INSTANCE_SIZE,
+    );
+    define_class(
+        "UIScrollViewPinchGestureRecognizer",
+        "UIPinchGestureRecognizer",
+        RECOGNIZER_INSTANCE_SIZE,
+    );
     register_properties(base, tap, pan, swipe, press);
     super::agreements::register(base);
 

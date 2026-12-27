@@ -16,7 +16,7 @@ use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::controls::helpers::{
     frame_of, get_flag, get_id, new_object, new_view_named, set_frame, OBJECT_INSTANCE_SIZE,
 };
-use crate::apple::screens::views::{built_for_ios6, load_default_view, screen_points, view_state};
+use crate::apple::screens::views::{built_for_ios6, load_default_view, screen_points, uses_modern_uikit, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
@@ -92,6 +92,9 @@ pub(super) fn register() {
 
 extern "C" fn init(this: Id, _: Sel) -> Id {
     property_set(this, "selectedIndex", NOT_FOUND as u64);
+    if uses_modern_uikit() {
+        runtime::send(this, "view", &[]);
+    }
     this
 }
 

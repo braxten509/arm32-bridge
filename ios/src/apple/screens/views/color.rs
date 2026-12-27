@@ -116,7 +116,7 @@ named_colors! {
     // became plain colours).
     color_light_text "lightTextColor" [1.0, 1.0, 1.0, 0.6],
     color_dark_text "darkTextColor" [0.0, 0.0, 0.0, 1.0],
-    color_group_table_background "groupTableViewBackgroundColor" [239.0 / 255.0, 239.0 / 255.0, 244.0 / 255.0, 1.0],
+    color_group_table_background "groupTableViewBackgroundColor" [242.0 / 255.0, 242.0 / 255.0, 247.0 / 255.0, 1.0],
     color_scroll_view_background "scrollViewTexturedBackgroundColor" [111.0 / 255.0, 113.0 / 255.0, 121.0 / 255.0, 1.0],
     color_flipside_background "viewFlipsideBackgroundColor" [31.0 / 255.0, 33.0 / 255.0, 36.0 / 255.0, 1.0],
     color_under_page_background "underPageBackgroundColor" [181.0 / 255.0, 183.0 / 255.0, 189.0 / 255.0, 1.0],

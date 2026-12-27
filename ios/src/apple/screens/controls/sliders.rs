@@ -34,7 +34,7 @@ const TRACK_HEIGHT: f64 = 4.0;
 /// The track's room at each end.
 const TRACK_MARGIN: f64 = 2.0;
 const THUMB_SIDE: f64 = 27.0;
-const HEIGHT: f64 = 31.0;
+const HEIGHT: f64 = 34.0;
 /// Room between the pictures at the ends and the track.
 const PICTURE_GAP: f64 = 8.0;
 /// How far beside the thumb a finger may still take hold of it.

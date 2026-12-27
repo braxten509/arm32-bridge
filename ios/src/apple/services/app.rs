@@ -71,6 +71,11 @@ pub(crate) fn set_launch_focus(focused: bool) {
     LAUNCH_FOCUSED.store(focused, Ordering::Release);
 }
 
+/// Reports whether `UIApplicationMain` has created the shared application.
+pub(crate) fn is_running() -> bool {
+    APPLICATION.load(Ordering::Acquire) != 0
+}
+
 /// Reports whether lifecycle callbacks and the accompanying settings save have finished.
 pub fn settled() -> bool {
     UNANSWERED.load(Ordering::Acquire) == 0

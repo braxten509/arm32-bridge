@@ -37,6 +37,11 @@ const EVEN_DIGIT: char = '\u{E000}';
 /// A name with this at its end has digits that are all as wide as a zero.
 pub(crate) const EVEN_DIGITS: &str = ";digits";
 
+/// A font's name as programs know it.
+pub(crate) fn plain_name(name: &str) -> &str {
+    name.strip_suffix(EVEN_DIGITS).unwrap_or(name)
+}
+
 type Pairs = HashMap<(u8, u8), f64>;
 
 /// One size of the system's font at one weight, as measured.
@@ -288,7 +293,7 @@ pub(crate) struct LetterWidths {
 impl LetterWidths {
     /// The widths of Apple's font of this name, whose letters are as thick as `weight` says.
     pub(super) fn of(name: &str, weight: u16) -> Option<LetterWidths> {
-        let plain = simple(name.strip_suffix(EVEN_DIGITS).unwrap_or(name));
+        let plain = simple(plain_name(name));
         let source = if name.starts_with('.') || name.is_empty() {
             // The bold system font of old programs' names is the one called semibold today.
             let weight = if plain.contains("mediump4") { 600 } else { weight };

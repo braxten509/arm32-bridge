@@ -18,7 +18,7 @@ use crate::apple::screens::controls::helpers::{
     class_is, get_flag, get_float, get_id, new_object, set_float, set_frame,
 };
 use crate::apple::screens::controls::scroll_gestures::{goes_first, GOES_FIRST};
-use crate::apple::screens::views::{animate_here, view_state};
+use crate::apple::screens::views::{animate_here, drain_modal_queue, view_state};
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
@@ -235,6 +235,7 @@ fn begin_leaving(this: Id) {
                 unlink(owner, screen);
                 tell_delegate(this, "presentationControllerDidDismiss:");
             }
+            drain_modal_queue(screen, owner);
             counted::release(this);
         }),
     };

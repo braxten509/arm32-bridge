@@ -166,9 +166,7 @@ pub(super) fn add_identifier(class: Class) {
     );
 }
 
-/// `-accessibilityFrame`: the frame the game set. Otherwise a view answers with its bounds in window
-/// coordinates (the screen's, for a full-screen window), as Apple's `UIView` does; other objects
-/// answer with a zero rectangle.
+/// `-accessibilityFrame`: the frame the game set, or zero when accessibility is not running.
 extern "C" fn access_frame(this: Id, _: Sel) -> Rect {
     if let [Some(x), Some(y), Some(width), Some(height)] = FRAME_KEYS.map(|key| stored_number(this, key)) {
         return Rect {
@@ -176,18 +174,7 @@ extern "C" fn access_frame(this: Id, _: Sel) -> Rect {
             size: Size { width, height },
         };
     }
-    if !runtime::is_kind_of(this, runtime::class_named("UIView")) {
-        return Rect::default();
-    }
-    let bounds = rect_answer(this, "bounds");
-    let selector = runtime::sel("convertRect:toView:");
-    match runtime::imp_for(this, selector) {
-        Some(implementation) => {
-            let convert: extern "C" fn(Id, Sel, Rect, Id) -> Rect = unsafe { std::mem::transmute(implementation) };
-            convert(this, selector, bounds, 0)
-        }
-        None => bounds,
-    }
+    Rect::default()
 }
 
 /// Sends `name` (which takes nothing) to `object` and returns its `CGRect` answer, so a game's own

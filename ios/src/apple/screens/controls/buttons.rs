@@ -39,7 +39,10 @@ const ABOUT_DARK: isize = 4;
 const ADD_ONE: isize = 5;
 const CLOSE: isize = 7;
 /// How large their pictures are, and their lines beside those of other drawings.
-const READY_MADE_SIDE: f64 = 22.0;
+const LEGACY_READY_MADE_SIDE: f64 = 22.0;
+const READY_MADE_SIDE: f64 = 77.0 / 3.0;
+const CLOSE_WIDTH: f64 = 16.0;
+const CLOSE_HEIGHT: f64 = 15.0;
 const READY_MADE_LINES: f64 = 0.7;
 
 /// Generates Objective-C getter, setter, and current-state accessors for per-state button content.
@@ -309,7 +312,38 @@ pub(crate) fn show_ready_made(button: Id, kind: isize) {
     if state_get(button, "image", 0) != 0 {
         return;
     }
-    let picture = symbol_picture(drawing, READY_MADE_SIDE / SIDE_PER_POINT, READY_MADE_LINES);
+    let legacy = built_for_ios6();
+    let (side, size) = if kind == CLOSE {
+        (
+            CLOSE_WIDTH,
+            Size {
+                width: CLOSE_WIDTH,
+                height: CLOSE_HEIGHT,
+            },
+        )
+    } else if legacy {
+        (
+            LEGACY_READY_MADE_SIDE,
+            Size {
+                width: LEGACY_READY_MADE_SIDE,
+                height: LEGACY_READY_MADE_SIDE,
+            },
+        )
+    } else {
+        (
+            READY_MADE_SIDE,
+            Size {
+                width: READY_MADE_SIDE,
+                height: READY_MADE_SIDE,
+            },
+        )
+    };
+    let picture = symbol_picture(drawing, side / SIDE_PER_POINT, READY_MADE_LINES);
+    if !legacy {
+        property_set(picture, "renderingMode", 0);
+        property_set(picture, "pointWidth", size.width.to_bits());
+        property_set(picture, "pointHeight", size.height.to_bits());
+    }
     state_set_kept(button, "image", 0, picture);
     // Before iOS 7 the letter had one of two colors of its own.
     let color = match kind {
@@ -324,8 +358,10 @@ pub(crate) fn show_ready_made(button: Id, kind: isize) {
     }
     let frame = frame_of(button);
     if frame.size.width == 0.0 && frame.size.height == 0.0 {
-        let side = READY_MADE_SIDE;
-        set_frame(button, Rect::new(frame.origin.x, frame.origin.y, side, side));
+        set_frame(
+            button,
+            Rect::new(frame.origin.x, frame.origin.y, size.width, size.height),
+        );
     }
     content_changed(button, 0);
 }

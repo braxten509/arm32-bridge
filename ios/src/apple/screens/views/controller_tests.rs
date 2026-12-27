@@ -353,8 +353,8 @@ fn controller_transitions_put_the_new_view_on_top_and_drop_the_old_at_once() {
     assert_eq!(
         take(),
         [
-            (from, "viewDidDisappear:".to_string()),
             (to, "viewDidAppear:".to_string()),
+            (from, "viewDidDisappear:".to_string()),
             (0, "completion 1".to_string())
         ]
     );

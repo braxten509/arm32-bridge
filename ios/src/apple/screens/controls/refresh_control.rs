@@ -13,8 +13,7 @@ use super::control::send_actions;
 use super::control_parts::{color_or, kept_part, view_init, write, ALIGN_CENTER, VALUE_CHANGED};
 use super::fonts::system_font;
 use super::helpers::{
-    class_is, frame_of, get_flag, get_float, get_id, screen_rect, set_float, set_float_of, set_frame, text_of,
-    view_class,
+    class_is, frame_of, get_flag, get_float, get_id, set_float, set_float_of, set_frame, text_of, view_class,
 };
 use super::scroll::{clamp_content_offset, content_offset_of, insets_around, scroll_to_offset};
 use crate::apple::core_data::collections;
@@ -30,7 +29,9 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 /// Kept by a scroll view: its control, and the room it makes above the content.
 const CONTROL: &str = "refresher";
 pub(super) const ROOM: &str = "refreshRoom";
+const DEFAULT_WIDTH: f64 = 320.0;
 const HEIGHT: f64 = 60.0;
+const TITLE_EXTRA: f64 = 21.3333;
 const WHEEL_SIDE: f64 = 30.0;
 const TITLE_HEIGHT: f64 = 16.0;
 const TITLE_SIZE: f64 = 12.0;
@@ -71,8 +72,17 @@ extern "C" fn init(this: Id, selector: Sel) -> Id {
 
 /// Its size is always its own.
 extern "C" fn init_with_frame(this: Id, _: Sel, _frame: Rect) -> Id {
-    let width = screen_rect().size.width;
-    view_init(this, Rect::new(0.0, 0.0, width, HEIGHT))
+    view_init(this, Rect::new(0.0, 0.0, DEFAULT_WIDTH, HEIGHT))
+}
+
+fn control_height(control: Id) -> f64 {
+    let words = title(control, 0);
+    let has_title = words != 0 && !text_of(runtime::send(words, "string", &[])).is_empty();
+    if has_title {
+        HEIGHT + TITLE_EXTRA
+    } else {
+        HEIGHT
+    }
 }
 
 // ----- Coming to a list -----
@@ -129,7 +139,9 @@ fn pulled(scroll: Id) -> f64 {
 /// Keeps the control at the upper edge of what is seen, once it is seen as a whole.
 fn put_in_place(scroll: Id, control: Id, pulled: f64) {
     let width = frame_of(scroll).size.width;
-    let place = Rect::new(0.0, (-pulled).min(-HEIGHT), width, HEIGHT);
+    let height = control_height(control);
+    let top = if pulled > 0.0 { (-pulled).min(-height) } else { 0.0 };
+    let place = Rect::new(0.0, top, width, height);
     if frame_of(control) != place {
         set_frame(control, place);
     }
@@ -303,6 +315,14 @@ extern "C" fn set_title(this: Id, _: Sel, words: Id) {
     property_set_object(this, "attributedTitle", kept);
     if kept != 0 {
         counted::release(kept);
+    }
+    let scroll = scroll_of(this);
+    if scroll != 0 {
+        scrolled(scroll);
+    } else {
+        let mut frame = frame_of(this);
+        frame.size.height = control_height(this);
+        set_frame(this, frame);
     }
     runtime::send(this, "setNeedsLayout", &[]);
 }

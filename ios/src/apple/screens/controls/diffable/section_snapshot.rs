@@ -10,7 +10,7 @@
 //! closing, parts as snapshots, and questions.
 
 use super::identified::{repeated, Key, Places};
-use super::{list_text, refuse, NOT_FOUND};
+use super::{refuse, set_text, NOT_FOUND};
 use crate::apple::core_data::{collections, string};
 use crate::apple::screens::controls::helpers::object_dealloc;
 use crate::apple::shared::counted;
@@ -180,27 +180,20 @@ extern "C" fn dealloc(this: Id, selector: Sel) {
 }
 
 extern "C" fn description(this: Id, _: Sel) -> Id {
-    string::hand_out(&format!(
-        "<{CLASS} {this:#x}: items={}>",
-        list_text(&values(this).items())
-    ))
+    string::hand_out(&format!("<{CLASS}: {this:#x}\ncount={}\n>", values(this).rows.len()))
 }
 
 /// The outline as text, one item in a line.
 extern "C" fn drawn(this: Id, _: Sel) -> Id {
     let values = values(this);
-    let mut text = String::new();
+    let mut text = format!("<{CLASS}: {this:#x}\n");
     for (place, row) in values.rows.iter().enumerate() {
-        let is_parent = values.end_of(place) > place + 1;
-        let sign = match (is_parent, row.open) {
-            (false, _) => '*',
-            (true, true) => '-',
-            (true, false) => '+',
-        };
-        let hidden = if values.is_visible(place) { "" } else { " (hidden)" };
+        let sign = if row.open { '+' } else { '-' };
+        let visible = if values.is_visible(place) { '*' } else { ' ' };
         let name = string::describe(row.item);
-        text.push_str(&format!("{}{sign} {name}{hidden}\n", "  ".repeat(row.level)));
+        text.push_str(&format!("{}{sign}{visible}{name}\n", "  ".repeat(row.level)));
     }
+    text.push('>');
     string::hand_out(&text)
 }
 
@@ -222,13 +215,14 @@ extern "C" fn hash(this: Id, _: Sel) -> usize {
 
 // ----- Adding -----
 
+fn known_with(this: Id, item: Id, message: &str) -> usize {
+    values(this)
+        .find(item)
+        .unwrap_or_else(|| refuse(&format!("{message}: {}", string::describe(item))))
+}
+
 fn known(this: Id, item: Id) -> usize {
-    values(this).find(item).unwrap_or_else(|| {
-        refuse(&format!(
-            "Supplied item identifier does not exist in the section snapshot: {}",
-            string::describe(item)
-        ))
-    })
+    known_with(this, item, "Item identifier does not exist in section snapshot")
 }
 
 /// Items that may be put in: different ones that are not there yet.
@@ -237,8 +231,8 @@ fn new_items(this: Id, items: &[Id]) {
     again.extend(items.iter().filter(|&&item| values(this).find(item).is_some()));
     if !again.is_empty() {
         refuse(&format!(
-            "Fatal: supplied item identifiers are not unique. Duplicate identifiers: {}",
-            list_text(&again)
+            "Identifiers in a section snapshot must be unique. Duplicate item identifiers: {}",
+            set_text(&again)
         ));
     }
 }
@@ -266,19 +260,31 @@ extern "C-unwind" fn append_into(this: Id, selector: Sel, items: Id, parent: Id)
     if parent == 0 {
         return append(this, selector, items);
     }
-    let parent = known(this, parent);
+    let parent = known_with(
+        this,
+        parent,
+        "Parent item identifier does not exist in section snapshot",
+    );
     let (place, level) = (values(this).end_of(parent), values(this).rows[parent].level + 1);
     add(this, items, place, level);
 }
 
 extern "C-unwind" fn insert_before(this: Id, _: Sel, items: Id, beside: Id) {
-    let place = known(this, beside);
+    let place = known_with(
+        this,
+        beside,
+        "Item identifier to insert before does not exist in section snapshot",
+    );
     let level = values(this).rows[place].level;
     add(this, items, place, level);
 }
 
 extern "C-unwind" fn insert_after(this: Id, _: Sel, items: Id, beside: Id) {
-    let beside = known(this, beside);
+    let beside = known_with(
+        this,
+        beside,
+        "Item identifier to insert after does not exist in section snapshot",
+    );
     let (place, level) = (values(this).end_of(beside), values(this).rows[beside].level);
     add(this, items, place, level);
 }
@@ -298,18 +304,26 @@ fn insert_rows(this: Id, snapshot: Id, place: usize, level: usize) {
 }
 
 extern "C-unwind" fn insert_snapshot_before(this: Id, _: Sel, snapshot: Id, beside: Id) {
-    let place = known(this, beside);
+    let place = known_with(
+        this,
+        beside,
+        "Item identifier to insert before does not exist in section snapshot",
+    );
     let level = values(this).rows[place].level;
     insert_rows(this, snapshot, place, level);
 }
 
 extern "C-unwind" fn insert_snapshot_after(this: Id, _: Sel, snapshot: Id, beside: Id) -> Id {
-    let beside_place = known(this, beside);
+    let beside_place = known_with(
+        this,
+        beside,
+        "Item identifier to insert after does not exist in section snapshot",
+    );
     let level = values(this).rows[beside_place].level;
     let place = values(this).end_of(beside_place);
+    let inserted = if snapshot == 0 { 0 } else { values(snapshot).rows.len() };
     insert_rows(this, snapshot, place, level);
-    let last = values(snapshot).rows.iter().rev().find(|row| row.level == 0);
-    last.map_or(beside, |row| row.item)
+    values(this).rows.get(place + inserted).map_or(0, |row| row.item)
 }
 
 // ----- Removing -----
@@ -323,12 +337,13 @@ fn remove(this: Id, from: usize, end: usize) {
 }
 
 /// Removes items with everything below them.
-extern "C" fn delete(this: Id, _: Sel, items: Id) {
+extern "C-unwind" fn delete(this: Id, _: Sel, items: Id) {
     for item in collections::array_items(items) {
-        if let Some(place) = values(this).find(item) {
-            let end = values(this).end_of(place);
-            remove(this, place, end);
-        }
+        let Some(place) = values(this).find(item) else {
+            refuse(&format!("Failed to find index of item {}", string::describe(item)));
+        };
+        let end = values(this).end_of(place);
+        remove(this, place, end);
     }
 }
 
@@ -338,7 +353,11 @@ extern "C" fn delete_all(this: Id, _: Sel) {
 }
 
 extern "C-unwind" fn replace_children(this: Id, _: Sel, parent: Id, snapshot: Id) {
-    let place = known(this, parent);
+    let place = known_with(
+        this,
+        parent,
+        "Parent item identifier does not exist in section snapshot",
+    );
     let (end, level) = (values(this).end_of(place), values(this).rows[place].level);
     remove(this, place + 1, end);
     insert_rows(this, snapshot, place + 1, level + 1);
@@ -348,16 +367,17 @@ extern "C-unwind" fn replace_children(this: Id, _: Sel, parent: Id, snapshot: Id
 
 fn put_open(this: Id, items: Id, open: bool) {
     for item in collections::array_items(items) {
-        let place = known(this, item);
-        values(this).rows[place].open = open;
+        if let Some(place) = values(this).find(item) {
+            values(this).rows[place].open = open;
+        }
     }
 }
 
-extern "C-unwind" fn open(this: Id, _: Sel, items: Id) {
+extern "C" fn open(this: Id, _: Sel, items: Id) {
     put_open(this, items, true);
 }
 
-extern "C-unwind" fn close(this: Id, _: Sel, items: Id) {
+extern "C" fn close(this: Id, _: Sel, items: Id) {
     put_open(this, items, false);
 }
 
@@ -368,7 +388,11 @@ extern "C-unwind" fn part(this: Id, selector: Sel, parent: Id) -> Id {
 }
 
 extern "C-unwind" fn part_with_parent(this: Id, _: Sel, parent: Id, including: bool) -> Id {
-    let place = known(this, parent);
+    let place = known_with(
+        this,
+        parent,
+        "Parent item identifier does not exist in section snapshot",
+    );
     let values = values(this);
     let from = place + usize::from(!including);
     let level = values.rows[place].level + usize::from(!including);
@@ -426,7 +450,7 @@ extern "C" fn visible_items(this: Id, _: Sel) -> Id {
 }
 
 extern "C-unwind" fn parent_of(this: Id, _: Sel, item: Id) -> Id {
-    let place = known(this, item);
+    let place = known_with(this, item, "Child item identifier does not exist in section snapshot");
     let values = values(this);
     values.parent_of(place).map_or(0, |parent| values.rows[parent].item)
 }

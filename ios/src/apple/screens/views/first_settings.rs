@@ -12,7 +12,7 @@ use crate::apple_objects::runtime::{self, Id};
 const MEDIUM_SPINNER: u64 = 100;
 
 /// A class, the name its setting is kept under, and the first value.
-const FIRST_SETTINGS: [(&str, &str, u64); 12] = [
+const FIRST_SETTINGS: [(&str, &str, u64); 14] = [
     ("UITableView", "multipleTouch", 0),
     ("UIScrollView", "clips", 1),
     ("UIScrollView", "multipleTouch", 1),
@@ -24,6 +24,8 @@ const FIRST_SETTINGS: [(&str, &str, u64); 12] = [
     ("UISlider", "opaque", 0),
     ("UIProgressView", "opaque", 0),
     ("UINavigationBar", "opaque", 0),
+    ("UILabel", "contentMode", 7),
+    ("UIPageControl", "autoresizingMask", 2),
     ("UIActivityIndicatorView", "style", MEDIUM_SPINNER),
 ];
 

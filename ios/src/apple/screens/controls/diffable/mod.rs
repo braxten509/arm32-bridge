@@ -62,3 +62,8 @@ fn list_text(list: &[Id]) -> String {
     let names: Vec<String> = list.iter().map(|&identifier| string::describe(identifier)).collect();
     format!("(\n    {}\n)", names.join(",\n    "))
 }
+
+/// Identifiers formatted as an `NSSet` description for exception messages.
+fn set_text(list: &[Id]) -> String {
+    format!("{{{}}}", list_text(list))
+}

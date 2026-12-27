@@ -7,7 +7,9 @@
 
 use super::super::{FOOTER, HEADER};
 use crate::apple::core_data::{collections, string};
-use crate::apple::screens::controls::helpers::{get_id, insets_property, Insets};
+use crate::apple::graphics::geometry::Size;
+use crate::apple::screens::controls::helpers::{get_id, insets_property, side_room, Insets};
+use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Whole};
 use crate::apple::shared::described::{describe, Described, BARE};
@@ -29,8 +31,6 @@ const BESIDE: usize = 1;
 const ROW: f64 = 44.0;
 /// The same for a head or a foot.
 const EDGE: f64 = 53.0 / 3.0;
-/// How far rows stay from the sides where they do not reach them.
-pub(super) const SIDE: f64 = 16.0;
 /// Between the sections of a sidebar.
 const SIDEBAR_GAP: f64 = 10.0;
 /// How far above cells and separators heads and feet lie.
@@ -83,7 +83,7 @@ pub(super) fn register(registry: &mut Registry) {
             ("bottomSeparatorInsets", bottom_insets as usize),
             ("setBottomSeparatorInsets:", set_bottom_insets as usize),
             ("color", color as usize),
-            ("multipleSelectionColor", color as usize),
+            ("multipleSelectionColor", multiple_selection_color as usize),
         ],
     );
     methods(
@@ -129,6 +129,13 @@ extern "C" fn separators_for(this: Id, _: Sel, appearance: usize) -> Id {
 
 extern "C" fn color(this: Id, _: Sel) -> Id {
     match get_id(this, "color") {
+        0 => runtime::send(runtime::class_named("UIColor"), "separatorColor", &[]),
+        color => color,
+    }
+}
+
+extern "C" fn multiple_selection_color(this: Id, _: Sel) -> Id {
+    match get_id(this, "multipleSelectionColor") {
         0 => runtime::send(runtime::class_named("UIColor"), "separatorColor", &[]),
         color => color,
     }
@@ -184,7 +191,16 @@ pub(super) fn is_inset(appearance: usize) -> bool {
     appearance >= INSET_GROUPED
 }
 
-extern "C" fn section_for(class: Class, _: Sel, settings: Id, _environment: Id) -> Id {
+/// How wide a list the environment of a section stands for; 0 if there is none.
+fn width_in(environment: Id) -> f64 {
+    if environment == 0 {
+        return 0.0;
+    }
+    let size: Size = ask(runtime::send(environment, "container", &[]), "contentSize");
+    size.width
+}
+
+extern "C" fn section_for(class: Class, _: Sel, settings: Id, environment: Id) -> Id {
     const TOP: usize = 1;
     const BOTTOM: usize = 5;
     let appearance = runtime::send(settings, "appearance", &[]);
@@ -211,7 +227,11 @@ extern "C" fn section_for(class: Class, _: Sel, settings: Id, _environment: Id) 
     }
     let edges = collections::array_autoreleased(&edges);
     runtime::send(section, "setBoundarySupplementaryItems:", &[edges]);
-    let side = if is_inset(appearance) { SIDE } else { 0.0 };
+    let side = if is_inset(appearance) {
+        side_room(width_in(environment))
+    } else {
+        0.0
+    };
     let padding = property_get(settings, "headerTopPadding").map_or(AUTOMATIC, f64::from_bits);
     let insets = Insets {
         top: if padding == AUTOMATIC { 0.0 } else { padding },
@@ -226,8 +246,22 @@ extern "C" fn section_for(class: Class, _: Sel, settings: Id, _environment: Id) 
     section
 }
 
+/// A list's section for the room it gets.
+pub(super) fn section_in(settings: Id, environment: Id) -> Id {
+    section_for(
+        runtime::class_named("NSCollectionLayoutSection"),
+        0,
+        settings,
+        environment,
+    )
+}
+
+/// The layout keeps the settings, as its sections depend on how wide the list is.
 extern "C" fn layout_for(class: Class, _: Sel, settings: Id) -> Id {
-    let section = section_for(runtime::class_named("NSCollectionLayoutSection"), 0, settings, 0);
     let made = runtime::send(class, "alloc", &[]);
-    counted::autorelease(runtime::send(made, "initWithSection:", &[section]))
+    let made = runtime::send(made, "initWithSection:", &[section_in(settings, 0)]);
+    let copy = runtime::send(settings, "copy", &[]);
+    property_set_object(made, SETTINGS, copy);
+    counted::release(copy);
+    counted::autorelease(made)
 }

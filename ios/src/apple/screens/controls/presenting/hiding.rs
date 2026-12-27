@@ -10,11 +10,12 @@ use super::motions::animator;
 use super::showing::{usual_motion, COVERED, SHOWN_BY};
 use super::transition::{self, begin, change_plan, room_in, Done, Places, Plan};
 use super::{container, sheet_look};
+use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::controls::helpers::{get_flag, get_id, tell};
 use crate::apple::screens::views::{
-    appeared_at_once, attach, close_shown, did_appear, did_disappear, disappeared_at_once, leaves_after_all,
-    stays_after_all, take_out, view_state, will_appear, will_disappear,
+    appeared_at_once, attach, close_shown, defers_appearance, did_appear, did_disappear, disappeared_at_once,
+    leaves_after_all, stays_after_all, take_out, view_state, will_appear, will_disappear,
 };
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
@@ -54,6 +55,27 @@ pub(in crate::apple::screens) fn hide(screen: Id, leaving: Leaving) -> Id {
     let shown = presented_of(presentation);
     let covered = if restores { get_id(shown, COVERED) } else { 0 };
     property_set(shown, "beingDismissed", 1);
+    if !is_animated && defers_appearance() {
+        runtime::send(presentation, "dismissalTransitionWillBegin", &[]);
+        let goes = will_disappear(shown, false);
+        let comes = bring_back(container, covered) && will_appear(owner, false);
+        counted::retain(presentation);
+        run_loop::post(run_loop::Work::Queue(Box::new(move || {
+            remove(presentation, shown);
+            runtime::send(presentation, "dismissalTransitionDidEnd:", &[1]);
+            if comes {
+                did_appear(owner, false);
+            }
+            if goes {
+                did_disappear(shown, false);
+            }
+            property_set(shown, "beingDismissed", 0);
+            property_set_object(screen, SHOWN_BY, 0);
+            done(true);
+            counted::release(presentation);
+        })));
+        return 0;
+    }
     let told = std::sync::Arc::new(std::sync::Mutex::new((false, false)));
     let known = told.clone();
     let finish: Done = Box::new(move |is_finished| {
@@ -72,9 +94,9 @@ pub(in crate::apple::screens) fn hide(screen: Id, leaving: Leaving) -> Id {
         }
         done(is_finished);
     });
-    let context = if is_animated {
+    let (mover, context) = if is_animated {
         let (mover, steering) = movers(presentation, screen, steering);
-        begin(
+        let context = begin(
             Plan {
                 owner,
                 from: shown,
@@ -83,12 +105,14 @@ pub(in crate::apple::screens) fn hide(screen: Id, leaving: Leaving) -> Id {
                 to_view: covered,
                 container,
                 style: runtime::send(presentation, "presentationStyle", &[]) as isize,
-                animator: mover,
+                animator: 0,
                 steering,
+                seconds: Some(0.0),
                 ..Plan::default()
             },
             finish,
-        )
+        );
+        (mover, context)
     } else {
         runtime::send(presentation, "dismissalTransitionWillBegin", &[]);
         let goes = will_disappear(shown, false);
@@ -105,10 +129,11 @@ pub(in crate::apple::screens) fn hide(screen: Id, leaving: Leaving) -> Id {
     let from = view_state(view_of(presentation)).frame;
     let room = room_in(container);
     change_plan(context, |plan| {
+        plan.animator = mover;
         plan.places = Places {
             from_start: from,
-            from_end: Rect::default(),
-            to_start: if covered == 0 { room } else { Rect::default() },
+            from_end: from,
+            to_start: Rect::default(),
             to_end: room,
         }
     });
@@ -165,27 +190,31 @@ fn end(
             take_out(covered);
         }
         runtime::send(presentation, "dismissalTransitionDidEnd:", &[0]);
-        property_set(shown, "beingDismissed", 0);
-        if goes {
-            stays_after_all(shown);
-        }
         if comes {
             leaves_after_all(owner);
         }
+        if goes {
+            stays_after_all(shown);
+        }
+        property_set(shown, "beingDismissed", 0);
         return;
     }
     remove(presentation, shown);
     runtime::send(presentation, "dismissalTransitionDidEnd:", &[1]);
-    match (goes, is_animated) {
-        (true, true) => did_disappear(shown, true),
-        (true, false) => disappeared_at_once(shown),
-        _ => {}
-    }
+    property_set(owner, "hideCoordinator", 1);
+    property_set(shown, "hideCoordinator", 1);
     match (comes, is_animated) {
         (true, true) => did_appear(owner, true),
         (true, false) => appeared_at_once(owner),
         _ => {}
     }
+    match (goes, is_animated) {
+        (true, true) => did_disappear(shown, true),
+        (true, false) => disappeared_at_once(shown),
+        _ => {}
+    }
+    property_set(owner, "hideCoordinator", 0);
+    property_set(shown, "hideCoordinator", 0);
 }
 
 /// Takes the container and what is in it off the screen.

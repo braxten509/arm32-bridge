@@ -9,9 +9,9 @@
 //! Main parts, in order: the tables, `Style` and its looks, `register`, making, another state, text, picture, the
 //! rest, and comparing.
 
-use super::color_changes::changed;
+use super::color_changes::{alpha_thirty_block, changed};
 use super::states::Marks;
-use super::{same_values, system_color};
+use super::{same_values, system_color, text_style_font_weighted};
 use crate::apple::core_data::string;
 use crate::apple::screens::controls::helpers::{get_id, Insets};
 use crate::apple::shared::counted;
@@ -27,7 +27,7 @@ pub(super) const CLASS: &str = "UIListContentConfiguration";
 const TEXT: &str = "UIListContentTextProperties";
 const IMAGE: &str = "UIListContentImageProperties";
 /// `UIListContentImageStandardDimension`: as wide as symbols are in rows.
-pub(super) const STANDARD_DIMENSION: f64 = f64::MAX;
+pub(super) const STANDARD_DIMENSION: f64 = -f64::MAX;
 /// Which ready-made configuration this is, and for which state; also kept by its parts.
 const STYLE: &str = "listStyle";
 const MARKS: &str = "listMarks";
@@ -35,6 +35,14 @@ const MARKS: &str = "listMarks";
 const IS_SECOND: &str = "isSecondText";
 const PARTS: [&str; 3] = ["textProperties", "secondaryTextProperties", "imageProperties"];
 const MARGINS: [&str; 4] = ["marginTop", "marginLeading", "marginBottom", "marginTrailing"];
+/// `UIFontWeight` constants used by the ready-made styles.
+const REGULAR_WEIGHT: f64 = 0.0;
+const MEDIUM_WEIGHT: f64 = 0.23;
+const SEMIBOLD_WEIGHT: f64 = 0.3;
+const BOLD_WEIGHT: f64 = 0.4;
+/// `UIImageSymbolScaleLarge` and `UIImageSymbolWeightMedium`.
+const LARGE_SYMBOL_SCALE: usize = 3;
+const MEDIUM_SYMBOL_WEIGHT: usize = 5;
 
 const CLASSES: &[Described] = &[
     Described {
@@ -84,7 +92,7 @@ const CLASSES: &[Described] = &[
             ("attributedText", Copied),
             ("secondaryText", Copied),
             ("secondaryAttributedText", Copied),
-            ("axesPreservingSuperviewLayoutMargins", Whole(3)),
+            ("axesPreservingSuperviewLayoutMargins", Whole(1)),
             ("prefersSideBySideTextAndSecondaryText", Flag(false)),
             ("imageToTextPadding", Real(16.0)),
             ("textToSecondaryTextHorizontalPadding", Real(8.0)),
@@ -104,123 +112,187 @@ const CLASSES: &[Described] = &[
 
 // ----- The ready-made ones -----
 
-/// A font of the system by its text style, maybe bold, and a color.
+/// A font of the system by its text style, explicit weight, and color.
 #[derive(Clone, Copy, Debug)]
 struct Letters {
     font: &'static str,
-    bold: bool,
+    weight: f64,
     color: &'static str,
 }
 
-const fn letters(font: &'static str, color: &'static str) -> Letters {
-    Letters {
-        font,
-        bold: false,
-        color,
-    }
+const fn letters(font: &'static str, weight: f64, color: &'static str) -> Letters {
+    Letters { font, weight, color }
+}
+
+/// How state flags modify a ready-made content configuration.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StateMode {
+    Cell,
+    ValueCell,
+    Header,
+    ProminentHeader,
+    SidebarCell,
+    SidebarHeader,
 }
 
 /// How one ready-made configuration looks.
 struct Style {
-    /// The class methods that make it.
     makers: &'static [&'static str],
+    margins: [f64; 4],
+    preserve_axes: u64,
+    side_by_side: bool,
+    gaps: [f64; 3],
     texts: [Letters; 2],
     is_uppercase: bool,
-    is_side_by_side: bool,
-    margins: [f64; 4],
+    compact_fit: bool,
+    state_mode: StateMode,
 }
 
-const BODY: Letters = letters("UICTFontTextStyleBody", "labelColor");
-const SMALL: Letters = letters("UICTFontTextStyleCaption1", "labelColor");
-const NOTE: Letters = letters("UICTFontTextStyleFootnote", "secondaryLabelColor");
-const HEADLINE: Letters = letters("UICTFontTextStyleHeadline", "labelColor");
-const ROW_MARGINS: [f64; 4] = [11.0, 16.0, 11.0, 16.0];
-const HEAD_MARGINS: [f64; 4] = [8.0, 16.0, 8.0, 16.0];
-
-const fn row(makers: &'static [&'static str], second: Letters, is_side_by_side: bool) -> Style {
-    Style {
-        makers,
-        texts: [BODY, second],
-        is_uppercase: false,
-        is_side_by_side,
-        margins: ROW_MARGINS,
-    }
-}
-
-const fn heading(makers: &'static [&'static str], text: Letters, second: Letters, is_uppercase: bool) -> Style {
-    Style {
-        makers,
-        texts: [text, second],
-        is_uppercase,
-        is_side_by_side: false,
-        margins: HEAD_MARGINS,
-    }
-}
-
-const fn bold(font: &'static str) -> Letters {
-    Letters {
-        font,
-        bold: true,
-        color: "labelColor",
-    }
-}
+const BODY_LABEL: Letters = letters("UICTFontTextStyleBody", REGULAR_WEIGHT, "labelColor");
+const BODY_MEDIUM_SECONDARY: Letters = letters("UICTFontTextStyleBody", MEDIUM_WEIGHT, "secondaryLabelColor");
+const BODY_SECONDARY: Letters = letters("UICTFontTextStyleBody", REGULAR_WEIGHT, "secondaryLabelColor");
+const CAPTION_LABEL: Letters = letters("UICTFontTextStyleCaption1", REGULAR_WEIGHT, "labelColor");
+const FOOTNOTE_SECONDARY: Letters = letters("UICTFontTextStyleFootnote", REGULAR_WEIGHT, "secondaryLabelColor");
+const SHORT_FOOTNOTE: Letters = letters("UICTFontTextStyleShortFootnote", REGULAR_WEIGHT, "secondaryLabelColor");
+const SUBHEAD_SECONDARY: Letters = letters("UICTFontTextStyleSubhead", REGULAR_WEIGHT, "secondaryLabelColor");
+const EMPHASIZED_SUBHEAD: Letters = letters(
+    "UICTFontTextStyleEmphasizedSubhead",
+    SEMIBOLD_WEIGHT,
+    "secondaryLabelColor",
+);
+const EMPHASIZED_TITLE_THREE: Letters = letters("UICTFontTextStyleEmphasizedTitle3", SEMIBOLD_WEIGHT, "labelColor");
+const EMPHASIZED_TITLE_TWO: Letters = letters("UICTFontTextStyleEmphasizedTitle2", BOLD_WEIGHT, "labelColor");
 
 const STYLES: &[Style] = &[
-    row(
-        &[
-            "cellConfiguration",
-            "sidebarCellConfiguration",
-            "accompaniedSidebarCellConfiguration",
-        ],
-        SMALL,
-        false,
-    ),
-    row(
-        &[
-            "subtitleCellConfiguration",
+    Style {
+        makers: &["cellConfiguration"],
+        margins: [11.0, 16.0, 11.0, 8.0],
+        preserve_axes: 1,
+        side_by_side: false,
+        gaps: [16.0, 8.0, 3.0],
+        texts: [BODY_LABEL, CAPTION_LABEL],
+        is_uppercase: false,
+        compact_fit: false,
+        state_mode: StateMode::Cell,
+    },
+    Style {
+        makers: &["subtitleCellConfiguration"],
+        margins: [4.0, 16.0, 4.0, 8.0],
+        preserve_axes: 1,
+        side_by_side: false,
+        gaps: [16.0, 8.0, 0.0],
+        texts: [BODY_LABEL, CAPTION_LABEL],
+        is_uppercase: false,
+        compact_fit: false,
+        state_mode: StateMode::Cell,
+    },
+    Style {
+        makers: &["valueCellConfiguration"],
+        margins: [11.0, 16.0, 11.0, 8.0],
+        preserve_axes: 1,
+        side_by_side: true,
+        gaps: [16.0, 8.0, 3.0],
+        texts: [BODY_LABEL, BODY_SECONDARY],
+        is_uppercase: false,
+        compact_fit: false,
+        state_mode: StateMode::ValueCell,
+    },
+    Style {
+        makers: &["sidebarCellConfiguration", "accompaniedSidebarCellConfiguration"],
+        margins: [11.0, 8.0, 11.0, 8.0],
+        preserve_axes: 1,
+        side_by_side: false,
+        gaps: [10.0, 8.0, 3.0],
+        texts: [BODY_LABEL, FOOTNOTE_SECONDARY],
+        is_uppercase: false,
+        compact_fit: true,
+        state_mode: StateMode::SidebarCell,
+    },
+    Style {
+        makers: &[
             "sidebarSubtitleCellConfiguration",
             "accompaniedSidebarSubtitleCellConfiguration",
         ],
-        SMALL,
-        false,
-    ),
-    row(
-        &["valueCellConfiguration"],
-        letters("UICTFontTextStyleBody", "secondaryLabelColor"),
-        true,
-    ),
-    heading(
-        &["plainHeaderConfiguration", "headerConfiguration"],
-        HEADLINE,
-        SMALL,
-        false,
-    ),
-    heading(&["plainFooterConfiguration"], NOTE, NOTE, false),
-    heading(&["groupedHeaderConfiguration"], NOTE, NOTE, true),
-    heading(
-        &["groupedFooterConfiguration", "footerConfiguration"],
-        NOTE,
-        NOTE,
-        false,
-    ),
-    heading(
-        &["sidebarHeaderConfiguration"],
-        bold("UICTFontTextStyleTitle3"),
-        SMALL,
-        false,
-    ),
-    heading(
-        &["prominentInsetGroupedHeaderConfiguration"],
-        bold("UICTFontTextStyleTitle3"),
-        SMALL,
-        false,
-    ),
-    heading(
-        &["extraProminentInsetGroupedHeaderConfiguration"],
-        bold("UICTFontTextStyleTitle2"),
-        SMALL,
-        false,
-    ),
+        margins: [4.0, 8.0, 4.0, 8.0],
+        preserve_axes: 1,
+        side_by_side: false,
+        gaps: [10.0, 8.0, 0.0],
+        texts: [BODY_LABEL, FOOTNOTE_SECONDARY],
+        is_uppercase: false,
+        compact_fit: true,
+        state_mode: StateMode::SidebarCell,
+    },
+    Style {
+        makers: &["sidebarHeaderConfiguration"],
+        margins: [11.0, 8.0, 11.0, 8.0],
+        preserve_axes: 1,
+        side_by_side: false,
+        gaps: [10.0, 8.0, 3.0],
+        texts: [BODY_MEDIUM_SECONDARY, FOOTNOTE_SECONDARY],
+        is_uppercase: false,
+        compact_fit: true,
+        state_mode: StateMode::SidebarHeader,
+    },
+    Style {
+        makers: &[
+            "headerConfiguration",
+            "footerConfiguration",
+            "plainHeaderConfiguration",
+            "plainFooterConfiguration",
+        ],
+        margins: [4.0, 8.0, 4.0, 8.0],
+        preserve_axes: 1,
+        side_by_side: false,
+        gaps: [16.0, 8.0, 3.0],
+        texts: [EMPHASIZED_SUBHEAD, EMPHASIZED_SUBHEAD],
+        is_uppercase: false,
+        compact_fit: false,
+        state_mode: StateMode::Header,
+    },
+    Style {
+        makers: &["groupedHeaderConfiguration"],
+        margins: [17.0, 8.0, 6.0, 8.0],
+        preserve_axes: 1,
+        side_by_side: false,
+        gaps: [16.0, 8.0, 3.0],
+        texts: [FOOTNOTE_SECONDARY, FOOTNOTE_SECONDARY],
+        is_uppercase: true,
+        compact_fit: false,
+        state_mode: StateMode::Header,
+    },
+    Style {
+        makers: &["groupedFooterConfiguration"],
+        margins: [6.0, 8.0, 12.0, 8.0],
+        preserve_axes: 1,
+        side_by_side: false,
+        gaps: [16.0, 8.0, 3.0],
+        texts: [SHORT_FOOTNOTE, SHORT_FOOTNOTE],
+        is_uppercase: false,
+        compact_fit: false,
+        state_mode: StateMode::Header,
+    },
+    Style {
+        makers: &["prominentInsetGroupedHeaderConfiguration"],
+        margins: [8.0, 3.0, 11.0, 3.0],
+        preserve_axes: 0,
+        side_by_side: false,
+        gaps: [16.0, 8.0, 3.0],
+        texts: [EMPHASIZED_TITLE_THREE, SUBHEAD_SECONDARY],
+        is_uppercase: false,
+        compact_fit: false,
+        state_mode: StateMode::ProminentHeader,
+    },
+    Style {
+        makers: &["extraProminentInsetGroupedHeaderConfiguration"],
+        margins: [9.0, 3.0, 10.0, 3.0],
+        preserve_axes: 0,
+        side_by_side: false,
+        gaps: [16.0, 8.0, 3.0],
+        texts: [EMPHASIZED_TITLE_TWO, SUBHEAD_SECONDARY],
+        is_uppercase: false,
+        compact_fit: false,
+        state_mode: StateMode::ProminentHeader,
+    },
 ];
 
 fn style_of(object: Id) -> &'static Style {
@@ -229,6 +301,18 @@ fn style_of(object: Id) -> &'static Style {
 
 fn marks_of(object: Id) -> Marks {
     Marks(property_get(object, MARKS).unwrap_or(0))
+}
+
+fn is_sidebar_selected(style: &Style, marks: Marks) -> bool {
+    style.state_mode == StateMode::SidebarCell && marks.has("selected") && !marks.has("editing")
+}
+
+fn dims_on_highlight(style: &Style, marks: Marks) -> bool {
+    marks.has("highlighted")
+        && matches!(
+            style.state_mode,
+            StateMode::SidebarCell | StateMode::SidebarHeader | StateMode::ProminentHeader
+        )
 }
 
 pub(super) fn register(registry: &mut Registry) {
@@ -259,6 +343,7 @@ pub(super) fn register(registry: &mut Registry) {
         &[
             ("font", font as usize),
             ("color", color as usize),
+            ("colorTransformer", text_transformer as usize),
             ("transform", transform as usize),
             ("resolvedColor", resolved as usize),
             ("isEqual:", is_equal as usize),
@@ -269,6 +354,8 @@ pub(super) fn register(registry: &mut Registry) {
         runtime::class_named(IMAGE),
         &[
             ("tintColor", tint as usize),
+            ("tintColorTransformer", image_transformer as usize),
+            ("preferredSymbolConfiguration", preferred_symbol as usize),
             ("resolvedTintColorForTintColor:", resolved_tint as usize),
             ("resolvedStrokeColorForTintColor:", resolved_stroke as usize),
             ("isEqual:", is_equal as usize),
@@ -292,13 +379,22 @@ extern "C" fn ready_made(class: Class, selector: Sel) -> Id {
     let made = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
     mark(made, place as u64, Marks::default());
     let style = &STYLES[place];
-    property_set(
-        made,
-        "prefersSideBySideTextAndSecondaryText",
-        style.is_side_by_side.into(),
-    );
+    property_set(made, "axesPreservingSuperviewLayoutMargins", style.preserve_axes);
+    property_set(made, "prefersSideBySideTextAndSecondaryText", style.side_by_side.into());
+    property_set(made, "imageToTextPadding", style.gaps[0].to_bits());
+    property_set(made, "textToSecondaryTextHorizontalPadding", style.gaps[1].to_bits());
+    property_set(made, "textToSecondaryTextVerticalPadding", style.gaps[2].to_bits());
     for (key, margin) in MARGINS.iter().zip(style.margins) {
         property_set(made, key, margin.to_bits());
+    }
+    if style.compact_fit {
+        for part_name in [PARTS[0], PARTS[1]] {
+            let part = runtime::send(made, part_name, &[]);
+            property_set(part, "numberOfLines", 1);
+            property_set(part, "adjustsFontSizeToFitWidth", 1);
+            property_set(part, "minimumScaleFactor", 0.9f64.to_bits());
+            property_set(part, "allowsDefaultTighteningForTruncation", 1);
+        }
     }
     counted::autorelease(made)
 }
@@ -362,20 +458,59 @@ extern "C" fn font(this: Id, _: Sel) -> Id {
     if own != 0 {
         return own;
     }
+    let style = style_of(this);
+    let marks = marks_of(this);
+    let is_first = property_get(this, IS_SECOND).unwrap_or(0) == 0;
     let letters = letters_of(this);
-    super::text_style_font(letters.font, letters.bold)
+    let weight = if is_first && is_sidebar_selected(style, marks) {
+        MEDIUM_WEIGHT
+    } else {
+        letters.weight
+    };
+    text_style_font_weighted(letters.font, weight)
 }
 
 extern "C" fn color(this: Id, _: Sel) -> Id {
-    match property_get(this, "color") {
-        Some(own) => own as Id,
-        None if marks_of(this).has("disabled") => system_color("tertiaryLabelColor"),
-        None => system_color(letters_of(this).color),
+    if let Some(own) = property_get(this, "color") {
+        return own as Id;
+    }
+    let style = style_of(this);
+    let marks = marks_of(this);
+    let is_second = property_get(this, IS_SECOND).unwrap_or(0) != 0;
+    if is_sidebar_selected(style, marks) {
+        return system_color("tintColor");
+    }
+    if marks.has("disabled") {
+        match style.state_mode {
+            StateMode::Cell => return system_color("tertiaryLabelColor"),
+            StateMode::ValueCell => {
+                return system_color(if is_second {
+                    "quaternaryLabelColor"
+                } else {
+                    "tertiaryLabelColor"
+                });
+            }
+            StateMode::ProminentHeader => return system_color("quaternaryLabelColor"),
+            StateMode::Header | StateMode::SidebarCell | StateMode::SidebarHeader => {}
+        }
+    }
+    system_color(letters_of(this).color)
+}
+
+extern "C" fn text_transformer(this: Id, _: Sel) -> usize {
+    let own = get_id(this, "colorTransformer");
+    if own != 0 {
+        return own;
+    }
+    if dims_on_highlight(style_of(this), marks_of(this)) {
+        alpha_thirty_block()
+    } else {
+        0
     }
 }
 
 extern "C" fn resolved(this: Id, selector: Sel) -> Id {
-    changed(get_id(this, "colorTransformer"), color(this, selector))
+    changed(text_transformer(this, selector), color(this, selector))
 }
 
 /// `UIListContentTextTransform`: 1 is upper case.
@@ -388,16 +523,55 @@ extern "C" fn transform(this: Id, _: Sel) -> u64 {
 // ----- Picture -----
 
 extern "C" fn tint(this: Id, _: Sel) -> Id {
-    match property_get(this, "tintColor") {
-        Some(own) => own as Id,
-        None if marks_of(this).has("disabled") => system_color("tertiaryLabelColor"),
-        None => 0,
+    if let Some(own) = property_get(this, "tintColor") {
+        return own as Id;
+    }
+    let style = style_of(this);
+    let marks = marks_of(this);
+    if marks.has("disabled") {
+        return match style.state_mode {
+            StateMode::ProminentHeader => system_color("quaternaryLabelColor"),
+            StateMode::Cell | StateMode::ValueCell | StateMode::Header => system_color("tertiaryLabelColor"),
+            StateMode::SidebarCell | StateMode::SidebarHeader => 0,
+        };
+    }
+    0
+}
+
+extern "C" fn image_transformer(this: Id, _: Sel) -> usize {
+    let own = get_id(this, "tintColorTransformer");
+    if own != 0 {
+        return own;
+    }
+    if dims_on_highlight(style_of(this), marks_of(this)) {
+        alpha_thirty_block()
+    } else {
+        0
+    }
+}
+
+extern "C" fn preferred_symbol(this: Id, _: Sel) -> Id {
+    let own = get_id(this, "preferredSymbolConfiguration");
+    if own != 0 {
+        return own;
+    }
+    let symbol_class = runtime::class_named("UIImageSymbolConfiguration");
+    let base = runtime::send(
+        symbol_class,
+        "configurationWithTextStyle:scale:",
+        &[string::hand_out("UICTFontTextStyleBody"), LARGE_SYMBOL_SCALE],
+    );
+    if is_sidebar_selected(style_of(this), marks_of(this)) {
+        let weighted = runtime::send(symbol_class, "configurationWithWeight:", &[MEDIUM_SYMBOL_WEIGHT]);
+        runtime::send(base, "configurationByApplyingConfiguration:", &[weighted])
+    } else {
+        base
     }
 }
 
 extern "C" fn resolved_tint(this: Id, selector: Sel, usual: Id) -> Id {
     let own = tint(this, selector);
-    changed(get_id(this, "tintColorTransformer"), if own == 0 { usual } else { own })
+    changed(image_transformer(this, selector), if own == 0 { usual } else { own })
 }
 
 extern "C" fn resolved_stroke(this: Id, _: Sel, usual: Id) -> Id {

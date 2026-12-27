@@ -462,8 +462,9 @@ pub(super) fn run_turns(
             tell(turn_mode, Activity::BeforeWaiting);
         }
         if main {
-            // Lay out dirty views once per turn before drawing, matching CA's BeforeWaiting commit.
+            // Lay out dirty views and draw marked ones once per turn, matching CA's BeforeWaiting commit.
             main_work(main, crate::apple::screens::views::layout_pass);
+            main_work(main, crate::apple::screens::views::display_pass);
         }
         if once && handled {
             counted::pool_drain(pool);

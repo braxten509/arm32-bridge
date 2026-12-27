@@ -13,7 +13,7 @@ use std::sync::{Mutex, OnceLock};
 
 use ttf_parser::Face;
 
-use super::apple_fonts::{measures_of, Measures};
+use super::apple_fonts::{family_of, measures_of, Measures};
 use super::letter_widths::LetterWidths;
 use super::system_fonts::{stand_in_face, system_loaded_face, weight_of, BOLD, REGULAR, THICKNESS};
 use crate::apple::core_data::plist::{self, Value};
@@ -314,6 +314,16 @@ pub(crate) fn loaded_face_named(name: &str) -> Option<LoadedFace> {
 /// What Apple's font of this name measures, when another one stands in for it.
 pub(crate) fn stand_in_measures(name: &str) -> Option<Measures> {
     known(name).measures
+}
+
+/// Whether `loaded` stands in for Apple's font of this name.
+pub(crate) fn is_stand_in(name: &str, loaded: Option<LoadedFace>) -> bool {
+    let known = known(name);
+    let same = match (known.loaded, loaded) {
+        (Some(own), Some(loaded)) => std::ptr::eq(own.face, loaded.face),
+        (own, loaded) => own.is_none() && loaded.is_none(),
+    };
+    (known.measures.is_some() || family_of(name).is_some()) && same
 }
 
 /// How wide the letters of Apple's font of this name are, when `loaded` stands in for it.

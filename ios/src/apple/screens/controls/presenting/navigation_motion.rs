@@ -17,8 +17,8 @@ use crate::apple::screens::controls::helpers::{
 };
 use crate::apple::screens::controls::scroll_gestures::{goes_first, GOES_FIRST};
 use crate::apple::screens::views::{
-    add_view_transition, did_appear, did_disappear, leaves_after_all, may_animate, stays_after_all, take_out,
-    view_state, will_appear, will_disappear, window_of,
+    add_view_transition, did_appear, did_disappear, drain_modal_queue, leaves_after_all, may_animate, stays_after_all,
+    take_out, view_state, will_appear, will_disappear, window_of,
 };
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
@@ -102,6 +102,7 @@ pub(in crate::apple::screens::controls) fn change(change: Change, bars: impl FnO
         end(holder, container, stays, stays_at);
         tell_end(from, to, told, is_finished);
         done(is_finished);
+        drain_modal_queue(navigation, navigation);
     });
     let context = begin(
         Plan {

@@ -32,6 +32,8 @@ pub(super) struct Supply<'asked> {
     pub(super) badge: &'asked dyn Fn(&str, usize) -> Option<Size>,
     /// What the block of a custom group answers for a room.
     pub(super) custom: &'asked dyn Fn(Id, Size) -> Vec<(Rect, isize)>,
+    /// Next supplementary index per kind for groups in this section.
+    pub(super) group_badges: std::collections::HashMap<String, usize>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -116,9 +118,18 @@ pub(super) fn solve(item: &Item, room: Size, forced: (Option<f64>, Option<f64>),
         Inside::Custom(provider) => solve_custom(item, *provider, room, forced, supply),
     };
     if supply.next > first {
+        let is_group = !matches!(item.inside, Inside::Cell);
         for badge in &item.badges {
+            let index = if is_group {
+                let entry = supply.group_badges.entry(badge.kind.clone()).or_insert(0);
+                let current = *entry;
+                *entry += 1;
+                current
+            } else {
+                first
+            };
             let container = inset_by(whole(block.size), item.insets);
-            block.badges.push(place_badge(badge, container, first, supply));
+            block.badges.push(place_badge(badge, container, index, supply));
         }
     }
     block
@@ -246,9 +257,16 @@ fn solve_items(item: &Item, room: Size, forced: (Option<f64>, Option<f64>), supp
         down,
     );
     let (used, broad) = split(block.1, down);
+    let partial = pieces.iter().any(|piece| !piece.exists);
     size = join(
         if free { used + before } else { along },
-        if free_across { broad + after } else { across },
+        if free_across {
+            broad + after
+        } else if partial && after > 0.0 {
+            broad
+        } else {
+            across
+        },
         down,
     );
     let mut whole_block = Block {

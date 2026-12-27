@@ -12,7 +12,7 @@ use super::{attributes, layout, showing, Category, Element};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::screens::controls::helpers::{get_id, view_class, Insets};
-use crate::apple::screens::controls::{clamp_content_offset, scroll_to_offset};
+use crate::apple::screens::controls::{clamp_content_offset, list_cells, scroll_to_offset};
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Kind::{Flag, Strong, Weak, Whole};
@@ -228,19 +228,60 @@ fn scroll_method<Function: Copy>(name: &str) -> (Function, Sel) {
 }
 
 extern "C" fn set_bounds(this: Id, _: Sel, bounds: Rect) {
+    let old = bounds_of(this);
+    let animated = old.size != bounds.size
+        && crate::apple::screens::views::in_animation()
+        && layout_of(this) != 0
+        && with(this, |state| state.prepared);
     showing::bounds_will_change(this, bounds);
     let (up, selector) = scroll_method::<extern "C" fn(Id, Sel, Rect)>("setBounds:");
     up(this, selector, bounds);
+    if animated {
+        let layout = layout_of(this);
+        showing::settle(this);
+        super::calls::with_rect(layout, "prepareForAnimatedBoundsChange:", old);
+        let offset = point_from_delegate(
+            this,
+            "collectionView:targetContentOffsetForProposedContentOffset:",
+            bounds_of(this).origin,
+        );
+        if offset != bounds_of(this).origin {
+            crate::apple::graphics::layers::send_struct(this, "setContentOffset:", offset);
+        }
+        showing::refresh(this);
+        runtime::send(layout, "finalizeAnimatedBoundsChange", &[]);
+    }
 }
 
 extern "C" fn set_frame(this: Id, _: Sel, frame: Rect) {
-    let mut bounds = bounds_of(this);
-    if bounds.size != frame.size {
+    let old = bounds_of(this);
+    let mut bounds = old;
+    let size_changed = bounds.size != frame.size;
+    let animated = size_changed
+        && crate::apple::screens::views::in_animation()
+        && layout_of(this) != 0
+        && with(this, |state| state.prepared);
+    if size_changed {
         bounds.size = frame.size;
         showing::bounds_will_change(this, bounds);
     }
     let (up, selector) = scroll_method::<extern "C" fn(Id, Sel, Rect)>("setFrame:");
     up(this, selector, frame);
+    if animated {
+        let layout = layout_of(this);
+        showing::settle(this);
+        super::calls::with_rect(layout, "prepareForAnimatedBoundsChange:", old);
+        let offset = point_from_delegate(
+            this,
+            "collectionView:targetContentOffsetForProposedContentOffset:",
+            bounds_of(this).origin,
+        );
+        if offset != bounds_of(this).origin {
+            crate::apple::graphics::layers::send_struct(this, "setContentOffset:", offset);
+        }
+        showing::refresh(this);
+        runtime::send(layout, "finalizeAnimatedBoundsChange", &[]);
+    }
 }
 
 extern "C" fn lay_out(this: Id, _: Sel) {
@@ -354,6 +395,10 @@ pub(super) fn take(this: Id, kind: &str, identifier: &str, path: Id) -> Id {
         property_set_held(view, "reuseIdentifier", string::hand_out(identifier));
         if attributes != 0 {
             showing::apply(view, attributes);
+        }
+        // The program asks a new cell for the usual look of a row in this list.
+        if element.category == Category::Cell {
+            list_cells::stands(view, this, &element.path);
         }
     }
     view

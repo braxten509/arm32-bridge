@@ -12,10 +12,10 @@
 //! Objective-C methods, and coordinate-conversion Objective-C methods.
 
 use super::controller::linked_controller_view;
-use super::layout::{has_screen_scale, request_layout_for_change};
+use super::layout::{has_screen_scale, mark_display_pending, request_layout_for_change};
 use super::responder::resign_if_first_responder;
 use super::screen::{current_geometry, screen_points, Geometry};
-use super::view::{send_rect, view_frame, view_state, view_state_mut};
+use super::view::{send_rect, view_frame, view_state, view_state_mut, view_state_raw};
 use super::window::{appeared, appearing, disappeared, disappearing, on_screen, take_out};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
@@ -141,6 +141,7 @@ pub(super) fn tell_window_move(view: Id, window: Option<Id>) {
     }
     if window.is_none() && window_of(view) != 0 {
         controls::scroll_view_came(view);
+        controls::controller_joined_window(view);
     }
 }
 
@@ -240,6 +241,9 @@ pub(super) fn attach_with_geometry(parent: Id, view: Id, index: Option<usize>, g
     request_layout_for_change(parent);
     if moving {
         if old_window != new_window {
+            if new_window != 0 {
+                mark_subtree_needs_display(view, 0);
+            }
             tell_window_move(view, None);
         }
         runtime::send(view, "didMoveToSuperview", &[]);
@@ -250,6 +254,18 @@ pub(super) fn attach_with_geometry(parent: Id, view: Id, index: Option<usize>, g
     }
     disappeared(leaving);
     appeared(arriving);
+}
+
+/// Marks `view` and its descendants for display when joining a window.
+fn mark_subtree_needs_display(view: Id, depth: usize) {
+    if view == 0 || depth > MAX_HIERARCHY_DEPTH {
+        return;
+    }
+    view_state_raw(view).needs_display = true;
+    mark_display_pending();
+    for child in view_state(view).subviews.clone() {
+        mark_subtree_needs_display(child, depth + 1);
+    }
 }
 
 pub(super) extern "C" fn view_convert_point_from(this: Id, _selector: Sel, point: Point, other: Id) -> Point {

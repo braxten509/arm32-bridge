@@ -16,6 +16,7 @@ mod descriptor;
 mod font;
 mod font_manager;
 mod font_metrics;
+mod font_names;
 mod font_tables;
 mod frame;
 mod letter_outlines;
@@ -44,6 +45,7 @@ pub(crate) fn font_covers(font: crate::apple_objects::runtime::Id, character: ch
     font::resolve_font_state(font).is_some_and(|state| font_metrics::glyph_for_character(&state, character) != 0)
 }
 pub(crate) use font_metrics::postscript_name_to_character;
+pub(crate) use font_names::{even_digit_settings, wants_even_digits};
 pub(crate) use font_tables::sfnt_tables;
 pub(crate) use letter_outlines::{text_outlines, Cut, Setting, Way};
 

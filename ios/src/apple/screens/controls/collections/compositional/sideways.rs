@@ -146,6 +146,22 @@ pub(in crate::apple::screens::controls::collections) fn arrange(view: Id, sectio
         }
         set_frame(scroll, inner.frame);
         send_struct::<Size>(scroll, "setContentSize:", inner.content);
+        let inset = if runs_down(layout) {
+            crate::apple::screens::controls::helpers::Insets {
+                top: -inner.insets.top,
+                left: -inner.insets.left,
+                bottom: 0.0,
+                right: inner.insets.right,
+            }
+        } else {
+            crate::apple::screens::controls::helpers::Insets {
+                top: -inner.insets.top,
+                left: -inner.insets.left,
+                bottom: inner.insets.bottom,
+                right: 0.0,
+            }
+        };
+        send_struct(scroll, "setContentInset:", inset);
         runtime::send(scroll, "setPagingEnabled:", &[usize::from(behavior == PAGES)]);
         if behavior == GROUP_BY_GROUP || behavior == GROUPS_CENTERED {
             send_struct(scroll, "setDecelerationRate:", FAST);

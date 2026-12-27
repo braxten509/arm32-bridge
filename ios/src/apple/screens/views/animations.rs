@@ -50,6 +50,11 @@ pub(crate) fn may_animate() -> bool {
     ANIMATIONS_ENABLED.load(Ordering::Relaxed)
 }
 
+/// Whether a `UIView` animation block is currently open on this thread.
+pub(crate) fn in_animation() -> bool {
+    OPEN_BLOCKS.with(|blocks| !blocks.borrow().is_empty())
+}
+
 /// A block's timing and the `UIViewAnimationOptions` bitmask it was given.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct BlockTiming {

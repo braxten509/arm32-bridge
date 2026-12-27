@@ -10,6 +10,7 @@ use super::content::{self, margins, STANDARD_DIMENSION};
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::layers::send_struct;
+use crate::apple::screens::controls::auto_layout::has_usual_margins;
 use crate::apple::screens::controls::helpers::{
     frame_of, get_flag, get_float, get_id, new_view_named, reads_leftwards, set_frame, super_init_frame, view_class,
     Insets,
@@ -303,7 +304,9 @@ fn around(this: Id, settings: Id) -> Insets {
     if host == 0 {
         return room;
     }
-    let outer: Insets = ask(host, "layoutMargins");
+    // The contents of a list's cell have margins of their own.
+    let is_row = has_usual_margins(this);
+    let outer: Insets = ask(if is_row { this } else { host }, "layoutMargins");
     if axes & 1 != 0 {
         let [leading, trailing] = if reads_leftwards(this) {
             [outer.right, outer.left]
@@ -359,10 +362,20 @@ fn arrange(this: Id, width: f64, height: Option<f64>) -> Places {
     let whole = |value: f64| (value * scale).round() / scale;
     let centered = |tall: f64| whole(middle - tall / 2.0);
     let top = centered(texts);
+    let first_width = if alignment(runtime::send(settings, "textProperties", &[])) == 4 {
+        one.width
+    } else {
+        text_room
+    };
+    let second_width = if alignment(runtime::send(settings, "secondaryTextProperties", &[])) == 4 {
+        two.width
+    } else {
+        text_room
+    };
     let text = Rect::new(
         start,
         if is_beside { centered(one.height) } else { top },
-        text_room,
+        first_width,
         one.height,
     );
     let below = top + one.height + if both { between } else { 0.0 };
@@ -371,7 +384,7 @@ fn arrange(this: Id, width: f64, height: Option<f64>) -> Places {
         let text = Rect::new(start, text.origin.y, one.width, one.height);
         (text, Rect::new(left, centered(two.height), two.width, two.height))
     } else {
-        (text, Rect::new(start, whole(below), text_room, two.height))
+        (text, Rect::new(start, whole(below), second_width, two.height))
     };
     let widest = if is_beside {
         one.width + across + two.width

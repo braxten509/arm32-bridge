@@ -7,7 +7,7 @@
 //! reloaded.
 
 use super::identified::{drop_all, keep_all, repeated, Places};
-use super::{list_text, refuse, NOT_FOUND};
+use super::{refuse, set_text, NOT_FOUND};
 use crate::apple::core_data::{collections, string};
 use crate::apple::screens::controls::helpers::object_dealloc;
 use crate::apple::shared::counted;
@@ -202,14 +202,20 @@ extern "C" fn dealloc(this: Id, selector: Sel) {
 
 extern "C" fn description(this: Id, _: Sel) -> Id {
     let values = values(this);
-    let sections = values.sections.iter().zip(&values.items);
-    let sections = sections.map(|(&section, items)| format!("{} {}", string::describe(section), list_text(items)));
-    let text = format!(
-        "<{CLASS} {this:#x}: sections={}; items={}; {{{}}}>",
+    let counts: Vec<String> = values.items.iter().map(|items| items.len().to_string()).collect();
+    let mut text = format!(
+        "<{CLASS} {this:#x}: numberOfSections:{} numberOfItems:{}; generation=00000000-0000-0000-0000-000000000000; \
+         sectionCounts=<_UIDataSourceSnapshotter: {this:#x}; {} sections with item counts: [{}] >",
         values.sections.len(),
         values.all_items().len(),
-        sections.collect::<Vec<_>>().join(", ")
+        values.sections.len(),
+        counts.join(", "),
     );
+    for (&section, items) in values.sections.iter().zip(&values.items) {
+        let names: Vec<String> = items.iter().map(|&item| string::describe(item)).collect();
+        text.push_str(&format!("\n[{}: {{{}}}]", string::describe(section), names.join(", ")));
+    }
+    text.push('>');
     string::hand_out(&text)
 }
 
@@ -270,33 +276,33 @@ extern "C" fn refilled_items(this: Id, _: Sel) -> Id {
 }
 
 /// The section of an identifier; a wrong one ends the program like on an iPhone.
-fn known_section(this: Id, identifier: Id) -> usize {
+fn known_section_query(this: Id, identifier: Id) -> usize {
     let found = values(this).section(identifier);
     found.unwrap_or_else(|| {
-        refuse(&format!(
-            "Invalid section identifier specified: {}",
-            string::describe(identifier)
-        ))
+        refuse(
+            "Section identifier was not found. You can verify the section exists by calling the \
+             indexOfSectionIdentifier API (which has O(1) performance)",
+        )
     })
 }
 
-fn known_item(this: Id, item: Id) -> (usize, usize) {
+fn known_section_param(this: Id, identifier: Id, parameter: &str) -> usize {
+    let found = values(this).section(identifier);
+    found.unwrap_or_else(|| refuse(&format!("Invalid parameter not satisfying: {parameter} != NSNotFound")))
+}
+
+fn known_item_param(this: Id, item: Id, parameter: &str) -> (usize, usize) {
     let found = values(this).place(item);
-    found.unwrap_or_else(|| {
-        refuse(&format!(
-            "Invalid item identifier specified: {}",
-            string::describe(item)
-        ))
-    })
+    found.unwrap_or_else(|| refuse(&format!("Invalid parameter not satisfying: {parameter} != NSNotFound")))
 }
 
 extern "C-unwind" fn number_in_section(this: Id, _: Sel, section: Id) -> usize {
-    let section = known_section(this, section);
+    let section = known_section_query(this, section);
     values(this).items[section].len()
 }
 
 extern "C-unwind" fn items_in_section(this: Id, _: Sel, section: Id) -> Id {
-    let section = known_section(this, section);
+    let section = known_section_query(this, section);
     collections::array_autoreleased(&values(this).items[section])
 }
 
@@ -326,7 +332,7 @@ fn different(list: Id, what: &str) -> Vec<Id> {
     if !again.is_empty() {
         refuse(&format!(
             "Fatal: supplied {what} identifiers are not unique. Duplicate identifiers: {}",
-            list_text(&again)
+            set_text(&again)
         ));
     }
     list
@@ -351,7 +357,7 @@ extern "C-unwind" fn append_items(this: Id, _: Sel, items: Id) {
 }
 
 extern "C-unwind" fn append_items_into(this: Id, _: Sel, items: Id, section: Id) {
-    let section = known_section(this, section);
+    let section = known_section_param(this, section, "section");
     append(this, items, section);
 }
 
@@ -367,14 +373,21 @@ fn append(this: Id, items: Id, section: usize) {
 }
 
 fn insert(this: Id, items: Id, beside: Id, after: usize) {
-    known_item(this, beside);
+    known_item_param(this, beside, "section");
     let items = different(items, "item");
     let beside = super::identified::Key(beside);
     if items.iter().any(|&item| super::identified::Key(item) == beside) {
-        refuse("Invalid update: an item can't be inserted beside itself.");
+        let dest = string::describe(beside.0);
+        let names: Vec<String> = items.iter().map(|&item| string::describe(item)).collect();
+        refuse(&format!(
+            "Invalid update: destination for insertion operation [{dest}] is in the insertion identifier list for \
+             update: <_UIDiffableDataSourceUpdate {this:#x} - action: INS; destinationIdentifier:{dest}; \
+             destIsSection: 0; identifiers: [{}]>.",
+            names.join(", ")
+        ));
     }
     ready(this, &items);
-    let (section, place) = known_item(this, beside.0);
+    let (section, place) = known_item_param(this, beside.0, "section");
     let values = values(this);
     values.homes = None;
     let place = place + after;
@@ -396,46 +409,40 @@ extern "C" fn delete_items(this: Id, _: Sel, items: Id) {
             counted::autorelease(gone);
         }
     }
-    forget_missing(this);
-}
-
-/// What is no longer there needs no reloading.
-fn forget_missing(this: Id) {
-    let values = values(this);
-    let (reloaded, refilled) = (
-        std::mem::take(&mut values.reloaded),
-        std::mem::take(&mut values.refilled),
-    );
-    let mut there = |list: Vec<Id>| -> Vec<Id> {
-        let (left, gone): (Vec<Id>, Vec<Id>) = list.into_iter().partition(|&item| values.home(item).is_some());
-        drop_all(&gone);
-        left
-    };
-    let (reloaded, refilled) = (there(reloaded), there(refilled));
-    values.reloaded = reloaded;
-    values.refilled = refilled;
 }
 
 extern "C" fn delete_all(this: Id, _: Sel) {
-    let gone = std::mem::take(values(this));
-    gone.lists().for_each(|list| {
-        list.iter().for_each(|&item| {
+    let values = values(this);
+    let sections = std::mem::take(&mut values.sections);
+    let items = std::mem::take(&mut values.items);
+    values.section_places = None;
+    values.homes = None;
+    for section in sections {
+        counted::autorelease(section);
+    }
+    for list in items {
+        for item in list {
             counted::autorelease(item);
-        })
-    });
+        }
+    }
 }
 
 fn move_item(this: Id, item: Id, beside: Id, after: usize) {
-    known_item(this, item);
-    known_item(this, beside);
+    known_item_param(this, item, "fromIndex");
+    known_item_param(this, beside, "toIndex");
     if super::identified::Key(item) == super::identified::Key(beside) {
-        refuse("Invalid parameter not satisfying: ![fromIdentifier isEqual:toIdentifier]");
+        let desc = string::describe(item);
+        refuse(&format!(
+            "Invalid update: destination for item move is the same as the source [{desc}] for update: \
+             <_UIDiffableDataSourceUpdate {this:#x} - action: MOV; destinationIdentifier:{desc}; destIsSection: 0; \
+             identifiers: [{desc}]>."
+        ));
     }
     let values = values(this);
     let Some(item) = values.take(item) else {
         return;
     };
-    let (section, place) = known_item(this, beside);
+    let (section, place) = known_item_param(this, beside, "toIndex");
     values.homes = None;
     values.items[section].insert(place + after, item);
 }
@@ -463,9 +470,15 @@ fn add_sections(this: Id, sections: Id, place: usize) {
         .filter(|&section| values(this).section(section).is_some())
         .collect();
     if !there.is_empty() {
+        let names: Vec<String> = there.iter().map(|&section| string::describe(section)).collect();
+        let plural = if there.len() == 1 { "" } else { "s" };
+        let verb = if there.len() == 1 { "exists" } else { "exist" };
         refuse(&format!(
-            "Fatal: supplied section identifiers are not unique. Duplicate identifiers: {}",
-            list_text(&there)
+            "Diffable data source detected an attempt to insert or append {} section identifier{plural} that already \
+             {verb} in the snapshot. Identifiers in a snapshot must be unique. Section identifier{plural} that \
+             already {verb}: {}",
+            there.len(),
+            names.join(", ")
         ));
     }
     keep_all(&sections);
@@ -479,12 +492,12 @@ fn add_sections(this: Id, sections: Id, place: usize) {
 }
 
 extern "C-unwind" fn insert_sections_before(this: Id, _: Sel, sections: Id, beside: Id) {
-    let place = known_section(this, beside);
+    let place = known_section_param(this, beside, "insertIndex");
     add_sections(this, sections, place);
 }
 
 extern "C-unwind" fn insert_sections_after(this: Id, _: Sel, sections: Id, beside: Id) {
-    let place = known_section(this, beside);
+    let place = known_section_param(this, beside, "insertIndex");
     add_sections(this, sections, place + 1);
 }
 
@@ -505,16 +518,20 @@ extern "C" fn delete_sections(this: Id, _: Sel, sections: Id) {
             counted::autorelease(gone);
         }
     }
-    forget_missing(this);
 }
 
 fn move_section(this: Id, section: Id, beside: Id, after: usize) {
-    let from = known_section(this, section);
-    if from == known_section(this, beside) {
-        refuse("Invalid parameter not satisfying: ![fromSectionIdentifier isEqual:toSectionIdentifier]");
+    let from = known_section_param(this, section, "fromSection");
+    if from == known_section_param(this, beside, "toSection") {
+        let desc = string::describe(section);
+        refuse(&format!(
+            "Invalid update: destination for section move is the same as the source [{desc}] for update: \
+             <_UIDiffableDataSourceUpdate {this:#x} - action: MOV; destinationIdentifier:{desc}; destIsSection: 0; \
+             identifiers: [{desc}]>."
+        ));
     }
     let (section, items) = take_section(this, from);
-    let place = known_section(this, beside) + after;
+    let place = known_section_param(this, beside, "toSection") + after;
     let values = values(this);
     values.section_places = None;
     values.sections.insert(place, section);
@@ -541,34 +558,43 @@ fn note(list: &mut Vec<Id>, new: &[Id]) {
     }
 }
 
-fn known_items(this: Id, items: Id, what: &str) -> Vec<Id> {
-    let items = collections::array_items(items);
-    let missing = items.iter().find(|&&item| values(this).home(item).is_none());
-    if let Some(&missing) = missing {
-        refuse(&format!(
-            "Attempted to {what} item identifier that does not exist in the snapshot: {}",
-            string::describe(missing)
-        ));
-    }
-    items
-}
-
 extern "C-unwind" fn reload_items(this: Id, _: Sel, items: Id) {
-    let items = known_items(this, items, "reload");
+    let items = different(items, "item");
     note(&mut values(this).reloaded, &items);
+    for &item in &items {
+        if values(this).home(item).is_none() {
+            refuse(&format!(
+                "Attempted to reload item identifier that does not exist in the snapshot: {}",
+                string::describe(item)
+            ));
+        }
+    }
 }
 
 extern "C-unwind" fn refill_items(this: Id, _: Sel, items: Id) {
-    let items = known_items(this, items, "reconfigure");
+    let items = different(items, "item");
     note(&mut values(this).refilled, &items);
+    for &item in &items {
+        if values(this).home(item).is_none() {
+            refuse(&format!(
+                "Attempted to reconfigure item identifier that does not exist in the snapshot: {}",
+                string::describe(item)
+            ));
+        }
+    }
 }
 
 extern "C-unwind" fn reload_sections(this: Id, _: Sel, sections: Id) {
-    let sections = collections::array_items(sections);
-    for &section in &sections {
-        known_section(this, section);
-    }
+    let sections = different(sections, "section");
     note(&mut values(this).reloaded_sections, &sections);
+    for &section in &sections {
+        if values(this).section(section).is_none() {
+            refuse(&format!(
+                "Attempted to reload section identifier that does not exist in the snapshot: {}",
+                string::describe(section)
+            ));
+        }
+    }
 }
 
 /// Once shown, nothing is to be reloaded any more.

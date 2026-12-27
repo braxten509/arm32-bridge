@@ -9,7 +9,7 @@
 //! Main parts, in order: names and numbers, `register`, columns, settings, showing and hiding, and passing
 //! controllers on.
 
-use super::{abandon, load_container_view, split_drag, split_layout};
+use super::{abandon, adopt, load_container_view, split_drag, split_layout};
 use crate::apple::core_data::collections;
 use crate::apple::screens::controls::helpers::{class_is, get_id, tell, OBJECT_INSTANCE_SIZE};
 use crate::apple::shared::counted;
@@ -222,7 +222,6 @@ pub(super) fn relayout(split: Id) {
 extern "C" fn load(this: Id, _: Sel) {
     load_container_view(this);
     split_layout::prepare(this);
-    split_layout::lay_out(this);
 }
 
 extern "C" fn will_layout(this: Id, _: Sel) {
@@ -275,6 +274,7 @@ fn put(split: Id, column: usize, controller: Id) {
         controller
     };
     property_set_object(split, shell_key, shell);
+    adopt(split, shell);
     counted::release(shell);
 }
 

@@ -11,46 +11,23 @@
 
 use super::bar_items::large_titles;
 use super::bars::{refresh_bar, BAR_HEIGHT};
-use super::helpers::{
-    copied, get_flag, get_id, later, new_object, new_view, new_view_named, pair_property, set_frame, tell,
-    OBJECT_INSTANCE_SIZE,
-};
+use super::helpers::{get_flag, get_id, later, new_view, new_view_named, set_frame, tell, OBJECT_INSTANCE_SIZE};
+use super::navigation_items::register_controller_extensions;
 use super::presenting::navigation_motion::{self, Change};
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::geometry::{Rect, Size};
-use crate::apple::screens::views::{load_default_view, screen_points, view_state};
+use crate::apple::graphics::geometry::Rect;
+use crate::apple::screens::views::{
+    before_layout, defers_appearance, did_appear_without_layout, did_disappear, forget_all, load_default_view,
+    screen_points, set_needs_layout, uses_modern_uikit, view_state, will_appear, will_disappear,
+};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
+use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// Registers `UIViewController` extras and the `UINavigationController` class.
 pub(super) fn register() {
-    let controller = runtime::class_named("UIViewController");
-    methods(
-        controller,
-        &[
-            ("navigationItem", controller_navigation_item as usize),
-            ("title", controller_title as usize),
-            ("setTitle:", controller_set_title as usize),
-            ("toolbarItems", controller_toolbar_items as usize),
-            ("setToolbarItems:", controller_set_toolbar_items as usize),
-            (
-                "setToolbarItems:animated:",
-                controller_set_toolbar_items_animated as usize,
-            ),
-            ("hidesBottomBarWhenPushed", controller_hides_bottom_bar as usize),
-            ("setHidesBottomBarWhenPushed:", controller_set_hides_bottom_bar as usize),
-            ("contentSizeForViewInPopover", controller_popover_size as usize),
-            ("setContentSizeForViewInPopover:", controller_set_popover_size as usize),
-            ("preferredContentSize", controller_popover_size as usize),
-            ("setPreferredContentSize:", controller_set_popover_size as usize),
-            ("isBeingPresented", being_presented as usize),
-            ("isBeingDismissed", being_dismissed as usize),
-            ("isMovingToParentViewController", moving_in as usize),
-            ("isMovingFromParentViewController", moving_out as usize),
-        ],
-    );
+    register_controller_extensions();
 
     let nav = define_class("UINavigationController", "UIViewController", OBJECT_INSTANCE_SIZE);
     methods(
@@ -91,73 +68,7 @@ pub(super) fn register() {
     );
 }
 
-define_property!(
-    controller_toolbar_items,
-    controller_set_toolbar_items,
-    "toolbarItems",
-    id,
-    0
-);
-define_property!(
-    controller_hides_bottom_bar,
-    controller_set_hides_bottom_bar,
-    "hidesBottomBarWhenPushed",
-    bool,
-    false
-);
-pair_property!(
-    controller_popover_size,
-    controller_set_popover_size,
-    Size,
-    width,
-    height,
-    "popoverSize.w",
-    "popoverSize.h"
-);
 define_property!(nav_delegate, nav_set_delegate, "delegate", assign, 0);
-
-// Why a screen comes or goes, for the four appearance calls; `views` clears them after the last one.
-extern "C" fn being_presented(this: Id, _: Sel) -> bool {
-    get_flag(this, "beingPresented", false)
-}
-
-extern "C" fn being_dismissed(this: Id, _: Sel) -> bool {
-    get_flag(this, "beingDismissed", false)
-}
-
-extern "C" fn moving_in(this: Id, _: Sel) -> bool {
-    get_flag(this, "movingIn", false)
-}
-
-extern "C" fn moving_out(this: Id, _: Sel) -> bool {
-    get_flag(this, "movingOut", false)
-}
-
-extern "C" fn controller_navigation_item(this: Id, _: Sel) -> Id {
-    if let Some(item) = property_get(this, "navigationItem") {
-        return item as Id;
-    }
-    let item = new_object("UINavigationItem");
-    property_set(item, "title", get_id(this, "title") as u64);
-    property_set(this, "navigationItem", item as u64);
-    item
-}
-
-extern "C" fn controller_title(this: Id, _: Sel) -> Id {
-    get_id(this, "title")
-}
-
-extern "C" fn controller_set_title(this: Id, _: Sel, title: Id) {
-    let title = copied(title);
-    property_set_held(this, "title", title);
-    if let Some(item) = property_get(this, "navigationItem") {
-        runtime::send(item as Id, "setTitle:", &[title]);
-    }
-}
-
-extern "C" fn controller_set_toolbar_items_animated(this: Id, _: Sel, items: Id, _animated: u8) {
-    property_set_held(this, "toolbarItems", items);
-}
 
 fn nav_stack(this: Id) -> Vec<Id> {
     collections::array_items(get_id(this, "viewControllers"))
@@ -187,17 +98,26 @@ fn nav_tell_shown(this: Id, top: Id, animated: bool) {
 /// Loads the container view and attaches the current top controller's view when present.
 extern "C" fn nav_load_view(this: Id, _: Sel) {
     load_default_view(this);
-    sync_top_view(this);
+    if !uses_modern_uikit() {
+        sync_top_view(this);
+    }
 }
 
 /// Keeps the hosted top controller view and any attached bars aligned with the container bounds.
 extern "C" fn nav_will_layout(this: Id, _: Sel) {
+    if get_id(this, "hostedView") == 0 && !nav_stack(this).is_empty() {
+        sync_top_view(this);
+    }
     layout_hosted_view(this);
 }
 
 /// Ensures the top controller view is attached and notifies the delegate on first display.
 extern "C" fn nav_shown(this: Id, _: Sel) {
-    sync_top_view(this);
+    if uses_modern_uikit() {
+        set_needs_layout(get_id(this, "view"));
+    } else {
+        sync_top_view(this);
+    }
     if !get_flag(this, "onScreen", false) {
         property_set(this, "onScreen", 1);
         nav_tell_shown(this, nav_stack(this).last().copied().unwrap_or(0), false);
@@ -370,15 +290,18 @@ fn nav_set_stack(this: Id, list: &[Id], animated: bool) {
     for &controller in list {
         property_set(controller, "navigationController", this as u64);
     }
+    let top = list.last().copied().unwrap_or(0);
     for &controller in &added {
         property_set(controller, "movingIn", 1);
         runtime::send(this, "addChildViewController:", &[controller]);
+        if uses_modern_uikit() && controller != top {
+            runtime::send(controller, "didMoveToParentViewController:", &[this]);
+        }
     }
     keep_stack(this, &old, list);
-    let top = list.last().copied().unwrap_or(0);
     let before = old.last().copied().unwrap_or(0);
     if before == top {
-        return settle_children(this, &removed, &added);
+        return settle_children(this, &removed, &added, top);
     }
     let is_on_screen = get_flag(this, "onScreen", false);
     let delegate = if is_on_screen && top != 0 {
@@ -403,18 +326,78 @@ fn nav_set_stack(this: Id, list: &[Id], animated: bool) {
         let list = list.to_vec();
         return move_to(this, (before, top), old.contains(&top), move |is_finished| {
             if is_finished {
-                settle_children(this, &removed, &added);
+                settle_children(this, &removed, &added, top);
                 tell_shown();
             } else {
                 stay(this, &old, &list, &removed, &added);
             }
         });
     }
-    sync_top_view(this);
+    if !animated && is_on_screen && defers_appearance() && before != 0 && top != 0 {
+        counted::retain(this);
+        counted::retain(before);
+        counted::retain(top);
+        before_layout(Box::new(move || {
+            swap_top_view_at_commit(this, before, top);
+            counted::release(top);
+            counted::release(before);
+            counted::release(this);
+        }));
+        if delegate != 0 {
+            later(tell_shown);
+        }
+        settle_children(this, &removed, &added, top);
+        return;
+    }
+    if !uses_modern_uikit() || is_on_screen || get_id(this, "hostedView") != 0 {
+        sync_top_view(this);
+    }
     if delegate != 0 {
         later(tell_shown);
     }
-    settle_children(this, &removed, &added);
+    settle_children(this, &removed, &added, top);
+}
+
+/// Performs an un-animated stack transition at commit time in UIKit's exact appearance order.
+fn swap_top_view_at_commit(this: Id, before: Id, top: Id) {
+    let container = get_id(this, "view");
+    if container == 0 || nav_stack(this).last().copied().unwrap_or(0) != top {
+        return;
+    }
+    let new_view = runtime::send(top, "view", &[]);
+    if nav_stack(this).last().copied().unwrap_or(0) != top {
+        return;
+    }
+    let old_view = get_id(this, "hostedView");
+    let actual_before = if old_view != 0 {
+        match get_id(old_view, "viewController") {
+            0 => before,
+            hosted => hosted,
+        }
+    } else {
+        before
+    };
+    let leaving = actual_before != top && will_disappear(actual_before, false);
+    let arriving = will_appear(top, false);
+    if new_view != 0 {
+        property_set(this, "hostedView", new_view as u64);
+        layout_hosted_view(this);
+        if view_state(new_view).superview != container {
+            runtime::send(container, "insertSubview:atIndex:", &[new_view, 0]);
+        }
+    }
+    if old_view != 0 && old_view != new_view && view_state(old_view).superview == container {
+        runtime::send(old_view, "removeFromSuperview", &[]);
+    }
+    forget_all(actual_before);
+    forget_all(top);
+    if leaving {
+        did_disappear(actual_before, false);
+    }
+    if arriving {
+        did_appear_without_layout(top, false);
+    }
+    sync_bars(this);
 }
 
 /// Stores a new stack; those of the old one stay alive for the caller, who may just have popped one.
@@ -424,11 +407,12 @@ fn keep_stack(this: Id, old: &[Id], list: &[Id]) {
 }
 
 /// Lets go of controllers that left a stack, and tells those that came that they are there.
-fn settle_children(this: Id, removed: &[Id], added: &[Id]) {
+fn settle_children(this: Id, removed: &[Id], added: &[Id], top: Id) {
     for &controller in removed {
         if get_id(controller, "navigationController") == this {
             property_set(controller, "navigationController", 0);
         }
+        property_set(controller, "pendingNavDidMove", 0);
         if get_id(controller, "parentController") == this {
             counted::retain(controller);
             runtime::send(controller, "removeFromParentViewController", &[]);
@@ -436,7 +420,18 @@ fn settle_children(this: Id, removed: &[Id], added: &[Id]) {
         }
     }
     for &controller in added {
-        if get_id(controller, "parentController") == this {
+        if get_id(controller, "parentController") != this {
+            continue;
+        }
+        if uses_modern_uikit() {
+            if controller == top {
+                if property_get(controller, "appeared") == Some(1) {
+                    runtime::send(controller, "didMoveToParentViewController:", &[this]);
+                } else {
+                    property_set(controller, "pendingNavDidMove", this as u64);
+                }
+            }
+        } else {
             runtime::send(controller, "didMoveToParentViewController:", &[this]);
         }
     }
@@ -483,6 +478,9 @@ extern "C" fn nav_init(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn nav_init_with_root(this: Id, _: Sel, root: Id) -> Id {
+    if uses_modern_uikit() {
+        runtime::send(this, "view", &[]);
+    }
     nav_set_stack(this, &[root][..usize::from(root != 0)], false);
     this
 }

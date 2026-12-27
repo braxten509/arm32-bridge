@@ -16,7 +16,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use super::appearance_queue::{forget, tell_later, Told};
+use super::appearance_queue::{forget, tell_later, uses_modern_uikit, Told};
 use super::hierarchy::{attach, detach, tell_window_move, window_of};
 use super::layout::{lay_out_tree, set_needs_layout};
 use super::presentation::close_presented;
@@ -147,6 +147,28 @@ fn mark_appeared(controller: Id) -> bool {
     news
 }
 
+/// Sends a deferred navigation-controller `didMoveToParentViewController:` once the top child appears.
+fn finish_pending_nav_did_move(controller: Id) {
+    let pending = property_get(controller, "pendingNavDidMove").unwrap_or(0) as Id;
+    if pending != 0 {
+        property_set(controller, "pendingNavDidMove", 0);
+        if property_get(controller, "parentController") == Some(pending as u64) {
+            runtime::send(controller, "didMoveToParentViewController:", &[pending]);
+        }
+    }
+}
+
+/// Marks `controller` appeared and tells it, without running a premature layout pass first.
+pub(in crate::apple::screens) fn did_appear_without_layout(controller: Id, animated: bool) {
+    if mark_appeared(controller) {
+        tell_appearance(controller, "viewDidAppear:", animated);
+        property_set(controller, "beingPresented", 0);
+        property_set(controller, "movingIn", 0);
+        finish_pending_nav_did_move(controller);
+        pictures::on_next_draw(format!("screen shown: {}", string::describe_class_of(controller)));
+    }
+}
+
 /// Marks `controller` appeared and tells it, at the end of a transition.
 pub(in crate::apple::screens) fn did_appear(controller: Id, animated: bool) {
     if mark_appeared(controller) {
@@ -166,7 +188,9 @@ pub(super) fn tell_did_appear(controller: Id, animated: bool) {
     // As UIKit, the view is laid out before viewDidAppear: (SpellCraft adds
     // its drawer in -viewDidLayoutSubviews and opens a tutorial box in
     // -viewDidAppear:; laid out later, the drawer covered the box).
-    if runtime::send(controller, "isViewLoaded", &[]) & 0xFF != 0 {
+    if (crate::apple::services::app::is_running() || !uses_modern_uikit())
+        && runtime::send(controller, "isViewLoaded", &[]) & 0xFF != 0
+    {
         let window = window_of(runtime::send(controller, "view", &[]));
         if window != 0 {
             if window == key_window() {
@@ -178,6 +202,7 @@ pub(super) fn tell_did_appear(controller: Id, animated: bool) {
     tell_appearance(controller, "viewDidAppear:", animated);
     property_set(controller, "beingPresented", 0);
     property_set(controller, "movingIn", 0);
+    finish_pending_nav_did_move(controller);
     // Tests tap on this line (IOS_TAPS "on=screen shown: <class>"), once it is drawn.
     pictures::on_next_draw(format!("screen shown: {}", string::describe_class_of(controller)));
 }
@@ -250,6 +275,17 @@ pub(super) fn on_screen(view: Id) -> bool {
     window != 0 && window_shown(window)
 }
 
+/// Whether `controller` is a container whose own appearance methods tell the screens inside it.
+///
+/// Apple's navigation, tab and page controllers do, so what they hold has heard of it by the time the
+/// call to `super` returns. Every other parent hears first, then its children.
+fn tells_children_itself(controller: Id) -> bool {
+    ["UINavigationController", "UITabBarController", "UIPageViewController"]
+        .iter()
+        .map(|name| runtime::class_named(name))
+        .any(|class| class != 0 && runtime::is_kind_of(controller, class))
+}
+
 /// Lists controllers owning views in `view`'s subtree that should receive automatic appearance calls.
 pub(super) fn controllers_in(view: Id) -> Vec<Id> {
     fn walk(view: Id, forward: bool, collected: &mut Vec<Id>, depth: usize) {
@@ -258,14 +294,18 @@ pub(super) fn controllers_in(view: Id) -> Vec<Id> {
         }
         let mut forward_inside = forward;
         let controller = owner_of(view);
+        let children_first = controller != 0 && tells_children_itself(controller);
         if controller != 0 {
-            if forward && parents_forward(controller) {
+            if !children_first && forward && parents_forward(controller) {
                 collected.push(controller);
             }
             forward_inside = forward && forwards_to_children(controller);
         }
         for child in view_state(view).subviews.clone() {
             walk(child, forward_inside, collected, depth + 1);
+        }
+        if children_first && forward && parents_forward(controller) {
+            collected.push(controller);
         }
     }
     // A container that passes nothing on, around the view, keeps it all.
@@ -296,7 +336,11 @@ pub(super) fn appearing(view: Id) -> Vec<Id> {
 }
 
 pub(super) fn appeared(controllers: Vec<Id>) {
-    controllers.into_iter().for_each(appeared_at_once);
+    for controller in controllers {
+        if property_get(controller, "appearing") == Some(1) {
+            appeared_at_once(controller);
+        }
+    }
 }
 
 /// Sends `-viewWillDisappear:` to controllers leaving the screen with `view` and returns those notified.
@@ -377,11 +421,12 @@ fn show(this: Id, becomes_key: bool) {
     let joins = root_view != 0 && view_state(root_view).superview != this;
     if joins {
         place_upright(this, root_view);
-    }
-    // As UIKit: viewWillAppear comes before the view is in the window.
-    let showing_root = will_appear(root, false);
-    if joins {
         attach(this, root_view, None);
+    } else {
+        let showing_root = will_appear(root, false);
+        if showing_root {
+            appeared_at_once(root);
+        }
     }
     if !was_shown {
         put_on_screen(root);
@@ -389,9 +434,6 @@ fn show(this: Id, becomes_key: bool) {
     // The other controllers whose views are in the window come on screen with it.
     let arriving = if was_shown { Vec::new() } else { appearing(this) };
     appeared(arriving);
-    if showing_root {
-        appeared_at_once(root);
-    }
 }
 
 pub(super) extern "C" fn window_make_key(this: Id, _selector: Sel) {
@@ -429,14 +471,12 @@ pub(super) extern "C" fn window_set_root_controller(this: Id, _selector: Sel, co
         // What the old root presented goes with it (else dismissing it later
         // would put the old root's view back over the new one).
         close_presented(old, false, false, 0);
-        let hiding = shown && will_disappear(old, false);
-        if let Some(view) = property_get(old, "view")
+        let old_view = property_get(old, "view")
             .map(|view| view as Id)
-            .filter(|&view| view != 0 && view_state(view).superview == this)
-        {
+            .filter(|&view| view != 0 && view_state(view).superview == this);
+        if let Some(view) = old_view {
             take_out(view);
-        }
-        if hiding {
+        } else if shown && will_disappear(old, false) {
             disappeared_at_once(old);
         }
     }
@@ -445,15 +485,13 @@ pub(super) extern "C" fn window_set_root_controller(this: Id, _selector: Sel, co
     if controller != 0 && shown {
         // As UIKit: the view is loaded (viewDidLoad) before viewWillAppear:.
         let view = runtime::send(controller, "view", &[]);
-        let showing = will_appear(controller, false);
         if view != 0 {
             place_upright(this, view);
             attach(this, view, None);
-        }
-        put_on_screen(controller);
-        if showing {
+        } else if will_appear(controller, false) {
             appeared_at_once(controller);
         }
+        put_on_screen(controller);
     }
     counted::release(old);
 }
@@ -515,17 +553,21 @@ pub(crate) fn count_as_shown(window: Id) {
     property_set(window, "hidden", 0);
 }
 
-/// Hides or shows a window while sending appearance calls to controllers inside it.
+/// Hides or shows a window; modern UIKit only sends appearance calls on first reveal.
 extern "C" fn window_set_hidden(this: Id, selector: Sel, hidden: u8) {
     let listed = WINDOWS.lock().unwrap().contains(&this);
     if !listed && hidden == 0 && this != overlay() {
         return show(this, false);
     }
     let was_shown = listed && property_get(this, "hidden").unwrap_or(0) == 0;
-    let (leaving, arriving) = match (listed, was_shown, hidden != 0) {
-        (true, true, true) => (disappearing(this), Vec::new()),
-        (true, false, false) => (Vec::new(), appearing(this)),
-        _ => (Vec::new(), Vec::new()),
+    let (leaving, arriving) = if !uses_modern_uikit() {
+        match (listed, was_shown, hidden != 0) {
+            (true, true, true) => (disappearing(this), Vec::new()),
+            (true, false, false) => (Vec::new(), appearing(this)),
+            _ => (Vec::new(), Vec::new()),
+        }
+    } else {
+        (Vec::new(), Vec::new())
     };
     view_set_hidden(this, selector, hidden);
     disappeared(leaving);

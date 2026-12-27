@@ -128,6 +128,8 @@ pub(super) fn register() {
             ("panGestureRecognizer", scroll_gestures::pan_gesture as usize),
             ("pinchGestureRecognizer", scroll_gestures::pinch_gesture as usize),
             ("flashScrollIndicators", scroll_flash_bars as usize),
+            ("encodeRestorableStateWithCoder:", scroll_encode_restorable as usize),
+            ("decodeRestorableStateWithCoder:", scroll_decode_restorable as usize),
         ],
     );
     scroll_zoom::register(scroll);
@@ -439,4 +441,44 @@ extern "C" fn scroll_is_tracking(this: Id, _: Sel) -> bool {
 
 extern "C" fn scroll_is_decelerating(this: Id, _: Sel) -> bool {
     get_flag(this, "decelerating", false)
+}
+
+const RESTORE_OFFSET_X: &str = "UIScrollViewContentOffsetX";
+const RESTORE_OFFSET_Y: &str = "UIScrollViewContentOffsetY";
+
+extern "C" fn scroll_encode_restorable(this: Id, _: Sel, coder: Id) {
+    if coder == 0 {
+        return;
+    }
+    let offset = content_offset_of(this);
+    let selector = runtime::sel("encodeDouble:forKey:");
+    if let Some(implementation) = runtime::imp_for(coder, selector) {
+        let encode: extern "C" fn(Id, Sel, f64, Id) = unsafe { std::mem::transmute(implementation) };
+        let x_key = crate::apple::core_data::string::hand_out(RESTORE_OFFSET_X);
+        let y_key = crate::apple::core_data::string::hand_out(RESTORE_OFFSET_Y);
+        encode(coder, selector, offset.x, x_key);
+        encode(coder, selector, offset.y, y_key);
+    }
+}
+
+extern "C" fn scroll_decode_restorable(this: Id, _: Sel, coder: Id) {
+    if coder == 0 {
+        return;
+    }
+    let x_key = crate::apple::core_data::string::hand_out(RESTORE_OFFSET_X);
+    let y_key = crate::apple::core_data::string::hand_out(RESTORE_OFFSET_Y);
+    if runtime::send(coder, "containsValueForKey:", &[x_key]) & 0xFF == 0
+        && runtime::send(coder, "containsValueForKey:", &[y_key]) & 0xFF == 0
+    {
+        return;
+    }
+    let selector = runtime::sel("decodeDoubleForKey:");
+    if let Some(implementation) = runtime::imp_for(coder, selector) {
+        let decode: extern "C" fn(Id, Sel, Id) -> f64 = unsafe { std::mem::transmute(implementation) };
+        let offset = Point {
+            x: decode(coder, selector, x_key),
+            y: decode(coder, selector, y_key),
+        };
+        send_point(this, "setContentOffset:", offset);
+    }
 }

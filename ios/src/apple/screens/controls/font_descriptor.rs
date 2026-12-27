@@ -11,10 +11,18 @@
 //! `UIFontDescriptor` class methods, instance methods, and private dictionary/matching helpers.
 
 use super::dynamic_type::text_style_specification;
-use super::fonts::{font, system_font, BOLD_FONT, ITALIC_FONT, SYSTEM_FONT};
+use super::font_descriptor_matching::{
+    attribute_float, attribute_string, attributes_match_query, dictionary_pairs_safe, family_font_with_traits,
+    inferred_symbolic_traits, is_system_font_name, lookup_attribute, mandatory_key_names, merge_attribute_pairs,
+    remove_attribute_key, symbolic_traits_from_attributes, transform_from_value, upsert_pair, value_with_transform,
+};
+use super::fonts::{
+    font, font_name_and_size, font_with_style, system_font, system_font_name, BOLD_FONT, ITALIC_FONT, SYSTEM_FONT,
+};
 use super::helpers::{class_is, get_id, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::drawing::all_available_fonts;
+use crate::apple::graphics::core_text::{even_digit_settings, wants_even_digits};
+use crate::apple::graphics::drawing::{all_available_fonts, plain_name, EVEN_DIGITS};
 use crate::apple::graphics::geometry::{Transform, IDENTITY};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_set_object;
@@ -120,8 +128,9 @@ pub(super) fn register(registry: &mut Registry) {
     );
 }
 
-/// Builds a `UIFontDescriptor` describing a `UIFont` with `name` and `size`.
-pub(super) fn descriptor_for_font(name: &str, size: f64) -> Id {
+/// Builds a `UIFontDescriptor` describing a `UIFont` with `name`, `size`, and optional `text_style`.
+pub(super) fn descriptor_for_font(name: &str, size: f64, text_style: &str) -> Id {
+    let (name, even_digits) = (plain_name(name), name.ends_with(EVEN_DIGITS));
     let family = if name.starts_with('.') {
         ".Helvetica Neue Interface"
     } else {
@@ -132,6 +141,12 @@ pub(super) fn descriptor_for_font(name: &str, size: f64) -> Id {
         (string::make(ATTRIBUTE_FAMILY), string::make(family)),
         (string::make(ATTRIBUTE_SIZE), collections::number_float(size)),
     ];
+    if !text_style.is_empty() {
+        pairs.push((string::make(ATTRIBUTE_TEXT_STYLE), string::make(text_style)));
+    }
+    if even_digits {
+        pairs.push((string::make(ATTRIBUTE_FEATURE_SETTINGS), even_digit_settings()));
+    }
     let traits = inferred_symbolic_traits(name);
     if traits != 0 {
         let traits_dictionary =
@@ -166,13 +181,33 @@ pub(super) fn font_from_descriptor(descriptor: Id, requested_size: f64) -> Id {
             DEFAULT_FALLBACK_POINT_SIZE
         }
     };
+    let found = font_from_attributes(attributes, effective_size);
+    let (name, size) = font_name_and_size(found);
+    // Only the system's fonts have digits of two kinds.
+    if wants_even_digits(attributes) != Some(true) || !name.starts_with('.') {
+        return found;
+    }
+    let text_style = attribute_string(attributes, ATTRIBUTE_TEXT_STYLE).unwrap_or_default();
+    font_with_style(&format!("{}{EVEN_DIGITS}", plain_name(&name)), size, &text_style)
+}
+
+/// The font the name, family and traits among `attributes` ask for.
+fn font_from_attributes(attributes: Id, effective_size: f64) -> Id {
     let traits = symbolic_traits_from_attributes(attributes);
+    let text_style = attribute_string(attributes, ATTRIBUTE_TEXT_STYLE).unwrap_or_default();
     if let Some(name) = attribute_string(attributes, ATTRIBUTE_NAME) {
         if !name.is_empty() {
             if is_system_font_name(&name) && traits != 0 {
-                return system_font(traits as isize, effective_size);
+                let face = if traits & SYMBOLIC_TRAIT_BOLD != 0 {
+                    BOLD_FONT
+                } else if traits & SYMBOLIC_TRAIT_ITALIC != 0 {
+                    ITALIC_FONT
+                } else {
+                    SYSTEM_FONT
+                };
+                return font_with_style(face, effective_size, &text_style);
             }
-            return font(&name, effective_size);
+            return font_with_style(&name, effective_size, &text_style);
         }
     }
     if let Some(family) = attribute_string(attributes, ATTRIBUTE_FAMILY) {
@@ -237,7 +272,7 @@ extern "C" fn preferred_descriptor_for_style(class: Class, selector: Sel, style:
 
 extern "C" fn preferred_descriptor_for_style_traits(_: Class, _: Sel, style: Id, traits: Id) -> Id {
     let (size, semibold) = text_style_specification(style, traits);
-    let font_name = if semibold { BOLD_FONT } else { SYSTEM_FONT };
+    let font_name = system_font_name(if semibold { BOLD_FONT } else { SYSTEM_FONT });
     let mut pairs = vec![
         (string::make(ATTRIBUTE_NAME), string::make(font_name)),
         (string::make(ATTRIBUTE_SIZE), collections::number_float(size)),
@@ -331,13 +366,13 @@ extern "C" fn descriptor_with_symbolic_traits(this: Id, _: Sel, traits: u32) -> 
     );
     if let Some(name) = attribute_string(current, ATTRIBUTE_NAME) {
         if is_system_font_name(&name) {
-            let updated_name = if traits & SYMBOLIC_TRAIT_BOLD != 0 {
+            let updated_name = system_font_name(if traits & SYMBOLIC_TRAIT_BOLD != 0 {
                 BOLD_FONT
             } else if traits & SYMBOLIC_TRAIT_ITALIC != 0 {
                 ITALIC_FONT
             } else {
                 SYSTEM_FONT
-            };
+            });
             upsert_pair(&mut pairs, string::make(ATTRIBUTE_NAME), string::make(updated_name));
         } else if inferred_symbolic_traits(&name) != traits & (SYMBOLIC_TRAIT_BOLD | SYMBOLIC_TRAIT_ITALIC) {
             // The name wins over the traits when the font is made, so name the matching face.
@@ -482,182 +517,4 @@ fn make_autoreleased_descriptor(pairs: &[(Id, Id)]) -> Id {
     let instance = runtime::alloc_instance(runtime::class_named("UIFontDescriptor"));
     store_attributes(instance, pairs);
     runtime::send(instance, "autorelease", &[])
-}
-
-fn dictionary_pairs_safe(dictionary: Id) -> Vec<(Id, Id)> {
-    if dictionary != 0 && collections::is_dictionary(dictionary) {
-        collections::dictionary_pairs(dictionary)
-    } else {
-        Vec::new()
-    }
-}
-
-fn lookup_attribute(dictionary: Id, wanted_key: &str) -> Id {
-    for (key, value) in dictionary_pairs_safe(dictionary) {
-        if string::is_string(key) && string::get(key) == wanted_key {
-            return value;
-        }
-    }
-    0
-}
-
-fn attribute_string(dictionary: Id, wanted_key: &str) -> Option<String> {
-    let value = lookup_attribute(dictionary, wanted_key);
-    (value != 0 && string::is_string(value)).then(|| string::get(value))
-}
-
-fn attribute_float(dictionary: Id, wanted_key: &str) -> Option<f64> {
-    let value = lookup_attribute(dictionary, wanted_key);
-    if value == 0 || !runtime::responds(value, "doubleValue") {
-        return None;
-    }
-    let selector = runtime::sel("doubleValue");
-    let implementation = runtime::imp_for(value, selector)?;
-    let function: extern "C" fn(Id, Sel) -> f64 = unsafe { std::mem::transmute(implementation) };
-    Some(function(value, selector))
-}
-
-fn symbolic_traits_from_attributes(attributes: Id) -> u32 {
-    let traits_dictionary = lookup_attribute(attributes, ATTRIBUTE_TRAITS);
-    if traits_dictionary != 0 {
-        let value = lookup_attribute(traits_dictionary, TRAIT_SYMBOLIC);
-        if value != 0 && runtime::responds(value, "unsignedIntValue") {
-            return runtime::send(value, "unsignedIntValue", &[]) as u32;
-        }
-        if value != 0 && runtime::responds(value, "integerValue") {
-            return runtime::send(value, "integerValue", &[]) as u32;
-        }
-    }
-    0
-}
-
-fn merge_attribute_pairs(base: Id, additions: Id) -> Vec<(Id, Id)> {
-    let mut entries = dictionary_pairs_safe(base);
-    for (key, value) in dictionary_pairs_safe(additions) {
-        upsert_pair(&mut entries, key, value);
-    }
-    entries
-}
-
-fn upsert_pair(entries: &mut Vec<(Id, Id)>, new_key: Id, new_value: Id) {
-    let target_name = string::is_string(new_key).then(|| string::get(new_key));
-    if let Some(position) = entries.iter().position(|(existing_key, _)| {
-        if let Some(ref wanted) = target_name {
-            string::is_string(*existing_key) && string::get(*existing_key) == *wanted
-        } else {
-            *existing_key == new_key
-        }
-    }) {
-        entries[position] = (new_key, new_value);
-    } else {
-        entries.push((new_key, new_value));
-    }
-}
-
-fn remove_attribute_key(entries: &mut Vec<(Id, Id)>, key_name: &str) {
-    entries.retain(|(key, _)| !(string::is_string(*key) && string::get(*key) == key_name));
-}
-
-fn mandatory_key_names(mandatory: Id) -> Option<Vec<String>> {
-    if mandatory == 0 {
-        return None;
-    }
-    let items = if collections::is_array(mandatory) {
-        collections::array_items(mandatory)
-    } else if runtime::responds(mandatory, "allObjects") {
-        collections::array_items(runtime::send(mandatory, "allObjects", &[]))
-    } else {
-        Vec::new()
-    };
-    Some(
-        items
-            .into_iter()
-            .filter(|&item| string::is_string(item))
-            .map(string::get)
-            .collect(),
-    )
-}
-
-fn attributes_match_query(candidate: Id, query: Id, required_keys: Option<&[String]>) -> bool {
-    for (key, wanted) in dictionary_pairs_safe(query) {
-        if !string::is_string(key) {
-            continue;
-        }
-        let key_name = string::get(key);
-        if let Some(required) = required_keys {
-            if !required.iter().any(|entry| entry == &key_name) {
-                continue;
-            }
-        }
-        if key_name == ATTRIBUTE_SIZE {
-            continue;
-        }
-        let actual = lookup_attribute(candidate, &key_name);
-        if actual == 0 {
-            return false;
-        }
-        if string::is_string(wanted)
-            && string::is_string(actual)
-            && !string::get(actual).eq_ignore_ascii_case(&string::get(wanted))
-        {
-            return false;
-        }
-    }
-    true
-}
-
-fn value_with_transform(transform: Transform) -> Id {
-    let value_class = runtime::class_named("NSValue");
-    let selector = runtime::sel("valueWithCGAffineTransform:");
-    match runtime::imp_for(value_class, selector) {
-        Some(implementation) => {
-            let function: extern "C" fn(Class, Sel, Transform) -> Id = unsafe { std::mem::transmute(implementation) };
-            function(value_class, selector, transform)
-        }
-        None => 0,
-    }
-}
-
-fn transform_from_value(value: Id) -> Option<Transform> {
-    if value == 0 || !runtime::responds(value, "CGAffineTransformValue") {
-        return None;
-    }
-    let selector = runtime::sel("CGAffineTransformValue");
-    let implementation = runtime::imp_for(value, selector)?;
-    let function: extern "C" fn(Id, Sel) -> Transform = unsafe { std::mem::transmute(implementation) };
-    Some(function(value, selector))
-}
-
-fn is_system_font_name(name: &str) -> bool {
-    name == SYSTEM_FONT || name == BOLD_FONT || name == ITALIC_FONT || name.starts_with(".HelveticaNeueInterface")
-}
-
-/// The available font of `name`'s family whose bold and italic are the ones `traits` ask for.
-fn family_font_with_traits(name: &str, traits: u32) -> Option<String> {
-    let family = name.split('-').next().unwrap_or(name);
-    let wanted = traits & (SYMBOLIC_TRAIT_BOLD | SYMBOLIC_TRAIT_ITALIC);
-    all_available_fonts()
-        .into_iter()
-        .map(|(candidate, _)| candidate)
-        .filter(|candidate| {
-            candidate.split('-').next() == Some(family) && inferred_symbolic_traits(candidate) == wanted
-        })
-        // The shortest is the plain face, not a condensed or light variation of it.
-        .min_by_key(|candidate| (candidate.len(), candidate.clone()))
-}
-
-fn inferred_symbolic_traits(name: &str) -> u32 {
-    let mut traits = 0u32;
-    if name.contains("Italic") || name.contains("Oblique") {
-        traits |= SYMBOLIC_TRAIT_ITALIC;
-    }
-    if name.contains("Bold")
-        || name.contains("MediumP4")
-        || name.contains("Semibold")
-        || name.contains("Heavy")
-        || name.contains("Black")
-    {
-        traits |= SYMBOLIC_TRAIT_BOLD;
-    }
-    traits
 }

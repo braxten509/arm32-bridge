@@ -54,38 +54,52 @@ impl Host {
 }
 
 pub(super) fn register() {
-    for (host, class) in Host::ALL {
-        let class = runtime::class_named(class);
-        add_properties(
-            class,
-            &[
-                (CONTENT, Copied),
-                (BACKGROUND, Copied),
-                ("configurationUpdateHandler", Copied),
-                ("automaticallyUpdatesContentConfiguration", Flag(true)),
-                ("automaticallyUpdatesBackgroundConfiguration", Flag(true)),
-            ],
-        );
-        methods(
-            class,
-            &[
-                ("setContentConfiguration:", set_content as usize),
-                ("setBackgroundConfiguration:", set_background as usize),
-                ("setBackgroundColor:", set_fill as usize),
-                ("setConfigurationUpdateHandler:", set_handler as usize),
-                ("defaultBackgroundConfiguration", usual_background as usize),
-                ("configurationState", state as usize),
-                ("setNeedsUpdateConfiguration", ask_for_update as usize),
-                ("updateConfigurationUsingState:", update as usize),
-            ],
-        );
-        if host != Host::CollectionCell {
-            methods(class, &[("defaultContentConfiguration", usual_content as usize)]);
+    for (host, class_name) in Host::ALL {
+        let class = runtime::class_named(class_name);
+        if class != 0 {
+            register_host(host, class);
         }
     }
     let list_cell = runtime::class_named("UICollectionViewListCell");
     if list_cell != 0 {
         methods(list_cell, &[("defaultContentConfiguration", usual_content as usize)]);
+    }
+}
+
+/// Registers configuration hosting on `UITableViewHeaderFooterView` once `screens::tables` defines it.
+pub(super) fn register_late() {
+    let heading = runtime::class_named("UITableViewHeaderFooterView");
+    if heading != 0 {
+        register_host(Host::Heading, heading);
+    }
+}
+
+fn register_host(host: Host, class: usize) {
+    add_properties(
+        class,
+        &[
+            (CONTENT, Copied),
+            (BACKGROUND, Copied),
+            ("configurationUpdateHandler", Copied),
+            ("automaticallyUpdatesContentConfiguration", Flag(true)),
+            ("automaticallyUpdatesBackgroundConfiguration", Flag(true)),
+        ],
+    );
+    methods(
+        class,
+        &[
+            ("setContentConfiguration:", set_content as usize),
+            ("setBackgroundConfiguration:", set_background as usize),
+            ("setBackgroundColor:", set_fill as usize),
+            ("setConfigurationUpdateHandler:", set_handler as usize),
+            ("defaultBackgroundConfiguration", usual_background as usize),
+            ("configurationState", state as usize),
+            ("setNeedsUpdateConfiguration", ask_for_update as usize),
+            ("updateConfigurationUsingState:", update as usize),
+        ],
+    );
+    if host != Host::CollectionCell {
+        methods(class, &[("defaultContentConfiguration", usual_content as usize)]);
     }
 }
 
@@ -100,6 +114,14 @@ extern "C" fn usual_content(this: Id, _: Sel) -> Id {
             "plainHeaderConfiguration"
         } else {
             "groupedHeaderConfiguration"
+        });
+    }
+    if Host::of(this) == Host::CollectionCell {
+        let look = property_get(this, LOOK);
+        return content::named(match look {
+            Some(value) if value == RowLook::Sidebar as u64 => "sidebarCellConfiguration",
+            Some(value) if value == RowLook::Head as u64 => "headerConfiguration",
+            _ => "cellConfiguration",
         });
     }
     // `UITableViewCellStyle`: usual, value 1, value 2, subtitle.
@@ -197,6 +219,11 @@ fn put_view(this: Id, new: Id) {
     }
     runtime::send(this, "addSubview:", &[new]);
     runtime::send(this, "setNeedsLayout", &[]);
+}
+
+/// Whether a cell is a usual row of a sidebar.
+pub(in crate::apple::screens::controls) fn is_in_sidebar(cell: Id) -> bool {
+    property_get(cell, LOOK) == Some(RowLook::Sidebar as u64)
 }
 
 // ----- Background -----

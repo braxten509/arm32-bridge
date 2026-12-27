@@ -24,11 +24,15 @@ use crate::apple_objects::runtime::Id;
 const SIDE: f64 = 24.0;
 const KEPT: f64 = 10.0;
 const ROUND_CORNER: f64 = 6.0;
+const SEARCH_CORNER: f64 = 10.0;
 const WHITE: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
 const BLACK: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
 const ROUND_LINE: [f64; 4] = [0.8, 0.8, 0.8, 1.0];
 const BEZEL_LINE: [f64; 4] = [0.5, 0.5, 0.5, 1.0];
 const BEZEL_SHADE: [f64; 4] = [0.75, 0.75, 0.75, 1.0];
+/// iOS `tertiarySystemFillColor` in light and dark mode.
+const SEARCH_LIGHT_FILL: [f64; 4] = [118.0 / 255.0, 118.0 / 255.0, 128.0 / 255.0, 0.12];
+const SEARCH_DARK_FILL: [f64; 4] = [118.0 / 255.0, 118.0 / 255.0, 128.0 / 255.0, 0.24];
 
 /// What is around a text field.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,13 +43,15 @@ pub enum BoxLook {
     Bezel,
     /// `UITextBorderStyleRoundedRect`: round corners and a thin light line, white inside.
     Round,
-    /// A search bar's: round and white, without a line.
+    /// A search bar's light fill: round and translucent gray, without a line.
     Search,
+    /// A search bar's dark fill: round and translucent gray for dark mode or black bars.
+    SearchDark,
 }
 
 /// The picture of a box, made once.
 pub fn field_box_picture(look: BoxLook) -> Id {
-    static MADE: Mutex<[Id; 4]> = Mutex::new([0; 4]);
+    static MADE: Mutex<[Id; 5]> = Mutex::new([0; 5]);
     let made = || MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let known = made()[look as usize];
     if known != 0 {
@@ -98,13 +104,21 @@ fn draw(look: BoxLook) {
                 counted::release(part);
             }
         }
-        BoxLook::Round | BoxLook::Search => {
+        BoxLook::Round => {
             path_rounded_rect(path, inset(0.25), ROUND_CORNER);
             set_fill_in(context, WHITE);
             fill_path_in(context, path, false);
-            if look == BoxLook::Round {
-                stroke(path, 0.5, ROUND_LINE);
-            }
+            stroke(path, 0.5, ROUND_LINE);
+        }
+        BoxLook::Search | BoxLook::SearchDark => {
+            path_rounded_rect(path, inset(0.25), SEARCH_CORNER);
+            let fill = if look == BoxLook::SearchDark {
+                SEARCH_DARK_FILL
+            } else {
+                SEARCH_LIGHT_FILL
+            };
+            set_fill_in(context, fill);
+            fill_path_in(context, path, false);
         }
     }
     counted::release(path);

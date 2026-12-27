@@ -78,6 +78,11 @@ pub(super) fn steps(old: &mut Snapshot, new: &mut Snapshot) -> Steps {
                 // What is in a section that goes, goes with it.
                 None if sections[section].is_some() => steps.gone.push(from),
                 None => {}
+                Some((home, _)) if steps.new_sections.contains(&home) => {
+                    if sections[section].is_some() {
+                        steps.gone.push(from);
+                    }
+                }
                 Some(to) if same_section(&Some(to)).is_none() => steps.moved.push((from, to)),
                 Some(to) if in_place.next() == Some(false) => steps.moved.push((from, to)),
                 Some(_) => {}

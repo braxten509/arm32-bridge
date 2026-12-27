@@ -79,7 +79,14 @@ pub(super) fn register() {
         &[("copyWithZone:", copy as usize), ("copy", copy_plain as usize)],
     );
     let blur = define_class("UIBlurEffect", "UIVisualEffect", OBJECT_INSTANCE_SIZE);
-    class_methods(blur, &[("effectWithStyle:", blur_with_style as usize)]);
+    class_methods(
+        blur,
+        &[
+            ("effectWithStyle:", blur_with_style as usize),
+            ("effectWithBlurRadius:", blur_with_radius_method as usize),
+        ],
+    );
+    methods(blur, &[("description", blur_description as usize)]);
     let vibrancy = define_class("UIVibrancyEffect", "UIVisualEffect", OBJECT_INSTANCE_SIZE);
     class_methods(
         vibrancy,
@@ -135,6 +142,59 @@ fn shared_effect(class: &'static str, style: isize, vibrancy: isize) -> Id {
 
 extern "C" fn blur_with_style(_: Class, _: Sel, style: isize) -> Id {
     shared_effect("UIBlurEffect", style, 0)
+}
+
+/// A blur effect with an explicit blur radius, used by reordering list backgrounds.
+pub(super) fn blur_with_radius(radius: f64) -> Id {
+    static MADE: Mutex<BTreeMap<u64, usize>> = Mutex::new(BTreeMap::new());
+    let key = radius.to_bits();
+    if let Some(&made) = MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&key) {
+        return made as Id;
+    }
+    let effect = runtime::send(
+        runtime::send(runtime::class_named("UIBlurEffect"), "alloc", &[]),
+        "init",
+        &[],
+    );
+    property_set(effect, "effectBlurRadius", key);
+    let mut made = MADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *made.entry(key).or_insert(effect as usize) as Id
+}
+
+extern "C" fn blur_with_radius_method(_: Class, _: Sel, radius: f64) -> Id {
+    blur_with_radius(radius)
+}
+
+extern "C" fn blur_description(this: Id, _: Sel) -> Id {
+    if let Some(bits) = property_get(this, "effectBlurRadius") {
+        let radius = f64::from_bits(bits);
+        return string::hand_out(&format!("<UIBlurEffect: {this:#x}> blurRadius={radius:.6}"));
+    }
+    let style = property_get(this, "effectStyle").map_or(REGULAR_STYLE, |value| value as isize);
+    let name = match style {
+        0 => "UIBlurEffectStyleExtraLight",
+        1 => "UIBlurEffectStyleLight",
+        2 => "UIBlurEffectStyleDark",
+        4 => "UIBlurEffectStyleRegular",
+        5 => "UIBlurEffectStyleProminent",
+        6 => "UIBlurEffectStyleSystemUltraThinMaterial",
+        7 => "UIBlurEffectStyleSystemThinMaterial",
+        8 => "UIBlurEffectStyleSystemMaterial",
+        9 => "UIBlurEffectStyleSystemThickMaterial",
+        10 => "UIBlurEffectStyleSystemChromeMaterial",
+        11 => "UIBlurEffectStyleSystemUltraThinMaterialLight",
+        12 => "UIBlurEffectStyleSystemThinMaterialLight",
+        13 => "UIBlurEffectStyleSystemMaterialLight",
+        14 => "UIBlurEffectStyleSystemThickMaterialLight",
+        15 => "UIBlurEffectStyleSystemChromeMaterialLight",
+        16 => "UIBlurEffectStyleSystemUltraThinMaterialDark",
+        17 => "UIBlurEffectStyleSystemThinMaterialDark",
+        18 => "UIBlurEffectStyleSystemMaterialDark",
+        19 => "UIBlurEffectStyleSystemThickMaterialDark",
+        20 => "UIBlurEffectStyleSystemChromeMaterialDark",
+        _ => "UIBlurEffectStyleRegular",
+    };
+    string::hand_out(&format!("<UIBlurEffect: {this:#x}> style={name}"))
 }
 
 fn blur_style_of(blur: Id) -> isize {
@@ -271,7 +331,8 @@ fn show_effect(view: Id) {
         return show_material(layer, None);
     }
     let style = property_get(effect, "effectStyle").map_or(REGULAR_STYLE, |style| style as isize);
-    let &(style_number, radius, greys, strength) = look_of(style, view);
+    let &(style_number, default_radius, greys, strength) = look_of(style, view);
+    let radius = property_get(effect, "effectBlurRadius").map_or(default_radius, f64::from_bits);
     let greys = greys.iter().map(|&grey| f32::from(grey) / 255.0).collect();
     let first = style_number < TO_LIGHT;
     show_material(layer, Some((radius, &Material { greys, strength, first })));

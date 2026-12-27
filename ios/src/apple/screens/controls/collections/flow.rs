@@ -130,10 +130,14 @@ struct Asker {
 }
 
 impl Asker {
+    fn responds(&self, message: &str) -> bool {
+        self.delegate != 0 && runtime::send(self.delegate, "respondsToSelector:", &[runtime::sel(message)]) & 0xFF != 0
+    }
+
     /// The delegate's answer for a section or an item, or the layout's own setting.
     fn ask<Answer: Copy + Default>(&self, message: &str, about: usize, setting: &str) -> Answer {
         let message = format!("collectionView:layout:{message}");
-        if self.delegate == 0 || !runtime::responds(self.delegate, &message) {
+        if !self.responds(&message) {
             return ask(self.layout, setting);
         }
         type Asked<Answer> = extern "C" fn(Id, Sel, Id, Id, usize) -> Answer;
@@ -153,8 +157,7 @@ impl Asker {
             _ => "estimatedItemSize",
         };
         let message = "sizeForItemAtIndexPath:";
-        let is_asked =
-            self.delegate != 0 && runtime::responds(self.delegate, &format!("collectionView:layout:{message}"));
+        let is_asked = self.responds(&format!("collectionView:layout:{message}"));
         let known_count = count - extra_rows::count(self.view, section).min(count);
         let size = |item: usize| -> Size {
             if known_count == 0 {

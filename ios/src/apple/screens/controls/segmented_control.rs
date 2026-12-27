@@ -31,7 +31,7 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// `UISegmentedControlNoSegment`.
 const NO_SEGMENT: isize = -1;
-const HEIGHT: f64 = 32.0;
+const HEIGHT: f64 = 31.0;
 const CORNER: f64 = 9.0;
 const PILL_CORNER: f64 = 7.0;
 const PILL_INSET: f64 = 2.0;

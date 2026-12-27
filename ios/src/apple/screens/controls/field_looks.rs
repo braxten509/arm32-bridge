@@ -126,6 +126,20 @@ pub(super) extern "C" fn words_rect(field: Id, _: Sel, bounds: Rect) -> Rect {
     )
 }
 
+/// Where the placeholder goes: empty fields report a zero-height line centered vertically.
+pub(super) extern "C" fn placeholder_rect(field: Id, selector: Sel, bounds: Rect) -> Rect {
+    let rect = words_rect(field, selector, bounds);
+    let has_placeholder =
+        !text_of(get_id(field, "placeholder")).is_empty() || get_id(field, "attributedPlaceholder") != 0;
+    if has_placeholder {
+        return rect;
+    }
+    let scale = crate::apple::screens::views::screen_points().2.max(1.0);
+    let middle = rect.origin.y + rect.size.height / 2.0;
+    let snapped = (middle * scale).ceil() / scale;
+    Rect::new(rect.origin.x, snapped, rect.size.width, 0.0)
+}
+
 /// Asks a field for a place, so that a game's own method is heard.
 pub(super) fn ask(field: Id, name: &str, bounds: Rect) -> Rect {
     let selector = runtime::sel(name);
@@ -174,6 +188,15 @@ pub(crate) fn is_on_clear(field: Id, at: Point) -> bool {
 
 // ----- what is shown -----
 
+/// Whether a search field is shown in dark mode or inside a black-style search bar.
+fn is_dark_search(field: Id) -> bool {
+    if shade(([0.0; 4], [1.0; 4]))[0] > 0.5 || crate::apple::screens::traits::is_dark_for(field) {
+        return true;
+    }
+    let parent = view_state(field).superview;
+    parent != 0 && property_get(parent, "barStyle") == Some(1)
+}
+
 /// Everything a field shows by itself, from the back to the front.
 pub(crate) fn field_pieces(field: Id, bounds: Rect) -> Vec<Piece> {
     let mut pieces = Vec::new();
@@ -185,7 +208,11 @@ pub(crate) fn field_pieces(field: Id, bounds: Rect) -> Vec<Piece> {
         _ => get_id(field, "backgroundImage"),
     };
     let look = match border {
-        _ if is_search => Some(BoxLook::Search),
+        _ if is_search => Some(if is_dark_search(field) {
+            BoxLook::SearchDark
+        } else {
+            BoxLook::Search
+        }),
         ROUND => Some(BoxLook::Round),
         // A picture of the game's own takes the place of the plainer boxes.
         _ if own_picture != 0 => None,
@@ -195,7 +222,8 @@ pub(crate) fn field_pieces(field: Id, bounds: Rect) -> Vec<Piece> {
     };
     match look {
         // A color of the game's own shows instead of the white inside.
-        Some(BoxLook::Bezel | BoxLook::Round) if color_rgba(get_id(field, "background")).is_some() => {}
+        Some(BoxLook::Bezel | BoxLook::Round | BoxLook::Search | BoxLook::SearchDark)
+            if color_rgba(get_id(field, "background")).is_some() => {}
         Some(look) => pieces.push(Piece::Picture(field_box_picture(look), bounds)),
         None if own_picture != 0 => pieces.push(Piece::Picture(own_picture, bounds)),
         None => {}

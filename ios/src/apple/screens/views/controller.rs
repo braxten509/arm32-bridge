@@ -221,7 +221,8 @@ pub(super) fn transition_controllers(
     let from_view = if from == 0 { 0 } else { runtime::send(from, "view", &[]) };
     let to_view = if to == 0 { 0 } else { runtime::send(to, "view", &[]) };
     let on_screen = from != 0 && property_get(from, "appeared") == Some(1);
-    // Each child and the controllers inside its view, animated, starting
+    let animated = duration > 0.0;
+    // Each child and the controllers inside its view, starting
     // now and ending with the transition (the moves below then send nothing).
     let with_inside = |controller: Id, view: Id| {
         let mut list = if view == 0 { Vec::new() } else { controllers_in(view) };
@@ -233,7 +234,7 @@ pub(super) fn transition_controllers(
     let hiding: Vec<Id> = if on_screen {
         with_inside(from, from_view)
             .into_iter()
-            .filter(|&controller| will_disappear(controller, true))
+            .filter(|&controller| will_disappear(controller, animated))
             .collect()
     } else {
         Vec::new()
@@ -241,7 +242,7 @@ pub(super) fn transition_controllers(
     let showing: Vec<Id> = if on_screen {
         with_inside(to, to_view)
             .into_iter()
-            .filter(|&controller| will_appear(controller, true))
+            .filter(|&controller| will_appear(controller, animated))
             .collect()
     } else {
         Vec::new()
@@ -289,9 +290,6 @@ pub(super) fn transition_controllers(
     later(
         duration.max(0.0),
         Box::new(move || {
-            for controller in hiding {
-                did_disappear(controller, true);
-            }
             if !styled && differ {
                 if show_hide {
                     property_set(from_view, "hidden", 1);
@@ -300,7 +298,10 @@ pub(super) fn transition_controllers(
                 }
             }
             for controller in showing {
-                did_appear(controller, true);
+                did_appear(controller, animated);
+            }
+            for controller in hiding {
+                did_disappear(controller, animated);
             }
             if completion != 0 {
                 let header = completion as *const BlockHeader;
@@ -383,6 +384,9 @@ pub(super) extern "C" fn controller_remove_from_parent(this: Id, _selector: Sel)
     changing(this, "parentViewController", || {
         property_set(this, "parentController", 0)
     });
+    if parent != 0 {
+        runtime::send(this, "didMoveToParentViewController:", &[0]);
+    }
     (0..left).for_each(|_| counted::release(this));
 }
 

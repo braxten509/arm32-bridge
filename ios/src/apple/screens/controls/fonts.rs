@@ -15,16 +15,18 @@ use std::sync::Mutex;
 use super::helpers::{get_float, get_id, set_float, text_of, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{
-    all_available_fonts, families, family_of, font_measures, names_in, text_box, Measures, EVEN_DIGITS,
+    all_available_fonts, families, family_of, font_measures, names_in, plain_name, text_box, Measures,
 };
 use crate::apple::graphics::geometry::Size;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_set;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::loader::linked_sdk::built_with_sdk_at_least;
 
 pub(super) const SYSTEM_FONT: &str = ".HelveticaNeueInterface-Regular";
 pub(super) const BOLD_FONT: &str = ".HelveticaNeueInterface-MediumP4";
 pub(super) const ITALIC_FONT: &str = ".HelveticaNeueInterface-Italic";
+const SFUI_SDK_MAJOR: u32 = 13;
 
 /// `NSLineBreakByTruncatingTail`.
 const TAIL_TRUNCATION: isize = 4;
@@ -52,16 +54,54 @@ pub fn text_size(text: &str, font: Id, max_width: f64, max_lines: usize) -> Size
     Size { width, height }
 }
 
+/// Maps legacy internal system font names to their iOS 13+ `.SFUI-*` names when running on iOS 13+.
+pub(super) fn system_font_name(name: &str) -> &str {
+    if !built_with_sdk_at_least(SFUI_SDK_MAJOR) {
+        return name;
+    }
+    match name {
+        ".HelveticaNeueInterface-UltraLight" => ".SFUI-Ultralight",
+        ".HelveticaNeueInterface-Thin" => ".SFUI-Thin",
+        ".HelveticaNeueInterface-Light" => ".SFUI-Light",
+        ".HelveticaNeueInterface-Regular" => ".SFUI-Regular",
+        ".HelveticaNeueInterface-Medium" => ".SFUI-Medium",
+        ".HelveticaNeueInterface-MediumP4" => ".SFUI-Semibold",
+        ".HelveticaNeueInterface-Bold" => ".SFUI-Bold",
+        ".HelveticaNeueInterface-Heavy" => ".SFUI-Heavy",
+        ".HelveticaNeueInterface-Black" => ".SFUI-Black",
+        ".HelveticaNeueInterface-Italic" => ".SFUI-RegularItalic",
+        other => other,
+    }
+}
+
+/// The names of the system's plain and bold font.
+pub(crate) fn system_font_names() -> (&'static str, &'static str) {
+    (system_font_name(SYSTEM_FONT), system_font_name(BOLD_FONT))
+}
+
 /// Returns a cached `UIFont` instance for `(name, size)`.
 pub fn font(name: &str, size: f64) -> Id {
-    static FONTS: Mutex<Option<HashMap<(String, u64), usize>>> = Mutex::new(None);
-    let key = (name.to_string(), size.to_bits());
+    font_with_style(name, size, "")
+}
+
+/// Returns a cached `UIFont` instance for `(name, size)` carrying an optional Dynamic Type text style.
+pub(super) fn font_with_style(name: &str, size: f64, text_style: &str) -> Id {
+    font_exact(system_font_name(name), size, text_style)
+}
+
+/// Returns a cached `UIFont` instance keeping `name` verbatim (used by `+fontWithName:size:`).
+fn font_exact(name: &str, size: f64, text_style: &str) -> Id {
+    static FONTS: Mutex<Option<HashMap<(String, u64, String), usize>>> = Mutex::new(None);
+    let key = (name.to_string(), size.to_bits(), text_style.to_string());
     if let Some(&cached) = FONTS.lock().unwrap().get_or_insert_with(HashMap::new).get(&key) {
         return cached;
     }
     let object = runtime::alloc_instance(runtime::class_named("UIFont"));
     property_set(object, "fontName", string::make(name) as u64);
     set_float(object, "pointSize", size);
+    if !text_style.is_empty() {
+        property_set(object, "textStyle", string::make(text_style) as u64);
+    }
     FONTS
         .lock()
         .unwrap()
@@ -89,7 +129,11 @@ pub fn font_name_and_size(font_object: Id) -> (String, f64) {
         text_of(get_id(font_object, "fontName"))
     };
     (
-        if name.is_empty() { SYSTEM_FONT.to_string() } else { name },
+        if name.is_empty() {
+            system_font_name(SYSTEM_FONT).to_string()
+        } else {
+            name
+        },
         font_size(font_object),
     )
 }
@@ -140,26 +184,32 @@ pub(super) fn register() {
     );
 }
 
+/// A size below zero, or none at all, becomes the usual one; zero stays.
+fn asked_size(size: f64) -> f64 {
+    if size >= 0.0 {
+        size
+    } else {
+        DEFAULT_NAMED_FONT_SIZE
+    }
+}
+
 extern "C" fn font_system(_: Class, _: Sel, size: f64) -> Id {
-    font(SYSTEM_FONT, size)
+    font(SYSTEM_FONT, asked_size(size))
 }
 
 extern "C" fn font_bold(_: Class, _: Sel, size: f64) -> Id {
-    font(BOLD_FONT, size)
+    font(BOLD_FONT, asked_size(size))
 }
 
 extern "C" fn font_italic(_: Class, _: Sel, size: f64) -> Id {
-    font(ITALIC_FONT, size)
+    font(ITALIC_FONT, asked_size(size))
 }
 
 extern "C" fn font_named(_: Class, _: Sel, name: Id, size: f64) -> Id {
     if name == 0 {
         return 0;
     }
-    font(
-        &string::get(name),
-        if size > 0.0 { size } else { DEFAULT_NAMED_FONT_SIZE },
-    )
+    font_exact(&string::get(name), asked_size(size), "")
 }
 
 extern "C" fn font_with_descriptor(_: Class, _: Sel, descriptor: Id, size: f64) -> Id {
@@ -218,12 +268,19 @@ extern "C" fn font_names_for_family(_: Class, _: Sel, family: Id) -> Id {
 }
 
 extern "C" fn font_with_size(this: Id, _: Sel, size: f64) -> Id {
-    font(&text_of(get_id(this, "fontName")), size)
+    // A size that is none leaves the font as it is.
+    let size = if size > 0.0 { size } else { font_size(this) };
+    font_exact(
+        &text_of(get_id(this, "fontName")),
+        size,
+        &text_of(get_id(this, "textStyle")),
+    )
 }
 
 extern "C" fn font_descriptor(this: Id, _: Sel) -> Id {
     let (name, size) = font_name_and_size(this);
-    super::font_descriptor::descriptor_for_font(&name, size)
+    let style = text_of(get_id(this, "textStyle"));
+    super::font_descriptor::descriptor_for_font(&name, size, &style)
 }
 
 extern "C" fn font_point_size(this: Id, _: Sel) -> f64 {
@@ -232,15 +289,18 @@ extern "C" fn font_point_size(this: Id, _: Sel) -> f64 {
 
 extern "C" fn font_name(this: Id, _: Sel) -> Id {
     let own = get_id(this, "fontName");
-    match text_of(own).strip_suffix(EVEN_DIGITS) {
-        Some(plain) => string::hand_out(plain),
-        None => own,
+    let name = text_of(own);
+    match plain_name(&name) {
+        plain if plain.len() < name.len() => string::hand_out(plain),
+        _ => own,
     }
 }
 
 extern "C" fn font_family(this: Id, _: Sel) -> Id {
     let name = text_of(get_id(this, "fontName"));
-    string::make(if name.starts_with('.') {
+    string::make(if name.starts_with(".SFUI") || name == ".AppleSystemUIFont" {
+        ".AppleSystemUIFont"
+    } else if name.starts_with('.') {
         ".Helvetica Neue Interface"
     } else {
         family_of(&name).unwrap_or_else(|| name.split('-').next().unwrap_or(""))

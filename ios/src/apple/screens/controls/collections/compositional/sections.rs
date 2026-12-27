@@ -135,6 +135,7 @@ pub(super) struct Spot {
 pub(super) struct Inner {
     pub(super) frame: Rect,
     pub(super) content: Size,
+    pub(super) insets: Insets,
     /// Where each group begins and how long it is.
     pub(super) stops: Vec<(f64, f64)>,
 }
@@ -190,6 +191,7 @@ impl Room<'_> {
 pub(super) fn taken_by(
     edges: Vec<(&Boundary, Element)>,
     container: Size,
+    runs_down: bool,
     chosen: &dyn Fn(&Element) -> Option<Size>,
 ) -> Insets {
     let mut taken = Insets::default();
@@ -200,14 +202,48 @@ pub(super) fn taken_by(
         let size = badge_size(&boundary.badge, container, chosen(&element));
         let offset = boundary.offset;
         match boundary.alignment {
-            TOP | TOP_LEADING | TOP_TRAILING => taken.top = taken.top.max(size.height - offset.y),
-            BOTTOM | BOTTOM_LEADING | BOTTOM_TRAILING => taken.bottom = taken.bottom.max(size.height + offset.y),
-            LEADING => taken.left = taken.left.max(size.width - offset.x),
-            TRAILING => taken.right = taken.right.max(size.width + offset.x),
+            TOP | TOP_LEADING | TOP_TRAILING if runs_down => taken.top = taken.top.max(size.height - offset.y),
+            BOTTOM | BOTTOM_LEADING | BOTTOM_TRAILING if runs_down => {
+                taken.bottom = taken.bottom.max(size.height + offset.y);
+            }
+            LEADING if !runs_down => taken.left = taken.left.max(size.width - offset.x),
+            TRAILING if !runs_down => taken.right = taken.right.max(size.width + offset.x),
             _ => {}
         }
     }
     taken
+}
+
+/// Raises if any supplementary `elementKind` appears more than once in `plan`.
+pub(super) fn check_duplicate_supplementaries(plan: &Plan) {
+    let mut seen = std::collections::HashSet::new();
+    let mut duplicates = Vec::new();
+    let mut note = |kind: &str| {
+        if !seen.insert(kind.to_string()) && !duplicates.iter().any(|other| other == kind) {
+            duplicates.push(kind.to_string());
+        }
+    };
+    fn walk(item: &Item, note: &mut dyn FnMut(&str)) {
+        for badge in &item.badges {
+            note(&badge.kind);
+        }
+        if let super::reading::Inside::Items { items, .. } = &item.inside {
+            for child in items {
+                walk(child, note);
+            }
+        }
+    }
+    for boundary in &plan.boundaries {
+        note(&boundary.badge.kind);
+    }
+    walk(&plan.group, &mut note);
+    if !duplicates.is_empty() {
+        let reason = format!(
+            "Error: Every supplementary must have a unique elementKind: duplicates detected: (\n    {}\n)",
+            duplicates.join(",\n    ")
+        );
+        crate::apple::core_data::collections::raise_named("NSInternalInconsistencyException", reason);
+    }
 }
 
 /// Views at the edges of a section, or of the whole layout without one: numbered among those of the same kind.
@@ -240,7 +276,12 @@ pub(super) fn lay(plan: &Plan, room: Room) -> Laid {
         height: outer.height - insets.top - insets.bottom,
     };
     let beside = if plan.boundaries_follow { within } else { outer };
-    let taken = taken_by(edges(&plan.boundaries, &[room.section]), beside, room.chosen);
+    let taken = taken_by(
+        edges(&plan.boundaries, &[room.section]),
+        beside,
+        room.runs_down,
+        room.chosen,
+    );
     // Where groups begin: along the scroll counted from the section's start, across it from the view's edge.
     let (before, after, near) = match room.runs_down {
         true => (
@@ -292,12 +333,24 @@ fn solve_groups(plan: &Plan, room: &Room, inside: Size) -> Vec<Block> {
         let element = Element::beside(Category::Supplementary, kind, vec![room.section, item]);
         (room.chosen)(&element)
     };
+    let custom_cache: std::cell::RefCell<std::collections::HashMap<(Id, u64, u64), Vec<(Rect, isize)>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    let cached_custom = |provider: Id, size: Size| {
+        let key = (provider, size.width.to_bits(), size.height.to_bits());
+        if let Some(found) = custom_cache.borrow().get(&key) {
+            return found.clone();
+        }
+        let made = (room.custom)(provider, size);
+        custom_cache.borrow_mut().insert(key, made.clone());
+        made
+    };
     let mut supply = Supply {
         next: 0,
         end: room.count,
         cell: &cell,
         badge: &badge,
-        custom: room.custom,
+        custom: &cached_custom,
+        group_badges: std::collections::HashMap::new(),
     };
     let mut groups = Vec::new();
     while supply.next < supply.end {
@@ -433,6 +486,7 @@ fn lay_sideways(plan: &Plan, room: &Room, sizes: (Size, Size), first: Point, lai
     laid.inner = Some(Inner {
         frame: Rect { origin: first, size },
         content,
+        insets: plan.insets,
         stops,
     });
     broad
@@ -487,8 +541,14 @@ fn lay_edges(plan: &Plan, room: &Room, beside: Size, taken: Insets, laid: &mut L
         },
     };
     for (boundary, element) in edges(&plan.boundaries, &[room.section]) {
-        laid.spots
-            .push(place_boundary(boundary, element, (area, taken), beside, room.chosen));
+        laid.spots.push(place_boundary(
+            boundary,
+            element,
+            (area, taken),
+            beside,
+            room.runs_down,
+            room.chosen,
+        ));
     }
 }
 
@@ -498,16 +558,17 @@ pub(super) fn place_boundary(
     element: Element,
     (area, taken): (Rect, Insets),
     room: Size,
+    runs_down: bool,
     chosen: &dyn Fn(&Element) -> Option<Size>,
 ) -> Spot {
     let size = badge_size(&boundary.badge, room, chosen(&element));
     let mut corner = aligned(area, size, boundary.alignment);
     if boundary.extends {
         match boundary.alignment {
-            TOP | TOP_LEADING | TOP_TRAILING => corner.y += taken.top - size.height,
-            BOTTOM | BOTTOM_LEADING | BOTTOM_TRAILING => corner.y += size.height - taken.bottom,
-            LEADING => corner.x += taken.left - size.width,
-            TRAILING => corner.x += size.width - taken.right,
+            TOP | TOP_LEADING | TOP_TRAILING if runs_down => corner.y += taken.top - size.height,
+            BOTTOM | BOTTOM_LEADING | BOTTOM_TRAILING if runs_down => corner.y += size.height - taken.bottom,
+            LEADING if !runs_down => corner.x += taken.left - size.width,
+            TRAILING if !runs_down => corner.x += size.width - taken.right,
             _ => {}
         }
     }

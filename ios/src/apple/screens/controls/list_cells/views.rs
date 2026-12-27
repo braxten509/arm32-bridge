@@ -9,8 +9,11 @@ use super::accessories::{Kind, STANDARD_WIDTH};
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
-use crate::apple::screens::controls::helpers::{frame_of, get_flag, get_float, get_id, new_view_named, view_class};
+use crate::apple::screens::controls::helpers::{
+    frame_of, get_flag, get_float, get_id, new_view_named, reads_leftwards, set_frame, view_class,
+};
 use crate::apple::screens::controls::{diffable, swipe_actions};
+use crate::apple::screens::views::screen_points;
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
@@ -19,11 +22,25 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 
 const CLASS: &str = "_UICellAccessoryButton";
+const DISCLOSURE: &str = "_UICollectionViewListAccessoryDisclosure";
+const CONTROL: &str = "_UICollectionViewListAccessoryControl";
+const CHECKMARK: &str = "_UICollectionViewListAccessoryCheckmark";
+const REORDER: &str = "_UICollectionViewListCellReorderControl";
 const ACCESSORY: &str = "accessory";
 /// The cell, which holds the view, so the view does not hold it.
 const CELL: &str = "accessoryCell";
-/// How wide the room of a symbol is, for each point of the row's text.
-const ROOM: f64 = 1.3;
+/// How wide the room of an accessory usually is.
+const ROOM: f64 = 24.0;
+/// The same in a sidebar.
+const SIDEBAR_ROOM: f64 = 28.0;
+/// How much of it the view got.
+const TAKEN: &str = "accessoryRoom";
+/// The same for the arrow of a disclosure.
+const ARROW_ROOM: f64 = 14.0;
+/// How large the place for a finger on an arrow that opens a row is.
+const FINGER: f64 = 44.0;
+/// Between two accessories at the trailing side.
+pub(super) const BETWEEN: f64 = 8.0;
 const TEXT_POINTS: f64 = 17.0;
 /// `UIImageSymbolScaleSmall`, `…Medium` and `…Large`.
 const SMALL: usize = 1;
@@ -33,8 +50,9 @@ const REGULAR: f64 = 0.0;
 const HEAVY: f64 = 0.3;
 
 pub(super) fn register() {
+    let class = view_class(CLASS, "UIControl");
     methods(
-        view_class(CLASS, "UIControl"),
+        class,
         &[
             ("sizeThatFits:", size_that_fits as usize),
             ("layoutSubviews", lay_out as usize),
@@ -45,6 +63,9 @@ pub(super) fn register() {
             ("_menuChanged", menu_changed as usize),
         ],
     );
+    for name in [DISCLOSURE, CONTROL, CHECKMARK, REORDER] {
+        view_class(name, CLASS);
+    }
 }
 
 /// A view for an accessory and the room it takes.
@@ -53,6 +74,23 @@ pub(super) struct Made {
     pub(super) view: Id,
     pub(super) size: Size,
     pub(super) room: f64,
+    /// The room before it for an upright line.
+    pub(super) line_room: f64,
+    /// Whether it is as high as the row.
+    pub(super) is_high: bool,
+    /// Whether it lies on the lower one of two pixels when the middle is between them.
+    pub(super) rounds_up: bool,
+}
+
+/// The view class for a kind of accessory.
+fn class_for(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Disclosure | Kind::Outline | Kind::PopUp => DISCLOSURE,
+        Kind::Detail | Kind::Delete | Kind::Insert | Kind::Multiselect => CONTROL,
+        Kind::Checkmark => CHECKMARK,
+        Kind::Reorder => REORDER,
+        _ => CLASS,
+    }
 }
 
 /// How a cell stands, as far as its accessories show it.
@@ -60,6 +98,9 @@ pub(super) struct Made {
 pub(super) struct Marks {
     pub(super) is_chosen: bool,
     pub(super) is_open: bool,
+    /// Whether another accessory stands before this one on the trailing side.
+    pub(super) has_before: bool,
+    pub(super) in_sidebar: bool,
 }
 
 // ----- Making -----
@@ -67,7 +108,7 @@ pub(super) struct Marks {
 /// The view for an accessory of `cell`; the one from last time is used again if it is for an equal one.
 pub(super) fn make(cell: Id, kind: Kind, accessory: Id, marks: Marks, old: &[Id]) -> Made {
     if kind == Kind::Custom {
-        return custom(accessory);
+        return custom(accessory, marks);
     }
     let same = |view: &&Id| {
         let shown = get_id(**view, ACCESSORY);
@@ -76,7 +117,7 @@ pub(super) fn make(cell: Id, kind: Kind, accessory: Id, marks: Marks, old: &[Id]
     let view = match old.iter().find(same) {
         Some(&view) => view,
         None => {
-            let view = counted::autorelease(new_view_named(CLASS, Rect::default()));
+            let view = counted::autorelease(new_view_named(class_for(kind), Rect::default()));
             property_set(view, CELL, cell as u64);
             fill(view, kind, accessory);
             view
@@ -84,20 +125,59 @@ pub(super) fn make(cell: Id, kind: Kind, accessory: Id, marks: Marks, old: &[Id]
     };
     property_set_object(view, ACCESSORY, accessory);
     show_marks(view, kind, accessory, marks);
-    let size: Size = natural(view);
+    let natural: Size = natural(view);
+    let size = match kind {
+        Kind::Disclosure => Size {
+            width: ARROW_ROOM,
+            height: ARROW_ROOM,
+        },
+        Kind::Outline => Size {
+            width: FINGER,
+            height: FINGER,
+        },
+        _ => natural,
+    };
     let usual = match kind {
-        Kind::Label | Kind::PopUp => size.width,
-        _ => size.width.max((TEXT_POINTS * ROOM).round()),
+        Kind::Disclosure | Kind::Outline => ARROW_ROOM,
+        _ => natural.width,
     };
-    let room = match get_float(accessory, "reservedLayoutWidth", 0.0) {
-        0.0 => usual,
-        STANDARD_WIDTH => (TEXT_POINTS * ROOM).round(),
-        own => own,
+    let line_room = if kind == Kind::Reorder && has_line(accessory, marks) {
+        BETWEEN + line_width()
+    } else {
+        0.0
     };
-    Made { view, size, room }
+    let room = room_for(accessory, usual, marks);
+    property_set(view, TAKEN, room.to_bits());
+    Made {
+        view,
+        size,
+        room,
+        line_room,
+        is_high: kind == Kind::Reorder,
+        rounds_up: kind == Kind::Disclosure,
+    }
 }
 
-fn custom(accessory: Id) -> Made {
+/// How much room an accessory gets: what the program asked for, the standard, or its own width.
+fn room_for(accessory: Id, usual: f64, marks: Marks) -> f64 {
+    match ask::<f64>(accessory, "reservedLayoutWidth") {
+        0.0 => usual,
+        STANDARD_WIDTH if marks.in_sidebar => SIDEBAR_ROOM,
+        STANDARD_WIDTH => ROOM,
+        own => own,
+    }
+}
+
+fn line_width() -> f64 {
+    1.0 / screen_points().2.max(1.0)
+}
+
+/// Whether an upright line stands before the handle to drag.
+fn has_line(accessory: Id, marks: Marks) -> bool {
+    marks.has_before && get_flag(accessory, "showsVerticalSeparator", true)
+}
+
+fn custom(accessory: Id, marks: Marks) -> Made {
     let view = get_id(accessory, "customView");
     let own = frame_of(view).size;
     let size = if get_flag(accessory, "maintainsFixedSize", false) || own.width > 0.0 {
@@ -105,12 +185,14 @@ fn custom(accessory: Id) -> Made {
     } else {
         ask(view, "intrinsicContentSize")
     };
-    let room = match get_float(accessory, "reservedLayoutWidth", 0.0) {
-        0.0 => size.width,
-        STANDARD_WIDTH => (TEXT_POINTS * ROOM).round(),
-        room => room,
-    };
-    Made { view, size, room }
+    Made {
+        view,
+        size,
+        room: room_for(accessory, size.width, marks),
+        line_room: 0.0,
+        is_high: false,
+        rounds_up: true,
+    }
 }
 
 fn color(name: &str) -> Id {
@@ -271,8 +353,33 @@ fn show_marks(view: Id, kind: Kind, accessory: Id, marks: Marks) {
             };
             send_struct(get_id(view, "shown"), "setTransform:", turn);
         }
+        Kind::Reorder => {
+            update_reorder_separator(view, has_line(accessory, marks));
+        }
         _ => {}
     }
+}
+
+/// Shows or removes the thin upright separator drawn before a reorder mark when another accessory precedes it.
+fn update_reorder_separator(view: Id, wants_line: bool) {
+    const LINE_KEY: &str = "reorderSeparator";
+    let existing = get_id(view, LINE_KEY);
+    if !wants_line {
+        if existing != 0 {
+            runtime::send(existing, "removeFromSuperview", &[]);
+            property_set_object(view, LINE_KEY, 0);
+        }
+        return;
+    }
+    if existing == 0 {
+        let line = new_view_named("UIView", Rect::default());
+        runtime::send(line, "setUserInteractionEnabled:", &[0]);
+        runtime::send(line, "setBackgroundColor:", &[color("separatorColor")]);
+        runtime::send(view, "addSubview:", &[line]);
+        property_set_object(view, LINE_KEY, line);
+        counted::release(line);
+    }
+    runtime::send(view, "setNeedsLayout", &[]);
 }
 
 fn natural(view: Id) -> Size {
@@ -317,6 +424,18 @@ extern "C" fn lay_out(this: Id, _: Sel) {
         y: room.height / 2.0,
     };
     send_struct(shown, "setCenter:", middle);
+    let line = get_id(this, "reorderSeparator");
+    if line != 0 {
+        let thickness = line_width();
+        let slot = get_float(this, TAKEN, room.width);
+        let before = BETWEEN + thickness + (slot - room.width) / 2.0;
+        let left = if reads_leftwards(this) {
+            room.width + before - thickness
+        } else {
+            -before
+        };
+        set_frame(line, Rect::new(left, 0.0, thickness, room.height));
+    }
 }
 
 // ----- A finger -----

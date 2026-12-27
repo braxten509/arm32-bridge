@@ -260,13 +260,13 @@ extern "C" fn descriptor_create_with_attributes(attributes: Id) -> Id {
 }
 
 extern "C" fn descriptor_create_copy_with_attributes(original: Id, attributes: Id) -> Id {
-    let base = descriptor_state(original).map_or(0, |state| state.attributes);
+    let base = descriptor_attributes(original).unwrap_or(0);
     let pairs = merged_pairs(base, attributes);
     make_descriptor_from_pairs(&pairs)
 }
 
 extern "C" fn descriptor_create_copy_with_variation(original: Id, identifier: Id, value: f64) -> Id {
-    let base = descriptor_state(original).map_or(0, |state| state.attributes);
+    let base = descriptor_attributes(original).unwrap_or(0);
     let existing_variation = dictionary_entry(base, KEY_FONT_VARIATION);
     let mut variation_pairs = if existing_variation != 0 && collections::is_dictionary(existing_variation) {
         collections::dictionary_pairs(existing_variation)
@@ -283,7 +283,7 @@ extern "C" fn descriptor_create_copy_with_variation(original: Id, identifier: Id
 }
 
 extern "C" fn descriptor_create_copy_with_feature(original: Id, feature_type: Id, feature_selector: Id) -> Id {
-    let base = descriptor_state(original).map_or(0, |state| state.attributes);
+    let base = descriptor_attributes(original).unwrap_or(0);
     let existing = dictionary_entry(base, KEY_FONT_FEATURE_SETTINGS);
     let mut settings = if existing != 0 && collections::is_array(existing) {
         collections::array_items(existing)
@@ -314,10 +314,7 @@ extern "C" fn descriptor_create_matching_descriptors(descriptor: Id, mandatory: 
         }
     }
     if matched.is_empty() && descriptor != 0 {
-        if let Some(name) = dictionary_string(
-            descriptor_state(descriptor).map_or(0, |state| state.attributes),
-            KEY_FONT_NAME,
-        ) {
+        if let Some(name) = dictionary_string(descriptor_attributes(descriptor).unwrap_or(0), KEY_FONT_NAME) {
             matched.push(make_descriptor_from_pairs(&[(
                 string::make(KEY_FONT_NAME),
                 string::make(&name),

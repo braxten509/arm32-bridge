@@ -248,6 +248,7 @@ extern "C" fn load(this: Id, _: Sel) {
         runtime::send(scroll, "setScrollEnabled:", &[0]);
         curling::prepare(this, view);
     }
+    arrange(this);
 }
 
 pub(super) fn is_vertical(this: Id) -> bool {
@@ -542,6 +543,10 @@ extern "C" fn set_controllers(this: Id, _: Sel, list: Id, direction: isize, anim
         }
     }
     store(this, "viewControllers", &coming);
+    for &page in &coming {
+        adopt(this, page);
+        runtime::send(page, "view", &[]);
+    }
     if !can_move {
         arrange(this);
         refresh_dots_index(this);

@@ -108,6 +108,7 @@ pub(super) fn register() {
             ("configurationWithoutWeight", without_weight as usize),
             ("configurationWithoutPointSizeAndWeight", without_size as usize),
             ("isEqualToConfiguration:", is_equal as usize),
+            ("description", description as usize),
         ],
     );
 }
@@ -283,6 +284,45 @@ extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
 extern "C" fn hash(this: Id, _: Sel) -> usize {
     let numbers = NUMBERS.iter().map(|name| property_get(this, name).unwrap_or(0));
     numbers.fold(7, |all, value| all.wrapping_mul(31).wrapping_add(value as usize))
+}
+
+extern "C" fn description(this: Id, _: Sel) -> Id {
+    const WEIGHT_NAMES: [&str; 9] = [
+        "UltraLight",
+        "Thin",
+        "Light",
+        "Regular",
+        "Medium",
+        "Semibold",
+        "Bold",
+        "Heavy",
+        "Black",
+    ];
+    let mut parts: Vec<String> = Vec::new();
+    let style = get_id(this, "textStyle");
+    if style != 0 {
+        parts.push(format!("textStyle={}", string::get(style)));
+    }
+    let points = get_float(this, "pointSize", 0.0);
+    if points > 0.0 {
+        parts.push(format!("pointSize={points}"));
+    }
+    let weight = property_get(this, "weight").unwrap_or(0) as usize;
+    if let Some(name) = weight.checked_sub(1).and_then(|index| WEIGHT_NAMES.get(index)) {
+        parts.push(format!("weight={name}"));
+    }
+    let scale = property_get(this, "scale").unwrap_or(0);
+    let scale_label = match scale {
+        1 => Some("S"),
+        2 => Some("M"),
+        3 => Some("L"),
+        _ => None,
+    };
+    if let Some(label) = scale_label {
+        parts.push(format!("scale={label}"));
+    }
+    parts.push("(null)".to_string());
+    string::hand_out(&parts.join(", "))
 }
 
 // ----- What it means for the drawing -----

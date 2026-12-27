@@ -54,6 +54,7 @@ impl Drop for ActiveLayout {
 
 /// Runs the main run loop's deferred layout pass over all shown windows.
 pub fn layout_pass() {
+    super::appearance_queue::run_before_layout();
     updates::update_marked();
     if LAYOUT_PENDING.swap(false, Ordering::SeqCst) {
         for window in drawn_windows() {

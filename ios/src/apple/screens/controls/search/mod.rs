@@ -9,6 +9,7 @@
 //! Main parts, in order: the parts, `register`, and the controller of a bar.
 
 mod bar;
+mod bar_events;
 mod controller;
 mod field;
 mod suggestions;

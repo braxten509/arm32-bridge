@@ -18,6 +18,7 @@ use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::controls::helpers::{
     class_is, frame_of, get_id, new_view_named, reads_leftwards, set_frame, tell,
 };
+use crate::apple::screens::views::{view_state, window_of};
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
@@ -93,6 +94,9 @@ fn top_column(split: Id) -> usize {
     }
     if original(split, COMPACT) != 0 {
         return COMPACT;
+    }
+    if style(split, 0) == CLASSIC && original(split, PRIMARY) != 0 {
+        return PRIMARY;
     }
     if original(split, SECONDARY) == 0 {
         return PRIMARY;
@@ -213,7 +217,36 @@ pub(super) fn prepare(split: Id) {
     counted::release(pan);
 }
 
+/// Collapses a classic split controller onto its primary column when its view joins a narrow window.
+pub(super) fn view_joined_window(view: Id) {
+    let split = property_get(view, "viewController").unwrap_or(0) as Id;
+    if split == 0 || !class_is(split, super::split::CLASS) || !is_narrow(split) {
+        return;
+    }
+    report_collapse(split, true);
+    if style(split, 0) != CLASSIC || top_column(split) != PRIMARY {
+        return;
+    }
+    let secondary = shell(split, SECONDARY);
+    if secondary != 0 && runtime::send(secondary, "parentViewController", &[]) == split {
+        if property_get(secondary, "appearing") == Some(1) {
+            property_set(secondary, "appearing", 0);
+            property_set(secondary, "appeared", 1);
+        }
+        runtime::send(secondary, "willMoveToParentViewController:", &[0]);
+        runtime::send(secondary, "removeFromParentViewController", &[]);
+    }
+    let primary = shell(split, PRIMARY);
+    if primary != 0 && runtime::send(primary, "isViewLoaded", &[]) & 0xFF == 0 {
+        runtime::send(primary, "view", &[]);
+    }
+}
+
 pub(super) fn place(split: Id, column: usize, frame: Rect) {
+    place_column(split, column, frame, false);
+}
+
+fn place_column(split: Id, column: usize, frame: Rect, at_back: bool) {
     let controller = shell(split, column);
     if controller == 0 {
         return;
@@ -235,7 +268,15 @@ pub(super) fn place(split: Id, column: usize, frame: Rect) {
         frame
     };
     set_frame(view, frame);
-    runtime::send(inner, "addSubview:", &[view]);
+    if view_state(view).superview != inner {
+        if at_back {
+            runtime::send(inner, "insertSubview:atIndex:", &[view, 0]);
+        } else {
+            runtime::send(inner, "addSubview:", &[view]);
+        }
+    } else if !at_back {
+        runtime::send(inner, "bringSubviewToFront:", &[view]);
+    }
 }
 
 /// A plain view of one color, kept under `key` and put on top; hidden by `clear`.
@@ -254,8 +295,11 @@ pub(super) fn strip(split: Id, key: &'static str, color: &str, frame: Rect) -> I
     known
 }
 
-fn clear(split: Id) {
+fn clear_except(split: Id, keep: &[usize]) {
     for column in [PRIMARY, SUPPLEMENTARY, SECONDARY, COMPACT, INSPECTOR] {
+        if keep.contains(&column) {
+            continue;
+        }
         let controller = shell(split, column);
         if controller != 0 && runtime::send(controller, "isViewLoaded", &[]) & 0xFF != 0 {
             runtime::send(runtime::send(controller, "view", &[]), "removeFromSuperview", &[]);
@@ -275,14 +319,17 @@ pub(super) fn lay_out(split: Id) {
         return;
     }
     let size = size_of_screen(split).size;
-    let narrow = is_narrow(split);
-    report_collapse(split, narrow);
-    clear(split);
+    let in_window = window_of(runtime::send(split, "view", &[])) != 0;
+    let narrow = in_window && is_narrow(split);
+    if in_window {
+        report_collapse(split, narrow);
+    }
     if narrow {
         let mut top = top_column(split);
         if shell(split, top) == 0 {
             top = PRIMARY;
         }
+        clear_except(split, &[top]);
         // The compact column stands alone; the others are not on screen.
         for column in [PRIMARY, SUPPLEMENTARY, SECONDARY, COMPACT] {
             if column != top && original(split, COMPACT) != 0 {
@@ -295,9 +342,14 @@ pub(super) fn lay_out(split: Id) {
     if original(split, COMPACT) != 0 {
         abandon(split, shell(split, COMPACT));
     }
-    report_mode(split);
+    if in_window {
+        report_mode(split);
+    }
     let mode = mode(split);
-    let columns = side_columns(split);
+    let mut columns = side_columns(split);
+    if !in_window && shell(split, PRIMARY) != 0 && !columns.contains(&PRIMARY) {
+        columns.insert(0, PRIMARY);
+    }
     let widths: Vec<f64> = columns.iter().map(|&column| column_width(split, column)).collect();
     let taken: f64 = widths.iter().sum();
     let inspector = if shows(split, INSPECTOR) && shell(split, INSPECTOR) != 0 {
@@ -319,8 +371,14 @@ pub(super) fn lay_out(split: Id) {
     } else {
         SECONDARY
     };
+    let mut keep = vec![main_column];
+    keep.extend(&columns);
+    if inspector > 0.0 {
+        keep.push(INSPECTOR);
+    }
+    clear_except(split, &keep);
     place(split, main_column, Rect::new(pushed, 0.0, wide.max(0.0), size.height));
-    if matches!(mode, ONE_OVER | TWO_OVER) {
+    if in_window && matches!(mode, ONE_OVER | TWO_OVER) {
         let dim = strip(
             split,
             "dimming",
@@ -339,15 +397,17 @@ pub(super) fn lay_out(split: Id) {
     }
     let mut left = 0.0;
     for (place_in_row, (&column, &width)) in columns.iter().zip(&widths).enumerate() {
-        place(split, column, Rect::new(left, 0.0, width, size.height));
+        place_column(split, column, Rect::new(left, 0.0, width, size.height), !in_window);
         left += width;
         let key = if place_in_row == 0 { "firstLine" } else { "secondLine" };
-        strip(
-            split,
-            key,
-            "separatorColor",
-            Rect::new(left - LINE, 0.0, LINE, size.height),
-        );
+        if in_window {
+            strip(
+                split,
+                key,
+                "separatorColor",
+                Rect::new(left - LINE, 0.0, LINE, size.height),
+            );
+        }
     }
     if inspector > 0.0 {
         let left = size.width - inspector;

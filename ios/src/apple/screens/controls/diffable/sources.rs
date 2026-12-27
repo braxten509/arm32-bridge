@@ -225,7 +225,7 @@ fn show_on_main(this: Id, new: Id, way: Way, done: Option<DoneBlock>) {
         put(this, new);
         return call();
     }
-    if way == Way::Reload {
+    if way == Way::Reload || (way == Way::Still && current(this).sections.is_empty()) {
         put(this, new);
         runtime::send(view, "reloadData", &[]);
         return crate::apple::screens::controls::helpers::later(call);

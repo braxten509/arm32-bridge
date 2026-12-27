@@ -54,12 +54,17 @@ pub(crate) fn next_responder(object: Id) -> Id {
     if object == app {
         return runtime::send(app, "delegate", &[]);
     }
+    if class_is(object, "UIWindow") {
+        if crate::loader::linked_sdk::built_with_sdk_at_least(13) {
+            return property_get(object, "windowScene").unwrap_or(0) as Id;
+        }
+        return app;
+    }
     if class_is(object, "UIView") {
         if let Some(controller) = property_get(object, "viewController").filter(|&owner| owner != 0) {
             return controller as Id;
         }
-        let parent = view_state(object).superview;
-        return if parent != 0 { parent } else { app };
+        return view_state(object).superview;
     }
     if class_is(object, "UIViewController") {
         let view = property_get(object, "view").unwrap_or(0) as Id;
@@ -67,8 +72,7 @@ pub(crate) fn next_responder(object: Id) -> Id {
         if parent != 0 {
             return parent;
         }
-        let presenting = property_get(object, "presenting").unwrap_or(0) as Id;
-        return if presenting != 0 { presenting } else { app };
+        return property_get(object, "presenting").unwrap_or(0) as Id;
     }
     0
 }

@@ -78,7 +78,7 @@ fn is_same(first: &[Id], second: &[Id]) -> bool {
     first.len() == second.len() && first.iter().zip(second).all(equal)
 }
 
-/// Forgets the outlines of sections a new snapshot changes or leaves out.
+/// Keeps or trims the outlines of sections when a new flat snapshot is applied.
 pub(super) fn follow(this: Id, new: &mut Snapshot) {
     let outlines = get_id(this, OUTLINES);
     if outlines == 0 {
@@ -86,12 +86,51 @@ pub(super) fn follow(this: Id, new: &mut Snapshot) {
     }
     let keys = runtime::send(runtime::send(outlines, "keyEnumerator", &[]), "allObjects", &[]);
     for section in collections::array_items(keys) {
-        let items = new.section(section).map(|place| &new.items[place]);
-        let shown = visible_in(outline(this, section));
-        if !items.is_some_and(|items| is_same(items, &shown)) {
+        let Some(place) = new.section(section) else {
             keep(this, section, 0);
+            continue;
+        };
+        let items = &new.items[place];
+        let old = outline(this, section);
+        let shown = visible_in(old);
+        if is_same(items, &shown) {
+            continue;
         }
+        // If the new items are a subsequence of the visible outline items, delete only the removed ones.
+        let mut cursor = 0;
+        let mut removed = Vec::new();
+        for &shown_item in &shown {
+            if cursor < items.len() && super::identified::Key(items[cursor]) == super::identified::Key(shown_item) {
+                cursor += 1;
+            } else {
+                removed.push(shown_item);
+            }
+        }
+        if cursor == items.len() {
+            let trimmed = counted::autorelease(runtime::send(old, "copy", &[]));
+            let list = collections::array_autoreleased(&highest(old, &removed));
+            runtime::send(trimmed, "deleteItems:", &[list]);
+            if is_same(&visible_in(trimmed), items) {
+                keep(this, section, trimmed);
+                continue;
+            }
+        }
+        keep(this, section, 0);
     }
+}
+
+/// Those of `items` that lie in none of the others: an item goes away with all that lie in it.
+fn highest(outline: Id, items: &[Id]) -> Vec<Id> {
+    let is_inside = |item: Id| {
+        let above =
+            |inner: &Id| Some(runtime::send(outline, "parentOfChildItem:", &[*inner])).filter(|&parent| parent != 0);
+        let mut parents = std::iter::successors(above(&item), above);
+        parents.any(|parent| {
+            let same = |other: &Id| super::identified::Key(*other) == super::identified::Key(parent);
+            items.iter().any(same)
+        })
+    };
+    items.iter().copied().filter(|&item| !is_inside(item)).collect()
 }
 
 /// A person moved an item from one section to another or inside one.
@@ -103,12 +142,12 @@ pub(super) fn moved(this: Id, item: Id, sections: [usize; 2]) {
             continue;
         }
         let new = counted::autorelease(runtime::send(old, "copy", &[]));
-        let parent = match runtime::send(new, "containsItem:", &[item]) as u8 {
-            0 => 0,
-            _ => runtime::send(new, "parentOfChildItem:", &[item]),
-        };
         let list = collections::array_autoreleased(&[item]);
-        runtime::send(new, "deleteItems:", &[list]);
+        let mut parent = 0;
+        if runtime::send(new, "containsItem:", &[item]) as u8 != 0 {
+            parent = runtime::send(new, "parentOfChildItem:", &[item]);
+            runtime::send(new, "deleteItems:", &[list]);
+        }
         let items = &current(this).items[place];
         if let Some(at) = items.iter().position(|&other| other == item) {
             match (at.checked_sub(1).map(|before| items[before]), items.get(at + 1)) {

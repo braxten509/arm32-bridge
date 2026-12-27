@@ -16,13 +16,13 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{color_rgba, make_color, symbol_picture, text_box};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::layers::send_struct;
-use crate::apple::screens::controls::button_layout::{button_picture_view, button_title_view, title_shown};
+use crate::apple::screens::controls::button_layout::{button_picture_view, button_title_view};
 use crate::apple::screens::controls::configurations::{background_view, color_changes};
 use crate::apple::screens::controls::control::control_state;
 use crate::apple::screens::controls::fonts::{font, font_name_and_size, BOLD_FONT, SYSTEM_FONT};
 use crate::apple::screens::controls::helpers::{frame_of, get_id, new_view_named, reads_leftwards, set_frame, Insets};
 use crate::apple::screens::traits::is_dark_for;
-use crate::apple::screens::views::{image_changed, image_info, image_points};
+use crate::apple::screens::views::{image_changed, image_info, image_points, screen_points};
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id};
@@ -56,6 +56,11 @@ struct Words {
     mode: isize,
 }
 
+fn ceil_pixel(value: f64) -> f64 {
+    let scale = screen_points().2.max(1.0);
+    (value * scale).ceil() / scale
+}
+
 impl Words {
     fn size(&self, width: f64) -> Size {
         if self.plain.is_empty() {
@@ -64,8 +69,8 @@ impl Words {
         let (name, points) = font_name_and_size(self.font);
         let (wide, high) = text_box(&self.plain, &(name, points), width.max(1.0), self.lines, self.mode);
         Size {
-            width: wide.ceil(),
-            height: high.ceil(),
+            width: ceil_pixel(wide),
+            height: ceil_pixel(high),
         }
     }
 }
@@ -111,11 +116,16 @@ fn lines_for(mode: u64) -> isize {
     isize::from(mode >= 2)
 }
 
-fn words(button: Id, configuration: Id) -> (Words, Words) {
+fn words(_button: Id, configuration: Id) -> (Words, Words) {
     // `UIButtonConfigurationSize`: small and mini have smaller letters.
     let small = matches!(whole(configuration, "buttonSize", 0), 1 | 2);
     let (title_points, subtitle_points) = if small { (15.0, 12.0) } else { (17.0, 13.0) };
-    let (plain, attributed) = title_shown(button, control_state(button));
+    let attributed = held(configuration, "attributedTitle");
+    let text = match attributed {
+        0 => held(configuration, "title"),
+        text => runtime::send(text, "string", &[]),
+    };
+    let plain = if text == 0 { String::new() } else { string::get(text) };
     let bold = whole(configuration, FILLING, PLAIN) == PROMINENT_GLASS;
     let usual = font(if bold { BOLD_FONT } else { SYSTEM_FONT }, title_points);
     let (title_font, title_color) = letters(configuration, "titleTextAttributesTransformer", usual);
@@ -164,7 +174,7 @@ fn is_marked(button: Id, configuration: Id) -> bool {
 fn shown(button: Id, configuration: Id) -> Shown {
     let (title, subtitle) = words(button, configuration);
     let spins = whole(configuration, "showsActivityIndicator", 0) != 0;
-    let image = crate::apple::screens::controls::control::state_get(button, "image", control_state(button));
+    let image = held(configuration, "image");
     let picture = if spins {
         Size {
             width: SPINNER_SIDE,
@@ -275,8 +285,8 @@ pub(in crate::apple::screens::controls) fn configured_size(button: Id) -> Option
     let measured = measure(&shown, f64::from(u16::MAX));
     let insets = room(configuration, 0);
     Some(Size {
-        width: (measured.content.width + insets.left + insets.right).ceil(),
-        height: (measured.content.height + insets.top + insets.bottom).ceil(),
+        width: ceil_pixel(measured.content.width + insets.left + insets.right),
+        height: ceil_pixel(measured.content.height + insets.top + insets.bottom),
     })
 }
 

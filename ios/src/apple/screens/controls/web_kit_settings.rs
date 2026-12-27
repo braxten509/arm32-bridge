@@ -16,6 +16,7 @@ use crate::apple::core_data::string;
 use crate::apple::graphics::drawing::layer_picture;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::services::extras;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -204,6 +205,11 @@ extern "C" fn ignore_flag(_this: Id, _: Sel, _value: u8) {}
 
 /// A shallow copy: the objects it holds are shared, as WebKit's copy shares them.
 extern "C" fn copy(this: Id, _: Sel, _zone: usize) -> Id {
+    content_controller(this, 0);
+    preferences(this, 0);
+    process_pool(this, 0);
+    data_store(this, 0);
+    page_preferences(this, 0);
     let copy = new_of("WKWebViewConfiguration");
     for key in [
         "contentController",
@@ -235,7 +241,8 @@ extern "C" fn copy(this: Id, _: Sel, _zone: usize) -> Id {
 }
 
 extern "C" fn web_view_configuration(this: Id, _: Sel) -> Id {
-    held(this, "webConfiguration", || new_of("WKWebViewConfiguration"))
+    let stored = held(this, "webConfiguration", || new_of("WKWebViewConfiguration"));
+    counted::autorelease(runtime::send(stored, "copy", &[]))
 }
 
 // ----- Snapshots -----

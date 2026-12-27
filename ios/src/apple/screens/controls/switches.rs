@@ -24,6 +24,7 @@ use crate::apple::shared::properties::{define_property, property_set};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const WIDTH: f64 = 51.0;
+const INTRINSIC_WIDTH: f64 = 49.0;
 const HEIGHT: f64 = 31.0;
 const THUMB_SIDE: f64 = 27.0;
 const THUMB_MARGIN: f64 = 2.0;
@@ -142,7 +143,7 @@ extern "C" fn size_that_fits(_this: Id, _: Sel, _size: Size) -> Size {
 
 extern "C" fn intrinsic_size(_this: Id, _: Sel) -> Size {
     Size {
-        width: WIDTH,
+        width: INTRINSIC_WIDTH,
         height: HEIGHT,
     }
 }

@@ -29,14 +29,14 @@ pub(crate) use carets::letter_at;
 pub(crate) use carets::letters_between;
 pub(crate) use carets::Letter;
 pub(crate) use fonts::{
-    all_available_fonts, font_measures, is_custom_font_registered, load_face_from_bytes, load_face_from_path,
-    loaded_face_named, name_for_face, own_names, register_custom_font, stand_in_measures, stand_in_widths,
-    unregister_custom_font, LoadedFace,
+    all_available_fonts, font_measures, is_custom_font_registered, is_stand_in, load_face_from_bytes,
+    load_face_from_path, loaded_face_named, name_for_face, own_names, register_custom_font, stand_in_measures,
+    stand_in_widths, unregister_custom_font, LoadedFace,
 };
 pub(crate) use labels::rich_box;
 pub use labels::{text_box, text_pictures, TextLook};
 pub(crate) use layout::{lay_out, Heights, Laid, Line, Measured, Room};
-pub(crate) use letter_widths::{letter_of, EVEN_DIGITS};
+pub(crate) use letter_widths::{letter_of, plain_name, EVEN_DIGITS};
 pub(crate) use letters::color_glyph;
 pub(crate) use pieces::{Kind, Piece};
 pub use string_drawing::register;

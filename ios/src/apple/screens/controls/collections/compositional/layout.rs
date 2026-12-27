@@ -9,8 +9,11 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use super::list::{section_in, SETTINGS};
 use super::reading::{boundary, list, Boundary};
-use super::sections::{edges, lay, place_boundary, taken_by, Inner, Laid, Plan, Room, Spot};
+use super::sections::{
+    check_duplicate_supplementaries, edges, lay, place_boundary, taken_by, Inner, Laid, Plan, Room, Spot,
+};
 use super::{list_parts, sideways};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
@@ -265,7 +268,10 @@ fn safe_insets(view: Id, this: Id) -> Insets {
 fn plan(this: Id, section: usize, environment: Id) -> Option<Plan> {
     let provider = get_id(this, "sectionProvider");
     let object = match provider {
-        0 => get_id(this, "section"),
+        0 => match get_id(this, SETTINGS) {
+            0 => get_id(this, "section"),
+            settings => section_in(settings, environment),
+        },
         provider => {
             let header = provider as *const BlockHeader;
             let call: extern "C" fn(Id, usize, Id) -> Id = unsafe { std::mem::transmute((*header).invoke) };
@@ -314,6 +320,9 @@ extern "C-unwind" fn prepare(this: Id, _: Sel) {
             })
         }
     };
+    for plan in &plans {
+        check_duplicate_supplementaries(plan);
+    }
     let chosen = known(this, |known| known.chosen.clone());
     let chosen = |element: &Element| chosen.get(element).copied();
     let custom = |provider: Id, room: Size| ask_custom(view, provider, room);
@@ -321,7 +330,7 @@ extern "C-unwind" fn prepare(this: Id, _: Sel) {
         .into_iter()
         .map(boundary)
         .collect();
-    let around = taken_by(edges(&boundaries, &[]), room, &chosen);
+    let around = taken_by(edges(&boundaries, &[]), room, runs_down, &chosen);
     let mut start = if runs_down { around.top } else { around.left };
     let gap: f64 = ask(settings, "interSectionSpacing");
     let mut laid: Vec<Laid> = Vec::new();
@@ -363,7 +372,7 @@ extern "C-unwind" fn prepare(this: Id, _: Sel) {
     };
     let whole = edges(&boundaries, &[])
         .into_iter()
-        .map(|(boundary, element)| place_boundary(boundary, element, (area, around), room, &chosen))
+        .map(|(boundary, element)| place_boundary(boundary, element, (area, around), room, runs_down, &chosen))
         .collect();
     known(this, |known| {
         known.plans = Some(plans);

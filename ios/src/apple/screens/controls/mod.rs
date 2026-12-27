@@ -47,6 +47,7 @@ mod dynamic_type;
 mod field_looks;
 mod find;
 mod font_descriptor;
+mod font_descriptor_matching;
 mod font_metrics;
 mod fonts;
 mod formatting;
@@ -61,6 +62,7 @@ mod menus;
 pub(crate) mod modern;
 mod motion_effects;
 mod navigation;
+mod navigation_items;
 mod newer_views;
 mod notifications;
 mod page_and_split;
@@ -147,6 +149,7 @@ pub(crate) use control_parts::slide;
 #[cfg(test)]
 pub(crate) use field_looks::field_words;
 pub(crate) use field_looks::{field_pieces, is_on_clear};
+pub(crate) use fonts::system_font_names;
 pub use fonts::{font, font_name_and_size, system_font, text_size};
 pub(crate) use formatting::dismiss as end_formatting;
 pub use helpers::{call_block_later, call_block_later_releasing, later, not_drawn, tell, Insets};
@@ -156,6 +159,7 @@ pub(crate) use labels::label_draws_plainly;
 pub use labels::label_look;
 pub(crate) use menus::offer as offer_text_commands;
 pub use notifications::{app_current_notification_settings, app_register_user_notification_settings};
+pub(in crate::apple::screens) use page_and_split::view_joined_window as controller_joined_window;
 #[cfg(target_os = "android")]
 pub use presses::cancel_all;
 pub use presses::{hardware_key, KeyFromPhone};
@@ -260,6 +264,7 @@ pub fn register(registry: &mut Registry) {
 
 /// Registers what adds to the classes of later systems, which have to be there first.
 pub(crate) fn register_late() {
+    configurations::register_late();
     image_assets::register();
     activities::register();
     document_interaction::register();

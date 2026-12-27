@@ -533,6 +533,26 @@ fn collection_operator(list: Vec<Id>, operator: &str, rest: Option<&str>) -> Id 
             }
             array_from(&kept)
         }
+        "@unionOfArrays" | "@distinctUnionOfArrays" => {
+            let distinct = operator == "@distinctUnionOfArrays";
+            let mut kept: Vec<Id> = Vec::new();
+            for collection in values() {
+                let Some(inner) = members(collection) else {
+                    continue;
+                };
+                for candidate in inner {
+                    if !distinct
+                        || !kept.iter().any(|&existing| {
+                            existing == candidate
+                                || runtime::send(existing, "isEqual:", &[candidate]) & BOOL_BYTE_MASK != 0
+                        })
+                    {
+                        kept.push(candidate);
+                    }
+                }
+            }
+            array_from(&kept)
+        }
         other => {
             crate::log!("valueForKeyPath: collection operator {other} not known; nil");
             0

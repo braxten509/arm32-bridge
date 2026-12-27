@@ -26,6 +26,11 @@ pub(super) fn register() {
     split::register();
 }
 
+/// Handles a container controller's view joining a window (such as collapsing a narrow split).
+pub(in crate::apple::screens) fn view_joined_window(view: Id) {
+    split_layout::view_joined_window(view);
+}
+
 /// Loads a container controller's nib or storyboard view when present, falling back to a plain view.
 fn load_container_view(this: Id) {
     if crate::apple::screens::storyboard::has_interface_file(this) {

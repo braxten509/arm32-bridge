@@ -279,5 +279,8 @@ extern "C" fn popover(this: Id, selector: Sel) -> Id {
 }
 
 extern "C" fn coordinator(this: Id, _: Sel) -> Id {
+    if property_get(this, "hideCoordinator") == Some(1) {
+        return 0;
+    }
     super::transition::coordinator_of(this)
 }

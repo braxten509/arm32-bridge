@@ -55,9 +55,11 @@ thread_local! {
     static ASKED: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
 }
 
-const SLIDER_HEIGHT: f64 = 33.0;
+const SLIDER_HEIGHT: f64 = 34.0;
 const PROGRESS_HEIGHT: f64 = 4.0;
+const PROGRESS_BAR_HEIGHT: f64 = 5.0 / 3.0;
 const BAR_HEIGHT: f64 = 44.0;
+const SEARCH_BAR_HEIGHT: f64 = 56.0;
 const TAB_BAR_HEIGHT: f64 = 49.0;
 const DOT_WIDTH: f64 = 16.0;
 const DOTS_HEIGHT: f64 = 26.0;
@@ -66,13 +68,25 @@ const EMPTY_BUTTON: Size = Size {
     width: 30.0,
     height: 34.0,
 };
+const EMPTY_SYSTEM_BUTTON: Size = Size {
+    width: 30.0,
+    height: 30.0,
+};
+const SYSTEM_BUTTON_TYPE: u64 = 1;
+const CLOSE_BUTTON_TYPE: u64 = 7;
 const TITLE_ROOM: f64 = 12.0;
 const BUTTON_TEXT_SIZE: f64 = 17.0;
-/// `UITextBorderStyleRoundedRect`, its height, and the room beside the text of a text box.
+/// `UITextBorderStyle` values and their horizontal/minimum-height padding.
+const LINE_BORDER: u64 = 1;
+const BEZEL_BORDER: u64 = 2;
 const ROUNDED_BORDER: u64 = 3;
-const ROUNDED_HEIGHT: f64 = 34.0;
-const ROUNDED_ROOM: f64 = 14.0;
 const TEXT_BOX_ROOM: f64 = 5.0;
+const LINE_BOX_ROOM: f64 = 13.0;
+const FRAMED_BOX_ROOM: f64 = 33.0;
+const PLAIN_FIELD_HEIGHT: f64 = 22.0;
+const LINE_FIELD_HEIGHT: f64 = 30.0;
+const BEZEL_FIELD_HEIGHT: f64 = 32.0;
+const ROUNDED_HEIGHT: f64 = 34.0;
 
 /// Which way a view resists: growing past its own size, or shrinking below it.
 #[derive(Clone, Copy)]
@@ -97,7 +111,7 @@ pub(super) fn register() {
             ),
         ],
     );
-    let sizes: [(&str, extern "C" fn(Id, Sel) -> Size); 11] = [
+    let sizes: [(&str, extern "C" fn(Id, Sel) -> Size); 12] = [
         ("UILabel", label_size),
         ("UIButton", button_size),
         ("UIImageView", picture_size),
@@ -106,7 +120,8 @@ pub(super) fn register() {
         ("UIProgressView", progress_size),
         ("UIActivityIndicatorView", spinner_size),
         ("UIPageControl", dots_size),
-        ("UISearchBar", bar_size),
+        ("UISearchBar", search_bar_size),
+        ("UINavigationBar", bar_size),
         ("UIToolbar", bar_size),
         ("UITabBar", tab_bar_size),
     ];
@@ -321,8 +336,15 @@ extern "C" fn button_size(this: Id, _: Sel) -> Size {
     } else {
         image_points(picture)
     };
+    if title.is_empty() && property_get(this, "buttonType") == Some(CLOSE_BUTTON_TYPE) {
+        return EMPTY_SYSTEM_BUTTON;
+    }
     if title.is_empty() && picture.width == 0.0 {
-        return EMPTY_BUTTON;
+        return if property_get(this, "buttonType") == Some(SYSTEM_BUTTON_TYPE) {
+            EMPTY_SYSTEM_BUTTON
+        } else {
+            EMPTY_BUTTON
+        };
     }
     let room = property_get(this, "contentEdgeInsets")
         .map_or(Insets::default(), |pointer| unsafe { *(pointer as *const Insets) });
@@ -352,10 +374,15 @@ extern "C" fn text_box_size(this: Id, _: Sel) -> Size {
     };
     let text = one_line(&shown, get_id(this, "font"));
     let line = one_line("Ag", get_id(this, "font")).height;
-    let rounded = property_get(this, "borderStyle") == Some(ROUNDED_BORDER);
+    let (extra_width, minimum_height) = match property_get(this, "borderStyle").unwrap_or(0) {
+        LINE_BORDER => (LINE_BOX_ROOM, LINE_FIELD_HEIGHT),
+        BEZEL_BORDER => (FRAMED_BOX_ROOM, BEZEL_FIELD_HEIGHT),
+        ROUNDED_BORDER => (FRAMED_BOX_ROOM, ROUNDED_HEIGHT),
+        _ => (TEXT_BOX_ROOM, PLAIN_FIELD_HEIGHT),
+    };
     Size {
-        width: text.width + if rounded { ROUNDED_ROOM } else { TEXT_BOX_ROOM },
-        height: if rounded { ROUNDED_HEIGHT.max(line) } else { line.ceil() },
+        width: (text.width + extra_width).ceil(),
+        height: line.ceil().max(minimum_height),
     }
 }
 
@@ -380,8 +407,17 @@ extern "C" fn slider_size(this: Id, _: Sel) -> Size {
     only_high(SLIDER_HEIGHT + slider_tracks::room_below(this))
 }
 
-extern "C" fn progress_size(_this: Id, _: Sel) -> Size {
-    only_high(PROGRESS_HEIGHT)
+extern "C" fn progress_size(this: Id, _: Sel) -> Size {
+    let height = if property_get(this, "progressViewStyle") == Some(1) {
+        PROGRESS_BAR_HEIGHT
+    } else {
+        PROGRESS_HEIGHT
+    };
+    only_high(height)
+}
+
+extern "C" fn search_bar_size(_this: Id, _: Sel) -> Size {
+    only_high(SEARCH_BAR_HEIGHT)
 }
 
 extern "C" fn bar_size(_this: Id, _: Sel) -> Size {

@@ -23,7 +23,7 @@ use crate::apple::core_data::{attributed, string};
 use crate::apple::graphics::drawing::{darker_image, rich_box, text_box, Rich, Style};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
-use crate::apple::screens::views::{image_points, send_rect, view_frame, view_state};
+use crate::apple::screens::views::{image_points, screen_points, send_rect, view_frame, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
@@ -463,17 +463,19 @@ fn place_parts(button: Id, content: Rect) -> (Rect, Rect) {
         CONTENT_ALIGNMENT_END => area.origin.y + area.size.height - height,
         _ => area.origin.y + (area.size.height - height) / 2.0,
     };
+    let scale = screen_points().2.max(1.0);
+    let snap = |value: f64| (value * scale).round() / scale;
     let image_rect = Rect {
         origin: Point {
-            x: across(image_area, 0.0),
-            y: down(image_area, image_size.height),
+            x: snap(across(image_area, 0.0)),
+            y: snap(down(image_area, image_size.height)),
         },
         size: image_size,
     };
     let title_rect = Rect {
         origin: Point {
-            x: across(title_area, image_size.width),
-            y: down(title_area, title_size.height),
+            x: snap(across(title_area, image_size.width)),
+            y: snap(down(title_area, title_size.height)),
         },
         size: title_size,
     };

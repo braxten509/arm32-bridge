@@ -30,34 +30,72 @@ pub(super) fn register() {
 }
 
 extern "C" fn convert_point_to(this: Id, _: Sel, point: Point, other: Id) -> Point {
-    convert_point(between(this, other), point)
+    convert_point(between(this, this, other), point)
 }
 
 extern "C" fn convert_point_from(this: Id, _: Sel, point: Point, other: Id) -> Point {
-    convert_point(between(other, this), point)
+    convert_point(between(this, other, this), point)
 }
 
 extern "C" fn convert_rect_to(this: Id, _: Sel, rect: Rect, other: Id) -> Rect {
-    convert_rect(between(this, other), rect)
+    convert_rect(between(this, this, other), rect)
 }
 
 extern "C" fn convert_rect_from(this: Id, _: Sel, rect: Rect, other: Id) -> Rect {
-    convert_rect(between(other, this), rect)
+    convert_rect(between(this, other, this), rect)
 }
 
-fn between(from: Id, to: Id) -> Transform {
-    let back = geometry::invert(to_screen(to)).unwrap_or(IDENTITY);
-    geometry::concat(to_screen(from), back)
+fn between(receiver: Id, from: Id, to: Id) -> Transform {
+    let other = if receiver == from { to } else { from };
+    let (from_screen, to_target) = if is_detached_view(receiver) && !same_tree(receiver, other) {
+        if receiver == from {
+            (to_screen(from), IDENTITY)
+        } else {
+            (IDENTITY, to_screen(to))
+        }
+    } else {
+        (to_screen(from), to_screen(to))
+    };
+    let back = geometry::invert(to_target).unwrap_or(IDENTITY);
+    geometry::concat(from_screen, back)
+}
+
+fn is_view(space: Id) -> bool {
+    space != 0 && {
+        let class = lock().class_of(space);
+        let view_class = runtime::class_named("UIView");
+        lock().is_subclass(class, view_class)
+    }
+}
+
+fn root_of(mut view: Id) -> Id {
+    while view != 0 {
+        let parent = super::view_state(view).superview;
+        if parent == 0 {
+            return view;
+        }
+        view = parent;
+    }
+    0
+}
+
+fn is_detached_view(space: Id) -> bool {
+    if !is_view(space) {
+        return false;
+    }
+    let root = root_of(space);
+    let class = lock().class_of(root);
+    let window_class = runtime::class_named("UIWindow");
+    !lock().is_subclass(class, window_class)
+}
+
+fn same_tree(first: Id, second: Id) -> bool {
+    is_view(first) && is_view(second) && root_of(first) == root_of(second)
 }
 
 /// How places in `space` become screen points; anything but a view uses those already.
 fn to_screen(space: Id) -> Transform {
-    let is_view = space != 0 && {
-        let class = lock().class_of(space);
-        let view_class = runtime::class_named("UIView");
-        lock().is_subclass(class, view_class)
-    };
-    if is_view {
+    if is_view(space) {
         touch::view_to_screen(space)
     } else {
         IDENTITY

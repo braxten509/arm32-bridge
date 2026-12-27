@@ -29,8 +29,10 @@ fn own(scroll: Id, key: &'static str, class_name: &str) -> Id {
     // Its view holds it, as long as there is one.
     property_set(scroll, key, recognizer as u64);
     runtime::send(recognizer, "setDelaysTouchesEnded:", &[0]);
-    let is_on = get_flag(scroll, "scrollEnabled", true);
-    runtime::send(recognizer, "setEnabled:", &[usize::from(is_on)]);
+    if key != PINCH {
+        let is_on = get_flag(scroll, "scrollEnabled", true);
+        runtime::send(recognizer, "setEnabled:", &[usize::from(is_on)]);
+    }
     recognizer
 }
 
@@ -39,9 +41,9 @@ pub(crate) fn make_scroll_gestures(view: Id) {
     if !class_is(view, "UIScrollView") {
         return;
     }
-    own(view, PAN, "UIPanGestureRecognizer");
+    own(view, PAN, "UIScrollViewPanGestureRecognizer");
     if get_id(view, PINCH) == 0 && scroll_zoom::has_range(view) {
-        own(view, PINCH, "UIPinchGestureRecognizer");
+        own(view, PINCH, "UIScrollViewPinchGestureRecognizer");
     }
     if get_id(view, BAR) == 0 {
         let holding = own(view, BAR, "UILongPressGestureRecognizer");
@@ -55,7 +57,7 @@ pub(crate) fn scroll_gesture_takes(scroll: Id, recognizer: Id, point: Point) -> 
 }
 
 pub(super) extern "C" fn pan_gesture(this: Id, _: Sel) -> Id {
-    own(this, PAN, "UIPanGestureRecognizer")
+    own(this, PAN, "UIScrollViewPanGestureRecognizer")
 }
 
 /// Nil as long as the scroll view can't be zoomed.
@@ -63,7 +65,7 @@ pub(super) extern "C" fn pinch_gesture(this: Id, _: Sel) -> Id {
     if get_id(this, PINCH) == 0 && !scroll_zoom::has_range(this) {
         return 0;
     }
-    own(this, PINCH, "UIPinchGestureRecognizer")
+    own(this, PINCH, "UIScrollViewPinchGestureRecognizer")
 }
 
 /// The answer of those whose recognizer goes before the one that drags a scroll view.
@@ -74,7 +76,7 @@ pub(super) extern "C" fn goes_first(_: Id, _: Sel, _recognizer: Id, other: Id) -
 
 /// The recognizers follow `scrollEnabled`; turning it off ends a drag.
 pub(super) fn enabled_changed(scroll: Id, is_on: bool) {
-    for key in [PAN, PINCH, BAR] {
+    for key in [PAN, BAR] {
         let recognizer = get_id(scroll, key);
         if recognizer != 0 {
             runtime::send(recognizer, "setEnabled:", &[usize::from(is_on)]);

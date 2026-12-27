@@ -17,7 +17,7 @@ use crate::loader::symbols::{leak, Registry};
 
 const BASE: &str = "UICellAccessory";
 /// `UICellAccessoryStandardDimension`
-pub(super) const STANDARD_WIDTH: f64 = f64::MAX;
+pub(super) const STANDARD_WIDTH: f64 = -f64::MAX;
 /// `UICellAccessoryDisplayedState`: always, only while the list is edited, only while it is not.
 const ALWAYS: isize = 0;
 const WHEN_EDITING: isize = 1;
@@ -64,6 +64,7 @@ const fn accessory(name: &'static str, properties: &'static [(&'static str, Prop
 type PropertyKind = crate::apple::shared::described::Kind;
 const ACTION: (&str, PropertyKind) = ("actionHandler", Copied);
 const BACKGROUND: (&str, PropertyKind) = ("backgroundColor", Strong);
+const STANDARD_ROOM: (&str, PropertyKind) = ("reservedLayoutWidth", Real(STANDARD_WIDTH));
 
 const CLASSES: &[Described] = &[
     Described {
@@ -78,13 +79,26 @@ const CLASSES: &[Described] = &[
     },
     accessory(
         KINDS[0].1,
-        &[BACKGROUND, ACTION, ("displayedState", Whole(WHEN_EDITING))],
+        &[
+            BACKGROUND,
+            ACTION,
+            STANDARD_ROOM,
+            ("displayedState", Whole(WHEN_EDITING)),
+        ],
     ),
     accessory(
         KINDS[1].1,
-        &[BACKGROUND, ACTION, ("displayedState", Whole(WHEN_EDITING))],
+        &[
+            BACKGROUND,
+            ACTION,
+            STANDARD_ROOM,
+            ("displayedState", Whole(WHEN_EDITING)),
+        ],
     ),
-    accessory(KINDS[2].1, &[BACKGROUND, ("displayedState", Whole(WHEN_EDITING))]),
+    accessory(
+        KINDS[2].1,
+        &[BACKGROUND, STANDARD_ROOM, ("displayedState", Whole(WHEN_EDITING))],
+    ),
     accessory(
         KINDS[3].1,
         &[
@@ -92,6 +106,7 @@ const CLASSES: &[Described] = &[
             ("placement", Whole(0)),
             ("maintainsFixedSize", Flag(false)),
             ("position", Copied),
+            STANDARD_ROOM,
         ],
     ),
     accessory(
@@ -106,14 +121,15 @@ const CLASSES: &[Described] = &[
         KINDS[5].1,
         &[("menu", Copied), ("selectedElementDidChangeHandler", Copied)],
     ),
-    accessory(KINDS[6].1, &[ACTION]),
-    accessory(KINDS[7].1, &[]),
+    accessory(KINDS[6].1, &[ACTION, STANDARD_ROOM]),
+    accessory(KINDS[7].1, &[STANDARD_ROOM]),
     accessory(KINDS[8].1, &[ACTION, ("style", Whole(0))]),
     accessory(KINDS[9].1, &[]),
     accessory(
         KINDS[10].1,
         &[
             ("showsVerticalSeparator", Flag(true)),
+            STANDARD_ROOM,
             ("displayedState", Whole(WHEN_EDITING)),
         ],
     ),
@@ -234,12 +250,16 @@ pub(super) fn of_side(all: &[Id], is_leading: bool, is_editing: bool) -> Vec<(Ki
         .collect();
     side.sort_by_key(|(kind, _)| *kind as usize);
     let (custom, mut placed): (Vec<_>, Vec<_>) = side.into_iter().partition(|(kind, _)| *kind == Kind::Custom);
+    let mut without_wish = 0;
     for (kind, accessory) in custom {
         let others: Vec<Id> = placed.iter().map(|(_, other)| *other).collect();
-        // Without a wish it stands next to the row's contents.
-        let usual = if is_leading { others.len() } else { 0 };
+        // Without a wish they stand next to the row's contents, in the order the program gave.
+        let usual = if is_leading { others.len() } else { without_wish };
         let place = match get_id(accessory, "position") {
-            0 => usual,
+            0 => {
+                without_wish += 1;
+                usual
+            }
             block => place_from(block, &others).min(others.len()),
         };
         placed.insert(place, (kind, accessory));
