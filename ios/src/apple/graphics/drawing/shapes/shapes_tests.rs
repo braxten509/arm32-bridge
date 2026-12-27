@@ -15,6 +15,7 @@ use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::run;
 
+use super::super::clip::Clip;
 use super::super::tests::{header, png_of};
 use super::super::{
     bitmap_context_create, bitmap_context_create_image, bitmap_context_get_bytes_per_row, bitmap_context_get_data,
@@ -88,7 +89,7 @@ fn rectangle_clip_covers_interior_edge_and_outside() {
 #[test]
 fn closed_context_lets_go_of_its_clip_saved_states_and_path() {
     let mut surface = Canvas::new(std::ptr::null_mut(), 64, 64, 8, 0, Space::Rgb, PREMULTIPLIED_LAST).unwrap();
-    surface.state.clip = Some(Arc::new(vec![1.0; 64 * 64]));
+    surface.state.clip = Some(Clip::default());
     surface.saved.push(surface.state.clone());
     surface.path.move_to((1.0, 1.0));
     surface.close();

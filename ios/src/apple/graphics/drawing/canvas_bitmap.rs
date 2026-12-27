@@ -182,26 +182,27 @@ impl Canvas {
                 rect.origin.y + frac_y * rect.size.height,
             )
         });
+        let (across, up) = self.limits();
         let x0 = corners
             .iter()
             .map(|corner| corner.0)
             .fold(f64::INFINITY, f64::min)
-            .max(0.0);
+            .max(across.start as f64);
         let x1 = corners
             .iter()
             .map(|corner| corner.0)
             .fold(f64::NEG_INFINITY, f64::max)
-            .min(self.width as f64);
+            .min(across.end as f64);
         let y0 = corners
             .iter()
             .map(|corner| corner.1)
             .fold(f64::INFINITY, f64::min)
-            .max(0.0);
+            .max(up.start as f64);
         let y1 = corners
             .iter()
             .map(|corner| corner.1)
             .fold(f64::NEG_INFINITY, f64::max)
-            .min(self.height as f64);
+            .min(up.end as f64);
         if !(x0 < x1 && y0 < y1) {
             return true;
         }
@@ -253,10 +254,10 @@ impl Canvas {
 
         let alpha = self.state.alpha as f32;
         let clear = self.state.blend_mode == shapes::BLEND_CLEAR;
-        let clip = self.state.clip.clone();
+        let clip = self.state.clip.clone().filter(|clip| !clip.is_box());
         let premul = source_fast.alpha && !source.premultiplied;
         let data = bitmap.data.as_slice();
-        let (width, height) = (self.width, self.height);
+        let height = self.height;
         let (bytes_per_row, dest_bytes) = (self.bytes_per_row, self.layout.bytes);
         let memory = self.memory();
         #[cfg(test)]
@@ -276,8 +277,8 @@ impl Canvas {
                 }
                 let dev_x = col_index + x_start;
                 let mut factor = coverage * alpha;
-                if let Some(clip_mask) = &clip {
-                    factor *= clip_mask[dev_y * width + dev_x];
+                if let Some(clip) = &clip {
+                    factor *= clip.share(dev_x, dev_y);
                 }
                 let factor_fix = (factor * FIX as f32).round().clamp(0.0, FIX as f32) as u32;
                 if factor_fix == 0 {
@@ -420,7 +421,7 @@ impl Canvas {
         if bitmap.width == 0 || (x1 - x0) as usize != bitmap.width || (y1 - y0) as usize != bitmap.height {
             return false;
         }
-        let straight = self.state.clip.is_none()
+        let straight = self.is_clipped_to_box()
             && self.state.blend_mode == shapes::BLEND_NORMAL
             && self.cover.is_none()
             && self.state.alpha == 1.0

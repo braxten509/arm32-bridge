@@ -13,6 +13,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use super::clip::Clip;
 use super::color_space::space_components;
 use super::compose;
 use super::pixel_format::{
@@ -44,8 +45,8 @@ pub(super) struct GraphicsState {
     pub(super) stroke_space: Space,
     /// Active `CGBlendMode` passed to `shapes::composite`.
     pub(super) blend_mode: i32,
-    /// Per-device-pixel clip mask stored in rows from the bottom.
-    pub(super) clip: Option<Arc<Vec<f32>>>,
+    /// Where drawing is let through; none lets it through everywhere.
+    pub(super) clip: Option<Clip>,
     /// Active `CGTextDrawingMode` (fill, stroke, or both).
     pub(super) text_mode: i32,
     /// Active shadow state (`CGContextSetShadow`): device-pixel offset (y up), blur, and color.

@@ -34,7 +34,7 @@ impl Canvas {
     /// modes leave uncovered portions of edge pixels untouched.
     pub(super) fn blend(&mut self, x: usize, y: usize, source: [f32; 4], cover: f32, blend: &Blend) {
         let weight = match &self.state.clip {
-            Some(clip) => cover * clip.get(y * self.width + x).copied().unwrap_or(0.0),
+            Some(clip) => cover * clip.share(x, y),
             None => cover,
         };
         let width = self.width;
@@ -83,26 +83,27 @@ impl Canvas {
                 rect.origin.y + frac_y * rect.size.height,
             )
         });
+        let (across, up) = self.limits();
         let x0 = corners
             .iter()
             .map(|corner| corner.0)
             .fold(f64::INFINITY, f64::min)
-            .max(0.0);
+            .max(across.start as f64);
         let x1 = corners
             .iter()
             .map(|corner| corner.0)
             .fold(f64::NEG_INFINITY, f64::max)
-            .min(self.width as f64);
+            .min(across.end as f64);
         let y0 = corners
             .iter()
             .map(|corner| corner.1)
             .fold(f64::INFINITY, f64::min)
-            .max(0.0);
+            .max(up.start as f64);
         let y1 = corners
             .iter()
             .map(|corner| corner.1)
             .fold(f64::NEG_INFINITY, f64::max)
-            .min(self.height as f64);
+            .min(up.end as f64);
         if !(x0 < x1 && y0 < y1) {
             return;
         }
@@ -188,7 +189,7 @@ impl Canvas {
         #[cfg(test)]
         FILL_PIXEL_STEPS.with(|steps_cell| steps_cell.set(0));
         let ctm = self.state.ctm;
-        if self.state.clip.is_some()
+        if !self.is_clipped_to_box()
             || self.cover.is_some()
             || self.state.blend_mode != shapes::BLEND_NORMAL
             || ctm.b != 0.0
@@ -206,26 +207,27 @@ impl Canvas {
                 rect.origin.y + frac_y * rect.size.height,
             )
         });
+        let (across, up) = self.limits();
         let x0 = corners
             .iter()
             .map(|corner| corner.0)
             .fold(f64::INFINITY, f64::min)
-            .max(0.0);
+            .max(across.start as f64);
         let x1 = corners
             .iter()
             .map(|corner| corner.0)
             .fold(f64::NEG_INFINITY, f64::max)
-            .min(self.width as f64);
+            .min(across.end as f64);
         let y0 = corners
             .iter()
             .map(|corner| corner.1)
             .fold(f64::INFINITY, f64::min)
-            .max(0.0);
+            .max(up.start as f64);
         let y1 = corners
             .iter()
             .map(|corner| corner.1)
             .fold(f64::NEG_INFINITY, f64::max)
-            .min(self.height as f64);
+            .min(up.end as f64);
         if !(x0 < x1 && y0 < y1) {
             return true;
         }
@@ -343,16 +345,19 @@ impl Canvas {
         Some((x0, x1, y0, y1))
     }
 
-    /// Clamps a whole-pixel device box to the canvas dimensions as `(x_range, y_range)`.
+    /// Clamps a whole-pixel device box to what may be drawn on, as `(x_range, y_range)`.
     pub(super) fn cut(&self, (x0, x1, y0, y1): (i64, i64, i64, i64)) -> (Range<usize>, Range<usize>) {
-        let range =
-            |low: i64, high: i64, most: usize| low.clamp(0, most as i64) as usize..high.clamp(0, most as i64) as usize;
-        (range(x0, x1, self.width), range(y0, y1, self.height))
+        let within = |low: i64, high: i64, limit: Range<usize>| {
+            let (least, most) = (limit.start as i64, limit.end as i64);
+            low.clamp(least, most) as usize..high.clamp(least, most) as usize
+        };
+        let (across, up) = self.limits();
+        (within(x0, x1, across), within(y0, y1, up))
     }
 
     /// Fast row-wise clear for unclipped rectangles aligned to whole device pixels.
     pub(super) fn clear_whole_pixels(&mut self, rect: Rect) -> bool {
-        if self.state.clip.is_some() || self.cover.is_some() {
+        if !self.is_clipped_to_box() || self.cover.is_some() {
             return false;
         }
         let Some(area) = self.whole_pixels(rect) else {
@@ -394,8 +399,9 @@ impl Canvas {
             return;
         }
         let alpha = self.state.alpha as f32;
-        for y in 0..self.height {
-            for x in 0..self.width {
+        let (across, up) = self.limits();
+        for y in up {
+            for x in across.clone() {
                 let (user_x, user_y) = geometry::apply(inverse, x as f64 + 0.5, y as f64 + 0.5);
                 let mut fraction = ((user_x - start.x) * delta_x + (user_y - start.y) * delta_y) / length;
                 if fraction < 0.0 {

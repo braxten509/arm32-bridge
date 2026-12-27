@@ -40,6 +40,7 @@ pub use reversed::path_reversed;
 
 pub(super) use blend::{clear_source_counts, composite};
 pub(super) use context_state::{begin_layer_in, end_layer_in, set_blend_mode, set_shadow_and_alpha_in};
+pub(super) use coverage::Cover;
 pub(super) use path_extras::{append_cubic_curve, append_quad_curve, path_from_outline, stroked_outline};
 pub use path_views::{path_lines, path_words};
 pub(super) use paths::draw_path_on;

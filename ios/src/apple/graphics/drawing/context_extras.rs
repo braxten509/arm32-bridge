@@ -10,13 +10,12 @@
 //! Main parts, in order: path/clipping/tiling constants, `register()`, rect-transform helper, and
 //! all 27 `CGContext*` C entry points.
 
-use std::sync::Arc;
-
+use super::clip::Clip;
 use super::context_calls::{canvas, context_draw_image, context_fill_rect};
 use super::image_objects::{image, is_mask};
 use super::pdf::{begin_page_with_rect, draw_pdf_page_on_context, end_page};
 use super::shading_layer::draw_shading_on_context;
-use super::shapes::{append_cubic_curve, append_quad_curve, path_from_outline, stroked_outline, Outline, Pen};
+use super::shapes::{append_cubic_curve, append_quad_curve, path_from_outline, stroked_outline, Cover, Outline, Pen};
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY, NULL_RECT};
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
@@ -279,7 +278,7 @@ extern "C" fn context_clip_to_mask(context: Id, rect: Rect, mask_image: Id) {
             return;
         };
         if rect.size.width.abs() <= 0.0 || rect.size.height.abs() <= 0.0 {
-            surface.state.clip = Some(Arc::new(vec![0.0; surface.width * surface.height]));
+            surface.state.clip = Some(Clip::default());
             return;
         }
         let mut mask = vec![0.0f32; surface.width * surface.height];
@@ -308,12 +307,13 @@ extern "C" fn context_clip_to_mask(context: Id, rect: Rect, mask_image: Id) {
                 }
             }
         }
-        if let Some(old) = &surface.state.clip {
-            for (value, &previous) in mask.iter_mut().zip(old.iter()) {
-                *value *= previous;
-            }
-        }
-        surface.state.clip = Some(Arc::new(mask));
+        let cover = Cover {
+            left: 0,
+            bottom: 0,
+            width: surface.width,
+            shares: mask,
+        };
+        surface.state.clip = Some(Clip::of_cover(&cover, surface.state.clip.as_ref()));
     }
 }
 
@@ -339,9 +339,9 @@ extern "C" fn context_get_clip_bounding_box(context: Id) -> Rect {
     let inverse = geometry::invert(surface.state.ctm).unwrap_or(IDENTITY);
     let device_rect = if let Some(clip) = &surface.state.clip {
         let (mut min_x, mut min_y, mut max_x, mut max_y) = (surface.width, surface.height, 0usize, 0usize);
-        for y in 0..surface.height {
-            for x in 0..surface.width {
-                if clip[y * surface.width + x] > CLIP_VISIBLE_THRESHOLD {
+        for y in clip.up.clone() {
+            for x in clip.across.clone() {
+                if clip.share(x, y) > CLIP_VISIBLE_THRESHOLD {
                     min_x = min_x.min(x);
                     min_y = min_y.min(y);
                     max_x = max_x.max(x + 1);

@@ -16,14 +16,18 @@ pub(super) type Edge = ((f64, f64), (f64, f64));
 
 /// The covered shares (0..1, or slightly more) of a box of device pixels, rows from the bottom.
 #[derive(Default)]
-pub(super) struct Cover {
-    pub(super) left: usize,
-    pub(super) bottom: usize,
-    pub(super) width: usize,
-    pub(super) shares: Vec<f32>,
+pub(in crate::apple::graphics::drawing) struct Cover {
+    pub(in crate::apple::graphics::drawing) left: usize,
+    pub(in crate::apple::graphics::drawing) bottom: usize,
+    pub(in crate::apple::graphics::drawing) width: usize,
+    pub(in crate::apple::graphics::drawing) shares: Vec<f32>,
 }
 
 impl Cover {
+    pub(in crate::apple::graphics::drawing) fn height(&self) -> usize {
+        self.shares.len() / self.width.max(1)
+    }
+
     /// Its rows from the bottom, each with its place.
     pub(super) fn rows(&self) -> impl Iterator<Item = (usize, &[f32])> {
         let rows = self.shares.chunks_exact(self.width.max(1));

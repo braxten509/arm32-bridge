@@ -14,6 +14,7 @@ use crate::apple::graphics::geometry::{self, Point, Rect};
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
+use super::super::clip::Clip;
 use super::super::{canvas, classes, complain, premultiply, scaled, state, Area, Blend, Canvas, Gradient};
 use super::coverage::{coverage, Cover};
 use super::outline::Outline;
@@ -115,16 +116,7 @@ impl Canvas {
     /// Intersects the current clip mask with the coverage of `outline`.
     pub(in crate::apple::graphics::drawing) fn clip_to(&mut self, outline: &Outline, even_odd: bool) {
         let cover = coverage(&outline.edges(), even_odd, self.width, self.height);
-        let mut mask = cover.whole(self.width, self.height);
-        for value in mask.iter_mut() {
-            *value = value.min(1.0);
-        }
-        if let Some(old) = &self.state.clip {
-            for (value, old) in mask.iter_mut().zip(old.iter()) {
-                *value *= old;
-            }
-        }
-        self.state.clip = Some(Arc::new(mask));
+        self.state.clip = Some(Clip::of_cover(&cover, self.state.clip.as_ref()));
     }
 
     /// The line settings strokes use from now on.
@@ -144,10 +136,13 @@ impl Canvas {
     /// Paints `color` (straight) where a shape covers.
     fn paint_cover(&mut self, cover: &Cover, color: [f64; 4]) {
         let color = scaled(premultiply(color), self.state.alpha as f32);
-        for (row, shares) in cover.rows() {
-            for (column, &share) in shares.iter().enumerate() {
+        let (across, up) = self.limits();
+        let columns = across.start.max(cover.left)..across.end.min(cover.left + cover.width);
+        for (row, shares) in cover.rows().filter(|(row, _)| up.contains(row)) {
+            for column in columns.clone() {
+                let share = shares[column - cover.left];
                 if share > 0.0 {
-                    self.blend(cover.left + column, row, color, share.min(1.0), &Blend::Over);
+                    self.blend(column, row, color, share.min(1.0), &Blend::Over);
                 }
             }
         }
@@ -172,8 +167,9 @@ impl Canvas {
         );
         let quadratic_term = delta_x * delta_x + delta_y * delta_y - delta_radius * delta_radius;
         let alpha = self.state.alpha as f32;
-        for y in 0..self.height {
-            for x in 0..self.width {
+        let (across, up) = self.limits();
+        for y in up {
+            for x in across.clone() {
                 let (user_x, user_y) = geometry::apply(inverse, x as f64 + 0.5, y as f64 + 0.5);
                 let (offset_x, offset_y) = (user_x - start_center.x, user_y - start_center.y);
                 let linear_term = offset_x * delta_x + offset_y * delta_y + start_radius * delta_radius;

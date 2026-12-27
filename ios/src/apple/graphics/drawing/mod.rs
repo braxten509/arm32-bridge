@@ -15,6 +15,7 @@ mod box_pictures;
 mod canvas_bitmap;
 mod canvas_paint;
 mod canvas_state;
+mod clip;
 mod color_extras;
 mod color_space;
 mod compose;
