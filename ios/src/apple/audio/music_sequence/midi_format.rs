@@ -15,7 +15,8 @@ use super::{
 };
 
 const CHANNELS_TO_TRACKS_FLAG: u32 = 1;
-const INVALID_MIDI_DATA: i32 = -10851;
+const EOF_ERROR: i32 = -10871;
+const BAD_FILE_ERROR: i32 = -10870;
 const MICROSECONDS_PER_MINUTE: f64 = 60_000_000.0;
 
 struct RawMidiEvent {
@@ -28,14 +29,21 @@ pub(super) fn load_smf_bytes(sequence_handle: usize, bytes: &[u8], flags: u32) -
     let Some(sequence_ref) = find_sequence(sequence_handle) else {
         return PARAMETER_ERROR;
     };
-    if bytes.len() < 14 || &bytes[..4] != b"MThd" {
-        return INVALID_MIDI_DATA;
+    if bytes.len() >= 4 && &bytes[..4] != b"MThd" {
+        return BAD_FILE_ERROR;
+    }
+    if bytes.len() < 14 {
+        return EOF_ERROR;
     }
     let header_len = u32::from_be_bytes(bytes[4..8].try_into().unwrap()) as usize;
     if header_len < 6 || bytes.len() < 8 + header_len {
-        return INVALID_MIDI_DATA;
+        return EOF_ERROR;
     }
+    let format = u16::from_be_bytes(bytes[8..10].try_into().unwrap());
     let track_count = u16::from_be_bytes(bytes[10..12].try_into().unwrap()) as usize;
+    if format > 1 || track_count == 0 {
+        return BAD_FILE_ERROR;
+    }
     let division = u16::from_be_bytes(bytes[12..14].try_into().unwrap());
     let ticks_per_quarter = if division & 0x8000 == 0 && division > 0 {
         division as f64
@@ -45,28 +53,46 @@ pub(super) fn load_smf_bytes(sequence_handle: usize, bytes: &[u8], flags: u32) -
 
     let mut cursor = 8 + header_len;
     let mut tempo_events = Vec::new();
-    let mut parsed_tracks: Vec<Vec<StoredEvent>> = Vec::new();
+    let mut parsed_tracks: Vec<(Vec<StoredEvent>, f64)> = Vec::new();
     let mut info = HashMap::new();
+    let mut status = 0;
 
-    for _ in 0..track_count {
-        if cursor + 8 > bytes.len() || &bytes[cursor..cursor + 4] != b"MTrk" {
+    let mut found = 0;
+    while found < track_count {
+        if cursor + 8 > bytes.len() {
+            status = EOF_ERROR;
             break;
         }
+        let header = &bytes[cursor..cursor + 4];
         let chunk_len = u32::from_be_bytes(bytes[cursor + 4..cursor + 8].try_into().unwrap()) as usize;
         cursor += 8;
-        let end = cursor.saturating_add(chunk_len).min(bytes.len());
-        let track_slice = &bytes[cursor..end];
-        cursor = end;
-        let track_events = parse_midi_track(track_slice, ticks_per_quarter, &mut tempo_events, &mut info);
-        if !track_events.is_empty() {
-            parsed_tracks.push(track_events);
+        if cursor.checked_add(chunk_len).is_none_or(|end| end > bytes.len()) {
+            status = EOF_ERROR;
+            break;
+        }
+        let track_slice = &bytes[cursor..cursor + chunk_len];
+        cursor += chunk_len;
+        if header != b"MTrk" {
+            continue;
+        }
+        found += 1;
+        let (track_events, final_beat, saw_end) =
+            parse_midi_track(track_slice, ticks_per_quarter, &mut tempo_events, &mut info);
+        if !track_events.is_empty() || !saw_end {
+            parsed_tracks.push((track_events, final_beat));
+        }
+        if !saw_end {
+            status = EOF_ERROR;
+            break;
         }
     }
+
+    let split_length = parsed_tracks.iter().map(|(_, end)| *end).fold(0.0f64, f64::max);
 
     if flags & CHANNELS_TO_TRACKS_FLAG != 0 {
         let mut by_channel: Vec<Vec<StoredEvent>> = vec![Vec::new(); 16];
         let mut other = Vec::new();
-        for track in parsed_tracks {
+        for (track, _) in parsed_tracks {
             for event in track {
                 if let Some(channel) = event_channel(&event) {
                     by_channel[channel as usize].push(event);
@@ -75,9 +101,13 @@ pub(super) fn load_smf_bytes(sequence_handle: usize, bytes: &[u8], flags: u32) -
                 }
             }
         }
-        parsed_tracks = by_channel.into_iter().filter(|list| !list.is_empty()).collect();
+        parsed_tracks = by_channel
+            .into_iter()
+            .filter(|list| !list.is_empty())
+            .map(|list| (list, split_length))
+            .collect();
         if !other.is_empty() {
-            parsed_tracks.push(other);
+            parsed_tracks.push((other, split_length));
         }
     }
 
@@ -94,11 +124,14 @@ pub(super) fn load_smf_bytes(sequence_handle: usize, bytes: &[u8], flags: u32) -
             }
         }
         sequence.info = info;
-        for events in parsed_tracks {
+        for (events, end_beat) in parsed_tracks {
             let mut state = TrackState::new(sequence_handle, false);
             state.time_resolution = ticks_per_quarter.round() as i16;
             state.events = events;
             state.sort_events();
+            if flags & CHANNELS_TO_TRACKS_FLAG != 0 && end_beat > state.computed_length() {
+                state.custom_length = Some(end_beat);
+            }
             sequence.tracks.push(create_track_handle(state));
         }
         sequence.tempo_track
@@ -110,7 +143,7 @@ pub(super) fn load_smf_bytes(sequence_handle: usize, bytes: &[u8], flags: u32) -
         tempo.events = tempo_events;
         tempo.sort_events();
     }
-    0
+    status
 }
 
 /// Encodes `sequence_handle` into Standard MIDI File (Format 1) bytes.
@@ -153,12 +186,13 @@ fn parse_midi_track(
     ticks_per_quarter: f64,
     tempo_events: &mut Vec<StoredEvent>,
     info: &mut HashMap<String, String>,
-) -> Vec<StoredEvent> {
+) -> (Vec<StoredEvent>, f64, bool) {
     let mut events = Vec::new();
     let mut open_notes: HashMap<(u8, u8), (usize, f64)> = HashMap::new();
     let mut cursor = 0usize;
     let mut tick = 0u64;
     let mut running_status = 0u8;
+    let mut saw_end = false;
 
     while cursor < data.len() {
         let Some((delta, next)) = read_vlq(data, cursor) else {
@@ -184,6 +218,7 @@ fn parse_midi_track(
             let payload = &data[payload_start..payload_end];
             cursor = payload_end;
             if meta_type == 0x2F {
+                saw_end = true;
                 break;
             }
             if meta_type == 0x51 && payload.len() >= 3 {
@@ -234,8 +269,12 @@ fn parse_midi_track(
             let payload_end = payload_start.saturating_add(length as usize).min(data.len());
             let payload = &data[payload_start..payload_end];
             cursor = payload_end;
-            let mut raw = Vec::with_capacity(4 + payload.len());
-            raw.extend_from_slice(&(payload.len() as u32).to_ne_bytes());
+            let total = payload.len() + usize::from(peek == 0xF0);
+            let mut raw = Vec::with_capacity(4 + total);
+            raw.extend_from_slice(&(total as u32).to_ne_bytes());
+            if peek == 0xF0 {
+                raw.push(0xF0);
+            }
             raw.extend_from_slice(payload);
             events.push(StoredEvent {
                 timestamp: beat,
@@ -253,7 +292,10 @@ fn parse_midi_track(
             running_status
         };
         if status < 0x80 {
-            break;
+            while cursor < data.len() && data[cursor] < 0x80 {
+                cursor += 1;
+            }
+            continue;
         }
         let kind = status & 0xF0;
         let channel = status & 0x0F;
@@ -298,7 +340,7 @@ fn parse_midi_track(
             }
         }
     }
-    events
+    (events, tick as f64 / ticks_per_quarter, saw_end)
 }
 
 fn encode_track_chunk(track_handle: usize, ticks_per_quarter: u16) -> Vec<u8> {
@@ -367,9 +409,10 @@ fn encode_track_chunk(track_handle: usize, ticks_per_quarter: u16) -> Vec<u8> {
                 }
                 EVENT_MIDI_RAW_DATA if event.payload.len() >= 4 => {
                     let data = &event.payload[4..];
+                    let body = data.strip_prefix(&[0xF0]).unwrap_or(data);
                     let mut bytes = vec![0xF0];
-                    write_vlq(data.len() as u32, &mut bytes);
-                    bytes.extend_from_slice(data);
+                    write_vlq(body.len() as u32, &mut bytes);
+                    bytes.extend_from_slice(body);
                     raw_events.push(RawMidiEvent {
                         tick: start_tick,
                         bytes,

@@ -101,6 +101,27 @@ fn format_of(description: Id) -> Option<Asbd> {
     with_part_ref(description, |part| part.format.as_ref().map(|format| **format)).flatten()
 }
 
+/// What a sound format description says, for those outside who build formats from it.
+pub(crate) struct SoundDescription {
+    pub format: Asbd,
+    /// The bytes of its `AudioChannelLayout` and of its magic cookie; empty when it has none.
+    pub layout: Arc<Vec<u8>>,
+    pub cookie: Arc<Vec<u8>>,
+}
+
+/// Reads a sound format description; none for any other object.
+pub(crate) fn sound_description(description: Id) -> Option<SoundDescription> {
+    let format = format_of(description)?;
+    let (layout, cookie) = kept()
+        .as_ref()
+        .and_then(|table| {
+            let entry = table.get(&description)?;
+            Some((entry.layout.clone(), entry.cookie.clone()))
+        })
+        .unwrap_or_default();
+    Some(SoundDescription { format, layout, cookie })
+}
+
 /// A game's bytes, or none.
 ///
 /// # Safety

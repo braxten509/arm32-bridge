@@ -3,6 +3,7 @@
 #
 # Columns: our class, its protocols and all they include. Kept by hand; `class_protocols.tsv` has the public classes.
 MTL4Archive	MTL4Archive
+MPMusicPlayerController	MPSystemMusicPlayerController
 MTL4ComputeCommandEncoder	MTL4CommandEncoder MTL4ComputeCommandEncoder
 MTL4MachineLearningCommandEncoder	MTL4CommandEncoder MTL4MachineLearningCommandEncoder
 MTL4RenderCommandEncoder	MTL4CommandEncoder MTL4RenderCommandEncoder
@@ -43,6 +44,7 @@ UITextSearchAggregator	UITextSearchAggregator
 UITextSelectionHandleView	UICoordinateSpace UITextSelectionHandleView
 UITextSelectionHighlightView	UICoordinateSpace UITextSelectionHighlightView
 UIViewPropertyAnimator	UIDragAnimating UITabBarControllerSidebarAnimating
+_AUMessageChannel	AUMessageChannel
 _NSCollectionLayoutContainer	NSCollectionLayoutContainer
 _NSCollectionLayoutEnvironment	NSCollectionLayoutEnvironment
 _NSDefaultSectionInfo	NSFetchedResultsSectionInfo

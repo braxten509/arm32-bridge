@@ -12,17 +12,17 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use super::graph::{
-    components, next_generation, with_graph, with_input, NodeConnection, ELEMENT_COUNT, INVALID_PROPERTY,
-    MAXIMUM_FRAMES_PER_SLICE, NODE_NOT_FOUND, PARAMETER_ERROR, SET_RENDER_CALLBACK, STREAM_FORMAT,
+    components, next_generation, with_graph, with_input, NodeConnection, BUILTIN_COMPONENTS, ELEMENT_COUNT,
+    INVALID_PROPERTY, MAXIMUM_FRAMES_PER_SLICE, NODE_NOT_FOUND, PARAMETER_ERROR, SET_RENDER_CALLBACK, STREAM_FORMAT,
 };
 use super::unit_controls;
 use crate::apple::core_data::string;
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::{leak, Registry};
 
 const INTERACTION_CONNECTION: u32 = 1;
 const INTERACTION_INPUT_CALLBACK: u32 = 2;
-const DEFAULT_COMPONENT_VERSION: u32 = 0x0001_0000;
 const ASBD_SIZE: u32 = 40;
 const PARAMETER_EVENT_IMMEDIATE: u32 = 1;
 const PARAMETER_EVENT_RAMPED: u32 = 2;
@@ -531,21 +531,17 @@ extern "C" fn component_copy_name(component: usize, out_name: *mut Id) -> i32 {
         .find(|entry| entry.handle == component)
         .map(|entry| entry.name.clone())
     {
-        unsafe { *out_name = string::make(&name) };
+        let created = string::make(&name);
+        counted::keep(created);
+        unsafe { *out_name = created };
         return 0;
     }
-    if !components().contains(&component) {
+    let Some(index) = components().iter().position(|&handle| handle == component) else {
         return PARAMETER_ERROR;
-    }
-    let words = unsafe { *(component as *const [u32; 5]) };
-    let label = match &words[1].to_be_bytes() {
-        b"rioc" => "Apple: RemoteIO",
-        b"vpio" => "Apple: VoiceProcessingIO",
-        b"3dem" => "Apple: AU3DMixerEmbedded",
-        b"mcmx" => "Apple: AUMultiChannelMixer",
-        _ => "Apple: AudioUnit",
     };
-    unsafe { *out_name = string::make(label) };
+    let created = string::make(BUILTIN_COMPONENTS[index].3);
+    counted::keep(created);
+    unsafe { *out_name = created };
     0
 }
 
@@ -563,10 +559,10 @@ extern "C" fn component_get_version(component: usize, out_version: *mut u32) -> 
         unsafe { *out_version = version };
         return 0;
     }
-    if !components().contains(&component) {
+    let Some(index) = components().iter().position(|&handle| handle == component) else {
         return PARAMETER_ERROR;
-    }
-    unsafe { *out_version = DEFAULT_COMPONENT_VERSION };
+    };
+    unsafe { *out_version = BUILTIN_COMPONENTS[index].2 };
     0
 }
 

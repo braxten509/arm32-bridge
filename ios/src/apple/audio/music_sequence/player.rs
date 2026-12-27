@@ -81,6 +81,19 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("MusicPlayerGetPlayRateScalar", get_play_rate_scalar as usize);
 }
 
+/// Whether any living `MusicPlayer` currently holds `sequence`.
+pub(super) fn sequence_in_use(sequence: usize) -> bool {
+    let players: Vec<Arc<Mutex<PlayerState>>> = PLAYERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .map(|table| table.values().cloned().collect())
+        .unwrap_or_default();
+    players
+        .iter()
+        .any(|player| player.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).sequence == sequence)
+}
+
 fn find_player(handle: usize) -> Option<Arc<Mutex<PlayerState>>> {
     PLAYERS
         .lock()
@@ -148,6 +161,9 @@ extern "C" fn get_sequence(handle: usize, out_sequence: *mut usize) -> i32 {
         return PARAMETER_ERROR;
     }
     let sequence = player.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).sequence;
+    if sequence == 0 {
+        return NO_SEQUENCE;
+    }
     unsafe { *out_sequence = sequence };
     0
 }

@@ -8,12 +8,11 @@
 
 use crate::apple::screens::views::count_as_shown;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once};
 
 use super::test_taps::{
     arm_test_taps, disarm_test_taps, lifted, line_logged, next_test_tap, parse_test_taps, screen_settled_with,
-    settled_target, tap_can_lift, tap_should_lift, taps_lock_available, view_needs_frame_wait, TestTap, Trigger,
+    settled_target, tap_can_lift, tap_should_lift, view_needs_frame_wait, TestTap, Trigger,
 };
 use crate::apple::graphics::geometry::{Point, Rect, Transform};
 use crate::apple::shared::counted;
@@ -55,23 +54,21 @@ fn test_tap_steps_that_make_no_sense_are_left_out() {
     assert_eq!(taps[0].on, Trigger::Line("go".to_string()));
 }
 
-/// Ensures `screen_settled_with` drops the tap-queue lock before calling game hit-testing code.
+/// A line the game logs while it is asked who is under the finger is seen at once; a held tap list would never return.
 #[test]
-fn settling_hit_tests_without_holding_the_test_taps() {
+fn line_logged_while_hit_testing_is_seen() {
     let _turn = ARMED_TAPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static SENT: Mutex<Vec<f64>> = Mutex::new(Vec::new());
-    static FREE: AtomicBool = AtomicBool::new(false);
     fn record(tap: TestTap) {
         SENT.lock().unwrap().push(tap.from.x);
     }
-    arm_test_taps(parse_test_taps("ready=>3,4"), record);
+    arm_test_taps(parse_test_taps("every=line while hit-testing=>7,7;ready=>3,4"), record);
     screen_settled_with(|_| {
-        FREE.store(taps_lock_available(), Ordering::SeqCst);
+        line_logged("line while hit-testing");
         true
     });
     disarm_test_taps();
-    assert!(FREE.load(Ordering::SeqCst), "the test taps were held while hit-testing");
-    assert_eq!(*SENT.lock().unwrap(), [3.0]);
+    assert_eq!(*SENT.lock().unwrap(), [7.0, 3.0]);
 }
 
 #[test]

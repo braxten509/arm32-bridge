@@ -1,17 +1,19 @@
 //! `AVAudioPCMBuffer`: samples in memory that a game fills or reads directly.
 //!
-//! Used by `super::{player, player_objects, files, converters, engine_objects, news}`. Uses
-//! `super::{formats, trouble}` and `crate::apple::audio::{audio_file, audio_queue}` for the C
-//! description of samples and their conversion to floats.
+//! Used by `super::{player, player_objects, files, converters, engine_objects, news}` and
+//! `super::compressed_buffer`. Uses `super::{formats, news, trouble}` and
+//! `crate::apple::audio::{audio_file, audio_queue}` for the C description of samples and their
+//! conversion to floats.
 //!
-//! Main parts, in order: `Samples` (the shared memory with its C buffer lists), making and finding
-//! buffers, and the Objective-C handlers.
+//! Main parts, in order: `Samples` (the shared memory with its C buffer lists), making, wrapping
+//! and finding buffers, and the Objective-C handlers.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::formats::{format_of, is_sound, is_together};
+use super::news::{self, Handler, News};
 use super::trouble::refuse;
 use crate::apple::audio::audio_file::{Asbd, FLAG_BIG_ENDIAN, FLAG_FLOAT, FLAG_NON_INTERLEAVED};
 use crate::apple::audio::audio_queue::{read_pcm, write_pcm};
@@ -41,6 +43,8 @@ pub struct Samples {
     /// The buffer list handed to the game, and the start of each channel.
     list: *mut [u64],
     channels: *mut [*mut u8],
+    /// The game's block and buffer list to call when memory it lent is let go of.
+    lender: Option<(Handler, usize)>,
 }
 
 // The memory is plain numbers read and written through raw pointers only; the game itself takes
@@ -84,7 +88,76 @@ impl Samples {
             memory,
             list: Box::into_raw(list.into_boxed_slice()),
             channels: Box::into_raw(addresses.into_boxed_slice()),
+            lender: None,
         })
+    }
+
+    /// Samples in the game's own memory, described by its C buffer list.
+    ///
+    /// The list needs one buffer of all channels when they are interleaved, or one buffer for
+    /// each channel; anything else answers `None`. The buffer starts out full.
+    ///
+    /// # Safety
+    /// `list` is null or points at a C buffer list whose buffers stay in place until
+    /// `deallocator` is called.
+    pub unsafe fn wrap(format: Asbd, list: *const u8, deallocator: usize) -> Option<Samples> {
+        if !is_sound(&format) || list.is_null() || !(list as usize).is_multiple_of(align_of::<u64>()) {
+            return None;
+        }
+        let words = list.cast::<u64>();
+        let together = is_together(&format);
+        let channels = format.channels as usize;
+        let buffers = if together { 1 } else { channels };
+        if words.cast::<u32>().read() as usize != buffers {
+            return None;
+        }
+        let sample_bytes = format.bits.div_ceil(8) as usize;
+        let mut own_list = vec![buffers as u64];
+        let mut data = Vec::with_capacity(buffers);
+        let mut bytes = usize::MAX;
+        for buffer in 0..buffers {
+            let entry = words.add(LIST_HEAD_WORDS + buffer * LIST_BUFFER_WORDS);
+            let held = entry.cast::<u32>().read() as usize;
+            let size = entry.cast::<u32>().add(1).read() as usize;
+            let start = entry.add(1).read() as *mut u8;
+            if start.is_null() || held != if together { channels } else { 1 } {
+                return None;
+            }
+            bytes = bytes.min(size);
+            own_list.extend([held as u64, start as u64]);
+            data.push(start);
+        }
+        let capacity = bytes.min(MOST_BYTES) / (format.bytes_per_frame as usize).max(1);
+        let addresses: Vec<*mut u8> = (0..channels)
+            .map(|channel| match together {
+                true => data[0].add(channel * sample_bytes),
+                false => data[channel],
+            })
+            .collect();
+        let samples = Samples {
+            format,
+            capacity,
+            length: AtomicU32::new(0),
+            memory: Box::into_raw(Vec::new().into_boxed_slice()),
+            list: Box::into_raw(own_list.into_boxed_slice()),
+            channels: Box::into_raw(addresses.into_boxed_slice()),
+            lender: Handler::keep(deallocator, None).map(|handler| (handler, list as usize)),
+        };
+        samples.set_length(capacity);
+        Some(samples)
+    }
+
+    /// Takes over the sound of a buffer of the same format, up to what fits here.
+    fn copy_from(&self, from: &Samples) {
+        let frames = self.capacity.min(from.capacity);
+        let bytes = frames * self.format.bytes_per_frame as usize;
+        let entry = |list: *mut [u64], buffer: usize| unsafe {
+            *(list as *const u64).add(LIST_HEAD_WORDS + buffer * LIST_BUFFER_WORDS + 1) as *mut u8
+        };
+        for buffer in 0..self.buffers().min(from.buffers()) {
+            unsafe { std::ptr::copy(entry(from.list, buffer), entry(self.list, buffer), bytes) };
+        }
+        self.set_length(from.length());
     }
 
     pub fn length(&self) -> usize {
@@ -137,7 +210,8 @@ impl Samples {
         };
         let targets = out.iter_mut().step_by(step).take(frames);
         let plain = self.format.flags & (FLAG_FLOAT | FLAG_BIG_ENDIAN) == FLAG_FLOAT;
-        if plain && self.format.bits == FLOAT_BITS && stride % size_of::<f32>() == 0 {
+        let aligned = stride.is_multiple_of(size_of::<f32>()) && (start as usize).is_multiple_of(align_of::<f32>());
+        if plain && self.format.bits == FLOAT_BITS && aligned {
             for (index, target) in targets.enumerate() {
                 *target = unsafe { (start.add(index * stride) as *const f32).read_volatile() };
             }
@@ -193,6 +267,10 @@ impl Drop for Samples {
             drop(Box::from_raw(self.memory));
             drop(Box::from_raw(self.list));
             drop(Box::from_raw(self.channels));
+        }
+        // The last holder may be the sound thread, so the game's block is called from another.
+        if let Some((handler, list)) = self.lender.take() {
+            news::tell(vec![News::Freed(handler, list)]);
         }
     }
 }
@@ -257,6 +335,11 @@ extern "C" fn init_with_format(this: Id, _: Sel, format: Id, capacity: u32) -> I
     let Some(samples) = format_of(format).and_then(|format| Samples::new(format, capacity as usize)) else {
         return 0;
     };
+    adopt(this, format, samples)
+}
+
+/// Gives the buffer object `this` its samples.
+pub(super) fn adopt(this: Id, format: Id, samples: Samples) -> Id {
     buffers()
         .get_or_insert_with(HashMap::new)
         .insert(this, Arc::new(samples));
@@ -326,11 +409,6 @@ extern "C" fn copy(this: Id, selector: Sel, _zone: usize) -> Id {
     let made = runtime::alloc_instance(runtime::class_named("AVAudioPCMBuffer"));
     init_with_format(made, 0, format(this, selector), from.capacity as u32);
     let Some(to) = samples_of(made) else { return 0 };
-    unsafe {
-        // Both were made with the same format and capacity.
-        let words = from.memory.len().min(to.memory.len());
-        std::ptr::copy_nonoverlapping(from.memory as *const u64, to.memory as *mut u64, words);
-    }
-    to.set_length(from.length());
+    to.copy_from(&from);
     made
 }

@@ -1,4 +1,4 @@
-//! Tells the game what happened to its sounds: a buffer ended, or a tap has new samples.
+//! Tells the game what happened to its sounds: a buffer ended, a tap has new samples, or lent memory is free.
 //!
 //! The sound thread may not wait for game code, so a thread of its own calls the game's blocks, as
 //! on an iPhone. Used by `super::{graph, player, engine_objects}`. Uses `super::{buffers, formats, times}`
@@ -132,6 +132,8 @@ impl Listening {
 
 pub enum News {
     Ended(Handler),
+    /// Memory a game lent to a buffer is free again; the block is given the game's buffer list.
+    Freed(Handler, usize),
     Rendered(Handler, usize),
     Played(Handler, Presentation),
     Heard {
@@ -222,6 +224,10 @@ fn pass_on(news: News) {
     let mark = counted::pool_mark();
     match news {
         News::Ended(handler) | News::Rendered(handler, _) | News::Played(handler, _) => handler.call(),
+        News::Freed(handler, list) => {
+            let code: extern "C" fn(usize, usize) = unsafe { std::mem::transmute(handler.code()) };
+            code(handler.block(), list);
+        }
         News::Heard {
             tap,
             listening,

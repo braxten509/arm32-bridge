@@ -6,7 +6,7 @@
 //! Main parts, in order: registration, the engine's own three nodes, attaching, connecting, asking
 //! about connections, starting and stopping, and manual rendering.
 
-use super::buffers::samples_of;
+use super::buffers::{samples_of, Samples};
 use super::formats::{format_of, is_sound, is_usable_rate, make_format, standard};
 use super::graph::{with_graph, with_node, Engine, Kind, Manual};
 use super::news;
@@ -21,6 +21,11 @@ use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple::shared::type_ids;
 use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::apple_system::mach::BlockHeader;
+use crate::loader::symbols::{leak, lookup};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 /// `AVAudioEngineManualRenderingError`.
 const ERROR_INITIALIZED: i32 = -80802;
@@ -29,6 +34,20 @@ const ERROR_INVALID_MODE: i32 = -80800;
 /// `AVAudioEngineManualRenderingStatus`.
 const STATUS_ERROR: isize = -1;
 const STATUS_SUCCESS: isize = 0;
+
+const BLOCK_IS_GLOBAL: i32 = 1 << 28;
+
+/// The block `manualRenderingBlock` hands out: its engine follows the usual block head.
+///
+/// It is never freed, so a game that calls it after its engine is gone gets an error.
+#[repr(C)]
+struct RenderingBlock {
+    header: BlockHeader,
+    engine: AtomicUsize,
+}
+
+/// The block made for each engine that has been asked for one.
+static RENDERING_BLOCKS: Mutex<Option<HashMap<Id, usize>>> = Mutex::new(None);
 
 const BOTH_ATTACHED: &str = "[_nodes containsObject: node1] && [_nodes containsObject: node2]";
 
@@ -67,6 +86,7 @@ pub(super) fn register() {
             ),
             ("disableManualRenderingMode", disable_manual as usize),
             ("renderOffline:toBuffer:error:", render_offline as usize),
+            ("manualRenderingBlock", manual_block as usize),
             ("isInManualRenderingMode", is_manual as usize),
             ("manualRenderingMode", manual_mode as usize),
             ("manualRenderingFormat", manual_format as usize),
@@ -82,6 +102,7 @@ extern "C" fn init(this: Id, _: Sel) -> Id {
     if !counted::is_tracked(this) {
         counted::track(this, |gone| {
             stop(gone, 0);
+            forget_block(gone);
             let engine = with_graph(|graph| graph.engines.remove(&gone));
             for node in engine.map(|engine| engine.nodes).unwrap_or_default() {
                 leave(node);
@@ -398,12 +419,79 @@ extern "C" fn render_offline(this: Id, _: Sel, frames: u32, buffer: Id, error: *
         return STATUS_ERROR;
     }
     let frames = frames.min(manual.most_frames).min(samples.capacity as u32) as usize;
-    let (channels, made) = match make(this, frames, true) {
+    render_into(this, &samples, frames);
+    STATUS_SUCCESS
+}
+
+/// Renders the engine's next `frames` frames into `samples`.
+fn render_into(engine: Id, samples: &Samples, frames: usize) {
+    let (channels, made) = match make(engine, frames, true) {
         Some(block) => (block.channels, block.samples),
         None => (1, vec![0.0; frames]),
     };
     samples.write(0, channels, &made);
     samples.set_length(frames);
+}
+
+extern "C" fn manual_block(this: Id, _: Sel) -> usize {
+    if with_engine(this, |engine| engine.manual.is_none()) {
+        return 0;
+    }
+    let mut blocks = RENDERING_BLOCKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *blocks.get_or_insert_with(HashMap::new).entry(this).or_insert_with(|| {
+        let descriptor = leak([0usize, size_of::<RenderingBlock>(), 0, 0]) as *const [usize; 4];
+        leak(RenderingBlock {
+            header: BlockHeader {
+                isa: lookup("__NSConcreteGlobalBlock").map_or(0, |(address, _)| address),
+                flags: BLOCK_IS_GLOBAL,
+                reserved: 0,
+                invoke: render_block as usize,
+                descriptor,
+            },
+            engine: AtomicUsize::new(this),
+        }) as usize
+    })
+}
+
+fn forget_block(engine: Id) {
+    let mut blocks = RENDERING_BLOCKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(block) = blocks.as_mut().and_then(|blocks| blocks.remove(&engine)) {
+        unsafe { (*(block as *const RenderingBlock)).engine.store(0, Ordering::Release) };
+    }
+}
+
+/// `AVAudioEngineManualRenderingBlock`: renders into the caller's C buffer list.
+extern "C" fn render_block(block: *const RenderingBlock, frames: u32, list: *mut u8, error: *mut i32) -> isize {
+    let fail = |code: i32| {
+        if !error.is_null() {
+            unsafe { *error = code };
+        }
+        STATUS_ERROR
+    };
+    let engine = unsafe { (*block).engine.load(Ordering::Acquire) };
+    let (running, manual) = with_engine(engine, |engine| (engine.running, engine.manual));
+    let Some(manual) = manual else {
+        return fail(ERROR_INVALID_MODE);
+    };
+    if !running {
+        return fail(ERROR_NOT_RUNNING);
+    }
+    let format = format_of(manual_format(engine, 0));
+    let Some(samples) = format.and_then(|format| unsafe { Samples::wrap(format, list, 0) }) else {
+        return fail(ERROR_INVALID_MODE);
+    };
+    let frames = frames.min(manual.most_frames).min(samples.capacity as u32) as usize;
+    render_into(engine, &samples, frames);
+    // The caller's list says how much was filled.
+    let entries = list.cast::<u64>();
+    let bytes = (frames * samples.format.bytes_per_frame as usize) as u32;
+    let count = unsafe { entries.cast::<u32>().read() } as usize;
+    for buffer in 0..count.min(samples.format.channels as usize) {
+        unsafe { entries.add(1 + buffer * 2).cast::<u32>().add(1).write(bytes) };
+    }
+    if !error.is_null() {
+        unsafe { *error = 0 };
+    }
     STATUS_SUCCESS
 }
 

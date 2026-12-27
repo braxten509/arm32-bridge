@@ -263,6 +263,11 @@ const REMOTE: &[Described] = &[
         ..BARE
     },
     Described {
+        name: "MPSkipTrackCommand",
+        parent: "MPRemoteCommand",
+        ..BARE
+    },
+    Described {
         name: "MPSkipIntervalCommand",
         parent: "MPRemoteCommand",
         properties: &[("preferredIntervals", Copied)],
@@ -283,7 +288,7 @@ const REMOTE: &[Described] = &[
         parent: "MPRemoteCommand",
         properties: &[
             ("minimumRating", Kind::Single(0.0)),
-            ("maximumRating", Kind::Single(1.0)),
+            ("maximumRating", Kind::Single(0.0)),
         ],
         ..BARE
     },
@@ -320,8 +325,8 @@ const REMOTE: &[Described] = &[
             ("togglePlayPauseCommand", Part("MPRemoteCommand")),
             ("enableLanguageOptionCommand", Part("MPRemoteCommand")),
             ("disableLanguageOptionCommand", Part("MPRemoteCommand")),
-            ("nextTrackCommand", Part("MPRemoteCommand")),
-            ("previousTrackCommand", Part("MPRemoteCommand")),
+            ("nextTrackCommand", Part("MPSkipTrackCommand")),
+            ("previousTrackCommand", Part("MPSkipTrackCommand")),
             ("seekForwardCommand", Part("MPRemoteCommand")),
             ("seekBackwardCommand", Part("MPRemoteCommand")),
             ("skipForwardCommand", Part("MPSkipIntervalCommand")),

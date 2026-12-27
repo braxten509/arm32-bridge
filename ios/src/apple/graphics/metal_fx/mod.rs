@@ -13,6 +13,8 @@ mod encoding;
 mod shaders;
 mod tables;
 
+use std::arch::aarch64::float32x4_t;
+
 use encoding::{encode_denoised, encode_interpolator, encode_spatial, encode_temporal};
 use shaders::{builds, EffectKind};
 use tables::{DESCRIPTORS, SCALERS};
@@ -24,6 +26,7 @@ use crate::apple::shared::object::{class_methods, methods, register_empty_protoc
 use crate::apple::shared::per_object::PerObject;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple::shared::type_ids;
+use crate::apple::shared::vector_groups::gives_vectors;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::Registry;
 
@@ -155,9 +158,9 @@ pub fn register(_registry: &mut Registry) {
         runtime::class_named("MTLFXTemporalDenoisedScaler"),
         &[
             ("encodeToCommandBuffer:", encode_denoised as usize),
-            ("worldToViewMatrix", world_to_view as usize),
+            ("worldToViewMatrix", gives_vectors!(world_to_view)),
             ("setWorldToViewMatrix:", set_world_to_view as usize),
-            ("viewToClipMatrix", view_to_clip as usize),
+            ("viewToClipMatrix", gives_vectors!(view_to_clip)),
             ("setViewToClipMatrix:", set_view_to_clip as usize),
         ],
     );
@@ -165,9 +168,9 @@ pub fn register(_registry: &mut Registry) {
         runtime::class_named("MTLFXFrameInterpolator"),
         &[
             ("encodeToCommandBuffer:", encode_interpolator as usize),
-            ("worldToViewMatrix", world_to_view as usize),
+            ("worldToViewMatrix", gives_vectors!(world_to_view)),
             ("setWorldToViewMatrix:", set_world_to_view as usize),
-            ("viewToClipMatrix", view_to_clip as usize),
+            ("viewToClipMatrix", gives_vectors!(view_to_clip)),
             ("setViewToClipMatrix:", set_view_to_clip as usize),
         ],
     );
@@ -329,7 +332,17 @@ extern "C" fn world_to_view(this: Id, _: Sel) -> Float4x4 {
     kept_matrix(this, 0)
 }
 
-extern "C" fn set_world_to_view(this: Id, _: Sel, matrix: Float4x4) {
+extern "C" fn set_world_to_view(
+    this: Id,
+    _: Sel,
+    first: float32x4_t,
+    second: float32x4_t,
+    third: float32x4_t,
+    fourth: float32x4_t,
+) {
+    let matrix = Float4x4 {
+        columns: [first, second, third, fourth],
+    };
     MATRICES.with(this, |matrices| matrices[0] = Some(matrix));
 }
 
@@ -337,6 +350,16 @@ extern "C" fn view_to_clip(this: Id, _: Sel) -> Float4x4 {
     kept_matrix(this, 1)
 }
 
-extern "C" fn set_view_to_clip(this: Id, _: Sel, matrix: Float4x4) {
+extern "C" fn set_view_to_clip(
+    this: Id,
+    _: Sel,
+    first: float32x4_t,
+    second: float32x4_t,
+    third: float32x4_t,
+    fourth: float32x4_t,
+) {
+    let matrix = Float4x4 {
+        columns: [first, second, third, fourth],
+    };
     MATRICES.with(this, |matrices| matrices[1] = Some(matrix));
 }

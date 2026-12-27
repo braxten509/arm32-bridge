@@ -45,9 +45,19 @@ pub(super) extern "C" fn property_init_float4(this: Id, _: Sel, name: Id, semant
     this
 }
 
-pub(super) extern "C" fn property_init_matrix(this: Id, _: Sel, name: Id, semantic: usize, value: Float4x4) -> Id {
+#[allow(clippy::too_many_arguments)]
+pub(super) extern "C" fn property_init_matrix(
+    this: Id,
+    _: Sel,
+    name: Id,
+    semantic: usize,
+    first: float32x4_t,
+    second: float32x4_t,
+    third: float32x4_t,
+    fourth: float32x4_t,
+) -> Id {
     property_init(this, 0, name, semantic);
-    property_set_matrix(this, 0, value);
+    property_set_matrix(this, 0, first, second, third, fourth);
     this
 }
 
@@ -187,8 +197,17 @@ pub(super) extern "C" fn property_matrix(this: Id, _: Sel) -> Float4x4 {
     )
 }
 
-pub(super) extern "C" fn property_set_matrix(this: Id, _: Sel, value: Float4x4) {
-    let columns = from_float4x4(value);
+pub(super) extern "C" fn property_set_matrix(
+    this: Id,
+    _: Sel,
+    first: float32x4_t,
+    second: float32x4_t,
+    third: float32x4_t,
+    fourth: float32x4_t,
+) {
+    let columns = from_float4x4(Float4x4 {
+        columns: [first, second, third, fourth],
+    });
     PROPERTIES.with(this, |state| {
         state.value_type = PROPERTY_TYPE_MATRIX44;
         state.matrix = columns;

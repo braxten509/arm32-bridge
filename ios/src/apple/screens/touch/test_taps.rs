@@ -144,11 +144,6 @@ pub(super) fn disarm_test_taps() {
     TAPS_ARMED.store(false, Ordering::SeqCst);
 }
 
-#[cfg(test)]
-pub(super) fn taps_lock_available() -> bool {
-    TEST_TAPS.try_lock().is_ok()
-}
-
 /// Parses an `IOS_TAPS` specification string into ordered and repeating `TestTap` steps.
 ///
 /// Steps are separated by `;` and formatted as `<trigger>=><place>`. Triggers support `on=`,

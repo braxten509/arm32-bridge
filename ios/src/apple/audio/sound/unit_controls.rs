@@ -7,8 +7,13 @@
 //! Main parts, in order: thread-local render scratch buffer, `unit_render()`, property getters and
 //! setters, parameter getters and setters, and private format/decibel helpers.
 
-use crate::apple::audio::engine::{handle_parameter, set_handle_parameter};
 use std::cell::RefCell;
+
+use crate::apple::audio::audio_units::unit_parameters::{parameter_info, parameters_for_subtype};
+use crate::apple::audio::engine::{handle_parameter, set_handle_parameter};
+use crate::apple::core_data::string;
+use crate::apple::shared::counted;
+use crate::apple_objects::runtime::Id;
 
 use super::four_cc;
 use super::graph::{
@@ -20,6 +25,22 @@ use super::graph::{
 use super::graph_render::{render_unit, MAX_RENDER_BYTES};
 
 const ASBD_SIZE: u32 = 40;
+const GLOBAL_SCOPE: u32 = 0;
+const PARAMETER_LIST: u32 = 3;
+const PARAMETER_INFO: u32 = 4;
+
+#[repr(C)]
+struct AudioUnitParameterInfo {
+    name: [u8; 52],
+    unit_name: Id,
+    clump_id: u32,
+    cf_name_string: Id,
+    unit: u32,
+    min_value: f32,
+    max_value: f32,
+    default_value: f32,
+    flags: u32,
+}
 
 thread_local! {
     static RENDER_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -272,11 +293,93 @@ pub(super) extern "C" fn unit_get_property(
             }
             0
         }
+        PARAMETER_LIST if scope == GLOBAL_SCOPE => {
+            let Some((kind, subtype)) = with_graph(|state| {
+                state
+                    .units
+                    .get(&unit)
+                    .map(|unit_entry| (unit_entry.description[0], unit_entry.description[1]))
+            }) else {
+                return INVALID_PROPERTY;
+            };
+            let list = parameters_for_subtype(kind, subtype);
+            let capacity = (unsafe { *size } as usize) / std::mem::size_of::<u32>();
+            let count = list.len().min(capacity);
+            let out = unsafe { std::slice::from_raw_parts_mut(data.cast::<u32>(), count) };
+            for (slot, entry) in out.iter_mut().zip(list.iter()) {
+                *slot = entry.id;
+            }
+            unsafe { *size = (count * std::mem::size_of::<u32>()) as u32 };
+            0
+        }
+        PARAMETER_INFO
+            if scope == GLOBAL_SCOPE && unsafe { *size } as usize >= std::mem::size_of::<AudioUnitParameterInfo>() =>
+        {
+            let Some((kind, subtype)) = with_graph(|state| {
+                state
+                    .units
+                    .get(&unit)
+                    .map(|unit_entry| (unit_entry.description[0], unit_entry.description[1]))
+            }) else {
+                return INVALID_PROPERTY;
+            };
+            let Some(found) = parameter_info(kind, subtype, element) else {
+                return INVALID_PROPERTY;
+            };
+            let mut info = AudioUnitParameterInfo {
+                name: [0; 52],
+                unit_name: 0,
+                clump_id: 0,
+                cf_name_string: 0,
+                unit: found.unit,
+                min_value: found.min,
+                max_value: found.max,
+                default_value: found.default,
+                flags: found.flags,
+            };
+            let bytes = found.name.as_bytes();
+            let copy_len = bytes.len().min(info.name.len() - 1);
+            info.name[..copy_len].copy_from_slice(&bytes[..copy_len]);
+            let cf_name = string::make(found.name);
+            counted::keep(cf_name);
+            info.cf_name_string = cf_name;
+            unsafe {
+                data.cast::<AudioUnitParameterInfo>().write_unaligned(info);
+                *size = std::mem::size_of::<AudioUnitParameterInfo>() as u32;
+            }
+            0
+        }
         _ => {
             crate::log!("AudioUnitGetProperty {id} scope {scope}: not known");
             INVALID_PROPERTY
         }
     }
+}
+
+/// The range and display flags of a unit's parameter.
+pub(crate) fn unit_parameter_range(unit: usize, id: u32, scope: u32) -> Option<(f32, f32, u32)> {
+    let (kind, description) = with_graph(|state| {
+        state
+            .units
+            .get(&unit)
+            .map(|unit_entry| (unit_entry.kind, unit_entry.description))
+    })?;
+    if scope == GLOBAL_SCOPE {
+        if let Some(found) = parameter_info(description[0], description[1], id) {
+            return Some((found.min, found.max, found.flags));
+        }
+    }
+    let (least, most) = match (kind, id) {
+        _ if scope == OUTPUT_SCOPE && (kind, id) == (Kind::Mixer3D, 3) => (-120.0, 20.0),
+        (Kind::Mixer3D, 0) => (-180.0, 180.0),
+        (Kind::Mixer3D, 2) => (0.0, 10_000.0),
+        (Kind::Mixer3D, 3) => (-120.0, 20.0),
+        (Kind::Mixer3D, 4) => (0.5, 2.0),
+        (Kind::Mixer3D, 5) | (Kind::MixerMulti, 0 | 1) => (0.0, 1.0),
+        (Kind::MixerMulti, 2) => (-1.0, 1.0),
+        _ => return None,
+    };
+    Some((least, most, 0))
 }
 
 /// `AudioUnitSetParameter(unit, id, scope, element, value, frames)`.

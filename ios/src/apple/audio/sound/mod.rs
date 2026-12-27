@@ -33,6 +33,7 @@ use crate::loader::symbols::Registry;
 pub(crate) use graph_render::render_input;
 pub(crate) use graph_render::{pan_gains, Stream, MAX_RENDER_BYTES};
 pub(super) use presentation::Presentation;
+pub(crate) use unit_controls::unit_parameter_range;
 mod presentation;
 
 const DEFAULT_OUTPUT_RATE: u32 = 44100;
@@ -64,6 +65,8 @@ pub fn mix(out: &mut [f32], rate: u32) {
     super::audio_queue::mix(out, frames, rate as f64);
     super::openal::mix(out, frames, rate as f64);
     super::engine::mix(out, frames, rate as f64);
+    super::sequencer::advance_and_mix(out, frames, rate as f64);
+    super::phase::mix(out, frames, rate as f64);
     crate::apple::media::media::mix_sample_renderers(out, frames, rate as f64);
     crate::apple::media::media::mix_audio_mix_players(out, frames, rate as f64);
     crate::apple::media::media::mix_streaming_audio(out, frames, rate as f64);

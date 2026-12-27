@@ -142,6 +142,7 @@ pub fn make_node(this: Id, kind: Kind, numbers: &[(&'static str, f64)]) -> Id {
             });
             // Its blocks may hold the last references to game objects: let go outside the lock.
             drop(node);
+            crate::apple::audio::sequencer::sampler::forget(gone);
         });
     }
     this

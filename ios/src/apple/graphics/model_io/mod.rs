@@ -346,9 +346,9 @@ pub(crate) fn make_bounding_box(minimum: [f32; 3], maximum: [f32; 3]) -> Boundin
     }
 }
 
-/// Returns an empty zero bounding box.
+/// The box of nothing, whose higher corner is below the lower one.
 pub(crate) fn empty_bounding_box() -> BoundingBox {
-    make_bounding_box([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+    make_bounding_box([0.0; 3], [-1.0; 3])
 }
 
 /// Defines a reference-counted ModelIO Objective-C class and attaches its protocols.

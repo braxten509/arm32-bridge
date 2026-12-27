@@ -18,6 +18,7 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::vector_groups::gives_vectors;
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 
@@ -127,7 +128,7 @@ pub(super) fn register() {
             ("setFloat3Value:", property_set_float3 as usize),
             ("float4Value", property_float4 as usize),
             ("setFloat4Value:", property_set_float4 as usize),
-            ("matrix4x4", property_matrix as usize),
+            ("matrix4x4", gives_vectors!(property_matrix)),
             ("setMatrix4x4:", property_set_matrix as usize),
             ("luminance", property_luminance as usize),
             ("setLuminance:", property_set_luminance as usize),

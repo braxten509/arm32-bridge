@@ -5,12 +5,14 @@
 //! Main parts: the functions below, in the order the parent names them.
 
 use super::*;
+use crate::apple::shared::vector_groups::ask_vectors;
 
 pub(super) extern "C" fn camera_init(this: Id, _: Sel) -> Id {
     if !counted::is_tracked(this) {
         counted::track(this, |_| {});
     }
     CAMERAS.set(this, CameraState::default());
+    ensure_camera_transform(this);
     this
 }
 
@@ -46,7 +48,9 @@ pub(super) extern "C" fn camera_set_world_scale(this: Id, _: Sel, value: f32) {
     CAMERAS.with(this, |state| state.world_to_meters = value);
 }
 pub(super) extern "C" fn camera_focal_length(this: Id, _: Sel) -> f32 {
-    CAMERAS.read(this, |state| state.focal_length).unwrap_or(50.0)
+    CAMERAS
+        .read(this, |state| state.focal_length)
+        .unwrap_or(DEFAULT_FOCAL_LENGTH)
 }
 pub(super) extern "C" fn camera_set_focal_length(this: Id, _: Sel, value: f32) {
     CAMERAS.with(this, |state| state.focal_length = value.max(1e-3));
@@ -54,8 +58,7 @@ pub(super) extern "C" fn camera_set_focal_length(this: Id, _: Sel, value: f32) {
 pub(super) extern "C" fn camera_field_of_view(this: Id, _: Sel) -> f32 {
     CAMERAS
         .read(this, |state| {
-            let horizontal_aperture = state.sensor_vertical_aperture * state.sensor_aspect;
-            2.0 * (horizontal_aperture / (2.0 * state.focal_length.max(1e-4)))
+            2.0 * (state.sensor_vertical_aperture / (2.0 * state.focal_length.max(1e-4)))
                 .atan()
                 .to_degrees()
         })
@@ -64,8 +67,7 @@ pub(super) extern "C" fn camera_field_of_view(this: Id, _: Sel) -> f32 {
 pub(super) extern "C" fn camera_set_field_of_view(this: Id, _: Sel, degrees: f32) {
     CAMERAS.with(this, |state| {
         let radians = degrees.clamp(1.0, 179.0).to_radians();
-        let horizontal_aperture = state.sensor_vertical_aperture * state.sensor_aspect;
-        state.focal_length = (horizontal_aperture / (2.0 * (radians * 0.5).tan())).max(1e-3);
+        state.focal_length = (state.sensor_vertical_aperture / (2.0 * (radians * 0.5).tan())).max(1e-3);
     });
 }
 pub(super) extern "C" fn camera_sensor_vertical(this: Id, _: Sel) -> f32 {
@@ -188,16 +190,25 @@ pub(super) fn ensure_camera_transform(camera: Id) -> Id {
     runtime::send(camera, "transform", &[])
 }
 
+/// How much farther than needed the camera stands to frame a box, and how near it then sees.
+const FRAME_MARGIN: f32 = 1.05;
+const FRAME_NEAR: f32 = 0.070_710_68;
+
 pub(super) extern "C" fn camera_look_at(this: Id, _: Sel, focus: float32x4_t) {
+    let origin = camera_place(this);
+    camera_look_at_from(this, 0, focus, origin);
+}
+
+/// Where the camera is.
+fn camera_place(this: Id) -> float32x4_t {
     let transform = ensure_camera_transform(this);
     let selector = runtime::sel("translation");
-    let origin = if let Some(implementation) = runtime::imp_for(transform, selector) {
+    if let Some(implementation) = runtime::imp_for(transform, selector) {
         let call: extern "C" fn(Id, Sel) -> float32x4_t = unsafe { std::mem::transmute(implementation) };
         call(transform, selector)
     } else {
         to_float3([0.0, 0.0, 0.0])
-    };
-    camera_look_at_from(this, 0, focus, origin);
+    }
 }
 
 pub(super) extern "C" fn camera_look_at_from(this: Id, _: Sel, focus: float32x4_t, eye: float32x4_t) {
@@ -205,7 +216,7 @@ pub(super) extern "C" fn camera_look_at_from(this: Id, _: Sel, focus: float32x4_
     let origin = from_float3(eye);
     let forward = normalize_triple([origin[0] - target[0], origin[1] - target[1], origin[2] - target[2]]);
     let up_hint = if forward[1].abs() > 0.99 {
-        [0.0, 0.0, 1.0]
+        [0.0, 0.0, -1.0]
     } else {
         [0.0, 1.0, 0.0]
     };
@@ -220,14 +231,23 @@ pub(super) extern "C" fn camera_look_at_from(this: Id, _: Sel, focus: float32x4_
     let transform = ensure_camera_transform(this);
     let selector = runtime::sel("setMatrix:");
     if let Some(implementation) = runtime::imp_for(transform, selector) {
-        let call: extern "C" fn(Id, Sel, Float4x4) = unsafe { std::mem::transmute(implementation) };
-        call(transform, selector, to_float4x4(matrix));
+        // SAFETY: `setMatrix:` takes a `matrix_float4x4`, a column in each of four registers.
+        let call: extern "C" fn(Id, Sel, float32x4_t, float32x4_t, float32x4_t, float32x4_t) =
+            unsafe { std::mem::transmute(implementation) };
+        let [first, second, third, fourth] = to_float4x4(matrix).columns;
+        call(transform, selector, first, second, third, fourth);
     }
 }
 
-pub(super) extern "C" fn camera_frame_bounds(this: Id, _: Sel, bounds: BoundingBox, set_near_far: bool) {
-    let minimum = from_float3(bounds.min_bounds);
-    let maximum = from_float3(bounds.max_bounds);
+pub(super) extern "C" fn camera_frame_bounds(
+    this: Id,
+    _: Sel,
+    max_bounds: float32x4_t,
+    min_bounds: float32x4_t,
+    set_near_far: bool,
+) {
+    let minimum = from_float3(min_bounds);
+    let maximum = from_float3(max_bounds);
     let center = [
         (minimum[0] + maximum[0]) * 0.5,
         (minimum[1] + maximum[1]) * 0.5,
@@ -242,16 +262,21 @@ pub(super) extern "C" fn camera_frame_bounds(this: Id, _: Sel, bounds: BoundingB
         .sqrt()
         .max(0.01);
     let fov_radians = camera_field_of_view(this, 0).clamp(5.0, 170.0).to_radians();
-    let distance = radius / (fov_radians * 0.5).sin().max(0.05);
-    camera_look_at_from(
-        this,
-        0,
-        to_float3(center),
-        to_float3([center[0], center[1], center[2] + distance]),
-    );
+    let distance = FRAME_MARGIN * radius / (fov_radians * 0.5).sin().max(0.05);
+    // Apple keeps the side the camera looks from, but measures the distance from the origin.
+    let eye = from_float3(camera_place(this));
+    let from_center = [eye[0] - center[0], eye[1] - center[1], eye[2] - center[2]];
+    let direction = if from_center == [0.0; 3] {
+        [0.0, 0.0, 1.0]
+    } else {
+        normalize_triple(from_center)
+    };
+    let place = direction.map(|side| side * distance);
+    camera_look_at_from(this, 0, to_float3(center), to_float3(place));
     if set_near_far {
-        camera_set_near(this, 0, (distance - radius * 1.5).max(0.01));
-        camera_set_far(this, 0, distance + radius * 2.5);
+        let [x, y, z] = [place[0] - center[0], place[1] - center[1], place[2] - center[2]];
+        camera_set_near(this, 0, FRAME_NEAR);
+        camera_set_far(this, 0, (x * x + y * y + z * z).sqrt() + radius * 2.5);
     }
 }
 
@@ -356,8 +381,9 @@ pub(super) fn stereo_eye_view(this: Id, sign: f64) -> Float4x4 {
     let world = if transform != 0 {
         let selector = runtime::sel("matrix");
         if let Some(implementation) = runtime::imp_for(transform, selector) {
-            let call: extern "C" fn(Id, Sel) -> Float4x4 = unsafe { std::mem::transmute(implementation) };
-            float4x4_to_double(from_float4x4(call(transform, selector)))
+            // SAFETY: `matrix` takes nothing and answers a `matrix_float4x4`.
+            let columns = unsafe { ask_vectors(implementation, transform, selector, 0.0) };
+            float4x4_to_double(from_float4x4(Float4x4 { columns }))
         } else {
             super::super::IDENTITY_DOUBLE4X4
         }

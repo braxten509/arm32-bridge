@@ -15,7 +15,7 @@
 
 use std::sync::OnceLock;
 
-use crate::apple::core_data::collections;
+use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::Size;
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
@@ -29,6 +29,11 @@ const PLAYBACK_PLAYING: isize = 1;
 const PLAYBACK_PAUSED: isize = 2;
 const NOT_FOUND: usize = isize::MAX as usize;
 const MEDIA_TYPE_MUSIC: usize = 1;
+const QUERY_TYPE_SONGS: i64 = 2049;
+const QUERY_TYPE_PODCASTS: i64 = 1026;
+const QUERY_TYPE_AUDIOBOOKS: i64 = 4;
+const COMPARISON_EQUAL: isize = 0;
+const COMPARISON_COMPILATION: isize = 109;
 const GROUPING_TITLE: isize = 0;
 const GROUPING_ALBUM: isize = 1;
 const GROUPING_ARTIST: isize = 2;
@@ -82,8 +87,8 @@ fn register_music_player() {
             ("play", music_play as usize),
             ("pause", music_pause as usize),
             ("stop", music_stop as usize),
-            ("prepareToPlay", stubs::return_nothing as usize),
-            ("isPreparedToPlay", stubs::return_true as usize),
+            ("prepareToPlay", music_prepare_to_play as usize),
+            ("isPreparedToPlay", music_is_prepared as usize),
             ("skipToNextItem", music_skip_next as usize),
             ("skipToBeginning", music_skip_beginning as usize),
             ("skipToPreviousItem", music_skip_previous as usize),
@@ -106,8 +111,8 @@ fn register_media_query_and_library() {
             ("artistsQuery", query_artists as usize),
             ("playlistsQuery", query_playlists as usize),
             ("podcastsQuery", query_podcasts as usize),
-            ("audiobooksQuery", query_songs as usize),
-            ("compilationsQuery", query_albums as usize),
+            ("audiobooksQuery", query_audiobooks as usize),
+            ("compilationsQuery", query_compilations as usize),
             ("composersQuery", query_composers as usize),
             ("genresQuery", query_genres as usize),
         ],
@@ -116,10 +121,10 @@ fn register_media_query_and_library() {
         query,
         &[
             ("initWithFilterPredicates:", query_init_with_predicates as usize),
-            ("items", empty_array as usize),
-            ("collections", empty_array as usize),
-            ("itemSections", empty_array as usize),
-            ("collectionSections", empty_array as usize),
+            ("items", stubs::return_nil as usize),
+            ("collections", stubs::return_nil as usize),
+            ("itemSections", stubs::return_nil as usize),
+            ("collectionSections", stubs::return_nil as usize),
             ("filterPredicates", query_predicates as usize),
             ("setFilterPredicates:", query_set_predicates as usize),
             ("addFilterPredicate:", query_add_predicate as usize),
@@ -211,8 +216,8 @@ fn register_media_items_and_volume() {
     );
 }
 
-define_property!(music_repeat_mode, music_set_repeat_mode, "repeatMode", isize, 0);
-define_property!(music_shuffle_mode, music_set_shuffle_mode, "shuffleMode", isize, 0);
+define_property!(music_repeat_mode, music_set_repeat_mode, "repeatMode", isize, 1);
+define_property!(music_shuffle_mode, music_set_shuffle_mode, "shuffleMode", isize, 1);
 define_property!(
     music_current_time,
     music_set_current_time,
@@ -246,7 +251,7 @@ fn make_singleton_player() -> Id {
     let instance = runtime::alloc_instance(runtime::class_named("MPMusicPlayerController"));
     property_set(instance, "playbackState", PLAYBACK_STOPPED as u64);
     property_set(instance, "volume", 1.0f32.to_bits() as u64);
-    property_set(instance, "nowPlayingIndex", NOT_FOUND as u64);
+    property_set(instance, "nowPlayingIndex", 0);
     instance
 }
 
@@ -305,7 +310,15 @@ extern "C" fn music_set_now_playing_item(this: Id, _: Sel, item: Id) {
 }
 
 extern "C" fn music_index_of_now_playing(this: Id, _: Sel) -> usize {
-    property_get(this, "nowPlayingIndex").unwrap_or(NOT_FOUND as u64) as usize
+    property_get(this, "nowPlayingIndex").unwrap_or(0) as usize
+}
+
+extern "C" fn music_prepare_to_play(this: Id, _: Sel) {
+    property_set(this, "isPreparedToPlay", 1);
+}
+
+extern "C" fn music_is_prepared(this: Id, _: Sel) -> bool {
+    property_get(this, "isPreparedToPlay").unwrap_or(0) != 0
 }
 
 extern "C" fn music_current_rate(this: Id, _: Sel) -> f32 {
@@ -403,38 +416,77 @@ extern "C" fn music_end_notifications(this: Id, _: Sel) {
     property_set(this, "notificationDepth", count.saturating_sub(1));
 }
 
-fn make_query(grouping: isize) -> Id {
+fn make_query(grouping: isize, predicates: &[(&str, i64, isize)]) -> Id {
     let query = runtime::alloc_instance(runtime::class_named("MPMediaQuery"));
     property_set(query, "groupingType", grouping as u64);
+    let predicate_class = runtime::class_named("MPMediaPropertyPredicate");
+    for &(property, value, comparison) in predicates {
+        let entry = runtime::send(
+            predicate_class,
+            "predicateWithValue:forProperty:comparisonType:",
+            &[
+                collections::number_int(value),
+                string::make(property),
+                comparison as usize,
+            ],
+        );
+        query_add_predicate(query, 0, entry);
+    }
     counted::autorelease(query)
 }
 
 extern "C" fn query_songs(_: Class, _: Sel) -> Id {
-    make_query(GROUPING_TITLE)
+    make_query(GROUPING_TITLE, &[("mediaType", QUERY_TYPE_SONGS, COMPARISON_EQUAL)])
 }
 
 extern "C" fn query_albums(_: Class, _: Sel) -> Id {
-    make_query(GROUPING_ALBUM)
+    make_query(GROUPING_ALBUM, &[("mediaType", QUERY_TYPE_SONGS, COMPARISON_EQUAL)])
 }
 
 extern "C" fn query_artists(_: Class, _: Sel) -> Id {
-    make_query(GROUPING_ARTIST)
+    make_query(
+        GROUPING_ARTIST,
+        &[
+            ("mediaType", QUERY_TYPE_SONGS, COMPARISON_EQUAL),
+            ("isCompilation", 0, COMPARISON_COMPILATION),
+        ],
+    )
 }
 
 extern "C" fn query_playlists(_: Class, _: Sel) -> Id {
-    make_query(GROUPING_PLAYLIST)
+    make_query(GROUPING_PLAYLIST, &[])
 }
 
 extern "C" fn query_podcasts(_: Class, _: Sel) -> Id {
-    make_query(GROUPING_PODCAST)
+    make_query(
+        GROUPING_PODCAST,
+        &[("mediaType", QUERY_TYPE_PODCASTS, COMPARISON_EQUAL)],
+    )
+}
+
+extern "C" fn query_audiobooks(_: Class, _: Sel) -> Id {
+    make_query(
+        GROUPING_ALBUM,
+        &[("mediaType", QUERY_TYPE_AUDIOBOOKS, COMPARISON_EQUAL)],
+    )
+}
+
+extern "C" fn query_compilations(_: Class, _: Sel) -> Id {
+    make_query(
+        GROUPING_ALBUM,
+        &[
+            ("mediaType", QUERY_TYPE_SONGS, COMPARISON_EQUAL),
+            ("isCompilation", 1, COMPARISON_COMPILATION),
+        ],
+    )
 }
 
 extern "C" fn query_composers(_: Class, _: Sel) -> Id {
-    make_query(GROUPING_COMPOSER)
+    make_query(GROUPING_COMPOSER, &[("mediaType", QUERY_TYPE_SONGS, COMPARISON_EQUAL)])
 }
 
 extern "C" fn query_genres(_: Class, _: Sel) -> Id {
-    make_query(GROUPING_GENRE)
+    make_query(GROUPING_GENRE, &[("mediaType", QUERY_TYPE_SONGS, COMPARISON_EQUAL)])
 }
 
 extern "C" fn query_init_with_predicates(this: Id, _: Sel, predicates: Id) -> Id {
@@ -491,10 +543,6 @@ extern "C" fn query_remove_predicate(this: Id, _: Sel, predicate: Id) {
     if stored != 0 && predicate != 0 {
         runtime::send(stored, "removeObject:", &[predicate]);
     }
-}
-
-extern "C" fn empty_array(_: Id, _: Sel) -> Id {
-    collections::array_autoreleased(&[])
 }
 
 extern "C" fn library_last_modified(this: Id, _: Sel) -> Id {

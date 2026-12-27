@@ -22,6 +22,7 @@ use crate::apple::core_data::{collections, data, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::vector_groups::gives_vectors;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 mod reading;
@@ -137,7 +138,7 @@ pub(super) fn register() {
             ("submeshes", mesh_submeshes as usize),
             ("setSubmeshes:", mesh_set_submeshes as usize),
             ("allocator", mesh_allocator as usize),
-            ("boundingBox", mesh_bounding_box as usize),
+            ("boundingBox", gives_vectors!(mesh_bounding_box)),
             ("vertexAttributeDataForAttributeNamed:", mesh_attribute_data as usize),
             ("vertexAttributeDataForAttributeNamed:asFormat:", mesh_attribute_data_format as usize),
             ("addAttributeWithName:format:", mesh_add_attribute as usize),

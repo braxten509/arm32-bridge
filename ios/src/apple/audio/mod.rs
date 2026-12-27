@@ -13,6 +13,9 @@ pub mod audio_file;
 pub mod audio_file_stream;
 pub mod audio_format;
 pub mod audio_queue;
+pub mod audio_units;
+pub mod avfaudio_extras;
+pub mod core_midi;
 pub mod engine;
 pub mod extended_audio_file;
 pub mod extended_audio_file_write;
@@ -21,7 +24,9 @@ pub mod listeners;
 pub mod midi;
 pub mod music_sequence;
 pub mod openal;
+pub mod phase;
 pub mod resample;
+pub mod sequencer;
 pub mod sound;
 
 #[cfg(test)]

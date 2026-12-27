@@ -18,6 +18,7 @@ use super::{
 use crate::apple::core_data::{collections, data};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
+use crate::apple::shared::vector_groups::gives_vectors;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 #[derive(Clone)]
@@ -64,8 +65,8 @@ pub(super) fn register() {
             ),
             ("initWithData:boundingBox:voxelExtent:", init_with_data as usize),
             ("count", voxel_count as usize),
-            ("voxelIndexExtent", voxel_index_extent as usize),
-            ("boundingBox", voxel_bounding_box as usize),
+            ("voxelIndexExtent", gives_vectors!(voxel_index_extent)),
+            ("boundingBox", gives_vectors!(voxel_bounding_box)),
             ("isValidSignedShellField", voxel_is_signed_shell as usize),
             ("shellFieldInteriorThickness", voxel_interior_thickness as usize),
             ("setShellFieldInteriorThickness:", voxel_set_interior_thickness as usize),
@@ -81,7 +82,7 @@ pub(super) fn register() {
             ("voxelsWithinExtent:", voxel_indices_within as usize),
             ("indexOfSpatialLocation:", voxel_index_of_location as usize),
             ("spatialLocationOfIndex:", voxel_location_of_index as usize),
-            ("voxelBoundingBoxAtIndex:", voxel_box_at_index as usize),
+            ("voxelBoundingBoxAtIndex:", gives_vectors!(voxel_box_at_index)),
             ("setVoxelsForMesh:divisions:patchRadius:", voxel_set_for_mesh as usize),
             (
                 "setVoxelsForMesh:divisions:interiorShells:exteriorShells:patchRadius:",
@@ -305,11 +306,18 @@ extern "C" fn init_with_asset_widths(
     this
 }
 
-extern "C" fn init_with_data(this: Id, _: Sel, raw_data: Id, bounds: BoundingBox, extent: f32) -> Id {
+extern "C" fn init_with_data(
+    this: Id,
+    _: Sel,
+    raw_data: Id,
+    max_bounds: float32x4_t,
+    min_bounds: float32x4_t,
+    extent: f32,
+) -> Id {
     if !counted::is_tracked(this) {
         counted::track(this, |_| {});
     }
-    let (min_bound, max_bound) = bounds_to_pair(bounds);
+    let (min_bound, max_bound) = bounds_to_pair(BoundingBox { max_bounds, min_bounds });
     let cell = extent.max(1e-4);
     let mut voxels = HashSet::new();
     if raw_data != 0 {
@@ -322,6 +330,10 @@ extern "C" fn init_with_data(this: Id, _: Sel, raw_data: Id, bounds: BoundingBox
                 i32::from_le_bytes(chunk[12..16].try_into().unwrap()),
             ]);
         }
+    }
+    // Apple takes nothing from a list with a cell before the first one.
+    if voxels.iter().any(|voxel| voxel[..3].iter().any(|&place| place < 0)) {
+        voxels.clear();
     }
     VOXEL_ARRAYS.set(
         this,
@@ -368,10 +380,20 @@ extern "C" fn voxel_index_extent(this: Id, _: Sel) -> VoxelExtent {
         })
 }
 
+/// The far corners of the first and the last filled cell; without one the corners are the wrong way round.
 extern "C" fn voxel_bounding_box(this: Id, _: Sel) -> BoundingBox {
-    VOXEL_ARRAYS
-        .read(this, |state| make_bounding_box(state.min_bound, state.max_bound))
-        .unwrap_or_else(|| make_bounding_box([0.0; 3], [0.0; 3]))
+    let mut minimum = [f32::MAX; 3];
+    let mut maximum = [f32::MIN; 3];
+    VOXEL_ARRAYS.read(this, |state| {
+        for voxel in &state.voxels {
+            for axis in 0..3 {
+                let corner = (voxel[axis] + 1) as f32 * state.voxel_size[axis];
+                minimum[axis] = minimum[axis].min(corner);
+                maximum[axis] = maximum[axis].max(corner);
+            }
+        }
+    });
+    make_bounding_box(minimum, maximum)
 }
 
 extern "C" fn voxel_is_signed_shell(this: Id, _: Sel) -> bool {
@@ -433,9 +455,9 @@ extern "C" fn voxel_indices_data(this: Id, _: Sel) -> Id {
     encode_voxel_list(&list)
 }
 
-extern "C" fn voxel_indices_within(this: Id, _: Sel, extent: VoxelExtent) -> Id {
-    let min_ext = from_int4(extent.minimum_extent);
-    let max_ext = from_int4(extent.maximum_extent);
+extern "C" fn voxel_indices_within(this: Id, _: Sel, minimum: int32x4_t, maximum: int32x4_t) -> Id {
+    let min_ext = from_int4(minimum);
+    let max_ext = from_int4(maximum);
     let list: Vec<[i32; 4]> = VOXEL_ARRAYS
         .read(this, |state| {
             state
@@ -454,9 +476,9 @@ extern "C" fn voxel_index_of_location(this: Id, _: Sel, location: float32x4_t) -
     VOXEL_ARRAYS
         .read(this, |state| {
             to_int4([
-                ((point[0] - state.min_bound[0]) / state.voxel_size[0].max(1e-5)).floor() as i32,
-                ((point[1] - state.min_bound[1]) / state.voxel_size[1].max(1e-5)).floor() as i32,
-                ((point[2] - state.min_bound[2]) / state.voxel_size[2].max(1e-5)).floor() as i32,
+                (point[0] / state.voxel_size[0].max(1e-5)).floor() as i32,
+                (point[1] / state.voxel_size[1].max(1e-5)).floor() as i32,
+                (point[2] / state.voxel_size[2].max(1e-5)).floor() as i32,
                 0,
             ])
         })
@@ -468,9 +490,9 @@ extern "C" fn voxel_location_of_index(this: Id, _: Sel, index: int32x4_t) -> flo
     VOXEL_ARRAYS
         .read(this, |state| {
             to_float3([
-                state.min_bound[0] + (cell[0] as f32 + 0.5) * state.voxel_size[0],
-                state.min_bound[1] + (cell[1] as f32 + 0.5) * state.voxel_size[1],
-                state.min_bound[2] + (cell[2] as f32 + 0.5) * state.voxel_size[2],
+                (cell[0] as f32 + 0.5) * state.voxel_size[0],
+                (cell[1] as f32 + 0.5) * state.voxel_size[1],
+                (cell[2] as f32 + 0.5) * state.voxel_size[2],
             ])
         })
         .unwrap_or_else(|| to_float3([0.0; 3]))
@@ -481,9 +503,9 @@ extern "C" fn voxel_box_at_index(this: Id, _: Sel, index: int32x4_t) -> Bounding
     VOXEL_ARRAYS
         .read(this, |state| {
             let minimum = [
-                state.min_bound[0] + cell[0] as f32 * state.voxel_size[0],
-                state.min_bound[1] + cell[1] as f32 * state.voxel_size[1],
-                state.min_bound[2] + cell[2] as f32 * state.voxel_size[2],
+                cell[0] as f32 * state.voxel_size[0],
+                cell[1] as f32 * state.voxel_size[1],
+                cell[2] as f32 * state.voxel_size[2],
             ];
             let maximum = [
                 minimum[0] + state.voxel_size[0],

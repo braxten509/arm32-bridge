@@ -21,6 +21,7 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set_object};
+use crate::apple::shared::vector_groups::gives_vectors;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 mod matrices;
@@ -30,6 +31,8 @@ mod methods;
 use methods::*;
 mod stacks;
 use stacks::*;
+mod timelines;
+use timelines::TransformState;
 
 const ORDER_XYZ: usize = 1;
 const ORDER_XZY: usize = 2;
@@ -55,13 +58,6 @@ impl Default for TransformSample {
             shear: [0.0, 0.0, 0.0],
         }
     }
-}
-
-#[derive(Clone, Default)]
-struct TransformState {
-    times: Vec<f64>,
-    samples: Vec<TransformSample>,
-    resets_transform: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -126,10 +122,10 @@ pub(super) fn register() {
                 transform_init_component_resets as usize,
             ),
             ("setIdentity", transform_set_identity as usize),
-            ("matrix", transform_matrix as usize),
+            ("matrix", gives_vectors!(transform_matrix)),
             ("setMatrix:", transform_set_matrix as usize),
             ("setMatrix:forTime:", transform_set_matrix_at as usize),
-            ("localTransformAtTime:", transform_local_at as usize),
+            ("localTransformAtTime:", gives_vectors!(transform_local_at)),
             ("setLocalTransform:", transform_set_matrix as usize),
             ("setLocalTransform:forTime:", transform_set_matrix_at as usize),
             ("resetsTransform", transform_resets as usize),
@@ -153,7 +149,7 @@ pub(super) fn register() {
             ("setShear:", transform_set_shear as usize),
             ("shearAtTime:", transform_shear_at as usize),
             ("setShear:forTime:", transform_set_shear_at as usize),
-            ("rotationMatrixAtTime:", transform_rotation_matrix_at as usize),
+            ("rotationMatrixAtTime:", gives_vectors!(transform_rotation_matrix_at)),
             ("copyWithZone:", transform_copy as usize),
         ],
     );
@@ -175,7 +171,7 @@ pub(super) fn register() {
                 ("name", operation_name as usize),
                 ("animatedValue", operation_animated_value as usize),
                 ("IsInverseOp", operation_is_inverse as usize),
-                ("float4x4AtTime:", operation_float4x4_at as usize),
+                ("float4x4AtTime:", gives_vectors!(operation_float4x4_at)),
                 ("double4x4AtTime:", operation_double4x4_at as usize),
             ],
         );
@@ -197,9 +193,9 @@ pub(super) fn register() {
             ("maximumTime", stack_max_time as usize),
             ("resetsTransform", stack_resets as usize),
             ("setResetsTransform:", stack_set_resets as usize),
-            ("matrix", stack_matrix as usize),
-            ("localTransformAtTime:", stack_float4x4_at as usize),
-            ("float4x4AtTime:", stack_float4x4_at as usize),
+            ("matrix", gives_vectors!(stack_matrix)),
+            ("localTransformAtTime:", gives_vectors!(stack_float4x4_at)),
+            ("float4x4AtTime:", gives_vectors!(stack_float4x4_at)),
             ("double4x4AtTime:", stack_double4x4_at as usize),
             ("animatedValueWithName:", stack_animated_value_named as usize),
             ("addTranslateOp:inverse:", stack_add_translate as usize),

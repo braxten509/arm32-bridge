@@ -10,7 +10,8 @@ use super::mesh::{mesh_submeshes, read_mesh_attribute_vec4, read_mesh_positions,
 use super::{from_float4x4, Float4x4};
 use crate::apple::core_data::collections;
 use crate::apple::shared::properties::property_get;
-use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::apple::shared::vector_groups::ask_vectors;
+use crate::apple_objects::runtime::{self, Id};
 
 type Point = [f32; 3];
 type Matrix = [[f32; 4]; 4];
@@ -77,8 +78,8 @@ fn matrix_of(object: Id) -> Matrix {
         return identity;
     };
     // SAFETY: `matrix` takes the object and the selector and answers a `matrix_float4x4`.
-    let call: extern "C" fn(Id, Sel) -> Float4x4 = unsafe { std::mem::transmute(implementation) };
-    from_float4x4(call(transform, selector))
+    let columns = unsafe { ask_vectors(implementation, transform, selector, 0.0) };
+    from_float4x4(Float4x4 { columns })
 }
 
 fn moved(matrix: &Matrix, point: Point, weight: f32) -> Point {

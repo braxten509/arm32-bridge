@@ -9,10 +9,10 @@
 use super::effects::{Band, Effect, EffectKind};
 use super::graph::{with_node, Kind};
 use super::node_objects::{add_mixing, add_single, double, flag, make_node, set_double, set_flag, MIXING};
+use crate::apple::audio::sequencer::sampler;
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_new};
-use crate::apple::shared::stubs;
 use crate::apple::shared::type_ids;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
@@ -321,26 +321,8 @@ fn finite(wanted: f32, before: f32) -> f32 {
 
 fn register_sampler() {
     let sampler = define_class("AVAudioUnitSampler", "AVAudioUnitMIDIInstrument", 8);
-    let nothing = stubs::return_nothing as usize;
-    methods(
-        sampler,
-        &[
-            ("init", sampler_init as usize),
-            ("startNote:withVelocity:onChannel:", nothing),
-            ("stopNote:onChannel:", nothing),
-            ("sendController:withValue:onChannel:", nothing),
-            ("sendPitchBend:onChannel:", nothing),
-            ("sendPressure:onChannel:", nothing),
-            ("sendProgramChange:onChannel:", nothing),
-            ("sendProgramChange:bankMSB:bankLSB:onChannel:", nothing),
-            (
-                "loadSoundBankInstrumentAtURL:program:bankMSB:bankLSB:error:",
-                sampler_load as usize,
-            ),
-            ("loadInstrumentAtURL:error:", sampler_load as usize),
-            ("loadAudioFilesAtURLs:error:", sampler_load as usize),
-        ],
-    );
+    // Its notes and loading are `super::super::sequencer::sampler`'s.
+    methods(sampler, &[("init", sampler_init as usize)]);
     for single in ["masterGain", "overallGain", "stereoPan", "globalTuning"] {
         add_single(sampler, single);
     }
@@ -349,12 +331,7 @@ fn register_sampler() {
 }
 
 extern "C" fn sampler_init(this: Id, _: Sel) -> Id {
-    crate::log!("AVAudioUnitSampler: instruments make no sound here yet");
     let mut numbers = MIXING.to_vec();
     numbers.extend(["masterGain", "overallGain", "stereoPan", "globalTuning"].map(|name| (name, 0.0)));
-    make_node(this, Kind::Quiet, &numbers)
-}
-
-extern "C" fn sampler_load(_: Id, _: Sel, _url: Id) -> bool {
-    true
+    make_node(this, Kind::Instrument(sampler::graph_unit(this)), &numbers)
 }

@@ -26,6 +26,7 @@ use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
+pub(crate) use audio_formats::sound_description;
 pub(in crate::apple::media) use audio_tap::{
     prepare_tap, process_tap, process_tap_realtime, tap_is_post_effects, unprepare_tap,
 };

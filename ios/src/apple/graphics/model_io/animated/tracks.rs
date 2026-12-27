@@ -434,7 +434,18 @@ pub(super) fn get_four_double(this: Id, output: *mut [f64; 4], max_count: usize)
         .unwrap_or(0)
 }
 
-pub(super) extern "C" fn matrix_set_float(this: Id, _: Sel, value: Float4x4, time: f64) {
+pub(super) extern "C" fn matrix_set_float(
+    this: Id,
+    _: Sel,
+    first: float32x4_t,
+    second: float32x4_t,
+    third: float32x4_t,
+    fourth: float32x4_t,
+    time: f64,
+) {
+    let value = Float4x4 {
+        columns: [first, second, third, fourth],
+    };
     let columns = float4x4_to_double(from_float4x4(value));
     upsert_sample(this, time, flatten_double4x4(columns), PRECISION_FLOAT, false);
 }

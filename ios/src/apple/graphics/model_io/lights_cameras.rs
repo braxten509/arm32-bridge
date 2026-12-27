@@ -13,14 +13,14 @@ use std::f32::consts::PI;
 use super::textures::{cg_color_to_rgba, kelvin_to_rgb, texture_as_rgba8, texture_snapshot, ENCODING_FLOAT16};
 use super::{
     alloc_model, define_model_class, double4x4_to_float, float4x4_to_double, from_float2, from_float3, from_float4x4,
-    from_int2, invert_double4x4, multiply_double4x4, to_float2, to_float3, to_float4x4, to_int2, BoundingBox, Float4x4,
-    PerObject,
+    from_int2, invert_double4x4, multiply_double4x4, to_float2, to_float3, to_float4x4, to_int2, Float4x4, PerObject,
 };
 use crate::apple::core_data::{data, string};
 use crate::apple::graphics::drawing;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::vector_groups::gives_vectors;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 mod cameras;
@@ -29,7 +29,8 @@ mod lights;
 use lights::*;
 
 const PROJECTION_PERSPECTIVE: usize = 0;
-const PROJECTION_ORTHOGRAPHIC: usize = 1;
+/// What gives a lens 24 millimetres high its first field of view, 54 degrees.
+const DEFAULT_FOCAL_LENGTH: f32 = 23.551_32;
 
 #[derive(Clone)]
 struct CameraState {
@@ -67,7 +68,7 @@ impl Default for CameraState {
             near_visibility: 0.1,
             far_visibility: 1000.0,
             world_to_meters: 1.0,
-            focal_length: 50.0,
+            focal_length: DEFAULT_FOCAL_LENGTH,
             sensor_vertical_aperture: 24.0,
             sensor_aspect: 1.5,
             sensor_enlargement: [1.0, 1.0],
@@ -159,7 +160,7 @@ pub(super) fn register() {
         camera,
         &[
             ("init", camera_init as usize),
-            ("projectionMatrix", camera_projection_matrix as usize),
+            ("projectionMatrix", gives_vectors!(camera_projection_matrix)),
             ("projection", camera_projection as usize),
             ("setProjection:", camera_set_projection as usize),
             ("nearVisibilityDistance", camera_near as usize),
@@ -224,10 +225,10 @@ pub(super) fn register() {
             ("setRightVergence:", stereo_set_right_vergence as usize),
             ("overlap", stereo_overlap as usize),
             ("setOverlap:", stereo_set_overlap as usize),
-            ("leftViewMatrix", stereo_left_view as usize),
-            ("rightViewMatrix", stereo_right_view as usize),
-            ("leftProjectionMatrix", stereo_left_projection as usize),
-            ("rightProjectionMatrix", stereo_right_projection as usize),
+            ("leftViewMatrix", gives_vectors!(stereo_left_view)),
+            ("rightViewMatrix", gives_vectors!(stereo_right_view)),
+            ("leftProjectionMatrix", gives_vectors!(stereo_left_projection)),
+            ("rightProjectionMatrix", gives_vectors!(stereo_right_projection)),
         ],
     );
 
@@ -336,29 +337,13 @@ fn projection_matrix_for(state: &CameraState, horizontal_shift: f32) -> [[f32; 4
     let near = state.near_visibility.max(1e-4);
     let far = state.far_visibility.max(near + 1e-3);
     let aspect = state.sensor_aspect.max(1e-4);
-    if state.projection == PROJECTION_ORTHOGRAPHIC {
-        let half_height = (state.sensor_vertical_aperture * 0.5 / state.sensor_enlargement[1].max(1e-4)).max(1e-4);
-        let half_width = half_height * aspect / state.sensor_enlargement[0].max(1e-4);
-        let depth = far - near;
-        return [
-            [1.0 / half_width, 0.0, 0.0, 0.0],
-            [0.0, 1.0 / half_height, 0.0, 0.0],
-            [0.0, 0.0, -2.0 / depth, 0.0],
-            [horizontal_shift, 0.0, -(far + near) / depth, 1.0],
-        ];
-    }
-    let scale_y = (2.0 * state.focal_length / state.sensor_vertical_aperture.max(1e-4)) * state.sensor_enlargement[1];
-    let scale_x = (scale_y / aspect) * state.sensor_enlargement[0];
+    let scale_y = 2.0 * state.focal_length / state.sensor_vertical_aperture.max(1e-4);
+    let scale_x = scale_y / aspect;
     let depth = far - near;
     [
         [scale_x, 0.0, 0.0, 0.0],
         [0.0, scale_y, 0.0, 0.0],
-        [
-            state.sensor_shift[0] + horizontal_shift,
-            state.sensor_shift[1],
-            -(far + near) / depth,
-            -1.0,
-        ],
+        [horizontal_shift, 0.0, -(far + near) / depth, -1.0],
         [0.0, 0.0, -(2.0 * far * near) / depth, 0.0],
     ]
 }

@@ -1,15 +1,17 @@
 //! `AVAudioConverter`: turns buffers of one format into another, at another rate if need be.
 //!
-//! Used by `super::register`. Uses `super::{buffers, formats, rate_reader, trouble}`. Only plain
-//! samples are converted; packed formats such as AAC are refused with nil.
+//! Used by `super::register` and `super::compressed_converter`. Uses `super::{buffers, formats,
+//! rate_reader, trouble}`. Plain samples are handled here; packed formats are handled by
+//! `compressed_converter`, which shares the rate changing below.
 //!
-//! Main parts, in order: `Converter` and its table, registration, making, whole buffers, and
-//! converting with a block that brings more sound.
+//! Main parts, in order: `Converter` and its table, registration, making, whole buffers,
+//! converting with a block that brings more sound, and the shared rate changing.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
-use super::buffers::samples_of;
+use super::buffers::{samples_of, Samples};
 use super::formats::{format_of, is_sound, is_usable_rate};
 use super::rate_reader::{Block, RateReader};
 use super::trouble::{report, report_system};
@@ -24,19 +26,20 @@ const ERROR_PARAMETER: i32 = -50;
 
 /// `AVAudioConverterOutputStatus`.
 const HAVE_DATA: isize = 0;
-const INPUT_RAN_DRY: isize = 1;
-const END_OF_STREAM: isize = 2;
-const FAILED: isize = 3;
+pub(super) const INPUT_RAN_DRY: isize = 1;
+pub(super) const END_OF_STREAM: isize = 2;
+pub(super) const FAILED: isize = 3;
 /// `AVAudioConverterInputStatus`.
 const INPUT_GIVEN: isize = 0;
 const INPUT_ENDED: isize = 2;
 
+/// What a conversion carries from one call to the next.
 #[derive(Default)]
-struct Converter {
+pub(super) struct Converter {
     reader: RateReader,
-    /// Sound the game brought that was not needed yet, with the channels of `waiting_channels`.
+    /// Sound the game brought that was not needed yet, with the channels of the rate changer.
     waiting: Vec<f32>,
-    ended: bool,
+    pub(super) ended: bool,
     /// Output frames still owed after the last input.
     owed: f64,
 }
@@ -65,6 +68,18 @@ pub(super) fn register() {
         ],
     );
     type_ids::bind_counted_class(class);
+}
+
+pub(super) fn init_pcm(this: Id, from: Id, to: Id) -> Id {
+    init(this, 0, from, to)
+}
+
+pub(super) fn reset_pcm(this: Id) {
+    reset(this, 0);
+}
+
+pub(super) fn convert_pcm_with_block(this: Id, to: Id, error: *mut Id, block: usize) -> isize {
+    convert_with_block(this, 0, to, error, block)
 }
 
 extern "C" fn init(this: Id, _: Sel, from: Id, to: Id) -> Id {
@@ -118,7 +133,7 @@ extern "C" fn set_quality(this: Id, _: Sel, quality: isize) {
 }
 
 /// Interleaved samples with their channels changed from `from` to `to`.
-fn with_channels(samples: Vec<f32>, from: usize, to: usize, downmix: bool) -> Vec<f32> {
+pub(super) fn with_channels(samples: Vec<f32>, from: usize, to: usize, downmix: bool) -> Vec<f32> {
     if from == to {
         return samples;
     }
@@ -199,26 +214,49 @@ extern "C" fn convert_with_block(this: Id, selector: Sel, to: Id, error: *mut Id
     // Out of the table while it works: the game's block may use other converters.
     let taken = converters().as_mut().and_then(|converters| converters.remove(&this));
     let mut converter = taken.unwrap_or_default();
-    let step = from.rate / into.rate;
+    let step = Cell::new(from.rate / into.rate);
     let channels = from.channels as usize;
-    // Resampling works on one or two channels.
-    let middle = channels.min(into.channels as usize).min(2);
-    let wanted = output.capacity;
+    let middle = middle_channels(channels, into.channels as usize);
     let downmix = downmix(this, selector) && into.channels == 1;
+    let status = convert_stream(&mut converter, &output, &step, middle, &mut |missing| {
+        ask(block, missing, channels).map(|samples| with_channels(samples, channels, middle, downmix))
+    });
+    // The game's block may have let go of the converter meanwhile.
+    if counted::is_tracked(this) {
+        converters().get_or_insert_with(HashMap::new).insert(this, converter);
+    }
+    status
+}
+
+/// The channels the rate is changed in: it works on one or two.
+pub(super) fn middle_channels(from: usize, into: usize) -> usize {
+    from.min(into).clamp(1, 2)
+}
+
+/// Fills `output` from sound that `bring` supplies, changing the rate by `step`.
+///
+/// `bring` is asked for about that many input frames and answers them with `middle` channels, or
+/// the reason it has none. `step` is input frames for each output frame, and `bring` may correct
+/// it once a decoder knows its real rate.
+pub(super) fn convert_stream(
+    converter: &mut Converter,
+    output: &Samples,
+    step: &Cell<f64>,
+    middle: usize,
+    bring: &mut dyn FnMut(usize) -> Result<Vec<f32>, isize>,
+) -> isize {
+    let wanted = output.capacity;
     let mut reason = HAVE_DATA;
     // Changing the rate looks a little ahead, so somewhat more has to come than goes out.
     let missing = |converter: &Converter| {
-        let needed = converter.reader.needed(wanted, step);
+        let needed = converter.reader.needed(wanted, step.get());
         needed.saturating_sub(converter.waiting.len() / middle)
     };
-    while !converter.ended && missing(&converter) > 0 && reason == HAVE_DATA {
-        let missing = missing(&converter);
-        match ask(block, missing, channels) {
+    while !converter.ended && missing(converter) > 0 && reason == HAVE_DATA {
+        match bring(missing(converter)) {
             Ok(samples) => {
-                converter.owed += (samples.len() / channels) as f64 / step;
-                converter
-                    .waiting
-                    .extend(with_channels(samples, channels, middle, downmix));
+                converter.owed += (samples.len() / middle) as f64 / step.get();
+                converter.waiting.extend(samples);
             }
             Err(why) => {
                 reason = why;
@@ -226,6 +264,11 @@ extern "C" fn convert_with_block(this: Id, selector: Sel, to: Id, error: *mut Id
             }
         }
     }
+    if reason == FAILED {
+        output.set_length(0);
+        return FAILED;
+    }
+    let step = step.get();
     let mut frames = (converter.owed.round().max(0.0) as usize).min(wanted);
     if !converter.ended {
         // What needs sound that is still to come waits for the next turn.
@@ -244,16 +287,11 @@ extern "C" fn convert_with_block(this: Id, selector: Sel, to: Id, error: *mut Id
         })
     });
     converter.owed -= frames as f64;
-    let ended = converter.ended;
-    // The game's block may have let go of the converter meanwhile.
-    if counted::is_tracked(this) {
-        converters().get_or_insert_with(HashMap::new).insert(this, converter);
-    }
     if let Some(block) = made {
         output.write(0, middle, &block.samples);
     }
     output.set_length(frames);
-    match (frames, ended) {
+    match (frames, converter.ended) {
         (0, true) => END_OF_STREAM,
         (frames, _) if frames == wanted => HAVE_DATA,
         (_, true) => HAVE_DATA,

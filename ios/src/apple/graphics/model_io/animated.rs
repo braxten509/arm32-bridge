@@ -15,6 +15,7 @@ use super::{
 };
 use crate::apple::core_data::collections;
 use crate::apple::shared::object::methods;
+use crate::apple::shared::vector_groups::gives_vectors;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 mod tracks;
@@ -171,7 +172,7 @@ pub(super) fn register() {
         &[
             ("setFloat4x4:atTime:", matrix_set_float as usize),
             ("setDouble4x4:atTime:", matrix_set_double as usize),
-            ("float4x4AtTime:", matrix_float_at as usize),
+            ("float4x4AtTime:", gives_vectors!(matrix_float_at)),
             ("double4x4AtTime:", matrix_double_at as usize),
             ("resetWithFloat4x4Array:atTimes:count:", matrix_reset_float as usize),
             ("resetWithDouble4x4Array:atTimes:count:", matrix_reset_double as usize),

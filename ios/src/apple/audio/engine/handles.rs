@@ -11,7 +11,11 @@ use std::sync::{Mutex, MutexGuard};
 
 use super::effects::EffectKind;
 use super::graph::{with_node, Kind, Node};
-use crate::apple::core_data::{collections, string};
+use crate::apple::audio::audio_units::{
+    build_global_tree, build_node_tree, standalone_name_parts, standalone_tail_time, standalone_tree_entries,
+    NodeParameter,
+};
+use crate::apple::core_data::string;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
 use crate::apple::shared::type_ids;
@@ -41,43 +45,63 @@ struct Parameter {
     name: &'static str,
     least: f32,
     most: f32,
+    unit: u32,
     /// The node's setting it stands for.
     setting: &'static str,
 }
 
-const fn parameter(address: u32, setting: &'static str, name: &'static str, least: f32, most: f32) -> Parameter {
+const UNIT_GENERIC: u32 = 0;
+const UNIT_PERCENT: u32 = 3;
+const UNIT_SECONDS: u32 = 4;
+const UNIT_RATE: u32 = 7;
+const UNIT_HERTZ: u32 = 8;
+const UNIT_CENTS: u32 = 9;
+const UNIT_DECIBELS: u32 = 13;
+const UNIT_LINEAR_GAIN: u32 = 14;
+
+const fn parameter(
+    address: u32,
+    setting: &'static str,
+    name: &'static str,
+    least: f32,
+    most: f32,
+    unit: u32,
+) -> Parameter {
     Parameter {
         address,
         identifier: setting,
         name,
         least,
         most,
+        unit,
         setting,
     }
 }
 
-const REVERB: &[Parameter] = &[parameter(0, "wetDryMix", "Dry Wet Mix", 0.0, 100.0)];
+const REVERB: &[Parameter] = &[parameter(0, "wetDryMix", "Dry Wet Mix", 0.0, 100.0, UNIT_PERCENT)];
 const DELAY: &[Parameter] = &[
-    parameter(0, "wetDryMix", "Wet Dry Mix", 0.0, 100.0),
-    parameter(1, "delayTime", "Delay Time", 0.0, 2.0),
-    parameter(2, "feedback", "Feedback", -100.0, 100.0),
-    parameter(3, "lowPassCutoff", "Lopass Cutoff", 10.0, 22050.0),
+    parameter(0, "wetDryMix", "Wet Dry Mix", 0.0, 100.0, UNIT_PERCENT),
+    parameter(1, "delayTime", "Delay Time", 0.0, 2.0, UNIT_SECONDS),
+    parameter(2, "feedback", "Feedback", -100.0, 100.0, UNIT_PERCENT),
+    parameter(3, "lowPassCutoff", "Lopass Cutoff", 10.0, 22050.0, UNIT_HERTZ),
 ];
 const DISTORTION: &[Parameter] = &[
-    parameter(14, "preGain", "Soft Clip Gain", -80.0, 20.0),
-    parameter(15, "wetDryMix", "Final Mix", 0.0, 100.0),
+    parameter(14, "preGain", "Soft Clip Gain", -80.0, 20.0, UNIT_DECIBELS),
+    parameter(15, "wetDryMix", "Final Mix", 0.0, 100.0, UNIT_PERCENT),
 ];
-const VARISPEED: &[Parameter] = &[parameter(0, "rate", "Playback Rate", 0.25, 4.0)];
+const VARISPEED: &[Parameter] = &[parameter(0, "rate", "Playback Rate", 0.25, 4.0, UNIT_RATE)];
 const TIME_PITCH: &[Parameter] = &[
-    parameter(0, "rate", "Rate", 1.0 / 32.0, 32.0),
-    parameter(1, "pitch", "Pitch", -2400.0, 2400.0),
-    parameter(4, "overlap", "Overlap", 3.0, 32.0),
+    parameter(0, "rate", "Rate", 1.0 / 32.0, 32.0, UNIT_RATE),
+    parameter(1, "pitch", "Pitch", -2400.0, 2400.0, UNIT_CENTS),
+    parameter(4, "overlap", "Overlap", 3.0, 32.0, UNIT_GENERIC),
 ];
-const EQUALIZER: &[Parameter] = &[parameter(0, "globalGain", "Global Gain", -96.0, 24.0)];
-const MIXER: &[Parameter] = &[parameter(0, "outputVolume", "Volume", 0.0, 1.0)];
+const EQUALIZER: &[Parameter] = &[parameter(0, "globalGain", "Global Gain", -96.0, 24.0, UNIT_DECIBELS)];
+const MIXER: &[Parameter] = &[parameter(0, "outputVolume", "Volume", 0.0, 1.0, UNIT_LINEAR_GAIN)];
 
 /// The equalizer's per-band parameters start at these numbers, plus the band's place.
 const BAND_BYPASS: u32 = 1000;
+/// `kAudioUnitParameterFlag_DisplayLogarithmic`.
+const DISPLAY_LOGARITHMIC: u32 = 1 << 22;
 const BAND_KIND: u32 = 2000;
 const BAND_FREQUENCY: u32 = 3000;
 const BAND_GAIN: u32 = 4000;
@@ -97,7 +121,7 @@ fn unit_of(node: &Node) -> ([u8; 4], [u8; 4], &'static [Parameter]) {
         Kind::Mixer | Kind::Room(_) => (*b"aumx", *b"mcmx", MIXER),
         Kind::Output => (*b"auou", *b"rioc", &[]),
         Kind::Player(_) => (*b"augn", *b"splr", &[]),
-        Kind::Own { .. } | Kind::Quiet => (*b"augn", *b"genr", &[]),
+        Kind::Own { .. } | Kind::Instrument(_) | Kind::Quiet => (*b"augn", *b"genr", &[]),
     }
 }
 
@@ -177,6 +201,27 @@ pub(crate) fn set_handle_parameter(unit: usize, address: u32, value: f32) -> boo
     };
     write(node, address, value);
     true
+}
+
+/// A parameter's range and display flags through a node's handle.
+pub(crate) fn handle_parameter_range(unit: usize, address: u32) -> Option<(f32, f32, u32)> {
+    let node = node_of(unit)?;
+    let parameter = parameters_of(node)
+        .iter()
+        .find(|parameter| parameter.address == address)?;
+    let hertz = matches!(parameter.identifier, "lowPassCutoff" | "frequency");
+    let flags = if hertz { DISPLAY_LOGARITHMIC } else { 0 };
+    Some((parameter.least, parameter.most, flags))
+}
+
+/// Reads a parameter directly from an `AVAudioNode` by address.
+pub(crate) fn read_node_parameter(node: Id, address: u32) -> Option<f32> {
+    read(node, address)
+}
+
+/// Writes a parameter directly to an `AVAudioNode` by address.
+pub(crate) fn write_node_parameter(node: Id, address: u32, value: f32) -> bool {
+    write(node, address, value)
 }
 
 /// Reads a parameter through a node's handle; `None` when `unit` is no such handle.
@@ -292,14 +337,14 @@ fn register_unit_object() {
         &[
             ("componentDescription", component_description as usize),
             ("componentName", component_name as usize),
-            ("audioUnitName", component_name as usize),
-            ("audioUnitShortName", component_name as usize),
+            ("audioUnitName", audio_unit_name as usize),
+            ("audioUnitShortName", audio_unit_short_name as usize),
             ("manufacturerName", maker_name as usize),
             ("componentVersion", version as usize),
             ("maximumFramesToRender", maximum_frames as usize),
             ("setMaximumFramesToRender:", set_maximum_frames as usize),
             ("latency", no_seconds as usize),
-            ("tailTime", no_seconds as usize),
+            ("tailTime", tail_time as usize),
             ("shouldBypassEffect", bypassed as usize),
             ("setShouldBypassEffect:", set_bypassed as usize),
             ("allocateRenderResourcesAndReturnError:", allocate as usize),
@@ -310,32 +355,13 @@ fn register_unit_object() {
         ],
     );
     type_ids::bind_counted_class(unit);
-    let tree = define_class("AUParameterTree", "NSObject", 8);
-    methods(
-        tree,
-        &[
-            ("allParameters", all_parameters as usize),
-            ("children", all_parameters as usize),
-            ("parameterWithAddress:", with_address as usize),
-        ],
-    );
-    type_ids::bind_counted_class(tree);
-    let parameter = define_class("AUParameter", "NSObject", 8);
-    methods(
-        parameter,
-        &[
-            ("address", address as usize),
-            ("identifier", identifier as usize),
-            ("keyPath", identifier as usize),
-            ("displayName", display_name as usize),
-            ("value", value as usize),
-            ("setValue:", set_value as usize),
-            ("setValue:originator:", set_value_from as usize),
-            ("minValue", least as usize),
-            ("maxValue", most as usize),
-        ],
-    );
-    type_ids::bind_counted_class(parameter);
+}
+
+/// Type, subtype and maker of an engine node's unit object; none for any other unit.
+pub(crate) fn unit_object_kind(unit: Id) -> Option<[u32; 3]> {
+    property_get(unit, "node")?;
+    let description = description_of(node_behind(unit));
+    Some([description.kind, description.subtype, description.maker])
 }
 
 extern "C" fn component_description(this: Id, _: Sel) -> Description {
@@ -343,6 +369,9 @@ extern "C" fn component_description(this: Id, _: Sel) -> Description {
 }
 
 extern "C" fn component_name(this: Id, _: Sel) -> Id {
+    if let Some((_, full, _)) = standalone_name_parts(this) {
+        return string::make(&full);
+    }
     let node = node_behind(this);
     let name = {
         let state = runtime::lock();
@@ -351,7 +380,24 @@ extern "C" fn component_name(this: Id, _: Sel) -> Id {
     string::make(name.trim_start_matches("AVAudioUnit").trim_start_matches("AVAudio"))
 }
 
-extern "C" fn maker_name(_: Id, _: Sel) -> Id {
+extern "C" fn audio_unit_name(this: Id, _: Sel) -> Id {
+    if let Some((name, _, _)) = standalone_name_parts(this) {
+        return string::make(&name);
+    }
+    component_name(this, 0)
+}
+
+extern "C" fn audio_unit_short_name(this: Id, _: Sel) -> Id {
+    if node_behind(this) == 0 {
+        return 0;
+    }
+    component_name(this, 0)
+}
+
+extern "C" fn maker_name(this: Id, _: Sel) -> Id {
+    if let Some((_, _, maker)) = standalone_name_parts(this) {
+        return string::make(&maker);
+    }
     string::make("Apple")
 }
 
@@ -360,7 +406,7 @@ extern "C" fn version(_: Id, _: Sel) -> u32 {
 }
 
 /// `AUAudioUnit`'s default largest render, in frames.
-const USUAL_MAXIMUM: u32 = 4096;
+const USUAL_MAXIMUM: u32 = 1156;
 
 extern "C" fn maximum_frames(this: Id, _: Sel) -> u32 {
     property_get(this, "maximumFrames").map_or(USUAL_MAXIMUM, |frames| frames as u32)
@@ -372,6 +418,10 @@ extern "C" fn set_maximum_frames(this: Id, _: Sel, frames: u32) {
 
 extern "C" fn no_seconds(_: Id, _: Sel) -> f64 {
     0.0
+}
+
+extern "C" fn tail_time(this: Id, _: Sel) -> f64 {
+    standalone_tail_time(this).unwrap_or(0.0)
 }
 
 extern "C" fn bypassed(this: Id, _: Sel) -> bool {
@@ -407,74 +457,26 @@ extern "C" fn tree(this: Id, _: Sel) -> Id {
         return tree as Id;
     }
     let node = node_behind(this);
-    let tree = standing_for("AUParameterTree", node);
-    let made: Vec<Id> = parameters_of(node)
-        .iter()
-        .map(|parameter| {
-            let object = standing_for("AUParameter", node);
-            property_set(object, "address", u64::from(parameter.address));
-            object
-        })
-        .collect();
-    let list = collections::array_from(&made);
-    for object in made {
-        crate::apple::shared::counted::release(object);
-    }
-    property_set_held(tree, "parameters", list);
-    crate::apple::shared::counted::release(list);
+    let tree = if node == 0 {
+        let entries = standalone_tree_entries(this).unwrap_or_default();
+        build_global_tree(&entries)
+    } else {
+        let entries: Vec<NodeParameter> = parameters_of(node)
+            .iter()
+            .map(|parameter| NodeParameter {
+                address: u64::from(parameter.address),
+                identifier: parameter.identifier,
+                name: parameter.name,
+                minimum: parameter.least,
+                maximum: parameter.most,
+                unit: parameter.unit,
+                value: read(node, parameter.address).unwrap_or(parameter.least),
+            })
+            .collect();
+        build_node_tree(node, &entries)
+    };
     property_set_held(this, "tree", tree);
     tree
-}
-
-extern "C" fn all_parameters(this: Id, _: Sel) -> Id {
-    property_get(this, "parameters").unwrap_or(0) as Id
-}
-
-extern "C" fn with_address(this: Id, selector: Sel, wanted: u64) -> Id {
-    let list = all_parameters(this, selector);
-    let found = collections::array_items(list)
-        .into_iter()
-        .find(|&object| property_get(object, "address") == Some(wanted));
-    found.unwrap_or(0)
-}
-
-fn own_parameter(object: Id) -> Option<&'static Parameter> {
-    let address = property_get(object, "address")?;
-    parameters_of(node_behind(object))
-        .iter()
-        .find(|parameter| u64::from(parameter.address) == address)
-}
-
-extern "C" fn address(this: Id, _: Sel) -> u64 {
-    property_get(this, "address").unwrap_or(0)
-}
-
-extern "C" fn identifier(this: Id, _: Sel) -> Id {
-    string::make(own_parameter(this).map_or("", |parameter| parameter.identifier))
-}
-
-extern "C" fn display_name(this: Id, _: Sel) -> Id {
-    string::make(own_parameter(this).map_or("", |parameter| parameter.name))
-}
-
-extern "C" fn value(this: Id, selector: Sel) -> f32 {
-    read(node_behind(this), address(this, selector) as u32).unwrap_or(0.0)
-}
-
-extern "C" fn set_value(this: Id, selector: Sel, value: f32) {
-    write(node_behind(this), address(this, selector) as u32, value);
-}
-
-extern "C" fn set_value_from(this: Id, selector: Sel, value: f32, _originator: usize) {
-    set_value(this, selector, value);
-}
-
-extern "C" fn least(this: Id, _: Sel) -> f32 {
-    own_parameter(this).map_or(0.0, |parameter| parameter.least)
-}
-
-extern "C" fn most(this: Id, _: Sel) -> f32 {
-    own_parameter(this).map_or(0.0, |parameter| parameter.most)
 }
 
 /// The engine only keeps the sequence for the game; `MusicPlayer` is what plays one.

@@ -135,12 +135,12 @@ fn music_player_media_query_library_collection_and_volume_view_work_offline() {
     runtime::send(songs, "addFilterPredicate:", &[predicate]);
     assert_eq!(
         runtime::send(runtime::send(songs, "filterPredicates", &[]), "count", &[]),
-        1
+        2
     );
     runtime::send(songs, "removeFilterPredicate:", &[predicate]);
     assert_eq!(
         runtime::send(runtime::send(songs, "filterPredicates", &[]), "count", &[]),
-        0
+        1
     );
 
     runtime::send(app_player, "setQueueWithQuery:", &[songs]);

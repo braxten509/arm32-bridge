@@ -26,7 +26,8 @@ const DEFAULT_SAMPLE_RATE_HZ: f64 = 44_100.0;
 /// Preferred and current I/O buffer duration: 512 frames at 44,100 Hz.
 const DEFAULT_IO_BUFFER_SECONDS: f64 = 0.0116;
 const DEFAULT_OUTPUT_CHANNELS: u32 = 2;
-const DEFAULT_OUTPUT_VOLUME: f32 = 1.0;
+/// The volume Apple's recorded answers show for a session.
+const DEFAULT_OUTPUT_VOLUME: f32 = 0.6;
 
 const AUDIO_SESSION_STRING_CONSTANTS: &[(&str, &str)] = &[
     ("kAudioSessionInputRoute_BluetoothHFP", "MicrophoneBluetooth"),

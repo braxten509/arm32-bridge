@@ -512,11 +512,18 @@ extern "C" fn artwork_image(this: Id, _: Sel, size: Size) -> Id {
     if asks == 0 {
         return property_get(this, "image").unwrap_or(0) as Id;
     }
+    let bounds = artwork_bounds(this, 0).size;
+    let requested =
+        if bounds.width > 0.0 && bounds.height > 0.0 && (size.width > bounds.width || size.height > bounds.height) {
+            bounds
+        } else {
+            size
+        };
     // The game may let go of the picture from within the block.
     let asks = mach::block_copy(asks as *mut mach::BlockHeader) as usize;
     let block = asks as *const mach::BlockHeader;
     let ask: extern "C" fn(usize, Size) -> Id = unsafe { std::mem::transmute((*block).invoke) };
-    let image = ask(asks, size);
+    let image = ask(asks, requested);
     mach::block_release(asks as *mut mach::BlockHeader);
     image
 }

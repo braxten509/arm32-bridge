@@ -221,7 +221,8 @@ extern "C" fn track_get_property(track_handle: usize, property_id: u32, out_data
         PROPERTY_SOLO_STATUS => vec![u8::from(track.soloed)],
         PROPERTY_AUTOMATED_PARAMETERS => track.automated_parameters.to_ne_bytes().to_vec(),
         PROPERTY_TRACK_LENGTH => track.computed_length().to_ne_bytes().to_vec(),
-        PROPERTY_TIME_RESOLUTION => track.time_resolution.to_ne_bytes().to_vec(),
+        PROPERTY_TIME_RESOLUTION if track.is_tempo_track => track.time_resolution.to_ne_bytes().to_vec(),
+        PROPERTY_TIME_RESOLUTION => return PARAMETER_ERROR,
         _ => return PARAMETER_ERROR,
     };
     if out_data.is_null() {

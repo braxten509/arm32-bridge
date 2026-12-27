@@ -21,6 +21,7 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set_object};
+use crate::apple::shared::vector_groups::gives_vectors;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 #[derive(Clone)]
@@ -84,8 +85,8 @@ pub(super) fn register() {
             ("objectAtIndexedSubscript:", asset_object_at as usize),
             ("objectAtPath:", asset_object_at_path as usize),
             ("childObjectsOfClass:", asset_child_objects_of_class as usize),
-            ("boundingBox", asset_bounding_box as usize),
-            ("boundingBoxAtTime:", asset_bounding_box_at_time as usize),
+            ("boundingBox", gives_vectors!(asset_bounding_box)),
+            ("boundingBoxAtTime:", gives_vectors!(asset_bounding_box_at_time)),
             ("frameInterval", asset_frame_interval as usize),
             ("setFrameInterval:", asset_set_frame_interval as usize),
             ("startTime", asset_start_time as usize),
@@ -289,10 +290,10 @@ extern "C" fn asset_bounding_box(this: Id, _: Sel) -> BoundingBox {
     asset_bounding_box_at_time(this, 0, 0.0)
 }
 
-extern "C" fn asset_bounding_box_at_time(this: Id, _: Sel, time: f64) -> BoundingBox {
+extern "C" fn asset_bounding_box_at_time(this: Id, _: Sel, _time: f64) -> BoundingBox {
     let mut combined = None;
     for root in collections::array_items(asset_storage(this)) {
-        if let Some(bounds) = compute_object_bounds(root, time) {
+        if let Some(bounds) = compute_object_bounds(root) {
             combined = merge_bounds(combined, bounds);
         }
     }

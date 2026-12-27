@@ -1,7 +1,8 @@
 //! A key from the phone, on its way: shortcuts first, then `pressesBegan:withEvent:` along the responder chain.
 //!
 //! Used by `loader::java_text` through `super::hardware_key`. Uses `super::{commands, objects, text_keys, usage}`,
-//! `screens::{typing, views}`, `services::extras`, `shared` and `apple_objects::runtime`.
+//! `screens::{typing, views}`, `services::extras`, `shared`, `media::media::media_player` and
+//! `apple_objects::runtime`.
 //!
 //! Main parts, in order: what the phone tells, `register`, a key going down, repeating and coming up,
 //! recognizers, and the default responder methods.
@@ -15,6 +16,7 @@ use super::modifiers::{ALTERNATE, CAPS_LOCK, COMMAND, CONTROL, NUMERIC_PAD, SHIF
 use super::objects::{self, BEGAN, CANCELLED, CHANGED, ENDED};
 use super::{text_keys, usage};
 use crate::apple::core_data::{collections, run_loop};
+use crate::apple::media::media::media_player;
 use crate::apple::screens::controls::writing;
 use crate::apple::screens::typing;
 use crate::apple::screens::views::{has_focus, key_target, key_window, pass_touch, retained_first_responder};
@@ -137,6 +139,9 @@ pub(crate) fn keyboard_seen() -> bool {
 
 /// Takes one key event of a real keyboard. Call it on the main thread.
 pub fn hardware_key(key: KeyFromPhone) {
+    if media_player::media_key(key.code, key.down, key.repeated) {
+        return;
+    }
     if writing::stylus_key(key.code, key.down, key.repeated, key.cancelled) {
         return;
     }

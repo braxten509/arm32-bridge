@@ -18,6 +18,7 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
+use crate::apple::shared::vector_groups::{ask_vectors, gives_vectors};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 
@@ -86,7 +87,7 @@ pub(super) fn register() {
             ("setObject:forKeyedSubscript:", object_set_component as usize),
             ("addChild:", object_add_child as usize),
             ("objectAtPath:", object_at_path as usize),
-            ("boundingBoxAtTime:", object_bounding_box_at_time as usize),
+            ("boundingBoxAtTime:", gives_vectors!(object_bounding_box_at_time)),
             (
                 "enumerateChildObjectsOfClass:root:usingBlock:stopPointer:",
                 object_enumerate_children as usize,
@@ -144,39 +145,53 @@ pub(super) fn register() {
     });
 }
 
-/// Computes the combined bounding box of an `MDLObject` and its descendants at `time`.
-pub(crate) fn compute_object_bounds(object: Id, time: f64) -> Option<([f32; 3], [f32; 3])> {
+type Corners = ([f32; 3], [f32; 3]);
+
+/// The box around an `MDLObject` and all below it, in the space of the object's parent.
+pub(crate) fn compute_object_bounds(object: Id) -> Option<Corners> {
+    bounds_below(object, compute_object_bounds)
+}
+
+/// What `boundingBoxAtTime:` answers: Apple applies the transform of everything below the object twice there.
+fn told_object_bounds(object: Id) -> Option<Corners> {
+    bounds_below(object, |child| {
+        Some(moved_by_transform(child, told_object_bounds(child)?))
+    })
+}
+
+/// The box around an object's own mesh and what `of_child` answers for its children, moved by the object's transform.
+fn bounds_below(object: Id, of_child: impl Fn(Id) -> Option<Corners>) -> Option<Corners> {
     if object == 0 {
         return None;
     }
     let mut bounds = super::mesh::mesh_local_bounds(object);
-    let children_container = object_children(object, 0);
-    if children_container != 0 {
-        let children = collections::array_items(runtime::send(children_container, "objects", &[]));
-        for child in children {
-            if let Some((child_min, child_max)) = compute_object_bounds(child, time) {
-                bounds = merge_bounds(bounds, (child_min, child_max));
+    let children = object_children(object, 0);
+    if children != 0 {
+        for child in collections::array_items(runtime::send(children, "objects", &[])) {
+            if let Some(found) = of_child(child) {
+                bounds = merge_bounds(bounds, found);
             }
         }
     }
-    let (minimum, maximum) = bounds?;
+    Some(moved_by_transform(object, bounds?))
+}
+
+/// The box around a box that the object's transform has moved.
+fn moved_by_transform(object: Id, (minimum, maximum): Corners) -> Corners {
     let transform = object_transform(object, 0);
-    if transform == 0 {
-        return Some((minimum, maximum));
-    }
-    let selector = runtime::sel("localTransformAtTime:");
-    let matrix = if let Some(implementation) = runtime::imp_for(transform, selector) {
-        let call: extern "C" fn(Id, Sel, f64) -> Float4x4 = unsafe { std::mem::transmute(implementation) };
-        float4x4_to_double(from_float4x4(call(transform, selector, time)))
+    // Apple reads the plain matrix here, whatever the time.
+    let selector = runtime::sel("matrix");
+    let implementation = if transform == 0 {
+        None
     } else {
-        let matrix_selector = runtime::sel("matrix");
-        if let Some(implementation) = runtime::imp_for(transform, matrix_selector) {
-            let call: extern "C" fn(Id, Sel) -> Float4x4 = unsafe { std::mem::transmute(implementation) };
-            float4x4_to_double(from_float4x4(call(transform, matrix_selector)))
-        } else {
-            return Some((minimum, maximum));
-        }
+        runtime::imp_for(transform, selector)
     };
+    let Some(implementation) = implementation else {
+        return (minimum, maximum);
+    };
+    // SAFETY: `matrix` takes nothing and answers a `matrix_float4x4`.
+    let columns = unsafe { ask_vectors(implementation, transform, selector, 0.0) };
+    let matrix = float4x4_to_double(from_float4x4(Float4x4 { columns }));
     let mut world_min = [f32::INFINITY; 3];
     let mut world_max = [f32::NEG_INFINITY; 3];
     for corner_x in [minimum[0], maximum[0]] {
@@ -190,7 +205,7 @@ pub(crate) fn compute_object_bounds(object: Id, time: f64) -> Option<([f32; 3], 
             }
         }
     }
-    Some((world_min, world_max))
+    (world_min, world_max)
 }
 
 /// Merges an optional bounding box with a new min/max pair.
@@ -431,8 +446,8 @@ extern "C" fn object_at_path(this: Id, _: Sel, path: Id) -> Id {
     find_object_at_path(&children, &text)
 }
 
-extern "C" fn object_bounding_box_at_time(this: Id, _: Sel, time: f64) -> BoundingBox {
-    compute_object_bounds(this, time)
+extern "C" fn object_bounding_box_at_time(this: Id, _: Sel, _time: f64) -> BoundingBox {
+    told_object_bounds(this)
         .map(|(minimum, maximum)| make_bounding_box(minimum, maximum))
         .unwrap_or_else(empty_bounding_box)
 }

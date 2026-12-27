@@ -8,7 +8,7 @@
 //! nodes, the shapes of sound between them, and pulling: players, mixers, rooms and taps.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::effects::{from_decibels, usable_speed, Effect, Numbers, Reverb};
 use super::formats::is_usable_rate;
@@ -19,6 +19,7 @@ use super::rooms::{ears, Falloff, Listener, Vector};
 use super::taps::Tap;
 use super::times::{Moment, TICKS_PER_SECOND};
 use crate::apple::audio::resample;
+use crate::apple::audio::sequencer::synth::{Settings, Unit};
 use crate::apple_objects::runtime::Id;
 
 /// A change of loudness is spread over this many frames, so that it does not click.
@@ -42,6 +43,8 @@ pub enum Kind {
         block: Handler,
         ready: Vec<f32>,
     },
+    /// A sampler, which makes the sound of the notes it is sent.
+    Instrument(Arc<Unit>),
     /// The microphone, which hears nothing here, or a node that only takes sound.
     Quiet,
     Output,
@@ -97,6 +100,7 @@ impl Node {
             Kind::Effect(effect) => effect.reset(),
             Kind::Room(room) => room.reverb = None,
             Kind::Own { ready, .. } => ready.clear(),
+            Kind::Instrument(unit) => unit.silence(),
             _ => {}
         }
     }
@@ -462,6 +466,7 @@ impl Graph {
                 samples.resize(frames * channels, 0.0);
                 (count > 0).then_some(Block { channels, samples })
             }
+            Kind::Instrument(unit) => Some(instrument_block(unit, &node.numbers, frames, rate, channels)),
             Kind::Quiet => None,
             Kind::Effect(_) => self.render_effect(node, frames, rate, channels),
             Kind::Mixer | Kind::Room(_) => self.render_mix(node, frames, rate, channels),
@@ -641,4 +646,27 @@ fn add(
         frame[0] += left * faded(before.left, after.left, index) * share;
         frame[1] += right * faded(before.right, after.right, index) * share;
     }
+}
+
+/// A sampler's next frames in the shape the graph asks for.
+fn instrument_block(unit: &Unit, numbers: &Numbers, frames: usize, rate: f64, channels: usize) -> Block {
+    let settings = Settings {
+        gain_decibels: (numbers.get("masterGain") + numbers.get("overallGain")) as f32,
+        pan: (numbers.get("stereoPan") / 100.0) as f32,
+        tuning_cents: numbers.get("globalTuning") as f32,
+    };
+    let mut stereo = vec![0.0; frames * EARS];
+    unit.render(&mut stereo, rate, settings);
+    let samples = match channels {
+        EARS => stereo,
+        1 => stereo
+            .chunks_exact(EARS)
+            .map(|pair| (pair[0] + pair[1]) / 2.0)
+            .collect(),
+        _ => stereo
+            .chunks_exact(EARS)
+            .flat_map(|pair| (0..channels).map(|channel| pair.get(channel).copied().unwrap_or(0.0)))
+            .collect(),
+    };
+    Block { channels, samples }
 }

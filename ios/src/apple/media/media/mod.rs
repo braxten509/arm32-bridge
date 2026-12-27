@@ -19,6 +19,7 @@ mod interstitials;
 mod legible_output;
 mod legible_parse;
 mod media_extras;
+pub mod media_player;
 mod metrics_events;
 mod movie_player;
 mod music_library;

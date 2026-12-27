@@ -165,57 +165,7 @@ pub(super) fn vector_cross(first: [f64; 3], second: [f64; 3]) -> [f64; 3] {
 }
 
 pub(super) fn sample_transform_at(this: Id, time: f64) -> TransformSample {
-    TRANSFORMS
-        .read(this, |state| {
-            if state.times.is_empty() {
-                return TransformSample::default();
-            }
-            if time <= state.times[0] || state.times.len() == 1 {
-                return state.samples[0].clone();
-            }
-            let last = state.times.len() - 1;
-            if time >= state.times[last] {
-                return state.samples[last].clone();
-            }
-            let upper = state.times.partition_point(|&entry| entry <= time).min(last);
-            let lower = upper.saturating_sub(1);
-            let span = state.times[upper] - state.times[lower];
-            let fraction = if span > 0.0 {
-                (time - state.times[lower]) / span
-            } else {
-                0.0
-            };
-            let first = &state.samples[lower];
-            let second = &state.samples[upper];
-            let mix = |start: [f64; 3], end: [f64; 3]| {
-                [
-                    start[0] + (end[0] - start[0]) * fraction,
-                    start[1] + (end[1] - start[1]) * fraction,
-                    start[2] + (end[2] - start[2]) * fraction,
-                ]
-            };
-            TransformSample {
-                translation: mix(first.translation, second.translation),
-                rotation: mix(first.rotation, second.rotation),
-                scale: mix(first.scale, second.scale),
-                shear: mix(first.shear, second.shear),
-            }
-        })
-        .unwrap_or_default()
-}
-
-pub(super) fn edit_transform_sample(this: Id, time: f64, edit: impl FnOnce(&mut TransformSample)) {
-    TRANSFORMS.with(this, |state| {
-        match state.times.binary_search_by(|existing| existing.total_cmp(&time)) {
-            Ok(slot) => edit(&mut state.samples[slot]),
-            Err(slot) => {
-                let mut sample = state.samples.get(slot.saturating_sub(1)).cloned().unwrap_or_default();
-                edit(&mut sample);
-                state.times.insert(slot, time);
-                state.samples.insert(slot, sample);
-            }
-        }
-    });
+    TRANSFORMS.read(this, |state| state.sample_at(time)).unwrap_or_default()
 }
 
 // ----- MDLTransform handlers -----

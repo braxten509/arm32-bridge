@@ -423,20 +423,41 @@ fn add_unit(graph: Option<usize>, description: [u32; 5], component_handle: usize
     (unit, id)
 }
 
-/// Returns the supported AudioComponent descriptors (RemoteIO, VoiceProcessingIO, 3D/Multi mixers).
+/// Built-in runnable AudioComponents in Apple's order, with Apple's exact names and versions.
+pub(super) const BUILTIN_COMPONENTS: &[(&[u8; 4], &[u8; 4], u32, &str)] = &[
+    (b"adec", b".mp3", 0x0001_0101, "MPEG Layer 3 Decoder"),
+    (b"adec", b"aac ", 0x0001_0701, "MPEG-4 AAC Decoder"),
+    (b"adec", b"alac", 0x0001_0101, "Apple Lossless Decoder"),
+    (b"adec", b"flac", 0x0001_0000, "FLAC Decoder"),
+    (b"adec", b"ima4", 0x0001_0101, "Apple IMA4 Decoder"),
+    (b"adec", b"opus", 0x0001_0100, "Opus Decoder"),
+    (b"aenc", b"aac ", 0x0001_0701, "MPEG-4 AAC Encoder"),
+    (b"aenc", b"alac", 0x0001_0101, "Apple Lossless Encoder"),
+    (b"aufc", b"conv", 0x0001_0000, "Apple: AUConverter"),
+    (b"aufc", b"nutp", 0x0001_0000, "Apple: AUNewTimePitch"),
+    (b"aufc", b"vari", 0x0001_0000, "Apple: AUVarispeed"),
+    (b"aufx", b"dely", 0x0001_0000, "Apple: AUDelay"),
+    (b"aufx", b"dist", 0x0001_0000, "Apple: AUDistortion"),
+    (b"aufx", b"nbeq", 0x0001_0000, "Apple: AUNBandEQ"),
+    (b"aufx", b"rvb2", 0x0001_0000, "Apple: AUReverb2"),
+    (b"aumu", b"msyn", 0x0001_0000, "Apple: AUMIDISynth"),
+    (b"aumu", b"samp", 0x0001_0000, "Apple: AUSampler"),
+    (b"aumx", b"3dem", 0x0001_0608, "Apple: AUSpatialMixer"),
+    (b"aumx", b"mcmx", 0x0001_0000, "Apple: AUMultiChannelMixer"),
+    (b"auou", b"genr", 0x0001_0000, "Apple: Generic Output"),
+    (b"auou", b"rioc", 0x0001_0000, "Apple: AURemoteIO"),
+    (b"auou", b"vpio", 0x0001_0100, "Apple: AUVoiceIO"),
+];
+
+/// Returns the supported AudioComponent descriptors in Apple's order.
 pub(super) fn components() -> &'static [usize] {
     static MADE: OnceLock<Vec<usize>> = OnceLock::new();
     MADE.get_or_init(|| {
         let appl = u32::from_be_bytes(*b"appl");
-        [
-            (b"auou", b"rioc"),
-            (b"auou", b"vpio"),
-            (b"aumx", b"3dem"),
-            (b"aumx", b"mcmx"),
-        ]
-        .iter()
-        .map(|(kind, sub)| leak([u32::from_be_bytes(**kind), u32::from_be_bytes(**sub), appl, 0u32, 0u32]))
-        .collect()
+        BUILTIN_COMPONENTS
+            .iter()
+            .map(|&(kind, sub, _, _)| leak([u32::from_be_bytes(*kind), u32::from_be_bytes(*sub), appl, 0u32, 0u32]))
+            .collect()
     })
 }
 

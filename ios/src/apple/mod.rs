@@ -152,6 +152,11 @@ pub fn register(registry: &mut Registry) {
     core_data::newer::register();
     core_data::saved_objects::register(registry);
     services::newer::register();
+    media::media::media_player::register(registry);
+    audio::sequencer::register(registry);
+    audio::avfaudio_extras::register(registry);
+    audio::audio_units::register(registry);
+    audio::phase::register();
     screens::controls::modern::register();
     screens::register_late(registry);
     screens::traits::register_owners();

@@ -123,7 +123,9 @@ impl Decoder {
     }
 
     /// Appends one packet's sound, filling `frames` of silence if a codec rejects the packet.
-    pub fn decode(&mut self, packet: &[u8], frames: u32, out: &mut Vec<f32>) {
+    ///
+    /// Answers false when the packet was rejected.
+    pub fn decode(&mut self, packet: &[u8], frames: u32, out: &mut Vec<f32>) -> bool {
         let channels = self.format.channels.max(1) as usize;
         match &mut self.kind {
             Kind::Pcm => read_pcm(packet, &self.format, out),
@@ -160,10 +162,12 @@ impl Decoder {
                         // Silence at the rate the decoder works in.
                         let count = (frames as f64 * self.rate / self.format.rate.max(1.0)) as usize;
                         out.resize(out.len() + count * channels, 0.0);
+                        return false;
                     }
                 }
             }
         }
+        true
     }
 }
 

@@ -85,7 +85,7 @@ impl TrackState {
             dest_node: 0,
             dest_endpoint: 0,
             loop_duration: 0.0,
-            loop_count: 0,
+            loop_count: 1,
             offset_time: 0.0,
             muted: false,
             soloed: false,
@@ -206,6 +206,9 @@ extern "C" fn new_sequence(out_sequence: *mut usize) -> i32 {
 }
 
 extern "C" fn dispose_sequence(handle: usize) -> i32 {
+    if player::sequence_in_use(handle) {
+        return CANNOT_DO_IN_CURRENT_CONTEXT;
+    }
     let removed = SEQUENCES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

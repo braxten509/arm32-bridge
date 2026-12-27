@@ -19,6 +19,7 @@ use super::steering::{lines_cross, Place};
 use super::{allocated, array_of, handed_over, keep_list, list_of, PerObject, INSTANCE_SIZE};
 use crate::apple::core_data::collections;
 use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::vector_groups::gives_vectors;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// `GKMeshGraphTriangulationMode` bitflags.
@@ -79,7 +80,7 @@ pub(super) fn register() {
             ("triangulationMode", graph_mode as usize),
             ("setTriangulationMode:", graph_set_mode as usize),
             ("triangleCount", graph_triangle_count as usize),
-            ("triangleAtIndex:", graph_triangle_at as usize),
+            ("triangleAtIndex:", gives_vectors!(graph_triangle_at)),
             ("addObstacles:", graph_add_obstacles as usize),
             ("removeObstacles:", graph_remove_obstacles as usize),
             ("connectNodeUsingObstacles:", graph_connect_node as usize),
