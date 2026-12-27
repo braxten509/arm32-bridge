@@ -45,6 +45,7 @@ use crate::loader::symbols::Registry;
 pub use encoding::encode;
 pub use formatting::format_object;
 pub(crate) use operations_extras::character_bounds;
+pub(crate) use plural_rules::category as plural_category;
 pub use plurals::{argument_codes, make_localized};
 
 const STRING_INSTANCE_SIZE: usize = 16;

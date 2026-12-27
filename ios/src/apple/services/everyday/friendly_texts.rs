@@ -1,15 +1,14 @@
-//! Texts for people from plain values: file sizes, "5 minutes ago", lists, and spans of dates.
+//! Texts for people from plain values: file sizes, lists, and spans of dates.
 //!
-//! Used by `super::register`: `NSByteCountFormatter`, `NSRelativeDateTimeFormatter`, `NSListFormatter`
+//! Used by `super::register`: `NSByteCountFormatter`, `NSListFormatter`
 //! and `NSDateIntervalFormatter`. Uses
 //! `crate::apple::shared::described` for their settings, and `crate::apple::services::extras` for dates.
 //!
 //! All texts are in American English.
 //!
-//! Main parts, in order: the tables and `register`, file sizes, times from now, lists, date spans.
+//! Main parts, in order: the tables and `register`, file sizes, lists, date spans.
 
 use crate::apple::core_data::{collections, string};
-use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Kind::{self, Copied, Flag};
 use crate::apple::shared::described::{describe, Described, BARE};
@@ -20,37 +19,6 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 const MEMORY_STYLE: usize = 1;
 const BINARY_STYLE: usize = 3;
 const SIZES: [&str; 6] = ["KB", "MB", "GB", "TB", "PB", "EB"];
-/// `NSRelativeDateTimeFormatterStyleNamed`.
-const NAMED: usize = 1;
-/// `NSRelativeDateTimeFormatterUnitsStyleShort` and `…Abbreviated`.
-const SHORT: usize = 2;
-const ABBREVIATED: usize = 3;
-
-struct Span {
-    seconds: f64,
-    name: &'static str,
-    short: &'static str,
-    brief: &'static str,
-}
-
-const SPANS: [Span; 7] = [
-    span(365.0 * 86_400.0, "year", "yr.", "y"),
-    span(30.0 * 86_400.0, "month", "mo.", "mo"),
-    span(7.0 * 86_400.0, "week", "wk.", "w"),
-    span(86_400.0, "day", "day", "d"),
-    span(3_600.0, "hour", "hr.", "h"),
-    span(60.0, "minute", "min.", "m"),
-    span(1.0, "second", "sec.", "s"),
-];
-
-const fn span(seconds: f64, name: &'static str, short: &'static str, brief: &'static str) -> Span {
-    Span {
-        seconds,
-        name,
-        short,
-        brief,
-    }
-}
 
 const CLASSES: &[Described] = &[
     Described {
@@ -64,17 +32,6 @@ const CLASSES: &[Described] = &[
             ("includesActualByteCount", Flag(false)),
             ("adaptive", Flag(true)),
             ("zeroPadsFractionDigits", Flag(false)),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "NSRelativeDateTimeFormatter",
-        properties: &[
-            ("dateTimeStyle", Kind::Whole(0)),
-            ("unitsStyle", Kind::Whole(0)),
-            ("formattingContext", Kind::Whole(0)),
-            ("calendar", Copied),
-            ("locale", Copied),
         ],
         ..BARE
     },
@@ -106,14 +63,6 @@ pub(super) fn register() {
         &[
             ("stringFromByteCount:", bytes_of as usize),
             ("stringForObjectValue:", bytes_of_number as usize),
-        ],
-    );
-    methods(
-        runtime::class_named("NSRelativeDateTimeFormatter"),
-        &[
-            ("localizedStringFromTimeInterval:", from_interval as usize),
-            ("localizedStringForDate:relativeToDate:", between_dates as usize),
-            ("stringForObjectValue:", from_now as usize),
         ],
     );
     let lists = runtime::class_named("NSListFormatter");
@@ -211,65 +160,6 @@ extern "C" fn bytes_of_number(this: Id, selector: Sel, number: Id) -> Id {
     } else {
         0
     }
-}
-
-// ----- Times from now -----
-
-fn relative_text(seconds: f64, style: usize, units: usize) -> String {
-    let size = seconds.abs();
-    let last = SPANS.len() - 1;
-    let place = SPANS.iter().position(|span| size >= span.seconds).unwrap_or(last);
-    let span = &SPANS[place];
-    let count = (size / span.seconds) as u64;
-    let past = seconds < 0.0;
-    if style == NAMED {
-        let word = if matches!(units, SHORT | ABBREVIATED) {
-            span.short
-        } else {
-            span.name
-        };
-        let named = match (span.name, count, past) {
-            ("second", 0, _) => Some("now".to_string()),
-            ("day", 1, true) => Some("yesterday".into()),
-            ("day", 1, false) => Some("tomorrow".into()),
-            ("year" | "month" | "week", 1, true) => Some(format!("last {word}")),
-            ("year" | "month" | "week", 1, false) => Some(format!("next {word}")),
-            _ => None,
-        };
-        if let Some(named) = named {
-            return named;
-        }
-    }
-    let amount = match units {
-        ABBREVIATED => format!("{count}{}", span.brief),
-        SHORT if span.name != "day" => format!("{count} {}", span.short),
-        _ => format!("{count} {}{}", span.name, if count == 1 { "" } else { "s" }),
-    };
-    if past {
-        format!("{amount} ago")
-    } else {
-        format!("in {amount}")
-    }
-}
-
-extern "C" fn from_interval(this: Id, _: Sel, seconds: f64) -> Id {
-    text(&relative_text(
-        seconds,
-        whole(this, "dateTimeStyle"),
-        whole(this, "unitsStyle"),
-    ))
-}
-
-extern "C" fn between_dates(this: Id, selector: Sel, date: Id, base: Id) -> Id {
-    if date == 0 || base == 0 {
-        return 0;
-    }
-    from_interval(this, selector, extras::date_value(date) - extras::date_value(base))
-}
-
-extern "C" fn from_now(this: Id, selector: Sel, date: Id) -> Id {
-    let now = runtime::send(runtime::class_named("NSDate"), "date", &[]);
-    between_dates(this, selector, date, now)
 }
 
 // ----- Lists -----

@@ -79,6 +79,7 @@ fn with_thread_ids<R>(work: impl FnOnce(&mut HashMap<usize, u32>) -> R) -> R {
 
 /// Records the calling thread's Linux thread ID under its `pthread_t` and returns that ID.
 pub fn note_this_thread() -> u32 {
+    super::atomics_and_jumps::record_current_stack_bounds();
     thread_local! {
         static AT_END: NotedThread = const { NotedThread };
     }

@@ -76,7 +76,18 @@ fn decode_attributes(coder: Id) -> Id {
     }
     let allowed = runtime::send(coder, "allowedClasses", &[]);
     let mut classes = collections::array_items(runtime::send(allowed, "allObjects", &[]));
-    classes.extend(["NSArray", "NSDictionary", "NSString", "NSNumber", "NSURL"].map(runtime::class_named));
+    classes.extend(
+        [
+            "NSArray",
+            "NSDictionary",
+            "NSString",
+            "NSNumber",
+            "NSData",
+            "NSURL",
+            "NSAdaptiveImageGlyph",
+        ]
+        .map(runtime::class_named),
+    );
     let allowed = runtime::send(
         runtime::class_named("NSSet"),
         "setWithArray:",

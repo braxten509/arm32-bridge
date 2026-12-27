@@ -37,22 +37,21 @@ pub(super) const MACH_MESSAGE_TYPE_COPY_SEND: u32 = 19;
 pub(super) const MACH_MESSAGE_TYPE_MAKE_SEND: u32 = 20;
 pub(super) const MACH_MESSAGE_TYPE_MAKE_SEND_ONCE: u32 = 21;
 
-const MACH_PORT_TYPE_SEND: u32 = 1 << 16;
-const MACH_PORT_TYPE_RECEIVE: u32 = 1 << 17;
-const MACH_PORT_TYPE_SEND_ONCE: u32 = 1 << 18;
-const MACH_PORT_TYPE_PORT_SET: u32 = 1 << 19;
-const MACH_PORT_TYPE_DEAD_NAME: u32 = 1 << 20;
-
 const KERN_INVALID_ARGUMENT: i32 = 4;
 const KERN_NAME_EXISTS: i32 = 13;
 const KERN_INVALID_NAME: i32 = 15;
 const KERN_INVALID_RIGHT: i32 = 17;
 const KERN_INVALID_VALUE: i32 = 18;
 
-/// `mach_port_options_t` flag: `mach_port_construct` also makes a send right.
+/// Default Mach port message queue limit (`MACH_PORT_QLIMIT_DEFAULT`).
+pub(super) const MACH_PORT_QLIMIT_DEFAULT: u32 = 5;
+
+/// `mach_port_options_t` flags.
+const PORT_OPTION_CONTEXT_AS_GUARD: u32 = 0x01;
+const PORT_OPTION_STRICT: u32 = 0x02;
 const PORT_OPTION_INSERT_SEND_RIGHT: u32 = 0x10;
 
-const PORT_NAME_BASE: u32 = 0x2000_0003;
+pub(super) const PORT_NAME_BASE: u32 = 0x2000_0003;
 const PORT_NAME_STEP: u32 = 0x100;
 
 /// Shared memory backing held by a `mach_make_memory_entry_64` port handle.
@@ -69,6 +68,9 @@ pub(super) struct PortRecord {
     pub send_references: u32,
     pub send_once_references: u32,
     pub dead_references: u32,
+    pub make_send_count: u32,
+    pub queue_limit: u32,
+    pub guard: Option<(u64, bool)>,
     pub alive: bool,
     pub queue: VecDeque<Vec<u8>>,
     pub members: HashSet<u32>,
@@ -154,8 +156,6 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("mach_port_destruct", mach_port_destruct as usize);
     registry.function("mach_port_construct", mach_port_construct as usize);
     registry.function("mach_port_mod_refs", mach_port_modify_references as usize);
-    registry.function("mach_port_get_refs", mach_port_get_references as usize);
-    registry.function("mach_port_type", mach_port_type as usize);
 }
 
 /// Returns the shared port table and condition variable.
@@ -260,6 +260,7 @@ extern "C" fn mach_port_allocate(_task: u32, right: u32, name_out: *mut u32) -> 
     let record = match right {
         MACH_PORT_RIGHT_RECEIVE => PortRecord {
             receive: true,
+            queue_limit: MACH_PORT_QLIMIT_DEFAULT,
             alive: true,
             ..Default::default()
         },
@@ -284,13 +285,21 @@ extern "C" fn mach_port_allocate(_task: u32, right: u32, name_out: *mut u32) -> 
 }
 
 /// `options` starts with `mach_port_options_t`'s 32-bit flags.
-extern "C" fn mach_port_construct(_task: u32, options: *const u32, _context: u64, name_out: *mut u32) -> i32 {
+extern "C" fn mach_port_construct(_task: u32, options: *const u32, context: u64, name_out: *mut u32) -> i32 {
     let status = mach_port_allocate(0, MACH_PORT_RIGHT_RECEIVE, name_out);
     if status != KERN_SUCCESS || options.is_null() {
         return status;
     }
-    if unsafe { options.read_unaligned() } & PORT_OPTION_INSERT_SEND_RIGHT != 0 {
-        let name = unsafe { *name_out };
+    let flags = unsafe { options.read_unaligned() };
+    let name = unsafe { *name_out };
+    if flags & PORT_OPTION_CONTEXT_AS_GUARD != 0 {
+        let hub = port_hub();
+        let mut table = hub.lock();
+        if let Some(record) = table.entries.get_mut(&name) {
+            record.guard = Some((context, flags & PORT_OPTION_STRICT != 0));
+        }
+    }
+    if flags & PORT_OPTION_INSERT_SEND_RIGHT != 0 {
         return mach_port_insert_right(0, name, name, MACH_MESSAGE_TYPE_MAKE_SEND);
     }
     status
@@ -318,6 +327,7 @@ extern "C" fn mach_port_insert_right(_task: u32, name: u32, source: u32, disposi
                 return KERN_INVALID_RIGHT;
             }
             record.send_references = record.send_references.saturating_add(1);
+            record.make_send_count = record.make_send_count.saturating_add(1);
             KERN_SUCCESS
         }
         MACH_MESSAGE_TYPE_COPY_SEND | MACH_MESSAGE_TYPE_MOVE_SEND => {
@@ -442,19 +452,49 @@ extern "C" fn mach_port_deallocate(_task: u32, name: u32) -> i32 {
     KERN_SUCCESS
 }
 
+/// Shared guard check used by `mach_port_destroy`, `mach_port_destruct`, `mach_port_unguard`, and
+/// receive-right removal. Apple's kernel raises `EXC_GUARD`; we log one line and return `KERN_INVALID_ARGUMENT`.
+pub(super) fn verify_port_guard(
+    name: u32,
+    stored: Option<(u64, bool)>,
+    supplied: Option<u64>,
+    require_guarded: bool,
+    operation: &str,
+) -> Result<(), i32> {
+    let matches = match (stored, supplied) {
+        (Some((expected, _)), Some(given)) => expected == given,
+        (Some(_), None) => false,
+        (None, Some(0)) => !require_guarded,
+        (None, Some(_)) => false,
+        (None, None) => !require_guarded,
+    };
+    if !matches {
+        crate::log!("{operation}: guard mismatch on Mach port {name:#x}; returning KERN_INVALID_ARGUMENT");
+        return Err(KERN_INVALID_ARGUMENT);
+    }
+    Ok(())
+}
+
 extern "C" fn mach_port_destroy(_task: u32, name: u32) -> i32 {
     if name == MACH_PORT_NULL || name == MACH_PORT_DEAD {
         return KERN_SUCCESS;
     }
     let hub = port_hub();
     let mut table = hub.lock();
+    if let Some(record) = table.entries.get(&name) {
+        if record.receive {
+            if let Err(error) = verify_port_guard(name, record.guard, None, false, "mach_port_destroy") {
+                return error;
+            }
+        }
+    }
     if destroy_port_locked(&mut table, name) {
         hub.announce();
     }
     KERN_SUCCESS
 }
 
-extern "C" fn mach_port_destruct(_task: u32, name: u32, send_delta: i32, _guard: u64) -> i32 {
+extern "C" fn mach_port_destruct(_task: u32, name: u32, send_delta: i32, guard: u64) -> i32 {
     if name == MACH_PORT_NULL || name == MACH_PORT_DEAD {
         return KERN_INVALID_NAME;
     }
@@ -466,11 +506,15 @@ extern "C" fn mach_port_destruct(_task: u32, name: u32, send_delta: i32, _guard:
     if !record.receive {
         return KERN_INVALID_RIGHT;
     }
+    if let Err(error) = verify_port_guard(name, record.guard, Some(guard), false, "mach_port_destruct") {
+        return error;
+    }
     if !adjust_count(&mut record.send_references, send_delta) {
         return KERN_INVALID_VALUE;
     }
     record.receive = false;
     record.alive = false;
+    record.guard = None;
     record.queue.clear();
     remove_from_all_sets(&mut table, name);
     prune_empty_port(&mut table, name);
@@ -506,6 +550,9 @@ extern "C" fn mach_port_modify_references(_task: u32, name: u32, right: u32, del
                 return KERN_INVALID_RIGHT;
             }
             if delta == -1 {
+                if let Err(error) = verify_port_guard(name, record.guard, None, false, "mach_port_mod_refs") {
+                    return error;
+                }
                 record.receive = false;
                 record.alive = false;
                 record.queue.clear();
@@ -552,67 +599,6 @@ extern "C" fn mach_port_modify_references(_task: u32, name: u32, right: u32, del
     if notify_waiters {
         hub.announce();
     }
-    KERN_SUCCESS
-}
-
-extern "C" fn mach_port_get_references(_task: u32, name: u32, right: u32, references_out: *mut u32) -> i32 {
-    if references_out.is_null() {
-        return KERN_INVALID_ARGUMENT;
-    }
-    let hub = port_hub();
-    let table = hub.lock();
-    let count = if let Some(record) = table.entries.get(&name) {
-        match right {
-            MACH_PORT_RIGHT_SEND => record.send_references,
-            MACH_PORT_RIGHT_RECEIVE => u32::from(record.receive),
-            MACH_PORT_RIGHT_SEND_ONCE => record.send_once_references,
-            MACH_PORT_RIGHT_PORT_SET => u32::from(record.port_set),
-            MACH_PORT_RIGHT_DEAD_NAME => record.dead_references,
-            _ => return KERN_INVALID_VALUE,
-        }
-    } else if name == MACH_PORT_NULL || name == MACH_PORT_DEAD {
-        return KERN_INVALID_NAME;
-    } else if right == MACH_PORT_RIGHT_SEND {
-        1
-    } else {
-        0
-    };
-    unsafe { *references_out = count };
-    KERN_SUCCESS
-}
-
-extern "C" fn mach_port_type(_task: u32, name: u32, type_out: *mut u32) -> i32 {
-    if type_out.is_null() {
-        return KERN_INVALID_ARGUMENT;
-    }
-    if name == MACH_PORT_NULL {
-        return KERN_INVALID_NAME;
-    }
-    let hub = port_hub();
-    let table = hub.lock();
-    let mut mask = 0u32;
-    if let Some(record) = table.entries.get(&name) {
-        if record.send_references > 0 {
-            mask |= MACH_PORT_TYPE_SEND;
-        }
-        if record.receive {
-            mask |= MACH_PORT_TYPE_RECEIVE;
-        }
-        if record.send_once_references > 0 {
-            mask |= MACH_PORT_TYPE_SEND_ONCE;
-        }
-        if record.port_set {
-            mask |= MACH_PORT_TYPE_PORT_SET;
-        }
-        if record.dead_references > 0 {
-            mask |= MACH_PORT_TYPE_DEAD_NAME;
-        }
-    } else if name == MACH_PORT_DEAD {
-        mask = MACH_PORT_TYPE_DEAD_NAME;
-    } else {
-        mask = MACH_PORT_TYPE_SEND;
-    }
-    unsafe { *type_out = mask };
     KERN_SUCCESS
 }
 

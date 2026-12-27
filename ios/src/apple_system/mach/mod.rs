@@ -32,6 +32,7 @@ mod memory_regions;
 mod messages;
 pub(crate) mod object_classes;
 pub(crate) mod object_contexts;
+mod port_attributes;
 mod ports;
 mod queue_context;
 mod queue_functions;
@@ -102,6 +103,7 @@ pub fn register(registry: &mut Registry) {
     work_groups::register(registry);
     errors::register(registry);
     ports::register(registry);
+    port_attributes::register(registry);
     messages::register(registry);
     exceptions::register(registry);
     exception_messages::register(registry);

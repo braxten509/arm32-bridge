@@ -87,6 +87,10 @@ const APPLE_OPEN_EXCLUSIVE_LOCK: i32 = 0x20;
 const APPLE_OPEN_SYNC: i32 = 0x80;
 const APPLE_OPEN_DATA_SYNC: i32 = 0x40_0000;
 const APPLE_OPEN_ACCESS_MASK: i32 = 0x3;
+/// `FSIOC_SYNC_VOLUME` (`_IOW('h', 25, uint32_t)`): flushes a filesystem volume to disk.
+const APPLE_FSIOC_SYNC_VOLUME: u64 = 0x8004_6819;
+/// `FSOPT_NOFOLLOW` option bit for `fsctl`.
+const APPLE_FSOPT_NOFOLLOW: u32 = 0x1;
 /// How long a thread waiting for a locked file rests between tries.
 const FILE_LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(5);
 /// `AT_FDCWD`: the directory number that means the current directory.
@@ -439,6 +443,50 @@ extern "C" fn ios_mkstemp(template: *mut libc::c_char) -> i32 {
     unsafe { libc::mkstemp(template) }
 }
 
+/// Darwin `fsctl`: validates the path, supports volume sync, and returns `ENOTSUP` for APFS/HFS ioctls.
+extern "C" fn ios_fsctl(path: *const libc::c_char, request: u64, _data: *mut libc::c_void, options: u32) -> i32 {
+    if path.is_null() {
+        unsafe { *super::host_errno() = libc::EFAULT };
+        return -1;
+    }
+    let host_path = unsafe { crate::apple::services::paths::host_path_c(path) };
+    let mut info = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    let stat_result = unsafe {
+        if options & APPLE_FSOPT_NOFOLLOW != 0 {
+            libc::lstat(host_path.as_ptr(), info.as_mut_ptr())
+        } else {
+            libc::stat(host_path.as_ptr(), info.as_mut_ptr())
+        }
+    };
+    if stat_result != 0 {
+        return -1;
+    }
+    if request == APPLE_FSIOC_SYNC_VOLUME {
+        let descriptor = unsafe { libc::open(host_path.as_ptr(), libc::O_RDONLY) };
+        if descriptor >= 0 {
+            let sync_result = unsafe { libc::fsync(descriptor) };
+            unsafe { libc::close(descriptor) };
+            return if sync_result == 0 { 0 } else { -1 };
+        }
+        return -1;
+    }
+    unsafe { *super::host_errno() = libc::ENOTSUP };
+    -1
+}
+
+/// Darwin `ffsctl`: descriptor variant of `fsctl`.
+extern "C" fn ios_ffsctl(descriptor: i32, request: u64, _data: *mut libc::c_void, _options: u32) -> i32 {
+    let mut info = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    if unsafe { libc::fstat(descriptor, info.as_mut_ptr()) } != 0 {
+        return -1;
+    }
+    if request == APPLE_FSIOC_SYNC_VOLUME {
+        return unsafe { libc::fsync(descriptor) };
+    }
+    unsafe { *super::host_errno() = libc::ENOTSUP };
+    -1
+}
+
 pub(crate) extern "C" fn ios_close(descriptor: i32) -> i32 {
     gamebridge_offline::socket_http::close_offline_socket(descriptor);
     super::kernel_queue::close(descriptor)
@@ -474,6 +522,8 @@ pub fn register(registry: &mut Registry) {
     registry.function("open", ios_open as usize);
     registry.function("openat", ios_openat as usize);
     registry.function("fcntl", ios_fcntl as usize);
+    registry.function("fsctl", ios_fsctl as usize);
+    registry.function("ffsctl", ios_ffsctl as usize);
     registry.function("stat", ios_stat as usize);
     registry.function("lstat", ios_lstat as usize);
     registry.function("fstat", ios_fstat as usize);

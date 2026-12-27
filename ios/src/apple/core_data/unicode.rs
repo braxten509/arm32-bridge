@@ -12,7 +12,7 @@
 use std::ffi::{c_char, c_void, CString};
 use std::sync::OnceLock;
 
-use super::unicode_calls;
+use super::{unicode_calls, unicode_domain_names};
 use crate::loader::symbols::Registry;
 
 /// The locale an iPhone's ICU uses when a game names none: `NSLocale`'s `currentLocale` here.
@@ -64,8 +64,9 @@ pub(super) struct HostIcu {
 
 static WRAPPED: OnceLock<Wrapped> = OnceLock::new();
 
-/// Registers the ICU functions the host's library has.
+/// Registers the ICU functions the host's library has, plus pure-Rust UTS #46 `uidna_*`.
 pub fn register(registry: &mut Registry) {
+    unicode_domain_names::register(registry);
     let Some(host) = HostIcu::shared() else {
         crate::log!("ICU: the host's library was not found; its functions are left out");
         return;

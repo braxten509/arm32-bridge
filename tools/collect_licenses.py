@@ -86,6 +86,11 @@ OTHER_PARTS = (
         "https://github.com/tabler/tabler-icons",
         ("docs/licenses/tabler_icons.txt",),
     ),
+    (
+        "Unicode CLDR relative date patterns (Unicode-3.0)",
+        "https://github.com/unicode-org/cldr",
+        ("docs/licenses/unicode_cldr.txt",),
+    ),
     ("libxml2 for 64-bit games (MIT)", "https://gitlab.gnome.org/GNOME/libxml2", ("vendor/libxml2/Copyright",)),
     (
         "libxml2 for 32-bit games (MIT)",

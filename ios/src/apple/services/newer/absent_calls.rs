@@ -150,6 +150,12 @@ const CALLS: &[Described] = &[
         ..BARE
     },
     Described {
+        name: "INIntentResponse",
+        properties: &[("userActivity", Copied), ("code", Number(0))],
+        of_object: &[("initWithCode:userActivity:", Fill(&["code", "userActivity"]))],
+        ..BARE
+    },
+    Described {
         name: "INShortcut",
         properties: &[("intent", Copied), ("userActivity", Strong)],
         of_object: &[

@@ -8,6 +8,7 @@ mod file_access;
 mod friendly_texts;
 mod names;
 mod names_reading;
+mod relative_date_formatter;
 mod setting_classes;
 mod setting_screens;
 mod speech;
@@ -19,6 +20,7 @@ pub fn register() {
     setting_screens::register();
     file_access::register();
     friendly_texts::register();
+    relative_date_formatter::register();
     names::register();
     speech::register();
     undo::register();

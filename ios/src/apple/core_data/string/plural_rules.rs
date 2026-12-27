@@ -6,7 +6,7 @@
 //! Main parts, in order: `category`, and the rules of the languages with more than two wordings.
 
 /// The CLDR category of `number` in `language` (a code such as `"en"`).
-pub(super) fn category(language: &str, number: f64) -> &'static str {
+pub(crate) fn category(language: &str, number: f64) -> &'static str {
     let number = number.abs();
     let whole = number.trunc() as u64;
     let is_whole = number.fract() == 0.0;

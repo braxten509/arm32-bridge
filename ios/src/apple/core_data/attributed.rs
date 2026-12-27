@@ -122,6 +122,7 @@ pub fn register(registry: &mut Registry) {
     super::attributed_saving::register();
     super::text_storage::register(registry);
     super::text_attachment::register();
+    super::adaptive_image_glyph::register();
     super::file_wrapper::register();
     for (name, value) in ATTRIBUTE_NAMES {
         registry.data(name, leak(string::make(value)));

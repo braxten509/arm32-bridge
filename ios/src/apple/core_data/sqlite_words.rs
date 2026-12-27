@@ -53,6 +53,7 @@ pub(super) fn register(registry: &mut Registry) {
         "sqlite3_log": ios_sqlite3_log,
         "sqlite3_db_config": ios_sqlite3_db_config,
         "sqlite3_vtab_config": ios_sqlite3_vtab_config,
+        "sqlite3_test_control": ios_sqlite3_test_control,
         "sqlite3_normalized_sql": no_normalized_text,
         "sqlite3_snapshot_get": no_snapshot,
         "sqlite3_snapshot_open": no_snapshot,
@@ -85,6 +86,7 @@ crate::apple_system::libc::variadic!(ios_sqlite3_append, 2, ios_sqlite3_append_i
 crate::apple_system::libc::variadic!(ios_sqlite3_log, 2, ios_sqlite3_log_impl);
 crate::apple_system::libc::variadic!(ios_sqlite3_db_config, 2, ios_sqlite3_db_config_impl);
 crate::apple_system::libc::variadic!(ios_sqlite3_vtab_config, 2, ios_sqlite3_vtab_config_impl);
+crate::apple_system::libc::variadic!(ios_sqlite3_test_control, 1, ios_sqlite3_test_control_impl);
 
 #[no_mangle]
 unsafe extern "C" fn ios_sqlite3_mprintf_impl(format: *const c_char, values: *const u64) -> *mut c_char {
@@ -143,6 +145,56 @@ unsafe extern "C" fn ios_sqlite3_vtab_config_impl(
         return sqlite::sqlite3_vtab_config(database, option, *values as c_int);
     }
     sqlite::sqlite3_vtab_config(database, option)
+}
+
+#[no_mangle]
+unsafe extern "C" fn ios_sqlite3_test_control_impl(option: c_int, values: *const u64) -> c_int {
+    let pointer = |i: usize| *values.add(i) as usize;
+    let integer = |i: usize| *values.add(i) as c_int;
+    match option {
+        sqlite::SQLITE_TESTCTRL_PRNG_SAVE
+        | sqlite::SQLITE_TESTCTRL_PRNG_RESTORE
+        | sqlite::SQLITE_TESTCTRL_BYTEORDER
+        | sqlite::SQLITE_TESTCTRL_ISINIT => sqlite::sqlite3_test_control(option),
+        sqlite::SQLITE_TESTCTRL_PENDING_BYTE
+        | sqlite::SQLITE_TESTCTRL_ASSERT
+        | sqlite::SQLITE_TESTCTRL_ALWAYS
+        | sqlite::SQLITE_TESTCTRL_ONCE_RESET_THRESHOLD
+        | sqlite::SQLITE_TESTCTRL_NEVER_CORRUPT
+        | sqlite::SQLITE_TESTCTRL_EXTRA_SCHEMA_CHECKS => sqlite::sqlite3_test_control(option, integer(0)),
+        sqlite::SQLITE_TESTCTRL_FAULT_INSTALL
+        | sqlite::SQLITE_TESTCTRL_JSON_SELFCHECK
+        | sqlite::SQLITE_TESTCTRL_INTERNAL_FUNCTIONS
+        | sqlite::SQLITE_TESTCTRL_PARSER_COVERAGE
+        | sqlite::SQLITE_TESTCTRL_RESULT_INTREAL => sqlite::sqlite3_test_control(option, pointer(0)),
+        sqlite::SQLITE_TESTCTRL_BITVEC_TEST
+        | sqlite::SQLITE_TESTCTRL_PRNG_SEED
+        | sqlite::SQLITE_TESTCTRL_TRACEFLAGS
+        | sqlite::SQLITE_TESTCTRL_TUNE => sqlite::sqlite3_test_control(option, integer(0), pointer(1)),
+        sqlite::SQLITE_TESTCTRL_FK_NO_ACTION
+        | sqlite::SQLITE_TESTCTRL_OPTIMIZATIONS
+        | sqlite::SQLITE_TESTCTRL_SORTER_MMAP => sqlite::sqlite3_test_control(option, pointer(0), integer(1)),
+        sqlite::SQLITE_TESTCTRL_BENIGN_MALLOC_HOOKS
+        | sqlite::SQLITE_TESTCTRL_GETOPT
+        | sqlite::SQLITE_TESTCTRL_VDBE_COVERAGE
+        | sqlite::SQLITE_TESTCTRL_SEEK_COUNT
+        | sqlite::SQLITE_TESTCTRL_ATOF => sqlite::sqlite3_test_control(option, pointer(0), pointer(1)),
+        sqlite::SQLITE_TESTCTRL_LOCALTIME_FAULT => {
+            let mode = integer(0);
+            if mode == 2 {
+                sqlite::sqlite3_test_control(option, mode, pointer(1))
+            } else {
+                sqlite::sqlite3_test_control(option, mode)
+            }
+        }
+        sqlite::SQLITE_TESTCTRL_IMPOSTER => {
+            sqlite::sqlite3_test_control(option, pointer(0), pointer(1), integer(2), integer(3))
+        }
+        sqlite::SQLITE_TESTCTRL_LOGEST => {
+            sqlite::sqlite3_test_control(option, f64::from_bits(*values), pointer(1), pointer(2), pointer(3))
+        }
+        _ => sqlite::sqlite3_test_control(option),
+    }
 }
 
 /// The library here is built without it, which the call answers with nothing.

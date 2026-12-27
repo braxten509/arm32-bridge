@@ -27,6 +27,20 @@ pub(super) fn register() {
             ("setControllerUserInteractionEnabled:", set_interaction as usize),
         ],
     );
+    let event_interaction = define_class("GCEventInteraction", "NSObject", INSTANCE_SIZE);
+    methods(
+        event_interaction,
+        &[
+            ("handledEventTypes", handled_event_types as usize),
+            ("setHandledEventTypes:", set_handled_event_types as usize),
+            ("receivesEventsInView", receives_events_in_view as usize),
+            ("setReceivesEventsInView:", set_receives_events_in_view as usize),
+            ("view", interaction_view as usize),
+            ("willMoveToView:", interaction_will_move_to_view as usize),
+            ("didMoveToView:", interaction_did_move_to_view as usize),
+            ("dealloc", interaction_dealloc as usize),
+        ],
+    );
     let color = define_class("GCColor", "NSObject", INSTANCE_SIZE);
     methods(
         color,
@@ -67,6 +81,59 @@ pub(super) fn register() {
 
 define_property!(interaction, set_interaction, "gcUserInteraction", bool, false);
 define_property!(light_color, light_set_color, "gcLightColor", id, 0);
+define_property!(
+    receives_events_in_view,
+    set_receives_events_in_view,
+    "gcReceivesEventsInView",
+    bool,
+    true
+);
+
+extern "C" fn handled_event_types(this: Id, _: Sel) -> usize {
+    property_get(this, "gcHandledEventTypes").unwrap_or(0) as usize
+}
+
+extern "C" fn set_handled_event_types(this: Id, _: Sel, value: usize) {
+    property_set(this, "gcHandledEventTypes", value as u64);
+}
+
+fn interaction_view_slot(this: Id) -> *mut Id {
+    if let Some(existing) = property_get(this, "gcInteractionViewSlot").filter(|&slot| slot != 0) {
+        return existing as *mut Id;
+    }
+    let allocated = Box::into_raw(Box::new(0 as Id));
+    property_set(this, "gcInteractionViewSlot", allocated as u64);
+    allocated
+}
+
+extern "C" fn interaction_view(this: Id, _: Sel) -> Id {
+    let Some(slot) = property_get(this, "gcInteractionViewSlot").filter(|&slot| slot != 0) else {
+        return 0;
+    };
+    counted::autorelease(counted::load_weak_retained(slot as *const Id))
+}
+
+extern "C" fn interaction_will_move_to_view(_this: Id, _: Sel, _view: Id) {}
+
+extern "C" fn interaction_did_move_to_view(this: Id, _: Sel, view: Id) {
+    let slot = interaction_view_slot(this);
+    counted::store_weak(slot, view);
+}
+
+extern "C" fn interaction_dealloc(this: Id, selector: Sel) {
+    if let Some(slot) = property_get(this, "gcInteractionViewSlot").filter(|&slot| slot != 0) {
+        let slot = slot as *mut Id;
+        counted::store_weak(slot, 0);
+        property_set(this, "gcInteractionViewSlot", 0);
+        drop(unsafe { Box::from_raw(slot) });
+    }
+    let parent = runtime::class_named("NSObject");
+    let implementation = runtime::lock().lookup(parent, selector);
+    if let Some(implementation) = implementation {
+        let call: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(implementation) };
+        call(this, selector);
+    }
+}
 
 extern "C" fn color_with(class: Class, _: Sel, red: f32, green: f32, blue: f32) -> Id {
     let color = color_init(runtime::send(class, "alloc", &[]), 0, red, green, blue);

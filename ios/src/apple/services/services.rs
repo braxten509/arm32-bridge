@@ -29,6 +29,8 @@ const SOCKADDR_DATA_OFFSET: usize = 8;
 /// Registers SystemConfiguration reachability and BSD interface query symbols.
 pub fn register(registry: &mut Registry) {
     super::reachability::register(registry);
+    super::system_configuration::register(registry);
+    super::gss_authentication::register(registry);
     registry.function("CNCopySupportedInterfaces", copy_supported_interfaces as usize);
     registry.function("CNCopyCurrentNetworkInfo", copy_current_network_info as usize);
     registry.function("getifaddrs", getifaddrs as usize);

@@ -158,7 +158,8 @@ Bugs found on the way (details in `ios/DEBUGGING.md`):
   asked one, so the engine thread thought it was the rendering thread and
   drew with no context.
 
-Test switches: `IOS_FRAMES_DIR` (save frames), `IOS_FRAME_EVERY` (default
+Test switches: `IOS_FAILED_SHADERS` (a folder for shader sources that could
+not be translated), `IOS_FRAMES_DIR` (save frames), `IOS_FRAME_EVERY` (default
 60), `IOS_FRAME_LIMIT` (stop after that many frames), `IOS_TAPS`
 (`"on=screen shown: IntroViewController=>505,29;on=the menu=>389,297>400,300"`
 in points: a tap the moment a log line holds the text after `on=`; a swipe

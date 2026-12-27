@@ -1,0 +1,4978 @@
+# Unicode CLDR relative time patterns (Unicode-3.0, see docs/licenses/unicode_cldr.txt).
+# Columns: locale, style (L/S/N), unit, key (r-2..r2 or p:/f:plural), pattern.
+en	L	day	f:one	in {0} day
+en	L	day	f:other	in {0} days
+en	L	day	p:one	{0} day ago
+en	L	day	p:other	{0} days ago
+en	L	day	r-1	yesterday
+en	L	day	r0	today
+en	L	day	r1	tomorrow
+en	L	hour	f:one	in {0} hour
+en	L	hour	f:other	in {0} hours
+en	L	hour	p:one	{0} hour ago
+en	L	hour	p:other	{0} hours ago
+en	L	hour	r0	this hour
+en	L	minute	f:one	in {0} minute
+en	L	minute	f:other	in {0} minutes
+en	L	minute	p:one	{0} minute ago
+en	L	minute	p:other	{0} minutes ago
+en	L	minute	r0	this minute
+en	L	month	f:one	in {0} month
+en	L	month	f:other	in {0} months
+en	L	month	p:one	{0} month ago
+en	L	month	p:other	{0} months ago
+en	L	month	r-1	last month
+en	L	month	r0	this month
+en	L	month	r1	next month
+en	L	quarter	f:one	in {0} quarter
+en	L	quarter	f:other	in {0} quarters
+en	L	quarter	p:one	{0} quarter ago
+en	L	quarter	p:other	{0} quarters ago
+en	L	quarter	r-1	last quarter
+en	L	quarter	r0	this quarter
+en	L	quarter	r1	next quarter
+en	L	second	f:one	in {0} second
+en	L	second	f:other	in {0} seconds
+en	L	second	p:one	{0} second ago
+en	L	second	p:other	{0} seconds ago
+en	L	second	r0	now
+en	L	week	f:one	in {0} week
+en	L	week	f:other	in {0} weeks
+en	L	week	p:one	{0} week ago
+en	L	week	p:other	{0} weeks ago
+en	L	week	r-1	last week
+en	L	week	r0	this week
+en	L	week	r1	next week
+en	L	year	f:one	in {0} year
+en	L	year	f:other	in {0} years
+en	L	year	p:one	{0} year ago
+en	L	year	p:other	{0} years ago
+en	L	year	r-1	last year
+en	L	year	r0	this year
+en	L	year	r1	next year
+en	N	day	f:other	in {0}d
+en	N	day	p:other	{0}d ago
+en	N	hour	f:other	in {0}h
+en	N	hour	p:other	{0}h ago
+en	N	minute	f:other	in {0}m
+en	N	minute	p:other	{0}m ago
+en	N	month	f:other	in {0}mo
+en	N	month	p:other	{0}mo ago
+en	N	quarter	f:other	in {0}q
+en	N	quarter	p:other	{0}q ago
+en	N	second	f:other	in {0}s
+en	N	second	p:other	{0}s ago
+en	N	week	f:other	in {0}w
+en	N	week	p:other	{0}w ago
+en	N	year	f:other	in {0}y
+en	N	year	p:other	{0}y ago
+en	S	hour	f:other	in {0} hr.
+en	S	hour	p:other	{0} hr. ago
+en	S	minute	f:other	in {0} min.
+en	S	minute	p:other	{0} min. ago
+en	S	month	f:other	in {0} mo.
+en	S	month	p:other	{0} mo. ago
+en	S	month	r-1	last mo.
+en	S	month	r0	this mo.
+en	S	month	r1	next mo.
+en	S	quarter	f:one	in {0} qtr.
+en	S	quarter	f:other	in {0} qtrs.
+en	S	quarter	p:one	{0} qtr. ago
+en	S	quarter	p:other	{0} qtrs. ago
+en	S	quarter	r-1	last qtr.
+en	S	quarter	r0	this qtr.
+en	S	quarter	r1	next qtr.
+en	S	second	f:other	in {0} sec.
+en	S	second	p:other	{0} sec. ago
+en	S	week	f:other	in {0} wk.
+en	S	week	p:other	{0} wk. ago
+en	S	week	r-1	last wk.
+en	S	week	r0	this wk.
+en	S	week	r1	next wk.
+en	S	year	f:other	in {0} yr.
+en	S	year	p:other	{0} yr. ago
+en	S	year	r-1	last yr.
+en	S	year	r0	this yr.
+en	S	year	r1	next yr.
+en_GB	N	day	f:one	in {0} day
+en_GB	N	day	f:other	in {0} days
+en_GB	N	day	p:one	{0} day ago
+en_GB	N	day	p:other	{0} days ago
+en_GB	S	hour	f:other	in {0} hr
+en_GB	S	hour	p:other	{0} hr ago
+en_GB	S	minute	f:other	in {0} min
+en_GB	S	minute	p:other	{0} min ago
+en_GB	S	month	f:other	in {0} mo
+en_GB	S	month	p:other	{0} mo ago
+en_GB	S	month	r-1	last mo
+en_GB	S	month	r0	this mo
+en_GB	S	month	r1	next mo
+en_GB	S	quarter	f:other	in {0} qtr
+en_GB	S	quarter	p:other	{0} qtr ago
+en_GB	S	second	f:other	in {0} sec
+en_GB	S	second	p:other	{0} sec ago
+en_GB	S	week	f:other	in {0} wk
+en_GB	S	week	p:other	{0} wk ago
+en_GB	S	week	r-1	last wk
+en_GB	S	week	r0	this wk
+en_GB	S	week	r1	next wk
+en_GB	S	year	f:other	in {0} yr
+en_GB	S	year	p:other	{0} yr ago
+en_GB	S	year	r-1	last yr
+en_GB	S	year	r0	this yr
+en_GB	S	year	r1	next yr
+ar	L	day	f:few	خلال {0} أيام
+ar	L	day	f:many	خلال {0} يومًا
+ar	L	day	f:one	خلال يوم واحد
+ar	L	day	f:other	خلال {0} يوم
+ar	L	day	f:two	خلال يومين
+ar	L	day	p:few	قبل {0} أيام
+ar	L	day	p:many	قبل {0} يومًا
+ar	L	day	p:one	قبل يوم واحد
+ar	L	day	p:other	قبل {0} يوم
+ar	L	day	p:two	قبل يومين
+ar	L	day	r-1	أمس
+ar	L	day	r-2	أول أمس
+ar	L	day	r0	اليوم
+ar	L	day	r1	غدًا
+ar	L	day	r2	بعد الغد
+ar	L	hour	f:few	خلال {0} ساعات
+ar	L	hour	f:one	خلال ساعة واحدة
+ar	L	hour	f:other	خلال {0} ساعة
+ar	L	hour	f:two	خلال ساعتين
+ar	L	hour	p:few	قبل {0} ساعات
+ar	L	hour	p:one	قبل ساعة واحدة
+ar	L	hour	p:other	قبل {0} ساعة
+ar	L	hour	p:two	قبل ساعتين
+ar	L	hour	r0	الساعة الحالية
+ar	L	minute	f:few	خلال {0} دقائق
+ar	L	minute	f:one	خلال دقيقة واحدة
+ar	L	minute	f:other	خلال {0} دقيقة
+ar	L	minute	f:two	خلال دقيقتين
+ar	L	minute	p:few	قبل {0} دقائق
+ar	L	minute	p:one	قبل دقيقة واحدة
+ar	L	minute	p:other	قبل {0} دقيقة
+ar	L	minute	p:two	قبل دقيقتين
+ar	L	minute	r0	هذه الدقيقة
+ar	L	month	f:few	خلال {0} أشهر
+ar	L	month	f:many	خلال {0} شهرًا
+ar	L	month	f:one	خلال شهر واحد
+ar	L	month	f:other	خلال {0} شهر
+ar	L	month	f:two	خلال شهرين
+ar	L	month	p:few	قبل {0} أشهر
+ar	L	month	p:many	قبل {0} شهرًا
+ar	L	month	p:one	قبل شهر واحد
+ar	L	month	p:other	قبل {0} شهر
+ar	L	month	p:two	قبل شهرين
+ar	L	month	r-1	الشهر الماضي
+ar	L	month	r0	هذا الشهر
+ar	L	month	r1	الشهر القادم
+ar	L	quarter	f:few	خلال {0} أرباع سنة
+ar	L	quarter	f:one	خلال ربع سنة واحد
+ar	L	quarter	f:other	خلال {0} ربع سنة
+ar	L	quarter	f:two	خلال ربعي سنة
+ar	L	quarter	p:few	قبل {0} أرباع سنة
+ar	L	quarter	p:one	قبل ربع سنة واحد
+ar	L	quarter	p:other	قبل {0} ربع سنة
+ar	L	quarter	p:two	قبل ربعي سنة
+ar	L	quarter	r-1	الربع الأخير
+ar	L	quarter	r0	هذا الربع
+ar	L	quarter	r1	الربع القادم
+ar	L	second	f:few	خلال {0} ثوانٍ
+ar	L	second	f:one	خلال ثانية واحدة
+ar	L	second	f:other	خلال {0} ثانية
+ar	L	second	f:two	خلال ثانيتين
+ar	L	second	p:few	قبل {0} ثوانِ
+ar	L	second	p:one	قبل ثانية واحدة
+ar	L	second	p:other	قبل {0} ثانية
+ar	L	second	p:two	قبل ثانيتين
+ar	L	second	r0	الآن
+ar	L	week	f:few	خلال {0} أسابيع
+ar	L	week	f:many	خلال {0} أسبوعًا
+ar	L	week	f:one	خلال أسبوع واحد
+ar	L	week	f:other	خلال {0} أسبوع
+ar	L	week	f:two	خلال أسبوعين
+ar	L	week	p:few	قبل {0} أسابيع
+ar	L	week	p:many	قبل {0} أسبوعًا
+ar	L	week	p:one	قبل أسبوع واحد
+ar	L	week	p:other	قبل {0} أسبوع
+ar	L	week	p:two	قبل أسبوعين
+ar	L	week	r-1	الأسبوع الماضي
+ar	L	week	r0	هذا الأسبوع
+ar	L	week	r1	الأسبوع القادم
+ar	L	year	f:few	خلال {0} سنوات
+ar	L	year	f:one	خلال سنة واحدة
+ar	L	year	f:other	خلال {0} سنة
+ar	L	year	f:two	خلال سنتين
+ar	L	year	p:few	قبل {0} سنوات
+ar	L	year	p:one	قبل سنة واحدة
+ar	L	year	p:other	قبل {0} سنة
+ar	L	year	p:two	قبل سنتين
+ar	L	year	r-1	السنة الماضية
+ar	L	year	r0	السنة الحالية
+ar	L	year	r1	السنة القادمة
+ar	N	month	p:few	قبل {0} أشهر
+ar	N	week	f:two	خلال أسبوعين
+ar	S	month	p:few	خلال {0} أشهر
+ar	S	second	p:few	قبل {0} ثوانٍ
+ar	S	week	f:two	خلال {0} أسبوعين
+az	L	day	f:other	{0} gün ərzində
+az	L	day	p:other	{0} gün öncə
+az	L	day	r-1	dünən
+az	L	day	r0	bu gün
+az	L	day	r1	sabah
+az	L	hour	f:other	{0} saat ərzində
+az	L	hour	p:other	{0} saat öncə
+az	L	hour	r0	bu saat
+az	L	minute	f:other	{0} dəqiqə ərzində
+az	L	minute	p:other	{0} dəqiqə öncə
+az	L	minute	r0	bu dəqiqə
+az	L	month	f:other	{0} ay ərzində
+az	L	month	p:other	{0} ay öncə
+az	L	month	r-1	keçən ay
+az	L	month	r0	bu ay
+az	L	month	r1	gələn ay
+az	L	quarter	f:other	{0} rüb ərzində
+az	L	quarter	p:other	{0} rüb öncə
+az	L	quarter	r-1	keçən rüb
+az	L	quarter	r0	bu rüb
+az	L	quarter	r1	gələn rüb
+az	L	second	f:other	{0} saniyə ərzində
+az	L	second	p:other	{0} saniyə öncə
+az	L	second	r0	indi
+az	L	week	f:other	{0} həftə ərzində
+az	L	week	p:other	{0} həftə öncə
+az	L	week	r-1	keçən həftə
+az	L	week	r0	bu həftə
+az	L	week	r1	gələn həftə
+az	L	year	f:other	{0} il ərzində
+az	L	year	p:other	{0} il öncə
+az	L	year	r-1	keçən il
+az	L	year	r0	bu il
+az	L	year	r1	gələn il
+be	L	day	f:few	праз {0} дні
+be	L	day	f:many	праз {0} дзён
+be	L	day	f:one	праз {0} дзень
+be	L	day	f:other	праз {0} дня
+be	L	day	p:few	{0} дні таму
+be	L	day	p:many	{0} дзён таму
+be	L	day	p:one	{0} дзень таму
+be	L	day	p:other	{0} дня таму
+be	L	day	r-1	учора
+be	L	day	r-2	пазаўчора
+be	L	day	r0	сёння
+be	L	day	r1	заўтра
+be	L	day	r2	паслязаўтра
+be	L	hour	f:many	праз {0} гадзін
+be	L	hour	f:one	праз {0} гадзіну
+be	L	hour	f:other	праз {0} гадзіны
+be	L	hour	p:many	{0} гадзін таму
+be	L	hour	p:one	{0} гадзіну таму
+be	L	hour	p:other	{0} гадзіны таму
+be	L	hour	r0	у гэту гадзіну
+be	L	minute	f:many	праз {0} хвілін
+be	L	minute	f:one	праз {0} хвіліну
+be	L	minute	f:other	праз {0} хвіліны
+be	L	minute	p:many	{0} хвілін таму
+be	L	minute	p:one	{0} хвіліну таму
+be	L	minute	p:other	{0} хвіліны таму
+be	L	minute	r0	у гэту хвіліну
+be	L	month	f:few	праз {0} месяцы
+be	L	month	f:many	праз {0} месяцаў
+be	L	month	f:one	праз {0} месяц
+be	L	month	f:other	праз {0} месяца
+be	L	month	p:few	{0} месяцы таму
+be	L	month	p:many	{0} месяцаў таму
+be	L	month	p:one	{0} месяц таму
+be	L	month	p:other	{0} месяца таму
+be	L	month	r-1	у мінулым месяцы
+be	L	month	r0	у гэтым месяцы
+be	L	month	r1	у наступным месяцы
+be	L	quarter	f:few	праз {0} кварталы
+be	L	quarter	f:many	праз {0} кварталаў
+be	L	quarter	f:one	праз {0} квартал
+be	L	quarter	f:other	праз {0} квартала
+be	L	quarter	p:few	{0} кварталы таму
+be	L	quarter	p:many	{0} кварталаў таму
+be	L	quarter	p:one	{0} квартал таму
+be	L	quarter	p:other	{0} квартала таму
+be	L	quarter	r-1	у мінулым квартале
+be	L	quarter	r0	у гэтым квартале
+be	L	quarter	r1	у наступным квартале
+be	L	second	f:many	праз {0} секунд
+be	L	second	f:one	праз {0} секунду
+be	L	second	f:other	праз {0} секунды
+be	L	second	p:many	{0} секунд таму
+be	L	second	p:one	{0} секунду таму
+be	L	second	p:other	{0} секунды таму
+be	L	second	r0	цяпер
+be	L	week	f:few	праз {0} тыдні
+be	L	week	f:many	праз {0} тыдняў
+be	L	week	f:one	праз {0} тыдзень
+be	L	week	f:other	праз {0} тыдня
+be	L	week	p:few	{0} тыдні таму
+be	L	week	p:many	{0} тыдняў таму
+be	L	week	p:one	{0} тыдзень таму
+be	L	week	p:other	{0} тыдня таму
+be	L	week	r-1	на мінулым тыдні
+be	L	week	r0	на гэтым тыдні
+be	L	week	r1	на наступным тыдні
+be	L	year	f:few	праз {0} гады
+be	L	year	f:many	праз {0} гадоў
+be	L	year	f:one	праз {0} год
+be	L	year	f:other	праз {0} года
+be	L	year	p:few	{0} гады таму
+be	L	year	p:many	{0} гадоў таму
+be	L	year	p:one	{0} год таму
+be	L	year	p:other	{0} года таму
+be	L	year	r-1	летась
+be	L	year	r0	сёлета
+be	L	year	r1	у наступным годзе
+be	S	hour	f:other	праз {0} гадз
+be	S	hour	p:other	{0} гадз таму
+be	S	minute	f:other	праз {0} хв
+be	S	minute	p:other	{0} хв таму
+be	S	month	f:other	праз {0} мес.
+be	S	month	p:other	{0} мес. таму
+be	S	month	r-1	у мін. мес.
+be	S	month	r0	у гэтым мес.
+be	S	month	r1	у наст. мес.
+be	S	quarter	f:other	праз {0} кв.
+be	S	quarter	p:other	{0} кв. таму
+be	S	second	f:other	праз {0} с
+be	S	second	p:other	{0} с таму
+be	S	week	f:other	праз {0} тыд
+be	S	week	p:other	{0} тыд таму
+be	S	week	r-1	на мін. тыд.
+be	S	week	r0	на гэтым тыд.
+be	S	week	r1	на наст. тыд.
+be	S	year	f:other	праз {0} г.
+be	S	year	p:other	{0} г. таму
+be	S	year	r-1	у мін. годзе
+be	S	year	r1	у наст. годзе
+bg	L	day	f:one	след {0} ден
+bg	L	day	f:other	след {0} дни
+bg	L	day	p:one	преди {0} ден
+bg	L	day	p:other	преди {0} дни
+bg	L	day	r-1	вчера
+bg	L	day	r-2	онзи ден
+bg	L	day	r0	днес
+bg	L	day	r1	утре
+bg	L	day	r2	вдругиден
+bg	L	hour	f:one	след {0} час
+bg	L	hour	f:other	след {0} часа
+bg	L	hour	p:one	преди {0} час
+bg	L	hour	p:other	преди {0} часа
+bg	L	hour	r0	в този час
+bg	L	minute	f:one	след {0} минута
+bg	L	minute	f:other	след {0} минути
+bg	L	minute	p:one	преди {0} минута
+bg	L	minute	p:other	преди {0} минути
+bg	L	minute	r0	в тази минута
+bg	L	month	f:one	след {0} месец
+bg	L	month	f:other	след {0} месеца
+bg	L	month	p:one	преди {0} месец
+bg	L	month	p:other	преди {0} месеца
+bg	L	month	r-1	предходен месец
+bg	L	month	r0	този месец
+bg	L	month	r1	следващ месец
+bg	L	quarter	f:one	след {0} тримесечие
+bg	L	quarter	f:other	след {0} тримесечия
+bg	L	quarter	p:one	преди {0} тримесечие
+bg	L	quarter	p:other	преди {0} тримесечия
+bg	L	quarter	r-1	предходно тримесечие
+bg	L	quarter	r0	това тримесечие
+bg	L	quarter	r1	следващо тримесечие
+bg	L	second	f:one	след {0} секунда
+bg	L	second	f:other	след {0} секунди
+bg	L	second	p:one	преди {0} секунда
+bg	L	second	p:other	преди {0} секунди
+bg	L	second	r0	сега
+bg	L	week	f:one	след {0} седмица
+bg	L	week	f:other	след {0} седмици
+bg	L	week	p:one	преди {0} седмица
+bg	L	week	p:other	преди {0} седмици
+bg	L	week	r-1	предходната седмица
+bg	L	week	r0	тази седмица
+bg	L	week	r1	следващата седмица
+bg	L	year	f:one	след {0} година
+bg	L	year	f:other	след {0} години
+bg	L	year	p:one	преди {0} година
+bg	L	year	p:other	преди {0} години
+bg	L	year	r-1	миналата година
+bg	L	year	r0	тази година
+bg	L	year	r1	следващата година
+bg	N	day	f:other	сл. {0} д
+bg	N	day	p:other	пр. {0} д
+bg	N	hour	f:other	сл. {0} ч
+bg	N	hour	p:other	пр. {0} ч
+bg	N	minute	f:other	сл. {0} мин
+bg	N	minute	p:other	пр. {0} мин
+bg	N	month	f:other	сл. {0} м.
+bg	N	month	p:other	пр. {0} м.
+bg	N	month	r-1	мин. м.
+bg	N	month	r0	т. м.
+bg	N	month	r1	сл. м.
+bg	N	quarter	f:other	сл. {0} трим.
+bg	N	quarter	p:other	пр. {0} трим.
+bg	N	second	f:other	сл. {0} сек
+bg	N	second	p:other	пр. {0} сек
+bg	N	week	f:other	сл. {0} седм.
+bg	N	week	p:other	пр. {0} седм.
+bg	N	week	r1	сл. седм.
+bg	N	year	f:other	сл. {0} г.
+bg	N	year	p:other	пр. {0} г.
+bg	N	year	r1	сл. г.
+bg	S	hour	f:other	след {0} ч
+bg	S	hour	p:other	преди {0} ч
+bg	S	minute	f:other	след {0} мин
+bg	S	minute	p:other	преди {0} мин
+bg	S	month	f:other	след {0} м.
+bg	S	month	p:other	преди {0} м.
+bg	S	month	r-1	мин. мес.
+bg	S	month	r0	този мес.
+bg	S	month	r1	следв. мес.
+bg	S	quarter	f:other	след {0} трим.
+bg	S	quarter	p:other	преди {0} трим.
+bg	S	quarter	r-1	мин. трим.
+bg	S	quarter	r0	това трим.
+bg	S	quarter	r1	следв. трим.
+bg	S	second	f:other	след {0} сек
+bg	S	second	p:other	преди {0} сек
+bg	S	week	f:other	след {0} седм.
+bg	S	week	p:other	преди {0} седм.
+bg	S	week	r-1	мин. седм.
+bg	S	week	r0	тази седм.
+bg	S	week	r1	следв. седм.
+bg	S	year	f:other	след {0} г.
+bg	S	year	p:other	преди {0} г.
+bg	S	year	r-1	мин. г.
+bg	S	year	r0	т. г.
+bg	S	year	r1	следв. г.
+bn	L	day	f:other	{0} দিনের মধ্যে
+bn	L	day	p:other	{0} দিন আগে
+bn	L	day	r-1	গতকাল
+bn	L	day	r-2	গত পরশু
+bn	L	day	r0	আজ
+bn	L	day	r1	আগামীকাল
+bn	L	day	r2	আগামী পরশু
+bn	L	hour	f:other	{0} ঘণ্টায়
+bn	L	hour	p:other	{0} ঘণ্টা আগে
+bn	L	hour	r0	এই ঘণ্টায়
+bn	L	minute	f:other	{0} মিনিটে
+bn	L	minute	p:other	{0} মিনিট আগে
+bn	L	minute	r0	এই মিনিট
+bn	L	month	f:other	{0} মাসে
+bn	L	month	p:other	{0} মাস আগে
+bn	L	month	r-1	গত মাস
+bn	L	month	r0	এই মাস
+bn	L	month	r1	পরের মাস
+bn	L	quarter	f:other	{0} ত্রৈমাসিকে
+bn	L	quarter	p:other	{0} ত্রৈমাসিক আগে
+bn	L	quarter	r-1	গত ত্রৈমাসিক
+bn	L	quarter	r0	এই ত্রৈমাসিক
+bn	L	quarter	r1	পরের ত্রৈমাসিক
+bn	L	second	f:other	{0} সেকেন্ডে
+bn	L	second	p:one	{0} সেকেন্ড আগে
+bn	L	second	p:other	{0} সেকেন্ড পূর্বে
+bn	L	second	r0	এখন
+bn	L	week	f:other	{0} সপ্তাহে
+bn	L	week	p:other	{0} সপ্তাহ আগে
+bn	L	week	r-1	গত সপ্তাহ
+bn	L	week	r0	এই সপ্তাহ
+bn	L	week	r1	পরের সপ্তাহ
+bn	L	year	f:other	{0} বছরে
+bn	L	year	p:other	{0} বছর পূর্বে
+bn	L	year	r-1	গত বছর
+bn	L	year	r0	এই বছর
+bn	L	year	r1	পরের বছর
+bn	S	second	p:other	{0} সেকেন্ড আগে
+bs	L	day	f:one	za {0} dan
+bs	L	day	f:other	za {0} dana
+bs	L	day	p:one	prije {0} dan
+bs	L	day	p:other	prije {0} dana
+bs	L	day	r-1	jučer
+bs	L	day	r-2	prekjučer
+bs	L	day	r0	danas
+bs	L	day	r1	sutra
+bs	L	day	r2	prekosutra
+bs	L	hour	f:few	za {0} sata
+bs	L	hour	f:one	za {0} sat
+bs	L	hour	f:other	za {0} sati
+bs	L	hour	p:few	prije {0} sata
+bs	L	hour	p:one	prije {0} sat
+bs	L	hour	p:other	prije {0} sati
+bs	L	hour	r0	ovaj sat
+bs	L	minute	f:few	za {0} minute
+bs	L	minute	f:one	za {0} minutu
+bs	L	minute	f:other	za {0} minuta
+bs	L	minute	p:few	prije {0} minute
+bs	L	minute	p:one	prije {0} minutu
+bs	L	minute	p:other	prije {0} minuta
+bs	L	minute	r0	ova minuta
+bs	L	month	f:few	za {0} mjeseca
+bs	L	month	f:one	za {0} mjesec
+bs	L	month	f:other	za {0} mjeseci
+bs	L	month	p:few	prije {0} mjeseca
+bs	L	month	p:one	prije {0} mjesec
+bs	L	month	p:other	prije {0} mjeseci
+bs	L	month	r-1	prošli mjesec
+bs	L	month	r0	ovaj mjesec
+bs	L	month	r1	sljedeći mjesec
+bs	L	quarter	f:one	za {0} kvartal
+bs	L	quarter	f:other	za {0} kvartala
+bs	L	quarter	p:other	prije {0} kvartala
+bs	L	quarter	r-1	posljednji kvartal
+bs	L	quarter	r0	ovaj kvartal
+bs	L	quarter	r1	sljedeći kvartal
+bs	L	second	f:few	za {0} sekunde
+bs	L	second	f:one	za {0} sekundu
+bs	L	second	f:other	za {0} sekundi
+bs	L	second	p:few	prije {0} sekunde
+bs	L	second	p:one	prije {0} sekundu
+bs	L	second	p:other	prije {0} sekundi
+bs	L	second	r0	sada
+bs	L	week	f:few	za {0} sedmice
+bs	L	week	f:one	za {0} sedmicu
+bs	L	week	f:other	za {0} sedmica
+bs	L	week	p:few	prije {0} sedmice
+bs	L	week	p:one	prije {0} sedmicu
+bs	L	week	p:other	prije {0} sedmica
+bs	L	week	r-1	prošle sedmice
+bs	L	week	r0	ove sedmice
+bs	L	week	r1	sljedeće sedmice
+bs	L	year	f:few	za {0} godine
+bs	L	year	f:one	za {0} godinu
+bs	L	year	f:other	za {0} godina
+bs	L	year	p:few	prije {0} godine
+bs	L	year	p:one	prije {0} godinu
+bs	L	year	p:other	prije {0} godina
+bs	L	year	r-1	prošle godine
+bs	L	year	r0	ove godine
+bs	L	year	r1	sljedeće godine
+bs	N	year	f:other	za {0} g.
+bs	N	year	p:other	prije {0} g.
+bs	S	minute	f:other	za {0} min
+bs	S	minute	p:other	prije {0} min
+bs	S	month	f:other	za {0} mj.
+bs	S	month	p:other	prije {0} mj.
+bs	S	month	r-1	prošli mj.
+bs	S	month	r0	ovaj mj.
+bs	S	month	r1	sljedeći mj.
+bs	S	quarter	f:other	za {0} kv.
+bs	S	quarter	p:other	prije {0} kv.
+bs	S	second	f:other	za {0} sek.
+bs	S	second	p:other	prije {0} sek.
+bs	S	week	f:other	za {0} sedm.
+bs	S	week	p:other	prije {0} sedm.
+bs	S	week	r-1	prošle sedm.
+bs	S	week	r0	ove sedm.
+bs	S	week	r1	sljedeće sedm.
+bs	S	year	f:other	za {0} god.
+bs	S	year	p:other	prije {0} god.
+ca	L	day	f:one	d’aquí a {0} dia
+ca	L	day	f:other	d’aquí a {0} dies
+ca	L	day	p:one	fa {0} dia
+ca	L	day	p:other	fa {0} dies
+ca	L	day	r-1	ahir
+ca	L	day	r-2	abans-d’ahir
+ca	L	day	r0	avui
+ca	L	day	r1	demà
+ca	L	day	r2	demà passat
+ca	L	hour	f:one	d’aquí a {0} hora
+ca	L	hour	f:other	d’aquí a {0} hores
+ca	L	hour	p:one	fa {0} hora
+ca	L	hour	p:other	fa {0} hores
+ca	L	hour	r0	aquesta hora
+ca	L	minute	f:one	d’aquí a {0} minut
+ca	L	minute	f:other	d’aquí a {0} minuts
+ca	L	minute	p:one	fa {0} minut
+ca	L	minute	p:other	fa {0} minuts
+ca	L	minute	r0	aquest minut
+ca	L	month	f:one	d’aquí a {0} mes
+ca	L	month	f:other	d’aquí a {0} mesos
+ca	L	month	p:one	fa {0} mes
+ca	L	month	p:other	fa {0} mesos
+ca	L	month	r-1	el mes passat
+ca	L	month	r0	aquest mes
+ca	L	month	r1	el mes que ve
+ca	L	quarter	f:one	d’aquí a {0} trimestre
+ca	L	quarter	f:other	d’aquí a {0} trimestres
+ca	L	quarter	p:one	fa {0} trimestre
+ca	L	quarter	p:other	fa {0} trimestres
+ca	L	quarter	r-1	el trimestre passat
+ca	L	quarter	r0	aquest trimestre
+ca	L	quarter	r1	el trimestre que ve
+ca	L	second	f:one	d’aquí a {0} segon
+ca	L	second	f:other	d’aquí a {0} segons
+ca	L	second	p:one	fa {0} segon
+ca	L	second	p:other	fa {0} segons
+ca	L	second	r0	ara
+ca	L	week	f:one	d’aquí a {0} setmana
+ca	L	week	f:other	d’aquí a {0} setmanes
+ca	L	week	p:one	fa {0} setmana
+ca	L	week	p:other	fa {0} setmanes
+ca	L	week	r-1	la setmana passada
+ca	L	week	r0	aquesta setmana
+ca	L	week	r1	la setmana que ve
+ca	L	year	f:one	d’aquí a {0} any
+ca	L	year	f:other	d’aquí a {0} anys
+ca	L	year	p:one	fa {0} any
+ca	L	year	p:other	fa {0} anys
+ca	L	year	r-1	l’any passat
+ca	L	year	r0	enguany
+ca	L	year	r1	l’any que ve
+ca	N	hour	f:other	d‘aquí a {0} h
+ca	N	quarter	r-1	trim. passat
+ca	N	quarter	r1	trim. vinent
+ca	S	hour	f:other	d’aquí a {0} h
+ca	S	hour	p:other	fa {0} h
+ca	S	minute	f:other	d’aquí a {0} min
+ca	S	minute	p:other	fa {0} min
+ca	S	quarter	f:other	d’aquí a {0} trim.
+ca	S	quarter	p:other	fa {0} trim.
+ca	S	quarter	r-1	el trim. passat
+ca	S	quarter	r0	aquest trim.
+ca	S	quarter	r1	el trim. que ve
+ca	S	second	f:other	d’aquí a {0} s
+ca	S	second	p:other	fa {0} s
+ca	S	week	f:other	d’aquí a {0} setm.
+ca	S	week	p:other	fa {0} setm.
+ca	S	week	r-1	la setm. passada
+ca	S	week	r0	aquesta setm.
+ca	S	week	r1	la setm. que ve
+cs	L	day	f:few	za {0} dny
+cs	L	day	f:many	za {0} dne
+cs	L	day	f:one	za {0} den
+cs	L	day	f:other	za {0} dní
+cs	L	day	p:many	před {0} dne
+cs	L	day	p:one	před {0} dnem
+cs	L	day	p:other	před {0} dny
+cs	L	day	r-1	včera
+cs	L	day	r-2	předevčírem
+cs	L	day	r0	dnes
+cs	L	day	r1	zítra
+cs	L	day	r2	pozítří
+cs	L	hour	f:few	za {0} hodiny
+cs	L	hour	f:many	za {0} hodiny
+cs	L	hour	f:one	za {0} hodinu
+cs	L	hour	f:other	za {0} hodin
+cs	L	hour	p:many	před {0} hodiny
+cs	L	hour	p:one	před {0} hodinou
+cs	L	hour	p:other	před {0} hodinami
+cs	L	hour	r0	tuto hodinu
+cs	L	minute	f:few	za {0} minuty
+cs	L	minute	f:many	za {0} minuty
+cs	L	minute	f:one	za {0} minutu
+cs	L	minute	f:other	za {0} minut
+cs	L	minute	p:many	před {0} minuty
+cs	L	minute	p:one	před {0} minutou
+cs	L	minute	p:other	před {0} minutami
+cs	L	minute	r0	tuto minutu
+cs	L	month	f:few	za {0} měsíce
+cs	L	month	f:many	za {0} měsíce
+cs	L	month	f:one	za {0} měsíc
+cs	L	month	f:other	za {0} měsíců
+cs	L	month	p:many	před {0} měsíce
+cs	L	month	p:one	před {0} měsícem
+cs	L	month	p:other	před {0} měsíci
+cs	L	month	r-1	minulý měsíc
+cs	L	month	r0	tento měsíc
+cs	L	month	r1	příští měsíc
+cs	L	quarter	f:other	za {0} čtvrtletí
+cs	L	quarter	p:many	před {0} čtvrtletí
+cs	L	quarter	p:one	před {0} čtvrtletím
+cs	L	quarter	p:other	před {0} čtvrtletími
+cs	L	quarter	r-1	minulé čtvrtletí
+cs	L	quarter	r0	toto čtvrtletí
+cs	L	quarter	r1	příští čtvrtletí
+cs	L	second	f:few	za {0} sekundy
+cs	L	second	f:many	za {0} sekundy
+cs	L	second	f:one	za {0} sekundu
+cs	L	second	f:other	za {0} sekund
+cs	L	second	p:many	před {0} sekundy
+cs	L	second	p:one	před {0} sekundou
+cs	L	second	p:other	před {0} sekundami
+cs	L	second	r0	nyní
+cs	L	week	f:few	za {0} týdny
+cs	L	week	f:many	za {0} týdne
+cs	L	week	f:one	za {0} týden
+cs	L	week	f:other	za {0} týdnů
+cs	L	week	p:many	před {0} týdne
+cs	L	week	p:one	před {0} týdnem
+cs	L	week	p:other	před {0} týdny
+cs	L	week	r-1	minulý týden
+cs	L	week	r0	tento týden
+cs	L	week	r1	příští týden
+cs	L	year	f:few	za {0} roky
+cs	L	year	f:many	za {0} roku
+cs	L	year	f:one	za {0} rok
+cs	L	year	f:other	za {0} let
+cs	L	year	p:many	před {0} roku
+cs	L	year	p:one	před {0} rokem
+cs	L	year	p:other	před {0} lety
+cs	L	year	r-1	minulý rok
+cs	L	year	r0	tento rok
+cs	L	year	r1	příští rok
+cs	S	hour	f:other	za {0} h
+cs	S	hour	p:other	před {0} h
+cs	S	minute	f:other	za {0} min
+cs	S	minute	p:other	před {0} min
+cs	S	month	f:other	za {0} měs.
+cs	S	month	p:other	před {0} měs.
+cs	S	month	r-1	minulý měs.
+cs	S	month	r0	tento měs.
+cs	S	month	r1	příští měs.
+cs	S	quarter	f:other	+{0} Q
+cs	S	quarter	p:other	-{0} Q
+cs	S	second	f:other	za {0} s
+cs	S	second	p:other	před {0} s
+cs	S	week	f:other	za {0} týd.
+cs	S	week	p:other	před {0} týd.
+cs	S	week	r-1	minulý týd.
+cs	S	week	r0	tento týd.
+cs	S	week	r1	příští týd.
+cs	S	year	f:few	za {0} r.
+cs	S	year	f:many	za {0} r.
+cs	S	year	f:one	za {0} r.
+cs	S	year	f:other	za {0} l.
+cs	S	year	p:few	před {0} r.
+cs	S	year	p:many	před {0} r.
+cs	S	year	p:one	před {0} r.
+cs	S	year	p:other	před {0} l.
+cy	L	day	f:one	ymhen diwrnod
+cy	L	day	f:other	ymhen {0} diwrnod
+cy	L	day	f:two	ymhen deuddydd
+cy	L	day	p:other	{0} diwrnod yn ôl
+cy	L	day	p:two	{0} ddiwrnod yn ôl
+cy	L	day	r-1	ddoe
+cy	L	day	r-2	echdoe
+cy	L	day	r0	heddiw
+cy	L	day	r1	yfory
+cy	L	day	r2	drennydd
+cy	L	hour	f:one	ymhen awr
+cy	L	hour	f:other	ymhen {0} awr
+cy	L	hour	p:other	{0} awr yn ôl
+cy	L	hour	r0	yr awr hon
+cy	L	minute	f:other	ymhen {0} munud
+cy	L	minute	p:other	{0} munud yn ôl
+cy	L	minute	r0	y funud hon
+cy	L	month	f:one	ymhen mis
+cy	L	month	f:other	ymhen {0} mis
+cy	L	month	f:two	ymhen deufis
+cy	L	month	p:other	{0} mis yn ôl
+cy	L	month	p:two	{0} fis yn ôl
+cy	L	month	r-1	mis diwethaf
+cy	L	month	r0	y mis hwn
+cy	L	month	r1	mis nesaf
+cy	L	quarter	f:other	ymhen {0} chwarter
+cy	L	quarter	p:few	{0} chwarter yn ôl
+cy	L	quarter	p:many	{0} chwarter yn ôl
+cy	L	quarter	p:one	{0} chwarter yn ôl
+cy	L	quarter	p:other	{0} o chwarteri yn ôl
+cy	L	quarter	p:two	{0} chwarter yn ôl
+cy	L	quarter	r-1	chwarter olaf
+cy	L	quarter	r0	chwarter hwn
+cy	L	quarter	r1	chwarter nesaf
+cy	L	second	f:other	ymhen {0} eiliad
+cy	L	second	p:other	{0} eiliad yn ôl
+cy	L	second	r0	nawr
+cy	L	week	f:one	ymhen wythnos
+cy	L	week	f:other	ymhen {0} wythnos
+cy	L	week	f:two	ymhen pythefnos
+cy	L	week	p:other	{0} wythnos yn ôl
+cy	L	week	r-1	wythnos ddiwethaf
+cy	L	week	r0	yr wythnos hon
+cy	L	week	r1	wythnos nesaf
+cy	L	year	f:few	ymhen {0} blynedd
+cy	L	year	f:many	ymhen {0} blynedd
+cy	L	year	f:one	ymhen blwyddyn
+cy	L	year	f:other	ymhen {0} mlynedd
+cy	L	year	f:two	ymhen {0} flynedd
+cy	L	year	f:zero	ymhen {0} o flynyddoedd
+cy	L	year	p:one	blwyddyn yn ôl
+cy	L	year	p:other	{0} o flynyddoedd yn ôl
+cy	L	year	p:two	{0} flynedd yn ôl
+cy	L	year	r-1	llynedd
+cy	L	year	r0	eleni
+cy	L	year	r1	blwyddyn nesaf
+cy	N	month	p:two	{0} fis yn ôl
+cy	N	second	f:other	ymhen {0} eiliad
+cy	N	second	p:other	{0} eiliad yn ôl
+cy	N	week	f:two	ymhen {0} wythnos
+cy	N	week	p:other	{0} ws. yn ôl
+cy	N	year	f:one	ymhen bl.
+cy	N	year	p:one	blwyddyn yn ôl
+cy	N	year	r1	bl. nesaf
+cy	S	hour	p:one	awr yn ôl
+cy	S	minute	f:few	ymhen {0} munud
+cy	S	minute	f:many	ymhen {0} munud
+cy	S	minute	f:other	ymhen {0} mun.
+cy	S	minute	f:two	ymhen {0} fun.
+cy	S	minute	f:zero	ymhen {0} munud
+cy	S	minute	p:few	{0} munud yn ôl
+cy	S	minute	p:many	{0} munud yn ôl
+cy	S	minute	p:other	{0} mun. yn ôl
+cy	S	minute	p:two	{0} funud yn ôl
+cy	S	minute	p:zero	{0} munud yn ôl
+cy	S	month	p:two	deufis yn ôl
+cy	S	quarter	f:few	ymhen {0} chwarter
+cy	S	quarter	f:many	ymhen {0} chwarter
+cy	S	quarter	f:other	ymhen {0} chw.
+cy	S	quarter	f:two	ymhen {0} chwarter
+cy	S	quarter	f:zero	ymhen {0} chwarter
+cy	S	quarter	p:other	{0} chw. yn ôl
+cy	S	quarter	p:zero	{0} o chwarteri yn ôl
+cy	S	second	f:few	ymhen {0} eiliad
+cy	S	second	f:many	ymhen {0} eiliad
+cy	S	second	f:other	ymhen {0} eil.
+cy	S	second	f:two	ymhen {0} eiliad
+cy	S	second	f:zero	ymhen {0} eiliad
+cy	S	second	p:few	{0} eiliad yn ôl
+cy	S	second	p:many	{0} eiliad yn ôl
+cy	S	second	p:other	{0} eil. yn ôl
+cy	S	second	p:two	{0} eiliad yn ôl
+cy	S	second	p:zero	{0} eiliad yn ôl
+cy	S	week	f:few	ymhen {0} wythnos
+cy	S	week	f:many	ymhen {0} wythnos
+cy	S	week	f:one	ymhen ws.
+cy	S	week	f:other	ymhen {0} ws.
+cy	S	week	f:zero	ymhen {0} wythnos
+cy	S	week	p:few	{0} wythnos yn ôl
+cy	S	week	p:many	{0} wythnos yn ôl
+cy	S	week	p:one	{0} ws. yn ôl
+cy	S	week	p:other	{0} ws yn ôl.
+cy	S	week	p:two	pythefnos yn ôl
+cy	S	week	p:zero	{0} wythnos yn ôl
+cy	S	week	r-1	ws. ddiwethaf
+cy	S	week	r0	yr ws. hon
+cy	S	week	r1	ws. nesaf
+cy	S	year	f:other	ymhen {0} o flynyddoedd
+cy	S	year	p:one	{0} bl. yn ôl
+da	L	day	f:one	om {0} dag
+da	L	day	f:other	om {0} dage
+da	L	day	p:one	for {0} dag siden
+da	L	day	p:other	for {0} dage siden
+da	L	day	r-1	i går
+da	L	day	r-2	i forgårs
+da	L	day	r0	i dag
+da	L	day	r1	i morgen
+da	L	day	r2	i overmorgen
+da	L	hour	f:one	om {0} time
+da	L	hour	f:other	om {0} timer
+da	L	hour	p:one	for {0} time siden
+da	L	hour	p:other	for {0} timer siden
+da	L	hour	r0	denne time
+da	L	minute	f:one	om {0} minut
+da	L	minute	f:other	om {0} minutter
+da	L	minute	p:one	for {0} minut siden
+da	L	minute	p:other	for {0} minutter siden
+da	L	minute	r0	dette minut
+da	L	month	f:one	om {0} måned
+da	L	month	f:other	om {0} måneder
+da	L	month	p:one	for {0} måned siden
+da	L	month	p:other	for {0} måneder siden
+da	L	month	r-1	sidste måned
+da	L	month	r0	denne måned
+da	L	month	r1	næste måned
+da	L	quarter	f:one	om {0} kvartal
+da	L	quarter	f:other	om {0} kvartaler
+da	L	quarter	p:one	for {0} kvartal siden
+da	L	quarter	p:other	for {0} kvartaler siden
+da	L	quarter	r-1	sidste kvartal
+da	L	quarter	r0	dette kvartal
+da	L	quarter	r1	næste kvartal
+da	L	second	f:one	om {0} sekund
+da	L	second	f:other	om {0} sekunder
+da	L	second	p:one	for {0} sekund siden
+da	L	second	p:other	for {0} sekunder siden
+da	L	second	r0	nu
+da	L	week	f:one	om {0} uge
+da	L	week	f:other	om {0} uger
+da	L	week	p:one	for {0} uge siden
+da	L	week	p:other	for {0} uger siden
+da	L	week	r-1	sidste uge
+da	L	week	r0	denne uge
+da	L	week	r1	næste uge
+da	L	year	f:other	om {0} år
+da	L	year	p:other	for {0} år siden
+da	L	year	r-1	sidste år
+da	L	year	r0	i år
+da	L	year	r1	næste år
+da	S	day	p:one	{0} dag siden
+da	S	day	p:other	{0} dage siden
+da	S	hour	p:one	{0} time siden
+da	S	hour	p:other	{0} timer siden
+da	S	minute	f:other	om {0} min.
+da	S	minute	p:other	{0} min. siden
+da	S	month	f:one	om {0} md.
+da	S	month	f:other	om {0} mdr.
+da	S	month	p:one	{0} md. siden
+da	S	month	p:other	{0} mdr. siden
+da	S	month	r-1	sidste md.
+da	S	month	r0	denne md.
+da	S	month	r1	næste md.
+da	S	quarter	f:other	om {0} kvt.
+da	S	quarter	p:other	{0} kvt. siden
+da	S	quarter	r-1	sidste kvt.
+da	S	quarter	r0	dette kvt.
+da	S	quarter	r1	næste kvt.
+da	S	second	f:other	om {0} sek.
+da	S	second	p:other	{0} sek. siden
+da	S	week	p:one	{0} uge siden
+da	S	week	p:other	{0} uger siden
+da	S	year	p:other	{0} år siden
+de	L	day	f:one	in {0} Tag
+de	L	day	f:other	in {0} Tagen
+de	L	day	p:one	vor {0} Tag
+de	L	day	p:other	vor {0} Tagen
+de	L	day	r-1	gestern
+de	L	day	r-2	vorgestern
+de	L	day	r0	heute
+de	L	day	r1	morgen
+de	L	day	r2	übermorgen
+de	L	hour	f:one	in {0} Stunde
+de	L	hour	f:other	in {0} Stunden
+de	L	hour	p:one	vor {0} Stunde
+de	L	hour	p:other	vor {0} Stunden
+de	L	hour	r0	in dieser Stunde
+de	L	minute	f:one	in {0} Minute
+de	L	minute	f:other	in {0} Minuten
+de	L	minute	p:one	vor {0} Minute
+de	L	minute	p:other	vor {0} Minuten
+de	L	minute	r0	in dieser Minute
+de	L	month	f:one	in {0} Monat
+de	L	month	f:other	in {0} Monaten
+de	L	month	p:one	vor {0} Monat
+de	L	month	p:other	vor {0} Monaten
+de	L	month	r-1	letzten Monat
+de	L	month	r0	diesen Monat
+de	L	month	r1	nächsten Monat
+de	L	quarter	f:one	in {0} Quartal
+de	L	quarter	f:other	in {0} Quartalen
+de	L	quarter	p:one	vor {0} Quartal
+de	L	quarter	p:other	vor {0} Quartalen
+de	L	quarter	r-1	letztes Quartal
+de	L	quarter	r0	dieses Quartal
+de	L	quarter	r1	nächstes Quartal
+de	L	second	f:one	in {0} Sekunde
+de	L	second	f:other	in {0} Sekunden
+de	L	second	p:one	vor {0} Sekunde
+de	L	second	p:other	vor {0} Sekunden
+de	L	second	r0	jetzt
+de	L	week	f:one	in {0} Woche
+de	L	week	f:other	in {0} Wochen
+de	L	week	p:one	vor {0} Woche
+de	L	week	p:other	vor {0} Wochen
+de	L	week	r-1	letzte Woche
+de	L	week	r0	diese Woche
+de	L	week	r1	nächste Woche
+de	L	year	f:one	in {0} Jahr
+de	L	year	f:other	in {0} Jahren
+de	L	year	p:one	vor {0} Jahr
+de	L	year	p:other	vor {0} Jahren
+de	L	year	r-1	letztes Jahr
+de	L	year	r0	dieses Jahr
+de	L	year	r1	nächstes Jahr
+de	N	minute	f:other	in {0} m
+de	N	minute	p:other	vor {0} m
+de	N	month	p:one	vor {0} Monat
+de	N	month	p:other	vor {0} Monaten
+de	N	quarter	f:other	in {0} Q
+de	N	quarter	p:other	vor {0} Q
+de	N	second	f:other	in {0} s
+de	N	second	p:other	vor {0} s
+de	N	week	f:other	in {0} Wo.
+de	N	week	p:other	vor {0} Wo.
+de	S	hour	f:other	in {0} Std.
+de	S	hour	p:other	vor {0} Std.
+de	S	minute	f:other	in {0} Min.
+de	S	minute	p:other	vor {0} Min.
+de	S	month	p:other	vor {0} Monaten
+de	S	quarter	f:other	in {0} Quart.
+de	S	quarter	p:other	vor {0} Quart.
+de	S	second	f:other	in {0} Sek.
+de	S	second	p:other	vor {0} Sek.
+el	L	day	f:one	σε {0} ημέρα
+el	L	day	f:other	σε {0} ημέρες
+el	L	day	p:one	πριν από {0} ημέρα
+el	L	day	p:other	πριν από {0} ημέρες
+el	L	day	r-1	χθες
+el	L	day	r-2	προχθές
+el	L	day	r0	σήμερα
+el	L	day	r1	αύριο
+el	L	day	r2	μεθαύριο
+el	L	hour	f:one	σε {0} ώρα
+el	L	hour	f:other	σε {0} ώρες
+el	L	hour	p:one	πριν από {0} ώρα
+el	L	hour	p:other	πριν από {0} ώρες
+el	L	hour	r0	τρέχουσα ώρα
+el	L	minute	f:one	σε {0} λεπτό
+el	L	minute	f:other	σε {0} λεπτά
+el	L	minute	p:one	πριν από {0} λεπτό
+el	L	minute	p:other	πριν από {0} λεπτά
+el	L	minute	r0	τρέχον λεπτό
+el	L	month	f:one	σε {0} μήνα
+el	L	month	f:other	σε {0} μήνες
+el	L	month	p:one	πριν από {0} μήνα
+el	L	month	p:other	πριν από {0} μήνες
+el	L	month	r-1	προηγούμενος μήνας
+el	L	month	r0	τρέχων μήνας
+el	L	month	r1	επόμενος μήνας
+el	L	quarter	f:one	σε {0} τρίμηνο
+el	L	quarter	f:other	σε {0} τρίμηνα
+el	L	quarter	p:one	πριν από {0} τρίμηνο
+el	L	quarter	p:other	πριν από {0} τρίμηνα
+el	L	quarter	r-1	προηγούμενο τρίμηνο
+el	L	quarter	r0	τρέχον τρίμηνο
+el	L	quarter	r1	επόμενο τρίμηνο
+el	L	second	f:one	σε {0} δευτερόλεπτο
+el	L	second	f:other	σε {0} δευτερόλεπτα
+el	L	second	p:one	πριν από {0} δευτερόλεπτο
+el	L	second	p:other	πριν από {0} δευτερόλεπτα
+el	L	second	r0	τώρα
+el	L	week	f:one	σε {0} εβδομάδα
+el	L	week	f:other	σε {0} εβδομάδες
+el	L	week	p:one	πριν από {0} εβδομάδα
+el	L	week	p:other	πριν από {0} εβδομάδες
+el	L	week	r-1	προηγούμενη εβδομάδα
+el	L	week	r0	τρέχουσα εβδομάδα
+el	L	week	r1	επόμενη εβδομάδα
+el	L	year	f:one	σε {0} έτος
+el	L	year	f:other	σε {0} έτη
+el	L	year	p:one	πριν από {0} έτος
+el	L	year	p:other	πριν από {0} έτη
+el	L	year	r-1	πέρσι
+el	L	year	r0	φέτος
+el	L	year	r1	επόμενο έτος
+el	N	day	p:other	{0} ημ. πριν
+el	N	hour	p:other	{0} ώ. πριν
+el	N	minute	f:other	σε {0} λ.
+el	N	minute	p:other	{0} λ. πριν
+el	N	month	f:other	σε {0} μ.
+el	N	month	p:other	{0} μ. πριν
+el	N	month	r0	τρέχ. μήνας
+el	N	quarter	p:other	{0} τρίμ. πριν
+el	N	second	f:other	σε {0} δ.
+el	N	second	p:other	{0} δ. πριν
+el	N	week	p:other	{0} εβδ. πριν
+el	N	week	r-1	προηγ. εβδ.
+el	N	week	r0	τρέχ. εβδ.
+el	N	week	r1	επόμ. εβδ.
+el	N	year	p:one	{0} έτος πριν
+el	N	year	p:other	{0} έτη πριν
+el	S	day	f:other	σε {0} ημ.
+el	S	day	p:other	πριν από {0} ημ.
+el	S	hour	f:other	σε {0} ώ.
+el	S	hour	p:other	πριν από {0} ώ.
+el	S	minute	f:other	σε {0} λεπ.
+el	S	minute	p:other	πριν από {0} λεπ.
+el	S	month	r-1	προηγ. μήνας
+el	S	month	r1	επόμ. μήνας
+el	S	quarter	f:other	σε {0} τρίμ.
+el	S	quarter	p:other	πριν από {0} τρίμ.
+el	S	quarter	r-1	προηγ. τρίμ.
+el	S	quarter	r0	τρέχον τρίμ.
+el	S	quarter	r1	επόμ. τρίμ.
+el	S	second	f:other	σε {0} δευτ.
+el	S	second	p:other	πριν από {0} δευτ.
+el	S	week	f:other	σε {0} εβδ.
+el	S	week	p:other	πριν από {0} εβδ.
+el	S	week	r-1	προηγ. εβδομάδα
+el	S	week	r0	τρέχ. εβδομάδα
+el	S	week	r1	επόμ. εβδομάδα
+es	L	day	f:one	dentro de {0} día
+es	L	day	f:other	dentro de {0} días
+es	L	day	p:one	hace {0} día
+es	L	day	p:other	hace {0} días
+es	L	day	r-1	ayer
+es	L	day	r-2	anteayer
+es	L	day	r0	hoy
+es	L	day	r1	mañana
+es	L	day	r2	pasado mañana
+es	L	hour	f:one	dentro de {0} hora
+es	L	hour	f:other	dentro de {0} horas
+es	L	hour	p:one	hace {0} hora
+es	L	hour	p:other	hace {0} horas
+es	L	hour	r0	esta hora
+es	L	minute	f:one	dentro de {0} minuto
+es	L	minute	f:other	dentro de {0} minutos
+es	L	minute	p:one	hace {0} minuto
+es	L	minute	p:other	hace {0} minutos
+es	L	minute	r0	este minuto
+es	L	month	f:one	dentro de {0} mes
+es	L	month	f:other	dentro de {0} meses
+es	L	month	p:one	hace {0} mes
+es	L	month	p:other	hace {0} meses
+es	L	month	r-1	el mes pasado
+es	L	month	r0	este mes
+es	L	month	r1	el próximo mes
+es	L	quarter	f:one	dentro de {0} trimestre
+es	L	quarter	f:other	dentro de {0} trimestres
+es	L	quarter	p:one	hace {0} trimestre
+es	L	quarter	p:other	hace {0} trimestres
+es	L	quarter	r-1	el trimestre pasado
+es	L	quarter	r0	este trimestre
+es	L	quarter	r1	el próximo trimestre
+es	L	second	f:one	dentro de {0} segundo
+es	L	second	f:other	dentro de {0} segundos
+es	L	second	p:one	hace {0} segundo
+es	L	second	p:other	hace {0} segundos
+es	L	second	r0	ahora
+es	L	week	f:one	dentro de {0} semana
+es	L	week	f:other	dentro de {0} semanas
+es	L	week	p:one	hace {0} semana
+es	L	week	p:other	hace {0} semanas
+es	L	week	r-1	la semana pasada
+es	L	week	r0	esta semana
+es	L	week	r1	la próxima semana
+es	L	year	f:one	dentro de {0} año
+es	L	year	f:other	dentro de {0} años
+es	L	year	p:one	hace {0} año
+es	L	year	p:other	hace {0} años
+es	L	year	r-1	el año pasado
+es	L	year	r0	este año
+es	L	year	r1	el próximo año
+es	S	day	f:other	dentro de {0} d
+es	S	day	p:other	hace {0} d
+es	S	hour	f:other	dentro de {0} h
+es	S	hour	p:other	hace {0} h
+es	S	minute	f:other	dentro de {0} min
+es	S	minute	p:other	hace {0} min
+es	S	month	f:other	dentro de {0} m
+es	S	month	p:other	hace {0} m
+es	S	quarter	f:other	dentro de {0} trim.
+es	S	quarter	p:other	hace {0} trim.
+es	S	second	f:other	dentro de {0} s
+es	S	second	p:other	hace {0} s
+es	S	week	f:other	dentro de {0} sem.
+es	S	week	p:other	hace {0} sem.
+es	S	week	r-1	sem. ant.
+es	S	week	r0	esta sem.
+es	S	week	r1	próx. sem.
+es	S	year	f:other	dentro de {0} a
+es	S	year	p:other	hace {0} a
+es_419	S	day	f:one	dentro de {0} día
+es_419	S	day	f:other	dentro de {0} días
+es_419	S	day	p:one	hace {0} día
+es_419	S	day	p:other	hace {0} días
+es_419	S	week	r-1	sem. pas.
+et	L	day	f:other	{0} päeva pärast
+et	L	day	p:other	{0} päeva eest
+et	L	day	r-1	eile
+et	L	day	r-2	üleeile
+et	L	day	r0	täna
+et	L	day	r1	homme
+et	L	day	r2	ülehomme
+et	L	hour	f:other	{0} tunni pärast
+et	L	hour	p:other	{0} tunni eest
+et	L	hour	r0	praegusel tunnil
+et	L	minute	f:other	{0} minuti pärast
+et	L	minute	p:other	{0} minuti eest
+et	L	minute	r0	praegusel minutil
+et	L	month	f:other	{0} kuu pärast
+et	L	month	p:other	{0} kuu eest
+et	L	month	r-1	eelmine kuu
+et	L	month	r0	käesolev kuu
+et	L	month	r1	järgmine kuu
+et	L	quarter	f:other	{0} kvartali pärast
+et	L	quarter	p:other	{0} kvartali eest
+et	L	quarter	r-1	eelmine kvartal
+et	L	quarter	r0	käesolev kvartal
+et	L	quarter	r1	järgmine kvartal
+et	L	second	f:other	{0} sekundi pärast
+et	L	second	p:other	{0} sekundi eest
+et	L	second	r0	nüüd
+et	L	week	f:other	{0} nädala pärast
+et	L	week	p:other	{0} nädala eest
+et	L	week	r-1	eelmine nädal
+et	L	week	r0	käesolev nädal
+et	L	week	r1	järgmine nädal
+et	L	year	f:other	{0} aasta pärast
+et	L	year	p:other	{0} aasta eest
+et	L	year	r-1	eelmine aasta
+et	L	year	r0	käesolev aasta
+et	L	year	r1	järgmine aasta
+et	N	month	f:other	{0} k pärast
+et	N	month	p:other	{0} k eest
+et	N	month	r-1	eelm. k
+et	N	month	r0	see k
+et	N	month	r1	järgm. k
+et	N	second	f:other	{0} s pärast
+et	N	second	p:other	{0} s eest
+et	N	week	r-1	eelm. n
+et	N	week	r0	see n
+et	N	week	r1	järgm. n
+et	N	year	r-1	eelm. a
+et	N	year	r0	see a
+et	N	year	r1	järgm. a
+et	S	day	f:other	{0} p pärast
+et	S	day	p:other	{0} p eest
+et	S	hour	f:other	{0} t pärast
+et	S	hour	p:other	{0} t eest
+et	S	minute	f:other	{0} min pärast
+et	S	minute	p:other	{0} min eest
+et	S	month	r-1	eelm. kuu
+et	S	month	r0	see kuu
+et	S	month	r1	järgm. kuu
+et	S	quarter	f:other	{0} kv pärast
+et	S	quarter	p:other	{0} kv eest
+et	S	quarter	r-1	eelmine kv
+et	S	quarter	r0	käesolev kv
+et	S	quarter	r1	järgmine kv
+et	S	second	f:other	{0} sek pärast
+et	S	second	p:other	{0} sek eest
+et	S	week	f:other	{0} näd pärast
+et	S	week	p:other	{0} näd eest
+et	S	week	r-1	eelm. näd
+et	S	week	r0	see näd
+et	S	week	r1	järgm. näd
+et	S	year	f:other	{0} a pärast
+et	S	year	p:other	{0} a eest
+et	S	year	r-1	eelmine a
+et	S	year	r0	käesolev a
+et	S	year	r1	järgmine a
+eu	L	day	f:other	{0} egun barru
+eu	L	day	p:other	duela {0} egun
+eu	L	day	r-1	atzo
+eu	L	day	r-2	herenegun
+eu	L	day	r0	gaur
+eu	L	day	r1	bihar
+eu	L	day	r2	etzi
+eu	L	hour	f:other	{0} ordu barru
+eu	L	hour	p:other	duela {0} ordu
+eu	L	hour	r0	ordu honetan
+eu	L	minute	f:other	{0} minutu barru
+eu	L	minute	p:other	duela {0} minutu
+eu	L	minute	r0	minutu honetan
+eu	L	month	f:other	{0} hilabete barru
+eu	L	month	p:other	duela {0} hilabete
+eu	L	month	r-1	aurreko hilabetean
+eu	L	month	r0	hilabete honetan
+eu	L	month	r1	hurrengo hilabetean
+eu	L	quarter	f:other	{0} hiruhileko barru
+eu	L	quarter	p:other	duela {0} hiruhileko
+eu	L	quarter	r-1	aurreko hiruhilekoa
+eu	L	quarter	r0	hiruhileko hau
+eu	L	quarter	r1	hurrengo hiruhilekoa
+eu	L	second	f:other	{0} segundo barru
+eu	L	second	p:other	duela {0} segundo
+eu	L	second	r0	orain
+eu	L	week	f:other	{0} aste barru
+eu	L	week	p:other	duela {0} aste
+eu	L	week	r-1	aurreko astean
+eu	L	week	r0	aste honetan
+eu	L	week	r1	hurrengo astean
+eu	L	year	f:other	{0} urte barru
+eu	L	year	p:other	duela {0} urte
+eu	L	year	r-1	iaz
+eu	L	year	r0	aurten
+eu	L	year	r1	hurrengo urtean
+eu	S	quarter	r-1	aurreko hiruhil.
+eu	S	quarter	r0	hiruhil. hau
+eu	S	quarter	r1	hurrengo hiruhil.
+eu	S	year	r-1	aurreko urtea
+eu	S	year	r1	hurrengo urtea
+fa	L	day	f:other	{0} روز دیگر
+fa	L	day	p:other	{0} روز پیش
+fa	L	day	r-1	دیروز
+fa	L	day	r-2	پریروز
+fa	L	day	r0	امروز
+fa	L	day	r1	فردا
+fa	L	day	r2	پس‌فردا
+fa	L	hour	f:other	{0} ساعت بعد
+fa	L	hour	p:other	{0} ساعت پیش
+fa	L	hour	r0	همین ساعت
+fa	L	minute	f:other	{0} دقیقه بعد
+fa	L	minute	p:other	{0} دقیقه پیش
+fa	L	minute	r0	همین دقیقه
+fa	L	month	f:other	{0} ماه بعد
+fa	L	month	p:other	{0} ماه پیش
+fa	L	month	r-1	ماه گذشته
+fa	L	month	r0	این ماه
+fa	L	month	r1	ماه آینده
+fa	L	quarter	f:other	{0} سه‌ماههٔ بعد
+fa	L	quarter	p:other	{0} سه‌ماههٔ پیش
+fa	L	quarter	r-1	سه‌ماههٔ گذشته
+fa	L	quarter	r0	سه‌ماههٔ کنونی
+fa	L	quarter	r1	سه‌ماههٔ آینده
+fa	L	second	f:other	{0} ثانیه بعد
+fa	L	second	p:other	{0} ثانیه پیش
+fa	L	second	r0	اکنون
+fa	L	week	f:other	{0} هفته بعد
+fa	L	week	p:other	{0} هفته پیش
+fa	L	week	r-1	هفتهٔ گذشته
+fa	L	week	r0	این هفته
+fa	L	week	r1	هفتهٔ آینده
+fa	L	year	f:other	{0} سال بعد
+fa	L	year	p:other	{0} سال پیش
+fa	L	year	r-1	سال گذشته
+fa	L	year	r0	امسال
+fa	L	year	r1	سال آینده
+fa	N	day	f:other	{0} روز بعد
+fi	L	day	f:other	{0} päivän päästä
+fi	L	day	p:one	{0} päivä sitten
+fi	L	day	p:other	{0} päivää sitten
+fi	L	day	r-1	eilen
+fi	L	day	r-2	toissa päivänä
+fi	L	day	r0	tänään
+fi	L	day	r1	huomenna
+fi	L	day	r2	ylihuomenna
+fi	L	hour	f:other	{0} tunnin päästä
+fi	L	hour	p:one	{0} tunti sitten
+fi	L	hour	p:other	{0} tuntia sitten
+fi	L	hour	r0	tämän tunnin aikana
+fi	L	minute	f:other	{0} minuutin päästä
+fi	L	minute	p:one	{0} minuutti sitten
+fi	L	minute	p:other	{0} minuuttia sitten
+fi	L	minute	r0	tämän minuutin aikana
+fi	L	month	f:other	{0} kuukauden päästä
+fi	L	month	p:one	{0} kuukausi sitten
+fi	L	month	p:other	{0} kuukautta sitten
+fi	L	month	r-1	viime kuussa
+fi	L	month	r0	tässä kuussa
+fi	L	month	r1	ensi kuussa
+fi	L	quarter	f:other	{0} neljännesvuoden päästä
+fi	L	quarter	p:one	{0} neljännesvuosi sitten
+fi	L	quarter	p:other	{0} neljännesvuotta sitten
+fi	L	quarter	r-1	viime neljännesvuonna
+fi	L	quarter	r0	tänä neljännesvuonna
+fi	L	quarter	r1	ensi neljännesvuonna
+fi	L	second	f:other	{0} sekunnin päästä
+fi	L	second	p:one	{0} sekunti sitten
+fi	L	second	p:other	{0} sekuntia sitten
+fi	L	second	r0	nyt
+fi	L	week	f:other	{0} viikon päästä
+fi	L	week	p:one	{0} viikko sitten
+fi	L	week	p:other	{0} viikkoa sitten
+fi	L	week	r-1	viime viikolla
+fi	L	week	r0	tällä viikolla
+fi	L	week	r1	ensi viikolla
+fi	L	year	f:other	{0} vuoden päästä
+fi	L	year	p:one	{0} vuosi sitten
+fi	L	year	p:other	{0} vuotta sitten
+fi	L	year	r-1	viime vuonna
+fi	L	year	r0	tänä vuonna
+fi	L	year	r1	ensi vuonna
+fi	N	quarter	f:other	{0} nelj. päästä
+fi	N	quarter	p:other	{0} nelj. sitten
+fi	N	quarter	r-1	viime nelj.
+fi	N	quarter	r0	tänä nelj.
+fi	N	quarter	r1	ensi nelj.
+fi	S	day	f:other	{0} pv päästä
+fi	S	day	p:other	{0} pv sitten
+fi	S	day	r-2	toissap.
+fi	S	day	r1	huom.
+fi	S	day	r2	ylihuom.
+fi	S	hour	f:other	{0} t päästä
+fi	S	hour	p:other	{0} t sitten
+fi	S	hour	r0	tunnin sisällä
+fi	S	minute	f:other	{0} min päästä
+fi	S	minute	p:other	{0} min sitten
+fi	S	minute	r0	minuutin sisällä
+fi	S	month	f:other	{0} kk päästä
+fi	S	month	p:other	{0} kk sitten
+fi	S	month	r-1	viime kk
+fi	S	month	r0	tässä kk
+fi	S	month	r1	ensi kk
+fi	S	quarter	f:other	{0} neljänneksen päästä
+fi	S	quarter	p:one	{0} neljännes sitten
+fi	S	quarter	p:other	{0} neljännestä sitten
+fi	S	quarter	r-1	viime neljänneksenä
+fi	S	quarter	r0	tänä neljänneksenä
+fi	S	quarter	r1	ensi neljänneksenä
+fi	S	second	f:other	{0} s päästä
+fi	S	second	p:other	{0} s sitten
+fi	S	week	f:other	{0} vk päästä
+fi	S	week	p:other	{0} vk sitten
+fi	S	week	r-1	viime vk
+fi	S	week	r0	tällä vk
+fi	S	week	r1	ensi vk
+fi	S	year	f:other	{0} v päästä
+fi	S	year	p:other	{0} v sitten
+fi	S	year	r-1	viime v
+fi	S	year	r0	tänä v
+fi	S	year	r1	ensi v
+fil	L	day	f:other	sa {0} araw
+fil	L	day	p:other	{0} araw ang nakalipas
+fil	L	day	r-1	kahapon
+fil	L	day	r-2	Araw bago ang kahapon
+fil	L	day	r0	ngayong araw
+fil	L	day	r1	bukas
+fil	L	day	r2	Samakalawa
+fil	L	hour	f:other	sa {0} oras
+fil	L	hour	p:other	{0} oras ang nakalipas
+fil	L	hour	r0	ngayong oras
+fil	L	minute	f:other	sa {0} minuto
+fil	L	minute	p:other	{0} minuto ang nakalipas
+fil	L	minute	r0	sa minutong ito
+fil	L	month	f:other	sa {0} buwan
+fil	L	month	p:other	{0} buwan ang nakalipas
+fil	L	month	r-1	nakaraang buwan
+fil	L	month	r0	ngayong buwan
+fil	L	month	r1	susunod na buwan
+fil	L	quarter	f:other	sa {0} quarter
+fil	L	quarter	p:other	{0} quarter ang nakalipas
+fil	L	quarter	r-1	nakaraang quarter
+fil	L	quarter	r0	ngayong quarter
+fil	L	quarter	r1	susunod na quarter
+fil	L	second	f:other	sa {0} segundo
+fil	L	second	p:other	{0} segundo ang nakalipas
+fil	L	second	r0	ngayon
+fil	L	week	f:other	sa {0} linggo
+fil	L	week	p:other	{0} linggo ang nakalipas
+fil	L	week	r-1	nakalipas na linggo
+fil	L	week	r0	sa linggong ito
+fil	L	week	r1	susunod na linggo
+fil	L	year	f:other	sa {0} taon
+fil	L	year	p:other	{0} taon ang nakalipas
+fil	L	year	r-1	nakaraang taon
+fil	L	year	r0	ngayong taon
+fil	L	year	r1	susunod na taon
+fil	N	day	p:other	{0} araw ang nakalipas
+fil	N	hour	f:other	sa {0} oras
+fil	N	week	p:other	{0} linggo ang nakalipas
+fil	S	day	f:one	sa {0} (na) araw
+fil	S	day	p:one	{0} araw ang nakalipas
+fil	S	day	p:other	{0} (na) araw ang nakalipas
+fil	S	hour	f:one	sa {0} oras
+fil	S	hour	f:other	sa {0} (na) oras
+fil	S	minute	f:other	sa {0} min.
+fil	S	minute	p:other	{0} min. ang nakalipas
+fil	S	second	f:other	sa {0} seg.
+fil	S	second	p:other	{0} seg. ang nakalipas
+fil	S	week	p:one	{0} linggo ang nakalipas
+fil	S	week	p:other	{0} (na) linggo ang nakalipas
+fil	S	week	r-1	nakaraang linggo
+fil	S	week	r0	ngayong linggo
+fr	L	day	f:one	dans {0} jour
+fr	L	day	f:other	dans {0} jours
+fr	L	day	p:one	il y a {0} jour
+fr	L	day	p:other	il y a {0} jours
+fr	L	day	r-1	hier
+fr	L	day	r-2	avant-hier
+fr	L	day	r0	aujourd’hui
+fr	L	day	r1	demain
+fr	L	day	r2	après-demain
+fr	L	hour	f:one	dans {0} heure
+fr	L	hour	f:other	dans {0} heures
+fr	L	hour	p:one	il y a {0} heure
+fr	L	hour	p:other	il y a {0} heures
+fr	L	hour	r0	cette heure-ci
+fr	L	minute	f:one	dans {0} minute
+fr	L	minute	f:other	dans {0} minutes
+fr	L	minute	p:one	il y a {0} minute
+fr	L	minute	p:other	il y a {0} minutes
+fr	L	minute	r0	cette minute-ci
+fr	L	month	f:other	dans {0} mois
+fr	L	month	p:other	il y a {0} mois
+fr	L	month	r-1	le mois dernier
+fr	L	month	r0	ce mois-ci
+fr	L	month	r1	le mois prochain
+fr	L	quarter	f:one	dans {0} trimestre
+fr	L	quarter	f:other	dans {0} trimestres
+fr	L	quarter	p:one	il y a {0} trimestre
+fr	L	quarter	p:other	il y a {0} trimestres
+fr	L	quarter	r-1	le trimestre dernier
+fr	L	quarter	r0	ce trimestre
+fr	L	quarter	r1	le trimestre prochain
+fr	L	second	f:one	dans {0} seconde
+fr	L	second	f:other	dans {0} secondes
+fr	L	second	p:one	il y a {0} seconde
+fr	L	second	p:other	il y a {0} secondes
+fr	L	second	r0	maintenant
+fr	L	week	f:one	dans {0} semaine
+fr	L	week	f:other	dans {0} semaines
+fr	L	week	p:one	il y a {0} semaine
+fr	L	week	p:other	il y a {0} semaines
+fr	L	week	r-1	la semaine dernière
+fr	L	week	r0	cette semaine
+fr	L	week	r1	la semaine prochaine
+fr	L	year	f:one	dans {0} an
+fr	L	year	f:other	dans {0} ans
+fr	L	year	p:one	il y a {0} an
+fr	L	year	p:other	il y a {0} ans
+fr	L	year	r-1	l’année dernière
+fr	L	year	r0	cette année
+fr	L	year	r1	l’année prochaine
+fr	N	day	f:other	+{0} j
+fr	N	day	p:other	-{0} j
+fr	N	hour	f:other	+{0} h
+fr	N	hour	p:other	-{0} h
+fr	N	minute	f:other	+{0} min
+fr	N	minute	p:other	-{0} min
+fr	N	month	f:other	+{0} m.
+fr	N	month	p:other	-{0} m.
+fr	N	quarter	f:other	+{0} trim.
+fr	N	quarter	p:other	-{0} trim.
+fr	N	second	f:other	+{0} s
+fr	N	second	p:other	-{0} s
+fr	N	week	f:other	+{0} sem.
+fr	N	week	p:other	-{0} sem.
+fr	N	year	f:other	+{0} a
+fr	N	year	p:other	-{0} a
+fr	S	day	f:other	dans {0} j
+fr	S	day	p:other	il y a {0} j
+fr	S	hour	f:other	dans {0} h
+fr	S	hour	p:other	il y a {0} h
+fr	S	minute	f:other	dans {0} min
+fr	S	minute	p:other	il y a {0} min
+fr	S	month	f:other	dans {0} m.
+fr	S	month	p:other	il y a {0} m.
+fr	S	quarter	f:other	dans {0} trim.
+fr	S	quarter	p:other	il y a {0} trim.
+fr	S	second	f:other	dans {0} s
+fr	S	second	p:other	il y a {0} s
+fr	S	week	f:other	dans {0} sem.
+fr	S	week	p:other	il y a {0} sem.
+fr	S	year	f:other	dans {0} a
+fr	S	year	p:other	il y a {0} a
+fr	S	year	r-1	l’an dernier
+fr	S	year	r1	l’an prochain
+fr_CA	L	quarter	r0	ce trimestre-ci
+fr_CA	N	quarter	r1	trim.prochain
+fr_CA	N	second	f:one	+ {0} s
+fr_CA	S	quarter	r-1	trim. dernier
+fr_CA	S	quarter	r0	ce trim.
+fr_CA	S	quarter	r1	trim. prochain
+ga	L	day	f:other	i gceann {0} lá
+ga	L	day	p:other	{0} lá ó shin
+ga	L	day	r-1	inné
+ga	L	day	r-2	arú inné
+ga	L	day	r0	inniu
+ga	L	day	r1	amárach
+ga	L	day	r2	arú amárach
+ga	L	hour	f:many	i gceann {0} n-uair an chloig
+ga	L	hour	f:other	i gceann {0} uair an chloig
+ga	L	hour	p:many	{0} n-uair an chloig ó shin
+ga	L	hour	p:other	{0} uair an chloig ó shin
+ga	L	hour	r0	an uair seo
+ga	L	minute	f:other	i gceann {0} nóiméad
+ga	L	minute	p:other	{0} nóiméad ó shin
+ga	L	minute	r0	an nóiméad seo
+ga	L	month	f:few	i gceann {0} mhí
+ga	L	month	f:one	i gceann {0} mhí
+ga	L	month	f:other	i gceann {0} mí
+ga	L	month	f:two	i gceann {0} mhí
+ga	L	month	p:few	{0} mhí ó shin
+ga	L	month	p:one	{0} mhí ó shin
+ga	L	month	p:other	{0} mí ó shin
+ga	L	month	p:two	{0} mhí ó shin
+ga	L	month	r-1	an mhí seo caite
+ga	L	month	r0	an mhí seo
+ga	L	month	r1	an mhí seo chugainn
+ga	L	quarter	f:other	i gceann {0} ráithe
+ga	L	quarter	p:other	{0} ráithe ó shin
+ga	L	quarter	r-1	an ráithe seo caite
+ga	L	quarter	r0	an ráithe seo
+ga	L	quarter	r1	an ráithe seo chugainn
+ga	L	second	f:few	i gceann {0} shoicind
+ga	L	second	f:other	i gceann {0} soicind
+ga	L	second	f:two	i gceann {0} shoicind
+ga	L	second	p:few	{0} shoicind ó shin
+ga	L	second	p:other	{0} soicind ó shin
+ga	L	second	p:two	{0} shoicind ó shin
+ga	L	second	r0	anois
+ga	L	week	f:few	i gceann {0} seachtaine
+ga	L	week	f:many	i gceann {0} seachtaine
+ga	L	week	f:one	i gceann {0} seachtaine
+ga	L	week	f:other	i gceann {0} seachtain
+ga	L	week	f:two	i gceann {0} sheachtain
+ga	L	week	p:few	{0} seachtaine ó shin
+ga	L	week	p:many	{0} seachtaine ó shin
+ga	L	week	p:other	{0} seachtain ó shin
+ga	L	week	p:two	{0} sheachtain ó shin
+ga	L	week	r-1	an tseachtain seo caite
+ga	L	week	r0	an tseachtain seo
+ga	L	week	r1	an tseachtain seo chugainn
+ga	L	year	f:few	i gceann {0} bliana
+ga	L	year	f:many	i gceann {0} mbliana
+ga	L	year	f:one	i gceann {0} bliana
+ga	L	year	f:other	i gceann {0} bliain
+ga	L	year	f:two	i gceann {0} bhliain
+ga	L	year	p:few	{0} bliana ó shin
+ga	L	year	p:many	{0} mbliana ó shin
+ga	L	year	p:one	{0} bhliain ó shin
+ga	L	year	p:other	{0} bliain ó shin
+ga	L	year	p:two	{0} bhliain ó shin
+ga	L	year	r-1	anuraidh
+ga	L	year	r0	i mbliana
+ga	L	year	r1	an bhliain seo chugainn
+ga	N	day	f:other	+{0} lá
+ga	N	day	p:other	-{0} lá
+ga	N	hour	f:other	+{0} u
+ga	N	hour	p:other	-{0} u
+ga	N	minute	f:other	+{0} n
+ga	N	minute	p:other	-{0} n
+ga	N	month	f:few	+{0} mhí
+ga	N	month	f:one	+{0} mhí
+ga	N	month	f:other	+{0} mí
+ga	N	month	f:two	+{0} mhí
+ga	N	month	p:few	-{0} mhí
+ga	N	month	p:one	-{0} mhí
+ga	N	month	p:other	-{0} mí
+ga	N	month	p:two	-{0} mhí
+ga	N	quarter	f:other	+{0} R
+ga	N	quarter	p:other	-{0} R
+ga	N	second	f:other	+{0} s
+ga	N	second	p:other	-{0} s
+ga	N	week	f:other	+{0} scht.
+ga	N	week	p:other	-{0} scht.
+ga	N	year	f:many	+{0} mbl.
+ga	N	year	f:one	+{0} bhl.
+ga	N	year	f:other	+{0} bl.
+ga	N	year	f:two	+{0} bhl.
+ga	N	year	p:many	-{0} mbl.
+ga	N	year	p:one	-{0} bhl.
+ga	N	year	p:other	-{0} bl.
+ga	N	year	p:two	-{0} bhl.
+ga	S	hour	f:few	i gceann {0} huaire
+ga	S	hour	f:many	i gceann {0} n-uaire
+ga	S	hour	f:other	i gceann {0} uair
+ga	S	hour	p:few	{0} huaire ó shin
+ga	S	hour	p:many	{0} n-uaire ó shin
+ga	S	hour	p:other	{0} uair ó shin
+ga	S	minute	f:other	i gceann {0} nóim.
+ga	S	minute	p:other	{0} nóim. ó shin
+ga	S	month	f:one	i gceann {0} míosa
+ga	S	second	f:few	i gceann {0} shoic.
+ga	S	second	f:other	i gceann {0} soic.
+ga	S	second	f:two	i gceann {0} shoic.
+ga	S	second	p:few	{0} shoic. ó shin
+ga	S	second	p:other	{0} soic. ó shin
+ga	S	second	p:two	{0} shoic. ó shin
+ga	S	week	f:few	i gceann {0} shcht.
+ga	S	week	f:other	i gceann {0} scht.
+ga	S	week	f:two	i gceann {0} shcht.
+ga	S	week	p:few	{0} shcht. ó shin
+ga	S	week	p:other	{0} scht. ó shin
+ga	S	week	p:two	{0} shcht. ó shin
+ga	S	week	r-1	an tscht. seo caite
+ga	S	week	r0	an tscht. seo
+ga	S	week	r1	an tscht. seo chugainn
+ga	S	year	f:many	i gceann {0} mbl.
+ga	S	year	f:other	i gceann {0} bl.
+ga	S	year	f:two	i gceann {0} bhl.
+ga	S	year	p:many	{0} mbl. ó shin
+ga	S	year	p:one	{0} bhl. ó shin
+ga	S	year	p:other	{0} bl. ó shin
+ga	S	year	p:two	{0} bhl. ó shin
+ga	S	year	r0	i mbl.
+ga	S	year	r1	an bhl. seo chugainn
+gu	L	day	f:other	{0} દિવસમાં
+gu	L	day	p:other	{0} દિવસ પહેલાં
+gu	L	day	r-1	ગઈકાલે
+gu	L	day	r-2	ગયા પરમદિવસે
+gu	L	day	r0	આજે
+gu	L	day	r1	આવતીકાલે
+gu	L	day	r2	પરમદિવસે
+gu	L	hour	f:other	{0} કલાકમાં
+gu	L	hour	p:other	{0} કલાક પહેલાં
+gu	L	hour	r0	આ કલાક
+gu	L	minute	f:other	{0} મિનિટમાં
+gu	L	minute	p:other	{0} મિનિટ પહેલાં
+gu	L	minute	r0	આ મિનિટ
+gu	L	month	f:other	{0} મહિનામાં
+gu	L	month	p:other	{0} મહિના પહેલાં
+gu	L	month	r-1	ગયા મહિને
+gu	L	month	r0	આ મહિને
+gu	L	month	r1	આવતા મહિને
+gu	L	quarter	f:other	{0} ત્રિમાસિકમાં
+gu	L	quarter	p:other	{0} ત્રિમાસિક પહેલાં
+gu	L	quarter	r-1	છેલ્લું ત્રિમાસિક
+gu	L	quarter	r0	આ ત્રિમાસિક
+gu	L	quarter	r1	પછીનું ત્રિમાસિક
+gu	L	second	f:other	{0} સેકંડમાં
+gu	L	second	p:other	{0} સેકંડ પહેલાં
+gu	L	second	r0	હમણાં
+gu	L	week	f:other	{0} અઠવાડિયામાં
+gu	L	week	p:other	{0} અઠવાડિયા પહેલાં
+gu	L	week	r-1	ગયા અઠવાડિયે
+gu	L	week	r0	આ અઠવાડિયે
+gu	L	week	r1	આવતા અઠવાડિયે
+gu	L	year	f:other	{0} વર્ષમાં
+gu	L	year	p:other	{0} વર્ષ પહેલાં
+gu	L	year	r-1	ગયા વર્ષે
+gu	L	year	r0	આ વર્ષે
+gu	L	year	r1	આવતા વર્ષે
+gu	S	week	f:other	{0} અઠ. માં
+gu	S	week	p:other	{0} અઠ. પહેલાં
+he	L	day	f:one	בעוד יום ({0})
+he	L	day	f:other	בעוד {0} ימים
+he	L	day	f:two	בעוד יומיים ({0})
+he	L	day	p:one	לפני יום אחד ({0})
+he	L	day	p:other	לפני {0} ימים
+he	L	day	p:two	לפני יומיים ({0})
+he	L	day	r-1	אתמול
+he	L	day	r-2	שלשום
+he	L	day	r0	היום
+he	L	day	r1	מחר
+he	L	day	r2	מחרתיים
+he	L	hour	f:one	בעוד שעה ({0})
+he	L	hour	f:other	בעוד {0} שעות
+he	L	hour	f:two	בעוד שעתיים ({0})
+he	L	hour	p:one	לפני שעה ({0})
+he	L	hour	p:other	לפני {0} שעות
+he	L	hour	p:two	לפני שעתיים ({0})
+he	L	hour	r0	בשעה זו
+he	L	minute	f:one	בעוד דקה ({0})
+he	L	minute	f:other	בעוד {0} דקות
+he	L	minute	p:one	לפני דקה ({0})
+he	L	minute	p:other	לפני {0} דקות
+he	L	minute	r0	בדקה זו
+he	L	month	f:one	בעוד חודש ({0})
+he	L	month	f:other	בעוד {0} חודשים
+he	L	month	f:two	בעוד חודשיים ({0})
+he	L	month	p:one	לפני חודש ({0})
+he	L	month	p:other	לפני {0} חודשים
+he	L	month	p:two	לפני חודשיים ({0})
+he	L	month	r-1	החודש שעבר
+he	L	month	r0	החודש
+he	L	month	r1	החודש הבא
+he	L	quarter	f:one	בעוד רבעון אחד ({0})
+he	L	quarter	f:other	בעוד {0} רבעונים
+he	L	quarter	f:two	בעוד שני רבעונים
+he	L	quarter	p:one	לפני רבעון אחד ({0})
+he	L	quarter	p:other	לפני {0} רבעונים
+he	L	quarter	r-1	הרבעון הקודם
+he	L	quarter	r0	הרבעון הזה
+he	L	quarter	r1	הרבעון הבא
+he	L	second	f:one	בעוד שנייה ({0})
+he	L	second	f:other	בעוד {0} שניות
+he	L	second	f:two	בעוד שתי שניות
+he	L	second	p:one	לפני שנייה
+he	L	second	p:other	לפני {0} שניות
+he	L	second	p:two	לפני שתי שניות
+he	L	second	r0	עכשיו
+he	L	week	f:one	בעוד שבוע ({0})
+he	L	week	f:other	בעוד {0} שבועות
+he	L	week	f:two	בעוד שבועיים ({0})
+he	L	week	p:one	לפני שבוע ({0})
+he	L	week	p:other	לפני {0} שבועות
+he	L	week	p:two	לפני שבועיים ({0})
+he	L	week	r-1	השבוע שעבר
+he	L	week	r0	השבוע
+he	L	week	r1	השבוע הבא
+he	L	year	f:one	בעוד שנה
+he	L	year	f:other	בעוד {0} שנים
+he	L	year	f:two	בעוד שנתיים
+he	L	year	p:one	לפני שנה
+he	L	year	p:other	לפני {0} שנים
+he	L	year	p:two	לפני שנתיים
+he	L	year	r-1	השנה שעברה
+he	L	year	r0	השנה
+he	L	year	r1	השנה הבאה
+he	N	month	f:one	בעוד חו׳
+he	N	month	f:other	בעוד {0} חו׳
+he	N	month	p:one	לפני חו׳ ({0})
+he	N	month	p:other	לפני {0} חו׳
+he	N	year	f:one	בעוד שנה ({0})
+he	S	day	f:one	בעוד יום אחד ({0})
+he	S	hour	f:other	בעוד {0} שע׳
+he	S	hour	p:one	לפני שע׳ ({0})
+he	S	hour	p:other	לפני {0} שע׳
+he	S	minute	f:one	בעוד דק׳ ({0})
+he	S	minute	f:other	בעוד {0} דק׳
+he	S	minute	p:one	לפני דק׳ ({0})
+he	S	minute	p:other	לפני {0} דק׳
+he	S	minute	r0	דקה זו
+he	S	quarter	f:one	בעוד רבע׳ אחד ({0})
+he	S	quarter	f:other	בעוד {0} רבע׳
+he	S	quarter	p:one	לפני רבע׳ אחד ({0})
+he	S	quarter	p:other	לפני {0} רבע׳
+he	S	second	f:one	בעוד שנ׳ ({0})
+he	S	second	f:other	בעוד {0} שנ׳
+he	S	second	p:one	לפני שנ׳ ({0})
+he	S	second	p:other	לפני {0} שנ׳
+he	S	second	p:two	לפני שתי שנ׳
+he	S	week	f:one	בעוד שב׳ ({0})
+he	S	week	f:other	בעוד {0} שב׳
+he	S	week	p:one	לפני שב׳ ({0})
+he	S	week	p:other	לפני {0} שב׳
+he	S	year	f:two	בעוד שנתיים ({0})
+he	S	year	p:one	לפני שנה ({0})
+he	S	year	p:two	לפני שנתיים ({0})
+hi	L	day	f:other	{0} दिन में
+hi	L	day	p:other	{0} दिन पहले
+hi	L	day	r-1	कल
+hi	L	day	r-2	परसों
+hi	L	day	r0	आज
+hi	L	day	r1	कल
+hi	L	day	r2	परसों
+hi	L	hour	f:other	{0} घंटे में
+hi	L	hour	p:other	{0} घंटे पहले
+hi	L	hour	r0	यह घंटा
+hi	L	minute	f:other	{0} मिनट में
+hi	L	minute	p:other	{0} मिनट पहले
+hi	L	minute	r0	यह मिनट
+hi	L	month	f:other	{0} माह में
+hi	L	month	p:other	{0} माह पहले
+hi	L	month	r-1	पिछला माह
+hi	L	month	r0	इस माह
+hi	L	month	r1	अगला माह
+hi	L	quarter	f:one	{0} तिमाही में
+hi	L	quarter	f:other	{0} तिमाहियों में
+hi	L	quarter	p:other	{0} तिमाही पहले
+hi	L	quarter	r-1	अंतिम तिमाही
+hi	L	quarter	r0	इस तिमाही
+hi	L	quarter	r1	अगली तिमाही
+hi	L	second	f:other	{0} सेकंड में
+hi	L	second	p:other	{0} सेकंड पहले
+hi	L	second	r0	अब
+hi	L	week	f:other	{0} सप्ताह में
+hi	L	week	p:other	{0} सप्ताह पहले
+hi	L	week	r-1	पिछला सप्ताह
+hi	L	week	r0	इस सप्ताह
+hi	L	week	r1	अगला सप्ताह
+hi	L	year	f:other	{0} वर्ष में
+hi	L	year	p:other	{0} वर्ष पहले
+hi	L	year	r-1	पिछला वर्ष
+hi	L	year	r0	इस वर्ष
+hi	L	year	r1	अगला वर्ष
+hi	N	quarter	f:other	{0} ति॰ में
+hi	N	quarter	p:other	{0} ति॰ पहले
+hi	N	year	r-1	पिछले साल
+hi	N	year	r0	इस साल
+hi	N	year	r1	अगले साल
+hi	S	day	r-1	बीता कल
+hi	S	day	r1	आने वाला कल
+hi	S	hour	f:other	{0} घं॰ में
+hi	S	hour	p:other	{0} घं॰ पहले
+hi	S	minute	f:other	{0} मि॰ में
+hi	S	minute	p:other	{0} मि॰ पहले
+hi	S	quarter	p:one	{0} तिमाही पहले
+hi	S	quarter	p:other	{0} तिमाहियों पहले
+hi	S	second	f:other	{0} से॰ में
+hi	S	second	p:other	{0} से॰ पहले
+hr	L	day	f:one	za {0} dan
+hr	L	day	f:other	za {0} dana
+hr	L	day	p:one	prije {0} dan
+hr	L	day	p:other	prije {0} dana
+hr	L	day	r-1	jučer
+hr	L	day	r-2	prekjučer
+hr	L	day	r0	danas
+hr	L	day	r1	sutra
+hr	L	day	r2	prekosutra
+hr	L	hour	f:few	za {0} sata
+hr	L	hour	f:one	za {0} sat
+hr	L	hour	f:other	za {0} sati
+hr	L	hour	p:few	prije {0} sata
+hr	L	hour	p:one	prije {0} sat
+hr	L	hour	p:other	prije {0} sati
+hr	L	hour	r0	ovaj sat
+hr	L	minute	f:few	za {0} minute
+hr	L	minute	f:one	za {0} minutu
+hr	L	minute	f:other	za {0} minuta
+hr	L	minute	p:few	prije {0} minute
+hr	L	minute	p:one	prije {0} minutu
+hr	L	minute	p:other	prije {0} minuta
+hr	L	minute	r0	ova minuta
+hr	L	month	f:few	za {0} mjeseca
+hr	L	month	f:one	za {0} mjesec
+hr	L	month	f:other	za {0} mjeseci
+hr	L	month	p:few	prije {0} mjeseca
+hr	L	month	p:one	prije {0} mjesec
+hr	L	month	p:other	prije {0} mjeseci
+hr	L	month	r-1	prošli mjesec
+hr	L	month	r0	ovaj mjesec
+hr	L	month	r1	sljedeći mjesec
+hr	L	quarter	f:one	za {0} kvartal
+hr	L	quarter	f:other	za {0} kvartala
+hr	L	quarter	p:one	prije {0} kvartal
+hr	L	quarter	p:other	prije {0} kvartala
+hr	L	quarter	r-1	prošli kvartal
+hr	L	quarter	r0	ovaj kvartal
+hr	L	quarter	r1	sljedeći kvartal
+hr	L	second	f:few	za {0} sekunde
+hr	L	second	f:one	za {0} sekundu
+hr	L	second	f:other	za {0} sekundi
+hr	L	second	p:few	prije {0} sekunde
+hr	L	second	p:one	prije {0} sekundu
+hr	L	second	p:other	prije {0} sekundi
+hr	L	second	r0	sad
+hr	L	week	f:few	za {0} tjedna
+hr	L	week	f:one	za {0} tjedan
+hr	L	week	f:other	za {0} tjedana
+hr	L	week	p:few	prije {0} tjedna
+hr	L	week	p:one	prije {0} tjedan
+hr	L	week	p:other	prije {0} tjedana
+hr	L	week	r-1	prošli tjedan
+hr	L	week	r0	ovaj tjedan
+hr	L	week	r1	sljedeći tjedan
+hr	L	year	f:few	za {0} godine
+hr	L	year	f:one	za {0} godinu
+hr	L	year	f:other	za {0} godina
+hr	L	year	p:few	prije {0} godine
+hr	L	year	p:one	prije {0} godinu
+hr	L	year	p:other	prije {0} godina
+hr	L	year	r-1	prošle godine
+hr	L	year	r0	ove godine
+hr	L	year	r1	sljedeće godine
+hr	N	day	f:other	za {0} d
+hr	N	day	p:other	prije {0} d
+hr	N	year	r-1	prošle g.
+hr	N	year	r0	ove g.
+hr	N	year	r1	sljedeće g.
+hr	S	hour	f:other	za {0} h
+hr	S	hour	p:other	prije {0} h
+hr	S	minute	f:other	za {0} min
+hr	S	minute	p:other	prije {0} min
+hr	S	month	f:other	za {0} mj.
+hr	S	month	p:other	prije {0} mj.
+hr	S	month	r-1	prošli mj.
+hr	S	month	r0	ovaj mj.
+hr	S	month	r1	sljedeći mj.
+hr	S	quarter	f:other	za {0} kv.
+hr	S	quarter	p:other	prije {0} kv.
+hr	S	quarter	r-1	prošli kv.
+hr	S	quarter	r0	ovaj kv.
+hr	S	quarter	r1	sljedeći kv.
+hr	S	second	f:other	za {0} s
+hr	S	second	p:other	prije {0} s
+hr	S	week	f:other	za {0} tj.
+hr	S	week	p:other	prije {0} tj.
+hr	S	week	r-1	prošli tj.
+hr	S	week	r0	ovaj tj.
+hr	S	week	r1	sljedeći tj.
+hr	S	year	f:other	za {0} g.
+hr	S	year	p:other	prije {0} g.
+hr	S	year	r-1	prošle god.
+hr	S	year	r0	ove god.
+hr	S	year	r1	sljedeće god.
+hu	L	day	f:other	{0} nap múlva
+hu	L	day	p:other	{0} nappal ezelőtt
+hu	L	day	r-1	tegnap
+hu	L	day	r-2	tegnapelőtt
+hu	L	day	r0	ma
+hu	L	day	r1	holnap
+hu	L	day	r2	holnapután
+hu	L	hour	f:other	{0} óra múlva
+hu	L	hour	p:other	{0} órával ezelőtt
+hu	L	hour	r0	ebben az órában
+hu	L	minute	f:other	{0} perc múlva
+hu	L	minute	p:other	{0} perccel ezelőtt
+hu	L	minute	r0	ebben a percben
+hu	L	month	f:other	{0} hónap múlva
+hu	L	month	p:other	{0} hónappal ezelőtt
+hu	L	month	r-1	előző hónap
+hu	L	month	r0	ez a hónap
+hu	L	month	r1	következő hónap
+hu	L	quarter	f:other	{0} negyedév múlva
+hu	L	quarter	p:other	{0} negyedévvel ezelőtt
+hu	L	quarter	r-1	előző negyedév
+hu	L	quarter	r0	ez a negyedév
+hu	L	quarter	r1	következő negyedév
+hu	L	second	f:other	{0} másodperc múlva
+hu	L	second	p:other	{0} másodperccel ezelőtt
+hu	L	second	r0	most
+hu	L	week	f:other	{0} hét múlva
+hu	L	week	p:other	{0} héttel ezelőtt
+hu	L	week	r-1	előző hét
+hu	L	week	r0	ez a hét
+hu	L	week	r1	következő hét
+hu	L	year	f:other	{0} év múlva
+hu	L	year	p:other	{0} évvel ezelőtt
+hu	L	year	r-1	előző év
+hu	L	year	r0	ez az év
+hu	L	year	r1	következő év
+hu	N	hour	p:other	{0} órája
+hu	N	minute	p:other	{0} perce
+hu	N	month	p:other	{0} hónapja
+hu	N	quarter	f:other	{0} n.év múlva
+hu	N	second	p:other	{0} m.perce
+hu	N	week	p:other	{0} hete
+hu	N	year	p:other	{0} éve
+hu	S	day	p:other	{0} napja
+hy	L	day	f:other	{0} օրից
+hy	L	day	p:other	{0} օր առաջ
+hy	L	day	r-1	երեկ
+hy	L	day	r-2	նախանցյալ օրը
+hy	L	day	r0	այսօր
+hy	L	day	r1	վաղը
+hy	L	day	r2	վաղը չէ մյուս օրը
+hy	L	hour	f:other	{0} ժամից
+hy	L	hour	p:other	{0} ժամ առաջ
+hy	L	hour	r0	այս ժամին
+hy	L	minute	f:other	{0} րոպեից
+hy	L	minute	p:other	{0} րոպե առաջ
+hy	L	minute	r0	այս րոպեին
+hy	L	month	f:other	{0} ամսից
+hy	L	month	p:other	{0} ամիս առաջ
+hy	L	month	r-1	նախորդ ամիս
+hy	L	month	r0	այս ամիս
+hy	L	month	r1	հաջորդ ամիս
+hy	L	quarter	f:other	{0} եռամսյակից
+hy	L	quarter	p:other	{0} եռամսյակ առաջ
+hy	L	quarter	r-1	նախորդ եռամսյակ
+hy	L	quarter	r0	այս եռամսյակ
+hy	L	quarter	r1	հաջորդ եռամսյակ
+hy	L	second	f:other	{0} վայրկյանից
+hy	L	second	p:other	{0} վայրկյան առաջ
+hy	L	second	r0	հիմա
+hy	L	week	f:other	{0} շաբաթից
+hy	L	week	p:other	{0} շաբաթ առաջ
+hy	L	week	r-1	նախորդ շաբաթ
+hy	L	week	r0	այս շաբաթ
+hy	L	week	r1	հաջորդ շաբաթ
+hy	L	year	f:other	{0} տարուց
+hy	L	year	p:other	{0} տարի առաջ
+hy	L	year	r-1	նախորդ տարի
+hy	L	year	r0	այս տարի
+hy	L	year	r1	հաջորդ տարի
+hy	N	second	f:other	{0} վ-ից
+hy	N	second	p:other	{0} վ առաջ
+hy	N	week	f:other	{0} շաբ անց
+hy	S	day	r-2	երեկ չէ առաջի օրը
+hy	S	hour	f:other	{0} ժ-ից
+hy	S	hour	p:other	{0} ժ առաջ
+hy	S	minute	f:other	{0} ր-ից
+hy	S	minute	p:other	{0} ր առաջ
+hy	S	quarter	f:other	{0} եռմս-ից
+hy	S	quarter	p:other	{0} եռմս առաջ
+hy	S	second	f:other	{0} վրկ-ից
+hy	S	second	p:other	{0} վրկ առաջ
+hy	S	week	f:other	{0} շաբ-ից
+hy	S	week	p:other	{0} շաբ առաջ
+hy	S	year	p:other	{0} տ առաջ
+id	L	day	f:other	dalam {0} hari
+id	L	day	p:other	{0} hari yang lalu
+id	L	day	r-1	kemarin
+id	L	day	r-2	kemarin dulu
+id	L	day	r0	hari ini
+id	L	day	r1	besok
+id	L	day	r2	lusa
+id	L	hour	f:other	dalam {0} jam
+id	L	hour	p:other	{0} jam yang lalu
+id	L	hour	r0	jam ini
+id	L	minute	f:other	dalam {0} menit
+id	L	minute	p:other	{0} menit yang lalu
+id	L	minute	r0	menit ini
+id	L	month	f:other	dalam {0} bulan
+id	L	month	p:other	{0} bulan yang lalu
+id	L	month	r-1	bulan lalu
+id	L	month	r0	bulan ini
+id	L	month	r1	bulan depan
+id	L	quarter	f:other	dalam {0} kuartal
+id	L	quarter	p:other	{0} kuartal yang lalu
+id	L	quarter	r-1	Kuartal lalu
+id	L	quarter	r0	kuartal ini
+id	L	quarter	r1	kuartal berikutnya
+id	L	second	f:other	dalam {0} detik
+id	L	second	p:other	{0} detik yang lalu
+id	L	second	r0	sekarang
+id	L	week	f:other	dalam {0} minggu
+id	L	week	p:other	{0} minggu yang lalu
+id	L	week	r-1	minggu lalu
+id	L	week	r0	minggu ini
+id	L	week	r1	minggu depan
+id	L	year	f:other	dalam {0} tahun
+id	L	year	p:other	{0} tahun yang lalu
+id	L	year	r-1	tahun lalu
+id	L	year	r0	tahun ini
+id	L	year	r1	tahun depan
+id	N	hour	f:other	dlm {0} jam
+id	S	day	f:other	dalam {0} h
+id	S	day	p:other	{0} h lalu
+id	S	day	r-2	selumbari
+id	S	hour	p:other	{0} jam lalu
+id	S	minute	f:other	dlm {0} mnt
+id	S	minute	p:other	{0} mnt lalu
+id	S	minute	r0	mnt ini
+id	S	month	f:other	dlm {0} bln
+id	S	month	p:other	{0} bln lalu
+id	S	month	r-1	bln lalu
+id	S	month	r0	bln ini
+id	S	month	r1	bln berikutnya
+id	S	quarter	f:other	dlm {0} krtl.
+id	S	quarter	p:other	{0} krtl. lalu
+id	S	quarter	r-1	krtl lalu
+id	S	quarter	r0	krtl ini
+id	S	quarter	r1	krtl berikutnya
+id	S	second	f:other	dlm {0} dtk
+id	S	second	p:other	{0} dtk lalu
+id	S	week	f:other	dlm {0} mgg
+id	S	week	p:other	{0} mgg lalu
+id	S	week	r-1	mgg lalu
+id	S	week	r0	mgg ini
+id	S	week	r1	mgg depan
+id	S	year	f:other	dlm {0} thn
+id	S	year	p:other	{0} thn lalu
+id	S	year	r-1	thn lalu
+id	S	year	r0	thn ini
+id	S	year	r1	thn depan
+is	L	day	f:one	eftir {0} dag
+is	L	day	f:other	eftir {0} daga
+is	L	day	p:one	fyrir {0} degi
+is	L	day	p:other	fyrir {0} dögum
+is	L	day	r-1	í gær
+is	L	day	r-2	í fyrradag
+is	L	day	r0	í dag
+is	L	day	r1	á morgun
+is	L	day	r2	eftir tvo daga
+is	L	hour	f:one	eftir {0} klukkustund
+is	L	hour	f:other	eftir {0} klukkustundir
+is	L	hour	p:one	fyrir {0} klukkustund
+is	L	hour	p:other	fyrir {0} klukkustundum
+is	L	hour	r0	þessa stundina
+is	L	minute	f:one	eftir {0} mínútu
+is	L	minute	f:other	eftir {0} mínútur
+is	L	minute	p:one	fyrir {0} mínútu
+is	L	minute	p:other	fyrir {0} mínútum
+is	L	minute	r0	á þessari mínútu
+is	L	month	f:one	eftir {0} mánuð
+is	L	month	f:other	eftir {0} mánuði
+is	L	month	p:one	fyrir {0} mánuði
+is	L	month	p:other	fyrir {0} mánuðum
+is	L	month	r-1	í síðasta mánuði
+is	L	month	r0	í þessum mánuði
+is	L	month	r1	í næsta mánuði
+is	L	quarter	f:one	eftir {0} ársfjórðung
+is	L	quarter	f:other	eftir {0} ársfjórðunga
+is	L	quarter	p:one	fyrir {0} ársfjórðungi
+is	L	quarter	p:other	fyrir {0} ársfjórðungum
+is	L	quarter	r-1	síðasti ársfjórðungur
+is	L	quarter	r0	þessi ársfjórðungur
+is	L	quarter	r1	næsti ársfjórðungur
+is	L	second	f:one	eftir {0} sekúndu
+is	L	second	f:other	eftir {0} sekúndur
+is	L	second	p:one	fyrir {0} sekúndu
+is	L	second	p:other	fyrir {0} sekúndum
+is	L	second	r0	núna
+is	L	week	f:one	eftir {0} viku
+is	L	week	f:other	eftir {0} vikur
+is	L	week	p:one	fyrir {0} viku
+is	L	week	p:other	fyrir {0} vikum
+is	L	week	r-1	í síðustu viku
+is	L	week	r0	í þessari viku
+is	L	week	r1	í næstu viku
+is	L	year	f:other	eftir {0} ár
+is	L	year	p:one	fyrir {0} ári
+is	L	year	p:other	fyrir {0} árum
+is	L	year	r-1	á síðasta ári
+is	L	year	r0	á þessu ári
+is	L	year	r1	á næsta ári
+is	N	hour	f:other	+{0} klst.
+is	N	hour	p:other	-{0} klst.
+is	N	minute	f:other	+{0} mín.
+is	N	minute	p:other	-{0} mín.
+is	N	second	f:other	+{0} sek.
+is	N	second	p:other	-{0} sek.
+is	S	hour	f:other	eftir {0} klst.
+is	S	hour	p:other	fyrir {0} klst.
+is	S	minute	f:other	eftir {0} mín.
+is	S	minute	p:other	fyrir {0} mín.
+is	S	month	f:other	eftir {0} mán.
+is	S	month	p:other	fyrir {0} mán.
+is	S	month	r-1	í síðasta mán.
+is	S	month	r0	í þessum mán.
+is	S	month	r1	í næsta mán.
+is	S	quarter	f:other	eftir {0} ársfj.
+is	S	quarter	p:other	fyrir {0} ársfj.
+is	S	quarter	r-1	síðasti ársfj.
+is	S	quarter	r0	þessi ársfj.
+is	S	quarter	r1	næsti ársfj.
+is	S	second	f:other	eftir {0} sek.
+is	S	second	p:other	fyrir {0} sek.
+it	L	day	f:one	tra {0} giorno
+it	L	day	f:other	tra {0} giorni
+it	L	day	p:one	{0} giorno fa
+it	L	day	p:other	{0} giorni fa
+it	L	day	r-1	ieri
+it	L	day	r-2	l’altro ieri
+it	L	day	r0	oggi
+it	L	day	r1	domani
+it	L	day	r2	dopodomani
+it	L	hour	f:one	tra {0} ora
+it	L	hour	f:other	tra {0} ore
+it	L	hour	p:one	{0} ora fa
+it	L	hour	p:other	{0} ore fa
+it	L	hour	r0	quest’ora
+it	L	minute	f:one	tra {0} minuto
+it	L	minute	f:other	tra {0} minuti
+it	L	minute	p:one	{0} minuto fa
+it	L	minute	p:other	{0} minuti fa
+it	L	minute	r0	questo minuto
+it	L	month	f:one	tra {0} mese
+it	L	month	f:other	tra {0} mesi
+it	L	month	p:one	{0} mese fa
+it	L	month	p:other	{0} mesi fa
+it	L	month	r-1	mese scorso
+it	L	month	r0	questo mese
+it	L	month	r1	mese prossimo
+it	L	quarter	f:one	tra {0} trimestre
+it	L	quarter	f:other	tra {0} trimestri
+it	L	quarter	p:one	{0} trimestre fa
+it	L	quarter	p:other	{0} trimestri fa
+it	L	quarter	r-1	trimestre scorso
+it	L	quarter	r0	questo trimestre
+it	L	quarter	r1	trimestre prossimo
+it	L	second	f:one	tra {0} secondo
+it	L	second	f:other	tra {0} secondi
+it	L	second	p:one	{0} secondo fa
+it	L	second	p:other	{0} secondi fa
+it	L	second	r0	ora
+it	L	week	f:one	tra {0} settimana
+it	L	week	f:other	tra {0} settimane
+it	L	week	p:one	{0} settimana fa
+it	L	week	p:other	{0} settimane fa
+it	L	week	r-1	settimana scorsa
+it	L	week	r0	questa settimana
+it	L	week	r1	settimana prossima
+it	L	year	f:one	tra {0} anno
+it	L	year	f:other	tra {0} anni
+it	L	year	p:one	{0} anno fa
+it	L	year	p:other	{0} anni fa
+it	L	year	r-1	anno scorso
+it	L	year	r0	quest’anno
+it	L	year	r1	anno prossimo
+it	N	second	f:other	tra {0} s
+it	N	second	p:other	{0} s fa
+it	S	day	f:one	tra {0} g
+it	S	day	f:other	tra {0} gg
+it	S	day	p:one	{0} g fa
+it	S	day	p:other	{0} gg fa
+it	S	hour	f:other	tra {0} h
+it	S	hour	p:other	{0} h fa
+it	S	minute	f:other	tra {0} min
+it	S	minute	p:other	{0} min fa
+it	S	quarter	f:other	tra {0} trim.
+it	S	quarter	p:other	{0} trim. fa
+it	S	quarter	r-1	trim. scorso
+it	S	quarter	r0	questo trim.
+it	S	quarter	r1	trim. prossimo
+it	S	second	f:other	tra {0} sec.
+it	S	second	p:other	{0} sec. fa
+it	S	week	f:other	tra {0} sett.
+it	S	week	p:other	{0} sett. fa
+it	S	week	r-1	sett. scorsa
+it	S	week	r0	questa sett.
+it	S	week	r1	sett. prossima
+ja	L	day	f:other	{0} 日後
+ja	L	day	p:other	{0} 日前
+ja	L	day	r-1	昨日
+ja	L	day	r-2	一昨日
+ja	L	day	r0	今日
+ja	L	day	r1	明日
+ja	L	day	r2	明後日
+ja	L	hour	f:other	{0} 時間後
+ja	L	hour	p:other	{0} 時間前
+ja	L	hour	r0	1 時間以内
+ja	L	minute	f:other	{0} 分後
+ja	L	minute	p:other	{0} 分前
+ja	L	minute	r0	1 分以内
+ja	L	month	f:other	{0} か月後
+ja	L	month	p:other	{0} か月前
+ja	L	month	r-1	先月
+ja	L	month	r0	今月
+ja	L	month	r1	来月
+ja	L	quarter	f:other	{0} 四半期後
+ja	L	quarter	p:other	{0} 四半期前
+ja	L	quarter	r-1	前四半期
+ja	L	quarter	r0	今四半期
+ja	L	quarter	r1	翌四半期
+ja	L	second	f:other	{0} 秒後
+ja	L	second	p:other	{0} 秒前
+ja	L	second	r0	今
+ja	L	week	f:other	{0} 週間後
+ja	L	week	p:other	{0} 週間前
+ja	L	week	r-1	先週
+ja	L	week	r0	今週
+ja	L	week	r1	来週
+ja	L	year	f:other	{0} 年後
+ja	L	year	p:other	{0} 年前
+ja	L	year	r-1	昨年
+ja	L	year	r0	今年
+ja	L	year	r1	来年
+ja	N	day	f:other	{0}日後
+ja	N	day	p:other	{0}日前
+ja	N	hour	f:other	{0}時間後
+ja	N	hour	p:other	{0}時間前
+ja	N	minute	f:other	{0}分後
+ja	N	minute	p:other	{0}分前
+ja	N	month	f:other	{0}か月後
+ja	N	month	p:other	{0}か月前
+ja	N	quarter	f:other	{0}四半期後
+ja	N	quarter	p:other	{0}四半期前
+ja	N	second	f:other	{0}秒後
+ja	N	second	p:other	{0}秒前
+ja	N	week	f:other	{0}週間後
+ja	N	week	p:other	{0}週間前
+ja	N	year	f:other	{0}年後
+ja	N	year	p:other	{0}年前
+jv	L	day	f:other	ing {0} dina
+jv	L	day	p:other	{0} dina kepungkur
+jv	L	day	r-1	wingi
+jv	L	day	r0	dino iki
+jv	L	day	r1	sesuk
+jv	L	hour	f:other	ing {0} jam
+jv	L	hour	p:other	{0} jam kepungkur
+jv	L	hour	r0	jam iki
+jv	L	minute	f:other	ing {0} menit
+jv	L	minute	p:other	{0} menit kepungkur
+jv	L	minute	r0	menit iki
+jv	L	month	f:other	ing {0} sasi
+jv	L	month	p:other	{0} sasi kepungkur
+jv	L	month	r-1	sasi wingi
+jv	L	month	r0	sasi iki
+jv	L	month	r1	sasi ngarep
+jv	L	quarter	f:other	ing {0} triwulan
+jv	L	quarter	p:other	{0} triwulan kepungkur
+jv	L	quarter	r-1	triwulan wingi
+jv	L	quarter	r0	triwulan iki
+jv	L	quarter	r1	triwulan ngarep
+jv	L	second	f:other	ing {0} detik
+jv	L	second	p:other	{0} detik kepungkur
+jv	L	second	r0	saiki
+jv	L	week	f:other	ing {0} pekan
+jv	L	week	p:other	{0} pekan kepungkur
+jv	L	week	r-1	pekan wingi
+jv	L	week	r0	pekan iki
+jv	L	week	r1	pekan ngarep
+jv	L	year	f:other	ing {0} taun
+jv	L	year	p:other	{0} taun kepungkur
+jv	L	year	r-1	taun wingi
+jv	L	year	r0	taun iki
+jv	L	year	r1	taun ngarep
+jv	N	day	p:other	{0} dino kepungkur
+jv	S	week	r-1	pkn wingi
+jv	S	week	r0	pkn iki
+jv	S	week	r1	pkn ngarep
+ka	L	day	f:other	{0} დღეში
+ka	L	day	p:other	{0} დღის წინ
+ka	L	day	r-1	გუშინ
+ka	L	day	r-2	გუშინწინ
+ka	L	day	r0	დღეს
+ka	L	day	r1	ხვალ
+ka	L	day	r2	ზეგ
+ka	L	hour	f:other	{0} საათში
+ka	L	hour	p:other	{0} საათის წინ
+ka	L	hour	r0	ამ საათში
+ka	L	minute	f:other	{0} წუთში
+ka	L	minute	p:other	{0} წუთის წინ
+ka	L	minute	r0	ამ წუთში
+ka	L	month	f:other	{0} თვეში
+ka	L	month	p:other	{0} თვის წინ
+ka	L	month	r-1	გასულ თვეს
+ka	L	month	r0	ამ თვეში
+ka	L	month	r1	მომავალ თვეს
+ka	L	quarter	f:other	{0} კვარტალში
+ka	L	quarter	p:other	{0} კვარტალის წინ
+ka	L	quarter	r-1	გასულ კვარტალში
+ka	L	quarter	r0	ამ კვარტალში
+ka	L	quarter	r1	შემდეგ კვარტალში
+ka	L	second	f:other	{0} წამში
+ka	L	second	p:other	{0} წამის წინ
+ka	L	second	r0	ახლა
+ka	L	week	f:other	{0} კვირაში
+ka	L	week	p:other	{0} კვირის წინ
+ka	L	week	r-1	გასულ კვირაში
+ka	L	week	r0	ამ კვირაში
+ka	L	week	r1	მომავალ კვირაში
+ka	L	year	f:other	{0} წელიწადში
+ka	L	year	p:other	{0} წლის წინ
+ka	L	year	r-1	გასულ წელს
+ka	L	year	r0	ამ წელს
+ka	L	year	r1	მომავალ წელს
+ka	N	week	p:other	{0} კვირის წინ
+ka	S	hour	p:other	{0} სთ წინ
+ka	S	minute	p:other	{0} წთ წინ
+ka	S	quarter	p:other	{0} კვარტ. წინ
+ka	S	second	p:other	{0} წმ წინ
+ka	S	week	p:other	{0} კვ. წინ
+ka	S	year	f:other	{0} წელში
+kk	L	day	f:other	{0} күннен кейін
+kk	L	day	p:other	{0} күн бұрын
+kk	L	day	r-1	кеше
+kk	L	day	r-2	алдыңгүні
+kk	L	day	r0	бүгін
+kk	L	day	r1	ертең
+kk	L	day	r2	бүрсігүні
+kk	L	hour	f:other	{0} сағаттан кейін
+kk	L	hour	p:other	{0} сағат бұрын
+kk	L	hour	r0	осы сағат
+kk	L	minute	f:other	{0} минуттан кейін
+kk	L	minute	p:other	{0} минут бұрын
+kk	L	minute	r0	осы минут
+kk	L	month	f:other	{0} айдан кейін
+kk	L	month	p:other	{0} ай бұрын
+kk	L	month	r-1	өткен ай
+kk	L	month	r0	осы ай
+kk	L	month	r1	келесі ай
+kk	L	quarter	f:other	{0} тоқсаннан кейін
+kk	L	quarter	p:other	{0} тоқсан бұрын
+kk	L	quarter	r-1	өткен тоқсан
+kk	L	quarter	r0	осы тоқсан
+kk	L	quarter	r1	келесі тоқсан
+kk	L	second	f:other	{0} секундтан кейін
+kk	L	second	p:other	{0} секунд бұрын
+kk	L	second	r0	қазір
+kk	L	week	f:other	{0} аптадан кейін
+kk	L	week	p:other	{0} апта бұрын
+kk	L	week	r-1	өткен апта
+kk	L	week	r0	осы апта
+kk	L	week	r1	келесі апта
+kk	L	year	f:other	{0} жылдан кейін
+kk	L	year	p:other	{0} жыл бұрын
+kk	L	year	r-1	былтырғы жыл
+kk	L	year	r0	биылғы жыл
+kk	L	year	r1	келесі жыл
+kk	S	day	r-2	алдыңғы күні
+kk	S	hour	f:other	{0} сағ. кейін
+kk	S	hour	p:other	{0} сағ. бұрын
+kk	S	minute	f:other	{0} мин. кейін
+kk	S	minute	p:other	{0} мин. бұрын
+kk	S	quarter	f:other	{0} тқс. кейін
+kk	S	quarter	p:other	{0} тқс. бұрын
+kk	S	second	f:other	{0} сек. кейін
+kk	S	second	p:other	{0} сек. бұрын
+kk	S	week	f:other	{0} ап. кейін
+kk	S	week	p:other	{0} ап. бұрын
+kk	S	year	f:other	{0} ж. кейін
+kk	S	year	p:other	{0} ж. бұрын
+km	L	day	f:other	{0} ថ្ងៃទៀត
+km	L	day	p:other	{0} ថ្ងៃ​មុន
+km	L	day	r-1	ម្សិលមិញ
+km	L	day	r-2	ម្សិល​ម៉្ងៃ
+km	L	day	r0	ថ្ងៃ​នេះ
+km	L	day	r1	ថ្ងៃ​ស្អែក
+km	L	day	r2	​ខាន​ស្អែក
+km	L	hour	f:other	ក្នុង​រយៈ​ពេល {0} ម៉ោង
+km	L	hour	p:other	{0} ម៉ោង​មុន
+km	L	hour	r0	ម៉ោងនេះ
+km	L	minute	f:other	{0} នាទីទៀត
+km	L	minute	p:other	{0} នាទី​មុន
+km	L	minute	r0	នាទីនេះ
+km	L	month	f:other	{0} ខែទៀត
+km	L	month	p:other	{0} ខែមុន
+km	L	month	r-1	ខែ​មុន
+km	L	month	r0	ខែ​នេះ
+km	L	month	r1	ខែ​ក្រោយ
+km	L	quarter	f:other	{0} ត្រីមាសទៀត
+km	L	quarter	p:other	{0} ត្រីមាស​មុន
+km	L	quarter	r-1	ត្រីមាស​មុន
+km	L	quarter	r0	ត្រីមាស​នេះ
+km	L	quarter	r1	ត្រីមាស​ក្រោយ
+km	L	second	f:other	{0} វិនាទីទៀត
+km	L	second	p:other	{0} វិនាទី​មុន
+km	L	second	r0	ឥឡូវ
+km	L	week	f:other	{0} សប្ដាហ៍ទៀត
+km	L	week	p:other	{0} សប្ដាហ៍​មុន
+km	L	week	r-1	សប្ដាហ៍​មុន
+km	L	week	r0	សប្ដាហ៍​នេះ
+km	L	week	r1	សប្ដាហ៍​ក្រោយ
+km	L	year	f:other	{0} ឆ្នាំទៀត
+km	L	year	p:other	{0} ឆ្នាំ​មុន
+km	L	year	r-1	ឆ្នាំ​មុន
+km	L	year	r0	ឆ្នាំ​នេះ
+km	L	year	r1	ឆ្នាំ​ក្រោយ
+km	S	day	p:other	{0} ថ្ងៃ​​មុន
+km	S	day	r1	ថ្ងៃស្អែក
+km	S	hour	f:other	{0} ម៉ោងទៀត
+km	S	minute	p:other	{0} នាទី​​មុន
+kn	L	day	f:one	{0} ದಿನದಲ್ಲಿ
+kn	L	day	f:other	{0} ದಿನಗಳಲ್ಲಿ
+kn	L	day	p:one	{0} ದಿನದ ಹಿಂದೆ
+kn	L	day	p:other	{0} ದಿನಗಳ ಹಿಂದೆ
+kn	L	day	r-1	ನಿನ್ನೆ
+kn	L	day	r-2	ಮೊನ್ನೆ
+kn	L	day	r0	ಇಂದು
+kn	L	day	r1	ನಾಳೆ
+kn	L	day	r2	ನಾಡಿದ್ದು
+kn	L	hour	f:one	{0} ಗಂಟೆಯಲ್ಲಿ
+kn	L	hour	f:other	{0} ಗಂಟೆಗಳಲ್ಲಿ
+kn	L	hour	p:one	{0} ಗಂಟೆ ಹಿಂದೆ
+kn	L	hour	p:other	{0} ಗಂಟೆಗಳ ಹಿಂದೆ
+kn	L	hour	r0	ಈ ಗಂಟೆ
+kn	L	minute	f:one	{0} ನಿಮಿಷದಲ್ಲಿ
+kn	L	minute	f:other	{0} ನಿಮಿಷಗಳಲ್ಲಿ
+kn	L	minute	p:one	{0} ನಿಮಿಷದ ಹಿಂದೆ
+kn	L	minute	p:other	{0} ನಿಮಿಷಗಳ ಹಿಂದೆ
+kn	L	minute	r0	ಈ ನಿಮಿಷ
+kn	L	month	f:one	{0} ತಿಂಗಳಲ್ಲಿ
+kn	L	month	f:other	{0} ತಿಂಗಳುಗಳಲ್ಲಿ
+kn	L	month	p:one	{0} ತಿಂಗಳ ಹಿಂದೆ
+kn	L	month	p:other	{0} ತಿಂಗಳುಗಳ ಹಿಂದೆ
+kn	L	month	r-1	ಕಳೆದ ತಿಂಗಳು
+kn	L	month	r0	ಈ ತಿಂಗಳು
+kn	L	month	r1	ಮುಂದಿನ ತಿಂಗಳು
+kn	L	quarter	f:one	{0} ತ್ರೈಮಾಸಿಕದಲ್ಲಿ
+kn	L	quarter	f:other	{0} ತ್ರೈಮಾಸಿಕಗಳಲ್ಲಿ
+kn	L	quarter	p:one	{0} ತ್ರೈಮಾಸಿಕದ ಹಿಂದೆ
+kn	L	quarter	p:other	{0} ತ್ರೈಮಾಸಿಕಗಳ ಹಿಂದೆ
+kn	L	quarter	r-1	ಹಿಂದಿನ ತ್ರೈಮಾಸಿಕ
+kn	L	quarter	r0	ಈ ತ್ರೈಮಾಸಿಕ
+kn	L	quarter	r1	ಮುಂದಿನ ತ್ರೈಮಾಸಿಕ
+kn	L	second	f:one	{0} ಸೆಕೆಂಡ್‌ನಲ್ಲಿ
+kn	L	second	f:other	{0} ಸೆಕೆಂಡ್‌ಗಳಲ್ಲಿ
+kn	L	second	p:one	{0} ಸೆಕೆಂಡ್ ಹಿಂದೆ
+kn	L	second	p:other	{0} ಸೆಕೆಂಡುಗಳ ಹಿಂದೆ
+kn	L	second	r0	ಈಗ
+kn	L	week	f:one	{0} ವಾರದಲ್ಲಿ
+kn	L	week	f:other	{0} ವಾರಗಳಲ್ಲಿ
+kn	L	week	p:one	{0} ವಾರದ ಹಿಂದೆ
+kn	L	week	p:other	{0} ವಾರಗಳ ಹಿಂದೆ
+kn	L	week	r-1	ಕಳೆದ ವಾರ
+kn	L	week	r0	ಈ ವಾರ
+kn	L	week	r1	ಮುಂದಿನ ವಾರ
+kn	L	year	f:one	{0} ವರ್ಷದಲ್ಲಿ
+kn	L	year	f:other	{0} ವರ್ಷಗಳಲ್ಲಿ
+kn	L	year	p:one	{0} ವರ್ಷದ ಹಿಂದೆ
+kn	L	year	p:other	{0} ವರ್ಷಗಳ ಹಿಂದೆ
+kn	L	year	r-1	ಹಿಂದಿನ ವರ್ಷ
+kn	L	year	r0	ಈ ವರ್ಷ
+kn	L	year	r1	ಮುಂದಿನ ವರ್ಷ
+kn	N	month	p:one	{0} ತಿಂಗಳ ಹಿಂದೆ
+kn	S	month	p:one	{0} ತಿಂಗಳು ಹಿಂದೆ
+kn	S	quarter	f:one	{0} ತ್ರೈ.ಮಾ.ದಲ್ಲಿ
+kn	S	quarter	p:one	{0} ತ್ರೈ.ಮಾ. ಹಿಂದೆ
+kn	S	quarter	r-1	ಕಳೆದ ತ್ರೈಮಾಸಿಕ
+kn	S	year	r-1	ಕಳೆದ ವರ್ಷ
+ko	L	day	f:other	{0}일 후
+ko	L	day	p:other	{0}일 전
+ko	L	day	r-1	어제
+ko	L	day	r-2	그저께
+ko	L	day	r0	오늘
+ko	L	day	r1	내일
+ko	L	day	r2	모레
+ko	L	hour	f:other	{0}시간 후
+ko	L	hour	p:other	{0}시간 전
+ko	L	hour	r0	현재 시간
+ko	L	minute	f:other	{0}분 후
+ko	L	minute	p:other	{0}분 전
+ko	L	minute	r0	현재 분
+ko	L	month	f:other	{0}개월 후
+ko	L	month	p:other	{0}개월 전
+ko	L	month	r-1	지난달
+ko	L	month	r0	이번 달
+ko	L	month	r1	다음 달
+ko	L	quarter	f:other	{0}분기 후
+ko	L	quarter	p:other	{0}분기 전
+ko	L	quarter	r-1	지난 분기
+ko	L	quarter	r0	이번 분기
+ko	L	quarter	r1	다음 분기
+ko	L	second	f:other	{0}초 후
+ko	L	second	p:other	{0}초 전
+ko	L	second	r0	지금
+ko	L	week	f:other	{0}주 후
+ko	L	week	p:other	{0}주 전
+ko	L	week	r-1	지난주
+ko	L	week	r0	이번 주
+ko	L	week	r1	다음 주
+ko	L	year	f:other	{0}년 후
+ko	L	year	p:other	{0}년 전
+ko	L	year	r-1	작년
+ko	L	year	r0	올해
+ko	L	year	r1	내년
+lo	L	day	f:other	ໃນອີກ {0} ມື້
+lo	L	day	p:other	{0} ມື້ກ່ອນ
+lo	L	day	r-1	ມື້ວານ
+lo	L	day	r-2	ມື້ກ່ອນ
+lo	L	day	r0	ມື້ນີ້
+lo	L	day	r1	ມື້ອື່ນ
+lo	L	day	r2	ມື້ຮື
+lo	L	hour	f:other	ໃນອີກ {0} ຊົ່ວໂມງ
+lo	L	hour	p:other	{0} ຊົ່ວໂມງກ່ອນ
+lo	L	hour	r0	ຊົ່ວໂມງນີ້
+lo	L	minute	f:other	ໃນອີກ {0} ນາທີ
+lo	L	minute	p:other	{0} ນາທີກ່ອນ
+lo	L	minute	r0	ນາທີນີ້
+lo	L	month	f:other	ໃນອີກ {0} ເດືອນ
+lo	L	month	p:other	{0} ເດືອນກ່ອນ
+lo	L	month	r-1	ເດືອນແລ້ວ
+lo	L	month	r0	ເດືອນນີ້
+lo	L	month	r1	ເດືອນໜ້າ
+lo	L	quarter	f:other	ໃນອີກ {0} ໄຕຣມາດ
+lo	L	quarter	p:other	{0} ໄຕຣມາດກ່ອນ
+lo	L	quarter	r-1	ໄຕຣມາດກ່ອນໜ້າ
+lo	L	quarter	r0	ໄຕຣມາດນີ້
+lo	L	quarter	r1	ໄຕຣມາດໜ້າ
+lo	L	second	f:other	ໃນອີກ {0} ວິນາທີ
+lo	L	second	p:other	{0} ວິນາທີກ່ອນ
+lo	L	second	r0	ຕອນນີ້
+lo	L	week	f:other	ໃນອີກ {0} ອາທິດ
+lo	L	week	p:other	{0} ອາທິດກ່ອນ
+lo	L	week	r-1	ອາທິດແລ້ວ
+lo	L	week	r0	ອາທິດນີ້
+lo	L	week	r1	ອາທິດໜ້າ
+lo	L	year	f:other	ໃນອີກ {0} ປີ
+lo	L	year	p:other	{0} ປີກ່ອນ
+lo	L	year	r-1	ປີກາຍ
+lo	L	year	r0	ປີນີ້
+lo	L	year	r1	ປີໜ້າ
+lo	S	hour	f:other	ໃນອີກ {0} ຊມ.
+lo	S	hour	p:other	{0} ຊມ. ກ່ອນ
+lo	S	minute	f:other	ໃນ {0} ນທ.
+lo	S	minute	p:other	{0} ນທ. ກ່ອນ
+lo	S	month	f:other	ໃນອີກ {0} ດ.
+lo	S	month	p:other	{0} ດ. ກ່ອນ
+lo	S	quarter	f:other	ໃນ {0} ຕມ.
+lo	S	quarter	p:other	{0} ຕມ. ກ່ອນ
+lo	S	second	f:other	ໃນ {0} ວິ.
+lo	S	second	p:other	{0} ວິ. ກ່ອນ
+lo	S	week	f:other	ໃນອີກ {0} ອທ.
+lo	S	week	p:other	{0} ອທ. ກ່ອນ
+lt	L	day	f:many	po {0} dienos
+lt	L	day	f:one	po {0} dienos
+lt	L	day	f:other	po {0} dienų
+lt	L	day	p:few	prieš {0} dienas
+lt	L	day	p:many	prieš {0} dienos
+lt	L	day	p:one	prieš {0} dieną
+lt	L	day	p:other	prieš {0} dienų
+lt	L	day	r-1	vakar
+lt	L	day	r-2	užvakar
+lt	L	day	r0	šiandien
+lt	L	day	r1	rytoj
+lt	L	day	r2	poryt
+lt	L	hour	f:many	po {0} valandos
+lt	L	hour	f:one	po {0} valandos
+lt	L	hour	f:other	po {0} valandų
+lt	L	hour	p:few	prieš {0} valandas
+lt	L	hour	p:many	prieš {0} valandos
+lt	L	hour	p:one	prieš {0} valandą
+lt	L	hour	p:other	prieš {0} valandų
+lt	L	hour	r0	šią valandą
+lt	L	minute	f:many	po {0} minutės
+lt	L	minute	f:one	po {0} minutės
+lt	L	minute	f:other	po {0} minučių
+lt	L	minute	p:few	prieš {0} minutes
+lt	L	minute	p:many	prieš {0} minutės
+lt	L	minute	p:one	prieš {0} minutę
+lt	L	minute	p:other	prieš {0} minučių
+lt	L	minute	r0	šią minutę
+lt	L	month	f:many	po {0} mėnesio
+lt	L	month	f:one	po {0} mėnesio
+lt	L	month	f:other	po {0} mėnesių
+lt	L	month	p:few	prieš {0} mėnesius
+lt	L	month	p:many	prieš {0} mėnesio
+lt	L	month	p:one	prieš {0} mėnesį
+lt	L	month	p:other	prieš {0} mėnesių
+lt	L	month	r-1	praėjusį mėnesį
+lt	L	month	r0	šį mėnesį
+lt	L	month	r1	kitą mėnesį
+lt	L	quarter	f:many	po {0} ketvirčio
+lt	L	quarter	f:one	po {0} ketvirčio
+lt	L	quarter	f:other	po {0} ketvirčių
+lt	L	quarter	p:few	prieš {0} ketvirčius
+lt	L	quarter	p:many	prieš {0} ketvirčio
+lt	L	quarter	p:one	prieš {0} ketvirtį
+lt	L	quarter	p:other	prieš {0} ketvirčių
+lt	L	quarter	r-1	praėjęs ketvirtis
+lt	L	quarter	r0	šis ketvirtis
+lt	L	quarter	r1	kitas ketvirtis
+lt	L	second	f:many	po {0} sekundės
+lt	L	second	f:one	po {0} sekundės
+lt	L	second	f:other	po {0} sekundžių
+lt	L	second	p:few	prieš {0} sekundes
+lt	L	second	p:many	prieš {0} sekundės
+lt	L	second	p:one	prieš {0} sekundę
+lt	L	second	p:other	prieš {0} sekundžių
+lt	L	second	r0	dabar
+lt	L	week	f:many	po {0} savaitės
+lt	L	week	f:one	po {0} savaitės
+lt	L	week	f:other	po {0} savaičių
+lt	L	week	p:few	prieš {0} savaites
+lt	L	week	p:many	prieš {0} savaitės
+lt	L	week	p:one	prieš {0} savaitę
+lt	L	week	p:other	prieš {0} savaičių
+lt	L	week	r-1	praėjusią savaitę
+lt	L	week	r0	šią savaitę
+lt	L	week	r1	kitą savaitę
+lt	L	year	f:other	po {0} metų
+lt	L	year	p:few	prieš {0} metus
+lt	L	year	p:one	prieš {0} metus
+lt	L	year	p:other	prieš {0} metų
+lt	L	year	r-1	praėjusiais metais
+lt	L	year	r0	šiais metais
+lt	L	year	r1	kitais metais
+lt	N	second	f:other	po {0} s
+lt	N	second	p:other	prieš {0} s
+lt	S	day	f:other	po {0} d.
+lt	S	day	p:other	prieš {0} d.
+lt	S	hour	f:other	po {0} val.
+lt	S	hour	p:other	prieš {0} val.
+lt	S	minute	f:other	po {0} min.
+lt	S	minute	p:other	prieš {0} min.
+lt	S	month	f:other	po {0} mėn.
+lt	S	month	p:other	prieš {0} mėn.
+lt	S	quarter	f:other	po {0} ketv.
+lt	S	quarter	p:other	prieš {0} ketv.
+lt	S	second	f:other	po {0} sek.
+lt	S	second	p:other	prieš {0} sek.
+lt	S	week	f:other	po {0} sav.
+lt	S	week	p:other	prieš {0} sav.
+lt	S	year	f:other	po {0} m.
+lt	S	year	p:other	prieš {0} m.
+lv	L	day	f:one	pēc {0} dienas
+lv	L	day	f:other	pēc {0} dienām
+lv	L	day	p:one	pirms {0} dienas
+lv	L	day	p:other	pirms {0} dienām
+lv	L	day	r-1	vakar
+lv	L	day	r-2	aizvakar
+lv	L	day	r0	šodien
+lv	L	day	r1	rīt
+lv	L	day	r2	parīt
+lv	L	hour	f:one	pēc {0} stundas
+lv	L	hour	f:other	pēc {0} stundām
+lv	L	hour	p:one	pirms {0} stundas
+lv	L	hour	p:other	pirms {0} stundām
+lv	L	hour	r0	šajā stundā
+lv	L	minute	f:one	pēc {0} minūtes
+lv	L	minute	f:other	pēc {0} minūtēm
+lv	L	minute	p:one	pirms {0} minūtes
+lv	L	minute	p:other	pirms {0} minūtēm
+lv	L	minute	r0	šajā minūtē
+lv	L	month	f:one	pēc {0} mēneša
+lv	L	month	f:other	pēc {0} mēnešiem
+lv	L	month	p:one	pirms {0} mēneša
+lv	L	month	p:other	pirms {0} mēnešiem
+lv	L	month	r-1	pagājušajā mēnesī
+lv	L	month	r0	šajā mēnesī
+lv	L	month	r1	nākamajā mēnesī
+lv	L	quarter	f:one	pēc {0} ceturkšņa
+lv	L	quarter	f:other	pēc {0} ceturkšņiem
+lv	L	quarter	p:one	pirms {0} ceturkšņa
+lv	L	quarter	p:other	pirms {0} ceturkšņiem
+lv	L	quarter	r-1	pēdējais ceturksnis
+lv	L	quarter	r0	šis ceturksnis
+lv	L	quarter	r1	nākamais ceturksnis
+lv	L	second	f:one	pēc {0} sekundes
+lv	L	second	f:other	pēc {0} sekundēm
+lv	L	second	p:one	pirms {0} sekundes
+lv	L	second	p:other	pirms {0} sekundēm
+lv	L	second	r0	tagad
+lv	L	week	f:one	pēc {0} nedēļas
+lv	L	week	f:other	pēc {0} nedēļām
+lv	L	week	p:one	pirms {0} nedēļas
+lv	L	week	p:other	pirms {0} nedēļām
+lv	L	week	r-1	pagājušajā nedēļā
+lv	L	week	r0	šajā nedēļā
+lv	L	week	r1	nākamajā nedēļā
+lv	L	year	f:one	pēc {0} gada
+lv	L	year	f:other	pēc {0} gadiem
+lv	L	year	p:one	pirms {0} gada
+lv	L	year	p:other	pirms {0} gadiem
+lv	L	year	r-1	pagājušajā gadā
+lv	L	year	r0	šajā gadā
+lv	L	year	r1	nākamajā gadā
+lv	N	hour	f:other	pēc {0} h
+lv	N	hour	p:other	pirms {0} h
+lv	N	minute	f:one	pēc {0} min
+lv	N	minute	f:other	pēc {0} min
+lv	N	minute	p:other	pirms {0} min
+lv	N	second	f:other	pēc {0} s
+lv	N	second	p:one	pirms {0} s
+lv	N	second	p:other	pirms {0} s
+lv	S	day	f:one	pēc {0} d.
+lv	S	day	f:other	pēc {0} d.
+lv	S	day	p:one	pirms {0} d.
+lv	S	day	p:other	pirms {0} d.
+lv	S	hour	f:other	pēc {0} st.
+lv	S	hour	p:other	pirms {0} st.
+lv	S	minute	f:other	pēc {0} min.
+lv	S	minute	p:other	pirms {0} min.
+lv	S	month	f:other	pēc {0} mēn.
+lv	S	month	p:other	pirms {0} mēn.
+lv	S	month	r-1	pag. mēn.
+lv	S	month	r0	šajā mēn.
+lv	S	month	r1	nāk. mēn.
+lv	S	quarter	f:other	pēc {0} cet.
+lv	S	quarter	p:other	pirms {0} cet.
+lv	S	second	f:other	pēc {0} sek.
+lv	S	second	p:other	pirms {0} sek.
+lv	S	week	f:other	pēc {0} ned.
+lv	S	week	p:other	pirms {0} ned.
+lv	S	week	r-1	pag. ned.
+lv	S	week	r0	šajā ned.
+lv	S	week	r1	nāk. ned.
+lv	S	year	f:other	pēc {0} g.
+lv	S	year	p:other	pirms {0} g.
+lv	S	year	r-1	pag. gadā
+lv	S	year	r0	šajā g.
+lv	S	year	r1	nāk. gadā
+mk	L	day	f:one	за {0} ден
+mk	L	day	f:other	за {0} дена
+mk	L	day	p:one	пред {0} ден
+mk	L	day	p:other	пред {0} дена
+mk	L	day	r-1	вчера
+mk	L	day	r-2	завчера
+mk	L	day	r0	денес
+mk	L	day	r1	утре
+mk	L	day	r2	задутре
+mk	L	hour	f:one	за {0} час
+mk	L	hour	f:other	за {0} часа
+mk	L	hour	p:one	пред {0} час
+mk	L	hour	p:other	пред {0} часа
+mk	L	hour	r0	овој час
+mk	L	minute	f:one	за {0} минута
+mk	L	minute	f:other	за {0} минути
+mk	L	minute	p:one	пред {0} минута
+mk	L	minute	p:other	пред {0} минути
+mk	L	minute	r0	оваа минута
+mk	L	month	f:one	за {0} месец
+mk	L	month	f:other	за {0} месеци
+mk	L	month	p:one	пред {0} месец
+mk	L	month	p:other	пред {0} месеци
+mk	L	month	r-1	минатиот месец
+mk	L	month	r0	овој месец
+mk	L	month	r1	следниот месец
+mk	L	quarter	f:one	за {0} тримесечје
+mk	L	quarter	f:other	за {0} тримесечја
+mk	L	quarter	p:one	пред {0} тримесечје
+mk	L	quarter	p:other	пред {0} тримесечја
+mk	L	quarter	r-1	последното тримесечје
+mk	L	quarter	r0	ова тримесечје
+mk	L	quarter	r1	следното тримесечје
+mk	L	second	f:one	за {0} секунда
+mk	L	second	f:other	за {0} секунди
+mk	L	second	p:one	пред {0} секунда
+mk	L	second	p:other	пред {0} секунди
+mk	L	second	r0	сега
+mk	L	week	f:one	за {0} седмица
+mk	L	week	f:other	за {0} седмици
+mk	L	week	p:one	пред {0} седмица
+mk	L	week	p:other	пред {0} седмици
+mk	L	week	r-1	минатата седмица
+mk	L	week	r0	оваа седмица
+mk	L	week	r1	следната седмица
+mk	L	year	f:one	за {0} година
+mk	L	year	f:other	за {0} години
+mk	L	year	p:one	пред {0} година
+mk	L	year	p:other	пред {0} години
+mk	L	year	r-1	лани
+mk	L	year	r0	оваа година
+mk	L	year	r1	догодина
+mk	S	minute	f:other	за {0} мин.
+mk	S	minute	p:other	пред {0} мин.
+mk	S	quarter	f:other	за {0} тримес.
+mk	S	quarter	p:other	пред {0} тримес.
+mk	S	second	f:other	за {0} сек.
+mk	S	second	p:other	пред {0} сек.
+mk	S	year	f:other	за {0} год.
+mk	S	year	p:other	пред {0} год.
+mk	S	year	r-1	минатата год.
+mk	S	year	r0	оваа год.
+mk	S	year	r1	следната год.
+ml	L	day	f:other	{0} ദിവസത്തിൽ
+ml	L	day	p:other	{0} ദിവസം മുമ്പ്
+ml	L	day	r-1	ഇന്നലെ
+ml	L	day	r-2	മിനിഞ്ഞാന്ന്
+ml	L	day	r0	ഇന്ന്
+ml	L	day	r1	നാളെ
+ml	L	day	r2	മറ്റന്നാൾ
+ml	L	hour	f:other	{0} മണിക്കൂറിൽ
+ml	L	hour	p:other	{0} മണിക്കൂർ മുമ്പ്
+ml	L	hour	r0	ഈ മണിക്കൂറിൽ
+ml	L	minute	f:other	{0} മിനിറ്റിൽ
+ml	L	minute	p:other	{0} മിനിറ്റ് മുമ്പ്
+ml	L	minute	r0	ഈ മിനിറ്റിൽ
+ml	L	month	f:other	{0} മാസത്തിൽ
+ml	L	month	p:other	{0} മാസം മുമ്പ്
+ml	L	month	r-1	കഴിഞ്ഞ മാസം
+ml	L	month	r0	ഈ മാസം
+ml	L	month	r1	അടുത്ത മാസം
+ml	L	quarter	f:other	{0} പാദത്തിൽ
+ml	L	quarter	p:other	{0} പാദം മുമ്പ്
+ml	L	quarter	r-1	കഴിഞ്ഞ പാദം
+ml	L	quarter	r0	ഈ പാദം
+ml	L	quarter	r1	അടുത്ത പാദം
+ml	L	second	f:other	{0} സെക്കൻഡിൽ
+ml	L	second	p:other	{0} സെക്കൻഡ് മുമ്പ്
+ml	L	second	r0	ഇപ്പോൾ
+ml	L	week	f:other	{0} ആഴ്ചയിൽ
+ml	L	week	p:other	{0} ആഴ്ച മുമ്പ്
+ml	L	week	r-1	കഴിഞ്ഞ ആഴ്‌ച
+ml	L	week	r0	ഈ ആഴ്ച
+ml	L	week	r1	അടുത്ത ആഴ്ച
+ml	L	year	f:other	{0} വർഷത്തിൽ
+ml	L	year	p:other	{0} വർഷം മുമ്പ്
+ml	L	year	r-1	കഴിഞ്ഞ വർഷം
+ml	L	year	r0	ഈ വർ‌ഷം
+ml	L	year	r1	അടുത്തവർഷം
+mn	L	day	f:other	{0} өдрийн дараа
+mn	L	day	p:other	{0} өдрийн өмнө
+mn	L	day	r-1	өчигдөр
+mn	L	day	r-2	уржигдар
+mn	L	day	r0	өнөөдөр
+mn	L	day	r1	маргааш
+mn	L	day	r2	нөгөөдөр
+mn	L	hour	f:other	{0} цагийн дараа
+mn	L	hour	p:other	{0} цагийн өмнө
+mn	L	hour	r0	энэ цаг
+mn	L	minute	f:other	{0} минутын дараа
+mn	L	minute	p:other	{0} минутын өмнө
+mn	L	minute	r0	энэ минут
+mn	L	month	f:other	{0} сарын дараа
+mn	L	month	p:other	{0} сарын өмнө
+mn	L	month	r-1	өнгөрсөн сар
+mn	L	month	r0	энэ сар
+mn	L	month	r1	ирэх сар
+mn	L	quarter	f:other	{0} улирлын дараа
+mn	L	quarter	p:other	{0} улирлын өмнө
+mn	L	quarter	r-1	өнгөрсөн улирал
+mn	L	quarter	r0	энэ улирал
+mn	L	quarter	r1	дараагийн улирал
+mn	L	second	f:other	{0} секундын дараа
+mn	L	second	p:other	{0} секундын өмнө
+mn	L	second	r0	одоо
+mn	L	week	f:other	{0} долоо хоногийн дараа
+mn	L	week	p:other	{0} долоо хоногийн өмнө
+mn	L	week	r-1	өнгөрсөн долоо хоног
+mn	L	week	r0	энэ долоо хоног
+mn	L	week	r1	ирэх долоо хоног
+mn	L	year	f:other	{0} жилийн дараа
+mn	L	year	p:other	{0} жилийн өмнө
+mn	L	year	r-1	өнгөрсөн жил
+mn	L	year	r0	энэ жил
+mn	L	year	r1	ирэх жил
+mn	S	hour	f:other	{0} ц дараа
+mn	S	hour	p:other	{0} ц өмнө
+mn	S	minute	f:other	{0} мин дараа
+mn	S	minute	p:other	{0} мин өмнө
+mn	S	second	f:other	{0} сек дараа
+mn	S	second	p:other	{0} сек өмнө
+mn	S	week	f:other	{0} 7 хоногийн дараа
+mn	S	week	p:other	{0} 7 хоногийн өмнө
+mn	S	week	r-1	өнгөрсөн 7 хоног
+mn	S	week	r0	энэ 7 хоног
+mn	S	week	r1	ирэх 7 хоног
+mr	L	day	f:one	येत्या {0} दिवसामध्ये
+mr	L	day	f:other	येत्या {0} दिवसांमध्ये
+mr	L	day	p:one	{0} दिवसापूर्वी
+mr	L	day	p:other	{0} दिवसांपूर्वी
+mr	L	day	r-1	काल
+mr	L	day	r0	आज
+mr	L	day	r1	उद्या
+mr	L	hour	f:one	{0} तासामध्ये
+mr	L	hour	f:other	{0} तासांमध्ये
+mr	L	hour	p:one	{0} तासापूर्वी
+mr	L	hour	p:other	{0} तासांपूर्वी
+mr	L	hour	r0	तासात
+mr	L	minute	f:one	{0} मिनिटामध्ये
+mr	L	minute	f:other	{0} मिनिटांमध्ये
+mr	L	minute	p:one	{0} मिनिटापूर्वी
+mr	L	minute	p:other	{0} मिनिटांपूर्वी
+mr	L	minute	r0	या मिनिटात
+mr	L	month	f:one	येत्या {0} महिन्यामध्ये
+mr	L	month	f:other	येत्या {0} महिन्यांमध्ये
+mr	L	month	p:one	{0} महिन्यापूर्वी
+mr	L	month	p:other	{0} महिन्यांपूर्वी
+mr	L	month	r-1	मागील महिना
+mr	L	month	r0	हा महिना
+mr	L	month	r1	पुढील महिना
+mr	L	quarter	f:one	{0} तिमाहीमध्ये
+mr	L	quarter	f:other	{0} तिमाहींमध्ये
+mr	L	quarter	p:one	{0} तिमाहीपूर्वी
+mr	L	quarter	p:other	{0} तिमाहींपूर्वी
+mr	L	quarter	r-1	मागील तिमाही
+mr	L	quarter	r0	ही तिमाही
+mr	L	quarter	r1	पुढील तिमाही
+mr	L	second	f:one	{0} सेकंदामध्ये
+mr	L	second	f:other	{0} सेकंदांमध्ये
+mr	L	second	p:one	{0} सेकंदापूर्वी
+mr	L	second	p:other	{0} सेकंदांपूर्वी
+mr	L	second	r0	आत्ता
+mr	L	week	f:one	{0} आठवड्यामध्ये
+mr	L	week	f:other	{0} आठवड्यांमध्ये
+mr	L	week	p:one	{0} आठवड्यापूर्वी
+mr	L	week	p:other	{0} आठवड्यांपूर्वी
+mr	L	week	r-1	मागील आठवडा
+mr	L	week	r0	हा आठवडा
+mr	L	week	r1	पुढील आठवडा
+mr	L	year	f:one	येत्या {0} वर्षामध्ये
+mr	L	year	f:other	येत्या {0} वर्षांमध्ये
+mr	L	year	p:one	{0} वर्षापूर्वी
+mr	L	year	p:other	{0} वर्षांपूर्वी
+mr	L	year	r-1	मागील वर्ष
+mr	L	year	r0	हे वर्ष
+mr	L	year	r1	पुढील वर्ष
+mr	N	day	f:other	{0} दिवसांमध्ये
+mr	N	hour	f:one	येत्या {0} तासामध्ये
+mr	N	hour	f:other	येत्या {0} तासांमध्ये
+mr	N	month	f:one	{0} महिन्यामध्ये
+mr	N	month	f:other	{0} महिन्यांमध्ये
+mr	N	quarter	f:one	{0} तिमाहीमध्ये
+mr	N	quarter	f:other	{0} तिमाहींमध्ये
+mr	N	second	f:one	{0} से. मध्ये
+mr	N	second	f:other	येत्या {0} से. मध्ये
+mr	N	year	f:one	येत्या {0} वर्षामध्ये
+mr	N	year	f:other	येत्या {0} वर्षांमध्ये
+mr	S	day	f:one	{0} दिवसामध्ये
+mr	S	minute	f:other	{0} मिनि. मध्ये
+mr	S	minute	p:other	{0} मिनि. पूर्वी
+mr	S	month	f:other	{0} महिन्यामध्ये
+mr	S	quarter	f:one	येत्या {0} तिमाहीमध्ये
+mr	S	quarter	f:other	येत्या {0} तिमाहींमध्ये
+mr	S	second	f:other	{0} से. मध्ये
+mr	S	second	p:other	{0} से. पूर्वी
+mr	S	week	f:one	येत्या {0} आठवड्यामध्ये
+mr	S	week	f:other	येत्या {0} आठवड्यांमध्ये
+mr	S	year	f:one	{0} वर्षामध्ये
+mr	S	year	f:other	{0} वर्षांमध्ये
+ms	L	day	f:other	dalam {0} hari
+ms	L	day	p:other	{0} hari lalu
+ms	L	day	r-1	semalam
+ms	L	day	r-2	kelmarin
+ms	L	day	r0	hari ini
+ms	L	day	r1	esok
+ms	L	day	r2	lusa
+ms	L	hour	f:other	dalam {0} jam
+ms	L	hour	p:other	{0} jam lalu
+ms	L	hour	r0	jam ini
+ms	L	minute	f:other	dalam {0} minit
+ms	L	minute	p:other	{0} minit lalu
+ms	L	minute	r0	pada minit ini
+ms	L	month	f:other	dalam {0} bulan
+ms	L	month	p:other	{0} bulan lalu
+ms	L	month	r-1	bulan lalu
+ms	L	month	r0	bulan ini
+ms	L	month	r1	bulan depan
+ms	L	quarter	f:other	dalam {0} suku tahun
+ms	L	quarter	p:other	{0} suku tahun lalu
+ms	L	quarter	r-1	suku tahun lalu
+ms	L	quarter	r0	suku tahun ini
+ms	L	quarter	r1	suku tahun seterusnya
+ms	L	second	f:other	dalam {0} saat
+ms	L	second	p:other	{0} saat lalu
+ms	L	second	r0	sekarang
+ms	L	week	f:other	dalam {0} minggu
+ms	L	week	p:other	{0} minggu lalu
+ms	L	week	r-1	minggu lalu
+ms	L	week	r0	minggu ini
+ms	L	week	r1	minggu depan
+ms	L	year	f:other	dalam {0} tahun
+ms	L	year	p:other	{0} tahun lalu
+ms	L	year	r-1	tahun lalu
+ms	L	year	r0	tahun ini
+ms	L	year	r1	tahun depan
+ms	N	day	r-1	semlm
+ms	N	month	p:other	{0} bulan lalu
+ms	S	day	f:other	dlm {0} hari
+ms	S	hour	f:other	dlm {0} jam
+ms	S	minute	f:other	dlm {0} min
+ms	S	minute	p:other	{0} min lalu
+ms	S	month	f:other	dlm {0} bln
+ms	S	month	p:other	{0} bln lalu
+ms	S	month	r-1	bln lalu
+ms	S	month	r0	bln ini
+ms	S	month	r1	bln depan
+ms	S	quarter	f:other	dlm {0} suku thn
+ms	S	quarter	p:other	{0} suku thn lalu
+ms	S	quarter	r-1	suku lepas
+ms	S	quarter	r0	suku ini
+ms	S	quarter	r1	suku seterusnya
+ms	S	second	f:other	dlm {0} saat
+ms	S	week	f:other	dlm {0} mgu
+ms	S	week	p:other	{0} mgu lalu
+ms	S	week	r-1	mgu lepas
+ms	S	week	r0	mgu ini
+ms	S	week	r1	mgu depan
+ms	S	year	f:other	dalam {0} thn
+ms	S	year	p:other	{0} thn lalu
+ms	S	year	r-1	thn lepas
+ms	S	year	r0	thn ini
+ms	S	year	r1	thn depan
+mt	L	day	f:few	fi żmien {0} ġranet oħra
+mt	L	day	f:many	fi żmien {0}-il ġurnata oħra
+mt	L	day	f:one	fi żmien ġurnata
+mt	L	day	f:other	fi żmien {0} ġurnata oħra
+mt	L	day	f:two	fi żmien jumejn oħra
+mt	L	day	p:few	{0} ġranet ilu
+mt	L	day	p:many	{0}-il ġurnata ilu
+mt	L	day	p:one	ġurnata ilu
+mt	L	day	p:other	{0} ġurnata ilu
+mt	L	day	p:two	jumejn ilu
+mt	L	day	r-1	lbieraħ
+mt	L	day	r0	illum
+mt	L	day	r1	għada
+mt	L	hour	f:few	fi żmien {0} sigħat
+mt	L	hour	f:many	fi żmien {0}-il siegħa
+mt	L	hour	f:one	fi żmien siegħa oħra
+mt	L	hour	f:other	fi żmien {0} siegħa
+mt	L	hour	f:two	fi żmien sagħtejn
+mt	L	hour	p:few	{0} sigħat ilu
+mt	L	hour	p:many	{0}-il siegħa ilu
+mt	L	hour	p:one	siegħa ilu
+mt	L	hour	p:other	{0} siegħa ilu
+mt	L	hour	p:two	sagħtejn ilu
+mt	L	hour	r0	din is-siegħa
+mt	L	minute	f:few	sa {0} minuti oħra
+mt	L	minute	f:many	sa {0}-il minuta oħra
+mt	L	minute	f:one	sa minuta oħra
+mt	L	minute	f:other	sa {0} minuta oħra
+mt	L	minute	f:two	sa {0} minuti oħra
+mt	L	minute	p:few	{0} minuti ilu
+mt	L	minute	p:many	{0}-il minuta ilu
+mt	L	minute	p:one	minuta ilu
+mt	L	minute	p:other	{0} minuta ilu
+mt	L	minute	p:two	{0} minuti ilu
+mt	L	minute	r0	din il-minuta
+mt	L	month	f:few	fi {0} xhur oħra
+mt	L	month	f:many	fi {0}-xahar oħra
+mt	L	month	f:one	sa xahar ieħor
+mt	L	month	f:other	fi {0} xahar oħra
+mt	L	month	f:two	fi xahrejn oħra
+mt	L	month	p:few	{0} xhur ilu
+mt	L	month	p:many	{0}-il xahar ilu
+mt	L	month	p:one	xahar ilu
+mt	L	month	p:other	{0} xahar ilu
+mt	L	month	p:two	xahrejn ilu
+mt	L	month	r-1	ix-xahar li għadda
+mt	L	month	r0	dan ix-xahar
+mt	L	month	r1	ix-xahar id-dieħel
+mt	L	quarter	f:few	f’{0} kwarti ta’ sena oħrajn
+mt	L	quarter	f:many	f’{0}-il kwart ta’ sena oħrajn
+mt	L	quarter	f:other	f’{0} kwart ta’ sena oħrajn
+mt	L	quarter	f:two	f’{0} kwarti ta’ sena oħrajn
+mt	L	quarter	p:few	{0} kwarti ta’ sena li għaddew
+mt	L	quarter	p:many	{0}-il kwart ta’ sena li għaddew
+mt	L	quarter	p:one	il-kwart ta’ sena li għadda
+mt	L	quarter	p:other	{0} kwart ta’ sena li għaddew
+mt	L	quarter	p:two	{0} kwarti ta’ sena li għaddew
+mt	L	quarter	r-1	il-kwart ta’ sena li għadda
+mt	L	quarter	r0	il-kwart ta’ sena li qegħdin fih
+mt	L	quarter	r1	il-kwart li jmiss tas-sena
+mt	L	second	f:few	sa {0} sekondi oħra
+mt	L	second	f:many	sa {0}-il sekonda oħra
+mt	L	second	f:one	sa sekonda oħra
+mt	L	second	f:other	sa {0} sekonda oħra
+mt	L	second	f:two	sa {0} sekondi oħra
+mt	L	second	p:few	{0} sekondi ilu
+mt	L	second	p:many	{0}-il sekonda ilu
+mt	L	second	p:one	sekonda ilu
+mt	L	second	p:other	{0} sekonda ilu
+mt	L	second	p:two	{0} sekondi ilu
+mt	L	second	r0	issa
+mt	L	week	f:few	sa {0} ġimgħat oħra
+mt	L	week	f:many	sa {0}-il ġimgħa oħra
+mt	L	week	f:one	sa ġimgħa oħra
+mt	L	week	f:other	sa {0} ġimgħa oħra
+mt	L	week	f:two	sa ġimagħtejn oħra
+mt	L	week	p:few	{0} ġimgħat ilu
+mt	L	week	p:many	{0}-il ġimgħa ilu
+mt	L	week	p:one	ġimgħa ilu
+mt	L	week	p:other	{0} ġimgħa ilu
+mt	L	week	p:two	ġimagħtejn ilu
+mt	L	week	r-1	il-ġimgħa li għaddiet
+mt	L	week	r0	din il-ġimgħa
+mt	L	week	r1	il-ġimgħa d-dieħla
+mt	L	year	f:few	fi żmien {0} snin oħra
+mt	L	year	f:many	fi żmien {0}-il sena oħra
+mt	L	year	f:one	fi żmien sena
+mt	L	year	f:other	fi żmien {0} sena oħra
+mt	L	year	f:two	fi żmien sentejn oħra
+mt	L	year	p:few	{0} snin ilu
+mt	L	year	p:many	{0}-il sena ilu
+mt	L	year	p:one	sena ilu
+mt	L	year	p:other	{0} sena ilu
+mt	L	year	p:two	sentejn ilu
+mt	L	year	r-1	is-sena l-oħra
+mt	L	year	r0	din is-sena
+mt	L	year	r1	is-sena d-dieħla
+mt	N	minute	f:many	sa {0}-il min
+mt	N	quarter	f:one	fi kwart ta’ sena ieħor
+mt	N	year	p:one	sena ilu
+mt	S	minute	f:many	sa {0}-il min. oħra
+mt	S	minute	f:one	sa min. oħra
+mt	S	minute	f:other	sa {0} min. oħra
+mt	S	minute	p:many	{0}-il min. ilu
+mt	S	minute	p:one	min. ilu
+mt	S	minute	p:other	{0} min. ilu
+mt	S	month	f:few	sa {0} xhur oħra
+mt	S	month	f:many	sa {0}-il xahar oħra
+mt	S	month	f:other	sa {0} xahar oħra
+mt	S	month	f:two	sa xahrejn oħra
+mt	S	quarter	f:one	fil-kwart tas-sena li ġej
+mt	S	quarter	p:few	{0} kwarti ta’ sena ilu
+mt	S	quarter	p:many	{0}-il kwart ta’ sena ilu
+mt	S	quarter	p:one	fil-kwart tas-sena li għadda
+mt	S	quarter	p:other	{0} kwart ta’ sena ilu
+mt	S	quarter	p:two	{0} kwarti ta’ sena ilu
+mt	S	second	f:many	sa {0}-il sek. oħra
+mt	S	second	f:one	sa sek. oħra
+mt	S	second	f:other	sa {0} sek. oħra
+mt	S	second	p:many	{0}-il sek. ilu
+mt	S	second	p:one	sek. ilu
+mt	S	second	p:other	{0} sek. ilu
+mt	S	year	p:one	sa sena ilu
+my	L	day	f:other	{0} ရက်အတွင်း
+my	L	day	p:other	ပြီးခဲ့သည့် {0} ရက်
+my	L	day	r-1	မနေ့က
+my	L	day	r-2	တစ်နေ့က
+my	L	day	r0	ယနေ့
+my	L	day	r1	မနက်ဖြန်
+my	L	day	r2	သန်ဘက်ခါ
+my	L	hour	f:other	{0} နာရီအတွင်း
+my	L	hour	p:other	ပြီးခဲ့သည့် {0} နာရီ
+my	L	hour	r0	ဤအချိန်
+my	L	minute	f:other	{0} မိနစ်အတွင်း
+my	L	minute	p:other	ပြီးခဲ့သည့် {0} မိနစ်
+my	L	minute	r0	ဤမိနစ်
+my	L	month	f:other	{0} လအတွင်း
+my	L	month	p:other	ပြီးခဲ့သည့် {0} လ
+my	L	month	r-1	ပြီးခဲ့သည့်လ
+my	L	month	r0	ယခုလ
+my	L	month	r1	လာမည့်လ
+my	L	quarter	f:other	သုံးလပတ်ကာလ {0} အတွင်း
+my	L	quarter	p:other	ပြီးခဲ့သည့် သုံးလပတ်ကာလ {0} ခုအတွင်း
+my	L	quarter	r-1	ပြီးခဲ့သည့် သုံးလပတ်
+my	L	quarter	r0	ယခု သုံးလပတ်
+my	L	quarter	r1	လာမည့် သုံးလပတ်
+my	L	second	f:other	{0} စက္ကန့်အတွင်း
+my	L	second	p:other	ပြီးခဲ့သည့် {0} စက္ကန့်
+my	L	second	r0	ယခု
+my	L	week	f:other	{0} ပတ်အတွင်း
+my	L	week	p:other	ပြီးခဲ့သည့် {0} ပတ်
+my	L	week	r-1	ပြီးခဲ့သည့် သီတင်းပတ်
+my	L	week	r0	ယခု သီတင်းပတ်
+my	L	week	r1	လာမည့် သီတင်းပတ်
+my	L	year	f:other	{0} နှစ်အတွင်း
+my	L	year	p:other	ပြီးခဲ့သည့် {0} နှစ်
+my	L	year	r-1	ယမန်နှစ်
+my	L	year	r0	ယခုနှစ်
+my	L	year	r1	လာမည့်နှစ်
+my	S	quarter	f:other	သုံးလပတ်ကာလ {0} ခုအတွင်း
+my	S	quarter	r-1	ပြီးခဲ့သောသုံးလပတ်
+my	S	quarter	r0	ယခုသုံးလပတ်
+my	S	quarter	r1	နောက်လာမည့်သုံးလပတ်
+nb	L	day	f:other	om {0} døgn
+nb	L	day	p:other	for {0} døgn siden
+nb	L	day	r-1	i går
+nb	L	day	r-2	i forgårs
+nb	L	day	r0	i dag
+nb	L	day	r1	i morgen
+nb	L	day	r2	i overmorgen
+nb	L	hour	f:one	om {0} time
+nb	L	hour	f:other	om {0} timer
+nb	L	hour	p:one	for {0} time siden
+nb	L	hour	p:other	for {0} timer siden
+nb	L	hour	r0	denne timen
+nb	L	minute	f:one	om {0} minutt
+nb	L	minute	f:other	om {0} minutter
+nb	L	minute	p:one	for {0} minutt siden
+nb	L	minute	p:other	for {0} minutter siden
+nb	L	minute	r0	dette minuttet
+nb	L	month	f:one	om {0} måned
+nb	L	month	f:other	om {0} måneder
+nb	L	month	p:one	for {0} måned siden
+nb	L	month	p:other	for {0} måneder siden
+nb	L	month	r-1	forrige måned
+nb	L	month	r0	denne måneden
+nb	L	month	r1	neste måned
+nb	L	quarter	f:one	om {0} kvartal
+nb	L	quarter	f:other	om {0} kvartaler
+nb	L	quarter	p:one	for {0} kvartal siden
+nb	L	quarter	p:other	for {0} kvartaler siden
+nb	L	quarter	r-1	forrige kvartal
+nb	L	quarter	r0	dette kvartalet
+nb	L	quarter	r1	neste kvartal
+nb	L	second	f:one	om {0} sekund
+nb	L	second	f:other	om {0} sekunder
+nb	L	second	p:one	for {0} sekund siden
+nb	L	second	p:other	for {0} sekunder siden
+nb	L	second	r0	nå
+nb	L	week	f:one	om {0} uke
+nb	L	week	f:other	om {0} uker
+nb	L	week	p:one	for {0} uke siden
+nb	L	week	p:other	for {0} uker siden
+nb	L	week	r-1	forrige uke
+nb	L	week	r0	denne uken
+nb	L	week	r1	neste uke
+nb	L	year	f:other	om {0} år
+nb	L	year	p:other	for {0} år siden
+nb	L	year	r-1	i fjor
+nb	L	year	r0	i år
+nb	L	year	r1	neste år
+nb	N	day	f:other	+{0} d.
+nb	N	day	p:other	-{0} d.
+nb	N	day	r-2	-2 d.
+nb	N	day	r2	+2 d.
+nb	N	hour	f:other	+{0} t
+nb	N	hour	p:other	-{0} t
+nb	N	minute	f:other	+{0} min
+nb	N	minute	p:other	-{0} min
+nb	N	month	f:other	+{0} md.
+nb	N	month	p:other	-{0} md.
+nb	N	quarter	f:other	+{0} kv.
+nb	N	quarter	p:other	-{0} kv.
+nb	N	second	f:other	+{0} s
+nb	N	second	p:other	-{0} s
+nb	N	year	f:other	+{0} år
+nb	N	year	p:other	-{0} år
+nb	S	day	f:other	om {0} d.
+nb	S	day	p:other	for {0} d. siden
+nb	S	hour	f:other	om {0} t
+nb	S	hour	p:other	for {0} t siden
+nb	S	minute	f:other	om {0} min
+nb	S	minute	p:other	for {0} min siden
+nb	S	month	f:other	om {0} md.
+nb	S	month	p:other	for {0} md. siden
+nb	S	month	r-1	forrige md.
+nb	S	month	r0	denne md.
+nb	S	month	r1	neste md.
+nb	S	quarter	f:other	om {0} kv.
+nb	S	quarter	p:other	for {0} kv. siden
+nb	S	quarter	r-1	forrige kv.
+nb	S	quarter	r0	dette kv.
+nb	S	quarter	r1	neste kv.
+nb	S	second	f:other	om {0} sek
+nb	S	second	p:other	for {0} sek siden
+nb	S	week	f:other	om {0} u.
+nb	S	week	p:other	for {0} u. siden
+ne	L	day	f:other	{0} दिनमा
+ne	L	day	p:other	{0} दिन पहिले
+ne	L	day	r-1	हिजो
+ne	L	day	r-2	अस्ति
+ne	L	day	r0	आज
+ne	L	day	r1	भोलि
+ne	L	day	r2	पर्सि
+ne	L	hour	f:other	{0} घण्टामा
+ne	L	hour	p:other	{0} घण्टा पहिले
+ne	L	hour	r0	यस घडीमा
+ne	L	minute	f:other	{0} मिनेटमा
+ne	L	minute	p:other	{0} मिनेट पहिले
+ne	L	minute	r0	यही मिनेटमा
+ne	L	month	f:other	{0} महिनामा
+ne	L	month	p:other	{0} महिना पहिले
+ne	L	month	r-1	गत महिना
+ne	L	month	r0	यो महिना
+ne	L	month	r1	अर्को महिना
+ne	L	quarter	f:one	+{0} सत्रमा
+ne	L	quarter	f:other	{0}सत्रमा
+ne	L	quarter	p:other	{0}सत्र अघि
+ne	L	quarter	r-1	अघिल्लो सत्र
+ne	L	quarter	r0	यो सत्र
+ne	L	quarter	r1	अर्को सत्र
+ne	L	second	f:other	{0} सेकेन्डमा
+ne	L	second	p:other	{0} सेकेन्ड पहिले
+ne	L	second	r0	अहिले
+ne	L	week	f:other	{0} हप्तामा
+ne	L	week	p:other	{0} हप्ता पहिले
+ne	L	week	r-1	गत हप्ता
+ne	L	week	r0	यो हप्ता
+ne	L	week	r1	आगामी हप्ता
+ne	L	year	f:other	{0} वर्षमा
+ne	L	year	p:other	{0} वर्ष अघि
+ne	L	year	r-1	गत वर्ष
+ne	L	year	r0	यो वर्ष
+ne	L	year	r1	आगामी वर्ष
+ne	S	month	r1	आगामी महिना
+nl	L	day	f:one	over {0} dag
+nl	L	day	f:other	over {0} dagen
+nl	L	day	p:one	{0} dag geleden
+nl	L	day	p:other	{0} dagen geleden
+nl	L	day	r-1	gisteren
+nl	L	day	r-2	eergisteren
+nl	L	day	r0	vandaag
+nl	L	day	r1	morgen
+nl	L	day	r2	overmorgen
+nl	L	hour	f:other	over {0} uur
+nl	L	hour	p:other	{0} uur geleden
+nl	L	hour	r0	binnen een uur
+nl	L	minute	f:one	over {0} minuut
+nl	L	minute	f:other	over {0} minuten
+nl	L	minute	p:one	{0} minuut geleden
+nl	L	minute	p:other	{0} minuten geleden
+nl	L	minute	r0	binnen een minuut
+nl	L	month	f:one	over {0} maand
+nl	L	month	f:other	over {0} maanden
+nl	L	month	p:one	{0} maand geleden
+nl	L	month	p:other	{0} maanden geleden
+nl	L	month	r-1	vorige maand
+nl	L	month	r0	deze maand
+nl	L	month	r1	volgende maand
+nl	L	quarter	f:one	over {0} kwartaal
+nl	L	quarter	f:other	over {0} kwartalen
+nl	L	quarter	p:one	{0} kwartaal geleden
+nl	L	quarter	p:other	{0} kwartalen geleden
+nl	L	quarter	r-1	vorig kwartaal
+nl	L	quarter	r0	dit kwartaal
+nl	L	quarter	r1	volgend kwartaal
+nl	L	second	f:one	over {0} seconde
+nl	L	second	f:other	over {0} seconden
+nl	L	second	p:one	{0} seconde geleden
+nl	L	second	p:other	{0} seconden geleden
+nl	L	second	r0	nu
+nl	L	week	f:one	over {0} week
+nl	L	week	f:other	over {0} weken
+nl	L	week	p:one	{0} week geleden
+nl	L	week	p:other	{0} weken geleden
+nl	L	week	r-1	vorige week
+nl	L	week	r0	deze week
+nl	L	week	r1	volgende week
+nl	L	year	f:other	over {0} jaar
+nl	L	year	p:other	{0} jaar geleden
+nl	L	year	r-1	vorig jaar
+nl	L	year	r0	dit jaar
+nl	L	year	r1	volgend jaar
+nl	N	quarter	f:other	over {0} kw.
+nl	N	quarter	p:other	{0} kw. geleden
+nl	S	day	f:other	over {0} dgn
+nl	S	day	p:other	{0} dgn geleden
+nl	S	minute	f:other	over {0} min.
+nl	S	minute	p:other	{0} min. geleden
+nl	S	quarter	f:other	over {0} kwart.
+nl	S	quarter	p:other	{0} kwart. geleden
+nl	S	second	f:other	over {0} sec.
+nl	S	second	p:other	{0} sec. geleden
+nn	L	day	p:other	for {0} døgn sidan
+nn	L	day	r-1	i går
+nn	L	day	r-2	i førgår
+nn	L	day	r0	i dag
+nn	L	day	r1	i morgon
+nn	L	day	r2	i overmorgon
+nn	L	hour	f:one	om {0} time
+nn	L	hour	f:other	om {0} timar
+nn	L	hour	p:one	for {0} time sidan
+nn	L	hour	p:other	for {0} timar sidan
+nn	L	minute	f:other	om {0} minutt
+nn	L	minute	p:other	for {0} minutt sidan
+nn	L	month	f:one	om {0} månad
+nn	L	month	f:other	om {0} månadar
+nn	L	month	p:one	for {0} månad sidan
+nn	L	month	p:other	for {0} månadar sidan
+nn	L	month	r-1	førre månad
+nn	L	month	r0	denne månaden
+nn	L	month	r1	neste månad
+nn	L	quarter	f:other	om {0} kvartal
+nn	L	quarter	p:other	for {0} kvartal sidan
+nn	L	quarter	r-1	førre kvartal
+nn	L	quarter	r0	dette kvartalet
+nn	L	quarter	r1	neste kvartal
+nn	L	second	f:one	om {0} sekund
+nn	L	second	f:other	om {0} sekund
+nn	L	second	p:other	for {0} sekund sidan
+nn	L	second	r0	no
+nn	L	week	f:one	om {0} veke
+nn	L	week	f:other	om {0} veker
+nn	L	week	p:one	for {0} veke sidan
+nn	L	week	p:other	for {0} veker sidan
+nn	L	week	r-1	førre veke
+nn	L	week	r0	denne veka
+nn	L	week	r1	neste veke
+nn	L	year	p:other	for {0} år sidan
+nn	N	day	p:other	–{0} d.
+nn	N	hour	p:other	–{0} t
+nn	N	minute	p:other	–{0} min
+nn	N	month	p:other	–{0} md.
+nn	N	quarter	p:other	–{0} kv.
+nn	N	second	p:one	–{0} s
+nn	N	second	p:other	–{0} s
+nn	N	year	f:other	om {0} år
+nn	S	day	p:other	for {0} d. sidan
+nn	S	day	r-2	i forgårs
+nn	S	day	r2	i overmorgen
+nn	S	hour	p:other	for {0} t sidan
+nn	S	minute	p:other	for {0} min sidan
+nn	S	month	p:other	for {0} md. sidan
+nn	S	month	r-1	førre md.
+nn	S	month	r0	denne md.
+nn	S	month	r1	neste md.
+nn	S	quarter	p:other	for {0} kv. sidan
+nn	S	second	f:other	om {0} sek
+nn	S	second	p:other	for {0} sek sidan
+nn	S	week	f:other	om {0} v.
+nn	S	week	p:other	for {0} v. sidan
+pl	L	day	f:few	za {0} dni
+pl	L	day	f:many	za {0} dni
+pl	L	day	f:one	za {0} dzień
+pl	L	day	f:other	za {0} dnia
+pl	L	day	p:few	{0} dni temu
+pl	L	day	p:many	{0} dni temu
+pl	L	day	p:one	{0} dzień temu
+pl	L	day	p:other	{0} dnia temu
+pl	L	day	r-1	wczoraj
+pl	L	day	r-2	przedwczoraj
+pl	L	day	r0	dzisiaj
+pl	L	day	r1	jutro
+pl	L	day	r2	pojutrze
+pl	L	hour	f:many	za {0} godzin
+pl	L	hour	f:one	za {0} godzinę
+pl	L	hour	f:other	za {0} godziny
+pl	L	hour	p:many	{0} godzin temu
+pl	L	hour	p:one	{0} godzinę temu
+pl	L	hour	p:other	{0} godziny temu
+pl	L	hour	r0	ta godzina
+pl	L	minute	f:many	za {0} minut
+pl	L	minute	f:one	za {0} minutę
+pl	L	minute	f:other	za {0} minuty
+pl	L	minute	p:many	{0} minut temu
+pl	L	minute	p:one	{0} minutę temu
+pl	L	minute	p:other	{0} minuty temu
+pl	L	minute	r0	ta minuta
+pl	L	month	f:few	za {0} miesiące
+pl	L	month	f:many	za {0} miesięcy
+pl	L	month	f:one	za {0} miesiąc
+pl	L	month	f:other	za {0} miesiąca
+pl	L	month	p:few	{0} miesiące temu
+pl	L	month	p:many	{0} miesięcy temu
+pl	L	month	p:one	{0} miesiąc temu
+pl	L	month	p:other	{0} miesiąca temu
+pl	L	month	r-1	w zeszłym miesiącu
+pl	L	month	r0	w tym miesiącu
+pl	L	month	r1	w przyszłym miesiącu
+pl	L	quarter	f:few	za {0} kwartały
+pl	L	quarter	f:many	za {0} kwartałów
+pl	L	quarter	f:one	za {0} kwartał
+pl	L	quarter	f:other	za {0} kwartału
+pl	L	quarter	p:few	{0} kwartały temu
+pl	L	quarter	p:many	{0} kwartałów temu
+pl	L	quarter	p:one	{0} kwartał temu
+pl	L	quarter	p:other	{0} kwartału temu
+pl	L	quarter	r-1	w zeszłym kwartale
+pl	L	quarter	r0	w tym kwartale
+pl	L	quarter	r1	w przyszłym kwartale
+pl	L	second	f:many	za {0} sekund
+pl	L	second	f:one	za {0} sekundę
+pl	L	second	f:other	za {0} sekundy
+pl	L	second	p:many	{0} sekund temu
+pl	L	second	p:one	{0} sekundę temu
+pl	L	second	p:other	{0} sekundy temu
+pl	L	second	r0	teraz
+pl	L	week	f:few	za {0} tygodnie
+pl	L	week	f:many	za {0} tygodni
+pl	L	week	f:one	za {0} tydzień
+pl	L	week	f:other	za {0} tygodnia
+pl	L	week	p:few	{0} tygodnie temu
+pl	L	week	p:many	{0} tygodni temu
+pl	L	week	p:one	{0} tydzień temu
+pl	L	week	p:other	{0} tygodnia temu
+pl	L	week	r-1	w zeszłym tygodniu
+pl	L	week	r0	w tym tygodniu
+pl	L	week	r1	w przyszłym tygodniu
+pl	L	year	f:few	za {0} lata
+pl	L	year	f:many	za {0} lat
+pl	L	year	f:one	za {0} rok
+pl	L	year	f:other	za {0} roku
+pl	L	year	p:few	{0} lata temu
+pl	L	year	p:many	{0} lat temu
+pl	L	year	p:one	{0} rok temu
+pl	L	year	p:other	{0} roku temu
+pl	L	year	r-1	w zeszłym roku
+pl	L	year	r0	w tym roku
+pl	L	year	r1	w przyszłym roku
+pl	N	day	r-1	wcz.
+pl	N	day	r0	dziś
+pl	N	hour	f:other	za {0} g.
+pl	N	hour	p:other	{0} g. temu
+pl	N	second	f:other	za {0} s
+pl	N	second	p:other	{0} s temu
+pl	S	hour	f:other	za {0} godz.
+pl	S	hour	p:other	{0} godz. temu
+pl	S	minute	f:other	za {0} min
+pl	S	minute	p:other	{0} min temu
+pl	S	month	f:other	za {0} mies.
+pl	S	month	p:other	{0} mies. temu
+pl	S	month	r-1	w zeszłym mies.
+pl	S	month	r0	w tym mies.
+pl	S	month	r1	w przyszłym mies.
+pl	S	quarter	f:other	za {0} kw.
+pl	S	quarter	p:other	{0} kw. temu
+pl	S	second	f:other	za {0} sek.
+pl	S	second	p:other	{0} sek. temu
+pl	S	week	f:one	za {0} tydz.
+pl	S	week	f:other	za {0} tyg.
+pl	S	week	p:one	{0} tydz. temu
+pl	S	week	p:other	{0} tyg. temu
+pl	S	week	r-1	w zeszłym tyg.
+pl	S	week	r0	w tym tyg.
+pl	S	week	r1	w przyszłym tyg.
+pt	L	day	f:one	em {0} dia
+pt	L	day	f:other	em {0} dias
+pt	L	day	p:one	há {0} dia
+pt	L	day	p:other	há {0} dias
+pt	L	day	r-1	ontem
+pt	L	day	r-2	anteontem
+pt	L	day	r0	hoje
+pt	L	day	r1	amanhã
+pt	L	day	r2	depois de amanhã
+pt	L	hour	f:one	em {0} hora
+pt	L	hour	f:other	em {0} horas
+pt	L	hour	p:one	há {0} hora
+pt	L	hour	p:other	há {0} horas
+pt	L	hour	r0	esta hora
+pt	L	minute	f:one	em {0} minuto
+pt	L	minute	f:other	em {0} minutos
+pt	L	minute	p:one	há {0} minuto
+pt	L	minute	p:other	há {0} minutos
+pt	L	minute	r0	este minuto
+pt	L	month	f:one	em {0} mês
+pt	L	month	f:other	em {0} meses
+pt	L	month	p:one	há {0} mês
+pt	L	month	p:other	há {0} meses
+pt	L	month	r-1	mês passado
+pt	L	month	r0	este mês
+pt	L	month	r1	próximo mês
+pt	L	quarter	f:one	em {0} trimestre
+pt	L	quarter	f:other	em {0} trimestres
+pt	L	quarter	p:one	há {0} trimestre
+pt	L	quarter	p:other	há {0} trimestres
+pt	L	quarter	r-1	último trimestre
+pt	L	quarter	r0	este trimestre
+pt	L	quarter	r1	próximo trimestre
+pt	L	second	f:one	em {0} segundo
+pt	L	second	f:other	em {0} segundos
+pt	L	second	p:one	há {0} segundo
+pt	L	second	p:other	há {0} segundos
+pt	L	second	r0	agora
+pt	L	week	f:one	em {0} semana
+pt	L	week	f:other	em {0} semanas
+pt	L	week	p:one	há {0} semana
+pt	L	week	p:other	há {0} semanas
+pt	L	week	r-1	semana passada
+pt	L	week	r0	esta semana
+pt	L	week	r1	próxima semana
+pt	L	year	f:one	em {0} ano
+pt	L	year	f:other	em {0} anos
+pt	L	year	p:one	há {0} ano
+pt	L	year	p:other	há {0} anos
+pt	L	year	r-1	ano passado
+pt	L	year	r0	este ano
+pt	L	year	r1	próximo ano
+pt	S	hour	f:other	em {0} h
+pt	S	hour	p:other	há {0} h
+pt	S	minute	f:other	em {0} min.
+pt	S	minute	p:other	há {0} min.
+pt	S	quarter	f:other	em {0} trim.
+pt	S	quarter	p:other	há {0} trim.
+pt	S	second	f:other	em {0} seg.
+pt	S	second	p:other	há {0} seg.
+pt	S	week	f:other	em {0} sem.
+pt	S	week	p:other	há {0} sem.
+pt_PT	L	day	f:one	dentro de {0} dia
+pt_PT	L	day	f:other	dentro de {0} dias
+pt_PT	L	hour	f:one	dentro de {0} hora
+pt_PT	L	hour	f:other	dentro de {0} horas
+pt_PT	L	minute	f:one	dentro de {0} minuto
+pt_PT	L	minute	f:other	dentro de {0} minutos
+pt_PT	L	month	f:one	dentro de {0} mês
+pt_PT	L	month	f:other	dentro de {0} meses
+pt_PT	L	quarter	f:one	dentro de {0} trimestre
+pt_PT	L	quarter	f:other	dentro de {0} trimestres
+pt_PT	L	quarter	r-1	trimestre passado
+pt_PT	L	second	f:one	dentro de {0} segundo
+pt_PT	L	second	f:other	dentro de {0} segundos
+pt_PT	L	week	f:one	dentro de {0} semana
+pt_PT	L	week	f:other	dentro de {0} semanas
+pt_PT	L	year	f:one	dentro de {0} ano
+pt_PT	L	year	f:other	dentro de {0} anos
+pt_PT	N	day	f:one	+{0} dia
+pt_PT	N	day	f:other	+{0} dias
+pt_PT	N	day	p:one	-{0} dia
+pt_PT	N	day	p:other	-{0} dias
+pt_PT	N	hour	f:other	+{0} h
+pt_PT	N	hour	p:other	-{0} h
+pt_PT	N	minute	f:other	+{0} min
+pt_PT	N	minute	p:other	-{0} min
+pt_PT	N	month	f:one	+{0} mês
+pt_PT	N	month	f:other	+{0} meses
+pt_PT	N	month	p:one	-{0} mês
+pt_PT	N	month	p:other	-{0} meses
+pt_PT	N	quarter	f:other	+{0} trim.
+pt_PT	N	quarter	p:other	-{0} trim.
+pt_PT	N	second	f:other	+{0} s
+pt_PT	N	second	p:other	-{0} s
+pt_PT	N	week	f:other	+{0} sem.
+pt_PT	N	week	p:other	-{0} sem.
+pt_PT	N	year	f:one	+{0} ano
+pt_PT	N	year	f:other	+{0} anos
+pt_PT	N	year	p:one	-{0} ano
+pt_PT	N	year	p:other	-{0} anos
+pt_PT	S	hour	f:other	dentro de {0} h
+pt_PT	S	minute	f:other	dentro de {0} min
+pt_PT	S	minute	p:other	há {0} min
+pt_PT	S	quarter	f:other	dentro de {0} trim.
+pt_PT	S	quarter	r-1	trim. passado
+pt_PT	S	quarter	r0	este trim.
+pt_PT	S	quarter	r1	próximo trim.
+pt_PT	S	second	f:other	dentro de {0} s
+pt_PT	S	second	p:other	há {0} s
+pt_PT	S	week	f:other	dentro de {0} sem.
+ro	L	day	f:few	peste {0} zile
+ro	L	day	f:one	peste {0} zi
+ro	L	day	f:other	peste {0} de zile
+ro	L	day	p:few	acum {0} zile
+ro	L	day	p:one	acum {0} zi
+ro	L	day	p:other	acum {0} de zile
+ro	L	day	r-1	ieri
+ro	L	day	r-2	alaltăieri
+ro	L	day	r0	azi
+ro	L	day	r1	mâine
+ro	L	day	r2	poimâine
+ro	L	hour	f:few	peste {0} ore
+ro	L	hour	f:one	peste {0} oră
+ro	L	hour	f:other	peste {0} de ore
+ro	L	hour	p:few	acum {0} ore
+ro	L	hour	p:one	acum {0} oră
+ro	L	hour	p:other	acum {0} de ore
+ro	L	hour	r0	ora aceasta
+ro	L	minute	f:few	peste {0} minute
+ro	L	minute	f:one	peste {0} minut
+ro	L	minute	f:other	peste {0} de minute
+ro	L	minute	p:few	acum {0} minute
+ro	L	minute	p:one	acum {0} minut
+ro	L	minute	p:other	acum {0} de minute
+ro	L	minute	r0	minutul acesta
+ro	L	month	f:few	peste {0} luni
+ro	L	month	f:one	peste {0} lună
+ro	L	month	f:other	peste {0} de luni
+ro	L	month	p:few	acum {0} luni
+ro	L	month	p:one	acum {0} lună
+ro	L	month	p:other	acum {0} de luni
+ro	L	month	r-1	luna trecută
+ro	L	month	r0	luna aceasta
+ro	L	month	r1	luna viitoare
+ro	L	quarter	f:few	peste {0} trimestre
+ro	L	quarter	f:one	peste {0} trimestru
+ro	L	quarter	f:other	peste {0} de trimestre
+ro	L	quarter	p:few	acum {0} trimestre
+ro	L	quarter	p:one	acum {0} trimestru
+ro	L	quarter	p:other	acum {0} de trimestre
+ro	L	quarter	r-1	trimestrul trecut
+ro	L	quarter	r0	trimestrul acesta
+ro	L	quarter	r1	trimestrul viitor
+ro	L	second	f:few	peste {0} secunde
+ro	L	second	f:one	peste {0} secundă
+ro	L	second	f:other	peste {0} de secunde
+ro	L	second	p:few	acum {0} secunde
+ro	L	second	p:one	acum {0} secundă
+ro	L	second	p:other	acum {0} de secunde
+ro	L	second	r0	acum
+ro	L	week	f:few	peste {0} săptămâni
+ro	L	week	f:one	peste {0} săptămână
+ro	L	week	f:other	peste {0} de săptămâni
+ro	L	week	p:few	acum {0} săptămâni
+ro	L	week	p:one	acum {0} săptămână
+ro	L	week	p:other	acum {0} de săptămâni
+ro	L	week	r-1	săptămâna trecută
+ro	L	week	r0	săptămâna aceasta
+ro	L	week	r1	săptămâna viitoare
+ro	L	year	f:few	peste {0} ani
+ro	L	year	f:one	peste {0} an
+ro	L	year	f:other	peste {0} de ani
+ro	L	year	p:few	acum {0} ani
+ro	L	year	p:one	acum {0} an
+ro	L	year	p:other	acum {0} de ani
+ro	L	year	r-1	anul trecut
+ro	L	year	r0	anul acesta
+ro	L	year	r1	anul viitor
+ro	N	day	f:one	+{0} zi
+ro	N	day	f:other	+{0} zile
+ro	N	day	p:one	-{0} zi
+ro	N	day	p:other	-{0} zile
+ro	N	hour	f:other	+{0} h
+ro	N	hour	p:other	-{0} h
+ro	N	minute	f:other	+{0} m
+ro	N	minute	p:other	-{0} m
+ro	N	month	f:one	+{0} lună
+ro	N	month	f:other	+{0} luni
+ro	N	month	p:one	-{0} lună
+ro	N	month	p:other	-{0} luni
+ro	N	quarter	f:other	+{0} trim.
+ro	N	quarter	p:other	-{0} trim.
+ro	N	second	f:other	+{0} s
+ro	N	second	p:other	-{0} s
+ro	N	week	f:other	+{0} săpt.
+ro	N	week	p:other	-{0} săpt.
+ro	N	year	f:one	+{0} an
+ro	N	year	f:other	+{0} ani
+ro	N	year	p:one	-{0} an
+ro	N	year	p:other	-{0} ani
+ro	S	hour	f:other	peste {0} h
+ro	S	hour	p:other	acum {0} h
+ro	S	minute	f:other	peste {0} min.
+ro	S	minute	p:other	acum {0} min.
+ro	S	quarter	f:other	peste {0} trim.
+ro	S	quarter	p:other	acum {0} trim.
+ro	S	quarter	r-1	trim. trecut
+ro	S	quarter	r0	trim. acesta
+ro	S	quarter	r1	trim. viitor
+ro	S	second	f:other	peste {0} sec.
+ro	S	second	p:other	acum {0} sec.
+ro	S	week	f:other	peste {0} săpt.
+ro	S	week	p:other	acum {0} săpt.
+ro	S	week	r-1	săpt. trecută
+ro	S	week	r0	săpt. aceasta
+ro	S	week	r1	săpt. viitoare
+ru	L	day	f:many	через {0} дней
+ru	L	day	f:one	через {0} день
+ru	L	day	f:other	через {0} дня
+ru	L	day	p:many	{0} дней назад
+ru	L	day	p:one	{0} день назад
+ru	L	day	p:other	{0} дня назад
+ru	L	day	r-1	вчера
+ru	L	day	r-2	позавчера
+ru	L	day	r0	сегодня
+ru	L	day	r1	завтра
+ru	L	day	r2	послезавтра
+ru	L	hour	f:many	через {0} часов
+ru	L	hour	f:one	через {0} час
+ru	L	hour	f:other	через {0} часа
+ru	L	hour	p:many	{0} часов назад
+ru	L	hour	p:one	{0} час назад
+ru	L	hour	p:other	{0} часа назад
+ru	L	hour	r0	в этот час
+ru	L	minute	f:many	через {0} минут
+ru	L	minute	f:one	через {0} минуту
+ru	L	minute	f:other	через {0} минуты
+ru	L	minute	p:many	{0} минут назад
+ru	L	minute	p:one	{0} минуту назад
+ru	L	minute	p:other	{0} минуты назад
+ru	L	minute	r0	в эту минуту
+ru	L	month	f:many	через {0} месяцев
+ru	L	month	f:one	через {0} месяц
+ru	L	month	f:other	через {0} месяца
+ru	L	month	p:many	{0} месяцев назад
+ru	L	month	p:one	{0} месяц назад
+ru	L	month	p:other	{0} месяца назад
+ru	L	month	r-1	в прошлом месяце
+ru	L	month	r0	в этом месяце
+ru	L	month	r1	в следующем месяце
+ru	L	quarter	f:many	через {0} кварталов
+ru	L	quarter	f:one	через {0} квартал
+ru	L	quarter	f:other	через {0} квартала
+ru	L	quarter	p:many	{0} кварталов назад
+ru	L	quarter	p:one	{0} квартал назад
+ru	L	quarter	p:other	{0} квартала назад
+ru	L	quarter	r-1	в прошлом квартале
+ru	L	quarter	r0	в текущем квартале
+ru	L	quarter	r1	в следующем квартале
+ru	L	second	f:many	через {0} секунд
+ru	L	second	f:one	через {0} секунду
+ru	L	second	f:other	через {0} секунды
+ru	L	second	p:many	{0} секунд назад
+ru	L	second	p:one	{0} секунду назад
+ru	L	second	p:other	{0} секунды назад
+ru	L	second	r0	сейчас
+ru	L	week	f:many	через {0} недель
+ru	L	week	f:one	через {0} неделю
+ru	L	week	f:other	через {0} недели
+ru	L	week	p:many	{0} недель назад
+ru	L	week	p:one	{0} неделю назад
+ru	L	week	p:other	{0} недели назад
+ru	L	week	r-1	на прошлой неделе
+ru	L	week	r0	на этой неделе
+ru	L	week	r1	на следующей неделе
+ru	L	year	f:many	через {0} лет
+ru	L	year	f:one	через {0} год
+ru	L	year	f:other	через {0} года
+ru	L	year	p:many	{0} лет назад
+ru	L	year	p:one	{0} год назад
+ru	L	year	p:other	{0} года назад
+ru	L	year	r-1	в прошлом году
+ru	L	year	r0	в этом году
+ru	L	year	r1	в следующем году
+ru	N	day	f:other	+{0} дн.
+ru	N	day	p:other	-{0} дн.
+ru	N	hour	f:other	+{0} ч
+ru	N	hour	p:other	-{0} ч
+ru	N	minute	f:other	+{0} мин
+ru	N	minute	p:other	-{0} мин
+ru	N	month	f:other	+{0} мес.
+ru	N	month	p:other	-{0} мес.
+ru	N	month	r-1	в пр. мес.
+ru	N	month	r0	в эт. мес.
+ru	N	month	r1	в след. мес.
+ru	N	quarter	f:other	+{0} кв.
+ru	N	quarter	p:other	-{0} кв.
+ru	N	quarter	r-1	посл. кв.
+ru	N	quarter	r0	тек. кв.
+ru	N	quarter	r1	след. кв.
+ru	N	second	f:other	+{0} с
+ru	N	second	p:other	-{0} с
+ru	N	week	f:other	+{0} нед.
+ru	N	week	p:other	-{0} нед.
+ru	N	week	r-1	на пр. нед.
+ru	N	week	r0	на эт. нед.
+ru	N	week	r1	на след. нед.
+ru	N	year	f:many	+{0} л.
+ru	N	year	f:other	+{0} г.
+ru	N	year	p:many	-{0} л.
+ru	N	year	p:other	-{0} г.
+ru	N	year	r-1	в пр. г.
+ru	N	year	r0	в эт. г.
+ru	N	year	r1	в сл. г.
+ru	S	day	f:other	через {0} дн.
+ru	S	day	p:other	{0} дн. назад
+ru	S	hour	f:other	через {0} ч
+ru	S	hour	p:other	{0} ч назад
+ru	S	minute	f:other	через {0} мин.
+ru	S	minute	p:other	{0} мин. назад
+ru	S	month	f:other	через {0} мес.
+ru	S	month	p:other	{0} мес. назад
+ru	S	month	r-1	в прошлом мес.
+ru	S	month	r0	в этом мес.
+ru	S	month	r1	в следующем мес.
+ru	S	quarter	f:other	через {0} кв.
+ru	S	quarter	p:other	{0} кв. назад
+ru	S	quarter	r-1	последний кв.
+ru	S	quarter	r0	текущий кв.
+ru	S	quarter	r1	следующий кв.
+ru	S	second	f:other	через {0} сек.
+ru	S	second	p:other	{0} сек. назад
+ru	S	week	f:other	через {0} нед.
+ru	S	week	p:other	{0} нед. назад
+ru	S	week	r-1	на прошлой нед.
+ru	S	week	r0	на этой нед.
+ru	S	week	r1	на следующей нед.
+ru	S	year	f:many	через {0} л.
+ru	S	year	f:other	через {0} г.
+ru	S	year	p:many	{0} л. назад
+ru	S	year	p:other	{0} г. назад
+ru	S	year	r-1	в прошлом г.
+ru	S	year	r0	в этом г.
+ru	S	year	r1	в след. г.
+sk	L	day	f:few	o {0} dni
+sk	L	day	f:many	o {0} dňa
+sk	L	day	f:one	o {0} deň
+sk	L	day	f:other	o {0} dní
+sk	L	day	p:many	pred {0} dňa
+sk	L	day	p:one	pred {0} dňom
+sk	L	day	p:other	pred {0} dňami
+sk	L	day	r-1	včera
+sk	L	day	r-2	predvčerom
+sk	L	day	r0	dnes
+sk	L	day	r1	zajtra
+sk	L	day	r2	pozajtra
+sk	L	hour	f:few	o {0} hodiny
+sk	L	hour	f:many	o {0} hodiny
+sk	L	hour	f:one	o {0} hodinu
+sk	L	hour	f:other	o {0} hodín
+sk	L	hour	p:many	pred {0} hodinou
+sk	L	hour	p:one	pred {0} hodinou
+sk	L	hour	p:other	pred {0} hodinami
+sk	L	hour	r0	v tejto hodine
+sk	L	minute	f:few	o {0} minúty
+sk	L	minute	f:many	o {0} minúty
+sk	L	minute	f:one	o {0} minútu
+sk	L	minute	f:other	o {0} minút
+sk	L	minute	p:many	pred {0} minúty
+sk	L	minute	p:one	pred {0} minútou
+sk	L	minute	p:other	pred {0} minútami
+sk	L	minute	r0	v tejto minúte
+sk	L	month	f:few	o {0} mesiace
+sk	L	month	f:many	o {0} mesiaca
+sk	L	month	f:one	o {0} mesiac
+sk	L	month	f:other	o {0} mesiacov
+sk	L	month	p:many	pred {0} mesiaca
+sk	L	month	p:one	pred {0} mesiacom
+sk	L	month	p:other	pred {0} mesiacmi
+sk	L	month	r-1	minulý mesiac
+sk	L	month	r0	tento mesiac
+sk	L	month	r1	budúci mesiac
+sk	L	quarter	f:few	o {0} štvrťroky
+sk	L	quarter	f:many	o {0} štvrťroka
+sk	L	quarter	f:one	o {0} štvrťrok
+sk	L	quarter	f:other	o {0} štvrťrokov
+sk	L	quarter	p:many	pred {0} štvrťroka
+sk	L	quarter	p:one	pred {0} štvrťrokom
+sk	L	quarter	p:other	pred {0} štvrťrokmi
+sk	L	quarter	r-1	minulý štvrťrok
+sk	L	quarter	r0	tento štvrťrok
+sk	L	quarter	r1	budúci štvrťrok
+sk	L	second	f:few	o {0} sekundy
+sk	L	second	f:many	o {0} sekundy
+sk	L	second	f:one	o {0} sekundu
+sk	L	second	f:other	o {0} sekúnd
+sk	L	second	p:many	pred {0} sekundy
+sk	L	second	p:one	pred {0} sekundou
+sk	L	second	p:other	pred {0} sekundami
+sk	L	second	r0	teraz
+sk	L	week	f:few	o {0} týždne
+sk	L	week	f:many	o {0} týždňa
+sk	L	week	f:one	o {0} týždeň
+sk	L	week	f:other	o {0} týždňov
+sk	L	week	p:many	pred {0} týždňa
+sk	L	week	p:one	pred {0} týždňom
+sk	L	week	p:other	pred {0} týždňami
+sk	L	week	r-1	minulý týždeň
+sk	L	week	r0	tento týždeň
+sk	L	week	r1	budúci týždeň
+sk	L	year	f:few	o {0} roky
+sk	L	year	f:many	o {0} roka
+sk	L	year	f:one	o {0} rok
+sk	L	year	f:other	o {0} rokov
+sk	L	year	p:many	pred {0} roka
+sk	L	year	p:one	pred {0} rokom
+sk	L	year	p:other	pred {0} rokmi
+sk	L	year	r-1	minulý rok
+sk	L	year	r0	tento rok
+sk	L	year	r1	budúci rok
+sk	S	day	f:other	o {0} d.
+sk	S	day	p:other	pred {0} d.
+sk	S	hour	f:other	o {0} h
+sk	S	hour	p:other	pred {0} h
+sk	S	minute	f:other	o {0} min
+sk	S	minute	p:other	pred {0} min
+sk	S	month	f:other	o {0} mes.
+sk	S	month	p:other	pred {0} mes.
+sk	S	month	r-1	minulý mes.
+sk	S	month	r0	tento mes.
+sk	S	month	r1	budúci mes.
+sk	S	quarter	f:other	o {0} štvrťr.
+sk	S	quarter	p:other	pred {0} štvrťr.
+sk	S	quarter	r-1	minulý štvrťr.
+sk	S	quarter	r0	tento štvrťr.
+sk	S	quarter	r1	budúci štvrťr.
+sk	S	second	f:other	o {0} s
+sk	S	second	p:other	pred {0} s
+sk	S	week	f:other	o {0} týž.
+sk	S	week	p:other	pred {0} týž.
+sk	S	week	r-1	minulý týž.
+sk	S	week	r0	tento týž.
+sk	S	week	r1	budúci týž.
+sk	S	year	f:other	o {0} r.
+sk	S	year	p:other	pred {0} r.
+sl	L	day	f:one	čez {0} dan
+sl	L	day	f:other	čez {0} dni
+sl	L	day	f:two	čez {0} dneva
+sl	L	day	p:one	pred {0} dnevom
+sl	L	day	p:other	pred {0} dnevi
+sl	L	day	p:two	pred {0} dnevoma
+sl	L	day	r-1	včeraj
+sl	L	day	r-2	predvčerajšnjim
+sl	L	day	r0	danes
+sl	L	day	r1	jutri
+sl	L	day	r2	pojutrišnjem
+sl	L	hour	f:few	čez {0} ure
+sl	L	hour	f:one	čez {0} uro
+sl	L	hour	f:other	čez {0} ur
+sl	L	hour	f:two	čez {0} uri
+sl	L	hour	p:one	pred {0} uro
+sl	L	hour	p:other	pred {0} urami
+sl	L	hour	p:two	pred {0} urama
+sl	L	hour	r0	v tej uri
+sl	L	minute	f:few	čez {0} minute
+sl	L	minute	f:one	čez {0} minuto
+sl	L	minute	f:other	čez {0} minut
+sl	L	minute	f:two	čez {0} minuti
+sl	L	minute	p:one	pred {0} minuto
+sl	L	minute	p:other	pred {0} minutami
+sl	L	minute	p:two	pred {0} minutama
+sl	L	minute	r0	to minuto
+sl	L	month	f:few	čez {0} mesece
+sl	L	month	f:one	čez {0} mesec
+sl	L	month	f:other	čez {0} mesecev
+sl	L	month	f:two	čez {0} meseca
+sl	L	month	p:one	pred {0} mesecem
+sl	L	month	p:other	pred {0} meseci
+sl	L	month	p:two	pred {0} mesecema
+sl	L	month	r-1	prejšnji mesec
+sl	L	month	r0	ta mesec
+sl	L	month	r1	naslednji mesec
+sl	L	quarter	f:few	čez {0} četrtletja
+sl	L	quarter	f:one	čez {0} četrtletje
+sl	L	quarter	f:other	čez {0} četrtletij
+sl	L	quarter	f:two	čez {0} četrtletji
+sl	L	quarter	p:one	pred {0} četrtletjem
+sl	L	quarter	p:other	pred {0} četrtletji
+sl	L	quarter	p:two	pred {0} četrtletjema
+sl	L	quarter	r-1	zadnje četrtletje
+sl	L	quarter	r0	to četrtletje
+sl	L	quarter	r1	naslednje četrtletje
+sl	L	second	f:few	čez {0} sekunde
+sl	L	second	f:one	čez {0} sekundo
+sl	L	second	f:other	čez {0} sekund
+sl	L	second	f:two	čez {0} sekundi
+sl	L	second	p:one	pred {0} sekundo
+sl	L	second	p:other	pred {0} sekundami
+sl	L	second	p:two	pred {0} sekundama
+sl	L	second	r0	zdaj
+sl	L	week	f:few	čez {0} tedne
+sl	L	week	f:one	čez {0} teden
+sl	L	week	f:other	čez {0} tednov
+sl	L	week	f:two	čez {0} tedna
+sl	L	week	p:one	pred {0} tednom
+sl	L	week	p:other	pred {0} tedni
+sl	L	week	p:two	pred {0} tednoma
+sl	L	week	r-1	prejšnji teden
+sl	L	week	r0	ta teden
+sl	L	week	r1	naslednji teden
+sl	L	year	f:few	čez {0} leta
+sl	L	year	f:one	čez {0} leto
+sl	L	year	f:other	čez {0} let
+sl	L	year	f:two	čez {0} leti
+sl	L	year	p:one	pred {0} letom
+sl	L	year	p:other	pred {0} leti
+sl	L	year	p:two	pred {0} letoma
+sl	L	year	r-1	lani
+sl	L	year	r0	letos
+sl	L	year	r1	naslednje leto
+sl	N	hour	f:other	čez {0} h
+sl	N	hour	p:other	pred {0} h
+sl	N	minute	f:other	čez {0} min
+sl	N	minute	p:other	pred {0} min
+sl	N	month	r-1	prej. mes.
+sl	N	month	r1	nasl. mes.
+sl	N	quarter	f:other	čez {0} četr.
+sl	N	quarter	p:other	pred {0} četr.
+sl	N	week	r-1	prej. ted.
+sl	N	week	r1	nasl. ted.
+sl	S	minute	f:other	čez {0} min.
+sl	S	minute	p:other	pred {0} min.
+sl	S	month	f:other	čez {0} mes.
+sl	S	month	p:other	pred {0} mes.
+sl	S	month	r-1	prejšnji mes.
+sl	S	month	r0	ta mes.
+sl	S	month	r1	naslednji mes.
+sl	S	quarter	f:other	čez {0} četrtl.
+sl	S	quarter	p:other	pred {0} četrtl.
+sl	S	second	f:other	čez {0} s
+sl	S	second	p:other	pred {0} s
+sl	S	week	f:other	čez {0} ted.
+sl	S	week	p:other	pred {0} ted.
+sl	S	week	r-1	prejšnji ted.
+sl	S	week	r0	ta ted.
+sl	S	week	r1	naslednji ted.
+sq	L	day	f:one	pas {0} dite
+sq	L	day	f:other	pas {0} ditësh
+sq	L	day	p:other	{0} ditë më parë
+sq	L	day	r-1	dje
+sq	L	day	r0	sot
+sq	L	day	r1	nesër
+sq	L	hour	f:one	pas {0} ore
+sq	L	hour	f:other	pas {0} orësh
+sq	L	hour	p:other	{0} orë më parë
+sq	L	hour	r0	këtë orë
+sq	L	minute	f:one	pas {0} minute
+sq	L	minute	f:other	pas {0} minutash
+sq	L	minute	p:one	{0} minutë më parë
+sq	L	minute	p:other	{0} minuta më parë
+sq	L	minute	r0	këtë minutë
+sq	L	month	f:one	pas {0} muaji
+sq	L	month	f:other	pas {0} muajsh
+sq	L	month	p:other	{0} muaj më parë
+sq	L	month	r-1	muajin e kaluar
+sq	L	month	r0	këtë muaj
+sq	L	month	r1	muajin e ardhshëm
+sq	L	quarter	f:one	pas {0} tremujori
+sq	L	quarter	f:other	pas {0} tremujorësh
+sq	L	quarter	p:one	{0} tremujor më parë
+sq	L	quarter	p:other	{0} tremujorë më parë
+sq	L	quarter	r-1	tremujorin e kaluar
+sq	L	quarter	r0	këtë tremujor
+sq	L	quarter	r1	tremujorin e ardhshëm
+sq	L	second	f:one	pas {0} sekonde
+sq	L	second	f:other	pas {0} sekondash
+sq	L	second	p:one	{0} sekondë më parë
+sq	L	second	p:other	{0} sekonda më parë
+sq	L	second	r0	tani
+sq	L	week	f:one	pas {0} jave
+sq	L	week	f:other	pas {0} javësh
+sq	L	week	p:other	{0} javë më parë
+sq	L	week	r-1	javën e kaluar
+sq	L	week	r0	këtë javë
+sq	L	week	r1	javën e ardhshme
+sq	L	year	f:one	pas {0} viti
+sq	L	year	f:other	pas {0} vjetësh
+sq	L	year	p:one	{0} vit më parë
+sq	L	year	p:other	{0} vjet më parë
+sq	L	year	r-1	vjet
+sq	L	year	r0	sivjet
+sq	L	year	r1	mot
+sq	S	minute	f:other	pas {0} min
+sq	S	minute	p:other	{0} min më parë
+sq	S	second	f:other	pas {0} sek
+sq	S	second	p:other	{0} sek më parë
+sq	S	year	r-1	vitin e kaluar
+sq	S	year	r0	këtë vit
+sq	S	year	r1	vitin e ardhshëm
+sr	L	day	f:one	за {0} дан
+sr	L	day	f:other	за {0} дана
+sr	L	day	p:other	пре {0} дана
+sr	L	day	r-1	јуче
+sr	L	day	r-2	прекјуче
+sr	L	day	r0	данас
+sr	L	day	r1	сутра
+sr	L	day	r2	прекосутра
+sr	L	hour	f:few	за {0} сата
+sr	L	hour	f:one	за {0} сат
+sr	L	hour	f:other	за {0} сати
+sr	L	hour	p:few	пре {0} сата
+sr	L	hour	p:one	пре {0} сата
+sr	L	hour	p:other	пре {0} сати
+sr	L	hour	r0	овог сата
+sr	L	minute	f:one	за {0} минут
+sr	L	minute	f:other	за {0} минута
+sr	L	minute	p:other	пре {0} минута
+sr	L	minute	r0	овог минута
+sr	L	month	f:few	за {0} месеца
+sr	L	month	f:one	за {0} месец
+sr	L	month	f:other	за {0} месеци
+sr	L	month	p:few	пре {0} месеца
+sr	L	month	p:one	пре {0} месеца
+sr	L	month	p:other	пре {0} месеци
+sr	L	month	r-1	прошлог месеца
+sr	L	month	r0	овог месеца
+sr	L	month	r1	следећег месеца
+sr	L	quarter	f:one	за {0} квартал
+sr	L	quarter	f:other	за {0} квартала
+sr	L	quarter	p:other	пре {0} квартала
+sr	L	quarter	r-1	прошлог квартала
+sr	L	quarter	r0	овог квартала
+sr	L	quarter	r1	следећег квартала
+sr	L	second	f:few	за {0} секунде
+sr	L	second	f:one	за {0} секунду
+sr	L	second	f:other	за {0} секунди
+sr	L	second	p:few	пре {0} секунде
+sr	L	second	p:one	пре {0} секунде
+sr	L	second	p:other	пре {0} секунди
+sr	L	second	r0	сада
+sr	L	week	f:few	за {0} недеље
+sr	L	week	f:one	за {0} недељу
+sr	L	week	f:other	за {0} недеља
+sr	L	week	p:few	пре {0} недеље
+sr	L	week	p:one	пре {0} недеље
+sr	L	week	p:other	пре {0} недеља
+sr	L	week	r-1	прошле недеље
+sr	L	week	r0	ове недеље
+sr	L	week	r1	следеће недеље
+sr	L	year	f:few	за {0} године
+sr	L	year	f:one	за {0} годину
+sr	L	year	f:other	за {0} година
+sr	L	year	p:few	пре {0} године
+sr	L	year	p:one	пре {0} године
+sr	L	year	p:other	пре {0} година
+sr	L	year	r-1	прошле године
+sr	L	year	r0	ове године
+sr	L	year	r1	следеће године
+sr	N	month	f:other	за {0} м.
+sr	N	month	p:other	пре {0} м.
+sr	N	second	f:other	за {0} с.
+sr	N	second	p:other	пре {0} с.
+sr	N	week	f:other	за {0} н.
+sr	N	week	p:other	пре {0} н.
+sr	N	week	r-1	прошле н.
+sr	N	week	r0	ове н.
+sr	N	week	r1	следеће н.
+sr	N	year	f:other	за {0} г.
+sr	N	year	p:other	пре {0} г.
+sr	N	year	r-1	прошле г.
+sr	N	year	r0	ове г.
+sr	N	year	r1	следеће г.
+sr	S	day	f:other	за {0} д.
+sr	S	day	p:other	пре {0} д.
+sr	S	hour	f:other	за {0} ч.
+sr	S	hour	p:other	пре {0} ч.
+sr	S	minute	f:other	за {0} мин.
+sr	S	minute	p:other	пре {0} мин.
+sr	S	month	f:other	за {0} мес.
+sr	S	month	p:other	пре {0} мес.
+sr	S	month	r-1	прошлог мес.
+sr	S	month	r0	овог мес.
+sr	S	month	r1	следећег мес.
+sr	S	quarter	f:other	за {0} кв.
+sr	S	quarter	p:other	пре {0} кв.
+sr	S	second	f:other	за {0} сек.
+sr	S	second	p:other	пре {0} сек.
+sr	S	week	f:other	за {0} нед.
+sr	S	week	p:other	пре {0} нед.
+sr	S	week	r-1	прошле нед.
+sr	S	week	r0	ове нед.
+sr	S	week	r1	следеће нед.
+sr	S	year	f:other	за {0} год.
+sr	S	year	p:other	пре {0} год.
+sr	S	year	r-1	прошле год.
+sr	S	year	r0	ове год.
+sr	S	year	r1	следеће год.
+sv	L	day	f:one	om {0} dag
+sv	L	day	f:other	om {0} dagar
+sv	L	day	p:one	för {0} dag sedan
+sv	L	day	p:other	för {0} dagar sedan
+sv	L	day	r-1	i går
+sv	L	day	r-2	i förrgår
+sv	L	day	r0	i dag
+sv	L	day	r1	i morgon
+sv	L	day	r2	i övermorgon
+sv	L	hour	f:one	om {0} timme
+sv	L	hour	f:other	om {0} timmar
+sv	L	hour	p:one	för {0} timme sedan
+sv	L	hour	p:other	för {0} timmar sedan
+sv	L	hour	r0	denna timme
+sv	L	minute	f:one	om {0} minut
+sv	L	minute	f:other	om {0} minuter
+sv	L	minute	p:one	för {0} minut sedan
+sv	L	minute	p:other	för {0} minuter sedan
+sv	L	minute	r0	denna minut
+sv	L	month	f:one	om {0} månad
+sv	L	month	f:other	om {0} månader
+sv	L	month	p:one	för {0} månad sedan
+sv	L	month	p:other	för {0} månader sedan
+sv	L	month	r-1	förra månaden
+sv	L	month	r0	den här månaden
+sv	L	month	r1	nästa månad
+sv	L	quarter	f:other	om {0} kvartal
+sv	L	quarter	p:other	för {0} kvartal sedan
+sv	L	quarter	r-1	förra kvartalet
+sv	L	quarter	r0	detta kvartal
+sv	L	quarter	r1	nästa kvartal
+sv	L	second	f:one	om {0} sekund
+sv	L	second	f:other	om {0} sekunder
+sv	L	second	p:one	för {0} sekund sedan
+sv	L	second	p:other	för {0} sekunder sedan
+sv	L	second	r0	nu
+sv	L	week	f:one	om {0} vecka
+sv	L	week	f:other	om {0} veckor
+sv	L	week	p:one	för {0} vecka sedan
+sv	L	week	p:other	för {0} veckor sedan
+sv	L	week	r-1	förra veckan
+sv	L	week	r0	denna vecka
+sv	L	week	r1	nästa vecka
+sv	L	year	f:other	om {0} år
+sv	L	year	p:other	för {0} år sedan
+sv	L	year	r-1	förra året
+sv	L	year	r0	i år
+sv	L	year	r1	nästa år
+sv	N	day	f:other	+{0} d
+sv	N	day	p:other	−{0} d
+sv	N	day	r-1	igår
+sv	N	day	r0	idag
+sv	N	day	r1	imorgon
+sv	N	hour	f:other	+{0} h
+sv	N	hour	p:other	−{0} h
+sv	N	minute	f:other	+{0} min
+sv	N	minute	p:other	−{0} min
+sv	N	month	f:other	+{0} mån.
+sv	N	month	p:other	−{0} mån
+sv	N	quarter	f:other	+{0} kv.
+sv	N	quarter	p:other	−{0} kv
+sv	N	second	f:other	+{0} s
+sv	N	second	p:other	−{0} s
+sv	N	week	f:other	+{0} v.
+sv	N	week	p:other	−{0} v
+sv	N	year	f:other	+{0} år
+sv	N	year	p:other	−{0} år
+sv	S	day	f:other	om {0} d
+sv	S	day	p:one	för {0} d sedan
+sv	S	day	p:other	för {0} d sedan
+sv	S	hour	f:other	om {0} tim
+sv	S	hour	p:other	för {0} tim sedan
+sv	S	minute	f:other	om {0} min
+sv	S	minute	p:other	för {0} min sen
+sv	S	month	f:other	om {0} mån.
+sv	S	month	p:other	för {0} mån. sen
+sv	S	month	r-1	förra mån.
+sv	S	month	r0	denna mån.
+sv	S	month	r1	nästa mån.
+sv	S	quarter	f:other	om {0} kv.
+sv	S	quarter	p:other	för {0} kv. sen
+sv	S	quarter	r-1	förra kv.
+sv	S	quarter	r0	detta kv.
+sv	S	quarter	r1	nästa kv.
+sv	S	second	f:one	om {0} sek
+sv	S	second	f:other	om {0} sek
+sv	S	second	p:other	för {0} s sen
+sv	S	week	f:other	om {0} v.
+sv	S	week	p:other	för {0} v. sedan
+sv	S	week	r-1	förra v.
+sv	S	week	r0	denna v.
+sv	S	week	r1	nästa v.
+sv	S	year	p:other	för {0} år sen
+ta	L	day	f:one	{0} நாளில்
+ta	L	day	f:other	{0} நாட்களில்
+ta	L	day	p:one	{0} நாளுக்கு முன்
+ta	L	day	p:other	{0} நாட்களுக்கு முன்
+ta	L	day	r-1	நேற்று
+ta	L	day	r-2	நேற்று முன்தினம்
+ta	L	day	r0	இன்று
+ta	L	day	r1	நாளை
+ta	L	day	r2	நாளை மறுநாள்
+ta	L	hour	f:other	{0} மணிநேரத்தில்
+ta	L	hour	p:other	{0} மணிநேரம் முன்
+ta	L	hour	r0	இந்த ஒரு மணிநேரத்தில்
+ta	L	minute	f:one	{0} நிமிடத்தில்
+ta	L	minute	f:other	{0} நிமிடங்களில்
+ta	L	minute	p:one	{0} நிமிடத்திற்கு முன்
+ta	L	minute	p:other	{0} நிமிடங்களுக்கு முன்
+ta	L	minute	r0	இந்த ஒரு நிமிடத்தில்
+ta	L	month	f:one	{0} மாதத்தில்
+ta	L	month	f:other	{0} மாதங்களில்
+ta	L	month	p:one	{0} மாதத்துக்கு முன்
+ta	L	month	p:other	{0} மாதங்களுக்கு முன்
+ta	L	month	r-1	கடந்த மாதம்
+ta	L	month	r0	இந்த மாதம்
+ta	L	month	r1	அடுத்த மாதம்
+ta	L	quarter	f:one	+{0} காலாண்டில்
+ta	L	quarter	f:other	{0} காலாண்டுகளில்
+ta	L	quarter	p:one	{0} காலாண்டுக்கு முன்
+ta	L	quarter	p:other	{0} காலாண்டுகளுக்கு முன்
+ta	L	quarter	r-1	கடந்த காலாண்டு
+ta	L	quarter	r0	இந்த காலாண்டு
+ta	L	quarter	r1	அடுத்த காலாண்டு
+ta	L	second	f:one	{0} விநாடியில்
+ta	L	second	f:other	{0} விநாடிகளில்
+ta	L	second	p:one	{0} விநாடிக்கு முன்
+ta	L	second	p:other	{0} விநாடிகளுக்கு முன்
+ta	L	second	r0	இப்போது
+ta	L	week	f:one	{0} வாரத்தில்
+ta	L	week	f:other	{0} வாரங்களில்
+ta	L	week	p:one	{0} வாரத்திற்கு முன்
+ta	L	week	p:other	{0} வாரங்களுக்கு முன்
+ta	L	week	r-1	கடந்த வாரம்
+ta	L	week	r0	இந்த வாரம்
+ta	L	week	r1	அடுத்த வாரம்
+ta	L	year	f:one	{0} ஆண்டில்
+ta	L	year	f:other	{0} ஆண்டுகளில்
+ta	L	year	p:one	{0} ஆண்டிற்கு முன்
+ta	L	year	p:other	{0} ஆண்டுகளுக்கு முன்
+ta	L	year	r-1	கடந்த ஆண்டு
+ta	L	year	r0	இந்த ஆண்டு
+ta	L	year	r1	அடுத்த ஆண்டு
+ta	N	day	f:other	{0} நா.
+ta	N	day	p:other	{0} நா. முன்
+ta	N	hour	f:other	{0} ம.
+ta	N	minute	f:other	{0} நி.
+ta	N	minute	p:other	{0} நி. முன்
+ta	N	month	f:other	{0} மா.
+ta	N	month	p:other	{0} மா. முன்
+ta	N	quarter	f:other	{0} கா.
+ta	N	second	f:other	{0} வி.
+ta	N	week	f:other	{0} வா.
+ta	N	week	p:other	{0} வா. முன்
+ta	N	year	f:other	{0} ஆ.
+ta	N	year	p:other	{0} ஆ. முன்
+ta	S	hour	p:other	{0} ம. முன்
+ta	S	minute	f:other	{0} நிமி.
+ta	S	minute	p:other	{0} நிமி. முன்
+ta	S	month	f:other	{0} மாத.
+ta	S	month	p:other	{0} மாத. முன்
+ta	S	quarter	p:other	{0} கா. முன்
+ta	S	quarter	r-1	இறுதி காலாண்டு
+ta	S	second	p:other	{0} வி. முன்
+ta	S	week	f:other	{0} வார.
+ta	S	week	p:other	{0} வார. முன்
+te	L	day	f:one	{0} రోజులో
+te	L	day	f:other	{0} రోజుల్లో
+te	L	day	p:one	{0} రోజు క్రితం
+te	L	day	p:other	{0} రోజుల క్రితం
+te	L	day	r-1	నిన్న
+te	L	day	r-2	మొన్న
+te	L	day	r0	ఈ రోజు
+te	L	day	r1	రేపు
+te	L	day	r2	ఎల్లుండి
+te	L	hour	f:one	{0} గంటలో
+te	L	hour	f:other	{0} గంటల్లో
+te	L	hour	p:one	{0} గంట క్రితం
+te	L	hour	p:other	{0} గంటల క్రితం
+te	L	hour	r0	ఈ గంట
+te	L	minute	f:one	{0} నిమిషంలో
+te	L	minute	f:other	{0} నిమిషాల్లో
+te	L	minute	p:one	{0} నిమిషం క్రితం
+te	L	minute	p:other	{0} నిమిషాల క్రితం
+te	L	minute	r0	ఈ నిమిషం
+te	L	month	f:one	{0} నెలలో
+te	L	month	f:other	{0} నెలల్లో
+te	L	month	p:one	{0} నెల క్రితం
+te	L	month	p:other	{0} నెలల క్రితం
+te	L	month	r-1	గత నెల
+te	L	month	r0	ఈ నెల
+te	L	month	r1	తదుపరి నెల
+te	L	quarter	f:one	{0} త్రైమాసికంలో
+te	L	quarter	f:other	{0} త్రైమాసికాల్లో
+te	L	quarter	p:one	{0} త్రైమాసికం క్రితం
+te	L	quarter	p:other	{0} త్రైమాసికాల క్రితం
+te	L	quarter	r-1	గత త్రైమాసికం
+te	L	quarter	r0	ఈ త్రైమాసికం
+te	L	quarter	r1	తదుపరి త్రైమాసికం
+te	L	second	f:one	{0} సెకనులో
+te	L	second	f:other	{0} సెకన్లలో
+te	L	second	p:one	{0} సెకను క్రితం
+te	L	second	p:other	{0} సెకన్ల క్రితం
+te	L	second	r0	ప్రస్తుతం
+te	L	week	f:one	{0} వారంలో
+te	L	week	f:other	{0} వారాల్లో
+te	L	week	p:one	{0} వారం క్రితం
+te	L	week	p:other	{0} వారాల క్రితం
+te	L	week	r-1	గత వారం
+te	L	week	r0	ఈ వారం
+te	L	week	r1	తదుపరి వారం
+te	L	year	f:one	{0} సంవత్సరంలో
+te	L	year	f:other	{0} సంవత్సరాల్లో
+te	L	year	p:one	{0} సంవత్సరం క్రితం
+te	L	year	p:other	{0} సంవత్సరాల క్రితం
+te	L	year	r-1	గత సంవత్సరం
+te	L	year	r0	ఈ సంవత్సరం
+te	L	year	r1	తదుపరి సంవత్సరం
+te	N	quarter	f:one	{0} త్రైమాసికంలో
+te	N	quarter	f:other	{0} త్రైమాసికాల్లో
+te	N	second	f:one	{0} సెక.లో
+te	N	second	f:other	{0} సెక. లో
+te	N	year	r-1	గత సం.
+te	N	year	r0	ఈ సం.
+te	N	year	r1	తదుపరి సం.
+te	S	hour	f:other	{0} గం.లో
+te	S	hour	p:other	{0} గం. క్రితం
+te	S	minute	f:other	{0} నిమి.లో
+te	S	minute	p:other	{0} నిమి. క్రితం
+te	S	quarter	f:one	{0} త్రైమా.లో
+te	S	quarter	f:other	{0} త్రైమా.ల్లో
+te	S	quarter	p:other	{0} త్రైమా. క్రితం
+te	S	second	p:other	{0} సెక. క్రితం
+te	S	year	f:one	{0} సం.లో
+te	S	year	f:other	{0} సం.ల్లో
+te	S	year	p:other	{0} సం. క్రితం
+te	S	year	r-1	గత సంవ.
+te	S	year	r0	ఈ సంవ.
+te	S	year	r1	తదుపరి సంవ.
+th	L	day	f:other	ในอีก {0} วัน
+th	L	day	p:other	{0} วันที่ผ่านมา
+th	L	day	r-1	เมื่อวาน
+th	L	day	r-2	เมื่อวานซืน
+th	L	day	r0	วันนี้
+th	L	day	r1	พรุ่งนี้
+th	L	day	r2	มะรืนนี้
+th	L	hour	f:other	ในอีก {0} ชั่วโมง
+th	L	hour	p:other	{0} ชั่วโมงที่ผ่านมา
+th	L	hour	r0	ชั่วโมงนี้
+th	L	minute	f:other	ในอีก {0} นาที
+th	L	minute	p:other	{0} นาทีที่ผ่านมา
+th	L	minute	r0	นาทีนี้
+th	L	month	f:other	ในอีก {0} เดือน
+th	L	month	p:other	{0} เดือนที่ผ่านมา
+th	L	month	r-1	เดือนที่แล้ว
+th	L	month	r0	เดือนนี้
+th	L	month	r1	เดือนหน้า
+th	L	quarter	f:other	ในอีก {0} ไตรมาส
+th	L	quarter	p:other	{0} ไตรมาสที่แล้ว
+th	L	quarter	r-1	ไตรมาสที่แล้ว
+th	L	quarter	r0	ไตรมาสนี้
+th	L	quarter	r1	ไตรมาสหน้า
+th	L	second	f:other	ในอีก {0} วินาที
+th	L	second	p:other	{0} วินาทีที่ผ่านมา
+th	L	second	r0	ขณะนี้
+th	L	week	f:other	ในอีก {0} สัปดาห์
+th	L	week	p:other	{0} สัปดาห์ที่ผ่านมา
+th	L	week	r-1	สัปดาห์ที่แล้ว
+th	L	week	r0	สัปดาห์นี้
+th	L	week	r1	สัปดาห์หน้า
+th	L	year	f:other	ในอีก {0} ปี
+th	L	year	p:other	{0} ปีที่แล้ว
+th	L	year	r-1	ปีที่แล้ว
+th	L	year	r0	ปีนี้
+th	L	year	r1	ปีหน้า
+th	S	day	f:other	ใน {0} วัน
+th	S	day	p:other	{0} วันที่แล้ว
+th	S	hour	f:other	ใน {0} ชม.
+th	S	hour	p:other	{0} ชม. ที่แล้ว
+th	S	minute	f:other	ใน {0} นาที
+th	S	minute	p:other	{0} นาทีที่แล้ว
+th	S	month	f:other	ใน {0} เดือน
+th	S	month	p:other	{0} เดือนที่แล้ว
+th	S	quarter	f:other	ใน {0} ไตรมาส
+th	S	second	f:other	ใน {0} วินาที
+th	S	second	p:other	{0} วินาทีที่แล้ว
+th	S	week	f:other	ใน {0} สัปดาห์
+th	S	week	p:other	{0} สัปดาห์ที่แล้ว
+th	S	year	f:other	ใน {0} ปี
+tr	L	day	f:other	{0} gün sonra
+tr	L	day	p:other	{0} gün önce
+tr	L	day	r-1	dün
+tr	L	day	r-2	evvelsi gün
+tr	L	day	r0	bugün
+tr	L	day	r1	yarın
+tr	L	day	r2	öbür gün
+tr	L	hour	f:other	{0} saat sonra
+tr	L	hour	p:other	{0} saat önce
+tr	L	hour	r0	bu saat
+tr	L	minute	f:other	{0} dakika sonra
+tr	L	minute	p:other	{0} dakika önce
+tr	L	minute	r0	bu dakika
+tr	L	month	f:other	{0} ay sonra
+tr	L	month	p:other	{0} ay önce
+tr	L	month	r-1	geçen ay
+tr	L	month	r0	bu ay
+tr	L	month	r1	gelecek ay
+tr	L	quarter	f:other	{0} çeyrek sonra
+tr	L	quarter	p:other	{0} çeyrek önce
+tr	L	quarter	r-1	geçen çeyrek
+tr	L	quarter	r0	bu çeyrek
+tr	L	quarter	r1	gelecek çeyrek
+tr	L	second	f:other	{0} saniye sonra
+tr	L	second	p:other	{0} saniye önce
+tr	L	second	r0	şimdi
+tr	L	week	f:other	{0} hafta sonra
+tr	L	week	p:other	{0} hafta önce
+tr	L	week	r-1	geçen hafta
+tr	L	week	r0	bu hafta
+tr	L	week	r1	gelecek hafta
+tr	L	year	f:other	{0} yıl sonra
+tr	L	year	p:other	{0} yıl önce
+tr	L	year	r-1	geçen yıl
+tr	L	year	r0	bu yıl
+tr	L	year	r1	gelecek yıl
+tr	S	hour	f:other	{0} sa. sonra
+tr	S	hour	p:other	{0} sa. önce
+tr	S	minute	f:other	{0} dk. sonra
+tr	S	minute	p:other	{0} dk. önce
+tr	S	quarter	f:other	{0} çyr. sonra
+tr	S	quarter	p:other	{0} çyr. önce
+tr	S	quarter	r-1	geçen çyr.
+tr	S	quarter	r0	bu çyr.
+tr	S	quarter	r1	gelecek çyr.
+tr	S	second	f:other	{0} sn. sonra
+tr	S	second	p:other	{0} sn. önce
+tr	S	week	f:other	{0} hf. sonra
+tr	S	week	p:other	{0} hf. önce
+tr	S	week	r-1	geçen hf.
+tr	S	week	r0	bu hf.
+tr	S	week	r1	gelecek hf.
+uk	L	day	f:few	через {0} дні
+uk	L	day	f:many	через {0} днів
+uk	L	day	f:one	через {0} день
+uk	L	day	f:other	через {0} дня
+uk	L	day	p:few	{0} дні тому
+uk	L	day	p:many	{0} днів тому
+uk	L	day	p:one	{0} день тому
+uk	L	day	p:other	{0} дня тому
+uk	L	day	r-1	учора
+uk	L	day	r-2	позавчора
+uk	L	day	r0	сьогодні
+uk	L	day	r1	завтра
+uk	L	day	r2	післязавтра
+uk	L	hour	f:many	через {0} годин
+uk	L	hour	f:one	через {0} годину
+uk	L	hour	f:other	через {0} години
+uk	L	hour	p:many	{0} годин тому
+uk	L	hour	p:one	{0} годину тому
+uk	L	hour	p:other	{0} години тому
+uk	L	hour	r0	цієї години
+uk	L	minute	f:many	через {0} хвилин
+uk	L	minute	f:one	через {0} хвилину
+uk	L	minute	f:other	через {0} хвилини
+uk	L	minute	p:many	{0} хвилин тому
+uk	L	minute	p:one	{0} хвилину тому
+uk	L	minute	p:other	{0} хвилини тому
+uk	L	minute	r0	цієї хвилини
+uk	L	month	f:few	через {0} місяці
+uk	L	month	f:many	через {0} місяців
+uk	L	month	f:one	через {0} місяць
+uk	L	month	f:other	через {0} місяця
+uk	L	month	p:few	{0} місяці тому
+uk	L	month	p:many	{0} місяців тому
+uk	L	month	p:one	{0} місяць тому
+uk	L	month	p:other	{0} місяця тому
+uk	L	month	r-1	минулого місяця
+uk	L	month	r0	цього місяця
+uk	L	month	r1	наступного місяця
+uk	L	quarter	f:few	через {0} квартали
+uk	L	quarter	f:many	через {0} кварталів
+uk	L	quarter	f:one	через {0} квартал
+uk	L	quarter	f:other	через {0} кварталу
+uk	L	quarter	p:few	{0} квартали тому
+uk	L	quarter	p:many	{0} кварталів тому
+uk	L	quarter	p:one	{0} квартал тому
+uk	L	quarter	p:other	{0} кварталу тому
+uk	L	quarter	r-1	минулого кварталу
+uk	L	quarter	r0	цього кварталу
+uk	L	quarter	r1	наступного кварталу
+uk	L	second	f:many	через {0} секунд
+uk	L	second	f:one	через {0} секунду
+uk	L	second	f:other	через {0} секунди
+uk	L	second	p:many	{0} секунд тому
+uk	L	second	p:one	{0} секунду тому
+uk	L	second	p:other	{0} секунди тому
+uk	L	second	r0	зараз
+uk	L	week	f:few	через {0} тижні
+uk	L	week	f:many	через {0} тижнів
+uk	L	week	f:one	через {0} тиждень
+uk	L	week	f:other	через {0} тижня
+uk	L	week	p:few	{0} тижні тому
+uk	L	week	p:many	{0} тижнів тому
+uk	L	week	p:one	{0} тиждень тому
+uk	L	week	p:other	{0} тижня тому
+uk	L	week	r-1	минулого тижня
+uk	L	week	r0	цього тижня
+uk	L	week	r1	наступного тижня
+uk	L	year	f:few	через {0} роки
+uk	L	year	f:many	через {0} років
+uk	L	year	f:one	через {0} рік
+uk	L	year	f:other	через {0} року
+uk	L	year	p:few	{0} роки тому
+uk	L	year	p:many	{0} років тому
+uk	L	year	p:one	{0} рік тому
+uk	L	year	p:other	{0} року тому
+uk	L	year	r-1	минулого року
+uk	L	year	r0	цього року
+uk	L	year	r1	наступного року
+uk	N	day	f:other	за {0} дн.
+uk	N	hour	f:other	за {0} год
+uk	N	minute	f:other	за {0} хв
+uk	N	month	f:other	за {0} міс.
+uk	N	month	r-1	мин. міс.
+uk	N	month	r0	цього міс.
+uk	N	month	r1	наст. міс.
+uk	N	quarter	f:other	за {0} кв.
+uk	N	second	f:other	за {0} с
+uk	N	week	f:other	за {0} тиж.
+uk	N	week	r-1	минулого тижня
+uk	N	week	r1	наступного тижня
+uk	N	year	f:other	за {0} р.
+uk	N	year	r0	цього року
+uk	N	year	r1	наст. р.
+uk	S	day	f:other	через {0} дн.
+uk	S	day	p:other	{0} дн. тому
+uk	S	hour	f:other	через {0} год
+uk	S	hour	p:other	{0} год тому
+uk	S	minute	f:other	через {0} хв
+uk	S	minute	p:other	{0} хв тому
+uk	S	month	f:other	через {0} міс.
+uk	S	month	p:other	{0} міс. тому
+uk	S	quarter	f:other	через {0} кв.
+uk	S	quarter	p:other	{0} кв. тому
+uk	S	quarter	r-1	минулого кв.
+uk	S	quarter	r0	цього кв.
+uk	S	quarter	r1	наступного кв.
+uk	S	second	f:other	через {0} с
+uk	S	second	p:other	{0} с тому
+uk	S	week	f:other	через {0} тиж.
+uk	S	week	p:other	{0} тиж. тому
+uk	S	week	r-1	мин. тижня
+uk	S	week	r1	наст. тижня
+uk	S	year	f:other	через {0} р.
+uk	S	year	p:other	{0} р. тому
+uk	S	year	r-1	торік
+uk	S	year	r0	цьогоріч
+uk	S	year	r1	наст. року
+uz	L	day	f:other	{0} kundan keyin
+uz	L	day	p:other	{0} kun oldin
+uz	L	day	r-1	kecha
+uz	L	day	r0	bugun
+uz	L	day	r1	ertaga
+uz	L	hour	f:other	{0} soatdan keyin
+uz	L	hour	p:other	{0} soat oldin
+uz	L	hour	r0	shu soatda
+uz	L	minute	f:other	{0} daqiqadan keyin
+uz	L	minute	p:other	{0} daqiqa oldin
+uz	L	minute	r0	shu daqiqada
+uz	L	month	f:other	{0} oydan keyin
+uz	L	month	p:other	{0} oy oldin
+uz	L	month	r-1	o‘tgan oy
+uz	L	month	r0	shu oy
+uz	L	month	r1	keyingi oy
+uz	L	quarter	f:other	{0} chorakdan keyin
+uz	L	quarter	p:other	{0} chorak oldin
+uz	L	quarter	r-1	o‘tgan chorak
+uz	L	quarter	r0	shu chorak
+uz	L	quarter	r1	keyingi chorak
+uz	L	second	f:other	{0} soniyadan keyin
+uz	L	second	p:other	{0} soniya oldin
+uz	L	second	r0	hozir
+uz	L	week	f:other	{0} haftadan keyin
+uz	L	week	p:other	{0} hafta oldin
+uz	L	week	r-1	o‘tgan hafta
+uz	L	week	r0	shu hafta
+uz	L	week	r1	keyingi hafta
+uz	L	year	f:other	{0} yildan keyin
+uz	L	year	p:other	{0} yil oldin
+uz	L	year	r-1	o‘tgan yil
+uz	L	year	r0	shu yil
+uz	L	year	r1	keyingi yil
+uz	N	year	r-1	o‘tgan yil
+uz	S	month	r0	bu oy
+uz	S	week	r0	bu hafta
+uz	S	year	r-1	o‘ʻtgan yil
+uz	S	year	r0	bu yil
+vi	L	day	f:other	sau {0} ngày nữa
+vi	L	day	p:other	{0} ngày trước
+vi	L	day	r-1	Hôm qua
+vi	L	day	r-2	Hôm kia
+vi	L	day	r0	Hôm nay
+vi	L	day	r1	Ngày mai
+vi	L	day	r2	Ngày kia
+vi	L	hour	f:other	sau {0} giờ nữa
+vi	L	hour	p:other	{0} giờ trước
+vi	L	hour	r0	giờ này
+vi	L	minute	f:other	sau {0} phút nữa
+vi	L	minute	p:other	{0} phút trước
+vi	L	minute	r0	phút này
+vi	L	month	f:other	sau {0} tháng nữa
+vi	L	month	p:other	{0} tháng trước
+vi	L	month	r-1	tháng trước
+vi	L	month	r0	tháng này
+vi	L	month	r1	tháng sau
+vi	L	quarter	f:other	sau {0} quý nữa
+vi	L	quarter	p:other	{0} quý trước
+vi	L	quarter	r-1	quý trước
+vi	L	quarter	r0	quý này
+vi	L	quarter	r1	quý sau
+vi	L	second	f:other	sau {0} giây nữa
+vi	L	second	p:other	{0} giây trước
+vi	L	second	r0	bây giờ
+vi	L	week	f:other	sau {0} tuần nữa
+vi	L	week	p:other	{0} tuần trước
+vi	L	week	r-1	tuần trước
+vi	L	week	r0	tuần này
+vi	L	week	r1	tuần sau
+vi	L	year	f:other	sau {0} năm nữa
+vi	L	year	p:other	{0} năm trước
+vi	L	year	r-1	năm ngoái
+vi	L	year	r0	năm nay
+vi	L	year	r1	năm sau
+vi	S	day	r-1	hôm qua
+vi	S	day	r0	hôm nay
+vi	S	day	r1	ngày mai
+yue	L	day	f:other	{0} 日後
+yue	L	day	p:other	{0} 日前
+yue	L	day	r-1	尋日
+yue	L	day	r-2	前天
+yue	L	day	r0	今日
+yue	L	day	r1	聽日
+yue	L	day	r2	後天
+yue	L	hour	f:other	{0} 小時後
+yue	L	hour	p:other	{0} 小時前
+yue	L	hour	r0	呢個小時
+yue	L	minute	f:other	{0} 分鐘後
+yue	L	minute	p:other	{0} 分鐘前
+yue	L	minute	r0	呢分鐘
+yue	L	month	f:other	{0} 個月後
+yue	L	month	p:other	{0} 個月前
+yue	L	month	r-1	上個月
+yue	L	month	r0	今個月
+yue	L	month	r1	下個月
+yue	L	quarter	f:other	{0} 季後
+yue	L	quarter	p:other	{0} 季前
+yue	L	quarter	r-1	上一季
+yue	L	quarter	r0	今季
+yue	L	quarter	r1	下一季
+yue	L	second	f:other	{0} 秒後
+yue	L	second	p:other	{0} 秒前
+yue	L	second	r0	宜家
+yue	L	week	f:other	{0} 個星期後
+yue	L	week	p:other	{0} 個星期前
+yue	L	week	r-1	上星期
+yue	L	week	r0	今個星期
+yue	L	week	r1	下星期
+yue	L	year	f:other	{0} 年後
+yue	L	year	p:other	{0} 年前
+yue	L	year	r-1	舊年
+yue	L	year	r0	今年
+yue	L	year	r1	下年
+yue	S	quarter	r-1	上季
+yue	S	quarter	r1	下季
+zh	L	day	f:other	{0}天后
+zh	L	day	p:other	{0}天前
+zh	L	day	r-1	昨天
+zh	L	day	r-2	前天
+zh	L	day	r0	今天
+zh	L	day	r1	明天
+zh	L	day	r2	后天
+zh	L	hour	f:other	{0}小时后
+zh	L	hour	p:other	{0}小时前
+zh	L	hour	r0	这一时间 / 此时
+zh	L	minute	f:other	{0}分钟后
+zh	L	minute	p:other	{0}分钟前
+zh	L	minute	r0	此刻
+zh	L	month	f:other	{0}个月后
+zh	L	month	p:other	{0}个月前
+zh	L	month	r-1	上个月
+zh	L	month	r0	本月
+zh	L	month	r1	下个月
+zh	L	quarter	f:other	{0}个季度后
+zh	L	quarter	p:other	{0}个季度前
+zh	L	quarter	r-1	上季度
+zh	L	quarter	r0	本季度
+zh	L	quarter	r1	下季度
+zh	L	second	f:other	{0}秒钟后
+zh	L	second	p:other	{0}秒钟前
+zh	L	second	r0	现在
+zh	L	week	f:other	{0}周后
+zh	L	week	p:other	{0}周前
+zh	L	week	r-1	上周
+zh	L	week	r0	本周
+zh	L	week	r1	下周
+zh	L	year	f:other	{0}年后
+zh	L	year	p:other	{0}年前
+zh	L	year	r-1	去年
+zh	L	year	r0	今年
+zh	L	year	r1	明年
+zh	S	second	f:other	{0}秒后
+zh	S	second	p:other	{0}秒前
+zh_Hant	L	day	f:other	{0}天後
+zh_Hant	L	day	p:other	{0}天前
+zh_Hant	L	day	r2	後天
+zh_Hant	L	hour	f:other	{0}小時後
+zh_Hant	L	hour	p:other	{0}小時前
+zh_Hant	L	hour	r0	這一小時
+zh_Hant	L	minute	f:other	{0}分鐘後
+zh_Hant	L	minute	p:other	{0}分鐘前
+zh_Hant	L	minute	r0	這一分鐘
+zh_Hant	L	month	f:other	{0}個月後
+zh_Hant	L	month	p:other	{0}個月前
+zh_Hant	L	month	r-1	上個月
+zh_Hant	L	month	r1	下個月
+zh_Hant	L	quarter	f:other	{0}季後
+zh_Hant	L	quarter	p:other	{0}季前
+zh_Hant	L	quarter	r-1	上一季
+zh_Hant	L	quarter	r0	這一季
+zh_Hant	L	quarter	r1	下一季
+zh_Hant	L	second	f:other	{0}秒後
+zh_Hant	L	second	p:other	{0}秒前
+zh_Hant	L	second	r0	現在
+zh_Hant	L	week	f:other	{0}週後
+zh_Hant	L	week	p:other	{0}週前
+zh_Hant	L	week	r-1	上週
+zh_Hant	L	week	r0	本週
+zh_Hant	L	week	r1	下週
+zh_Hant	L	year	f:other	{0}年後
+zh_Hant	L	year	p:other	{0}年前
+zu	L	day	f:one	osukwini olungu-{0} oluzayo
+zu	L	day	f:other	ezinsukwini ezingu-{0} ezizayo
+zu	L	day	p:one	osukwini olungu-{0} olwedlule
+zu	L	day	p:other	ezinsukwini ezingu-{0} ezedlule.
+zu	L	day	r-1	izolo
+zu	L	day	r-2	usuku olwandulela olwayizolo
+zu	L	day	r0	namhlanje
+zu	L	day	r1	kusasa
+zu	L	day	r2	usuku olulandela olwakusasa
+zu	L	hour	f:one	ehoreni elingu-{0} elizayo
+zu	L	hour	f:other	emahoreni angu-{0} ezayo
+zu	L	hour	p:one	{0} ihora eledlule
+zu	L	hour	p:other	emahoreni angu-{0} edlule
+zu	L	hour	r0	leli hora
+zu	L	minute	f:one	kuminithi elingu-{0} elizayo
+zu	L	minute	f:other	kumaminithi angu-{0} ezayo
+zu	L	minute	p:one	{0} iminithi eledlule
+zu	L	minute	p:other	{0} amaminithi edlule
+zu	L	minute	r0	leli minithi
+zu	L	month	f:one	enyangeni engu-{0}
+zu	L	month	f:other	ezinyangeni ezingu-{0} ezizayo
+zu	L	month	p:one	{0} inyanga edlule
+zu	L	month	p:other	{0} izinyanga ezedlule
+zu	L	month	r-1	inyanga edlule
+zu	L	month	r0	le nyanga
+zu	L	month	r1	inyanga ezayo
+zu	L	quarter	f:one	kwikota engu-{0} ezayo
+zu	L	quarter	f:other	kumakota angu-{0} ezayo
+zu	L	quarter	p:one	{0} ikota edlule
+zu	L	quarter	p:other	{0} amakota adlule
+zu	L	quarter	r-1	ikota edlule
+zu	L	quarter	r0	le kota
+zu	L	quarter	r1	ikota ezayo
+zu	L	second	f:one	kusekhondi elingu-{0} elizayo
+zu	L	second	f:other	kumasekhondi angu-{0} ezayo
+zu	L	second	p:one	{0} isekhondi eledlule
+zu	L	second	p:other	{0} amasekhondi edlule
+zu	L	second	r0	manje
+zu	L	week	f:one	evikini elingu-{0}
+zu	L	week	f:other	emavikini angu-{0}
+zu	L	week	p:one	evikini elingu-{0} eledlule
+zu	L	week	p:other	amaviki angu-{0} edlule
+zu	L	week	r-1	iviki eledlule
+zu	L	week	r0	leli viki
+zu	L	week	r1	iviki elizayo
+zu	L	year	f:one	onyakeni ongu-{0} ozayo
+zu	L	year	f:other	eminyakeni engu-{0} ezayo
+zu	L	year	p:one	{0} unyaka odlule
+zu	L	year	p:other	{0} iminyaka edlule
+zu	L	year	r-1	onyakeni odlule
+zu	L	year	r0	kulo nyaka
+zu	L	year	r1	unyaka ozayo
+zu	N	hour	p:other	{0} amahora edlule
+zu	N	month	f:other	enyangeni engu-{0} ezayo
+zu	N	quarter	f:other	kumakota angu-{0}
+zu	S	day	p:one	{0} usuku olwedlule
+zu	S	day	p:other	{0} izinsuku ezedlule
+zu	S	quarter	p:one	{0} amakota adlule
+zu	S	quarter	p:other	{0} amakota edlule
+zu	S	week	f:one	evikini elingu-{0} elizayo
+zu	S	week	f:other	emavikini angu-{0} ezayo
+zu	S	year	p:other	{0} unyaka odlule

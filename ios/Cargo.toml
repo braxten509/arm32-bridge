@@ -74,6 +74,8 @@ spellbook = "0.4"
 unicode-bidi = { version = "0.3", default-features = false, features = ["std", "hardcoded-data"] }
 # Which writing a letter belongs to.
 unicode-script = "0.5.8"
+# UTS #46 internationalized domain names for ICU's `uidna_*` C API (MIT OR Apache-2.0).
+idna = "1.1"
 # Software ASTC decoding, for packed pictures stored in the graphics chip's own format.
 texture2ddecoder = "0.1.2"
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "pcm", "aac", "alac", "isomp4"] }

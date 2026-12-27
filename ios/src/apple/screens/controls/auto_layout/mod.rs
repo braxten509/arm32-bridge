@@ -13,6 +13,7 @@
 //! - `tableau`, `solve`: finding the numbers. `passes`, `fitting`: using them.
 
 mod anchors;
+mod conflict;
 mod fitting;
 mod formats;
 mod gathering;
@@ -94,6 +95,7 @@ impl Default for LayoutNotes {
 /// Every control has to be there already: some get sizes of their own.
 pub(crate) fn register_layout() {
     rules::register();
+    conflict::register();
     anchors::register();
     guides::register();
     tracking::register();

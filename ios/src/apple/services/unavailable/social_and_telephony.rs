@@ -16,10 +16,10 @@
 use super::super::extras;
 use crate::apple::core_data::string;
 use crate::apple::screens::controls::{call_block_later, call_block_later_releasing};
-use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple::shared::stubs;
+use crate::apple::shared::{counted, done_blocks};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
 use crate::loader::symbols::{leak, Registry};
@@ -171,6 +171,25 @@ fn register_telephony() {
             ("callEventHandler", call_center_handler as usize),
             ("setCallEventHandler:", call_center_set_handler as usize),
             ("dealloc", call_center_dealloc as usize),
+        ],
+    );
+
+    let cellular_data = define_class("CTCellularData", "NSObject", 8);
+    counted::count_class(cellular_data);
+    methods(
+        cellular_data,
+        &[
+            ("init", cellular_data_init as usize),
+            ("restrictedState", cellular_data_restricted_state as usize),
+            (
+                "cellularDataRestrictionDidUpdateNotifier",
+                cellular_data_notifier as usize,
+            ),
+            (
+                "setCellularDataRestrictionDidUpdateNotifier:",
+                cellular_data_set_notifier as usize,
+            ),
+            ("dealloc", cellular_data_dealloc as usize),
         ],
     );
 }
@@ -362,5 +381,36 @@ extern "C" fn call_center_init(this: Id, _: Sel) -> Id {
 
 extern "C" fn call_center_dealloc(this: Id, _: Sel) {
     cleanup_call_center(this);
+    call_super_dealloc(this, "NSObject");
+}
+
+/// `kCTCellularDataRestrictedStateUnknown` (0): no cellular hardware restriction status here.
+extern "C" fn cellular_data_restricted_state(_this: Id, _: Sel) -> usize {
+    0
+}
+
+extern "C" fn cellular_data_notifier(this: Id, _: Sel) -> usize {
+    property_get(this, "cellularDataRestrictionNotifier").unwrap_or(0) as usize
+}
+
+extern "C" fn cellular_data_set_notifier(this: Id, _: Sel, block: usize) {
+    replace_copied_block(this, "cellularDataRestrictionNotifier", block);
+    if block != 0 {
+        let state = cellular_data_restricted_state(this, 0);
+        done_blocks::tell_words(block, [state, 0, 0], Vec::new());
+    }
+}
+
+fn cleanup_cellular_data(this: Id) {
+    replace_copied_block(this, "cellularDataRestrictionNotifier", 0);
+}
+
+extern "C" fn cellular_data_init(this: Id, _: Sel) -> Id {
+    counted::track(this, cleanup_cellular_data);
+    this
+}
+
+extern "C" fn cellular_data_dealloc(this: Id, _: Sel) {
+    cleanup_cellular_data(this);
     call_super_dealloc(this, "NSObject");
 }

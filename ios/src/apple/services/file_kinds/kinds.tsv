@@ -15,6 +15,7 @@ com.adobe.postscript-pfb-font		com.adobe.postscript-font	pfb		PostScript® Type 
 com.adobe.raw-image	UTTypeDNG	public.camera-raw-image	dng	image/x-adobe-dng	Adobe raw image
 com.adobe.xfdf		public.data|public.composite-content	xfdf		Adobe Acrobat Forms Document (XFDF)
 com.allume.stuffit-archive		public.data|public.archive			StuffIt archive family
+com.apple.adaptive-image-glyph		public.image|public.data			Adaptive Image Glyph
 com.apple.alias-file	UTTypeAliasFile	public.data|com.apple.resolvable			alias
 com.apple.applescript.script	UTTypeOSAScript	public.data|public.script	scpt		AppleScript
 com.apple.applescript.script-bundle	UTTypeOSAScriptBundle	com.apple.bundle|com.apple.package	scptd		Script bundle

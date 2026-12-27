@@ -7,9 +7,9 @@
 
 use crate::apple::screens::controls::helpers::{call_block_later, call_block_later_releasing, insets_property};
 use crate::apple::services::extras;
-use crate::apple::shared::described::Answer::{EmptyList, Itself, Nothing, Real, Whole};
+use crate::apple::shared::described::Answer::{EmptyList, Itself, Nothing, Part, Real, Whole};
 use crate::apple::shared::described::Kind::{self, Copied, Flag, Strong, Weak};
-use crate::apple::shared::described::{extend, Described, BARE};
+use crate::apple::shared::described::{describe, extend, Described, BARE};
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -166,13 +166,20 @@ const CONTROLLERS: &[Described] = &[
             ("effectiveGeometry", Itself),
             ("isInterfaceOrientationLocked", Nothing),
             ("isFullScreen", Whole(1)),
-            ("pointerLockState", Nothing),
+            ("pointerLockState", Part("UIPointerLockState")),
         ],
         ..BARE
     },
 ];
 
+const POINTER_LOCK: &[Described] = &[Described {
+    name: "UIPointerLockState",
+    of_object: &[("isLocked", Whole(0))],
+    ..BARE
+}];
+
 pub(super) fn register() {
+    describe(POINTER_LOCK);
     extend(VIEWS);
     extend(CONTROLLERS);
     methods(

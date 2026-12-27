@@ -9,6 +9,8 @@
 pub mod accelerate;
 #[cfg(test)]
 mod accelerate_tests;
+pub(crate) mod adaptive_image_glyph;
+mod adaptive_image_heic;
 pub mod attributed;
 mod attributed_archives;
 mod attributed_documents;
@@ -58,6 +60,8 @@ mod text_rules;
 mod text_storage;
 pub mod unicode;
 mod unicode_calls;
+mod unicode_domain_checks;
+mod unicode_domain_names;
 pub mod workers;
 pub(crate) mod xml;
 pub mod xml_library;

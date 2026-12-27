@@ -33,6 +33,10 @@ mod least_squares;
 mod linear_solve;
 mod matrix;
 mod neural;
+mod quadrature;
+mod quadrature_adaptive;
+mod quadrature_rules;
+mod quadrature_rules_high;
 mod samples;
 mod singular;
 mod vector_arithmetic;
@@ -81,4 +85,5 @@ pub fn register(registry: &mut Registry) {
     singular::register(registry);
     image::register(registry);
     neural::register(registry);
+    quadrature::register(registry);
 }

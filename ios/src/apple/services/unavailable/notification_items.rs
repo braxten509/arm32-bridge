@@ -33,6 +33,7 @@ pub(super) fn register() {
     register_attachment();
     register_content();
     register_triggers();
+    super::notification_triggers::register();
     register_request();
 }
 

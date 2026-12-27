@@ -271,6 +271,10 @@ impl Style {
         Style::read(
             |name| match attributes {
                 0 => 0,
+                _ if name == "CTAdaptiveImageProvider" => collections::dictionary_get(
+                    attributes,
+                    crate::apple::core_data::adaptive_image_glyph::adaptive_glyph_attribute_key(),
+                ),
                 _ => collections::dictionary_named(attributes, name),
             },
             usual,
@@ -292,11 +296,14 @@ impl Style {
             color: color(tint),
         };
         let link = find("NSLink") != 0;
+        let font = match find("NSFont") {
+            0 => usual.font.clone(),
+            font => core_text::font_name_and_point_size(font),
+        };
+        let picture =
+            attached(find("NSAttachment")).or_else(|| adaptive_glyph(find("CTAdaptiveImageProvider"), font.1));
         Style {
-            font: match find("NSFont") {
-                0 => usual.font.clone(),
-                font => core_text::font_name_and_point_size(font),
-            },
+            font,
             color: color("NSColor").or_else(|| color("CTForegroundColor")).or(usual.color),
             background: color("NSBackgroundColor").or(usual.background),
             kern: number("NSKern").or_else(|| number("CTTracking")).or(usual.kern),
@@ -311,7 +318,7 @@ impl Style {
             slant: number("NSObliqueness").unwrap_or(0.0),
             widening: number("NSExpansion").unwrap_or(0.0),
             joined: number("NSLigature").map_or(usual.joined, |level| level != 0.0),
-            picture: attached(find("NSAttachment")),
+            picture,
             link,
             paragraph: match find("NSParagraphStyle") {
                 0 => usual.paragraph.clone(),
@@ -344,6 +351,20 @@ fn attached(object: Id) -> Option<Attached> {
         bitmap: (picture != 0).then(|| image_bitmap(image_cg(picture))).flatten(),
         size: (bounds.size.width, bounds.size.height),
         bottom: bounds.origin.y,
+    })
+}
+
+fn adaptive_glyph(glyph: Id, font_size: f64) -> Option<Attached> {
+    if glyph == 0 {
+        return None;
+    }
+    let picture = crate::apple::core_data::adaptive_image_glyph::image_for_glyph(glyph);
+    let side = if font_size > 0.0 { font_size } else { 17.0 };
+    Some(Attached {
+        object: glyph,
+        bitmap: (picture != 0).then(|| image_bitmap(image_cg(picture))).flatten(),
+        size: (side, side),
+        bottom: -side * 0.15,
     })
 }
 

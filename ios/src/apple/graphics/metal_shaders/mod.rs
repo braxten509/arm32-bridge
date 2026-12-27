@@ -61,7 +61,10 @@ mod msl_to_glsl;
 mod msl_type_parser;
 mod msl_types;
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
 use std::sync::Arc;
 
 pub use argument_layouts::{ArgumentLayout, ArgumentSlot, HeldKind, HELD_BYTES};
@@ -277,13 +280,41 @@ const INDIRECT_ARGUMENTS: &str = "struct MTLDispatchThreadgroupsIndirectArgument
 
 /// Parses Metal Shading Language (MSL) source code and translates all entry points.
 pub fn compile_msl(source: &str, defines: &[(String, String)]) -> Result<ShaderLibrary, String> {
+    let result = translate_msl(source, defines);
+    if let Err(reason) = &result {
+        keep_failed(source, reason);
+    }
+    result
+}
+
+/// Keeps a source that didn't translate in the folder that `IOS_FAILED_SHADERS` names, for finding faults.
+fn keep_failed(source: &str, reason: &str) {
+    let Ok(folder) = std::env::var("IOS_FAILED_SHADERS") else {
+        return;
+    };
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
+    let path = Path::new(&folder).join(format!("{:016x}.metal", hasher.finish()));
+    if let Err(error) = std::fs::write(&path, format!("// {reason}\n{source}")) {
+        crate::log!("Metal: {} not written: {error}", path.display());
+    }
+}
+
+fn translate_msl(source: &str, defines: &[(String, String)]) -> Result<ShaderLibrary, String> {
     let mut preprocessed = msl_preprocess::preprocess_msl(source, defines)?;
     if preprocessed.contains("IndirectArguments") {
         preprocessed.insert_str(0, INDIRECT_ARGUMENTS);
     }
     let tokens = msl_lexer::tokenize(&preprocessed)?;
     let program = msl_parser::parse_program(&tokens, &ConstantValues::default())?;
-    let mut library = collect_library(msl_to_glsl::translate_program(&program)?.into_iter())?;
+    let results = msl_to_glsl::translate_program(&program)?;
+    let first_failure = results
+        .iter()
+        .find_map(|(name, result)| Some((name, result.as_ref().err()?)));
+    if let Some((name, reason)) = first_failure {
+        keep_failed(source, &format!("{name}: {reason}"));
+    }
+    let mut library = collect_library(results.into_iter())?;
     library.visible = program.visible.clone();
     library.source = Some(preprocessed.into());
     if !program.constants.is_empty() {

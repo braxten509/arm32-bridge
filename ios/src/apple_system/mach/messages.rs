@@ -247,7 +247,7 @@ fn translate_header_for_receiver(mut header: MachMessageHeader, size: u32) -> Ma
     header
 }
 
-fn enqueue_message_bytes(bytes: &[u8]) -> i32 {
+pub(super) fn enqueue_message_bytes(bytes: &[u8]) -> i32 {
     if bytes.len() < MESSAGE_HEADER_BYTES {
         return MACH_SEND_MESSAGE_TOO_SMALL;
     }

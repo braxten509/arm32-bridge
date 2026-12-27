@@ -16,6 +16,7 @@ const DARWIN_SYMBOL_SUFFIXES: &[&str] = &[
     "$NOCANCEL",
     "$DARWIN_EXTSN",
     "$DARWIN_EXTSN_NOCANCEL",
+    "$DARWIN_EXTSN$NOCANCEL",
     // Accelerate's newer BLAS and LAPACK interface.
     "$NEWLAPACK",
 ];
