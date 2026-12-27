@@ -9,20 +9,35 @@ import Foundation
 @_exported import Accelerate
 
 extension DSPDoubleSplitComplex {
+    @available(
+        *, deprecated,
+        message: "Use withUnsafeMutableBufferPointer and DSPDoubleSplitComplex(realp:imagp:) instead."
+    )
     public init(
         fromInputArray inputArray: [Double], realParts: inout [Double], imaginaryParts: inout [Double]
     ) {
         let pairs = inputArray.count / 2
         precondition(realParts.count >= pairs && imaginaryParts.count >= pairs)
-        self = realParts.withUnsafeMutableBufferPointer { real in
+        realParts.withUnsafeMutableBufferPointer { real in
             imaginaryParts.withUnsafeMutableBufferPointer { imaginary in
                 for index in 0..<pairs {
                     real[index] = inputArray[2 * index]
                     imaginary[index] = inputArray[2 * index + 1]
                 }
-                return DSPDoubleSplitComplex(realp: real.baseAddress!, imagp: imaginary.baseAddress!)
             }
         }
+        // A C DSPDoubleSplitComplex holds raw pointers with no deinit, so back it with
+        // storage independent of the caller's Swift arrays to prevent dangling pointers.
+        let capacity = max(pairs, 1)
+        let realStorage = UnsafeMutablePointer<Double>.allocate(capacity: capacity)
+        let imaginaryStorage = UnsafeMutablePointer<Double>.allocate(capacity: capacity)
+        realStorage.initialize(repeating: 0, count: capacity)
+        imaginaryStorage.initialize(repeating: 0, count: capacity)
+        for index in 0..<pairs {
+            realStorage[index] = inputArray[2 * index]
+            imaginaryStorage[index] = inputArray[2 * index + 1]
+        }
+        self.init(realp: realStorage, imagp: imaginaryStorage)
     }
 }
 

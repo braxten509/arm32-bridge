@@ -56,6 +56,27 @@ private func libraryProviderCreate(
     _ release: @convention(c) (UnsafeMutableRawPointer?) -> Void
 ) -> Unmanaged<CGRenderingBufferProvider>?
 
+@_silgen_name("CGRenderingBufferLockBytePtr")
+private func libraryBufferLock(_ provider: CGRenderingBufferProvider) -> UnsafeMutableRawPointer?
+
+@_silgen_name("CGRenderingBufferUnlockBytePtr")
+private func libraryBufferUnlock(_ provider: CGRenderingBufferProvider)
+
+@_silgen_name("CGRenderingBufferProviderGetSize")
+private func libraryProviderSize(_ provider: CGRenderingBufferProvider) -> Int
+
+private typealias BitmapReleaseFunction = @convention(c) (
+    UnsafeMutableRawPointer?, UnsafeMutableRawPointer?
+) -> Void
+
+@_silgen_name("CGBitmapContextCreateWithData")
+private func libraryBitmapContextCreateWithData(
+    _ data: UnsafeMutableRawPointer?, _ width: Int, _ height: Int,
+    _ bitsPerComponent: Int, _ bytesPerRow: Int, _ space: CGColorSpace?,
+    _ bitmapInfo: UInt32, _ releaseCallback: BitmapReleaseFunction?,
+    _ releaseInfo: UnsafeMutableRawPointer?
+) -> Unmanaged<CGContext>?
+
 /// Holds a game's buffer object for the C side.
 private final class ProviderBox {
     let info: any CGRenderingBufferProvider.Info
@@ -121,14 +142,95 @@ extension CGContext: ContextReplacing {}
 
 /// Keeps a game's release block until its context goes away.
 private final class ContextEnding {
-    private let run: () -> Void
+    private var run: (() -> Void)?
     init(_ run: @escaping () -> Void) { self.run = run }
-    deinit { run() }
+    func finish() {
+        let action = run
+        run = nil
+        action?()
+    }
+    func cancel() { run = nil }
+    deinit { finish() }
 }
 
 private var contextEndingKey: UInt8 = 0
 
-/// Makes an eight bits per channel context after asking the game about its layout.
+/// The concrete bitmap layout computed from resolved adaptive parameters.
+private struct ResolvedBitmapLayout {
+    let width: Int
+    let height: Int
+    let bitsPerComponent: Int
+    let bytesPerRow: Int
+    let bitmapInfo: UInt32
+    let usesColorSpace: Bool
+}
+
+private func resolveBitmapLayout(_ parameters: CGBitmapParameters) -> ResolvedBitmapLayout? {
+    let resolvedWidth = parameters.width
+    let resolvedHeight = parameters.height
+    guard resolvedWidth > 0, resolvedHeight > 0 else { return nil }
+    let bitsPerComponent: Int
+    let componentInfo: CGImageComponentInfo
+    switch parameters.component {
+    case .integer8Bit: (bitsPerComponent, componentInfo) = (8, .integer)
+    case .integer10Bit: (bitsPerComponent, componentInfo) = (10, .integer)
+    case .integer16Bit: (bitsPerComponent, componentInfo) = (16, .integer)
+    case .integer32Bit: (bitsPerComponent, componentInfo) = (32, .integer)
+    case .float16Bit: (bitsPerComponent, componentInfo) = (16, .float)
+    case .float32Bit: (bitsPerComponent, componentInfo) = (32, .float)
+    default: return nil
+    }
+    let premultiplied = parameters.hasPremultipliedAlpha
+    let alpha: CGImageAlphaInfo
+    let reversedChannels: Bool
+    let channelCount: Int
+    switch parameters.layout {
+    case .alphaOnly: (alpha, reversedChannels, channelCount) = (.alphaOnly, false, 1)
+    case .gray: (alpha, reversedChannels, channelCount) = (.none, false, 1)
+    case .grayAlpha: (alpha, reversedChannels, channelCount) = (premultiplied ? .premultipliedLast : .last, false, 2)
+    case .rgba: (alpha, reversedChannels, channelCount) = (premultiplied ? .premultipliedLast : .last, false, 4)
+    case .argb: (alpha, reversedChannels, channelCount) = (premultiplied ? .premultipliedFirst : .first, false, 4)
+    case .rgbx: (alpha, reversedChannels, channelCount) = (.noneSkipLast, false, 4)
+    case .xrgb: (alpha, reversedChannels, channelCount) = (.noneSkipFirst, false, 4)
+    case .bgra: (alpha, reversedChannels, channelCount) = (premultiplied ? .premultipliedFirst : .first, true, 4)
+    case .bgrx: (alpha, reversedChannels, channelCount) = (.noneSkipFirst, true, 4)
+    case .abgr: (alpha, reversedChannels, channelCount) = (premultiplied ? .premultipliedLast : .last, true, 4)
+    case .xbgr: (alpha, reversedChannels, channelCount) = (.noneSkipLast, true, 4)
+    case .cmyk: (alpha, reversedChannels, channelCount) = (.none, false, 4)
+    default: return nil
+    }
+    let littleEndian = parameters.byteOrder == CFByteOrder(CFByteOrderLittleEndian.rawValue)
+    let bigEndian = parameters.byteOrder == CFByteOrder(CFByteOrderBigEndian.rawValue)
+    let byteOrder: CGImageByteOrderInfo
+    if reversedChannels {
+        byteOrder = .order32Little
+    } else if bitsPerComponent == 16 {
+        byteOrder = littleEndian ? .order16Little : (bigEndian ? .order16Big : .orderDefault)
+    } else if bitsPerComponent == 32 || bitsPerComponent == 10 {
+        byteOrder = littleEndian ? .order32Little : (bigEndian ? .order32Big : .orderDefault)
+    } else {
+        byteOrder = .orderDefault
+    }
+    let packedPixelBytes: Int
+    switch parameters.format {
+    case .RGB555, .RGB565: packedPixelBytes = 2
+    case .RGB101010, .RGBCIF10: packedPixelBytes = 4
+    default: packedPixelBytes = (bitsPerComponent * channelCount + 7) / 8
+    }
+    let effectivePixelBytes = max(parameters.bytesPerPixel, packedPixelBytes)
+    let minimumRow = resolvedWidth.multipliedReportingOverflow(by: effectivePixelBytes)
+    if minimumRow.overflow { return nil }
+    let bytesPerRow = parameters.alignedBytesPerRow > 0 ? parameters.alignedBytesPerRow : minimumRow.partialValue
+    if bytesPerRow < minimumRow.partialValue { return nil }
+    let bitmapInfo = CGBitmapInfo(
+        alpha: alpha, component: componentInfo, byteOrder: byteOrder, pixelFormat: parameters.format
+    ).rawValue
+    return ResolvedBitmapLayout(
+        width: resolvedWidth, height: resolvedHeight, bitsPerComponent: bitsPerComponent,
+        bytesPerRow: bytesPerRow, bitmapInfo: bitmapInfo, usesColorSpace: parameters.layout != .alphaOnly)
+}
+
+/// Makes an adaptive bitmap context using resolved parameters and any caller-provided buffer.
 private func makeAdaptiveContext(
     width: Int, height: Int,
     onResolve: ((CGContentInfo, inout CGBitmapParameters) -> Bool)?,
@@ -137,10 +239,12 @@ private func makeAdaptiveContext(
     onError: ((NSError, CGContentInfo, CGBitmapParameters) -> Void)?
 ) -> CGContext? {
     guard width > 0, height > 0, let standardSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+    let defaultRow = width.multipliedReportingOverflow(by: 4)
+    guard !defaultRow.overflow else { return nil }
     let content = CGContentInfo()
     let storage = UnsafeMutablePointer<__CGBitmapParameters>.allocate(capacity: 1)
     let values = __CGBitmapParameters(
-        width: width, height: height, bytesPerPixel: 4, alignedBytesPerRow: width * 4,
+        width: width, height: height, bytesPerPixel: 4, alignedBytesPerRow: defaultRow.partialValue,
         component: .integer8Bit, layout: .rgba, format: .packed,
         colorSpace: Unmanaged.passRetained(standardSpace), hasPremultipliedAlpha: true,
         byteOrder: CFByteOrderGetCurrent(), edrTargetHeadroom: 1.0)
@@ -153,30 +257,90 @@ private func makeAdaptiveContext(
         storage.deallocate()
     }
 
+    func reportError(_ message: String) {
+        let error = NSError(
+            domain: "CoreGraphicsErrorDomain", code: 1,
+            userInfo: [NSLocalizedDescriptionKey: message])
+        onError?(error, content, parameters)
+    }
+
     if let onResolve, !onResolve(content, &parameters) {
         discard()
         return nil
     }
-    let space = parameters.colorSpace
-    // The game's own memory is used only if it hands one over; CoreGraphics makes it otherwise.
-    let provider = onAllocate?(content, parameters)
-    let alpha: CGImageAlphaInfo = space.model == .monochrome ? .none : .premultipliedLast
-    let made = CGContext(
-        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-        bitmapInfo: alpha.rawValue)
-    guard let made else {
-        let error = NSError(
-            domain: "CoreGraphicsErrorDomain", code: 1,
-            userInfo: [NSLocalizedDescriptionKey: "The bitmap context could not be made."])
-        onError?(error, content, parameters)
+    guard let resolved = resolveBitmapLayout(parameters) else {
+        reportError("The resolved bitmap parameters are not supported.")
         discard()
         return nil
     }
+    let space: CGColorSpace? = resolved.usesColorSpace ? parameters.colorSpace : nil
+    let provider = onAllocate?(content, parameters)
+    var lockedBytes: UnsafeMutableRawPointer?
+    if let provider {
+        guard let basePointer = libraryBufferLock(provider) else {
+            reportError("The rendering buffer provider could not be locked.")
+            onRelease?(provider, content, parameters)
+            discard()
+            return nil
+        }
+        let neededBytes = resolved.bytesPerRow.multipliedReportingOverflow(by: resolved.height)
+        let availableBytes = libraryProviderSize(provider)
+        if resolved.bytesPerRow == 0 || neededBytes.overflow
+            || (availableBytes > 0 && availableBytes < neededBytes.partialValue)
+        {
+            libraryBufferUnlock(provider)
+            reportError("The rendering buffer provider is too small for the bitmap.")
+            onRelease?(provider, content, parameters)
+            discard()
+            return nil
+        }
+        lockedBytes = basePointer
+    }
     let ending = ContextEnding {
+        if let provider {
+            libraryBufferUnlock(provider)
+        }
         onRelease?(provider, content, parameters)
         discard()
     }
-    objc_setAssociatedObject(made, &contextEndingKey, ending, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    let made: CGContext?
+    if let lockedBytes {
+        let opaqueEnding = Unmanaged.passRetained(ending).toOpaque()
+        let created = libraryBitmapContextCreateWithData(
+            lockedBytes, resolved.width, resolved.height, resolved.bitsPerComponent, resolved.bytesPerRow,
+            space, resolved.bitmapInfo,
+            { releaseInfo, _ in
+                guard let releaseInfo else { return }
+                Unmanaged<ContextEnding>.fromOpaque(releaseInfo).takeRetainedValue().finish()
+            },
+            opaqueEnding)
+        if let created {
+            made = created.takeRetainedValue()
+        } else {
+            ending.cancel()
+            Unmanaged<ContextEnding>.fromOpaque(opaqueEnding).release()
+            made = nil
+        }
+    } else {
+        let created = libraryBitmapContextCreateWithData(
+            nil, resolved.width, resolved.height, resolved.bitsPerComponent, resolved.bytesPerRow,
+            space, resolved.bitmapInfo, nil, nil)?.takeRetainedValue()
+        if let created {
+            objc_setAssociatedObject(created, &contextEndingKey, ending, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        } else {
+            ending.cancel()
+        }
+        made = created
+    }
+    guard let made else {
+        if let provider {
+            libraryBufferUnlock(provider)
+        }
+        reportError("The bitmap context could not be made.")
+        onRelease?(provider, content, parameters)
+        discard()
+        return nil
+    }
     return made
 }
 

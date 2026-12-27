@@ -68,7 +68,7 @@ extension NWParametersProvider {
     }
 
     public func localPort(_ port: NWEndpoint.Port) -> Self {
-        changing { $0.requiredLocalEndpoint = .hostPort(host: "0.0.0.0", port: port) }
+        changing { $0.requiredLocalEndpoint = .hostPort(host: .name("", nil), port: port) }
     }
 
     public func localEndpointReuseAllowed(_ allowed: Bool) -> Self {

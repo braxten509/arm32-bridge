@@ -14,7 +14,7 @@ use super::helpers::{get_id, later, tell, text_of};
 use super::web_views::show_page;
 use crate::apple::core_data::string;
 use crate::apple::services::extras;
-use crate::apple::shared::object::{changing, methods, tells_itself};
+use crate::apple::shared::object::{changing, define_class, methods, tells_itself};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held, property_set_object};
 use crate::apple::shared::{counted, done_blocks};
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -26,6 +26,7 @@ const URL_ERROR_NOT_CONNECTED: isize = -1009;
 /// The number of the load a view is busy with (0: none), and of its newest one.
 const LOAD_KEY: &str = "pageLoad";
 const NEWEST_KEY: &str = "newestPageLoad";
+const NAVIGATION_KEY: &str = "pageNavigation";
 const PROGRESS_KEY: &str = "loadProgress";
 /// WebKit's bar starts here as soon as a load does.
 const STARTED: f64 = 0.1;
@@ -42,6 +43,7 @@ pub(super) fn register() {
         ],
     );
     let new = runtime::class_named("WKWebView");
+    define_class("WKNavigation", "NSObject", 8);
     tells_itself(new, &["URL", "loading", "estimatedProgress"]);
     methods(
         new,
@@ -115,14 +117,14 @@ fn fetch(request: Id) -> Page {
 }
 
 /// The game may let go of a view while its page is still on its way.
-struct Kept([Id; 2]);
+struct Kept([Id; 3]);
 
 impl Kept {
-    fn new(view: Id, request: Id) -> Self {
-        for object in [view, request] {
+    fn new(view: Id, request: Id, navigation: Id) -> Self {
+        for object in [view, request, navigation] {
             runtime::send(object, "retain", &[]);
         }
-        Self([view, request])
+        Self([view, request, navigation])
     }
 }
 
@@ -145,8 +147,8 @@ fn later_in(kept: Kept, number: u64, work: impl FnOnce() + Send + 'static) {
 }
 
 /// Fetches on another thread, then runs `done` on the main one, if that load still counts.
-fn fetch_aside(view: Id, request: Id, number: u64, done: impl FnOnce(Page) + Send + 'static) {
-    let kept = Kept::new(view, request);
+fn fetch_aside(view: Id, request: Id, navigation: Id, number: u64, done: impl FnOnce(Page) + Send + 'static) {
+    let kept = Kept::new(view, request, navigation);
     done_blocks::run(0, move || {
         let page = fetch(request);
         later_in(kept, number, move || done(page));
@@ -170,7 +172,7 @@ extern "C" fn load_request(this: Id, _: Sel, request: Id) {
         later_failed(this, URL_ERROR_CANCELLED);
     }
     let number = begin(this);
-    later_in(Kept::new(this, request), number, move || {
+    later_in(Kept::new(this, request, 0), number, move || {
         let delegate = get_id(this, "delegate");
         let question = "webView:shouldStartLoadWithRequest:navigationType:";
         let answer = tell(delegate, question, &[this, request, NAVIGATION_TYPE_OTHER]);
@@ -181,7 +183,7 @@ extern "C" fn load_request(this: Id, _: Sel, request: Id) {
             return;
         }
         tell(delegate, "webViewDidStartLoad:", &[this]);
-        fetch_aside(this, request, number, move |page| {
+        fetch_aside(this, request, 0, number, move |page| {
             stop(this);
             let code = match page {
                 Page::Text(text) => {
@@ -204,7 +206,7 @@ pub(super) fn load_text(view: Id, text: &str) {
     }
     let number = begin(view);
     show_page(view, text);
-    later_in(Kept::new(view, 0), number, move || {
+    later_in(Kept::new(view, 0, 0), number, move || {
         tell(get_id(view, "delegate"), "webViewDidStartLoad:", &[view]);
         if is_current(view, number) {
             stop(view);
@@ -219,7 +221,7 @@ fn failed(view: Id, code: isize) {
 }
 
 fn later_failed(view: Id, code: isize) {
-    let kept = Kept::new(view, 0);
+    let kept = Kept::new(view, 0, 0);
     later(move || failed(kept.0[0], code));
 }
 
@@ -248,26 +250,32 @@ extern "C" fn address(this: Id, _: Sel) -> Id {
     }
 }
 
+fn make_navigation() -> Id {
+    let class = runtime::class_named("WKNavigation");
+    runtime::send(runtime::send(class, "alloc", &[]), "init", &[])
+}
+
 extern "C" fn load_navigation(this: Id, _: Sel, request: Id) -> Id {
-    let number = start_navigation(this, request);
-    later_in(Kept::new(this, request), number, move || {
-        tell_navigation(this, "webView:didStartProvisionalNavigation:");
-        fetch_aside(this, request, number, move |page| {
+    let (number, navigation) = start_navigation(this, request);
+    later_in(Kept::new(this, request, navigation), number, move || {
+        tell_navigation(this, "webView:didStartProvisionalNavigation:", navigation);
+        fetch_aside(this, request, navigation, number, move |page| {
             let code = match page {
-                Page::Text(text) => return finish_navigation(this, &text),
+                Page::Text(text) => return finish_navigation(this, &text, navigation),
                 Page::Offline => URL_ERROR_NOT_CONNECTED,
                 Page::Missing => URL_ERROR_RESOURCE_UNAVAILABLE,
             };
             set_progress(this, 1.0);
             changing(this, "loading", || stop(this));
-            navigation_failed(this, code);
+            property_set_object(this, NAVIGATION_KEY, 0);
+            navigation_failed(this, navigation, code);
         });
     });
-    0
+    counted::autorelease(navigation)
 }
 
 /// Shows a page the game has itself; `base` is the address it is said to come from.
-pub(super) fn load_own(view: Id, text: String, base: Id) {
+pub(super) fn load_own(view: Id, text: String, base: Id) -> Id {
     let base = match base {
         0 => runtime::send(
             runtime::class_named("NSURL"),
@@ -277,31 +285,36 @@ pub(super) fn load_own(view: Id, text: String, base: Id) {
         base => base,
     };
     let request = runtime::send(runtime::class_named("NSURLRequest"), "requestWithURL:", &[base]);
-    let number = start_navigation(view, request);
-    later_in(Kept::new(view, 0), number, move || {
-        tell_navigation(view, "webView:didStartProvisionalNavigation:");
+    let (number, navigation) = start_navigation(view, request);
+    later_in(Kept::new(view, 0, navigation), number, move || {
+        tell_navigation(view, "webView:didStartProvisionalNavigation:", navigation);
         if is_current(view, number) {
-            finish_navigation(view, &text);
+            finish_navigation(view, &text, navigation);
         }
     });
+    counted::autorelease(navigation)
 }
 
-fn start_navigation(view: Id, request: Id) -> u64 {
+fn start_navigation(view: Id, request: Id) -> (u64, Id) {
     stop_new(view, 0);
+    let navigation = make_navigation();
     set_progress(view, STARTED);
     changing(view, "URL", || property_set_held(view, "request", request));
-    changing(view, "loading", || begin(view))
+    property_set_object(view, NAVIGATION_KEY, navigation);
+    let number = changing(view, "loading", || begin(view));
+    (number, navigation)
 }
 
-fn finish_navigation(view: Id, text: &str) {
-    tell_navigation(view, "webView:didCommitNavigation:");
+fn finish_navigation(view: Id, text: &str, navigation: Id) {
+    tell_navigation(view, "webView:didCommitNavigation:", navigation);
     show_page(view, text);
     set_progress(view, 1.0);
     changing(view, "loading", || stop(view));
+    property_set_object(view, NAVIGATION_KEY, 0);
     changing(view, "title", || {
         property_set_object(view, "title", string::make(title_of(text)))
     });
-    tell_navigation(view, "webView:didFinishNavigation:");
+    tell_navigation(view, "webView:didFinishNavigation:", navigation);
 }
 
 /// What stands between a page's title marks, or nothing.
@@ -317,19 +330,21 @@ fn title_of(page: &str) -> &str {
     }
 }
 
-fn tell_navigation(view: Id, message: &str) {
-    tell(get_id(view, "delegate"), message, &[view, 0]);
+fn tell_navigation(view: Id, message: &str, navigation: Id) {
+    tell(get_id(view, "delegate"), message, &[view, navigation]);
 }
 
-fn navigation_failed(view: Id, code: isize) {
+fn navigation_failed(view: Id, navigation: Id, code: isize) {
     let message = "webView:didFailProvisionalNavigation:withError:";
-    tell(get_id(view, "delegate"), message, &[view, 0, load_error(code)]);
+    tell(get_id(view, "delegate"), message, &[view, navigation, load_error(code)]);
 }
 
 extern "C" fn stop_new(this: Id, _: Sel) {
     if is_loading(this, 0) {
+        let navigation = get_id(this, NAVIGATION_KEY);
+        let kept = Kept::new(this, 0, navigation);
         changing(this, "loading", || stop(this));
-        let kept = Kept::new(this, 0);
-        later(move || navigation_failed(kept.0[0], URL_ERROR_CANCELLED));
+        property_set_object(this, NAVIGATION_KEY, 0);
+        later(move || navigation_failed(kept.0[0], kept.0[2], URL_ERROR_CANCELLED));
     }
 }

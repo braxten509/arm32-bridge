@@ -33,6 +33,13 @@ import Security
         webView.uiDelegate = bridge
     }
 
+    deinit {
+        let activeStreams = streams
+        Task { @MainActor in
+            activeStreams.close()
+        }
+    }
+
     @usableFromInline internal nonisolated static func defaultConfiguration() -> WebPage.Configuration {
         MainActor.assumeIsolated { Configuration() }
     }
@@ -166,28 +173,30 @@ import Security
         }
     }
 
-    private func navigate(_ start: () -> Void) -> AsyncThrowingStream<WebPage.NavigationEvent, any Error> {
-        let stream = streams.begin()
-        start()
+    private func navigate(
+        _ start: () -> WKNavigation?
+    ) -> AsyncThrowingStream<WebPage.NavigationEvent, any Error> {
+        guard let navigation = start() else {
+            pageChanged()
+            return NavigationStreams.finishedStream()
+        }
+        let stream = streams.begin(for: navigation)
         pageChanged()
         return stream
     }
 
     @discardableResult
     public func load(_ url: URL?) -> some AsyncSequence<WebPage.NavigationEvent, any Error> {
-        let stream = streams.begin()
-        if let url {
-            _ = webView.load(URLRequest(url: url))
-        } else {
-            streams.fail(.invalidURL)
+        guard let url else {
+            pageChanged()
+            return NavigationStreams.failedStream(.invalidURL)
         }
-        pageChanged()
-        return stream
+        return navigate { webView.load(URLRequest(url: url)) }
     }
 
     @discardableResult
     public func load(_ request: URLRequest) -> some AsyncSequence<WebPage.NavigationEvent, any Error> {
-        navigate { _ = webView.load(request) }
+        navigate { webView.load(request) }
     }
 
     @discardableResult
@@ -203,7 +212,7 @@ import Security
             default: "utf-8"
             }
         return navigate {
-            _ = webView.load(data, mimeType: mimeType, characterEncodingName: encodingName, baseURL: baseURL)
+            webView.load(data, mimeType: mimeType, characterEncodingName: encodingName, baseURL: baseURL)
         }
     }
 
@@ -211,31 +220,31 @@ import Security
     public func load(
         html: String, baseURL: URL = Foundation.URL(string: "about:blank")!
     ) -> some AsyncSequence<WebPage.NavigationEvent, any Error> {
-        navigate { _ = webView.loadHTMLString(html, baseURL: baseURL) }
+        navigate { webView.loadHTMLString(html, baseURL: baseURL) }
     }
 
     @discardableResult
     public func load(
         simulatedRequest request: URLRequest, response: URLResponse, responseData: Data
     ) -> some AsyncSequence<WebPage.NavigationEvent, any Error> {
-        navigate { _ = webView.loadSimulatedRequest(request, response: response, responseData: responseData) }
+        navigate { webView.loadSimulatedRequest(request, response: response, responseData: responseData) }
     }
 
     @discardableResult
     public func load(
         simulatedRequest request: URLRequest, responseHTML htmlString: String
     ) -> some AsyncSequence<WebPage.NavigationEvent, any Error> {
-        navigate { _ = webView.loadSimulatedRequest(request, responseHTML: htmlString) }
+        navigate { webView.loadSimulatedRequest(request, responseHTML: htmlString) }
     }
 
     @discardableResult
     public func load(_ item: WebPage.BackForwardList.Item) -> some AsyncSequence<WebPage.NavigationEvent, any Error> {
-        navigate { _ = webView.go(to: item.wrapped) }
+        navigate { webView.go(to: item.wrapped) }
     }
 
     @discardableResult
     public func reload(fromOrigin: Bool = false) -> some AsyncSequence<WebPage.NavigationEvent, any Error> {
-        navigate { _ = fromOrigin ? webView.reloadFromOrigin() : webView.reload() }
+        navigate { fromOrigin ? webView.reloadFromOrigin() : webView.reload() }
     }
 
     public func stopLoading() {

@@ -130,14 +130,12 @@ extern "C" fn load_file(this: Id, _: Sel, address: Id, _folder: Id) -> Id {
 }
 
 extern "C" fn load_text(this: Id, _: Sel, text: Id, base: Id) -> Id {
-    web_loading::load_own(this, string::get(text), base);
-    0
+    web_loading::load_own(this, string::get(text), base)
 }
 
 extern "C" fn load_data(this: Id, _: Sel, payload: Id, _kind: Id, _encoding: Id, base: Id) -> Id {
     let bytes = if payload == 0 { Vec::new() } else { data::bytes(payload) };
-    web_loading::load_own(this, String::from_utf8_lossy(&bytes).into_owned(), base);
-    0
+    web_loading::load_own(this, String::from_utf8_lossy(&bytes).into_owned(), base)
 }
 
 // ----- Scheme handlers -----

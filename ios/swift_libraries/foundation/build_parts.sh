@@ -60,8 +60,10 @@ build_icu() {
     local version=76 library=$LIBRARIES/libswift_FoundationICU.dylib
     [ -e "$library" ] && return
     [ -e "$OUT/icu/data.bin" ] || python3 "$HERE/icu_data.py" "$ICU/common" "$OUT/icu/data.bin" >&2
-    find "$ICU/common" "$ICU/i18n" "$ICU/io" -name '*.cpp' ! -name icu_packaged_data.cpp | sort |
-        xargs -P 8 -I{} bash -c 'build_icu_file {}'
+    # $1 is expanded by each worker bash, not here.
+    # shellcheck disable=SC2016
+    find "$ICU/common" "$ICU/i18n" "$ICU/io" -name '*.cpp' ! -name icu_packaged_data.cpp -print0 |
+        xargs -0 -P 8 -n 1 bash -c 'build_icu_file "$1"' _
     printf '.section __TEXT,__const\n.globl _icudt%s_dat\n.p2align 14\n_icudt%s_dat:\n.incbin "%s"\n' \
         "$version" "$version" "$OUT/icu/data.bin" >"$OUT/icu/data.s"
     xcrun clang -target "$TARGET" -isysroot "$SDK" -c "$OUT/icu/data.s" -o "$OUT/icu/data.o"
