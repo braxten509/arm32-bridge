@@ -195,7 +195,7 @@ fn notify_delegate_time(delegate: Id, selector_name: &str, renderer: Id, time: f
         return;
     }
     let selector = runtime::sel(selector_name);
-    if let Some(implementation) = runtime::imp_for(delegate, selector) {
+    if let Some(implementation) = runtime::imp_to_tell(delegate, selector) {
         let function: extern "C" fn(Id, Sel, Id, f64) = unsafe { std::mem::transmute(implementation) };
         function(delegate, selector, renderer, time);
     }
@@ -206,7 +206,7 @@ fn notify_delegate_scene_time(delegate: Id, selector_name: &str, renderer: Id, s
         return;
     }
     let selector = runtime::sel(selector_name);
-    if let Some(implementation) = runtime::imp_for(delegate, selector) {
+    if let Some(implementation) = runtime::imp_to_tell(delegate, selector) {
         let function: extern "C" fn(Id, Sel, Id, Id, f64) = unsafe { std::mem::transmute(implementation) };
         function(delegate, selector, renderer, scene, time);
     }

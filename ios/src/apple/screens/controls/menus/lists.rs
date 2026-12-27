@@ -180,7 +180,7 @@ fn ask(delegate: Id, name: &str, list: Id, what: Id, point: Point) -> Id {
         return 0;
     }
     let selector = runtime::sel(name);
-    let Some(imp) = runtime::imp_for(delegate, selector) else {
+    let Some(imp) = runtime::imp_to_tell(delegate, selector) else {
         return 0;
     };
     let ask: extern "C" fn(Id, Sel, Id, Id, Point) -> Id = unsafe { std::mem::transmute(imp) };

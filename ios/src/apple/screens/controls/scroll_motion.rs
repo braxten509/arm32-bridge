@@ -181,7 +181,7 @@ pub(super) fn will_end_dragging(view: Id, velocity: Point, target: Point) -> Poi
     let mut chosen = super::collections::target_after_dragging(view, target, velocity);
     if delegate != 0 && runtime::responds(delegate, name) {
         let selector = runtime::sel(name);
-        if let Some(imp) = runtime::imp_for(delegate, selector) {
+        if let Some(imp) = runtime::imp_to_tell(delegate, selector) {
             let function: extern "C" fn(Id, Sel, Id, Point, *mut Point) = unsafe { std::mem::transmute(imp) };
             function(delegate, selector, view, velocity, &mut chosen);
         }

@@ -126,7 +126,7 @@ pub(super) fn open(this: Id, point: Point, finger: Option<Point>) -> bool {
     let message = "contextMenuInteraction:configurationForMenuAtLocation:";
     let selector = runtime::sel(message);
     let Some(imp) =
-        runtime::imp_for(delegate, selector).filter(|_| delegate != 0 && runtime::responds(delegate, message))
+        runtime::imp_to_tell(delegate, selector).filter(|_| delegate != 0 && runtime::responds(delegate, message))
     else {
         return false;
     };

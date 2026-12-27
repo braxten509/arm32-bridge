@@ -5,12 +5,12 @@
 //! `crate::loader::report`, and `crate::fw::{exception, object}`.
 //!
 //! Main parts, in order: cache constants and thread-local state, ARM64 assembly trampolines,
-//! Rust-callable lookup and message send (`imp_for`, `responds`, `send`), `find_method`,
+//! Rust-callable lookup and message send (`imp_for`, `responds`, `imp_to_tell`, `send`), `find_method`,
 //! `#[no_mangle]` trampoline callbacks, `+initialize`, and KVO/word-call helpers.
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Condvar;
+use std::sync::{Condvar, OnceLock};
 
 use super::super::forward;
 use super::diagnostics::{message_trace, missing_method, trace_message};
@@ -226,8 +226,38 @@ pub fn imp_for(receiver: Id, selector: Sel) -> Option<Imp> {
     lock().lookup(isa, selector)
 }
 
+/// Whether an object wants a message, as Apple's libraries ask before they tell a delegate.
+///
+/// A program's own `respondsToSelector:` decides: go-betweens say yes to what they pass on.
 pub fn responds(receiver: Id, selector_name: &str) -> bool {
-    imp_for(receiver, sel(selector_name)).is_some()
+    let selector = sel(selector_name);
+    own_answer(receiver, selector).unwrap_or_else(|| imp_for(receiver, selector).is_some())
+}
+
+/// What a program's own `respondsToSelector:` says; nothing when the object has only ours.
+fn own_answer(receiver: Id, selector: Sel) -> Option<bool> {
+    static ASKED: OnceLock<Sel> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| sel("respondsToSelector:"));
+    let Some(found) = imp_for(receiver, asked) else {
+        // An `NSProxy` passes on this question like any other.
+        let passes_on = receiver != 0 && imp_for(receiver, sel("forwardInvocation:")).is_some();
+        return passes_on.then(|| send(receiver, "respondsToSelector:", &[selector]) & 0xFF != 0);
+    };
+    if found == crate::apple::shared::object::plain_responds() {
+        return None;
+    }
+    // SAFETY: every `respondsToSelector:` takes the object, its selector and the one asked about.
+    let function: extern "C-unwind" fn(Id, Sel, Sel) -> u8 = unsafe { std::mem::transmute(found) };
+    Some(function(receiver, asked, selector) != 0)
+}
+
+/// Finds the code for a message to a delegate: its own method, or the passing on of messages it says it wants.
+pub fn imp_to_tell(receiver: Id, selector: Sel) -> Option<Imp> {
+    match own_answer(receiver, selector) {
+        Some(false) => None,
+        Some(true) => Some(imp_for(receiver, selector).unwrap_or_else(crate::apple_objects::message_forward::address)),
+        None => imp_for(receiver, selector),
+    }
 }
 
 /// Sends a message from Rust with up to six pointer-sized arguments.

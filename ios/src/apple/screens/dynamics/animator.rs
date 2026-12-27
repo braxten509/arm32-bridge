@@ -390,7 +390,7 @@ fn listener(behavior: Id, message: &str) -> Option<(Id, usize)> {
     if delegate == 0 || !runtime::responds(delegate, message) {
         return None;
     }
-    let implementation = runtime::imp_for(delegate, runtime::sel(message))?;
+    let implementation = runtime::imp_to_tell(delegate, runtime::sel(message))?;
     Some((delegate, implementation as usize))
 }
 

@@ -236,7 +236,7 @@ fn items_to_add(interaction: Id, session: Id, point: Point) -> Vec<Id> {
         return Vec::new();
     }
     let selector = runtime::sel(message);
-    let items = runtime::imp_for(delegate, selector).map_or(0, |function| {
+    let items = runtime::imp_to_tell(delegate, selector).map_or(0, |function| {
         let ask: extern "C" fn(Id, Sel, Id, Id, Point) -> Id = unsafe { std::mem::transmute(function) };
         ask(delegate, selector, interaction, session, point)
     });

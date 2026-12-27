@@ -380,6 +380,11 @@ extern "C" fn is_subclass_of(this: Class, _: Sel, class: Class) -> bool {
     lock().is_subclass(this, class)
 }
 
+/// The code of `NSObject`'s own `respondsToSelector:`.
+pub(crate) fn plain_responds() -> usize {
+    responds_to as usize
+}
+
 extern "C-unwind" fn responds_to(this: Id, _: Sel, selector: Sel) -> bool {
     let class = lock().class_of(this);
     crate::apple_objects::forward::resolve_method(class, selector)

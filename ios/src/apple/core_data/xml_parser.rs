@@ -134,7 +134,7 @@ fn tell(delegate: Id, name: &str, arguments: &[usize]) {
     }
     // parser:didStartElement:namespaceURI:qualifiedName:attributes: takes five.
     let selector = runtime::sel(name);
-    if let Some(implementation) = runtime::imp_for(delegate, selector) {
+    if let Some(implementation) = runtime::imp_to_tell(delegate, selector) {
         let handler: extern "C" fn(Id, Sel, usize, usize, usize, usize, usize) =
             unsafe { std::mem::transmute(implementation) };
         handler(

@@ -40,7 +40,9 @@ pub(crate) use ad_services::AdServices;
 pub(crate) use diagnostics::{message_trace_on, traced_message_text};
 pub use diagnostics::{missing_methods, note_missing_method};
 pub(crate) use dispatch::{ensure_initialized, find_method};
-pub use dispatch::{imp_for, ios_objc_msgSend, ios_objc_msgSendSuper, ios_objc_msgSendSuper2, responds, send};
+pub use dispatch::{
+    imp_for, imp_to_tell, ios_objc_msgSend, ios_objc_msgSendSuper, ios_objc_msgSendSuper2, responds, send,
+};
 pub use loading::{
     add_protocols, conforms, conforms_itself, game_method_names, image_classes, load_images, protocol_matches,
     protocol_named, protocol_or_apples, read_class_pair, register_protocol, run_load_methods,

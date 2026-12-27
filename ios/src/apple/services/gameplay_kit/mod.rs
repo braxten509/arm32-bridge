@@ -135,7 +135,7 @@ pub(super) fn send_double(receiver: Id, selector_name: &str, value: f64) {
     if receiver == 0 {
         return;
     }
-    if let Some(implementation) = runtime::imp_for(receiver, selector) {
+    if let Some(implementation) = runtime::imp_to_tell(receiver, selector) {
         // SAFETY: the method was declared with one double by Apple's kit.
         let call: extern "C" fn(Id, Sel, f64) = unsafe { std::mem::transmute(implementation) };
         call(receiver, selector, value);
@@ -145,7 +145,7 @@ pub(super) fn send_double(receiver: Id, selector_name: &str, value: f64) {
 /// Sends a message with one object that answers with a `float`.
 pub(super) fn ask_float(receiver: Id, selector_name: &str, argument: Id) -> f32 {
     let selector = runtime::sel(selector_name);
-    match runtime::imp_for(receiver, selector) {
+    match runtime::imp_to_tell(receiver, selector) {
         Some(implementation) if receiver != 0 => {
             // SAFETY: the method was declared so by Apple's kit.
             let call: extern "C" fn(Id, Sel, Id) -> f32 = unsafe { std::mem::transmute(implementation) };

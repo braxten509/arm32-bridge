@@ -260,7 +260,7 @@ fn let_go(this: Id, goes_back: bool) {
 
 fn carry_on(animator: Id, timing: Id, factor: f64) {
     let selector = runtime::sel("continueAnimationWithTimingParameters:durationFactor:");
-    if let Some(found) = runtime::imp_for(animator, selector) {
+    if let Some(found) = runtime::imp_to_tell(animator, selector) {
         // SAFETY: Apple's protocol gives this method that shape.
         let function: extern "C" fn(Id, Sel, Id, f64) = unsafe { std::mem::transmute(found) };
         function(animator, selector, timing, factor);

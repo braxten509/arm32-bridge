@@ -302,7 +302,7 @@ extern "C" fn more_items(this: Id, _: Sel, _interaction: Id, session: Id, point:
     };
     let path = kind.path(place);
     let selector = runtime::sel(&message);
-    let items = runtime::imp_for(delegate, selector).map_or(0, |function| {
+    let items = runtime::imp_to_tell(delegate, selector).map_or(0, |function| {
         let ask: extern "C" fn(Id, Sel, Id, Id, Id, Point) -> Id = unsafe { std::mem::transmute(function) };
         ask(delegate, selector, list, session, path, point)
     });

@@ -113,7 +113,7 @@ pub(super) fn page_changed(control: Id) {
     let delegate = get_id(progress, "delegate");
     let selector = runtime::sel("pageControlProgress:initialProgressForPage:");
     let page = runtime::send(control, "currentPage", &[]) as isize;
-    let start = match runtime::imp_for(delegate, selector) {
+    let start = match runtime::imp_to_tell(delegate, selector) {
         Some(imp) if delegate != 0 => {
             // SAFETY: the delegate's method takes the progress and a page and answers a `float`.
             let ask: extern "C" fn(Id, Sel, Id, isize) -> f32 = unsafe { std::mem::transmute(imp) };

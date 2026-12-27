@@ -220,7 +220,7 @@ fn rested(turn: u64) {
 
 fn ask_delegate(delegate: Id, name: &str, interaction: Id, point: Point) -> Id {
     let selector = runtime::sel(name);
-    let Some(found) = runtime::imp_for(delegate, selector) else {
+    let Some(found) = runtime::imp_to_tell(delegate, selector) else {
         return 0;
     };
     // SAFETY: the delegate method takes the interaction and a point and answers a configuration.

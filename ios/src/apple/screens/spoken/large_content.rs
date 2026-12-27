@@ -151,7 +151,7 @@ extern "C" fn held(this: Id, _: Sel, gesture: Id) {
             let delegate = get_id(this, "delegate");
             let ends = "largeContentViewerInteraction:didEndOnItem:atPoint:";
             if delegate != 0 && runtime::responds(delegate, ends) {
-                if let Some(found) = runtime::imp_for(delegate, runtime::sel(ends)) {
+                if let Some(found) = runtime::imp_to_tell(delegate, runtime::sel(ends)) {
                     let tell: extern "C" fn(Id, Sel, Id, Id, Point) = unsafe { std::mem::transmute(found) };
                     tell(delegate, runtime::sel(ends), this, item, point);
                 }

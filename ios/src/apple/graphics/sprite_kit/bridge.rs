@@ -153,7 +153,7 @@ pub(super) fn send_void_f64(receiver: Id, selector_name: &str, value: f64) {
         return;
     }
     let selector = runtime::sel(selector_name);
-    if let Some(implementation) = runtime::imp_for(receiver, selector) {
+    if let Some(implementation) = runtime::imp_to_tell(receiver, selector) {
         let function: extern "C" fn(Id, Sel, f64) = unsafe { std::mem::transmute(implementation) };
         function(receiver, selector, value);
     }
@@ -165,7 +165,7 @@ pub(super) fn send_void_f64_object(receiver: Id, selector_name: &str, value: f64
         return;
     }
     let selector = runtime::sel(selector_name);
-    if let Some(implementation) = runtime::imp_for(receiver, selector) {
+    if let Some(implementation) = runtime::imp_to_tell(receiver, selector) {
         let function: extern "C" fn(Id, Sel, f64, Id) = unsafe { std::mem::transmute(implementation) };
         function(receiver, selector, value, object);
     }
@@ -177,7 +177,7 @@ pub(super) fn send_rect(receiver: Id, selector_name: &str) -> Rect {
         return Rect::default();
     }
     let selector = runtime::sel(selector_name);
-    if let Some(implementation) = runtime::imp_for(receiver, selector) {
+    if let Some(implementation) = runtime::imp_to_tell(receiver, selector) {
         let function: extern "C" fn(Id, Sel) -> Rect = unsafe { std::mem::transmute(implementation) };
         function(receiver, selector)
     } else {
@@ -191,7 +191,7 @@ pub(super) fn send_point_for_object(receiver: Id, selector_name: &str, argument:
         return Point::default();
     }
     let selector = runtime::sel(selector_name);
-    if let Some(implementation) = runtime::imp_for(receiver, selector) {
+    if let Some(implementation) = runtime::imp_to_tell(receiver, selector) {
         let function: extern "C" fn(Id, Sel, Id) -> Point = unsafe { std::mem::transmute(implementation) };
         function(receiver, selector, argument)
     } else {
@@ -205,7 +205,7 @@ pub(super) fn send_f64(receiver: Id, selector_name: &str, fallback: f64) -> f64 
         return fallback;
     }
     let selector = runtime::sel(selector_name);
-    if let Some(implementation) = runtime::imp_for(receiver, selector) {
+    if let Some(implementation) = runtime::imp_to_tell(receiver, selector) {
         let function: extern "C" fn(Id, Sel) -> f64 = unsafe { std::mem::transmute(implementation) };
         function(receiver, selector)
     } else {

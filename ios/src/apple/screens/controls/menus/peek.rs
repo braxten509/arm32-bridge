@@ -284,8 +284,8 @@ extern "C" fn interaction_cancel(this: Id, _: Sel) {
 
 fn send_transition(delegate: Id, selector_name: &str, interaction: Id, progress: f64, ended: bool) {
     let selector = runtime::sel(selector_name);
-    let Some(function) =
-        runtime::imp_for(delegate, selector).filter(|_| delegate != 0 && runtime::responds(delegate, selector_name))
+    let Some(function) = runtime::imp_to_tell(delegate, selector)
+        .filter(|_| delegate != 0 && runtime::responds(delegate, selector_name))
     else {
         return;
     };
@@ -443,7 +443,7 @@ extern "C" fn context_did_update_preview(this: Id, _: Sel, interaction: Id, _pro
     let source_view = context_source_view(this, 0);
     let point = interaction_location(interaction, 0, source_view);
     let selector = runtime::sel("previewingContext:viewControllerForLocation:");
-    let Some(function) = runtime::imp_for(delegate, selector)
+    let Some(function) = runtime::imp_to_tell(delegate, selector)
         .filter(|_| delegate != 0 && runtime::responds(delegate, "previewingContext:viewControllerForLocation:"))
     else {
         return;

@@ -208,7 +208,7 @@ fn tell_ended(scroll: Id, view: Id) {
         return;
     }
     let selector = runtime::sel(name);
-    if let Some(function) = runtime::imp_for(delegate, selector) {
+    if let Some(function) = runtime::imp_to_tell(delegate, selector) {
         // SAFETY: the delegate's method takes the scroll view, the zoomed view and a scale.
         let told: extern "C" fn(Id, Sel, Id, Id, f64) = unsafe { std::mem::transmute(function) };
         told(delegate, selector, scroll, view, scale(scroll, 0));

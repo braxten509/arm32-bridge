@@ -178,7 +178,7 @@ fn changed(picker: Id) {
 fn ask_f64(picker: Id, name: &str, component: usize) -> Option<f64> {
     let delegate = delegate(picker, 0);
     let selector = runtime::sel(name);
-    let implementation = runtime::imp_for(delegate, selector).filter(|_| delegate != 0)?;
+    let implementation = runtime::imp_to_tell(delegate, selector).filter(|_| delegate != 0)?;
     let method: extern "C" fn(Id, Sel, Id, usize) -> f64 = unsafe { std::mem::transmute(implementation) };
     Some(method(delegate, selector, picker, component)).filter(|value| value.is_finite())
 }

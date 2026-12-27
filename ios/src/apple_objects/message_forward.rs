@@ -73,7 +73,8 @@ pub(crate) fn address() -> usize {
 #[no_mangle]
 extern "C-unwind" fn ios_objc_forward_target(saved_receiver: *mut Id, selector: Sel) -> usize {
     let receiver = unsafe { *saved_receiver };
-    if runtime::responds(receiver, "forwardingTargetForSelector:") {
+    // Only its own methods count here: asking the program would forward that question again.
+    if runtime::imp_for(receiver, runtime::sel("forwardingTargetForSelector:")).is_some() {
         let target = runtime::send(receiver, "forwardingTargetForSelector:", &[selector]);
         if target != 0 && target != receiver {
             unsafe { *saved_receiver = target };

@@ -259,7 +259,7 @@ fn tell_delegate(this: Id, name: &str) {
         return;
     }
     let selector = runtime::sel(name);
-    if let Some(implementation) = runtime::imp_for(receiver, selector) {
+    if let Some(implementation) = runtime::imp_to_tell(receiver, selector) {
         let function: extern "C" fn(Id, Sel, Id, usize, Range, isize) = unsafe { std::mem::transmute(implementation) };
         let range = edited_range(this, selector);
         let mask = edited_mask(this, selector);

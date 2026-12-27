@@ -306,7 +306,7 @@ extern "C" fn send_action(this: Id, _: Sel, action: Sel, target: Id, sender: Id,
         };
         target_for(start, 0, action, sender)
     };
-    let Some(found) = (target != 0).then(|| runtime::imp_for(target, action)).flatten() else {
+    let Some(found) = (target != 0).then(|| runtime::imp_to_tell(target, action)).flatten() else {
         return false;
     };
     let act: extern "C" fn(Id, Sel, Id, Id) = unsafe { std::mem::transmute(found) };

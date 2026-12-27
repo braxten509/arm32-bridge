@@ -205,7 +205,7 @@ fn notify_drawable_size_changed(this: Id, size: Size) {
     let delegate = property_get(this, "delegate").unwrap_or(0) as Id;
     if delegate != 0 && runtime::responds(delegate, "mtkView:drawableSizeWillChange:") {
         let selector = runtime::sel("mtkView:drawableSizeWillChange:");
-        if let Some(implementation) = runtime::imp_for(delegate, selector) {
+        if let Some(implementation) = runtime::imp_to_tell(delegate, selector) {
             let function: extern "C" fn(Id, Sel, Id, Size) = unsafe { std::mem::transmute(implementation) };
             function(delegate, selector, this, size);
         }

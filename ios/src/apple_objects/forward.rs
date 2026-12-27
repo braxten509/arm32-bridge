@@ -113,7 +113,8 @@ impl Forwarding for HostMessage {
     }
 
     fn responds(&self, selector: &str) -> Result<bool, String> {
-        Ok(runtime::responds(self.receiver, selector))
+        // Only its own methods count here: asking the program would forward that question again.
+        Ok(runtime::imp_for(self.receiver, runtime::sel(selector)).is_some())
     }
 
     fn ask(&self, selector: &str) -> Result<Id, String> {

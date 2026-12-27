@@ -137,7 +137,7 @@ fn call(registration: Id, object: Id, last: Id) {
     let target = get_id(registration, "target");
     let action = property_get(registration, "action").unwrap_or(0) as Sel;
     let target = if target == 0 { object } else { target };
-    if let Some(function) = runtime::imp_for(target, action) {
+    if let Some(function) = runtime::imp_to_tell(target, action) {
         // A method that takes fewer arguments leaves the others alone.
         let act: extern "C" fn(Id, Sel, Id, Id) = unsafe { std::mem::transmute(function) };
         act(target, action, object, last);

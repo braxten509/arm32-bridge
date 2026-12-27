@@ -142,6 +142,8 @@ fn bar_of(this: Id) -> Id {
     }
     let made = new_view_named("UISearchBar", Rect::new(0.0, 0.0, 320.0, 56.0));
     property_set(made, "searchController", this as u64);
+    // A bar made alone has no words of its own.
+    runtime::send(made, "setPlaceholder:", &[string::hand_out("Search")]);
     property_set_object(this, "searchBar", made);
     counted::release(made);
     made

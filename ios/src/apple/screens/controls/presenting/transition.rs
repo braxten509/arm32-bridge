@@ -159,7 +159,7 @@ pub(super) fn begin(plan: Plan, done: Done) -> Id {
 
 fn seconds_of(animator: Id, context: Id) -> f64 {
     let selector = runtime::sel("transitionDuration:");
-    let Some(found) = runtime::imp_for(animator, selector) else {
+    let Some(found) = runtime::imp_to_tell(animator, selector) else {
         return 0.0;
     };
     // SAFETY: Apple's protocol gives this method that shape.

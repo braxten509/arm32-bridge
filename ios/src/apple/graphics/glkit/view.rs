@@ -378,7 +378,7 @@ fn draw(view: Id) -> Option<Drawable> {
         send_rect(view, "drawRect:", bounds);
     } else if delegate != 0 && runtime::responds(delegate, "glkView:drawInRect:") {
         let selector = runtime::sel("glkView:drawInRect:");
-        if let Some(implementation) = runtime::imp_for(delegate, selector) {
+        if let Some(implementation) = runtime::imp_to_tell(delegate, selector) {
             let function: extern "C" fn(Id, Sel, Id, Rect) = unsafe { std::mem::transmute(implementation) };
             function(delegate, selector, view, bounds);
         }

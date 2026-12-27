@@ -75,7 +75,7 @@ pub(super) fn method<Function: Copy>(object: Id, name: &str) -> Option<(Function
         return None;
     }
     let selector = runtime::sel(name);
-    let found = runtime::imp_for(object, selector)?;
+    let found = runtime::imp_to_tell(object, selector)?;
     Some((unsafe { std::mem::transmute_copy(&found) }, selector))
 }
 

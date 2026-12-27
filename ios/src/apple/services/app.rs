@@ -415,7 +415,7 @@ fn finish_launching(app: Id, delegate_object: Id, class_name: &str, storyboard_w
         "application:willFinishLaunchingWithOptions:",
         "application:didFinishLaunchingWithOptions:",
     ] {
-        if let Some(implementation) = runtime::imp_for(delegate_object, runtime::sel(name)) {
+        if let Some(implementation) = runtime::imp_to_tell(delegate_object, runtime::sel(name)) {
             let place = describe_address(implementation);
             // A 32-bit game's methods all start at the mirror trampoline.
             let in_game = is_game_code(implementation) || bridge_hooks::is_trampoline(implementation);
@@ -434,7 +434,8 @@ fn finish_launching(app: Id, delegate_object: Id, class_name: &str, storyboard_w
     .is_none()
         && runtime::responds(delegate_object, "applicationDidFinishLaunching:")
     {
-        let implementation = runtime::imp_for(delegate_object, runtime::sel("applicationDidFinishLaunching:")).unwrap();
+        let implementation =
+            runtime::imp_to_tell(delegate_object, runtime::sel("applicationDidFinishLaunching:")).unwrap();
         let place = describe_address(implementation);
         report::reached_did_finish(true, &place);
         runtime::send(delegate_object, "applicationDidFinishLaunching:", &[app]);

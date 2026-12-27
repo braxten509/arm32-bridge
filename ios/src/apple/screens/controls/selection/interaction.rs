@@ -169,7 +169,7 @@ fn should_begin(this: Id, point: Point) -> bool {
         return true;
     }
     let selector = runtime::sel(name);
-    runtime::imp_for(delegate, selector).is_none_or(|found| {
+    runtime::imp_to_tell(delegate, selector).is_none_or(|found| {
         // `-interactionShouldBegin:atPoint:` takes the interaction and a point.
         let ask: extern "C" fn(Id, Sel, Id, Point) -> bool = unsafe { std::mem::transmute(found) };
         ask(delegate, selector, this, point)

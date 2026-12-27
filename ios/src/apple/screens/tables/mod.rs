@@ -337,7 +337,7 @@ fn frame_of(view: Id) -> Rect {
 /// Calls a two-argument delegate method returning `CGFloat` when `receiver` implements `name`.
 fn ask_f64(receiver: Id, name: &str, first: usize, second: usize) -> Option<f64> {
     let selector = runtime::sel(name);
-    let implementation = runtime::imp_for(receiver, selector).filter(|_| receiver != 0)?;
+    let implementation = runtime::imp_to_tell(receiver, selector).filter(|_| receiver != 0)?;
     let method: extern "C" fn(Id, Sel, usize, usize) -> f64 = unsafe { std::mem::transmute(implementation) };
     Some(method(receiver, selector, first, second))
 }

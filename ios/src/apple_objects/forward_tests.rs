@@ -102,6 +102,12 @@ fn host_proxies_forward_by_target_and_by_invocation() {
     );
     let responds: extern "C" fn(Id, Sel, Sel) -> bool = message();
     assert!(responds(invoking, selector("respondsToSelector:"), selector("twice:")));
+    // Our own code tells such a go-between what it says it wants.
+    assert!(runtime::responds(invoking, "twice:") && !runtime::responds(invoking, "unheardOf:"));
+    let told = runtime::imp_to_tell(invoking, selector("twice:")).expect("passed on");
+    // SAFETY: `twice:` takes and gives a number.
+    let told: extern "C" fn(Id, Sel, f64) -> f64 = unsafe { std::mem::transmute(told) };
+    assert_eq!(told(invoking, selector("twice:"), 4.0), 8.0);
 
     // No signature: -doesNotRecognizeSelector: gets the selector.
     let unknown: extern "C" fn(Id, Sel, usize) -> usize = message();

@@ -213,7 +213,7 @@ fn fill(manager: Id, container: Id, rich: &Rich, from: usize, gaps: bool, done: 
 fn answers(delegate: Id, name: &str) -> Option<(usize, Sel)> {
     let selector = runtime::sel(name);
     runtime::responds(delegate, name)
-        .then(|| runtime::imp_for(delegate, selector))?
+        .then(|| runtime::imp_to_tell(delegate, selector))?
         .map(|imp| (imp, selector))
 }
 

@@ -106,7 +106,7 @@ fn target(this: Id, configuration: Id) -> Rect {
     let (delegate, name) = (delegate_of(this), "editMenuInteraction:targetRectForConfiguration:");
     let selector = runtime::sel(name);
     if delegate != 0 && runtime::responds(delegate, name) {
-        if let Some(imp) = runtime::imp_for(delegate, selector) {
+        if let Some(imp) = runtime::imp_to_tell(delegate, selector) {
             let ask: extern "C" fn(Id, Sel, Id, Id) -> Rect = unsafe { std::mem::transmute(imp) };
             return ask(delegate, selector, this, configuration);
         }
