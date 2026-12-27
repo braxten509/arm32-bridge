@@ -13,6 +13,7 @@
 
 mod actions;
 mod appearance;
+mod completeness;
 mod emitter_layer;
 mod emitter_particles;
 mod extras;
@@ -64,6 +65,7 @@ pub fn register() {
     timing::register(layer);
     key_value::register(layer);
     extras::register(layer);
+    completeness::register(layer);
     filters::register();
     subclasses::register();
     emitter_layer::register();

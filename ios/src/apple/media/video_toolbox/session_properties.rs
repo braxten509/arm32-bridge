@@ -4,8 +4,10 @@
 //! `super::decoder::VideoDecoder`, `crate::apple::core_data::{collections, string}`, and
 //! `crate::apple::shared::counted`.
 //!
-//! Main parts, in order: `register`, then the set, set-many and copy property handlers.
+//! Main parts, in order: `register`, then the set, set-many, copy and listing handlers.
 
+use super::compression;
+use super::converters;
 use super::decoder::VideoDecoder;
 use super::session::{session_of, VT_INVALID_SESSION, VT_PARAMETER_ERROR};
 use crate::apple::core_data::{collections, string};
@@ -20,6 +22,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("VTSessionSetProperty", session_set_property as usize);
     registry.function("VTSessionSetProperties", session_set_properties as usize);
     registry.function("VTSessionCopyProperty", session_copy_property as usize);
+    registry.function("VTSessionCopySupportedPropertyDictionary", copy_supported as usize);
+    registry.function("VTSessionCopySerializableProperties", copy_serializable as usize);
 
     for (name, value) in [
         ("kVTDecompressionPropertyKey_RealTime", "RealTime"),
@@ -97,10 +101,15 @@ extern "C" fn session_set_property(session_id: Id, property_key: Id, property_va
     if property_key == 0 || !string::is_string(property_key) {
         return VT_PARAMETER_ERROR;
     }
+    let key = string::get(property_key);
+    if let Some(status) = compression::set_property(session_id, &key, property_value)
+        .or_else(|| converters::set_property(session_id, &key, property_value))
+    {
+        return status;
+    }
     let Some(session) = session_of(session_id) else {
         return VT_INVALID_SESSION;
     };
-    let key = string::get(property_key);
     let mut guard = session.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if guard.invalidated {
         return VT_INVALID_SESSION;
@@ -142,10 +151,20 @@ extern "C" fn session_copy_property(
         return VT_PARAMETER_ERROR;
     }
     unsafe { *property_value_out = 0 };
+    let key = string::get(property_key);
+    let found = compression::copy_property(session_id, &key).or_else(|| converters::copy_property(session_id, &key));
+    if let Some(found) = found {
+        return found.map_or_else(
+            |status| status,
+            |value| {
+                unsafe { *property_value_out = value };
+                0
+            },
+        );
+    }
     let Some(session) = session_of(session_id) else {
         return VT_INVALID_SESSION;
     };
-    let key = string::get(property_key);
     let guard = session.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if guard.invalidated {
         return VT_INVALID_SESSION;
@@ -179,4 +198,46 @@ extern "C" fn session_copy_property(
         }
         _ => VT_PROPERTY_NOT_SUPPORTED,
     }
+}
+
+/// The properties a session takes, each with what can be done with it.
+unsafe extern "C" fn copy_supported(session_id: Id, out: *mut Id) -> i32 {
+    if out.is_null() {
+        return VT_PARAMETER_ERROR;
+    }
+    if compression::serializable_properties(session_id).is_some() {
+        *out = compression::supported_properties();
+        return 0;
+    }
+    if session_of(session_id).is_none() {
+        return VT_INVALID_SESSION;
+    }
+    let facts = |name: &str| {
+        let status = collections::dictionary_from(&[(string::make("ReadWriteStatus"), string::make("ReadWrite"))]);
+        (string::make(name), status)
+    };
+    *out = collections::dictionary_from(&[facts("RealTime"), facts("ThreadCount"), facts("PixelBufferPool")]);
+    0
+}
+
+/// The properties that are set now, to hand to another session.
+unsafe extern "C" fn copy_serializable(session_id: Id, _allocator: usize, out: *mut Id) -> i32 {
+    if out.is_null() {
+        return VT_PARAMETER_ERROR;
+    }
+    if let Some(properties) = compression::serializable_properties(session_id) {
+        *out = properties;
+        return 0;
+    }
+    let Some(session) = session_of(session_id) else {
+        return VT_INVALID_SESSION;
+    };
+    let guard = session.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let pairs: Vec<(Id, Id)> = guard
+        .properties
+        .iter()
+        .map(|(name, &value)| (string::make(name), value))
+        .collect();
+    *out = collections::dictionary_from(&pairs);
+    0
 }

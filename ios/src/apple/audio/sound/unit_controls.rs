@@ -7,6 +7,7 @@
 //! Main parts, in order: thread-local render scratch buffer, `unit_render()`, property getters and
 //! setters, parameter getters and setters, and private format/decibel helpers.
 
+use crate::apple::audio::engine::{handle_parameter, set_handle_parameter};
 use std::cell::RefCell;
 
 use super::four_cc;
@@ -287,6 +288,9 @@ pub(super) extern "C" fn unit_set_parameter(
     value: f32,
     _frames: u32,
 ) -> i32 {
+    if set_handle_parameter(unit, id, value) {
+        return 0;
+    }
     let Some(kind) = with_graph(|state| state.units.get(&unit).map(|unit_entry| unit_entry.kind)) else {
         return INVALID_PROPERTY;
     };
@@ -326,6 +330,10 @@ pub(super) extern "C" fn unit_set_parameter(
 pub(super) extern "C" fn unit_get_parameter(unit: usize, id: u32, scope: u32, element: u32, value: *mut f32) -> i32 {
     if value.is_null() {
         return PARAMETER_ERROR;
+    }
+    if let Some(found) = handle_parameter(unit, id) {
+        unsafe { *value = found };
+        return 0;
     }
     let Some((kind, master)) = with_graph(|state| {
         state

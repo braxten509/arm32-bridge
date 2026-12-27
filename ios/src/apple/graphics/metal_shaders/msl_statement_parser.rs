@@ -376,6 +376,14 @@ impl<'a> Parser<'a> {
                     receiver: Box::new(expression),
                     index: Box::new(index),
                 };
+            } else if matches!(expression, MslExpression::Index { .. }) && self.eat(&TokenKind::LParen) {
+                // `table[place](...)`: a call through a function table.
+                let arguments = self.parse_argument_list()?;
+                expression = MslExpression::MethodCall {
+                    receiver: Box::new(expression),
+                    method: super::msl_tables::CALL.to_string(),
+                    arguments,
+                };
             } else if self.eat(&TokenKind::PlusPlus) {
                 expression = MslExpression::Unary {
                     operator: "++".to_string(),

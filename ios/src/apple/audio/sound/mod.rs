@@ -13,6 +13,7 @@ mod graph;
 mod graph_extras;
 mod graph_render;
 pub(super) mod music_decode;
+mod music_meters;
 mod music_player;
 mod system_sounds;
 pub(crate) mod tone;
@@ -63,6 +64,7 @@ pub fn mix(out: &mut [f32], rate: u32) {
     super::audio_queue::mix(out, frames, rate as f64);
     super::openal::mix(out, frames, rate as f64);
     super::engine::mix(out, frames, rate as f64);
+    crate::apple::media::media::mix_sample_renderers(out, frames, rate as f64);
     if is_interrupted() {
         out.fill(0.0);
         return;

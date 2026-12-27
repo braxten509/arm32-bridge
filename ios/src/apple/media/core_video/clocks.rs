@@ -1,14 +1,16 @@
 //! `CMClock`, `CMTimebase`, and `CMSync`: the phone's clock and clocks a game can stop and set.
 //!
-//! Used by `super::register`. Uses `super::time`, `crate::apple::shared::{held, type_ids}`, and
-//! `crate::apple_system::mach::now_nanos`.
+//! Used by `super::register` and `crate::apple::media::core_media` (timebase timers). Uses `super::time`,
+//! `crate::apple::shared::{held, type_ids}`, and `crate::apple_system::mach::now_nanos`.
 //!
-//! Main parts, in order: the two kinds, `register`, the host clock, timebases, and the calls
-//! that take either.
+//! Main parts, in order: the two kinds, `register`, the host clock, timebases, their sources,
+//! and the calls that take either.
 
 use std::sync::{Mutex, OnceLock};
 
 use super::time::{combine, time_convert_scale, time_from_seconds, CmTime, ROUND_HALF_AWAY};
+use crate::apple::core_data::foundation::post;
+use crate::apple::media::core_media::timebase_changed;
 use crate::apple::shared::held::Kind;
 use crate::apple::shared::{counted, type_ids};
 use crate::apple_objects::runtime::Id;
@@ -17,26 +19,29 @@ use crate::loader::symbols::Registry;
 
 const NANOSECONDS: i32 = 1_000_000_000;
 const PARAMETER_MISSING: i32 = -12748;
+/// `kCMTimebaseError_InvalidTimebaseParameter`: a source that would make a timebase follow itself.
+const FOLLOWS_ITSELF: i32 = -12749;
 
 /// The one host clock holds nothing.
 struct HostClock;
 
-/// What a timebase showed at one moment of the clock it follows, and how fast it runs.
+/// What a timebase showed at one moment of the clock or timebase it follows, and how fast it runs.
 #[derive(Clone, Copy)]
 struct Running {
+    source: Id,
     anchor: CmTime,
     source_seconds: f64,
     rate: f64,
 }
 
 struct Timebase {
-    source: Id,
     running: Mutex<Running>,
 }
 
 impl Drop for Timebase {
     fn drop(&mut self) {
-        counted::release(self.source);
+        let running = self.running.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner());
+        counted::release(running.source);
     }
 }
 
@@ -60,9 +65,20 @@ pub(super) fn register(registry: &mut Registry) {
         ("CMTimebaseCreateWithSourceClock", create as usize),
         ("CMTimebaseCreateWithSourceTimebase", create as usize),
         ("CMTimebaseCopyMaster", copy_source as usize),
-        ("CMTimebaseCopyMasterClock", copy_clock as usize),
+        ("CMTimebaseCopyMasterClock", copy_source_clock as usize),
         ("CMTimebaseCopySource", copy_source as usize),
-        ("CMTimebaseCopySourceClock", copy_clock as usize),
+        ("CMTimebaseCopySourceClock", copy_source_clock as usize),
+        ("CMTimebaseCopyMasterTimebase", copy_source_timebase as usize),
+        ("CMTimebaseCopySourceTimebase", copy_source_timebase as usize),
+        ("CMTimebaseGetMasterTimebase", get_source_timebase as usize),
+        ("CMTimebaseSetMasterClock", set_source as usize),
+        ("CMTimebaseSetSourceClock", set_source as usize),
+        ("CMTimebaseSetMasterTimebase", set_source as usize),
+        ("CMTimebaseSetSourceTimebase", set_source as usize),
+        ("CMClockInvalidate", invalidate_clock as usize),
+        ("CMClockMightDrift", might_drift as usize),
+        ("CMSyncMightDrift", might_drift as usize),
+        ("CMSyncGetRelativeRateAndAnchorTime", relative_rate_and_anchor as usize),
         ("CMTimebaseCopyUltimateMasterClock", copy_clock as usize),
         ("CMTimebaseCopyUltimateSourceClock", copy_clock as usize),
         ("CMTimebaseGetMaster", get_source as usize),
@@ -156,12 +172,12 @@ unsafe extern "C" fn create(_allocator: usize, source: Id, out: *mut Id) -> i32 
     }
     counted::retain(source);
     let running = Running {
+        source,
         anchor: CmTime::new(0, NANOSECONDS),
         source_seconds: sync_time(source).seconds(),
         rate: 0.0,
     };
     *out = TIMEBASES.make(Timebase {
-        source,
         running: Mutex::new(running),
     });
     0
@@ -170,20 +186,30 @@ unsafe extern "C" fn create(_allocator: usize, source: Id, out: *mut Id) -> i32 
 fn running(timebase: Id) -> Option<(Id, Running)> {
     let timebase = TIMEBASES.value(timebase)?;
     let running = *timebase.running.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    Some((timebase.source, running))
+    Some((running.source, running))
 }
 
 /// Replaces what the timebase shows and how fast it runs, as of the source's present time.
-fn change(timebase: Id, work: impl FnOnce(&mut Running)) -> i32 {
+///
+/// `jumped` says the shown time was set rather than left to run on.
+fn change(timebase: Id, jumped: bool, work: impl FnOnce(&mut Running)) -> i32 {
     let Some((source, mut present)) = running(timebase) else {
         return PARAMETER_MISSING;
     };
+    let old_rate = effective_rate(timebase);
     let source_seconds = sync_time(source).seconds();
     present.anchor = shown(&present, source_seconds);
     present.source_seconds = source_seconds;
     work(&mut present);
     if let Some(timebase) = TIMEBASES.value(timebase) {
         *timebase.running.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = present;
+    }
+    timebase_changed();
+    if effective_rate(timebase) != old_rate {
+        post("CMTimebaseEffectiveRateChanged", timebase, 0);
+    }
+    if jumped {
+        post("CMTimebaseTimeJumped", timebase, 0);
     }
     0
 }
@@ -196,7 +222,7 @@ fn shown(running: &Running, source_seconds: f64) -> CmTime {
     combine(&running.anchor, &time_from_seconds(passed, NANOSECONDS), false)
 }
 
-extern "C" fn timebase_time(timebase: Id) -> CmTime {
+pub(crate) extern "C" fn timebase_time(timebase: Id) -> CmTime {
     let Some((source, running)) = running(timebase) else {
         return CmTime::INVALID;
     };
@@ -208,11 +234,11 @@ extern "C" fn timebase_time_in_scale(timebase: Id, scale: i32, method: u32) -> C
 }
 
 extern "C" fn set_time(timebase: Id, time: CmTime) -> i32 {
-    change(timebase, |running| running.anchor = time)
+    change(timebase, true, |running| running.anchor = time)
 }
 
 extern "C" fn set_anchor(timebase: Id, time: CmTime, source_time: CmTime) -> i32 {
-    change(timebase, |running| {
+    change(timebase, true, |running| {
         running.anchor = time;
         running.source_seconds = source_time.seconds();
     })
@@ -223,7 +249,7 @@ extern "C" fn get_rate(timebase: Id) -> f64 {
 }
 
 /// The rate against the host clock: the product along the chain of timebases.
-extern "C" fn effective_rate(timebase: Id) -> f64 {
+pub(crate) extern "C" fn effective_rate(timebase: Id) -> f64 {
     running(timebase).map_or(1.0, |(source, running)| running.rate * effective_rate(source))
 }
 
@@ -238,12 +264,13 @@ unsafe extern "C" fn time_and_rate(timebase: Id, time: *mut CmTime, rate: *mut f
 }
 
 extern "C" fn set_rate(timebase: Id, rate: f64) -> i32 {
-    change(timebase, |running| running.rate = rate)
+    change(timebase, false, |running| running.rate = rate)
 }
 
 extern "C" fn set_rate_and_anchor(timebase: Id, rate: f64, time: CmTime, source_time: CmTime) -> i32 {
-    change(timebase, |running| {
+    change(timebase, true, |running| {
         *running = Running {
+            source: running.source,
             anchor: time,
             source_seconds: source_time.seconds(),
             rate,
@@ -263,8 +290,78 @@ extern "C" fn get_clock(_timebase: Id) -> Id {
     host_clock()
 }
 
+/// The ultimate source of every timebase is the host clock.
 extern "C" fn copy_clock(_timebase: Id) -> Id {
     counted::retain(host_clock())
+}
+
+/// The source when it is a clock; a timebase that follows another timebase has none.
+extern "C" fn copy_source_clock(timebase: Id) -> Id {
+    let source = get_source(timebase);
+    match TIMEBASES.value(source) {
+        None => counted::retain(source),
+        Some(_) => 0,
+    }
+}
+
+extern "C" fn get_source_timebase(timebase: Id) -> Id {
+    let source = get_source(timebase);
+    TIMEBASES.value(source).map_or(0, |_| source)
+}
+
+extern "C" fn copy_source_timebase(timebase: Id) -> Id {
+    counted::retain(get_source_timebase(timebase))
+}
+
+/// Follows another clock or timebase from now on, keeping the shown time.
+extern "C" fn set_source(timebase: Id, source: Id) -> i32 {
+    if source == 0 || TIMEBASES.value(timebase).is_none() {
+        return PARAMETER_MISSING;
+    }
+    let mut above = source;
+    while above != 0 {
+        if above == timebase {
+            return FOLLOWS_ITSELF;
+        }
+        above = get_source(above);
+    }
+    counted::retain(source);
+    post("CMTimebaseMasterWillChange", timebase, 0);
+    let mut old = 0;
+    let status = change(timebase, false, |running| {
+        old = std::mem::replace(&mut running.source, source);
+        running.source_seconds = sync_time(source).seconds();
+    });
+    counted::release(old);
+    post("CMTimebaseMasterDidChange", timebase, 0);
+    status
+}
+
+/// The host clock is the only clock here and can't be stopped, as on a phone.
+extern "C" fn invalidate_clock(_clock: Id) {}
+
+/// Every clock and timebase here follows the one host clock, so none drifts from another.
+extern "C" fn might_drift(_one: Id, _other: Id) -> u8 {
+    0
+}
+
+unsafe extern "C" fn relative_rate_and_anchor(
+    of: Id,
+    to: Id,
+    rate: *mut f64,
+    of_anchor: *mut CmTime,
+    to_anchor: *mut CmTime,
+) -> i32 {
+    if !rate.is_null() {
+        *rate = relative_rate(of, to);
+    }
+    if !of_anchor.is_null() {
+        *of_anchor = sync_time(of);
+    }
+    if !to_anchor.is_null() {
+        *to_anchor = sync_time(to);
+    }
+    0
 }
 
 /// The present time of a clock or a timebase.

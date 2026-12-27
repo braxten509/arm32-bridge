@@ -4,17 +4,20 @@
 //! `apple::graphics::bezier` for `CGPath`, `UIBezierPath`, `CGContext` path/state APIs,
 //! PDF/Porter-Duff blending, `CGDataProvider`, and `CGImageCreate`/`CGImageMaskCreate`.
 //!
-//! Main parts, in order: job submodules (`blend`, `canvas_drawing`, `consumers`, `context_state`, `coverage`,
-//! `outline`, `paths`, `providers`, `stroke`), companion tests, public and drawing-internal
+//! Main parts, in order: job submodules (`blend`, `booleans`, `canvas_drawing`, `consumers`,
+//! `context_state`, `coverage`, `outline`, `path_regions`, `paths`, `providers`, `stroke`),
+//! companion tests, public and drawing-internal
 //! re-exports, and `register()`.
 
 mod blend;
+mod booleans;
 mod canvas_drawing;
 mod consumers;
 mod context_state;
 mod coverage;
 mod outline;
 mod path_extras;
+mod path_regions;
 mod path_views;
 mod path_walk;
 mod paths;
@@ -49,6 +52,7 @@ pub(super) use stroke::Pen;
 
 /// Registers Core Graphics path, context state, drawing, color, provider, consumer, and image functions.
 pub fn register(registry: &mut Registry) {
+    booleans::register(registry);
     canvas_drawing::register(registry);
     consumers::register(registry);
     context_state::register(registry);

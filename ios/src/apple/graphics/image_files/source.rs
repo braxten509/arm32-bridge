@@ -334,6 +334,11 @@ extern "C" fn image_source_copy_properties_at_index(source: Id, index: usize, _o
                 Space::Gray | Space::None => ("Gray", false),
                 Space::Indexed(_) => ("RGB", true),
                 Space::Rgb => ("RGB", false),
+                Space::Managed(model) => match model.components() {
+                    1 => ("Gray", false),
+                    4 => ("CMYK", false),
+                    _ => ("RGB", false),
+                },
             };
             HeaderInfo {
                 width: bitmap.width,

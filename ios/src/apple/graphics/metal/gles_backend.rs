@@ -20,6 +20,7 @@ use super::backend::{
 use super::gles_compute::{CompiledComputePipeline, ComputeLimits};
 use super::gles_corners::TurnedDraws;
 use super::gles_held::HeldCopies;
+use super::gles_images::RenderImages;
 use super::gles_readback::{read_texture, NumberReader};
 use super::gles_samplers::Samplers;
 use super::gles_shaders::build_render_pipeline;
@@ -86,6 +87,8 @@ pub(super) struct CompiledRenderPipeline {
     pub rasterization_enabled: bool,
     /// How many clipping planes the vertex shader sets.
     pub clip_planes: u32,
+    /// For shaders that write textures, whose pixel formats their source has to name.
+    pub images: Option<RenderImages>,
 }
 
 /// Metadata stored per backend GLES 3 texture object.
@@ -571,6 +574,9 @@ impl MetalBackend for GlesBackend {
             if let Some(pipeline) = state.render_pipelines.remove(&handle) {
                 if let Some(_guard) = EglContextGuard::enter(state) {
                     unsafe { glDeleteProgram(pipeline.program) };
+                    for program in pipeline.images.iter().flat_map(|images| images.programs()) {
+                        unsafe { glDeleteProgram(program) };
+                    }
                 }
             }
         });
@@ -606,6 +612,10 @@ impl MetalBackend for GlesBackend {
 
     fn most_group_threads(&self) -> usize {
         self.with_state(|state| state.compute_limits.group_threads)
+    }
+
+    fn threads_in_step(&self) -> Option<usize> {
+        self.with_state(|state| state.compute_limits.threads_in_step)
     }
 
     fn execute_commands(&self, commands: &[RecordedCommand], presents: &[PresentRequest]) -> Result<(), String> {

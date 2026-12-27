@@ -44,6 +44,8 @@ p384 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa"
 p521 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa"] }
 x25519-dalek = { version = "3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Color profiles (ICC) for Core Graphics color spaces, used under its BSD-3-Clause license.
+moxcms = "0.8"
 dlmalloc = "0.2.14"
 # Japanese, Chinese and Korean text encodings.
 encoding_rs = "0.8"

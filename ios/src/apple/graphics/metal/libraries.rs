@@ -28,6 +28,8 @@ use crate::apple::shared::stubs::return_nil;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const LIBRARY_ERROR_COMPILE_FAILURE: isize = 3;
+/// `MTLFunctionTypeVisible`.
+const FUNCTION_TYPE_VISIBLE: usize = 5;
 const LIBRARY_ERROR_FUNCTION_NOT_FOUND: isize = 5;
 
 struct LibraryState {
@@ -180,6 +182,15 @@ pub(super) fn compile_library_from_source(
     }
 }
 
+/// The preprocessed source of a library made from source.
+pub(super) fn library_source(object: Id) -> Option<std::sync::Arc<str>> {
+    libraries()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&object)
+        .and_then(|state| state.library.source.clone())
+}
+
 /// Returns the translated shader function behind an `MTLFunction` object.
 pub(super) fn function_translated(object: Id) -> Option<TranslatedFunction> {
     functions()
@@ -211,11 +222,10 @@ extern "C" fn library_function_names(this: Id, _: Sel) -> Id {
         .unwrap()
         .get(&this)
         .map(|state| {
-            state
-                .library
-                .functions
-                .iter()
-                .map(|function| string::make(&function.name))
+            let entries = state.library.functions.iter().map(|function| &function.name);
+            entries
+                .chain(&state.library.visible)
+                .map(|name| string::make(name))
                 .collect()
         })
         .unwrap_or_default();
@@ -243,6 +253,9 @@ extern "C" fn library_new_function_constants(
         return 0;
     }
     let wanted = string::get(name);
+    if let Some(function) = visible_function(this, &wanted) {
+        return function;
+    }
     let found = libraries().lock().unwrap().get(&this).and_then(|state| {
         let function = state.library.specialized(&wanted, &given_values(constant_values))?;
         Some((state.device, function))
@@ -276,7 +289,26 @@ extern "C" fn library_new_function_constants(
     counted::track(object, |dead| {
         functions().lock().unwrap().remove(&dead);
     });
+    property_set_object(object, "libraryObject", this);
+    property_set_object(object, "constantValues", constant_values);
     object
+}
+
+/// A `[[visible]]` or `[[stitchable]]` function, which only tables and other functions call.
+fn visible_function(library: Id, wanted: &str) -> Option<Id> {
+    let device = {
+        let guard = libraries().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = guard.get(&library)?;
+        state.library.visible.iter().find(|name| *name == wanted)?;
+        state.device
+    };
+    let object = alloc_tracked("MTLFunction");
+    let name = string::make(wanted);
+    property_set_object(object, "visibleName", name);
+    counted::release(name);
+    property_set_object(object, "libraryObject", library);
+    property_set_object(object, "deviceObject", device);
+    Some(object)
 }
 
 extern "C" fn library_device(this: Id, _: Sel) -> Id {
@@ -319,7 +351,7 @@ extern "C" fn function_name(this: Id, _: Sel) -> Id {
         .unwrap()
         .get(&this)
         .map(|state| string::make(&state.translated.name))
-        .unwrap_or(0)
+        .unwrap_or_else(|| property_get(this, "visibleName").unwrap_or(0) as Id)
 }
 
 /// The number of control points of a function that is not for tessellation.
@@ -337,7 +369,7 @@ extern "C" fn function_type(this: Id, _: Sel) -> usize {
             ShaderStage::Fragment => FUNCTION_TYPE_FRAGMENT,
             ShaderStage::Compute => FUNCTION_TYPE_KERNEL,
         })
-        .unwrap_or(0)
+        .unwrap_or_else(|| property_get(this, "visibleName").map_or(0, |_| FUNCTION_TYPE_VISIBLE))
 }
 
 extern "C" fn function_vertex_attributes(this: Id, _: Sel) -> Id {

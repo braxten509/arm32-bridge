@@ -223,6 +223,16 @@ pub(super) fn buffer_memory(object: Id) -> Option<(usize, usize)> {
     Some((state.raw_pointer() as usize, state.length))
 }
 
+/// The buffer whose bytes hold `address`, and how far in it is.
+pub(super) fn buffer_containing(address: usize) -> Option<(Id, usize)> {
+    let table = buffers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    table.iter().find_map(|(&object, state)| {
+        let start = state.raw_pointer() as usize;
+        let offset = address.checked_sub(start)?;
+        (offset < state.length).then_some((object, offset))
+    })
+}
+
 /// Uploads CPU-accessible `MTLBuffer` bytes to the backend GPU buffer before GPU execution.
 pub(super) fn sync_buffer_to_gpu(object: Id) {
     let payload = {

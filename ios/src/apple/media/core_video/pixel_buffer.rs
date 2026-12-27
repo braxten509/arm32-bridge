@@ -12,7 +12,9 @@ use super::block_memory::BorrowedMemory;
 use super::lifetime::{new_object, released, retained};
 use super::{metal_texture_cache, texture_cache};
 use crate::apple::audio::sound;
-use crate::apple::core_data::string;
+use crate::apple::core_data::{collections, string};
+use crate::apple::graphics::io_surface;
+use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::{leak, Registry};
 use std::collections::HashMap;
@@ -37,6 +39,8 @@ pub const FORMAT_ARGB: u32 = 0x20;
 pub const FORMAT_RGB24: u32 = 0x18;
 pub const FORMAT_565: u32 = u32::from_be_bytes(*b"L565");
 pub const FORMAT_LUMA8: u32 = u32::from_be_bytes(*b"L008");
+/// Two 16-bit floats a pixel, as motion vectors are given.
+pub const FORMAT_TWO_HALVES: u32 = u32::from_be_bytes(*b"2C0h");
 pub const FORMAT_YUV420_VIDEO_RANGE: u32 = u32::from_be_bytes(*b"420v");
 pub const FORMAT_YUV420_FULL_RANGE: u32 = u32::from_be_bytes(*b"420f");
 
@@ -62,11 +66,21 @@ pub struct PixelBuffer {
     memory: Vec<u128>,
     /// The game's own memory that holds the pixels instead of `memory`.
     lent: Option<BorrowedMemory>,
+    /// Retained backing `IOSurface` when created from or sharing an `IOSurface`.
+    surface: Id,
     locks: usize,
     /// Texture objects made from this buffer.
     pub(super) textures: Vec<Id>,
     /// Set when CPU writes could not be uploaded because no GL context was current.
     pub(super) textures_behind: bool,
+}
+
+impl Drop for PixelBuffer {
+    fn drop(&mut self) {
+        if self.surface != 0 {
+            counted::release(self.surface);
+        }
+    }
 }
 
 impl PixelBuffer {
@@ -84,6 +98,7 @@ impl PixelBuffer {
             planes,
             memory: vec![0u128; total_bytes.div_ceil(MEMORY_ALIGNMENT)],
             lent: None,
+            surface: 0,
             locks: 0,
             textures: Vec::new(),
             textures_behind: false,
@@ -124,6 +139,7 @@ impl PixelBuffer {
             planes,
             memory: Vec::new(),
             lent: Some(memory),
+            surface: 0,
             locks: 0,
             textures: Vec::new(),
             textures_behind: false,
@@ -190,7 +206,7 @@ pub fn layout(format: u32, width: usize, height: usize) -> Option<Vec<Plane>> {
         }]
     };
     Some(match format {
-        FORMAT_BGRA | FORMAT_RGBA | FORMAT_ARGB => single(4),
+        FORMAT_BGRA | FORMAT_RGBA | FORMAT_ARGB | FORMAT_TWO_HALVES => single(4),
         FORMAT_RGB24 => single(3),
         FORMAT_565 => single(2),
         FORMAT_LUMA8 => single(1),
@@ -240,6 +256,10 @@ pub fn make_buffer(buffer: PixelBuffer) -> Id {
 /// Registers `CVPixelBuffer*`, `CVBuffer*`, and `kCVPixelBuffer*Key` symbols.
 pub(super) fn register(registry: &mut Registry) {
     registry.function("CVPixelBufferCreate", pixel_buffer_create as usize);
+    registry.function(
+        "CVPixelBufferCreateWithIOSurface",
+        pixel_buffer_create_with_surface as usize,
+    );
     registry.function("CVPixelBufferLockBaseAddress", pixel_buffer_lock as usize);
     registry.function("CVPixelBufferUnlockBaseAddress", pixel_buffer_unlock as usize);
     registry.function("CVPixelBufferGetIOSurface", pixel_buffer_surface as usize);
@@ -348,11 +368,50 @@ pub(super) extern "C" fn pixel_buffer_create(
     if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
         return RETURN_INVALID_SIZE;
     }
+    if attributes != 0 && collections::dictionary_named(attributes, "IOSurfaceProperties") != 0 {
+        let surface = io_surface::create_for_pixels(width, height, format);
+        if surface != 0 {
+            let status = pixel_buffer_create_with_surface(0, surface, attributes, out);
+            counted::release(surface);
+            if status == RETURN_SUCCESS {
+                return RETURN_SUCCESS;
+            }
+        }
+    }
     let Some(buffer) = PixelBuffer::new(format, width, height) else {
         crate::log!("CoreVideo: pixel format {} isn't supported", sound::four_cc(format));
         return RETURN_INVALID_PIXEL_FORMAT;
     };
-    let _ = attributes;
+    unsafe { *out = make_buffer(buffer) };
+    RETURN_SUCCESS
+}
+
+extern "C" fn pixel_buffer_create_with_surface(_allocator: usize, surface: Id, _attributes: Id, out: *mut Id) -> i32 {
+    if out.is_null() || surface == 0 {
+        return RETURN_INVALID_ARGUMENT;
+    }
+    unsafe { *out = 0 };
+    let Some((width, height, format, base, alloc_size, surface_planes)) = io_surface::inspect(surface) else {
+        return RETURN_INVALID_ARGUMENT;
+    };
+    let places: Vec<(usize, usize)> = surface_planes
+        .iter()
+        .map(|plane| (plane.offset, plane.bytes_per_row))
+        .collect();
+    let memory = unsafe {
+        BorrowedMemory::new(
+            base,
+            alloc_size,
+            0,
+            alloc_size,
+            super::block_memory::MemoryRelease::Custom { free: 0, context: 0 },
+        )
+    };
+    let mut buffer = match PixelBuffer::over(format, width, height, memory, &places) {
+        Ok(buffer) => buffer,
+        Err(status) => return status,
+    };
+    buffer.surface = counted::retain(surface);
     unsafe { *out = make_buffer(buffer) };
     RETURN_SUCCESS
 }
@@ -393,9 +452,9 @@ extern "C" fn pixel_buffer_unlock(object: Id, flags: u64) -> i32 {
     RETURN_SUCCESS
 }
 
-/// The memory it shares with other programs: none, as for a buffer made without asking for it.
-extern "C" fn pixel_buffer_surface(_object: Id) -> Id {
-    0
+/// Returns the backing `IOSurface` when this pixel buffer was created with one.
+extern "C" fn pixel_buffer_surface(object: Id) -> Id {
+    with_buffer(object, |buffer| buffer.surface).unwrap_or(0)
 }
 
 /// Returns the pixel base address, or the plane table address for planar buffers.

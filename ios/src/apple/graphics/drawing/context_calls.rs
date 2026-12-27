@@ -16,8 +16,9 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 use super::canvas_state::{Canvas, ContextState};
-use super::color_space::{color_rgba, space_object, space_of, Gradient};
+use super::color_space::{space_object, space_of, Gradient};
 use super::image_objects::{classes, complain, drawable, is_mask, make_image, mask_in_color, state, wrap};
+use super::pattern_tiles::set_color;
 use super::picture_files::draw_log;
 use super::pixel_format::{Space, NONE_SKIP_FIRST, ORDER_32_LITTLE, PREMULTIPLIED_FIRST};
 use super::text::{color_glyph, Line, LoadedFace, TextLook};
@@ -473,10 +474,7 @@ pub(super) extern "C" fn context_restore_gstate(context: Id) {
 }
 
 pub(super) extern "C" fn context_set_fill_color_with_color(context: Id, color: Id) {
-    let Some(rgba) = color_rgba(color) else { return };
-    if let Some(mut canvas_guard) = canvas("CGContextSetFillColorWithColor", context) {
-        canvas_guard.state.fill = rgba;
-    }
+    set_color(context, color, false, "CGContextSetFillColorWithColor");
 }
 
 pub(super) extern "C" fn context_set_rgb_fill_color(context: Id, red: f64, green: f64, blue: f64, alpha: f64) {

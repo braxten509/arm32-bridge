@@ -128,7 +128,7 @@ fn lookup(emitter: &mut Emitter<'_>, name: &str, arguments: &[usize]) -> Result<
     texture.depth |= name.contains("_depth_");
     // Depth textures name the channel to read before the coordinate.
     let mut next = if texture.depth { 3 } else { 2 };
-    let mut coordinate = emitter.value(argument(next)?)?;
+    let mut coordinate = texture.point(&emitter.value(argument(next)?)?);
     next += 1;
     if matches!(sampler, SamplerChoice::Fixed(bits) if bits & FIXED_SAMPLER_COUNTS_PIXELS != 0) {
         coordinate = texture.coordinate_from_pixels(&coordinate, &uniform);

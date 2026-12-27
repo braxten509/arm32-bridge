@@ -10,14 +10,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use super::{showing, watching, CmTime, VIDEO_SCREEN};
-use crate::apple::core_data::run_loop;
+use crate::apple::core_data::{run_loop, string};
 use crate::apple::media::{core_video, video_assets};
 use crate::apple::services::extras;
+use crate::apple::shared::object::methods;
 use crate::apple::shared::{
     counted,
     properties::{property_get, property_set, property_set_held},
 };
-use crate::apple_objects::runtime::{Id, Sel};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::mach::{self, BlockHeader};
 
 pub(super) const READY: isize = 1;
@@ -86,13 +87,12 @@ pub(super) fn set_status(item: Id, failure: Option<&str>) {
         return;
     }
     if let Some(error) = failure {
-        property_set_held(
-            item,
-            "loadError",
-            extras::error("AVFoundationErrorDomain", -11800, error),
-        );
+        let created = extras::error("AVFoundationErrorDomain", -11800, error);
+        property_set_held(item, "loadError", created);
+        super::super::metrics_events::publish_error(item, created);
     } else {
         property_set_held(item, "loadError", 0);
+        super::super::metrics_events::publish_ready(item);
     }
     property_set(item, "loadStatus", status as u64);
     watching::tell_status(item, old);
@@ -108,6 +108,19 @@ pub(super) extern "C" fn item_error(item: Id, _: Sel) -> Id {
 
 fn remember_time(item: Id, time: CmTime) {
     property_set(item, "positionMicros", (super::cm_time_get_seconds(time) * 1e6) as u64);
+    property_set(item, "clockHostNanos", mach::now_nanos());
+}
+
+/// Records the current playback speed on `item` and updates its position anchor.
+pub(super) fn note_rate(item: Id, rate: f64) {
+    if item == 0 {
+        return;
+    }
+    let now = mach::now_nanos();
+    let current = time_at(item, now);
+    property_set(item, "positionMicros", current.value.max(0) as u64);
+    property_set(item, "clockHostNanos", now);
+    property_set(item, "clockRate", rate.to_bits());
 }
 
 pub(super) fn time_at(item: Id, host: u64) -> CmTime {
@@ -120,7 +133,17 @@ pub(super) fn time_at(item: Id, host: u64) -> CmTime {
             let elapsed = (host as i128 - clock.host as i128) as f64 * 0.001;
             (clock.micros as f64 + elapsed * clock.rate).max(0.0) as i64
         }
-        _ => property_get(item, "positionMicros").unwrap_or(0) as i64,
+        _ => {
+            let base = property_get(item, "positionMicros").unwrap_or(0) as i64;
+            let rate = property_get(item, "clockRate").map(f64::from_bits).unwrap_or(0.0);
+            let anchor = property_get(item, "clockHostNanos").unwrap_or(host);
+            if rate != 0.0 {
+                let elapsed = (host as i128 - anchor as i128) as f64 * 0.001;
+                (base as f64 + elapsed * rate).max(0.0) as i64
+            } else {
+                base
+            }
+        }
     };
     CmTime::valid(micros, MEDIA_TIMESCALE)
 }
@@ -177,6 +200,11 @@ pub(super) fn seek(item: Id, time: CmTime, completion: usize) {
     if item != 0 {
         let duration = super::cm_time_get_seconds(time);
         if duration.is_finite() && duration >= 0.0 && item_status(item, 0) != FAILED {
+            super::super::metrics_events::publish_seek(
+                item,
+                false,
+                core_video::CmTime::new(time.value, time.timescale),
+            );
             let seek = Seek {
                 number: NEXT_SEEK.fetch_add(1, Ordering::Relaxed),
                 time,
@@ -231,6 +259,68 @@ fn finish(item: Id, number: u64, finished: bool) {
         if finished && VIDEO_SCREEN.get().is_none() {
             remember_time(item, seek.time);
         }
+        super::super::metrics_events::publish_seek(
+            item,
+            true,
+            core_video::CmTime::new(seek.time.value, seek.time.timescale),
+        );
         complete(seek, finished);
     }
+}
+
+/// Registers playback-speed, time-pitch, and frame-stepping methods on `AVPlayerItem`.
+pub(super) fn register_speed_methods(item: Class) {
+    methods(
+        item,
+        &[
+            ("audioTimePitchAlgorithm", item_pitch_algorithm as usize),
+            ("setAudioTimePitchAlgorithm:", item_set_pitch_algorithm as usize),
+            ("canPlayFastForward", item_yes as usize),
+            ("canPlaySlowForward", item_yes as usize),
+            ("canPlayReverse", item_yes as usize),
+            ("canPlaySlowReverse", item_yes as usize),
+            ("canPlayFastReverse", item_yes as usize),
+            ("canStepForward", item_yes as usize),
+            ("canStepBackward", item_yes as usize),
+            ("stepByCount:", item_step_by_count as usize),
+        ],
+    );
+}
+
+pub(super) extern "C" fn player_default_rate(this: Id, _selector: Sel) -> f32 {
+    property_get(this, "defaultRate")
+        .map(|bits| f32::from_bits(bits as u32))
+        .unwrap_or(1.0)
+}
+
+pub(super) extern "C" fn player_set_default_rate(this: Id, _selector: Sel, rate: f32) {
+    if rate.is_finite() {
+        property_set(this, "defaultRate", u64::from(rate.to_bits()));
+    }
+}
+
+extern "C" fn item_pitch_algorithm(this: Id, _selector: Sel) -> Id {
+    match property_get(this, "audioTimePitchAlgorithm") {
+        Some(value) if value != 0 => value as Id,
+        _ => counted::autorelease(string::make("Spectral")),
+    }
+}
+
+extern "C" fn item_set_pitch_algorithm(this: Id, _selector: Sel, algorithm: Id) {
+    let copied = if algorithm != 0 {
+        runtime::send(algorithm, "copy", &[])
+    } else {
+        0
+    };
+    property_set_held(this, "audioTimePitchAlgorithm", copied);
+}
+
+extern "C" fn item_yes(_this: Id, _selector: Sel) -> bool {
+    true
+}
+
+extern "C" fn item_step_by_count(this: Id, _selector: Sel, count: isize) {
+    let current = property_get(this, "positionMicros").unwrap_or(0) as i64;
+    let delta = (count as i64).saturating_mul(33_333);
+    property_set(this, "positionMicros", current.saturating_add(delta).max(0) as u64);
 }

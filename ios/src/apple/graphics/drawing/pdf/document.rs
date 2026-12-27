@@ -15,13 +15,12 @@
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::ffi::c_char;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
+use super::loading::{load, Loaded};
 use super::objects::{materialize_array, materialize_dictionary};
-use super::parser::{
-    dict_lookup, find_subslice, parse_indirect_objects, parse_trailer_dictionary, parse_version, resolve_value,
-    PdfObjectKey, PdfValue,
-};
+use super::outline::read_outline;
+use super::parser::{dict_lookup, find_subslice, parse_version, resolve_value, PdfObjectKey, PdfValue};
 use super::{define_counted_class, make_counted, object_state};
 use crate::apple::graphics::drawing::image_extras::file_path_from_url;
 use crate::apple::graphics::drawing::shapes::provider_bytes;
@@ -53,7 +52,11 @@ struct PdfDocumentState {
     catalog: Id,
     info: Id,
     id_array: Id,
+    outline: Id,
     pages: Vec<Id>,
+    permissions: i32,
+    /// The file, kept while its password is still unknown.
+    locked: Option<Vec<u8>>,
 }
 
 impl Drop for PdfDocumentState {
@@ -66,6 +69,9 @@ impl Drop for PdfDocumentState {
         }
         if self.id_array != 0 {
             counted::release(self.id_array);
+        }
+        if self.outline != 0 {
+            counted::release(self.outline);
         }
         for &page in &self.pages {
             counted::release(page);
@@ -84,6 +90,10 @@ pub(super) struct PdfPageState {
     pub(super) art_box: Option<Rect>,
     pub(super) rotation: i32,
     pub(super) content_streams: Vec<Id>,
+    /// The page's own dictionary, its resources (perhaps from a parent) and the file's objects.
+    pub(super) entries: Vec<(String, PdfValue)>,
+    pub(super) resources: PdfValue,
+    pub(super) objects: Arc<HashMap<PdfObjectKey, PdfValue>>,
 }
 
 impl Drop for PdfPageState {
@@ -120,11 +130,16 @@ pub(super) fn register(registry: &mut Registry) {
         ("CGPDFDocumentIsUnlocked", document_is_unlocked as usize),
         ("CGPDFDocumentAllowsPrinting", document_allows_printing as usize),
         ("CGPDFDocumentAllowsCopying", document_allows_copying as usize),
+        (
+            "CGPDFDocumentGetAccessPermissions",
+            document_access_permissions as usize,
+        ),
         ("CGPDFDocumentGetNumberOfPages", document_get_number_of_pages as usize),
         ("CGPDFDocumentGetPage", document_get_page as usize),
         ("CGPDFDocumentGetCatalog", document_get_catalog as usize),
         ("CGPDFDocumentGetInfo", document_get_info as usize),
         ("CGPDFDocumentGetID", document_get_id as usize),
+        ("CGPDFDocumentGetOutline", document_get_outline as usize),
         ("CGPDFPageGetTypeID", page_get_type_id as usize),
         ("CGPDFPageRetain", page_retain as usize),
         ("CGPDFPageRelease", page_release as usize),
@@ -153,107 +168,106 @@ fn ensure_page_class() -> (Class, usize) {
 }
 
 pub(super) fn parse_pdf_document(bytes: &[u8]) -> Option<Id> {
-    let header_offset = find_subslice(bytes, b"%PDF-")?;
-    let (major, minor) = parse_version(&bytes[header_offset + 5..]);
-    let objects = parse_indirect_objects(bytes);
-    let trailer = parse_trailer_dictionary(bytes);
-    let root_value = trailer
-        .as_ref()
-        .and_then(|entries| dict_lookup(entries, "Root"))
+    let header = find_subslice(bytes, b"%PDF-")?;
+    let version = parse_version(&bytes[header + 5..]);
+    // Most protected files open with no password at all.
+    let state = document_state(bytes, b"", version);
+    let document = make_counted(ensure_document_class().0, state);
+    bind_pages(document);
+    Some(document)
+}
+
+/// What the file holds, as far as `password` opens it.
+fn document_state(bytes: &[u8], password: &[u8], (major, minor): (i32, i32)) -> PdfDocumentState {
+    let Loaded {
+        objects,
+        trailer,
+        encrypted,
+        locked,
+        permissions,
+    } = load(bytes, password);
+    let mut state = PdfDocumentState {
+        major_version: major,
+        minor_version: minor,
+        encrypted,
+        catalog: 0,
+        info: 0,
+        id_array: 0,
+        outline: 0,
+        pages: Vec::new(),
+        permissions,
+        locked: locked.then(|| bytes.to_vec()),
+    };
+    if let Some(PdfValue::Array(items)) = dict_lookup(&trailer, "ID") {
+        state.id_array = materialize_array(items, &objects, MAX_RESOLVE_DEPTH);
+    }
+    if locked {
+        return state;
+    }
+    let root_value = dict_lookup(&trailer, "Root")
         .map(|entry| resolve_value(entry, &objects, MAX_RESOLVE_DEPTH))
         .or_else(|| find_catalog_fallback(&objects));
     let catalog_entries = match root_value {
         Some(PdfValue::Dictionary(entries)) => entries,
         _ => Vec::new(),
     };
-    let catalog = materialize_dictionary(&catalog_entries, &objects, MAX_RESOLVE_DEPTH);
-    let info = trailer
-        .as_ref()
-        .and_then(|entries| dict_lookup(entries, "Info"))
-        .and_then(|entry| match resolve_value(entry, &objects, MAX_RESOLVE_DEPTH) {
-            PdfValue::Dictionary(info_entries) => {
-                Some(materialize_dictionary(&info_entries, &objects, MAX_RESOLVE_DEPTH))
-            }
-            _ => None,
-        })
-        .unwrap_or(0);
-    let id_array = trailer
-        .as_ref()
-        .and_then(|entries| dict_lookup(entries, "ID"))
-        .and_then(|entry| match resolve_value(entry, &objects, MAX_RESOLVE_DEPTH) {
-            PdfValue::Array(items) => Some(materialize_array(&items, &objects, MAX_RESOLVE_DEPTH)),
-            _ => None,
-        })
-        .unwrap_or(0);
-    let encrypted = trailer
-        .as_ref()
-        .and_then(|entries| dict_lookup(entries, "Encrypt"))
-        .is_some();
-
-    let (doc_class, _) = ensure_document_class();
-    let document = make_counted(
-        doc_class,
-        PdfDocumentState {
-            major_version: major,
-            minor_version: minor,
-            encrypted,
-            catalog,
-            info,
-            id_array,
-            pages: Vec::new(),
-        },
-    );
-
-    let mut page_dicts = Vec::new();
-    if let Some(pages_ref) = dict_lookup(&catalog_entries, "Pages") {
-        collect_pages(pages_ref, &objects, None, 0, MAX_RESOLVE_DEPTH, &mut page_dicts);
+    state.catalog = materialize_dictionary(&catalog_entries, &objects, MAX_RESOLVE_DEPTH);
+    let info = dict_lookup(&trailer, "Info").map(|entry| resolve_value(entry, &objects, MAX_RESOLVE_DEPTH));
+    if let Some(PdfValue::Dictionary(entries)) = info {
+        state.info = materialize_dictionary(&entries, &objects, MAX_RESOLVE_DEPTH);
     }
-    let (page_class, _) = ensure_page_class();
-    let mut built_pages = Vec::with_capacity(page_dicts.len());
-    for (index, (entries, inherited_box, inherited_rotate)) in page_dicts.into_iter().enumerate() {
-        let media_box = parse_box_rect(&entries, "MediaBox", &objects)
-            .or(inherited_box)
-            .unwrap_or_default();
-        let crop_box = parse_box_rect(&entries, "CropBox", &objects);
-        let bleed_box = parse_box_rect(&entries, "BleedBox", &objects);
-        let trim_box = parse_box_rect(&entries, "TrimBox", &objects);
-        let art_box = parse_box_rect(&entries, "ArtBox", &objects);
-        let rotation = parse_int_entry(&entries, "Rotate", &objects).unwrap_or(inherited_rotate);
-        let content_streams = extract_content_streams(&entries, &objects);
-        let dictionary = materialize_dictionary(&entries, &objects, MAX_RESOLVE_DEPTH);
-        let page = make_counted(
-            page_class,
-            PdfPageState {
-                document: 0,
-                page_number: index + 1,
-                dictionary,
-                media_box,
-                crop_box,
-                bleed_box,
-                trim_box,
-                art_box,
-                rotation,
-                content_streams,
-            },
-        );
-        // Bind a weak reference back to the owning document so retained pages never return a freed handle.
-        let page_slot = (page + PAYLOAD_OFFSET) as *const *mut PdfPageState;
+    let objects = Arc::new(objects);
+    let mut found = Vec::new();
+    if let Some(pages) = dict_lookup(&catalog_entries, "Pages") {
+        collect_pages(pages, &objects, &Inherited::default(), MAX_RESOLVE_DEPTH, &mut found);
+    }
+    let references: Vec<_> = found.iter().map(|(_, inherited)| inherited.reference).collect();
+    state.outline = read_outline(&catalog_entries, &objects, &references);
+    state.pages = found
+        .into_iter()
+        .enumerate()
+        .map(|(index, page)| make_page(index + 1, page, &objects))
+        .collect();
+    state
+}
+
+fn make_page(
+    page_number: usize,
+    (entries, inherited): (Vec<(String, PdfValue)>, Inherited),
+    objects: &Arc<HashMap<PdfObjectKey, PdfValue>>,
+) -> Id {
+    let box_named = |name: &str| parse_box_rect(&entries, name, objects);
+    let state = PdfPageState {
+        document: 0,
+        page_number,
+        dictionary: materialize_dictionary(&entries, objects, MAX_RESOLVE_DEPTH),
+        media_box: inherited.media_box.unwrap_or_default(),
+        crop_box: box_named("CropBox"),
+        bleed_box: box_named("BleedBox"),
+        trim_box: box_named("TrimBox"),
+        art_box: box_named("ArtBox"),
+        rotation: inherited.rotation,
+        content_streams: extract_content_streams(&entries, objects),
+        resources: inherited.resources,
+        entries,
+        objects: objects.clone(),
+    };
+    make_counted(ensure_page_class().0, state)
+}
+
+/// Gives each page its weak way back to the document, so a kept page never follows a freed one.
+fn bind_pages(document: Id) {
+    let Some(state) = object_state::<PdfDocumentState>(document, ensure_document_class().0) else {
+        return;
+    };
+    for &page in &state.pages {
+        let slot = (page + PAYLOAD_OFFSET) as *const *mut PdfPageState;
         unsafe {
-            if let Some(page_state) = (*page_slot).as_mut() {
+            if let Some(page_state) = (*slot).as_mut() {
                 counted::store_weak(&mut page_state.document, document);
             }
         }
-        built_pages.push(page);
     }
-
-    // Store finalized page handles on the newly allocated document before returning it.
-    let slot = (document + PAYLOAD_OFFSET) as *const *mut PdfDocumentState;
-    unsafe {
-        if let Some(doc_state) = (*slot).as_mut() {
-            doc_state.pages = built_pages;
-        }
-    }
-    Some(document)
 }
 
 fn find_catalog_fallback(objects: &HashMap<PdfObjectKey, PdfValue>) -> Option<PdfValue> {
@@ -267,13 +281,33 @@ fn find_catalog_fallback(objects: &HashMap<PdfObjectKey, PdfValue>) -> Option<Pd
     })
 }
 
+/// What a page takes from the nodes above it when it does not say itself.
+#[derive(Clone)]
+struct Inherited {
+    media_box: Option<Rect>,
+    rotation: i32,
+    resources: PdfValue,
+    /// The page's own object.
+    reference: Option<PdfObjectKey>,
+}
+
+impl Default for Inherited {
+    fn default() -> Self {
+        Self {
+            media_box: None,
+            rotation: 0,
+            resources: PdfValue::Null,
+            reference: None,
+        }
+    }
+}
+
 fn collect_pages(
     node: &PdfValue,
     table: &HashMap<PdfObjectKey, PdfValue>,
-    inherited_box: Option<Rect>,
-    inherited_rotate: i32,
+    above: &Inherited,
     depth: usize,
-    out: &mut Vec<(Vec<(String, PdfValue)>, Option<Rect>, i32)>,
+    out: &mut Vec<(Vec<(String, PdfValue)>, Inherited)>,
 ) {
     if depth == 0 {
         return;
@@ -281,8 +315,15 @@ fn collect_pages(
     let PdfValue::Dictionary(entries) = resolve_value(node, table, MAX_RESOLVE_DEPTH) else {
         return;
     };
-    let next_box = parse_box_rect(&entries, "MediaBox", table).or(inherited_box);
-    let next_rotate = parse_int_entry(&entries, "Rotate", table).unwrap_or(inherited_rotate);
+    let here = Inherited {
+        media_box: parse_box_rect(&entries, "MediaBox", table).or(above.media_box),
+        rotation: parse_int_entry(&entries, "Rotate", table).unwrap_or(above.rotation),
+        resources: dict_lookup(&entries, "Resources").unwrap_or(&above.resources).clone(),
+        reference: match node {
+            PdfValue::Reference(number, generation) => Some((*number, *generation)),
+            _ => None,
+        },
+    };
     let kind = dict_lookup(&entries, "Type").and_then(|value| match resolve_value(value, table, MAX_RESOLVE_DEPTH) {
         PdfValue::Name(name) => Some(name),
         _ => None,
@@ -291,12 +332,12 @@ fn collect_pages(
         if let Some(kids) = dict_lookup(&entries, "Kids") {
             if let PdfValue::Array(children) = resolve_value(kids, table, MAX_RESOLVE_DEPTH) {
                 for child in children {
-                    collect_pages(&child, table, next_box, next_rotate, depth - 1, out);
+                    collect_pages(&child, table, &here, depth - 1, out);
                 }
             }
         }
     } else if kind.as_deref() == Some("Page") {
-        out.push((entries, next_box, next_rotate));
+        out.push((entries, here));
     }
 }
 
@@ -410,24 +451,65 @@ extern "C" fn document_is_encrypted(document: Id) -> bool {
     object_state::<PdfDocumentState>(document, ensure_document_class().0).is_some_and(|state| state.encrypted)
 }
 
-extern "C" fn document_unlock_with_password(document: Id, _password: *const c_char) -> bool {
-    object_state::<PdfDocumentState>(document, ensure_document_class().0).is_some_and(|state| !state.encrypted)
+extern "C" fn document_unlock_with_password(document: Id, password: *const c_char) -> bool {
+    let Some(state) = object_state::<PdfDocumentState>(document, ensure_document_class().0) else {
+        return false;
+    };
+    let Some(source) = &state.locked else { return true };
+    if password.is_null() {
+        return false;
+    }
+    let password = unsafe { std::ffi::CStr::from_ptr(password) }.to_bytes();
+    let opened = document_state(source, password, (state.major_version, state.minor_version));
+    if opened.locked.is_some() {
+        return false;
+    }
+    let slot = (document + PAYLOAD_OFFSET) as *const *mut PdfDocumentState;
+    unsafe {
+        if let Some(state) = (*slot).as_mut() {
+            *state = opened;
+        }
+    }
+    bind_pages(document);
+    true
 }
 
 extern "C" fn document_is_unlocked(document: Id) -> bool {
-    object_state::<PdfDocumentState>(document, ensure_document_class().0).is_some_and(|state| !state.encrypted)
+    object_state::<PdfDocumentState>(document, ensure_document_class().0).is_some_and(|state| state.locked.is_none())
+}
+
+/// The `CGPDFAccessPermissions` bit of each `P` bit of the file.
+const PERMISSION_BITS: [(i32, u32); 8] = [(2, 1), (11, 2), (3, 4), (10, 8), (4, 16), (9, 32), (5, 64), (8, 128)];
+
+extern "C" fn document_access_permissions(document: Id) -> u32 {
+    let Some(state) = object_state::<PdfDocumentState>(document, ensure_document_class().0) else {
+        return 0;
+    };
+    if state.locked.is_some() {
+        return 0;
+    }
+    let allowed = |bit: i32| state.permissions & (1 << bit) != 0;
+    PERMISSION_BITS
+        .iter()
+        .filter(|(bit, _)| allowed(*bit))
+        .map(|(_, flag)| flag)
+        .sum()
 }
 
 extern "C" fn document_allows_printing(document: Id) -> bool {
-    object_state::<PdfDocumentState>(document, ensure_document_class().0).is_some()
+    document_access_permissions(document) & 1 != 0
 }
 
 extern "C" fn document_allows_copying(document: Id) -> bool {
-    object_state::<PdfDocumentState>(document, ensure_document_class().0).is_some()
+    document_access_permissions(document) & 16 != 0
 }
 
 pub(super) extern "C" fn document_get_number_of_pages(document: Id) -> usize {
     object_state::<PdfDocumentState>(document, ensure_document_class().0).map_or(0, |state| state.pages.len())
+}
+
+extern "C" fn document_get_outline(document: Id) -> Id {
+    object_state::<PdfDocumentState>(document, ensure_document_class().0).map_or(0, |state| state.outline)
 }
 
 pub(super) extern "C" fn document_get_page(document: Id, page_number: usize) -> Id {

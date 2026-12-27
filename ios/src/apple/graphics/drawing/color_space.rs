@@ -13,8 +13,10 @@
 use std::sync::{Mutex, OnceLock};
 
 use super::color_extras::{
-    color_release, color_space_component_count, convert_space_to_rgba, record_color_space, register_indexed_palette,
+    color_release, color_space_component_count, convert_space_to_rgba, record_color_space, record_numbers,
+    register_indexed_palette,
 };
+use super::color_models::ColorModel;
 use super::image_objects::{classes, complain, nothing, state, wrap};
 use super::pixel_format::{palette_ref, Palette, Space};
 use crate::apple::core_data::collections;
@@ -94,11 +96,24 @@ pub fn space_object(space: Space) -> Id {
     static OBJECTS: OnceLock<[Id; 2]> = OnceLock::new();
     // One shared object per palette, matching the device color spaces.
     static INDEXED: Mutex<Vec<(usize, Id)>> = Mutex::new(Vec::new());
+    static MANAGED: Mutex<Vec<(usize, Id)>> = Mutex::new(Vec::new());
     let objects = OBJECTS.get_or_init(|| [wrap(classes().space, Space::Rgb), wrap(classes().space, Space::Gray)]);
     match space {
         Space::Rgb => objects[0],
         Space::Gray => objects[1],
         Space::None => 0,
+        Space::Managed(model) => {
+            let mut managed = MANAGED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let key = model as *const ColorModel as usize;
+            match managed.iter().find(|(stored_key, _)| *stored_key == key) {
+                Some(&(_, object)) => object,
+                None => {
+                    let object = wrap(classes().space, space);
+                    managed.push((key, object));
+                    object
+                }
+            }
+        }
         Space::Indexed(palette) => {
             let key = palette as *const Palette as usize;
             let mut indexed = INDEXED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -124,6 +139,7 @@ pub(super) fn space_components(space: Space) -> usize {
         Space::Rgb => 3,
         Space::Gray | Space::Indexed(_) => 1,
         Space::None => 0,
+        Space::Managed(model) => model.components(),
     }
 }
 
@@ -135,6 +151,11 @@ pub(super) fn to_rgba(space: Space, values: &[f64]) -> [f64; 4] {
             let [red, green, blue] =
                 palette[values[0].round().clamp(0.0, 255.0) as usize].map(|channel| channel as f64 / 255.0);
             [red, green, blue, values[1]]
+        }
+        Space::Managed(model) => {
+            let count = model.components();
+            let [red, green, blue] = model.to_srgb(&values[..count]);
+            [red, green, blue, values[count]]
         }
         _ => [values[0], values[1], values[2], values[3]],
     }
@@ -148,15 +169,31 @@ pub(super) extern "C" fn space_create_gray() -> Id {
     space_object(Space::Gray)
 }
 
+fn to_byte_exact(channel: f64) -> u8 {
+    (channel.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
 /// Creates an indexed color space over RGB from `last + 1` RGB triples in `table`.
 pub(super) extern "C" fn space_create_indexed(base: Id, last: usize, table: *const u8) -> Id {
-    if space_of(base) != Space::Rgb || table.is_null() || last > 255 {
+    let usable = match space_of(base) {
+        Space::Rgb => true,
+        Space::Managed(model) => model.components() == 3,
+        _ => false,
+    };
+    if !usable || table.is_null() || last > 255 {
         return 0;
     }
     let bytes = unsafe { std::slice::from_raw_parts(table, 3 * (last + 1)) };
     let colours: Vec<[u8; 3]> = bytes
         .chunks_exact(3)
-        .map(|entry| [entry[0], entry[1], entry[2]])
+        .map(|entry| match space_of(base) {
+            // The table is kept as sRGB, which pictures are drawn in.
+            Space::Managed(model) => {
+                let numbers = [0, 1, 2].map(|lane| f64::from(entry[lane]) / 255.0);
+                model.to_srgb(&numbers).map(to_byte_exact)
+            }
+            _ => [entry[0], entry[1], entry[2]],
+        })
         .collect();
     let space = space_object(Space::Indexed(palette_ref(&colours)));
     register_indexed_palette(space, base, last + 1, bytes.to_vec());
@@ -179,6 +216,9 @@ pub(super) extern "C" fn color_create(space: Id, components: *const f64) -> Id {
     };
     let object = make_color(rgba);
     record_color_space(object, space);
+    if matches!(space_of(space), Space::Managed(_)) {
+        record_numbers(object, values);
+    }
     object
 }
 

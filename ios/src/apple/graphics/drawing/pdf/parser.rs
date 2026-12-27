@@ -49,6 +49,22 @@ pub(super) fn resolve_value(value: &PdfValue, table: &HashMap<PdfObjectKey, PdfV
     }
 }
 
+/// What `value` stands for, without copying it.
+pub(super) fn follow<'a>(value: &'a PdfValue, table: &'a HashMap<PdfObjectKey, PdfValue>) -> &'a PdfValue {
+    let mut here = value;
+    // A chain of references longer than this goes round.
+    for _ in 0..16 {
+        let PdfValue::Reference(number, generation) = here else {
+            return here;
+        };
+        match table.get(&(*number, *generation)) {
+            Some(target) => here = target,
+            None => break,
+        }
+    }
+    &PdfValue::Null
+}
+
 /// Looks up `key` inside a PDF dictionary entry list.
 pub(super) fn dict_lookup<'a>(entries: &'a [(String, PdfValue)], key: &str) -> Option<&'a PdfValue> {
     entries

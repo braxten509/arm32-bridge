@@ -37,6 +37,11 @@ impl Canvas {
             Some(clip) => cover * clip.share(x, y),
             None => cover,
         };
+        // With a pattern, the color given says only how strong the paint is.
+        let source = match &self.tile {
+            Some(tile) => scaled(tile.at(x, y), source[3]),
+            None => source,
+        };
         let width = self.width;
         if let Some(covered) = self.cover.as_mut().and_then(|buffer| buffer.get_mut(y * width + x)) {
             *covered += weight - *covered * weight;
@@ -172,9 +177,11 @@ impl Canvas {
 
     pub(super) fn fill_rect(&mut self, rect: Rect) {
         let color = premultiply(self.state.fill);
-        if !self.fill_rect_quickly(rect, color) {
+        self.tile = self.state.tile_for(self.state.fill);
+        if self.tile.is_some() || !self.fill_rect_quickly(rect, color) {
             self.paint(rect, Blend::Over, &|_, _| color);
         }
+        self.tile = None;
     }
 
     /// Fast solid-color rectangle fill for unclipped, unrotated, normal-blend 4-byte canvases.

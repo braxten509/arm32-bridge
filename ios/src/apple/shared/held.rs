@@ -3,7 +3,7 @@
 //! Used by the plain-C object kinds of GLKit, Core Media, and Core Video whose games only see an
 //! opaque pointer. Uses `super::{counted, object, type_ids}` and `crate::apple_objects::runtime`.
 //!
-//! Main parts, in order: `Kind` with `define`, `make`, and `value`, and the clean-up.
+//! Main parts, in order: `Kind` with `define`, `make`, `adopt`, and `value`, and the clean-up.
 
 use std::marker::PhantomData;
 
@@ -44,6 +44,15 @@ impl<Value: Sync + 'static> Kind<Value> {
         let object = runtime::alloc_instance(self.class());
         unsafe { *((object + VALUE_OFFSET) as *mut *mut Value) = Box::into_raw(Box::new(value)) };
         counted::track(object, clean_up::<Value>);
+        object
+    }
+
+    /// For `init` methods: gives an object made by `alloc` its value, once.
+    pub fn adopt(&self, object: Id, value: Value) -> Id {
+        if object != 0 && self.value(object).is_none() {
+            unsafe { *((object + VALUE_OFFSET) as *mut *mut Value) = Box::into_raw(Box::new(value)) };
+            counted::track(object, clean_up::<Value>);
+        }
         object
     }
 

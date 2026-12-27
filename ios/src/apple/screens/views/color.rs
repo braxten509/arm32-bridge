@@ -18,6 +18,10 @@ const COLOR_CHANNELS_OFFSET: usize = 8;
 /// Defines `UIColor` with RGBA, grayscale, named color constructors, and `-CGColor`.
 pub(super) fn register() {
     let color_class = define_class("UIColor", "NSObject", COLOR_INSTANCE_SIZE);
+    let picture = crate::apple::graphics::drawing::color_with_pattern_image;
+    class_methods(color_class, &[("colorWithPatternImage:", picture as usize)]);
+    let picture = crate::apple::graphics::drawing::init_with_pattern_image;
+    methods(color_class, &[("initWithPatternImage:", picture as usize)]);
     class_methods(
         color_class,
         &[

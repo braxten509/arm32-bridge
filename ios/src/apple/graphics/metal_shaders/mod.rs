@@ -32,6 +32,9 @@ mod bitcode_model;
 mod bitcode_reader;
 mod glsl_memory;
 mod glsl_shapes;
+mod glsl_subgroups;
+mod glsl_textures;
+mod linking;
 mod metallib;
 mod msl_attributes;
 mod msl_builtins;
@@ -45,11 +48,13 @@ mod msl_parser;
 mod msl_preprocess;
 #[cfg(test)]
 mod msl_reading_tests;
+mod msl_resources;
 mod msl_samplers;
 mod msl_scope;
 mod msl_special_calls;
 mod msl_statement_parser;
 mod msl_statements;
+mod msl_tables;
 mod msl_templates;
 mod msl_textures;
 mod msl_to_glsl;
@@ -60,6 +65,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub use argument_layouts::{ArgumentLayout, ArgumentSlot, HeldKind, HELD_BYTES};
+pub use linking::{function_number, signatures, Signature};
 
 /// The line that sets a compute shader's group size, which the game only names when it runs it.
 pub const GROUP_SIZE_LINE: &str = "layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;";
@@ -202,6 +208,10 @@ pub struct ShaderLibrary {
     pub functions: Vec<TranslatedFunction>,
     /// Where the functions came from, kept to translate them again with other constants.
     origin: Option<Origin>,
+    /// The source after preprocessing, for linking with other libraries; `None` for an archive.
+    pub source: Option<Arc<str>>,
+    /// The functions that function tables can hold, by name.
+    pub visible: Vec<String>,
 }
 
 /// What a library was made of.
@@ -274,6 +284,8 @@ pub fn compile_msl(source: &str, defines: &[(String, String)]) -> Result<ShaderL
     let tokens = msl_lexer::tokenize(&preprocessed)?;
     let program = msl_parser::parse_program(&tokens, &ConstantValues::default())?;
     let mut library = collect_library(msl_to_glsl::translate_program(&program)?.into_iter())?;
+    library.visible = program.visible.clone();
+    library.source = Some(preprocessed.into());
     if !program.constants.is_empty() {
         library.origin = Some(Origin::Source(tokens.into()));
     }
@@ -300,6 +312,8 @@ fn collect_library<'a>(
         _ => Ok(ShaderLibrary {
             functions,
             origin: None,
+            source: None,
+            visible: Vec::new(),
         }),
     }
 }

@@ -254,6 +254,11 @@ pub(super) fn set_rate(player: Id, rate: f32) {
         property_set(player, "rate", u64::from(rate.to_bits()));
         let boxed = |rate: f32| counted::autorelease(collections::number_float(f64::from(rate)));
         kvo_notify(player, "rate", boxed(old), boxed(rate));
+        let item = player_item(player, 0);
+        if item != 0 {
+            let now = playback::item_time_at_host(item, mach::now_nanos());
+            super::super::metrics_events::publish_rate_change(item, f64::from(old), f64::from(rate), now);
+        }
     }
 }
 

@@ -242,7 +242,7 @@ pub(super) fn register(registry: &mut Registry) {
 ///
 /// Adding a duration (epoch 0) preserves a timestamp's epoch, subtracting two timestamps in the
 /// same epoch yields a duration (epoch 0), and differing non-zero epochs yield invalid.
-pub(super) fn combine(first: &CmTime, second: &CmTime, negate: bool) -> CmTime {
+pub(crate) fn combine(first: &CmTime, second: &CmTime, negate: bool) -> CmTime {
     let valid = |time: &CmTime| time.flags & TIME_VALID != 0 && !time.is_broken();
     if !valid(first) || !valid(second) {
         return CmTime::INVALID;

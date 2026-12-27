@@ -229,6 +229,88 @@ pub(crate) fn make_audio_description_part(format: Asbd, extensions: Id) -> Id {
     object
 }
 
+/// Creates a `CMFormatDescription` of any media kind, retaining `extensions`.
+pub(crate) fn make_description_part(media_type: u32, media_subtype: u32, extensions: Id) -> Id {
+    if extensions != 0 {
+        counted::retain(extensions);
+    }
+    let object = new_object("CMFormatDescription");
+    PARTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(
+            object,
+            Part {
+                data: Arc::default(),
+                format: None,
+                media_type,
+                media_subtype,
+                width: 0,
+                height: 0,
+                video: None,
+                extensions,
+                borrowed: Vec::new(),
+                shown: AtomicBool::new(false),
+                moved: Vec::new(),
+            },
+        );
+    object
+}
+
+/// How long each sample lasts when `samples` of them last `total` together.
+pub(crate) fn per_sample(total: CmTime, samples: usize) -> CmTime {
+    let count = i64::try_from(samples).unwrap_or(i64::MAX);
+    if count <= 1 || !total.is_numeric() {
+        return total;
+    }
+    if total.value % count == 0 {
+        return CmTime {
+            value: total.value / count,
+            ..total
+        };
+    }
+    let finer = i64::from(total.timescale).saturating_mul(count);
+    match i32::try_from(finer) {
+        Ok(timescale) => CmTime { timescale, ..total },
+        Err(_) => CmTime {
+            value: total.value / count,
+            ..total
+        },
+    }
+}
+
+/// How long `samples` of them last when each lasts `each`.
+pub(crate) fn whole_duration(each: CmTime, samples: usize) -> CmTime {
+    if samples <= 1 || !each.is_numeric() {
+        return each;
+    }
+    let count = i64::try_from(samples).unwrap_or(i64::MAX);
+    CmTime {
+        value: each.value.saturating_mul(count),
+        ..each
+    }
+}
+
+/// How long all of a buffer's samples last.
+pub(crate) fn sample_total_duration(sample: Id) -> CmTime {
+    with_sample(sample, |entry| entry.duration).unwrap_or(CmTime::INVALID)
+}
+
+/// The bytes all of a buffer's samples take.
+pub(crate) fn sample_total_size(sample: Id) -> usize {
+    with_sample(sample, |entry| {
+        if !entry.sample_sizes.is_empty() {
+            entry.sample_sizes.iter().sum()
+        } else if entry.block != 0 {
+            with_part(entry.block, |part| part.bytes().len()).unwrap_or(0)
+        } else {
+            entry.data.len()
+        }
+    })
+    .unwrap_or(0)
+}
+
 /// Creates a `CMSampleBuffer` from an existing `CMBlockBuffer` and `CMFormatDescription`, retaining both.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn make_sample_with_parts(
@@ -306,7 +388,6 @@ pub(super) fn register(registry: &mut Registry) {
     );
     registry.function("CMSampleBufferGetDuration", sample_duration as usize);
     registry.function("CMSampleBufferGetNumSamples", sample_count as usize);
-    registry.function("CMSampleBufferIsValid", sample_is_valid as usize);
     registry.function("CMSampleBufferDataIsReady", sample_data_is_ready as usize);
     registry.function("CMSampleBufferGetDataBuffer", sample_data_buffer as usize);
     registry.function("CMSampleBufferGetFormatDescription", sample_format_description as usize);
@@ -441,16 +522,12 @@ extern "C" fn sample_count(sample: Id) -> i64 {
     with_sample(sample, |entry| entry.frames as i64).unwrap_or(0)
 }
 
-extern "C" fn sample_is_valid(sample: Id) -> u8 {
-    with_sample(sample, |_| 1).unwrap_or(0)
-}
-
 extern "C" fn sample_data_is_ready(sample: Id) -> u8 {
     with_sample(sample, |entry| u8::from(entry.data_ready)).unwrap_or(0)
 }
 
 /// Implements `CMSampleBufferGetDataBuffer`; returns an attached or lazily created `CMBlockBuffer`.
-pub(super) extern "C" fn sample_data_buffer(sample: Id) -> Id {
+pub(crate) extern "C" fn sample_data_buffer(sample: Id) -> Id {
     let existing = with_sample(sample, |entry| {
         if entry.block != 0 {
             Some(entry.block)
@@ -467,7 +544,7 @@ pub(super) extern "C" fn sample_data_buffer(sample: Id) -> Id {
     part(sample, |entry| &mut entry.block, "CMBlockBuffer")
 }
 
-pub(super) extern "C" fn sample_format_description(sample: Id) -> Id {
+pub(crate) extern "C" fn sample_format_description(sample: Id) -> Id {
     if with_sample(sample, |_| ()).is_none() {
         return 0;
     }

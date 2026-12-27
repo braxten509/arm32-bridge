@@ -109,6 +109,14 @@ impl Parser<'_> {
             "thread_position_in_threadgroup" => MslAttribute::ThreadPositionInThreadgroup,
             "threads_per_threadgroup" | "dispatch_threads_per_threadgroup" => MslAttribute::ThreadsPerThreadgroup,
             "thread_index_in_threadgroup" => MslAttribute::ThreadIndexInThreadgroup,
+            "thread_index_in_simdgroup" => MslAttribute::ThreadIndexInSimdgroup,
+            "threads_per_simdgroup" => MslAttribute::ThreadsPerSimdgroup,
+            "simdgroup_index_in_threadgroup" => MslAttribute::SimdgroupIndexInThreadgroup,
+            "simdgroups_per_threadgroup" => MslAttribute::SimdgroupsPerThreadgroup,
+            "thread_execution_width" => MslAttribute::ThreadExecutionWidth,
+            "thread_index_in_quadgroup" => MslAttribute::ThreadIndexInQuadgroup,
+            "quadgroup_index_in_threadgroup" => MslAttribute::QuadgroupIndexInThreadgroup,
+            "quadgroups_per_threadgroup" => MslAttribute::QuadgroupsPerThreadgroup,
             other => MslAttribute::Other(other.to_string()),
         })
     }

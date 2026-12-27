@@ -33,6 +33,8 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// `MTLDepthClipModeClamp`.
 const DEPTH_CLIP_MODE_CLAMP: usize = 1;
+/// `MTLTriangleFillModeLines`.
+const FILL_MODE_LINES: usize = 1;
 /// `MTLVisibilityResultMode…`: no questions, or a number of pixels as the answer (1 is yes or no).
 const VISIBILITY_MODE_DISABLED: usize = 0;
 const VISIBILITY_MODE_COUNTING: usize = 2;
@@ -54,6 +56,14 @@ static RENDER_ENCODERS: OnceLock<Mutex<HashMap<Id, RenderEncoderState>>> = OnceL
 
 fn render_encoders() -> &'static Mutex<HashMap<Id, RenderEncoderState>> {
     RENDER_ENCODERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The command buffer an encoder records into, or 0.
+pub(super) fn command_buffer_of(encoder: Id) -> Id {
+    let guard = render_encoders()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.get(&encoder).map_or(0, |state| state.command_buffer)
 }
 
 /// Registers the `MTLRenderCommandEncoder` Objective-C class.
@@ -79,7 +89,7 @@ pub(super) fn register() {
             ("setFrontFacingWinding:", encoder_set_front_facing as usize),
             ("setDepthBias:slopeScale:clamp:", encoder_set_depth_bias as usize),
             ("setDepthClipMode:", encoder_set_depth_clip as usize),
-            ("setTriangleFillMode:", encoder_noop_usize as usize),
+            ("setTriangleFillMode:", encoder_set_fill_mode as usize),
             ("setBlendColorRed:green:blue:alpha:", encoder_set_blend_color as usize),
             ("setStencilReferenceValue:", encoder_set_stencil_ref as usize),
             (
@@ -136,9 +146,14 @@ pub(super) fn register() {
 
 /// Allocates an autoreleased `MTLRenderCommandEncoder` bound to `command_buffer`.
 pub(super) fn make_render_encoder(device: Id, command_buffer: Id, descriptor: Id) -> Id {
+    make_render_encoder_of("MTLRenderCommandEncoder", device, command_buffer, descriptor)
+}
+
+/// The same as an object of `class`, which builds on the render encoder.
+pub(super) fn make_render_encoder_of(class: &str, device: Id, command_buffer: Id, descriptor: Id) -> Id {
     let pass = render_pass_spec(descriptor);
     let visibility_buffer = property_get(descriptor, "visibilityResultBuffer").unwrap_or(0) as Id;
-    let object = runtime::alloc_instance(runtime::class_named("MTLRenderCommandEncoder"));
+    let object = runtime::alloc_instance(runtime::class_named(class));
     render_encoders()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -496,6 +511,7 @@ extern "C" fn encoder_end_encoding(this: Id, _: Sel) {
         )
     };
     let (command_buffer, pass, actions, sync_in, answers) = finished;
+    super::newer::encoders::ended(this, command_buffer);
     append_recorded_command(
         command_buffer,
         RecordedCommand::RenderPass {
@@ -505,6 +521,10 @@ extern "C" fn encoder_end_encoding(this: Id, _: Sel) {
         sync_in,
         answers.into_iter().collect(),
     );
+}
+
+extern "C" fn encoder_set_fill_mode(this: Id, _: Sel, mode: usize) {
+    push_action(this, RenderAction::SetFillLines(mode == FILL_MODE_LINES));
 }
 
 extern "C" fn encoder_set_depth_clip(this: Id, _: Sel, mode: usize) {

@@ -19,14 +19,13 @@ use crate::apple::shared::described::Answer::{
 use crate::apple::shared::described::Kind::{Copied, Flag, Single, Strong, Weak, Whole as Number};
 use crate::apple::shared::described::Told::{self, Failure};
 use crate::apple::shared::described::{describe, Described, Kind, BARE};
-use crate::apple::shared::object::{class_methods, methods};
+use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach;
 
 const NO: isize = 0;
-/// `AVAssetExportSessionStatusFailed` and `AVAssetWriterStatusFailed`.
+/// `AVAssetExportSessionStatusFailed`.
 const EXPORT_FAILED: isize = 4;
-const WRITER_FAILED: isize = 3;
 /// How quiet a microphone is that hears nothing, in decibels.
 const SILENCE: f32 = -160.0;
 /// Why a film can't be cut or written; `AVErrorUnknown` is its number.
@@ -57,10 +56,6 @@ pub(super) fn register() {
             ("peakPowerForChannel:", silence as usize),
         ],
     );
-    class_methods(
-        runtime::class_named("AVAssetWriter"),
-        &[("assetWriterWithURL:fileType:error:", no_writer as usize)],
-    );
     methods(
         runtime::class_named("AVCapturePhotoOutput"),
         &[("capturePhotoWithSettings:delegate:", no_photo as usize)],
@@ -77,10 +72,6 @@ pub(super) fn register() {
         )],
     );
     compositions::register();
-    methods(
-        runtime::class_named("AVAssetWriter"),
-        &[("initWithURL:fileType:error:", no_writer as usize)],
-    );
 }
 
 const RECORDING: &[Described] = &[Described {
@@ -192,66 +183,6 @@ const CUTTING: &[Described] = &[
             ("cancelAllCGImageGeneration", Nothing),
             ("setRequestedTimeToleranceBefore:", Nothing),
             ("setRequestedTimeToleranceAfter:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "AVAssetWriterInput",
-        properties: &[
-            ("mediaType", Copied),
-            ("outputSettings", Copied),
-            ("expectsMediaDataInRealTime", Flag(false)),
-            ("metadata", Copied),
-        ],
-        of_class: &[(
-            "assetWriterInputWithMediaType:outputSettings:",
-            Make(&["mediaType", "outputSettings"]),
-        )],
-        of_object: &[
-            (
-                "initWithMediaType:outputSettings:",
-                Fill(&["mediaType", "outputSettings"]),
-            ),
-            ("isReadyForMoreMediaData", Whole(NO)),
-            ("appendSampleBuffer:", Whole(NO)),
-            ("markAsFinished", Nothing),
-            ("requestMediaDataWhenReadyOnQueue:usingBlock:", Nothing),
-            ("setTransform:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "AVAssetWriterInputPixelBufferAdaptor",
-        properties: &[("assetWriterInput", Strong), ("sourcePixelBufferAttributes", Copied)],
-        of_class: &[(
-            "assetWriterInputPixelBufferAdaptorWithAssetWriterInput:sourcePixelBufferAttributes:",
-            Make(&["assetWriterInput", "sourcePixelBufferAttributes"]),
-        )],
-        of_object: &[
-            (
-                "initWithAssetWriterInput:sourcePixelBufferAttributes:",
-                Fill(&["assetWriterInput", "sourcePixelBufferAttributes"]),
-            ),
-            ("pixelBufferPool", Nothing),
-            ("appendPixelBuffer:withPresentationTime:", Whole(NO)),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "AVAssetWriter",
-        properties: &[("shouldOptimizeForNetworkUse", Flag(false)), ("metadata", Copied)],
-        of_object: &[
-            ("status", Whole(WRITER_FAILED)),
-            ("error", WHY),
-            ("inputs", EmptyList),
-            ("canAddInput:", Whole(NO)),
-            ("addInput:", Nothing),
-            ("startWriting", Whole(NO)),
-            ("startSessionAtSourceTime:", Nothing),
-            ("endSessionAtSourceTime:", Nothing),
-            ("cancelWriting", Nothing),
-            ("finishWriting", Whole(NO)),
-            ("finishWritingWithCompletionHandler:", Tell(0, &[])),
         ],
         ..BARE
     },
@@ -451,14 +382,6 @@ const NOTES: &[Described] = &[
 
 extern "C" fn silence(_this: Id, _: Sel, _channel: usize) -> f32 {
     SILENCE
-}
-
-/// Without a writer the error tells why.
-extern "C" fn no_writer(_this: Id, _: Sel, _place: Id, _kind: Id, error: *mut Id) -> Id {
-    if !error.is_null() {
-        unsafe { *error = counted::autorelease(extras::error(DOMAIN, CANNOT, "Cannot Create File")) };
-    }
-    0
 }
 
 /// Tells `listener` later that something about `output` failed, with each message it knows.

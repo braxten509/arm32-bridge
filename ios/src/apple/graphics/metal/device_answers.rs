@@ -7,7 +7,12 @@
 //!
 //! Main parts, in order: `register` and the answers.
 
+use super::texture_descriptor::texture_descriptor_spec;
+use super::textures::create_texture_with_spec;
+use super::MetalRegion;
+use crate::apple::graphics::io_surface;
 use crate::apple::shared::object::methods;
+use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// `MTLReadWriteTextureTierNone`: a shader can't both read and write a picture here.
@@ -51,6 +56,10 @@ pub(super) fn register() {
             ("maxThreadgroupMemoryLength", threadgroup_memory as usize),
             ("minimumLinearTextureAlignmentForPixelFormat:", row_alignment as usize),
             ("minimumTextureBufferAlignmentForPixelFormat:", row_alignment as usize),
+            (
+                "newTextureWithDescriptor:iosurface:plane:",
+                device_new_texture_with_surface as usize,
+            ),
         ],
     );
     methods(
@@ -59,9 +68,9 @@ pub(super) fn register() {
             ("heap", nothing as usize),
             ("heapOffset", nothing as usize),
             ("rootResource", nothing as usize),
-            ("iosurface", nothing as usize),
-            ("iosurfacePlane", nothing as usize),
-            ("isShareable", no as usize),
+            ("iosurface", texture_surface as usize),
+            ("iosurfacePlane", texture_surface_plane as usize),
+            ("isShareable", texture_is_shareable as usize),
             ("isSparse", no as usize),
             ("isAliasable", no as usize),
             ("makeAliasable", keep_apart as usize),
@@ -94,4 +103,55 @@ extern "C" fn threadgroup_memory(_this: Id, _: Sel) -> usize {
 
 extern "C" fn row_alignment(_this: Id, _: Sel, _format: usize) -> usize {
     ROW_ALIGNMENT_BYTES
+}
+
+extern "C" fn device_new_texture_with_surface(this: Id, _: Sel, descriptor: Id, surface: Id, plane: usize) -> Id {
+    if descriptor == 0 || surface == 0 {
+        return 0;
+    }
+    let Some((bytes, width, height, bytes_per_row)) = io_surface::read_plane(surface, plane) else {
+        return 0;
+    };
+    let mut spec = texture_descriptor_spec(descriptor);
+    if spec.width == 0 {
+        spec.width = width;
+    }
+    if spec.height == 0 {
+        spec.height = height;
+    }
+    let copy_width = width.min(spec.width);
+    let copy_height = height.min(spec.height);
+    let texture = create_texture_with_spec(this, spec, false);
+    if texture == 0 {
+        return 0;
+    }
+    property_set_object(texture, "iosurface", surface);
+    property_set(texture, "iosurfacePlane", plane as u64);
+    let selector = runtime::sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:");
+    if let Some(implementation) = runtime::imp_for(texture, selector) {
+        let upload: extern "C" fn(Id, Sel, MetalRegion, usize, *const u8, usize) =
+            unsafe { std::mem::transmute(implementation) };
+        let region = MetalRegion {
+            origin: super::MetalOrigin { x: 0, y: 0, z: 0 },
+            size: super::MetalSize {
+                width: copy_width,
+                height: copy_height,
+                depth: 1,
+            },
+        };
+        upload(texture, selector, region, 0, bytes.as_ptr(), bytes_per_row);
+    }
+    texture
+}
+
+extern "C" fn texture_surface(this: Id, _: Sel) -> Id {
+    property_get(this, "iosurface").unwrap_or(0) as Id
+}
+
+extern "C" fn texture_surface_plane(this: Id, _: Sel) -> usize {
+    property_get(this, "iosurfacePlane").unwrap_or(0) as usize
+}
+
+extern "C" fn texture_is_shareable(this: Id, _: Sel) -> bool {
+    texture_surface(this, 0) != 0
 }

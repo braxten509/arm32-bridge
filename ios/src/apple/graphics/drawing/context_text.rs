@@ -18,9 +18,12 @@ use std::sync::Mutex;
 use ttf_parser::{GlyphId, OutlineBuilder};
 
 use super::color_extras::cmyk_to_rgba;
+use super::color_space::{space_components, to_rgba};
 use super::context_calls::{canvas, draw_glyph_outline_in, set_context_text_position};
 use super::graphics_font::{create_graphics_font_named, font_loaded_face};
-use super::patterns::sample_pattern_rgba;
+use super::pattern_tiles::pattern_tile;
+use super::patterns::pattern_is_colored;
+use super::pixel_format::Space;
 use super::shapes::Outline;
 use crate::apple::graphics::geometry::{self, Point, Size, Transform};
 use crate::apple::shared::counted;
@@ -319,25 +322,44 @@ extern "C" fn context_set_cmyk_stroke_color(context: Id, cyan: f64, magenta: f64
 }
 
 extern "C" fn context_set_fill_pattern(context: Id, pattern: Id, components: *const f64) {
-    let sampled = sample_pattern_rgba(pattern, components);
-    if let Some(mut surface) = canvas("CGContextSetFillPattern", context) {
-        if let Some(rgba) = sampled {
-            surface.state.fill = rgba;
-        } else if !components.is_null() {
-            surface.state.fill[3] = unsafe { *components }.clamp(0.0, 1.0);
-        }
-    }
+    set_pattern(context, pattern, components, false, "CGContextSetFillPattern");
 }
 
 extern "C" fn context_set_stroke_pattern(context: Id, pattern: Id, components: *const f64) {
-    let sampled = sample_pattern_rgba(pattern, components);
-    if let Some(mut surface) = canvas("CGContextSetStrokePattern", context) {
-        if let Some(rgba) = sampled {
-            surface.state.stroke = rgba;
-        } else if !components.is_null() {
-            surface.state.stroke[3] = unsafe { *components }.clamp(0.0, 1.0);
+    set_pattern(context, pattern, components, true, "CGContextSetStrokePattern");
+}
+
+/// A colored pattern's components are its alpha; an uncolored one's are its color and alpha.
+fn set_pattern(context: Id, pattern: Id, components: *const f64, stroke: bool, function: &str) {
+    let side = usize::from(stroke);
+    let placed = canvas(function, context).map(|surface| (surface.state.ctm, surface.state.tint_spaces[side]));
+    let (Some((base, space)), false) = (placed, components.is_null()) else {
+        return;
+    };
+    let tint = match pattern_is_colored(pattern) {
+        Some(false) if space != Space::None => {
+            let values = unsafe { std::slice::from_raw_parts(components, space_components(space) + 1) };
+            to_rgba(space, values)
         }
+        _ => [0.0, 0.0, 0.0, unsafe { *components }.clamp(0.0, 1.0)],
+    };
+    // The pattern draws into a context of its own, so this one is not held meanwhile.
+    let Some(tile) = pattern_tile(pattern, tint, base, pattern_phase(context)) else {
+        return;
+    };
+    if let Some(mut surface) = canvas(function, context) {
+        let color = tile.color();
+        match stroke {
+            true => surface.state.stroke = color,
+            false => surface.state.fill = color,
+        }
+        surface.state.tiles[side] = Some(tile);
     }
+}
+
+/// How far `CGContextSetPatternPhase` moved patterns.
+pub(super) fn pattern_phase(context: Id) -> Size {
+    read_extras(context).pattern_phase
 }
 
 extern "C" fn context_set_pattern_phase(context: Id, phase: Size) {

@@ -4,21 +4,27 @@
 //! `super::media::video_output`. Uses Android system `AMediaCodec` (`libmediandk.so`) exclusively
 //! on Android for H.264 and HEVC, and `openh264` only in non-Android PC test builds (`ios-run`).
 //!
-//! Main parts, in order: job submodules (`bitstream`, `decoder`, `format_description`,
-//! `mediacodec`, `mp4_video`, `refusals`, `sample_buffers`, `session`, `session_properties`,
-//! `video_stream`, `yuv`), public re-exports, and `register`.
+//! Main parts, in order: job submodules (decoding, then encoding in `compression` and `encoder`,
+//! the picture tools `converters`, `frame_processing`, `high_range`, `motion`, `pictures`, `silo`), re-exports, `register`.
 
 pub mod bitstream;
+mod compression;
+mod converters;
 pub mod decoder;
+pub(crate) mod encoder;
 pub mod format_description;
+mod frame_processing;
+mod high_range;
 pub mod mediacodec;
 #[cfg(target_os = "android")]
 mod mediacodec_api;
+mod motion;
 pub mod mp4_video;
-mod refusals;
+pub(crate) mod pictures;
 pub mod sample_buffers;
 pub mod session;
 mod session_properties;
+mod silo;
 pub mod video_stream;
 pub mod yuv;
 
@@ -35,5 +41,10 @@ pub fn register(registry: &mut Registry) {
     format_description::register(registry);
     sample_buffers::register(registry);
     session::register(registry);
-    refusals::register(registry);
+    compression::register(registry);
+    converters::register(registry);
+    silo::register(registry);
+    motion::register(registry);
+    frame_processing::register();
+    high_range::register(registry);
 }

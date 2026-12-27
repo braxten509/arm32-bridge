@@ -13,6 +13,7 @@
 
 mod codecs;
 mod destination;
+mod heic;
 mod properties;
 mod source;
 
@@ -32,8 +33,13 @@ pub(super) const UTI_TIFF: &str = "public.tiff";
 pub(super) const UTI_BMP: &str = "com.microsoft.bmp";
 pub(super) const UTI_ICO: &str = "com.microsoft.ico";
 pub(super) const UTI_ICNS: &str = "com.apple.icns";
+pub(super) const UTI_HEIC: &str = "public.heic";
+pub(super) const UTI_HEIF: &str = "public.heif";
 
-pub(super) const SOURCE_TYPES: &[&str] = &[UTI_PNG, UTI_JPEG, UTI_TIFF, UTI_BMP];
+pub(super) const SOURCE_TYPES: &[&str] = &[UTI_PNG, UTI_JPEG, UTI_TIFF, UTI_BMP, UTI_HEIC, UTI_HEIF];
+#[cfg(target_os = "android")]
+pub(super) const DESTINATION_TYPES: &[&str] = &[UTI_PNG, UTI_JPEG, UTI_TIFF, UTI_BMP, UTI_HEIC, UTI_HEIF];
+#[cfg(not(target_os = "android"))]
 pub(super) const DESTINATION_TYPES: &[&str] = &[UTI_PNG, UTI_JPEG, UTI_TIFF, UTI_BMP];
 
 /// Registers all ImageIO functions (`CGImageSource*`, `CGImageDestination*`) and 300 constants.
@@ -74,6 +80,13 @@ pub(super) fn detect_uti(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() >= 4 && &bytes[..4] == b"icns" {
         return Some(UTI_ICNS);
     }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        return match &bytes[8..12] {
+            b"heic" | b"heix" | b"hevc" | b"hevx" => Some(UTI_HEIC),
+            b"mif1" | b"msf1" => Some(UTI_HEIF),
+            _ => None,
+        };
+    }
     None
 }
 
@@ -86,6 +99,8 @@ pub(super) fn static_uti_string(uti: &str) -> Id {
     static BMP: OnceLock<Id> = OnceLock::new();
     static ICO: OnceLock<Id> = OnceLock::new();
     static ICNS: OnceLock<Id> = OnceLock::new();
+    static HEIC: OnceLock<Id> = OnceLock::new();
+    static HEIF: OnceLock<Id> = OnceLock::new();
     match uti {
         UTI_PNG => *PNG.get_or_init(|| string::make(UTI_PNG)),
         UTI_JPEG => *JPEG.get_or_init(|| string::make(UTI_JPEG)),
@@ -94,6 +109,8 @@ pub(super) fn static_uti_string(uti: &str) -> Id {
         UTI_BMP => *BMP.get_or_init(|| string::make(UTI_BMP)),
         UTI_ICO => *ICO.get_or_init(|| string::make(UTI_ICO)),
         UTI_ICNS => *ICNS.get_or_init(|| string::make(UTI_ICNS)),
+        UTI_HEIC => *HEIC.get_or_init(|| string::make(UTI_HEIC)),
+        UTI_HEIF => *HEIF.get_or_init(|| string::make(UTI_HEIF)),
         _ => 0,
     }
 }

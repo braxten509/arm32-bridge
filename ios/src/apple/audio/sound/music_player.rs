@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use super::graph_render::{pan_gains, Stream};
 use super::music_decode::{decode_packet, open, seek_opened, Opened, Source};
+use super::music_meters::{register_methods as register_meter_methods, Meters};
 use super::{soon_free, start};
 use crate::apple::core_data::collections;
 use crate::apple::core_data::data;
@@ -71,6 +72,9 @@ pub(super) struct Player {
     /// The volume being faded to and the seconds left until it is reached.
     fade: Mutex<Option<(f32, f64)>>,
     pan: AtomicU32,
+    enable_rate: AtomicBool,
+    playback_rate: AtomicU32,
+    pub(super) meters: Meters,
     duration: Mutex<Option<f64>>,
     worker: Once,
 }
@@ -88,6 +92,9 @@ impl Player {
             volume: AtomicU32::new(1f32.to_bits()),
             fade: Mutex::new(None),
             pan: AtomicU32::new(0f32.to_bits()),
+            enable_rate: AtomicBool::new(false),
+            playback_rate: AtomicU32::new(1f32.to_bits()),
+            meters: Meters::default(),
             duration: Mutex::new(None),
             worker: Once::new(),
         })
@@ -157,13 +164,19 @@ impl Player {
         if queue.rate <= 0.0 {
             return false;
         }
-        let step = queue.rate / out_rate;
+        let speed = if self.enable_rate.load(Ordering::Relaxed) {
+            f64::from(f32::from_bits(self.playback_rate.load(Ordering::Relaxed))).clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
+        let step = queue.rate * speed / out_rate;
         self.fade_by(frames as f64 / out_rate);
         let (left, right) = pan_gains(
             f32::from_bits(self.pan.load(Ordering::Relaxed)),
             f32::from_bits(self.volume.load(Ordering::Relaxed)),
             false,
         );
+        self.meters.record(&queue.stream, frames, step, left, right);
         let advanced = queue.stream.mix_into(out, frames, step, left, right);
         queue.played += advanced;
         while let Some(&boundary) = queue.boundaries.front() {
@@ -391,11 +404,6 @@ pub(super) fn register() {
             ("setDelegate:", player_set_delegate as usize),
             ("url", player_url as usize),
             ("data", player_data as usize),
-            ("setMeteringEnabled:", player_set_metering as usize),
-            ("isMeteringEnabled", player_metering as usize),
-            ("updateMeters", stubs::return_nothing as usize),
-            ("averagePowerForChannel:", player_average_power as usize),
-            ("peakPowerForChannel:", player_peak_power as usize),
             ("setEnableRate:", player_set_enable_rate as usize),
             ("enableRate", player_enable_rate as usize),
             ("rate", player_rate as usize),
@@ -412,11 +420,12 @@ pub(super) fn register() {
             ("retainCount", player_retain_count as usize),
         ],
     );
+    register_meter_methods(player);
     // Players count references: one let go of while playing goes quiet.
     counted::count_class(player);
 }
 
-fn player_of(player: Id) -> Option<Arc<Player>> {
+pub(super) fn player_of(player: Id) -> Option<Arc<Player>> {
     PLAYERS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -619,32 +628,11 @@ extern "C" fn player_dealloc(this: Id, _: Sel) {
     }
 }
 
-extern "C" fn player_set_metering(this: Id, _: Sel, enabled: bool) {
-    property_set(this, "meteringEnabled", u64::from(enabled));
-}
-
-extern "C" fn player_metering(this: Id, _: Sel) -> bool {
-    property_get(this, "meteringEnabled").unwrap_or(0) != 0
-}
-
-extern "C" fn player_average_power(this: Id, _: Sel, _channel: usize) -> f32 {
-    if player_is_playing(this, 0) {
-        -12.0
-    } else {
-        -160.0
-    }
-}
-
-extern "C" fn player_peak_power(this: Id, _: Sel, _channel: usize) -> f32 {
-    if player_is_playing(this, 0) {
-        -6.0
-    } else {
-        -160.0
-    }
-}
-
 extern "C" fn player_set_enable_rate(this: Id, _: Sel, enabled: bool) {
     property_set(this, "enableRate", u64::from(enabled));
+    if let Some(player) = player_of(this) {
+        player.enable_rate.store(enabled, Ordering::Relaxed);
+    }
 }
 
 extern "C" fn player_enable_rate(this: Id, _: Sel) -> bool {
@@ -658,7 +646,11 @@ extern "C" fn player_rate(this: Id, _: Sel) -> f32 {
 }
 
 extern "C" fn player_set_rate(this: Id, _: Sel, rate: f32) {
-    property_set(this, "rate", rate.clamp(0.5, 2.0).to_bits() as u64);
+    let clamped = rate.clamp(0.5, 2.0);
+    property_set(this, "rate", clamped.to_bits() as u64);
+    if let Some(player) = player_of(this) {
+        player.playback_rate.store(clamped.to_bits(), Ordering::Relaxed);
+    }
 }
 
 extern "C" fn player_device_current_time(_: Id, _: Sel) -> f64 {

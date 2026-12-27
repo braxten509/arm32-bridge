@@ -9,11 +9,15 @@
 
 mod audio_route;
 mod audio_session;
+mod interstitials;
 mod media_extras;
+mod metrics_events;
 mod movie_player;
 mod music_library;
+mod player_outputs;
 mod player_view_controller;
 mod queue_player;
+mod sample_renderers;
 mod video_output;
 mod video_player;
 
@@ -26,6 +30,7 @@ use crate::loader::symbols::Registry;
 
 pub use audio_route::audio_route_changed;
 pub use audio_session::audio_interruption;
+pub use sample_renderers::mix_renderers as mix_sample_renderers;
 pub use video_output::newest_video_frame;
 pub use video_player::{
     layer_shows_video, make_callback, set_video_screen, shows_video, video_clock, video_ended, video_prepared,
@@ -41,6 +46,10 @@ pub fn register(registry: &mut Registry) {
     queue_player::register();
     player_view_controller::register();
     video_output::register();
+    player_outputs::register();
+    sample_renderers::register();
+    metrics_events::register();
+    interstitials::register();
     media_extras::register();
     music_library::register();
 }

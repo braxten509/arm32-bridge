@@ -4,19 +4,22 @@
 //! define `AVAssetTrack`, `AVAssetReader`, `AVAudioMix`, and `AVCapture*` classes. Sound and
 //! H.264/HEVC video tracks decode for real while camera capture reports iOS-standard unavailability.
 //!
-//! Main parts, in order: job submodules (`audio_mix`, `camera`, `capture_extras`, `compositions`,
-//! `game_fed`, `later_answers`, `reader`, `tracks`, `video_reader`), companion tests (`video_assets_tests`), shared
-//! error/media constants, and `register`.
+//! Main parts, in order: job submodules (`audio_mix`, `camera`, `capture_discovery`, `capture_extras`,
+//! `compositions`, `game_fed`, `later_answers`, `reader`, `reader_outputs`, `tracks`, `video_reader`,
+//! `writer`), companion tests (`video_assets_tests`), shared error/media constants, and `register`.
 
 mod audio_mix;
 mod camera;
+mod capture_discovery;
 mod capture_extras;
 pub(crate) mod compositions;
 mod game_fed;
 mod later_answers;
 mod reader;
+mod reader_outputs;
 mod tracks;
 mod video_reader;
+pub(crate) mod writer;
 
 #[cfg(test)]
 mod video_assets_tests;
@@ -42,7 +45,10 @@ pub fn register(registry: &mut Registry) {
     game_fed::register();
     audio_mix::register();
     reader::register();
+    reader_outputs::register();
+    writer::register();
     camera::register(registry);
+    capture_discovery::register();
     capture_extras::register();
     later_answers::register();
 

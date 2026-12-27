@@ -260,6 +260,7 @@ pub(super) fn register(registry: &mut Registry) {
             ("cancelPendingSeeks", cancel_seek as usize),
         ],
     );
+    playback::register_speed_methods(item);
     let player = define_class("AVPlayer", "NSObject", 8);
     class_methods(player, &[("playerWithPlayerItem:", player_with_item as usize)]);
     methods(
@@ -272,6 +273,8 @@ pub(super) fn register(registry: &mut Registry) {
             ("pause", player_pause as usize),
             ("rate", player_rate as usize),
             ("setRate:", player_set_rate as usize),
+            ("defaultRate", playback::player_default_rate as usize),
+            ("setDefaultRate:", playback::player_set_default_rate as usize),
             ("volume", player_volume as usize),
             ("setVolume:", player_set_volume as usize),
             ("isMuted", player_is_muted as usize),
@@ -319,7 +322,12 @@ pub(super) fn close_video_of(player: Id) {
 
 /// Shows or resumes the video at `path` for `player`, or skips it when no video screen exists.
 pub(super) fn show_video(player: Id, item: Id, path: &str) {
-    watching::set_rate(player, 1.0);
+    let desired = property_get(player, "requestedRate")
+        .map(|bits| f32::from_bits(bits as u32))
+        .filter(|rate| *rate != 0.0)
+        .unwrap_or_else(|| playback::player_default_rate(player, 0));
+    watching::set_rate(player, desired);
+    playback::note_rate(item, f64::from(desired));
     let path_exists = !path.is_empty() && (path.contains("://") || std::fs::File::open(path).is_ok());
     if !path_exists {
         set_status(item, Some("The media file could not be opened"));
@@ -380,9 +388,11 @@ pub(super) fn show_video(player: Id, item: Id, path: &str) {
 }
 
 pub(super) fn pause_video_of(player: Id) {
+    let item = player_item(player, 0);
+    playback::note_rate(item, 0.0);
     watching::set_rate(player, 0.0);
     watching::settle(player);
-    bump_skip_generation(player_item(player, 0));
+    bump_skip_generation(item);
     let token = {
         let mut active = showing();
         active
@@ -503,21 +513,28 @@ extern "C" fn player_replace_item(this: Id, _selector: Sel, item: Id) {
 }
 
 extern "C" fn player_play(this: Id, _selector: Sel) {
+    let desired = playback::player_default_rate(this, 0);
+    let rate = if desired != 0.0 { desired } else { 1.0 };
+    play_at_rate(this, rate);
+}
+
+fn play_at_rate(this: Id, rate: f32) {
+    property_set(this, "requestedRate", u64::from(rate.to_bits()));
     let item = player_item(this, 0);
     if item == 0 {
-        watching::set_rate(this, 1.0);
+        watching::set_rate(this, rate);
         return watching::settle(this);
     }
     let asset = property_get(item, "asset").unwrap_or(0) as Id;
     if !is_ready(asset) {
         // The film comes from the game itself: shown once it is here, unless the game stopped it before.
         let asked = bump_skip_generation(item);
-        watching::set_rate(this, 1.0);
+        watching::set_rate(this, rate);
         watching::settle(this);
         return gather_then(asset, move || {
             run_loop::post(run_loop::Work::Native(Box::new(move || {
                 if property_get(item, "skipGeneration") == Some(asked) {
-                    player_play(this, 0);
+                    play_at_rate(this, rate);
                 }
             })));
         });
@@ -538,8 +555,8 @@ extern "C" fn player_rate(this: Id, _selector: Sel) -> f32 {
 }
 
 extern "C" fn player_set_rate(this: Id, _selector: Sel, rate: f32) {
-    if rate != 0.0 {
-        player_play(this, 0);
+    if rate != 0.0 && rate.is_finite() {
+        play_at_rate(this, rate);
     } else {
         player_pause(this, 0);
     }

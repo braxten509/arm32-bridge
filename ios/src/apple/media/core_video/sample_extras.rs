@@ -9,9 +9,9 @@
 use super::lifetime::{released, retained};
 use super::pixel_buffer::with_buffer;
 use super::samples::{
-    make_audio_description_part, make_block_part, make_image_sample, make_sample_with_parts,
-    make_video_description_part, sample_data_buffer, sample_format_description, with_part_mut, with_part_ref,
-    with_sample_mut, with_sample_ref, VideoDescription,
+    make_block_part, make_image_sample, make_sample_with_parts, make_video_description_part, per_sample,
+    sample_data_buffer, sample_format_description, with_part_mut, with_part_ref, with_sample_mut, with_sample_ref,
+    VideoDescription,
 };
 use super::time::CmTime;
 use crate::apple::audio::audio_file::Asbd;
@@ -32,7 +32,7 @@ const FLAG_NOT_INTERLEAVED: u32 = 1 << 5;
 /// `CMSampleTimingInfo`.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Timing {
+pub(crate) struct Timing {
     duration: CmTime,
     shown_at: CmTime,
     decoded_at: CmTime,
@@ -55,13 +55,6 @@ pub(super) fn register(registry: &mut Registry) {
         ("CMSampleBufferGetTypeID", sample_type as usize),
         ("CMBlockBufferGetTypeID", block_type as usize),
         ("CMFormatDescriptionGetTypeID", description_type as usize),
-        ("CMAudioFormatDescriptionCreate", audio_description as usize),
-        ("CMAudioFormatDescriptionGetMagicCookie", nothing_held as usize),
-        ("CMAudioFormatDescriptionGetChannelLayout", nothing_held as usize),
-        (
-            "CMAudioFormatDescriptionGetRichestDecodableFormat",
-            no_richer_format as usize,
-        ),
         ("MTAudioProcessingTapCreate", no_sound_tap as usize),
         (
             "CMVideoFormatDescriptionCreateForImageBuffer",
@@ -84,11 +77,6 @@ pub(super) fn register(registry: &mut Registry) {
         ),
         ("CMSampleBufferCreateCopy", copy_sample as usize),
         ("CMSampleBufferCreateCopyWithNewTiming", copy_sample_at as usize),
-        (
-            "CMAudioSampleBufferCreateReadyWithPacketDescriptions",
-            sound_sample_ready as usize,
-        ),
-        ("CMAudioSampleBufferCreateWithPacketDescriptions", sound_sample as usize),
         ("CMSampleBufferGetOutputDuration", sample_length as usize),
         ("CMSampleBufferGetOutputDecodeTimeStamp", sample_decoded_at as usize),
         ("CMSampleBufferSetOutputPresentationTimeStamp", show_sample_at as usize),
@@ -96,9 +84,6 @@ pub(super) fn register(registry: &mut Registry) {
         ("CMSampleBufferGetOutputSampleTimingInfoArray", timing_list as usize),
         ("CMSampleBufferGetSampleSizeArray", size_list as usize),
         ("CMSampleBufferSetDataBuffer", set_data as usize),
-        ("CMSampleBufferSetDataReady", make_ready as usize),
-        ("CMSampleBufferMakeDataReady", make_ready as usize),
-        ("CMSampleBufferInvalidate", make_ready as usize),
         (
             "CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer",
             sound_list as usize,
@@ -132,43 +117,12 @@ extern "C" fn description_type() -> usize {
     type_ids::register(runtime::class_named("CMFormatDescription"))
 }
 
-/// A film's sound here has only its plain format, never a list of layered ones.
-extern "C" fn no_richer_format(_description: Id) -> usize {
-    0
-}
-
 /// Refuses to hand a film's sound to the game, so the player keeps playing it.
 unsafe extern "C" fn no_sound_tap(_allocator: Id, _callbacks: usize, _flags: u32, tap: *mut usize) -> i32 {
     if !tap.is_null() {
         *tap = 0;
     }
     TAP_WRONG
-}
-
-/// Tells the size of what isn't kept: zero bytes at no address.
-unsafe extern "C" fn nothing_held(_description: Id, size: *mut usize) -> usize {
-    if !size.is_null() {
-        *size = 0;
-    }
-    0
-}
-
-#[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn audio_description(
-    _allocator: usize,
-    format: *const u8,
-    _layout_size: usize,
-    _layout: usize,
-    _cookie_size: usize,
-    _cookie: usize,
-    extensions: Id,
-    out: *mut Id,
-) -> i32 {
-    if format.is_null() || out.is_null() {
-        return FORMAT_PARAMETER_WRONG;
-    }
-    *out = make_audio_description_part(Asbd::read(format), extensions);
-    0
 }
 
 /// The format, width, and height of a picture.
@@ -249,7 +203,13 @@ extern "C" fn same_description(first: Id, second: Id) -> bool {
         || (facts.is_some() && facts == description_facts(second) && same_sound && sets(first) == sets(second))
 }
 
-unsafe fn picture_sample(image: Id, description: Id, timing: *const Timing, ready: bool, out: *mut Id) -> i32 {
+pub(crate) unsafe fn picture_sample(
+    image: Id,
+    description: Id,
+    timing: *const Timing,
+    ready: bool,
+    out: *mut Id,
+) -> i32 {
     if out.is_null() || timing.is_null() || picture_facts(image).is_none() {
         return SAMPLE_PARAMETER_MISSING;
     }
@@ -272,13 +232,17 @@ unsafe extern "C" fn sample_of_image(
     _allocator: usize,
     image: Id,
     ready: bool,
-    _make_ready: usize,
-    _context: usize,
+    make_ready: usize,
+    context: usize,
     description: Id,
     timing: *const Timing,
     out: *mut Id,
 ) -> i32 {
-    picture_sample(image, description, timing, ready, out)
+    let status = picture_sample(image, description, timing, ready, out);
+    if status == 0 {
+        crate::apple::media::core_media::note_callbacks(*out, make_ready, context);
+    }
+    status
 }
 
 unsafe extern "C" fn sample_of_ready_image(
@@ -328,57 +292,6 @@ unsafe extern "C" fn copy_sample(allocator: usize, sample: Id, out: *mut Id) -> 
     copy_sample_at(allocator, sample, 0, std::ptr::null(), out)
 }
 
-/// The packet descriptions aren't kept: the decoders read packets' sizes from the format.
-#[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn sound_sample_ready(
-    _allocator: usize,
-    block: Id,
-    description: Id,
-    count: isize,
-    shown_at: CmTime,
-    _packets: usize,
-    out: *mut Id,
-) -> i32 {
-    if out.is_null() || description == 0 || count < 0 {
-        return SAMPLE_PARAMETER_MISSING;
-    }
-    let format = with_part_ref(description, |part| part.format.clone()).flatten();
-    let Some(format) = format else {
-        return SAMPLE_PARAMETER_MISSING;
-    };
-    let frames = count as i64 * i64::from(format.frames_per_packet.max(1));
-    let duration = CmTime::new(frames, format.rate.round().clamp(1.0, f64::from(i32::MAX)) as i32);
-    let decoded_at = CmTime::INVALID;
-    let ready = block != 0;
-    *out = make_sample_with_parts(
-        block,
-        description,
-        shown_at,
-        decoded_at,
-        duration,
-        count as usize,
-        Vec::new(),
-        ready,
-    );
-    0
-}
-
-#[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn sound_sample(
-    allocator: usize,
-    block: Id,
-    _ready: bool,
-    _make_ready: usize,
-    _context: usize,
-    description: Id,
-    count: isize,
-    shown_at: CmTime,
-    packets: usize,
-    out: *mut Id,
-) -> i32 {
-    sound_sample_ready(allocator, block, description, count, shown_at, packets, out)
-}
-
 extern "C" fn sample_length(sample: Id) -> CmTime {
     with_sample_ref(sample, |entry| entry.duration).unwrap_or(CmTime::INVALID)
 }
@@ -394,7 +307,7 @@ extern "C" fn show_sample_at(sample: Id, time: CmTime) -> i32 {
 /// One entry stands for all samples, which follow each other without gaps.
 unsafe extern "C" fn timing_list(sample: Id, room: isize, out: *mut Timing, needed: *mut isize) -> i32 {
     let Some(timing) = with_sample_ref(sample, |entry| Timing {
-        duration: entry.duration,
+        duration: per_sample(entry.duration, entry.frames),
         shown_at: entry.time,
         decoded_at: entry.decode_time,
     }) else {
@@ -449,10 +362,6 @@ extern "C" fn set_data(sample: Id, block: Id) -> i32 {
             SAMPLE_INVALIDATED
         }
     }
-}
-
-extern "C" fn make_ready(sample: Id) -> i32 {
-    with_sample_mut(sample, |entry| entry.data_ready = true).map_or(SAMPLE_PARAMETER_MISSING, |()| 0)
 }
 
 /// The sound of `sample` as one place per buffer: all channels together, or one each.

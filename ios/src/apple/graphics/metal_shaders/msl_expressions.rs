@@ -241,8 +241,22 @@ impl Translator<'_> {
                         Shape::of(base, picked.len() as u32),
                     ))
                 }
+                Shape::Matrix(base, columns, rows) if field == "columns" => {
+                    let column = Shape::Vector(*base, *rows);
+                    let shape = Shape::Array(Box::new(column), *columns);
+                    Ok(Term::Place { buffer, offset, shape })
+                }
                 _ => Err(format!("'{field}' used on a value without members")),
             },
+            Term::Value {
+                text,
+                shape: Shape::Matrix(base, columns, rows),
+                assignable,
+            } if field == "columns" => Ok(Term::Value {
+                text,
+                shape: Shape::Array(Box::new(Shape::Vector(base, rows)), columns),
+                assignable,
+            }),
             Term::Value {
                 text,
                 shape,
@@ -297,14 +311,22 @@ impl Translator<'_> {
                 text,
                 shape,
                 assignable,
-            } => {
-                let (inner, _) = element_of(&shape)?;
-                Ok(Term::Value {
+            } => match element_of(&shape) {
+                Ok((inner, _)) => Ok(Term::Value {
                     text: format!("{text}[{index}]"),
                     shape: inner,
                     assignable,
-                })
-            }
+                }),
+                // `&values[k]` kept as a pointer: indexing it counts on from that element.
+                Err(reason) => match last_element(&text) {
+                    Some((array, start)) => Ok(Term::Value {
+                        text: format!("{array}[int({start}) + int({index})]"),
+                        shape,
+                        assignable,
+                    }),
+                    None => Err(reason),
+                },
+            },
             _ => Err("this value cannot be indexed".to_string()),
         }
     }
@@ -454,6 +476,17 @@ fn integer(raw: &str) -> Result<Term, String> {
     } else {
         Term::value(value.to_string(), Shape::Scalar(Scalar::Int))
     })
+}
+
+/// Splits `values[start]` into the array and the place in it.
+fn last_element(text: &str) -> Option<(&str, &str)> {
+    let inner = text.strip_suffix(']')?;
+    let mut depth = 0;
+    let (open, _) = inner.char_indices().rev().find(|(_, letter)| {
+        depth += i32::from(*letter == ']') - i32::from(*letter == '[');
+        depth < 0
+    })?;
+    Some((&inner[..open], &inner[open + 1..]))
 }
 
 /// The element shape and stride behind `value[index]`.

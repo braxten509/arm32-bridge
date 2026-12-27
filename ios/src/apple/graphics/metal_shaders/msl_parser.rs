@@ -422,7 +422,9 @@ impl<'a> Parser<'a> {
     /// Reads a function or a variable; a helper function that can't be read is set aside.
     fn parse_function_or_global(&mut self, program: &mut MslProgram) -> Result<(), String> {
         let mut stage: Option<ShaderStage> = None;
+        let mut visible = false;
         loop {
+            visible |= self.marked_visible();
             self.skip_leading_marks();
             self.skip_plain_words();
             if self.eat_ident("vertex") {
@@ -445,6 +447,9 @@ impl<'a> Parser<'a> {
             return self.parse_global(program, item_type);
         }
         self.advance();
+        if visible {
+            program.visible.push(name.clone());
+        }
         match self.parse_function(stage, item_type, name.clone()) {
             Ok(function) => program.functions.extend(function),
             Err(reason) if stage.is_none() => {
@@ -456,6 +461,13 @@ impl<'a> Parser<'a> {
             Err(reason) => return Err(reason),
         }
         Ok(())
+    }
+
+    /// Whether the marks here say that a table may hold the function that follows.
+    fn marked_visible(&self) -> bool {
+        self.peek().kind == TokenKind::LBracket
+            && self.peek_at(1).kind == TokenKind::LBracket
+            && matches!(&self.peek_at(2).kind, TokenKind::Ident(word) if word == "visible" || word == "stitchable")
     }
 
     /// Reads a function's parameters and body; `None` when only its shape is told.

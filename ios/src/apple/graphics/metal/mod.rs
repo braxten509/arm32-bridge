@@ -25,6 +25,7 @@ mod device_answers;
 mod draws_from_buffers;
 mod events;
 mod flat_pictures;
+mod fourth;
 mod function_constants;
 mod gles_backend;
 mod gles_blit;
@@ -33,6 +34,7 @@ mod gles_corners;
 mod gles_draw;
 mod gles_groups;
 mod gles_held;
+mod gles_images;
 mod gles_present;
 mod gles_readback;
 mod gles_samplers;
@@ -40,6 +42,7 @@ mod gles_shaders;
 mod gles_state;
 mod gles_symbols;
 mod gles_textures;
+mod gles_uniforms;
 mod gles_values;
 mod gles_views;
 mod gles_visibility;
@@ -49,6 +52,7 @@ mod lamp_pictures;
 mod libraries;
 mod metal_layer;
 mod metal_view;
+mod newer;
 mod pass_descriptors;
 mod picture_passes;
 mod pipeline_descriptors;
@@ -75,6 +79,11 @@ pub(crate) use chip_pictures::{
 };
 pub(crate) use constants::pixel_format_info;
 pub(crate) use device::system_default_device;
+
+/// Runs `work` on the CPU once the GPU work of `command_buffer` has run.
+pub(crate) fn run_after_commands(command_buffer: Id, work: impl FnOnce() + Send + 'static) {
+    commands::add_after_run(command_buffer, Box::new(move |_, _| work()));
+}
 pub(crate) use flat_pictures::{draw_passes, Cut, Filling, FlatPass, FlatPiece, FlatShader, Mixing};
 pub(crate) use lamp_pictures::{Caster, LampView, MOST_LAMPS};
 pub(crate) use picture_passes::{begin_pass, draw_chip_picture, draw_picture, end_pass};
@@ -245,6 +254,8 @@ pub fn register(registry: &mut Registry) {
     compute_encoder::register();
     metal_layer::register();
     metal_view::register();
+    newer::register(registry);
+    fourth::register();
 }
 
 /// Registers standard Metal Objective-C protocols so `conformsToProtocol:` succeeds.

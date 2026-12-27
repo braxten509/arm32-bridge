@@ -96,6 +96,20 @@ extern "C" fn set_one(buffer: Id, key: Id, value: Id, mode: u32) {
         .push(note);
 }
 
+/// For our own code: the attachment called `name`, not retained.
+pub(crate) fn find(buffer: Id, name: &str) -> Option<Id> {
+    let table = notes();
+    let list = table.as_ref()?.get(&buffer)?;
+    list.iter().find(|note| note.name == name).map(|note| note.value)
+}
+
+/// For our own code: sets the attachment called `name`; the buffer keeps its own reference.
+pub(crate) fn attach(buffer: Id, name: &str, value: Id, mode: u32) {
+    let key = string::make(name);
+    set_one(buffer, key, value, mode);
+    counted::release(key);
+}
+
 unsafe extern "C" fn get_one(buffer: Id, key: Id, mode: *mut u32) -> Id {
     if key == 0 {
         return 0;
@@ -176,7 +190,7 @@ extern "C" fn set_all(buffer: Id, attachments: Id, mode: u32) {
     }
 }
 
-pub(super) extern "C" fn propagate(from: Id, to: Id) {
+pub(crate) extern "C" fn propagate(from: Id, to: Id) {
     for (key, value) in listed(from, SHOULD_PROPAGATE) {
         set_one(to, key, value, SHOULD_PROPAGATE);
     }

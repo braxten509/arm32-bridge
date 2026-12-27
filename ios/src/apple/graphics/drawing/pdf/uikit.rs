@@ -25,9 +25,6 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::BlockHeader;
 use crate::loader::symbols::Registry;
 
-/// Pixels per point of a page's drawing, so that letters stay sharp.
-const RESOLUTION: f64 = 2.0;
-
 /// A UIKit PDF context that is open, and whether a page is being drawn in it.
 struct Open {
     context: Id,
@@ -100,7 +97,7 @@ fn open(consumer: Id, path: Option<String>, media_box: Rect, info: Id) -> bool {
     } else {
         &media_box as *const Rect
     };
-    let made = context::make_pdf_context(consumer, path, given, info, RESOLUTION);
+    let made = context::make_pdf_context(consumer, path, given, info);
     if made == 0 {
         return false;
     }
@@ -178,9 +175,8 @@ fn new_page(media_box: Option<Rect>, page_info: Id) {
         return;
     };
     context_save_gstate(context);
-    let (across, down) = resolution(context, page);
-    context_scale_ctm(context, across, down);
-    context_translate_ctm(context, -page.origin.x, page.size.height + page.origin.y);
+    // `start_canvas` already scales points into backing pixels with origin at bottom-left; flip y for UIKit.
+    context_translate_ctm(context, 0.0, page.size.height + 2.0 * page.origin.y);
     context_scale_ctm(context, 1.0, -1.0);
 }
 
@@ -264,21 +260,21 @@ fn box_on_paper(context: Id, rect: Rect) -> Rect {
 
 extern "C" fn set_url(url: Id, rect: Rect) {
     if let Some((context, _)) = current() {
-        context::pdf_context_set_url_for_rect(context, url, box_on_paper(context, rect));
+        context::set_url_for_rect(context, url, box_on_paper(context, rect));
     }
 }
 
 extern "C" fn add_destination(name: Id, point: Point) {
     if let Some((context, _)) = current() {
         if let Some(page) = page_box(context) {
-            context::pdf_context_add_destination_at_point(context, name, on_paper(context, page, point));
+            context::add_destination_at_point(context, name, on_paper(context, page, point));
         }
     }
 }
 
 extern "C" fn set_destination(name: Id, rect: Rect) {
     if let Some((context, _)) = current() {
-        context::pdf_context_set_destination_for_rect(context, name, box_on_paper(context, rect));
+        context::set_destination_for_rect(context, name, box_on_paper(context, rect));
     }
 }
 

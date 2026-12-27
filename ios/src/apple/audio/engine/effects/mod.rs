@@ -91,6 +91,10 @@ impl Effect {
         }
     }
 
+    pub fn kind(&self) -> EffectKind {
+        self.kind
+    }
+
     /// Forgets every sound still ringing.
     pub fn reset(&mut self) {
         self.bands.iter_mut().for_each(Band::reset);

@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, CStr, CString};
 use std::sync::OnceLock;
 
+use super::filters::{decode, Picture};
 use super::parser::{dict_lookup, resolve_value, PdfObjectKey};
 pub(super) use super::parser::{parse_pdf_value, read_token, skip_pdf_whitespace, PdfValue};
 use super::{define_counted_class, make_counted, object_state};
@@ -35,13 +36,13 @@ pub(super) const PDF_TYPE_STREAM: i32 = 9;
 
 const DATA_FORMAT_RAW: i32 = 0;
 const DATA_FORMAT_JPEG: i32 = 1;
+const DATA_FORMAT_JPEG2000: i32 = 2;
 const UTF16_BE_BOM_HIGH: u8 = 0xFE;
 const UTF16_BE_BOM_LOW: u8 = 0xFF;
 const SECONDS_PER_DAY: f64 = 86_400.0;
 const SECONDS_PER_HOUR: f64 = 3_600.0;
 const SECONDS_PER_MINUTE: f64 = 60.0;
 const APPLE_EPOCH_UNIX_OFFSET: f64 = 978_307_200.0;
-const MAX_DECOMPRESSED_STREAM_BYTES: usize = 32 * 1024 * 1024;
 
 static OBJECT_CLASS: OnceLock<(Class, usize)> = OnceLock::new();
 static ARRAY_CLASS: OnceLock<(Class, usize)> = OnceLock::new();
@@ -108,7 +109,8 @@ impl Drop for PdfDictionaryState {
 pub(super) struct PdfStreamState {
     pub(super) dictionary: Id,
     pub(super) raw_bytes: Vec<u8>,
-    pub(super) filter_name: Option<String>,
+    /// The `Filter` and `DecodeParms` entries, with no references left in them.
+    filters: Vec<(String, PdfValue)>,
 }
 
 impl Drop for PdfStreamState {
@@ -204,22 +206,11 @@ pub(super) fn pdf_dictionary_state(dictionary: Id) -> Option<&'static PdfDiction
     object_state::<PdfDictionaryState>(dictionary, ensure_dictionary_class().0)
 }
 
-pub(super) fn pdf_stream_dictionary(stream: Id) -> Id {
-    object_state::<PdfStreamState>(stream, ensure_stream_class().0).map_or(0, |state| state.dictionary)
-}
-
 pub(super) fn pdf_stream_decoded_bytes(stream: Id) -> Vec<u8> {
     let Some(state) = object_state::<PdfStreamState>(stream, ensure_stream_class().0) else {
         return Vec::new();
     };
-    if state.filter_name.as_deref() == Some("FlateDecode") {
-        if let Ok(decoded) =
-            miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&state.raw_bytes, MAX_DECOMPRESSED_STREAM_BYTES)
-        {
-            return decoded;
-        }
-    }
-    state.raw_bytes.clone()
+    decode(&state.filters, &state.raw_bytes, &HashMap::new()).bytes
 }
 
 pub(super) fn pdf_dictionary_find_handle(dictionary: Id, key: &str) -> Option<Id> {
@@ -377,6 +368,23 @@ fn materialize_dictionary_inner(
     make_counted(ensure_dictionary_class().0, PdfDictionaryState { entries: pairs })
 }
 
+/// `value` with the references inside it followed.
+fn settled(value: &PdfValue, table: &HashMap<PdfObjectKey, PdfValue>, depth: usize) -> PdfValue {
+    let Some(deeper) = depth.checked_sub(1) else {
+        return PdfValue::Null;
+    };
+    match resolve_value(value, table, depth) {
+        PdfValue::Array(items) => PdfValue::Array(items.iter().map(|item| settled(item, table, deeper)).collect()),
+        PdfValue::Dictionary(entries) => {
+            let entries = entries
+                .into_iter()
+                .map(|(key, item)| (key, settled(&item, table, deeper)));
+            PdfValue::Dictionary(entries.collect())
+        }
+        other => other,
+    }
+}
+
 fn materialize_stream_inner(
     dictionary: &[(String, PdfValue)],
     raw_bytes: Vec<u8>,
@@ -384,21 +392,18 @@ fn materialize_stream_inner(
     depth: usize,
     visited: &mut HashSet<PdfObjectKey>,
 ) -> Id {
-    let filter_name = dict_lookup(dictionary, "Filter").and_then(|value| match resolve_value(value, table, depth) {
-        PdfValue::Name(name) => Some(name),
-        PdfValue::Array(items) => items.first().and_then(|item| match resolve_value(item, table, depth) {
-            PdfValue::Name(name) => Some(name),
-            _ => None,
-        }),
-        _ => None,
+    let filters = ["Filter", "DecodeParms"].iter().filter_map(|&key| {
+        let value = dict_lookup(dictionary, key)?;
+        Some((key.to_string(), settled(value, table, depth)))
     });
+    let filters = filters.collect();
     let dictionary_handle = materialize_dictionary_inner(dictionary, table, depth, visited);
     make_counted(
         ensure_stream_class().0,
         PdfStreamState {
             dictionary: dictionary_handle,
             raw_bytes,
-            filter_name,
+            filters,
         },
     )
 }
@@ -566,17 +571,13 @@ extern "C" fn pdf_stream_copy_data(stream: Id, format: *mut i32) -> Id {
     let Some(state) = object_state::<PdfStreamState>(stream, ensure_stream_class().0) else {
         return 0;
     };
-    let (bytes, data_format) = match state.filter_name.as_deref() {
-        Some("DCTDecode") => (state.raw_bytes.clone(), DATA_FORMAT_JPEG),
-        Some("FlateDecode") => match miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(
-            &state.raw_bytes,
-            MAX_DECOMPRESSED_STREAM_BYTES,
-        ) {
-            Ok(decoded) => (decoded, DATA_FORMAT_RAW),
-            Err(_) => (state.raw_bytes.clone(), DATA_FORMAT_RAW),
-        },
-        _ => (state.raw_bytes.clone(), DATA_FORMAT_RAW),
+    let decoded = decode(&state.filters, &state.raw_bytes, &HashMap::new());
+    let data_format = match decoded.format {
+        Some(Picture::Jpeg) => DATA_FORMAT_JPEG,
+        Some(Picture::Jpeg2000) => DATA_FORMAT_JPEG2000,
+        _ => DATA_FORMAT_RAW,
     };
+    let bytes = decoded.bytes;
     if !format.is_null() {
         unsafe { *format = data_format };
     }

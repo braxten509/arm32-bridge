@@ -27,19 +27,25 @@ use crate::apple::shared::object::define_class;
 use crate::loader::symbols::Registry;
 
 pub use attachments::note_text;
+pub(crate) use attachments::{attach as attach_named, find as attachment_named, propagate as propagate_attachments};
 pub(crate) use block_memory::{BorrowedMemory, MemoryRelease};
+pub(crate) use clocks::{effective_rate, timebase_time};
 pub use lifetime::{released, retained};
 pub use pixel_buffer::{
     buffer_of, layout, make_buffer, with_locked_pixels, PixelBuffer, Plane, FORMAT_565, FORMAT_ARGB, FORMAT_BGRA,
-    FORMAT_LUMA8, FORMAT_LUMA8 as FORMAT_L8, FORMAT_RGB24, FORMAT_RGBA, FORMAT_YUV420_FULL_RANGE,
+    FORMAT_LUMA8, FORMAT_LUMA8 as FORMAT_L8, FORMAT_RGB24, FORMAT_RGBA, FORMAT_TWO_HALVES, FORMAT_YUV420_FULL_RANGE,
     FORMAT_YUV420_FULL_RANGE as FORMAT_420F, FORMAT_YUV420_VIDEO_RANGE, FORMAT_YUV420_VIDEO_RANGE as FORMAT_420V,
 };
+pub(crate) use sample_extras::{picture_sample, Timing};
 pub(crate) use samples::{
-    make_audio_description_part, make_block_part, make_sample_with_parts, make_video_description_part, with_part_mut,
+    make_audio_description_part, make_block_part, make_description_part, make_sample_with_parts,
+    make_video_description_part, per_sample, sample_total_duration, sample_total_size, whole_duration, with_part_mut,
     with_part_ref, with_sample_mut, with_sample_ref, VideoDescription,
 };
 pub use samples::{make_audio_sample, make_image_sample, Sample};
+pub(crate) use samples::{sample_data_buffer, sample_format_description};
 pub use texture_cache::{packed_pixels, store_pixels};
+pub(crate) use time::combine as combine_times;
 pub use time::{
     compare_times, time_from_seconds, CmTime, CmTimeRange, TIME_INDEFINITE, TIME_NEGATIVE_INFINITY,
     TIME_POSITIVE_INFINITY, TIME_ROUNDED, TIME_VALID,

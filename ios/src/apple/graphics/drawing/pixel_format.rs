@@ -8,6 +8,7 @@
 //! Main parts, in order: bitmap-info and fixed-point constants, `Space`/`Palette`/`Slot`/`Layout`/
 //! `Fast`/`Bitmap` types with their methods, public `layout()`, and shared blend and palette helpers.
 
+use super::color_models::ColorModel;
 use std::sync::{Mutex, OnceLock};
 
 pub const ALPHA_MASK: u32 = 0x1F;
@@ -44,6 +45,8 @@ pub enum Space {
     None,
     /// Palette indices into RGB colors (`CGColorSpaceCreateIndexed`).
     Indexed(&'static Palette),
+    /// Any space whose numbers have to be converted to sRGB.
+    Managed(&'static ColorModel),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,6 +57,8 @@ pub(super) enum Slot {
     Gray,
     Alpha,
     Skip,
+    /// The fourth ink of CMYK.
+    Black,
     /// A palette index whose RGB color comes from the layout's palette.
     Index,
 }
@@ -68,6 +73,8 @@ pub struct Layout {
     pub(super) fast: Option<Fast>,
     /// Palette entries for indexed pixel formats.
     pub(super) palette: Option<&'static Palette>,
+    /// What the color numbers mean, when they are not sRGB.
+    pub(super) model: Option<&'static ColorModel>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -106,7 +113,56 @@ impl Layout {
         }
     }
 
+    /// The numbers of a converted space, made into the stored form of an sRGB color.
+    fn unpack_managed(&self, model: &ColorModel, pixel: &[u8]) -> [f32; 4] {
+        let (mut numbers, mut alpha) = ([0.0f64; 4], 1.0f64);
+        for (slot, &byte) in self.slots[..self.bytes].iter().zip(pixel) {
+            let value = f64::from(byte) / 255.0;
+            match slot {
+                Slot::Red | Slot::Gray => numbers[0] = value,
+                Slot::Green => numbers[1] = value,
+                Slot::Blue => numbers[2] = value,
+                Slot::Black => numbers[3] = value,
+                Slot::Alpha => alpha = value,
+                Slot::Skip | Slot::Index => {}
+            }
+        }
+        // Colors stored multiplied by alpha convert as the colors they stand for.
+        let multiplier = if self.premultiplied { alpha } else { 1.0 };
+        if multiplier > 0.0 {
+            numbers = numbers.map(|number| number / multiplier);
+        }
+        let color = model
+            .to_srgb(&numbers)
+            .map(|channel| (channel.clamp(0.0, 1.0) * multiplier) as f32);
+        [color[0], color[1], color[2], alpha as f32]
+    }
+
+    fn write_managed(&self, model: &ColorModel, pixel: &mut [u8], color: [f32; 4]) {
+        let alpha = color[3];
+        let straight = [0, 1, 2].map(|lane| match alpha > 0.0 {
+            true => f64::from(color[lane] / alpha),
+            false => 0.0,
+        });
+        let multiplier = if self.premultiplied { f64::from(alpha) } else { 1.0 };
+        let numbers = model.encode_srgb(straight).map(|number| (number * multiplier) as f32);
+        for (slot, byte) in self.slots[..self.bytes].iter().zip(pixel.iter_mut()) {
+            *byte = match slot {
+                Slot::Red | Slot::Gray => to_byte(numbers[0]),
+                Slot::Green => to_byte(numbers[1]),
+                Slot::Blue => to_byte(numbers[2]),
+                Slot::Black => to_byte(numbers[3]),
+                Slot::Alpha => to_byte(alpha),
+                Slot::Skip => 255,
+                Slot::Index => 0,
+            };
+        }
+    }
+
     pub(super) fn unpack_slots(&self, pixel: &[u8]) -> [f32; 4] {
+        if let Some(model) = self.model {
+            return self.unpack_managed(model, pixel);
+        }
         let mut out = [0.0, 0.0, 0.0, 1.0];
         for (slot, &byte) in self.slots[..self.bytes].iter().zip(pixel) {
             let value = byte as f32 / 255.0;
@@ -116,7 +172,7 @@ impl Layout {
                 Slot::Blue => out[2] = value,
                 Slot::Gray => out[..3].fill(value),
                 Slot::Alpha => out[3] = value,
-                Slot::Skip => {}
+                Slot::Skip | Slot::Black => {}
                 Slot::Index => {
                     let colour = self.palette.map_or([0; 3], |palette| palette[byte as usize]);
                     out[..3].copy_from_slice(&colour.map(|channel| channel as f32 / 255.0));
@@ -169,6 +225,9 @@ impl Layout {
     }
 
     pub(super) fn write_slots(&self, pixel: &mut [u8], color: [f32; 4]) {
+        if let Some(model) = self.model {
+            return self.write_managed(model, pixel, color);
+        }
         let mut color = color;
         let alpha = color[3];
         if !self.premultiplied && self.has_alpha() {
@@ -185,7 +244,7 @@ impl Layout {
                 Slot::Alpha => to_byte(color[3]),
                 Slot::Skip => 255,
                 // Indexed contexts are never created, so this branch is unreachable in practice.
-                Slot::Index => 0,
+                Slot::Index | Slot::Black => 0,
             };
         }
     }
@@ -300,7 +359,17 @@ pub fn layout(space: Space, bits_per_component: usize, bits_per_pixel: usize, in
     }
     let alpha = info & ALPHA_MASK;
     let order = info & ORDER_MASK;
-    let list: &[Slot] = match (space, alpha) {
+    // A converted space stores its numbers where sRGB or gray would store theirs.
+    let (shape, model) = match space {
+        Space::Managed(model) => match model.components() {
+            1 => (Space::Gray, Some(model)),
+            4 => (Space::None, Some(model)),
+            _ => (Space::Rgb, Some(model)),
+        },
+        other => (other, None),
+    };
+    let list: &[Slot] = match (shape, alpha) {
+        (Space::None, ALPHA_NONE) if model.is_some() => &[Red, Green, Blue, Black],
         (Space::Rgb, ALPHA_NONE) => &[Red, Green, Blue],
         (Space::Rgb, PREMULTIPLIED_LAST | ALPHA_LAST) => &[Red, Green, Blue, Alpha],
         (Space::Rgb, PREMULTIPLIED_FIRST | ALPHA_FIRST) => &[Alpha, Red, Green, Blue],
@@ -337,7 +406,7 @@ pub fn layout(space: Space, bits_per_component: usize, bits_per_pixel: usize, in
         find_slot(Blue),
         find_slot(Alpha).or(find_slot(Skip)),
     ) {
-        (4, Some(red), Some(green), Some(blue), Some(fourth)) => Some(Fast {
+        (4, Some(red), Some(green), Some(blue), Some(fourth)) if model.is_none() => Some(Fast {
             red,
             green,
             blue,
@@ -352,6 +421,7 @@ pub fn layout(space: Space, bits_per_component: usize, bits_per_pixel: usize, in
         premultiplied: matches!(alpha, PREMULTIPLIED_LAST | PREMULTIPLIED_FIRST),
         fast,
         palette,
+        model,
     })
 }
 
@@ -385,6 +455,11 @@ pub(super) fn context_supported(space: Space, bits_per_pixel: usize, info: u32) 
         Space::Gray => bits_per_pixel == 8 && alpha == ALPHA_NONE,
         Space::None => bits_per_pixel == 8 && alpha == ALPHA_ONLY,
         Space::Indexed(_) => false,
+        Space::Managed(model) => match model.components() {
+            1 => context_supported(Space::Gray, bits_per_pixel, info),
+            4 => bits_per_pixel == 32 && alpha == ALPHA_NONE,
+            _ => context_supported(Space::Rgb, bits_per_pixel, info),
+        },
     }
 }
 

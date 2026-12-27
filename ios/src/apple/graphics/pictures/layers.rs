@@ -177,6 +177,17 @@ pub(super) fn dress(node: &mut Node, layer: Id, classes: &Classes, depth: usize)
     looks.mask == 0 || layers::mask_owner(looks.mask) == layer
 }
 
+/// The box a layer's patterned background fills.
+fn sheet_box(layer: Id, size: Size) -> drawing::SheetBox {
+    let looks = layers::looks(layer);
+    drawing::SheetBox {
+        size,
+        radius: looks.corner_radius,
+        square: looks.square_corners,
+        border: looks.border,
+    }
+}
+
 /// What a layer itself shows over its background: its contents (placed by
 /// its `contentsGravity`), a gradient layer's colours, a shape layer's path.
 /// `bounds`: the layer's bounds; `now`: the media time a running contents
@@ -194,6 +205,10 @@ pub(super) fn layer_content(layer: Id, bounds: Rect, classes: &Classes, now: f64
         alpha: 1.0,
     };
     let mut out = Vec::new();
+    if let Some(sheet) = drawing::pattern_sheet(layers::background(layer), &sheet_box(layer, size)) {
+        let whole = Rect::new(0.0, 0.0, size.width, size.height);
+        out.push(plain(format!("{CG_IMAGE_PREFIX}{sheet:x}"), whole));
+    }
     // A running contents animation's picture of the moment (an image view
     // shows its own animation pictures, `snapshot`).
     let animated = animation::presented_contents_at(layer, now).filter(|_| {
@@ -418,7 +433,10 @@ fn layer_node_built(layer: Id, classes: &Classes, depth: usize) -> Node {
         hidden: layers::hidden(layer),
         alpha: shown.opacity,
         pictures: layer_content(layer, bounds, classes, shown_now()),
-        background: shown.background,
+        // A pattern is a picture of its own, first of `pictures`.
+        background: shown
+            .background
+            .filter(|_| !drawing::has_pattern(layers::background(layer))),
         video: media::layer_shows_video(layer),
         clips: layers::masks(layer),
         gl: classes.is_gpu_layer(layer),

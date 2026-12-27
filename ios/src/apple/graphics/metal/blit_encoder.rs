@@ -39,6 +39,12 @@ fn blit_encoders() -> &'static Mutex<HashMap<Id, BlitEncoderState>> {
     BLIT_ENCODERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// The command buffer an encoder records into, or 0.
+pub(super) fn command_buffer_of(encoder: Id) -> Id {
+    let guard = blit_encoders().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.get(&encoder).map_or(0, |state| state.command_buffer)
+}
+
 /// Registers the `MTLBlitCommandEncoder` Objective-C class.
 pub(super) fn register() {
     let blit = define_metal_class(
@@ -466,6 +472,7 @@ extern "C" fn blit_end_encoding(this: Id, _: Sel) {
         )
     };
     let (command_buffer, actions, sync_in, sync_out) = finished;
+    super::newer::encoders::ended(this, command_buffer);
     append_recorded_command(command_buffer, RecordedCommand::Blit(actions), sync_in, sync_out);
 }
 

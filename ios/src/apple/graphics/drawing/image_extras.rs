@@ -454,7 +454,7 @@ extern "C" fn data_provider_create_sequential(info: usize, callbacks: *const Dat
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "C" fn bitmap_context_create_with_data(
+pub(super) extern "C" fn bitmap_context_create_with_data(
     data: *mut u8,
     width: usize,
     height: usize,

@@ -17,6 +17,7 @@ pub mod engine;
 pub mod extended_audio_file;
 pub mod extended_audio_file_write;
 pub mod later_calls;
+pub mod listeners;
 pub mod midi;
 pub mod music_sequence;
 pub mod openal;

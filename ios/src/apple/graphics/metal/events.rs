@@ -7,13 +7,13 @@
 //! (`counted`, `done_blocks`, `object`, `properties`) and `crate::apple_system::mach` (queues, blocks).
 //!
 //! Main parts, in order: `register`, the makers, `signal`, the methods of an event, and those of a
-//! listener. A command buffer never waits for an event here: buffers run in the order they are given.
+//! listener. A command buffer that waits for an event is held back by `newer::waiting`.
 
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use super::{alloc_tracked, define_metal_class};
+use super::{alloc_tracked, define_metal_class, newer::waiting};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set_object};
 use crate::apple::shared::{counted, done_blocks};
@@ -85,14 +85,14 @@ pub(super) fn register() {
 }
 
 pub(super) fn make_event(device: Id) -> Id {
-    let object = alloc_tracked("MTLEvent");
+    let object = runtime::alloc_instance(runtime::class_named("MTLEvent"));
     set_event_device(object, 0, device);
+    keep_value(object);
     object
 }
 
-pub(super) fn make_shared_event(device: Id) -> Id {
-    let object = runtime::alloc_instance(runtime::class_named("MTLSharedEvent"));
-    set_event_device(object, 0, device);
+/// Gives a new event its value, and forgets it when the event ends.
+fn keep_value(object: Id) {
     events()
         .get_or_insert_with(HashMap::new)
         .insert(object, Shared::default());
@@ -100,6 +100,20 @@ pub(super) fn make_shared_event(device: Id) -> Id {
         let gone = events().as_mut().and_then(|all| all.remove(&dead));
         gone.into_iter().flat_map(|event| event.notes).for_each(forget);
     });
+}
+
+/// Whether an event is at `value` or beyond; anything that is no event counts as there.
+pub(super) fn reached(event: Id, value: u64) -> bool {
+    events()
+        .as_ref()
+        .and_then(|all| all.get(&event))
+        .is_none_or(|shared| shared.value >= value)
+}
+
+pub(super) fn make_shared_event(device: Id) -> Id {
+    let object = runtime::alloc_instance(runtime::class_named("MTLSharedEvent"));
+    set_event_device(object, 0, device);
+    keep_value(object);
     object
 }
 
@@ -123,6 +137,7 @@ pub(super) fn signal(event: Id, value: u64) {
     };
     RISEN.notify_all();
     due.into_iter().for_each(|note| call(event, note));
+    waiting::run_ready();
 }
 
 fn take_due(shared: &mut Shared) -> Vec<Note> {

@@ -294,6 +294,13 @@ pub(super) enum RenderAction {
     SetViewport(MetalViewport),
     SetScissor(MetalScissorRect),
     SetCullMode(usize),
+    /// Triangles are drawn as their edges only.
+    SetFillLines(bool),
+    /// A vertex buffer's stride, given with the buffer instead of by the pipeline.
+    SetVertexStride {
+        index: usize,
+        stride: usize,
+    },
     SetFrontFacing(usize),
     SetDepthBias {
         bias: f32,
@@ -529,6 +536,11 @@ pub(super) trait MetalBackend: Send + Sync {
     fn destroy_compute_pipeline(&self, handle: u64);
     /// The most threads one compute group may have.
     fn most_group_threads(&self) -> usize;
+
+    /// How many threads of a kernel run in step, where that is known.
+    fn threads_in_step(&self) -> Option<usize> {
+        None
+    }
 
     fn execute_commands(&self, commands: &[RecordedCommand], presents: &[PresentRequest]) -> Result<(), String>;
     fn present_texture(&self, request: &PresentRequest);

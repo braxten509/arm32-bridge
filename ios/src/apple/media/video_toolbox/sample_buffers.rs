@@ -8,9 +8,10 @@
 //! compressed sample helpers, and C entry points for block buffers and sample buffers.
 
 use crate::apple::core_data::{collections, string};
+use crate::apple::media::core_media;
 use crate::apple::media::core_video::{
-    self, make_block_part, make_sample_with_parts, with_part_mut, with_part_ref, with_sample_mut, with_sample_ref,
-    BorrowedMemory, CmTime, MemoryRelease,
+    self, make_block_part, make_sample_with_parts, per_sample, sample_total_size, whole_duration, with_part_mut,
+    with_part_ref, with_sample_mut, with_sample_ref, BorrowedMemory, CmTime, MemoryRelease,
 };
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id};
@@ -337,7 +338,7 @@ extern "C" fn block_buffer_replace_bytes(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn create_sample_buffer_common(
+pub(crate) fn create_sample_buffer_common(
     data_buffer: Id,
     data_ready: bool,
     format_description: Id,
@@ -386,7 +387,7 @@ fn create_sample_buffer_common(
         format_description,
         timing.presentation_time_stamp,
         timing.decode_time_stamp,
-        timing.duration,
+        whole_duration(timing.duration, count),
         count,
         sizes,
         data_ready,
@@ -400,8 +401,8 @@ extern "C" fn sample_buffer_create(
     _allocator: usize,
     data_buffer: Id,
     data_ready: u8,
-    _make_data_ready_callback: usize,
-    _make_data_ready_refcon: usize,
+    make_data_ready_callback: usize,
+    make_data_ready_refcon: usize,
     format_description: Id,
     sample_count: isize,
     timing_entry_count: isize,
@@ -410,7 +411,7 @@ extern "C" fn sample_buffer_create(
     size_array: *const usize,
     sample_buffer_out: *mut Id,
 ) -> i32 {
-    create_sample_buffer_common(
+    let status = create_sample_buffer_common(
         data_buffer,
         data_ready != 0,
         format_description,
@@ -420,7 +421,12 @@ extern "C" fn sample_buffer_create(
         size_entry_count,
         size_array,
         sample_buffer_out,
-    )
+    );
+    if status == 0 {
+        let sample = unsafe { *sample_buffer_out };
+        core_media::note_callbacks(sample, make_data_ready_callback, make_data_ready_refcon);
+    }
+    status
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -475,16 +481,7 @@ extern "C" fn sample_buffer_get_sample_size(sample_buffer: Id, sample_index: isi
 }
 
 extern "C" fn sample_buffer_get_total_sample_size(sample_buffer: Id) -> usize {
-    with_sample_ref(sample_buffer, |sample| {
-        if !sample.sample_sizes.is_empty() {
-            sample.sample_sizes.iter().sum()
-        } else if sample.block != 0 {
-            with_part_ref(sample.block, |part| part.bytes().len()).unwrap_or(0)
-        } else {
-            sample.data.len()
-        }
-    })
-    .unwrap_or(0)
+    sample_total_size(sample_buffer)
 }
 
 extern "C" fn sample_buffer_get_decode_time(sample_buffer: Id) -> CmTime {
@@ -506,11 +503,12 @@ extern "C" fn sample_buffer_get_timing_info(
         if sample_index as usize >= sample.frames.max(1) {
             return SAMPLE_INDEX_OUT_OF_RANGE;
         }
+        let each = per_sample(sample.duration, sample.frames);
         unsafe {
             *timing_info_out = CmSampleTimingInfo {
-                duration: sample.duration,
-                presentation_time_stamp: after(sample.time, sample.duration, sample_index),
-                decode_time_stamp: after(sample.decode_time, sample.duration, sample_index),
+                duration: each,
+                presentation_time_stamp: after(sample.time, each, sample_index),
+                decode_time_stamp: after(sample.decode_time, each, sample_index),
             };
         }
         0

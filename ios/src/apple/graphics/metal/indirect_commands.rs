@@ -1,8 +1,8 @@
 //! `MTLIndirectCommandBuffer`: draws that a game records once and runs again in many frames.
 //!
-//! Each of its commands is a list of what a render encoder would do, and running some of them
-//! puts those into the encoder. Commands that a shader records on the graphics chip are not
-//! supported: OpenGL has nothing like them.
+//! Each of its commands is a list of what an encoder would do, and running some of them puts those
+//! into the encoder. Kernel commands are in `newer::indirect`. Commands that a shader records on the
+//! graphics chip are not supported: OpenGL has nothing like them.
 //!
 //! Used by `super::device`, which makes these buffers, and by `super::{render_encoder,
 //! blit_encoder}`, whose classes get the calls that run and clear commands. Uses `super::{backend,
@@ -16,6 +16,7 @@ use std::sync::{Mutex, OnceLock};
 
 use super::backend::{BoundBuffer, RenderAction};
 use super::buffers::buffer_info;
+use super::newer::indirect::KernelCommand;
 use super::pipelines::render_pipeline_handle;
 use super::render_encoder::{hold, note_sync_buffer, push_action};
 use super::{alloc_tracked, copy_properties, define_metal_class, define_usize_property, MetalRange};
@@ -29,10 +30,14 @@ const MOST_COMMANDS: usize = 65_536;
 
 /// An object that a command keeps alive.
 #[derive(Default)]
-struct Kept(Id);
+pub(super) struct Kept(Id);
 
 impl Kept {
-    fn new(object: Id) -> Self {
+    pub(super) fn object(&self) -> Id {
+        self.0
+    }
+
+    pub(super) fn new(object: Id) -> Self {
         if object != 0 {
             counted::retain(object);
         }
@@ -59,7 +64,11 @@ type Bound = (Kept, usize);
 
 /// One recorded draw with what it sets first.
 #[derive(Clone, Default)]
-struct Command {
+pub(super) struct Command {
+    /// A kernel command's part.
+    pub(super) kernel: KernelCommand,
+    /// What a render command sets besides its buffers and pipeline.
+    pub(super) settings: Vec<RenderAction>,
     pipeline: Kept,
     vertex: BTreeMap<usize, Bound>,
     fragment: BTreeMap<usize, Bound>,
@@ -177,7 +186,7 @@ pub(super) extern "C" fn make_command_list(device: Id, _: Sel, _descriptor: Id, 
 }
 
 /// The commands of a list that lie in `range`.
-fn commands_in(list: Id, range: MetalRange) -> Vec<Command> {
+pub(super) fn commands_in(list: Id, range: MetalRange) -> Vec<Command> {
     let table = lists().lock().unwrap();
     let commands = table.get(&list).map(|list| list.commands.iter());
     let commands = commands.into_iter().flatten();
@@ -198,7 +207,7 @@ extern "C" fn run(encoder: Id, _: Sel, list: Id, range: MetalRange) {
     hold(encoder, list);
     for command in commands_in(list, range) {
         let Some(draw) = command.draw else { continue };
-        let mut actions = Vec::new();
+        let mut actions = command.settings;
         let pipeline = render_pipeline_handle(command.pipeline.0);
         if pipeline != 0 {
             hold(encoder, command.pipeline.0);
@@ -252,10 +261,15 @@ extern "C" fn list_reset(this: Id, _: Sel, range: MetalRange) {
 }
 
 extern "C" fn list_command(this: Id, _: Sel, index: usize) -> Id {
+    command_object(this, index, "MTLIndirectRenderCommand")
+}
+
+/// The object that records the command at `index` of a list.
+pub(super) fn command_object(this: Id, index: usize, class: &str) -> Id {
     if index >= list_size(this, 0) {
         return 0;
     }
-    let object = runtime::alloc_instance(runtime::class_named("MTLIndirectRenderCommand"));
+    let object = runtime::alloc_instance(runtime::class_named(class));
     // A command keeps its list alive.
     counted::retain(this);
     places().lock().unwrap().insert(object, (this, index));
@@ -268,7 +282,7 @@ extern "C" fn list_command(this: Id, _: Sel, index: usize) -> Id {
     counted::autorelease(object)
 }
 
-fn change(this: Id, action: impl FnOnce(&mut Command)) {
+pub(super) fn change(this: Id, action: impl FnOnce(&mut Command)) {
     let place = places().lock().unwrap().get(&this).copied();
     let Some((list, index)) = place else { return };
     let mut table = lists().lock().unwrap();

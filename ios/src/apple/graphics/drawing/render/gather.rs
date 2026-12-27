@@ -12,7 +12,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::super::{
-    color_rgba, drawable, image_cg, path_points, shown_image, Bitmap, ShownImage, StrokeStyle, TextLook,
+    color_rgba, drawable, has_pattern, image_cg, path_points, shown_image, Bitmap, ShownImage, StrokeStyle, TextLook,
 };
 use super::control_pieces::pieces_of;
 use super::draw::content_rect;
@@ -40,6 +40,8 @@ pub(super) struct Look {
     pub(super) shadow: Option<([f64; 4], f64, (f64, f64))>,
     pub(super) masks: bool,
     pub(super) background: Option<[f64; 4]>,
+    /// The background color when it paints with a pattern, else 0.
+    pub(super) pattern: Id,
     pub(super) own: Own,
 }
 
@@ -112,6 +114,9 @@ pub(super) fn gather(layer: Id) -> Option<Look> {
         shadow: shadow.map(|(color, radius, offset, _)| (color, radius, offset)),
         masks: layers::masks(layer),
         background: color_rgba(layers::background(layer)),
+        pattern: Some(layers::background(layer))
+            .filter(|&color| has_pattern(color))
+            .unwrap_or(0),
         own: if contents != 0 {
             Own::Picture(drawable(image_cg_or_self(contents)))
         } else if let Some(frame) = metal::shown_frame(layer) {

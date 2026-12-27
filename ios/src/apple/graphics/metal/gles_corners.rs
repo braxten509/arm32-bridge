@@ -23,6 +23,8 @@ use crate::apple::graphics::opengl::{self, Enum};
 
 const GL_LINES: Enum = 0x0001;
 const GL_TRIANGLES: Enum = 0x0004;
+/// Keeps outlines apart from turned triangles among the buffers kept.
+const OUTLINES: usize = 100;
 /// The most index buffers kept; past it they are all made anew.
 const MOST_KEPT: usize = 512;
 /// The most vertices a draw may have to be turned; more only come from a broken buffer.
@@ -73,13 +75,7 @@ impl TurnedDraws {
             self.forget_all();
         }
         let order = turned(primitive, &numbers(indices)?);
-        let mut name = 0;
-        unsafe {
-            glGenBuffers(1, &mut name);
-            opengl::glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, name);
-            let size = std::mem::size_of_val(order.as_slice()) as isize;
-            glBufferData(GL_ELEMENT_ARRAY_BUFFER, size, order.as_ptr().cast(), GL_DYNAMIC_DRAW);
-        }
+        let name = element_buffer(&order);
         let is_line = matches!(primitive, PRIMITIVE_LINE | PRIMITIVE_LINE_STRIP);
         let draw = TurnedDraw {
             mode: if is_line { GL_LINES } else { GL_TRIANGLES },
@@ -87,6 +83,25 @@ impl TurnedDraws {
             count: order.len() as i32,
         };
         self.made.insert((primitive, indices), draw);
+        Some(draw)
+    }
+
+    /// The edges of each triangle of a draw, as lines.
+    pub(super) fn outlines(&mut self, primitive: usize, indices: Indices) -> Option<TurnedDraw> {
+        let key = (primitive + OUTLINES, indices);
+        if let Some(&made) = self.made.get(&key) {
+            return Some(made);
+        }
+        if self.made.len() >= MOST_KEPT {
+            self.forget_all();
+        }
+        let order = edges(primitive, &numbers(indices)?);
+        let draw = TurnedDraw {
+            mode: GL_LINES,
+            name: element_buffer(&order),
+            count: order.len() as i32,
+        };
+        self.made.insert(key, draw);
         Some(draw)
     }
 
@@ -107,6 +122,36 @@ impl TurnedDraws {
             unsafe { glDeleteBuffers(1, &draw.name) };
         }
     }
+}
+
+/// A new element buffer holding `order`.
+fn element_buffer(order: &[u32]) -> u32 {
+    let mut name = 0;
+    // SAFETY: the current context owns the new buffer, and `order` is read for its own length.
+    unsafe {
+        glGenBuffers(1, &mut name);
+        opengl::glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, name);
+        let size = std::mem::size_of_val(order) as isize;
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, size, order.as_ptr().cast(), GL_DYNAMIC_DRAW);
+    }
+    name
+}
+
+/// Two numbers for each edge of each triangle of a list or strip.
+fn edges(primitive: usize, numbers: &[u32]) -> Vec<u32> {
+    let mut order = Vec::with_capacity(numbers.len() * 2);
+    for run in numbers.split(|&number| number == RESTART) {
+        let mut add = |corners: &[u32]| {
+            let [first, second, third] = [corners[0], corners[1], corners[2]];
+            order.extend([first, second, second, third, third, first]);
+        };
+        if primitive == PRIMITIVE_TRIANGLE_STRIP {
+            run.windows(3).for_each(&mut add);
+        } else {
+            run.chunks_exact(3).for_each(&mut add);
+        }
+    }
+    order
 }
 
 /// The vertex numbers of a draw, with `RESTART` where a new strip starts.

@@ -15,7 +15,7 @@ use std::ffi::CString;
 
 use super::backend::RenderPipelineSpec;
 use super::gles_backend::{BoundBlockInfo, BoundTextureInfo, CompiledRenderPipeline};
-use super::gles_compute::written_declaration;
+use super::gles_images::{written_declaration, RenderImages};
 use super::gles_symbols::{
     glDeleteProgram, glGetUniformBlockIndex, glUniformBlockBinding, target_for_resource_kind, GL_COMPUTE_SHADER,
     GL_INVALID_INDEX,
@@ -100,6 +100,7 @@ pub(super) fn build_render_pipeline(
         alpha_to_coverage: spec.alpha_to_coverage,
         rasterization_enabled: spec.rasterization_enabled,
         clip_planes,
+        images: RenderImages::of(spec, version),
     })
 }
 

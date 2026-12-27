@@ -5,13 +5,14 @@
 //! `crate::apple::core_data::string`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: the table of names, `register`, spaces by name, and the C functions.
-//! Numbers are kept as given: drawing treats every RGB space as sRGB and every gray one alike.
+//! Spaces whose numbers differ from sRGB get their conversions from `color_models`.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use super::color_extras::record_color_space;
-use super::color_space::{make_color, space_object};
+use super::color_extras::{record_color_space, record_numbers};
+use super::color_models::named_model;
+use super::color_space::{make_color, space_object, space_of};
 use super::constants::{
     KEY_COLOR_SPACE_ADOBE_RGB, KEY_COLOR_SPACE_GENERIC_GRAY, KEY_COLOR_SPACE_GENERIC_GRAY_GAMMA22,
     KEY_COLOR_SPACE_GENERIC_RGB, KEY_COLOR_SPACE_SRGB,
@@ -86,9 +87,13 @@ pub(super) fn named_space(name: &str) -> Id {
     *spaces
         .get_or_insert_with(HashMap::new)
         .entry(name.to_string())
-        .or_insert_with(|| {
-            let kind = if name.contains("Gray") { Space::Gray } else { Space::Rgb };
-            wrap(classes().space, kind)
+        .or_insert_with(|| match named_model(name) {
+            // The one object of a converted space, which its pictures hand back too.
+            Some(model) => space_object(Space::Managed(model)),
+            None => {
+                let kind = if name.contains("Gray") { Space::Gray } else { Space::Rgb };
+                wrap(classes().space, kind)
+            }
         })
 }
 
@@ -130,13 +135,34 @@ extern "C" fn color_generic_gray_gamma(gray: f64, alpha: f64) -> Id {
     named_color(KEY_COLOR_SPACE_GENERIC_GRAY_GAMMA22, [gray, gray, gray, alpha])
 }
 
-/// The color as it is, told to be in `space`; every space draws alike here.
+/// The same color told in the numbers of another space.
 extern "C" fn color_matched(space: Id, _intent: i32, color: Id, _options: Id) -> Id {
-    let Some(rgba) = super::color_space::color_rgba(color) else {
+    let Some(mut rgba) = super::color_space::color_rgba(color) else {
         return 0;
     };
+    let target = space_of(space);
+    let mut numbers = None;
+    match target {
+        // A gray space keeps only how bright the color is.
+        Space::Gray => {
+            let bright = 0.2126 * rgba[0] + 0.7152 * rgba[1] + 0.0722 * rgba[2];
+            rgba = [bright, bright, bright, rgba[3]];
+        }
+        Space::Managed(model) => {
+            let own = model.encode_srgb([rgba[0], rgba[1], rgba[2]]);
+            let [red, green, blue] = model.to_srgb(&own[..model.components()]);
+            rgba = [red, green, blue, rgba[3]];
+            let mut listed = own[..model.components()].to_vec();
+            listed.push(rgba[3]);
+            numbers = Some(listed);
+        }
+        _ => {}
+    }
     let copy = make_color(rgba);
     record_color_space(copy, space);
+    if let Some(numbers) = numbers {
+        record_numbers(copy, &numbers);
+    }
     copy
 }
 

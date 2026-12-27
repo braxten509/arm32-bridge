@@ -12,11 +12,14 @@
 //! `ui_image`), companion tests, public/internal re-exports, and `register()`.
 
 mod box_pictures;
+mod buffer_providers;
 mod canvas_bitmap;
 mod canvas_paint;
 mod canvas_state;
 mod clip;
+mod color_data;
 mod color_extras;
+mod color_models;
 mod color_space;
 mod compose;
 mod constants;
@@ -27,9 +30,11 @@ mod generated_images;
 mod graphics_font;
 mod image_decode;
 mod image_extras;
+mod image_headroom;
 mod image_objects;
 mod image_renderer;
 mod named_colors;
+mod pattern_tiles;
 mod patterns;
 mod pdf;
 mod picture_files;
@@ -81,6 +86,9 @@ pub use image_decode::{decode, file_orientation, orientation_from_exif};
 pub use image_objects::{image_bitmap, is_from_file, make_image, make_image_shared, set_image_release, set_image_type};
 pub(crate) use image_renderer::layer_picture;
 pub(crate) use named_colors::name_of as space_name_of;
+pub use pattern_tiles::{
+    color_with_pattern_image, has_pattern, init_with_pattern_image, pattern_sheet, set_ui_color, SheetBox,
+};
 pub(crate) use patterns::pattern_is_colored;
 pub(crate) use pdf::pages::{draw_document_page, merge_pdf_documents, pages_as_pdf, read_document};
 pub use picture_files::{
@@ -134,6 +142,7 @@ use context_calls::{
 };
 use image_decode::MOST_PIXEL_BYTES;
 use image_objects::{classes, complain, drawable, image, make_mask, state, wrap, MaskFormat};
+use pattern_tiles::set_color;
 use picture_files::write_png_file;
 use pixel_format::{over, premultiply, scaled, to_byte};
 
@@ -163,6 +172,9 @@ pub fn register(registry: &mut Registry) {
     ui_image::register(ui_image, registry);
     image_objects::register_functions(registry);
     image_extras::register(registry);
+    buffer_providers::register(registry);
+    image_headroom::register(registry);
+    color_data::register(registry);
     color_space::register(registry);
     color_extras::register(registry);
     named_colors::register(registry);

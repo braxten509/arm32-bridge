@@ -199,6 +199,7 @@ pub(super) const WINDING_CLOCKWISE: usize = 0;
 pub(super) const PRIMITIVE_POINT: usize = 0;
 pub(super) const PRIMITIVE_LINE: usize = 1;
 pub(super) const PRIMITIVE_LINE_STRIP: usize = 2;
+pub(super) const PRIMITIVE_TRIANGLE: usize = 3;
 pub(super) const PRIMITIVE_TRIANGLE_STRIP: usize = 4;
 pub(super) const INDEX_TYPE_UINT16: usize = 0;
 pub(super) const STEP_FUNCTION_CONSTANT: usize = 0;

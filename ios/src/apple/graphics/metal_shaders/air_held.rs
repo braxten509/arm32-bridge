@@ -21,6 +21,7 @@ use super::argument_layouts::{ArgumentLayout, ArgumentSlot, HeldKind};
 use super::bitcode_model::AirType;
 use super::glsl_memory::Offset;
 use super::glsl_shapes::{stage_prefix, TextureShape};
+use super::glsl_textures::{read_name, VERTEX_IMAGE_UNITS_FROM};
 use super::{HeldResource, ResourceBinding, SamplerChoice, ShaderStage, FIRST_HELD_INDEX};
 
 /// The most textures one choice at run time can be among, as each takes a texture unit.
@@ -205,19 +206,27 @@ pub(crate) fn declare_written(
     texture: &TextureShape,
     metal_index: u32,
 ) -> Result<(), String> {
-    if emitter.stage != ShaderStage::Compute || texture.read_write {
-        return Err("this kind of writable texture is not supported".to_string());
+    let first = match emitter.stage {
+        ShaderStage::Vertex => VERTEX_IMAGE_UNITS_FROM,
+        _ => 0,
+    };
+    let read = texture.read_write.then(|| read_name(name));
+    for (name, reads) in std::iter::once((name.to_string(), false)).chain(read.map(|name| (name, true))) {
+        let gl_binding = first + emitter.written.len() as u32;
+        let declaration = match reads {
+            true => texture.declare_read(&name, gl_binding),
+            false => texture.declare(&name, false, gl_binding),
+        };
+        let _ = writeln!(emitter.globals, "{declaration}");
+        emitter.written.push(ResourceBinding {
+            name,
+            kind: texture.kind.clone(),
+            metal_index,
+            gl_binding,
+            byte_size: None,
+            sampler: SamplerChoice::Unsampled,
+            compares: false,
+        });
     }
-    let gl_binding = emitter.written.len() as u32;
-    let _ = writeln!(emitter.globals, "{}", texture.declare(name, false, gl_binding));
-    emitter.written.push(ResourceBinding {
-        name: name.to_string(),
-        kind: texture.kind.clone(),
-        metal_index,
-        gl_binding,
-        byte_size: None,
-        sampler: SamplerChoice::Unsampled,
-        compares: false,
-    });
     Ok(())
 }

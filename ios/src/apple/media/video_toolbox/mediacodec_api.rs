@@ -1,6 +1,6 @@
 //! The Android NDK `AMediaCodec` and `AMediaFormat` entry points, loaded from `libmediandk.so`.
 //!
-//! Used by `super::mediacodec` on Android, so that the bridge starts on devices and builds that
+//! Used by `super::{mediacodec, encoder}` on Android, so that the bridge starts on devices and builds that
 //! lack a symbol instead of failing to link. Uses only `dlopen` and `dlsym`.
 //!
 //! Main parts, in order: `MediaCodecBufferInfo`, the `MediaNdkApi` function table, and `load_api`.
@@ -27,6 +27,9 @@ pub(super) type FormatGetRect =
 /// Function pointers resolved from `libmediandk.so`.
 pub(super) struct MediaNdkApi {
     pub(super) create_decoder_by_type: unsafe extern "C" fn(*const c_char) -> *mut c_void,
+    pub(super) create_encoder_by_type: unsafe extern "C" fn(*const c_char) -> *mut c_void,
+    /// `AMediaCodec_setParameters`, which Android added in API level 26.
+    pub(super) set_parameters: Option<unsafe extern "C" fn(*mut c_void, *const c_void) -> i32>,
     pub(super) delete_codec: unsafe extern "C" fn(*mut c_void) -> i32,
     pub(super) configure: unsafe extern "C" fn(*mut c_void, *const c_void, *mut c_void, *mut c_void, u32) -> i32,
     pub(super) start: unsafe extern "C" fn(*mut c_void) -> i32,
@@ -69,6 +72,10 @@ unsafe fn open_library() -> Option<MediaNdkApi> {
     }
     Some(MediaNdkApi {
         create_decoder_by_type: load!(c"AMediaCodec_createDecoderByType"),
+        create_encoder_by_type: load!(c"AMediaCodec_createEncoderByType"),
+        set_parameters: resolve(c"AMediaCodec_setParameters").map(|symbol| {
+            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_void) -> i32>(symbol)
+        }),
         delete_codec: load!(c"AMediaCodec_delete"),
         configure: load!(c"AMediaCodec_configure"),
         start: load!(c"AMediaCodec_start"),

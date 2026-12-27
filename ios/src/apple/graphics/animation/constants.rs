@@ -91,6 +91,10 @@ const CONSTANT_VALUES: &[(&str, &str)] = &[
     ("kCALineJoinBevel", "bevel"),
     ("kCAFillRuleNonZero", "non-zero"),
     ("kCAFillRuleEvenOdd", "even-odd"),
+    ("CADynamicRangeAutomatic", "automatic"),
+    ("CADynamicRangeStandard", "standard"),
+    ("CADynamicRangeConstrainedHigh", "constrainedHigh"),
+    ("CADynamicRangeHigh", "high"),
 ];
 
 /// Registers all Core Animation `NSString` constant symbols in `registry`.

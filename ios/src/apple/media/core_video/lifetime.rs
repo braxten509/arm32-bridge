@@ -68,6 +68,7 @@ pub(super) fn new_object(class: &str) -> Id {
 
 fn free(object: Id) {
     attachments::forget(object);
+    crate::apple::media::core_media::forget(object);
     if let Some(textures) = pixel_buffer::remove_buffer(object) {
         texture_cache::detach_textures(&textures);
         metal_texture_cache::detach_textures(&textures);

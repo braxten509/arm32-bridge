@@ -15,7 +15,8 @@
 use std::sync::{Mutex, OnceLock};
 
 use super::{
-    dictionary_entry, file_url_path, option_f64, source, DESTINATION_TYPES, UTI_BMP, UTI_JPEG, UTI_PNG, UTI_TIFF,
+    dictionary_entry, file_url_path, heic, option_f64, source, DESTINATION_TYPES, UTI_BMP, UTI_HEIC, UTI_HEIF,
+    UTI_JPEG, UTI_PNG, UTI_TIFF,
 };
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::graphics::drawing::{color_rgba, encode_png, image_bitmap, write_consumer};
@@ -334,6 +335,7 @@ fn encode_image(image: Id, type_identifier: &str, quality: f64, background: [f64
         UTI_JPEG => encode_jpeg(bitmap.width, bitmap.height, &rgba, quality, background),
         UTI_BMP => Some(encode_bmp(bitmap.width, bitmap.height, &rgba, layout.has_alpha())),
         UTI_TIFF => Some(encode_tiff(bitmap.width, bitmap.height, &rgba, layout.has_alpha())),
+        UTI_HEIC | UTI_HEIF => heic::encode_heic(bitmap.width, bitmap.height, &rgba, quality),
         _ => None,
     }
 }

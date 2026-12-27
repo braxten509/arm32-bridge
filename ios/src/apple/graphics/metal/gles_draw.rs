@@ -11,27 +11,30 @@
 //! `prepare_draw`, and UBO binding helpers.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::backend::{BoundBuffer, DepthStencilSpec, RenderAction, RenderPassSpec};
 use super::constants::{
-    CULL_BACK, CULL_FRONT, INDEX_TYPE_UINT16, STEP_FUNCTION_CONSTANT, STEP_FUNCTION_PER_INSTANCE, WINDING_CLOCKWISE,
+    CULL_BACK, CULL_FRONT, INDEX_TYPE_UINT16, PRIMITIVE_TRIANGLE, PRIMITIVE_TRIANGLE_STRIP, STEP_FUNCTION_CONSTANT,
+    STEP_FUNCTION_PER_INSTANCE, WINDING_CLOCKWISE,
 };
 use super::draws_from_buffers::draw_with_counts;
-use super::gles_backend::GlesState;
+use super::gles_backend::{CompiledRenderPipeline, GlesState};
 use super::gles_corners::{Indices, TurnedDraw};
 use super::gles_groups::Settings;
 use super::gles_held::{bind_held, StageBindings};
+use super::gles_images::bind_written_image;
 use super::gles_samplers::bind_texture;
 use super::gles_state::{
     apply_blend_states, apply_depth_stencil_state, apply_pass_clears, attach_colors, attach_depth_stencil,
     decode_vertex_format, gl_primitive_mode, resolve_attachments, resolve_target, GL_BACK, GL_FRONT,
 };
 use super::gles_symbols::{
-    glBindBufferRange, glBlendColor, glBufferData, glCullFace, glDepthMask, glDepthRangef, glDisableVertexAttribArray,
+    glBlendColor, glBufferData, glCullFace, glDepthMask, glDepthRangef, glDisableVertexAttribArray,
     glDrawArraysInstanced, glDrawElementsInstanced, glEnableVertexAttribArray, glFrontFace, glVertexAttribDivisor,
-    glVertexAttribIPointer, glVertexAttribPointer, GL_ARRAY_BUFFER, GL_COPY_READ_BUFFER, GL_DYNAMIC_DRAW,
-    GL_ELEMENT_ARRAY_BUFFER, GL_UNIFORM_BUFFER,
+    glVertexAttribIPointer, glVertexAttribPointer, GL_ARRAY_BUFFER, GL_DYNAMIC_DRAW, GL_ELEMENT_ARRAY_BUFFER,
 };
+use super::gles_uniforms::bind_uniform_block;
 use super::gles_views::{refresh, written};
 use super::gles_visibility::write_answers;
 use crate::apple::graphics::metal_shaders::ShaderStage;
@@ -57,6 +60,10 @@ struct PassBindings {
     fragment_textures: HashMap<usize, (u64, usize)>,
     vertex_samplers: HashMap<usize, u64>,
     fragment_samplers: HashMap<usize, u64>,
+    lines: bool,
+    vertex_strides: HashMap<usize, usize>,
+    /// The textures that draws wrote into.
+    written_textures: Vec<u64>,
 }
 
 impl PassBindings {
@@ -73,6 +80,9 @@ impl PassBindings {
             fragment_textures: HashMap::new(),
             vertex_samplers: HashMap::new(),
             fragment_samplers: HashMap::new(),
+            lines: false,
+            vertex_strides: HashMap::new(),
+            written_textures: Vec::new(),
         }
     }
 }
@@ -117,7 +127,10 @@ pub(super) fn execute_render_pass(state: &mut GlesState, pass: &RenderPassSpec, 
         opengl::glBindFramebuffer(opengl::FRAMEBUFFER, 0);
     }
     write_answers(state);
-    for target in changed {
+    if !bindings.written_textures.is_empty() {
+        state.compute_limits.finish_writes();
+    }
+    for target in changed.into_iter().chain(bindings.written_textures) {
         written(state, target);
     }
 }
@@ -222,6 +235,10 @@ fn apply_render_action(state: &mut GlesState, bindings: &mut PassBindings, actio
                 scissor.height as i32,
             );
         },
+        RenderAction::SetFillLines(lines) => bindings.lines = *lines,
+        RenderAction::SetVertexStride { index, stride } => {
+            bindings.vertex_strides.insert(*index, *stride);
+        }
         RenderAction::SetCullMode(mode) => unsafe {
             match *mode {
                 CULL_FRONT => {
@@ -292,8 +309,12 @@ fn apply_render_action(state: &mut GlesState, bindings: &mut PassBindings, actio
             instance_count,
             base_instance,
         } => {
-            if *vertex_count > 0 && *instance_count > 0 && prepare_draw(state, bindings, 0, *base_instance) {
-                set_first_vertex(state, bindings, *vertex_start as i32);
+            let drawn = *vertex_count > 0 && *instance_count > 0;
+            if let Some(pipeline) = drawn
+                .then(|| prepare_draw(state, bindings, 0, *base_instance))
+                .flatten()
+            {
+                set_first_vertex(&pipeline, *vertex_start as i32);
                 let instances = *instance_count as i32;
                 let counted = Indices::Counted {
                     first: *vertex_start,
@@ -385,10 +406,10 @@ fn draw_indexed(state: &mut GlesState, bindings: &mut PassBindings, draw: &Index
     // With this call the shader's vertex number includes the base vertex, as Metal's does.
     let native = state.draw_abilities.base_vertex.filter(|_| draw.base_vertex != 0);
     let shifted_base = if native.is_some() { 0 } else { draw.base_vertex };
-    if !prepare_draw(state, bindings, shifted_base, draw.base_instance) {
+    let Some(pipeline) = prepare_draw(state, bindings, shifted_base, draw.base_instance) else {
         return;
-    }
-    set_first_vertex(state, bindings, draw.base_vertex as i32);
+    };
+    set_first_vertex(&pipeline, draw.base_vertex as i32);
     let instances = draw.instance_count as i32;
     let listed = Indices::Listed {
         handle: draw.index_buffer,
@@ -420,6 +441,9 @@ fn turned_draw(
     primitive: usize,
     indices: Indices,
 ) -> Option<TurnedDraw> {
+    if bindings.lines && matches!(primitive, PRIMITIVE_TRIANGLE | PRIMITIVE_TRIANGLE_STRIP) {
+        return state.turned_draws.outlines(primitive, indices);
+    }
     let pipeline = state.render_pipelines.get(&bindings.pipeline_handle)?;
     if !pipeline.turns_corners {
         return None;
@@ -427,10 +451,14 @@ fn turned_draw(
     state.turned_draws.draw(primitive, indices)
 }
 
-fn prepare_draw(state: &mut GlesState, bindings: &mut PassBindings, base_vertex: isize, base_instance: usize) -> bool {
-    let Some(pipeline) = state.render_pipelines.get(&bindings.pipeline_handle).cloned() else {
-        return false;
-    };
+/// Binds everything a draw reads, and gives the program that draws it.
+fn prepare_draw(
+    state: &mut GlesState,
+    bindings: &mut PassBindings,
+    base_vertex: isize,
+    base_instance: usize,
+) -> Option<Arc<CompiledRenderPipeline>> {
+    let mut pipeline = state.render_pipelines.get(&bindings.pipeline_handle).cloned()?;
     for (stage, held) in &pipeline.held {
         let found = match stage {
             ShaderStage::Fragment => StageBindings {
@@ -445,6 +473,15 @@ fn prepare_draw(state: &mut GlesState, bindings: &mut PassBindings, base_vertex:
             },
         };
         bind_held(state, held, found);
+    }
+    if let Some(images) = &pipeline.images {
+        let fitting = images.fitting(state, &bindings.vertex_textures, &bindings.fragment_textures);
+        // What earlier draws wrote is seen by this one.
+        state.compute_limits.finish_writes();
+        if let Some(fitting) = fitting {
+            pipeline = fitting;
+        }
+        unsafe { opengl::glUseProgram(pipeline.program) };
     }
 
     unsafe {
@@ -463,7 +500,8 @@ fn prepare_draw(state: &mut GlesState, bindings: &mut PassBindings, base_vertex:
             .vertex_layouts
             .iter()
             .find(|entry| entry.buffer_index == attribute.buffer_index);
-        let stride = layout.map(|entry| entry.stride).unwrap_or(0);
+        let given = bindings.vertex_strides.get(&attribute.buffer_index).copied();
+        let stride = given.or(layout.map(|entry| entry.stride)).unwrap_or(0);
         let step_function = layout.map(|entry| entry.step_function).unwrap_or(1);
         let step_rate = layout.map(|entry| entry.step_rate).unwrap_or(1);
         let (gl_buffer, base_offset) = match bound {
@@ -544,90 +582,27 @@ fn prepare_draw(state: &mut GlesState, bindings: &mut PassBindings, base_vertex:
             ShaderStage::Fragment => (&bindings.fragment_textures, &bindings.fragment_samplers),
             _ => (&bindings.vertex_textures, &bindings.vertex_samplers),
         };
-        bind_texture(state, item, stage_textures, stage_samplers);
+        match item.image_unit {
+            Some(unit) => {
+                let slot = stage_textures.get(&item.metal_index);
+                if let Some((handle, _)) = slot {
+                    refresh(state, *handle);
+                    bindings.written_textures.push(*handle);
+                }
+                bind_written_image(state, slot, item, unit);
+            }
+            None => bind_texture(state, item, stage_textures, stage_samplers),
+        }
     }
     if pipeline.first_instance_location >= 0 {
         unsafe { opengl::glUniform1i(pipeline.first_instance_location, base_instance as i32) };
     }
-    true
+    Some(pipeline)
 }
 
 /// Tells a shader that asks for it which vertex the draw starts from.
-fn set_first_vertex(state: &GlesState, bindings: &PassBindings, first: i32) {
-    if let Some(pipeline) = state.render_pipelines.get(&bindings.pipeline_handle) {
-        if pipeline.first_vertex_location >= 0 {
-            unsafe { opengl::glUniform1i(pipeline.first_vertex_location, first) };
-        }
-    }
-}
-
-fn bind_uniform_block(
-    state: &mut GlesState,
-    slot_index: usize,
-    bound: Option<&BoundBuffer>,
-    binding_point: u32,
-    needed_size: usize,
-    alignment: usize,
-) {
-    let min_size = needed_size.max(16);
-    let direct = match bound {
-        Some(BoundBuffer::DeviceBuffer {
-            handle,
-            offset,
-            total_length,
-            ..
-        }) if offset % alignment == 0 && total_length.saturating_sub(*offset) >= min_size => {
-            state.buffers.get(handle).map(|buffer| (buffer.gl_name, *offset))
-        }
-        _ => None,
-    };
-    if let Some((gl_name, offset)) = direct {
-        unsafe {
-            glBindBufferRange(
-                GL_UNIFORM_BUFFER,
-                binding_point,
-                gl_name,
-                offset as isize,
-                min_size as isize,
-            )
-        };
-        return;
-    }
-    let scratch = state.scratch_ubo(slot_index);
-    let mut padded = vec![0u8; min_size];
-    match bound {
-        Some(BoundBuffer::InlineBytes(bytes)) => {
-            let copy_length = bytes.len().min(min_size);
-            padded[..copy_length].copy_from_slice(&bytes[..copy_length]);
-        }
-        Some(BoundBuffer::DeviceBuffer {
-            handle,
-            offset,
-            total_length,
-            ..
-        }) => {
-            if let Some(source) = state.buffers.get(handle) {
-                let available = total_length.saturating_sub(*offset).min(min_size);
-                if available > 0 {
-                    unsafe {
-                        opengl::glBindBuffer(GL_COPY_READ_BUFFER, source.gl_name);
-                        let mapped =
-                            opengl::glMapBufferRange(GL_COPY_READ_BUFFER, *offset as isize, available as isize, 1);
-                        if mapped != 0 {
-                            padded[..available]
-                                .copy_from_slice(std::slice::from_raw_parts(mapped as *const u8, available));
-                            opengl::glUnmapBuffer(GL_COPY_READ_BUFFER);
-                        }
-                        opengl::glBindBuffer(GL_COPY_READ_BUFFER, 0);
-                    }
-                }
-            }
-        }
-        None => {}
-    }
-    unsafe {
-        opengl::glBindBuffer(GL_UNIFORM_BUFFER, scratch);
-        glBufferData(GL_UNIFORM_BUFFER, min_size as isize, padded.as_ptr(), GL_DYNAMIC_DRAW);
-        glBindBufferRange(GL_UNIFORM_BUFFER, binding_point, scratch, 0, min_size as isize);
+fn set_first_vertex(pipeline: &CompiledRenderPipeline, first: i32) {
+    if pipeline.first_vertex_location >= 0 {
+        unsafe { opengl::glUniform1i(pipeline.first_vertex_location, first) };
     }
 }

@@ -14,17 +14,15 @@ use super::glsl_memory::{Offset, Words};
 use super::glsl_shapes::{
     header, identifier, stage_prefix, struct_declaration, with_extensions, Scalar, Shape, TextureShape,
 };
+use super::msl_resources::declare_resources;
 use super::msl_scope::{BufferUse, Term, TextureUse, Translator};
 use super::msl_statements::{is_boolean, ReturnStyle, Writer};
 use super::msl_types::{AddressSpace, MslAttribute, MslFunction, MslParameter, MslProgram, MslStruct};
 use super::{
     ResourceBinding, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction, VertexAttribute, FIRST_INSTANCE,
-    FIRST_VERTEX, GRID_GUARD_LINE, STORAGE_START,
+    FIRST_VERTEX, GRID_GUARD_LINE,
 };
 
-/// Vectors in the largest uniform block every GLES 3 device accepts (16 KB).
-const LARGEST_UNIFORM_VECTORS: u64 = 1024;
-const VECTOR_BYTES: u64 = 16;
 /// The most color targets a Metal pass has.
 const COLOR_TARGETS: u32 = 8;
 
@@ -52,7 +50,8 @@ pub(crate) fn translate_program(
             Some((function.name.as_str(), translate_entry(program, function, stage)))
         })
         .collect();
-    if results.is_empty() {
+    // A library may hold only functions that other libraries or tables call.
+    if results.is_empty() && program.functions.is_empty() {
         return Err("MSL source contains no vertex, fragment, or kernel entry points".to_string());
     }
     Ok(results)
@@ -171,6 +170,9 @@ fn bind_parameter(
     let prefix = stage_prefix(stage);
     let attributes = &parameter.attributes;
     let name = &parameter.name;
+    if is_table(&translator.unaliased(&parameter.parameter_type).name) {
+        return bind_table(translator, parameter);
+    }
     if attributes.contains(&MslAttribute::StageIn) {
         return bind_stage_in(translator, interface, parameter);
     }
@@ -181,9 +183,6 @@ fn bind_parameter(
                 let declared = translator.unaliased(&parameter.parameter_type);
                 let texture = TextureShape::parse(&declared.name, &declared.template_arguments)
                     .ok_or_else(|| format!("texture type '{}' is not supported", declared.name))?;
-                if texture.written && (stage != ShaderStage::Compute || texture.read_write) {
-                    return Err("this kind of writable texture is not supported".to_string());
-                }
                 let glsl_name = identifier(&format!("{prefix}_tex_{name}"));
                 translator.textures.push(TextureUse {
                     name: glsl_name.clone(),
@@ -192,6 +191,7 @@ fn bind_parameter(
                     compared: false,
                     sampled: false,
                     sampler: None,
+                    compare_sampler: None,
                 });
                 translator.declare(
                     name,
@@ -241,6 +241,16 @@ fn bind_parameter(
             MslAttribute::ThreadPositionInThreadgroup => "gl_LocalInvocationID",
             MslAttribute::ThreadsPerThreadgroup => "gl_WorkGroupSize",
             MslAttribute::ThreadIndexInThreadgroup => "gl_LocalInvocationIndex",
+            MslAttribute::ThreadIndexInSimdgroup => "metal_simd_lane",
+            MslAttribute::ThreadsPerSimdgroup => "metal_simd_size",
+            MslAttribute::SimdgroupIndexInThreadgroup => "metal_simd_group",
+            MslAttribute::SimdgroupsPerThreadgroup => "metal_simd_groups",
+            MslAttribute::ThreadExecutionWidth => "metal_simd_size",
+            MslAttribute::ThreadIndexInQuadgroup => "(metal_simd_lane & 3u)",
+            MslAttribute::QuadgroupIndexInThreadgroup => {
+                "(metal_simd_group * max(metal_simd_size / 4u, 1u) + metal_simd_lane / 4u)"
+            }
+            MslAttribute::QuadgroupsPerThreadgroup => "(metal_simd_groups * max(metal_simd_size / 4u, 1u))",
             _ => return None,
         })
     });
@@ -348,6 +358,28 @@ fn bind_buffer(translator: &mut Translator<'_>, parameter: &MslParameter, metal_
     };
     translator.declare(&parameter.name, term);
     Ok(())
+}
+
+fn is_table(type_name: &str) -> bool {
+    matches!(
+        type_name.trim_start_matches("metal::"),
+        "visible_function_table" | "intersection_function_table"
+    )
+}
+
+/// A function table is a buffer of function numbers, one for each place.
+fn bind_table(translator: &mut Translator<'_>, parameter: &MslParameter) -> Result<(), String> {
+    let index = parameter.attributes.iter().find_map(|attribute| match attribute {
+        MslAttribute::Buffer(index) => Some(*index),
+        _ => None,
+    });
+    let Some(metal_index) = index else {
+        return Err(format!("function table '{}' needs a buffer index", parameter.name));
+    };
+    let mut words = parameter.clone();
+    words.parameter_type = super::msl_types::MslType::plain("uint");
+    words.parameter_type.is_pointer = true;
+    bind_buffer(translator, &words, metal_index)
 }
 
 /// Declares the members of a `[[stage_in]]` struct and gathers them back into one local.
@@ -565,62 +597,4 @@ fn color_output(declarations: &mut String, location: u32, shape: &Shape) -> Stri
         writeln!(declarations, "{declared};")
     };
     name
-}
-
-/// Declares textures and the word arrays behind buffers, sized to what the shader reaches.
-fn declare_resources(translator: &Translator<'_>, bindings: &mut Vec<ResourceBinding>) -> Result<String, String> {
-    let mut output = String::new();
-    for (position, texture) in translator.textures.iter().enumerate() {
-        let gl_binding = position as u32;
-        let declaration = texture.texture.declare(&texture.name, texture.compared, gl_binding);
-        let _ = writeln!(output, "{declaration}");
-        bindings.push(ResourceBinding {
-            name: texture.name.clone(),
-            kind: texture.texture.kind.clone(),
-            metal_index: texture.metal_index,
-            gl_binding,
-            byte_size: None,
-            sampler: texture.sampler.unwrap_or(SamplerChoice::Slot(texture.metal_index)),
-            compares: texture.compared,
-        });
-    }
-    let stage = translator.stage;
-    for (position, buffer) in translator.buffers.iter().enumerate() {
-        let gl_binding = position as u32;
-        let block = format!("{}Buf{}", stage_prefix(stage), buffer.metal_index);
-        let name = &buffer.words.name;
-        let byte_size = if stage == ShaderStage::Compute {
-            let _ = writeln!(
-                output,
-                "layout(std430, binding = {gl_binding}) buffer {block} {{ uint {name}[]; }};\n\
-                 uniform highp int {name}{STORAGE_START};"
-            );
-            None
-        } else {
-            let used = buffer.used_bytes.div_ceil(VECTOR_BYTES).max(1);
-            let vectors = match (buffer.indexed_at_run_time, buffer.whole) {
-                (false, _) => used,
-                (true, Some(whole)) => used.max(whole.div_ceil(VECTOR_BYTES)),
-                (true, None) => LARGEST_UNIFORM_VECTORS,
-            };
-            if vectors > LARGEST_UNIFORM_VECTORS {
-                return Err("a buffer is larger than a uniform block can be".to_string());
-            }
-            let _ = writeln!(
-                output,
-                "layout(std140) uniform {block} {{ highp uvec4 {name}[{vectors}]; }};"
-            );
-            Some((vectors * VECTOR_BYTES) as u32)
-        };
-        bindings.push(ResourceBinding {
-            name: block,
-            kind: ResourceKind::Buffer,
-            metal_index: buffer.metal_index,
-            gl_binding,
-            byte_size,
-            sampler: SamplerChoice::Unsampled,
-            compares: false,
-        });
-    }
-    Ok(output)
 }

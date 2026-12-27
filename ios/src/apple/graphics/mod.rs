@@ -23,6 +23,7 @@ pub mod glkit;
 #[cfg(test)]
 mod glkit_tests;
 pub mod image_files;
+pub mod io_surface;
 pub mod layers;
 pub mod metal;
 pub mod metal_shaders;

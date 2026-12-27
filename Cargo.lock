@@ -667,6 +667,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "ml-dsa",
  "ml-kem",
+ "moxcms",
  "openh264",
  "p256",
  "p384",

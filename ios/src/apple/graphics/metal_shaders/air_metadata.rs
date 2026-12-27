@@ -231,7 +231,7 @@ pub(crate) fn function_constants(module: &AirModule) -> Vec<(usize, FunctionCons
 }
 
 fn parse_input(description: &Description<'_>, stage: ShaderStage) -> Result<ParameterSemantic, String> {
-    let builtins: [(&str, &'static str, bool); 18] = [
+    let builtins: &[(&str, &'static str, bool)] = &[
         ("air.sample_id", "gl_SampleID", false),
         ("air.sample_mask_in", "gl_SampleMaskIn[0]", false),
         ("air.primitive_id", "gl_PrimitiveID", false),
@@ -251,8 +251,24 @@ fn parse_input(description: &Description<'_>, stage: ShaderStage) -> Result<Para
         ("air.threadgroups_per_grid", "gl_NumWorkGroups", true),
         ("air.threads_per_grid", "(gl_NumWorkGroups * gl_WorkGroupSize)", true),
         ("air.thread_index_in_threadgroup", "gl_LocalInvocationIndex", false),
+        ("air.thread_index_in_simdgroup", "metal_simd_lane", false),
+        ("air.threads_per_simdgroup", "metal_simd_size", false),
+        ("air.simdgroup_index_in_threadgroup", "metal_simd_group", false),
+        ("air.simdgroups_per_threadgroup", "metal_simd_groups", false),
+        ("air.thread_execution_width", "metal_simd_size", false),
+        ("air.thread_index_in_quadgroup", "(metal_simd_lane & 3u)", false),
+        (
+            "air.quadgroup_index_in_threadgroup",
+            "(metal_simd_group * max(metal_simd_size / 4u, 1u) + metal_simd_lane / 4u)",
+            false,
+        ),
+        (
+            "air.quadgroups_per_threadgroup",
+            "(metal_simd_groups * max(metal_simd_size / 4u, 1u))",
+            false,
+        ),
     ];
-    for (key, glsl, unsigned_vector) in builtins {
+    for &(key, glsl, unsigned_vector) in builtins {
         if description.has(key) {
             return Ok(ParameterSemantic::Builtin { glsl, unsigned_vector });
         }

@@ -14,16 +14,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::backend::{BoundBuffer, ComputeAction, ComputePipelineSpec};
-use super::constants::pixel_format_info;
 use super::draws_from_buffers::threads_from;
 use super::gles_backend::{BoundBlockInfo, BoundTextureInfo, GlesState};
 use super::gles_draw::{update_buffer_offset, update_buffer_slot};
 use super::gles_held::{bind_held, StageBindings};
+use super::gles_images::{bind_written_image, format_in, with_formats, written_bindings, GL_RGBA8};
 use super::gles_samplers::bind_texture;
 use super::gles_shaders::{compile_and_link_compute_program, find_textures, uniform_location};
 use super::gles_symbols::{
     glBindBufferRange, glBufferData, glDeleteProgram, glUniform3ui, GL_DYNAMIC_DRAW, GL_SHADER_STORAGE_BUFFER,
-    GL_TEXTURE_TWO_DIMENSIONAL,
 };
 use super::gles_views::{refresh, written};
 use super::MetalSize;
@@ -33,11 +32,10 @@ use crate::apple::graphics::metal_shaders::{
 use crate::apple::graphics::opengl::{self, Enum};
 
 const GL_ALL_BARRIER_BITS: u32 = 0xFFFF_FFFF;
-const GL_WRITE_ONLY: Enum = 0x88B9;
 const GL_MAX_COMPUTE_GROUP_SIZE: Enum = 0x91BF;
+const GL_SUBGROUP_SIZE: Enum = 0x9532;
 const GL_MAX_COMPUTE_GROUP_THREADS: Enum = 0x90EB;
 const GL_STORAGE_OFFSET_ALIGNMENT: Enum = 0x90DF;
-const GL_RGBA8: Enum = 0x8058;
 /// What every OpenGL ES 3.1 chip offers.
 const LEAST_GROUP_SIZE: [usize; 3] = [128, 128, 64];
 const LEAST_GROUP_THREADS: usize = 128;
@@ -52,6 +50,8 @@ const WHOLE_GROUPS_TEXT: &str = "(gl_NumWorkGroups * gl_WorkGroupSize)";
 pub(super) struct ComputeLimits {
     group_size: [usize; 3],
     pub(super) group_threads: usize,
+    /// How many threads run in step, where the chip says.
+    pub(super) threads_in_step: Option<usize>,
     storage_alignment: usize,
     /// The addresses of the calls that run kernels, where the chip has them.
     dispatch: Option<unsafe extern "C" fn(u32, u32, u32)>,
@@ -59,13 +59,14 @@ pub(super) struct ComputeLimits {
     bind_image: Option<BindImage>,
 }
 
-type BindImage = unsafe extern "C" fn(u32, u32, i32, u8, i32, Enum, Enum);
+pub(super) type BindImage = unsafe extern "C" fn(u32, u32, i32, u8, i32, Enum, Enum);
 
 impl Default for ComputeLimits {
     fn default() -> Self {
         Self {
             group_size: LEAST_GROUP_SIZE,
             group_threads: LEAST_GROUP_THREADS,
+            threads_in_step: None,
             storage_alignment: 256,
             dispatch: None,
             barrier: None,
@@ -75,6 +76,18 @@ impl Default for ComputeLimits {
 }
 
 impl ComputeLimits {
+    /// The call that binds a texture for shaders to write, where the chip has it.
+    pub(super) fn image_binder(&self) -> Option<BindImage> {
+        self.bind_image
+    }
+
+    /// Makes what shaders wrote visible to what comes next.
+    pub(super) fn finish_writes(&self) {
+        if let Some(barrier) = self.barrier {
+            unsafe { barrier(GL_ALL_BARRIER_BITS) };
+        }
+    }
+
     /// Asks the chip; Metal's context must be current.
     pub(super) fn read() -> Self {
         let mut limits = Self::default();
@@ -86,6 +99,11 @@ impl ComputeLimits {
                 .map(|address| std::mem::transmute::<usize, unsafe extern "C" fn(u32)>(address));
             limits.bind_image =
                 function("glBindImageTexture").map(|address| std::mem::transmute::<usize, BindImage>(address));
+        }
+        if opengl::system_has_extension("GL_KHR_shader_subgroup") {
+            let mut size = 0;
+            unsafe { opengl::glGetIntegerv(GL_SUBGROUP_SIZE, &mut size) };
+            limits.threads_in_step = usize::try_from(size).ok().filter(|&size| size > 0);
         }
         let Some(address) = opengl::core_function("glGetIntegeri_v") else {
             return limits;
@@ -160,10 +178,7 @@ impl CompiledComputePipeline {
             })
             .collect();
         let source = &function.glsl_source;
-        let written = function
-            .bindings
-            .iter()
-            .filter(|binding| written_declaration(source, &binding.name).is_some());
+        let written = written_bindings(&function);
         let written_images: Vec<usize> = written.map(|binding| binding.metal_index as usize).collect();
         let without_grid = source.replace(WHOLE_GROUPS_TEXT, GRID_SIZE);
         let sees_groups = ["gl_LocalInvocation", "gl_WorkGroup", "gl_NumWorkGroups", "shared uint"]
@@ -244,15 +259,7 @@ fn build(function: &TranslatedFunction, shape: &Shape) -> Result<ComputeProgram,
     for (index, words) in function.shared_buffers.iter().zip(&shape.shared_words) {
         source = source.replace(&format!("{SHARED_WORDS}{index}]"), &format!("{words}]"));
     }
-    let written = function.bindings.iter().filter_map(|binding| {
-        let declaration = written_declaration(&function.glsl_source, &binding.name)?;
-        Some(declaration.to_string())
-    });
-    for (declaration, &format) in written.zip(&shape.images) {
-        if let Some((qualifier, numbers)) = image_qualifier(format) {
-            source = source.replace(&declaration, &with_image_format(&declaration, qualifier, numbers));
-        }
-    }
+    let source = with_formats(function, &source, &shape.images);
     let name = compile_and_link_compute_program(&source)?;
     let buffers = function
         .bindings
@@ -266,58 +273,6 @@ fn build(function: &TranslatedFunction, shape: &Shape) -> Result<ComputeProgram,
         start_locations,
         textures: find_textures(name, ShaderStage::Compute, function, &mut 0),
         grid_location: uniform_location(name, GRID_SIZE),
-    })
-}
-
-/// The line that declares `name` as a picture the shader writes.
-pub(super) fn written_declaration<'a>(source: &'a str, name: &str) -> Option<&'a str> {
-    let ending = format!(" {name};");
-    source
-        .lines()
-        .find(|line| line.contains("writeonly uniform ") && line.ends_with(&ending))
-}
-
-/// The declaration with another pixel format, if the shader writes that kind of number.
-fn with_image_format(declaration: &str, qualifier: &str, numbers: Numbers) -> String {
-    let shader_writes = if declaration.contains(" iimage") {
-        Numbers::Signed
-    } else if declaration.contains(" uimage") {
-        Numbers::Unsigned
-    } else {
-        Numbers::Real
-    };
-    let start = "layout(";
-    match declaration.strip_prefix(start).and_then(|rest| rest.split_once(',')) {
-        Some((_, rest)) if numbers == shader_writes => format!("{start}{qualifier},{rest}"),
-        _ => declaration.to_string(),
-    }
-}
-
-/// What a picture's channels hold, which the kernel's declaration has to agree with.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Numbers {
-    Real,
-    Signed,
-    Unsigned,
-}
-
-/// The GLSL name of a picture format OpenGL ES 3.1 can write, and what it holds.
-fn image_qualifier(format: Enum) -> Option<(&'static str, Numbers)> {
-    Some(match format {
-        0x8814 => ("rgba32f", Numbers::Real),
-        0x881A => ("rgba16f", Numbers::Real),
-        0x822E => ("r32f", Numbers::Real),
-        GL_RGBA8 => ("rgba8", Numbers::Real),
-        0x8F97 => ("rgba8_snorm", Numbers::Real),
-        0x8D82 => ("rgba32i", Numbers::Signed),
-        0x8D88 => ("rgba16i", Numbers::Signed),
-        0x8D8E => ("rgba8i", Numbers::Signed),
-        0x8235 => ("r32i", Numbers::Signed),
-        0x8D70 => ("rgba32ui", Numbers::Unsigned),
-        0x8D76 => ("rgba16ui", Numbers::Unsigned),
-        0x8D7C => ("rgba8ui", Numbers::Unsigned),
-        0x8236 => ("r32ui", Numbers::Unsigned),
-        _ => return None,
     })
 }
 
@@ -386,11 +341,7 @@ fn run(state: &mut GlesState, bindings: &mut Bindings, threads: MetalSize, per_g
     let Some(pipeline) = state.compute_pipelines.get_mut(&bindings.pipeline) else {
         return;
     };
-    let texture_format = |index: &usize| {
-        let texture = bindings.textures.get(index);
-        let texture = texture.and_then(|(handle, _)| state.textures.get(handle));
-        texture.map_or(GL_RGBA8, |texture| pixel_format_info(texture.pixel_format).gl_internal)
-    };
+    let texture_format = |index: &usize| format_in(&state.textures, bindings.textures.get(index));
     let shape = Shape {
         group: pipeline.group_size(per_group, &limits),
         shared_words: pipeline
@@ -498,26 +449,6 @@ fn bind_storage(
             }
             bind(scratch, 0, padded.len());
             0
-        }
-    }
-}
-
-/// Binds level 0 of a texture to image unit `unit` for the kernel to write.
-fn bind_written_image(state: &GlesState, slot: Option<&(u64, usize)>, item: &BoundTextureInfo, unit: u32) {
-    let Some(texture) = slot.and_then(|(handle, _)| state.textures.get(handle)) else {
-        return;
-    };
-    let Some(bind) = state.compute_limits.bind_image else {
-        return;
-    };
-    // All layers of a cube, array or 3D texture are bound at once.
-    let layered = u8::from(texture.target != GL_TEXTURE_TWO_DIMENSIONAL);
-    let format = pixel_format_info(texture.pixel_format).gl_internal;
-    let format = image_qualifier(format).map_or(GL_RGBA8, |_| format);
-    unsafe {
-        bind(unit, texture.gl_name, 0, layered, 0, GL_WRITE_ONLY, format);
-        if item.levels_location >= 0 {
-            opengl::glUniform1i(item.levels_location, texture.levels);
         }
     }
 }

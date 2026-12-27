@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use super::clip::Clip;
 use super::color_space::space_components;
 use super::compose;
+use super::pattern_tiles::Tile;
 use super::pixel_format::{
     context_supported, layout, premultiply, scaled, Bitmap, Layout, Space, ALPHA_MASK, ALPHA_NONE, PREMULTIPLIED_LAST,
 };
@@ -56,9 +57,19 @@ pub(super) struct GraphicsState {
     pub(super) line_join: i32,
     pub(super) miter_limit: f64,
     pub(super) dash: Option<Arc<(f64, Vec<f64>)>>,
+    /// The patterns set with the fill and the stroke color.
+    pub(super) tiles: [Option<Arc<Tile>>; 2],
+    /// The spaces that uncolored patterns take their fill and stroke colors in.
+    pub(super) tint_spaces: [Space; 2],
 }
 
 impl GraphicsState {
+    /// The pattern that `color` was set with, while it is still the fill or stroke color.
+    pub(super) fn tile_for(&self, color: [f64; 4]) -> Option<Arc<Tile>> {
+        let tiles = self.tiles.iter().flatten();
+        tiles.into_iter().find(|tile| tile.stands_for(color)).cloned()
+    }
+
     pub(super) fn new() -> GraphicsState {
         GraphicsState {
             ctm: IDENTITY,
@@ -77,6 +88,8 @@ impl GraphicsState {
             line_join: 0,
             miter_limit: 10.0,
             dash: None,
+            tiles: [None, None],
+            tint_spaces: [Space::None; 2],
         }
     }
 }
@@ -206,6 +219,8 @@ pub struct Canvas {
     pub(super) layers: Vec<Under>,
     /// Per-pixel coverage buffer for shadowed layers composited in clear-sensitive blend modes.
     pub(super) cover: Option<Vec<f32>>,
+    /// The pattern being painted with, while a fill or stroke runs.
+    pub(super) tile: Option<Arc<Tile>>,
 }
 
 // Memory belongs either to the game or to `owned` and is only accessed under the context mutex.
@@ -222,6 +237,21 @@ pub(super) enum Blend {
 }
 
 impl Canvas {
+    /// Gives a context that owns its pixels a new size, blank and with a fresh graphics state.
+    ///
+    /// False when the pixels are the program's own or a transparency layer is open.
+    pub(super) fn resize(&mut self, width: usize, height: usize) -> bool {
+        if self.owned.is_none() || !self.layers.is_empty() {
+            return false;
+        }
+        let empty = std::ptr::null_mut();
+        let Ok(fresh) = Canvas::new(empty, width, height, 8, width * 4, Space::Rgb, PREMULTIPLIED_LAST) else {
+            return false;
+        };
+        *self = fresh;
+        true
+    }
+
     /// Creates a bitmap context over `data` (or newly zeroed memory if null), or returns an error.
     pub(super) fn new(
         data: *mut u8,
@@ -238,6 +268,9 @@ impl Canvas {
             (Space::Gray, ALPHA_NONE) => 8,
             (Space::Gray, _) => 16,
             (Space::None | Space::Indexed(_), _) => 8,
+            (Space::Managed(model), ALPHA_NONE) => 8 * model.components(),
+            (Space::Managed(model), _) if model.components() == 1 => 16,
+            (Space::Managed(_), _) => 32,
         } * bits_per_component
             / 8;
         let layout = match layout(space, bits_per_component, bits_per_pixel, info) {
@@ -287,6 +320,7 @@ impl Canvas {
             text_matrix: IDENTITY,
             layers: Vec::new(),
             cover: None,
+            tile: None,
         })
     }
 

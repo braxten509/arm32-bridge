@@ -13,10 +13,18 @@
 
 mod context;
 mod document;
+mod encryption;
+mod fax;
+mod filters;
+mod loading;
+mod merging;
 mod objects;
+mod outline;
 pub(in crate::apple::graphics::drawing) mod pages;
 mod parser;
+mod render;
 mod scanner;
+mod tags;
 mod uikit;
 mod writer;
 

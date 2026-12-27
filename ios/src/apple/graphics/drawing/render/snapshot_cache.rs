@@ -262,6 +262,7 @@ fn canvas_key(canvas_ref: &Canvas) -> Result<Vec<u64>, &'static str> {
         text_matrix: _,
         layers,
         cover,
+        tile: _,
     } = canvas_ref;
     if data.is_null() {
         return Err("a closed canvas");
@@ -289,9 +290,15 @@ fn canvas_key(canvas_ref: &Canvas) -> Result<Vec<u64>, &'static str> {
         line_join,
         miter_limit,
         dash,
+        tiles,
+        tint_spaces,
     } = state;
     if clip.is_some() {
         return Err("a clip is set");
+    }
+    // A pattern's tile is not printed.
+    if tiles.iter().any(Option::is_some) {
+        return Err("a pattern is set");
     }
     let bytes = unsafe { std::slice::from_raw_parts(*data, bytes_per_row * height) };
     if !bytes
@@ -308,6 +315,11 @@ fn canvas_key(canvas_ref: &Canvas) -> Result<Vec<u64>, &'static str> {
         Space::Rgb => print.word(1),
         Space::Gray => print.word(2),
         Space::None => print.word(3),
+        // Models are kept for the run too.
+        Space::Managed(model) => {
+            print.word(5);
+            print.count(*model as *const _ as usize);
+        }
         // Palettes are kept for the run (`palette_ref`): never freed.
         Space::Indexed(palette) => {
             print.word(4);
@@ -317,6 +329,8 @@ fn canvas_key(canvas_ref: &Canvas) -> Result<Vec<u64>, &'static str> {
     record_space(space);
     record_space(fill_space);
     record_space(stroke_space);
+    record_space(&tint_spaces[0]);
+    record_space(&tint_spaces[1]);
     print.text(&format!("{layout:?}"));
     print.transform(*ctm);
     print.rgba(*fill);
@@ -379,8 +393,10 @@ fn print_look(look: &Look, print: &mut Print) -> Result<(), String> {
         shadow,
         masks,
         background,
+        pattern,
         own,
     } = look;
+    print.float(*pattern as f64);
     print.float(*opacity);
     print.rect(*bounds);
     print.float(*corner_radius);

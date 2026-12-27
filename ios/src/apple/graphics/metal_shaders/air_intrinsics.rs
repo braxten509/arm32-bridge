@@ -13,6 +13,8 @@ use super::air_memory::{load, pointer, store_text};
 use super::air_samplers::{gather, level_count, sample, texture_uniform};
 use super::air_values::{Emitter, Operand, Pointer};
 use super::glsl_shapes::{Scalar, Shape, TextureShape};
+use super::glsl_subgroups::subgroup_call;
+use super::glsl_textures::{read_name, CUBE_DIRECTION};
 use super::{ResourceKind, SamplerChoice, ShaderStage};
 
 /// Stands for the sampler that a read of single pixels is given.
@@ -80,6 +82,8 @@ pub(crate) fn emit_call(
         emitter.line("memoryBarrier();");
     } else if rest.starts_with("simd_is_helper_thread") {
         assign_color(emitter, result_id, "gl_HelperInvocation")?;
+    } else if rest.starts_with("simd_") || rest.starts_with("quad_") {
+        group_access(emitter, result_id, rest, arguments)?;
     } else if rest.starts_with("sample_") {
         sample(emitter, result_id, rest, arguments)?;
     } else if rest.starts_with("gather_") {
@@ -213,7 +217,7 @@ fn texture_access(
         if texture.depth {
             rest.remove(0);
         }
-        let offset = 1 + usize::from(texture.has_slices());
+        let offset = 1 + usize::from(texture.has_slices()) + usize::from(texture.has_faces());
         if rest
             .get(offset)
             .is_some_and(|&id| emitter.constant_integer(id) == Some(0))
@@ -226,11 +230,6 @@ fn texture_access(
         values.push(emitter.value(argument)?);
     }
     let value = |index: usize| values.get(index).cloned().unwrap_or_else(|| "0".to_string());
-    let layered = texture.has_slices();
-    let lanes = texture.coordinate_lanes();
-    if matches!(texture.kind, ResourceKind::TextureCube | ResourceKind::TextureCubeArray) && !name.starts_with("get_") {
-        return Err("reading or writing cube texture pixels is not supported".to_string());
-    }
     if name.starts_with("get_") {
         let axis = if name.starts_with("get_width") {
             "x"
@@ -239,30 +238,69 @@ fn texture_access(
         } else {
             "z"
         };
-        let size = if texture.written {
-            format!("imageSize({texture_name}).{axis}")
-        } else if texture.kind == ResourceKind::Texture2DSamples {
-            format!("textureSize({texture_name}).{axis}")
-        } else {
-            format!("textureSize({texture_name}, int({})).{axis}", value(0))
+        let measure = match () {
+            _ if texture.written => format!("imageSize({texture_name})"),
+            _ if texture.kind == ResourceKind::Texture2DSamples || texture.wraps => {
+                format!("textureSize({texture_name}{})", if texture.wraps { ", 0" } else { "" })
+            }
+            _ => format!("textureSize({texture_name}, int({}))", value(0)),
+        };
+        // A buffer's pixels go on row after row.
+        let size = match texture.wraps && axis == "x" {
+            true => format!("{measure}.x * {measure}.y"),
+            false => format!("{measure}.{axis}"),
         };
         return assign_color(emitter, result_id, &size);
     }
-    let coordinate = if layered {
-        format!("ivec3(ivec2({}), int({}))", value(0), value(1))
-    } else {
-        format!("ivec{lanes}({})", value(0))
+    pixel_call(emitter, result_id, name, (&texture_name, &texture), &value)
+}
+
+/// Reading or writing one pixel: `(place, [face], [slice], color or level)`.
+fn pixel_call(
+    emitter: &mut Emitter<'_>,
+    result_id: Option<usize>,
+    name: &str,
+    (texture_name, texture): (&str, &TextureShape),
+    value: &dyn Fn(usize) -> String,
+) -> Result<(), String> {
+    let (faces, layered) = (texture.has_faces(), texture.has_slices());
+    let place = match texture.place_lanes() {
+        1 => value(0),
+        lanes => format!("ivec{lanes}({})", value(0)),
     };
-    let after = usize::from(layered) + 1;
-    if name.starts_with("read_") {
-        if texture.written {
-            return Err("reading a writable texture is not supported".to_string());
-        }
+    let reads = name.starts_with("read_");
+    // One that is also written is read through a second name.
+    let uniform = match reads && texture.written {
+        true => read_name(texture_name),
+        false => texture_name.to_string(),
+    };
+    let place = texture.pixel(&place, &uniform);
+    let third = match (faces, layered) {
+        (false, false) => None,
+        (false, true) => Some(format!("int({})", value(1))),
+        (true, false) => Some(format!("int({})", value(1))),
+        (true, true) => Some(format!("int({}) * 6 + int({})", value(2), value(1))),
+    };
+    let coordinate = match &third {
+        Some(third) => format!("ivec3({place}, {third})"),
+        None => place.clone(),
+    };
+    let after = 1 + usize::from(faces) + usize::from(layered);
+    if reads {
         let channel = if texture.depth { ".x" } else { "" };
-        let color = format!(
-            "texelFetch({texture_name}, {coordinate}, int({})){channel}",
-            value(after)
-        );
+        let level = if texture.wraps { "0".to_string() } else { value(after) };
+        let color = if texture.written {
+            format!("imageLoad({uniform}, {coordinate}){channel}")
+        } else if faces {
+            if !emitter.globals.contains(CUBE_DIRECTION) {
+                emitter.globals.push_str(CUBE_DIRECTION);
+            }
+            let layer = if layered { value(2) } else { "0".to_string() };
+            let color = texture.cube_read(&uniform, &place, &value(1), &layer, &level);
+            format!("{color}{channel}")
+        } else {
+            format!("texelFetch({uniform}, {coordinate}, int({level})){channel}")
+        };
         return assign_color(emitter, result_id, &color);
     }
     if !texture.written {
@@ -274,10 +312,40 @@ fn texture_access(
         _ => "vec4",
     };
     emitter.line(&format!(
-        "imageStore({texture_name}, {coordinate}, {pixel}({}));",
+        "imageStore({uniform}, {coordinate}, {pixel}({}));",
         value(after)
     ));
     Ok(())
+}
+
+/// `air.simd_sum.<sign>.<type>(value, ...)` and the other SIMD-group and quad-group functions.
+fn group_access(
+    emitter: &mut Emitter<'_>,
+    result_id: Option<usize>,
+    name: &str,
+    arguments: &[usize],
+) -> Result<(), String> {
+    let operation = name.split('.').next().unwrap_or(name);
+    let unsigned = name.split('.').any(|part| part == "u");
+    let mut values = Vec::with_capacity(arguments.len());
+    for (position, &argument) in arguments.iter().enumerate() {
+        let mut shape = emitter.value_shape(argument)?;
+        let mut text = emitter.value(argument)?;
+        // AIR keeps whole numbers without a sign; the operation's name says when they have none.
+        if unsigned && position == 0 && shape.base() == Some(Scalar::Int) {
+            shape = Shape::of(Scalar::Uint, shape.lanes());
+            text = format!("{}({text})", shape.glsl());
+        }
+        values.push((text, shape));
+    }
+    let unknown = || format!("function '{operation}' is not supported");
+    let (call, given) = subgroup_call(&mut emitter.globals, operation, &values).ok_or_else(unknown)?;
+    let wanted = emitter.value_shape(result_id.ok_or_else(unknown)?)?;
+    let call = match wanted.glsl() == given.glsl() {
+        true => call,
+        false => format!("{}({call})", wanted.glsl()),
+    };
+    assign_color(emitter, result_id, &call)
 }
 
 /// `air.atomic.<space>.<operation>.<sign>.i32(pointer, value, ...)`.

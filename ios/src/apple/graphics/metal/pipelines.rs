@@ -16,7 +16,7 @@ use std::sync::{Mutex, OnceLock};
 use super::backend::{backend, ComputePipelineSpec, DepthStencilSpec, RenderPipelineSpec, StencilOpSpec};
 use super::constants::{COMPARE_ALWAYS, LIBRARY_ERROR_DOMAIN, STENCIL_KEEP};
 use super::descriptor_parts::{allow_copies, ensure_child_object, set_copy};
-use super::libraries::function_translated;
+use super::newer::linking::linked_translation;
 use super::{define_metal_class, define_u32_property, define_usize_property, write_error};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
@@ -219,7 +219,13 @@ pub(super) fn render_pipeline_handle(object: Id) -> u64 {
 
 /// Builds a `+1` `MTLComputePipelineState` from an `MTLFunction`.
 pub(super) fn make_compute_pipeline_state(device: Id, function: Id, out_error: *mut Id) -> Id {
-    let Some(translated) = function_translated(function) else {
+    make_linked_compute_pipeline(device, function, 0, out_error)
+}
+
+/// The same with the functions a pipeline descriptor links to the kernel.
+pub(super) fn make_linked_compute_pipeline(device: Id, function: Id, descriptor: Id, out_error: *mut Id) -> Id {
+    let found = linked_translation(function, descriptor);
+    let Some(found) = found else {
         write_error(
             out_error,
             LIBRARY_ERROR_DOMAIN,
@@ -227,6 +233,13 @@ pub(super) fn make_compute_pipeline_state(device: Id, function: Id, out_error: *
             "Compute function is nil or invalid",
         );
         return 0;
+    };
+    let translated = match found {
+        Ok(translated) => translated,
+        Err(reason) => {
+            write_error(out_error, LIBRARY_ERROR_DOMAIN, LIBRARY_ERROR_COMPILE_FAILURE, &reason);
+            return 0;
+        }
     };
     let spec = ComputePipelineSpec {
         compute_function: translated,
@@ -334,7 +347,7 @@ extern "C" fn compute_max_threads(_this: Id, _: Sel) -> usize {
 }
 
 extern "C" fn compute_execution_width(_this: Id, _: Sel) -> usize {
-    COMPUTE_EXECUTION_WIDTH
+    backend().threads_in_step().unwrap_or(COMPUTE_EXECUTION_WIDTH)
 }
 
 extern "C" fn compute_zero(_this: Id, _: Sel) -> usize {

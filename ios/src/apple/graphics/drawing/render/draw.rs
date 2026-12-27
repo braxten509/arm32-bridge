@@ -12,7 +12,7 @@
 
 use super::super::{
     canvas, context_concat_ctm, context_get_ctm, context_restore_gstate, context_save_gstate, draw_shown,
-    draw_text_look, orient, shapes, shown_image, Gradient,
+    draw_text_look, orient, set_color, shapes, shown_image, Gradient,
 };
 use super::gather::{gather, gather_after, placement, After, Look, Own};
 use crate::apple::graphics::geometry::{self, Rect, IDENTITY};
@@ -155,7 +155,15 @@ fn fill_box(context: Id, bounds: Rect, radius: f64, square_corners: u8, color: [
 /// Paints the layer's own background (rounded by `corner_radius`) and contents or `-drawInContext:`.
 fn draw_own(context: Id, layer: Id, look: &Look) {
     let (bounds, radius) = (look.bounds, look.corner_radius);
-    if let Some(color) = look.background {
+    if look.pattern != 0 {
+        context_save_gstate(context);
+        set_color(context, look.pattern, false, "-[CALayer renderInContext:]");
+        let tiled = canvas("-[CALayer renderInContext:]", context).map(|surface| surface.state.fill);
+        if let Some(tiled) = tiled {
+            fill_box(context, bounds, radius, look.square_corners, tiled);
+        }
+        context_restore_gstate(context);
+    } else if let Some(color) = look.background {
         fill_box(context, bounds, radius, look.square_corners, color);
     }
     match &look.own {

@@ -6,8 +6,8 @@
 //! and how long things are was measured from the outside with our own test programs.
 //!
 //! Main parts, in order: data (`formats`, `buffers`, `files`, `feed`, `times`, `converters`), the
-//! machinery (`rate_reader`, `player`, `rooms`, `effects`, `graph`, `running`, `news`), and the
-//! classes games call (`engine_objects`, `node_objects`, `player_objects`, `room_objects`,
+//! machinery (`rate_reader`, `player`, `rooms`, `effects`, `graph`, `running`, `news`), the unit
+//! side (`handles`), and the classes games call (`engine_objects`, `node_objects`, `player_objects`, `room_objects`,
 //! `effect_objects`, with `trouble` for their complaints).
 
 mod buffers;
@@ -19,6 +19,7 @@ mod feed;
 mod files;
 mod formats;
 mod graph;
+mod handles;
 mod news;
 mod node_objects;
 mod player;
@@ -31,6 +32,7 @@ mod taps;
 mod times;
 mod trouble;
 
+pub(crate) use handles::{handle_parameter, set_handle_parameter};
 pub use running::mix;
 
 /// Registers every class of the newer sound system.
@@ -44,4 +46,5 @@ pub fn register() {
     player_objects::register();
     effect_objects::register();
     engine_objects::register();
+    handles::register();
 }

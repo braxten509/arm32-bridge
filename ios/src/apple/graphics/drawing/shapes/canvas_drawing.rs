@@ -135,6 +135,7 @@ impl Canvas {
 
     /// Paints `color` (straight) where a shape covers.
     fn paint_cover(&mut self, cover: &Cover, color: [f64; 4]) {
+        self.tile = self.state.tile_for(color);
         let color = scaled(premultiply(color), self.state.alpha as f32);
         let (across, up) = self.limits();
         let columns = across.start.max(cover.left)..across.end.min(cover.left + cover.width);
@@ -146,6 +147,7 @@ impl Canvas {
                 }
             }
         }
+        self.tile = None;
     }
 
     fn draw_radial_gradient(
@@ -243,6 +245,7 @@ pub(super) fn register(registry: &mut Registry) {
         ("CGContextClip", clip as usize),
         ("CGContextEOClip", eo_clip as usize),
         ("CGContextClipToRect", clip_to_rect as usize),
+        ("CGContextResetClip", reset_clip as usize),
         ("CGContextFillEllipseInRect", fill_ellipse_in_rect as usize),
         ("CGContextStrokeEllipseInRect", stroke_ellipse_in_rect as usize),
         ("CGContextStrokeRect", stroke_rect as usize),
@@ -395,6 +398,13 @@ extern "C" fn clip_to_rect(context: Id, rect: Rect) {
         outline.rect(rect, &surface.to_device());
         surface.clip_to(&outline, false);
     });
+}
+
+/// Drops every clip, so drawing reaches the whole context again.
+extern "C" fn reset_clip(context: Id) {
+    if let Some(mut surface) = canvas("CGContextResetClip", context) {
+        surface.state.clip = None;
+    }
 }
 
 /// Draws a shape of its own without touching the context's path.

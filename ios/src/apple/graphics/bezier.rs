@@ -405,15 +405,15 @@ extern "C" fn bezier_copy(this: Id, _: Sel, _zone: usize) -> Id {
 
 extern "C" fn color_set_fill(this: Id, _: Sel) {
     let context = drawing::current_ui_context();
-    if let (true, Some(rgba)) = (context != 0, drawing::color_rgba(this)) {
-        drawing::set_fill_in(context, rgba);
+    if context != 0 {
+        drawing::set_ui_color(context, this, false);
     }
 }
 
 extern "C" fn color_set_stroke(this: Id, _: Sel) {
     let context = drawing::current_ui_context();
-    if let (true, Some(rgba)) = (context != 0, drawing::color_rgba(this)) {
-        drawing::set_stroke_in(context, rgba);
+    if context != 0 {
+        drawing::set_ui_color(context, this, true);
     }
 }
 

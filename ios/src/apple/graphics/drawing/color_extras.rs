@@ -16,7 +16,6 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::color_space::{color_rgba, make_color, space_components, space_object, space_of, to_rgba};
-use super::constants::KEY_COLOR_SPACE_GENERIC_CMYK;
 use super::image_objects::{classes, wrap};
 use super::named_colors::named_space;
 use super::pixel_format::Space;
@@ -28,19 +27,14 @@ use crate::loader::symbols::Registry;
 const MODEL_UNKNOWN: i32 = -1;
 const MODEL_MONOCHROME: i32 = 0;
 const MODEL_RGB: i32 = 1;
-const MODEL_CMYK: i32 = 2;
 const MODEL_LAB: i32 = 3;
 const MODEL_INDEXED: i32 = 5;
 const MODEL_PATTERN: i32 = 6;
 
-const CMYK_COMPONENT_COUNT: usize = 4;
-const LAB_COMPONENT_COUNT: usize = 3;
-const RGB_COMPONENT_COUNT: usize = 3;
 const GRAY_COMPONENT_COUNT: usize = 1;
 const DEFAULT_INDEXED_TABLE_COUNT: usize = 256;
 const RGB_BYTES_PER_ENTRY: usize = 3;
 const COLOR_EQUAL_EPSILON: f64 = 1e-6;
-const LAB_LIGHTNESS_SCALE: f64 = 100.0;
 
 #[derive(Clone)]
 struct ColorSpaceMeta {
@@ -51,16 +45,24 @@ struct ColorSpaceMeta {
     table_bytes: Vec<u8>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct ColorMeta {
     space: Id,
     pattern: Id,
     ref_count: usize,
+    /// The color's own numbers and alpha, in a space that is converted.
+    numbers: Option<Box<[f64]>>,
+    /// Pictures of the pattern over a box, by what the box looks like.
+    sheets: Vec<(SheetKey, Id)>,
 }
+
+/// The size and shape of a box a pattern was drawn over.
+pub(super) type SheetKey = [u64; 9];
+/// The most pictures one color keeps.
+const MOST_SHEETS: usize = 4;
 
 static COLOR_SPACE_META: Mutex<Option<HashMap<Id, ColorSpaceMeta>>> = Mutex::new(None);
 static COLOR_META: Mutex<Option<HashMap<Id, ColorMeta>>> = Mutex::new(None);
-static DEVICE_CMYK_SPACE: OnceLock<Id> = OnceLock::new();
 static TYPE_IDS: OnceLock<CoreTypeIds> = OnceLock::new();
 
 struct CoreTypeIds {
@@ -87,18 +89,6 @@ pub(super) fn register(registry: &mut Registry) {
         ("CGColorGetPattern", color_get_pattern as usize),
         ("CGColorSpaceGetTypeID", space_get_type_id as usize),
         ("CGColorSpaceRetain", space_retain as usize),
-        ("CGColorSpaceCreateDeviceCMYK", space_create_device_cmyk as usize),
-        (
-            "CGColorSpaceCreateCalibratedGray",
-            space_create_calibrated_gray as usize,
-        ),
-        ("CGColorSpaceCreateCalibratedRGB", space_create_calibrated_rgb as usize),
-        ("CGColorSpaceCreateLab", space_create_lab as usize),
-        ("CGColorSpaceCreateICCBased", space_create_icc_based as usize),
-        (
-            "CGColorSpaceCreateWithICCProfile",
-            space_create_with_icc_profile as usize,
-        ),
         ("CGColorSpaceCreatePattern", space_create_pattern as usize),
         ("CGColorSpaceCreateWithName", space_create_with_name as usize),
         ("CGColorSpaceGetModel", space_get_model as usize),
@@ -146,24 +136,8 @@ pub(super) fn color_space_component_count(space: Id) -> usize {
 pub(super) fn convert_space_to_rgba(space: Id, values: &[f64]) -> Option<[f64; 4]> {
     if let Some(meta) = space_meta(space) {
         return match meta.model {
-            MODEL_CMYK if values.len() > CMYK_COMPONENT_COUNT => {
-                Some(cmyk_to_rgba(values[0], values[1], values[2], values[3], values[4]))
-            }
-            MODEL_LAB if values.len() > LAB_COMPONENT_COUNT => {
-                let gray = (values[0] / LAB_LIGHTNESS_SCALE).clamp(0.0, 1.0);
-                Some([gray, gray, gray, values[3]])
-            }
-            MODEL_PATTERN => {
-                if meta.base_space != 0 {
-                    convert_space_to_rgba(meta.base_space, values)
-                } else {
-                    Some([0.0, 0.0, 0.0, values.first().copied().unwrap_or(1.0)])
-                }
-            }
-            MODEL_MONOCHROME if values.len() > GRAY_COMPONENT_COUNT => {
-                Some([values[0], values[0], values[0], values[1]])
-            }
-            MODEL_RGB if values.len() > RGB_COMPONENT_COUNT => Some([values[0], values[1], values[2], values[3]]),
+            MODEL_PATTERN if meta.base_space != 0 => convert_space_to_rgba(meta.base_space, values),
+            MODEL_PATTERN => Some([0.0, 0.0, 0.0, values.first().copied().unwrap_or(1.0)]),
             _ => None,
         };
     }
@@ -204,8 +178,73 @@ pub(super) fn record_color_space(color: Id, space: Id) {
                 space,
                 pattern: 0,
                 ref_count: 1,
+                numbers: None,
+                sheets: Vec::new(),
             },
         );
+}
+
+/// Keeps the numbers a color was made from, which `CGColorGetComponents` hands back.
+pub(super) fn record_numbers(color: Id, numbers: &[f64]) {
+    let mut table = COLOR_META.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(meta) = table.as_mut().and_then(|map| map.get_mut(&color)) {
+        meta.numbers = Some(numbers.into());
+    }
+}
+
+/// The `CGPattern` a color paints with, or 0.
+pub(super) fn color_pattern(color: Id) -> Id {
+    color_meta(color).map_or(0, |meta| meta.pattern)
+}
+
+/// Gives a new color a pattern, whose ownership it takes over.
+pub(super) fn keep_pattern_color(color: Id, space: Id, pattern: Id) {
+    COLOR_META
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(
+            color,
+            ColorMeta {
+                space,
+                pattern,
+                ref_count: 1,
+                numbers: None,
+                sheets: Vec::new(),
+            },
+        );
+}
+
+pub(super) fn kept_sheet(color: Id, key: SheetKey) -> Option<Id> {
+    let table = COLOR_META.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let sheets = &table.as_ref()?.get(&color)?.sheets;
+    sheets.iter().find(|sheet| sheet.0 == key).map(|sheet| sheet.1)
+}
+
+/// Keeps `sheet` with `color`, dropping the oldest one past the limit.
+pub(super) fn keep_sheet(color: Id, key: SheetKey, sheet: Id) {
+    let mut table = COLOR_META.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(meta) = table.as_mut().and_then(|map| map.get_mut(&color)) else {
+        return;
+    };
+    if meta.sheets.len() >= MOST_SHEETS {
+        let (_, oldest) = meta.sheets.remove(0);
+        counted::release(oldest);
+    }
+    meta.sheets.push((key, sheet));
+}
+
+/// The space an uncolored pattern's color is given in, for a pattern color space.
+pub(super) fn pattern_base(space: Id) -> Option<Id> {
+    let meta = space_meta(space)?;
+    (meta.model == MODEL_PATTERN && meta.base_space != 0).then_some(meta.base_space)
+}
+
+/// Where a color's own numbers are and how many there are, alpha counted; they last as long as it.
+pub(super) fn own_numbers(color: Id) -> Option<(*const f64, usize)> {
+    let table = COLOR_META.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let numbers = table.as_ref()?.get(&color)?.numbers.as_ref()?;
+    Some((numbers.as_ptr(), numbers.len()))
 }
 
 /// Whether a color was made in a gray space, where it has one number besides the alpha.
@@ -228,7 +267,10 @@ pub(super) extern "C" fn color_release(color: Id) {
                 meta.ref_count -= 1;
                 0
             }
-            Some(_) => map.remove(&color).map_or(0, |meta| meta.pattern),
+            Some(_) => map.remove(&color).map_or(0, |meta| {
+                meta.sheets.iter().for_each(|&(_, sheet)| counted::release(sheet));
+                meta.pattern
+            }),
             None => 0,
         }
     };
@@ -254,7 +296,7 @@ fn ensure_type_ids() -> &'static CoreTypeIds {
 
 /// Whether a color space holds Lab numbers.
 pub(crate) fn is_lab_space(space: Id) -> bool {
-    space_meta(space).is_some_and(|meta| meta.model == MODEL_LAB)
+    space_get_model(space) == MODEL_LAB
 }
 
 fn space_meta(space: Id) -> Option<ColorSpaceMeta> {
@@ -276,7 +318,7 @@ fn color_meta(color: Id) -> Option<ColorMeta> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
-        .and_then(|table| table.get(&color).copied())
+        .and_then(|table| table.get(&color).cloned())
 }
 
 fn make_extended_space(backing: Space, meta: ColorSpaceMeta) -> Id {
@@ -344,18 +386,22 @@ extern "C" fn color_create_copy(color: Id) -> Id {
         return 0;
     };
     let copy = make_color(rgba);
-    if let Some(mut meta) = color_meta(color) {
-        if meta.pattern != 0 {
-            counted::retain(meta.pattern);
-        }
-        meta.ref_count = 1;
-        COLOR_META
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_or_insert_with(HashMap::new)
-            .insert(copy, meta);
+    if let Some(meta) = color_meta(color) {
+        keep_copy(copy, meta);
     }
     copy
+}
+
+fn keep_copy(copy: Id, mut meta: ColorMeta) {
+    if meta.pattern != 0 {
+        counted::retain(meta.pattern);
+    }
+    meta.ref_count = 1;
+    COLOR_META
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(copy, meta);
 }
 
 extern "C" fn color_create_copy_with_alpha(color: Id, alpha: f64) -> Id {
@@ -365,15 +411,10 @@ extern "C" fn color_create_copy_with_alpha(color: Id, alpha: f64) -> Id {
     rgba[3] = alpha.clamp(0.0, 1.0);
     let copy = make_color(rgba);
     if let Some(mut meta) = color_meta(color) {
-        if meta.pattern != 0 {
-            counted::retain(meta.pattern);
+        if let Some(last) = meta.numbers.as_mut().and_then(|numbers| numbers.last_mut()) {
+            *last = rgba[3];
         }
-        meta.ref_count = 1;
-        COLOR_META
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get_or_insert_with(HashMap::new)
-            .insert(copy, meta);
+        keep_copy(copy, meta);
     }
     copy
 }
@@ -425,6 +466,8 @@ extern "C" fn color_create_with_pattern(space: Id, pattern: Id, components: *con
                 space,
                 pattern,
                 ref_count: 1,
+                numbers: None,
+                sheets: Vec::new(),
             },
         );
     color
@@ -432,73 +475,6 @@ extern "C" fn color_create_with_pattern(space: Id, pattern: Id, components: *con
 
 extern "C" fn color_get_pattern(color: Id) -> Id {
     color_meta(color).map_or(0, |meta| meta.pattern)
-}
-
-extern "C" fn space_create_device_cmyk() -> Id {
-    *DEVICE_CMYK_SPACE.get_or_init(|| {
-        make_extended_space(
-            Space::Rgb,
-            ColorSpaceMeta {
-                model: MODEL_CMYK,
-                components: CMYK_COMPONENT_COUNT,
-                base_space: 0,
-                table_count: 0,
-                table_bytes: Vec::new(),
-            },
-        )
-    })
-}
-
-extern "C" fn space_create_calibrated_gray(white_point: *const f64, _black_point: *const f64, _gamma: f64) -> Id {
-    if white_point.is_null() {
-        return 0;
-    }
-    space_object(Space::Gray)
-}
-
-extern "C" fn space_create_calibrated_rgb(
-    white_point: *const f64,
-    _black_point: *const f64,
-    _gamma: *const f64,
-    _matrix: *const f64,
-) -> Id {
-    if white_point.is_null() {
-        return 0;
-    }
-    space_object(Space::Rgb)
-}
-
-extern "C" fn space_create_lab(white_point: *const f64, _black_point: *const f64, _range: *const f64) -> Id {
-    if white_point.is_null() {
-        return 0;
-    }
-    make_extended_space(
-        Space::Rgb,
-        ColorSpaceMeta {
-            model: MODEL_LAB,
-            components: LAB_COMPONENT_COUNT,
-            base_space: 0,
-            table_count: 0,
-            table_bytes: Vec::new(),
-        },
-    )
-}
-
-extern "C" fn space_create_icc_based(component_count: usize, _range: *const f64, _profile: Id, alternate: Id) -> Id {
-    match component_count {
-        GRAY_COMPONENT_COUNT => space_object(Space::Gray),
-        RGB_COMPONENT_COUNT => space_object(Space::Rgb),
-        CMYK_COMPONENT_COUNT => space_create_device_cmyk(),
-        _ if alternate != 0 => alternate,
-        _ => 0,
-    }
-}
-
-extern "C" fn space_create_with_icc_profile(profile_data: Id) -> Id {
-    if profile_data == 0 {
-        return 0;
-    }
-    space_object(Space::Rgb)
 }
 
 extern "C" fn space_create_pattern(base_space: Id) -> Id {
@@ -523,10 +499,7 @@ extern "C" fn space_create_with_name(name: Id) -> Id {
     if name == 0 || !string::is_string(name) {
         return 0;
     }
-    match string::get(name).as_str() {
-        KEY_COLOR_SPACE_GENERIC_CMYK => space_create_device_cmyk(),
-        name => named_space(name),
-    }
+    named_space(&string::get(name))
 }
 
 extern "C" fn space_get_model(space: Id) -> i32 {
@@ -534,6 +507,7 @@ extern "C" fn space_get_model(space: Id) -> i32 {
         return meta.model;
     }
     match space_of(space) {
+        Space::Managed(model) => model.model_number(),
         Space::Gray => MODEL_MONOCHROME,
         Space::Rgb => MODEL_RGB,
         Space::Indexed(_) => MODEL_INDEXED,

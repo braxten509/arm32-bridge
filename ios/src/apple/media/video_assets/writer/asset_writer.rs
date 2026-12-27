@@ -1,0 +1,557 @@
+//! `AVAssetWriter`: creates QuickTime/MP4 files, manages writing sessions, and finalizes tracks.
+//!
+//! Used by `super::{inputs, mod}` to coordinate track inputs, session timing, and movie header
+//! serialization. Uses `super::{inputs, metadata, movie}`, `crate::apple::media::core_video`,
+//! `crate::apple::services::extras`, and `crate::apple::shared`.
+//!
+//! Main parts, in order: status/file-type constants and `WriterState`, `register`, module-internal
+//! writer helpers, and `AVAssetWriter` Objective-C methods.
+
+use std::sync::Mutex;
+
+use super::super::{AUDIO, ERROR_DOMAIN, ERROR_UNKNOWN, VIDEO};
+use super::inputs;
+use super::metadata;
+use super::movie::Movie;
+use crate::apple::core_data::{collections, string};
+use crate::apple::media::core_video::CmTime;
+use crate::apple::services::extras;
+use crate::apple::shared::described::Kind::{Copied, Flag, Weak, Whole as Number};
+use crate::apple::shared::described::{extend, Described, BARE};
+use crate::apple::shared::held::Kind;
+use crate::apple::shared::object::{class_methods, did_change, methods, will_change};
+use crate::apple::shared::properties::{property_get, property_set};
+use crate::apple::shared::{counted, done_blocks};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::loader::symbols::leak;
+
+/// `AVAssetWriterStatus` values matching Apple's public enum.
+pub(super) const STATUS_UNKNOWN: isize = 0;
+pub(super) const STATUS_WRITING: isize = 1;
+pub(super) const STATUS_COMPLETED: isize = 2;
+pub(super) const STATUS_FAILED: isize = 3;
+pub(super) const STATUS_CANCELLED: isize = 4;
+
+const FILE_TYPE_QUICKTIME: &str = "com.apple.quicktime-movie";
+const FILE_TYPE_MP4: &str = "public.mpeg-4";
+const FILE_TYPE_APPLE_VIDEO: &str = "com.apple.m4v-video";
+const FILE_TYPE_APPLE_AUDIO: &str = "com.apple.m4a-audio";
+
+const WRITER_PROPERTIES: &[Described] = &[Described {
+    name: "AVAssetWriter",
+    properties: &[
+        ("metadata", Copied),
+        ("shouldOptimizeForNetworkUse", Flag(false)),
+        ("directoryForTemporaryFiles", Copied),
+        ("movieTimeScale", Number(0)),
+        ("outputFileTypeProfile", Copied),
+        ("delegate", Weak),
+    ],
+    ..BARE
+}];
+
+struct WriterState {
+    url: Id,
+    path: String,
+    file_type: Id,
+    quicktime: bool,
+    status: isize,
+    error: Id,
+    inputs: Vec<Id>,
+    input_groups: Vec<Id>,
+    movie: Option<Movie>,
+    session_start: Option<f64>,
+    session_end: Option<f64>,
+}
+
+impl Drop for WriterState {
+    fn drop(&mut self) {
+        if let Some(movie) = self.movie.take() {
+            movie.discard();
+        }
+        counted::release(self.url);
+        counted::release(self.file_type);
+        counted::release(self.error);
+        for input in self.inputs.drain(..) {
+            counted::release(input);
+        }
+        for group in self.input_groups.drain(..) {
+            counted::release(group);
+        }
+    }
+}
+
+static WRITERS: Kind<Mutex<WriterState>> = Kind::new("AVAssetWriter");
+
+/// Registers `AVAssetWriter` and all its initializers, properties, and session lifecycle methods.
+pub(super) fn register() {
+    WRITERS.define();
+    extend(WRITER_PROPERTIES);
+    let class = WRITERS.class();
+    class_methods(
+        class,
+        &[("assetWriterWithURL:fileType:error:", writer_with_url as usize)],
+    );
+    methods(
+        class,
+        &[
+            ("initWithURL:fileType:error:", writer_init_url as usize),
+            ("initWithContentType:", writer_init_content_type as usize),
+            ("outputURL", writer_output_url as usize),
+            ("outputFileType", writer_output_file_type as usize),
+            ("availableMediaTypes", writer_available_media_types as usize),
+            ("status", writer_status_method as usize),
+            ("error", writer_error as usize),
+            ("movieFragmentInterval", writer_fragment_interval as usize),
+            ("setMovieFragmentInterval:", writer_set_fragment_interval as usize),
+            ("overallDurationHint", writer_duration_hint as usize),
+            ("setOverallDurationHint:", writer_set_duration_hint as usize),
+            ("initialSegmentStartTime", writer_initial_segment_start as usize),
+            ("setInitialSegmentStartTime:", writer_set_initial_segment_start as usize),
+            ("preferredOutputSegmentInterval", writer_segment_interval as usize),
+            (
+                "setPreferredOutputSegmentInterval:",
+                writer_set_segment_interval as usize,
+            ),
+            ("inputs", writer_inputs as usize),
+            ("inputGroups", writer_input_groups as usize),
+            (
+                "canApplyOutputSettings:forMediaType:",
+                writer_can_apply_settings as usize,
+            ),
+            ("canAddInput:", writer_can_add_input as usize),
+            ("addInput:", writer_add_input as usize),
+            ("canAddInputGroup:", writer_can_add_input_group as usize),
+            ("addInputGroup:", writer_add_input_group as usize),
+            ("startWriting", writer_start_writing as usize),
+            ("startSessionAtSourceTime:", writer_start_session as usize),
+            ("endSessionAtSourceTime:", writer_end_session as usize),
+            ("cancelWriting", writer_cancel_writing as usize),
+            ("finishWriting", writer_finish_writing as usize),
+            (
+                "finishWritingWithCompletionHandler:",
+                writer_finish_with_handler as usize,
+            ),
+        ],
+    );
+}
+
+/// Returns the current `AVAssetWriterStatus` of `writer`.
+pub(super) fn status_of(writer: Id) -> isize {
+    let Some(lock) = WRITERS.value(writer) else {
+        return STATUS_FAILED;
+    };
+    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).status
+}
+
+/// Runs `work` on the writer's active `Movie` and session start time, if writing is underway.
+pub(super) fn with_movie<Output>(
+    writer: Id,
+    work: impl FnOnce(&mut Movie, Option<f64>) -> Result<Output, String>,
+) -> Result<Output, String> {
+    let Some(lock) = WRITERS.value(writer) else {
+        return Err("the asset writer is gone".into());
+    };
+    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if state.status != STATUS_WRITING {
+        return Err("the asset writer is not writing".into());
+    }
+    let session_start = state.session_start;
+    let Some(movie) = state.movie.as_mut() else {
+        return Err("the movie file is not open".into());
+    };
+    work(movie, session_start)
+}
+
+/// Transitions `writer` into `STATUS_FAILED` with an `AVFoundationErrorDomain` error.
+pub(super) fn fail_writer(writer: Id, code: isize, message: &str) {
+    let Some(lock) = WRITERS.value(writer) else {
+        return;
+    };
+    will_change(writer, "status");
+    will_change(writer, "error");
+    let old_error = {
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.status = STATUS_FAILED;
+        let new_error = extras::error(ERROR_DOMAIN, code, message);
+        std::mem::replace(&mut state.error, new_error)
+    };
+    counted::release(old_error);
+    did_change(writer, "error");
+    did_change(writer, "status");
+}
+
+fn is_supported_file_type(kind: &str) -> bool {
+    matches!(
+        kind,
+        FILE_TYPE_QUICKTIME | FILE_TYPE_MP4 | FILE_TYPE_APPLE_VIDEO | FILE_TYPE_APPLE_AUDIO
+    )
+}
+
+fn set_out_error(error: *mut Id, message: &str) {
+    if !error.is_null() {
+        let created = extras::error(ERROR_DOMAIN, ERROR_UNKNOWN, message);
+        unsafe { *error = counted::autorelease(created) };
+    }
+}
+
+fn url_file_path(url: Id) -> Option<String> {
+    if url == 0 || !runtime::responds(url, "path") {
+        return None;
+    }
+    let path = string::get(runtime::send(url, "path", &[]));
+    (!path.is_empty()).then_some(path)
+}
+
+fn read_time_property(object: Id, key: &'static str) -> CmTime {
+    property_get(object, key)
+        .map(|pointer| unsafe { *(pointer as *const CmTime) })
+        .unwrap_or(CmTime::INVALID)
+}
+
+fn store_time_property(object: Id, key: &'static str, value: CmTime) {
+    property_set(object, key, leak(value) as u64);
+}
+
+extern "C" fn writer_with_url(class: Class, _: Sel, url: Id, file_type: Id, error: *mut Id) -> Id {
+    let instance = runtime::alloc_instance(class);
+    let initialized = writer_init_url(instance, 0, url, file_type, error);
+    if initialized == 0 {
+        0
+    } else {
+        counted::autorelease(initialized)
+    }
+}
+
+extern "C" fn writer_init_url(this: Id, _: Sel, url: Id, file_type: Id, error: *mut Id) -> Id {
+    let Some(path) = url_file_path(url) else {
+        set_out_error(error, "The output URL is not a local file path");
+        return 0;
+    };
+    let kind_text = string::get(file_type);
+    if !is_supported_file_type(&kind_text) {
+        set_out_error(error, "This output file type is not supported");
+        return 0;
+    }
+    let state = WriterState {
+        url: counted::retain(url),
+        path,
+        file_type: if file_type != 0 {
+            runtime::send(file_type, "copy", &[])
+        } else {
+            string::make(FILE_TYPE_MP4)
+        },
+        quicktime: kind_text == FILE_TYPE_QUICKTIME,
+        status: STATUS_UNKNOWN,
+        error: 0,
+        inputs: Vec::new(),
+        input_groups: Vec::new(),
+        movie: None,
+        session_start: None,
+        session_end: None,
+    };
+    WRITERS.adopt(this, Mutex::new(state))
+}
+
+extern "C" fn writer_init_content_type(this: Id, _: Sel, content_type: Id) -> Id {
+    let identifier = if content_type != 0 && runtime::responds(content_type, "identifier") {
+        string::get(runtime::send(content_type, "identifier", &[]))
+    } else {
+        FILE_TYPE_MP4.to_string()
+    };
+    let state = WriterState {
+        url: 0,
+        path: String::new(),
+        file_type: string::make(&identifier),
+        quicktime: identifier == FILE_TYPE_QUICKTIME,
+        status: STATUS_UNKNOWN,
+        error: 0,
+        inputs: Vec::new(),
+        input_groups: Vec::new(),
+        movie: None,
+        session_start: None,
+        session_end: None,
+    };
+    WRITERS.adopt(this, Mutex::new(state))
+}
+
+extern "C" fn writer_output_url(this: Id, _: Sel) -> Id {
+    WRITERS.value(this).map_or(0, |lock| {
+        lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).url
+    })
+}
+
+extern "C" fn writer_output_file_type(this: Id, _: Sel) -> Id {
+    WRITERS.value(this).map_or(0, |lock| {
+        lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).file_type
+    })
+}
+
+extern "C" fn writer_available_media_types(_this: Id, _: Sel) -> Id {
+    let items = [
+        string::make(VIDEO),
+        string::make(AUDIO),
+        string::make("text"),
+        string::make("sbtl"),
+        string::make("meta"),
+    ];
+    let array = collections::array_autoreleased(&items);
+    for item in items {
+        counted::release(item);
+    }
+    array
+}
+
+extern "C" fn writer_status_method(this: Id, _: Sel) -> isize {
+    status_of(this)
+}
+
+extern "C" fn writer_error(this: Id, _: Sel) -> Id {
+    WRITERS.value(this).map_or(0, |lock| {
+        lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).error
+    })
+}
+
+extern "C" fn writer_fragment_interval(this: Id, _: Sel) -> CmTime {
+    read_time_property(this, "movieFragmentInterval")
+}
+
+extern "C" fn writer_set_fragment_interval(this: Id, _: Sel, value: CmTime) {
+    store_time_property(this, "movieFragmentInterval", value);
+}
+
+extern "C" fn writer_duration_hint(this: Id, _: Sel) -> CmTime {
+    read_time_property(this, "overallDurationHint")
+}
+
+extern "C" fn writer_set_duration_hint(this: Id, _: Sel, value: CmTime) {
+    store_time_property(this, "overallDurationHint", value);
+}
+
+extern "C" fn writer_initial_segment_start(this: Id, _: Sel) -> CmTime {
+    read_time_property(this, "initialSegmentStartTime")
+}
+
+extern "C" fn writer_set_initial_segment_start(this: Id, _: Sel, value: CmTime) {
+    store_time_property(this, "initialSegmentStartTime", value);
+}
+
+extern "C" fn writer_segment_interval(this: Id, _: Sel) -> CmTime {
+    read_time_property(this, "preferredOutputSegmentInterval")
+}
+
+extern "C" fn writer_set_segment_interval(this: Id, _: Sel, value: CmTime) {
+    store_time_property(this, "preferredOutputSegmentInterval", value);
+}
+
+extern "C" fn writer_inputs(this: Id, _: Sel) -> Id {
+    let Some(lock) = WRITERS.value(this) else {
+        return collections::array_autoreleased(&[]);
+    };
+    let list = lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .inputs
+        .clone();
+    collections::array_autoreleased(&list)
+}
+
+extern "C" fn writer_input_groups(this: Id, _: Sel) -> Id {
+    let Some(lock) = WRITERS.value(this) else {
+        return collections::array_autoreleased(&[]);
+    };
+    let list = lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .input_groups
+        .clone();
+    collections::array_autoreleased(&list)
+}
+
+extern "C" fn writer_can_apply_settings(_this: Id, _: Sel, _settings: Id, media_type: Id) -> bool {
+    matches!(
+        string::get(media_type).as_str(),
+        VIDEO | AUDIO | "text" | "sbtl" | "clcp" | "meta"
+    )
+}
+
+extern "C" fn writer_can_add_input(this: Id, _: Sel, input: Id) -> bool {
+    if input == 0 {
+        return false;
+    }
+    let Some(lock) = WRITERS.value(this) else {
+        return false;
+    };
+    let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.status == STATUS_UNKNOWN && !state.inputs.contains(&input) && inputs::owner_of(input) == 0
+}
+
+extern "C" fn writer_add_input(this: Id, selector: Sel, input: Id) {
+    if !writer_can_add_input(this, selector, input) {
+        return;
+    }
+    if let Some(lock) = WRITERS.value(this) {
+        lock.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .inputs
+            .push(counted::retain(input));
+        inputs::attach_to_writer(input, this);
+    }
+}
+
+extern "C" fn writer_can_add_input_group(this: Id, _: Sel, group: Id) -> bool {
+    if group == 0 {
+        return false;
+    }
+    let Some(lock) = WRITERS.value(this) else {
+        return false;
+    };
+    let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.status == STATUS_UNKNOWN && !state.input_groups.contains(&group)
+}
+
+extern "C" fn writer_add_input_group(this: Id, selector: Sel, group: Id) {
+    if !writer_can_add_input_group(this, selector, group) {
+        return;
+    }
+    for input in collections::array_items(runtime::send(group, "inputs", &[])) {
+        if writer_can_add_input(this, selector, input) {
+            writer_add_input(this, selector, input);
+        }
+    }
+    if let Some(lock) = WRITERS.value(this) {
+        lock.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .input_groups
+            .push(counted::retain(group));
+    }
+}
+
+extern "C" fn writer_start_writing(this: Id, _: Sel) -> bool {
+    let Some(lock) = WRITERS.value(this) else {
+        return false;
+    };
+    let (path, quicktime, input_list) = {
+        let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.status != STATUS_UNKNOWN || state.path.is_empty() {
+            return false;
+        }
+        (state.path.clone(), state.quicktime, state.inputs.clone())
+    };
+    let metadata_list = runtime::send(this, "metadata", &[]);
+    let mut movie = match Movie::create(&path, quicktime) {
+        Ok(movie) => movie,
+        Err(error) => {
+            fail_writer(this, ERROR_UNKNOWN, &format!("Cannot create movie file: {error}"));
+            return false;
+        }
+    };
+    movie.facts = metadata::extract_pairs(metadata_list);
+    for input in &input_list {
+        inputs::prepare_track(*input, &mut movie);
+    }
+    will_change(this, "status");
+    {
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.movie = Some(movie);
+        state.status = STATUS_WRITING;
+    }
+    did_change(this, "status");
+    true
+}
+
+extern "C" fn writer_start_session(this: Id, _: Sel, start_time: CmTime) {
+    let Some(lock) = WRITERS.value(this) else {
+        return;
+    };
+    let inputs_to_wake = {
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.status != STATUS_WRITING {
+            return;
+        }
+        state.session_start = Some(if start_time.is_numeric() {
+            start_time.seconds()
+        } else {
+            0.0
+        });
+        state.inputs.clone()
+    };
+    for input in inputs_to_wake {
+        inputs::notify_ready_if_requested(input);
+    }
+}
+
+extern "C" fn writer_end_session(this: Id, _: Sel, end_time: CmTime) {
+    if let Some(lock) = WRITERS.value(this) {
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.status == STATUS_WRITING && end_time.is_numeric() {
+            state.session_end = Some(end_time.seconds());
+        }
+    }
+}
+
+extern "C" fn writer_cancel_writing(this: Id, _: Sel) {
+    let Some(lock) = WRITERS.value(this) else {
+        return;
+    };
+    will_change(this, "status");
+    let (movie, input_list) = {
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if matches!(state.status, STATUS_COMPLETED | STATUS_FAILED | STATUS_CANCELLED) {
+            return;
+        }
+        state.status = STATUS_CANCELLED;
+        (state.movie.take(), state.inputs.clone())
+    };
+    for input in input_list {
+        inputs::mark_input_finished(input);
+    }
+    if let Some(movie) = movie {
+        movie.discard();
+    }
+    did_change(this, "status");
+}
+
+fn finish_sync(writer: Id) -> bool {
+    let Some(lock) = WRITERS.value(writer) else {
+        return false;
+    };
+    let optimize = (runtime::send(writer, "shouldOptimizeForNetworkUse", &[]) & 0xFF) != 0;
+    let (mut movie, input_list, session_start) = {
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.status != STATUS_WRITING {
+            return state.status == STATUS_COMPLETED;
+        }
+        let Some(movie) = state.movie.take() else {
+            return false;
+        };
+        (movie, state.inputs.clone(), state.session_start)
+    };
+    for input in input_list {
+        if let Err(error) = inputs::finish_input(input, &mut movie, session_start) {
+            movie.discard();
+            fail_writer(writer, ERROR_UNKNOWN, &error);
+            return false;
+        }
+    }
+    if let Err(error) = movie.finish(optimize) {
+        fail_writer(writer, ERROR_UNKNOWN, &format!("Cannot finish movie file: {error}"));
+        return false;
+    }
+    will_change(writer, "status");
+    {
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.status = STATUS_COMPLETED;
+    }
+    did_change(writer, "status");
+    true
+}
+
+extern "C" fn writer_finish_writing(this: Id, _: Sel) -> bool {
+    finish_sync(this)
+}
+
+extern "C" fn writer_finish_with_handler(this: Id, _: Sel, handler: usize) {
+    finish_sync(this);
+    done_blocks::tell(handler, &[]);
+}

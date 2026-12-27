@@ -104,4 +104,32 @@ impl Canvas {
     pub(super) fn is_clipped_to_box(&self) -> bool {
         self.state.clip.as_ref().is_none_or(Clip::is_box)
     }
+
+    /// Intersects the active clip with a full-canvas `mask` (`width * height`, rows from the bottom).
+    pub(in crate::apple::graphics::drawing) fn clip_to_full_mask(&mut self, mask: &[f32]) {
+        let (across, up) = self.limits();
+        if across.is_empty() || up.is_empty() || mask.len() != self.width * self.height {
+            self.state.clip = Some(Clip::default());
+            return;
+        }
+        let mut shares = Vec::with_capacity(across.len() * up.len());
+        for y in up.clone() {
+            let row = y * self.width;
+            for x in across.clone() {
+                let current = self.state.clip.as_ref().map_or(1.0, |clip| clip.share(x, y));
+                shares.push(mask[row + x] * current);
+            }
+        }
+        self.state.clip = Some(Clip::from_shares(across, up, shares));
+    }
+
+    /// Replaces the active clip with a full-canvas `mask` and returns the previous clip.
+    pub(in crate::apple::graphics::drawing) fn replace_clip_with_full_mask(&mut self, mask: Vec<f32>) -> Option<Clip> {
+        let next = if mask.len() == self.width * self.height {
+            Clip::from_shares(0..self.width, 0..self.height, mask)
+        } else {
+            Clip::default()
+        };
+        self.state.clip.replace(next)
+    }
 }

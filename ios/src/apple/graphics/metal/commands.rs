@@ -26,7 +26,7 @@ use super::constants::{
 };
 use super::metal_layer::{drawable_mark_presented, drawable_present_request};
 use super::render_encoder::make_render_encoder;
-use super::{define_metal_class, make_error};
+use super::{define_metal_class, make_error, newer::counters, newer::waiting};
 use super::{events, handlers};
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
@@ -60,7 +60,18 @@ struct CommandBufferState {
     signals: Vec<(Id, u64)>,
     /// Pictures of this project's own that a pass shows.
     pictures: Vec<ChipPicture>,
+    /// Work told when the commands started and ended, in nanoseconds, once they have run.
+    after_run: Vec<AfterRun>,
+    /// Events that must reach a value before the commands run.
+    waits: Vec<(Id, u64)>,
+    /// The label of each finished encoder, told in errors when the game asked for that.
+    encoders: Vec<String>,
+    error_options: usize,
+    /// When the commands started and ended, in nanoseconds.
+    times: (u64, u64),
 }
+
+pub(super) type AfterRun = Box<dyn FnOnce(u64, u64) + Send>;
 
 static QUEUES: OnceLock<Mutex<HashMap<Id, QueueState>>> = OnceLock::new();
 static COMMAND_BUFFERS: OnceLock<Mutex<HashMap<Id, CommandBufferState>>> = OnceLock::new();
@@ -130,7 +141,7 @@ pub(super) fn register() {
             ("pushDebugGroup:", command_buffer_noop_id as usize),
             ("popDebugGroup", command_buffer_noop as usize),
             ("encodeSignalEvent:value:", command_buffer_signal_event as usize),
-            ("encodeWaitForEvent:value:", command_buffer_noop_event as usize),
+            ("encodeWaitForEvent:value:", command_buffer_wait_event as usize),
         ],
     );
 }
@@ -167,12 +178,7 @@ pub(super) fn hold_resource(command_buffer: Id, resource: Id) {
 
 /// Keeps `picture` as it is until `command_buffer` has run.
 pub(super) fn hold_picture(command_buffer: Id, picture: &ChipPicture) {
-    let mut guard = command_buffers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(state) = guard.get_mut(&command_buffer) {
-        state.pictures.push(picture.clone());
-    }
+    with_buffer_mut(command_buffer, |state| state.pictures.push(picture.clone()));
 }
 
 /// Appends a completed encoder command batch and its referenced CPU-synced buffers.
@@ -262,6 +268,11 @@ fn make_command_buffer(queue: Id, retained_references: bool) -> Id {
                 resources: HashSet::new(),
                 signals: Vec::new(),
                 pictures: Vec::new(),
+                after_run: Vec::new(),
+                waits: Vec::new(),
+                encoders: Vec::new(),
+                error_options: 0,
+                times: (0, 0),
             },
         );
     counted::track(object, free_command_buffer);
@@ -310,6 +321,7 @@ extern "C" fn queue_noop(_this: Id, _selector: Sel) {}
 
 extern "C" fn command_buffer_render_encoder(this: Id, _selector: Sel, descriptor: Id) -> Id {
     let device = command_buffer_device(this, 0);
+    counters::note_render_samples(this, descriptor);
     make_render_encoder(device, this, descriptor)
 }
 
@@ -329,19 +341,15 @@ extern "C" fn command_buffer_blit_encoder(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn command_buffer_enqueue(this: Id, _selector: Sel) {
-    if let Some(state) = command_buffers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get_mut(&this)
-    {
+    with_buffer_mut(this, |state| {
         if state.status == COMMAND_STATUS_NOT_ENQUEUED {
             state.status = COMMAND_STATUS_ENQUEUED;
         }
-    }
+    });
 }
 
 extern "C" fn command_buffer_commit(this: Id, _selector: Sel) {
-    let extracted = {
+    let (queue, waits) = {
         let mut guard = command_buffers()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -350,6 +358,85 @@ extern "C" fn command_buffer_commit(this: Id, _selector: Sel) {
             return;
         }
         state.status = COMMAND_STATUS_COMMITTED;
+        (state.queue, std::mem::take(&mut state.waits))
+    };
+    waiting::submit(queue, this, waits);
+}
+
+/// Adds work that runs once the buffer's commands have.
+pub(super) fn add_after_run(command_buffer: Id, work: AfterRun) {
+    with_buffer_mut(command_buffer, |state| state.after_run.push(work));
+}
+
+/// Keeps the label of an encoder that ended, for the error that tells what each encoder did.
+pub(super) fn note_encoder(command_buffer: Id, label: &str) {
+    with_buffer_mut(command_buffer, |state| state.encoders.push(label.to_string()));
+}
+
+/// Sets what a command buffer descriptor says beyond the retained references.
+pub(super) fn set_options(command_buffer: Id, error_options: usize) {
+    with_buffer_mut(command_buffer, |state| state.error_options = error_options);
+}
+
+/// Has a buffer run in another queue's order, as a Metal 4 queue that commits it asks.
+pub(super) fn set_queue(command_buffer: Id, queue: Id) {
+    with_buffer_mut(command_buffer, |state| state.queue = queue);
+}
+
+pub(super) fn status_of(command_buffer: Id) -> usize {
+    command_buffer_status(command_buffer, 0)
+}
+
+pub(super) fn times_of(command_buffer: Id) -> (u64, u64) {
+    command_buffers()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&command_buffer)
+        .map_or((0, 0), |state| state.times)
+}
+
+pub(super) fn error_options_of(command_buffer: Id) -> usize {
+    command_buffers()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&command_buffer)
+        .map_or(0, |state| state.error_options)
+}
+
+/// The error of a failed run, with what each encoder did when the game asked for that; retained.
+fn execution_error(command_buffer: Id, message: &str) -> Id {
+    let (options, encoders) = command_buffers()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&command_buffer)
+        .map_or((0, Vec::new()), |state| (state.error_options, state.encoders.clone()));
+    if options & 1 == 0 {
+        return counted::retain(make_error(
+            COMMAND_BUFFER_ERROR_DOMAIN,
+            COMMAND_BUFFER_ERROR_INTERNAL,
+            message,
+        ));
+    }
+    counted::retain(waiting::error_with_encoders(
+        COMMAND_BUFFER_ERROR_DOMAIN,
+        COMMAND_BUFFER_ERROR_INTERNAL,
+        message,
+        &encoders,
+    ))
+}
+
+fn nanoseconds_now() -> u64 {
+    super::newer::nanoseconds_now()
+}
+
+/// Runs a committed buffer's commands; `waiting.rs` calls this once its events have come.
+pub(super) fn run_committed(this: Id) {
+    let extracted = {
+        let mut guard = command_buffers()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(state) = guard.get_mut(&this) else { return };
+        state.status = COMMAND_STATUS_SCHEDULED;
         (
             std::mem::take(&mut state.commands),
             std::mem::take(&mut state.presents),
@@ -359,10 +446,20 @@ extern "C" fn command_buffer_commit(this: Id, _selector: Sel) {
             std::mem::take(&mut state.resources),
             std::mem::take(&mut state.pictures),
             std::mem::take(&mut state.signals),
+            std::mem::take(&mut state.after_run),
         )
     };
-    let (commands, presents, presented_drawables, sync_in_buffers, sync_out_buffers, resources, pictures, signals) =
-        extracted;
+    let (
+        commands,
+        presents,
+        presented_drawables,
+        sync_in_buffers,
+        sync_out_buffers,
+        resources,
+        pictures,
+        signals,
+        after,
+    ) = extracted;
 
     // A buffer the GPU writes is read back whole, so it needs the CPU's bytes first too.
     let written_only = sync_out_buffers.iter().filter(|&id| !sync_in_buffers.contains(id));
@@ -370,12 +467,15 @@ extern "C" fn command_buffer_commit(this: Id, _selector: Sel) {
         sync_buffer_to_gpu(buffer_id);
     }
 
+    let started = nanoseconds_now();
     let execution_result = backend().execute_commands(&commands, &presents);
+    let ended = nanoseconds_now().max(started + 1);
     drop(pictures);
 
     for buffer_id in sync_out_buffers {
         sync_buffer_from_gpu(buffer_id);
     }
+    after.into_iter().for_each(|work| work(started, ended));
 
     for drawable in &presented_drawables {
         drawable_mark_presented(*drawable);
@@ -386,7 +486,7 @@ extern "C" fn command_buffer_commit(this: Id, _selector: Sel) {
         Ok(()) => (COMMAND_STATUS_COMPLETED, 0),
         Err(message) => {
             crate::log!("Metal: command buffer execution failed: {message}");
-            let error = make_error(COMMAND_BUFFER_ERROR_DOMAIN, COMMAND_BUFFER_ERROR_INTERNAL, &message);
+            let error = execution_error(this, &message);
             (COMMAND_STATUS_ERROR, counted::retain(error))
         }
     };
@@ -400,6 +500,7 @@ extern "C" fn command_buffer_commit(this: Id, _selector: Sel) {
         };
         state.status = status;
         state.error = error;
+        state.times = (started, ended);
         (
             std::mem::take(&mut state.scheduled_handlers),
             std::mem::take(&mut state.completed_handlers),
@@ -413,6 +514,7 @@ extern "C" fn command_buffer_commit(this: Id, _selector: Sel) {
     presented_drawables.into_iter().for_each(counted::release);
     let handlers = scheduled.into_iter().chain(completed).collect();
     handlers::call_later(this, handlers, resources.into_iter().collect());
+    waiting::finished();
 }
 
 extern "C" fn command_buffer_present_drawable(this: Id, _selector: Sel, drawable: Id) {
@@ -438,10 +540,11 @@ extern "C" fn command_buffer_present_drawable_after_duration(this: Id, _selector
 
 /// The commands themselves are over when `commit` returns; only the game's blocks may still be running.
 extern "C" fn command_buffer_wait(this: Id, _selector: Sel) {
+    waiting::wait_for(this);
     handlers::wait(this);
 }
 
-extern "C" fn command_buffer_add_scheduled_handler(this: Id, _selector: Sel, handler: usize) {
+fn add_command_handler(this: Id, handler: usize, completed: bool) {
     if handler == 0 {
         return;
     }
@@ -457,127 +560,117 @@ extern "C" fn command_buffer_add_scheduled_handler(this: Id, _selector: Sel, han
             block_release(copied as *mut BlockHeader);
             return;
         };
-        if state.status >= COMMAND_STATUS_SCHEDULED {
+        let threshold = if completed {
+            COMMAND_STATUS_COMPLETED
+        } else {
+            COMMAND_STATUS_SCHEDULED
+        };
+        if state.status >= threshold {
             true
         } else {
-            state.scheduled_handlers.push(copied);
+            if completed {
+                state.completed_handlers.push(copied);
+            } else {
+                state.scheduled_handlers.push(copied);
+            }
             false
         }
     };
     if already_done {
         handlers::call_later(this, vec![copied], Vec::new());
     }
+}
+
+extern "C" fn command_buffer_add_scheduled_handler(this: Id, _selector: Sel, handler: usize) {
+    add_command_handler(this, handler, false);
 }
 
 extern "C" fn command_buffer_add_completed_handler(this: Id, _selector: Sel, handler: usize) {
-    if handler == 0 {
-        return;
-    }
-    let copied = block_copy(handler as *mut BlockHeader) as usize;
-    if copied == 0 {
-        return;
-    }
-    let already_done = {
-        let mut guard = command_buffers()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(state) = guard.get_mut(&this) else {
-            block_release(copied as *mut BlockHeader);
-            return;
-        };
-        if state.status >= COMMAND_STATUS_COMPLETED {
-            true
-        } else {
-            state.completed_handlers.push(copied);
-            false
-        }
-    };
-    if already_done {
-        handlers::call_later(this, vec![copied], Vec::new());
-    }
+    add_command_handler(this, handler, true);
 }
 
-extern "C" fn command_buffer_status(this: Id, _selector: Sel) -> usize {
+fn read_buffer_field<Output>(this: Id, fallback: Output, read: impl FnOnce(&CommandBufferState) -> Output) -> Output {
     command_buffers()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&this)
-        .map(|state| state.status)
-        .unwrap_or(COMMAND_STATUS_NOT_ENQUEUED)
+        .map(read)
+        .unwrap_or(fallback)
 }
 
-extern "C" fn command_buffer_error(this: Id, _selector: Sel) -> Id {
-    command_buffers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&this)
-        .map(|state| state.error)
-        .unwrap_or(0)
-}
-
-extern "C" fn command_buffer_queue(this: Id, _selector: Sel) -> Id {
-    command_buffers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&this)
-        .map(|state| state.queue)
-        .unwrap_or(0)
-}
-
-extern "C" fn command_buffer_device(this: Id, _selector: Sel) -> Id {
-    command_buffers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&this)
-        .map(|state| state.device)
-        .unwrap_or(0)
-}
-
-extern "C" fn command_buffer_retained_references(this: Id, _selector: Sel) -> bool {
-    command_buffers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&this)
-        .map(|state| state.retained_references)
-        .unwrap_or(true)
-}
-
-extern "C" fn command_buffer_label(this: Id, _selector: Sel) -> Id {
-    command_buffers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&this)
-        .filter(|state| !state.label.is_empty())
-        .map(|state| string::make(&state.label))
-        .unwrap_or(0)
-}
-
-extern "C" fn command_buffer_set_label(this: Id, _selector: Sel, label: Id) {
-    let text = if label != 0 { string::get(label) } else { String::new() };
+fn with_buffer_mut(this: Id, update: impl FnOnce(&mut CommandBufferState)) {
     if let Some(state) = command_buffers()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_mut(&this)
     {
-        state.label = text;
+        update(state);
     }
+}
+
+extern "C" fn command_buffer_status(this: Id, _selector: Sel) -> usize {
+    read_buffer_field(this, COMMAND_STATUS_NOT_ENQUEUED, |state| state.status)
+}
+
+extern "C" fn command_buffer_error(this: Id, _selector: Sel) -> Id {
+    read_buffer_field(this, 0, |state| state.error)
+}
+
+extern "C" fn command_buffer_queue(this: Id, _selector: Sel) -> Id {
+    read_buffer_field(this, 0, |state| state.queue)
+}
+
+extern "C" fn command_buffer_device(this: Id, _selector: Sel) -> Id {
+    read_buffer_field(this, 0, |state| state.device)
+}
+
+extern "C" fn command_buffer_retained_references(this: Id, _selector: Sel) -> bool {
+    read_buffer_field(this, true, |state| state.retained_references)
+}
+
+extern "C" fn command_buffer_label(this: Id, _selector: Sel) -> Id {
+    read_buffer_field(this, 0, |state| {
+        if state.label.is_empty() {
+            0
+        } else {
+            string::make(&state.label)
+        }
+    })
+}
+
+extern "C" fn command_buffer_set_label(this: Id, _selector: Sel, label: Id) {
+    let text = if label != 0 { string::get(label) } else { String::new() };
+    with_buffer_mut(this, |state| state.label = text);
 }
 
 extern "C" fn command_buffer_noop(_this: Id, _selector: Sel) {}
 extern "C" fn command_buffer_noop_id(_this: Id, _selector: Sel, _argument: Id) {}
-extern "C" fn command_buffer_noop_event(_this: Id, _selector: Sel, _event: Id, _value: u64) {}
+extern "C" fn command_buffer_wait_event(this: Id, _selector: Sel, event: Id, value: u64) {
+    if event == 0 {
+        return;
+    }
+    with_buffer_mut(this, |state| {
+        if state.status >= COMMAND_STATUS_COMMITTED {
+            return;
+        }
+        // A value the buffer raises itself before this point needs no waiting.
+        let raised = state
+            .signals
+            .iter()
+            .any(|&(own, raised)| own == event && raised >= value);
+        if !raised {
+            state.waits.push((event, value));
+        }
+    });
+}
 
 extern "C" fn command_buffer_signal_event(this: Id, _selector: Sel, event: Id, value: u64) {
     if event == 0 {
         return;
     }
-    let mut guard = command_buffers()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(state) = guard
-        .get_mut(&this)
-        .filter(|state| state.status < COMMAND_STATUS_COMMITTED)
-    {
-        state.signals.push((counted::retain(event), value));
-    }
+    with_buffer_mut(this, |state| {
+        if state.status < COMMAND_STATUS_COMMITTED {
+            state.signals.push((counted::retain(event), value));
+        }
+    });
 }

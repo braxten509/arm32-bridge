@@ -53,6 +53,14 @@ pub(crate) enum MslAttribute {
     ThreadPositionInThreadgroup,
     ThreadsPerThreadgroup,
     ThreadIndexInThreadgroup,
+    ThreadIndexInSimdgroup,
+    ThreadsPerSimdgroup,
+    SimdgroupIndexInThreadgroup,
+    SimdgroupsPerThreadgroup,
+    ThreadExecutionWidth,
+    ThreadIndexInQuadgroup,
+    QuadgroupIndexInThreadgroup,
+    QuadgroupsPerThreadgroup,
     Other(String),
 }
 
@@ -151,6 +159,8 @@ pub(crate) struct MslProgram {
     pub(crate) samplers: Vec<MslSampler>,
     pub(crate) type_aliases: HashMap<String, MslType>,
     pub(crate) functions: Vec<MslFunction>,
+    /// Those marked `[[visible]]` or `[[stitchable]]`, which function tables can hold.
+    pub(crate) visible: Vec<String>,
     /// Functions the parser gave up on, with the reason: they matter only if something calls them.
     pub(crate) unread: HashMap<String, String>,
 }

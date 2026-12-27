@@ -8,6 +8,7 @@
 
 use super::air_math::math;
 use super::glsl_shapes::{Scalar, Shape};
+use super::glsl_subgroups::subgroup_call;
 use super::msl_scope::{common_base, convert, Term};
 
 /// Built-ins of one float argument that GLSL spells the same way.
@@ -73,6 +74,17 @@ const SPREADS_SINGLE_NUMBERS: &[&str] = &[
 
 /// Maps a Metal standard library function onto GLSL.
 pub(crate) fn built_in(helpers: &mut String, name: &str, values: Vec<(String, Shape)>) -> Result<Term, String> {
+    if name.starts_with("simd_") || name.starts_with("quad_") {
+        if name == "simd_is_helper_thread" {
+            return Ok(Term::value(
+                "gl_HelperInvocation".to_string(),
+                Shape::Scalar(Scalar::Bool),
+            ));
+        }
+        if let Some((call, shape)) = subgroup_call(helpers, name, &values) {
+            return Ok(Term::value(call, shape));
+        }
+    }
     let shapes: Vec<Shape> = values.iter().map(|(_, shape)| shape.clone()).collect();
     let first = shapes
         .first()

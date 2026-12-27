@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 
 use super::glsl_memory::Offset;
 use super::glsl_shapes::{identifier, Shape, TextureShape};
+use super::glsl_textures::{compared_name, read_name};
 use super::msl_scope::{bounds_text, convert, BufferKey, EmittedHelper, HandedKey, Term, Translator};
 use super::msl_statements::{ReturnStyle, Writer};
 use super::msl_templates::{fill_in, type_from_text, Bound, Bounds};
@@ -55,13 +56,20 @@ impl Translator<'_> {
                     return Err(format!("'{}' needs a texture", parameter.name));
                 };
                 let following = samplers.iter().find(|(place, _)| *place > position);
-                self.note_sampler(&name, following.or(samplers.last()).map(|(_, sampler)| *sampler));
+                let chosen = following.or(samplers.last()).map(|(_, sampler)| *sampler);
+                self.note_sampler(&name, chosen, false);
+                self.note_sampler(&name, chosen, true);
                 handed[position] = Handed::Texture(self.texture_source(&name));
-                textures.push((position, name.clone()));
+                textures.push((position, passed.len(), name.clone()));
                 passed.push(name);
                 continue;
             }
             let shape = shapes[position].clone()?;
+            if let Some((text, given)) = self.local_array(parameter, argument)? {
+                passed.push(text);
+                handed[position] = Handed::Array(given);
+                continue;
+            }
             if is_output(parameter) {
                 let Term::Value {
                     text,
@@ -92,14 +100,65 @@ impl Translator<'_> {
         }
 
         let (called, returns) = self.with_bounds(bounds, |this| this.emit_helper(chosen, &handed))?;
-        for (_, name) in textures.iter().filter(|(place, _)| called.compared.contains(place)) {
-            self.compared_parameters.insert(name.clone());
+        let written = self.written_places(chosen, |texture| texture.written);
+        let read_too = self.written_places(chosen, |texture| texture.read_write);
+        for (position, place, name) in textures {
+            let compared = called.compared.contains(&position);
+            let mut uniforms = Vec::new();
+            if written.contains(&position) {
+                // One that is also read is handed over twice.
+                uniforms.push(name.clone());
+                if read_too.contains(&position) {
+                    uniforms.push(read_name(&name));
+                }
+            } else if !compared || called.plain.contains(&position) {
+                uniforms.push(self.note_sampling(&name, false));
+            }
+            if compared {
+                uniforms.push(self.note_sampling(&name, true));
+            }
+            passed[place] = uniforms.join(", ");
         }
         let call = format!("{}({})", called.name, passed.join(", "));
         Ok(match returns {
             Some(shape) => Term::value(call, shape),
             None => Term::Nothing(call),
         })
+    }
+
+    /// The local array an argument hands to a pointer of the thread's own memory, if it is one.
+    fn local_array(
+        &mut self,
+        parameter: &MslParameter,
+        argument: &MslExpression,
+    ) -> Result<Option<(String, Shape)>, String> {
+        let local = matches!(parameter.address_space, AddressSpace::Thread | AddressSpace::None);
+        if !(local && parameter.parameter_type.is_pointer) {
+            return Ok(None);
+        }
+        let pending = self.pending.clone();
+        Ok(match self.expression(argument)? {
+            Term::Value { text, shape, .. } if matches!(shape, Shape::Array(..)) => Some((text, shape)),
+            // Only looked at: the call writes down what it does another way.
+            _ => {
+                self.pending = pending;
+                None
+            }
+        })
+    }
+
+    /// The places among a function's parameters that take textures of a kind.
+    fn written_places(&mut self, index: usize, wanted: fn(&TextureShape) -> bool) -> Vec<usize> {
+        let program = self.program;
+        let parameters = program.functions[index].parameters.iter().enumerate();
+        let textures = parameters.filter_map(|(position, parameter)| {
+            let declared = self.unaliased(&parameter.parameter_type);
+            let arguments = self.filled_arguments(&declared.template_arguments);
+            TextureShape::parse(&declared.name, &arguments)
+                .filter(wanted)
+                .map(|_| position)
+        });
+        textures.collect()
     }
 
     /// The function `name` a call means, and what the open parts of a template stand for in it.
@@ -219,6 +278,7 @@ impl Translator<'_> {
         self.scopes.push(Default::default());
         let sources = std::mem::take(&mut self.texture_sources);
         let compared = std::mem::take(&mut self.compared_parameters);
+        let plain = std::mem::take(&mut self.plain_parameters);
         let mut signature = Vec::new();
         let mut textures = Vec::new();
         for (position, (parameter, given)) in function.parameters.iter().zip(handed).enumerate() {
@@ -263,6 +323,11 @@ impl Translator<'_> {
                     Term::Place { buffer, offset, shape }
                 };
                 self.declare(&parameter.name, term);
+            } else if let Handed::Array(shape) = given {
+                // A value the function may change goes in and comes back out.
+                let direction = if parameter.is_const { "" } else { "inout " };
+                signature.push(format!("{direction}{}", shape.declare(&glsl_name)));
+                self.declare(&parameter.name, Term::variable(glsl_name, shape.clone()));
             } else {
                 if parameter.parameter_type.is_pointer && parameter.address_space != AddressSpace::Thread {
                     return Err(format!("'{}' takes a buffer pointer", function.name));
@@ -285,9 +350,15 @@ impl Translator<'_> {
         self.pending = pending;
         self.texture_sources = sources;
         let compared = std::mem::replace(&mut self.compared_parameters, compared);
-        // Only now it is known which textures it compares depths with, which have a type of their own.
+        let plain = std::mem::replace(&mut self.plain_parameters, plain);
+        // Only now it is known how each texture is looked at; comparing depths takes a type of its own.
         for (_, place, name, texture) in &textures {
-            signature[*place] = texture.parameter(name, compared.contains(name));
+            let as_it_is = plain.contains(name) || !compared.contains(name);
+            let as_it_is = as_it_is.then(|| texture.parameter(name, false));
+            let by_depth = compared
+                .contains(name)
+                .then(|| texture.parameter(&compared_name(name), true));
+            signature[*place] = as_it_is.into_iter().chain(by_depth).collect::<Vec<_>>().join(", ");
         }
 
         let result = returns.as_ref().map(Shape::glsl).unwrap_or_else(|| "void".to_string());
@@ -310,12 +381,14 @@ impl Translator<'_> {
             writer.output
         );
         self.helpers_in_progress.remove(&index);
+        let looked_at = |uses: &std::collections::HashSet<String>| {
+            let used = textures.iter().filter(|(_, _, name, _)| uses.contains(name));
+            used.map(|(position, ..)| *position).collect()
+        };
         let emitted = EmittedHelper {
             name,
-            compared: textures
-                .into_iter()
-                .filter_map(|(position, _, name, _)| compared.contains(&name).then_some(position))
-                .collect(),
+            compared: looked_at(&compared),
+            plain: looked_at(&plain),
         };
         self.emitted_helpers.insert(key, emitted.clone());
         Ok((emitted, returns))
@@ -334,6 +407,8 @@ enum Handed {
     Sampler(Option<SamplerChoice>),
     /// The shader's own texture behind it.
     Texture(String),
+    /// A local array of this shape, handed to a pointer.
+    Array(Shape),
 }
 
 impl Handed {
@@ -343,6 +418,7 @@ impl Handed {
             Handed::Buffer(part) => HandedKey::Buffer(part.key()),
             Handed::Sampler(choice) => HandedKey::Sampler(*choice),
             Handed::Texture(source) => HandedKey::Texture(source.clone()),
+            Handed::Array(shape) => HandedKey::Array(shape.glsl()),
         }
     }
 }

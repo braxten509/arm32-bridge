@@ -13,6 +13,8 @@ use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
 use super::super::color_extras::is_gray_color;
+use super::super::color_extras::{own_numbers, pattern_base};
+use super::super::pattern_tiles::set_color;
 use super::super::{canvas, color_rgba, space_components, space_of, to_rgba, Shadow, Space};
 
 /// `UIColor`/`CGColor` objects store four `f64` RGBA components after their `isa` word.
@@ -174,6 +176,7 @@ extern "C" fn set_stroke_color(context: Id, values: *const f64) {
 extern "C" fn set_fill_color_space(context: Id, space: Id) {
     if let Some(mut surface) = canvas("CGContextSetFillColorSpace", context) {
         surface.state.fill_space = space_of(space);
+        surface.state.tint_spaces[0] = pattern_base(space).map_or(Space::None, space_of);
         surface.state.fill = [0.0, 0.0, 0.0, 1.0];
     }
 }
@@ -181,6 +184,7 @@ extern "C" fn set_fill_color_space(context: Id, space: Id) {
 extern "C" fn set_stroke_color_space(context: Id, space: Id) {
     if let Some(mut surface) = canvas("CGContextSetStrokeColorSpace", context) {
         surface.state.stroke_space = space_of(space);
+        surface.state.tint_spaces[1] = pattern_base(space).map_or(Space::None, space_of);
         surface.state.stroke = [0.0, 0.0, 0.0, 1.0];
     }
 }
@@ -204,10 +208,7 @@ extern "C" fn set_rgb_stroke_color(context: Id, red: f64, green: f64, blue: f64,
 }
 
 extern "C" fn set_stroke_color_with_color(context: Id, color: Id) {
-    let Some(rgba) = color_rgba(color) else { return };
-    if let Some(mut surface) = canvas("CGContextSetStrokeColorWithColor", context) {
-        surface.state.stroke = rgba;
-    }
+    set_color(context, color, true, "CGContextSetStrokeColorWithColor");
 }
 
 extern "C" fn set_line_join(context: Id, join: i32) {
@@ -255,6 +256,8 @@ extern "C" fn begin_transparency_layer_with_rect(context: Id, rect: Rect, _auxil
 extern "C" fn color_get_number_of_components(color: Id) -> usize {
     if color == 0 {
         0
+    } else if let Some((_, count)) = own_numbers(color) {
+        count
     } else if is_gray_color(color) {
         GRAY_COMPONENT_COUNT
     } else {
@@ -265,6 +268,8 @@ extern "C" fn color_get_number_of_components(color: Id) -> usize {
 extern "C" fn color_get_components(color: Id) -> *const f64 {
     if color == 0 {
         std::ptr::null()
+    } else if let Some((numbers, _)) = own_numbers(color) {
+        numbers
     } else {
         // A gray color's red, green, and blue are alike: its two parts are the last two numbers.
         let count = color_get_number_of_components(color);

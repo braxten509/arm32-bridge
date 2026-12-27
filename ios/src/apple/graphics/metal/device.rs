@@ -25,15 +25,18 @@ use super::constants::{pixel_format_info, LIBRARY_ERROR_DOMAIN};
 use super::events::{event_of_handle, make_event, make_shared_event};
 use super::indirect_commands::make_command_list;
 use super::libraries::{compile_library_from_bytes, compile_library_from_source, compile_options_defines};
+use super::newer::linking;
 use super::pipeline_descriptors::render_pipeline_spec;
-use super::pipelines::{make_compute_pipeline_state, make_depth_stencil_state, make_render_pipeline_state};
+use super::pipelines::{
+    make_compute_pipeline_state, make_depth_stencil_state, make_linked_compute_pipeline, make_render_pipeline_state,
+};
 use super::samplers_sync::{make_fence, make_heap, make_sampler};
 use super::texture_descriptor::texture_descriptor_spec;
 use super::textures::make_texture_from_descriptor;
 use super::{alloc_tracked, define_metal_class, write_error, MetalSize, MetalSizeAndAlign};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::shared::object::methods;
-use crate::apple::shared::{counted, done_blocks};
+use crate::apple::shared::{counted, done_blocks, properties};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::phone_models;
 use crate::loader::symbols::Registry;
@@ -376,7 +379,13 @@ extern "C" fn device_new_library_source(this: Id, _selector: Sel, source: Id, op
         return 0;
     }
     let defines = compile_options_defines(options);
-    compile_library_from_source(this, &string::get(source), &defines, out_error)
+    let linked = linking::with_libraries(options, &string::get(source));
+    let library = compile_library_from_source(this, &linked, &defines, out_error);
+    let name = properties::property_get(options, "installName").unwrap_or(0) as Id;
+    if library != 0 && name != 0 {
+        properties::property_set_object(library, "installName", name);
+    }
+    library
 }
 
 extern "C" fn device_new_library_source_async(this: Id, _selector: Sel, source: Id, options: Id, completion: usize) {
@@ -522,7 +531,7 @@ extern "C" fn device_new_compute_pipeline_descriptor(
     } else {
         0
     };
-    let pipeline = make_compute_pipeline_state(this, function, out_error);
+    let pipeline = make_linked_compute_pipeline(this, function, descriptor, out_error);
     write_reflection(out_reflection, "MTLComputePipelineReflection", pipeline);
     pipeline
 }

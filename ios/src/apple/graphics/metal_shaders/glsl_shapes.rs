@@ -4,13 +4,14 @@
 //! does, and pick legal identifiers, literals and shader headers. Uses `ResourceKind` and
 //! `ShaderStage` from the parent module.
 //!
-//! Main parts, in order: reserved GLSL words, `Scalar`, `Shape` and `StructShape`, the texture
-//! description, and helpers for headers, struct declarations, identifiers and literals.
+//! Main parts, in order: reserved GLSL words, `Scalar`, `Shape` and `StructShape`, and helpers for headers, struct declarations, identifiers and literals.
 
+pub(crate) use super::glsl_textures::TextureShape;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-use super::{ResourceKind, ShaderStage, GROUP_SIZE_LINE};
+use super::glsl_subgroups;
+use super::{ShaderStage, GROUP_SIZE_LINE};
 
 /// GLSL keywords and built-in names that a Metal shader may freely use for its own things.
 const RESERVED_WORDS: &str = "attribute const uniform varying buffer shared coherent volatile restrict \
@@ -98,7 +99,7 @@ impl Scalar {
         }
     }
 
-    fn parse(name: &str) -> Option<Self> {
+    pub(crate) fn parse(name: &str) -> Option<Self> {
         Some(match name {
             "bool" => Self::Bool,
             "char" | "int8_t" => Self::Char,
@@ -311,123 +312,6 @@ impl Shape {
     }
 }
 
-/// What a Metal texture type declares.
-#[derive(Clone, Debug)]
-pub(crate) struct TextureShape {
-    pub(crate) kind: ResourceKind,
-    pub(crate) sample: Scalar,
-    pub(crate) depth: bool,
-    pub(crate) written: bool,
-    pub(crate) read_write: bool,
-}
-
-impl TextureShape {
-    /// Parses a texture type such as `texture2d` with its template arguments.
-    pub(crate) fn parse(name: &str, template_arguments: &[String]) -> Option<Self> {
-        let name = name.trim().strip_prefix("metal::").unwrap_or(name.trim());
-        let (kind, depth) = match name {
-            "texture2d" => (ResourceKind::Texture2D, false),
-            "texturecube" => (ResourceKind::TextureCube, false),
-            "texture3d" => (ResourceKind::Texture3D, false),
-            "texture2d_array" => (ResourceKind::Texture2DArray, false),
-            "texturecube_array" => (ResourceKind::TextureCubeArray, false),
-            "depthcube_array" => (ResourceKind::TextureCubeArray, true),
-            "depth2d" => (ResourceKind::Texture2D, true),
-            "depthcube" => (ResourceKind::TextureCube, true),
-            "texture2d_ms" => (ResourceKind::Texture2DSamples, false),
-            "depth2d_ms" => (ResourceKind::Texture2DSamples, true),
-            "depth2d_array" => (ResourceKind::Texture2DArray, true),
-            _ => return None,
-        };
-        let sample = template_arguments.first().and_then(|first| Scalar::parse(first.trim()));
-        let access = template_arguments.get(1).map(|text| text.trim()).unwrap_or_default();
-        Some(Self {
-            kind,
-            sample: sample.unwrap_or(Scalar::Float),
-            depth,
-            written: access.ends_with("write"),
-            read_write: access.ends_with("read_write"),
-        })
-    }
-
-    /// Number of lanes in a sampling coordinate (without any array slice).
-    pub(crate) fn coordinate_lanes(&self) -> u32 {
-        match self.kind {
-            ResourceKind::TextureCube | ResourceKind::TextureCubeArray | ResourceKind::Texture3D => 3,
-            _ => 2,
-        }
-    }
-
-    /// Whether a slice is named after the coordinate.
-    pub(crate) fn has_slices(&self) -> bool {
-        matches!(self.kind, ResourceKind::Texture2DArray | ResourceKind::TextureCubeArray)
-    }
-
-    /// A coordinate with its slice, as the one longer coordinate GLSL wants.
-    pub(crate) fn with_slice(&self, coordinate: &str, slice: &str) -> String {
-        format!("vec{}({coordinate}, {slice})", self.coordinate_lanes() + 1)
-    }
-
-    /// The arguments of a comparison: the depth goes last in the coordinate, unless that is full.
-    pub(crate) fn with_reference(&self, coordinate: &str, reference: &str) -> String {
-        match self.coordinate_lanes() + u32::from(self.has_slices()) {
-            4 => format!("{coordinate}, {reference}"),
-            lanes => format!("vec{}({coordinate}, {reference})", lanes + 1),
-        }
-    }
-
-    /// A coordinate counted in pixels of `uniform`, as the 0-to-1 coordinate GLSL wants.
-    pub(crate) fn coordinate_from_pixels(&self, coordinate: &str, uniform: &str) -> String {
-        match self.kind {
-            ResourceKind::Texture3D => format!("({coordinate}) / vec3(textureSize({uniform}, 0))"),
-            _ => format!("({coordinate}) / vec2(textureSize({uniform}, 0).xy)"),
-        }
-    }
-
-    /// The GLSL type name; `shadow` is set when the shader compares depths with it.
-    fn glsl_type(&self, shadow: bool) -> String {
-        let dimension = match self.kind {
-            ResourceKind::TextureCube => "Cube",
-            ResourceKind::Texture3D => "3D",
-            ResourceKind::Texture2DArray => "2DArray",
-            ResourceKind::TextureCubeArray => "CubeArray",
-            ResourceKind::Texture2DSamples => "2DMS",
-            _ => "2D",
-        };
-        let prefix = match self.sample.glsl() {
-            "int" => "i",
-            "uint" => "u",
-            _ => "",
-        };
-        if self.written {
-            return format!("{prefix}image{dimension}");
-        }
-        let suffix = if shadow { "Shadow" } else { "" };
-        format!("{prefix}sampler{dimension}{suffix}")
-    }
-
-    /// The function argument that receives such a texture; arguments take no `layout`.
-    pub(crate) fn parameter(&self, name: &str, shadow: bool) -> String {
-        let access = if self.written { "writeonly " } else { "" };
-        format!("{access}highp {} {name}", self.glsl_type(shadow))
-    }
-
-    /// The uniform declaration; `shadow` is set when the shader compares depths with it.
-    pub(crate) fn declare(&self, name: &str, shadow: bool, binding: u32) -> String {
-        let kind = self.glsl_type(shadow);
-        if self.written {
-            // Metal picks the pixel format when the game runs; 8-bit color is the usual one.
-            let format = match self.sample.glsl() {
-                "int" => "rgba8i",
-                "uint" => "rgba8ui",
-                _ => "rgba8",
-            };
-            return format!("layout({format}, binding = {binding}) writeonly uniform highp {kind} {name};");
-        }
-        format!("uniform highp {kind} {name};")
-    }
-}
-
 /// The version line, default precisions and compute group size that start every shader.
 pub(crate) fn header(stage: ShaderStage) -> String {
     let compute = stage == ShaderStage::Compute;
@@ -450,13 +334,14 @@ pub(crate) fn header(stage: ShaderStage) -> String {
 }
 
 /// What a text says that GLSL ES 3.10 knows only with an extension.
-const EXTENSIONS: [(&str, &str); 7] = [
+const EXTENSIONS: [(&str, &str); 8] = [
     (" inout ", "GL_EXT_shader_framebuffer_fetch"),
     ("gl_SampleID", "GL_OES_sample_variables"),
     ("gl_SampleMask", "GL_OES_sample_variables"),
     ("gl_ClipDistance", "GL_EXT_clip_cull_distance"),
     ("gl_PrimitiveID", "GL_OES_geometry_shader"),
     ("samplerCubeArray", "GL_EXT_texture_cube_map_array"),
+    ("imageCubeArray", "GL_EXT_texture_cube_map_array"),
     ("imageAtomic", "GL_OES_shader_image_atomic"),
 ];
 
@@ -475,7 +360,14 @@ pub(crate) fn with_extensions(source: String) -> String {
             lines.push_str(&line);
         }
     }
-    format!("{version}\n{lines}{rest}")
+    let groups = glsl_subgroups::opening_lines(rest);
+    // Only 3.10 lets a shader write textures or ask about its groups.
+    let version = match rest.contains("writeonly uniform ") || groups.is_some() {
+        true => "#version 310 es",
+        false => version,
+    };
+    let groups = groups.unwrap_or_default();
+    format!("{version}\n{lines}{groups}{rest}")
 }
 
 /// The short prefix that keeps one stage's uniform names apart from another's.

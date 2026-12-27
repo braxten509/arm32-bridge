@@ -92,6 +92,8 @@ pub(crate) struct TextureUse {
     pub(crate) sampled: bool,
     /// The sampler it is looked at with, when the shader names one.
     pub(crate) sampler: Option<SamplerChoice>,
+    /// The sampler depths are compared with, which may be another one.
+    pub(crate) compare_sampler: Option<SamplerChoice>,
 }
 
 /// A part of a buffer: which buffer, its fixed start, and whether a run-time start is added.
@@ -105,6 +107,8 @@ pub(crate) enum HandedKey {
     Sampler(Option<SamplerChoice>),
     /// The shader's own texture behind it.
     Texture(String),
+    /// The GLSL type of a local array handed to a pointer.
+    Array(String),
 }
 
 /// A function that is translated already.
@@ -113,6 +117,8 @@ pub(crate) struct EmittedHelper {
     pub(crate) name: String,
     /// The places of the textures it compares depths with.
     pub(crate) compared: Vec<usize>,
+    /// The places of the textures it reads or samples as they are.
+    pub(crate) plain: Vec<usize>,
 }
 
 /// State shared by everything that translates one entry point.
@@ -136,6 +142,8 @@ pub(crate) struct Translator<'p> {
     pub(crate) texture_sources: HashMap<String, String>,
     /// The textures the function being translated is given and compares depths with.
     pub(crate) compared_parameters: HashSet<String>,
+    /// The textures the function being translated is given and looks at as they are.
+    pub(crate) plain_parameters: HashSet<String>,
     pub(crate) helpers_in_progress: HashSet<usize>,
     /// Statements an expression needs before the line that uses it.
     pub(crate) pending: Vec<String>,
@@ -157,6 +165,7 @@ impl<'p> Translator<'p> {
             shared: String::new(),
             texture_sources: HashMap::new(),
             compared_parameters: HashSet::new(),
+            plain_parameters: HashSet::new(),
             helpers_in_progress: HashSet::new(),
             pending: Vec::new(),
             temporaries: 0,

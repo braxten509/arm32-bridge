@@ -73,6 +73,7 @@ pub fn register(registry: &mut Registry) {
     graphics::opengl::register(registry);
     graphics::eagl::register(registry);
     graphics::glkit::register(registry);
+    graphics::io_surface::register(registry);
     graphics::metal::register(registry);
     graphics::scene_kit::register(registry);
     core_data::files::register(registry);
@@ -116,9 +117,11 @@ pub fn register(registry: &mut Registry) {
     audio::audio_queue::register(registry);
     audio::music_sequence::register(registry);
     audio::later_calls::register(registry);
+    audio::listeners::register(registry);
     audio::midi::register(registry);
     media::core_video::register(registry);
     media::video_toolbox::register(registry);
+    media::core_media::register(registry);
     media::video_assets::register(registry);
     media::photos::register(registry);
     media::photo_manager::register(registry);
