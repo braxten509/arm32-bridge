@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, ThreadId};
 
 use super::super::{alloc_tracked, commands, constants, events};
 use crate::apple::core_data::{collections, string};
@@ -29,7 +30,7 @@ impl Work {
     fn run(self) {
         match self {
             Self::Buffer(buffer, waits) => {
-                commands::run_committed(buffer);
+                run_buffer(buffer);
                 waits.into_iter().for_each(|(event, _)| counted::release(event));
                 counted::release(buffer);
             }
@@ -42,11 +43,25 @@ impl Work {
 }
 
 static HELD: Mutex<Option<HashMap<Id, VecDeque<Work>>>> = Mutex::new(None);
+/// The buffers being run, and the thread that runs each.
+static RUNNING: Mutex<Vec<(Id, ThreadId)>> = Mutex::new(Vec::new());
 static FINISHED: Mutex<()> = Mutex::new(());
 static FINISHED_SIGNAL: Condvar = Condvar::new();
 
 fn held() -> MutexGuard<'static, Option<HashMap<Id, VecDeque<Work>>>> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn running() -> MutexGuard<'static, Vec<(Id, ThreadId)>> {
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs a committed buffer and then wakes those who wait for it.
+fn run_buffer(buffer: Id) {
+    running().push((buffer, thread::current().id()));
+    commands::run_committed(buffer);
+    running().retain(|&(own, _)| own != buffer);
+    finished();
 }
 
 /// Whether the queue has work that must run before anything given now.
@@ -70,7 +85,7 @@ fn push(queue: Id, work: Work) {
 pub(in crate::apple::graphics::metal) fn submit(queue: Id, buffer: Id, waits: Vec<(Id, u64)>) {
     let ready = waits.iter().all(|&(event, value)| events::reached(event, value));
     if ready && !is_behind(queue) {
-        commands::run_committed(buffer);
+        run_buffer(buffer);
         return;
     }
     let waits = waits
@@ -118,18 +133,16 @@ pub(super) fn wait_until(done: impl Fn() -> bool) {
     drop(FINISHED_SIGNAL.wait_while(guard, |_: &mut ()| !done()));
 }
 
-/// Blocks until a committed buffer that is held back has run.
+/// Blocks until a committed buffer has run, be it held back or run by another thread right now.
 pub(in crate::apple::graphics::metal) fn wait_for(buffer: Id) {
-    let is_held = |buffer: Id| {
-        held().as_ref().is_some_and(|all| {
-            let mut work = all.values().flatten();
-            work.any(|work| matches!(work, Work::Buffer(own, _) if *own == buffer))
-        })
-    };
-    if !is_held(buffer) {
+    // Its own thread would wait for itself.
+    if running().contains(&(buffer, thread::current().id())) {
         return;
     }
-    wait_until(|| commands::status_of(buffer) >= constants::COMMAND_STATUS_COMPLETED);
+    let unfinished = constants::COMMAND_STATUS_COMMITTED..constants::COMMAND_STATUS_COMPLETED;
+    wait_until(|| {
+        !unfinished.contains(&commands::status_of(buffer)) && !running().iter().any(|&(own, _)| own == buffer)
+    });
 }
 
 /// An error whose user info lists what each encoder of the buffer was.

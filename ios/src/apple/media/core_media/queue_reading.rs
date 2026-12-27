@@ -196,6 +196,17 @@ impl Reader {
         }
     }
 
+    /// Whether the queue has an order of its own rather than that of arrival.
+    pub(super) fn is_sorted(&self) -> bool {
+        match *self {
+            Reader::Functions(record) => {
+                let compare = record.compare;
+                compare.is_some()
+            }
+            Reader::Blocks(record) => record.compare != 0,
+        }
+    }
+
     /// How two buffers compare; `None` for a queue that keeps arrival order.
     pub(super) fn compare(&self, first: Id, second: Id) -> Option<isize> {
         match *self {

@@ -514,7 +514,6 @@ pub(super) fn run_committed(this: Id) {
     presented_drawables.into_iter().for_each(counted::release);
     let handlers = scheduled.into_iter().chain(completed).collect();
     handlers::call_later(this, handlers, resources.into_iter().collect());
-    waiting::finished();
 }
 
 extern "C" fn command_buffer_present_drawable(this: Id, _selector: Sel, drawable: Id) {

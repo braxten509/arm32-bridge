@@ -9,8 +9,9 @@
 
 use std::sync::Mutex;
 
-use super::inputs::{self, AUDIO_FORMAT_AAC, DEFAULT_AUDIO_CHANNELS, DEFAULT_AUDIO_RATE};
+use super::inputs;
 use super::metadata;
+use super::sound_track::{AUDIO_FORMAT_AAC, DEFAULT_AUDIO_CHANNELS, DEFAULT_AUDIO_RATE};
 use crate::apple::core_data::{collections, string};
 use crate::apple::media::core_video::{self, CmTime, CmTimeRange};
 use crate::apple::shared::counted;

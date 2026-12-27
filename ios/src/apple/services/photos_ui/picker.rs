@@ -197,7 +197,7 @@ fn result(file: &str) -> Option<Id> {
 }
 
 /// `void (^)(NSURL *, NSError *)`: the chosen file itself serves as the picture of its own.
-extern "C" fn thumbnail(this: Id, _: Sel, _width: f64, _height: f64, handler: usize) {
+extern "C" fn thumbnail(this: Id, _: Sel, _least_size: isize, handler: usize) {
     let file = property_get(this, "file").unwrap_or(0) as Id;
     let kept = counted::retain(file);
     call_block_later_releasing(handler, [file as usize, 0, 0], vec![kept]);

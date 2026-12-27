@@ -179,7 +179,7 @@ extern "C" fn scene_locked(_this: Id, _: Sel) -> bool {
     LOCKED.load(Ordering::Relaxed)
 }
 
-extern "C" fn same(this: Id, _: Sel, _zone: Id) -> Id {
+extern "C" fn same(this: Id, _: Sel, _zone: usize) -> Id {
     runtime::send(this, "retain", &[])
 }
 

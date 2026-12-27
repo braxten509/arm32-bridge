@@ -49,7 +49,6 @@ struct ContextExtras {
     should_subpixel_position: bool,
     allows_subpixel_quantization: bool,
     should_subpixel_quantize: bool,
-    pattern_phase: Size,
     font: Id,
     font_size: f64,
     character_spacing: f64,
@@ -69,7 +68,6 @@ impl Default for ContextExtras {
             should_subpixel_position: true,
             allows_subpixel_quantization: true,
             should_subpixel_quantize: true,
-            pattern_phase: Size::default(),
             font: 0,
             font_size: DEFAULT_FONT_SIZE,
             character_spacing: 0.0,
@@ -344,7 +342,7 @@ fn set_pattern(context: Id, pattern: Id, components: *const f64, stroke: bool, f
         _ => [0.0, 0.0, 0.0, unsafe { *components }.clamp(0.0, 1.0)],
     };
     // The pattern draws into a context of its own, so this one is not held meanwhile.
-    let Some(tile) = pattern_tile(pattern, tint, base, pattern_phase(context)) else {
+    let Some(tile) = pattern_tile(pattern, tint, base) else {
         return;
     };
     if let Some(mut surface) = canvas(function, context) {
@@ -357,13 +355,10 @@ fn set_pattern(context: Id, pattern: Id, components: *const f64, stroke: bool, f
     }
 }
 
-/// How far `CGContextSetPatternPhase` moved patterns.
-pub(super) fn pattern_phase(context: Id) -> Size {
-    read_extras(context).pattern_phase
-}
-
 extern "C" fn context_set_pattern_phase(context: Id, phase: Size) {
-    update_extras(context, |extras| extras.pattern_phase = phase);
+    if let Some(mut surface) = canvas("CGContextSetPatternPhase", context) {
+        surface.state.pattern_phase = phase;
+    }
 }
 
 extern "C" fn context_set_interpolation_quality(context: Id, quality: i32) {

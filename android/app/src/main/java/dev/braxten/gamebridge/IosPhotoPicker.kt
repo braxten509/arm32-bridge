@@ -14,38 +14,36 @@ import java.io.File
 import java.io.IOException
 import kotlin.concurrent.thread
 
-/** One picker at a time for the game's screen; a second request closes the first as empty. */
+/** The pickers of the game's screen; each has a request number of its own, so a late answer finds its asker. */
 internal class IosPhotoPicker(
     private val activity: Activity,
     private val answer: (Long, String) -> Unit,
 ) {
-    private var waiting = 0L
+    private val waiting = mutableMapOf<Int, Long>()
+    private var opened = 0
 
     fun open(
         token: Long,
         kinds: String,
         limit: Int,
     ) {
-        val before = waiting
-        if (before != 0L) answer(before, "")
-        waiting = token
+        val request = FIRST_REQUEST + opened++ % MOST_REQUESTS
+        waiting.put(request, token)?.let { answer(it, "") }
         val intent = Intent(MediaStore.ACTION_PICK_IMAGES)
         if (kinds.isNotEmpty()) intent.type = kinds
         val most = MediaStore.getPickImagesMaxLimit()
         val wanted = if (limit <= 0) most else minOf(limit, most)
         if (wanted > 1) intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, wanted)
-        activity.startActivityForResult(intent, REQUEST)
+        activity.startActivityForResult(intent, request)
     }
 
-    /** Takes the activity result if it is the picker's. */
+    /** Takes the activity result if it is a picker's. */
     fun chosen(
         request: Int,
         result: Int,
         data: Intent?,
     ): Boolean {
-        if (request != REQUEST) return false
-        val token = waiting
-        waiting = 0
+        val token = waiting.remove(request) ?: return false
         val many = data?.clipData
         val chosen =
             when {
@@ -91,6 +89,7 @@ internal class IosPhotoPicker(
     }
 
     private companion object {
-        const val REQUEST = 0x5049
+        const val FIRST_REQUEST = 0x5000
+        const val MOST_REQUESTS = 0x100
     }
 }

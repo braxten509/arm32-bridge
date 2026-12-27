@@ -291,6 +291,7 @@ fn canvas_key(canvas_ref: &Canvas) -> Result<Vec<u64>, &'static str> {
         miter_limit,
         dash,
         tiles,
+        pattern_phase,
         tint_spaces,
     } = state;
     if clip.is_some() {
@@ -346,6 +347,8 @@ fn canvas_key(canvas_ref: &Canvas) -> Result<Vec<u64>, &'static str> {
         print.float(*blur);
         print.rgba(*color);
     }
+    print.float(pattern_phase.width);
+    print.float(pattern_phase.height);
     print.signed(*line_cap as i64);
     print.signed(*line_join as i64);
     print.float(*miter_limit);

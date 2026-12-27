@@ -44,6 +44,23 @@ pub(super) struct State {
     pub(super) ended: bool,
     validator: Option<Validator>,
     pub(super) triggers: Vec<Trigger>,
+    /// Goes up with every change of the contents, so that a look at them can be told to be old.
+    pub(super) version: u64,
+}
+
+/// The queue's contents at one moment, held so that game code can be asked about them unlocked.
+pub(super) struct Look {
+    pub(super) buffers: Vec<Id>,
+    pub(super) ended: bool,
+    pub(super) version: u64,
+}
+
+impl Drop for Look {
+    fn drop(&mut self) {
+        for &buffer in &self.buffers {
+            release_any(buffer);
+        }
+    }
 }
 
 pub(super) struct Queue {
@@ -57,6 +74,16 @@ pub(super) struct Queue {
 impl Queue {
     pub(super) fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The contents now. The game's callbacks may call the queue again, so they are only run on this.
+    pub(super) fn look(&self) -> Look {
+        let state = self.state();
+        Look {
+            buffers: state.buffers.iter().map(|&buffer| retain_any(buffer)).collect(),
+            ended: state.ended,
+            version: state.version,
+        }
     }
 }
 
@@ -155,6 +182,7 @@ unsafe fn make(reader: Option<Reader>, capacity: isize, out: *mut Id) -> i32 {
             ended: false,
             validator: None,
             triggers: Vec::new(),
+            version: 0,
         }),
         object: AtomicUsize::new(0),
     });
@@ -185,7 +213,7 @@ unsafe extern "C" fn create_with_handlers(
 }
 
 /// Where `buffer` goes: at the back, or before the later ones when the queue is sorted.
-fn place_for(queue: &Queue, buffers: &VecDeque<Id>, buffer: Id) -> usize {
+fn place_for(queue: &Queue, buffers: &[Id], buffer: Id) -> usize {
     let mut place = buffers.len();
     while place > 0
         && queue
@@ -199,15 +227,46 @@ fn place_for(queue: &Queue, buffers: &VecDeque<Id>, buffer: Id) -> usize {
 }
 
 fn validate(queue: Id, this: &Queue, buffer: Id) -> i32 {
-    let validator = this.state().validator;
+    let validator = {
+        let state = this.state();
+        if let Some(Validator::Block(block)) = state.validator {
+            // Held over the call, during which the game may set another one.
+            block_copy(block as *mut BlockHeader);
+        }
+        state.validator
+    };
     match validator {
         None => 0,
         Some(Validator::Function(function, refcon)) => function(queue, buffer, refcon),
         Some(Validator::Block(block)) => {
             let header = block as *const BlockHeader;
             let run: extern "C" fn(usize, Id, Id) -> i32 = unsafe { std::mem::transmute((*header).invoke) };
-            run(block, queue, buffer)
+            let status = run(block, queue, buffer);
+            block_release(block as *mut BlockHeader);
+            status
         }
+    }
+}
+
+/// Puts `buffer` in its place, looking again when the queue changed while the game compared.
+fn insert(this: &Queue, buffer: Id) -> i32 {
+    loop {
+        let look = this.reader.is_sorted().then(|| this.look());
+        let place = look.as_ref().map(|look| place_for(this, &look.buffers, buffer));
+        let mut state = this.state();
+        if state.ended {
+            return ENQUEUE_AFTER_END;
+        }
+        if this.capacity != 0 && state.buffers.len() >= this.capacity {
+            return QUEUE_IS_FULL;
+        }
+        if look.is_some_and(|look| look.version != state.version) {
+            continue;
+        }
+        let place = place.unwrap_or(state.buffers.len());
+        state.buffers.insert(place, retain_any(buffer));
+        state.version += 1;
+        return 0;
     }
 }
 
@@ -240,17 +299,9 @@ extern "C" fn enqueue(queue: Id, buffer: Id) -> i32 {
     if status != 0 {
         return status;
     }
-    {
-        let mut state = this.state();
-        if state.ended {
-            return ENQUEUE_AFTER_END;
-        }
-        if this.capacity != 0 && state.buffers.len() >= this.capacity {
-            return QUEUE_IS_FULL;
-        }
-        retain_any(buffer);
-        let place = place_for(this, &state.buffers, buffer);
-        state.buffers.insert(place, buffer);
+    let status = insert(this, buffer);
+    if status != 0 {
+        return status;
     }
     watch_readiness(queue, this, buffer);
     queue_triggers::changed(queue, false);
@@ -265,12 +316,20 @@ fn take(queue: Id, only_if_ready: bool) -> Id {
     if queue_triggers::is_firing(queue) {
         return 0;
     }
-    let taken = {
-        let mut state = this.state();
-        match state.buffers.front() {
-            Some(&head) if !only_if_ready || this.reader.is_ready(head) => state.buffers.pop_front(),
-            _ => None,
+    let taken = loop {
+        let look = only_if_ready.then(|| this.look());
+        if let Some(look) = &look {
+            if !look.buffers.first().is_some_and(|&head| this.reader.is_ready(head)) {
+                break None;
+            }
         }
+        let mut state = this.state();
+        // The head that was asked about may be gone by now.
+        if look.is_some_and(|look| look.version != state.version) {
+            continue;
+        }
+        state.version += 1;
+        break state.buffers.pop_front();
     };
     let Some(buffer) = taken else {
         return 0;
@@ -288,10 +347,9 @@ extern "C" fn dequeue_if_ready(queue: Id) -> Id {
 }
 
 /// A copy of the line, so game code can be run without holding the queue.
-fn snapshot(queue: Id) -> Option<(&'static Queue, Vec<Id>)> {
+fn snapshot(queue: Id) -> Option<(&'static Queue, Look)> {
     let this = queue_of(queue)?;
-    let buffers = this.state().buffers.iter().copied().collect();
-    Some((this, buffers))
+    Some((this, this.look()))
 }
 
 extern "C" fn head(queue: Id) -> Id {
@@ -301,7 +359,9 @@ extern "C" fn head(queue: Id) -> Id {
 }
 
 extern "C" fn copy_head(queue: Id) -> Id {
-    retain_any(head(queue))
+    queue_of(queue)
+        .and_then(|this| this.state().buffers.front().map(|&head| retain_any(head)))
+        .unwrap_or(0)
 }
 
 extern "C" fn is_empty(queue: Id) -> u8 {
@@ -312,7 +372,11 @@ extern "C" fn mark_end(queue: Id) -> i32 {
     let Some(this) = queue_of(queue) else {
         return PARAMETER_MISSING;
     };
-    this.state().ended = true;
+    {
+        let mut state = this.state();
+        state.ended = true;
+        state.version += 1;
+    }
     queue_triggers::changed(queue, false);
     0
 }
@@ -339,6 +403,7 @@ fn clear(queue: Id, each: impl Fn(Id)) -> i32 {
     let gone: Vec<Id> = {
         let mut state = this.state();
         state.ended = false;
+        state.version += 1;
         state.buffers.drain(..).collect()
     };
     for buffer in gone {
@@ -362,12 +427,12 @@ extern "C" fn reset_with_callback(queue: Id, callback: Option<extern "C" fn(Id, 
 }
 
 extern "C" fn call_for_each(queue: Id, callback: Option<extern "C" fn(Id, usize) -> i32>, refcon: usize) -> i32 {
-    let (Some((_, buffers)), Some(callback)) = (snapshot(queue), callback) else {
+    let (Some((_, look)), Some(callback)) = (snapshot(queue), callback) else {
         return PARAMETER_MISSING;
     };
-    buffers
-        .into_iter()
-        .map(|buffer| callback(buffer, refcon))
+    look.buffers
+        .iter()
+        .map(|&buffer| callback(buffer, refcon))
         .find(|&status| status != 0)
         .unwrap_or(0)
 }
@@ -404,25 +469,28 @@ pub(super) fn extreme(times: impl Iterator<Item = CmTime>, latest: bool) -> CmTi
 }
 
 extern "C" fn duration(queue: Id) -> CmTime {
-    snapshot(queue).map_or(CmTime::INVALID, |(this, buffers)| total_duration(this, &buffers))
+    snapshot(queue).map_or(CmTime::INVALID, |(this, look)| total_duration(this, &look.buffers))
 }
 
 extern "C" fn min_decode(queue: Id) -> CmTime {
-    snapshot(queue).map_or(CmTime::INVALID, |(this, buffers)| {
-        extreme(buffers.iter().map(|&buffer| this.reader.decode_time(buffer)), false)
+    snapshot(queue).map_or(CmTime::INVALID, |(this, look)| {
+        extreme(
+            look.buffers.iter().map(|&buffer| this.reader.decode_time(buffer)),
+            false,
+        )
     })
 }
 
 extern "C" fn first_decode(queue: Id) -> CmTime {
     snapshot(queue)
-        .and_then(|(this, buffers)| buffers.first().map(|&buffer| this.reader.decode_time(buffer)))
+        .and_then(|(this, look)| look.buffers.first().map(|&buffer| this.reader.decode_time(buffer)))
         .unwrap_or(CmTime::INVALID)
 }
 
 extern "C" fn min_presentation(queue: Id) -> CmTime {
-    snapshot(queue).map_or(CmTime::INVALID, |(this, buffers)| {
+    snapshot(queue).map_or(CmTime::INVALID, |(this, look)| {
         extreme(
-            buffers.iter().map(|&buffer| this.reader.presentation_time(buffer)),
+            look.buffers.iter().map(|&buffer| this.reader.presentation_time(buffer)),
             false,
         )
     })
@@ -430,22 +498,26 @@ extern "C" fn min_presentation(queue: Id) -> CmTime {
 
 extern "C" fn first_presentation(queue: Id) -> CmTime {
     snapshot(queue)
-        .and_then(|(this, buffers)| buffers.first().map(|&buffer| this.reader.presentation_time(buffer)))
+        .and_then(|(this, look)| {
+            look.buffers
+                .first()
+                .map(|&buffer| this.reader.presentation_time(buffer))
+        })
         .unwrap_or(CmTime::INVALID)
 }
 
 extern "C" fn max_presentation(queue: Id) -> CmTime {
-    snapshot(queue).map_or(CmTime::INVALID, |(this, buffers)| {
+    snapshot(queue).map_or(CmTime::INVALID, |(this, look)| {
         extreme(
-            buffers.iter().map(|&buffer| this.reader.presentation_time(buffer)),
+            look.buffers.iter().map(|&buffer| this.reader.presentation_time(buffer)),
             true,
         )
     })
 }
 
 extern "C" fn end_presentation(queue: Id) -> CmTime {
-    snapshot(queue).map_or(CmTime::INVALID, |(this, buffers)| {
-        let ends = buffers.iter().map(|&buffer| {
+    snapshot(queue).map_or(CmTime::INVALID, |(this, look)| {
+        let ends = look.buffers.iter().map(|&buffer| {
             let start = this.reader.presentation_time(buffer);
             let duration = this.reader.duration(buffer);
             if duration.is_numeric() {
@@ -459,8 +531,8 @@ extern "C" fn end_presentation(queue: Id) -> CmTime {
 }
 
 extern "C" fn total_size(queue: Id) -> usize {
-    snapshot(queue).map_or(0, |(this, buffers)| {
-        buffers.iter().map(|&buffer| this.reader.total_size(buffer)).sum()
+    snapshot(queue).map_or(0, |(this, look)| {
+        look.buffers.iter().map(|&buffer| this.reader.total_size(buffer)).sum()
     })
 }
 

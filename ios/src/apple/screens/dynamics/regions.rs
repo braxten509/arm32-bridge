@@ -128,7 +128,7 @@ extern "C" fn contains(this: Id, _: Sel, point: Point) -> bool {
     shape_of(this).holds(point)
 }
 
-extern "C" fn copy(this: Id, _: Sel, _zone: Id) -> Id {
+extern "C" fn copy(this: Id, _: Sel, _zone: usize) -> Id {
     let made = made(shape_of(this));
     runtime::send(made, "retain", &[])
 }

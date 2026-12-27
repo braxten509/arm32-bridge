@@ -1,7 +1,7 @@
 //! `NSPersistentStoreCoordinator` class-level store registration and offline metadata updates.
 //!
 //! Used by `super::coordinators`. Uses `super::{database, database_writing, errors, sqlite_file,
-//! state}`, `core_data::{collections, plist, string}`, `shared::{counted, object}`, and `runtime`.
+//! state, stores}`, `core_data::{collections, plist, string}`, `shared::{counted, object}`, and `runtime`.
 //!
 //! Main parts, in order: `register`, custom store class registration (`registeredStoreTypes` and
 //! `registerStoreClass:forStoreType:`), and offline store metadata writing.
@@ -10,6 +10,7 @@ use super::coordinators::{kind_of, path_of};
 use super::errors::{self, failure, give};
 use super::sqlite_file::Database;
 use super::state::{state, StoreKind};
+use super::stores::put_in_place;
 use super::{database, database_writing};
 use crate::apple::core_data::plist::{self, Value};
 use crate::apple::core_data::{collections, string};
@@ -153,7 +154,7 @@ fn write_whole_file_metadata(path: &str, mut entries: Vec<(String, Value)>) -> R
         root.push(("metadata".to_string(), Value::Dict(entries)));
     }
     let encoded = plist::to_binary(&Value::Dict(root));
-    std::fs::write(path, encoded).map_err(|problem| {
+    put_in_place(path, &encoded).map_err(|problem| {
         failure(
             errors::CANNOT_SAVE,
             &format!("The store metadata could not be written: {problem}"),

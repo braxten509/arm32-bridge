@@ -1,6 +1,6 @@
 //! The Android NDK `AMediaCodec` and `AMediaFormat` entry points, loaded from `libmediandk.so`.
 //!
-//! Used by `super::{mediacodec, encoder}` on Android, so that the bridge starts on devices and builds that
+//! Used by `super::{mediacodec, encoder, sound_encoder}` on Android, so that the bridge starts on devices and builds that
 //! lack a symbol instead of failing to link. Uses only `dlopen` and `dlsym`.
 //!
 //! Main parts, in order: `MediaCodecBufferInfo`, the `MediaNdkApi` function table, and `load_api`.

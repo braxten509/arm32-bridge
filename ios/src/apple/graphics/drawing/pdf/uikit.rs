@@ -15,7 +15,7 @@ use crate::apple::graphics::drawing::context_calls::{
     context_get_ctm, context_restore_gstate, context_save_gstate, context_scale_ctm, context_translate_ctm,
     graphics_pop_context, graphics_push_context,
 };
-use crate::apple::graphics::geometry::{Point, Rect};
+use crate::apple::graphics::geometry::{self, Point, Rect, Transform, IDENTITY};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Kind::Copied;
 use crate::apple::shared::described::{describe, Described, BARE};
@@ -208,49 +208,35 @@ extern "C" fn bounds() -> Rect {
 
 // ----- Links and destinations -----
 
+/// From the places being drawn in to the page's own points, or nothing outside a PDF context.
+///
+/// A page is drawn on a finer canvas, which programs are not to notice.
+pub(in crate::apple::graphics::drawing) fn to_paper(context: Id, transform: Transform) -> Option<Transform> {
+    let page = page_box(context)?;
+    let (across, up) = resolution(context, page);
+    let from_canvas = Transform {
+        a: 1.0 / across,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0 / up,
+        tx: page.origin.x,
+        ty: page.origin.y,
+    };
+    Some(geometry::concat(transform, from_canvas))
+}
+
 /// A point of UIKit's places, through the current transform, in the page's own.
-fn on_paper(context: Id, page: Rect, point: Point) -> Point {
-    let transform = context_get_ctm(context);
-    let (across, down) = resolution(context, page);
-    let horizontal = transform.a * point.x + transform.c * point.y + transform.tx;
-    let vertical = transform.b * point.x + transform.d * point.y + transform.ty;
-    Point {
-        x: horizontal / across + page.origin.x,
-        y: vertical / down + page.origin.y,
-    }
+fn on_paper(context: Id, point: Point) -> Point {
+    let transform = to_paper(context, context_get_ctm(context)).unwrap_or(IDENTITY);
+    let (x, y) = geometry::apply(transform, point.x, point.y);
+    Point { x, y }
 }
 
 fn box_on_paper(context: Id, rect: Rect) -> Rect {
-    let Some(page) = page_box(context) else {
-        return rect;
-    };
-    let corners = [
-        on_paper(context, page, rect.origin),
-        on_paper(
-            context,
-            page,
-            Point {
-                x: rect.origin.x + rect.size.width,
-                y: rect.origin.y,
-            },
-        ),
-        on_paper(
-            context,
-            page,
-            Point {
-                x: rect.origin.x,
-                y: rect.origin.y + rect.size.height,
-            },
-        ),
-        on_paper(
-            context,
-            page,
-            Point {
-                x: rect.origin.x + rect.size.width,
-                y: rect.origin.y + rect.size.height,
-            },
-        ),
-    ];
+    let (left, top) = (rect.origin.x, rect.origin.y);
+    let (right, bottom) = (left + rect.size.width, top + rect.size.height);
+    let corners =
+        [(left, top), (right, top), (left, bottom), (right, bottom)].map(|(x, y)| on_paper(context, Point { x, y }));
     let min_x = corners.iter().map(|corner| corner.x).fold(f64::INFINITY, f64::min);
     let max_x = corners.iter().map(|corner| corner.x).fold(f64::NEG_INFINITY, f64::max);
     let min_y = corners.iter().map(|corner| corner.y).fold(f64::INFINITY, f64::min);
@@ -266,9 +252,7 @@ extern "C" fn set_url(url: Id, rect: Rect) {
 
 extern "C" fn add_destination(name: Id, point: Point) {
     if let Some((context, _)) = current() {
-        if let Some(page) = page_box(context) {
-            context::add_destination_at_point(context, name, on_paper(context, page, point));
-        }
+        context::add_destination_at_point(context, name, on_paper(context, point));
     }
 }
 
@@ -400,14 +384,21 @@ extern "C" fn renderer_bounds(_: Id, _: Sel) -> Rect {
     bounds()
 }
 
-extern "C" fn renderer_url(_: Id, _: Sel, url: Id, rect: Rect) {
-    set_url(url, rect);
+// The renderer takes places on the page itself, in PDF's points from its lower left corner.
+
+extern "C" fn renderer_url(this: Id, _: Sel, url: Id, rect: Rect) {
+    context::set_url_for_rect(drawn_in(this), url, rect);
 }
 
-extern "C" fn renderer_add_destination(_: Id, _: Sel, name: Id, point: Point) {
-    add_destination(name, point);
+extern "C" fn renderer_add_destination(this: Id, _: Sel, name: Id, point: Point) {
+    context::add_destination_at_point(drawn_in(this), name, point);
 }
 
-extern "C" fn renderer_set_destination(_: Id, _: Sel, name: Id, rect: Rect) {
-    set_destination(name, rect);
+extern "C" fn renderer_set_destination(this: Id, _: Sel, name: Id, rect: Rect) {
+    context::set_destination_for_rect(drawn_in(this), name, rect);
+}
+
+/// The PDF context a renderer's context draws in.
+fn drawn_in(this: Id) -> Id {
+    property_get(this, "cgContext").unwrap_or(0) as Id
 }

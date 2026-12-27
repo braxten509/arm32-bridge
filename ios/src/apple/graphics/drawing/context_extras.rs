@@ -13,7 +13,7 @@
 use super::clip::Clip;
 use super::context_calls::{canvas, context_draw_image, context_fill_rect};
 use super::image_objects::{image, is_mask};
-use super::pdf::{begin_page_with_rect, draw_pdf_page_on_context, end_page};
+use super::pdf::{begin_page_with_rect, draw_pdf_page_on_context, end_page, to_paper};
 use super::shading_layer::draw_shading_on_context;
 use super::shapes::{append_cubic_curve, append_quad_curve, path_from_outline, stroked_outline, Outline, Pen};
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY, NULL_RECT};
@@ -440,8 +440,11 @@ extern "C" fn context_draw_pdf_page(context: Id, page: Id) {
     draw_pdf_page_on_context(context, page);
 }
 
+/// To pixels, or in a PDF context to the page's points.
 extern "C" fn context_get_user_to_device_transform(context: Id) -> Transform {
-    canvas("CGContextGetUserSpaceToDeviceSpaceTransform", context).map_or(IDENTITY, |surface| surface.state.ctm)
+    let to_pixels =
+        canvas("CGContextGetUserSpaceToDeviceSpaceTransform", context).map_or(IDENTITY, |surface| surface.state.ctm);
+    to_paper(context, to_pixels).unwrap_or(to_pixels)
 }
 
 extern "C" fn context_convert_point_to_device(context: Id, point: Point) -> Point {

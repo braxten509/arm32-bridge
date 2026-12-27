@@ -9,12 +9,11 @@
 
 use std::sync::Mutex;
 
-use super::super::{AUDIO, VIDEO};
+use super::super::{AUDIO, ERROR_UNKNOWN, VIDEO};
 use super::asset_writer::{self, STATUS_WRITING};
-use super::encoding::{
-    append_audio_sample, encode_and_write_picture, parse_audio_settings, parse_video_settings, update_video_atom,
-};
+use super::encoding::{encode_and_write_picture, parse_video_settings, update_video_atom};
 use super::movie::{Media, Movie, Packet};
+use super::sound_track::{Place, SoundTrack};
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{Size, Transform, IDENTITY};
 use crate::apple::media::core_video::{self, CmTime};
@@ -31,9 +30,6 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 pub(super) const DEFAULT_VIDEO_WIDTH: usize = 640;
 pub(super) const DEFAULT_VIDEO_HEIGHT: usize = 480;
-pub(super) const DEFAULT_AUDIO_RATE: u32 = 44_100;
-pub(super) const DEFAULT_AUDIO_CHANNELS: u16 = 2;
-pub(super) const AUDIO_FORMAT_AAC: u32 = u32::from_be_bytes(*b"aac ");
 
 const INPUT_PROPERTIES: &[Described] = &[Described {
     name: "AVAssetWriterInput",
@@ -68,8 +64,7 @@ pub(super) struct InputState {
     pub(super) bit_rate: u32,
     pub(super) frame_rate: f32,
     pub(super) key_interval: u32,
-    pub(super) audio_rate: u32,
-    pub(super) audio_channels: u16,
+    sound: SoundTrack,
     finished: bool,
     transform: Transform,
     natural_size: Size,
@@ -186,10 +181,7 @@ pub(super) fn prepare_track(input: Id, movie: &mut Movie) {
             height: state.height as u32,
             atom: Vec::new(),
         },
-        AUDIO => Media::Pcm {
-            rate: state.audio_rate,
-            channels: state.audio_channels,
-        },
+        AUDIO => state.sound.first_media(),
         "text" | "sbtl" | "clcp" => Media::Text,
         _ => Media::Metadata { keys: Vec::new() },
     };
@@ -253,7 +245,34 @@ pub(super) fn finish_input(input: Id, movie: &mut Movie, session_start: Option<f
                 .map_err(|error| format!("Cannot write video frame: {error}"))?;
         }
     }
-    Ok(())
+    state.sound.finish(&mut Place {
+        movie,
+        track: track_index,
+        session_start,
+    })
+}
+
+/// Writes a sample buffer's sound; a sound that can't be written fails the whole movie, as Apple's does.
+fn append_sound(state: &mut InputState, sample: Id) -> bool {
+    let Some(track) = state.track_index else {
+        return false;
+    };
+    let (writer, sound) = (state.writer, &mut state.sound);
+    let written = asset_writer::with_movie(writer, |movie, session_start| {
+        sound.append(
+            sample,
+            &mut Place {
+                movie,
+                track,
+                session_start,
+            },
+        )
+    });
+    if let Err(reason) = &written {
+        crate::log!("AVAssetWriter: {reason}");
+        asset_writer::fail_writer(writer, ERROR_UNKNOWN, reason);
+    }
+    written.is_ok()
 }
 
 /// Appends a pixel buffer from `AVAssetWriterInputPixelBufferAdaptor`.
@@ -322,7 +341,6 @@ extern "C" fn input_init(this: Id, _: Sel, media_type: Id, settings: Id) -> Id {
 extern "C" fn input_init_hint(this: Id, _: Sel, media_type: Id, settings: Id, hint: Id) -> Id {
     let media_kind = string::get(media_type);
     let (hevc, width, height, bit_rate, frame_rate, key_interval) = parse_video_settings(settings);
-    let (audio_rate, audio_channels) = parse_audio_settings(settings);
     let copied_settings = if settings != 0 {
         runtime::send(settings, "copy", &[])
     } else {
@@ -350,8 +368,7 @@ extern "C" fn input_init_hint(this: Id, _: Sel, media_type: Id, settings: Id, hi
         bit_rate,
         frame_rate,
         key_interval,
-        audio_rate,
-        audio_channels,
+        sound: SoundTrack::new(settings),
         finished: false,
         transform: IDENTITY,
         natural_size: Size::default(),
@@ -441,7 +458,7 @@ extern "C" fn input_append_sample(this: Id, _: Sel, sample: Id) -> bool {
         }
     }
     if state.media_kind == AUDIO {
-        return append_audio_sample(&mut state, sample);
+        return append_sound(&mut state, sample);
     }
     let Some((bytes, presentation_time, duration, description)) = read_sample_packet(sample) else {
         return false;

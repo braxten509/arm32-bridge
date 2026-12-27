@@ -195,18 +195,17 @@ extern "C" fn conversion_convert(
     width: usize,
     height: usize,
     destination: *mut u8,
-    destination_format: *const BufferFormat,
+    out: BufferFormat,
     source: *const u8,
-    source_format: *const BufferFormat,
+    into: BufferFormat,
     _options: Id,
 ) -> bool {
     let Some(conversion) = state::<Conversion>(info, conversion_class()) else {
         return false;
     };
-    if destination.is_null() || source.is_null() || destination_format.is_null() || source_format.is_null() {
+    if destination.is_null() || source.is_null() {
         return false;
     }
-    let (out, into) = unsafe { (&*destination_format, &*source_format) };
     let shape = |space: Space, format: &BufferFormat| {
         layout(
             space,
@@ -215,7 +214,7 @@ extern "C" fn conversion_convert(
             format.bitmap_info,
         )
     };
-    let (Some(read), Some(write)) = (shape(conversion.from, into), shape(conversion.to, out)) else {
+    let (Some(read), Some(write)) = (shape(conversion.from, &into), shape(conversion.to, &out)) else {
         return false;
     };
     for row in 0..height {

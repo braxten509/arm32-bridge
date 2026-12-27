@@ -16,12 +16,12 @@ use std::sync::{Arc, Mutex};
 use super::clip::Clip;
 use super::color_space::space_components;
 use super::compose;
-use super::pattern_tiles::Tile;
+use super::pattern_tiles::{PlacedTile, Tile};
 use super::pixel_format::{
     context_supported, layout, premultiply, scaled, Bitmap, Layout, Space, ALPHA_MASK, ALPHA_NONE, PREMULTIPLIED_LAST,
 };
 use super::shapes;
-use crate::apple::graphics::geometry::{self, Rect, Transform, IDENTITY};
+use crate::apple::graphics::geometry::{self, Rect, Size, Transform, IDENTITY};
 
 /// Maximum pixels held by all open transparency layers at once (four large compose buffers).
 const LAYER_PIXELS: usize = 16_000_000;
@@ -59,15 +59,18 @@ pub(super) struct GraphicsState {
     pub(super) dash: Option<Arc<(f64, Vec<f64>)>>,
     /// The patterns set with the fill and the stroke color.
     pub(super) tiles: [Option<Arc<Tile>>; 2],
+    /// How far `CGContextSetPatternPhase` moved patterns, also those already set.
+    pub(super) pattern_phase: Size,
     /// The spaces that uncolored patterns take their fill and stroke colors in.
     pub(super) tint_spaces: [Space; 2],
 }
 
 impl GraphicsState {
     /// The pattern that `color` was set with, while it is still the fill or stroke color.
-    pub(super) fn tile_for(&self, color: [f64; 4]) -> Option<Arc<Tile>> {
-        let tiles = self.tiles.iter().flatten();
-        tiles.into_iter().find(|tile| tile.stands_for(color)).cloned()
+    pub(super) fn tile_for(&self, color: [f64; 4]) -> Option<PlacedTile> {
+        let mut tiles = self.tiles.iter().flatten();
+        let tile = tiles.find(|tile| tile.stands_for(color))?;
+        Some(PlacedTile::new(tile.clone(), self.pattern_phase))
     }
 
     pub(super) fn new() -> GraphicsState {
@@ -89,6 +92,7 @@ impl GraphicsState {
             miter_limit: 10.0,
             dash: None,
             tiles: [None, None],
+            pattern_phase: Size::default(),
             tint_spaces: [Space::None; 2],
         }
     }
@@ -220,7 +224,7 @@ pub struct Canvas {
     /// Per-pixel coverage buffer for shadowed layers composited in clear-sensitive blend modes.
     pub(super) cover: Option<Vec<f32>>,
     /// The pattern being painted with, while a fill or stroke runs.
-    pub(super) tile: Option<Arc<Tile>>,
+    pub(super) tile: Option<PlacedTile>,
 }
 
 // Memory belongs either to the game or to `owned` and is only accessed under the context mutex.

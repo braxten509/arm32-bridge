@@ -25,6 +25,7 @@ pub mod sample_buffers;
 pub mod session;
 mod session_properties;
 mod silo;
+pub(crate) mod sound_encoder;
 pub mod video_stream;
 pub mod yuv;
 

@@ -1,15 +1,14 @@
 //! Losslessly merging existing PDF documents by renumbering indirect objects and combining `/Pages` trees.
 //!
-//! Used by `super::pages::merge_pdf_documents` for UIKit printing. Uses `super::parser`.
+//! Used by `super::pages::merge_pdf_documents` for UIKit printing. Uses `super::{loading, parser}`.
 //!
 //! Main parts, in order: walking inherited page trees, remapping object references, writing PDF
 //! values, and `merge_pdf_bytes`.
 
 use std::collections::{HashMap, HashSet};
 
-use super::parser::{
-    dict_lookup, parse_indirect_objects, parse_trailer_dictionary, resolve_value, PdfObjectKey, PdfValue,
-};
+use super::loading::{load, Loaded};
+use super::parser::{dict_lookup, resolve_value, PdfObjectKey, PdfValue};
 
 /// The first object number after the catalog and the list of pages.
 const FIRST_PAGE_OBJECT_NUMBER: usize = 3;
@@ -146,6 +145,14 @@ fn write_pdf_value(value: &PdfValue, output: &mut Vec<u8>) {
     }
 }
 
+/// Whether an object only says where others are; `load` has unpacked those, and the merged file has a table.
+fn is_bookkeeping(value: &PdfValue) -> bool {
+    let PdfValue::Stream { dictionary, .. } = value else {
+        return false;
+    };
+    matches!(dict_lookup(dictionary, "Type"), Some(PdfValue::Name(kind)) if kind == "XRef" || kind == "ObjStm")
+}
+
 /// Losslessly merges multiple PDF documents by renumbering indirect objects and combining their `/Pages` trees.
 pub(super) fn merge_pdf_bytes(sources: &[&[u8]]) -> Option<(Vec<u8>, usize)> {
     let mut next_id = FIRST_PAGE_OBJECT_NUMBER;
@@ -153,11 +160,16 @@ pub(super) fn merge_pdf_bytes(sources: &[&[u8]]) -> Option<(Vec<u8>, usize)> {
     let mut copied_objects: Vec<(usize, PdfValue)> = Vec::new();
 
     for bytes in sources {
-        let objects = parse_indirect_objects(bytes);
-        let trailer = parse_trailer_dictionary(bytes)?;
-        if dict_lookup(&trailer, "Encrypt").is_some() {
+        let Loaded {
+            mut objects,
+            trailer,
+            encrypted,
+            ..
+        } = load(bytes, b"");
+        if encrypted {
             return None;
         }
+        objects.retain(|_, value| !is_bookkeeping(value));
         let root_dict = match resolve_value(dict_lookup(&trailer, "Root")?, &objects, 8) {
             PdfValue::Dictionary(entries) => entries,
             _ => return None,
@@ -206,7 +218,7 @@ pub(super) fn merge_pdf_bytes(sources: &[&[u8]]) -> Option<(Vec<u8>, usize)> {
     }
     let mut output = Vec::new();
     let mut offsets: Vec<usize> = Vec::with_capacity(copied_objects.len() + 2);
-    output.extend_from_slice(b"%PDF-1.4\n");
+    output.extend_from_slice(b"%PDF-1.7\n");
 
     offsets.push(output.len());
     output.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");

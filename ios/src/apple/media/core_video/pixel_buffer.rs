@@ -457,9 +457,16 @@ extern "C" fn pixel_buffer_surface(object: Id) -> Id {
     with_buffer(object, |buffer| buffer.surface).unwrap_or(0)
 }
 
-/// Returns the pixel base address, or the plane table address for planar buffers.
+/// Returns where the pixels start (a surface may put them after its own start), or a planar buffer's memory.
 extern "C" fn pixel_buffer_base_address(object: Id) -> usize {
-    with_buffer(object, |buffer| buffer.base() as usize).unwrap_or(0)
+    with_buffer(object, |buffer| {
+        let start = match buffer.planes.as_slice() {
+            [plane] => plane.offset,
+            _ => 0,
+        };
+        buffer.base() as usize + start
+    })
+    .unwrap_or(0)
 }
 
 extern "C" fn pixel_buffer_bytes_per_row(object: Id) -> usize {

@@ -37,7 +37,7 @@ use crate::loader::symbols::Registry;
 pub(super) use context::{
     begin_page_with_info, begin_page_with_rect, draw_pdf_page_on_context, end_page, finalize_pdf_context_on_drop,
 };
-pub(super) use uikit::register_renderer;
+pub(super) use uikit::{register_renderer, to_paper};
 
 const INSTANCE_SIZE: usize = 16;
 const PAYLOAD_OFFSET: usize = 8;

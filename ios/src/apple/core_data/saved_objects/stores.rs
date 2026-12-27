@@ -365,7 +365,7 @@ pub(super) fn commit(store: Id, changes: Vec<Change>) -> Result<(), Refusal> {
 }
 
 /// Writes a file beside the old one and puts it in its place at once, so that there is always a whole one.
-fn put_in_place(path: &str, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn put_in_place(path: &str, bytes: &[u8]) -> std::io::Result<()> {
     super::super::files::save_atomically(std::path::Path::new(path), bytes)
 }
 

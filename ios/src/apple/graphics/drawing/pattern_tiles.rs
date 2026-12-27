@@ -4,7 +4,7 @@
 //! `screens::views::color`. Uses `patterns` for what a pattern is made of and `color_extras` for the
 //! colors that carry one.
 //!
-//! Main parts, in order: `Tile`, `pattern_tile`, painting with a color that has a pattern, the
+//! Main parts, in order: `Tile`, `PlacedTile`, `pattern_tile`, painting with a color that has a pattern, the
 //! pictures of patterned layer backgrounds, and `+[UIColor colorWithPatternImage:]`.
 
 use std::sync::Arc;
@@ -12,7 +12,6 @@ use std::sync::Arc;
 use super::color_extras::{color_pattern, keep_pattern_color, keep_sheet, kept_sheet, SheetKey};
 use super::color_space::{color_rgba, make_color, space_create_rgb};
 use super::context_calls::{bitmap_context_create, bitmap_context_create_image, canvas, locked};
-use super::context_text::pattern_phase;
 use super::patterns::{image_pattern, pattern_cell, PatternCell};
 use super::pixel_format::PREMULTIPLIED_LAST;
 use super::shapes::Outline;
@@ -35,6 +34,8 @@ pub(super) struct Tile {
     pixels: Vec<[f32; 4]>,
     /// From device pixels to the pattern's own points, counted from the cell's corner.
     to_cell: Transform,
+    /// The pattern's matrix undone, which turns a phase into the pattern's points.
+    matrix_back: Transform,
     cell: (f64, f64),
     step: (f64, f64),
     /// The bits of the color that stands for this pattern in the graphics state.
@@ -54,9 +55,8 @@ impl Tile {
         self.marker.map(f64::from_bits)
     }
 
-    /// The premultiplied color at device pixel `(x, y)`.
-    pub(super) fn at(&self, x: usize, y: usize) -> [f32; 4] {
-        let (across, up) = geometry::apply(self.to_cell, x as f64 + 0.5, y as f64 + 0.5);
+    /// The premultiplied color at a place of the pattern, counted from the cell's corner.
+    fn at(&self, (across, up): (f64, f64)) -> [f32; 4] {
         let (across, up) = (across.rem_euclid(self.step.0), up.rem_euclid(self.step.1));
         if across >= self.cell.0 || up >= self.cell.1 {
             return [0.0; 4];
@@ -66,16 +66,16 @@ impl Tile {
         self.pixels[row * self.width + column]
     }
 
-    /// A tile of `pixels` whose pattern points go to device pixels by `to_device`.
+    /// A tile of `pixels` whose pattern points go to device pixels by `matrix` and then `base`.
     fn new(
         (width, height): (usize, usize),
         pixels: Vec<[f32; 4]>,
-        to_device: Transform,
+        (matrix, base): (Transform, Transform),
         bounds: Rect,
         step: (f64, f64),
         alpha: f64,
     ) -> Option<Arc<Self>> {
-        let back = geometry::invert(to_device)?;
+        let back = geometry::invert(geometry::concat(matrix, base))?;
         let from_corner = Transform {
             tx: -bounds.origin.x,
             ty: -bounds.origin.y,
@@ -96,10 +96,35 @@ impl Tile {
             height,
             pixels,
             to_cell: geometry::concat(back, from_corner),
+            matrix_back: geometry::invert(matrix)?,
             cell,
             step: (kept_step(step.0, cell.0), kept_step(step.1, cell.1)),
             marker: usual.map(|channel| channel.to_bits() ^ 1),
         }))
+    }
+}
+
+/// A tile where the graphics state's phase puts it.
+pub(super) struct PlacedTile {
+    tile: Arc<Tile>,
+    /// How far the phase moved the pattern, in its own points.
+    moved: (f64, f64),
+}
+
+impl PlacedTile {
+    pub(super) fn new(tile: Arc<Tile>, phase: Size) -> Self {
+        let back = tile.matrix_back;
+        let moved = (
+            back.a * phase.width + back.c * phase.height,
+            back.b * phase.width + back.d * phase.height,
+        );
+        Self { tile, moved }
+    }
+
+    /// The premultiplied color at device pixel `(x, y)`.
+    pub(super) fn at(&self, x: usize, y: usize) -> [f32; 4] {
+        let (across, up) = geometry::apply(self.tile.to_cell, x as f64 + 0.5, y as f64 + 0.5);
+        self.tile.at((across - self.moved.0, up - self.moved.1))
     }
 }
 
@@ -110,14 +135,10 @@ fn side(points: f64, scale: f64) -> usize {
 /// The tile of a pattern painted with `tint` (an uncolored one takes its color; both its alpha).
 ///
 /// `base` is the context's transform when the pattern was set.
-pub(super) fn pattern_tile(pattern: Id, tint: [f64; 4], base: Transform, phase: Size) -> Option<Arc<Tile>> {
+pub(super) fn pattern_tile(pattern: Id, tint: [f64; 4], base: Transform) -> Option<Arc<Tile>> {
     let cell = pattern_cell(pattern)?;
-    let shifted = Transform {
-        tx: phase.width,
-        ty: phase.height,
-        ..IDENTITY
-    };
-    let to_device = geometry::concat(geometry::concat(cell.matrix(), shifted), base);
+    let matrix = cell.matrix();
+    let to_device = geometry::concat(matrix, base);
     let origin = geometry::apply(to_device, 0.0, 0.0);
     let length = |x: f64, y: f64| {
         let end = geometry::apply(to_device, x, y);
@@ -135,7 +156,7 @@ pub(super) fn pattern_tile(pattern: Id, tint: [f64; 4], base: Transform, phase: 
             let pixels: Vec<_> = pixels.collect();
             let size = (picture.width, picture.height);
             let step = (bounds.size.width, bounds.size.height);
-            Tile::new(size, pixels, to_device, bounds, step, tint[3])
+            Tile::new(size, pixels, (matrix, base), bounds, step, tint[3])
         }
         PatternCell::Drawn {
             bounds,
@@ -192,7 +213,7 @@ pub(super) fn pattern_tile(pattern: Id, tint: [f64; 4], base: Transform, phase: 
                 pixels
             });
             counted::release(context);
-            Tile::new((width, height), pixels?, to_device, bounds, step, tint[3])
+            Tile::new((width, height), pixels?, (matrix, base), bounds, step, tint[3])
         }
     }
 }
@@ -204,11 +225,8 @@ pub(super) fn set_color(context: Id, color: Id, stroke: bool, function: &str) {
     let Some(base) = canvas(function, context).map(|surface| surface.state.ctm) else {
         return;
     };
-    let phase = pattern_phase(context);
     // The pattern draws into a context of its own, so this one is not held meanwhile.
-    let tile = (pattern != 0)
-        .then(|| pattern_tile(pattern, rgba, base, phase))
-        .flatten();
+    let tile = (pattern != 0).then(|| pattern_tile(pattern, rgba, base)).flatten();
     if let Some(mut surface) = canvas(function, context) {
         let value = tile.as_ref().map_or(rgba, |tile| tile.color());
         match stroke {
@@ -340,7 +358,7 @@ fn pattern_color(picture: Id) -> Option<Id> {
     // The picture's size in points follows its scale.
     let bounds = Rect::new(0.0, 0.0, bitmap.width as f64 / scale, bitmap.height as f64 / scale);
     let pattern = image_pattern(bitmap, bounds);
-    let usual = pattern_tile(pattern, [0.0, 0.0, 0.0, 1.0], IDENTITY, Size::default())?.color();
+    let usual = pattern_tile(pattern, [0.0, 0.0, 0.0, 1.0], IDENTITY)?.color();
     let color = make_color(usual);
     keep_pattern_color(color, space_create_rgb(), pattern);
     Some(color)

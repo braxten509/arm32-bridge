@@ -116,7 +116,7 @@ extern "C" fn decode(this: Id, selector: Sel, coder: Id) -> Id {
     this
 }
 
-extern "C" fn copy(this: Id, _: Sel, _zone: Id) -> Id {
+extern "C" fn copy(this: Id, _: Sel, _zone: usize) -> Id {
     let class: Class = runtime::class_named("UISceneActivationConditions");
     let made = runtime::send(runtime::send(class, "alloc", &[]), "init", &[]);
     for key in [CAN, PREFERS] {

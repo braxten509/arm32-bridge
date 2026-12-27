@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::buffer_queue::{self, extreme, total_duration, Queue, State, CANNOT_MODIFY, PARAMETER_MISSING};
+use super::buffer_queue::{self, extreme, total_duration, Look, Queue, CANNOT_MODIFY, PARAMETER_MISSING};
 use crate::apple::media::core_video::{compare_times, CmTime};
 use crate::apple_objects::runtime::Id;
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
@@ -70,16 +70,17 @@ struct Facts {
     at_end: bool,
 }
 
-fn facts(queue: &Queue, state: &State) -> Facts {
-    let buffers: Vec<Id> = state.buffers.iter().copied().collect();
+/// Asks the game about the buffers, so the queue must not be locked meanwhile.
+fn facts(queue: &Queue, look: &Look) -> Facts {
+    let buffers = &look.buffers;
     let times = || buffers.iter().map(|&buffer| queue.reader.presentation_time(buffer));
     Facts {
         count: buffers.len() as isize,
-        duration: total_duration(queue, &buffers),
+        duration: total_duration(queue, buffers),
         earliest: extreme(times(), false),
         latest: extreme(times(), true),
         head_ready: buffers.first().is_some_and(|&head| queue.reader.is_ready(head)),
-        at_end: state.ended && buffers.is_empty(),
+        at_end: look.ended && buffers.is_empty(),
     }
 }
 
@@ -139,17 +140,26 @@ pub(super) fn changed(queue: Id, was_reset: bool) {
     let Some(this) = buffer_queue::queue_of(queue) else {
         return;
     };
-    let due: Vec<(Action, usize)> = {
-        let mut state = this.state();
-        if state.triggers.is_empty() {
+    let due: Vec<(Action, usize)> = loop {
+        if this.state().triggers.is_empty() {
             return;
         }
-        let facts = facts(this, &state);
-        state
-            .triggers
-            .iter_mut()
-            .filter_map(|trigger| judge(trigger, &facts, was_reset).then_some((trigger.action, trigger.token)))
-            .collect()
+        let look = this.look();
+        let facts = facts(this, &look);
+        let mut state = this.state();
+        if state.version != look.version {
+            continue;
+        }
+        let due = state.triggers.iter_mut().filter_map(|trigger| {
+            judge(trigger, &facts, was_reset).then(|| {
+                if let Action::Block(block) = trigger.action {
+                    // Held until it has run, as the trigger may be removed before.
+                    block_copy(block as *mut BlockHeader);
+                }
+                (trigger.action, trigger.token)
+            })
+        });
+        break due.collect();
     };
     for (action, token) in due {
         FIRING.with(|firing| firing.borrow_mut().push(queue));
@@ -157,12 +167,10 @@ pub(super) fn changed(queue: Id, was_reset: bool) {
             Action::Nothing => (),
             Action::Function(function, refcon) => function(refcon, token),
             Action::Block(block) => {
-                // Held over the call, which may remove the trigger.
-                let held = block_copy(block as *mut BlockHeader) as usize;
-                let header = held as *const BlockHeader;
+                let header = block as *const BlockHeader;
                 let run: extern "C" fn(usize, usize) = unsafe { std::mem::transmute((*header).invoke) };
-                run(held, token);
-                block_release(held as *mut BlockHeader);
+                run(block, token);
+                block_release(block as *mut BlockHeader);
             }
         }
         FIRING.with(|firing| firing.borrow_mut().pop());
@@ -215,12 +223,17 @@ fn add(queue: Id, condition: i32, time: CmTime, count: isize, action: Action, ou
         held: false,
         seen: CmTime::INVALID,
     };
-    {
+    loop {
+        let look = this.look();
+        let facts = facts(this, &look);
         let mut state = this.state();
+        if state.version != look.version {
+            continue;
+        }
         // Only a change after installing counts.
-        let facts = facts(this, &state);
         judge(&mut trigger, &facts, false);
         state.triggers.push(trigger);
+        break;
     }
     if !out.is_null() {
         unsafe { *out = token };
@@ -313,8 +326,8 @@ extern "C" fn test(queue: Id, token: usize) -> u8 {
     let Some(this) = buffer_queue::queue_of(queue) else {
         return 0;
     };
+    let facts = facts(this, &this.look());
     let state = this.state();
-    let facts = facts(this, &state);
     let trigger = state.triggers.iter().find(|trigger| trigger.token == token);
     u8::from(trigger.is_some_and(|trigger| holds(trigger, &facts)))
 }

@@ -17,6 +17,7 @@ mod encoding;
 mod inputs;
 mod metadata;
 mod movie;
+mod sound_track;
 
 pub(crate) use metadata::decode_timed_group;
 

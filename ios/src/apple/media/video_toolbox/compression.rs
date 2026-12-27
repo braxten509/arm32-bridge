@@ -347,19 +347,20 @@ unsafe fn feed(
             frame_refcon,
             listener,
         });
-        match state.encoder.as_mut() {
+        let encoded = match state.encoder.as_mut() {
             Some(encoder) => encoder.encode(&picture, time_us, force_key),
             None => Err("no encoder".into()),
-        }
+        };
+        // The refused frame is still the last one: another thread adds its own after the lock is let go.
+        encoded.map_err(|reason| (reason, state.pending.pop_back()))
     };
     match outcome {
         Ok(frames) => {
             deliver(session, frames);
             0
         }
-        Err(reason) => {
+        Err((reason, failed)) => {
             crate::log!("VideoToolbox: {reason}");
-            let failed = session.state().pending.pop_back();
             if let Some(pending) = failed {
                 answer(session, &pending, ENCODER_FAILED, 0);
             }
