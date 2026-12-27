@@ -75,6 +75,7 @@ pub(super) fn register() {
             ),
             ("fetchRequestTemplatesByName", templates as usize),
             ("entityVersionHashesByName", version_hashes as usize),
+            ("versionChecksum", version_checksum as usize),
             ("isConfiguration:compatibleWithStoreMetadata:", is_compatible as usize),
         ],
     );
@@ -199,16 +200,67 @@ pub(super) fn hashes(model: Id) -> Vec<(String, Value)> {
     }
 }
 
-/// Whether a store says it was made for this version. One made by an iPhone can only be recognized when the
-/// model came with Apple's hashes; `super::stores` looks at the file itself.
-extern "C" fn is_compatible(this: Id, _: Sel, _configuration: Id, metadata: Id) -> bool {
+/// Computes a deterministic base64 SHA-256 version checksum from entity version hashes.
+pub(super) fn checksum_of_hashes(entries: &[(String, Value)]) -> String {
+    let mut sorted: Vec<(&str, &[u8])> = entries
+        .iter()
+        .filter_map(|(name, value)| match value {
+            Value::Data(bytes) => Some((name.as_str(), bytes.as_slice())),
+            _ => None,
+        })
+        .collect();
+    sorted.sort_unstable_by(|left, right| left.0.cmp(right.0));
+    let mut material = Vec::new();
+    for (name, bytes) in sorted {
+        material.extend_from_slice(name.as_bytes());
+        material.push(0);
+        material.extend_from_slice(bytes);
+    }
+    let digest = crypto::sha256(&material);
+    let raw = counted::autorelease(data::make(&digest));
+    let encoded = runtime::send(raw, "base64EncodedStringWithOptions:", &[0]);
+    if encoded == 0 {
+        String::new()
+    } else {
+        string::get(encoded)
+    }
+}
+
+extern "C" fn version_checksum(this: Id, _: Sel) -> Id {
+    let checksum = checksum_of_hashes(&hashes(this));
+    counted::autorelease(string::make(&checksum))
+}
+
+/// Whether a store says it was made for this version (scoped to `configuration` when named).
+extern "C" fn is_compatible(this: Id, _: Sel, configuration: Id, metadata: Id) -> bool {
     if metadata == 0 {
         return false;
     }
     let key = counted::autorelease(string::make("NSStoreModelVersionHashes"));
     let theirs = collections::dictionary_get(metadata, key);
+    if theirs == 0 || !collections::is_dictionary(theirs) {
+        return false;
+    }
     let ours = runtime::send(this, "entityVersionHashesByName", &[]);
-    theirs != 0 && runtime::send(ours, "isEqual:", &[theirs]) & 0xFF != 0
+    if configuration == 0 || string::get(configuration) == "PF_DEFAULT_CONFIGURATION_NAME" {
+        return runtime::send(ours, "isEqual:", &[theirs]) & 0xFF != 0;
+    }
+    let configured = entities_for(this, 0 as Sel, configuration);
+    if configured == 0 {
+        return false;
+    }
+    for entity in items(configured) {
+        let name = runtime::send(entity, "name", &[]);
+        if name == 0 {
+            continue;
+        }
+        let expected = collections::dictionary_get(ours, name);
+        let found = collections::dictionary_get(theirs, name);
+        if expected == 0 || found == 0 || runtime::send(expected, "isEqual:", &[found]) & 0xFF == 0 {
+            return false;
+        }
+    }
+    true
 }
 
 // ----- Finding files -----

@@ -13,10 +13,10 @@ use std::cell::Cell as Flag;
 use std::collections::HashMap;
 
 use super::errors::{self, complain, failure, give};
-use super::objects::{fill, key_of_either, linked, object_for, read};
+use super::objects::{fill, key_of_either, object_for};
 use super::shapes::shape_of;
 use super::state::{state, Key};
-use super::{batches, contexts, names, screening, sharing};
+use super::{batches, contexts, custom_store_work, generations, names, screening, sharing};
 use crate::apple::core_data::predicate::{matches, sorted_by};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
@@ -27,9 +27,9 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// `NSFetchRequestResultType`.
 const OBJECTS: usize = 0;
-const NAMES: usize = 1;
-const DICTIONARIES: usize = 2;
-const COUNT: usize = 4;
+pub(super) const NAMES: usize = 1;
+pub(super) const DICTIONARIES: usize = 2;
+pub(super) const COUNT: usize = 4;
 
 const TABLE: &[Described] = &[
     Described {
@@ -130,22 +130,22 @@ pub(super) fn register() {
     );
 }
 
-fn whole(request: Id, name: &str) -> usize {
+pub(super) fn whole(request: Id, name: &str) -> usize {
     runtime::send(request, name, &[])
 }
 
-fn flag(request: Id, name: &str) -> bool {
+pub(super) fn flag(request: Id, name: &str) -> bool {
     whole(request, name) & 0xFF != 0
 }
 
-fn list(request: Id, name: &str) -> Vec<Id> {
+pub(super) fn list(request: Id, name: &str) -> Vec<Id> {
     match runtime::send(request, name, &[]) {
         0 => Vec::new(),
         array => collections::array_items(array),
     }
 }
 
-fn array(list: &[Id]) -> Id {
+pub(super) fn array(list: &[Id]) -> Id {
     counted::autorelease(collections::array_from(list))
 }
 
@@ -167,24 +167,49 @@ pub(super) fn entity_of(request: Id, context: Id) -> Id {
 /// `pending` the context's own changes don't count. `only_in` are the stores to look in; none are all.
 fn candidates(context: Id, kin: &[usize], root: usize, pending: bool, only_in: &[Id]) -> Vec<Key> {
     sharing::catch_up_for(context);
+    generations::resolve_if_pending(context);
     contexts::spread_deleting(context);
     let coordinator = contexts::coordinator_of(context);
-    let state = state();
-    let mut keys: Vec<Key> = Vec::new();
-    let stores = state
-        .coordinators
-        .get(&coordinator)
-        .map_or(&[][..], |known| &known.stores);
-    let wanted = stores
-        .iter()
-        .filter(|store| only_in.is_empty() || only_in.contains(store));
-    for store in wanted.filter_map(|store| state.stores.get(store)) {
-        let rows = store.rows.range((root, i64::MIN)..=(root, i64::MAX));
-        keys.extend(
-            rows.filter(|(_, (_, row))| kin.contains(&row.shape))
-                .map(|(_, (key, _))| *key),
-        );
+    let (mut keys, has_custom): (Vec<Key>, bool) = {
+        let state = state();
+        let pinned_id = state
+            .contexts
+            .get(&context)
+            .and_then(|known| known.generation.pinned_id());
+        let mut keys: Vec<Key> = Vec::new();
+        let (stores, has_custom) = state.coordinators.get(&coordinator).map_or((&[][..], false), |known| {
+            (&known.stores[..], known.custom_store_count > 0)
+        });
+        let wanted = stores
+            .iter()
+            .filter(|store| only_in.is_empty() || only_in.contains(store));
+        for store_id in wanted {
+            let Some(store) = state.stores.get(store_id) else {
+                continue;
+            };
+            if store
+                .only
+                .as_ref()
+                .is_some_and(|only| !kin.iter().any(|place| only.contains(place)))
+            {
+                continue;
+            }
+            let rows_source = pinned_id
+                .and_then(|number| state.generations.get(&number))
+                .and_then(|snapshot| snapshot.store_rows.get(store_id))
+                .unwrap_or(&store.rows);
+            let rows = rows_source.range((root, i64::MIN)..=(root, i64::MAX));
+            keys.extend(
+                rows.filter(|(_, (_, row))| kin.contains(&row.shape))
+                    .map(|(_, (key, _))| *key),
+            );
+        }
+        (keys, has_custom)
+    };
+    if has_custom {
+        keys.extend(custom_store_work::atomic_candidates(coordinator, kin, only_in));
     }
+    let state = state();
     let mut chain = Vec::new();
     let mut current = context;
     while let Some(known) = state.contexts.get(&current).filter(|_| current != 0) {
@@ -213,10 +238,10 @@ fn candidates(context: Id, kin: &[usize], root: usize, pending: bool, only_in: &
 }
 
 /// Searches as long as it lives, also when the game's code stops the search with an exception.
-struct Search(bool);
+pub(super) struct Search(bool);
 
 impl Search {
-    fn begin() -> Search {
+    pub(super) fn begin() -> Search {
         Search(SEARCHING.with(|searching| searching.replace(true)))
     }
 }
@@ -228,7 +253,7 @@ impl Drop for Search {
 }
 
 /// The keys of what a request finds, in no order and before its limits.
-fn matching(context: Id, request: Id) -> Result<Vec<Key>, Id> {
+pub(super) fn matching(context: Id, request: Id) -> Result<Vec<Key>, Id> {
     let entity = entity_of(request, context);
     if entity == 0 {
         let name = runtime::send(request, "entityName", &[]);
@@ -262,7 +287,7 @@ fn matching(context: Id, request: Id) -> Result<Vec<Key>, Id> {
 }
 
 /// The part of a list a request's limits leave.
-fn limited<Item>(mut objects: Vec<Item>, request: Id) -> Vec<Item> {
+pub(super) fn limited<Item>(mut objects: Vec<Item>, request: Id) -> Vec<Item> {
     let offset = whole(request, "fetchOffset").min(objects.len());
     objects.drain(..offset);
     let limit = whole(request, "fetchLimit");
@@ -310,6 +335,9 @@ pub(super) fn keys(context: Id, request: Id) -> Result<Vec<Key>, Id> {
 }
 
 fn answer(context: Id, request: Id) -> Result<Id, Id> {
+    if let Some(mixed) = super::mixed_fetching::answer_if_incremental(context, request)? {
+        return Ok(mixed);
+    }
     match whole(request, "resultType") {
         NAMES => {
             let ids: Vec<Id> = keys(context, request)?.into_iter().map(names::name_of).collect();
@@ -387,6 +415,11 @@ fn value_for(property: Id, group: &[Id]) -> Id {
 
 fn dictionaries(context: Id, request: Id) -> Result<Id, Id> {
     let keys = matching(context, request)?;
+    let made = dictionaries_from_keys(context, request, keys);
+    Ok(array(&limited(made, request)))
+}
+
+pub(super) fn dictionaries_from_keys(context: Id, request: Id, keys: Vec<Key>) -> Vec<Id> {
     let mut wanted = list(request, "propertiesToFetch");
     if wanted.is_empty() {
         let all = runtime::send(entity_of(request, context), "attributesByName", &[]);
@@ -458,7 +491,7 @@ fn dictionaries(context: Id, request: Id) -> Result<Id, Id> {
     if sorts_groups {
         made = sorted_by(made, runtime::send(request, "sortDescriptors", &[]));
     }
-    Ok(array(&limited(made, request)))
+    made
 }
 
 /// Lists of values that were seen before, found by their hashes.
@@ -508,30 +541,6 @@ pub(super) fn stored_search(object: Id, context: Id, property: Id) -> Id {
         runtime::send(request, "setPredicate:", &[filled]);
     }
     search(context, request).map_or_else(|_| array(&[]), |objects| array(&objects))
-}
-
-/// Reads what the named relationships of these objects lead to, so that it is there when asked for.
-fn prefetch(objects: &[Id], paths: &[Id]) {
-    for path in paths.iter().map(|&path| string::get(path)) {
-        let mut current = objects.to_vec();
-        for name in path.split('.') {
-            let mut next = Vec::new();
-            for &object in &current {
-                let place = state().objects.get(&object).and_then(|held| {
-                    let place = held.shape().place(name)?;
-                    held.shape().fields[place].link().map(|link| (place, link.many))
-                });
-                match place.filter(|_| fill(object)) {
-                    Some((place, true)) => next.extend(linked(object, place)),
-                    Some((place, false)) => next.extend(Some(read(object, place)).filter(|&other| other != 0)),
-                    None => {}
-                }
-            }
-            let mut seen = std::collections::HashSet::new();
-            next.retain(|&object| seen.insert(object) && fill(object));
-            current = next;
-        }
-    }
 }
 
 // ----- Methods -----
@@ -595,7 +604,7 @@ pub(super) extern "C" fn execute(this: Id, _: Sel, request: Id, error: *mut Id) 
                 }
                 let paths = list(request, "relationshipKeyPathsForPrefetching");
                 if !paths.is_empty() {
-                    prefetch(&collections::array_items(result), &paths);
+                    screening::prefetch(&collections::array_items(result), &paths);
                 }
             }
             result
@@ -608,6 +617,14 @@ pub(super) extern "C" fn execute(this: Id, _: Sel, request: Id, error: *mut Id) 
 }
 
 pub(super) extern "C" fn count(this: Id, _: Sel, request: Id, error: *mut Id) -> usize {
+    match super::mixed_fetching::count_if_incremental(this, request) {
+        Ok(Some(total)) => return total,
+        Ok(None) => {}
+        Err(problem) => {
+            give(error, problem);
+            return isize::MAX as usize;
+        }
+    }
     match matching(this, request) {
         Ok(keys) => limited(keys, request).len(),
         Err(problem) => {
@@ -638,6 +655,15 @@ extern "C" fn execute_any(this: Id, selector: Sel, request: Id, error: *mut Id) 
             crate::apple::screens::controls::call_block_later(block, [result, 0, 0]);
         }
         return result;
+    }
+    if runtime::is_kind_of(request, runtime::class_named("NSPersistentHistoryChangeRequest")) {
+        return super::history::execute(this, request, error);
+    }
+    if runtime::is_kind_of(
+        request,
+        runtime::class_named("NSPersistentCloudKitContainerEventRequest"),
+    ) {
+        return super::cloud_container::execute_event_request(this, request, error);
     }
     batches::execute(this, request, error)
 }

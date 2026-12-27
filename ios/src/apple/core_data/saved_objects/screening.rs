@@ -196,6 +196,10 @@ pub(super) fn passing(context: Id, model: &Model, predicate_id: Id, keys: Vec<Ke
         return keys.into_iter().map(|key| (key, false)).collect();
     }
     let state = state();
+    let generation = match state.contexts.get(&context).map(|known| known.generation) {
+        Some(super::state::ContextGeneration::Pinned(number)) => Some(number),
+        _ => None,
+    };
     let mut chain = Vec::new();
     let mut current = context;
     while let Some(known) = state.contexts.get(&current).filter(|_| current != 0) {
@@ -215,7 +219,11 @@ pub(super) fn passing(context: Id, model: &Model, predicate_id: Id, keys: Vec<Ke
             if is_open(key) {
                 return Some((key, false));
             }
-            let Some(row) = state.stored_row(key) else {
+            let row = match generation {
+                Some(number) => state.generation_row(number, key),
+                None => state.stored_row(key),
+            };
+            let Some(row) = row else {
                 return Some((key, false));
             };
             match test.fits(model, &row) {
@@ -225,4 +233,30 @@ pub(super) fn passing(context: Id, model: &Model, predicate_id: Id, keys: Vec<Ke
             }
         })
         .collect()
+}
+
+/// Reads what the named relationships of these objects lead to, so that it is there when asked for.
+pub(super) fn prefetch(objects: &[Id], paths: &[Id]) {
+    for path in paths.iter().map(|&path| string::get(path)) {
+        let mut current = objects.to_vec();
+        for name in path.split('.') {
+            let mut next = Vec::new();
+            for &object in &current {
+                let place = state().objects.get(&object).and_then(|held| {
+                    let place = held.shape().place(name)?;
+                    held.shape().fields[place].link().map(|link| (place, link.many))
+                });
+                match place.filter(|_| super::objects::fill(object)) {
+                    Some((place, true)) => next.extend(super::objects::linked(object, place)),
+                    Some((place, false)) => {
+                        next.extend(Some(super::objects::read(object, place)).filter(|&other| other != 0))
+                    }
+                    None => {}
+                }
+            }
+            let mut seen = std::collections::HashSet::new();
+            next.retain(|&object| seen.insert(object) && super::objects::fill(object));
+            current = next;
+        }
+    }
 }

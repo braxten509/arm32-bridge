@@ -12,7 +12,7 @@ use super::errors::{self, complain, failure, give};
 use super::sqlite_file::Database;
 use super::state::{state, StoreKind};
 use super::stores::{self, Wish};
-use super::{database, models, names, queues, sharing, whole_file};
+use super::{custom_store_work, custom_stores, database, models, names, queues, sharing, store_migration, whole_file};
 use crate::apple::core_data::plist::{self, Value};
 use crate::apple::core_data::{collections, foundation, string};
 use crate::apple::shared::counted;
@@ -100,7 +100,7 @@ pub(super) fn register() {
             ("lock", nothing as usize),
             ("unlock", nothing as usize),
             ("tryLock", always as usize),
-            ("currentPersistentHistoryTokenFromStores:", no_token as usize),
+            ("currentPersistentHistoryTokenFromStores:", current_history_token as usize),
         ],
     );
     methods(
@@ -138,7 +138,7 @@ fn option(options: Id, name: &str) -> Id {
     }
 }
 
-fn is_on(options: Id, name: &str) -> bool {
+pub(super) fn is_on(options: Id, name: &str) -> bool {
     let value = option(options, name);
     value != 0 && collections::is_number(value) && collections::number_as_i64(value) != 0
 }
@@ -153,7 +153,7 @@ pub(super) fn kind_of(type_name: &str) -> Option<StoreKind> {
 }
 
 /// The settings a database starts with: those of Apple's, then the game's.
-fn settings(options: Id) -> Vec<(String, String)> {
+pub(super) fn settings(options: Id) -> Vec<(String, String)> {
     let mut list = vec![
         ("journal_mode".to_string(), "WAL".to_string()),
         ("synchronous".to_string(), "NORMAL".to_string()),
@@ -172,18 +172,8 @@ fn settings(options: Id) -> Vec<(String, String)> {
 /// Opens a store for a coordinator; what went wrong is the error.
 pub(super) fn add(this: Id, type_name: &str, configuration: Id, url: Id, options: Id) -> Result<Id, Id> {
     let model = state().coordinators.get(&this).map_or(0, |known| known.model);
-    let Some(kind) = kind_of(type_name) else {
-        return Err(failure(
-            errors::UNKNOWN_STORE_TYPE,
-            &format!("There is no store of the type “{type_name}”."),
-            &[],
-        ));
-    };
-    let path = path_of(url);
-    if path.is_empty() && kind != StoreKind::Memory {
-        return Err(failure(errors::NO_SUCH_FILE, "The store has no address.", &[]));
-    }
     let shapes = models::shapes_of(model);
+    let path = path_of(url);
     let part = (configuration != 0 && string::get(configuration) != EVERYTHING).then(|| {
         let entities = runtime::send(model, "entitiesForConfiguration:", &[configuration]);
         let entities = if entities == 0 {
@@ -197,6 +187,33 @@ pub(super) fn add(this: Id, type_name: &str, configuration: Id, url: Id, options
             .map(|(place, _)| place)
             .collect()
     });
+    if let Some(store_class) = custom_store_work::custom_class_for(type_name) {
+        let store = custom_store_work::open_custom_store(
+            this,
+            store_class,
+            type_name,
+            configuration,
+            url,
+            options,
+            path,
+            is_on(options, "NSReadOnlyPersistentStoreOption"),
+            part,
+            shapes,
+        )?;
+        announce(this, "added", store);
+        return Ok(store);
+    }
+    let Some(kind) = kind_of(type_name) else {
+        return Err(failure(
+            errors::UNKNOWN_STORE_TYPE,
+            &format!("There is no store of the type “{type_name}”."),
+            &[],
+        ));
+    };
+    if path.is_empty() && kind != StoreKind::Memory {
+        return Err(failure(errors::NO_SUCH_FILE, "The store has no address.", &[]));
+    }
+    store_migration::migrate_before_open(model, type_name, configuration, url, options, &path)?;
     let store = runtime::send(runtime::class_named("NSPersistentStore"), "alloc", &[]);
     let store = runtime::send(store, "init", &[]);
     let uuid = string::get(runtime::send(
@@ -204,9 +221,9 @@ pub(super) fn add(this: Id, type_name: &str, configuration: Id, url: Id, options
         "UUIDString",
         &[],
     ));
-    // Without a word about it Apple's containers bring a store up to date themselves; here a coordinator is
-    // told by its options.
-    let may_renew = is_on(options, "NSMigratePersistentStoresAutomaticallyOption");
+    let may_renew = is_on(options, "NSMigratePersistentStoresAutomaticallyOption")
+        && is_on(options, "NSInferMappingModelAutomaticallyOption");
+    let checksum = string::get(runtime::send(model, "versionChecksum", &[]));
     stores::open(
         store,
         Wish {
@@ -219,9 +236,17 @@ pub(super) fn add(this: Id, type_name: &str, configuration: Id, url: Id, options
             only: part,
             model: shapes,
             hashes: models::hashes(model),
+            checksum,
             uuid,
+            history_tracking: is_on(options, "NSPersistentHistoryTrackingKey"),
+            remote_notifications: is_on(options, "NSPersistentStoreRemoteChangeNotificationOptionKey"),
         },
     )?;
+    attach_store(this, store, configuration, url, options);
+    Ok(store)
+}
+
+pub(super) fn attach_store(this: Id, store: Id, configuration: Id, url: Id, options: Id) {
     runtime::send(store, "setURL:", &[url]);
     runtime::send(store, "setOptions:", &[options]);
     runtime::send(store, "setConfigurationName:", &[configuration]);
@@ -229,8 +254,8 @@ pub(super) fn add(this: Id, type_name: &str, configuration: Id, url: Id, options
     if let Some(known) = state().coordinators.get_mut(&this) {
         known.stores.push(store);
     }
+    runtime::send(store, "didAddToPersistentStoreCoordinator:", &[this]);
     announce(this, "added", store);
-    Ok(store)
 }
 
 fn announce(this: Id, what: &str, store: Id) {
@@ -247,8 +272,8 @@ extern "C" fn always(_: Id, _: Sel) -> bool {
     true
 }
 
-extern "C" fn no_token(_: Id, _: Sel, _stores: Id) -> Id {
-    0
+extern "C" fn current_history_token(this: Id, _: Sel, stores: Id) -> Id {
+    super::history::current_token_for_stores(this, stores)
 }
 
 extern "C" fn init(this: Id, _: Sel, model: Id) -> Id {
@@ -307,7 +332,15 @@ extern "C" fn add_described(this: Id, _: Sel, description: Id, block: usize) {
     super::containers::load(this, description, block);
 }
 
-extern "C" fn remove_store(this: Id, _: Sel, store: Id, _error: *mut Id) -> bool {
+pub(super) extern "C" fn remove_store(this: Id, _: Sel, store: Id, _error: *mut Id) -> bool {
+    if custom_store_work::remove_custom_store(this, store) {
+        announce(this, "removed", store);
+        counted::autorelease(store);
+        return true;
+    }
+    if state().stores.contains_key(&store) {
+        runtime::send(store, "willRemoveFromPersistentStoreCoordinator:", &[this]);
+    }
     let known = {
         let mut state = state();
         if let Some(known) = state.coordinators.get_mut(&this) {
@@ -325,76 +358,11 @@ extern "C" fn remove_store(this: Id, _: Sel, store: Id, _error: *mut Id) -> bool
 }
 
 /// Copies everything a store holds into a new one elsewhere, which takes its place.
-extern "C" fn move_store(
-    this: Id,
-    selector: Sel,
-    store: Id,
-    url: Id,
-    options: Id,
-    type_name: Id,
-    error: *mut Id,
-) -> Id {
-    sharing::catch_up(store);
-    let configuration = runtime::send(store, "configurationName", &[]);
-    let new = match add(this, &string::get(type_name), configuration, url, options) {
-        Ok(new) => new,
+extern "C" fn move_store(this: Id, _: Sel, store: Id, url: Id, options: Id, type_name: Id, error: *mut Id) -> Id {
+    match store_migration::migrate_persistent_store(this, store, url, options, type_name) {
+        Ok(new_store) => new_store,
         Err(problem) => {
             give(error, problem);
-            return 0;
-        }
-    };
-    let mut names_before = Vec::new();
-    let changes = {
-        let mut state = state();
-        let Some(old) = state.stores.get(&store) else {
-            return new;
-        };
-        let highest = old.highest.clone();
-        let rows: Vec<_> = old.rows.values().cloned().collect();
-        for (key, _) in &rows {
-            let identity = state.identity_mut(*key);
-            identity.store = new;
-            // It gets another name with the other store.
-            names_before.push((*key, std::mem::take(&mut identity.object)));
-        }
-        if let Some(held) = state.stores.get_mut(&new) {
-            for (root, most) in highest {
-                let known = held.highest.entry(root).or_insert(0);
-                *known = most.max(*known);
-            }
-        }
-        rows.into_iter()
-            .map(|(key, row)| stores::Change {
-                key,
-                shape: row.shape,
-                cells: Some(row.cells.clone()),
-                seen: None,
-            })
-            .collect()
-    };
-    match stores::commit(new, changes) {
-        Ok(()) => {
-            remove_store(this, selector, store, std::ptr::null_mut());
-            new
-        }
-        Err(refusal) => {
-            let problem = match refusal {
-                stores::Refusal::Failed(problem) => problem,
-                stores::Refusal::Conflicts(_) => failure(
-                    errors::MERGE_CONFLICT,
-                    "The new store has the same objects already.",
-                    &[],
-                ),
-            };
-            give(error, problem);
-            // Nothing was written, so everything still belongs to the old one.
-            let mut state = state();
-            for (key, name) in names_before {
-                let identity = state.identity_mut(key);
-                (identity.store, identity.object) = (store, name);
-            }
-            drop(state);
-            remove_store(this, selector, new, std::ptr::null_mut());
             0
         }
     }
@@ -406,26 +374,6 @@ fn remove_folder(path: &str) -> std::io::Result<()> {
         Err(problem) if problem.kind() != std::io::ErrorKind::NotFound => Err(problem),
         _ => Ok(()),
     }
-}
-
-/// Puts a copy of a folder in place of another one, or takes that one away if there is nothing to copy.
-fn replace_folder(from: &str, to: &str) -> std::io::Result<()> {
-    remove_folder(to)?;
-    if !std::path::Path::new(from).is_dir() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let (source, target) = (format!("{from}/{name}"), format!("{to}/{name}"));
-        if entry.file_type()?.is_dir() {
-            replace_folder(&source, &target)?;
-        } else {
-            std::fs::copy(source, target)?;
-        }
-    }
-    Ok(())
 }
 
 /// Removes a store's files, as the game asks.
@@ -462,35 +410,23 @@ extern "C" fn replace_store(
     if to == from {
         return true;
     }
-    if let Err(problem) = replace_folder(&folder_beside(&from), &folder_beside(&to)) {
-        crate::log!("Core Data: the data beside {from} could not be copied: {problem}");
-    }
-    for ending in BESIDE {
-        let (source, target) = (format!("{from}{ending}"), format!("{to}{ending}"));
-        let done = if std::path::Path::new(&source).exists() {
-            std::fs::copy(&source, &target).map(|_| ())
-        } else {
-            match std::fs::remove_file(&target) {
-                Err(problem) if problem.kind() != std::io::ErrorKind::NotFound => Err(problem),
-                _ => Ok(()),
-            }
-        };
-        if let Err(problem) = done {
-            let sentence = format!("The store could not be replaced: {problem}");
-            give(error, failure(errors::CANNOT_SAVE, &sentence, &[]));
-            return false;
+    match super::store_files::atomic_replace_store(&from, &to) {
+        Ok(()) => true,
+        Err(problem) => {
+            give(error, problem);
+            false
         }
     }
-    true
 }
 
 extern "C" fn store_for_url(this: Id, _: Sel, url: Id) -> Id {
     let path = path_of(url);
     let stores = stores_of(this);
     let state = state();
-    let found = stores
-        .into_iter()
-        .find(|store| state.stores.get(store).is_some_and(|known| known.path == path));
+    let found = stores.into_iter().find(|store| {
+        state.stores.get(store).is_some_and(|known| known.path == path)
+            || state.custom_stores.get(store).is_some_and(|known| known.path == path)
+    });
     found.unwrap_or(0)
 }
 
@@ -498,17 +434,41 @@ extern "C" fn url_of_store(_: Id, _: Sel, store: Id) -> Id {
     runtime::send(store, "URL", &[])
 }
 
-extern "C" fn set_url_of_store(_: Id, _: Sel, store: Id, url: Id) -> bool {
-    runtime::send(store, "setURL:", &[url]);
-    // Asked for before anything is locked, as it runs methods.
-    let path = path_of(url);
-    // A database stays open where it is; one that is written whole goes to the new place.
-    if let Some(held) = state().stores.get_mut(&store) {
-        if held.type_name != "SQLite" {
-            held.path = path;
-        }
+extern "C" fn set_url_of_store(this: Id, _: Sel, store: Id, url: Id) -> bool {
+    if store == 0 || url == 0 {
+        return false;
     }
-    true
+    let (attached, is_builtin, is_custom) = {
+        let table = state();
+        let attached = table
+            .coordinators
+            .get(&this)
+            .is_some_and(|known| known.stores.contains(&store));
+        (
+            attached,
+            table.stores.contains_key(&store),
+            table.custom_stores.contains_key(&store),
+        )
+    };
+    if !attached {
+        return false;
+    }
+    let path = path_of(url);
+    if is_builtin {
+        if !super::store_files::switch_store_url(store, &path) {
+            return false;
+        }
+        runtime::send(store, "setURL:", &[url]);
+        return true;
+    }
+    if is_custom {
+        if let Some(custom) = state().custom_stores.get_mut(&store) {
+            custom.path = path;
+        }
+        runtime::send(store, "setURL:", &[url]);
+        return true;
+    }
+    false
 }
 
 extern "C" fn metadata_of(_: Id, selector: Sel, store: Id) -> Id {
@@ -577,6 +537,13 @@ extern "C" fn metadata_at(_: Class, _: Sel, type_name: Id, url: Id, error: *mut 
     } else {
         string::get(type_name)
     };
+    if let Some(store_class) = custom_store_work::custom_class_for(&type_name) {
+        return runtime::send(
+            store_class,
+            "metadataForPersistentStoreWithURL:error:",
+            &[url, error as usize],
+        );
+    }
     match metadata_in(&path_of(url), &type_name) {
         Ok(metadata) => metadata,
         Err(problem) => {
@@ -604,28 +571,61 @@ extern "C" fn metadata_at_place(class: Class, selector: Sel, url: Id, error: *mu
 // ----- A store -----
 
 extern "C" fn store_type(this: Id, _: Sel) -> Id {
-    let name = state().stores.get(&this).map(|store| store.type_name.clone());
-    name.map_or(0, |name| text(&name))
+    let name = {
+        let table = state();
+        table
+            .stores
+            .get(&this)
+            .map(|store| store.type_name.clone())
+            .or_else(|| table.custom_stores.get(&this).map(|store| store.type_name.clone()))
+    };
+    if let Some(name) = name {
+        return text(&name);
+    }
+    property_get(this, "storeType").unwrap_or(0) as Id
 }
 
 extern "C" fn store_uuid(this: Id, _: Sel) -> Id {
-    let uuid = state().stores.get(&this).map(|store| store.uuid.clone());
+    if let Some(stored) = property_get(this, "storeIdentifier").filter(|&stored| stored != 0) {
+        return stored as Id;
+    }
+    let uuid = {
+        let table = state();
+        table
+            .stores
+            .get(&this)
+            .map(|store| store.uuid.clone())
+            .or_else(|| table.custom_stores.get(&this).map(|store| store.uuid.clone()))
+    };
     uuid.map_or(0, |uuid| text(&uuid))
 }
 
 extern "C" fn store_metadata(this: Id, _: Sel) -> Id {
     let entries = state().stores.get(&this).map(|store| store.metadata.clone());
-    entries.map_or(0, |entries| {
-        counted::autorelease(plist::to_immutable_object(&Value::Dict(entries)))
-    })
+    match entries {
+        Some(entries) => counted::autorelease(plist::to_immutable_object(&Value::Dict(entries))),
+        None => custom_stores::custom_metadata(this),
+    }
 }
 
 extern "C" fn set_store_metadata(this: Id, _: Sel, metadata: Id) {
-    if let Some(Value::Dict(entries)) = plist::from_object(metadata) {
-        stores::note_metadata(this, entries);
+    if state().stores.contains_key(&this) {
+        if let Some(Value::Dict(entries)) = plist::from_object(metadata) {
+            stores::note_metadata(this, entries);
+        }
+    } else {
+        custom_stores::set_custom_metadata(this, metadata);
     }
 }
 
 extern "C" fn store_is_read_only(this: Id, _: Sel) -> bool {
-    state().stores.get(&this).is_some_and(|store| store.read_only)
+    let table = state();
+    if let Some(store) = table.stores.get(&this) {
+        return store.read_only;
+    }
+    if let Some(custom) = table.custom_stores.get(&this) {
+        return custom.read_only;
+    }
+    drop(table);
+    property_get(this, "storeReadOnly").unwrap_or(0) != 0
 }

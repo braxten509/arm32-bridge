@@ -82,3 +82,55 @@ pub(super) extern "C" fn committed_values(this: Id, _: Sel, keys: Id) -> Id {
             .collect(),
     )
 }
+
+/// Human-readable description of a managed object (`-description`).
+pub(super) extern "C" fn description(this: Id, _: Sel) -> Id {
+    let class = string::describe_class_of(this);
+    let Some((name, key, full)) = ask(this, |held| (held.shape().name.clone(), held.key, held.full)) else {
+        return counted::autorelease(string::make(&format!("<{class}: {this:#x}>")));
+    };
+    let id = string::describe(super::names::name_of(key));
+    let values = if full {
+        let values = ask(this, |held| {
+            let fields = held.shape().fields.iter().enumerate();
+            fields
+                .filter(|(_, field)| matches!(field.sort, Sort::Attribute { .. }))
+                .map(|(place, field)| (field.name.clone(), place))
+                .collect::<Vec<_>>()
+        });
+        let lines = values.unwrap_or_default().into_iter().map(|(name, place)| {
+            let value = match read(this, place) {
+                0 => "nil".to_string(),
+                value => string::describe(value),
+            };
+            format!("    {name} = {value};\n")
+        });
+        format!("{{\n{}}}", lines.collect::<String>())
+    } else {
+        "<fault>".to_string()
+    };
+    counted::autorelease(string::make(&format!(
+        "<{class}: {this:#x}> (entity: {name}; id: {id}; data: {values})"
+    )))
+}
+
+/// Object IDs for a named relationship (`-objectIDsForRelationshipNamed:`).
+pub(super) extern "C" fn object_ids_for(this: Id, _: Sel, key: Id) -> Id {
+    let place = super::objects::place_of(this, key).filter(|_| fill(this));
+    if let Some(place) = place {
+        super::objects::fill_relationship(this, place);
+    }
+    let keys = place.and_then(|place| {
+        ask(this, |held| match &held.values[place] {
+            Cell::One(key) => vec![*key],
+            Cell::Many(list) => list.to_vec(),
+            _ => Vec::new(),
+        })
+    });
+    let ids: Vec<Id> = keys
+        .unwrap_or_default()
+        .into_iter()
+        .map(super::names::name_of)
+        .collect();
+    counted::autorelease(collections::array_from(&ids))
+}

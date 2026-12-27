@@ -12,8 +12,7 @@ use super::coordinators;
 use crate::apple::core_data::{collections, string};
 use crate::apple::screens::controls::call_block_later;
 use crate::apple::shared::counted;
-use crate::apple::shared::described::Answer::{Itself, Nothing, Whole as Says};
-use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Whole};
+use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong};
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set_object};
@@ -52,22 +51,6 @@ const TABLE: &[Described] = &[
             ("persistentStoreCoordinator", Strong),
             ("persistentStoreDescriptions", Copied),
         ],
-        ..BARE
-    },
-    Described {
-        name: "NSPersistentCloudKitContainer",
-        parent: CLASS,
-        of_object: &[
-            ("initializeCloudKitSchemaWithOptions:error:", Says(1)),
-            ("recordForManagedObjectID:", Nothing),
-            ("recordIDForManagedObjectID:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "NSPersistentCloudKitContainerOptions",
-        properties: &[("containerIdentifier", Copied), ("databaseScope", Whole(2))],
-        of_object: &[("initWithContainerIdentifier:", Itself)],
         ..BARE
     },
 ];

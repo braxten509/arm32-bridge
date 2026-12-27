@@ -15,7 +15,7 @@ use super::settling::{self, Settled};
 use super::state::{state, Cell, Key, Row};
 use super::stores::{self, Change, Refusal};
 use super::telling::{sets, tell};
-use super::{names, objects, queues, unique, validation};
+use super::{custom_store_saving, generations, history_storage, names, objects, queues, unique, validation};
 use crate::apple::core_data::{collections, foundation};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{did_change, will_change};
@@ -116,6 +116,7 @@ pub(super) fn save(context: Id) -> Result<(), Id> {
     let mut settled = Settled::default();
     if parent == 0 {
         save_to_stores(context, &work, &mut settled)?;
+        generations::advance_after_save(context);
     } else {
         save_to_parent(parent, &work);
     }
@@ -168,25 +169,69 @@ fn check(work: &Work) -> Result<(), Id> {
 /// Gives new objects their lasting names, before they are saved.
 pub(super) fn obtain_ids(context: Id, keys: &[Key]) -> Result<(), Id> {
     let coordinator = coordinator_of(context);
-    let mut state = state();
-    let stores = state
-        .coordinators
-        .get(&coordinator)
-        .map_or_else(Vec::new, |known| known.stores.clone());
-    let new: Vec<(Key, usize)> = keys
-        .iter()
-        .filter(|&&key| key != 0 && state.identity(key).store == 0)
-        .filter_map(|&key| Some((key, state.models.get(&state.identity(key).entity)?.1)))
-        .collect();
-    if stores::give_numbers(&mut state, &stores, &new) {
-        return Ok(());
+    let (stores, new): (Vec<Id>, Vec<(Key, usize, Id)>) = {
+        let table = state();
+        let stores = table
+            .coordinators
+            .get(&coordinator)
+            .map_or_else(Vec::new, |known| known.stores.clone());
+        let registered = table.contexts.get(&context).map(|known| &known.registered);
+        let new = keys
+            .iter()
+            .filter(|&&key| key != 0 && table.identity(key).store == 0)
+            .filter_map(|&key| {
+                let shape = table.models.get(&table.identity(key).entity)?.1;
+                let object = registered.and_then(|map| map.get(&key).copied()).unwrap_or(0);
+                Some((key, shape, object))
+            })
+            .collect();
+        (stores, new)
+    };
+    let mut built_in: Vec<(Key, usize)> = Vec::new();
+    let mut by_custom: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+    {
+        let table = state();
+        for &(key, shape, object) in &new {
+            let built_in_store = stores.iter().find(|store| {
+                table.stores.get(store).is_some_and(|known| {
+                    !known.read_only && known.only.as_ref().is_none_or(|only| only.contains(&shape))
+                })
+            });
+            if built_in_store.is_some() {
+                built_in.push((key, shape));
+            } else if let Some(custom_store) = stores.iter().copied().find(|store| {
+                table.custom_stores.get(store).is_some_and(|known| {
+                    !known.read_only && known.only.as_ref().is_none_or(|only| only.contains(&shape))
+                })
+            }) {
+                if object != 0 {
+                    by_custom.entry(custom_store).or_default().push(object);
+                }
+            } else {
+                drop(table);
+                return Err(failure(
+                    errors::CANNOT_SAVE,
+                    "This NSPersistentStoreCoordinator has no persistent stores that can take the objects.",
+                    &[],
+                ));
+            }
+        }
     }
-    drop(state);
-    Err(failure(
-        errors::CANNOT_SAVE,
-        "This NSPersistentStoreCoordinator has no persistent stores that can take the objects.",
-        &[],
-    ))
+    if !built_in.is_empty() {
+        let mut table = state();
+        if !stores::give_numbers(&mut table, &stores, &built_in) {
+            drop(table);
+            return Err(failure(
+                errors::CANNOT_SAVE,
+                "This NSPersistentStoreCoordinator has no persistent stores that can take the objects.",
+                &[],
+            ));
+        }
+    }
+    for (custom_store, objects_list) in by_custom {
+        custom_store_saving::obtain_custom_ids(custom_store, &objects_list)?;
+    }
+    Ok(())
 }
 
 /// Gives the changes to the parent context, on the queue it works on.
@@ -314,19 +359,101 @@ fn save_to_stores(context: Id, work: &Work, settled: &mut Settled) -> Result<(),
     if let Some(model) = model {
         unique::settle(context, &model, &mut going, policy, settled)?;
     }
+    let coordinator = coordinator_of(context);
+    let has_custom = state()
+        .coordinators
+        .get(&coordinator)
+        .is_some_and(|known| known.custom_store_count > 0);
     let mut by_store: BTreeMap<Id, Vec<Going>> = BTreeMap::new();
-    for one in going {
-        let store = state().identity(one.key).store;
-        by_store.entry(store).or_default().push(one);
-    }
-    for (store, mut going) in by_store {
-        if state().stores.get(&store).is_none_or(|store| store.read_only) {
-            take_back_ids(&unnamed);
-            return Err(failure(errors::CANNOT_SAVE, "The store can only be read.", &[]));
+    let mut custom_inserted: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+    let mut custom_updated: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+    let mut custom_deleted: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+    let mut custom_store_ids: BTreeSet<Id> = BTreeSet::new();
+    if has_custom {
+        let inserted_set: HashSet<Id> = work.inserted.iter().copied().collect();
+        let deleted_set: HashSet<Id> = work.deleted.iter().copied().collect();
+        for one in going {
+            let (store, is_custom) = {
+                let table = state();
+                let store = table.identity(one.key).store;
+                (store, table.custom_stores.contains_key(&store))
+            };
+            if is_custom {
+                custom_store_ids.insert(store);
+                if deleted_set.contains(&one.object) {
+                    custom_deleted.entry(store).or_default().push(one.object);
+                } else if inserted_set.contains(&one.object) {
+                    custom_inserted.entry(store).or_default().push(one.object);
+                } else {
+                    custom_updated.entry(store).or_default().push(one.object);
+                }
+            } else {
+                by_store.entry(store).or_default().push(one);
+            }
         }
+    } else {
+        for one in going {
+            let store = state().identity(one.key).store;
+            by_store.entry(store).or_default().push(one);
+        }
+    }
+    // Pre-check all target stores (read-only / open) before committing any store.
+    {
+        let table = state();
+        for &store in by_store.keys() {
+            if table.stores.get(&store).is_none_or(|held| held.read_only) {
+                drop(table);
+                take_back_ids(&unnamed, &HashSet::new());
+                return Err(failure(errors::CANNOT_SAVE, "The store can only be read.", &[]));
+            }
+        }
+        for &store in &custom_store_ids {
+            if table.custom_stores.get(&store).is_none_or(|held| held.read_only) {
+                drop(table);
+                take_back_ids(&unnamed, &HashSet::new());
+                return Err(failure(errors::CANNOT_SAVE, "The store can only be read.", &[]));
+            }
+        }
+    }
+    // Pre-check optimistic-lock conflicts across built-in stores before committing any store.
+    for (&store, store_going) in &mut by_store {
+        super::sharing::catch_up(store);
+        let conflicts: Vec<Key> = {
+            let table = state();
+            let Some(held) = table.stores.get(&store) else {
+                continue;
+            };
+            store_going
+                .iter()
+                .filter(|one| {
+                    let identity = table.identity(one.key);
+                    let current = held
+                        .rows
+                        .get(&(identity.root, identity.number))
+                        .map(|(_, row)| row.version);
+                    current != one.seen.as_ref().map(|row| row.version)
+                })
+                .map(|one| one.key)
+                .collect()
+        };
+        if !conflicts.is_empty() && !settling::settle(store_going, &conflicts, policy, settled) {
+            take_back_ids(&unnamed, &HashSet::new());
+            return Err(conflict(store_going, &conflicts));
+        }
+    }
+
+    let mut committed_keys: HashSet<Key> = HashSet::new();
+    let mut history_metadata: Option<(f64, String, String, String, String)> = None;
+    for (store, mut store_going) in by_store {
+        let (track, notify) = {
+            let table = state();
+            table.stores.get(&store).map_or((false, false), |held| {
+                (held.history_tracking, held.remote_notifications)
+            })
+        };
         let mut tries = 0;
         loop {
-            let changes = going
+            let changes = store_going
                 .iter()
                 .map(|one| Change {
                     key: one.key,
@@ -335,20 +462,58 @@ fn save_to_stores(context: Id, work: &Work, settled: &mut Settled) -> Result<(),
                     seen: one.seen.as_ref().map(|row| row.version),
                 })
                 .collect();
-            match stores::commit(store, changes) {
-                Ok(()) => break,
+            let pending_history = if track && !store_going.is_empty() {
+                let (timestamp, bundle_identifier, process_identifier, context_name, author) = history_metadata
+                    .get_or_insert_with(|| history_storage::capture_metadata(context))
+                    .clone();
+                let recorded = history_storage::collect_changes_for_store(store, &store_going);
+                Some(history_storage::PendingHistory {
+                    timestamp,
+                    bundle_identifier,
+                    process_identifier,
+                    context_name,
+                    author,
+                    changes: recorded,
+                })
+            } else {
+                None
+            };
+            match stores::commit_with_history(store, changes, pending_history) {
+                Ok(token_number) => {
+                    for one in &store_going {
+                        committed_keys.insert(one.key);
+                    }
+                    if notify {
+                        history_storage::post_remote_change_notification(context, store, token_number);
+                    }
+                    break;
+                }
                 Err(Refusal::Failed(problem)) => {
-                    take_back_ids(&unnamed);
+                    take_back_ids(&unnamed, &committed_keys);
                     return Err(problem);
                 }
                 Err(Refusal::Conflicts(keys)) => {
                     tries += 1;
-                    if tries > MOST_TRIES || !settling::settle(&mut going, &keys, policy, settled) {
-                        take_back_ids(&unnamed);
-                        return Err(conflict(&going, &keys));
+                    if tries > MOST_TRIES || !settling::settle(&mut store_going, &keys, policy, settled) {
+                        take_back_ids(&unnamed, &committed_keys);
+                        return Err(conflict(&store_going, &keys));
                     }
                 }
             }
+        }
+    }
+    for store in custom_store_ids {
+        let inserted_list = custom_inserted.remove(&store).unwrap_or_default();
+        let updated_list = custom_updated.remove(&store).unwrap_or_default();
+        let deleted_list = custom_deleted.remove(&store).unwrap_or_default();
+        if let Err(problem) =
+            custom_store_saving::save_to_custom_store(context, store, &inserted_list, &updated_list, &deleted_list)
+        {
+            take_back_ids(&unnamed, &committed_keys);
+            return Err(problem);
+        }
+        for object in inserted_list.into_iter().chain(updated_list).chain(deleted_list) {
+            committed_keys.insert(objects::key_of_either(object));
         }
     }
     Ok(())
@@ -361,13 +526,27 @@ fn unnamed(keys: &[Key]) -> Vec<(Key, Id)> {
     new.map(|&key| (key, state.identity(key).object)).collect()
 }
 
-/// After a save that failed, objects that are in no store go by their first names again.
-fn take_back_ids(unnamed: &[(Key, Id)]) {
+/// After a save that failed, objects that did not commit go by their first names again.
+fn take_back_ids(unnamed: &[(Key, Id)], committed_keys: &HashSet<Key>) {
     let mut state = state();
     for &(key, name) in unnamed {
-        if state.stored_row(key).is_none() {
+        if committed_keys.contains(&key) {
+            continue;
+        }
+        let in_custom = {
+            let store = state.identity(key).store;
+            state
+                .custom_stores
+                .get(&store)
+                .is_some_and(|custom| custom.cache_nodes.contains_key(&key))
+        };
+        if state.stored_row(key).is_none() && !in_custom {
+            let store = state.identity(key).store;
+            if let Some(custom) = state.custom_stores.get_mut(&store) {
+                custom.reference_keys.retain(|entry| entry.3 != key);
+            }
             let identity = state.identity_mut(key);
-            (identity.store, identity.number, identity.object) = (0, 0, name);
+            (identity.store, identity.number, identity.object, identity.reference) = (0, 0, name, None);
         }
     }
 }
@@ -417,7 +596,13 @@ fn clean(context: Id, work: &Work, overruled: &HashMap<Key, BTreeSet<usize>>) {
         }
         held.changed.clear();
         if held.full {
-            held.saved = row;
+            held.saved = row.or_else(|| {
+                Some(Arc::new(Row {
+                    shape: held.shape,
+                    version: held.saved.as_ref().map_or(1, |previous| previous.version + 1),
+                    cells: held.values.clone(),
+                }))
+            });
         }
     }
     let mut state = state();

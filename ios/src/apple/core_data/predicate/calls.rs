@@ -42,6 +42,7 @@ impl Parser<'_> {
             "CAST" => return self.conversion(),
             "TERNARY" => return self.choice(),
             "FUNCTION" => return self.method_call(),
+            "FETCH" => return self.search(),
             _ => {}
         }
         let start = self.index;

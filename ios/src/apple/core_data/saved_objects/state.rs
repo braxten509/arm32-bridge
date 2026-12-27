@@ -110,6 +110,8 @@ pub(super) struct Identity {
     pub(super) store: Id,
     pub(super) root: usize,
     pub(super) number: i64,
+    /// Reference object for an `NSAtomicStore` or `NSIncrementalStore` object ID.
+    pub(super) reference: Option<Arc<Kept>>,
 }
 
 /// A managed object.
@@ -121,6 +123,8 @@ pub(super) struct Held {
     pub(super) context: Id,
     /// Whether the values are there; if not, they are read when first asked for.
     pub(super) full: bool,
+    /// Relationships whose values have not yet been faulted from an incremental store.
+    pub(super) relationship_faults: BTreeSet<usize>,
     pub(super) values: Vec<Cell>,
     /// The values as last read or saved.
     pub(super) saved: Option<Arc<Row>>,
@@ -149,6 +153,25 @@ pub(super) struct News {
     pub(super) refreshed: InOrder,
 }
 
+/// Query generation pinning state on a managed object context.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum ContextGeneration {
+    #[default]
+    None,
+    /// `NSQueryGenerationToken.currentQueryGenerationToken` was set; resolves on first read.
+    PendingCurrent,
+    Pinned(u64),
+}
+
+impl ContextGeneration {
+    pub(super) fn pinned_id(self) -> Option<u64> {
+        match self {
+            ContextGeneration::Pinned(number) => Some(number),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Context {
     pub(super) coordinator: Id,
@@ -166,6 +189,8 @@ pub(super) struct Context {
     pub(super) news: News,
     /// Whether telling the news is already on its way.
     pub(super) telling: bool,
+    /// Pinned query generation state; `None` means live view.
+    pub(super) generation: ContextGeneration,
 }
 
 /// `NSPersistentStore` types.
@@ -196,6 +221,76 @@ pub(super) struct Store {
     pub(super) behind: Behind,
     /// Locked for as long as a save takes, before this table is.
     pub(super) writer: Arc<Mutex<Writer>>,
+    /// Whether persistent history tracking is enabled on this store.
+    pub(super) history_tracking: bool,
+    /// Whether remote change notifications are posted when this store saves.
+    pub(super) remote_notifications: bool,
+    /// Whether this store is an SQLite database running in WAL journal mode.
+    pub(super) is_sqlite_wal: bool,
+    /// Monotonic generation counter bumped on every committed write to this store.
+    pub(super) generation_number: u64,
+    /// Persistent history transactions in chronological order.
+    pub(super) history: Vec<HistoryTransactionRecord>,
+    /// Next transaction number to assign.
+    pub(super) next_transaction: i64,
+    /// Next change identifier to assign.
+    pub(super) next_change: i64,
+}
+
+/// Which kind of app-provided persistent store an open custom store is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum CustomStoreKind {
+    Atomic,
+    Incremental,
+    Other,
+}
+
+/// Metadata and object-ID index for one open custom `NSPersistentStore` subclass.
+pub(super) struct CustomStore {
+    pub(super) kind: CustomStoreKind,
+    pub(super) type_name: String,
+    pub(super) path: String,
+    pub(super) uuid: String,
+    pub(super) read_only: bool,
+    pub(super) only: Option<HashSet<usize>>,
+    pub(super) model: Arc<Model>,
+    /// Atomic store cache nodes keyed by object `Key`.
+    pub(super) cache_nodes: HashMap<Key, Arc<Kept>>,
+    /// Registered reference objects: `(entity, hash, kept_reference, key)`.
+    pub(super) reference_keys: Vec<(Id, usize, Arc<Kept>, Key)>,
+    /// Monotonic number for custom object IDs.
+    pub(super) next_number: i64,
+}
+
+/// One recorded object change inside a persistent history transaction.
+#[derive(Clone, Debug)]
+pub(super) struct HistoryChangeRecord {
+    pub(super) change_identifier: i64,
+    pub(super) entity_name: String,
+    pub(super) object_key: Key,
+    pub(super) primary_key: i64,
+    pub(super) change_type: usize,
+    pub(super) updated_properties: Vec<String>,
+    pub(super) tombstone: Vec<(String, plist::Value)>,
+}
+
+/// One recorded persistent history transaction.
+#[derive(Clone, Debug)]
+pub(super) struct HistoryTransactionRecord {
+    pub(super) transaction_number: i64,
+    pub(super) timestamp: f64,
+    pub(super) bundle_identifier: String,
+    pub(super) process_identifier: String,
+    pub(super) context_name: String,
+    pub(super) author: String,
+    pub(super) store_identifier: String,
+    pub(super) changes: Vec<HistoryChangeRecord>,
+}
+
+/// Point-in-time snapshot of store rows backing a pinned `NSQueryGenerationToken`.
+#[derive(Clone)]
+pub(super) struct GenerationSnapshot {
+    pub(super) store_rows: HashMap<Id, BTreeMap<Place, (Key, Arc<Row>)>>,
 }
 
 /// How the rows in memory stand to a file that is open more than once.
@@ -219,6 +314,10 @@ pub(super) enum Writer {
 pub(super) struct Coordinator {
     pub(super) model: Id,
     pub(super) stores: Vec<Id>,
+    /// Number of open custom stores on this coordinator (fast path when 0).
+    pub(super) custom_store_count: usize,
+    /// Number of open `NSIncrementalStore` instances on this coordinator (fast path when 0).
+    pub(super) incremental_store_count: usize,
 }
 
 #[derive(Default)]
@@ -229,9 +328,12 @@ pub(super) struct State {
     pub(super) objects: HashMap<Id, Held>,
     pub(super) contexts: HashMap<Id, Context>,
     pub(super) stores: HashMap<Id, Store>,
+    pub(super) custom_stores: HashMap<Id, CustomStore>,
     pub(super) coordinators: HashMap<Id, Coordinator>,
     pub(super) models: HashMap<Id, (Arc<Model>, usize)>,
     pub(super) custom_store_classes: HashMap<String, Class>,
+    pub(super) generations: HashMap<u64, GenerationSnapshot>,
+    pub(super) next_generation: u64,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -291,6 +393,17 @@ impl State {
         let identity = self.identity(key);
         let store = self.stores.get(&identity.store)?;
         let (_, row) = store.rows.get(&(identity.root, identity.number))?;
+        Some(row.clone())
+    }
+
+    /// The saved values of an object in a specific query generation snapshot, if its store is pinned.
+    pub(super) fn generation_row(&self, generation: u64, key: Key) -> Option<Arc<Row>> {
+        let identity = self.identity(key);
+        let snapshot = self.generations.get(&generation)?;
+        let Some(rows) = snapshot.store_rows.get(&identity.store) else {
+            return self.stored_row(key);
+        };
+        let (_, row) = rows.get(&(identity.root, identity.number))?;
         Some(row.clone())
     }
 

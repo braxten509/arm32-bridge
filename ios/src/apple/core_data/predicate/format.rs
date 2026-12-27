@@ -33,7 +33,16 @@ pub(super) struct Parser<'a> {
     next_argument: usize,
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
+    pub(super) fn new(format: &str, arguments: FormatArguments<'a>) -> Self {
+        Parser {
+            characters: format.chars().collect(),
+            index: 0,
+            arguments,
+            next_argument: 0,
+        }
+    }
+
     fn next_word(&mut self) -> u64 {
         let index = self.next_argument;
         self.next_argument += 1;
@@ -52,7 +61,7 @@ impl Parser<'_> {
         }
     }
 
-    fn skip_space(&mut self) {
+    pub(super) fn skip_space(&mut self) {
         while self
             .characters
             .get(self.index)
@@ -547,7 +556,7 @@ pub fn from_format(format: &str, variadic_arguments: *const u64) -> Id {
     }
 }
 
-/// Registers `+predicateWithFormat:` and `+predicateWithValue:` class methods on `NSPredicate`.
+/// Registers `+predicateWithFormat:` and `+predicateWithValue:` on `NSPredicate`.
 pub(super) fn register(predicate_class: Class) {
     class_methods(
         predicate_class,
@@ -568,12 +577,7 @@ pub(super) fn register(predicate_class: Class) {
 }
 
 fn parse(format: &str, arguments: FormatArguments<'_>) -> Result<Id, String> {
-    let mut parser = Parser {
-        characters: format.chars().collect(),
-        index: 0,
-        arguments,
-        next_argument: 0,
-    };
+    let mut parser = Parser::new(format, arguments);
     let result = parser.predicate()?;
     parser.skip_space();
     if parser.index != parser.characters.len() {
@@ -590,35 +594,6 @@ extern "C" fn ios_predicate_with_format_impl(
     variadic_arguments: *const u64,
 ) -> Id {
     from_format(&string::get(format), variadic_arguments)
-}
-
-fn parse_expression(format: Id, arguments: FormatArguments<'_>) -> Id {
-    let mut parser = Parser {
-        characters: string::get(format).chars().collect(),
-        index: 0,
-        arguments,
-        next_argument: 0,
-    };
-    let made = parser.expression().and_then(|made| {
-        parser.skip_space();
-        match parser.index == parser.characters.len() {
-            true => Ok(made),
-            false => parser.fail("unexpected text"),
-        }
-    });
-    made.unwrap_or_else(|error| {
-        crate::log!("NSExpression: can't read the format: {error}; nil");
-        0
-    })
-}
-
-/// `+expressionWithFormat:arguments:`, whose list of arguments is one of 8-byte slots.
-pub(super) extern "C" fn expression_with_arguments(_: Class, _: Sel, format: Id, arguments: *const u64) -> Id {
-    parse_expression(format, FormatArguments::Slots(arguments))
-}
-
-pub(super) extern "C" fn expression_with_array(_: Class, _: Sel, format: Id, list: Id) -> Id {
-    parse_expression(format, FormatArguments::List(&collections::array_items(list)))
 }
 
 /// `+predicateWithFormat:arguments:` (arm64 `va_list` points directly at the 8-byte slots).

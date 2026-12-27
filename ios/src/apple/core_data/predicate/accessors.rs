@@ -8,15 +8,14 @@
 //! `NSCompoundPredicate` Objective-C methods, and `NSExpression` Objective-C methods.
 
 use super::evaluate::value_of;
-use super::format::{expression_with_arguments, expression_with_array};
 use super::functions::{CONVERSION_FUNCTION, ITEM_FUNCTION, KEY_PATH_FUNCTION};
 use super::{
     expression_of, fill_predicate, make_expression, make_predicate, predicate_of, return_self, Expression, Predicate,
     SetMix, AGGREGATE_TYPE, ALL, AND, ANY, ANY_KEY_TYPE, BEGINS_WITH, BETWEEN, BLOCK_TYPE, CASE_INSENSITIVE,
     CHOICE_TYPE, CONSTANT_TYPE, CONTAINS, DIACRITIC_INSENSITIVE, DIFFERENCE_TYPE, ENDS_WITH, EQUAL,
-    EVALUATED_OBJECT_TYPE, FUNCTION_TYPE, GREATER, GREATER_OR_EQUAL, IN, INTERSECTION_TYPE, KEY_PATH_PART_TYPE,
-    KEY_PATH_TYPE, LESS, LESS_OR_EQUAL, LIKE, LOCALE_SENSITIVE, MATCHES, NORMALIZED, NOT, NOT_EQUAL, OR, PLACE_TYPE,
-    SETTING_TYPE, SUBQUERY_TYPE, UNION_TYPE, VARIABLE_TYPE,
+    EVALUATED_OBJECT_TYPE, FETCH_TYPE, FUNCTION_TYPE, GREATER, GREATER_OR_EQUAL, IN, INTERSECTION_TYPE,
+    KEY_PATH_PART_TYPE, KEY_PATH_TYPE, LESS, LESS_OR_EQUAL, LIKE, LOCALE_SENSITIVE, MATCHES, NORMALIZED, NOT,
+    NOT_EQUAL, OR, PLACE_TYPE, SETTING_TYPE, SUBQUERY_TYPE, UNION_TYPE, VARIABLE_TYPE,
 };
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{class_methods, methods};
@@ -81,8 +80,6 @@ pub(super) fn register(
             ("expressionForKeyPath:", expression_for_key_path as usize),
             ("expressionForEvaluatedObject", expression_for_evaluated as usize),
             ("expressionForVariable:", expression_for_variable as usize),
-            ("expressionWithFormat:arguments:", expression_with_arguments as usize),
-            ("expressionWithFormat:argumentArray:", expression_with_array as usize),
         ],
     );
     methods(
@@ -247,6 +244,16 @@ fn expression_text(expression_id: Id) -> String {
             expression_text(*collection),
             predicate_text(*predicate)
         ),
+        Some(Expression::Fetch {
+            request,
+            context,
+            count_only,
+        }) => format!(
+            "FETCH({}, {}, {})",
+            expression_text(*request),
+            expression_text(*context),
+            if *count_only { "YES" } else { "NO" }
+        ),
         None => string::describe(expression_id),
     }
 }
@@ -399,6 +406,7 @@ extern "C" fn expression_type(this: Id, _selector: Sel) -> usize {
         Some(Expression::Arithmetic { .. } | Expression::Function { .. } | Expression::Call { .. }) => FUNCTION_TYPE,
         Some(Expression::Block { .. }) => BLOCK_TYPE,
         Some(Expression::Subquery { .. }) => SUBQUERY_TYPE,
+        Some(Expression::Fetch { .. }) => FETCH_TYPE,
         Some(Expression::Sets { mix, .. }) => match mix {
             SetMix::Union => UNION_TYPE,
             SetMix::Intersection => INTERSECTION_TYPE,

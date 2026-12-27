@@ -17,7 +17,10 @@ use super::cells::{taken, to_object, wanted_class};
 use super::errors::complain;
 use super::shapes::{shape_of, Kind, Sort};
 use super::state::{state, Cell, Held, Identity, Kept, Key, Row};
-use super::{accessors, contexts, descriptions, fetching, names, relations, snapshots, telling, validation};
+use super::{
+    accessors, contexts, custom_store_saving, custom_store_work, descriptions, fetching, names, relations, snapshots,
+    telling, validation,
+};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{capitalized, class_methods, define_class, did_change, methods, will_change};
@@ -55,7 +58,7 @@ pub(super) fn register() {
             ("changedValuesForCurrentEvent", snapshots::changed_values as usize),
             ("committedValuesForKeys:", snapshots::committed_values as usize),
             ("hasFaultForRelationshipNamed:", has_fault_for as usize),
-            ("objectIDsForRelationshipNamed:", object_ids_for as usize),
+            ("objectIDsForRelationshipNamed:", snapshots::object_ids_for as usize),
             ("isFault", is_fault as usize),
             ("isInserted", is_inserted as usize),
             ("isUpdated", is_updated as usize),
@@ -75,7 +78,7 @@ pub(super) fn register() {
             ("didTurnIntoFault", return_nothing as usize),
             ("isEqual:", is_equal as usize),
             ("hash", hash as usize),
-            ("description", description as usize),
+            ("description", snapshots::description as usize),
         ],
     );
     runtime::on_object_finished(finished);
@@ -140,6 +143,7 @@ pub(super) fn object_for(context: Id, key: Key) -> Id {
         shape,
         context,
         full: false,
+        relationship_faults: BTreeSet::new(),
         values: vec![Cell::Nothing; model.shapes[shape].fields.len()],
         saved: None,
         inserted: false,
@@ -157,6 +161,8 @@ pub(super) fn object_for(context: Id, key: Key) -> Id {
     state.objects.insert(object, held);
     // The context holds what `alloc` gave.
     state.context(context).registered.insert(key, object);
+    drop(state);
+    custom_store_saving::notify_registered(key);
     object
 }
 
@@ -178,12 +184,14 @@ fn begin(this: Id, entity: Id) {
         store: 0,
         root: model.shapes[shape].root,
         number: 0,
+        reference: None,
     });
     let held = Held {
         key,
         shape,
         context: 0,
         full: true,
+        relationship_faults: BTreeSet::new(),
         values,
         saved: None,
         inserted: false,
@@ -205,7 +213,10 @@ pub(super) fn fill(object: Id) -> bool {
         Some(held) if held.full || held.context == 0 => return true,
         Some(held) => (held.context, held.key),
     };
-    let Some(row) = contexts::row_for(context, key) else {
+    let loaded = contexts::row_for(context, key)
+        .map(|row| (row, BTreeSet::new()))
+        .or_else(|| custom_store_work::fill_from_custom_store(context, key));
+    let Some((row, relationship_faults)) = loaded else {
         // Somebody else deleted it. A game may choose to be stopped then.
         if runtime::send(context, "shouldDeleteInaccessibleFaults", &[]) & 0xFF != 0 {
             let mut state = state();
@@ -221,7 +232,7 @@ pub(super) fn fill(object: Id) -> bool {
         );
         return false;
     };
-    take_row(object, row);
+    take_row_with_faults(object, row, relationship_faults);
     runtime::send(object, "awakeFromFetch", &[]);
     // What a game sets there doesn't count as a change.
     let mut state = state();
@@ -232,18 +243,25 @@ pub(super) fn fill(object: Id) -> bool {
     true
 }
 
-pub(super) fn take_row(object: Id, row: Arc<Row>) {
+fn take_row_with_faults(object: Id, row: Arc<Row>, relationship_faults: BTreeSet<usize>) {
     let mut state = state();
     if let Some(held) = state.objects.get_mut(&object) {
         let cells = row.cells.iter().enumerate();
         held.values = cells.map(|(place, cell)| held.shape().filled(place, cell)).collect();
         held.saved = Some(row);
+        held.relationship_faults = relationship_faults;
         held.full = true;
     }
 }
 
+/// Fulfills an unfetched relationship fault for an object backed by an incremental store.
+pub(super) fn fill_relationship(object: Id, place: usize) {
+    custom_store_work::fill_relationship_on_object(object, place);
+}
+
 /// The objects at the other end of a relationship to many.
 pub(super) fn linked(object: Id, place: usize) -> Vec<Id> {
+    fill_relationship(object, place);
     let (context, list) = {
         let state = state();
         match state
@@ -266,6 +284,7 @@ pub(super) fn read(object: Id, place: usize) -> Id {
     if !fill(object) {
         return 0;
     }
+    fill_relationship(object, place);
     enum How {
         Attribute(Kind, String),
         One,
@@ -350,8 +369,14 @@ pub(super) fn write(object: Id, place: usize, value: Id) {
             drop(old);
             mark(object, place);
         }
-        Sort::Link(link) if link.many => relations::link_many(object, place, &relations::members(value)),
-        Sort::Link(_) => relations::link_one(object, place, value),
+        Sort::Link(link) if link.many => {
+            fill_relationship(object, place);
+            relations::link_many(object, place, &relations::members(value));
+        }
+        Sort::Link(_) => {
+            fill_relationship(object, place);
+            relations::link_one(object, place, value);
+        }
         Sort::Search => {}
     }
 }
@@ -520,7 +545,7 @@ pub(super) fn really_changed(this: Id) -> Vec<usize> {
         .collect()
 }
 
-fn place_of(this: Id, key: Id) -> Option<usize> {
+pub(super) fn place_of(this: Id, key: Id) -> Option<usize> {
     if key == 0 {
         return None;
     }
@@ -634,21 +659,14 @@ extern "C" fn will_access(this: Id, _: Sel, _key: Id) {
     fill(this);
 }
 
-extern "C" fn has_fault_for(this: Id, _: Sel, _key: Id) -> bool {
-    is_fault(this, 0 as Sel)
-}
-
-extern "C" fn object_ids_for(this: Id, _: Sel, key: Id) -> Id {
-    let place = place_of(this, key).filter(|_| fill(this));
-    let keys = place.and_then(|place| {
-        ask(this, |held| match &held.values[place] {
-            Cell::One(key) => vec![*key],
-            Cell::Many(list) => list.to_vec(),
-            _ => Vec::new(),
-        })
-    });
-    let ids: Vec<Id> = keys.unwrap_or_default().into_iter().map(names::name_of).collect();
-    counted::autorelease(collections::array_from(&ids))
+extern "C" fn has_fault_for(this: Id, _: Sel, key: Id) -> bool {
+    if is_fault(this, 0 as Sel) {
+        return true;
+    }
+    match place_of(this, key) {
+        Some(place) => ask(this, |held| held.relationship_faults.contains(&place)).unwrap_or(false),
+        None => false,
+    }
 }
 
 /// The same object, or (while searching) one that stands for the same saved object.
@@ -659,34 +677,4 @@ extern "C" fn hash(this: Id, _: Sel) -> usize {
 extern "C" fn is_equal(this: Id, _: Sel, other: Id) -> bool {
     // A search may name an object by its `NSManagedObjectID`, or by its twin of another context.
     this == other || (fetching::is_searching() && other != 0 && key_of_either(this) == key_of_either(other))
-}
-
-extern "C" fn description(this: Id, _: Sel) -> Id {
-    let class = string::describe_class_of(this);
-    let Some((name, key, full)) = ask(this, |held| (held.shape().name.clone(), held.key, held.full)) else {
-        return counted::autorelease(string::make(&format!("<{class}: {this:#x}>")));
-    };
-    let id = string::describe(names::name_of(key));
-    let values = if full {
-        let values = ask(this, |held| {
-            let fields = held.shape().fields.iter().enumerate();
-            fields
-                .filter(|(_, field)| matches!(field.sort, Sort::Attribute { .. }))
-                .map(|(place, field)| (field.name.clone(), place))
-                .collect::<Vec<_>>()
-        });
-        let lines = values.unwrap_or_default().into_iter().map(|(name, place)| {
-            let value = match read(this, place) {
-                0 => "nil".to_string(),
-                value => string::describe(value),
-            };
-            format!("    {name} = {value};\n")
-        });
-        format!("{{\n{}}}", lines.collect::<String>())
-    } else {
-        "<fault>".to_string()
-    };
-    counted::autorelease(string::make(&format!(
-        "<{class}: {this:#x}> (entity: {name}; id: {id}; data: {values})"
-    )))
 }

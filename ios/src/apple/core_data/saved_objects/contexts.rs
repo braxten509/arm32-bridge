@@ -24,9 +24,12 @@ use crate::apple_objects::runtime::{self, Class, Id};
 
 // ----- Where values come from -----
 
-/// The values an object of a context starts from: those in the store, or those its parent has now.
+/// The values an object of a context starts from: those in the store (or pinned generation),
+/// or those its parent has now.
 pub(super) fn row_for(context: Id, key: Key) -> Option<Arc<Row>> {
+    super::generations::resolve_if_pending(context);
     let state = state();
+    let generation = state.contexts.get(&context).map(|known| known.generation);
     let mut current = state.contexts.get(&context)?.parent;
     while current != 0 {
         let known = state.contexts.get(&current)?;
@@ -46,6 +49,9 @@ pub(super) fn row_for(context: Id, key: Key) -> Option<Arc<Row>> {
             }
         }
         current = known.parent;
+    }
+    if let Some(super::state::ContextGeneration::Pinned(generation_id)) = generation {
+        return state.generation_row(generation_id, key);
     }
     state.stored_row(key)
 }
@@ -304,6 +310,7 @@ pub(super) fn refresh(object: Id, merge: bool) {
             let mut state = state();
             let old = state.objects.get_mut(&object).map(|held| {
                 held.full = false;
+                held.relationship_faults.clear();
                 held.changed = BTreeSet::new();
                 held.deleted = false;
                 held.saved = None;
@@ -333,6 +340,7 @@ pub(super) fn empty(gone: &[Id]) {
     for object in gone {
         if let Some(held) = state.objects.get_mut(object) {
             (held.full, held.inserted, held.deleted) = (false, false, false);
+            held.relationship_faults.clear();
             held.changed.clear();
             held.saved = None;
             let nothing = vec![Cell::Nothing; held.values.len()];
@@ -355,6 +363,7 @@ pub(super) fn shed(context: Id) {
             .filter(|held| held.full && !held.touched())
         {
             held.full = false;
+            held.relationship_faults.clear();
             held.saved = None;
             old.push(std::mem::take(&mut held.values));
             held.values = vec![Cell::Nothing; held.shape().fields.len()];
@@ -365,6 +374,7 @@ pub(super) fn shed(context: Id) {
 
 /// Lets go of objects a context held.
 pub(super) fn let_go(context: Id, gone: &[Id]) {
+    let mut keys = Vec::new();
     let mut state = state();
     for &object in gone {
         let Some(held) = state.objects.get_mut(&object) else {
@@ -372,11 +382,13 @@ pub(super) fn let_go(context: Id, gone: &[Id]) {
         };
         held.context = 0;
         let key = held.key;
+        keys.push(key);
         let known = state.context(context);
         known.registered.remove(&key);
         known.touched.remove(object);
     }
     drop(state);
+    super::custom_store_saving::notify_unregistered(&keys);
     for &object in gone {
         counted::autorelease(object);
     }

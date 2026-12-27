@@ -23,7 +23,16 @@ pub(super) const MERGE_CONFLICT: isize = 133_020;
 pub(super) const NOT_UNIQUE: isize = 133_021;
 pub(super) const UNKNOWN_STORE_TYPE: isize = 134_000;
 pub(super) const CANNOT_SAVE: isize = 134_030;
+pub(super) const UNSUPPORTED_FEATURE: isize = 134_060;
 pub(super) const WRONG_MODEL: isize = 134_100;
+pub(super) const MIGRATION_FAILED: isize = 134_110;
+pub(super) const MIGRATION_CANCELLED: isize = 134_120;
+pub(super) const MISSING_SOURCE_MODEL: isize = 134_130;
+pub(super) const MISSING_MAPPING_MODEL: isize = 134_140;
+pub(super) const MIGRATION_SOURCE_STORE: isize = 134_150;
+pub(super) const MIGRATION_DESTINATION_STORE: isize = 134_160;
+pub(super) const MIGRATION_POLICY_FAILED: isize = 134_170;
+pub(super) const INFERRED_MAPPING_FAILED: isize = 134_190;
 
 pub(super) fn failure(code: isize, sentence: &str, details: &[(&str, Id)]) -> Id {
     let key = |name: &str| counted::autorelease(string::make(name));

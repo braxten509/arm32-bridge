@@ -2,7 +2,7 @@
 //!
 //! Used by `super::stores`. Uses `super::{database, shapes, sqlite_file, state, tables}` and `core_data::plist`.
 //!
-//! Main parts, in order: `Write`, `write`, `write_all`, `RowWriter` and `write_metadata`.
+//! Main parts, in order: `Write`, `write_all`, `in_one_go`, `RowWriter` and `write_metadata`.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -25,18 +25,8 @@ pub(super) struct Write {
     pub(super) new: Option<Arc<Row>>,
 }
 
-/// Writes changed rows, all or none; `at` says where a linked object lies and of which entity it is.
-pub(super) fn write(
-    database: &Database,
-    model: &Model,
-    writes: &[Write],
-    highest: &HashMap<usize, i64>,
-    at: &dyn Fn(Key) -> Option<(i64, usize)>,
-) -> Result<(), Trouble> {
-    in_one_go(database, || write_all(database, model, writes, highest, at))
-}
-
-/// The same as a part of a change that is under way.
+/// Writes changed rows as a part of a change that is under way (`in_one_go`); `at` says where a linked object lies
+/// and of which entity it is.
 pub(super) fn write_all(
     database: &Database,
     model: &Model,

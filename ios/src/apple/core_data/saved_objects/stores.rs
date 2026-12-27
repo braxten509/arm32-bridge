@@ -6,7 +6,7 @@
 //! A store's rows are kept in memory. A save first writes the file and then changes the memory, with the store's
 //! writer locked all the while, so nobody ever sees half of it.
 //!
-//! Main parts, in order: `Wish` (how to open), `open`, updating (`renew`), `give_numbers`, `Change`, `commit`,
+//! Main parts, in order: `Wish` (how to open), `open`, updating (`renew`), `give_numbers`, `Change`, `commit_with_history`,
 //! and `note_metadata`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -15,9 +15,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use super::database::{self, Fit, Loaded};
 use super::database_writing::{self, Write};
 use super::errors::{self, database_failure, failure};
+use super::history_storage::{self, PendingHistory};
 use super::shapes::Model;
-use super::sqlite_file::{Database, Trouble};
-use super::state::{state, Behind, Cell, Identity, Key, Quiet, Row, State, Store, StoreKind, Writer};
+use super::sqlite_file::{quote_identifier, Database, Trouble};
+use super::state::{
+    state, Behind, Cell, HistoryChangeRecord, HistoryTransactionRecord, Identity, Key, Place, Quiet, Row, State, Store,
+    StoreKind, Writer,
+};
 use super::tables::{self, Names};
 use super::{sharing, whole_file};
 use crate::apple::core_data::plist::{self, Value};
@@ -26,6 +30,7 @@ use crate::apple_objects::runtime::Id;
 /// Files such as this one hold nothing: a store there lives in memory.
 const NOWHERE: &str = "/dev/null";
 const HASHES: &str = "NSStoreModelVersionHashes";
+const CHECKSUM_KEY: &str = "NSStoreModelVersionChecksumKey";
 
 /// How a store is to be opened.
 pub(super) struct Wish {
@@ -41,21 +46,44 @@ pub(super) struct Wish {
     pub(super) model: Arc<Model>,
     /// The model's version hashes by entity.
     pub(super) hashes: Vec<(String, Value)>,
+    /// The model's version checksum.
+    pub(super) checksum: String,
     /// A name for a store that has none yet.
     pub(super) uuid: String,
+    pub(super) history_tracking: bool,
+    pub(super) remote_notifications: bool,
 }
 
 /// Opens a store or makes it; its rows are known from then on under the name `store`.
-pub(super) fn open(store: Id, mut wish: Wish) -> Result<(), Id> {
+pub(super) fn open(store: Id, wish: Wish) -> Result<(), Id> {
+    open_with_existing_keys(store, wish, None, None)
+}
+
+/// Opens a validated store and rebinds any existing `Key`s at matching `(root, number)` places.
+pub(super) fn open_rebound(
+    store: Id,
+    wish: Wish,
+    memory_loaded: Option<Loaded>,
+    existing_keys: &HashMap<Place, Key>,
+) -> Result<(), Id> {
+    open_with_existing_keys(store, wish, memory_loaded, Some(existing_keys))
+}
+
+fn open_with_existing_keys(
+    store: Id,
+    mut wish: Wish,
+    memory_loaded: Option<Loaded>,
+    existing_keys: Option<&HashMap<Place, Key>>,
+) -> Result<(), Id> {
     if wish.path == NOWHERE {
         wish.kind = StoreKind::Memory;
     }
-    let (loaded, writer) = match wish.kind {
-        StoreKind::Memory => (Loaded::default(), Writer::Nowhere),
-        StoreKind::Whole => (read_whole(&wish)?, Writer::Whole),
+    let (loaded, writer, is_sqlite_wal) = match wish.kind {
+        StoreKind::Memory => (memory_loaded.unwrap_or_default(), Writer::Nowhere, false),
+        StoreKind::Whole => (read_whole(&wish)?, Writer::Whole, false),
         StoreKind::Database => {
-            let (loaded, database) = open_database(&wish)?;
-            (loaded, Writer::Database(database))
+            let (loaded, database, wal) = open_database(&wish)?;
+            (loaded, Writer::Database(database), wal)
         }
     };
     let uuid = if loaded.uuid.is_empty() {
@@ -65,28 +93,48 @@ pub(super) fn open(store: Id, mut wish: Wish) -> Result<(), Id> {
     };
     let mut metadata = loaded.metadata;
     set_entry(&mut metadata, HASHES, Value::Dict(wish.hashes.clone()));
+    if !wish.checksum.is_empty() {
+        set_entry(&mut metadata, CHECKSUM_KEY, Value::String(wish.checksum.clone()));
+    }
     set_entry(&mut metadata, "NSStoreType", Value::String(wish.type_name.clone()));
     set_entry(&mut metadata, "NSStoreUUID", Value::String(uuid.clone()));
     let mut state = state();
-    let before = state.identities.len() as Key;
+    let mut assigned_keys: Vec<Key> = Vec::with_capacity(loaded.rows.len());
+    for (place, row) in &loaded.rows {
+        let key = if let Some(existing) = existing_keys.and_then(|map| map.get(place).copied()) {
+            let identity = state.identity_mut(existing);
+            identity.store = store;
+            identity.root = place.0;
+            identity.number = place.1;
+            identity.reference = None;
+            identity.object = 0;
+            existing
+        } else {
+            state.new_key(Identity {
+                object: 0,
+                entity: wish.model.shapes[row.shape].entity,
+                store,
+                root: place.0,
+                number: place.1,
+                reference: None,
+            })
+        };
+        assigned_keys.push(key);
+    }
+    let key_at = |index: Key| assigned_keys[index as usize - 1];
     let mut rows = BTreeMap::new();
-    for (place, mut row) in loaded.rows {
+    for ((place, mut row), &key) in loaded.rows.into_iter().zip(&assigned_keys) {
         for cell in &mut row.cells {
             match cell {
-                Cell::One(key) => *key += before,
-                Cell::Many(list) => *cell = Cell::Many(Arc::new(list.iter().map(|key| key + before).collect())),
+                Cell::One(other) => *other = key_at(*other),
+                Cell::Many(list) => *cell = Cell::Many(Arc::new(list.iter().map(|&other| key_at(other)).collect())),
                 _ => {}
             }
         }
-        let key = state.new_key(Identity {
-            object: 0,
-            entity: wish.model.shapes[row.shape].entity,
-            store,
-            root: place.0,
-            number: place.1,
-        });
         rows.insert(place, (key, Arc::new(row)));
     }
+    let load_history = wish.history_tracking && wish.kind == StoreKind::Database;
+    let writer_handle = Arc::new(Mutex::new(writer));
     let made = Store {
         type_name: wish.type_name,
         path: wish.path,
@@ -98,9 +146,23 @@ pub(super) fn open(store: Id, mut wish: Wish) -> Result<(), Id> {
         read_only: wish.read_only,
         only: wish.only,
         behind: Behind::No,
-        writer: Arc::new(Mutex::new(writer)),
+        writer: writer_handle.clone(),
+        history_tracking: wish.history_tracking,
+        remote_notifications: wish.remote_notifications,
+        is_sqlite_wal,
+        generation_number: 1,
+        history: Vec::new(),
+        next_transaction: 1,
+        next_change: 1,
     };
     state.stores.insert(store, made);
+    drop(state);
+    if load_history {
+        let guard = writer_handle.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Writer::Database(database) = &*guard {
+            history_storage::load_sqlite_history(database, store);
+        }
+    }
     Ok(())
 }
 
@@ -124,16 +186,21 @@ fn read_whole(wish: &Wish) -> Result<Loaded, Id> {
     }
 }
 
-fn open_database(wish: &Wish) -> Result<(Loaded, Database), Id> {
+fn apply_settings(database: &Database, settings: &[(String, String)]) -> Result<(), Trouble> {
+    for (name, value) in settings {
+        let plain = |text: &str| !text.is_empty() && text.chars().all(|part| part.is_alphanumeric() || part == '_');
+        if plain(name) && plain(value) {
+            database.run(&format!("PRAGMA {name} = {value}"), &[])?;
+        }
+    }
+    Ok(())
+}
+
+fn open_database(wish: &Wish) -> Result<(Loaded, Database, bool), Id> {
     let told = |trouble: Trouble| database_failure(&trouble, &wish.path);
     let database = Database::open(&wish.path, wish.read_only).map_err(told)?;
     if !wish.read_only {
-        for (name, value) in &wish.settings {
-            let plain = |text: &str| !text.is_empty() && text.chars().all(|part| part.is_alphanumeric() || part == '_');
-            if plain(name) && plain(value) {
-                database.run(&format!("PRAGMA {name} = {value}"), &[]).map_err(told)?;
-            }
-        }
+        apply_settings(&database, &wish.settings).map_err(told)?;
     }
     if database.columns("Z_PRIMARYKEY").map_err(told)?.is_empty() {
         let others = database.rows("SELECT name FROM sqlite_master").map_err(told)?;
@@ -144,13 +211,18 @@ fn open_database(wish: &Wish) -> Result<(Loaded, Database), Id> {
                 &[],
             ));
         }
+        let mut initial_metadata = vec![(HASHES.into(), Value::Dict(wish.hashes.clone()))];
+        if !wish.checksum.is_empty() {
+            initial_metadata.push((CHECKSUM_KEY.into(), Value::String(wish.checksum.clone())));
+        }
         let made = Loaded {
             uuid: wish.uuid.clone(),
-            metadata: vec![(HASHES.into(), Value::Dict(wish.hashes.clone()))],
+            metadata: initial_metadata,
             ..Loaded::default()
         };
         database_writing::in_one_go(&database, || fill(&database, &wish.model, &made)).map_err(told)?;
-        return Ok((made, database));
+        let wal = database.is_wal_mode();
+        return Ok((made, database, wal));
     }
     let mut loaded = database::load(&database, &wish.model, &wish.path).map_err(told)?;
     let fit = database::fit(&database, &wish.model).map_err(told)?;
@@ -167,26 +239,70 @@ fn open_database(wish: &Wish) -> Result<(Loaded, Database), Id> {
         if !wish.read_only {
             crate::log!("Core Data: {} is brought up to date with the model", wish.path);
             set_entry(&mut loaded.metadata, HASHES, Value::Dict(wish.hashes.clone()));
-            renew(&database, wish, &loaded).map_err(told)?;
+            if !wish.checksum.is_empty() {
+                set_entry(&mut loaded.metadata, CHECKSUM_KEY, Value::String(wish.checksum.clone()));
+            }
+            // Write beside the original file first and swap atomically so failure leaves the old file untouched.
+            drop(database);
+            let temp_path = super::store_files::temp_path_beside(&wish.path);
+            super::store_files::copy_store_files(&wish.path, &temp_path)?;
+            let temp_database = Database::open(&temp_path, false).map_err(|trouble| {
+                super::store_files::remove_store_files(&temp_path);
+                database_failure(&trouble, &wish.path)
+            })?;
+            if let Err(trouble) = renew(&temp_database, &wish.model, &loaded) {
+                drop(temp_database);
+                super::store_files::remove_store_files(&temp_path);
+                return Err(database_failure(&trouble, &wish.path));
+            }
+            drop(temp_database);
+            if let Err(problem) = super::store_files::atomic_replace_store(&temp_path, &wish.path) {
+                super::store_files::remove_store_files(&temp_path);
+                return Err(problem);
+            }
+            super::store_files::remove_store_files(&temp_path);
+            let reopened = Database::open(&wish.path, wish.read_only).map_err(told)?;
+            apply_settings(&reopened, &wish.settings).map_err(told)?;
+            let wal = reopened.is_wal_mode();
+            return Ok((loaded, reopened, wal));
         }
     }
-    Ok((loaded, database))
+    let wal = database.is_wal_mode();
+    Ok((loaded, database, wal))
 }
 
-/// Makes the file anew for the model with what was in it; it stays as it was if a part fails.
-fn renew(database: &Database, wish: &Wish, loaded: &Loaded) -> Result<(), Trouble> {
+/// Makes the file anew for the model while keeping persistent history tables intact.
+pub(super) fn renew(database: &Database, model: &Model, loaded: &Loaded) -> Result<(), Trouble> {
     let tables = database.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")?;
     database_writing::in_one_go(database, || {
         for table in &tables {
             if let Some(Cell::Text(name)) = table.first() {
-                // Only the tables of a Core Data store.
-                if name.starts_with('Z') || name.starts_with("ACHANGE") || name.starts_with("ATRANSACTION") {
-                    database.run(&format!("DROP TABLE \"{name}\""), &[])?;
+                // Only drop Core Data entity/metadata tables (`Z*`), never persistent history tables.
+                if name.starts_with('Z') && !history_storage::HISTORY_TABLES.contains(&name.as_ref()) {
+                    let quoted = quote_identifier(name);
+                    database.run(&format!("DROP TABLE {quoted}"), &[])?;
                 }
             }
         }
-        fill(database, &wish.model, loaded)
+        fill(database, model, loaded)
     })
+}
+
+/// Writes a loaded model snapshot into a SQLite file, either creating fresh tables or renewing in place.
+pub(super) fn write_loaded_database(
+    path: &str,
+    model: &Model,
+    loaded: &Loaded,
+    settings: &[(String, String)],
+    preserve_history_tables: bool,
+) -> Result<(), Trouble> {
+    let database = Database::open(path, false)?;
+    apply_settings(&database, settings)?;
+    if preserve_history_tables {
+        renew(&database, model, loaded)
+    } else {
+        database_writing::in_one_go(&database, || fill(&database, model, loaded))
+    }
 }
 
 /// Makes the tables and puts all rows in; part of a change of the file that is under way.
@@ -216,8 +332,10 @@ pub(super) fn give_numbers(state: &mut State, stores: &[Id], keys: &[(Key, usize
             continue;
         }
         let takes = |store: &&Id| {
-            let store = &state.stores[*store];
-            !store.read_only && store.only.as_ref().is_none_or(|only| only.contains(&shape))
+            state
+                .stores
+                .get(*store)
+                .is_some_and(|store| !store.read_only && store.only.as_ref().is_none_or(|only| only.contains(&shape)))
         };
         let Some(&store) = stores.iter().find(takes) else {
             return false;
@@ -254,8 +372,12 @@ pub(super) enum Refusal {
     Failed(Id),
 }
 
-/// Saves changes, all or none.
-pub(super) fn commit(store: Id, changes: Vec<Change>) -> Result<(), Refusal> {
+/// Saves changes, all or none, and optional persistent history in one atomic SQLite transaction.
+pub(super) fn commit_with_history(
+    store: Id,
+    changes: Vec<Change>,
+    pending_history: Option<PendingHistory>,
+) -> Result<Option<i64>, Refusal> {
     let _quiet = Quiet::begin();
     let turn = sharing::turn_of(store);
     let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
@@ -265,10 +387,10 @@ pub(super) fn commit(store: Id, changes: Vec<Change>) -> Result<(), Refusal> {
         return Err(Refusal::Failed(failed));
     };
     let writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
-    let (writes, keys, model, path, highest, places) = {
+    let (writes, keys, model, path, highest, places, prepared_history) = {
         let state = state();
         let Some(held) = state.stores.get(&store) else {
-            return Ok(());
+            return Ok(None);
         };
         let row_of = |key: Key| {
             let identity = state.identity(key);
@@ -314,6 +436,37 @@ pub(super) fn commit(store: Id, changes: Vec<Change>) -> Result<(), Refusal> {
                 }),
             });
         }
+        let prepared_history = pending_history
+            .filter(|pending| held.history_tracking && !pending.changes.is_empty())
+            .map(|pending| {
+                let transaction_number = held.next_transaction;
+                let mut next_change = held.next_change;
+                let mut change_records = Vec::with_capacity(pending.changes.len());
+                for item in pending.changes {
+                    let change_identifier = next_change;
+                    next_change += 1;
+                    change_records.push(HistoryChangeRecord {
+                        change_identifier,
+                        entity_name: item.entity_name,
+                        object_key: item.key,
+                        primary_key: item.primary_key,
+                        change_type: item.change_type,
+                        updated_properties: item.updated_properties,
+                        tombstone: item.tombstone,
+                    });
+                }
+                let record = HistoryTransactionRecord {
+                    transaction_number,
+                    timestamp: pending.timestamp,
+                    bundle_identifier: pending.bundle_identifier,
+                    process_identifier: pending.process_identifier,
+                    context_name: pending.context_name,
+                    author: pending.author,
+                    store_identifier: held.uuid.clone(),
+                    changes: change_records,
+                };
+                (record, transaction_number + 1, next_change)
+            });
         (
             writes,
             keys,
@@ -321,18 +474,31 @@ pub(super) fn commit(store: Id, changes: Vec<Change>) -> Result<(), Refusal> {
             held.path.clone(),
             held.highest.clone(),
             places,
+            prepared_history,
         )
     };
     if let Writer::Database(database) = &*writer {
         let at = |key: Key| places.get(&key).copied();
-        if let Err(trouble) = database_writing::write(database, &model, &writes, &highest, &at) {
+        let done = database_writing::in_one_go(database, || {
+            database_writing::write_all(database, &model, &writes, &highest, &at)?;
+            if let Some((record, next_transaction, next_change)) = &prepared_history {
+                history_storage::persist_transaction_in_open_database(
+                    database,
+                    record,
+                    *next_transaction,
+                    *next_change,
+                )?;
+            }
+            Ok(())
+        });
+        if let Err(trouble) = done {
             return Err(Refusal::Failed(database_failure(&trouble, &path)));
         }
     }
     let mut state = state();
     let mut before = Vec::new();
     let Some(held) = state.stores.get_mut(&store) else {
-        return Ok(());
+        return Ok(None);
     };
     for (write, key) in writes.into_iter().zip(keys) {
         let old = match write.new {
@@ -360,8 +526,19 @@ pub(super) fn commit(store: Id, changes: Vec<Change>) -> Result<(), Refusal> {
             return Err(Refusal::Failed(failure(errors::CANNOT_SAVE, &sentence, &[])));
         }
     }
+    let committed_transaction = prepared_history
+        .as_ref()
+        .map(|(record, _, _)| record.transaction_number);
+    if let Some(held) = state.stores.get_mut(&store) {
+        if let Some((record, next_transaction, next_change)) = prepared_history {
+            held.history.push(record);
+            held.next_transaction = next_transaction;
+            held.next_change = next_change;
+        }
+        held.generation_number += 1;
+    }
     sharing::note_saved(&mut state, store);
-    Ok(())
+    Ok(committed_transaction)
 }
 
 /// Writes a file beside the old one and puts it in its place at once, so that there is always a whole one.

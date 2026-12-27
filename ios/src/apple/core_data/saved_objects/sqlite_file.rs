@@ -117,7 +117,8 @@ impl Database {
 
     /// The columns of a table; none if there is no such table.
     pub(super) fn columns(&self, table: &str) -> Result<Vec<String>, Trouble> {
-        let rows = self.rows(&format!("PRAGMA table_info(\"{table}\")"))?;
+        let quoted = quote_identifier(table);
+        let rows = self.rows(&format!("PRAGMA table_info({quoted})"))?;
         Ok(rows
             .into_iter()
             .filter_map(|row| match row.into_iter().nth(1) {
@@ -126,6 +127,62 @@ impl Database {
             })
             .collect())
     }
+
+    /// Whether this SQLite connection is currently running in WAL journal mode.
+    pub(super) fn is_wal_mode(&self) -> bool {
+        let Ok(rows) = self.rows("PRAGMA journal_mode") else {
+            return false;
+        };
+        matches!(
+            rows.first().and_then(|row| row.first()),
+            Some(Cell::Text(mode)) if mode.eq_ignore_ascii_case("wal")
+        )
+    }
+
+    /// Creates a consistent, self-contained SQLite backup at `target_path` via `sqlite3_backup`.
+    pub(super) fn backup_to(&self, target_path: &str) -> Result<(), Trouble> {
+        let flags = sqlite::SQLITE_OPEN_READWRITE | sqlite::SQLITE_OPEN_CREATE;
+        let destination = Self::open_as(target_path.to_string(), flags)?;
+        let main_name = CString::new("main").expect("valid C string");
+        // SAFETY: both database handles are open and `main_name` is NUL-terminated.
+        let backup = unsafe {
+            sqlite::sqlite3_backup_init(destination.handle, main_name.as_ptr(), self.handle, main_name.as_ptr())
+        };
+        if backup.is_null() {
+            return Err(destination.trouble(unsafe { sqlite::sqlite3_errcode(destination.handle) }));
+        }
+        let mut step_code = sqlite::SQLITE_OK;
+        for _ in 0..1000 {
+            // SAFETY: `backup` is valid until `sqlite3_backup_finish`.
+            step_code = unsafe { sqlite::sqlite3_backup_step(backup, -1) };
+            if step_code == sqlite::SQLITE_BUSY || step_code == sqlite::SQLITE_LOCKED {
+                // SAFETY: `sqlite3_sleep` waits briefly while another connection releases its lock.
+                unsafe { sqlite::sqlite3_sleep(5) };
+                continue;
+            }
+            break;
+        }
+        // SAFETY: `backup` is finished exactly once regardless of `step_code`.
+        let finish_code = unsafe { sqlite::sqlite3_backup_finish(backup) };
+        if step_code != sqlite::SQLITE_DONE {
+            return Err(destination.trouble(if finish_code != sqlite::SQLITE_OK {
+                finish_code
+            } else {
+                step_code
+            }));
+        }
+        if finish_code != sqlite::SQLITE_OK {
+            return Err(destination.trouble(finish_code));
+        }
+        // Keep the backup in rollback-journal header format so stale WAL sidecars can never attach to it.
+        destination.run("PRAGMA journal_mode = DELETE", &[])?;
+        Ok(())
+    }
+}
+
+/// Quotes an SQLite identifier safely by doubling embedded double quotes.
+pub(super) fn quote_identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 /// A command that is ready to run, as often as needed.

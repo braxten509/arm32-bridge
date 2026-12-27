@@ -15,6 +15,7 @@ mod formatter_extras;
 mod formatting;
 mod locale;
 mod measurement;
+mod measurement_formatter;
 mod parsing;
 mod unit_table;
 mod units;
@@ -40,4 +41,5 @@ pub fn register(registry: &mut crate::loader::symbols::Registry) {
     decimal_number::register();
     units::register();
     measurement::register();
+    measurement_formatter::register();
 }

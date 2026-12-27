@@ -8,7 +8,7 @@
 //! the property getters.
 
 use super::evaluate::{arithmetic, compare_values, evaluate, fold, key_path_value, members, value_of};
-use super::lookups::{call_method, converted, item_of};
+use super::lookups::{call_method, converted, found, item_of};
 use super::{expression_of, make_expression, Expression, SetMix, CASE_INSENSITIVE, DIACRITIC_INSENSITIVE};
 use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
@@ -120,6 +120,19 @@ pub(super) fn register(class: Class) {
             ("rightExpression", second_side as usize),
         ],
     );
+    let search = runtime::class_named("NSFetchRequestExpression");
+    class_methods(
+        search,
+        &[("expressionForFetch:context:countOnly:", for_search as usize)],
+    );
+    methods(
+        search,
+        &[
+            ("requestExpression", search_request as usize),
+            ("contextExpression", search_context as usize),
+            ("isCountOnlyRequest", search_counts as usize),
+        ],
+    );
 }
 
 extern "C" fn for_aggregate(_: Class, _: Sel, list: Id) -> Id {
@@ -223,6 +236,32 @@ extern "C" fn for_subquery(_: Class, _: Sel, collection: Id, variable: Id, predi
     })
 }
 
+extern "C" fn for_search(_: Class, _: Sel, request: Id, context: Id, count_only: u8) -> Id {
+    make_expression(Expression::Fetch {
+        request,
+        context,
+        count_only: count_only != 0,
+    })
+}
+
+extern "C" fn search_request(this: Id, _: Sel) -> Id {
+    match expression_of(this) {
+        Some(Expression::Fetch { request, .. }) => *request,
+        _ => 0,
+    }
+}
+
+extern "C" fn search_context(this: Id, _: Sel) -> Id {
+    match expression_of(this) {
+        Some(Expression::Fetch { context, .. }) => *context,
+        _ => 0,
+    }
+}
+
+extern "C" fn search_counts(this: Id, _: Sel) -> bool {
+    matches!(expression_of(this), Some(Expression::Fetch { count_only: true, .. }))
+}
+
 /// The value of one of the kinds of expression this file makes, or nil for any other.
 pub(super) fn worked_out(expression: &Expression, object: Id, variables: Id) -> Id {
     let value = |item: Id| value_of(item, object, variables);
@@ -279,6 +318,11 @@ pub(super) fn worked_out(expression: &Expression, object: Id, variables: Id) -> 
             };
             mix_sets(*mix, first, second)
         }
+        Expression::Fetch {
+            request,
+            context,
+            count_only,
+        } => found(value(*request), value(*context), *count_only),
         Expression::Subquery {
             collection,
             variable,

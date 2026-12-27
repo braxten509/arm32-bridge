@@ -46,6 +46,32 @@ pub(super) fn write(store: &Store) -> Vec<u8> {
     ]))
 }
 
+/// Serializes a loaded snapshot (with 1-based row indices in links) into a whole-file store image.
+pub(super) fn write_loaded(model: &Model, loaded: &Loaded) -> Vec<u8> {
+    let place: HashMap<Key, i64> = (1..=loaded.rows.len())
+        .map(|index| (index as Key, index as i64))
+        .collect();
+    let rows = loaded.rows.iter().map(|((_, number), row)| {
+        let shape = &model.shapes[row.shape];
+        let fields = shape.fields.iter().zip(&row.cells);
+        let cells = fields
+            .filter_map(|(field, cell)| Some((field.name.clone(), to_value(cell, &place)?)))
+            .collect();
+        Value::Dict(vec![
+            entry("entity", Value::String(shape.name.clone())),
+            entry("number", Value::Integer(*number)),
+            entry("version", Value::Integer(row.version)),
+            entry("values", Value::Dict(cells)),
+        ])
+    });
+    plist::to_binary(&Value::Dict(vec![
+        entry("format", Value::String(FORMAT.into())),
+        entry("uuid", Value::String(loaded.uuid.clone())),
+        entry("metadata", Value::Dict(loaded.metadata.clone())),
+        entry("rows", Value::Array(rows.collect())),
+    ]))
+}
+
 /// The rows of such a file; `None` if it isn't one.
 pub(super) fn read(bytes: &[u8], model: &Model) -> Option<Loaded> {
     let file = plist::parse(bytes)?;

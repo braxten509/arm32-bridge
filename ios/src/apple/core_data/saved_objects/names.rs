@@ -62,15 +62,54 @@ pub(super) fn key_of(object: Id) -> Key {
 /// be, as the same file may be open more than once.
 pub(super) fn key_at(coordinator: Id, text: &str) -> Option<Key> {
     let mut parts = text.strip_prefix(SCHEME)?.split('/');
-    let (uuid, entity, number) = (parts.next()?, parts.next()?, parts.next()?);
-    let number: i64 = number.strip_prefix('p')?.parse().ok()?;
-    let state = state();
-    let own = state.coordinators.get(&coordinator).map(|known| &known.stores);
-    let own = own.into_iter().flatten().filter_map(|store| state.stores.get(store));
-    let store = own.chain(state.stores.values()).find(|store| store.uuid == uuid)?;
-    let shape = &store.model.shapes[store.model.named(entity)?];
-    let (key, row) = store.rows.get(&(shape.root, number))?;
-    shape.kin.contains(&row.shape).then_some(*key)
+    let (uuid, entity, suffix) = (parts.next()?, parts.next()?, parts.next()?);
+    let raw_value = suffix.strip_prefix('p')?;
+    if let Ok(number) = raw_value.parse::<i64>() {
+        let state = state();
+        let own = state.coordinators.get(&coordinator).map(|known| &known.stores);
+        let own = own.into_iter().flatten().filter_map(|store| state.stores.get(store));
+        if let Some(store) = own.chain(state.stores.values()).find(|store| store.uuid == uuid) {
+            let shape = &store.model.shapes[store.model.named(entity)?];
+            let (key, row) = store.rows.get(&(shape.root, number))?;
+            return shape.kin.contains(&row.shape).then_some(*key);
+        }
+    }
+    custom_key_at(coordinator, uuid, entity, raw_value)
+}
+
+/// Finds a custom store object ID whose store UUID, entity name, and reference description match.
+fn custom_key_at(coordinator: Id, uuid: &str, entity_name: &str, raw_value: &str) -> Option<Key> {
+    let candidates: Vec<(Key, super::state::Kept)> = {
+        let state = state();
+        let own = state.coordinators.get(&coordinator).map(|known| &known.stores);
+        let own = own
+            .into_iter()
+            .flatten()
+            .filter_map(|store| state.custom_stores.get(store));
+        let store = own
+            .chain(state.custom_stores.values())
+            .find(|store| store.uuid == uuid)?;
+        let shape_place = store.model.named(entity_name)?;
+        let shape = &store.model.shapes[shape_place];
+        store
+            .reference_keys
+            .iter()
+            .filter_map(|(entity, _, reference, key)| {
+                let place = store.model.place_of(*entity)?;
+                if !shape.kin.contains(&place) {
+                    return None;
+                }
+                counted::keep(reference.0);
+                Some((*key, super::state::Kept(reference.0)))
+            })
+            .collect()
+    };
+    for (key, reference) in candidates {
+        if string::describe(reference.0) == raw_value {
+            return Some(key);
+        }
+    }
+    None
 }
 
 extern "C" fn itself(this: Id, _: Sel, _zone: usize) -> Id {
@@ -106,13 +145,24 @@ fn address_text(this: Id) -> String {
     let key = key_of(this);
     let temporary = is_temporary(this, 0 as Sel);
     let entity = string::get(runtime::send(entity(this, 0 as Sel), "name", &[]));
-    let state = state();
     if key == 0 || temporary {
         return format!("{SCHEME}/{entity}/t{key}");
     }
-    let identity = state.identity(key);
-    let uuid = state.stores.get(&identity.store).map_or("", |store| &store.uuid);
-    format!("{SCHEME}{uuid}/{entity}/p{}", identity.number)
+    let (uuid, number, reference) = {
+        let state = state();
+        let identity = state.identity(key);
+        let uuid = state
+            .stores
+            .get(&identity.store)
+            .map(|store| store.uuid.clone())
+            .or_else(|| state.custom_stores.get(&identity.store).map(|store| store.uuid.clone()))
+            .unwrap_or_default();
+        (uuid, identity.number, identity.reference.clone())
+    };
+    match reference {
+        Some(kept) => format!("{SCHEME}{uuid}/{entity}/p{}", string::describe(kept.0)),
+        None => format!("{SCHEME}{uuid}/{entity}/p{number}"),
+    }
 }
 
 extern "C" fn address(this: Id, _: Sel) -> Id {

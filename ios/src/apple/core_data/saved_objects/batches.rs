@@ -15,7 +15,7 @@ use super::settling::Settled;
 use super::shapes::{shape_of, Sort};
 use super::state::{state, Cell, Identity, Key};
 use super::stores::{self, Change, Refusal};
-use super::{fetching, merging, names, sharing, unique};
+use super::{fetching, history, history_storage, merging, names, sharing, unique};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::Fill;
@@ -153,15 +153,71 @@ pub(super) fn execute(context: Id, request: Id, error: *mut Id) -> Id {
 }
 
 /// Commits changes store by store; objects that contexts have already stay as they are, as on Apple's phones.
-fn commit(changes: Vec<Change>) -> Result<(), Id> {
+fn commit(context: Id, changes: Vec<Change>) -> Result<(), Id> {
     let mut by_store: HashMap<Id, Vec<Change>> = HashMap::new();
     for change in changes {
         let store = state().identity(change.key).store;
         by_store.entry(store).or_default().push(change);
     }
+    let mut metadata_cache: Option<(f64, String, String, String, String)> = None;
     for (store, changes) in by_store {
-        match stores::commit(store, changes) {
-            Ok(()) => {}
+        let (track, notify) = {
+            let table = state();
+            table.stores.get(&store).map_or((false, false), |held| {
+                (held.history_tracking, held.remote_notifications)
+            })
+        };
+        let pending_history = if track && !changes.is_empty() {
+            let (timestamp, bundle_identifier, process_identifier, context_name, author) = metadata_cache
+                .get_or_insert_with(|| history_storage::capture_metadata(context))
+                .clone();
+            let recorded: Vec<history_storage::RecordedChange> = {
+                let table = state();
+                table
+                    .stores
+                    .get(&store)
+                    .map(|held| {
+                        changes
+                            .iter()
+                            .map(|change| {
+                                let identity = table.identity(change.key);
+                                let change_type = if change.cells.is_none() {
+                                    history::CHANGE_DELETE
+                                } else if change.seen.is_none() {
+                                    history::CHANGE_INSERT
+                                } else {
+                                    history::CHANGE_UPDATE
+                                };
+                                history_storage::RecordedChange {
+                                    key: change.key,
+                                    entity_name: held.model.shapes[change.shape].name.clone(),
+                                    primary_key: identity.number,
+                                    change_type,
+                                    updated_properties: Vec::new(),
+                                    tombstone: Vec::new(),
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            Some(history_storage::PendingHistory {
+                timestamp,
+                bundle_identifier,
+                process_identifier,
+                context_name,
+                author,
+                changes: recorded,
+            })
+        } else {
+            None
+        };
+        match stores::commit_with_history(store, changes, pending_history) {
+            Ok(token_number) => {
+                if notify {
+                    history_storage::post_remote_change_notification(context, store, token_number);
+                }
+            }
             Err(Refusal::Failed(problem)) => return Err(problem),
             Err(Refusal::Conflicts(_)) => {
                 return Err(failure(
@@ -272,7 +328,7 @@ fn delete(context: Id, request: Id) -> Result<Vec<Key>, Id> {
             );
         }
     }
-    commit(changes.into_values().collect())?;
+    commit(context, changes.into_values().collect())?;
     Ok(keys)
 }
 
@@ -336,7 +392,7 @@ fn update(context: Id, request: Id) -> Result<Vec<Key>, Id> {
             seen: Some(row.version),
         });
     }
-    commit(changes)?;
+    commit(context, changes)?;
     Ok(keys)
 }
 
@@ -374,6 +430,7 @@ fn insert(context: Id, request: Id) -> Result<Vec<Key>, Id> {
             store: 0,
             root: shape.root,
             number: 0,
+            reference: None,
         });
         keys.push(key);
         going.push(Going {
@@ -394,7 +451,7 @@ fn insert(context: Id, request: Id) -> Result<Vec<Key>, Id> {
         cells: one.cells,
         seen: one.seen.map(|row| row.version),
     });
-    commit(changes.collect())?;
+    commit(context, changes.collect())?;
     keys.retain(|key| !settled.gone.contains(key));
     Ok(keys)
 }

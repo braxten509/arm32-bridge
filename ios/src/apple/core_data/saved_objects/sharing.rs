@@ -55,15 +55,20 @@ pub(super) fn number_taken(state: &mut State, store: Id, root: usize, number: i6
     }
 }
 
+/// Whose turn it is to save or back up a file path, across all openings of it.
+pub(super) fn turn_for_path(path: &str) -> Arc<Mutex<()>> {
+    static TURNS: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    turns.entry(path.to_string()).or_default().clone()
+}
+
 /// Whose turn it is to save to a file, for all openings of it.
 pub(super) fn turn_of(store: Id) -> Arc<Mutex<()>> {
-    static TURNS: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
     let path = state().stores.get(&store).map(|held| held.path.clone());
     let name = path
         .filter(|path| !path.is_empty())
         .unwrap_or_else(|| store.to_string());
-    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
-    turns.entry(name).or_default().clone()
+    turn_for_path(&name)
 }
 
 /// Reads a store's file again if it was saved through another opening since.
@@ -127,6 +132,7 @@ pub(super) fn catch_up(store: Id) {
                 store,
                 root: place.0,
                 number: place.1,
+                reference: None,
             }),
         })
         .collect();

@@ -63,6 +63,8 @@ extern "C" fn register_store_class(_: Class, _: Sel, store_class: Class, store_t
 
 extern "C" fn registered_store_types(_: Class, _: Sel) -> Id {
     let default_class = runtime::class_named("NSPersistentStore");
+    let value_class = runtime::class_named("NSValue");
+    let wrap = |class: Class| runtime::send(value_class, "valueWithNonretainedObject:", &[class]);
     let custom: Vec<(String, Class)> = state()
         .custom_store_classes
         .iter()
@@ -71,10 +73,10 @@ extern "C" fn registered_store_types(_: Class, _: Sel) -> Id {
     let mut pairs: Vec<(Id, Id)> = ["SQLite", "Binary", "InMemory"]
         .into_iter()
         .filter(|built_in| !custom.iter().any(|(name, _)| name == built_in))
-        .map(|name| (text(name), default_class))
+        .map(|name| (text(name), wrap(default_class)))
         .collect();
     for (name, class) in custom {
-        pairs.push((text(&name), class));
+        pairs.push((text(&name), wrap(class)));
     }
     counted::autorelease(collections::dictionary_from(&pairs))
 }
@@ -177,6 +179,14 @@ extern "C" fn set_metadata_with_options(
     } else {
         string::get(type_name)
     };
+    if let Some(store_class) = super::custom_store_work::custom_class_for(&store_type) {
+        return runtime::send(
+            store_class,
+            "setMetadata:forPersistentStoreWithURL:error:",
+            &[metadata, url, error as usize],
+        ) & 0xFF
+            != 0;
+    }
     match write_metadata_at(metadata, &store_type, &path_of(url)) {
         Ok(()) => true,
         Err(problem) => {

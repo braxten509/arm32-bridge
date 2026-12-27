@@ -3,8 +3,8 @@
 //! Used by `super::format`'s parser and by `super::functions` when it works an expression out. Uses
 //! `super::evaluate` for values and predicates and `crate::apple::core_data::{collections, string}`.
 //!
-//! Main parts, in order: `Parser` parts for `list[FIRST]`, `CAST(…)`, `TERNARY(…)`, `FUNCTION(…)`
-//! and `$name := value`, then `item_of`, `converted` and `call_method` that work them out.
+//! Main parts, in order: `Parser` parts for `list[FIRST]`, `CAST(…)`, `TERNARY(…)`, `FUNCTION(…)`,
+//! `FETCH(…)` and `$name := value`, then `item_of`, `converted` and `call_method` that work them out.
 
 use super::evaluate::members;
 use super::format::Parser;
@@ -16,6 +16,8 @@ use crate::apple_objects::runtime::{self, Id};
 
 /// The words that may stand between the brackets of a lookup.
 const PLACES: [&str; 3] = ["FIRST", "LAST", "SIZE"];
+/// `NSNotFound`, the count of a search that went wrong.
+const NOT_FOUND: usize = isize::MAX as usize;
 
 impl Parser<'_> {
     /// `left` with every `[…]` and `.key` that comes right after it.
@@ -109,6 +111,26 @@ impl Parser<'_> {
         }
     }
 
+    /// `FETCH(request, context, whether only to count)`.
+    pub(super) fn search(&mut self) -> Result<Id, String> {
+        self.index += 1;
+        let arguments = self.arguments()?;
+        let &[request, context, count_only] = &arguments[..] else {
+            return self.fail("three values expected");
+        };
+        let count_only = match expression_of(count_only) {
+            Some(Expression::Constant(value)) if collections::is_number(*value) => {
+                collections::number_as_i64(*value) != 0
+            }
+            _ => return self.fail("YES or NO expected"),
+        };
+        Ok(make_expression(Expression::Fetch {
+            request,
+            context,
+            count_only,
+        }))
+    }
+
     /// The variable called `name`, or its setting when `:=` comes next.
     pub(super) fn variable(&mut self, name: String) -> Result<Id, String> {
         if !self.symbol(":=") {
@@ -186,6 +208,20 @@ pub(super) fn converted(value: Id, kind: Id) -> Id {
     );
     collections::raise_named("NSInvalidArgumentException", reason);
     0
+}
+
+/// What `request` finds in `context`, or how many when `count_only`; nil when the search can't be done.
+pub(super) fn found(request: Id, context: Id, count_only: bool) -> Id {
+    if request == 0 || context == 0 {
+        return 0;
+    }
+    if !count_only {
+        return runtime::send(context, "executeFetchRequest:error:", &[request, 0]);
+    }
+    match runtime::send(context, "countForFetchRequest:error:", &[request, 0]) {
+        NOT_FOUND => 0,
+        count => collections::number_int(count as i64),
+    }
 }
 
 /// What the method answers. One without arguments may also answer with a plain number.

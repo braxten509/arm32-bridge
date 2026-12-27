@@ -30,7 +30,18 @@ const CONSTANT: i64 = 0;
 const EVALUATED: i64 = 1;
 const VARIABLE: i64 = 2;
 const KEY_PATH: i64 = 3;
+const KEY_PATH_SPECIFIER: i64 = 10;
 const AGGREGATE: i64 = 14;
+
+/// Decodes one Foundation/CoreData object (dictionary, array, predicate, expression, etc.)
+/// from a keyed archive's `$objects` table.
+pub(super) fn decode_archive_value(objects: &[Value], value: Option<&Value>) -> Id {
+    let archive = Archive {
+        objects,
+        made: RefCell::default(),
+    };
+    archive.object(value, 0)
+}
 
 /// Fills a model from a file or folder; false if there is none that can be read.
 pub(super) fn read(model: Id, path: &str) -> bool {
@@ -284,21 +295,41 @@ impl Archive<'_> {
     fn expression(&self, entry: &Value, depth: usize) -> Id {
         let class = runtime::class_named("NSExpression");
         let next = |key: &str| self.object(entry.get(key), depth + 1);
+        let expression_type = self.whole(entry, "NSExpressionType");
+        if expression_type == KEY_PATH_SPECIFIER || self.class_of(entry) == "NSKeyPathSpecifierExpression" {
+            let path = self
+                .text(entry, "NSKeyPath")
+                .or_else(|| self.text(entry, "NSConstantValue"));
+            return path.map_or(0, |path| {
+                runtime::send(class, "expressionForConstantValue:", &[text_object(&path)])
+            });
+        }
         if let Some(path) = self.path_in(entry, depth) {
             return runtime::send(class, "expressionForKeyPath:", &[text_object(&path)]);
         }
-        match self.whole(entry, "NSExpressionType") {
+        match expression_type {
             CONSTANT => runtime::send(class, "expressionForConstantValue:", &[next("NSConstantValue")]),
             EVALUATED => runtime::send(class, "expressionForEvaluatedObject", &[]),
             VARIABLE => runtime::send(class, "expressionForVariable:", &[next("NSVariable")]),
             AGGREGATE => runtime::send(class, "expressionForAggregate:", &[next("NSCollection")]),
-            // Everything else is a function by its name.
             _ => match self.text(entry, "NSSelectorName") {
-                Some(name) => runtime::send(
-                    class,
-                    "expressionForFunction:arguments:",
-                    &[text_object(&name), next("NSArguments")],
-                ),
+                Some(name) => {
+                    let arguments = next("NSArguments");
+                    let operand = next("NSOperand");
+                    if operand != 0 && !is_predicate_utilities_operand(operand) {
+                        runtime::send(
+                            class,
+                            "expressionForFunction:selectorName:arguments:",
+                            &[operand, text_object(&name), arguments],
+                        )
+                    } else {
+                        runtime::send(
+                            class,
+                            "expressionForFunction:arguments:",
+                            &[text_object(&name), arguments],
+                        )
+                    }
+                }
                 None => 0,
             },
         }
@@ -515,4 +546,12 @@ impl Archive<'_> {
         }
         request
     }
+}
+
+fn is_predicate_utilities_operand(operand: Id) -> bool {
+    if runtime::send(operand, "expressionType", &[]) != CONSTANT as usize {
+        return false;
+    }
+    let value = runtime::send(operand, "constantValue", &[]);
+    value == 0 || value == runtime::class_named("_NSPredicateUtilities")
 }

@@ -12,7 +12,7 @@ use super::errors::{self, complain, failure, give};
 use super::objects::{fill, key_of_either, object_for};
 use super::sharing::own_key;
 use super::state::{state, Key, News};
-use super::{merging, names, queues, relations, saving, telling};
+use super::{generations, merging, names, queues, relations, saving, telling};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong};
 use crate::apple::shared::described::{describe, Described, BARE};
@@ -98,7 +98,10 @@ pub(super) fn register() {
             ("lock", nothing as usize),
             ("unlock", nothing as usize),
             ("tryLock", always as usize),
-            ("setQueryGenerationFromToken:error:", take_token as usize),
+            (
+                "setQueryGenerationFromToken:error:",
+                super::generations::set_for_context as usize,
+            ),
         ],
     );
 }
@@ -106,10 +109,6 @@ pub(super) fn register() {
 extern "C" fn nothing(_: Id, _: Sel) {}
 
 extern "C" fn always(_: Id, _: Sel) -> bool {
-    true
-}
-
-extern "C" fn take_token(_: Id, _: Sel, _token: Id, _error: *mut Id) -> bool {
     true
 }
 
@@ -316,6 +315,8 @@ extern "C" fn reset(this: Id, _: Sel) {
     known.touched.clear();
     known.deleting.clear();
     known.news = News::default();
+    drop(state);
+    generations::follow_newest(this);
 }
 
 /// Undoes everything since the last save.
@@ -395,6 +396,11 @@ extern "C" fn obtain_ids(this: Id, _: Sel, objects: Id, error: *mut Id) -> bool 
 }
 
 extern "C" fn assign(_: Id, _: Sel, object: Id, store: Id) {
+    let custom = state().custom_stores.contains_key(&store);
+    if custom {
+        let _ = super::custom_store_saving::obtain_custom_ids(store, &[object]);
+        return;
+    }
     let mut state = state();
     if let Some((key, shape)) = state.objects.get(&object).map(|held| (held.key, held.shape)) {
         super::stores::give_numbers(&mut state, &[store], &[(key, shape)]);

@@ -24,7 +24,7 @@ pub(crate) mod operations_extras;
 mod other_storage;
 mod parsing;
 mod paths;
-mod plural_rules;
+pub(crate) mod plural_rules;
 mod plurals;
 
 #[cfg(test)]

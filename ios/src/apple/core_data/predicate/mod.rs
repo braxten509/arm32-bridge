@@ -7,7 +7,7 @@
 //! Uses `crate::apple::shared::{counted, object}`, `crate::apple_objects::runtime`, and
 //! `crate::loader::symbols`.
 //!
-//! Main parts, in order: job submodules (`accessors`, `evaluate`, `format`,
+//! Main parts, in order: job submodules (`accessors`, `evaluate`, `expression_formats`, `format`,
 //! `functions`, `lookups`, `sort`), companion
 //! tests, public re-exports, operator/type constants, AST storage types, `register`, and shared
 //! instance allocation helpers.
@@ -15,6 +15,7 @@
 mod accessors;
 mod calls;
 mod evaluate;
+mod expression_formats;
 mod format;
 mod functions;
 mod lookups;
@@ -82,6 +83,8 @@ pub(super) const AGGREGATE_TYPE: usize = 14;
 pub(super) const ANY_KEY_TYPE: usize = 15;
 pub(super) const BLOCK_TYPE: usize = 19;
 pub(super) const CHOICE_TYPE: usize = 20;
+/// `NSFetchRequestExpressionType`.
+pub(super) const FETCH_TYPE: usize = 50;
 
 /// Instance size (`isa` plus boxed Rust payload pointer) shared by predicate/expression/sort classes.
 const OBJECT_INSTANCE_SIZE: usize = 16;
@@ -161,6 +164,12 @@ pub(super) enum Expression {
         variable: String,
         predicate: Id,
     },
+    /// A search in saved objects: what it finds, or only how many.
+    Fetch {
+        request: Id,
+        context: Id,
+        count_only: bool,
+    },
 }
 
 /// How two lists become one set.
@@ -199,6 +208,7 @@ pub fn register(_registry: &mut Registry) {
         })
         .ok();
     format::register(predicate);
+    expression_formats::register(expression);
     evaluate::register(predicate);
     accessors::register(predicate, comparison, compound, expression);
     functions::register(expression);
@@ -243,7 +253,7 @@ pub(super) fn fill_predicate(object: Id, value: Predicate) -> Id {
 }
 
 /// Apple's own subclass for each kind of expression.
-const EXPRESSION_CLASSES: [&str; 14] = [
+const EXPRESSION_CLASSES: [&str; 15] = [
     "NSConstantValueExpression",
     "NSSelfExpression",
     "NSVariableExpression",
@@ -258,6 +268,7 @@ const EXPRESSION_CLASSES: [&str; 14] = [
     "NSBlockExpression",
     "NSSetExpression",
     "NSSubqueryExpression",
+    "NSFetchRequestExpression",
 ];
 
 fn class_of_kind(value: &Expression) -> Class {
@@ -276,6 +287,7 @@ fn class_of_kind(value: &Expression) -> Class {
         Expression::Block { .. } => 11,
         Expression::Sets { .. } => 12,
         Expression::Subquery { .. } => 13,
+        Expression::Fetch { .. } => 14,
     };
     static CLASSES: OnceLock<Vec<Class>> = OnceLock::new();
     CLASSES.get_or_init(|| {
@@ -298,6 +310,11 @@ pub(super) fn make_expression(value: Expression) -> Id {
         | Expression::Subquery {
             collection: left,
             predicate: right,
+            ..
+        }
+        | Expression::Fetch {
+            request: left,
+            context: right,
             ..
         } => [left, right].iter().for_each(|&&item| counted::keep(item)),
         Expression::Setting { value, .. } => counted::keep(*value),

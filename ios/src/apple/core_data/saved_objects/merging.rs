@@ -14,7 +14,7 @@ use super::relations::members;
 use super::sharing::own_key;
 use super::state::{state, Key};
 use super::telling::{self, tell_later};
-use super::{names, queues};
+use super::{generations, names, queues};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Kind::{Strong, Whole};
@@ -156,6 +156,7 @@ fn keys_in(context: Id, info: Id, name: &str) -> Vec<Key> {
 }
 
 fn merge(context: Id, inserted: &[Key], updated: &[Key], deleted: &[Key]) {
+    generations::follow_newest(context);
     let registered = |key: Key| {
         let state = state();
         let known = state.contexts.get(&context)?;
@@ -189,6 +190,8 @@ fn merge(context: Id, inserted: &[Key], updated: &[Key], deleted: &[Key]) {
         }
     }
     contexts::let_go(context, &gone);
+    // Reading the changed objects may have pinned the context again.
+    generations::follow_newest(context);
     tell_later(context);
 }
 
