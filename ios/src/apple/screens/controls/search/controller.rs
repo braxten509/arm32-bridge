@@ -40,12 +40,6 @@ macro_rules! flag {
 flag!(obscures, set_obscures, "obscuresBackgroundDuringPresentation", true);
 flag!(hides, set_hides, "hidesNavigationBarDuringPresentation", true);
 flag!(auto_cancel, set_auto_cancel, "automaticallyShowsCancelButton", true);
-flag!(
-    auto_results,
-    set_auto_results,
-    "automaticallyShowsSearchResultsController",
-    true
-);
 flag!(auto_scope, set_auto_scope, "automaticallyShowsScopeBar", true);
 flag!(
     ignores,
@@ -53,6 +47,18 @@ flag!(
     "ignoresSearchSuggestionsForSearchResultsController",
     false
 );
+
+extern "C" fn auto_results(this: Id, _: Sel) -> bool {
+    get_flag(this, "automaticallyShowsSearchResultsController", true)
+}
+
+extern "C" fn set_auto_results(this: Id, _: Sel, value: bool) {
+    property_set(this, "automaticallyShowsSearchResultsController", value.into());
+    if value {
+        property_set(this, "explicitShowsResults", 0);
+    }
+    lay_over(this);
+}
 
 pub(super) fn register() {
     let controller = define_class("UISearchController", "UIViewController", OBJECT_INSTANCE_SIZE);
@@ -174,14 +180,18 @@ extern "C" fn set_scope_activation(this: Id, _: Sel, value: isize) {
 }
 
 extern "C" fn shows_results(this: Id, _: Sel) -> bool {
-    match property_get(this, "showsSearchResultsController") {
-        Some(chosen) => chosen != 0,
-        None => get_flag(this, "active", false) && !text_of_bar(this).is_empty(),
+    if get_flag(this, "automaticallyShowsSearchResultsController", true)
+        && !get_flag(this, "explicitShowsResults", false)
+    {
+        get_flag(this, "active", false) && !text_of_bar(this).is_empty()
+    } else {
+        get_flag(this, "showsSearchResultsController", false)
     }
 }
 
 extern "C" fn set_shows_results(this: Id, _: Sel, value: bool) {
     property_set(this, "showsSearchResultsController", value.into());
+    property_set(this, "explicitShowsResults", 1);
     property_set(this, "automaticallyShowsSearchResultsController", 0);
     lay_over(this);
 }

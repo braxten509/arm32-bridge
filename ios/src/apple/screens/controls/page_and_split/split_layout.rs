@@ -314,7 +314,12 @@ pub(super) fn lay_out(split: Id) {
     } else {
         size.width - start - inspector
     };
-    place(split, SECONDARY, Rect::new(pushed, 0.0, wide.max(0.0), size.height));
+    let main_column = if shell(split, SECONDARY) == 0 && columns.is_empty() && shell(split, PRIMARY) != 0 {
+        PRIMARY
+    } else {
+        SECONDARY
+    };
+    place(split, main_column, Rect::new(pushed, 0.0, wide.max(0.0), size.height));
     if matches!(mode, ONE_OVER | TWO_OVER) {
         let dim = strip(
             split,

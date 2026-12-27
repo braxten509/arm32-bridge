@@ -16,6 +16,7 @@ use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 static COLLATION_SINGLETON: OnceLock<Id> = OnceLock::new();
+static COLLATION_TITLES: OnceLock<Id> = OnceLock::new();
 
 /// Registers `UILocalizedIndexedCollation`, `UITextRange`, and `UITextPosition`.
 pub(super) fn register() {
@@ -65,11 +66,13 @@ extern "C" fn collation_current(_: Class, _: Sel) -> Id {
 }
 
 extern "C" fn collation_titles(_this: Id, _: Sel) -> Id {
-    let mut titles: Vec<Id> = (b'A'..=b'Z')
-        .map(|letter| string::make(std::str::from_utf8(&[letter]).unwrap()))
-        .collect();
-    titles.push(string::make("#"));
-    collections::array_from(&titles)
+    *COLLATION_TITLES.get_or_init(|| {
+        let mut titles: Vec<Id> = (b'A'..=b'Z')
+            .map(|letter| string::make(std::str::from_utf8(&[letter]).unwrap()))
+            .collect();
+        titles.push(string::make("#"));
+        collections::array_from(&titles)
+    })
 }
 
 extern "C" fn collation_section_for_index(_this: Id, _: Sel, index: isize) -> isize {
@@ -102,7 +105,7 @@ extern "C" fn collation_sorted_array(_this: Id, _: Sel, array: Id, selector: Sel
         .collect();
     keyed.sort_by(|left, right| left.0.cmp(&right.0));
     let sorted: Vec<Id> = keyed.into_iter().map(|(_, item)| item).collect();
-    collections::array_from(&sorted)
+    collections::array_autoreleased(&sorted)
 }
 
 extern "C" fn text_range_start(this: Id, _: Sel) -> Id {

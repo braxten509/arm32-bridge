@@ -526,8 +526,40 @@ extern "C" fn tabs(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn set_tabs(this: Id, _: Sel, list: Id) {
+    let old_tabs = tabs_of(this);
     let list = collections::array_items(list);
-    for &tab in &tabs_of(this) {
+    let old_controllers: Vec<Id> = model::every_tab(&old_tabs)
+        .into_iter()
+        .map(model::controller_of)
+        .filter(|&controller| controller != 0)
+        .collect();
+    let new_controllers: Vec<Id> = model::every_tab(&list)
+        .into_iter()
+        .map(model::controller_of)
+        .filter(|&controller| controller != 0)
+        .collect();
+    for controller in old_controllers {
+        if !new_controllers.contains(&controller) {
+            if get_id(this, "hostedController") == controller {
+                let hosted = get_id(this, "hostedView");
+                if hosted != 0 && view_state(hosted).superview == get_id(this, "view") {
+                    runtime::send(hosted, "removeFromSuperview", &[]);
+                }
+                property_set(this, "hostedController", 0);
+                property_set(this, "hostedView", 0);
+            }
+            if get_id(controller, "tabBarController") == this {
+                property_set(controller, "tabBarController", 0);
+            }
+            if get_id(controller, "parentController") == this {
+                counted::retain(controller);
+                runtime::send(controller, "willMoveToParentViewController:", &[0]);
+                runtime::send(controller, "removeFromParentViewController", &[]);
+                _ = counted::autorelease(controller);
+            }
+        }
+    }
+    for &tab in &old_tabs {
         if !list.contains(&tab) {
             property_set(tab, "owningController", 0);
         }

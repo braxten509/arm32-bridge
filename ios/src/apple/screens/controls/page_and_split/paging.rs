@@ -314,6 +314,18 @@ fn indicator(this: Id, bounds: Size) -> f64 {
     INDICATOR_HEIGHT
 }
 
+/// Updates the page indicator's selected dot from the data source after programmatic page changes.
+fn refresh_dots_index(this: Id) {
+    let dots = get_id(this, "dots");
+    if dots == 0 {
+        return;
+    }
+    let source = get_id(this, "dataSource");
+    if let Some(index) = tell(source, "presentationIndexForPageViewController:", &[this]) {
+        runtime::send(dots, "setCurrentPage:", &[index]);
+    }
+}
+
 /// Lays the pages before, shown and after along the scroll view, with the shown ones in view.
 pub(super) fn arrange(this: Id) {
     let scroll = get_id(this, "scroll");
@@ -532,6 +544,7 @@ extern "C" fn set_controllers(this: Id, _: Sel, list: Id, direction: isize, anim
     store(this, "viewControllers", &coming);
     if !can_move {
         arrange(this);
+        refresh_dots_index(this);
         return call_block_later(completion, [1, 0, 0]);
     }
     // The old pages sit on the side the new ones leave behind, and scroll away.
@@ -547,6 +560,7 @@ extern "C" fn set_controllers(this: Id, _: Sel, list: Id, direction: isize, anim
     };
     property_set(this, "completion", kept as u64);
     arrange(this);
+    refresh_dots_index(this);
     let step = step(this);
     // `arrange` shows the new pages; go back to the old ones and move from there.
     let (from, to) = if forward { (0.0, step) } else { (step, 0.0) };

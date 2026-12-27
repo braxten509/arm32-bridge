@@ -106,21 +106,21 @@ pub(super) fn listed(browser: Id) -> Vec<String> {
 }
 
 /// A path in `folder` for `name` that nothing has yet.
-fn free_name(folder: &Path, name: &str) -> PathBuf {
+fn free_name(folder: &Path, name: &str) -> Result<PathBuf, String> {
     let wanted = folder.join(name);
     if !wanted.exists() {
-        return wanted;
+        return Ok(wanted);
     }
     let path = Path::new(name);
     let stem = path.file_stem().and_then(|own| own.to_str()).unwrap_or(name);
     let extension = path.extension().and_then(|own| own.to_str());
-    (2..1000)
+    (2..=1_000_000u64)
         .map(|number| match extension {
             Some(extension) => folder.join(format!("{stem} {number}.{extension}")),
             None => folder.join(format!("{stem} {number}")),
         })
-        .find(|path| !path.exists())
-        .unwrap_or(wanted)
+        .find(|candidate| !candidate.exists())
+        .ok_or_else(|| "no free file name available".to_string())
 }
 
 /// Copies a file or a folder of files.
@@ -144,7 +144,7 @@ pub(super) fn bring(source: &str, folder: &Path, mode: usize) -> Result<PathBuf,
     if mode != COPY && mode != MOVE {
         return Ok(from.to_path_buf());
     }
-    let to = free_name(folder, name);
+    let to = free_name(folder, name)?;
     let done = match mode {
         MOVE => std::fs::rename(from, &to),
         _ => copy_tree(from, &to),
@@ -179,9 +179,11 @@ extern "C" fn rename(_this: Id, _: Sel, url: Id, proposed: Id, completion: usize
             _ => name,
         };
         let to = free_name(&folder, &name);
-        std::fs::rename(&from, &to)
-            .map(|()| to)
-            .map_err(|error| error.to_string())
+        to.and_then(|destination| {
+            std::fs::rename(&from, &destination)
+                .map(|()| destination)
+                .map_err(|error| error.to_string())
+        })
     };
     finish(completion, outcome);
 }

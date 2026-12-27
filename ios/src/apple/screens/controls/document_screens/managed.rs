@@ -16,7 +16,7 @@ use crate::apple::screens::controls::helpers::get_id;
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::properties::property_set_object;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const CONTENT_FOLDER: &str = "StoreContent";
@@ -150,22 +150,58 @@ extern "C" fn configure(
     added != 0
 }
 
-/// Adds the document's store if it has not been yet.
-fn open_store(this: Id, folder: &str, error: *mut Id) -> bool {
-    if property_get(this, "storeAdded").is_some_and(|added| added != 0) {
+/// Opens, switches, or migrates the document's persistent store so it backs `folder`.
+fn open_store(this: Id, folder: &str, error: *mut Id, migrate_existing: bool) -> bool {
+    let current_folder = get_id(this, "storeFolder");
+    let coordinator = runtime::send(context(this, 0), "persistentStoreCoordinator", &[]);
+    let stores = crate::apple::core_data::collections::array_items(runtime::send(coordinator, "persistentStores", &[]));
+    if current_folder != 0 && string::get(current_folder) == folder && !stores.is_empty() {
         return true;
     }
-    let store = format!("{folder}/{CONTENT_FOLDER}/{STORE_NAME}");
+    let store_path = format!("{folder}/{CONTENT_FOLDER}/{STORE_NAME}");
+    let store_url = url_of(&store_path);
+    if let Some(&existing) = stores.first() {
+        if migrate_existing {
+            let kind = runtime::send(
+                this,
+                "persistentStoreTypeForFileType:",
+                &[runtime::send(this, "fileType", &[])],
+            );
+            let options = runtime::send(this, "persistentStoreOptions", &[]);
+            let migrated = runtime::send(
+                coordinator,
+                "migratePersistentStore:toURL:options:withType:error:",
+                &[existing, store_url, options, kind, error as usize],
+            );
+            if migrated == 0 {
+                return false;
+            }
+            let kept = string::make(folder);
+            property_set_object(this, "storeFolder", kept);
+            counted::release(kept);
+            return true;
+        }
+        for old in stores {
+            if runtime::send(coordinator, "removePersistentStore:error:", &[old, error as usize]) & 0xFF == 0 {
+                return false;
+            }
+        }
+        property_set_object(this, "storeFolder", 0);
+    }
     let message = "configurePersistentStoreCoordinatorForURL:ofType:modelConfiguration:storeOptions:error:";
     let arguments = [
-        url_of(&store),
+        store_url,
         runtime::send(this, "fileType", &[]),
         runtime::send(this, "modelConfiguration", &[]),
         runtime::send(this, "persistentStoreOptions", &[]),
         error as usize,
     ];
     let added = runtime::send(this, message, &arguments) & 0xFF != 0;
-    property_set(this, "storeAdded", added.into());
+    if added {
+        let kept = string::make(folder);
+        property_set_object(this, "storeFolder", kept);
+        counted::release(kept);
+    }
     added
 }
 
@@ -206,7 +242,7 @@ extern "C" fn read(this: Id, _: Sel, url: Id, error: *mut Id) -> bool {
     if !Path::new(&folder).is_dir() {
         return fail(error, "no document at this address");
     }
-    if !open_store(this, &folder, error) {
+    if !open_store(this, &folder, error, false) {
         return false;
     }
     let component = runtime::send(this, "additionalContentPathComponent", &[]);
@@ -223,7 +259,7 @@ extern "C" fn write(this: Id, _: Sel, _contents: Id, url: Id, _operation: isize,
     if folder.is_empty() || std::fs::create_dir_all(format!("{folder}/{CONTENT_FOLDER}")).is_err() {
         return fail(error, "the document's folder could not be made");
     }
-    if !open_store(this, &folder, error) {
+    if !open_store(this, &folder, error, true) {
         return false;
     }
     let context = runtime::send(this, "managedObjectContext", &[]);

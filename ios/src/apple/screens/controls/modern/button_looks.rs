@@ -219,6 +219,14 @@ extern "C" fn configuration_of(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn set_configuration(this: Id, selector: Sel, configuration: Id) {
+    let had_configuration = held(this, CONFIGURATION) != 0;
+    if !had_configuration && configuration != 0 {
+        let title = runtime::send(this, "titleForState:", &[0]);
+        let image = runtime::send(this, "imageForState:", &[0]);
+        property_set_object(this, "savedNormalTitle", title);
+        property_set_object(this, "savedNormalImage", image);
+        property_set(this, "savedBeforeConfig", 1);
+    }
     let own = match configuration {
         0 => 0,
         configuration => runtime::send(configuration, "copy", &[]),
@@ -296,6 +304,17 @@ extern "C" fn update(this: Id, _: Sel) {
 fn apply(button: Id) {
     let configuration = held(button, CONFIGURATION);
     if configuration == 0 {
+        if property_get(button, "savedBeforeConfig") == Some(1) {
+            let title = held(button, "savedNormalTitle");
+            let image = held(button, "savedNormalImage");
+            runtime::send(button, "setTitle:forState:", &[title, 0]);
+            runtime::send(button, "setImage:forState:", &[image, 0]);
+            property_set_object(button, "savedNormalTitle", 0);
+            property_set_object(button, "savedNormalImage", 0);
+            property_set(button, "savedBeforeConfig", 0);
+            crate::apple::screens::controls::own_size_changed(button);
+            runtime::send(button, "setNeedsLayout", &[]);
+        }
         return;
     }
     let title = match held(configuration, "attributedTitle") {

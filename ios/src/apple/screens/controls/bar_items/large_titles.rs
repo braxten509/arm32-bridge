@@ -456,6 +456,7 @@ pub(in crate::apple::screens::controls) fn lay_below(bar: Id, item: Id, row: f64
     let shown = get_id(bar, "shownSearch");
     if shown != 0 && shown != field && view_state(shown).superview == bar {
         runtime::send(shown, "removeFromSuperview", &[]);
+        super::super::search::bar_moved(get_id(shown, "searchController"));
     }
     property_set(bar, "shownSearch", field as u64);
     if field != 0 {
