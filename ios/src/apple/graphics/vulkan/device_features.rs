@@ -55,6 +55,8 @@ pub(crate) struct Features {
     pub tessellation: bool,
     /// The `geometryShader` feature, which reading a primitive's number asks for.
     pub primitive_id: bool,
+    /// Lines drawn by the diamond-exit rule, as Metal draws them.
+    pub bresenham_lines: bool,
     /// `VK_EXT_sample_locations`.
     pub sample_locations: bool,
     /// The sample counts whose places it sets, one bit each.
@@ -82,6 +84,7 @@ pub(super) struct Wanted {
     pub maintenance: vk::PhysicalDeviceMaintenance4Features<'static>,
     pub barycentric: vk::PhysicalDeviceFragmentShaderBarycentricFeaturesKHR<'static>,
     pub interlock: vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT<'static>,
+    pub lines: vk::PhysicalDeviceLineRasterizationFeaturesKHR<'static>,
     pub divisor: vk::PhysicalDeviceVertexAttributeDivisorFeaturesEXT<'static>,
     pub atomic_float: vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT<'static>,
 }
@@ -116,6 +119,7 @@ pub(super) fn read(instance: &ash::Instance, physical: vk::PhysicalDevice, versi
     let maintenance = newer || take(ash::khr::maintenance4::NAME);
     let barycentric = take(ash::khr::fragment_shader_barycentric::NAME);
     let interlock = take(ash::ext::fragment_shader_interlock::NAME);
+    let lines = take(ash::khr::line_rasterization::NAME) || take(ash::ext::line_rasterization::NAME);
     let divisor = take(ash::ext::vertex_attribute_divisor::NAME);
     let stencil_export = take(ash::ext::shader_stencil_export::NAME);
     let foreign_queue = take(ash::ext::queue_family_foreign::NAME);
@@ -139,6 +143,9 @@ pub(super) fn read(instance: &ash::Instance, physical: vk::PhysicalDevice, versi
         }
         if interlock {
             asked = asked.push_next(&mut wanted.interlock);
+        }
+        if lines {
+            asked = asked.push_next(&mut wanted.lines);
         }
         if divisor {
             asked = asked.push_next(&mut wanted.divisor);
@@ -200,6 +207,7 @@ pub(super) fn read(instance: &ash::Instance, physical: vk::PhysicalDevice, versi
         multiview: yes(wanted.eleven.multiview),
         tessellation: yes(core.tessellation_shader),
         primitive_id: yes(core.geometry_shader),
+        bresenham_lines: lines && yes(wanted.lines.bresenham_lines),
         sample_locations,
         sample_location_counts: placing.sample_location_sample_counts.as_raw(),
         atomic_float: atomic_float && yes(wanted.atomic_float.shader_buffer_float32_atomic_add),

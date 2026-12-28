@@ -23,6 +23,7 @@ use super::graph::{
     STREAM_FORMAT,
 };
 use super::graph_render::{render_unit, MAX_RENDER_BYTES};
+use super::input_unit;
 
 const ASBD_SIZE: u32 = 40;
 const GLOBAL_SCOPE: u32 = 0;
@@ -63,10 +64,18 @@ pub(super) extern "C" fn unit_render(
     if list.is_null() {
         return PARAMETER_ERROR;
     }
-    let microphone = kind == Kind::Output && bus == 1;
     let frames = frames as usize;
-    if frames as u64 > MAX_RENDER_BYTES / 8 {
+    // Refused before anything is allocated or taken from a source.
+    // SAFETY: a buffer list begins with its count.
+    let buffers = unsafe { list.cast::<u32>().read_unaligned() } as usize;
+    if frames as u64 > MAX_RENDER_BYTES / 8 || buffers > MAX_CHANNELS {
         return PARAMETER_ERROR;
+    }
+    let microphone = kind == Kind::Output && bus == 1;
+    if microphone {
+        if let Some(status) = input_unit::render(unit, flags, frames, list) {
+            return status;
+        }
     }
     let mut samples = vec![0.0; if microphone { 0 } else { frames * 2 }];
     if !microphone {
@@ -78,10 +87,7 @@ pub(super) extern "C" fn unit_render(
         render_unit(unit, &mut samples, 44100.0, time);
     }
     unsafe {
-        let count = *(list as *const u32) as usize;
-        if count > MAX_CHANNELS {
-            return PARAMETER_ERROR;
-        }
+        let count = buffers;
         // Buffers the caller asked the unit to supply: sized all at once, so
         // growing the scratch never moves memory already handed out.
         let wants: Vec<(usize, usize)> = (0..count)
@@ -158,6 +164,9 @@ pub(super) extern "C" fn unit_set_property(
     data: *const u8,
     size: u32,
 ) -> i32 {
+    if let Some(status) = input_unit::set_property(unit, id, scope, element, data, size) {
+        return status;
+    }
     match id {
         // AudioUnitConnection: source unit, source output, destination input.
         1 if scope == INPUT_SCOPE && !data.is_null() && size >= 16 => {
@@ -168,6 +177,9 @@ pub(super) extern "C" fn unit_set_property(
                     data.add(12).cast::<u32>().read_unaligned(),
                 )
             };
+            if input_unit::connect(source, output, unit, input) {
+                return 0;
+            }
             with_graph(|state| {
                 if !state.units.contains_key(&unit) || (source != 0 && !state.units.contains_key(&source)) {
                     return INVALID_PROPERTY;
@@ -242,6 +254,9 @@ pub(super) extern "C" fn unit_get_property(
 ) -> i32 {
     if data.is_null() || size.is_null() {
         return PARAMETER_ERROR;
+    }
+    if let Some(status) = input_unit::get_property(unit, id, scope, element, data, size) {
+        return status;
     }
     match id {
         STREAM_FORMAT if unsafe { *size } >= ASBD_SIZE => {

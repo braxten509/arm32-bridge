@@ -27,6 +27,14 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <!-- Asked for only when an iPhone game wants to hear the microphone. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- A game's photo library, asked only when a game asks for it. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Asked for only when an iPhone game asks to send notifications. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

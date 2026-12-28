@@ -163,6 +163,12 @@ pub fn register(registry: &mut Registry) {
     services::capture_and_vision_kit::register(registry);
     media::video_assets::capture::register();
     services::photos_ui::camera_screen::register();
+    // After every table that answers for a phone without a microphone.
+    media::recording::register();
+    // After every table that answers for a phone that shows the game no photos.
+    media::photo_library::register(registry);
+    // After every table that answers for a phone that can't record the screen.
+    media::screen_recording::register();
     audio::speech::register(registry);
     audio::sound_analysis::register(registry);
     audio::shazam_kit::register(registry);

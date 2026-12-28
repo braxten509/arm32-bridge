@@ -12,6 +12,7 @@
 use ash::vk;
 
 use super::device::Device;
+use crate::apple::graphics::metal_shaders::root_table::PLAIN_SAMPLERS_FROM;
 
 pub(crate) const SAMPLED_BINDING: u32 = 0;
 pub(crate) const STORAGE_BINDING: u32 = 1;
@@ -22,7 +23,7 @@ const STORAGE_TEXEL_BINDING: u32 = 4;
 pub(crate) const INPUT_PLACES: u32 = 8;
 
 const MOST_TEXTURES: u32 = 16384;
-const MOST_SAMPLERS: u32 = 1024;
+const MOST_SAMPLERS: u32 = PLAIN_SAMPLERS_FROM;
 const SETS_PER_POOL: u32 = 64;
 /// Arrays of the big set.
 const BIG_ARRAYS: u32 = 5;
@@ -134,7 +135,11 @@ impl BigSet {
         let kinds = [
             (SAMPLED_BINDING, vk::DescriptorType::SAMPLED_IMAGE, textures),
             (STORAGE_BINDING, vk::DescriptorType::STORAGE_IMAGE, textures),
-            (SAMPLER_BINDING, vk::DescriptorType::SAMPLER, samplers),
+            (
+                SAMPLER_BINDING,
+                vk::DescriptorType::SAMPLER,
+                PLAIN_SAMPLERS_FROM + samplers,
+            ),
             (TEXEL_BINDING, vk::DescriptorType::UNIFORM_TEXEL_BUFFER, textures),
             (
                 STORAGE_TEXEL_BINDING,
@@ -306,8 +311,12 @@ fn capacities(device: &Device) -> (u32, u32) {
     ];
     let samplers = [
         MOST_SAMPLERS,
-        indexing.max_per_stage_descriptor_update_after_bind_samplers,
-        indexing.max_descriptor_set_update_after_bind_samplers,
+        indexing
+            .max_per_stage_descriptor_update_after_bind_samplers
+            .saturating_sub(PLAIN_SAMPLERS_FROM),
+        indexing
+            .max_descriptor_set_update_after_bind_samplers
+            .saturating_sub(PLAIN_SAMPLERS_FROM),
     ];
     let least = |numbers: &[u32]| numbers.iter().copied().min().unwrap_or(0).max(2);
     (least(&textures), least(&samplers))

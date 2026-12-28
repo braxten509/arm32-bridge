@@ -4,6 +4,9 @@
 //! `guest32::fw::audio`. Uses `graph`, `unit_controls`, `graph_render`, `music_decode`,
 //! `music_player`, `system_sounds`, `tone`, `aaudio` on Android, `audio_queue::mix`, and `openal::mix`.
 //!
+//! The output unit's microphone bus is in `input_unit`; a screen recording hears the mix through
+//! `recording_tap`.
+//!
 //! Main parts, in order: submodules and crate-internal re-exports, output stream statics, public
 //! mixer/device/registration functions, `four_cc()` and `wav_header()`, and the host device loop.
 
@@ -12,9 +15,11 @@ mod aaudio;
 mod graph;
 mod graph_extras;
 pub mod graph_render;
+mod input_unit;
 pub(super) mod music_decode;
 mod music_meters;
 mod music_player;
+pub mod recording_tap;
 mod system_sounds;
 pub mod tone;
 mod unit_controls;
@@ -79,6 +84,7 @@ pub fn mix(out: &mut [f32], rate: u32) {
         // A sound gone wrong must not reach the speaker, nor may "not a number".
         *sample = if sample.is_nan() { 0.0 } else { sample.clamp(-1.0, 1.0) };
     }
+    recording_tap::heard(out, rate);
 }
 
 /// Takes `lock` for the sound thread, which may wait only a moment: a game asking for the time or

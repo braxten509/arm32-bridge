@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use super::super::{AUDIO, ERROR_UNKNOWN, VIDEO};
 use super::asset_writer::{self, STATUS_WRITING};
-use super::encoding::{encode_and_write_picture, parse_video_settings, update_video_atom};
+use super::encoding::{encode_and_write_picture, known_codec, parse_video_settings, settings_fault, update_video_atom};
 use super::movie::{Media, Movie, Packet};
 use super::sound_track::{Place, SoundTrack};
 use crate::apple::core_data::{collections, string};
@@ -353,23 +353,47 @@ pub(super) fn append_raw_packet(input: Id, bytes: &[u8], start: CmTime, duration
     .is_ok()
 }
 
-extern "C" fn input_make(class: Class, _: Sel, media_type: Id, settings: Id) -> Id {
+/// Whether `canAddInput:` takes this input for a file of this kind: a video codec Apple knows, and sound or
+/// pictures passed through unchanged only into QuickTime unless their format is told.
+pub(super) fn fits_file(input: Id, quicktime: bool) -> bool {
+    let Some(lock) = INPUTS.value(input) else {
+        return true;
+    };
+    let (video, settings, hint) = {
+        let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        (state.media_kind == VIDEO, state.output_settings, state.format_hint)
+    };
+    match settings {
+        _ if !video => true,
+        0 => quicktime || hint != 0,
+        settings => known_codec(settings),
+    }
+}
+
+extern "C-unwind" fn input_make(class: Class, _: Sel, media_type: Id, settings: Id) -> Id {
     let instance = runtime::alloc_instance(class);
     counted::autorelease(input_init_hint(instance, 0, media_type, settings, 0))
 }
 
-extern "C" fn input_make_hint(class: Class, _: Sel, media_type: Id, settings: Id, hint: Id) -> Id {
+extern "C-unwind" fn input_make_hint(class: Class, _: Sel, media_type: Id, settings: Id, hint: Id) -> Id {
     let instance = runtime::alloc_instance(class);
     counted::autorelease(input_init_hint(instance, 0, media_type, settings, hint))
 }
 
-extern "C" fn input_init(this: Id, _: Sel, media_type: Id, settings: Id) -> Id {
+extern "C-unwind" fn input_init(this: Id, _: Sel, media_type: Id, settings: Id) -> Id {
     input_init_hint(this, 0, media_type, settings, 0)
 }
 
-extern "C" fn input_init_hint(this: Id, _: Sel, media_type: Id, settings: Id, hint: Id) -> Id {
+extern "C-unwind" fn input_init_hint(this: Id, _: Sel, media_type: Id, settings: Id, hint: Id) -> Id {
     let media_kind = string::get(media_type);
     if media_kind == VIDEO && settings != 0 {
+        if let Some(fault) = settings_fault(settings) {
+            collections::raise_named(
+                "NSInvalidArgumentException",
+                format!("*** -[AVAssetWriterInput initWithMediaType:outputSettings:sourceFormatHint:] {fault}"),
+            );
+            return 0;
+        }
         let codec_value = collections::dictionary_named(settings, "AVVideoCodecKey");
         let codec_text = if codec_value != 0 && string::is_string(codec_value) {
             string::get(codec_value)
@@ -490,8 +514,13 @@ extern "C" fn input_no_pass_description(_this: Id, _: Sel) -> Id {
     0
 }
 
-extern "C" fn input_append_sample(this: Id, _: Sel, sample: Id) -> bool {
+extern "C-unwind" fn input_append_sample(this: Id, _: Sel, sample: Id) -> bool {
     if sample == 0 {
+        collections::raise_named(
+            "NSInvalidArgumentException",
+            "*** -[AVAssetWriterInput appendSampleBuffer:] invalid parameter not satisfying: sampleBuffer != NULL"
+                .to_string(),
+        );
         return false;
     }
     let Some(lock) = INPUTS.value(this) else {

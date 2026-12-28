@@ -154,13 +154,15 @@ fn pick_media(_token: u64, _kinds: &str, _limit: i32) -> bool {
     false
 }
 
-/// Opens the phone's camera app for a `UIImagePickerController`, which hears of the photo as `finish` says.
-pub(super) fn open_camera(screen: Id, front: bool) {
+/// Opens the phone's camera app or its photo picker for a `UIImagePickerController`, which hears of the
+/// file as `camera_screen::finish` says. `kinds` is what `IosPhotoPicker.kt` takes; `limit` is a film's
+/// most seconds.
+pub(super) fn open_for(screen: Id, kinds: &str, limit: i32) {
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     waiting()
         .get_or_insert_with(HashMap::new)
         .insert(token, counted::retain(screen));
-    if !pick_media(token, if front { "camera front" } else { "camera" }, 1) {
+    if !pick_media(token, kinds, limit) {
         media_picked(token, Vec::new());
     }
 }

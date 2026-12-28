@@ -77,7 +77,7 @@ fn register_route_classes() {
     add_missing_methods(
         route,
         &[
-            ("inputs", empty_array as usize),
+            ("inputs", super::audio_route::route_inputs as usize),
             ("outputs", super::audio_route::route_outputs as usize),
         ],
     );

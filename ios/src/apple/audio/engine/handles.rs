@@ -121,7 +121,7 @@ fn unit_of(node: &Node) -> ([u8; 4], [u8; 4], &'static [Parameter]) {
         Kind::Mixer | Kind::Room(_) => (*b"aumx", *b"mcmx", MIXER),
         Kind::Output => (*b"auou", *b"rioc", &[]),
         Kind::Player(_) => (*b"augn", *b"splr", &[]),
-        Kind::Own { .. } | Kind::Instrument(_) | Kind::Quiet => (*b"augn", *b"genr", &[]),
+        Kind::Own { .. } | Kind::Instrument(_) | Kind::Microphone { .. } | Kind::Quiet => (*b"augn", *b"genr", &[]),
     }
 }
 

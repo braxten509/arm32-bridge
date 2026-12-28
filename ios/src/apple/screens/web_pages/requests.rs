@@ -7,7 +7,7 @@
 //! Main parts, in order: `Given`, `Part` and `Reply`, `answer`, files, fetching, writing an answer
 //! and Android's error numbers.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::{held_view, with_page};
 use crate::apple::core_data::foundation::bundle;
@@ -127,14 +127,7 @@ pub fn file_bytes(url: Id) -> Option<Vec<u8>> {
 }
 
 fn allowed_path(path: &str) -> Option<PathBuf> {
-    let path = std::fs::canonicalize(path).ok()?;
-    let homes = [loader::load::try_app_folder(), Some(bundle::home())];
-    homes
-        .into_iter()
-        .flatten()
-        .filter_map(|home| std::fs::canonicalize(Path::new(&home)).ok())
-        .any(|home| path.starts_with(home))
-        .then_some(path)
+    bundle::lies_in(path, &[loader::load::try_app_folder(), Some(bundle::home())])
 }
 
 fn file(address: &str) -> Reply {

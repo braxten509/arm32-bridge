@@ -18,11 +18,14 @@ use super::constants::{
     SAMPLER_MIP_NOT_MIPMAPPED,
 };
 use super::vulkan_backend::{said, State};
+use crate::apple::graphics::metal_shaders::root_table::PLAIN_SAMPLERS_FROM;
 use crate::apple::graphics::vulkan::recorder::Trash;
 
 #[derive(Clone, Copy)]
 pub(super) struct Sampler {
     sampler: vk::Sampler,
+    /// The same without its comparison, for one that compares.
+    plain: Option<vk::Sampler>,
     pub(super) place: u32,
 }
 
@@ -33,9 +36,9 @@ impl State {
             .take_sampler_place()
             .ok_or_else(|| "Vulkan: no room for another sampler".to_string())?;
         match self.sampler_at(spec, place) {
-            Ok(sampler) => {
+            Ok((sampler, plain)) => {
                 let handle = self.take_handle();
-                self.samplers.insert(handle, Sampler { sampler, place });
+                self.samplers.insert(handle, Sampler { sampler, plain, place });
                 Ok(handle)
             }
             Err(message) => {
@@ -45,7 +48,11 @@ impl State {
         }
     }
 
-    fn sampler_at(&mut self, spec: &SamplerSpec, place: u32) -> Result<vk::Sampler, String> {
+    /// Puts the sampler at its place and, without its comparison, at the plain one.
+    ///
+    /// Vulkan leaves a lookup that compares nothing undefined with a comparing sampler, while Metal
+    /// ignores the comparison there.
+    fn sampler_at(&mut self, spec: &SamplerSpec, place: u32) -> Result<(vk::Sampler, Option<vk::Sampler>), String> {
         let device = Arc::clone(&self.device);
         let features = device.features;
         let border = border_color(spec);
@@ -116,13 +123,30 @@ impl State {
                 .compare_enable(false);
         }
         let sampler = unsafe { device.logical.create_sampler(&made, None) }.map_err(said)?;
+        let plain = if made.compare_enable == vk::TRUE {
+            let made = made.compare_enable(false);
+            match unsafe { device.logical.create_sampler(&made, None) } {
+                Ok(plain) => Some(plain),
+                Err(error) => {
+                    unsafe { device.logical.destroy_sampler(sampler, None) };
+                    return Err(said(error));
+                }
+            }
+        } else {
+            None
+        };
         self.big_set.put_sampler(&device, place, sampler);
-        Ok(sampler)
+        let twin = PLAIN_SAMPLERS_FROM + place;
+        self.big_set.put_sampler(&device, twin, plain.unwrap_or(sampler));
+        Ok((sampler, plain))
     }
 
     pub(super) fn drop_sampler(&mut self, handle: u64) {
         if let Some(sampler) = self.samplers.remove(&handle) {
             self.discard(Trash::Sampler(sampler.sampler));
+            if let Some(plain) = sampler.plain {
+                self.discard(Trash::Sampler(plain));
+            }
             self.discard(Trash::SamplerPlace(sampler.place));
         }
     }

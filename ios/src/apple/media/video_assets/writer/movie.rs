@@ -289,6 +289,16 @@ impl Movie {
         written
     }
 
+    /// Writes the tables after the data so far, so the file plays as it is, and lets it stay.
+    ///
+    /// Samples added later go over the tables until they are saved again.
+    pub(super) fn save(&mut self) -> std::io::Result<()> {
+        self.finish(false)?;
+        self.keep();
+        self.file.seek(SeekFrom::Start(self.end))?;
+        Ok(())
+    }
+
     /// Lets the finished file stay.
     pub(super) fn keep(&mut self) {
         self.kept = true;

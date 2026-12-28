@@ -275,7 +275,8 @@ impl Translator<'_> {
                 operands[0] = self.builder.glsl(glsl::NUMBER_MAX, float, &[operands[0], least]);
             }
         }
-        let (image, _) = self.sampled_image(shape, lookup.texture, lookup.sampler)?;
+        let compares = lookup.reference.is_some();
+        let (image, _) = self.sampled_image(shape, lookup.texture, lookup.sampler, compares)?;
         let code = match (reference.is_some(), uses_implicit) {
             (false, true) => op::IMAGE_SAMPLE_IMPLICIT_LOD,
             (false, false) => op::IMAGE_SAMPLE_EXPLICIT_LOD,
@@ -307,7 +308,8 @@ impl Translator<'_> {
         let lookup = read_lookup(name, shape, arguments)?;
         let coordinate = self.lookup_coordinate(&lookup)?;
         let offset = self.offset_of(&lookup, true)?;
-        let (image, _) = self.sampled_image(shape, lookup.texture, lookup.sampler)?;
+        let compares = lookup.reference.is_some();
+        let (image, _) = self.sampled_image(shape, lookup.texture, lookup.sampler, compares)?;
         let texel = self.component_type(component);
         let vector = self.builder.type_vector(texel, 4);
         let (code, third) = match lookup.reference {
@@ -345,7 +347,7 @@ impl Translator<'_> {
             self.builder.capability(capability::IMAGE_QUERY);
             let value = self.value(*coordinate)?;
             let value = self.as_f32(value);
-            let (image, _) = self.sampled_image(shape, *texture, *sampler)?;
+            let (image, _) = self.sampled_image(shape, *texture, *sampler, false)?;
             let pair = self.builder.type_vector(float, 2);
             let both = self.builder.value(op::IMAGE_QUERY_LOD, pair, &[image, value]);
             let lane = u32::from(name.contains("unclamped"));

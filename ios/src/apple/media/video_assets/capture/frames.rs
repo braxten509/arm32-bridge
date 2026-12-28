@@ -5,11 +5,12 @@
 //!
 //! Main parts, in order: `Planes`, `register`, listeners, `frame_came`, and making a picture.
 
-use super::codes;
 use super::devices::{camera_of, frames_for};
 use super::session::{angle, connection_of, device_of, held_session, is_enabled, is_mirrored, outputs_of};
+use super::{codes, movie_output, sound_output};
 use crate::apple::core_data::{collections, string};
 use crate::apple::media::core_video::{self, CmTime, PixelBuffer};
+use crate::apple::media::video_toolbox::pictures;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple::shared::{counted, done_blocks};
@@ -59,6 +60,11 @@ pub(super) fn set_listener(output: Id, listener: Id, queue: Id) {
     });
     counted::store_weak(place as *mut Id, listener);
     property_set_object(output, QUEUE, queue);
+}
+
+/// Whether the game has given the output a listener.
+pub(super) fn has_listener(output: Id) -> bool {
+    property_get(output, LISTENER).is_some()
 }
 
 /// The listener, held until the caller releases it, or 0.
@@ -123,7 +129,7 @@ fn is_data_output(output: Id) -> bool {
 /// Whether an output needs the camera's moving pictures brought here.
 pub(super) fn takes_frames(output: Id) -> bool {
     let listens = property_get(output, LISTENER).is_some();
-    listens && (is_data_output(output) || codes::is_code_output(output))
+    (listens && (is_data_output(output) || codes::is_code_output(output))) || movie_output::is_movie_output(output)
 }
 
 /// A picture of session `number`, taken at `time` nanoseconds since the phone started.
@@ -132,6 +138,7 @@ pub fn frame_came(number: u64, planes: &Planes, time: i64) {
         return;
     };
     let mark = counted::pool_mark();
+    sound_output::picture_came(time);
     if let Some(device) = device_of(session) {
         // How far the picture is turned against what an iPhone's camera gives.
         let turned = camera_of(device).map_or(0, |camera| camera.turned - 90);
@@ -140,7 +147,9 @@ pub fn frame_came(number: u64, planes: &Planes, time: i64) {
             if connection == 0 || !is_enabled(connection, 0) || !is_ready(output) {
                 continue;
             }
-            if codes::is_code_output(output) {
+            if movie_output::is_movie_output(output) {
+                record(output, planes, turned);
+            } else if codes::is_code_output(output) {
                 codes::look(output, connection, planes, turned, time);
             } else if is_data_output(output) {
                 let turn = (angle(connection) + turned).rem_euclid(360);
@@ -159,6 +168,21 @@ pub fn frame_came(number: u64, planes: &Planes, time: i64) {
     }
     counted::pool_drain(mark);
     counted::release(session);
+}
+
+/// Gives a film being recorded the picture as the camera lies; the file says how to turn it.
+fn record(output: Id, planes: &Planes, turned: i32) {
+    if !movie_output::is_recording(output) {
+        return;
+    }
+    let Some(buffer) = picture(planes, core_video::FORMAT_BGRA, turned.rem_euclid(360), false) else {
+        return;
+    };
+    let image = core_video::make_buffer(buffer);
+    if let Some(read) = pictures::read(image) {
+        movie_output::picture(output, &read);
+    }
+    core_video::released(image);
 }
 
 fn sample_of(buffer: PixelBuffer, time: i64, frames: i32) -> Id {

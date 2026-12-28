@@ -95,7 +95,7 @@ impl Translator<'_> {
             let kind = self.builder.type_vector(float, lanes);
             self.construct(kind, &parts)
         };
-        let (image, _) = self.sampled_image(lookup.shape, lookup.texture, lookup.sampler)?;
+        let (image, _) = self.sampled_image(lookup.shape, lookup.texture, lookup.sampler, false)?;
         let both = self.builder.value(op::IMAGE_QUERY_LOD, pair, &[image, place]);
         Ok(self.extract(float, both, 0))
     }
@@ -170,7 +170,8 @@ impl Translator<'_> {
             1 => parts[0],
             _ => self.construct(kind, &parts),
         };
-        let (image, _) = self.sampled_image(lookup.shape, lookup.texture, lookup.sampler)?;
+        let compares = moved.reference.is_some();
+        let (image, _) = self.sampled_image(lookup.shape, lookup.texture, lookup.sampler, compares)?;
         let texel = self.component_type(moved.component);
         let (code, result) = match moved.reference {
             Some(_) => (op::IMAGE_SAMPLE_DREF_EXPLICIT_LOD, float),

@@ -1,6 +1,6 @@
 //! The encoders an `AVAudioConverter` can write packets with: Apple Lossless and AAC.
 //!
-//! Used by `super::compressed_converter`. Uses `super::alac_encoder` for Apple Lossless and the
+//! Used by `super::compressed_converter` and by recordings (`audio::microphone::encode`). Uses `super::alac_encoder` for Apple Lossless and the
 //! phone's own AAC encoder through `crate::apple::media::video_toolbox::sound_encoder`; a PC test
 //! build has no AAC encoder and says so.
 //!
@@ -12,8 +12,8 @@ use super::alac_encoder::AlacEncoder;
 use crate::apple::audio::audio_file::{audio_specific_config, four, Asbd};
 use crate::apple::media::video_toolbox::sound_encoder::{SoundEncoder, SoundSettings, PACKET_FRAMES};
 
-pub(super) const ALAC: u32 = four(b"alac");
-pub(super) const AAC: u32 = four(b"aac ");
+pub(crate) const ALAC: u32 = four(b"alac");
+pub(crate) const AAC: u32 = four(b"aac ");
 /// The block Apple's lossless encoder writes unless a format says otherwise.
 const ALAC_FRAMES: usize = 4096;
 /// The most bytes one channel of one AAC packet may take.
@@ -22,9 +22,9 @@ const AAC_CHANNEL_BYTES: usize = 768;
 const AAC_LOW_COMPLEXITY: u32 = 2;
 
 /// Finished packets, each with its frame count when that differs from the format's.
-pub(super) type Packets = VecDeque<(Vec<u8>, u32)>;
+pub(crate) type Packets = VecDeque<(Vec<u8>, u32)>;
 
-pub(super) enum PacketEncoder {
+pub(crate) enum PacketEncoder {
     Alac(AlacEncoder),
     Aac {
         encoder: SoundEncoder,
@@ -35,7 +35,7 @@ pub(super) enum PacketEncoder {
 
 impl PacketEncoder {
     /// The encoder for packets of `format`, or why this phone has none.
-    pub(super) fn new(format: &Asbd, bit_rate: u32) -> Result<PacketEncoder, String> {
+    pub(crate) fn new(format: &Asbd, bit_rate: u32) -> Result<PacketEncoder, String> {
         let rate = format.rate as u32;
         let channels = format.channels as usize;
         match format.format {
@@ -74,14 +74,14 @@ impl PacketEncoder {
     }
 
     /// The frames of each block `feed` takes.
-    pub(super) fn frames_per_packet(&self) -> usize {
+    pub(crate) fn frames_per_packet(&self) -> usize {
         match self {
             PacketEncoder::Alac(encoder) => encoder.frame_length,
             PacketEncoder::Aac { .. } => PACKET_FRAMES,
         }
     }
 
-    pub(super) fn largest_packet(&self) -> usize {
+    pub(crate) fn largest_packet(&self) -> usize {
         match self {
             PacketEncoder::Alac(encoder) => encoder.largest_packet(),
             PacketEncoder::Aac { channels, .. } => channels * AAC_CHANNEL_BYTES,
@@ -89,7 +89,7 @@ impl PacketEncoder {
     }
 
     /// The magic cookie a decoder of these packets needs.
-    pub(super) fn cookie(&self) -> Vec<u8> {
+    pub(crate) fn cookie(&self) -> Vec<u8> {
         match self {
             PacketEncoder::Alac(encoder) => encoder.cookie(),
             PacketEncoder::Aac { rate, channels, .. } => {
@@ -99,7 +99,7 @@ impl PacketEncoder {
     }
 
     /// Takes one block of interleaved samples (the last one may be short).
-    pub(super) fn feed(&mut self, block: &[f32], out: &mut Packets) -> Result<(), String> {
+    pub(crate) fn feed(&mut self, block: &[f32], out: &mut Packets) -> Result<(), String> {
         match self {
             PacketEncoder::Alac(encoder) => {
                 let frames = block.len() / encoder.channels;
@@ -126,7 +126,7 @@ impl PacketEncoder {
     }
 
     /// Gives the packets still inside once no more sound comes.
-    pub(super) fn finish(&mut self, out: &mut Packets) -> Result<(), String> {
+    pub(crate) fn finish(&mut self, out: &mut Packets) -> Result<(), String> {
         if let PacketEncoder::Aac { encoder, .. } = self {
             out.extend(encoder.finish()?.into_iter().map(|packet| (packet, 0)));
         }

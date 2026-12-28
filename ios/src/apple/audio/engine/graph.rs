@@ -45,7 +45,13 @@ pub enum Kind {
     },
     /// A sampler, which makes the sound of the notes it is sent.
     Instrument(Arc<Unit>),
-    /// The microphone, which hears nothing here, or a node that only takes sound.
+    /// What the microphone gave and was not pulled yet. A little is gathered before it is given out, so
+    /// that the two clocks don't make a gap in every block.
+    Microphone {
+        ready: Vec<f32>,
+        primed: bool,
+    },
+    /// The microphone where there is none, or a node that only takes sound.
     Quiet,
     Output,
 }
@@ -100,6 +106,10 @@ impl Node {
             Kind::Effect(effect) => effect.reset(),
             Kind::Room(room) => room.reverb = None,
             Kind::Own { ready, .. } => ready.clear(),
+            Kind::Microphone { ready, primed } => {
+                ready.clear();
+                *primed = false;
+            }
             Kind::Instrument(unit) => unit.silence(),
             _ => {}
         }
@@ -467,6 +477,14 @@ impl Graph {
                 (count > 0).then_some(Block { channels, samples })
             }
             Kind::Instrument(unit) => Some(instrument_block(unit, &node.numbers, frames, rate, channels)),
+            Kind::Microphone { ready, primed } => {
+                let count = frames * channels;
+                *primed = ready.len() >= if *primed { count } else { count * 2 };
+                (*primed && count > 0).then(|| Block {
+                    channels,
+                    samples: ready.drain(..count).collect(),
+                })
+            }
             Kind::Quiet => None,
             Kind::Effect(_) => self.render_effect(node, frames, rate, channels),
             Kind::Mixer | Kind::Room(_) => self.render_mix(node, frames, rate, channels),

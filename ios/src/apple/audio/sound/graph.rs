@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::{four_cc, graph_extras, start, unit_controls};
+use super::{four_cc, graph_extras, input_unit, start, unit_controls};
 use crate::loader::symbols::{leak, Registry};
 
 /// iOS's default maximum frames per render call.
@@ -317,11 +317,13 @@ pub(super) extern "C" fn graph_start(graph: usize) -> i32 {
     });
     crate::log!("audio: graph started");
     start();
+    input_unit::started(graph);
     0
 }
 
 /// `DisposeAUGraph`: removes the graph's units and waits so no callback runs afterward.
 pub(super) extern "C" fn graph_dispose(graph: usize) -> i32 {
+    input_unit::gone(graph);
     let owner = with_graph(|state| {
         state.running.remove(&graph);
         state.open.remove(&graph);
@@ -532,6 +534,7 @@ extern "C" fn component_instance_dispose(unit: usize) -> i32 {
 }
 
 extern "C" fn graph_stop(graph: usize) -> i32 {
+    input_unit::stopped(graph);
     let owner = with_graph(|state| {
         state.running.insert(graph, false);
         state.rendering.get(&graph).cloned()
@@ -565,6 +568,7 @@ extern "C" fn graph_open(graph: usize) -> i32 {
 }
 
 extern "C" fn graph_close(graph: usize) -> i32 {
+    input_unit::stopped(graph);
     with_graph(|state| {
         state.open.insert(graph, false);
         state.initialized.insert(graph, false);
@@ -582,6 +586,7 @@ extern "C" fn graph_initialize(graph: usize) -> i32 {
 }
 
 extern "C" fn graph_uninitialize(graph: usize) -> i32 {
+    input_unit::stopped(graph);
     with_graph(|state| {
         state.initialized.insert(graph, false);
         state.running.insert(graph, false);
@@ -600,6 +605,17 @@ extern "C" fn graph_connect(
     dest_node: i32,
     dest_input: u32,
 ) -> i32 {
+    let (source, destination) = with_graph(|state| {
+        (
+            state.nodes.get(&source_node).copied(),
+            state.nodes.get(&dest_node).copied(),
+        )
+    });
+    if let (Some(source), Some(destination)) = (source, destination) {
+        if input_unit::connect(source, source_output, destination, dest_input) {
+            return 0;
+        }
+    }
     with_graph(|state| {
         if [source_node, dest_node].iter().any(|node| {
             state

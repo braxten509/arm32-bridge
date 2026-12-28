@@ -20,6 +20,9 @@ pub const TEXTURE_SLOTS: u32 = 128;
 /// 16 `u32` places of the sampler slots.
 pub const SAMPLERS_AT: u32 = 768;
 pub const SAMPLER_SLOTS: u32 = 16;
+/// Every sampler lies twice in the big set: at its place as made, and this much further on without
+/// its comparison, which lookups that compare nothing take.
+pub const PLAIN_SAMPLERS_FROM: u32 = 1024;
 /// 3 `u32`: threads in the grid.
 pub const GRID_AT: u32 = 832;
 /// 3 `u32`: threads per group.

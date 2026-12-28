@@ -185,6 +185,7 @@ fn create(instance: &ash::Instance, chosen: &Candidate) -> Result<ash::Device, S
         maintenance: offer.wanted.maintenance,
         barycentric: offer.wanted.barycentric,
         interlock: offer.wanted.interlock,
+        lines: offer.wanted.lines,
         divisor: offer.wanted.divisor,
         atomic_float: offer.wanted.atomic_float,
     };
@@ -196,6 +197,7 @@ fn create(instance: &ash::Instance, chosen: &Candidate) -> Result<ash::Device, S
     wanted.maintenance.p_next = std::ptr::null_mut();
     wanted.barycentric.p_next = std::ptr::null_mut();
     wanted.interlock.p_next = std::ptr::null_mut();
+    wanted.lines.p_next = std::ptr::null_mut();
     wanted.divisor.p_next = std::ptr::null_mut();
     wanted.atomic_float.p_next = std::ptr::null_mut();
     let has = |name: &std::ffi::CStr| offer.extensions.contains(&name);
@@ -216,6 +218,9 @@ fn create(instance: &ash::Instance, chosen: &Candidate) -> Result<ash::Device, S
     }
     if has(ash::ext::fragment_shader_interlock::NAME) {
         asked = asked.push_next(&mut wanted.interlock);
+    }
+    if has(ash::khr::line_rasterization::NAME) || has(ash::ext::line_rasterization::NAME) {
+        asked = asked.push_next(&mut wanted.lines);
     }
     if has(ash::ext::vertex_attribute_divisor::NAME) {
         asked = asked.push_next(&mut wanted.divisor);

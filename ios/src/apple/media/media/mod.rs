@@ -21,6 +21,7 @@ mod legible_parse;
 mod media_extras;
 pub mod media_player;
 mod metrics_events;
+mod microphone_session;
 mod movie_player;
 mod music_library;
 mod player_outputs;
@@ -57,6 +58,11 @@ pub use video_player::{
     layer_shows_video, make_callback, set_video_screen, shows_video, video_clock, video_ended, video_prepared,
     video_seek_finished, video_showing, view_removed, CmTime, VideoScreen,
 };
+
+/// The session's answers on a phone with a microphone, put in place of those without one.
+pub(super) fn register_microphone() {
+    microphone_session::register();
+}
 
 /// Registers the movie player, audio session, `AVPlayer`, and MediaPlayer library classes and symbols.
 pub fn register(registry: &mut Registry) {

@@ -296,7 +296,10 @@ fn session_property_bytes(property_id: u32) -> Option<Vec<u8>> {
         return Some(stored);
     }
     Some(match &property_id.to_be_bytes() {
-        b"othr" | b"aiav" | b"chic" | b"cmix" | b"duck" | b"igas" => 0u32.to_le_bytes().to_vec(),
+        b"aiav" | b"chic" => u32::from(crate::apple::audio::microphone::present())
+            .to_le_bytes()
+            .to_vec(),
+        b"othr" | b"cmix" | b"duck" | b"igas" => 0u32.to_le_bytes().to_vec(),
         b"chsr" | b"hwsr" => DEFAULT_SAMPLE_RATE_HZ.to_le_bytes().to_vec(),
         b"cbuf" | b"chbd" | b"iobd" => (DEFAULT_IO_BUFFER_SECONDS as f32).to_le_bytes().to_vec(),
         b"choc" => DEFAULT_OUTPUT_CHANNELS.to_le_bytes().to_vec(),
@@ -516,9 +519,14 @@ pub(super) fn has_active_recording_session() -> bool {
     let Some(&session) = SESSION.get() else {
         return false;
     };
-    if property_get(session, "active").unwrap_or(0) == 0 {
+    property_get(session, "active").unwrap_or(0) != 0 && has_recording_category()
+}
+
+/// Whether the session's category is one that records.
+pub(super) fn has_recording_category() -> bool {
+    let Some(&session) = SESSION.get() else {
         return false;
-    }
+    };
     let category_id = property_get(session, "category").unwrap_or(0) as Id;
     if category_id == 0 {
         return false;

@@ -9,11 +9,13 @@
 use super::buffers::{samples_of, Samples};
 use super::formats::{format_of, is_sound, is_usable_rate, make_format, standard};
 use super::graph::{with_graph, with_node, Engine, Kind, Manual};
+use super::input;
 use super::news;
 use super::node_objects::{make_node, make_point, mixer_numbers, point_bus, point_node, MIXING};
 use super::player_objects::silence;
 use super::running::{make, wait_for_sources};
 use super::trouble::{refuse, report};
+use crate::apple::audio::microphone;
 use crate::apple::audio::sound;
 use crate::apple::core_data::collections;
 use crate::apple::shared::counted;
@@ -162,10 +164,22 @@ extern "C" fn input_node(this: Id, _: Sel) -> Id {
     if known != 0 {
         return known;
     }
-    crate::log!("AVAudioEngine: the microphone is asked for; it hears silence here");
-    let node = own_node(this, "AVAudioInputNode", Kind::Quiet, MIXING);
+    let present = microphone::present();
+    let kind = if present {
+        Kind::Microphone {
+            ready: Vec::new(),
+            primed: false,
+        }
+    } else {
+        crate::log!("AVAudioEngine: the microphone is asked for; it hears silence here");
+        Kind::Quiet
+    };
+    let node = own_node(this, "AVAudioInputNode", kind, MIXING);
     with_graph(|graph| {
-        let (rate, _) = graph.output_shape(this);
+        let (mut rate, _) = graph.output_shape(this);
+        if present {
+            rate = microphone::RATE;
+        }
         if let Some(node) = graph.nodes.get_mut(&node) {
             (node.rate, node.channels) = (rate, 1);
         }
@@ -173,6 +187,7 @@ extern "C" fn input_node(this: Id, _: Sel) -> Id {
             engine.input = node;
         }
     });
+    input::listen(this);
     node
 }
 
@@ -335,10 +350,12 @@ extern "C" fn start(this: Id, _: Sel, _error: *mut Id) -> bool {
         sound::start();
     }
     with_engine(this, |engine| engine.running = true);
+    input::listen(this);
     true
 }
 
 extern "C" fn pause(this: Id, _: Sel) {
+    input::deafen(this);
     let nodes = with_engine(this, |engine| {
         engine.running = false;
         engine.nodes.clone()

@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use super::super::audio_file::{self, Asbd};
+use super::super::microphone;
 use super::super::sound;
 use super::decode::Decoder;
 use super::{queue, Queue, State, MAX_CHANNELS, MAX_SAMPLE_RATE, PARAMETER, QUEUES, UNSUPPORTED_FORMAT};
@@ -67,6 +68,12 @@ pub(super) fn register(registry: &mut Registry) {
     );
 }
 
+/// Whether this phone can record into `format`.
+fn recordable(format: &Asbd) -> bool {
+    let kinds = [b"lpcm", b"ulaw", b"alaw", b"ima4", b"aac ", b"alac"];
+    !microphone::present() || kinds.iter().any(|kind| audio_file::four(kind) == format.format)
+}
+
 fn create_queue_handle(
     format_pointer: *const u8,
     callback: usize,
@@ -82,8 +89,21 @@ fn create_queue_handle(
         }
         return PARAMETER;
     }
-    let format = unsafe { Asbd::read(format_pointer) };
+    let mut format = unsafe { Asbd::read(format_pointer) };
+    if is_input {
+        // As an iPhone: no channels is a wrong parameter, and no rate means the microphone's.
+        if format.channels == 0 {
+            if copied_block != 0 {
+                block_release(copied_block as *mut BlockHeader);
+            }
+            return PARAMETER;
+        }
+        if format.rate == 0.0 {
+            format.rate = microphone::RATE;
+        }
+    }
     if !Decoder::supported(&format)
+        || (is_input && !recordable(&format))
         || format.channels > MAX_CHANNELS
         || !(format.rate > 0.0 && format.rate < MAX_SAMPLE_RATE)
     {

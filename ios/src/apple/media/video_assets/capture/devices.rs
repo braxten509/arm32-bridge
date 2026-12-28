@@ -10,8 +10,9 @@
 
 use std::sync::OnceLock;
 
-use super::super::VIDEO;
+use super::super::{AUDIO, VIDEO};
 use super::cameras::{ask_app, cameras, request, status, Camera, DENIED};
+use super::microphone_device as microphone;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::Point;
 use crate::apple::media::core_video::{self, CmTime, VideoDescription};
@@ -161,19 +162,35 @@ fn list(devices: &[Id]) -> Id {
     collections::array_autoreleased(devices)
 }
 
+fn is_audio(media: Id) -> bool {
+    media != 0 && string::get(media) == AUDIO
+}
+
+/// The cameras, then the microphone.
+fn everything() -> Vec<Id> {
+    devices().iter().copied().chain(microphone::device()).collect()
+}
+
+fn of_media(media: Id) -> Vec<Id> {
+    if is_video(media) {
+        devices().to_vec()
+    } else if is_audio(media) {
+        microphone::device().into_iter().collect()
+    } else {
+        Vec::new()
+    }
+}
+
 extern "C" fn all(_: Class, _: Sel) -> Id {
-    list(devices())
+    list(&everything())
 }
 
 extern "C" fn with_type(_: Class, _: Sel, media: Id) -> Id {
-    list(if is_video(media) { devices() } else { &[] })
+    list(&of_media(media))
 }
 
 extern "C" fn usual(_: Class, _: Sel, media: Id) -> Id {
-    match devices().first() {
-        Some(&device) if is_video(media) => device,
-        _ => 0,
-    }
+    of_media(media).first().copied().unwrap_or(0)
 }
 
 extern "C" fn system_choice(class: Class, selector: Sel) -> Id {
@@ -182,12 +199,16 @@ extern "C" fn system_choice(class: Class, selector: Sel) -> Id {
 
 /// The devices of a kind (nothing: any) on a side (0: both).
 fn matching(kinds: &[String], media: Id, side: isize) -> Vec<Id> {
-    let wanted = kinds.is_empty() || kinds.iter().any(|kind| kind == WIDE);
-    if !wanted || !(media == 0 || is_video(media)) {
-        return Vec::new();
-    }
+    let asked = |wanted: &str| kinds.is_empty() || kinds.iter().any(|kind| kind == wanted);
     let fits = |device: &Id| side == 0 || position(*device, 0) == side;
-    devices().iter().copied().filter(fits).collect()
+    let mut found: Vec<Id> = Vec::new();
+    if asked(WIDE) && (media == 0 || is_video(media)) {
+        found.extend(devices().iter().copied().filter(fits));
+    }
+    if asked(microphone::KIND) && (media == 0 || is_audio(media)) {
+        found.extend(microphone::device().filter(fits));
+    }
+    found
 }
 
 extern "C" fn usual_of(_: Class, _: Sel, kind: Id, media: Id, side: isize) -> Id {
@@ -206,13 +227,15 @@ extern "C" fn discovered(class: Class, _: Sel, kinds: Id, media: Id, side: isize
 
 extern "C" fn by_name(_: Class, _: Sel, name: Id) -> Id {
     let name = string::get(name);
-    let known = |device: &&Id| string::get(unique_name(**device, 0)) == name;
-    devices().iter().find(known).copied().unwrap_or(0)
+    let known = |device: &Id| string::get(unique_name(*device, 0)) == name;
+    everything().into_iter().find(known).unwrap_or(0)
 }
 
 extern "C" fn authorization(_: Class, _: Sel, media: Id) -> isize {
     if is_video(media) {
         status()
+    } else if is_audio(media) {
+        microphone::status()
     } else {
         DENIED
     }
@@ -221,6 +244,8 @@ extern "C" fn authorization(_: Class, _: Sel, media: Id) -> isize {
 extern "C" fn ask(_: Class, _: Sel, media: Id, handler: usize) {
     if is_video(media) {
         request(handler);
+    } else if is_audio(media) {
+        microphone::request(handler);
     } else {
         done_blocks::tell(handler, &[]);
     }
@@ -243,6 +268,9 @@ fn is_front(device: Id) -> bool {
 }
 
 extern "C" fn unique_name(this: Id, _: Sel) -> Id {
+    if microphone::is_it(this) {
+        return string::hand_out(microphone::UNIQUE);
+    }
     let number = u8::from(is_front(this));
     string::hand_out(&format!(
         "com.apple.avfoundation.avcapturedevice.built-in_video:{number}"
@@ -250,6 +278,9 @@ extern "C" fn unique_name(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn shown_name(this: Id, _: Sel) -> Id {
+    if microphone::is_it(this) {
+        return string::hand_out(microphone::NAME);
+    }
     string::hand_out(if is_front(this) { "Front Camera" } else { "Back Camera" })
 }
 
@@ -257,17 +288,28 @@ extern "C" fn maker(_: Id, _: Sel) -> Id {
     string::hand_out("Apple Inc.")
 }
 
-extern "C" fn kind(_: Id, _: Sel) -> Id {
-    string::hand_out(WIDE)
+extern "C" fn kind(this: Id, _: Sel) -> Id {
+    string::hand_out(if microphone::is_it(this) {
+        microphone::KIND
+    } else {
+        WIDE
+    })
 }
 
-/// `AVCaptureDevicePosition`: 1 for the back, 2 for the front.
+/// `AVCaptureDevicePosition`: 1 for the back, 2 for the front, 0 where there are no sides.
 extern "C" fn position(this: Id, _: Sel) -> isize {
+    if microphone::is_it(this) {
+        return 0;
+    }
     1 + isize::from(is_front(this))
 }
 
-extern "C" fn has_type(_: Id, _: Sel, media: Id) -> bool {
-    is_video(media)
+extern "C" fn has_type(this: Id, _: Sel, media: Id) -> bool {
+    if microphone::is_it(this) {
+        is_audio(media)
+    } else {
+        is_video(media)
+    }
 }
 
 extern "C" fn has_light(this: Id, _: Sel) -> bool {

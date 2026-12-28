@@ -328,7 +328,16 @@ pub(super) fn build_render(
     } else {
         vk::PolygonMode::FILL
     };
-    let raster = vk::PipelineRasterizationStateCreateInfo::default()
+    let thin = matches!(
+        shaped,
+        vk::PrimitiveTopology::LINE_LIST | vk::PrimitiveTopology::LINE_STRIP
+    ) || fill == vk::PolygonMode::LINE;
+    // Metal's lines follow the diamond-exit rule. Vulkan offers it without multisampling and
+    // coverage from alpha only.
+    let exact = features.bresenham_lines && thin && variant.pass.samples <= 1 && !pipeline.given.alpha_to_coverage;
+    let mut ruled = vk::PipelineRasterizationLineStateCreateInfoKHR::default()
+        .line_rasterization_mode(vk::LineRasterizationModeKHR::BRESENHAM);
+    let mut raster = vk::PipelineRasterizationStateCreateInfo::default()
         .polygon_mode(fill)
         .cull_mode(cull_mode(cull))
         .front_face(front_face(winding))
@@ -336,6 +345,9 @@ pub(super) fn build_render(
         .depth_clamp_enable(variant.depth_clamp && features.depth_clamp)
         .rasterizer_discard_enable(!pipeline.given.rasterization_enabled)
         .line_width(1.0);
+    if exact {
+        raster = raster.push_next(&mut ruled);
+    }
     // The places themselves are set per draw.
     let mut placing = vk::PipelineSampleLocationsStateCreateInfoEXT::default().sample_locations_enable(true);
     let mut samples = vk::PipelineMultisampleStateCreateInfo::default()

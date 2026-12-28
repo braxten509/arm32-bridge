@@ -2,7 +2,8 @@
 //
 // Used by IosGameActivity.kt, which passes on the game's commands and the screen's life. The game's side is
 // ios/src/apple/services/phone_services, joined by ios/src/loader/android_services.rs. Uses one file for each
-// service (IosNotifications.kt, IosLinks.kt, IosSharing.kt).
+// service (IosNotifications.kt, IosLinks.kt, IosSharing.kt, IosMicrophone.kt, IosPhotos.kt,
+// IosScreenRecording.kt).
 //
 // To add a service, write a class that is a PhoneService and add it to the list in IosPhoneServices.start.
 // Main parts: IosServiceNatives, PhoneService, PhoneScreen (what a service gets), and IosPhoneServices.
@@ -12,6 +13,7 @@ package dev.braxten.gamebridge
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.IntentSender
 import android.content.pm.PackageManager
 import java.io.File
 
@@ -134,6 +136,23 @@ internal class PhoneScreen(
         }
     }
 
+    /** The same for a question Android puts up by itself, as for deleting pictures. */
+    fun startSenderForResult(
+        service: String,
+        request: Long,
+        sender: IntentSender,
+    ): Boolean {
+        val code = FIRST_RESULT + startedCount++ % MOST_CODES
+        started[code] = service to request
+        return try {
+            activity.startIntentSenderForResult(sender, code, null, 0, 0, 0)
+            true
+        } catch (_: IntentSender.SendIntentException) {
+            started.remove(code)
+            false
+        }
+    }
+
     fun whose(code: Int) = started.remove(code)
 
     /** Every request still owed is answered as cancelled. */
@@ -173,10 +192,14 @@ internal class IosPhoneServices(
         val screen = PhoneScreen(activity, gameId, app, home)
         this.screen = screen
         val list =
-            listOf<PhoneService>(
+            listOfNotNull<PhoneService>(
                 IosNotifications(screen),
                 IosLinks(screen),
                 IosSharing(screen),
+                IosMicrophone().takeIf { activity.packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE) },
+                IosPhotos(screen),
+                IosPhotosAdd(),
+                IosScreenRecording(screen),
             )
         services = list.associateBy { it.name }
         list.forEach { it.start() }

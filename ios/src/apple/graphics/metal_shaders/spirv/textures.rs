@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::opcodes::{capability, decoration, op, storage};
+use super::root_table::PLAIN_SAMPLERS_FROM;
 use super::translator::Translator;
 use super::SpirvNeeds;
 use crate::apple::graphics::metal_shaders::bitcode_model::{AirConstant, AirGlobalValue, AirInstruction, AirModule};
@@ -392,15 +393,39 @@ impl Translator<'_> {
         Ok(loaded)
     }
 
-    /// The image of a handle joined with the sampler of another.
-    pub(super) fn sampled_image(&mut self, shape: Shape, texture: usize, sampler: usize) -> Result<(u32, u32), String> {
+    /// The pointer to the sampler a handle names: as made for a lookup that compares, and else the
+    /// one that never does.
+    fn sampler_pointer(&mut self, kind: u32, handle: u32, uniform: bool, compares: bool) -> u32 {
+        let variable = self.descriptor_array(SAMPLER_BINDING, kind);
+        let mut index = self.place_of_handle(handle);
+        if !compares {
+            let word = self.builder.type_u32();
+            let further = self.builder.constant_u32(PLAIN_SAMPLERS_FROM);
+            index = self.builder.value(op::INTEGER_ADD, word, &[index, further]);
+        }
+        let pointer_type = self.builder.type_pointer(storage::UNIFORM_CONSTANT, kind);
+        let pointer = self.builder.value(op::ACCESS_CHAIN, pointer_type, &[variable, index]);
+        if !uniform {
+            self.not_uniform(SAMPLER_BINDING, &[index, pointer]);
+        }
+        pointer
+    }
+
+    /// The image of a handle joined with the sampler of another, for a lookup that compares or not.
+    pub(super) fn sampled_image(
+        &mut self,
+        shape: Shape,
+        texture: usize,
+        sampler: usize,
+        compares: bool,
+    ) -> Result<(u32, u32), String> {
         let image = self.image(shape, false, FORMAT_UNKNOWN, texture)?;
         let image_type = self.builder.type_of(image);
         let kind = self.builder.type_sampler();
         let handle = self.value(sampler)?;
         let constant = self.sampler_choice(sampler) != SamplerChoice::Unsampled;
         let uniform = constant || self.textures.uniform.contains(&sampler);
-        let pointer = self.descriptor(SAMPLER_BINDING, kind, handle, uniform);
+        let pointer = self.sampler_pointer(kind, handle, uniform, compares);
         let loaded = self.builder.value(op::LOAD, kind, &[pointer]);
         if !uniform {
             self.builder.decorate(loaded, decoration::NON_UNIFORM, &[]);

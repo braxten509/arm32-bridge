@@ -14,7 +14,7 @@
 //! `super::bundle_info`.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use super::bundle_info::{
@@ -54,6 +54,18 @@ pub fn bundle_identifier() -> String {
     } else {
         string::get(value)
     }
+}
+
+/// The file or folder `path` names, links followed, if it lies in one of `folders`: the boundary for a path
+/// a game or its page hands over.
+pub fn lies_in(path: &str, folders: &[Option<String>]) -> Option<PathBuf> {
+    let path = std::fs::canonicalize(path).ok()?;
+    folders
+        .iter()
+        .flatten()
+        .filter_map(|folder| std::fs::canonicalize(folder).ok())
+        .any(|folder| path.starts_with(folder))
+        .then_some(path)
 }
 
 /// Returns the app's writable home folder (creating `Documents`, `Library/*`, and `tmp`).

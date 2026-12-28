@@ -33,6 +33,30 @@ fn dictionary_text(dictionary: Id, key: &str) -> Option<String> {
     (value != 0 && string::is_string(value)).then(|| string::get(value))
 }
 
+/// Whether Apple knows the codec the settings name; settings without one are not turned down here.
+pub(super) fn known_codec(settings: Id) -> bool {
+    const KNOWN: [&str; 10] = [
+        "avc1", "hvc1", "hev1", "jpeg", "muxa", "ap4h", "apcn", "apcs", "apco", "apch",
+    ];
+    dictionary_text(settings, "AVVideoCodecKey").is_none_or(|codec| KNOWN.contains(&codec.as_str()))
+}
+
+/// What Apple's exception says about video settings it won't take.
+pub(super) fn settings_fault(settings: Id) -> Option<&'static str> {
+    if dictionary_text(settings, "AVVideoCodecKey").is_none() {
+        return Some("AVVideoSettings dictionary must contain AVVideoCodecKey");
+    }
+    let width = dictionary_number(settings, "AVVideoWidthKey");
+    let height = dictionary_number(settings, "AVVideoHeightKey");
+    match (width, height) {
+        (None, Some(_)) => Some("AVVideoSettings dictionary must specify a width if it specifies a height"),
+        (Some(_), None) => Some("AVVideoSettings dictionary must specify a height if it specifies a width"),
+        (Some(width), _) if width <= 0.0 => Some("AVVideoSettings dictionary must specify a positive width"),
+        (_, Some(height)) if height <= 0.0 => Some("AVVideoSettings dictionary must specify a positive height"),
+        _ => None,
+    }
+}
+
 /// Parses `(hevc, width, height, bit_rate, frame_rate, key_interval)` from video settings.
 pub(super) fn parse_video_settings(settings: Id) -> (bool, usize, usize, u32, f32, u32) {
     let hevc = dictionary_text(settings, "AVVideoCodecKey").is_some_and(|codec| codec == "hvc1" || codec == "hev1");

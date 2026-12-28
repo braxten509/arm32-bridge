@@ -77,6 +77,10 @@ pub(super) fn register() {
             ("setTextures:withRange:", set_textures as usize),
             ("setSamplerState:atIndex:", set_sampler as usize),
             ("setSamplerStates:withRange:", set_samplers as usize),
+            ("setVisibleFunctionTable:atIndex:", set_table as usize),
+            ("setIntersectionFunctionTable:atIndex:", set_table as usize),
+            ("setVisibleFunctionTables:withRange:", set_tables as usize),
+            ("setIntersectionFunctionTables:withRange:", set_tables as usize),
             ("constantDataAtIndex:", constant_data as usize),
             ("newArgumentEncoderForBufferAtIndex:", new_inner_encoder as usize),
         ],
@@ -256,6 +260,17 @@ extern "C" fn set_sampler(this: Id, _: Sel, sampler: Id, index: usize) {
 extern "C" fn set_samplers(this: Id, _: Sel, samplers: *const Id, range: MetalRange) {
     for (position, sampler) in listed(samplers, range.length) {
         set_sampler(this, 0, sampler, range.location.wrapping_add(position));
+    }
+}
+
+/// A function table is named by its `gpuResourceID`; no table gives 0.
+extern "C" fn set_table(this: Id, _: Sel, table: Id, index: usize) {
+    write_name(this, index, runtime::send(table, "gpuResourceID", &[]) as u64);
+}
+
+extern "C" fn set_tables(this: Id, _: Sel, tables: *const Id, range: MetalRange) {
+    for (position, table) in listed(tables, range.length) {
+        set_table(this, 0, table, range.location.wrapping_add(position));
     }
 }
 
