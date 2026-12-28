@@ -253,20 +253,32 @@ impl Effect for ExtraWarp {
             | ExtraWarpKind::LightTunnel { .. }
             | ExtraWarpKind::PerspectiveTile { .. }
             | ExtraWarpKind::Fourfold { .. } => endless(),
-            ExtraWarpKind::PerspectiveCorrection { size, .. } => Rect::new(
-                0.0,
-                0.0,
-                finite_clamped(size.0, 1.0, MAX_WARP_SPAN, 1.0),
-                finite_clamped(size.1, 1.0, MAX_WARP_SPAN, 1.0),
-            ),
+            ExtraWarpKind::PerspectiveCorrection { size, .. } => {
+                if size.0 <= 0.0 || size.1 <= 0.0 {
+                    Rect::new(f64::INFINITY, f64::INFINITY, 0.0, 0.0)
+                } else {
+                    Rect::new(
+                        0.0,
+                        0.0,
+                        finite_clamped(size.0, 1.0, MAX_WARP_SPAN, 1.0),
+                        finite_clamped(size.1, 1.0, MAX_WARP_SPAN, 1.0),
+                    )
+                }
+            }
             ExtraWarpKind::Kaleidoscope { .. } => grown(whole, 2.0),
             ExtraWarpKind::Hexagonal { scale, .. } => {
                 grown(whole, finite_clamped(scale, 1.0, MAX_CELL_RADIUS, 8.0).ceil())
             }
             ExtraWarpKind::Voronoi { radius, .. } => {
-                grown(whole, (finite_clamped(radius, 1.0, MAX_CELL_RADIUS, 20.0) * 1.8).ceil())
+                grown(whole, (finite_clamped(radius, 1.0, MAX_CELL_RADIUS, 20.0) * 1.5).ceil())
             }
-            ExtraWarpKind::Vortex { .. } => whole,
+            ExtraWarpKind::Vortex { center, radius, .. } => {
+                let reach = radius.max(0.0);
+                union(
+                    whole,
+                    Rect::new(center.0 - reach, center.1 - reach, reach * 2.0, reach * 2.0),
+                )
+            }
         }
     }
 
@@ -395,6 +407,17 @@ impl Effect for ExtraTransition {
     }
 
     fn render(&self, area: Area, linear: bool) -> Option<Raster> {
+        let safe_time = if self.time.is_finite() {
+            self.time.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if safe_time <= 0.0 {
+            return self.from.render(area, linear);
+        }
+        if safe_time >= 1.0 {
+            return self.to.render(area, linear);
+        }
         let from = self.from.render(area, linear)?;
         let to = self.to.render(area, linear)?;
         let mask = match &self.mask {
@@ -404,11 +427,6 @@ impl Effect for ExtraTransition {
         let flash = premultiplied_color(self.color, linear);
         let safe_width = finite_clamped(self.width, 1.0, MAX_WARP_SPAN, 30.0);
         let safe_angle = finite_clamped(self.angle, -1.0e6, 1.0e6, 0.0);
-        let safe_time = if self.time.is_finite() {
-            self.time.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
         painted(area, self.extent(), |x, y| {
             let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
             let share = match self.kind.as_str() {

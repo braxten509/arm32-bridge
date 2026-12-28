@@ -22,6 +22,75 @@ use crate::loader::symbols::{leak, Registry};
 const SPEECH_ERROR_DOMAIN: &str = "SFSpeechErrorDomain";
 /// Documented speech recognition unavailable code.
 const SPEECH_UNAVAILABLE_CODE: isize = 203;
+const NATIVE_SPEECH_COMMON_FORMAT: usize = 3;
+const NATIVE_SPEECH_SAMPLE_RATE: f64 = 16_000.0;
+const NATIVE_SPEECH_CHANNELS: u32 = 1;
+
+const SUPPORTED_SPEECH_LOCALES: &[&str] = &[
+    "ar-SA",
+    "ca-ES",
+    "cs-CZ",
+    "da-DK",
+    "de-AT",
+    "de-CH",
+    "de-DE",
+    "el-GR",
+    "en-AE",
+    "en-AU",
+    "en-CA",
+    "en-GB",
+    "en-ID",
+    "en-IE",
+    "en-IN",
+    "en-NZ",
+    "en-PH",
+    "en-SA",
+    "en-SG",
+    "en-US",
+    "en-ZA",
+    "es-419",
+    "es-CL",
+    "es-CO",
+    "es-ES",
+    "es-MX",
+    "es-US",
+    "fi-FI",
+    "fr-BE",
+    "fr-CA",
+    "fr-CH",
+    "fr-FR",
+    "he-IL",
+    "hi-IN",
+    "hi-IN-translit",
+    "hi-Latn",
+    "hr-HR",
+    "hu-HU",
+    "id-ID",
+    "it-CH",
+    "it-IT",
+    "ja-JP",
+    "ko-KR",
+    "ms-MY",
+    "nb-NO",
+    "nl-BE",
+    "nl-NL",
+    "pl-PL",
+    "pt-BR",
+    "pt-PT",
+    "ro-RO",
+    "ru-RU",
+    "sk-SK",
+    "sv-SE",
+    "th-TH",
+    "tr-TR",
+    "uk-UA",
+    "vi-VN",
+    "wuu-CN",
+    "yue-CN",
+    "zh-CN",
+    "zh-HK",
+    "zh-TW",
+];
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -220,6 +289,14 @@ fn wire_speech_extensions() {
     let segment = runtime::class_named("SFTranscriptionSegment");
     methods(segment, &[("substringRange", segment_substring_range as usize)]);
 
+    let buffer_request = runtime::class_named("SFSpeechAudioBufferRecognitionRequest");
+    if buffer_request != 0 {
+        methods(
+            buffer_request,
+            &[("nativeAudioFormat", buffer_request_native_format as usize)],
+        );
+    }
+
     let recognizer = runtime::class_named("SFSpeechRecognizer");
     if recognizer != 0 {
         class_methods(
@@ -232,6 +309,11 @@ fn wire_speech_extensions() {
                 ("init", recognizer_init as usize),
                 ("initWithLocale:", recognizer_init_locale as usize),
                 ("locale", recognizer_locale as usize),
+                ("supportsOnDeviceRecognition", recognizer_supports_on_device as usize),
+                (
+                    "setSupportsOnDeviceRecognition:",
+                    recognizer_set_supports_on_device as usize,
+                ),
                 ("defaultTaskHint", recognizer_task_hint as usize),
                 ("setDefaultTaskHint:", recognizer_set_task_hint as usize),
                 ("queue", recognizer_queue as usize),
@@ -258,20 +340,112 @@ extern "C" fn segment_substring_range(this: Id, _: Sel) -> TextRange {
     }
 }
 
+fn is_supported_locale_identifier(identifier: &str) -> bool {
+    let trimmed = identifier.split('@').next().unwrap_or(identifier);
+    let normalized = trimmed.replace('_', "-").to_ascii_lowercase();
+    if normalized.is_empty() {
+        return false;
+    }
+    if SUPPORTED_SPEECH_LOCALES
+        .iter()
+        .any(|candidate| candidate.to_ascii_lowercase() == normalized)
+    {
+        return true;
+    }
+    if !normalized.contains('-') {
+        let prefix = format!("{normalized}-");
+        return SUPPORTED_SPEECH_LOCALES
+            .iter()
+            .any(|candidate| candidate.to_ascii_lowercase().starts_with(&prefix));
+    }
+    false
+}
+
 extern "C" fn recognizer_supported_locales(_: Class, _: Sel) -> Id {
-    counted::autorelease(extras::set_from(&[]))
+    let locale_class = runtime::class_named("NSLocale") as Id;
+    let mut locales = Vec::with_capacity(SUPPORTED_SPEECH_LOCALES.len());
+    for &identifier in SUPPORTED_SPEECH_LOCALES {
+        let name = counted::autorelease(string::make(identifier));
+        let locale = runtime::send(locale_class, "localeWithLocaleIdentifier:", &[name]);
+        if locale != 0 {
+            locales.push(locale);
+        }
+    }
+    counted::autorelease(extras::set_from(&locales))
 }
 
 extern "C" fn recognizer_init(this: Id, _: Sel) -> Id {
-    let locale = runtime::send(runtime::class_named("NSLocale") as Id, "currentLocale", &[]);
-    recognizer_init_locale(this, 0, locale)
+    let locale_class = runtime::class_named("NSLocale") as Id;
+    let current = runtime::send(locale_class, "currentLocale", &[]);
+    let current_id = if current != 0 {
+        string::get(runtime::send(current, "localeIdentifier", &[]))
+    } else {
+        String::new()
+    };
+    let chosen = if is_supported_locale_identifier(&current_id) {
+        current
+    } else {
+        let fallback = counted::autorelease(string::make("en_US"));
+        runtime::send(locale_class, "localeWithLocaleIdentifier:", &[fallback])
+    };
+    recognizer_init_locale(this, 0, chosen)
 }
 
 extern "C" fn recognizer_init_locale(this: Id, _: Sel, locale: Id) -> Id {
+    if locale == 0 {
+        counted::release(this);
+        return 0;
+    }
+    let identifier_object = runtime::send(locale, "localeIdentifier", &[]);
+    let identifier = if identifier_object != 0 {
+        string::get(identifier_object)
+    } else {
+        String::new()
+    };
+    if !is_supported_locale_identifier(&identifier) {
+        counted::release(this);
+        return 0;
+    }
     property_set_object(this, "locale", locale);
     let queue = runtime::send(runtime::class_named("NSOperationQueue") as Id, "mainQueue", &[]);
     property_set_object(this, "queue", queue);
     this
+}
+
+extern "C" fn recognizer_supports_on_device(this: Id, _: Sel) -> bool {
+    property_get(this, "supportsOnDeviceRecognition").unwrap_or(0) != 0
+}
+
+extern "C" fn recognizer_set_supports_on_device(this: Id, _: Sel, value: bool) {
+    property_set(this, "supportsOnDeviceRecognition", value as u64);
+}
+
+extern "C" fn buffer_request_native_format(this: Id, _: Sel) -> Id {
+    if let Some(existing) = property_get(this, "nativeAudioFormat").filter(|&value| value != 0) {
+        return existing as Id;
+    }
+    let format_class = runtime::class_named("AVAudioFormat");
+    let selector = runtime::sel("initWithCommonFormat:sampleRate:channels:interleaved:");
+    let allocated = runtime::alloc_instance(format_class);
+    let Some(implementation) = runtime::imp_for(allocated, selector) else {
+        counted::release(allocated);
+        return 0;
+    };
+    let call: extern "C" fn(Id, Sel, usize, f64, u32, u8) -> Id = unsafe { std::mem::transmute(implementation) };
+    let created = call(
+        allocated,
+        selector,
+        NATIVE_SPEECH_COMMON_FORMAT,
+        NATIVE_SPEECH_SAMPLE_RATE,
+        NATIVE_SPEECH_CHANNELS,
+        0,
+    );
+    if created == 0 {
+        return 0;
+    }
+    let autoreleased = counted::autorelease(created);
+    property_set_object(this, "nativeAudioFormat", autoreleased);
+    autoreleased
 }
 
 extern "C" fn recognizer_locale(this: Id, _: Sel) -> Id {

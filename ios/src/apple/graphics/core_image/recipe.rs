@@ -73,8 +73,9 @@ impl Recipe {
                     endless()
                 }
             }
+            Recipe::Adjusted(input, Kernel::Clamp(low, _)) if low.iter().any(|&channel| channel > 0.0) => endless(),
             Recipe::Adjusted(input, _) => input.extent(),
-            Recipe::Gaussian(input, sigma) => grown(input.extent(), (sigma * GAUSSIAN_REACH).ceil()),
+            Recipe::Gaussian(input, sigma) => grown(input.extent(), (sigma * GAUSSIAN_REACH).floor()),
             Recipe::Box(input, radius) => grown(input.extent(), *radius as f64),
             Recipe::Composite { front, back, blend } => match blend {
                 Blend::SourceAtop => back.extent(),
@@ -162,6 +163,9 @@ impl Recipe {
                     return Some(out);
                 }
                 let whole = covering(edges);
+                if whole.width == 0 || whole.height == 0 {
+                    return Some(out);
+                }
                 let needed = Area::from_edges(
                     area.x.clamp(whole.x, whole.right() - 1),
                     area.y.clamp(whole.y, whole.top() - 1),
@@ -182,7 +186,7 @@ impl Recipe {
                 for y in inside.y..inside.top() {
                     for x in inside.x..inside.right() {
                         let index = (y - area.y) as usize * area.width + (x - area.x) as usize;
-                        out.pixels[index] = kernel.apply(source.pixels[index]);
+                        out.pixels[index] = kernel.apply(source.pixels[index], linear);
                     }
                 }
             }

@@ -461,7 +461,14 @@ extern "C" fn drawing_erasing_stroke_path(this: Id, _: Sel, eraser_path: Id, _ma
 }
 
 extern "C" fn drawing_image_from_rect(this: Id, _: Sel, rect: Rect, scale: f64) -> Id {
-    let effective_scale = if scale > 0.0 { scale } else { 1.0 };
+    let effective_scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    if !rect.origin.x.is_finite()
+        || !rect.origin.y.is_finite()
+        || !rect.size.width.is_finite()
+        || !rect.size.height.is_finite()
+    {
+        return 0;
+    }
     let width = ((rect.size.width * effective_scale).round() as usize).clamp(1, 4096);
     let height = ((rect.size.height * effective_scale).round() as usize).clamp(1, 4096);
     let mut pixels = vec![0u8; width * height * 4];

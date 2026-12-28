@@ -30,6 +30,7 @@ pub mod sequencer;
 pub mod shazam_kit;
 pub mod sound;
 pub mod sound_analysis;
+mod sound_classifications;
 pub mod speech;
 
 #[cfg(test)]

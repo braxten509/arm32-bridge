@@ -186,8 +186,13 @@ fn score_latin_languages(input: &str, scores: &mut HashMap<String, f64>) {
         (
             "de",
             &[
-                "der", "die", "das", "und", "ist", "in", "zu", "den", "mit", "auf", "nicht", "ein", "eine", "hallo",
-                "welt", "ich", "war", "waren", "sind", "ueber", "fuer", "auch", "noch", "aber",
+                "der", "die", "das", "und", "ist", "in", "zu", "den", "mit", "auf", "nicht", "ein", "eine", "einen",
+                "einem", "einer", "dem", "des", "hallo", "welt", "ich", "war", "waren", "sind", "ueber", "fuer",
+                "auch", "noch", "aber", "guten", "tag", "wie", "geht", "es", "ihnen", "heute", "sie", "wir", "ihr",
+                "von", "aus", "bei", "nach", "als", "oder", "wenn", "dass", "haben", "hat", "kann", "wird", "werden",
+                "sehr", "mehr", "hier", "dort", "was", "wer", "wo", "wann", "warum", "bitte", "danke", "gut", "schon",
+                "alles", "immer", "mein", "dein", "sein", "ihre", "unser", "zum", "zur", "im", "am", "nur", "dann",
+                "denn", "doch", "jetzt", "morgen", "abend", "nacht",
             ],
         ),
         (

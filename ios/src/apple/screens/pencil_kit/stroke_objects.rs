@@ -10,9 +10,9 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use super::strokes::{path_count, path_store, path_subpath};
+use super::strokes::{interpolate_points, path_count, path_store, path_subpath};
 use crate::apple::core_data::collections;
-use crate::apple::graphics::geometry::{apply, Point, Rect, Transform, IDENTITY, NULL_RECT};
+use crate::apple::graphics::geometry::{apply, Rect, Transform, IDENTITY, NULL_RECT};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::property_set;
@@ -217,6 +217,10 @@ extern "C" fn stroke_identifier(this: Id, _: Sel) -> Id {
         .map_or(0, |record| record.stroke_identifier)
 }
 
+const STROKE_BOUNDS_SAMPLES_PER_SEGMENT: usize = 16;
+const MAX_STROKE_BOUNDS_SAMPLES: usize = 4096;
+const STROKE_ANTIALIAS_PADDING: f64 = 0.5;
+
 pub(super) fn compute_stroke_bounds(stroke: Id) -> Rect {
     let record = stroke_store().lock().unwrap().get(&stroke).cloned();
     let Some(record) = record else {
@@ -231,21 +235,56 @@ pub(super) fn compute_stroke_bounds(stroke: Id) -> Rect {
     if points.is_empty() {
         return NULL_RECT;
     }
+    let transform = record.transform;
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut max_y = f64::NEG_INFINITY;
-    for item in &points {
-        let (tx, ty) = apply(record.transform, item.location.x, item.location.y);
-        let transformed = Point { x: tx, y: ty };
-        let pad_x = item.size.width * 0.5;
-        let pad_y = item.size.height * 0.5;
-        min_x = min_x.min(transformed.x - pad_x);
-        min_y = min_y.min(transformed.y - pad_y);
-        max_x = max_x.max(transformed.x + pad_x);
-        max_y = max_y.max(transformed.y + pad_y);
+    let mut include_point = |parameter: f64| {
+        let item = interpolate_points(&points, parameter);
+        let (world_x, world_y) = apply(transform, item.location.x, item.location.y);
+        let half_width = if item.size.width.is_finite() {
+            item.size.width.abs() * 0.5
+        } else {
+            0.0
+        };
+        let half_height = if item.size.height.is_finite() {
+            item.size.height.abs() * 0.5
+        } else {
+            0.0
+        };
+        let pad_x = (transform.a * half_width).abs() + (transform.c * half_height).abs();
+        let pad_y = (transform.b * half_width).abs() + (transform.d * half_height).abs();
+        if !world_x.is_finite() || !world_y.is_finite() || !pad_x.is_finite() || !pad_y.is_finite() {
+            return;
+        }
+        min_x = min_x.min(world_x - pad_x);
+        min_y = min_y.min(world_y - pad_y);
+        max_x = max_x.max(world_x + pad_x);
+        max_y = max_y.max(world_y + pad_y);
+    };
+    let segments = points.len().saturating_sub(1);
+    let steps_per_segment = if segments == 0 {
+        0
+    } else {
+        (MAX_STROKE_BOUNDS_SAMPLES / segments).min(STROKE_BOUNDS_SAMPLES_PER_SEGMENT)
+    };
+    for control_index in 0..points.len() {
+        include_point(control_index as f64);
+        if control_index < segments && steps_per_segment > 1 {
+            for sub_step in 1..steps_per_segment {
+                include_point(control_index as f64 + sub_step as f64 / steps_per_segment as f64);
+            }
+        }
     }
-    Rect::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0))
+    if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+        return NULL_RECT;
+    }
+    let left = (min_x - STROKE_ANTIALIAS_PADDING).floor();
+    let top = (min_y - STROKE_ANTIALIAS_PADDING).floor();
+    let right = (max_x + STROKE_ANTIALIAS_PADDING).ceil();
+    let bottom = (max_y + STROKE_ANTIALIAS_PADDING).ceil();
+    Rect::new(left, top, (right - left).max(0.0), (bottom - top).max(0.0))
 }
 
 extern "C" fn stroke_render_bounds(this: Id, _: Sel) -> Rect {

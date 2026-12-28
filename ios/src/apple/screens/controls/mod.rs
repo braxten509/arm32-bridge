@@ -138,7 +138,7 @@ pub(crate) use alert_room::{box_above_keyboard, box_back};
 pub use alerts::Buttons;
 pub(in crate::apple::screens) use auto_layout::{
     adopt_rules, bounds_of, controller_respects_changed, fitting_size, has_rules_in_subtree, keyboard_layout_changed,
-    layout_changed, margins_of, place_by_rules, set_strengths, system_minimum_margins,
+    layout_changed, margins_of, place_by_rules, set_strengths, system_minimum_margins, told_size,
 };
 pub(crate) use auto_layout::{
     ended, geometry_changed, joined, leaving, offset_changed, own_size_changed, place_children, refresh,

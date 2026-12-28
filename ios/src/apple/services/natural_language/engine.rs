@@ -130,17 +130,69 @@ pub(super) fn token_range_at(input: &str, unit: isize, index: usize) -> TextRang
 
 /// Expands `query` to the smallest span of whole tokens covering `query`.
 pub(super) fn token_range_for(input: &str, unit: isize, query: TextRange) -> TextRange {
+    range_for_tokens(&tokenize(input, unit), query)
+}
+
+/// Merges common English abbreviations with a trailing period when tagging words.
+pub(super) fn tokenize_for_tagger(input: &str, unit: isize) -> Vec<TextToken> {
     let tokens = tokenize(input, unit);
+    if unit != 0 {
+        return tokens;
+    }
+    let mut merged = Vec::with_capacity(tokens.len());
+    let mut index = 0usize;
+    while index < tokens.len() {
+        let mut current = tokens[index].clone();
+        if current.kind == TokenKind::Word
+            && matches!(
+                current.text.as_str(),
+                "Inc" | "Corp" | "Ltd" | "Co" | "Dr" | "Mr" | "Mrs" | "Ms" | "Prof" | "Jr" | "Sr" | "St" | "vs" | "etc"
+            )
+            && index + 1 < tokens.len()
+            && tokens[index + 1].kind == TokenKind::Punctuation
+            && tokens[index + 1].text == "."
+        {
+            current.text.push('.');
+            current.range.length = current.range.length.saturating_add(tokens[index + 1].range.length);
+            index += 2;
+        } else {
+            index += 1;
+        }
+        merged.push(current);
+    }
+    merged
+}
+
+/// Finds the token containing UTF-16 `index` in a tagger's abbreviation-merged token stream.
+pub(super) fn tagger_token_range_at(input: &str, unit: isize, index: usize) -> TextRange {
+    range_at_tokens(&tokenize_for_tagger(input, unit), index)
+}
+
+/// Expands `query` to the smallest span of whole tagger tokens covering `query`.
+pub(super) fn tagger_token_range_for(input: &str, unit: isize, query: TextRange) -> TextRange {
+    range_for_tokens(&tokenize_for_tagger(input, unit), query)
+}
+
+fn range_at_tokens(tokens: &[TextToken], index: usize) -> TextRange {
+    for token in tokens {
+        if index >= token.range.location && index < token.range.end() {
+            return token.range;
+        }
+    }
+    TextRange::not_found()
+}
+
+fn range_for_tokens(tokens: &[TextToken], query: TextRange) -> TextRange {
     if tokens.is_empty() {
         return TextRange::not_found();
     }
     if query.length == 0 {
-        return token_range_at(input, unit, query.location);
+        return range_at_tokens(tokens, query.location);
     }
     let query_end = query.end();
     let mut start: Option<usize> = None;
     let mut end = 0usize;
-    for token in &tokens {
+    for token in tokens {
         if token.range.end() > query.location && token.range.location < query_end {
             if start.is_none() {
                 start = Some(token.range.location);

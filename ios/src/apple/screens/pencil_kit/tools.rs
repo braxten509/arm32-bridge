@@ -209,11 +209,12 @@ fn fill_inking(this: Id, ink_type: Id, color: Id, width: f64, azimuth: f64) -> I
     } else {
         counted::autorelease(string::make("com.apple.ink.pen"))
     };
-    let (_, min_w, max_w, clamp_width) = width_for_ink(effective_type);
+    let (default_width, min_width, max_width, clamp_width) = width_for_ink(effective_type);
+    let safe_width = if width.is_finite() { width } else { default_width };
     let effective_width = if clamp_width {
-        width.max(min_w).min(max_w)
+        safe_width.max(min_width).min(max_width)
     } else {
-        width
+        safe_width
     };
     let ink = counted::autorelease(runtime::alloc_instance(runtime::class_named("PKInk")));
     property_set_object(ink, "inkType", effective_type);
@@ -259,25 +260,74 @@ extern "C" fn inking_init_type_color_width_azimuth(
     fill_inking(this, ink_type, color, width, azimuth)
 }
 
-extern "C" fn eraser_default_width(_: Class, _: Sel, _kind: isize) -> f64 {
-    0.0
+const BITMAP_ERASER_STOPS: [f64; 5] = [8.0, 16.4, 32.0, 64.0, 128.0];
+const FIXED_BITMAP_ERASER_DEFAULT: f64 = 16.4;
+const FIXED_BITMAP_ERASER_MIN: f64 = 2.45;
+const FIXED_BITMAP_ERASER_MAX: f64 = 148.55;
+
+fn snap_bitmap_eraser_width(width: f64) -> f64 {
+    if !width.is_finite() || width <= 0.0 {
+        return 0.0;
+    }
+    BITMAP_ERASER_STOPS
+        .iter()
+        .copied()
+        .min_by(|left, right| (left - width).abs().total_cmp(&(right - width).abs()))
+        .unwrap_or(FIXED_BITMAP_ERASER_DEFAULT)
 }
-extern "C" fn eraser_minimum_width(_: Class, _: Sel, _kind: isize) -> f64 {
-    0.0
+
+extern "C" fn eraser_default_width(_: Class, _: Sel, kind: isize) -> f64 {
+    if kind == 2 {
+        FIXED_BITMAP_ERASER_DEFAULT
+    } else {
+        0.0
+    }
 }
-extern "C" fn eraser_maximum_width(_: Class, _: Sel, _kind: isize) -> f64 {
-    0.0
+
+extern "C" fn eraser_minimum_width(_: Class, _: Sel, kind: isize) -> f64 {
+    if kind == 2 {
+        FIXED_BITMAP_ERASER_MIN
+    } else {
+        0.0
+    }
+}
+
+extern "C" fn eraser_maximum_width(_: Class, _: Sel, kind: isize) -> f64 {
+    if kind == 2 {
+        FIXED_BITMAP_ERASER_MAX
+    } else {
+        0.0
+    }
 }
 
 extern "C" fn eraser_init(this: Id, _: Sel, kind: isize) -> Id {
     property_set(this, "eraserType", kind as u64);
-    property_set(this, "width", 0.0f64.to_bits());
+    let default_width = eraser_default_width(0, 0, kind);
+    property_set(this, "width", default_width.to_bits());
     this
 }
 
 extern "C" fn eraser_init_width(this: Id, _: Sel, kind: isize, width: f64) -> Id {
     property_set(this, "eraserType", kind as u64);
-    property_set(this, "width", width.to_bits());
+    let effective_width = match kind {
+        0 => 0.0,
+        1 => snap_bitmap_eraser_width(width),
+        2 => {
+            if width.is_finite() && width > 0.0 {
+                width.clamp(FIXED_BITMAP_ERASER_MIN, FIXED_BITMAP_ERASER_MAX)
+            } else {
+                FIXED_BITMAP_ERASER_DEFAULT
+            }
+        }
+        _ => {
+            if width.is_finite() && width >= 0.0 {
+                width
+            } else {
+                0.0
+            }
+        }
+    };
+    property_set(this, "width", effective_width.to_bits());
     this
 }
 
@@ -426,9 +476,10 @@ extern "C" fn picker_dealloc(this: Id, _: Sel) {
     let removed = picker_observers().lock().unwrap().remove(&this);
     drop(removed);
     let selector = runtime::sel("dealloc");
+    let base_class = runtime::class_named("NSObject");
     let implementation = {
         let mut state = runtime::lock();
-        state.lookup(runtime::class_named("NSObject"), selector)
+        state.lookup(base_class, selector)
     };
     if let Some(function) = implementation {
         let dealloc: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(function) };

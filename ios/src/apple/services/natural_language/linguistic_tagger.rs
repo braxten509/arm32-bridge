@@ -130,25 +130,13 @@ fn default_orthography(text: &str) -> Id {
     )
 }
 
-extern "C" fn available_for_unit(_: Class, _: Sel, unit: isize, language: Id) -> Id {
-    let code = if language == 0 {
-        String::new()
+extern "C" fn available_for_unit(_: Class, _: Sel, unit: isize, _language: Id) -> Id {
+    let names: &[&str] = if unit == UNIT_WORD || unit == UNIT_SENTENCE {
+        &["TokenType", "Language", "Script"]
     } else {
-        string::get(language).to_lowercase()
+        &["Language", "Script"]
     };
-    let base = code.split(['-', '_']).next().unwrap_or("");
-    let names: Vec<&'static str> = if unit == UNIT_WORD {
-        let mut list = vec!["TokenType", "Language", "Script"];
-        if matches!(base, "en" | "fr" | "de" | "es" | "it" | "pt" | "ru" | "tr") {
-            list.extend_from_slice(&["LexicalClass", "NameType", "NameTypeOrLexicalClass", "Lemma"]);
-        }
-        list
-    } else if unit == UNIT_SENTENCE {
-        vec!["TokenType", "Language", "Script"]
-    } else {
-        vec!["Language", "Script"]
-    };
-    let items: Vec<Id> = names.into_iter().map(autoreleased_string).collect();
+    let items: Vec<Id> = names.iter().copied().map(autoreleased_string).collect();
     counted::autorelease(collections::array_from(&items))
 }
 

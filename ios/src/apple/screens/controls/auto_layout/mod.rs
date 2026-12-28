@@ -31,7 +31,7 @@ mod tracking;
 
 use rustc_hash::FxHashSet;
 
-pub(in crate::apple::screens) use fitting::fitting_size;
+pub(in crate::apple::screens) use fitting::{fitting_size, told_size};
 pub(in crate::apple::screens) use guides::{bounds_of, keyboard_layout_changed};
 pub(in crate::apple::screens) use holding::{adopt_rules, has_rules_in_subtree, layout_changed, place_by_rules};
 pub(crate) use holding::{ended, geometry_changed, joined, leaving, offset_changed, own_size_changed};

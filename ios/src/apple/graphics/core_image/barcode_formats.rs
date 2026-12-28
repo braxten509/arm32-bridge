@@ -149,7 +149,12 @@ pub(super) fn descriptor_for(barcode: &DecodedBarcode) -> Id {
                 barcode.columns as usize,
             ],
         ),
-        BarcodeSymbology::Code128 => 0,
+        BarcodeSymbology::DataMatrix => runtime::send(
+            runtime::class_named("CIDataMatrixCodeDescriptor"),
+            "descriptorWithPayload:rowCount:columnCount:eccVersion:",
+            &[payload_data, barcode.rows as usize, barcode.columns as usize, 200usize],
+        ),
+        _ => 0,
     }
 }
 
@@ -270,6 +275,7 @@ pub(super) fn detect_pdf417(binary: &[bool], width: usize, height: usize) -> Opt
         mask_pattern: 0,
         correction_level: 0,
         is_compact: !has_right,
+        is_inverted: false,
         rows: logical_rows.len() as isize,
         columns: columns as isize,
     })

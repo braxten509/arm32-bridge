@@ -122,7 +122,7 @@ impl ColorModel {
     }
 
     /// The sRGB color, possibly outside 0 to 1, that `numbers` stand for.
-    pub(super) fn to_srgb(&self, numbers: &[f64]) -> Lanes {
+    pub(crate) fn to_srgb(&self, numbers: &[f64]) -> Lanes {
         let number = |index: usize| {
             let value = numbers.get(index).copied().unwrap_or(0.0);
             match self.extended || matches!(self.kind, Kind::Lab { .. }) {
@@ -164,7 +164,7 @@ impl ColorModel {
     }
 
     /// The numbers in this space for an sRGB color; unused places are 0.
-    pub(super) fn encode_srgb(&self, color: Lanes) -> [f64; 4] {
+    pub(crate) fn encode_srgb(&self, color: Lanes) -> [f64; 4] {
         let held = |value: f64| match self.extended {
             true => value,
             false => value.clamp(0.0, 1.0),

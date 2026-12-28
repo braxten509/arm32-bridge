@@ -1,0 +1,837 @@
+# filter	key	class	type	default	identity	min	max	slider_min	slider_max	now
+CIAccordionFoldTransition	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAccordionFoldTransition	inputTargetImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAccordionFoldTransition	inputBottomHeight	NSNumber	CIAttributeTypeDistance	0	nil	0	nil	nil	nil	
+CIAccordionFoldTransition	inputNumberOfFolds	NSNumber	CIAttributeTypeScalar	3	nil	1	50	1	10	
+CIAccordionFoldTransition	inputFoldShadowAmount	NSNumber	CIAttributeTypeScalar	0.1	nil	0	1	0	1	
+CIAccordionFoldTransition	inputTime	NSNumber	CIAttributeTypeTime	0	0	0	1	0	1	
+CIAdditionCompositing	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAdditionCompositing	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAffineClamp	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAffineClamp	inputTransform	NSValue	CIAttributeTypeTransform	NSConcreteValue	NSConcreteValue	nil	nil	nil	nil	
+CIAffineTile	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAffineTile	inputTransform	NSValue	CIAttributeTypeTransform	NSConcreteValue	NSConcreteValue	nil	nil	nil	nil	
+CIAffineTransform	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAffineTransform	inputTransform	NSValue	CIAttributeTypeTransform	NSConcreteValue	NSConcreteValue	nil	nil	nil	nil	
+CIAreaAlphaWeightedHistogram	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAreaAlphaWeightedHistogram	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 640 80]	nil	nil	nil	nil	nil	
+CIAreaAlphaWeightedHistogram	inputScale	NSNumber	CIAttributeTypeScalar	1	nil	0	nil	0	1	
+CIAreaAlphaWeightedHistogram	inputCount	NSNumber	CIAttributeTypeScalar	64	nil	1	2048	10	1000	
+CIAreaAverage	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAreaAverage	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 640 80]	nil	nil	nil	nil	nil	
+CIAreaBoundsRed	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAreaBoundsRed	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 640 80]	nil	nil	nil	nil	nil	
+CIAreaHistogram	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAreaHistogram	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 640 80]	nil	nil	nil	nil	nil	
+CIAreaHistogram	inputScale	NSNumber	CIAttributeTypeScalar	1	nil	0	nil	0	1	
+CIAreaHistogram	inputCount	NSNumber	CIAttributeTypeScalar	64	nil	1	2048	10	1000	
+CIAreaLogarithmicHistogram	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAreaLogarithmicHistogram	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 640 80]	nil	nil	nil	nil	nil	
+CIAreaLogarithmicHistogram	inputScale	NSNumber	CIAttributeTypeScalar	1	nil	0	nil	0	1	
+CIAreaLogarithmicHistogram	inputCount	NSNumber	CIAttributeTypeScalar	64	nil	1	2048	10	1000	
+CIAreaLogarithmicHistogram	inputMinimumStop	NSNumber	CIAttributeTypeScalar	-10	nil	nil	nil	-12	-4	
+CIAreaLogarithmicHistogram	inputMaximumStop	NSNumber	CIAttributeTypeScalar	4	nil	nil	nil	0	8	
+CIAreaMaximum	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAreaMaximum	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 640 80]	nil	nil	nil	nil	nil	
+CIAreaMaximumAlpha	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAreaMaximumAlpha	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 640 80]	nil	nil	nil	nil	nil	
+CIAreaMinMax	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAreaMinMax	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 640 80]	nil	nil	nil	nil	nil	
+CIAreaMinMaxRed	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAreaMinMaxRed	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 640 80]	nil	nil	nil	nil	nil	
+CIAreaMinimum	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAreaMinimum	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 640 80]	nil	nil	nil	nil	nil	
+CIAreaMinimumAlpha	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIAreaMinimumAlpha	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 640 80]	nil	nil	nil	nil	nil	
+CIAttributedTextImageGenerator	inputText	NSAttributedString	nil	nil	nil	nil	nil	nil	nil	
+CIAttributedTextImageGenerator	inputScaleFactor	NSNumber	CIAttributeTypeScalar	1	nil	0	nil	1	4	
+CIAttributedTextImageGenerator	inputPadding	NSNumber	CIAttributeTypeInteger	0	nil	0	200	0	50	
+CIAztecCodeGenerator	inputMessage	NSData	nil	nil	nil	nil	nil	nil	nil	
+CIAztecCodeGenerator	inputCorrectionLevel	NSNumber	CIAttributeTypeInteger	23	nil	5	95	5	95	
+CIAztecCodeGenerator	inputLayers	NSNumber	CIAttributeTypeInteger	nil	nil	1	32	1	32	
+CIAztecCodeGenerator	inputCompactStyle	NSNumber	CIAttributeTypeBoolean	nil	nil	0	1	0	1	
+CIBarcodeGenerator	inputBarcodeDescriptor	CIBarcodeDescriptor	nil	nil	nil	nil	nil	nil	nil	
+CIBarsSwipeTransition	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBarsSwipeTransition	inputTargetImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBarsSwipeTransition	inputAngle	NSNumber	CIAttributeTypeAngle	3.1416	0	nil	nil	0	6.2832	
+CIBarsSwipeTransition	inputWidth	NSNumber	CIAttributeTypeDistance	30	nil	2	nil	2	300	
+CIBarsSwipeTransition	inputBarOffset	NSNumber	CIAttributeTypeScalar	10	nil	1	nil	1	100	
+CIBarsSwipeTransition	inputTime	NSNumber	CIAttributeTypeTime	0	0	0	1	0	1	
+CIBicubicScaleTransform	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBicubicScaleTransform	inputScale	NSNumber	CIAttributeTypeScalar	1	1	0	nil	0.05	100	
+CIBicubicScaleTransform	inputAspectRatio	NSNumber	CIAttributeTypeScalar	1	1	0	nil	0.5	2	
+CIBicubicScaleTransform	inputB	NSNumber	CIAttributeTypeScalar	0	nil	0	1	0	1	
+CIBicubicScaleTransform	inputC	NSNumber	CIAttributeTypeScalar	0.75	nil	0	1	0	1	
+CIBlendWithAlphaMask	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBlendWithAlphaMask	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBlendWithAlphaMask	inputMaskImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBlendWithBlueMask	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBlendWithBlueMask	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBlendWithBlueMask	inputMaskImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBlendWithMask	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBlendWithMask	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBlendWithMask	inputMaskImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBlendWithRedMask	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBlendWithRedMask	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBlendWithRedMask	inputMaskImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBloom	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBloom	inputRadius	NSNumber	CIAttributeTypeDistance	10	0	0	nil	0	100	
+CIBloom	inputIntensity	NSNumber	CIAttributeTypeScalar	0.5	0	0	nil	0	1	
+CIBlurredRectangleGenerator	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 100 100]	nil	nil	nil	nil	nil	
+CIBlurredRectangleGenerator	inputSigma	NSNumber	CIAttributeTypeDistance	10	nil	0	nil	0	100	
+CIBlurredRectangleGenerator	inputColor	CIColor	CIAttributeTypeColor	1 1 1 1	nil	nil	nil	nil	nil	
+CIBokehBlur	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBokehBlur	inputRadius	NSNumber	CIAttributeTypeDistance	20	nil	0	500	0	100	
+CIBokehBlur	inputRingAmount	NSNumber	CIAttributeTypeScalar	0	nil	0	1	0	1	
+CIBokehBlur	inputRingSize	NSNumber	CIAttributeTypeScalar	0.1	nil	0	0.2	0	0.2	
+CIBokehBlur	inputSoftness	NSNumber	CIAttributeTypeScalar	1	nil	0	10	0.25	0.4	
+CIBoxBlur	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBoxBlur	inputRadius	NSNumber	CIAttributeTypeDistance	10	nil	1	nil	1	100	
+CIBumpDistortion	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBumpDistortion	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIBumpDistortion	inputRadius	NSNumber	CIAttributeTypeDistance	300	nil	0	nil	0	600	
+CIBumpDistortion	inputScale	NSNumber	CIAttributeTypeScalar	0.5	0	nil	nil	-1	1	
+CIBumpDistortionLinear	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIBumpDistortionLinear	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIBumpDistortionLinear	inputRadius	NSNumber	CIAttributeTypeDistance	300	0	0	nil	0	600	
+CIBumpDistortionLinear	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	0	6.2832	
+CIBumpDistortionLinear	inputScale	NSNumber	CIAttributeTypeScalar	0.5	1	-1	nil	0	1	
+CICMYKHalftone	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CICMYKHalftone	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CICMYKHalftone	inputWidth	NSNumber	CIAttributeTypeDistance	6	6	-2	nil	2	100	
+CICMYKHalftone	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CICMYKHalftone	inputSharpness	NSNumber	CIAttributeTypeDistance	0.7	nil	0	nil	0	1	
+CICMYKHalftone	inputGCR	NSNumber	CIAttributeTypeScalar	1	1	0	nil	0	1	
+CICMYKHalftone	inputUCR	NSNumber	CIAttributeTypeScalar	0.5	0.5	0	nil	0	1	
+CICameraCalibrationLensCorrection	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CICameraCalibrationLensCorrection	inputAVCameraCalibrationData	AVCameraCalibrationData	nil	nil	nil	nil	nil	nil	nil	
+CICameraCalibrationLensCorrection	inputUseInverseLookUpTable	NSNumber	CIAttributeTypeBoolean	0	nil	nil	nil	nil	nil	
+CICannyEdgeDetector	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CICannyEdgeDetector	inputGaussianSigma	NSNumber	CIAttributeTypeScalar	1.6	nil	0	nil	0	5	
+CICannyEdgeDetector	inputPerceptual	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CICannyEdgeDetector	inputThresholdHigh	NSNumber	CIAttributeTypeScalar	0.05	nil	0	nil	0	0.4	
+CICannyEdgeDetector	inputThresholdLow	NSNumber	CIAttributeTypeScalar	0.02	nil	0	nil	0	0.2	
+CICannyEdgeDetector	inputHysteresisPasses	NSNumber	CIAttributeTypeInteger	1	nil	0	20	0	5	
+CICheckerboardGenerator	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CICheckerboardGenerator	inputColor0	CIColor	CIAttributeTypeColor	1 1 1 1	nil	nil	nil	nil	nil	
+CICheckerboardGenerator	inputColor1	CIColor	CIAttributeTypeColor	0 0 0 1	nil	nil	nil	nil	nil	
+CICheckerboardGenerator	inputWidth	NSNumber	CIAttributeTypeDistance	80	nil	nil	nil	0	800	
+CICheckerboardGenerator	inputSharpness	NSNumber	CIAttributeTypeScalar	1	nil	0	1	0	1	
+CICircleSplashDistortion	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CICircleSplashDistortion	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CICircleSplashDistortion	inputRadius	NSNumber	CIAttributeTypeDistance	150	nil	0	nil	0	1000	
+CICircularScreen	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CICircularScreen	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CICircularScreen	inputWidth	NSNumber	CIAttributeTypeDistance	6	nil	1	nil	2	50	
+CICircularScreen	inputSharpness	NSNumber	CIAttributeTypeScalar	0.7	nil	0	1	0	1	
+CICircularWrap	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CICircularWrap	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CICircularWrap	inputRadius	NSNumber	CIAttributeTypeDistance	150	nil	0	nil	0	600	
+CICircularWrap	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CIClamp	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIClamp	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 640 80]	nil	nil	nil	nil	nil	
+CICode128BarcodeGenerator	inputMessage	NSData	nil	nil	nil	nil	nil	nil	nil	
+CICode128BarcodeGenerator	inputQuietSpace	NSNumber	CIAttributeTypeInteger	10	nil	0	100	0	20	
+CICode128BarcodeGenerator	inputBarcodeHeight	NSNumber	CIAttributeTypeInteger	32	nil	1	500	1	50	
+CIColorAbsoluteDifference	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorAbsoluteDifference	inputImage2	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorBurnBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorBurnBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorClamp	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorClamp	inputMinComponents	CIVector	nil	[0 0 0 0]	nil	nil	nil	nil	nil	
+CIColorClamp	inputMaxComponents	CIVector	nil	[1 1 1 1]	nil	nil	nil	nil	nil	
+CIColorControls	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorControls	inputSaturation	NSNumber	CIAttributeTypeScalar	1	1	0	nil	0	2	
+CIColorControls	inputBrightness	NSNumber	CIAttributeTypeScalar	0	0	-1	nil	-1	1	
+CIColorControls	inputContrast	NSNumber	CIAttributeTypeScalar	1	1	0	nil	0.25	4	
+CIColorCrossPolynomial	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorCrossPolynomial	inputRedCoefficients	CIVector	nil	[1 0 0 0 0 0 0 0 0 0]	[1 0 0 0 0 0 0 0 0 0]	nil	nil	nil	nil	
+CIColorCrossPolynomial	inputGreenCoefficients	CIVector	nil	[0 1 0 0 0 0 0 0 0 0]	[0 1 0 0 0 0 0 0 0 0]	nil	nil	nil	nil	
+CIColorCrossPolynomial	inputBlueCoefficients	CIVector	nil	[0 0 1 0 0 0 0 0 0 0]	[0 0 1 0 0 0 0 0 0 0]	nil	nil	nil	nil	
+CIColorCube	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorCube	inputCubeDimension	NSNumber	CIAttributeTypeCount	2	2	2	64	nil	nil	
+CIColorCube	inputCubeData	NSData	nil	data 128	data 128	nil	nil	nil	nil	
+CIColorCube	inputExtrapolate	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CIColorCubeWithColorSpace	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorCubeWithColorSpace	inputCubeDimension	NSNumber	CIAttributeTypeCount	2	2	2	64	nil	nil	
+CIColorCubeWithColorSpace	inputCubeData	NSData	nil	data 128	data 128	nil	nil	nil	nil	
+CIColorCubeWithColorSpace	inputExtrapolate	NSNumber	nil	nil	nil	nil	nil	nil	nil	
+CIColorCubeWithColorSpace	inputColorSpace	NSObject	nil	nil	nil	nil	nil	nil	nil	
+CIColorCubesMixedWithMask	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorCubesMixedWithMask	inputMaskImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorCubesMixedWithMask	inputCubeDimension	NSNumber	CIAttributeTypeCount	2	2	2	64	nil	nil	
+CIColorCubesMixedWithMask	inputCube0Data	NSData	nil	data 128	data 128	nil	nil	nil	nil	
+CIColorCubesMixedWithMask	inputCube1Data	NSData	nil	data 128	data 128	nil	nil	nil	nil	
+CIColorCubesMixedWithMask	inputColorSpace	NSObject	nil	nil	nil	nil	nil	nil	nil	
+CIColorCubesMixedWithMask	inputExtrapolate	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CIColorCurves	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorCurves	inputCurvesData	NSData	nil	data 36	nil	nil	nil	nil	nil	
+CIColorCurves	inputCurvesDomain	CIVector	nil	[0 1]	nil	nil	nil	nil	nil	
+CIColorCurves	inputColorSpace	NSObject	nil	nil	nil	nil	nil	nil	nil	
+CIColorDodgeBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorDodgeBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorInvert	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorMap	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorMap	inputGradientImage	CIImage	CIAttributeTypeGradient	nil	nil	nil	nil	nil	nil	
+CIColorMatrix	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorMatrix	inputRVector	CIVector	nil	[1 0 0 0]	[1 0 0 0]	nil	nil	nil	nil	
+CIColorMatrix	inputGVector	CIVector	nil	[0 1 0 0]	[0 1 0 0]	nil	nil	nil	nil	
+CIColorMatrix	inputBVector	CIVector	nil	[0 0 1 0]	[0 0 1 0]	nil	nil	nil	nil	
+CIColorMatrix	inputAVector	CIVector	nil	[0 0 0 1]	[0 0 0 1]	nil	nil	nil	nil	
+CIColorMatrix	inputBiasVector	CIVector	nil	[0 0 0 0]	[0 0 0 0]	nil	nil	nil	nil	
+CIColorMonochrome	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorMonochrome	inputColor	CIColor	CIAttributeTypeOpaqueColor	0.6 0.45 0.3 1	nil	nil	nil	nil	nil	
+CIColorMonochrome	inputIntensity	NSNumber	CIAttributeTypeScalar	1	0	0	nil	0	1	
+CIColorPolynomial	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorPolynomial	inputRedCoefficients	CIVector	nil	[0 1 0 0]	[0 1 0 0]	nil	nil	nil	nil	
+CIColorPolynomial	inputGreenCoefficients	CIVector	nil	[0 1 0 0]	[0 1 0 0]	nil	nil	nil	nil	
+CIColorPolynomial	inputBlueCoefficients	CIVector	nil	[0 1 0 0]	[0 1 0 0]	nil	nil	nil	nil	
+CIColorPolynomial	inputAlphaCoefficients	CIVector	nil	[0 1 0 0]	[0 1 0 0]	nil	nil	nil	nil	
+CIColorPosterize	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorPosterize	inputLevels	NSNumber	CIAttributeTypeScalar	6	300	1	nil	2	30	
+CIColorThreshold	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColorThreshold	inputThreshold	NSNumber	CIAttributeTypeScalar	0.5	nil	nil	nil	0	1	
+CIColorThresholdOtsu	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColumnAverage	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIColumnAverage	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 640 80]	nil	nil	nil	nil	nil	
+CIComicEffect	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIConstantColorGenerator	inputColor	CIColor	CIAttributeTypeColor	1 0 0 1	nil	nil	nil	nil	nil	
+CIConvertLabToRGB	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIConvertLabToRGB	inputNormalize	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CIConvertRGBtoLab	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIConvertRGBtoLab	inputNormalize	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CIConvolution3X3	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIConvolution3X3	inputWeights	CIVector	nil	[0 0 0 0 1 0 0 0 0]	[0 0 0 0 1 0 0 0 0]	nil	nil	nil	nil	
+CIConvolution3X3	inputBias	NSNumber	CIAttributeTypeScalar	0	0	nil	nil	nil	nil	
+CIConvolution5X5	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIConvolution5X5	inputWeights	CIVector	nil	[0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0]	[0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0]	nil	nil	nil	nil	
+CIConvolution5X5	inputBias	NSNumber	CIAttributeTypeScalar	0	0	nil	nil	nil	nil	
+CIConvolution7X7	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIConvolution7X7	inputWeights	CIVector	nil	[0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0]	[0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0]	nil	nil	nil	nil	
+CIConvolution7X7	inputBias	NSNumber	CIAttributeTypeScalar	0	0	nil	nil	nil	nil	
+CIConvolution9Horizontal	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIConvolution9Horizontal	inputWeights	CIVector	nil	[0 0 0 0 1 0 0 0 0]	[0 0 0 0 1 0 0 0 0]	nil	nil	nil	nil	
+CIConvolution9Horizontal	inputBias	NSNumber	CIAttributeTypeScalar	0	0	nil	nil	nil	nil	
+CIConvolution9Vertical	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIConvolution9Vertical	inputWeights	CIVector	nil	[0 0 0 0 1 0 0 0 0]	[0 0 0 0 1 0 0 0 0]	nil	nil	nil	nil	
+CIConvolution9Vertical	inputBias	NSNumber	CIAttributeTypeScalar	0	0	nil	nil	nil	nil	
+CIConvolutionRGB3X3	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIConvolutionRGB3X3	inputWeights	CIVector	nil	[0 0 0 0 1 0 0 0 0]	[0 0 0 0 1 0 0 0 0]	nil	nil	nil	nil	
+CIConvolutionRGB3X3	inputBias	NSNumber	CIAttributeTypeScalar	0	0	nil	nil	nil	nil	
+CIConvolutionRGB5X5	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIConvolutionRGB5X5	inputWeights	CIVector	nil	[0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0]	[0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0]	nil	nil	nil	nil	
+CIConvolutionRGB5X5	inputBias	NSNumber	CIAttributeTypeScalar	0	0	nil	nil	nil	nil	
+CIConvolutionRGB7X7	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIConvolutionRGB7X7	inputWeights	CIVector	nil	[0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0]	[0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0]	nil	nil	nil	nil	
+CIConvolutionRGB7X7	inputBias	NSNumber	CIAttributeTypeScalar	0	0	nil	nil	nil	nil	
+CIConvolutionRGB9Horizontal	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIConvolutionRGB9Horizontal	inputWeights	CIVector	nil	[0 0 0 0 1 0 0 0 0]	[0 0 0 0 1 0 0 0 0]	nil	nil	nil	nil	
+CIConvolutionRGB9Horizontal	inputBias	NSNumber	CIAttributeTypeScalar	0	0	nil	nil	nil	nil	
+CIConvolutionRGB9Vertical	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIConvolutionRGB9Vertical	inputWeights	CIVector	nil	[0 0 0 0 1 0 0 0 0]	[0 0 0 0 1 0 0 0 0]	nil	nil	nil	nil	
+CIConvolutionRGB9Vertical	inputBias	NSNumber	CIAttributeTypeScalar	0	0	nil	nil	nil	nil	
+CICopyMachineTransition	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CICopyMachineTransition	inputTargetImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CICopyMachineTransition	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 300 300]	nil	nil	nil	nil	nil	
+CICopyMachineTransition	inputColor	CIColor	CIAttributeTypeOpaqueColor	0.6 1 0.8 1	nil	nil	nil	nil	nil	
+CICopyMachineTransition	inputTime	NSNumber	CIAttributeTypeTime	0	0	0	1	0	1	
+CICopyMachineTransition	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	0	nil	0	6.2832	
+CICopyMachineTransition	inputWidth	NSNumber	CIAttributeTypeDistance	200	200	0.1	nil	0.1	500	
+CICopyMachineTransition	inputOpacity	NSNumber	CIAttributeTypeScalar	1.3	1.3	0	nil	0	3	
+CICoreMLModelFilter	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CICoreMLModelFilter	inputModel	MLModel	nil	nil	nil	nil	nil	nil	nil	
+CICoreMLModelFilter	inputHeadIndex	NSNumber	CIAttributeTypeInteger	0	nil	0	10	nil	nil	
+CICoreMLModelFilter	inputSoftmaxNormalization	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CICrop	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CICrop	inputRectangle	CIVector	CIAttributeTypeRectangle	[-8.98847e+307 -8.98847e+307 1.79769e+308 1.79769e+308]	[-8.98847e+307 -8.98847e+307 1.79769e+308 1.79769e+308]	nil	nil	nil	nil	
+CICrystallize	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CICrystallize	inputRadius	NSNumber	CIAttributeTypeDistance	20	1	1	nil	1	100	
+CICrystallize	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIDarkenBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDarkenBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDepthBlurEffect	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDepthBlurEffect	inputDisparityImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDepthBlurEffect	inputMatteImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDepthBlurEffect	inputHairImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDepthBlurEffect	inputGlassesImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDepthBlurEffect	inputGainMap	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDepthBlurEffect	inputAperture	NSNumber	CIAttributeTypeScalar	0	nil	0	22	1	22	
+CIDepthBlurEffect	inputLeftEyePositions	CIVector	CIAttributeTypePosition	[-1 -1]	nil	nil	nil	nil	nil	
+CIDepthBlurEffect	inputRightEyePositions	CIVector	CIAttributeTypePosition	[-1 -1]	nil	nil	nil	nil	nil	
+CIDepthBlurEffect	inputChinPositions	CIVector	CIAttributeTypePosition	[-1 -1]	nil	nil	nil	nil	nil	
+CIDepthBlurEffect	inputNosePositions	CIVector	CIAttributeTypePosition	[-1 -1]	nil	nil	nil	nil	nil	
+CIDepthBlurEffect	inputFocusRect	CIVector	CIAttributeTypeRectangle	nil	[-8.98847e+307 -8.98847e+307 1.79769e+308 1.79769e+308]	nil	nil	nil	nil	[-8.98847e+307 -8.98847e+307 1.79769e+308 1.79769e+308]
+CIDepthBlurEffect	inputLumaNoiseScale	NSNumber	CIAttributeTypeScalar	0	nil	0	0.1	0	0.1	
+CIDepthBlurEffect	inputScaleFactor	NSNumber	CIAttributeTypeScalar	1	nil	nil	nil	0	1	
+CIDepthBlurEffect	inputCalibrationData	AVCameraCalibrationData	nil	nil	nil	nil	nil	nil	nil	
+CIDepthBlurEffect	inputAuxDataMetadata	CGImageMetadataRef	nil	nil	nil	nil	nil	nil	nil	
+CIDepthBlurEffect	inputShape	NSString	nil	nil	nil	nil	nil	nil	nil	
+CIDepthOfField	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDepthOfField	inputPoint0	CIVector	CIAttributeTypePosition	[0 300]	nil	nil	nil	nil	nil	
+CIDepthOfField	inputPoint1	CIVector	CIAttributeTypePosition	[300 300]	nil	nil	nil	nil	nil	
+CIDepthOfField	inputSaturation	NSNumber	CIAttributeTypeScalar	1.5	nil	0	nil	0	10	
+CIDepthOfField	inputUnsharpMaskRadius	NSNumber	CIAttributeTypeScalar	2.5	nil	0	nil	0	10	
+CIDepthOfField	inputUnsharpMaskIntensity	NSNumber	CIAttributeTypeScalar	0.5	nil	0	nil	0	10	
+CIDepthOfField	inputRadius	NSNumber	CIAttributeTypeScalar	6	nil	0	nil	0	30	
+CIDepthToDisparity	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDifferenceBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDifferenceBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDiscBlur	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDiscBlur	inputRadius	NSNumber	CIAttributeTypeDistance	8	nil	0	nil	0	100	
+CIDisintegrateWithMaskTransition	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDisintegrateWithMaskTransition	inputTargetImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDisintegrateWithMaskTransition	inputMaskImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDisintegrateWithMaskTransition	inputTime	NSNumber	CIAttributeTypeTime	0	0	0	1	0	1	
+CIDisintegrateWithMaskTransition	inputShadowRadius	NSNumber	CIAttributeTypeDistance	8	nil	0	nil	0	50	
+CIDisintegrateWithMaskTransition	inputShadowDensity	NSNumber	CIAttributeTypeScalar	0.65	0	0	1	0	1	
+CIDisintegrateWithMaskTransition	inputShadowOffset	CIVector	CIAttributeTypeOffset	[0 -10]	[0 0]	nil	nil	nil	nil	
+CIDisparityToDepth	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDisplacementDistortion	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDisplacementDistortion	inputDisplacementImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDisplacementDistortion	inputScale	NSNumber	CIAttributeTypeDistance	50	0	0	nil	0	200	
+CIDissolveTransition	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDissolveTransition	inputTargetImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDissolveTransition	inputTime	NSNumber	CIAttributeTypeTime	0	0	0	1	0	1	
+CIDistanceGradientFromRedMask	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDistanceGradientFromRedMask	inputMaximumDistance	NSNumber	CIAttributeTypeDistance	10	nil	0	1000	1	100	
+CIDither	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDither	inputIntensity	NSNumber	CIAttributeTypeScalar	0.1	0	0	5	0	1	
+CIDivideBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDivideBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDocumentEnhancer	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDocumentEnhancer	inputAmount	NSNumber	CIAttributeTypeScalar	1	nil	0	10	0	2	
+CIDotScreen	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDotScreen	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIDotScreen	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CIDotScreen	inputWidth	NSNumber	CIAttributeTypeDistance	6	nil	1	nil	2	50	
+CIDotScreen	inputSharpness	NSNumber	CIAttributeTypeScalar	0.7	nil	0	1	0	1	
+CIDroste	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIDroste	inputInsetPoint0	CIVector	CIAttributeTypePosition	[200 200]	nil	nil	nil	nil	nil	
+CIDroste	inputInsetPoint1	CIVector	CIAttributeTypePosition	[400 400]	nil	nil	nil	nil	nil	
+CIDroste	inputStrands	NSNumber	CIAttributeTypeScalar	1	nil	-10	10	-2	2	
+CIDroste	inputPeriodicity	NSNumber	CIAttributeTypeScalar	1	nil	1	nil	1	5	
+CIDroste	inputRotation	NSNumber	CIAttributeTypeAngle	0	nil	nil	nil	0	6.2832	
+CIDroste	inputZoom	NSNumber	CIAttributeTypeScalar	1	nil	0.01	nil	0.01	5	
+CIEdgePreserveUpsampleFilter	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIEdgePreserveUpsampleFilter	inputSmallImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIEdgePreserveUpsampleFilter	inputSpatialSigma	NSNumber	CIAttributeTypeScalar	3	nil	0	5	nil	nil	
+CIEdgePreserveUpsampleFilter	inputLumaSigma	NSNumber	CIAttributeTypeScalar	0.15	nil	0	1	nil	nil	
+CIEdgeWork	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIEdgeWork	inputRadius	NSNumber	CIAttributeTypeDistance	3	nil	0	nil	0	20	
+CIEdges	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIEdges	inputIntensity	NSNumber	CIAttributeTypeScalar	1	0	0	nil	0	10	
+CIEightfoldReflectedTile	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIEightfoldReflectedTile	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIEightfoldReflectedTile	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CIEightfoldReflectedTile	inputWidth	NSNumber	CIAttributeTypeDistance	100	100	0	nil	1	200	
+CIExclusionBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIExclusionBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIExposureAdjust	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIExposureAdjust	inputEV	NSNumber	CIAttributeTypeScalar	0	0	nil	nil	-10	10	
+CIFalseColor	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIFalseColor	inputColor0	CIColor	CIAttributeTypeColor	0.3 0 0 1	nil	nil	nil	nil	nil	
+CIFalseColor	inputColor1	CIColor	CIAttributeTypeColor	1 0.9 0.8 1	nil	nil	nil	nil	nil	
+CIFlashTransition	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIFlashTransition	inputTargetImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIFlashTransition	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIFlashTransition	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 300 300]	nil	nil	nil	nil	nil	
+CIFlashTransition	inputColor	CIColor	CIAttributeTypeColor	1 0.8 0.6 1	nil	nil	nil	nil	nil	
+CIFlashTransition	inputTime	NSNumber	CIAttributeTypeTime	0	0	0	1	0	1	
+CIFlashTransition	inputMaxStriationRadius	NSNumber	CIAttributeTypeScalar	2.58	nil	0	nil	0	10	
+CIFlashTransition	inputStriationStrength	NSNumber	CIAttributeTypeScalar	0.5	nil	0	nil	0	3	
+CIFlashTransition	inputStriationContrast	NSNumber	CIAttributeTypeScalar	1.375	nil	0	nil	0	5	
+CIFlashTransition	inputFadeThreshold	NSNumber	CIAttributeTypeScalar	0.85	nil	0	1	0	1	
+CIFourfoldReflectedTile	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIFourfoldReflectedTile	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIFourfoldReflectedTile	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CIFourfoldReflectedTile	inputWidth	NSNumber	CIAttributeTypeDistance	100	100	0	nil	1	200	
+CIFourfoldReflectedTile	inputAcuteAngle	NSNumber	CIAttributeTypeAngle	1.5708	1.5708	nil	nil	-3.1416	3.1416	
+CIFourfoldRotatedTile	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIFourfoldRotatedTile	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIFourfoldRotatedTile	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CIFourfoldRotatedTile	inputWidth	NSNumber	CIAttributeTypeDistance	100	100	0	nil	1	200	
+CIFourfoldTranslatedTile	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIFourfoldTranslatedTile	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIFourfoldTranslatedTile	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CIFourfoldTranslatedTile	inputWidth	NSNumber	CIAttributeTypeDistance	100	100	0	nil	1	200	
+CIFourfoldTranslatedTile	inputAcuteAngle	NSNumber	CIAttributeTypeAngle	1.5708	1.5708	nil	nil	-3.1416	3.1416	
+CIGaborGradients	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIGammaAdjust	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIGammaAdjust	inputPower	NSNumber	CIAttributeTypeScalar	1	1	nil	nil	0.25	4	
+CIGaussianBlur	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIGaussianBlur	inputRadius	NSNumber	CIAttributeTypeScalar	10	0	0	nil	0	100	
+CIGaussianGradient	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIGaussianGradient	inputColor0	CIColor	CIAttributeTypeColor	1 1 1 1	nil	nil	nil	nil	nil	
+CIGaussianGradient	inputColor1	CIColor	CIAttributeTypeColor	0 0 0 0	nil	nil	nil	nil	nil	
+CIGaussianGradient	inputRadius	NSNumber	CIAttributeTypeDistance	300	nil	0	nil	0	800	
+CIGlassDistortion	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIGlassDistortion	inputTexture	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIGlassDistortion	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIGlassDistortion	inputScale	NSNumber	CIAttributeTypeDistance	200	0	0	nil	0.01	500	
+CIGlassLozenge	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIGlassLozenge	inputPoint0	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIGlassLozenge	inputPoint1	CIVector	CIAttributeTypePosition	[350 150]	nil	nil	nil	nil	nil	
+CIGlassLozenge	inputRadius	NSNumber	CIAttributeTypeDistance	100	100	0	nil	0	1000	
+CIGlassLozenge	inputRefraction	NSNumber	CIAttributeTypeScalar	1.7	1	0	nil	0	5	
+CIGlideReflectedTile	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIGlideReflectedTile	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIGlideReflectedTile	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CIGlideReflectedTile	inputWidth	NSNumber	CIAttributeTypeDistance	100	100	0	nil	1	200	
+CIGloom	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIGloom	inputRadius	NSNumber	CIAttributeTypeDistance	10	0	0	nil	0	100	
+CIGloom	inputIntensity	NSNumber	CIAttributeTypeScalar	0.5	0	0	nil	0	1	
+CIGuidedFilter	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIGuidedFilter	inputGuideImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIGuidedFilter	inputRadius	NSNumber	CIAttributeTypeScalar	1	nil	nil	nil	1	10	
+CIGuidedFilter	inputEpsilon	NSNumber	CIAttributeTypeScalar	0.0001	nil	nil	nil	1e-09	0.1	
+CIHardLightBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIHardLightBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIHatchedScreen	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIHatchedScreen	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIHatchedScreen	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CIHatchedScreen	inputWidth	NSNumber	CIAttributeTypeDistance	6	nil	1	nil	2	50	
+CIHatchedScreen	inputSharpness	NSNumber	CIAttributeTypeScalar	0.7	nil	0	1	0	1	
+CIHeightFieldFromMask	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIHeightFieldFromMask	inputRadius	NSNumber	CIAttributeTypeDistance	10	10	0	nil	0	300	
+CIHexagonalPixellate	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIHexagonalPixellate	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIHexagonalPixellate	inputScale	NSNumber	CIAttributeTypeDistance	8	1	1	nil	1	100	
+CIHighlightShadowAdjust	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIHighlightShadowAdjust	inputRadius	NSNumber	CIAttributeTypeScalar	0	0	0	nil	0	10	
+CIHighlightShadowAdjust	inputShadowAmount	NSNumber	CIAttributeTypeScalar	0	0	-1	1	-1	1	
+CIHighlightShadowAdjust	inputHighlightAmount	NSNumber	CIAttributeTypeScalar	1	1	0	1	0.3	1	
+CIHistogramDisplayFilter	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIHistogramDisplayFilter	inputHeight	NSNumber	CIAttributeTypeScalar	100	nil	1	200	1	100	
+CIHistogramDisplayFilter	inputHighLimit	NSNumber	CIAttributeTypeScalar	1	nil	0	1	0	1	
+CIHistogramDisplayFilter	inputLowLimit	NSNumber	CIAttributeTypeScalar	0	nil	0	1	0	1	
+CIHoleDistortion	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIHoleDistortion	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIHoleDistortion	inputRadius	NSNumber	CIAttributeTypeDistance	150	0.1	0.01	nil	0.01	1000	
+CIHueAdjust	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIHueAdjust	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CIHueBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIHueBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIHueSaturationValueGradient	inputValue	NSNumber	CIAttributeTypeScalar	1	nil	0	nil	0	1	
+CIHueSaturationValueGradient	inputRadius	NSNumber	CIAttributeTypeDistance	300	nil	0	nil	0	800	
+CIHueSaturationValueGradient	inputSoftness	NSNumber	CIAttributeTypeScalar	1	nil	0	nil	0	1	
+CIHueSaturationValueGradient	inputDither	NSNumber	CIAttributeTypeScalar	1	nil	0	nil	0	3	
+CIHueSaturationValueGradient	inputColorSpace	NSObject	nil	__NSCFType	nil	nil	nil	nil	nil	
+CIKMeans	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIKMeans	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 640 80]	nil	nil	nil	nil	nil	
+CIKMeans	inputMeans	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIKMeans	inputCount	NSNumber	CIAttributeTypeCount	8	0	0	128	nil	nil	
+CIKMeans	inputPasses	NSNumber	CIAttributeTypeCount	5	0	0	20	nil	nil	
+CIKMeans	inputPerceptual	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CIKaleidoscope	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIKaleidoscope	inputCount	NSNumber	CIAttributeTypeScalar	6	nil	1	nil	1	64	
+CIKaleidoscope	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIKaleidoscope	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CIKeystoneCorrectionCombined	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionCombined	inputFocalLength	NSNumber	CIAttributeTypeScalar	28	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionCombined	inputTopLeft	CIVector	CIAttributeTypePosition	nil	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionCombined	inputTopRight	CIVector	CIAttributeTypePosition	nil	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionCombined	inputBottomRight	CIVector	CIAttributeTypePosition	nil	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionCombined	inputBottomLeft	CIVector	CIAttributeTypePosition	nil	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionHorizontal	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionHorizontal	inputFocalLength	NSNumber	CIAttributeTypeScalar	28	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionHorizontal	inputTopLeft	CIVector	CIAttributeTypePosition	nil	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionHorizontal	inputTopRight	CIVector	CIAttributeTypePosition	nil	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionHorizontal	inputBottomRight	CIVector	CIAttributeTypePosition	nil	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionHorizontal	inputBottomLeft	CIVector	CIAttributeTypePosition	nil	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionVertical	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionVertical	inputFocalLength	NSNumber	CIAttributeTypeScalar	28	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionVertical	inputTopLeft	CIVector	CIAttributeTypePosition	nil	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionVertical	inputTopRight	CIVector	CIAttributeTypePosition	nil	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionVertical	inputBottomRight	CIVector	CIAttributeTypePosition	nil	nil	nil	nil	nil	nil	
+CIKeystoneCorrectionVertical	inputBottomLeft	CIVector	CIAttributeTypePosition	nil	nil	nil	nil	nil	nil	
+CILabDeltaE	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CILabDeltaE	inputImage2	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CILanczosScaleTransform	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CILanczosScaleTransform	inputScale	NSNumber	CIAttributeTypeScalar	1	1	0	nil	0.05	1.5	
+CILanczosScaleTransform	inputAspectRatio	NSNumber	CIAttributeTypeScalar	1	1	0	nil	0.5	2	
+CILenticularHaloGenerator	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CILenticularHaloGenerator	inputColor	CIColor	CIAttributeTypeColor	1 0.9 0.8 1	nil	nil	nil	nil	nil	
+CILenticularHaloGenerator	inputHaloRadius	NSNumber	CIAttributeTypeDistance	70	nil	0	nil	0	1000	
+CILenticularHaloGenerator	inputHaloWidth	NSNumber	CIAttributeTypeDistance	87	nil	0	nil	0	300	
+CILenticularHaloGenerator	inputHaloOverlap	NSNumber	CIAttributeTypeScalar	0.77	nil	0	nil	0	1	
+CILenticularHaloGenerator	inputStriationStrength	NSNumber	CIAttributeTypeScalar	0.5	nil	0	nil	0	3	
+CILenticularHaloGenerator	inputStriationContrast	NSNumber	CIAttributeTypeScalar	1	nil	0	nil	0	5	
+CILenticularHaloGenerator	inputTime	NSNumber	CIAttributeTypeScalar	0	0	0	1	0	1	
+CILightTunnel	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CILightTunnel	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CILightTunnel	inputRotation	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	0	1.5708	
+CILightTunnel	inputRadius	NSNumber	CIAttributeTypeDistance	100	0	nil	nil	1	500	
+CILightenBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CILightenBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CILineOverlay	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CILineOverlay	inputNRNoiseLevel	NSNumber	CIAttributeTypeScalar	0.07	0	0	nil	0	0.1	
+CILineOverlay	inputNRSharpness	NSNumber	CIAttributeTypeScalar	0.71	0	0	nil	0	2	
+CILineOverlay	inputEdgeIntensity	NSNumber	CIAttributeTypeScalar	1	0	0	nil	0	200	
+CILineOverlay	inputThreshold	NSNumber	CIAttributeTypeScalar	0.1	0	0	nil	0	1	
+CILineOverlay	inputContrast	NSNumber	CIAttributeTypeScalar	50	1	0.25	nil	0.25	200	
+CILineScreen	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CILineScreen	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CILineScreen	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CILineScreen	inputWidth	NSNumber	CIAttributeTypeDistance	6	nil	1	nil	2	50	
+CILineScreen	inputSharpness	NSNumber	CIAttributeTypeScalar	0.7	nil	0	1	0	1	
+CILinearBurnBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CILinearBurnBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CILinearDodgeBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CILinearDodgeBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CILinearGradient	inputPoint0	CIVector	CIAttributeTypePosition	[0 0]	nil	nil	nil	nil	nil	
+CILinearGradient	inputPoint1	CIVector	CIAttributeTypePosition	[200 200]	nil	nil	nil	nil	nil	
+CILinearGradient	inputColor0	CIColor	CIAttributeTypeColor	1 1 1 1	nil	nil	nil	nil	nil	
+CILinearGradient	inputColor1	CIColor	CIAttributeTypeColor	0 0 0 1	nil	nil	nil	nil	nil	
+CILinearLightBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CILinearLightBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CILinearToSRGBToneCurve	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CILuminosityBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CILuminosityBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMaskToAlpha	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMaskedVariableBlur	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMaskedVariableBlur	inputMask	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMaskedVariableBlur	inputRadius	NSNumber	CIAttributeTypeScalar	5	0	0	nil	0	10	
+CIMaximumComponent	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMaximumCompositing	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMaximumCompositing	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMaximumScaleTransform	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMaximumScaleTransform	inputScale	NSNumber	CIAttributeTypeScalar	1	1	0	nil	0.05	1.5	
+CIMaximumScaleTransform	inputAspectRatio	NSNumber	CIAttributeTypeScalar	1	1	0	nil	0.5	2	
+CIMedianFilter	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMeshGenerator	inputWidth	NSNumber	CIAttributeTypeDistance	1.5	nil	0	nil	1	10	
+CIMeshGenerator	inputColor	CIColor	CIAttributeTypeColor	1 1 1 1	nil	nil	nil	nil	nil	
+CIMeshGenerator	inputMesh	NSArray	nil	nil	nil	nil	nil	nil	nil	
+CIMinimumComponent	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMinimumCompositing	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMinimumCompositing	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMix	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMix	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMix	inputAmount	NSNumber	CIAttributeTypeScalar	1	1	nil	nil	0	1	
+CIModTransition	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIModTransition	inputTargetImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIModTransition	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIModTransition	inputTime	NSNumber	CIAttributeTypeTime	0	0	0	1	0	1	
+CIModTransition	inputAngle	NSNumber	CIAttributeTypeAngle	2	0	nil	nil	-6.2832	6.2832	
+CIModTransition	inputRadius	NSNumber	CIAttributeTypeDistance	150	nil	1	nil	1	200	
+CIModTransition	inputCompression	NSNumber	CIAttributeTypeDistance	300	nil	1	nil	100	800	
+CIMorphologyGradient	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMorphologyGradient	inputRadius	NSNumber	CIAttributeTypeDistance	5	0	0	nil	0	50	
+CIMorphologyMaximum	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMorphologyMaximum	inputRadius	NSNumber	CIAttributeTypeDistance	0	0	nil	nil	0	50	
+CIMorphologyMinimum	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMorphologyMinimum	inputRadius	NSNumber	CIAttributeTypeDistance	0	0	nil	nil	0	50	
+CIMorphologyRectangleMaximum	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMorphologyRectangleMaximum	inputWidth	NSNumber	CIAttributeTypeInteger	5	1	1	nil	1	49	
+CIMorphologyRectangleMaximum	inputHeight	NSNumber	CIAttributeTypeInteger	5	1	1	nil	1	49	
+CIMorphologyRectangleMinimum	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMorphologyRectangleMinimum	inputWidth	NSNumber	CIAttributeTypeInteger	5	1	1	nil	1	49	
+CIMorphologyRectangleMinimum	inputHeight	NSNumber	CIAttributeTypeInteger	5	1	1	nil	1	49	
+CIMotionBlur	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMotionBlur	inputRadius	NSNumber	CIAttributeTypeDistance	20	0	0	nil	0	100	
+CIMotionBlur	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CIMultiplyBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMultiplyBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMultiplyCompositing	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIMultiplyCompositing	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CINinePartStretched	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CINinePartStretched	inputBreakpoint0	CIVector	CIAttributeTypePosition	[50 50]	nil	nil	nil	nil	nil	
+CINinePartStretched	inputBreakpoint1	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CINinePartStretched	inputGrowAmount	CIVector	CIAttributeTypeOffset	[100 100]	nil	nil	nil	nil	nil	
+CINinePartTiled	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CINinePartTiled	inputBreakpoint0	CIVector	CIAttributeTypePosition	[50 50]	nil	nil	nil	nil	nil	
+CINinePartTiled	inputBreakpoint1	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CINinePartTiled	inputGrowAmount	CIVector	CIAttributeTypeOffset	[100 100]	nil	nil	nil	nil	nil	
+CINinePartTiled	inputFlipYTiles	NSNumber	CIAttributeTypeBoolean	1	nil	0	1	nil	nil	
+CINoiseReduction	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CINoiseReduction	inputNoiseLevel	NSNumber	CIAttributeTypeScalar	0.02	0	0	nil	0	0.1	
+CINoiseReduction	inputSharpness	NSNumber	CIAttributeTypeScalar	0.4	0	0	nil	0	2	
+CIOpTile	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIOpTile	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIOpTile	inputScale	NSNumber	CIAttributeTypeScalar	2.8	1	0	nil	0.1	10	
+CIOpTile	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CIOpTile	inputWidth	NSNumber	CIAttributeTypeDistance	65	65	0	nil	1	1000	
+CIOverlayBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIOverlayBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPDF417BarcodeGenerator	inputMessage	NSData	nil	nil	nil	nil	nil	nil	nil	
+CIPDF417BarcodeGenerator	inputMinWidth	NSNumber	CIAttributeTypeInteger	nil	nil	56	583	56	583	
+CIPDF417BarcodeGenerator	inputMaxWidth	NSNumber	CIAttributeTypeInteger	nil	nil	56	583	56	583	
+CIPDF417BarcodeGenerator	inputMinHeight	NSNumber	CIAttributeTypeInteger	nil	nil	13	283	13	283	
+CIPDF417BarcodeGenerator	inputMaxHeight	NSNumber	CIAttributeTypeInteger	nil	nil	13	283	13	283	
+CIPDF417BarcodeGenerator	inputDataColumns	NSNumber	CIAttributeTypeInteger	nil	nil	1	30	1	30	
+CIPDF417BarcodeGenerator	inputRows	NSNumber	CIAttributeTypeInteger	nil	nil	3	90	3	90	
+CIPDF417BarcodeGenerator	inputPreferredAspectRatio	NSNumber	nil	nil	nil	0	9.2234e+18	0	9.2234e+18	
+CIPDF417BarcodeGenerator	inputCompactionMode	NSNumber	CIAttributeTypeInteger	nil	nil	0	3	0	3	
+CIPDF417BarcodeGenerator	inputCompactStyle	NSNumber	CIAttributeTypeBoolean	nil	nil	0	1	0	1	
+CIPDF417BarcodeGenerator	inputCorrectionLevel	NSNumber	CIAttributeTypeInteger	nil	nil	0	8	0	8	
+CIPDF417BarcodeGenerator	inputAlwaysSpecifyCompaction	NSNumber	CIAttributeTypeBoolean	nil	nil	0	1	0	1	
+CIPageCurlTransition	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPageCurlTransition	inputTargetImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPageCurlTransition	inputBacksideImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPageCurlTransition	inputShadingImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPageCurlTransition	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 300 300]	nil	nil	nil	nil	nil	
+CIPageCurlTransition	inputTime	NSNumber	CIAttributeTypeTime	0	0	0	1	0	1	
+CIPageCurlTransition	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CIPageCurlTransition	inputRadius	NSNumber	CIAttributeTypeDistance	100	nil	0.01	nil	0.01	400	
+CIPageCurlWithShadowTransition	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPageCurlWithShadowTransition	inputTargetImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPageCurlWithShadowTransition	inputBacksideImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPageCurlWithShadowTransition	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 0 0]	nil	nil	nil	nil	nil	
+CIPageCurlWithShadowTransition	inputTime	NSNumber	CIAttributeTypeTime	0	0	0	1	0	1	
+CIPageCurlWithShadowTransition	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CIPageCurlWithShadowTransition	inputRadius	NSNumber	CIAttributeTypeDistance	100	nil	0.01	nil	0.01	400	
+CIPageCurlWithShadowTransition	inputShadowSize	NSNumber	CIAttributeTypeDistance	0.5	nil	0	1	0	1	
+CIPageCurlWithShadowTransition	inputShadowAmount	NSNumber	CIAttributeTypeDistance	0.7	nil	0	1	0	1	
+CIPageCurlWithShadowTransition	inputShadowExtent	CIVector	CIAttributeTypeRectangle	[0 0 0 0]	nil	nil	nil	nil	nil	
+CIPaletteCentroid	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPaletteCentroid	inputPaletteImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPaletteCentroid	inputPerceptual	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CIPalettize	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPalettize	inputPaletteImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPalettize	inputPerceptual	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CIParallelogramTile	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIParallelogramTile	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIParallelogramTile	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CIParallelogramTile	inputAcuteAngle	NSNumber	CIAttributeTypeAngle	1.5708	1.5708	nil	nil	-3.1416	3.1416	
+CIParallelogramTile	inputWidth	NSNumber	CIAttributeTypeDistance	100	100	0	nil	1	200	
+CIPersonSegmentation	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPersonSegmentation	inputQualityLevel	NSNumber	CIAttributeTypeInteger	0	nil	0	2	0	2	
+CIPerspectiveCorrection	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPerspectiveCorrection	inputTopLeft	CIVector	CIAttributeTypePosition	[118 484]	nil	nil	nil	nil	nil	
+CIPerspectiveCorrection	inputTopRight	CIVector	CIAttributeTypePosition	[646 507]	nil	nil	nil	nil	nil	
+CIPerspectiveCorrection	inputBottomRight	CIVector	CIAttributeTypePosition	[548 140]	nil	nil	nil	nil	nil	
+CIPerspectiveCorrection	inputBottomLeft	CIVector	CIAttributeTypePosition	[155 153]	nil	nil	nil	nil	nil	
+CIPerspectiveCorrection	inputCrop	NSNumber	CIAttributeTypeBoolean	1	nil	nil	nil	nil	nil	
+CIPerspectiveRotate	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPerspectiveRotate	inputFocalLength	NSNumber	CIAttributeTypeScalar	28	nil	nil	nil	15	100	
+CIPerspectiveRotate	inputPitch	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-0.5236	0.5236	
+CIPerspectiveRotate	inputYaw	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-0.5236	0.5236	
+CIPerspectiveRotate	inputRoll	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-0.7854	0.7854	
+CIPerspectiveTile	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPerspectiveTile	inputTopLeft	CIVector	CIAttributeTypePosition	[118 484]	nil	nil	nil	nil	nil	
+CIPerspectiveTile	inputTopRight	CIVector	CIAttributeTypePosition	[646 507]	nil	nil	nil	nil	nil	
+CIPerspectiveTile	inputBottomRight	CIVector	CIAttributeTypePosition	[548 140]	nil	nil	nil	nil	nil	
+CIPerspectiveTile	inputBottomLeft	CIVector	CIAttributeTypePosition	[155 153]	nil	nil	nil	nil	nil	
+CIPerspectiveTransform	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPerspectiveTransform	inputTopLeft	CIVector	CIAttributeTypePosition	[118 484]	nil	nil	nil	nil	nil	
+CIPerspectiveTransform	inputTopRight	CIVector	CIAttributeTypePosition	[646 507]	nil	nil	nil	nil	nil	
+CIPerspectiveTransform	inputBottomRight	CIVector	CIAttributeTypePosition	[548 140]	nil	nil	nil	nil	nil	
+CIPerspectiveTransform	inputBottomLeft	CIVector	CIAttributeTypePosition	[155 153]	nil	nil	nil	nil	nil	
+CIPerspectiveTransformWithExtent	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPerspectiveTransformWithExtent	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 300 300]	nil	nil	nil	nil	nil	
+CIPerspectiveTransformWithExtent	inputTopLeft	CIVector	CIAttributeTypePosition	[118 484]	nil	nil	nil	nil	nil	
+CIPerspectiveTransformWithExtent	inputTopRight	CIVector	CIAttributeTypePosition	[646 507]	nil	nil	nil	nil	nil	
+CIPerspectiveTransformWithExtent	inputBottomRight	CIVector	CIAttributeTypePosition	[548 140]	nil	nil	nil	nil	nil	
+CIPerspectiveTransformWithExtent	inputBottomLeft	CIVector	CIAttributeTypePosition	[155 153]	nil	nil	nil	nil	nil	
+CIPhotoEffectChrome	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPhotoEffectChrome	inputExtrapolate	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CIPhotoEffectFade	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPhotoEffectFade	inputExtrapolate	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CIPhotoEffectInstant	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPhotoEffectInstant	inputExtrapolate	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CIPhotoEffectMono	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPhotoEffectMono	inputExtrapolate	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CIPhotoEffectNoir	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPhotoEffectNoir	inputExtrapolate	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CIPhotoEffectProcess	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPhotoEffectProcess	inputExtrapolate	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CIPhotoEffectTonal	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPhotoEffectTonal	inputExtrapolate	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CIPhotoEffectTransfer	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPhotoEffectTransfer	inputExtrapolate	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CIPinLightBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPinLightBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPinchDistortion	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPinchDistortion	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIPinchDistortion	inputRadius	NSNumber	CIAttributeTypeDistance	300	0	0	nil	0	1000	
+CIPinchDistortion	inputScale	NSNumber	CIAttributeTypeScalar	0.5	0	0	nil	0	2	
+CIPixellate	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPixellate	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIPixellate	inputScale	NSNumber	CIAttributeTypeDistance	8	nil	1	nil	1	100	
+CIPointillize	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIPointillize	inputRadius	NSNumber	CIAttributeTypeDistance	20	1	1	nil	1	100	
+CIPointillize	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIQRCodeGenerator	inputMessage	NSData	nil	nil	nil	nil	nil	nil	nil	
+CIQRCodeGenerator	inputCorrectionLevel	NSString	nil	M	nil	nil	nil	nil	nil	
+CIRadialGradient	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIRadialGradient	inputRadius0	NSNumber	CIAttributeTypeDistance	5	nil	0	nil	0	800	
+CIRadialGradient	inputRadius1	NSNumber	CIAttributeTypeDistance	100	nil	0	nil	0	800	
+CIRadialGradient	inputColor0	CIColor	CIAttributeTypeColor	1 1 1 1	nil	nil	nil	nil	nil	
+CIRadialGradient	inputColor1	CIColor	CIAttributeTypeColor	0 0 0 1	nil	nil	nil	nil	nil	
+CIRippleTransition	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIRippleTransition	inputTargetImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIRippleTransition	inputShadingImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIRippleTransition	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIRippleTransition	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 300 300]	nil	nil	nil	nil	nil	
+CIRippleTransition	inputTime	NSNumber	CIAttributeTypeTime	0	0	0	1	0	1	
+CIRippleTransition	inputWidth	NSNumber	CIAttributeTypeDistance	100	nil	1	nil	10	300	
+CIRippleTransition	inputScale	NSNumber	CIAttributeTypeScalar	50	0	-50	nil	-50	50	
+CIRoundedRectangleGenerator	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 100 100]	nil	nil	nil	nil	nil	
+CIRoundedRectangleGenerator	inputRadius	NSNumber	CIAttributeTypeDistance	10	nil	0	nil	0	100	
+CIRoundedRectangleGenerator	inputColor	CIColor	CIAttributeTypeColor	1 1 1 1	nil	nil	nil	nil	nil	
+CIRoundedRectangleStrokeGenerator	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 100 100]	nil	nil	nil	nil	nil	
+CIRoundedRectangleStrokeGenerator	inputRadius	NSNumber	CIAttributeTypeDistance	10	nil	0	nil	0	100	
+CIRoundedRectangleStrokeGenerator	inputColor	CIColor	CIAttributeTypeColor	1 1 1 1	nil	nil	nil	nil	nil	
+CIRoundedRectangleStrokeGenerator	inputWidth	NSNumber	CIAttributeTypeDistance	10	nil	0	nil	0	100	
+CIRowAverage	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIRowAverage	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 640 80]	nil	nil	nil	nil	nil	
+CISRGBToneCurveToLinear	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISaliencyMapFilter	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISampleNearest	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISaturationBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISaturationBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIScreenBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIScreenBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISepiaTone	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISepiaTone	inputIntensity	NSNumber	CIAttributeTypeScalar	1	0	0	nil	0	1	
+CIShadedMaterial	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIShadedMaterial	inputShadingImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIShadedMaterial	inputScale	NSNumber	CIAttributeTypeDistance	10	nil	0	nil	0.5	200	
+CISharpenLuminance	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISharpenLuminance	inputSharpness	NSNumber	CIAttributeTypeScalar	0.4	0	nil	nil	0	2	
+CISharpenLuminance	inputRadius	NSNumber	CIAttributeTypeScalar	1.69	0	nil	nil	0	20	
+CISixfoldReflectedTile	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISixfoldReflectedTile	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CISixfoldReflectedTile	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CISixfoldReflectedTile	inputWidth	NSNumber	CIAttributeTypeDistance	100	100	0	nil	1	200	
+CISixfoldRotatedTile	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISixfoldRotatedTile	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CISixfoldRotatedTile	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CISixfoldRotatedTile	inputWidth	NSNumber	CIAttributeTypeDistance	100	100	0	nil	1	200	
+CISmoothLinearGradient	inputPoint0	CIVector	CIAttributeTypePosition	[0 0]	nil	nil	nil	nil	nil	
+CISmoothLinearGradient	inputPoint1	CIVector	CIAttributeTypePosition	[200 200]	nil	nil	nil	nil	nil	
+CISmoothLinearGradient	inputColor0	CIColor	CIAttributeTypeColor	1 1 1 1	nil	nil	nil	nil	nil	
+CISmoothLinearGradient	inputColor1	CIColor	CIAttributeTypeColor	0 0 0 1	nil	nil	nil	nil	nil	
+CISobelGradients	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISoftLightBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISoftLightBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISourceAtopCompositing	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISourceAtopCompositing	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISourceInCompositing	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISourceInCompositing	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISourceOutCompositing	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISourceOutCompositing	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISourceOverCompositing	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISourceOverCompositing	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISpotColor	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISpotColor	inputCenterColor1	CIColor	CIAttributeTypeColor	0.0784 0.0627 0.0706 1	nil	nil	nil	nil	nil	
+CISpotColor	inputReplacementColor1	CIColor	CIAttributeTypeColor	0.4392 0.1922 0.1961 1	nil	nil	nil	nil	nil	
+CISpotColor	inputCloseness1	NSNumber	CIAttributeTypeScalar	0.22	nil	0	nil	0	0.5	
+CISpotColor	inputContrast1	NSNumber	CIAttributeTypeScalar	0.98	nil	0	nil	0	1	
+CISpotColor	inputCenterColor2	CIColor	CIAttributeTypeColor	0.5255 0.3059 0.3451 1	nil	nil	nil	nil	nil	
+CISpotColor	inputReplacementColor2	CIColor	CIAttributeTypeColor	0.9137 0.5608 0.5059 1	nil	nil	nil	nil	nil	
+CISpotColor	inputCloseness2	NSNumber	CIAttributeTypeScalar	0.15	nil	0	nil	0	0.5	
+CISpotColor	inputContrast2	NSNumber	CIAttributeTypeScalar	0.98	nil	0	nil	0	1	
+CISpotColor	inputCenterColor3	CIColor	CIAttributeTypeColor	0.9216 0.4549 0.3333 1	nil	nil	nil	nil	nil	
+CISpotColor	inputReplacementColor3	CIColor	CIAttributeTypeColor	0.9098 0.7529 0.6078 1	nil	nil	nil	nil	nil	
+CISpotColor	inputCloseness3	NSNumber	CIAttributeTypeScalar	0.5	nil	0	nil	0	0.5	
+CISpotColor	inputContrast3	NSNumber	CIAttributeTypeScalar	0.99	nil	0	nil	0	1	
+CISpotLight	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISpotLight	inputLightPosition	CIVector	CIAttributeTypePosition3	[400 600 150]	nil	nil	nil	nil	nil	
+CISpotLight	inputLightPointsAt	CIVector	CIAttributeTypePosition3	[200 200 0]	nil	nil	nil	nil	nil	
+CISpotLight	inputBrightness	NSNumber	CIAttributeTypeDistance	3	1	0	nil	0	10	
+CISpotLight	inputConcentration	NSNumber	CIAttributeTypeScalar	0.1	20	0.001	nil	0.001	1.5	
+CISpotLight	inputColor	CIColor	CIAttributeTypeOpaqueColor	1 1 1 1	nil	nil	nil	nil	nil	
+CIStarShineGenerator	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIStarShineGenerator	inputColor	CIColor	CIAttributeTypeColor	1 0.8 0.6 1	nil	nil	nil	nil	nil	
+CIStarShineGenerator	inputRadius	NSNumber	CIAttributeTypeDistance	50	nil	0	nil	0	300	
+CIStarShineGenerator	inputCrossScale	NSNumber	CIAttributeTypeScalar	15	15	0	nil	0	100	
+CIStarShineGenerator	inputCrossAngle	NSNumber	CIAttributeTypeAngle	0.6	nil	nil	nil	-3.1416	3.1416	
+CIStarShineGenerator	inputCrossOpacity	NSNumber	CIAttributeTypeScalar	-2	-2	-8	nil	-8	0	
+CIStarShineGenerator	inputCrossWidth	NSNumber	CIAttributeTypeDistance	2.5	nil	0	nil	0.5	10	
+CIStarShineGenerator	inputEpsilon	NSNumber	CIAttributeTypeScalar	-2	-2	-8	nil	-8	0	
+CIStraightenFilter	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIStraightenFilter	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CIStretchCrop	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIStretchCrop	inputSize	CIVector	CIAttributeTypePosition	[1280 720]	nil	nil	nil	nil	nil	
+CIStretchCrop	inputCropAmount	NSNumber	CIAttributeTypeScalar	0.25	nil	0	1	0	1	
+CIStretchCrop	inputCenterStretchAmount	NSNumber	CIAttributeTypeScalar	0.25	nil	0	1	0	1	
+CIStripesGenerator	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIStripesGenerator	inputColor0	CIColor	CIAttributeTypeColor	1 1 1 1	nil	nil	nil	nil	nil	
+CIStripesGenerator	inputColor1	CIColor	CIAttributeTypeColor	0 0 0 1	nil	nil	nil	nil	nil	
+CIStripesGenerator	inputWidth	NSNumber	CIAttributeTypeDistance	80	nil	nil	nil	0	800	
+CIStripesGenerator	inputSharpness	NSNumber	CIAttributeTypeScalar	1	nil	0	1	0	1	
+CISubtractBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISubtractBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISunbeamsGenerator	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CISunbeamsGenerator	inputColor	CIColor	CIAttributeTypeColor	1 0.5 0 1	nil	nil	nil	nil	nil	
+CISunbeamsGenerator	inputSunRadius	NSNumber	CIAttributeTypeDistance	40	40	0	nil	0	800	
+CISunbeamsGenerator	inputMaxStriationRadius	NSNumber	CIAttributeTypeScalar	2.58	2.58	0	nil	0	10	
+CISunbeamsGenerator	inputStriationStrength	NSNumber	CIAttributeTypeScalar	0.5	0.5	0	nil	0	3	
+CISunbeamsGenerator	inputStriationContrast	NSNumber	CIAttributeTypeScalar	1.375	1.375	0	nil	0	5	
+CISunbeamsGenerator	inputTime	NSNumber	CIAttributeTypeScalar	0	0	0	1	0	1	
+CISwipeTransition	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISwipeTransition	inputTargetImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CISwipeTransition	inputExtent	CIVector	CIAttributeTypeRectangle	[0 0 300 300]	nil	nil	nil	nil	nil	
+CISwipeTransition	inputColor	CIColor	CIAttributeTypeOpaqueColor	1 1 1 1	nil	nil	nil	nil	nil	
+CISwipeTransition	inputTime	NSNumber	CIAttributeTypeTime	0	0	0	1	0	1	
+CISwipeTransition	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CISwipeTransition	inputWidth	NSNumber	CIAttributeTypeDistance	300	nil	0.1	nil	0.1	800	
+CISwipeTransition	inputOpacity	NSNumber	CIAttributeTypeScalar	0	0	0	nil	0	1	
+CITemperatureAndTint	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CITemperatureAndTint	inputNeutral	CIVector	CIAttributeTypeOffset	[6500 0]	[6500 0]	nil	nil	nil	nil	
+CITemperatureAndTint	inputTargetNeutral	CIVector	CIAttributeTypeOffset	[6500 0]	[6500 0]	nil	nil	nil	nil	
+CITextImageGenerator	inputText	NSString	nil	nil	nil	nil	nil	nil	nil	
+CITextImageGenerator	inputFontName	NSString	nil	HelveticaNeue	nil	nil	nil	nil	nil	
+CITextImageGenerator	inputFontSize	NSNumber	CIAttributeTypeScalar	12	nil	0	nil	9	128	
+CITextImageGenerator	inputScaleFactor	NSNumber	CIAttributeTypeScalar	1	nil	0	nil	1	4	
+CITextImageGenerator	inputPadding	NSNumber	CIAttributeTypeInteger	0	nil	0	200	0	50	
+CIThermal	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIToneCurve	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIToneCurve	inputPoint0	CIVector	CIAttributeTypeOffset	[0 0]	[0 0]	nil	nil	nil	nil	
+CIToneCurve	inputPoint1	CIVector	CIAttributeTypeOffset	[0.25 0.25]	[0.25 0.25]	nil	nil	nil	nil	
+CIToneCurve	inputPoint2	CIVector	CIAttributeTypeOffset	[0.5 0.5]	[0.5 0.5]	nil	nil	nil	nil	
+CIToneCurve	inputPoint3	CIVector	CIAttributeTypeOffset	[0.75 0.75]	[0.75 0.75]	nil	nil	nil	nil	
+CIToneCurve	inputPoint4	CIVector	CIAttributeTypeOffset	[1 1]	[1 1]	nil	nil	nil	nil	
+CIToneCurve	inputExtrapolate	NSNumber	CIAttributeTypeBoolean	0	nil	0	1	nil	nil	
+CIToneMapHeadroom	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIToneMapHeadroom	inputSourceHeadroom	NSNumber	CIAttributeTypeScalar	nil	nil	1	32	1	8	
+CIToneMapHeadroom	inputTargetHeadroom	NSNumber	CIAttributeTypeScalar	1	nil	1	32	1	8	
+CITorusLensDistortion	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CITorusLensDistortion	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CITorusLensDistortion	inputRadius	NSNumber	CIAttributeTypeDistance	160	0	0	nil	0	500	
+CITorusLensDistortion	inputWidth	NSNumber	CIAttributeTypeDistance	80	0	0	nil	0	200	
+CITorusLensDistortion	inputRefraction	NSNumber	CIAttributeTypeScalar	1.7	1	0	nil	0	5	
+CITriangleKaleidoscope	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CITriangleKaleidoscope	inputPoint	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CITriangleKaleidoscope	inputSize	NSNumber	CIAttributeTypeScalar	700	nil	nil	nil	0	1000	
+CITriangleKaleidoscope	inputRotation	NSNumber	CIAttributeTypeAngle	5.9243	nil	nil	nil	0	6.2832	
+CITriangleKaleidoscope	inputDecay	NSNumber	CIAttributeTypeScalar	0.85	nil	nil	nil	0	1	
+CITriangleTile	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CITriangleTile	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CITriangleTile	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CITriangleTile	inputWidth	NSNumber	CIAttributeTypeDistance	100	nil	0	nil	1	200	
+CITwelvefoldReflectedTile	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CITwelvefoldReflectedTile	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CITwelvefoldReflectedTile	inputAngle	NSNumber	CIAttributeTypeAngle	0	0	nil	nil	-3.1416	3.1416	
+CITwelvefoldReflectedTile	inputWidth	NSNumber	CIAttributeTypeDistance	100	100	0	nil	1	200	
+CITwirlDistortion	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CITwirlDistortion	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CITwirlDistortion	inputRadius	NSNumber	CIAttributeTypeDistance	300	300	0	nil	0	500	
+CITwirlDistortion	inputAngle	NSNumber	CIAttributeTypeAngle	3.1416	0	nil	nil	-12.566	12.566	
+CIUnsharpMask	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIUnsharpMask	inputRadius	NSNumber	CIAttributeTypeDistance	2.5	0	0	nil	0	100	
+CIUnsharpMask	inputIntensity	NSNumber	CIAttributeTypeScalar	0.5	0	0	nil	0	1	
+CIVibrance	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIVibrance	inputAmount	NSNumber	CIAttributeTypeScalar	0	0	-1	1	-1	1	
+CIVignette	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIVignette	inputIntensity	NSNumber	CIAttributeTypeScalar	0	0	-1	1	-1	1	
+CIVignette	inputRadius	NSNumber	CIAttributeTypeScalar	1	nil	0	2	0	2	
+CIVignetteEffect	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIVignetteEffect	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIVignetteEffect	inputRadius	NSNumber	CIAttributeTypeDistance	150	nil	0	nil	0	2000	
+CIVignetteEffect	inputIntensity	NSNumber	CIAttributeTypeScalar	1	0	-1	1	-1	1	
+CIVignetteEffect	inputFalloff	NSNumber	CIAttributeTypeScalar	0.5	nil	0	1	0	1	
+CIVividLightBlendMode	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIVividLightBlendMode	inputBackgroundImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIVortexDistortion	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIVortexDistortion	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIVortexDistortion	inputRadius	NSNumber	CIAttributeTypeDistance	300	0	0	nil	0	800	
+CIVortexDistortion	inputAngle	NSNumber	CIAttributeTypeAngle	56.549	0	nil	nil	-94.248	94.248	
+CIWhitePointAdjust	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIWhitePointAdjust	inputColor	CIColor	CIAttributeTypeColor	1 1 1 1	1 1 1 1	nil	nil	nil	nil	
+CIXRay	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIZoomBlur	inputImage	CIImage	CIAttributeTypeImage	nil	nil	nil	nil	nil	nil	
+CIZoomBlur	inputCenter	CIVector	CIAttributeTypePosition	[150 150]	nil	nil	nil	nil	nil	
+CIZoomBlur	inputAmount	NSNumber	CIAttributeTypeDistance	20	0	nil	nil	-200	200	

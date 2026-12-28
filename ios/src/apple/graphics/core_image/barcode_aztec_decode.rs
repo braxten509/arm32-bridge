@@ -155,6 +155,7 @@ pub(super) fn decode_aztec_matrix(binary: &[bool], width: usize, height: usize) 
         mask_pattern: 0,
         correction_level: 0,
         is_compact: compact,
+        is_inverted: false,
         rows: symbol_size as isize,
         columns: data_words as isize,
     })

@@ -25,8 +25,8 @@ use crate::apple_objects::runtime;
 const LARGEST: f64 = 500.0;
 /// How much of a motion blur's radius is one sigma.
 const MOTION_SIGMA: f64 = 1.05;
-/// How much of the way to the center a zoom blur looks per unit of its amount.
-const ZOOM_SHARE: f64 = 0.02;
+/// How quickly a zoom blur's reach approaches the center per unit of amount.
+const ZOOM_RATE: f64 = 0.025;
 /// A picture made smaller than this would need far too many pixels to be read for each one.
 const LEAST_SCALE: f64 = 1.0e-3;
 
@@ -100,13 +100,18 @@ pub(super) fn build_more(name: &str, inputs: &dyn Inputs) -> Option<Arc<Recipe>>
                 along: Along::Way(cosine * sigma, sine * sigma),
             })
         }
-        "CIZoomBlur" => made(Smeared {
-            input,
-            along: Along::Towards {
-                center: point(inputs, "inputCenter"),
-                share: (number("inputAmount") * ZOOM_SHARE).clamp(-0.95, 0.95),
-            },
-        }),
+        "CIZoomBlur" => {
+            let amount = number("inputAmount");
+            let magnitude = 1.0 - 1.0 / (1.0 + amount.abs() * ZOOM_RATE);
+            let share = magnitude.copysign(amount).clamp(-0.95, 0.95);
+            made(Smeared {
+                input,
+                along: Along::Towards {
+                    center: point(inputs, "inputCenter"),
+                    share,
+                },
+            })
+        }
         "CIMedianFilter" => made(Neighbors {
             input,
             how: Around::Middle,
@@ -139,12 +144,13 @@ pub(super) fn build_more(name: &str, inputs: &dyn Inputs) -> Option<Arc<Recipe>>
                     runtime::class_named("NSException"),
                     "exceptionWithName:reason:userInfo:",
                     &[
-                        string::make("NSInvalidArgumentException"),
-                        string::make(&format!("{name} requires {expected} weights")),
+                        string::hand_out("NSInvalidArgumentException"),
+                        string::hand_out(&format!("{name} requires {expected} weights")),
                         0,
                     ],
                 );
                 exception::raise(raised);
+                return None;
             }
             let how = Around::Weighed(weights, number("inputBias") as f32);
             made(Neighbors { input, how })
@@ -210,23 +216,31 @@ fn turning_named(name: &str, inputs: &dyn Inputs, input: Arc<Recipe>) -> Option<
             share: Share::Everywhere(time as f32),
         }),
         "CISwipeTransition" => {
-            let (up, across) = inputs.number("inputAngle").sin_cos();
-            let extent = rectangle(inputs, "inputExtent");
-            let width = inputs.number("inputWidth").max(1.0e-3);
-            // The line crosses the rectangle, measured along its own way.
-            let ends = [0.0, 1.0].map(|far| (extent.origin.x + far * extent.size.width) * across);
-            let sides = [0.0, 1.0].map(|far| (extent.origin.y + far * extent.size.height) * up);
-            let start = ends[0].min(ends[1]) + sides[0].min(sides[1]);
-            let end = ends[0].max(ends[1]) + sides[0].max(sides[1]);
-            made(Turning {
-                from: input,
-                to: inputs.image("inputTargetImage")?,
-                share: Share::Before {
+            let target = inputs.image("inputTargetImage")?;
+            let share = if time <= 0.0 {
+                Share::Everywhere(0.0)
+            } else if time >= 1.0 {
+                Share::Everywhere(1.0)
+            } else {
+                let (up, across) = inputs.number("inputAngle").sin_cos();
+                let extent = rectangle(inputs, "inputExtent");
+                let width = inputs.number("inputWidth").max(1.0e-3);
+                // The line crosses the rectangle, measured along its own way.
+                let ends = [0.0, 1.0].map(|far| (extent.origin.x + far * extent.size.width) * across);
+                let sides = [0.0, 1.0].map(|far| (extent.origin.y + far * extent.size.height) * up);
+                let start = ends[0].min(ends[1]) + sides[0].min(sides[1]);
+                let end = ends[0].max(ends[1]) + sides[0].max(sides[1]);
+                Share::Before {
                     across,
                     up,
                     edge: start + (end - start + width) * time,
                     width,
-                },
+                }
+            };
+            made(Turning {
+                from: input,
+                to: target,
+                share,
             })
         }
         "CIBlendWithRedMask" | "CIBlendWithBlueMask" => made(Turning {

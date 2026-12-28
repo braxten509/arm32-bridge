@@ -7,6 +7,47 @@
 use super::{ERROR_UNSUPPORTED_REVISION, VISION_ERROR_DOMAIN};
 use crate::apple::shared::described::{Answer, Described, Kind, BARE};
 
+pub(super) const SUPPORTED_SYMBOLOGIES: &[&str] = &[
+    "VNBarcodeSymbologyAztec",
+    "VNBarcodeSymbologyCodabar",
+    "VNBarcodeSymbologyCode128",
+    "VNBarcodeSymbologyCode39",
+    "VNBarcodeSymbologyCode39Checksum",
+    "VNBarcodeSymbologyCode39FullASCII",
+    "VNBarcodeSymbologyCode39FullASCIIChecksum",
+    "VNBarcodeSymbologyCode93",
+    "VNBarcodeSymbologyDataMatrix",
+    "VNBarcodeSymbologyEAN13",
+    "VNBarcodeSymbologyEAN8",
+    "VNBarcodeSymbologyI2of5",
+    "VNBarcodeSymbologyI2of5Checksum",
+    "VNBarcodeSymbologyITF14",
+    "VNBarcodeSymbologyMSIPlessey",
+    "VNBarcodeSymbologyPDF417",
+    "VNBarcodeSymbologyQR",
+    "VNBarcodeSymbologyUPCE",
+];
+
+/// Returns Apple's current/default revision number for a `VNRequest` subclass name.
+pub(super) fn current_revision_for_class(class_name: &str) -> usize {
+    match class_name {
+        "VNDetectBarcodesRequest" => 4,
+        "VNDetectFaceCaptureQualityRequest"
+        | "VNDetectFaceLandmarksRequest"
+        | "VNDetectFaceRectanglesRequest"
+        | "VNRecognizeTextRequest" => 3,
+        "VNClassifyImageRequest"
+        | "VNDetectHumanRectanglesRequest"
+        | "VNGenerateAttentionBasedSaliencyImageRequest"
+        | "VNGenerateImageFeaturePrintRequest"
+        | "VNGenerateObjectnessBasedSaliencyImageRequest"
+        | "VNRecognizeAnimalsRequest"
+        | "VNGenerateOpticalFlowRequest"
+        | "VNTrackObjectRequest" => 2,
+        _ => 1,
+    }
+}
+
 pub(super) const REQUEST_CLASSES: &[Described] = &[
     Described {
         name: "VNRequest",
@@ -17,10 +58,6 @@ pub(super) const REQUEST_CLASSES: &[Described] = &[
             ("revision", Kind::Whole(1)),
             ("indeterminate", Kind::Flag(true)),
             ("progressHandler", Kind::Whole(0)),
-        ],
-        of_class: &[
-            ("currentRevision", Answer::Whole(1)),
-            ("defaultRevision", Answer::Whole(1)),
         ],
         of_object: &[
             ("cancel", Answer::Nothing),

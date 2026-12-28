@@ -10,11 +10,12 @@ use std::sync::Arc;
 
 use super::looks::{whole_color, Taken};
 use super::raster::{to_encoded, to_linear};
+use crate::apple::graphics::drawing::Space;
 
 /// Rec. 709 luminance weights.
 const LUMINANCE: [f32; 3] = [0.2125, 0.7154, 0.0721];
-/// The classic sepia matrix.
-const SEPIA: [[f32; 3]; 3] = [[0.393, 0.769, 0.189], [0.349, 0.686, 0.168], [0.272, 0.534, 0.131]];
+/// Per-channel tone powers for `CISepiaTone`.
+const SEPIA_POWERS: [f32; 3] = [0.783, 1.103, 2.02];
 
 /// A color filter: changes each pixel on its own.
 pub(super) enum Kernel {
@@ -46,14 +47,52 @@ pub(super) enum Kernel {
         side: usize,
         /// `side` cubed premultiplied RGBA entries, red changing fastest.
         table: Arc<Vec<f32>>,
-        /// Look up in sRGB values although the working space is linear.
-        in_encoded: bool,
+        /// Color space the cube is indexed in, or `None` for the context's working space.
+        space: Option<Space>,
+        /// Whether values outside `0..=1` extrapolate linearly instead of clamping.
+        extrapolate: bool,
     },
+}
+
+/// Converts a straight working-space RGB triple into `space`'s coordinates.
+pub(super) fn working_to_space(color: [f32; 3], linear: bool, space: Space) -> [f32; 3] {
+    let srgb = if linear { color.map(to_encoded) } else { color };
+    match space {
+        Space::Rgb | Space::None | Space::Indexed(_) => srgb,
+        Space::Gray => {
+            let luma = srgb[0] * LUMINANCE[0] + srgb[1] * LUMINANCE[1] + srgb[2] * LUMINANCE[2];
+            [luma; 3]
+        }
+        Space::Managed(model) => {
+            let encoded = model.encode_srgb(srgb.map(f64::from));
+            if model.components() == 1 {
+                [encoded[0] as f32; 3]
+            } else {
+                [encoded[0] as f32, encoded[1] as f32, encoded[2] as f32]
+            }
+        }
+    }
+}
+
+/// Converts a straight RGB triple in `space` back into the working space.
+pub(super) fn space_to_working(color: [f32; 3], linear: bool, space: Space) -> [f32; 3] {
+    let srgb = match space {
+        Space::Rgb | Space::None | Space::Indexed(_) | Space::Gray => color,
+        Space::Managed(model) => {
+            let decoded = model.to_srgb(&color.map(f64::from));
+            [decoded[0] as f32, decoded[1] as f32, decoded[2] as f32]
+        }
+    };
+    if linear {
+        srgb.map(to_linear)
+    } else {
+        srgb
+    }
 }
 
 impl Kernel {
     /// The filtered premultiplied pixel.
-    pub(super) fn apply(&self, pixel: [f32; 4]) -> [f32; 4] {
+    pub(super) fn apply(&self, pixel: [f32; 4], linear: bool) -> [f32; 4] {
         let alpha = pixel[3];
         let straight = if alpha > 0.0 {
             [pixel[0] / alpha, pixel[1] / alpha, pixel[2] / alpha]
@@ -96,7 +135,7 @@ impl Kernel {
             }
             Kernel::Sepia(intensity) => (
                 std::array::from_fn(|i| {
-                    let brown = SEPIA[i][0] * red + SEPIA[i][1] * green + SEPIA[i][2] * blue;
+                    let brown = luma.max(0.0).powf(SEPIA_POWERS[i]);
                     straight[i] + (brown - straight[i]) * intensity
                 }),
                 alpha,
@@ -113,7 +152,7 @@ impl Kernel {
                 let steps = (levels - 1.0).max(1.0);
                 (straight.map(|channel| (channel * steps).round() / steps), alpha)
             }
-            Kernel::MaskToAlpha => ([1.0; 3], luma * alpha),
+            Kernel::MaskToAlpha => ([1.0; 3], green * alpha),
             Kernel::MaximumComponent => ([red.max(green).max(blue); 3], alpha),
             Kernel::MinimumComponent => ([red.min(green).min(blue); 3], alpha),
             Kernel::Encode => (straight.map(to_encoded), alpha),
@@ -121,23 +160,32 @@ impl Kernel {
             Kernel::Cube {
                 side,
                 table,
-                in_encoded,
+                space,
+                extrapolate,
             } => {
-                let at = if *in_encoded {
-                    straight.map(to_encoded)
-                } else {
-                    straight
+                let at = match space {
+                    Some(target_space) => working_to_space(straight, linear, *target_space),
+                    None => straight,
                 };
-                let found = cube_entry(table, *side, at);
+                let found = cube_entry(table, *side, at, *extrapolate);
                 let found_alpha = found[3].clamp(0.0, 1.0);
                 let mut color = [found[0], found[1], found[2]];
                 if found_alpha > 0.0 {
                     color = color.map(|channel| channel / found_alpha);
                 }
-                if *in_encoded {
-                    color = color.map(to_linear);
+                if let Some(target_space) = space {
+                    color = space_to_working(color, linear, *target_space);
                 }
-                (color, alpha * found_alpha)
+                let out_alpha = (alpha * found_alpha).clamp(0.0, 1.0);
+                if *extrapolate {
+                    return [
+                        color[0] * out_alpha,
+                        color[1] * out_alpha,
+                        color[2] * out_alpha,
+                        out_alpha,
+                    ];
+                }
+                (color, out_alpha)
             }
         };
         let alpha = alpha.clamp(0.0, 1.0);
@@ -326,10 +374,14 @@ fn turn_hue([red, green, blue]: [f32; 3], angle: f32) -> [f32; 3] {
     rows.map(|row| row[0] * red + row[1] * green + row[2] * blue)
 }
 
-/// The color cube's RGBA value for a color, interpolated between its eight neighbours.
-fn cube_entry(table: &[f32], side: usize, color: [f32; 3]) -> [f32; 4] {
-    let position = color.map(|channel| channel.clamp(0.0, 1.0) * (side - 1) as f32);
-    let low = position.map(|at| (at as usize).min(side - 2));
+/// The color cube's RGBA value for a color, interpolated (or extrapolated) from its eight neighbours.
+fn cube_entry(table: &[f32], side: usize, color: [f32; 3], extrapolate: bool) -> [f32; 4] {
+    let max_cell = (side - 2) as isize;
+    let position = color.map(|channel| {
+        let clamped = if extrapolate { channel } else { channel.clamp(0.0, 1.0) };
+        clamped * (side - 1) as f32
+    });
+    let low = position.map(|at| (at.floor() as isize).clamp(0, max_cell) as usize);
     let part: [f32; 3] = std::array::from_fn(|i| position[i] - low[i] as f32);
     let mut out = [0.0; 4];
     for corner in 0..8 {

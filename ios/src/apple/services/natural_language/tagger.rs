@@ -8,8 +8,8 @@
 //! overrides, and range/tag/hypothesis/enumeration methods.
 
 use super::engine::{
-    detect_languages, should_omit, tag_for_token, token_range_at, token_range_for, tokenize, TextToken,
-    OPTION_JOIN_NAMES,
+    detect_languages, should_omit, tag_for_token, tagger_token_range_at, tagger_token_range_for, tokenize_for_tagger,
+    TextToken, OPTION_JOIN_NAMES,
 };
 use super::{autoreleased_string, block_invoke_pointer, TextRange};
 use crate::apple::core_data::{collections, string};
@@ -316,7 +316,7 @@ extern "C" fn token_range_at_index(this: Id, _: Sel, index: usize, unit: isize) 
         .get(&this)
         .map(|state| state.text.clone())
         .unwrap_or_default();
-    token_range_at(&text, unit, index)
+    tagger_token_range_at(&text, unit, index)
 }
 
 extern "C" fn token_range_for_range(this: Id, _: Sel, query: TextRange, unit: isize) -> TextRange {
@@ -326,7 +326,7 @@ extern "C" fn token_range_for_range(this: Id, _: Sel, query: TextRange, unit: is
         .get(&this)
         .map(|state| state.text.clone())
         .unwrap_or_default();
-    token_range_for(&text, unit, query)
+    tagger_token_range_for(&text, unit, query)
 }
 
 fn collect_tags(
@@ -340,7 +340,7 @@ fn collect_tags(
         return Vec::new();
     }
     let query_end = query.end();
-    let tokens = tokenize(&snapshot.text, unit);
+    let tokens = tokenize_for_tagger(&snapshot.text, unit);
     let mut results = Vec::new();
     let mut index = 0usize;
     while index < tokens.len() {
@@ -407,7 +407,7 @@ extern "C" fn tag_at_index(
         }
         return 0;
     };
-    for token in tokenize(&snapshot.text, unit) {
+    for token in tokenize_for_tagger(&snapshot.text, unit) {
         if index >= token.range.location && index < token.range.end() {
             if !range_out.is_null() {
                 unsafe { *range_out = token.range };

@@ -226,22 +226,56 @@ pub(super) fn mix_builtin(mode: BuiltinBlend, front: [f32; 4], back: [f32; 4]) -
             output
         }
         BuiltinBlend::DarkerColor => {
-            let front_luma = 0.2125 * front[0] + 0.7154 * front[1] + 0.0721 * front[2];
-            let back_luma = 0.2125 * back[0] + 0.7154 * back[1] + 0.0721 * back[2];
-            if front_luma < back_luma {
-                front
+            let front_straight = if front_alpha > 0.0 {
+                [front[0] / front_alpha, front[1] / front_alpha, front[2] / front_alpha]
             } else {
-                back
-            }
+                [0.0; 3]
+            };
+            let back_straight = if back_alpha > 0.0 {
+                [back[0] / back_alpha, back[1] / back_alpha, back[2] / back_alpha]
+            } else {
+                [0.0; 3]
+            };
+            let front_luma = 0.3 * front_straight[0] + 0.59 * front_straight[1] + 0.11 * front_straight[2];
+            let back_luma = 0.3 * back_straight[0] + 0.59 * back_straight[1] + 0.11 * back_straight[2];
+            let chosen = if front_luma < back_luma {
+                front_straight
+            } else {
+                back_straight
+            };
+            let alpha = front_alpha + back_alpha - front_alpha * back_alpha;
+            [
+                (1.0 - back_alpha) * front[0] + (1.0 - front_alpha) * back[0] + front_alpha * back_alpha * chosen[0],
+                (1.0 - back_alpha) * front[1] + (1.0 - front_alpha) * back[1] + front_alpha * back_alpha * chosen[1],
+                (1.0 - back_alpha) * front[2] + (1.0 - front_alpha) * back[2] + front_alpha * back_alpha * chosen[2],
+                alpha,
+            ]
         }
         BuiltinBlend::LighterColor => {
-            let front_luma = 0.2125 * front[0] + 0.7154 * front[1] + 0.0721 * front[2];
-            let back_luma = 0.2125 * back[0] + 0.7154 * back[1] + 0.0721 * back[2];
-            if front_luma > back_luma {
-                front
+            let front_straight = if front_alpha > 0.0 {
+                [front[0] / front_alpha, front[1] / front_alpha, front[2] / front_alpha]
             } else {
-                back
-            }
+                [0.0; 3]
+            };
+            let back_straight = if back_alpha > 0.0 {
+                [back[0] / back_alpha, back[1] / back_alpha, back[2] / back_alpha]
+            } else {
+                [0.0; 3]
+            };
+            let front_luma = 0.3 * front_straight[0] + 0.59 * front_straight[1] + 0.11 * front_straight[2];
+            let back_luma = 0.3 * back_straight[0] + 0.59 * back_straight[1] + 0.11 * back_straight[2];
+            let chosen = if front_luma > back_luma {
+                front_straight
+            } else {
+                back_straight
+            };
+            let alpha = front_alpha + back_alpha - front_alpha * back_alpha;
+            [
+                (1.0 - back_alpha) * front[0] + (1.0 - front_alpha) * back[0] + front_alpha * back_alpha * chosen[0],
+                (1.0 - back_alpha) * front[1] + (1.0 - front_alpha) * back[1] + front_alpha * back_alpha * chosen[1],
+                (1.0 - back_alpha) * front[2] + (1.0 - front_alpha) * back[2] + front_alpha * back_alpha * chosen[2],
+                alpha,
+            ]
         }
     }
 }

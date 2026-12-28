@@ -43,14 +43,47 @@ pub(super) fn eased(share: f64) -> f64 {
 }
 
 /// Fills the part of `area` inside `extent` with `color(x, y)`, given whole pixels.
-pub(super) fn painted(area: Area, extent: Rect, color: impl Fn(i64, i64) -> [f32; 4]) -> Option<Raster> {
+pub(super) fn painted(area: Area, extent: Rect, color: impl Fn(i64, i64) -> [f32; 4] + Sync) -> Option<Raster> {
     let mut out = Raster::new(area)?;
     let inside = area_within(area, extent);
-    for y in inside.y..inside.top() {
-        for x in inside.x..inside.right() {
-            out.pixels[(y - area.y) as usize * area.width + (x - area.x) as usize] = color(x, y);
-        }
+    if inside.width == 0 || inside.height == 0 {
+        return Some(out);
     }
+    let threads = if inside.width * inside.height >= 65_536 {
+        std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .min(inside.height)
+    } else {
+        1
+    };
+    if threads <= 1 {
+        for y in inside.y..inside.top() {
+            for x in inside.x..inside.right() {
+                out.pixels[(y - area.y) as usize * area.width + (x - area.x) as usize] = color(x, y);
+            }
+        }
+        return Some(out);
+    }
+    let start_row = (inside.y - area.y) as usize;
+    let end_row = (inside.top() - area.y) as usize;
+    let start_column = (inside.x - area.x) as usize;
+    let rows_per_chunk = inside.height.div_ceil(threads);
+    let row_slice = &mut out.pixels[start_row * area.width..end_row * area.width];
+    let color_ref = &color;
+    std::thread::scope(|scope| {
+        for (chunk_index, chunk) in row_slice.chunks_mut(rows_per_chunk * area.width).enumerate() {
+            let chunk_start_y = inside.y + (chunk_index * rows_per_chunk) as i64;
+            scope.spawn(move || {
+                for (row_offset, row) in chunk.chunks_exact_mut(area.width).enumerate() {
+                    let y = chunk_start_y + row_offset as i64;
+                    for column in 0..inside.width {
+                        row[start_column + column] = color_ref(inside.x + column as i64, y);
+                    }
+                }
+            });
+        }
+    });
     Some(out)
 }
 

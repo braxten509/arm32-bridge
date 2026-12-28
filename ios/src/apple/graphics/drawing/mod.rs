@@ -131,8 +131,8 @@ pub(crate) use text::{
     MONOSPACE_TRAIT, REGULAR, TIGHT_LINES_TRAIT,
 };
 pub(crate) use text::{
-    lay_out, letter_at, letters_between, rich_box, Attached, Heights, Kind, Laid, Letter, Line, Measured, Paragraph,
-    Piece, Rich, Room, Style,
+    lay_out, letter_at, letters_between, look_bitmap, rich_box, Attached, Heights, Kind, Laid, Letter, Line, Measured,
+    Paragraph, Piece, Rich, Room, Style,
 };
 pub use text::{text_box, text_pictures, TextLook};
 pub use ui_image::{cf_release_provider, cf_retain_provider, encode_png, orient, straight_pixels, uikit_image_from_cg};

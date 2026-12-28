@@ -299,12 +299,24 @@ extern "C" fn color_space(_this: Id, _: Sel) -> Id {
 
 extern "C" fn color_text(this: Id, _: Sel) -> Id {
     let [red, green, blue, alpha] = rgba_of(this).unwrap_or_default();
-    string::hand_out(&format!("{red} {green} {blue} {alpha}"))
+    string::hand_out(&format!(
+        "{} {} {} {}",
+        format_short(red),
+        format_short(green),
+        format_short(blue),
+        format_short(alpha)
+    ))
 }
 
 extern "C" fn color_description(this: Id, _: Sel) -> Id {
     let [red, green, blue, alpha] = rgba_of(this).unwrap_or_default();
-    string::hand_out(&format!("<CIColor {this:#x} ({red} {green} {blue} {alpha}) sRGB>"))
+    string::hand_out(&format!(
+        "<CIColor {this:#x} ({} {} {} {}) sRGB>",
+        format_short(red),
+        format_short(green),
+        format_short(blue),
+        format_short(alpha)
+    ))
 }
 
 extern "C" fn color_equal(this: Id, _: Sel, other: Id) -> bool {
@@ -490,9 +502,53 @@ extern "C" fn vector_transform(this: Id, _: Sel) -> Transform {
 
 extern "C" fn vector_text(this: Id, _: Sel) -> Id {
     let parts: Vec<String> = values_of(this)
-        .map(|values| values.iter().map(f64::to_string).collect())
+        .map(|values| values.iter().map(|&number| format_short(number)).collect())
         .unwrap_or_default();
     string::hand_out(&format!("[{}]", parts.join(" ")))
+}
+
+/// Formats `number` like C's `%g` (six significant digits, trimming trailing fractional zeros).
+fn format_short(number: f64) -> String {
+    if !number.is_finite() {
+        return number.to_string();
+    }
+    if number == 0.0 {
+        return "0".to_string();
+    }
+    let magnitude = number.abs();
+    let exponent = magnitude.log10().floor() as i32;
+    if (-4..6).contains(&exponent) {
+        let decimals = (5 - exponent).max(0) as usize;
+        let text = format!("{number:.decimals$}");
+        trim_trailing_zeros(text)
+    } else {
+        let scientific = format!("{number:.5e}");
+        let Some((mantissa, power)) = scientific.split_once('e') else {
+            return scientific;
+        };
+        let clean_mantissa = trim_trailing_zeros(mantissa.to_string());
+        let exp_value: i32 = power.parse().unwrap_or(0);
+        if exp_value >= 0 {
+            format!("{clean_mantissa}e+{exp_value:02}")
+        } else {
+            format!("{clean_mantissa}e-{:02}", -exp_value)
+        }
+    }
+}
+
+fn trim_trailing_zeros(mut text: String) -> String {
+    if text.contains('.') {
+        while text.ends_with('0') {
+            text.pop();
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+    }
+    if text == "-0" {
+        return "0".to_string();
+    }
+    text
 }
 
 extern "C" fn vector_equal(this: Id, _: Sel, other: Id) -> bool {

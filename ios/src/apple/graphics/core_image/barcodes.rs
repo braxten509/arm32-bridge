@@ -7,7 +7,9 @@
 //! detector and Reed-Solomon decoder, Aztec bullseye decoder, PDF417 bar-cluster decoder, and
 //! Code 128 1D scanner.
 
+use super::barcode_datamatrix_decode::detect_datamatrix_all;
 use super::barcode_formats::{bounds_of_corners, BitReader};
+use super::barcode_one_dimension::{scan_one_dimension, SymbologyMask};
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple_objects::runtime::Id;
 
@@ -16,11 +18,26 @@ pub(super) const QR_FORMAT_MASK: u32 = 0x5412;
 
 /// Symbology recognized by the barcode scanner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
 pub(crate) enum BarcodeSymbology {
-    Qr,
-    Aztec,
-    Pdf417,
-    Code128,
+    Qr = 0,
+    Aztec = 1,
+    Pdf417 = 2,
+    DataMatrix = 3,
+    Code128 = 4,
+    Ean13 = 5,
+    Ean8 = 6,
+    UpcE = 7,
+    Code39 = 8,
+    Code39Checksum = 9,
+    Code39FullAscii = 10,
+    Code39FullAsciiChecksum = 11,
+    Code93 = 12,
+    I2of5 = 13,
+    I2of5Checksum = 14,
+    Itf14 = 15,
+    Codabar = 16,
+    MsiPlessey = 17,
 }
 
 /// One decoded barcode with its image-space corners, payload text, and raw metadata.
@@ -38,6 +55,7 @@ pub(crate) struct DecodedBarcode {
     pub(crate) mask_pattern: u8,
     pub(crate) correction_level: isize,
     pub(crate) is_compact: bool,
+    pub(crate) is_inverted: bool,
     pub(crate) rows: isize,
     pub(crate) columns: isize,
 }
@@ -52,26 +70,87 @@ pub(crate) fn descriptor_for(barcode: &DecodedBarcode) -> Id {
     super::barcode_formats::descriptor_for(barcode)
 }
 
-/// Scans a grayscale image (`width * height`, top-down, 0..=255) for QR, Aztec, PDF417, and Code 128 barcodes.
+/// Scans a grayscale image (`width * height`, top-down, 0..=255) for all supported barcodes.
 pub(crate) fn scan_barcodes(gray: &[u8], width: usize, height: usize, qr_only: bool) -> Vec<DecodedBarcode> {
-    if width < 16 || height < 4 || gray.len() < width * height {
+    let mask = if qr_only {
+        SymbologyMask::qr_only()
+    } else {
+        SymbologyMask::all()
+    };
+    scan_barcodes_with_mask(gray, width, height, mask)
+}
+
+/// Scans a grayscale image while restricting results to `allowed` Vision symbology names when given.
+pub(crate) fn scan_barcodes_filtered(
+    gray: &[u8],
+    width: usize,
+    height: usize,
+    allowed: Option<&[String]>,
+) -> Vec<DecodedBarcode> {
+    let mask = match allowed {
+        Some(names) => SymbologyMask::from_vision_names(names),
+        None => SymbologyMask::all(),
+    };
+    scan_barcodes_with_mask(gray, width, height, mask)
+}
+
+fn push_unique_barcode(results: &mut Vec<DecodedBarcode>, candidate: DecodedBarcode) {
+    let duplicate = results.iter().any(|existing| {
+        existing.symbology == candidate.symbology
+            && existing.message == candidate.message
+            && (existing.bounds.origin.x - candidate.bounds.origin.x).abs() < 24.0
+            && (existing.bounds.origin.y - candidate.bounds.origin.y).abs() < 24.0
+    });
+    if !duplicate {
+        results.push(candidate);
+    }
+}
+
+fn scan_barcodes_with_mask(gray: &[u8], width: usize, height: usize, mask: SymbologyMask) -> Vec<DecodedBarcode> {
+    if width < 10 || height < 2 || gray.len() < width * height {
         return Vec::new();
     }
-    let binary = binarize(gray, width, height);
     let mut results = Vec::new();
-    if let Some(found) = detect_qr(&binary, width, height) {
-        results.push(found);
+    let need_two_dimensional = mask.contains(BarcodeSymbology::Qr)
+        || mask.contains(BarcodeSymbology::Aztec)
+        || mask.contains(BarcodeSymbology::Pdf417)
+        || mask.contains(BarcodeSymbology::DataMatrix);
+    if need_two_dimensional && width >= 10 && height >= 10 {
+        let binary = binarize(gray, width, height);
+        let inverted: Vec<bool> = binary.iter().map(|&bit| !bit).collect();
+        for (polarity_bits, is_inverted) in [(&binary, false), (&inverted, true)] {
+            if mask.contains(BarcodeSymbology::Qr) {
+                for found in detect_qr_all(polarity_bits, width, height, is_inverted) {
+                    push_unique_barcode(&mut results, found);
+                }
+            }
+            if mask.contains(BarcodeSymbology::Aztec) {
+                if let Some(mut found) = super::barcode_formats::detect_aztec(polarity_bits, width, height) {
+                    found.is_inverted = is_inverted;
+                    push_unique_barcode(&mut results, found);
+                }
+            }
+            if mask.contains(BarcodeSymbology::Pdf417) {
+                if let Some(mut found) = super::barcode_formats::detect_pdf417(polarity_bits, width, height) {
+                    found.is_inverted = is_inverted;
+                    push_unique_barcode(&mut results, found);
+                }
+            }
+            if mask.contains(BarcodeSymbology::DataMatrix) {
+                for found in detect_datamatrix_all(polarity_bits, width, height, is_inverted) {
+                    push_unique_barcode(&mut results, found);
+                }
+            }
+        }
     }
-    if !qr_only {
-        if let Some(found) = super::barcode_formats::detect_aztec(&binary, width, height) {
-            results.push(found);
+    if mask.has_any_linear() {
+        for found in scan_one_dimension(gray, width, height, mask) {
+            push_unique_barcode(&mut results, found);
         }
-        if let Some(found) = super::barcode_formats::detect_pdf417(&binary, width, height) {
-            results.push(found);
-        }
-        if results.is_empty() {
+        if mask.contains(BarcodeSymbology::Code128) && results.is_empty() && width >= 16 && height >= 4 {
+            let binary = binarize(gray, width, height);
             if let Some(found) = super::barcode_formats::detect_code128(&binary, width, height) {
-                results.push(found);
+                push_unique_barcode(&mut results, found);
             }
         }
     }
@@ -224,7 +303,7 @@ fn find_qr_finders(binary: &[bool], width: usize, height: usize) -> Vec<FinderCe
         }
     }
     centers.sort_by(|left, right| right.1.cmp(&left.1));
-    centers.into_iter().take(3).map(|(center, _)| center).collect()
+    centers.into_iter().take(18).map(|(center, _)| center).collect()
 }
 
 fn merge_finder(list: &mut Vec<(FinderCenter, usize)>, candidate: FinderCenter) {
@@ -242,15 +321,54 @@ fn merge_finder(list: &mut Vec<(FinderCenter, usize)>, candidate: FinderCenter) 
     list.push((candidate, 1));
 }
 
-fn detect_qr(binary: &[bool], width: usize, height: usize) -> Option<DecodedBarcode> {
+fn detect_qr_all(binary: &[bool], width: usize, height: usize, is_inverted: bool) -> Vec<DecodedBarcode> {
     let finders = find_qr_finders(binary, width, height);
     if finders.len() < 3 {
-        return None;
+        return Vec::new();
     }
-    let (top_left, top_right, bottom_left) = order_qr_finders([finders[0], finders[1], finders[2]]);
+    let mut found = Vec::new();
+    let count = finders.len();
+    for first in 0..count {
+        for second in first + 1..count {
+            for third in second + 1..count {
+                let triplet = [finders[first], finders[second], finders[third]];
+                let min_module = triplet[0]
+                    .module_size
+                    .min(triplet[1].module_size)
+                    .min(triplet[2].module_size);
+                let max_module = triplet[0]
+                    .module_size
+                    .max(triplet[1].module_size)
+                    .max(triplet[2].module_size);
+                if min_module <= 0.0 || max_module > min_module * 1.8 {
+                    continue;
+                }
+                if let Some(decoded) = decode_qr_triplet(binary, width, height, triplet, is_inverted) {
+                    push_unique_barcode(&mut found, decoded);
+                }
+            }
+        }
+    }
+    found
+}
+
+fn decode_qr_triplet(
+    binary: &[bool],
+    width: usize,
+    height: usize,
+    triplet: [FinderCenter; 3],
+    is_inverted: bool,
+) -> Option<DecodedBarcode> {
+    let (top_left, top_right, bottom_left) = order_qr_finders(triplet);
     let avg_module = (top_left.module_size + top_right.module_size + bottom_left.module_size) / 3.0;
     let dist_top = (top_right.x - top_left.x).hypot(top_right.y - top_left.y);
     let dist_left = (bottom_left.x - top_left.x).hypot(bottom_left.y - top_left.y);
+    if dist_top < avg_module * 10.0 || dist_left < avg_module * 10.0 {
+        return None;
+    }
+    if (dist_top / dist_left - 1.0).abs() > 0.35 {
+        return None;
+    }
     let span_modules = ((dist_top + dist_left) * 0.5 / avg_module).round() as isize;
     let dimension = ((span_modules + 7) / 4 * 4 + 1).clamp(21, 177) as usize;
     let version = ((dimension - 17) / 4) as isize;
@@ -315,6 +433,7 @@ fn detect_qr(binary: &[bool], width: usize, height: usize) -> Option<DecodedBarc
         mask_pattern,
         correction_level,
         is_compact: false,
+        is_inverted,
         rows: dimension as isize,
         columns: dimension as isize,
     })

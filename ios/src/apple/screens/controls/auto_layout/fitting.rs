@@ -43,6 +43,11 @@ pub(super) fn register() {
 
 /// The size `view` takes when it is wished to be `wanted`, with a strength for each direction.
 pub(in crate::apple::screens) fn fitting_size(view: Id, wanted: Size, strengths: [f64; 2]) -> Size {
+    told_size(view, wanted, strengths).unwrap_or_else(|| size_without_rules(view, wanted))
+}
+
+/// As `fitting_size`, but nothing when no rule says anything of the view's own width or height.
+pub(in crate::apple::screens) fn told_size(view: Id, wanted: Size, strengths: [f64; 2]) -> Option<Size> {
     passes::update_rules(view, 0);
     let insets = alignment_insets_of(view);
     // As Apple's: the wish is for what the insets leave, so a view asked to be 100 wide becomes wider by them.
@@ -61,15 +66,15 @@ pub(in crate::apple::screens) fn fitting_size(view: Id, wanted: Size, strengths:
     };
     let mut found = solve::work_out(view, view, wish, &mut FxHashSet::default());
     if !is_told.get() {
-        return size_without_rules(view, wanted);
+        return None;
     }
     let scale = screen_points().2.max(1.0);
     let whole = |value: f64| ((value * scale - PIXEL_ERROR).ceil() / scale).max(0.0);
     let size = found.size_of(view);
-    Size {
+    Some(Size {
         width: whole(size.width + insets.left + insets.right),
         height: whole(size.height + insets.top + insets.bottom),
-    }
+    })
 }
 
 /// A control asks for its own size; a view without rules inside has the size it has.

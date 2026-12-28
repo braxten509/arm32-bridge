@@ -430,6 +430,8 @@ fn bind_arguments(arguments: Id) -> Vec<BoundArg> {
     if arguments == 0 {
         return Vec::new();
     }
+    let ui_color = runtime::class_named("UIColor");
+    let cg_color = runtime::class_named("CGColor");
     collections::array_items(arguments)
         .into_iter()
         .map(|item| {
@@ -439,8 +441,8 @@ fn bind_arguments(arguments: Id) -> Vec<BoundArg> {
                 } else {
                     BoundArg::Image(sampler.recipe)
                 }
-            } else if let Some(rgba) = rgba_of(item).or_else(|| color_rgba(item)) {
-                BoundArg::Value(Value::Vec4(rgba.map(|channel| channel as f32)))
+            } else if collections::is_number(item) {
+                BoundArg::Value(Value::Float(collections::number_as_f64(item) as f32))
             } else if let Some(values) = values_of(item) {
                 let lanes: Vec<f32> = values.iter().map(|&number| number as f32).collect();
                 let value = match lanes.len() {
@@ -451,8 +453,14 @@ fn bind_arguments(arguments: Id) -> Vec<BoundArg> {
                     _ => Value::Vec4([lanes[0], lanes[1], lanes[2], lanes[3]]),
                 };
                 BoundArg::Value(value)
-            } else if collections::is_number(item) {
-                BoundArg::Value(Value::Float(collections::number_as_f64(item) as f32))
+            } else if let Some(rgba) = rgba_of(item).or_else(|| {
+                if runtime::is_kind_of(item, ui_color) || runtime::is_kind_of(item, cg_color) {
+                    color_rgba(item)
+                } else {
+                    None
+                }
+            }) {
+                BoundArg::Value(Value::Vec4(rgba.map(|channel| channel as f32)))
             } else {
                 BoundArg::Value(Value::Float(0.0))
             }

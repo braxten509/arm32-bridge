@@ -158,15 +158,26 @@ pub(super) fn register() {
     );
 }
 
-/// Color management is off when the working color space option is `NSNull`.
+/// Working space is linear light unless color management is off (`NSNull`) or a non-linear
+/// working color space such as sRGB was requested explicitly.
 fn is_linear(options: Id) -> bool {
     if options == 0 || !collections::is_dictionary(options) {
         return true;
     }
     let null = runtime::class_named("NSNull");
-    !collections::dictionary_pairs(options)
-        .into_iter()
-        .any(|(key, value)| string::get(key) == "working_color_space" && runtime::is_kind_of(value, null))
+    for (key, value) in collections::dictionary_pairs(options) {
+        if string::get(key) != "working_color_space" {
+            continue;
+        }
+        if value == 0 || runtime::is_kind_of(value, null) {
+            return false;
+        }
+        if let Some(space_name) = crate::apple::graphics::drawing::space_name_of(value) {
+            return space_name.contains("Linear");
+        }
+        return false;
+    }
+    true
 }
 
 fn state(target: Target, options: Id) -> Payload {

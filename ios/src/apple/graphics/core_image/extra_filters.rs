@@ -193,12 +193,34 @@ pub(super) fn build_extra(name: &str, inputs: &dyn Inputs) -> Option<Arc<Recipe>
         "CIPerspectiveCorrection" => {
             let corners =
                 ["inputTopLeft", "inputTopRight", "inputBottomRight", "inputBottomLeft"].map(|key| point(inputs, key));
-            let top_width = (corners[1].0 - corners[0].0).hypot(corners[1].1 - corners[0].1);
-            let bottom_width = (corners[2].0 - corners[3].0).hypot(corners[2].1 - corners[3].1);
-            let left_height = (corners[0].0 - corners[3].0).hypot(corners[0].1 - corners[3].1);
-            let right_height = (corners[1].0 - corners[2].0).hypot(corners[1].1 - corners[2].1);
-            let width = finite_clamped((top_width + bottom_width) * 0.5, 1.0, 16384.0, 1.0).round();
-            let height = finite_clamped((left_height + right_height) * 0.5, 1.0, 16384.0, 1.0).round();
+            let whole = input.extent();
+            let crop = inputs.optional_number("inputCrop").unwrap_or(1.0) != 0.0;
+            let low_x = corners.iter().fold(f64::INFINITY, |low, corner| low.min(corner.0));
+            let high_x = corners
+                .iter()
+                .fold(f64::NEG_INFINITY, |high, corner| high.max(corner.0));
+            let low_y = corners.iter().fold(f64::INFINITY, |low, corner| low.min(corner.1));
+            let high_y = corners
+                .iter()
+                .fold(f64::NEG_INFINITY, |high, corner| high.max(corner.1));
+            let outside = crop
+                && !super::recipe::is_endless(whole)
+                && (high_x <= whole.origin.x
+                    || low_x >= whole.origin.x + whole.size.width
+                    || high_y <= whole.origin.y
+                    || low_y >= whole.origin.y + whole.size.height);
+            let (width, height) = if outside {
+                (0.0, 0.0)
+            } else {
+                let top_width = (corners[1].0 - corners[0].0).hypot(corners[1].1 - corners[0].1);
+                let bottom_width = (corners[2].0 - corners[3].0).hypot(corners[2].1 - corners[3].1);
+                let left_height = (corners[0].0 - corners[3].0).hypot(corners[0].1 - corners[3].1);
+                let right_height = (corners[1].0 - corners[2].0).hypot(corners[1].1 - corners[2].1);
+                (
+                    finite_clamped((top_width + bottom_width) * 0.5, 1.0, 16384.0, 1.0).round(),
+                    finite_clamped((left_height + right_height) * 0.5, 1.0, 16384.0, 1.0).round(),
+                )
+            };
             made(ExtraWarp {
                 input,
                 kind: ExtraWarpKind::PerspectiveCorrection {

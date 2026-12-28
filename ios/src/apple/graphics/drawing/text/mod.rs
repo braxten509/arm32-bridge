@@ -36,7 +36,7 @@ pub(crate) use fonts::{
     load_face_from_path, loaded_face_named, name_for_face, own_names, register_custom_font, stand_in_measures,
     stand_in_shape, stand_in_widths, unregister_custom_font, LetterShape, LoadedFace,
 };
-pub(crate) use labels::{render_plain_text_page, rich_box};
+pub(crate) use labels::{look_bitmap, render_plain_text_page, rich_box};
 pub use labels::{text_box, text_pictures, TextLook};
 pub(crate) use layout::{lay_out, Heights, Laid, Line, Measured, Room};
 pub(crate) use letter_widths::{

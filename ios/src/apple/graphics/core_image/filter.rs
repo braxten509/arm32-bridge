@@ -7,28 +7,28 @@
 //! Main parts, in order: `apply_named`, `register`, class makers, instance methods, and the
 //! `Inputs` reader over a filter's stored values.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
-use super::color::{new_color, new_vector, rgba_of, values_of};
-use super::filter_list::{all_kinds, build, kind_at, kind_named, FilterKind, Inputs, Start};
+use super::catalogue::{all_specs, meta_object, spec_at, spec_named, FilterSpec};
+use super::color::{rgba_of, values_of};
+use super::filter_list::{build, Inputs};
 use super::image::{new_image, recipe_of};
 use super::recipe::Recipe;
 use super::{copy_is_self, counted_class, make, payload, Payload};
 use crate::apple::core_data::{collections, data, string};
-use crate::apple::graphics::drawing::color_rgba;
+use crate::apple::graphics::drawing::{color_rgba, space_of, Space};
 use crate::apple::graphics::geometry::{Transform, IDENTITY};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
-/// Property holding the filter's place in `all_kinds`, plus one.
+/// Property holding the filter's place in `all_specs`, plus one.
 const KIND: &str = "CIFilterKind";
 /// Property holding a name the game gave the filter.
 const NAME: &str = "CIFilterName";
 const DISABLED: &str = "CIFilterDisabled";
-const BUILT_IN: &str = "CICategoryBuiltIn";
-const TRANSFORM_ENCODING: &str = "{CGAffineTransform=dddddd}";
 
 /// `-[CIImage imageByApplyingFilter:withInputParameters:]`: the output, or the empty image
 /// Core Image gives for an unknown filter or missing input.
@@ -39,7 +39,7 @@ pub(super) fn apply_named(name: &str, image: Id, parameters: Id) -> Id {
         return new_image(Arc::new(Recipe::Empty));
     }
     set_parameters(filter, parameters);
-    let key = string::make("inputImage");
+    let key = string::hand_out("inputImage");
     runtime::send(filter, "setValue:forKey:", &[image, key]);
     match runtime::send(filter, "outputImage", &[]) {
         0 => new_image(Arc::new(Recipe::Empty)),
@@ -78,17 +78,17 @@ pub(super) fn register() {
     );
 }
 
-fn kind_of(filter: Id) -> Option<&'static FilterKind> {
+fn spec_of(filter: Id) -> Option<&'static FilterSpec> {
     let index = property_get(filter, KIND)? as usize;
-    kind_at(index.checked_sub(1)?)
+    spec_at(index.checked_sub(1)?)
 }
 
 /// The static text naming the input `key` of a filter.
 fn input_of(filter: Id, key: &str) -> Option<&'static str> {
-    kind_of(filter)?
+    spec_of(filter)?
         .inputs
         .iter()
-        .map(|&(input, _)| input)
+        .map(|input| input.key)
         .find(|&input| input == key)
 }
 
@@ -101,7 +101,7 @@ fn new_filter(class: Class, name: &str) -> Id {
     if let Some(custom) = super::raw_and_extras::custom_filter_named(name) {
         return custom;
     }
-    let Some(index) = kind_named(name) else { return 0 };
+    let Some(index) = spec_named(name) else { return 0 };
     // Its values are properties; the payload only gets it counted and freed.
     let filter = counted::autorelease(make(class, Payload::Vector(Arc::default())));
     property_set(filter, KIND, index as u64 + 1);
@@ -110,27 +110,10 @@ fn new_filter(class: Class, name: &str) -> Id {
 }
 
 fn apply_defaults(filter: Id) {
-    let Some(kind) = kind_of(filter) else { return };
-    for &(key, start) in kind.inputs {
-        let value = match start {
-            Start::Image => continue,
-            Start::Data | Start::Space | Start::OptionalNumber | Start::Object(_) => 0,
-            other => start_object(other),
-        };
-        property_set_object(filter, key, value);
-    }
-}
-
-/// A default as the object `valueForKey:` hands out.
-fn start_object(start: Start) -> Id {
-    match start {
-        Start::Number(number) => collections::number_float(number),
-        Start::Bool(flag) => collections::number_bool(flag),
-        Start::Text(value) => counted::autorelease(string::make(value)),
-        Start::Vector(values) => new_vector(values),
-        Start::Color(rgba) => new_color(rgba),
-        Start::Transform => collections::value_with(TRANSFORM_ENCODING, &IDENTITY),
-        Start::Image | Start::Data | Start::Space | Start::OptionalNumber | Start::Object(_) => 0,
+    let Some(spec) = spec_of(filter) else { return };
+    for input in &spec.inputs {
+        let value = input.start_value.as_ref().map_or(0, meta_object);
+        property_set_object(filter, input.key, value);
     }
 }
 
@@ -183,20 +166,17 @@ extern "C" fn with_parameters(class: Class, _: Sel, name: Id, parameters: Id) ->
     filter
 }
 
-fn names_of(wanted: impl Fn(&FilterKind) -> bool) -> Id {
-    let names: Vec<Id> = all_kinds()
-        .filter(|kind| wanted(kind))
-        .map(|kind| string::hand_out(kind.name))
+fn names_of(wanted: impl Fn(&FilterSpec) -> bool) -> Id {
+    let names: Vec<Id> = all_specs()
+        .iter()
+        .filter(|spec| wanted(spec))
+        .map(|spec| string::hand_out(spec.name))
         .collect();
-    let list = collections::array_from(&names);
-    for name_id in names {
-        counted::release(name_id);
-    }
-    counted::autorelease(list)
+    collections::array_autoreleased(&names)
 }
 
-fn in_category(kind: &FilterKind, category: &str) -> bool {
-    categories_for(kind).contains(&category)
+fn in_category(spec: &FilterSpec, category: &str) -> bool {
+    spec.groups.contains(&category)
 }
 
 extern "C" fn names_in_category(_: Class, _: Sel, category: Id) -> Id {
@@ -204,7 +184,7 @@ extern "C" fn names_in_category(_: Class, _: Sel, category: Id) -> Id {
         return names_of(|_| true);
     }
     let category = string::get(category);
-    names_of(|kind| in_category(kind, &category))
+    names_of(|spec| in_category(spec, &category))
 }
 
 /// The filters in every one of the categories; all of them for nil.
@@ -217,24 +197,47 @@ extern "C" fn names_in_categories(_: Class, _: Sel, categories: Id) -> Id {
             .map(string::get)
             .collect()
     };
-    names_of(|kind| categories.iter().all(|category| in_category(kind, category)))
+    names_of(|spec| categories.iter().all(|category| in_category(spec, category)))
+}
+
+fn unsupported_reason(name: &str) -> Option<&'static str> {
+    match name {
+        "CICoreMLModelFilter" => Some("running Core ML models is not supported here"),
+        "CIPersonSegmentation" => Some("on-device person segmentation models are not available here"),
+        "CISaliencyMapFilter" => Some("on-device saliency models are not available here"),
+        "CICameraCalibrationLensCorrection" => Some("camera calibration lens tables are not available here"),
+        _ => None,
+    }
+}
+
+fn log_unsupported_once(name: &'static str, reason: &'static str) {
+    static LOGGED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+    let mut guard = LOGGED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let seen = guard.get_or_insert_with(HashSet::new);
+    if seen.insert(name) {
+        crate::log!("CoreImage: {name} returned nil because {reason}");
+    }
 }
 
 extern "C-unwind" fn output_image(this: Id, _: Sel) -> Id {
-    let Some(kind) = kind_of(this) else {
+    let Some(spec) = spec_of(this) else {
         return property_get(this, "inputImage").unwrap_or(0) as Id;
     };
     // A disabled filter passes its input through.
     if property_get(this, DISABLED) == Some(1) {
         return property_get(this, "inputImage").unwrap_or(0) as Id;
     }
-    build(kind.name, &Stored(this)).map_or(0, new_image)
+    if let Some(reason) = unsupported_reason(spec.name) {
+        log_unsupported_once(spec.name, reason);
+        return 0;
+    }
+    build(spec.name, &Stored(this)).map_or(0, new_image)
 }
 
 extern "C" fn name(this: Id, _: Sel) -> Id {
     match property_get(this, NAME) {
         Some(name) if name != 0 => name as Id,
-        _ => kind_of(this).map_or(0, |kind| string::hand_out(kind.name)),
+        _ => spec_of(this).map_or(0, |spec| string::hand_out(spec.name)),
     }
 }
 
@@ -255,48 +258,17 @@ extern "C" fn set_defaults(this: Id, _: Sel) {
 }
 
 extern "C" fn input_keys(this: Id, _: Sel) -> Id {
-    let keys: Vec<Id> = kind_of(this)
-        .map(|kind| kind.inputs.iter().map(|&(key, _)| string::hand_out(key)).collect())
+    let keys: Vec<Id> = spec_of(this)
+        .map(|spec| spec.inputs.iter().map(|input| string::hand_out(input.key)).collect())
         .unwrap_or_default();
-    let list = collections::array_from(&keys);
-    for key_id in keys {
-        counted::release(key_id);
-    }
-    counted::autorelease(list)
+    collections::array_autoreleased(&keys)
 }
 
-extern "C" fn output_keys(_this: Id, _: Sel) -> Id {
-    collections::array_autoreleased(&[string::hand_out("outputImage")])
-}
-
-fn class_of_start(start: Start) -> &'static str {
-    match start {
-        Start::Image => "CIImage",
-        Start::Number(_) | Start::OptionalNumber | Start::Bool(_) => "NSNumber",
-        Start::Text(_) => "NSString",
-        Start::Vector(_) => "CIVector",
-        Start::Color(_) => "CIColor",
-        Start::Transform => "NSValue",
-        Start::Data => "NSData",
-        Start::Space => "NSObject",
-        Start::Object(name) => name,
-    }
-}
-
-fn categories_for(kind: &FilterKind) -> Vec<&'static str> {
-    let mut list = vec![kind.category, "CICategoryVideo", "CICategoryStillImage"];
-    if matches!(
-        kind.category,
-        "CICategoryColorAdjustment" | "CICategoryColorEffect" | "CICategoryCompositeOperation"
-    ) {
-        list.push("CICategoryInterlaced");
-        list.push("CICategoryNonSquarePixels");
-    }
-    if kind.category != "CICategoryHalftoneEffect" && kind.category != "CICategoryCompositeOperation" {
-        list.push("CICategoryHighDynamicRange");
-    }
-    list.push(BUILT_IN);
-    list
+extern "C" fn output_keys(this: Id, _: Sel) -> Id {
+    let keys: Vec<Id> = spec_of(this)
+        .map(|spec| spec.outputs.iter().map(|&key| string::hand_out(key)).collect())
+        .unwrap_or_else(|| vec![string::hand_out("outputImage")]);
+    collections::array_autoreleased(&keys)
 }
 
 fn dictionary(pairs: &[(&str, Id)]) -> Id {
@@ -309,23 +281,49 @@ fn dictionary(pairs: &[(&str, Id)]) -> Id {
 }
 
 extern "C" fn attributes(this: Id, _: Sel) -> Id {
-    let Some(kind) = kind_of(this) else {
+    let Some(spec) = spec_of(this) else {
         return counted::autorelease(collections::dictionary_from(&[]));
     };
-    let categories: Vec<Id> = categories_for(kind).into_iter().map(string::hand_out).collect();
+    let categories: Vec<Id> = spec.groups.iter().map(|&group| string::hand_out(group)).collect();
     let categories = collections::array_autoreleased(&categories);
     let mut pairs = vec![
-        ("CIAttributeFilterName", string::hand_out(kind.name)),
-        ("CIAttributeFilterDisplayName", string::hand_out(kind.display)),
+        ("CIAttributeFilterName", string::hand_out(spec.name)),
+        ("CIAttributeFilterDisplayName", string::hand_out(&spec.display)),
         ("CIAttributeFilterCategories", categories),
     ];
-    for &(key, start) in kind.inputs {
-        let entry = dictionary(&[
-            ("CIAttributeClass", string::hand_out(class_of_start(start))),
-            ("CIAttributeDefault", start_object(start)),
-            ("CIAttributeName", string::hand_out(key)),
-        ]);
-        pairs.push((key, entry));
+    if let Some(version) = spec.since_ios {
+        pairs.push(("CIAttributeFilterAvailable_iOS", string::hand_out(version)));
+    }
+    if let Some(version) = spec.since_mac {
+        pairs.push(("CIAttributeFilterAvailable_Mac", string::hand_out(version)));
+    }
+    for input in &spec.inputs {
+        let mut fields = vec![
+            ("CIAttributeClass", string::hand_out(input.class_name)),
+            ("CIAttributeName", string::hand_out(input.key)),
+        ];
+        if let Some(kind) = input.attribute_type {
+            fields.push(("CIAttributeType", string::hand_out(kind)));
+        }
+        if let Some(value) = &input.default_value {
+            fields.push(("CIAttributeDefault", meta_object(value)));
+        }
+        if let Some(value) = &input.identity_value {
+            fields.push(("CIAttributeIdentity", meta_object(value)));
+        }
+        if let Some(value) = &input.min_value {
+            fields.push(("CIAttributeMin", meta_object(value)));
+        }
+        if let Some(value) = &input.max_value {
+            fields.push(("CIAttributeMax", meta_object(value)));
+        }
+        if let Some(value) = &input.slider_min {
+            fields.push(("CIAttributeSliderMin", meta_object(value)));
+        }
+        if let Some(value) = &input.slider_max {
+            fields.push(("CIAttributeSliderMax", meta_object(value)));
+        }
+        pairs.push((input.key, dictionary(&fields)));
     }
     dictionary(&pairs)
 }
@@ -459,7 +457,12 @@ impl Inputs for Stored {
         Stored::object(self, key)
     }
 
-    fn has_space(&self, key: &'static str) -> bool {
-        self.object(key) != 0
+    fn color_space(&self, key: &'static str) -> Option<Space> {
+        let object = self.object(key);
+        if object == 0 {
+            None
+        } else {
+            Some(space_of(object))
+        }
     }
 }

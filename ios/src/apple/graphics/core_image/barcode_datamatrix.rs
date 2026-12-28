@@ -8,18 +8,18 @@
 //! with all four ISO/IEC 16022 Annex F corner cases.
 
 /// Geometry of one ISO/IEC 16022 ECC 200 symbol size.
-struct MatrixSpec {
-    rows: usize,
-    columns: usize,
-    region_rows: usize,
-    region_columns: usize,
-    data_codewords: usize,
-    ecc_codewords: usize,
-    blocks: usize,
+pub(super) struct MatrixSpec {
+    pub(super) rows: usize,
+    pub(super) columns: usize,
+    pub(super) region_rows: usize,
+    pub(super) region_columns: usize,
+    pub(super) data_codewords: usize,
+    pub(super) ecc_codewords: usize,
+    pub(super) blocks: usize,
 }
 
 /// All 24 square and 6 rectangular ECC 200 Data Matrix specifications.
-const DATAMATRIX_SPECS: &[MatrixSpec] = &[
+pub(super) const DATAMATRIX_SPECS: &[MatrixSpec] = &[
     MatrixSpec {
         rows: 10,
         columns: 10,

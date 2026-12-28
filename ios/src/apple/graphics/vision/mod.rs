@@ -8,6 +8,7 @@
 //! error helper, and public C geometry and element-size functions.
 
 mod algorithms;
+mod contours;
 mod execution;
 mod geometry;
 mod geometry_utilities;
@@ -91,9 +92,10 @@ pub fn register(registry: &mut Registry) {
 /// Invokes `-[NSObject dealloc]` after removing Vision side-table entries.
 pub(super) fn call_nsobject_dealloc(this: Id) {
     let selector = runtime::sel("dealloc");
+    let base_class = runtime::class_named("NSObject");
     let implementation = {
         let mut state = runtime::lock();
-        state.lookup(runtime::class_named("NSObject"), selector)
+        state.lookup(base_class, selector)
     };
     if let Some(function) = implementation {
         let dealloc: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(function) };
@@ -204,34 +206,26 @@ extern "C" fn normalized_rect_for_image_roi(image_rect: Rect, width: usize, heig
     Rect::new(origin.x, origin.y, opposite.x - origin.x, opposite.y - origin.y)
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Vector2Float {
-    x: f32,
-    y: f32,
+fn unpack_vector2_float(packed: f64) -> (f64, f64) {
+    let bits = packed.to_bits();
+    let horizontal = f32::from_bits(bits as u32) as f64;
+    let vertical = f32::from_bits((bits >> 32) as u32) as f64;
+    (horizontal, vertical)
 }
 
-extern "C" fn image_point_for_face_landmark(
-    landmark: Vector2Float,
-    face_box: Rect,
-    width: usize,
-    height: usize,
-) -> Point {
+extern "C" fn image_point_for_face_landmark(landmark: f64, face_box: Rect, width: usize, height: usize) -> Point {
+    let (landmark_x, landmark_y) = unpack_vector2_float(landmark);
     let normalized = Point {
-        x: face_box.origin.x + landmark.x as f64 * face_box.size.width,
-        y: face_box.origin.y + landmark.y as f64 * face_box.size.height,
+        x: face_box.origin.x + landmark_x * face_box.size.width,
+        y: face_box.origin.y + landmark_y * face_box.size.height,
     };
     image_point_for_normalized(normalized, width, height)
 }
 
-extern "C" fn normalized_face_point_for_landmark(
-    landmark: Vector2Float,
-    face_box: Rect,
-    width: usize,
-    height: usize,
-) -> Point {
+extern "C" fn normalized_face_point_for_landmark(landmark: f64, face_box: Rect, width: usize, height: usize) -> Point {
+    let (landmark_x, landmark_y) = unpack_vector2_float(landmark);
     Point {
-        x: landmark.x as f64 * face_box.size.width * width as f64,
-        y: landmark.y as f64 * face_box.size.height * height as f64,
+        x: landmark_x * face_box.size.width * width as f64,
+        y: landmark_y * face_box.size.height * height as f64,
     }
 }

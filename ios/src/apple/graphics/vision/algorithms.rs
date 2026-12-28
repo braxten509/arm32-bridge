@@ -6,6 +6,7 @@
 //! Main parts, in order: `GrayImage`, contour tracing, horizon detection, translational and
 //! homographic registration, 64-float feature-print descriptors, and saliency heat maps.
 
+pub(super) use super::contours::{detect_contours, ContourTree};
 use crate::apple::graphics::geometry::{Rect, Transform};
 
 const FEATURE_PRINT_BINS: usize = 64;
@@ -34,93 +35,6 @@ impl Default for Float3x3 {
     }
 }
 
-/// Extracts closed boundary contours from a grayscale image in Vision normalized coordinates (0..1, y-up).
-pub(super) fn detect_contours(image: &GrayImage, dark_on_light: bool, pivot: f32) -> Vec<Vec<[f32; 2]>> {
-    if image.width < 4 || image.height < 4 {
-        return Vec::new();
-    }
-    let threshold = (pivot.clamp(0.05, 0.95) * 255.0) as u8;
-    let width = image.width;
-    let height = image.height;
-    let binary: Vec<bool> = image
-        .pixels
-        .iter()
-        .map(|&value| {
-            if dark_on_light {
-                value < threshold
-            } else {
-                value >= threshold
-            }
-        })
-        .collect();
-    let mut visited = vec![false; width * height];
-    let mut contours = Vec::new();
-    for start_y in 1..height - 1 {
-        for start_x in 1..width - 1 {
-            let index = start_y * width + start_x;
-            if !binary[index] || visited[index] {
-                continue;
-            }
-            let is_edge = !binary[(start_y - 1) * width + start_x]
-                || !binary[(start_y + 1) * width + start_x]
-                || !binary[start_y * width + start_x - 1]
-                || !binary[start_y * width + start_x + 1];
-            if !is_edge {
-                continue;
-            }
-            let mut stack = vec![(start_x, start_y)];
-            let mut boundary = Vec::new();
-            visited[index] = true;
-            while let Some((px, py)) = stack.pop() {
-                let on_border = !binary[(py - 1) * width + px]
-                    || !binary[(py + 1) * width + px]
-                    || !binary[py * width + px - 1]
-                    || !binary[py * width + px + 1];
-                if on_border {
-                    boundary.push((px, py));
-                }
-                for dy in -1isize..=1 {
-                    for dx in -1isize..=1 {
-                        let nx = px as isize + dx;
-                        let ny = py as isize + dy;
-                        if nx >= 1 && ny >= 1 && (nx as usize) < width - 1 && (ny as usize) < height - 1 {
-                            let next = ny as usize * width + nx as usize;
-                            if binary[next] && !visited[next] {
-                                visited[next] = true;
-                                stack.push((nx as usize, ny as usize));
-                            }
-                        }
-                    }
-                }
-            }
-            if boundary.len() >= 8 {
-                let ordered = order_boundary_points(&boundary, width, height);
-                contours.push(ordered);
-                if contours.len() >= 64 {
-                    return contours;
-                }
-            }
-        }
-    }
-    contours
-}
-
-fn order_boundary_points(points: &[(usize, usize)], width: usize, height: usize) -> Vec<[f32; 2]> {
-    let mean_x = points.iter().map(|point| point.0 as f64).sum::<f64>() / points.len() as f64;
-    let mean_y = points.iter().map(|point| point.1 as f64).sum::<f64>() / points.len() as f64;
-    let mut with_angle: Vec<(f64, usize, usize)> = points
-        .iter()
-        .map(|&(px, py)| ((py as f64 - mean_y).atan2(px as f64 - mean_x), px, py))
-        .collect();
-    with_angle.sort_by(|left, right| left.0.total_cmp(&right.0));
-    let step = (with_angle.len() / 128).max(1);
-    with_angle
-        .into_iter()
-        .step_by(step)
-        .map(|(_, px, py)| [px as f32 / width as f32, 1.0 - py as f32 / height as f32])
-        .collect()
-}
-
 /// Estimates the dominant horizon tilt angle (radians in `-pi/4..pi/4`) using gradient orientations.
 pub(super) fn detect_horizon_angle(image: &GrayImage) -> Option<(f64, f32)> {
     if image.width < 8 || image.height < 8 {
@@ -128,39 +42,49 @@ pub(super) fn detect_horizon_angle(image: &GrayImage) -> Option<(f64, f32)> {
     }
     let bins = 180usize;
     let mut histogram = vec![0.0f64; bins];
-    let mut total_energy = 0.0f64;
+    let mut horizontal_energy = 0.0f64;
+    let mut vertical_energy = 0.0f64;
     let width = image.width;
     let height = image.height;
-    for y in 1..height - 1 {
-        for x in 1..width - 1 {
-            let at = |col: usize, row: usize| image.pixels[row * width + col] as f64;
-            let gx = -at(x - 1, y - 1) + at(x + 1, y - 1) - 2.0 * at(x - 1, y) + 2.0 * at(x + 1, y) - at(x - 1, y + 1)
-                + at(x + 1, y + 1);
-            let gy = -at(x - 1, y - 1) - 2.0 * at(x, y - 1) - at(x + 1, y - 1)
-                + at(x - 1, y + 1)
-                + 2.0 * at(x, y + 1)
-                + at(x + 1, y + 1);
-            let magnitude = gx.hypot(gy);
+    for row in 1..height - 1 {
+        for column in 1..width - 1 {
+            let at = |sample_column: usize, sample_row: usize| image.pixels[sample_row * width + sample_column] as f64;
+            let grad_x = -at(column - 1, row - 1) + at(column + 1, row - 1) - 2.0 * at(column - 1, row)
+                + 2.0 * at(column + 1, row)
+                - at(column - 1, row + 1)
+                + at(column + 1, row + 1);
+            let grad_y = -at(column - 1, row - 1) - 2.0 * at(column, row - 1) - at(column + 1, row - 1)
+                + at(column - 1, row + 1)
+                + 2.0 * at(column, row + 1)
+                + at(column + 1, row + 1);
+            let magnitude = grad_x.hypot(grad_y);
             if magnitude < 30.0 {
                 continue;
             }
-            // Edge tangent is perpendicular to gradient; fold into [-45deg, +45deg].
-            let mut angle_deg = gy.atan2(gx).to_degrees();
-            angle_deg = ((angle_deg + 45.0).rem_euclid(90.0)) - 45.0;
-            let bin = (((angle_deg + 45.0) / 90.0) * bins as f64).floor() as usize;
-            histogram[bin.min(bins - 1)] += magnitude;
-            total_energy += magnitude;
+            if grad_y.abs() > grad_x.abs() {
+                horizontal_energy += magnitude;
+                let (signed_x, signed_y) = if grad_y < 0.0 {
+                    (-grad_x, -grad_y)
+                } else {
+                    (grad_x, grad_y)
+                };
+                let angle_deg = (-signed_x).atan2(signed_y).to_degrees().clamp(-45.0, 45.0);
+                let bin = (((angle_deg + 45.0) / 90.0) * bins as f64).floor() as usize;
+                histogram[bin.min(bins - 1)] += magnitude;
+            } else {
+                vertical_energy += magnitude;
+            }
         }
     }
-    if total_energy < 1.0 {
-        return Some((0.0, 0.5));
+    if horizontal_energy < 1.0 || horizontal_energy < vertical_energy * 2.0 {
+        return None;
     }
     let (best_bin, &peak) = histogram
         .iter()
         .enumerate()
         .max_by(|left, right| left.1.total_cmp(right.1))?;
     let angle_deg = (best_bin as f64 + 0.5) / bins as f64 * 90.0 - 45.0;
-    let confidence = (peak / (total_energy / bins as f64 * 4.0)).clamp(0.1, 1.0) as f32;
+    let confidence = (peak / (horizontal_energy / bins as f64 * 4.0)).clamp(0.1, 1.0) as f32;
     Some((angle_deg.to_radians(), confidence))
 }
 
@@ -324,7 +248,7 @@ pub(super) fn compute_saliency(image: &GrayImage, objectness: bool) -> (Vec<f32>
     (map, side, side, boxes)
 }
 
-fn downsample(image: &GrayImage, target_w: usize, target_h: usize) -> Vec<u8> {
+pub(super) fn downsample(image: &GrayImage, target_w: usize, target_h: usize) -> Vec<u8> {
     let mut output = vec![0u8; target_w * target_h];
     if image.width == 0 || image.height == 0 {
         return output;

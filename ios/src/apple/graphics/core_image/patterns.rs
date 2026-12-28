@@ -93,6 +93,10 @@ impl Effect for Pattern {
     fn extent(&self) -> Rect {
         match self {
             Pattern::RoundBox { around, .. } => *around,
+            Pattern::Glow { center, radius, colors } if colors[1] == [0.0; 4] => {
+                let reach = radius.max(0.0);
+                Rect::new(center.0 - reach, center.1 - reach, reach * 2.0, reach * 2.0)
+            }
             _ => endless(),
         }
     }

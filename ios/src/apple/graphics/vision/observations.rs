@@ -20,6 +20,7 @@ use crate::apple::shared::counted;
 use crate::apple::shared::described::describe;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::type_ids;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const ELEMENT_TYPE_FLOAT: usize = 1;
@@ -49,6 +50,7 @@ struct ObservationExtra {
     warp_transform: Float3x3,
     feature_print: Vec<f32>,
     contours: Vec<Id>,
+    all_contours: Vec<Id>,
     pixel_buffer: Id,
 }
 
@@ -64,6 +66,7 @@ impl Default for ObservationExtra {
             warp_transform: Float3x3::default(),
             feature_print: Vec::new(),
             contours: Vec::new(),
+            all_contours: Vec::new(),
             pixel_buffer: 0,
         }
     }
@@ -76,6 +79,12 @@ use super::observation_tables::OBSERVATIONS;
 /// Registers all Vision observation classes and custom struct-returning methods.
 pub(super) fn register() {
     describe(OBSERVATIONS);
+    for entry in OBSERVATIONS {
+        let class = runtime::class_named(entry.name);
+        if class != 0 {
+            type_ids::bind_counted_class(class);
+        }
+    }
 
     methods(
         runtime::class_named("VNObservation"),
@@ -170,8 +179,8 @@ pub(super) fn register() {
     methods(
         runtime::class_named("VNContoursObservation"),
         &[
-            ("contourCount", contours_count as usize),
-            ("topLevelContourCount", contours_count as usize),
+            ("contourCount", contours_total_count as usize),
+            ("topLevelContourCount", contours_top_level_count as usize),
             ("topLevelContours", contours_top_level as usize),
             ("contourAtIndex:error:", contours_at_index as usize),
             ("contourAtIndexPath:error:", contours_at_index_path as usize),
@@ -190,7 +199,7 @@ pub(super) fn register() {
 }
 
 fn new_obs(class_name: &str, confidence: f32, extra: ObservationExtra) -> Id {
-    let object = counted::autorelease(runtime::alloc_instance(runtime::class_named(class_name)));
+    let object = runtime::alloc_instance(runtime::class_named(class_name));
     property_set(object, "confidence", (confidence as f64).to_bits());
     property_set(object, "requestRevision", 1);
     EXTRAS
@@ -198,7 +207,31 @@ fn new_obs(class_name: &str, confidence: f32, extra: ObservationExtra) -> Id {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get_or_insert_with(HashMap::new)
         .insert(object, extra);
-    object
+    counted::track(object, free_observation);
+    counted::autorelease(object)
+}
+
+fn free_observation(object: Id) {
+    let removed = EXTRAS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|table| table.remove(&object));
+    if let Some(extra) = removed {
+        for contour in extra.contours {
+            if contour != 0 {
+                counted::release(contour);
+            }
+        }
+        for contour in extra.all_contours {
+            if contour != 0 {
+                counted::release(contour);
+            }
+        }
+        if extra.pixel_buffer != 0 {
+            counted::release(extra.pixel_buffer);
+        }
+    }
 }
 
 pub(super) fn make_detected_object(bounding_box: Rect, confidence: f32) -> Id {
@@ -239,6 +272,7 @@ pub(super) fn make_barcode_observation(
     payload_string: &str,
     payload_bytes: &[u8],
     descriptor: Id,
+    is_inverted: bool,
     bounding_box: Rect,
     corners: [Point; 4],
 ) -> Id {
@@ -261,6 +295,7 @@ pub(super) fn make_barcode_observation(
         counted::autorelease(string::make(payload_string)),
     );
     property_set_object(obs, "payloadData", counted::autorelease(data::make(payload_bytes)));
+    property_set(obs, "isColorInverted", u64::from(is_inverted));
     if descriptor != 0 {
         property_set_object(obs, "barcodeDescriptor", descriptor);
     }
@@ -295,13 +330,15 @@ pub(super) fn make_feature_print_observation(values: Vec<f32>) -> Id {
     )
 }
 
-pub(super) fn make_contours_observation(contours: Vec<Id>) -> Id {
-    let kept: Vec<Id> = contours.into_iter().map(counted::retain).collect();
+pub(super) fn make_contours_observation(top_level: Vec<Id>, flat_all: Vec<Id>) -> Id {
+    let kept_top: Vec<Id> = top_level.into_iter().map(counted::retain).collect();
+    let kept_all: Vec<Id> = flat_all.into_iter().map(counted::retain).collect();
     new_obs(
         "VNContoursObservation",
         1.0,
         ObservationExtra {
-            contours: kept,
+            contours: kept_top,
+            all_contours: kept_all,
             ..ObservationExtra::default()
         },
     )
@@ -313,11 +350,16 @@ pub(super) fn make_saliency_observation(pixel_buffer: Id, salient_boxes: Vec<Rec
         .map(|rect| make_detected_object(rect, 0.9))
         .collect();
     let list = counted::autorelease(collections::array_from(&objects));
+    let kept_buffer = if pixel_buffer != 0 {
+        counted::retain(pixel_buffer)
+    } else {
+        0
+    };
     let obs = new_obs(
         "VNSaliencyImageObservation",
         1.0,
         ObservationExtra {
-            pixel_buffer,
+            pixel_buffer: kept_buffer,
             ..ObservationExtra::default()
         },
     );
@@ -536,7 +578,11 @@ extern "C" fn fp_distance(this: Id, _: Sel, out_distance: *mut f32, other: Id, e
     true
 }
 
-extern "C" fn contours_count(this: Id, _: Sel) -> isize {
+extern "C" fn contours_total_count(this: Id, _: Sel) -> isize {
+    extra_of(this).all_contours.len() as isize
+}
+
+extern "C" fn contours_top_level_count(this: Id, _: Sel) -> isize {
     extra_of(this).contours.len() as isize
 }
 
@@ -545,7 +591,7 @@ extern "C" fn contours_top_level(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn contours_at_index(this: Id, _: Sel, index: usize, error_out: *mut Id) -> Id {
-    match extra_of(this).contours.get(index).copied() {
+    match extra_of(this).all_contours.get(index).copied() {
         Some(contour) => contour,
         None => {
             write_vision_error(error_out, ERROR_INVALID_ARGUMENT, "contour index out of range");
@@ -555,12 +601,29 @@ extern "C" fn contours_at_index(this: Id, _: Sel, index: usize, error_out: *mut 
 }
 
 extern "C" fn contours_at_index_path(this: Id, _: Sel, index_path: Id, error_out: *mut Id) -> Id {
-    let position = if index_path != 0 {
-        runtime::send(index_path, "indexAtPosition:", &[0])
+    let length = if index_path != 0 {
+        runtime::send(index_path, "length", &[])
     } else {
         0
     };
-    contours_at_index(this, 0, position, error_out)
+    if length == 0 {
+        write_vision_error(error_out, ERROR_INVALID_ARGUMENT, "contour index path is empty");
+        return 0;
+    }
+    let first = runtime::send(index_path, "indexAtPosition:", &[0]);
+    let Some(mut current) = extra_of(this).contours.get(first).copied() else {
+        write_vision_error(error_out, ERROR_INVALID_ARGUMENT, "contour index out of range");
+        return 0;
+    };
+    for depth in 1..length {
+        let step = runtime::send(index_path, "indexAtPosition:", &[depth]);
+        let next = runtime::send(current, "childContourAtIndex:error:", &[step, error_out as usize]);
+        if next == 0 {
+            return 0;
+        }
+        current = next;
+    }
+    current
 }
 
 extern "C" fn body_camera_origin(_: Id, _: Sel) -> Float4x4 {

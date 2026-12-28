@@ -12,7 +12,7 @@ use std::sync::Arc;
 use super::effect::{eased, held, painted, Effect};
 use super::raster::{Area, Raster};
 use super::recipe::{
-    area_within, centre, covering, endless, grown, is_empty, is_endless, linear_premultiplied, Recipe,
+    area_within, centre, covering, endless, grown, is_empty, is_endless, linear_premultiplied, union, Recipe,
 };
 use crate::apple::graphics::geometry::{self, Rect, Transform};
 
@@ -167,31 +167,54 @@ impl Effect for Warped {
             Warp::Corners { around, .. } => *around,
             Warp::Squares { side, .. } => grown(whole, (side / 2.0).floor()),
             Warp::Hole { center, radius } if !is_endless(whole) => {
-                let pushed = |edge: f64| (edge + (edge * edge + 4.0 * radius * radius).sqrt()) / 2.0;
-                let most = [
-                    center.0 - whole.origin.x,
-                    whole.origin.x + whole.size.width - center.0,
-                    center.1 - whole.origin.y,
-                    whole.origin.y + whole.size.height - center.1,
-                ]
-                .into_iter()
-                .fold(0.0, |most: f64, edge| most.max(pushed(edge.max(0.0)) - edge.max(0.0)));
-                grown(whole, most.ceil())
+                let pushed = |edge: f64| {
+                    let positive = edge.max(0.0);
+                    (positive + (positive * positive + 4.0 * radius * radius).sqrt()) / 2.0
+                };
+                let left = (center.0 - pushed(center.0 - whole.origin.x))
+                    .min(whole.origin.x)
+                    .floor();
+                let right = (center.0 + pushed(whole.origin.x + whole.size.width - center.0))
+                    .max(whole.origin.x + whole.size.width)
+                    .ceil();
+                let bottom = (center.1 - pushed(center.1 - whole.origin.y))
+                    .min(whole.origin.y)
+                    .floor();
+                let top = (center.1 + pushed(whole.origin.y + whole.size.height - center.1))
+                    .max(whole.origin.y + whole.size.height)
+                    .ceil();
+                Rect::new(left, bottom, right - left, top - bottom)
+            }
+            Warp::Bump { center, radius, .. } | Warp::Twirl { center, radius, .. } if !is_endless(whole) => {
+                let reach = radius.max(0.0);
+                union(
+                    whole,
+                    Rect::new(center.0 - reach, center.1 - reach, reach * 2.0, reach * 2.0),
+                )
             }
             Warp::Pinch { center, radius, scale } if !is_endless(whole) => {
-                let reach = |place: f64, start: f64, size: f64| (place - start).abs().max((start + size - place).abs());
-                let corner = reach(center.0, whole.origin.x, whole.size.width).hypot(reach(
-                    center.1,
-                    whole.origin.y,
-                    whole.size.height,
-                ));
-                let pushed = radius * (corner / radius).powf(1.0 / bend_of(*scale));
-                grown(
-                    whole,
-                    (pushed - corner)
-                        .round()
-                        .clamp(0.0, whole.size.width.max(whole.size.height)),
-                )
+                let power = 1.0 / bend_of(*scale);
+                let map_point = |x: f64, y: f64| {
+                    let (across, up, far) = away(*center, x, y);
+                    if far <= 0.0 {
+                        return (x, y);
+                    }
+                    let pushed = radius * (far / radius).powf(power);
+                    let share = pushed / far;
+                    (center.0 + across * share, center.1 + up * share)
+                };
+                let (x0, y0) = (whole.origin.x, whole.origin.y);
+                let (x1, y1) = (x0 + whole.size.width, y0 + whole.size.height);
+                let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| map_point(x, y));
+                let low = corners.iter().fold((f64::MAX, f64::MAX), |low, point| {
+                    (low.0.min(point.0), low.1.min(point.1))
+                });
+                let high = corners.iter().fold((f64::MIN, f64::MIN), |high, point| {
+                    (high.0.max(point.0), high.1.max(point.1))
+                });
+                let left = low.0.floor();
+                let bottom = low.1.floor();
+                Rect::new(left, bottom, high.0.ceil() - left, high.1.ceil() - bottom)
             }
             _ => whole,
         }
@@ -246,6 +269,9 @@ impl Effect for Warped {
 impl Warped {
     /// The picture over and over, its edges meeting each other.
     fn tiles(&self, mut out: Raster, tile: Area, linear: bool) -> Option<Raster> {
+        if tile.width == 0 || tile.height == 0 {
+            return Some(out);
+        }
         let source = self.input.render(tile, linear)?;
         let (width, height) = (tile.width as i64, tile.height as i64);
         let area = out.area;

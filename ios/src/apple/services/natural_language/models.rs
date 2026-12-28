@@ -472,19 +472,19 @@ extern "C" fn gazetteer_init_dictionary(
     language_object: Id,
     _error_out: *mut Id,
 ) -> Id {
-    let language = if language_object == 0 {
+    let encoded_language = if language_object == 0 {
         None
     } else {
         Some(string::get(language_object))
     };
-    let (labels, raw_data) = encode_gazetteer(dictionary, language.as_deref());
+    let (labels, raw_data) = encode_gazetteer(dictionary, encoded_language.as_deref());
     counted::track(this, |gone| {
         gazetteer_store().lock().unwrap().remove(&gone);
     });
     gazetteer_store().lock().unwrap().insert(
         this,
         GazetteerData {
-            language,
+            language: None,
             labels,
             raw_data,
         },

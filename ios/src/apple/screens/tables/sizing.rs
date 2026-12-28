@@ -25,6 +25,8 @@ const CELL_STYLE_VALUE1: u64 = 1;
 const CELL_STYLE_VALUE2: u64 = 2;
 const CELL_STYLE_SUBTITLE: u64 = 3;
 const DEFAULT_ROW_HEIGHT: f64 = 44.0;
+/// Room offered to a cell whose rules give no height: when it grows with it, the rules leave the height open.
+const OPEN_HEIGHT_PROBE: f64 = 1000.0;
 const INDENTATION: f64 = 10.0;
 const REQUIRED_PRIORITY: f32 = 1000.0;
 const FITTING_PRIORITY: f32 = 50.0;
@@ -350,17 +352,22 @@ extern "C" fn cell_fitting_with(this: Id, _: Sel, target: Size, across: f32, dow
             height: round_pixel(inner.height + separator),
         }
     } else if content != 0 && (controls::has_rules_in_subtree(content) || has_own_cell_rules(this)) {
-        let inner = controls::fitting_size(
-            content,
-            Size {
+        let fitted = |height: f64| {
+            let room = Size {
                 width: content_width,
-                height: target.height,
-            },
-            [f64::from(across), f64::from(down)],
-        );
+                height,
+            };
+            controls::told_size(content, room, [f64::from(across), f64::from(down)]).map(|size| size.height)
+        };
+        let inner = fitted(target.height).unwrap_or(0.0);
+        let height = if inner <= 0.0 && (separator <= 0.0 || fitted(OPEN_HEIGHT_PROBE) != Some(0.0)) {
+            DEFAULT_ROW_HEIGHT - separator
+        } else {
+            round_pixel(inner + separator)
+        };
         Size {
             width: cell_width,
-            height: round_pixel(inner.height + separator),
+            height,
         }
     } else if overrides_size_that_fits(this) {
         let fitted = send_size_that_fits(

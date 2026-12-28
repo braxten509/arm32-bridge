@@ -156,6 +156,8 @@ pub(super) fn register() {
             ("initWithXComponent:yComponent:", point_init_xy as usize),
             ("initWithR:theta:", vector_init_polar as usize),
             ("initWithVectorHead:tail:", vector_init_head_tail as usize),
+            ("x", vector_x as usize),
+            ("y", vector_y as usize),
             ("r", vector_length as usize),
             ("theta", vector_theta as usize),
             ("length", vector_length as usize),
@@ -401,15 +403,35 @@ extern "C" fn vector_theta(this: Id, _: Sel) -> f64 {
     y.atan2(x)
 }
 
+extern "C" fn vector_x(this: Id, _: Sel) -> f64 {
+    let value = property_get(this, "x").map_or(0.0, f64::from_bits);
+    if !value.is_finite() {
+        collections::raise_named(
+            "NSInvalidArgumentException",
+            "VNVector: vector component is undefined".to_string(),
+        );
+        return 0.0;
+    }
+    value
+}
+
+extern "C" fn vector_y(this: Id, _: Sel) -> f64 {
+    let value = property_get(this, "y").map_or(0.0, f64::from_bits);
+    if !value.is_finite() {
+        collections::raise_named(
+            "NSInvalidArgumentException",
+            "VNVector: vector component is undefined".to_string(),
+        );
+        return 0.0;
+    }
+    value
+}
+
 extern "C" fn vector_unit(_: Class, _: Sel, vector: Id) -> Id {
     let (x, y) = read_xy(vector);
     let length = x.hypot(y);
     if !length.is_finite() || length == 0.0 {
-        collections::raise_named(
-            "NSInvalidArgumentException",
-            "VNVector: cannot compute unit vector for a zero-length vector".to_string(),
-        );
-        return 0;
+        return make_vector(f64::NAN, f64::NAN);
     }
     make_vector(x / length, y / length)
 }

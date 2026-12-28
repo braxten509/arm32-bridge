@@ -90,9 +90,10 @@ fn generator_store() -> &'static Mutex<HashMap<Id, GeneratorState>> {
 
 pub(super) fn call_nsobject_dealloc(this: Id) {
     let selector = runtime::sel("dealloc");
+    let base_class = runtime::class_named("NSObject");
     let implementation = {
         let mut state = runtime::lock();
-        state.lookup(runtime::class_named("NSObject"), selector)
+        state.lookup(base_class, selector)
     };
     if let Some(function) = implementation {
         let dealloc: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(function) };

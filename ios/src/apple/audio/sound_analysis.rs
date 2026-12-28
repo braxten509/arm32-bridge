@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use super::sound_classifications::VERSION_ONE_CLASSIFICATIONS;
 use crate::apple::core_data::{collections, string};
 use crate::apple::services::extras;
 use crate::apple::shared::described::{describe, Described, Kind, BARE};
@@ -29,6 +30,10 @@ const SOUND_INVALID_MODEL_CODE: isize = 4;
 /// `SNErrorCodeInvalidFile` (5).
 const SOUND_INVALID_FILE_CODE: isize = 5;
 const MAX_ANALYZER_FILE_BYTES: u64 = 128 * 1024 * 1024;
+const DEFAULT_WINDOW_SECONDS: i64 = 3;
+const VERSION_ONE_TIMESCALE: i32 = 16_000;
+const VERSION_ONE_MIN_WINDOW_SAMPLES: i64 = 8_000;
+const VERSION_ONE_WINDOW_RANGE_SAMPLES: i64 = 232_001;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -287,22 +292,62 @@ extern "C" fn classify_init_model(this: Id, _: Sel, model: Id, error_out: *mut I
     this
 }
 
-extern "C" fn classify_init_identifier(this: Id, _: Sel, _identifier: Id, error_out: *mut Id) -> Id {
-    if !error_out.is_null() {
-        let error = counted::autorelease(extras::error(
-            SOUND_ERROR_DOMAIN,
-            SOUND_INVALID_MODEL_CODE,
-            "Built-in Apple sound classifier is unavailable on this device",
-        ));
-        unsafe { *error_out = error };
+extern "C" fn classify_init_identifier(this: Id, _: Sel, identifier: Id, error_out: *mut Id) -> Id {
+    let name = if identifier != 0 {
+        string::get(identifier)
+    } else {
+        String::new()
+    };
+    if name != SOUND_CLASSIFIER_VERSION_ONE {
+        if !error_out.is_null() {
+            let error = counted::autorelease(extras::error(
+                SOUND_ERROR_DOMAIN,
+                SOUND_INVALID_MODEL_CODE,
+                "Unknown SoundAnalysis classifier identifier",
+            ));
+            unsafe { *error_out = error };
+        }
+        counted::release(this);
+        return 0;
     }
-    counted::release(this);
-    0
+    property_set(this, "isBuiltInClassifier", 1);
+    property_set(this, "winVal", DEFAULT_WINDOW_SECONDS as u64);
+    property_set(this, "winScale", 1);
+    property_set(this, "overlapFactor", 0.5f64.to_bits());
+    let labels: Vec<Id> = VERSION_ONE_CLASSIFICATIONS
+        .iter()
+        .map(|label| counted::autorelease(string::make(label)))
+        .collect();
+    property_set_object(
+        this,
+        "knownClassifications",
+        counted::autorelease(collections::array_from(&labels)),
+    );
+    let constraint = counted::autorelease(runtime::alloc_instance(runtime::class_named(
+        "SNTimeDurationConstraint",
+    )));
+    let range = MediaTimeRange {
+        start: MediaTime {
+            value: VERSION_ONE_MIN_WINDOW_SAMPLES,
+            timescale: VERSION_ONE_TIMESCALE,
+            flags: 1,
+            epoch: 0,
+        },
+        duration: MediaTime {
+            value: VERSION_ONE_WINDOW_RANGE_SAMPLES,
+            timescale: VERSION_ONE_TIMESCALE,
+            flags: 1,
+            epoch: 0,
+        },
+    };
+    constraint_init_range(constraint, 0, range);
+    property_set_object(this, "windowDurationConstraint", constraint);
+    this
 }
 
 extern "C" fn classify_window_duration(this: Id, _: Sel) -> MediaTime {
     MediaTime {
-        value: property_get(this, "winVal").unwrap_or(1) as i64,
+        value: property_get(this, "winVal").unwrap_or(DEFAULT_WINDOW_SECONDS as u64) as i64,
         timescale: property_get(this, "winScale").unwrap_or(1) as i32,
         flags: 1,
         epoch: 0,
@@ -361,9 +406,10 @@ extern "C" fn analyzer_dealloc(this: Id, _: Sel) {
         release_bindings(bindings);
     }
     let selector = runtime::sel("dealloc");
+    let base_class = runtime::class_named("NSObject");
     let implementation = {
         let mut state = runtime::lock();
-        state.lookup(runtime::class_named("NSObject"), selector)
+        state.lookup(base_class, selector)
     };
     if let Some(function) = implementation {
         let dealloc: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(function) };
@@ -378,6 +424,17 @@ extern "C" fn analyzer_add_request(this: Id, _: Sel, request: Id, observer: Id, 
                 SOUND_ERROR_DOMAIN,
                 SOUND_OPERATION_FAILED_CODE,
                 "Request and observer must be non-nil",
+            ));
+            unsafe { *error_out = error };
+        }
+        return false;
+    }
+    if property_get(request, "isBuiltInClassifier").unwrap_or(0) != 0 {
+        if !error_out.is_null() {
+            let error = counted::autorelease(extras::error(
+                SOUND_ERROR_DOMAIN,
+                SOUND_OPERATION_FAILED_CODE,
+                "Built-in SoundAnalysis classifier model is unavailable on this device",
             ));
             unsafe { *error_out = error };
         }

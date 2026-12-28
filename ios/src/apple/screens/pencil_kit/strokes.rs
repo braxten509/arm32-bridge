@@ -128,7 +128,7 @@ pub(super) fn interpolate_points(points: &[PointRecord], parameter: f64) -> Poin
     if points.is_empty() {
         return PointRecord::default();
     }
-    if points.len() == 1 || parameter <= 0.0 {
+    if points.len() == 1 || !parameter.is_finite() || parameter <= 0.0 {
         return points[0];
     }
     let last = (points.len() - 1) as f64;
@@ -296,6 +296,27 @@ extern "C" fn path_interpolated_point(this: Id, _: Sel, parameter: f64) -> Id {
     make_point_object(interpolate_points(&points, parameter))
 }
 
+fn segment_gravesen_length(points: &[PointRecord], segment: usize) -> f64 {
+    let start = bspline_location(points, segment, 0.0);
+    let end = bspline_location(points, segment, 1.0);
+    let center = segment as isize;
+    let first = control_point_at(points, center);
+    let second = control_point_at(points, center + 1);
+    let control_first = Point {
+        x: (4.0 * first.x + 2.0 * second.x) / 6.0,
+        y: (4.0 * first.y + 2.0 * second.y) / 6.0,
+    };
+    let control_second = Point {
+        x: (2.0 * first.x + 4.0 * second.x) / 6.0,
+        y: (2.0 * first.y + 4.0 * second.y) / 6.0,
+    };
+    let chord = (end.x - start.x).hypot(end.y - start.y);
+    let polygon = (control_first.x - start.x).hypot(control_first.y - start.y)
+        + (control_second.x - control_first.x).hypot(control_second.y - control_first.y)
+        + (end.x - control_second.x).hypot(end.y - control_second.y);
+    0.5 * (chord + polygon)
+}
+
 extern "C" fn path_offset_distance(this: Id, _: Sel, start: f64, distance_step: f64) -> f64 {
     let points = path_store()
         .lock()
@@ -304,29 +325,47 @@ extern "C" fn path_offset_distance(this: Id, _: Sel, start: f64, distance_step: 
         .map(|record| record.points.clone())
         .unwrap_or_default();
     if points.len() < 2 {
-        return start.max(0.0);
+        return if start.is_finite() { start.max(0.0) } else { 0.0 };
     }
     let last = (points.len() - 1) as f64;
-    let mut parameter = start.clamp(0.0, last);
-    let mut remaining = distance_step.abs();
-    let sign = if distance_step >= 0.0 { 1.0 } else { -1.0 };
-    let step = 0.05 * sign;
-    for _ in 0..4000 {
-        let next = (parameter + step).clamp(0.0, last);
-        if (next - parameter).abs() < 1e-9 {
-            return next;
-        }
-        let first = interpolate_points(&points, parameter).location;
-        let second = interpolate_points(&points, next).location;
-        let segment = (second.x - first.x).hypot(second.y - first.y);
-        if segment >= remaining {
-            let ratio = if segment > 0.0 { remaining / segment } else { 0.0 };
-            return parameter + (next - parameter) * ratio;
-        }
-        remaining -= segment;
-        parameter = next;
+    let safe_start = if start.is_finite() { start.clamp(0.0, last) } else { 0.0 };
+    if !distance_step.is_finite() || distance_step == 0.0 {
+        return safe_start;
     }
-    parameter
+    let segment_count = points.len() - 1;
+    let mut parameter = safe_start;
+    let mut remaining = distance_step.abs();
+    if distance_step > 0.0 {
+        while parameter < last {
+            let segment = (parameter.floor() as usize).min(segment_count - 1);
+            let fraction = parameter - segment as f64;
+            let segment_length = segment_gravesen_length(&points, segment);
+            let available = (1.0 - fraction) * segment_length;
+            if segment_length > 1.0e-12 && remaining <= available {
+                return (parameter + remaining / segment_length).min(last);
+            }
+            remaining -= available;
+            parameter = (segment + 1) as f64;
+        }
+        last
+    } else {
+        while parameter > 0.0 {
+            let segment = if parameter == parameter.floor() && parameter > 0.0 {
+                (parameter as usize) - 1
+            } else {
+                (parameter.floor() as usize).min(segment_count - 1)
+            };
+            let fraction = parameter - segment as f64;
+            let segment_length = segment_gravesen_length(&points, segment);
+            let available = fraction * segment_length;
+            if segment_length > 1.0e-12 && remaining <= available {
+                return (parameter - remaining / segment_length).max(0.0);
+            }
+            remaining -= available;
+            parameter = segment as f64;
+        }
+        0.0
+    }
 }
 
 extern "C" fn path_offset_time(this: Id, _: Sel, start: f64, time_step: f64) -> f64 {
@@ -337,10 +376,14 @@ extern "C" fn path_offset_time(this: Id, _: Sel, start: f64, time_step: f64) -> 
         .map(|record| record.points.clone())
         .unwrap_or_default();
     if points.len() < 2 {
-        return start.max(0.0);
+        return if start.is_finite() { start.max(0.0) } else { 0.0 };
     }
-    let target_time = interpolate_points(&points, start).time_offset + time_step;
     let last = (points.len() - 1) as f64;
+    let safe_start = if start.is_finite() { start.clamp(0.0, last) } else { 0.0 };
+    if !time_step.is_finite() {
+        return safe_start;
+    }
+    let target_time = interpolate_points(&points, safe_start).time_offset + time_step;
     if target_time <= points[0].time_offset {
         return 0.0;
     }

@@ -313,7 +313,7 @@ pub(crate) fn render_plain_text_page(text: &str, width: usize, height: usize, sc
 }
 
 /// Renders a `TextLook` into a top-down bitmap at `scale` pixels per point.
-fn look_bitmap(look: &TextLook, scale: f64) -> Option<Bitmap> {
+pub(crate) fn look_bitmap(look: &TextLook, scale: f64) -> Option<Bitmap> {
     let (width, height) = ((look.size.0 * scale).ceil(), (look.size.1 * scale).ceil());
     if !(width >= 1.0 && height >= 1.0 && width * height <= MAX_LABEL_PIXELS) {
         return None;

@@ -40,6 +40,14 @@ impl Effect for Turning {
     }
 
     fn render(&self, area: Area, linear: bool) -> Option<Raster> {
+        if let Share::Everywhere(share) = self.share {
+            if share <= 0.0 {
+                return self.from.render(area, linear);
+            }
+            if share >= 1.0 {
+                return self.to.render(area, linear);
+            }
+        }
         let from = self.from.render(area, linear)?;
         let to = self.to.render(area, linear)?;
         let mask = match &self.share {

@@ -10,7 +10,8 @@ use std::collections::HashMap;
 use std::sync::mpsc;
 
 use super::algorithms::{
-    compute_feature_print, compute_saliency, detect_contours, detect_horizon_angle, register_translation, GrayImage,
+    compute_feature_print, compute_saliency, detect_contours, detect_horizon_angle, register_translation, ContourTree,
+    GrayImage,
 };
 use super::geometry::make_contour;
 use super::handlers::SEQUENCE_PREVIOUS;
@@ -18,12 +19,12 @@ use super::observations::{
     make_barcode_observation, make_contours_observation, make_feature_print_observation, make_horizon_observation,
     make_rectangle_observation, make_saliency_observation, make_translation_observation,
 };
-use super::requests::{invoke_completion, is_unsupported_ml_request, targeted_ci_image};
+use super::requests::{invoke_completion, is_supported_revision, is_unsupported_ml_request, targeted_ci_image};
 use super::{
     write_vision_error, ERROR_INVALID_ARGUMENT, ERROR_INVALID_IMAGE, ERROR_UNSUPPORTED_REVISION, VISION_ERROR_DOMAIN,
 };
-use crate::apple::core_data::collections;
-use crate::apple::graphics::core_image::barcodes::{descriptor_for, scan_barcodes, BarcodeSymbology};
+use crate::apple::core_data::{collections, string};
+use crate::apple::graphics::core_image::barcodes::{descriptor_for, scan_barcodes_filtered};
 use crate::apple::graphics::core_image::detector::{detect_rectangles, image_to_grayscale};
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::media::core_video::{make_buffer, with_locked_pixels, PixelBuffer, FORMAT_BGRA, FORMAT_L8};
@@ -95,6 +96,17 @@ fn run_requests_worker(sequence_owner: Id, request_list: &[Id], ci_image: Id) ->
             let state = runtime::lock();
             state.class_name(state.class_of(request))
         };
+        let revision = property_get(request, "revision").unwrap_or(1) as usize;
+        if !is_supported_revision(&class_name, revision) {
+            let error = extras::error(
+                VISION_ERROR_DOMAIN,
+                ERROR_UNSUPPORTED_REVISION,
+                "The requested Vision revision is not supported",
+            );
+            property_set_object(request, "results", 0);
+            invoke_completion(request, counted::autorelease(counted::retain(error)));
+            return Err(error);
+        }
         if is_unsupported_ml_request(&class_name) {
             let error = extras::error(
                 VISION_ERROR_DOMAIN,
@@ -132,41 +144,53 @@ fn execute_request(class_name: &str, request: Id, gray: &GrayImage, sequence_own
     let width = gray.width.max(1) as f64;
     let height = gray.height.max(1) as f64;
     match class_name {
-        "VNDetectBarcodesRequest" => Ok(scan_barcodes(&gray.pixels, gray.width, gray.height, false)
-            .into_iter()
-            .map(|code| {
-                let symbology = match code.symbology {
-                    BarcodeSymbology::Qr => "VNBarcodeSymbologyQR",
-                    BarcodeSymbology::Aztec => "VNBarcodeSymbologyAztec",
-                    BarcodeSymbology::Pdf417 => "VNBarcodeSymbologyPDF417",
-                    BarcodeSymbology::Code128 => "VNBarcodeSymbologyCode128",
-                };
-                let norm_point = |point: Point| Point {
-                    x: (point.x / width).clamp(0.0, 1.0),
-                    y: (point.y / height).clamp(0.0, 1.0),
-                };
-                let norm_box = Rect::new(
-                    (code.bounds.origin.x / width).clamp(0.0, 1.0),
-                    (code.bounds.origin.y / height).clamp(0.0, 1.0),
-                    (code.bounds.size.width / width).clamp(0.0, 1.0),
-                    (code.bounds.size.height / height).clamp(0.0, 1.0),
-                );
-                let descriptor = descriptor_for(&code);
-                make_barcode_observation(
-                    symbology,
-                    &code.message,
-                    &code.payload,
-                    descriptor,
-                    norm_box,
-                    [
-                        norm_point(code.top_left),
-                        norm_point(code.top_right),
-                        norm_point(code.bottom_right),
-                        norm_point(code.bottom_left),
-                    ],
+        "VNDetectBarcodesRequest" => {
+            let symbology_array = property_get(request, "symbologies").unwrap_or(0) as Id;
+            let allowed: Option<Vec<String>> = if symbology_array != 0 {
+                Some(
+                    collections::array_items(symbology_array)
+                        .into_iter()
+                        .filter(|&item| item != 0)
+                        .map(string::get)
+                        .collect(),
                 )
-            })
-            .collect()),
+            } else {
+                None
+            };
+            Ok(
+                scan_barcodes_filtered(&gray.pixels, gray.width, gray.height, allowed.as_deref())
+                    .into_iter()
+                    .map(|code| {
+                        let symbology = code.symbology.vision_name();
+                        let norm_point = |point: Point| Point {
+                            x: (point.x / width).clamp(0.0, 1.0),
+                            y: (point.y / height).clamp(0.0, 1.0),
+                        };
+                        let norm_box = Rect::new(
+                            (code.bounds.origin.x / width).clamp(0.0, 1.0),
+                            (code.bounds.origin.y / height).clamp(0.0, 1.0),
+                            (code.bounds.size.width / width).clamp(0.0, 1.0),
+                            (code.bounds.size.height / height).clamp(0.0, 1.0),
+                        );
+                        let descriptor = descriptor_for(&code);
+                        make_barcode_observation(
+                            symbology,
+                            &code.message,
+                            &code.payload,
+                            descriptor,
+                            code.is_inverted,
+                            norm_box,
+                            [
+                                norm_point(code.top_left),
+                                norm_point(code.top_right),
+                                norm_point(code.bottom_right),
+                                norm_point(code.bottom_left),
+                            ],
+                        )
+                    })
+                    .collect(),
+            )
+        }
         "VNDetectRectanglesRequest" => {
             let min_size = property_get(request, "minimumSize").map_or(0.2, |bits| f32::from_bits(bits as u32) as f64);
             let max_count = property_get(request, "maximumObservations").unwrap_or(1) as usize;
@@ -198,17 +222,22 @@ fn execute_request(class_name: &str, request: Id, gray: &GrayImage, sequence_own
         }
         "VNDetectContoursRequest" => {
             let dark_on_light = property_get(request, "detectsDarkOnLight").unwrap_or(1) != 0;
+            let contrast = property_get(request, "contrastAdjustment").map_or(2.0, |bits| f32::from_bits(bits as u32));
+            let max_dimension = property_get(request, "maximumImageDimension").unwrap_or(512) as usize;
             let pivot_object = property_get(request, "contrastPivot").unwrap_or(0) as Id;
             let pivot = if pivot_object != 0 && collections::is_number(pivot_object) {
                 collections::number_as_f64(pivot_object) as f32
             } else {
                 0.5
             };
-            let contours: Vec<Id> = detect_contours(gray, dark_on_light, pivot)
+            let trees = detect_contours(gray, dark_on_light, pivot, contrast, max_dimension);
+            let mut flat_all = Vec::new();
+            let top_level: Vec<Id> = trees
                 .into_iter()
-                .map(|points| make_contour(points, Vec::new(), 0))
+                .enumerate()
+                .map(|(index, tree)| instantiate_contour_tree(tree, &[index], &mut flat_all))
                 .collect();
-            Ok(vec![make_contours_observation(contours)])
+            Ok(vec![make_contours_observation(top_level, flat_all)])
         }
         "VNDetectHorizonRequest" => Ok(detect_horizon_angle(gray)
             .map(|(angle, confidence)| vec![make_horizon_observation(angle, confidence)])
@@ -260,6 +289,33 @@ fn execute_request(class_name: &str, request: Id, gray: &GrayImage, sequence_own
             "Unsupported Vision request class",
         )),
     }
+}
+
+fn instantiate_contour_tree(tree: ContourTree, path: &[usize], flat_all: &mut Vec<Id>) -> Id {
+    let mut children = Vec::with_capacity(tree.children.len());
+    let index_path = make_index_path(path);
+    let slot = flat_all.len();
+    flat_all.push(0);
+    for (child_index, child_tree) in tree.children.into_iter().enumerate() {
+        let mut child_path = path.to_vec();
+        child_path.push(child_index);
+        children.push(instantiate_contour_tree(child_tree, &child_path, flat_all));
+    }
+    let contour = make_contour(tree.points, children, index_path);
+    flat_all[slot] = contour;
+    contour
+}
+
+fn make_index_path(indices: &[usize]) -> Id {
+    let class = runtime::class_named("NSIndexPath");
+    if class == 0 || indices.is_empty() {
+        return 0;
+    }
+    runtime::send(
+        class,
+        "indexPathWithIndexes:length:",
+        &[indices.as_ptr() as usize, indices.len()],
+    )
 }
 
 fn run_coreml_request(request: Id, gray: &GrayImage) -> Result<Vec<Id>, Id> {
