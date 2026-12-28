@@ -1,11 +1,12 @@
 //! `NSLocale`'s class questions: known languages, countries and money, and names of locales taken apart.
 //!
-//! Registered by `super::locale`, whose tables it reads. Uses `crate::apple::core_data::{collections,
+//! Registered by `super::locale`, whose tables it reads. Uses `super::canonical_codes`, `crate::apple::core_data::{collections,
 //! string}`, `crate::apple::shared::object` and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: `register`, canonical names, the lists, components, writing directions, and
 //! Windows' numbers.
 
+use super::canonical_codes::{canonical_language, canonical_locale};
 use super::locale::{
     locale_parts, DIRECTION_LEFT_TO_RIGHT, DIRECTION_RIGHT_TO_LEFT, DIRECTION_TOP_TO_BOTTOM, WINDOWS_LOCALE_CODES,
 };
@@ -68,53 +69,13 @@ fn titlecase_script(script: &str) -> String {
     }
 }
 
-/// Formats a canonical Apple locale identifier, using `-` before script and preserving `-` vs `_` before region.
-pub(super) fn canonical_locale_string(raw: &str) -> String {
-    let base = raw.split('@').next().unwrap_or(raw);
-    let region_separator = if base.contains('-') && !base.contains('_') {
-        '-'
-    } else {
-        '_'
-    };
-    format_canonical_parts(raw, '-', region_separator, true)
-}
-
-fn format_canonical_parts(raw: &str, script_separator: char, region_separator: char, keep_keywords: bool) -> String {
+/// Language, script, region and variant with underscores, as Windows' table has them.
+fn with_underscores(raw: &str) -> String {
     let parsed = language_data::split_locale(raw);
-    let mut joined = parsed.language;
-    if let Some(script_code) = parsed.script {
-        if !joined.is_empty() {
-            joined.push(script_separator);
-        }
-        joined.push_str(&titlecase_script(&script_code));
-    }
-    if let Some(country_code) = parsed.region {
-        if !joined.is_empty() {
-            joined.push(region_separator);
-        }
-        joined.push_str(&country_code);
-    }
-    if let Some(variant_code) = parsed.variant {
-        if !joined.is_empty() {
-            joined.push(region_separator);
-        }
-        joined.push_str(&variant_code);
-    }
-    if keep_keywords && !parsed.keywords.is_empty() {
-        let mut sorted = parsed.keywords;
-        sorted.sort_by(|first, second| first.0.cmp(&second.0));
-        let pairs: Vec<String> = sorted
-            .into_iter()
-            .map(|(key, value)| format!("{key}={value}"))
-            .collect();
-        joined.push('@');
-        joined.push_str(&pairs.join(";"));
-    }
-    joined
-}
-
-fn format_canonical(raw: &str, separator: char, keep_keywords: bool) -> String {
-    format_canonical_parts(raw, separator, separator, keep_keywords)
+    let script = parsed.script.as_deref().map(titlecase_script);
+    let parts = [Some(parsed.language), script, parsed.region, parsed.variant];
+    let filled: Vec<String> = parts.into_iter().flatten().filter(|part| !part.is_empty()).collect();
+    filled.join("_")
 }
 
 extern "C" fn available_locale_identifiers(_class: Class, _selector: Sel) -> Id {
@@ -154,14 +115,14 @@ extern "C" fn canonical_language_identifier(_class: Class, _selector: Sel, raw: 
     if raw == 0 {
         return 0;
     }
-    string::make(&format_canonical(&string::get(raw), '-', true))
+    string::make(&canonical_language(&string::get(raw)))
 }
 
 extern "C" fn canonical_locale_identifier(_class: Class, _selector: Sel, raw: Id) -> Id {
     if raw == 0 {
         return 0;
     }
-    string::make(&canonical_locale_string(&string::get(raw)))
+    string::make(&canonical_locale(&string::get(raw)))
 }
 
 extern "C" fn components_from_locale_identifier(_class: Class, _selector: Sel, raw: Id) -> Id {
@@ -270,7 +231,7 @@ extern "C" fn windows_code_from_locale(_class: Class, _selector: Sel, identifier
     if identifier == 0 {
         return 0;
     }
-    let canonical = format_canonical(&string::get(identifier), '_', false);
+    let canonical = with_underscores(&string::get(identifier));
     if let Some(&(windows_code, _)) = WINDOWS_LOCALE_CODES
         .iter()
         .find(|&&(_, candidate)| candidate == canonical)

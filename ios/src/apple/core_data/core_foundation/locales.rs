@@ -181,7 +181,8 @@ extern "C" fn cf_locale_create_canonical_language(_allocator: usize, identifier:
         "canonicalLanguageIdentifierFromString:",
         &[identifier],
     );
-    if result == 0 {
+    // A name with other letters than English ones has no answer here.
+    if result == 0 || string::get(result).is_empty() {
         0
     } else {
         string::make(&string::get(result))

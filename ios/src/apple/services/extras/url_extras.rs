@@ -150,13 +150,16 @@ extern "C" fn url_get_resource_value(this: Id, _: Sel, value_out: *mut Id, key: 
     if key == 0 {
         return false;
     }
-    if let Some(error) = missing(this) {
+    let key_name = string::get(key);
+    // Only this fact has an answer for a file that isn't there.
+    let value = resource_value_for(this, &key_name);
+    let tells_nothing = key_name != file_facts::NOT_BACKED_UP || value.is_none();
+    if let Some(error) = tells_nothing.then(|| missing(this)).flatten() {
         files::give(error_out, error);
         return false;
     }
-    let key_name = string::get(key);
     if !value_out.is_null() {
-        unsafe { *value_out = resource_value_for(this, &key_name).unwrap_or(0) };
+        unsafe { *value_out = value.unwrap_or(0) };
     }
     true
 }

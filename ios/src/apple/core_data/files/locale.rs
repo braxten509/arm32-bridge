@@ -301,7 +301,7 @@ extern "C" fn locale_init_with_identifier(this: Id, _selector: Sel, identifier: 
         if raw.is_empty() {
             string::make("")
         } else {
-            string::make(&super::locale_identifiers::canonical_locale_string(&raw))
+            string::make(&super::canonical_codes::canonical_locale(&raw))
         }
     };
     property_set_copy(this, "localeIdentifier", original, identifier);

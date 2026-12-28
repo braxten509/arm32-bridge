@@ -220,15 +220,32 @@ pub(crate) fn words_of(identifier: &str) -> Option<&'static str> {
         .filter(|words| !words.is_empty())
 }
 
-/// The kind of the file or folder at `path`: by its ending, or plain data or a folder.
-pub(crate) fn kind_of_file(path: &str, is_folder: bool) -> String {
+/// The ending of the file at `path`. A dot at the start only hides a file.
+fn ending_of(path: &str) -> &str {
     let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-    let ending = name.rsplit_once('.').map_or("", |(_, ending)| ending);
-    let parent = if is_folder { "public.directory" } else { "public.data" };
-    if ending.is_empty() {
-        return if is_folder { "public.folder" } else { "public.data" }.to_string();
+    match name.rsplit_once('.') {
+        Some((before, ending)) if !before.is_empty() => ending,
+        _ => "",
     }
-    best_with_tag(ENDING_CLASS, ending, Some(parent)).unwrap_or_else(|| parent.to_string())
+}
+
+/// The kind an item provider goes by: only the ending counts, not what lies there.
+pub(crate) fn kind_of_name(path: &str) -> String {
+    let ending = ending_of(path);
+    best_with_tag(ENDING_CLASS, ending, None).unwrap_or_else(|| made_up::identifier(ENDING_CLASS, ending, None))
+}
+
+/// The kind of the file or folder at `path`: by its ending, or plain data or a folder.
+///
+/// Folders have no made up kinds: an ending nobody knows says nothing.
+pub(crate) fn kind_of_file(path: &str, is_folder: bool) -> String {
+    let ending = ending_of(path);
+    if is_folder {
+        let known = with_tag(ENDING_CLASS, ending).find(|kind| is_under(kind.identifier, "public.directory"));
+        return known.map_or("public.folder", |kind| kind.identifier).to_string();
+    }
+    let known = best_with_tag(ENDING_CLASS, ending, Some("public.data"));
+    known.unwrap_or_else(|| "public.data".to_string())
 }
 
 /// The best kind with a tag that is under `parent`, or one made up for the tag.

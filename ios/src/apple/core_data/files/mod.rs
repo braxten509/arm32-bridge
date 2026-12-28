@@ -8,6 +8,7 @@
 //! Main parts, in order: submodule declarations (`file_handle`, `file_manager`, `locale`),
 //! companion unit tests (`files_tests`), and `register`.
 
+mod canonical_codes;
 mod directory_enumerator;
 mod file_errors;
 pub(crate) mod file_facts;

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::file_kinds::objects::{name_of, object_of};
-use super::file_kinds::{is_under, kind_of_file};
+use super::file_kinds::{is_under, kind_of_name};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
@@ -200,8 +200,7 @@ fn offer_file(this: Id, file: Id, kind: Option<String>, opens_in_place: bool) ->
         return 0;
     }
     let path = string::get(runtime::send(file, "path", &[]));
-    let is_folder = std::path::Path::new(&path).is_dir();
-    let kind = kind.unwrap_or_else(|| kind_of_file(&path, is_folder));
+    let kind = kind.unwrap_or_else(|| kind_of_name(&path));
     add(this, kind, Source::ReadyFile(counted::retain(file)), opens_in_place);
     for kind in ["public.file-url", "public.url"] {
         add(this, kind.to_string(), Source::Object(counted::retain(file)), false);

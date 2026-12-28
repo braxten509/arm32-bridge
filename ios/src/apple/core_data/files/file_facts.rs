@@ -39,6 +39,9 @@ const MARKS: [(&str, &str); 3] = [
     ("NSURLIsUserImmutableKey", "user.gamebridge.locked"),
 ];
 
+/// Whether a file stays out of backups, which is also told of files that aren't there.
+pub(crate) const NOT_BACKED_UP: &str = "NSURLIsExcludedFromBackupKey";
+
 /// What volumes can do, as an iPhone's own answers.
 const VOLUME_YES: [&str; 23] = [
     "NSURLVolumeSupportsPersistentIDsKey",
@@ -107,7 +110,12 @@ fn folder_address(path: &str) -> Id {
 /// The fact `key` asks about the file at `path`, which the pool frees; nothing for a missing file or fact.
 pub(crate) fn fact(path: &str, key: &str) -> Option<Id> {
     let place = paths::host_path_string(path);
-    let facts = std::fs::symlink_metadata(&place).ok()?;
+    let facts = match std::fs::symlink_metadata(&place) {
+        Ok(facts) => facts,
+        // Nothing is left out of a backup when it isn't there, the phone says.
+        Err(problem) if key == NOT_BACKED_UP && problem.kind() == io::ErrorKind::NotFound => return flag(false),
+        Err(_) => return None,
+    };
     let file = File { path, place, facts };
     file.standing(key)
         .or_else(|| file.date_or_size(key))
@@ -130,6 +138,19 @@ impl File<'_> {
             return "public.symlink".to_string();
         }
         file_kinds::kind_of_file(self.path, self.facts.is_dir())
+    }
+
+    /// Whether anything is kept with the file besides its contents: our marks, or what a program added.
+    /// Android itself adds more to every file ("security.selinux"), which doesn't count.
+    fn has_any_attribute(&self) -> bool {
+        const MOST: usize = 4096;
+        let mut names = [0u8; MOST];
+        let kept = CString::new(self.place.as_str()).map_or(-1, |path| unsafe {
+            libc::llistxattr(path.as_ptr(), names.as_mut_ptr().cast(), MOST)
+        });
+        let names = &names[..usize::try_from(kept).unwrap_or(0)];
+        names.split(|&byte| byte == 0).any(|name| name.starts_with(b"user."))
+            || MARKS.iter().any(|(key, _)| self.has_mark(key))
     }
 
     fn is_program(&self) -> bool {
@@ -169,8 +190,10 @@ impl File<'_> {
             | "NSURLIsSystemImmutableKey"
             | "NSURLIsMountTriggerKey"
             | "NSURLIsPurgeableKey"
-            | "NSURLMayShareFileContentKey"
-            | "NSURLMayHaveExtendedAttributesKey" => flag(false),
+            | "NSURLMayShareFileContentKey" => flag(false),
+            "NSURLMayHaveExtendedAttributesKey" => flag(self.has_any_attribute()),
+            // A link itself may always be read and changed, wherever it leads.
+            "NSURLIsReadableKey" | "NSURLIsWritableKey" if self.is_link() => flag(true),
             "NSURLIsReadableKey" => flag(self.allows(libc::R_OK)),
             "NSURLIsWritableKey" => flag(self.allows(libc::W_OK)),
             "NSURLIsExecutableKey" if self.is_link() => flag(true),
@@ -192,15 +215,29 @@ impl File<'_> {
         }
     }
 
-    /// What the phone calls this kind of file.
+    /// What the phone calls this kind of file: one word for all pictures, and one for all sound and film.
     fn words(&self) -> String {
-        match self.kind().as_str() {
-            "public.data" => "Document".to_string(),
-            "public.symlink" => "Alias".to_string(),
-            "public.folder" => "Folder".to_string(),
-            "com.apple.application-bundle" => "Application".to_string(),
-            kind => file_kinds::words_of(kind).unwrap_or("Document").to_string(),
+        const SHARED: [(&str, &str); 6] = [
+            ("com.apple.application", "Application"),
+            ("public.image", "Image"),
+            ("public.audiovisual-content", "Audiovisual content"),
+            ("public.unix-executable", "Unix Executable File"),
+            ("com.apple.framework", "Folder"),
+            ("public.utf8-plain-text", "Plain Text"),
+        ];
+        let kind = self.kind();
+        match kind.as_str() {
+            "public.data" => "Document",
+            "public.symlink" => "Alias",
+            "public.folder" => "Folder",
+            kind => SHARED
+                .into_iter()
+                .find(|(parent, _)| file_kinds::is_under(kind, parent))
+                .map(|(_, words)| words)
+                .or_else(|| file_kinds::words_of(kind))
+                .unwrap_or("Document"),
         }
+        .to_string()
     }
 
     fn resource_kind(&self) -> &'static str {
@@ -240,6 +277,8 @@ impl File<'_> {
             }
             "NSURLFileSizeKey" | "NSURLTotalFileSizeKey" => file_only(self.facts.len()),
             "kCFURLFileLength" => number(self.facts.len() as i64),
+            // The address a link holds lies in the folder.
+            "NSURLFileAllocatedSizeKey" | "NSURLTotalFileAllocatedSizeKey" if self.is_link() => number(0),
             "NSURLFileAllocatedSizeKey" | "NSURLTotalFileAllocatedSizeKey" => {
                 file_only(self.facts.blocks() * BLOCK_PIECE)
             }

@@ -175,18 +175,17 @@ fn without_zeros(mut parts: Vec<(usize, i64)>, manner: &Manner) -> Vec<(usize, i
         };
     }
     let last = parts[parts.len() - 1];
+    let smallest = parts.len() - 1;
     let start = parts.iter().position(|part| part.1 != 0).unwrap_or(parts.len());
-    let end = parts
-        .iter()
-        .rposition(|part| part.1 != 0)
-        .map_or(start, |place| place + 1);
+    let end = parts.iter().rposition(|part| part.1 != 0).map_or(0, |place| place + 1);
     let mut place = 0;
     parts.retain(|part| {
         let here = place;
         place += 1;
+        // The "middle" is every unit but the smallest, as Apple counts it.
         part.1 != 0
             || !(here < start && drops & DROP_LEADING != 0
-                || here >= start && here < end && drops & DROP_MIDDLE != 0
+                || here < smallest && drops & DROP_MIDDLE != 0
                 || here >= end && drops & DROP_TRAILING != 0)
     });
     // Nothing at all is still told as none of the smallest unit.
@@ -307,7 +306,8 @@ fn written(seconds: f64, manner: &Manner) -> Option<String> {
         && match parts.len() - clock_start {
             0 => false,
             1 => clock_start == 0,
-            _ => true,
+            // Nor are units with one missing between them: "1h 5s".
+            count => parts[parts.len() - 1].0 - parts[clock_start].0 + 1 == count,
         };
     let (units, clock) = parts.split_at(if has_clock { clock_start } else { parts.len() });
     let piece = |(index, &(place, number)): (usize, &(usize, i64))| {
