@@ -243,7 +243,7 @@ pub(super) fn load(this: Id, source: Id) {
         keep_numbers(this, key, from_source(source, message, channels));
     }
     if runtime::responds(source, "epsilon") {
-        let implementation = runtime::imp_for(runtime::lock().class_of(source), runtime::sel("epsilon"));
+        let implementation = runtime::imp_for(source, runtime::sel("epsilon"));
         if let Some(implementation) = implementation {
             // SAFETY: `epsilon` takes the object and the selector and answers a float.
             let call: extern "C" fn(Id, Sel) -> f32 = unsafe { std::mem::transmute(implementation) };

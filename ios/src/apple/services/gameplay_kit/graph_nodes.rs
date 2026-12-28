@@ -14,10 +14,30 @@ use super::path_finding::find_way;
 use super::paths::{as_deep, as_flat, from_deep, from_flat};
 use super::steering::{length, minus, Place};
 use super::{allocated, handed_over, PerObject, INSTANCE_SIZE};
-use crate::apple::core_data::collections;
+use crate::apple::core_data::{collections, string};
+use crate::apple::services::system::saved_entries::Saved;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use std::arch::aarch64::{float32x2_t, float32x4_t};
+use std::cell::Cell;
+
+thread_local! {
+    static SKIP_LINK_ARCHIVE: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Runs `action` while node archiving omits `_connectedNodes` because the graph stores edges flat.
+pub(super) fn without_node_link_archiving<R>(action: impl FnOnce() -> R) -> R {
+    struct ResetGuard;
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            SKIP_LINK_ARCHIVE.with(|depth| depth.set(depth.get().saturating_sub(1)));
+        }
+    }
+    SKIP_LINK_ARCHIVE.with(|depth| depth.set(depth.get() + 1));
+    let _guard = ResetGuard;
+    action()
+}
 
 /// What a node keeps.
 #[derive(Clone, Default)]
@@ -36,6 +56,8 @@ pub(super) fn register() {
     methods(
         node,
         &[
+            ("initWithCoder:", init_node_coder as usize),
+            ("encodeWithCoder:", encode_node as usize),
             ("connectedNodes", connected as usize),
             ("addConnectionsToNodes:bidirectional:", add_connections as usize),
             ("removeConnectionsToNodes:bidirectional:", remove_connections as usize),
@@ -51,6 +73,7 @@ pub(super) fn register() {
         flat,
         &[
             ("initWithPoint:", init_flat as usize),
+            ("encodeWithCoder:", encode_flat_node as usize),
             ("position", flat_position as usize),
             ("setPosition:", set_flat_position as usize),
         ],
@@ -135,6 +158,41 @@ pub(super) fn distance(from: Id, to: Id) -> f32 {
 extern "C" fn connected(this: Id, _: Sel) -> Id {
     let to = NODES.with(this, |node| node.to.clone());
     handed_over(collections::array_from(&to))
+}
+
+extern "C" fn init_node_coder(this: Id, _: Sel, coder: Id) -> Id {
+    let next = Saved::of(coder).objects("_connectedNodes");
+    for other in next {
+        connect(this, other);
+    }
+    this
+}
+
+extern "C" fn encode_node(this: Id, _: Sel, coder: Id) {
+    if SKIP_LINK_ARCHIVE.with(Cell::get) != 0 {
+        return;
+    }
+    let to = NODES.with(this, |node| node.to.clone());
+    if !to.is_empty() {
+        let list = handed_over(collections::array_from(&to));
+        let key = counted::autorelease(string::make("_connectedNodes"));
+        runtime::send(coder, "encodeObject:forKey:", &[list, key]);
+    }
+}
+
+extern "C" fn encode_flat_node(this: Id, _: Sel, coder: Id) {
+    encode_node(this, 0, coder);
+    let place = place_of_node(this);
+    let selector = runtime::sel("encodeFloat:forKey:");
+    let Some(implementation) = runtime::imp_for(coder, selector) else {
+        return;
+    };
+    // SAFETY: `NSCoder -encodeFloat:forKey:` takes one `float` and one `NSString *`.
+    let call: extern "C" fn(Id, Sel, f32, Id) = unsafe { std::mem::transmute(implementation) };
+    let key_x = counted::autorelease(string::make("positionX"));
+    let key_y = counted::autorelease(string::make("positionY"));
+    call(coder, selector, place[0], key_x);
+    call(coder, selector, place[1], key_y);
 }
 
 extern "C" fn add_connections(this: Id, _: Sel, nodes: Id, both: u8) {

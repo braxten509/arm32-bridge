@@ -10,17 +10,23 @@
 //! for lists and messages.
 
 mod agents;
+mod delaunay_constraints;
+mod delaunay_mesh;
 mod entities;
 mod goals;
 mod graph_nodes;
 mod graphs;
+mod mesh_archive;
 mod mesh_graph;
+mod mesh_nodes;
 mod noise;
 mod noise_maps;
 mod noise_recipes;
 mod obstacles;
 mod path_finding;
 mod paths;
+mod polygon_clip;
+mod polygon_union;
 mod random_numbers;
 mod random_sources;
 mod random_spreads;
@@ -30,6 +36,9 @@ mod space_trees;
 mod state_machines;
 mod steering;
 mod strategists;
+mod sweep_edges;
+mod sweep_triangulation;
+mod triangulation;
 
 use crate::apple::core_data::collections;
 use crate::apple::shared::counted;

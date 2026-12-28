@@ -52,7 +52,8 @@ pub(super) fn register() {
 extern "C" fn dealloc(this: Id, _: Sel) {
     transition::forget(this);
     let selector = runtime::sel("dealloc");
-    let found = runtime::lock().lookup(runtime::class_named("NSObject"), selector);
+    let parent = runtime::class_named("NSObject");
+    let found = runtime::lock().lookup(parent, selector);
     if let Some(found) = found {
         // SAFETY: `dealloc` of NSObject takes only the object.
         let function: extern "C" fn(Id, Sel) = unsafe { std::mem::transmute(found) };

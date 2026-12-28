@@ -571,7 +571,9 @@ extern "C" fn table_controller_load_view(this: Id, _: Sel) {
 
 extern "C" fn table_controller_view_will_appear(this: Id, selector: Sel, animated: u8) {
     let view = get_id(this, "view");
-    let is_subclass = runtime::lock().class_of(this) != runtime::class_named("UITableViewController");
+    // Each look-up takes the class table's lock, so none may sit inside another's statement.
+    let own_class = runtime::class_named("UITableViewController");
+    let is_subclass = runtime::lock().class_of(this) != own_class;
     if is_subclass
         && class_is(view, "UITableView")
         && get_id(view, "dataSource") == 0
@@ -579,7 +581,9 @@ extern "C" fn table_controller_view_will_appear(this: Id, selector: Sel, animate
     {
         runtime::send(view, "setDataSource:", &[this]);
     }
-    if let Some(super_imp) = runtime::lock().lookup(runtime::class_named("UIViewController"), selector) {
+    let parent = runtime::class_named("UIViewController");
+    let found = runtime::lock().lookup(parent, selector);
+    if let Some(super_imp) = found {
         let super_method: extern "C" fn(Id, Sel, u8) = unsafe { std::mem::transmute(super_imp) };
         super_method(this, selector, animated);
     }

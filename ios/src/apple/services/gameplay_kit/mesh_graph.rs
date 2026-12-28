@@ -1,33 +1,33 @@
 //! `GKMeshGraph`: 2D triangulated navigation mesh graph around `GKPolygonObstacle` shapes.
 //!
-//! Used by `super::register` so GameplayKit apps can triangulate walkable space inside bounds, exclude buffered
-//! polygon obstacles, inspect triangles, and pathfind through `GKGraphNode2D` vertices, edge midpoints, and
-//! triangle centers. Uses `super::{graphs, graph_nodes, obstacles, paths, steering}`,
-//! `crate::apple::core_data::collections`, `crate::apple::shared`, and `crate::apple_objects::runtime`.
+//! Used by `super::register` so GameplayKit apps can triangulate walkable space, exclude buffered
+//! obstacles, inspect triangles, and pathfind through vertices, centers, and edge midpoints.
+//! Uses `super::{graph_nodes, graphs, mesh_archive, mesh_nodes, paths, triangulation}`,
+//! `core_data`, `services::system`, `shared`, and `apple_objects::runtime`.
 //!
-//! Main parts, in order: `GKTriangle` ABI layout, `MeshGraphState`, `register`, triangulation and
-//! obstacle clipping helpers, and Objective-C method handlers.
+//! Main parts, in order: `GKTriangle` ABI layout, `MeshGraphState`, `register`, obstacle and node
+//! ownership helpers, triangulation, and Objective-C method handlers.
 
 #![allow(improper_ctypes_definitions)]
 
 use std::arch::aarch64::{float32x2_t, float32x4_t};
 
-use super::graph_nodes::{connect, make_flat_node, place_of_node};
-use super::graphs::{add_nodes, remove_nodes};
+use super::graph_nodes::place_of_node;
+use super::graphs::{add_nodes, nodes_of, remove_nodes};
+use super::mesh_archive::{decode_mesh_from_coder, encode_mesh_to_coder};
+use super::mesh_nodes::{build_mode_nodes, link_bidirectional, MODE_VERTICES};
 use super::paths::{as_deep, from_flat};
-use super::steering::{lines_cross, Place};
+use super::triangulation::{containing_triangle, triangulate_field};
 use super::{allocated, array_of, handed_over, keep_list, list_of, PerObject, INSTANCE_SIZE};
 use crate::apple::core_data::collections;
+use crate::apple::services::system::saved_entries::Saved;
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::stubs;
 use crate::apple::shared::vector_groups::gives_vectors;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
-/// `GKMeshGraphTriangulationMode` bitflags.
-const MODE_VERTICES: usize = 1;
-const MODE_CENTERS: usize = 2;
-const MODE_EDGE_MIDPOINTS: usize = 4;
-
-const OBSTACLES_KEY: &str = "gkMeshObstacles";
+pub(super) const OBSTACLES_KEY: &str = "gkMeshObstacles";
 
 /// Apple's `GKTriangle`: three `vector_float3` points (each 16-byte aligned).
 #[repr(C)]
@@ -36,14 +36,39 @@ struct TriangleAbi {
     points: [float32x4_t; 3],
 }
 
-#[derive(Default)]
+/// Owned snapshot of `MeshGraphState` exchanged with `mesh_archive`.
+pub(super) struct MeshStateSnapshot {
+    pub(super) buffer_radius: f32,
+    pub(super) min_coordinate: [f32; 2],
+    pub(super) max_coordinate: [f32; 2],
+    pub(super) triangulation_mode: usize,
+    pub(super) node_class: Class,
+    pub(super) triangles: Vec<[[f32; 2]; 3]>,
+    pub(super) triangle_nodes: Vec<Vec<Id>>,
+}
+
 struct MeshGraphState {
     buffer_radius: f32,
-    min_coord: [f32; 2],
-    max_coord: [f32; 2],
+    min_coordinate: [f32; 2],
+    max_coordinate: [f32; 2],
     triangulation_mode: usize,
     node_class: Class,
     triangles: Vec<[[f32; 2]; 3]>,
+    triangle_nodes: Vec<Vec<Id>>,
+}
+
+impl Default for MeshGraphState {
+    fn default() -> Self {
+        Self {
+            buffer_radius: 0.0,
+            min_coordinate: [0.0, 0.0],
+            max_coordinate: [0.0, 0.0],
+            triangulation_mode: MODE_VERTICES,
+            node_class: 0,
+            triangles: Vec::new(),
+            triangle_nodes: Vec::new(),
+        }
+    }
 }
 
 static MESH_GRAPHS: PerObject<MeshGraphState> = PerObject::new();
@@ -62,6 +87,7 @@ pub(super) fn register() {
                 "graphWithBufferRadius:minCoordinate:maxCoordinate:nodeClass:",
                 make_mesh_graph_class as usize,
             ),
+            ("supportsSecureCoding", stubs::return_true as usize),
         ],
     );
     methods(
@@ -75,6 +101,8 @@ pub(super) fn register() {
                 "initWithBufferRadius:minCoordinate:maxCoordinate:nodeClass:",
                 init_mesh_graph_class as usize,
             ),
+            ("initWithCoder:", init_mesh_graph_coder as usize),
+            ("encodeWithCoder:", encode_mesh_graph as usize),
             ("obstacles", graph_obstacles as usize),
             ("bufferRadius", graph_buffer_radius as usize),
             ("triangulationMode", graph_mode as usize),
@@ -89,8 +117,60 @@ pub(super) fn register() {
         ],
     );
     runtime::on_object_finished(|dead| {
-        MESH_GRAPHS.forget(dead);
+        if let Some(state) = MESH_GRAPHS.forget(dead) {
+            release_triangle_nodes(state.triangle_nodes);
+        }
     });
+}
+
+// ----- Obstacle snapshots, triangle-node retention, and triangulation -----
+
+fn retain_triangle_nodes(groups: &[Vec<Id>]) {
+    for group in groups {
+        for &node in group {
+            if node != 0 {
+                counted::retain(node);
+            }
+        }
+    }
+}
+
+fn release_triangle_nodes(groups: Vec<Vec<Id>>) {
+    for group in groups {
+        for node in group {
+            if node != 0 {
+                counted::release(node);
+            }
+        }
+    }
+}
+
+/// Copies the current mesh graph state for archiving.
+pub(super) fn snapshot_state(this: Id) -> MeshStateSnapshot {
+    MESH_GRAPHS.with(this, |state| MeshStateSnapshot {
+        buffer_radius: state.buffer_radius,
+        min_coordinate: state.min_coordinate,
+        max_coordinate: state.max_coordinate,
+        triangulation_mode: state.triangulation_mode,
+        node_class: state.node_class,
+        triangles: state.triangles.clone(),
+        triangle_nodes: state.triangle_nodes.clone(),
+    })
+}
+
+/// Replaces the stored mesh state while balancing strong retains on `triangle_nodes`.
+pub(super) fn replace_state(this: Id, next: MeshStateSnapshot) {
+    retain_triangle_nodes(&next.triangle_nodes);
+    let previous = MESH_GRAPHS.with(this, |state| {
+        state.buffer_radius = next.buffer_radius;
+        state.min_coordinate = next.min_coordinate;
+        state.max_coordinate = next.max_coordinate;
+        state.triangulation_mode = next.triangulation_mode;
+        state.node_class = next.node_class;
+        state.triangles = next.triangles;
+        std::mem::replace(&mut state.triangle_nodes, next.triangle_nodes)
+    });
+    release_triangle_nodes(previous);
 }
 
 fn polygon_vertices(obstacle: Id) -> Vec<[f32; 2]> {
@@ -99,6 +179,7 @@ fn polygon_vertices(obstacle: Id) -> Vec<[f32; 2]> {
     let Some(implementation) = runtime::imp_for(obstacle, selector) else {
         return Vec::new();
     };
+    // SAFETY: `GKPolygonObstacle -vertexAtIndex:` returns a `vector_float2`.
     let call: extern "C" fn(Id, Sel, usize) -> float32x2_t = unsafe { std::mem::transmute(implementation) };
     (0..count)
         .map(|index| {
@@ -108,166 +189,64 @@ fn polygon_vertices(obstacle: Id) -> Vec<[f32; 2]> {
         .collect()
 }
 
-fn point_in_polygon(point: [f32; 2], polygon: &[[f32; 2]]) -> bool {
-    if polygon.len() < 3 {
-        return false;
-    }
-    let mut inside = false;
-    let mut previous = polygon.len() - 1;
-    for current in 0..polygon.len() {
-        let first = polygon[current];
-        let second = polygon[previous];
-        let crosses = (first[1] > point[1]) != (second[1] > point[1])
-            && point[0] < (second[0] - first[0]) * (point[1] - first[1]) / (second[1] - first[1] + 1e-12) + first[0];
-        if crosses {
-            inside = !inside;
-        }
-        previous = current;
-    }
-    inside
-}
-
-fn point_to_segment_distance(point: [f32; 2], start: [f32; 2], end: [f32; 2]) -> f32 {
-    let delta_x = end[0] - start[0];
-    let delta_y = end[1] - start[1];
-    let len_sq = delta_x * delta_x + delta_y * delta_y;
-    let fraction = if len_sq > 1e-12 {
-        (((point[0] - start[0]) * delta_x + (point[1] - start[1]) * delta_y) / len_sq).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let near_x = start[0] + delta_x * fraction;
-    let near_y = start[1] + delta_y * fraction;
-    ((point[0] - near_x).powi(2) + (point[1] - near_y).powi(2)).sqrt()
-}
-
-fn point_blocked(point: [f32; 2], polygons: &[Vec<[f32; 2]>], buffer: f32) -> bool {
-    for polygon in polygons {
-        if point_in_polygon(point, polygon) {
-            return true;
-        }
-        for index in 0..polygon.len() {
-            let next = (index + 1) % polygon.len();
-            if point_to_segment_distance(point, polygon[index], polygon[next]) < buffer {
-                return true;
-            }
+/// Reads every obstacle polygon while retaining each obstacle for the duration of vertex access.
+pub(super) fn snapshot_obstacle_polygons(this: Id) -> Vec<Vec<[f32; 2]>> {
+    let obstacles = list_of(this, OBSTACLES_KEY);
+    for &obstacle in &obstacles {
+        if obstacle != 0 {
+            counted::retain(obstacle);
         }
     }
-    false
-}
-
-fn segment_blocked(start: [f32; 2], end: [f32; 2], polygons: &[Vec<[f32; 2]>]) -> bool {
-    let first: Place = [start[0], start[1], 0.0];
-    let second: Place = [end[0], end[1], 0.0];
-    for polygon in polygons {
-        for index in 0..polygon.len() {
-            let next = (index + 1) % polygon.len();
-            let edge0: Place = [polygon[index][0], polygon[index][1], 0.0];
-            let edge1: Place = [polygon[next][0], polygon[next][1], 0.0];
-            if lines_cross(first, second, edge0, edge1) {
-                return true;
-            }
+    let polygons: Vec<Vec<[f32; 2]>> = obstacles.iter().map(|&obstacle| polygon_vertices(obstacle)).collect();
+    for obstacle in obstacles {
+        if obstacle != 0 {
+            counted::release(obstacle);
         }
     }
-    false
+    polygons
 }
 
-/// Generates a grid-subdivided triangulation of the walkable region avoiding buffered obstacles.
 fn rebuild_triangulation(this: Id) {
-    let (buffer, min_coord, max_coord, mode, node_class) = MESH_GRAPHS.with(this, |state| {
+    let (buffer_radius, min_coordinate, max_coordinate, mode, node_class) = MESH_GRAPHS.with(this, |state| {
         (
             state.buffer_radius,
-            state.min_coord,
-            state.max_coord,
+            state.min_coordinate,
+            state.max_coordinate,
             state.triangulation_mode,
             state.node_class,
         )
     });
-    let polygons: Vec<Vec<[f32; 2]>> = list_of(this, OBSTACLES_KEY)
+    let polygons: Vec<Vec<[f32; 2]>> = snapshot_obstacle_polygons(this)
         .into_iter()
-        .map(polygon_vertices)
-        .filter(|poly| poly.len() >= 3)
+        .filter(|polygon| polygon.len() >= 3)
         .collect();
-    let existing = collections::array_items(runtime::send(this, "nodes", &[]));
+    let existing = nodes_of(this);
     if !existing.is_empty() {
         remove_nodes(this, &existing);
     }
 
-    let divisions = if polygons.is_empty() { 1usize } else { 8usize };
-    let width = (max_coord[0] - min_coord[0]).max(1e-3);
-    let height = (max_coord[1] - min_coord[1]).max(1e-3);
-    let mut triangles = Vec::new();
-    for row in 0..divisions {
-        let y0 = min_coord[1] + height * (row as f32 / divisions as f32);
-        let y1 = min_coord[1] + height * ((row + 1) as f32 / divisions as f32);
-        for col in 0..divisions {
-            let x0 = min_coord[0] + width * (col as f32 / divisions as f32);
-            let x1 = min_coord[0] + width * ((col + 1) as f32 / divisions as f32);
-            for candidate in [[[x0, y0], [x1, y0], [x1, y1]], [[x0, y0], [x1, y1], [x0, y1]]] {
-                let center = [
-                    (candidate[0][0] + candidate[1][0] + candidate[2][0]) / 3.0,
-                    (candidate[0][1] + candidate[1][1] + candidate[2][1]) / 3.0,
-                ];
-                if !point_blocked(center, &polygons, buffer) {
-                    triangles.push(candidate);
-                }
-            }
-        }
-    }
-
-    let mut created_nodes: Vec<(Id, [f32; 2])> = Vec::new();
+    let mesh = triangulate_field(min_coordinate, max_coordinate, buffer_radius, &polygons);
     let effective_class = if node_class != 0 {
         node_class
     } else {
         runtime::class_named("GKGraphNode2D")
     };
-    let mut add_unique_node = |point: [f32; 2]| -> Id {
-        for &(existing_node, pos) in &created_nodes {
-            if (pos[0] - point[0]).abs() < 1e-3 && (pos[1] - point[1]).abs() < 1e-3 {
-                return existing_node;
-            }
-        }
-        let made = make_flat_node(effective_class, [point[0], point[1], 0.0]);
-        created_nodes.push((made, point));
-        made
-    };
+    let mark = counted::pool_mark();
+    let (all_nodes, triangle_nodes) = build_mode_nodes(&mesh, mode, effective_class);
+    add_nodes(this, &all_nodes);
+    retain_triangle_nodes(&triangle_nodes);
+    counted::pool_drain(mark);
 
-    for triangle in &triangles {
-        let mut local_nodes = Vec::new();
-        if mode & MODE_VERTICES != 0 {
-            for &corner in triangle {
-                if !point_blocked(corner, &polygons, buffer * 0.5) {
-                    local_nodes.push(add_unique_node(corner));
-                }
-            }
-        }
-        if mode & MODE_CENTERS != 0 {
-            let center = [
-                (triangle[0][0] + triangle[1][0] + triangle[2][0]) / 3.0,
-                (triangle[0][1] + triangle[1][1] + triangle[2][1]) / 3.0,
-            ];
-            local_nodes.push(add_unique_node(center));
-        }
-        if mode & MODE_EDGE_MIDPOINTS != 0 {
-            for edge in [(0, 1), (1, 2), (2, 0)] {
-                let mid = [
-                    (triangle[edge.0][0] + triangle[edge.1][0]) * 0.5,
-                    (triangle[edge.0][1] + triangle[edge.1][1]) * 0.5,
-                ];
-                local_nodes.push(add_unique_node(mid));
-            }
-        }
-        for first in 0..local_nodes.len() {
-            for second in (first + 1)..local_nodes.len() {
-                connect(local_nodes[first], local_nodes[second]);
-                connect(local_nodes[second], local_nodes[first]);
-            }
-        }
-    }
-
-    let all_ids: Vec<Id> = created_nodes.iter().map(|&(node, _)| node).collect();
-    add_nodes(this, &all_ids);
-    MESH_GRAPHS.with(this, |state| state.triangles = triangles);
+    let triangles: Vec<[[f32; 2]; 3]> = mesh
+        .triangles
+        .iter()
+        .map(|&corners| corners.map(|vertex| mesh.vertices[vertex]))
+        .collect();
+    let previous = MESH_GRAPHS.with(this, |state| {
+        state.triangles = triangles;
+        std::mem::replace(&mut state.triangle_nodes, triangle_nodes)
+    });
+    release_triangle_nodes(previous);
 }
 
 // ----- Objective-C handlers -----
@@ -276,15 +255,15 @@ extern "C" fn make_mesh_graph(
     class: Class,
     _: Sel,
     buffer_radius: f32,
-    min_coord: float32x2_t,
-    max_coord: float32x2_t,
+    min_coordinate: float32x2_t,
+    max_coordinate: float32x2_t,
 ) -> Id {
     make_mesh_graph_class(
         class,
         0,
         buffer_radius,
-        min_coord,
-        max_coord,
+        min_coordinate,
+        max_coordinate,
         runtime::class_named("GKGraphNode2D"),
     )
 }
@@ -293,8 +272,8 @@ extern "C" fn make_mesh_graph_class(
     class: Class,
     _: Sel,
     buffer_radius: f32,
-    min_coord: float32x2_t,
-    max_coord: float32x2_t,
+    min_coordinate: float32x2_t,
+    max_coordinate: float32x2_t,
     node_class: Class,
 ) -> Id {
     let instance = allocated(class);
@@ -302,8 +281,8 @@ extern "C" fn make_mesh_graph_class(
         instance,
         0,
         buffer_radius,
-        min_coord,
-        max_coord,
+        min_coordinate,
+        max_coordinate,
         node_class,
     ))
 }
@@ -312,15 +291,15 @@ extern "C" fn init_mesh_graph(
     this: Id,
     _: Sel,
     buffer_radius: f32,
-    min_coord: float32x2_t,
-    max_coord: float32x2_t,
+    min_coordinate: float32x2_t,
+    max_coordinate: float32x2_t,
 ) -> Id {
     init_mesh_graph_class(
         this,
         0,
         buffer_radius,
-        min_coord,
-        max_coord,
+        min_coordinate,
+        max_coordinate,
         runtime::class_named("GKGraphNode2D"),
     )
 }
@@ -329,24 +308,63 @@ extern "C" fn init_mesh_graph_class(
     this: Id,
     _: Sel,
     buffer_radius: f32,
-    min_coord: float32x2_t,
-    max_coord: float32x2_t,
+    min_coordinate: float32x2_t,
+    max_coordinate: float32x2_t,
     node_class: Class,
 ) -> Id {
-    let min_place = from_flat(min_coord);
-    let max_place = from_flat(max_coord);
-    MESH_GRAPHS.with(this, |state| {
-        state.buffer_radius = buffer_radius;
-        state.min_coord = [min_place[0], min_place[1]];
-        state.max_coord = [max_place[0], max_place[1]];
-        state.triangulation_mode = MODE_VERTICES;
-        state.node_class = if node_class != 0 {
-            node_class
-        } else {
-            runtime::class_named("GKGraphNode2D")
-        };
-    });
+    let min_place = from_flat(min_coordinate);
+    let max_place = from_flat(max_coordinate);
+    let effective_class = if node_class != 0 {
+        node_class
+    } else {
+        runtime::class_named("GKGraphNode2D")
+    };
+    replace_state(
+        this,
+        MeshStateSnapshot {
+            buffer_radius,
+            min_coordinate: [min_place[0], min_place[1]],
+            max_coordinate: [max_place[0], max_place[1]],
+            triangulation_mode: MODE_VERTICES,
+            node_class: effective_class,
+            triangles: Vec::new(),
+            triangle_nodes: Vec::new(),
+        },
+    );
     keep_list(this, OBSTACLES_KEY, &[]);
+    this
+}
+
+extern "C" fn encode_mesh_graph(this: Id, _: Sel, coder: Id) {
+    encode_mesh_to_coder(this, coder);
+}
+
+extern "C" fn init_mesh_graph_coder(this: Id, _: Sel, coder: Id) -> Id {
+    match decode_mesh_from_coder(this, coder) {
+        Some(true) => return this,
+        None => {
+            counted::release(this);
+            return 0;
+        }
+        Some(false) => {}
+    }
+    keep_list(this, OBSTACLES_KEY, &[]);
+    replace_state(
+        this,
+        MeshStateSnapshot {
+            buffer_radius: 0.0,
+            min_coordinate: [0.0, 0.0],
+            max_coordinate: [0.0, 0.0],
+            triangulation_mode: MODE_VERTICES,
+            node_class: runtime::class_named("GKGraphNode2D"),
+            triangles: Vec::new(),
+            triangle_nodes: Vec::new(),
+        },
+    );
+    let saved_nodes = Saved::of(coder).objects("_nodes");
+    if !saved_nodes.is_empty() {
+        add_nodes(this, &saved_nodes);
+    }
     this
 }
 
@@ -390,7 +408,7 @@ extern "C" fn graph_triangle_at(this: Id, _: Sel, index: usize) -> TriangleAbi {
 extern "C" fn graph_add_obstacles(this: Id, _: Sel, obstacles: Id) {
     let mut list = list_of(this, OBSTACLES_KEY);
     for item in collections::array_items(obstacles) {
-        if !list.contains(&item) {
+        if item != 0 && !list.contains(&item) {
             list.push(item);
         }
     }
@@ -408,24 +426,30 @@ extern "C" fn graph_connect_node(this: Id, _: Sel, node: Id) {
     if node == 0 {
         return;
     }
-    let place = place_of_node(node);
-    let origin = [place[0], place[1]];
-    let polygons: Vec<Vec<[f32; 2]>> = list_of(this, OBSTACLES_KEY)
-        .into_iter()
-        .map(polygon_vertices)
-        .filter(|poly| poly.len() >= 3)
-        .collect();
-    let existing = collections::array_items(runtime::send(this, "nodes", &[]));
     add_nodes(this, &[node]);
-    for other in existing {
-        if other == node {
-            continue;
+    let place = place_of_node(node);
+    let point = [place[0], place[1]];
+    if !point[0].is_finite() || !point[1].is_finite() {
+        return;
+    }
+    let targets = MESH_GRAPHS.with(this, |state| {
+        let items = containing_triangle(&state.triangles, point)
+            .and_then(|index| state.triangle_nodes.get(index))
+            .cloned()
+            .unwrap_or_default();
+        for &target in &items {
+            if target != 0 {
+                counted::retain(target);
+            }
         }
-        let target_place = place_of_node(other);
-        let target = [target_place[0], target_place[1]];
-        if !segment_blocked(origin, target, &polygons) {
-            connect(node, other);
-            connect(other, node);
+        items
+    });
+    for &target in &targets {
+        link_bidirectional(node, target);
+    }
+    for target in targets {
+        if target != 0 {
+            counted::release(target);
         }
     }
 }
