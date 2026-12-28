@@ -7,11 +7,13 @@
 //! Main parts, in order: epoch/fallback constants and singleton storage, `register`, path and
 //! error helpers, and `NSFileManager` Objective-C class and instance methods.
 
+use std::fs;
 use std::io;
 use std::path::Path;
 use std::sync::OnceLock;
 
 use super::file_errors::{file_error, give, Doing};
+use crate::apple::core_data::foundation::defaults_shared;
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::services::{extras, paths};
 use crate::apple::shared::counted;
@@ -62,10 +64,9 @@ pub(super) fn register(registry: &mut Registry) {
             ("isWritableFileAtPath:", is_writable as usize),
             ("isDeletableFileAtPath:", is_writable as usize),
             ("currentDirectoryPath", current_directory as usize),
-            // An app without the App Group permission gets nil; no group is shared here.
             (
                 "containerURLForSecurityApplicationGroupIdentifier:",
-                no_group_container as usize,
+                group_container as usize,
             ),
             ("enumeratorAtPath:", enumerator_at_path as usize),
             (
@@ -330,8 +331,23 @@ extern "C" fn current_directory(_this: Id, _selector: Sel) -> Id {
     )
 }
 
-extern "C" fn no_group_container(_this: Id, _selector: Sel, _identifier: Id) -> Id {
-    0
+/// The folder of an app group the app belongs to, which its other apps and extensions see too; nil for
+/// any other group, as on an iPhone.
+extern "C" fn group_container(_this: Id, _selector: Sel, identifier: Id) -> Id {
+    if identifier == 0 {
+        return 0;
+    }
+    let group = path_of(identifier);
+    let Some(folder) = defaults_shared::group_container(&group) else {
+        crate::log!("file manager: the app is not in the group {group}");
+        return 0;
+    };
+    for inside in ["Library/Caches", "Library/Preferences"] {
+        if fs::create_dir_all(folder.join(inside)).is_err() {
+            return 0;
+        }
+    }
+    super::file_manager_extras::file_url(&folder.to_string_lossy())
 }
 
 extern "C" fn enumerator_at_path(_this: Id, _selector: Sel, path: Id) -> Id {

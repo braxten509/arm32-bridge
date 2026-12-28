@@ -61,35 +61,7 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeStart
     crate::apple::services::app::set_launch_focus(focused != 0);
     let app = java_string(environment, app_path);
     let home = java_string(environment, home_path);
-    let _ = std::fs::create_dir_all(&home);
-    std::env::set_var("IOS_HOME", &home);
-    arm32_bridge::offline_servers::register_families();
-    let _ = gamebridge_offline::init_global(gamebridge_offline::EngineOptions {
-        files_folder: std::path::PathBuf::from(&home),
-        library_folder: None,
-        apk_path: None,
-        build_id: String::new(),
-    });
-    crate::apple::services::connectivity::update(None);
-    if std::env::var_os("IOS_LOG_FILE").is_none() {
-        // Each start writes a new log; the one before is kept beside it.
-        let _ = std::fs::rename(format!("{home}/ios-run.log"), format!("{home}/ios-run.prev.log"));
-        std::env::set_var("IOS_LOG_FILE", format!("{home}/ios-run.log"));
-    }
-    // Game Center lives on the phone itself, its player file in Game Bridge's own folder (two above the
-    // game's). Set before the test switches, which may turn it off (GAME_CENTER=off).
-    if std::env::var_os("GAME_CENTER").is_none() {
-        std::env::set_var("GAME_CENTER", "local");
-    }
-    if let Some(files) = std::path::Path::new(&home).parent().and_then(std::path::Path::parent) {
-        std::env::set_var("GAME_CENTER_FOLDER", files.join("game-center"));
-    }
-    // An Apple feature we do not have yet answers 0, as asking a missing object does on iOS.
-    super::trap::KEEP_GOING.store(true, Ordering::Relaxed);
-    // On the phone an app has its own iCloud, kept on the phone (`apple::shared::cloud_switch`).
-    if std::env::var_os("ICLOUD").is_none() {
-        std::env::set_var("ICLOUD", "local");
-    }
+    super::android_home::prepare_home(&home, "ios-run");
     // Test switches for the game screen override the defaults above (each property holds 91 chars).
     for name in [c"debug.gamebridge.ios.env", c"debug.gamebridge.ios.env2"] {
         let mut extra = [0u8; 128];

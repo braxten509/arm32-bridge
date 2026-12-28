@@ -4,16 +4,16 @@
 //! pasteboards, typed item dictionaries, strings, and change counts.
 //!
 //! Uses `crate::apple::shared::{object, properties, stubs}`, `crate::apple_objects::runtime`,
-//! and `crate::fw::{collections, string}`.
+//! `crate::fw::{collections, string}`, and `pasteboard_shared` for named boards other apps see.
 //!
 //! Main parts, in order: named pasteboard registry, `register`, internal item helpers,
 //! and Objective-C `UIPasteboard` class and instance methods.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::pasteboard_providers::{data_of, expired};
+use super::pasteboard_shared;
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
@@ -85,12 +85,13 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 fn board(class: Class, name: &str, create: bool) -> Id {
+    let exists_elsewhere = pasteboard_shared::exists(name);
     let mut boards = BOARDS.lock().unwrap();
     let boards = boards.get_or_insert_with(HashMap::new);
     if let Some(&found) = boards.get(name) {
         return found;
     }
-    if !create {
+    if !create && !exists_elsewhere {
         return 0;
     }
     let made = runtime::alloc_instance(class);
@@ -99,8 +100,24 @@ fn board(class: Class, name: &str, create: bool) -> Id {
     made
 }
 
+fn name_of(this: Id) -> String {
+    match property_get(this, "name") {
+        Some(name) if name != 0 => string::get(name as Id),
+        _ => String::new(),
+    }
+}
+
+/// Takes over what another app put on this board.
+fn refresh(this: Id) {
+    if let Some((list, count)) = pasteboard_shared::newer(&name_of(this)) {
+        property_set_held(this, "items", list);
+        property_set(this, "changeCount", count);
+    }
+}
+
 /// Items: an array of dictionaries (type -> value), or nothing once they have passed their expiry date.
 fn items(this: Id) -> Id {
+    refresh(this);
     if expired(this) {
         property_set(this, "expiry", 0);
         set_items(this, 0);
@@ -121,10 +138,12 @@ fn kinds_in(list: Id) -> Vec<String> {
 }
 
 fn set_items(this: Id, list: Id) {
+    refresh(this);
     let before = kinds_in(property_get(this, "items").unwrap_or(0) as Id);
     property_set_held(this, "items", list);
     let count = property_get(this, "changeCount").unwrap_or(0) + 1;
     property_set(this, "changeCount", count);
+    pasteboard_shared::write(&name_of(this), list, count);
     let after = kinds_in(list);
     let named = |from: &[String], without: &[String]| {
         let names: Vec<Id> = from
@@ -182,8 +201,9 @@ extern "C" fn pasteboard_with_name(class: Class, _: Sel, name: Id, create: u8) -
 }
 
 extern "C" fn pasteboard_with_unique_name(class: Class, _: Sel) -> Id {
-    static NEXT: AtomicUsize = AtomicUsize::new(1);
-    let name = format!("com.apple.UIKit.pboard.unique.{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    // A UUID, as on an iPhone (36 characters, asked Apple's), so no two apps' names meet.
+    let made = runtime::send(runtime::class_named("NSUUID"), "UUID", &[]);
+    let name = string::get(runtime::send(made, "UUIDString", &[]));
     board(class, &name, true)
 }
 
@@ -193,6 +213,7 @@ extern "C" fn pasteboard_remove(_: Class, _: Sel, name: Id) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_mut()
         .and_then(|boards| boards.remove(&string::get(name)));
+    pasteboard_shared::remove(&string::get(name));
     if let Some(board) = removed {
         post("UIPasteboardRemovedNotification", board, 0);
     }
@@ -289,6 +310,7 @@ extern "C" fn pasteboard_set_data(this: Id, _: Sel, value: Id, kind: Id) {
 }
 
 extern "C" fn pasteboard_change_count(this: Id, _: Sel) -> isize {
+    refresh(this);
     property_get(this, "changeCount").unwrap_or(0) as isize
 }
 

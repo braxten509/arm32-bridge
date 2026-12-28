@@ -91,10 +91,8 @@ extension ContoursObservation {
             self.init(spots: outline.map { SIMD2<Float>(Float($0.x), Float($0.y)) })
         }
 
-        public var aspectRatio: Float {
-            let box = boundingBox
-            return box.height > 0 ? Float(box.width / box.height) : 0
-        }
+        // Apple answers the traced picture's width over height for every outline of it.
+        public var aspectRatio: Float { return Float(shape) }
 
         public var indexPath: IndexPath { return IndexPath(indexes: path) }
 
@@ -132,29 +130,38 @@ extension ContoursObservation {
             let upright = points.map { NormalizedPoint(x: $0.x, y: $0.y / CGFloat(shape)) }
             let circle = NormalizedCircle.boundingCircle(for: upright)
             let center = NormalizedPoint(x: circle.center.x, y: circle.center.y * CGFloat(shape))
-            return NormalizedCircle(center: center, radius: circle.radius)
+            // Apple's circle round an outline is this much wider than the smallest one.
+            return NormalizedCircle(center: center, radius: circle.radius + 0.00001)
         }
 
-        // Douglas and Peucker: keeps the points that stray further than `epsilon` from a straight line.
+        // Douglas and Peucker from the first point to the last: keeps the points further than
+        // `epsilon`, in widths of the picture, from the line that is kept.
         public func polygonApproximation(epsilon: Float) throws -> ContoursObservation.Contour {
             guard epsilon >= 0 else { throw VisionError.invalidArgument("epsilon is less than zero") }
-            guard spots.count > 2 else { return self }
-            func thin(_ part: ArraySlice<SIMD2<Float>>) -> [SIMD2<Float>] {
-                guard part.count > 2, let first = part.first, let last = part.last else { return Array(part) }
-                var far = (part.startIndex, Float(0))
-                for index in part.indices.dropFirst().dropLast() {
-                    let line = last - first
-                    let length = simd_length(line)
-                    let out = part[index] - first
-                    let from = length > 0 ? abs(line.x * out.y - line.y * out.x) / length : simd_length(out)
-                    if from > far.1 { far = (index, from) }
+            guard spots.count > 2, epsilon > 0 else { return self }
+            let upright = spots.map { SIMD2<Float>($0.x, $0.y / Float(shape)) }
+            var kept = [Bool](repeating: false, count: spots.count)
+            kept[0] = true
+            kept[spots.count - 1] = true
+            var spans = [(0, spots.count - 1)]
+            while let span = spans.popLast() {
+                let (first, last) = span
+                var farthest = (first, epsilon)
+                let line = upright[last] - upright[first]
+                let length = simd_length(line)
+                for index in (first + 1)..<max(last, first + 1) {
+                    let out = upright[index] - upright[first]
+                    let from = length > 0.000001 ? abs(line.x * out.y - line.y * out.x) / length : simd_length(out)
+                    if from > farthest.1 { farthest = (index, from) }
                 }
-                if far.1 <= epsilon { return [first, last] }
-                return thin(part[part.startIndex...far.0]).dropLast() + thin(part[far.0...])
+                if farthest.0 != first {
+                    kept[farthest.0] = true
+                    spans.append((first, farthest.0))
+                    spans.append((farthest.0, last))
+                }
             }
-            // An outline is closed: simplify the way round, back to the first point.
-            let round = spots.first == spots.last ? spots : spots + [spots[0]]
-            return Contour(spots: thin(round[...]), path: path, children: childContours, shape: shape)
+            let thinned = spots.indices.filter { kept[$0] }.map { spots[$0] }
+            return Contour(spots: thinned, path: path, children: childContours, shape: shape)
         }
 
         public static func == (a: ContoursObservation.Contour, b: ContoursObservation.Contour) -> Bool {

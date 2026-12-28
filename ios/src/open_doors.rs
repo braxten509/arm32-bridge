@@ -70,6 +70,7 @@ fn open_sound_and_films() {
 
 fn open_screens_and_services() {
     doors::screens::open(doors::screens::Doors {
+        extension_activities: services::app_extensions::sheet_activities,
         app_state: || services::app::STATE.load(Ordering::SeqCst),
         app_is_running: services::app::is_running,
         update_button: services::game_controller::update_button,

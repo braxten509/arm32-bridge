@@ -1,49 +1,20 @@
 //! Vision `VNGeometryUtils` bounding circle, polygon area, and perimeter calculations.
 //!
-//! Used by `super::geometry`. Uses `super::geometry::{make_circle, read_xy, CONTOURS}`,
+//! Used by `super::geometry`. Uses `super::outline_measures`, `super::geometry`,
 //! `super::{write_vision_error, ERROR_INVALID_ARGUMENT}`, `core_data::collections`,
 //! `shared::{counted, object}`, and `apple_objects::runtime`.
 //!
-//! Main parts, in order: `wire_utilities`, bounding circle calculation, and Objective-C handlers.
+//! Main parts, in order: the bounding circle, area and perimeter handlers, then memory management.
 
 use super::geometry::{contour_points_of, contour_shape_of, make_circle, read_xy};
+use super::outline_measures::enclosing_circle;
 use super::{write_vision_error, ERROR_INVALID_ARGUMENT};
 use crate::apple::core_data::collections;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{Class, Id, Sel};
 
-/// Attaches class methods to `VNGeometryUtils`.
-fn bounding_circle_from_coords(coords: &[(f64, f64)]) -> Option<(f64, f64, f64)> {
-    if coords.is_empty() {
-        return None;
-    }
-    // Ritter's bounding circle refined to include every point.
-    let first = coords[0];
-    let farthest = coords.iter().copied().max_by(|one, two| {
-        (one.0 - first.0)
-            .hypot(one.1 - first.1)
-            .total_cmp(&(two.0 - first.0).hypot(two.1 - first.1))
-    })?;
-    let opposite = coords.iter().copied().max_by(|one, two| {
-        (one.0 - farthest.0)
-            .hypot(one.1 - farthest.1)
-            .total_cmp(&(two.0 - farthest.0).hypot(two.1 - farthest.1))
-    })?;
-    let mut center_x = (farthest.0 + opposite.0) * 0.5;
-    let mut center_y = (farthest.1 + opposite.1) * 0.5;
-    let mut radius = (opposite.0 - farthest.0).hypot(opposite.1 - farthest.1) * 0.5;
-    for &(px, py) in coords {
-        let distance = (px - center_x).hypot(py - center_y);
-        if distance > radius {
-            let new_radius = (radius + distance) * 0.5;
-            let shift = (new_radius - radius) / distance.max(1.0e-12);
-            center_x += (px - center_x) * shift;
-            center_y += (py - center_y) * shift;
-            radius = new_radius;
-        }
-    }
-    Some((center_x, center_y, radius))
-}
+// Apple's circle round an outline is this much wider than the smallest one.
+const CONTOUR_CIRCLE_MARGIN: f64 = 1.0e-5;
 
 pub(super) extern "C" fn geometry_bounding_circle_contour(_: Class, _: Sel, contour: Id, error_out: *mut Id) -> Id {
     let Some(points) = contour_points_of(contour) else {
@@ -56,8 +27,8 @@ pub(super) extern "C" fn geometry_bounding_circle_contour(_: Class, _: Sel, cont
         .into_iter()
         .map(|point| (point[0] as f64, point[1] as f64 / shape))
         .collect();
-    match bounding_circle_from_coords(&coords) {
-        Some((cx, cy, radius)) => make_circle(cx, cy * shape, radius),
+    match enclosing_circle(&coords) {
+        Some((cx, cy, radius)) => make_circle(cx, cy * shape, radius + CONTOUR_CIRCLE_MARGIN),
         None => {
             write_vision_error(error_out, ERROR_INVALID_ARGUMENT, "contour has no points");
             0
@@ -70,7 +41,7 @@ pub(super) extern "C" fn geometry_bounding_circle_points(_: Class, _: Sel, point
         .into_iter()
         .map(read_xy)
         .collect();
-    match bounding_circle_from_coords(&coords) {
+    match enclosing_circle(&coords) {
         Some((cx, cy, radius)) => make_circle(cx, cy, radius),
         None => {
             write_vision_error(error_out, ERROR_INVALID_ARGUMENT, "point list is empty");
@@ -92,7 +63,7 @@ pub(super) extern "C" fn geometry_bounding_circle_simd(
     }
     let slice = unsafe { std::slice::from_raw_parts(points_pointer, count as usize) };
     let coords: Vec<(f64, f64)> = slice.iter().map(|point| (point[0] as f64, point[1] as f64)).collect();
-    match bounding_circle_from_coords(&coords) {
+    match enclosing_circle(&coords) {
         Some((cx, cy, radius)) => make_circle(cx, cy, radius),
         None => {
             write_vision_error(error_out, ERROR_INVALID_ARGUMENT, "point buffer is empty");

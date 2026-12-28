@@ -15,6 +15,7 @@ mod geometry_utilities;
 mod handlers;
 mod observation_tables;
 mod observations;
+mod outline_measures;
 mod request_tables;
 mod requests;
 

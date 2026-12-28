@@ -281,6 +281,15 @@ extension VisionError {
             userInfo: [NSLocalizedDescriptionKey: "Could not create inference context"])
         return .internalError(String(describing: problem))
     }
+
+    // Image aesthetics fails only because we have no such model. These are the words Apple's simulator
+    // gave, a fault of the simulator: a phone has the model and would answer with a score.
+    static var noEspressoContext: VisionError {
+        let problem = NSError(
+            domain: NSOSStatusErrorDomain, code: -1,
+            userInfo: [NSLocalizedDescriptionKey: "Failed to create espresso context."])
+        return .internalError(String(describing: problem))
+    }
 }
 
 extension VisionError: LocalizedError {

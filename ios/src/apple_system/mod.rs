@@ -7,6 +7,7 @@
 //! exported symbols, `host_errno` for host error access, and raw `host` C declarations.
 
 pub mod command_options;
+pub mod darwin_notices;
 pub mod extra;
 pub mod file_calls;
 pub mod file_control;

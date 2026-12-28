@@ -109,12 +109,19 @@ fn run_requests_worker(sequence_owner: Id, request_list: &[Id], ci_image: Id) ->
             return Err(error);
         }
         if is_unsupported_ml_request(&class_name) {
-            // No neural model can be run here; Vision's own words and code for that.
-            let error = extras::error(
-                VISION_ERROR_DOMAIN,
-                ERROR_INTERNAL,
-                "Could not create inference context",
-            );
+            // These fail only because we have no such neural model. The words and codes are those
+            // Apple's simulator gave; its "espresso context" one for image aesthetics is a fault of
+            // the simulator, not what a phone, which has the model, would answer.
+            let (domain, code, words) = if class_name == "VNCalculateImageAestheticsScoresRequest" {
+                ("NSOSStatusErrorDomain", -1, "Failed to create espresso context.")
+            } else {
+                (
+                    VISION_ERROR_DOMAIN,
+                    ERROR_INTERNAL,
+                    "Could not create inference context",
+                )
+            };
+            let error = extras::error(domain, code, words);
             property_set_object(request, "results", 0);
             invoke_completion(request, counted::autorelease(counted::retain(error)));
             return Err(error);
@@ -226,11 +233,11 @@ fn execute_request(class_name: &str, request: Id, gray: &GrayImage, sequence_own
             let dark_on_light = property_get(request, "detectsDarkOnLight").unwrap_or(1) != 0;
             let contrast = single_setting(request, "contrastAdjustment", 2.0);
             let max_dimension = property_get(request, "maximumImageDimension").unwrap_or(512) as usize;
-            let pivot_object = property_get(request, "contrastPivot").unwrap_or(0) as Id;
-            let pivot = if pivot_object != 0 && collections::is_number(pivot_object) {
-                collections::number_as_f64(pivot_object) as f32
-            } else {
-                0.5
+            // One half unless the program chose; set to nil, Vision picks it from the picture.
+            let pivot = match property_get(request, "contrastPivot").map(|object| object as Id) {
+                Some(0) => None,
+                Some(object) if collections::is_number(object) => Some(collections::number_as_f64(object) as f32),
+                _ => Some(0.5),
             };
             let trees = detect_contours(gray, dark_on_light, pivot, contrast, max_dimension);
             let mut flat_all = Vec::new();

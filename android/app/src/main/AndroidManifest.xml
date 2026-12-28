@@ -109,11 +109,20 @@
             android:noHistory="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <!-- iPhone games (64-bit): own process and task, landscape, full screen. Opened by
-             Game Bridge itself (a game's card or its home-screen icon) with the unpacked game
-             folder in the "app" extra, always through OpenIphoneGame, which checks the folder first;
-             opening it again goes back to the running game. Not exported: it runs the folder's program
-             as this app, so other apps must not choose it. -->
+        <!-- The way into an app from another app's link, a widget or a live activity (OpenLinkedIphoneGame.kt).
+             Not exported: who sent a link must be Game Bridge's word. -->
+        <activity
+            android:name=".OpenLinkedIphoneGame"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- iPhone games: each runs in a process of its own with its own task and recents card, in one of four
+             places (IosPlaces.kt), landscape, full screen. Opened by Game Bridge itself (a game's card or its
+             home-screen icon) with the unpacked game folder in the "app" extra, always through OpenIphoneGame,
+             which checks the folder first; opening it again goes back to the running game. Not exported: it runs
+             the folder's program as this app, so other apps must not choose it. -->
         <activity
             android:name=".IosGameActivity"
             android:exported="false"
@@ -123,6 +132,110 @@
             android:screenOrientation="unspecified"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+        <activity
+            android:name=".IosGameActivity1"
+            android:exported="false"
+            android:process=":ios1"
+            android:launchMode="singleTask"
+            android:taskAffinity="dev.braxten.gamebridge.ios1"
+            android:screenOrientation="unspecified"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+        <activity
+            android:name=".IosGameActivity2"
+            android:exported="false"
+            android:process=":ios2"
+            android:launchMode="singleTask"
+            android:taskAffinity="dev.braxten.gamebridge.ios2"
+            android:screenOrientation="unspecified"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+        <activity
+            android:name=".IosGameActivity3"
+            android:exported="false"
+            android:process=":ios3"
+            android:launchMode="singleTask"
+            android:taskAffinity="dev.braxten.gamebridge.ios3"
+            android:screenOrientation="unspecified"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+        <!-- An app extension's screen (IosExtensionActivity.kt): for a result of the app sharing with it, or
+             from a notification's "View". Not exported, like the game screens. -->
+        <activity
+            android:name=".IosExtensionActivity"
+            android:exported="false"
+            android:process=":iosext"
+            android:taskAffinity=""
+            android:screenOrientation="unspecified"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+        <!-- iPhone games' widgets on the home screen (IosWidgets.kt). Only Android itself sends to them. -->
+        <receiver
+            android:name=".IosWidgets"
+            android:exported="false"
+            android:label="iPhone widget, small">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/ios_widget_small" />
+        </receiver>
+        <receiver
+            android:name=".IosWidgetsMedium"
+            android:exported="false"
+            android:label="iPhone widget, medium">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/ios_widget_medium" />
+        </receiver>
+        <receiver
+            android:name=".IosWidgetsLarge"
+            android:exported="false"
+            android:label="iPhone widget, large">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/ios_widget_large" />
+        </receiver>
+        <!-- The list Android opens to choose a placed widget's game (IosWidgetSetup.kt). Exported as Android
+             needs for that; it takes only a widget of Game Bridge's own. -->
+        <activity
+            android:name=".IosWidgetSetup"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+        <!-- The process that runs a widget extension to draw its widgets (IosWidgetWorker.kt). -->
+        <receiver
+            android:name=".IosWidgetWorker"
+            android:exported="false"
+            android:process=":ioswidget" />
+        <!-- What one process of Game Bridge tells the game of a place (IosPlaceNews.kt). -->
+        <receiver
+            android:name=".IosPlaceNews"
+            android:process=":ios"
+            android:exported="false" />
+        <receiver
+            android:name=".IosPlaceNews1"
+            android:process=":ios1"
+            android:exported="false" />
+        <receiver
+            android:name=".IosPlaceNews2"
+            android:process=":ios2"
+            android:exported="false" />
+        <receiver
+            android:name=".IosPlaceNews3"
+            android:process=":ios3"
+            android:exported="false" />
         <!-- Shows the notifications of iPhone games at their times, and sets their alarms again after a restart. -->
         <receiver
             android:name=".IosNotificationAlarms"

@@ -20,13 +20,14 @@ internal class IosGameAnswers(
     private val file =
         File(context.filesDir, "ios-answers/" + gameId.replace(Regex("[^A-Za-z0-9._-]"), "_"))
 
+    private val answers: MutableMap<String, String> = read().toMutableMap()
+
     /** A line for each service: its name, "=", and the answer. */
-    private val answers: MutableMap<String, String> =
+    private fun read(): Map<String, String> =
         runCatching { file.readLines() }
             .getOrDefault(emptyList())
             .filter { it.contains('=') }
             .associate { it.substringBefore('=') to it.substringAfter('=') }
-            .toMutableMap()
 
     @Synchronized
     fun of(service: String): String = answers[service].orEmpty()
@@ -40,6 +41,8 @@ internal class IosGameAnswers(
         service: String,
         answer: String,
     ) {
+        // The game's extension runs in a process of its own: what it kept meanwhile stays.
+        answers.putAll(read())
         answers[service] = answer
         runCatching {
             file.parentFile?.mkdirs()

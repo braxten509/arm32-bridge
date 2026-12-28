@@ -45,6 +45,29 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
+/** An iPhone app's shared folders, stored as if they lay in its home; restored, the app puts them back. */
+private fun sharedItems(
+    context: Context,
+    home: File,
+): List<Item> =
+    GameResets.shared(home).flatMap { line ->
+        val inHome = "Library/gamebridge-shared/$line"
+        val shared = File(context.filesDir, "ios-shared/$line")
+        // A restored copy the app hasn't taken yet is among its own files already.
+        if (File(home, inHome).exists()) {
+            emptyList()
+        } else {
+            shared
+                .walkTopDown()
+                .filter { it.isFile && !it.name.endsWith(".lock") && !it.name.endsWith(".part") }
+                .filter { "Library/Caches/" !in it.relativeTo(shared).invariantSeparatorsPath }
+                .map { file ->
+                    val below = file.relativeTo(shared).invariantSeparatorsPath
+                    Item(if (below.isEmpty()) "save/$inHome" else "save/$inHome/$below", file, fresh = true)
+                }.toList()
+        }
+    }
+
 /** Returns how many games it backed up and the size of everything backed up, in bytes. */
 internal fun Backups.backUpAll(
     context: Context,
@@ -93,10 +116,11 @@ internal fun Backups.backUpAll(
         } +
             iphone.mapNotNull { game ->
                 val home = File(iosHomes(context), game.name)
-                val items =
+                val own =
                     saveFiles(home).map { file ->
                         Item("save/${file.relativeTo(home).invariantSeparatorsPath}", file, fresh = true)
                     }
+                val items = own + sharedItems(context, home)
                 // A game never played has no saves; its game folder is in the Game Bridge folder's copy.
                 if (items.isEmpty()) return@mapNotNull null
                 val header =

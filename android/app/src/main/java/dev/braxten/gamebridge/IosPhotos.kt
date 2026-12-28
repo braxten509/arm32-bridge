@@ -55,7 +55,7 @@ internal class IosPhotos(
         }
 
     private val activity: Activity get() = screen.activity
-    private val cache get() = File(activity.cacheDir, "photos")
+    private val cache get() = iosCache(activity, "photos", screen.gameId)
     private var observer: ContentObserver? = null
 
     /** The game's requests waiting while Android asks which pictures it may see; 0 wants no answer. */

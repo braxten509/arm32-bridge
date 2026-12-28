@@ -14,11 +14,10 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
-use crate::apple::shared::object::{class_methods, define_class, methods};
+use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
-const INSTANCE_SIZE: usize = 8;
 const NOT_FOUND: isize = isize::MAX;
 
 crate::apple_system::libc::variadic!(ios_attr_init_format, 5, ios_attr_init_format_impl);
@@ -175,24 +174,7 @@ fn register_bundle_and_formatters() {
             &[("localizedStringForCollatorIdentifier:", locale_collator_string as usize)],
         );
     }
-    let extension_item = if runtime::class_named("NSExtensionItem") != 0 {
-        runtime::class_named("NSExtensionItem")
-    } else {
-        define_class("NSExtensionItem", "NSObject", INSTANCE_SIZE)
-    };
-    methods(
-        extension_item,
-        &[
-            ("attributedTitle", ext_item_title as usize),
-            ("setAttributedTitle:", ext_item_set_title as usize),
-            ("attributedContentText", ext_item_content as usize),
-            ("setAttributedContentText:", ext_item_set_content as usize),
-            ("attachments", ext_item_attachments as usize),
-            ("setAttachments:", ext_item_set_attachments as usize),
-            ("userInfo", ext_item_user_info as usize),
-            ("setUserInfo:", ext_item_set_user_info as usize),
-        ],
-    );
+    super::extension_item::register();
 }
 
 fn register_coder_and_dates() {
@@ -539,38 +521,6 @@ extern "C" fn locale_collator_string(_this: Id, _: Sel, identifier: Id) -> Id {
         return 0;
     }
     string::hand_out(&string::get(identifier))
-}
-
-extern "C" fn ext_item_title(this: Id, _: Sel) -> Id {
-    property_get(this, "extItemTitle").unwrap_or(0) as Id
-}
-
-extern "C" fn ext_item_set_title(this: Id, _: Sel, value: Id) {
-    property_set_object(this, "extItemTitle", value);
-}
-
-extern "C" fn ext_item_content(this: Id, _: Sel) -> Id {
-    property_get(this, "extItemContent").unwrap_or(0) as Id
-}
-
-extern "C" fn ext_item_set_content(this: Id, _: Sel, value: Id) {
-    property_set_object(this, "extItemContent", value);
-}
-
-extern "C" fn ext_item_attachments(this: Id, _: Sel) -> Id {
-    property_get(this, "extItemAttachments").unwrap_or(0) as Id
-}
-
-extern "C" fn ext_item_set_attachments(this: Id, _: Sel, value: Id) {
-    property_set_object(this, "extItemAttachments", value);
-}
-
-extern "C" fn ext_item_user_info(this: Id, _: Sel) -> Id {
-    property_get(this, "extItemUserInfo").unwrap_or(0) as Id
-}
-
-extern "C" fn ext_item_set_user_info(this: Id, _: Sel, value: Id) {
-    property_set_object(this, "extItemUserInfo", value);
 }
 
 // ----- NSCoder & Dates -----

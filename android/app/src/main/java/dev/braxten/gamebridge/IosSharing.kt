@@ -124,14 +124,17 @@ internal class IosSharing(
                         app?.let { chosen[intent.getLongExtra(REQUEST, 0)] = it }
                     }
                 }
-            context.registerReceiver(receiver, IntentFilter(CHOSEN), Context.RECEIVER_NOT_EXPORTED)
+            context.registerReceiver(receiver, IntentFilter(chosenNews()), Context.RECEIVER_NOT_EXPORTED)
             listener = receiver
         }
-        val told = Intent(CHOSEN).setPackage(context.packageName).putExtra(REQUEST, request)
+        val told = Intent(chosenNews()).setPackage(context.packageName).putExtra(REQUEST, request)
         val flags = PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val back = PendingIntent.getBroadcast(context, request.toInt(), told, flags)
         return screen.startForResult(name, request, Intent.createChooser(intent, null, back.intentSender))
     }
+
+    /** Each game hears only of its own chooser, also with another game's one open. */
+    private fun chosenNews() = "$CHOSEN.${screen.gameId}"
 
     /** Apple's name for the kind of app, or else the app's own. */
     private fun activityType(app: ComponentName): String =
@@ -335,7 +338,7 @@ internal class IosSharing(
 
     // Copying files.
 
-    private fun shared() = File(context.cacheDir, "shared")
+    private fun shared() = iosCache(context, "shared", screen.gameId)
 
     /**
      * The documents an answer of Android's file screen names.
@@ -357,7 +360,7 @@ internal class IosSharing(
     /** The file, if it is one of the game's own: its folder, its app, or what it picked. */
     private fun ours(path: String): File? {
         val file = runCatching { File(path).canonicalFile }.getOrNull() ?: return null
-        val places = listOf(screen.home, screen.app, File(context.cacheDir, "picked"))
+        val places = listOf(screen.home, screen.app, iosCache(context, "picked", screen.gameId))
         val inside = places.any { file.path.startsWith(it.canonicalPath + File.separator) }
         return file.takeIf { inside && it.isFile }
     }
@@ -406,7 +409,7 @@ internal class IosSharing(
                     ?.replace('/', '_')
                     ?.replace('\n', '_')
                     ?.takeUnless { it.isBlank() || it == "." || it == ".." } ?: "picked"
-            val file = File(context.cacheDir, "picked/file-$request/$place/$named")
+            val file = File(iosCache(context, "picked", screen.gameId), "file-$request/$place/$named")
             file.parentFile?.mkdirs()
             context.contentResolver.openInputStream(uri)?.use { input ->
                 file.outputStream().use { input.copyTo(it) }

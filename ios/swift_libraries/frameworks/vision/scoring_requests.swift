@@ -61,7 +61,8 @@ public struct CalculateImageAestheticsScoresRequest: ImageProcessingRequest {
 }
 extension CalculateImageAestheticsScoresRequest: VisionWork {
     func answer(_ source: VisionSource) throws -> Any {
-        throw VisionError.noInferenceContext
+        // Fails only because we have no such model; see `noEspressoContext`.
+        throw VisionError.noEspressoContext
     }
 
     func wrap(_ value: Any) -> VisionResult {

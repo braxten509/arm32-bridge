@@ -6,6 +6,7 @@
 //! Main parts, in order: the classes' tables, `register`, the request-ending calls, settings and
 //! account upgrades.
 
+use crate::apple::core_data::collections;
 use crate::apple::screens::controls::{call_block_later, call_block_later_releasing, later, tell};
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
@@ -123,6 +124,13 @@ const CLASSES: &[Described] = &[
     },
 ];
 
+extern "C" fn input_items(this: Id, _: Sel) -> Id {
+    match property_get(this, "inputItems") {
+        Some(items) if items != 0 => items as Id,
+        _ => collections::array_autoreleased(&[]),
+    }
+}
+
 pub(super) fn register() {
     if runtime::class_named("NSExtensionContext") == 0 {
         describe(CONTEXT);
@@ -135,6 +143,11 @@ pub(super) fn register() {
             ],
         );
     }
+    // A context nothing was handed to has an empty list, not none (asked Apple's).
+    methods(
+        runtime::class_named("NSExtensionContext"),
+        &[("inputItems", input_items as usize)],
+    );
     describe(CLASSES);
     for screen in [
         "ASCredentialProviderViewController",

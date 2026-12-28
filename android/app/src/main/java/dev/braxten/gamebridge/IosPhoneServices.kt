@@ -124,6 +124,19 @@ internal class PhoneScreen(
         if (request != 0L) owed.add(service to request)
     }
 
+    /** Whether the game still waits for this request's answer. */
+    @Synchronized
+    fun owes(
+        service: String,
+        request: Long,
+    ) = (service to request) in owed
+
+    /** Closes what `startForResult` opened for this request. */
+    fun closeForResult(
+        service: String,
+        request: Long,
+    ) = started.entries.filter { it.value == service to request }.forEach { activity.finishActivity(it.key) }
+
     /** Opens `intent` for an answer, which the service gets in `activityResult`; false when nothing can. */
     fun startForResult(
         service: String,
@@ -219,6 +232,9 @@ internal class IosPhoneServices(
                 IosBluetooth(screen),
                 IosMotion(screen),
                 IosNearby(screen),
+                IosExtensions(screen),
+                IosWidgetRequests(screen),
+                IosLiveActivities(screen),
             )
         services = list.associateBy { it.name }
         list.forEach { it.start() }

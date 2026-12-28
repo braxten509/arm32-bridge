@@ -2,7 +2,8 @@
 //
 // It is the one part of Game Bridge other apps may open (declared in AndroidManifest.xml); the launcher apps
 // made in IphoneApps.kt use it. OpenNotifiedIphoneGame.kt, which other apps can't open, is built on it.
-// Uses TrustedGames.kt to decide, IphoneGames.kt to start the game screen, and IosLinks.kt for a game's link names.
+// Uses TrustedGames.kt to decide, IosPlaces.kt and IphoneGames.kt to start the game screen, and IosLinks.kt for a
+// game's link names.
 //
 // Main parts: onCreate (checks the folder), decide (open it or ask), ask (the question to the user), and carry
 // (what of the request goes on to the game).
@@ -26,6 +27,9 @@ import java.io.File
  */
 open class OpenIphoneGame : Activity() {
     companion object {
+        /** How soon a game that found every place taken by a launch asks again. */
+        private const val AGAIN = 500L
+
         /** Whether this screen is up, perhaps with its question: an update of the app would end it. */
         @Volatile
         internal var shown = false
@@ -124,7 +128,14 @@ open class OpenIphoneGame : Activity() {
     }
 
     private fun open(folder: File) {
-        val game = IphoneGames.intent(this, folder)
+        // The place the game is in, or a free one; a game still in a taken place ends before this one starts.
+        val place = IosPlaces.choose(this, folder.path)
+        if (place == null) {
+            // Every place has a game on its way: this one waits for its turn.
+            window.decorView.postDelayed({ if (!isFinishing && !isDestroyed) open(folder) }, AGAIN)
+            return
+        }
+        val game = IphoneGames.intent(this, folder, IosPlaces.activityClass(place))
         carry(folder, game)
         startActivity(game)
         finish()

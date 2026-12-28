@@ -98,7 +98,7 @@ pub(super) use modal_motion::{complete_after, next_modal_token};
 pub(super) use presentation::{close_shown, drain_modal_queue};
 pub(super) use responder::{clear_focus, has_focus, responder_window, retained_first_responder, take_focus};
 pub use responder::{first_responder_for, key_target, next_responder, pass_touch};
-pub use scenes::{connect_launch_scene, scene_state_changed, uses_scenes};
+pub use scenes::{class_of_name, connect_launch_scene, scene_state_changed, uses_scenes};
 pub(crate) use screen::wants_dark;
 pub use screen::{display, reported_screen_points, screen_points};
 pub use screen::{place_upright, turn_interface, window_turn};

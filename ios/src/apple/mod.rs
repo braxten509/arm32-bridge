@@ -181,6 +181,8 @@ pub fn register(registry: &mut Registry) {
     audio::sound_analysis::register(registry);
     audio::shazam_kit::register(registry);
     screens::register_late(registry);
+    // After `screens::register_late`: its share sheet rows are a kind of `UIActivity`.
+    services::app_extensions::register(registry);
     services::quick_look::register();
     screens::traits::register_owners();
     services::system::register_careful_classes();

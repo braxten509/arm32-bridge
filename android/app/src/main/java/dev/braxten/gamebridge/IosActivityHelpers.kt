@@ -1,18 +1,28 @@
 // What IosGameActivity reads about a game, and the watcher of its crash-notice pipe.
-// Used by IosGameActivity. Uses Android Display, Looper MessageQueue, AlertDialog, and ParcelFileDescriptor.
-// Main parts, in order: the game's identifier, name and report folder, its screen rules, and crash stop-pipe monitoring.
+//
+// Used by IosGameActivity, IosSharing and IosPhotoPicker. Uses Android Display, Looper MessageQueue, AlertDialog,
+// ParcelFileDescriptor and GameIphone.kt's icon reader.
+//
+// Main parts, in order: the game's identifier, name, recents card, cache and report folder, its screen rules, and
+// crash stop-pipe monitoring.
 
 package dev.braxten.gamebridge
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
 import android.os.Environment
 import android.os.Looper
 import android.os.MessageQueue
 import android.os.ParcelFileDescriptor
 import java.io.File
+import kotlin.concurrent.thread
+
+/** How wide and high the picture of a game's card in the recent apps is made. */
+private const val CARD_ICON = 192
 
 private fun plistInfo(folder: File) = runCatching { Plist.read(File(folder, "Info.plist")) as? Map<*, *> }.getOrNull()
 
@@ -30,6 +40,32 @@ internal fun iosGameName(
     fun text(key: String) = (details?.get(key) as? String)?.takeIf { it.isNotBlank() }
     return IphoneGames.customName(context, iosGameId(folder))
         ?: text("CFBundleDisplayName") ?: text("CFBundleName") ?: folder.nameWithoutExtension
+}
+
+/** Gives the game's card in the recent apps its own name and picture. */
+internal fun nameIosTask(
+    activity: Activity,
+    app: File,
+    name: String,
+) {
+    thread(name = "ios-card") {
+        val icon = plistInfo(app)?.let { Games.iphoneIcon(app, it) }
+        val small = icon?.let { Bitmap.createScaledBitmap(it, CARD_ICON, CARD_ICON, true) }
+        activity.runOnUiThread {
+            @Suppress("DEPRECATION")
+            activity.setTaskDescription(ActivityManager.TaskDescription(name, small))
+        }
+    }
+}
+
+/** One game's own corner of a cache folder, so that games running side by side don't touch each other's copies. */
+internal fun iosCache(
+    context: Context,
+    folder: String,
+    gameId: String,
+): File {
+    val own = gameId.filter { it.isLetterOrDigit() || it == '.' || it == '-' }.trim('.')
+    return File(context.cacheDir, "$folder/${own.ifEmpty { "app" }}")
 }
 
 /** Where a report goes when a game stops by mistake, readable without root. */

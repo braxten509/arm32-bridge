@@ -8,6 +8,7 @@
 package dev.braxten.gamebridge
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ShortcutManager
 import java.io.File
@@ -22,12 +23,17 @@ import java.security.MessageDigest
  *
  * Each trusted folder keeps the SHA-256 of its program (CFBundleExecutable) from when it was
  * trusted. A different program asks again, so a trusted game can't be swapped behind the user.
+ * The programs of the game's extensions are recorded at the same moment; one that differs from
+ * its record, or has none, never runs.
  */
 object TrustedGames {
     private const val PREFERENCES = "trusted-games"
 
     /** Set once the games set up before this list existed are added (paths start with "/", so it can't clash). */
     private const val EXISTING_ADDED = ":existing-added"
+
+    /** Before an extension's folder in its record's key. */
+    private const val EXTENSION = ":appex:"
 
     /** Folders the user just pressed Play on, for OpenIphoneGame; only in memory, so other apps can't add any. */
     private val chosenFolders = HashSet<String>()
@@ -50,15 +56,45 @@ object TrustedGames {
         return Look(program(folder)?.let(::fingerprint), saved)
     }
 
-    /** Trusts `folder` with its program as it is now, or with `knownFingerprint` already worked out. */
+    /**
+     * Trusts `folder` with its program as it is now, or with `knownFingerprint` already worked out.
+     *
+     * Its extensions' programs are recorded with it: from `knownExtensions` (by the extension's
+     * folder inside the game), or as they are now.
+     */
     @Synchronized
     fun trust(
         context: Context,
         folder: File,
         knownFingerprint: String? = null,
+        knownExtensions: Map<String, String>? = null,
     ) {
         val known = knownFingerprint ?: program(folder)?.let(::fingerprint) ?: return
-        preferences(context).edit().putString(key(folder), known).commit()
+        val preferences = preferences(context)
+        val edit = preferences.edit()
+        extensionRecords(preferences, folder).forEach { edit.remove(it) }
+        (knownExtensions ?: extensions(folder)).forEach { (inside, print) ->
+            edit.putString(EXTENSION + key(File(folder, inside)), print)
+        }
+        edit.putString(key(folder), known).commit()
+    }
+
+    /**
+     * Whether the extension in `appex` may run.
+     *
+     * Its game is trusted as it is now, and its own program is the one recorded with the game. Reads
+     * both programs whole.
+     */
+    fun extensionUnchanged(
+        context: Context,
+        appex: File,
+    ): Boolean {
+        val real = runCatching { appex.canonicalFile }.getOrNull() ?: return false
+        val holder = real.parentFile ?: return false
+        val game = holder.parentFile ?: return false
+        if (holder.name !in IosApps.EXTENSION_FOLDERS || !real.name.endsWith(".appex")) return false
+        val saved = preferences(context).getString(EXTENSION + real.path, null) ?: return false
+        return look(context, game).trusted && program(real)?.let(::fingerprint) == saved
     }
 
     /** Trusts `folder` unless it already is: a trusted game whose program changed still asks. */
@@ -89,11 +125,13 @@ object TrustedGames {
     ) {
         val preferences = preferences(context)
         val known = preferences.getString(key(from), null) ?: preferences.getString(from.path, null) ?: return
-        preferences
-            .edit()
-            .remove(key(from))
-            .putString(key(to), known)
-            .commit()
+        val edit = preferences.edit()
+        val old = EXTENSION + key(from)
+        extensionRecords(preferences, from).forEach { record ->
+            edit.putString(EXTENSION + key(to) + record.removePrefix(old), preferences.getString(record, null))
+            edit.remove(record)
+        }
+        edit.remove(key(from)).putString(key(to), known).commit()
     }
 
     /**
@@ -136,6 +174,19 @@ object TrustedGames {
         }
         return OfflineVaultArchive.digestHex(digest)
     }
+
+    private fun extensionRecords(
+        preferences: SharedPreferences,
+        folder: File,
+    ) = preferences.all.keys.filter { it.startsWith(EXTENSION + key(folder) + File.separator) }
+
+    /** The programs of the extensions in `folder` as they are now, by the extension's folder inside it. */
+    private fun extensions(folder: File): Map<String, String> =
+        IosApps
+            .extensionFolders(folder)
+            .mapNotNull { appex ->
+                program(appex)?.let { "${appex.parentFile?.name}/${appex.name}" to fingerprint(it) }
+            }.toMap()
 
     private fun preferences(context: Context) = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 

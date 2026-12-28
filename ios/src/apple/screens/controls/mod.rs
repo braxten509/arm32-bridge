@@ -71,6 +71,7 @@ mod page_and_split;
 pub(in crate::apple::screens) mod page_control;
 mod phone_documents;
 pub mod phone_share;
+pub use phone_share::picture_bytes;
 mod picture_picker;
 pub(super) mod presenting;
 pub mod presses;

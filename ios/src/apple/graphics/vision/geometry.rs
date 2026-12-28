@@ -13,8 +13,10 @@ use super::geometry_utilities::{
     autorelease_object, copy_self, geometry_area, geometry_bounding_circle_contour, geometry_bounding_circle_points,
     geometry_bounding_circle_simd, geometry_perimeter, release_object, retain_object,
 };
+use super::outline_measures::simplify;
 use super::{write_vision_error, ERROR_INVALID_ARGUMENT};
 use crate::apple::core_data::collections;
+use crate::apple::graphics::drawing::shapes::paths;
 use crate::apple::graphics::geometry::Point;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::{describe, Described, Kind, BARE};
@@ -50,6 +52,8 @@ pub(super) struct ContourData {
     pub(super) index_path: Id,
     /// Width over height of the picture the outline was traced on.
     pub(super) shape: f64,
+    /// The `CGPath` of the outline; 0 until it is asked for.
+    pub(super) drawn_path: Id,
 }
 
 pub(super) static CONTOURS: Mutex<Option<HashMap<Id, ContourData>>> = Mutex::new(None);
@@ -247,6 +251,7 @@ pub(super) fn make_contour(points: Vec<[f32; 2]>, children: Vec<Id>, index_path:
                 children: kept_children,
                 index_path: kept_path,
                 shape,
+                drawn_path: 0,
             },
         );
     counted::track(object, free_contour);
@@ -534,23 +539,49 @@ extern "C" fn contour_normalized_points(this: Id, _: Sel) -> *const [f32; 2] {
         .map_or(std::ptr::null(), |data| data.points.as_ptr())
 }
 
-extern "C" fn contour_normalized_path(_this: Id, _: Sel) -> Id {
-    0
+// The closed outline as a path, made on the first asking and kept.
+extern "C" fn contour_normalized_path(this: Id, _: Sel) -> Id {
+    let Some((points, drawn)) = CONTOURS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .and_then(|table| table.get(&this))
+        .map(|data| (data.points.clone(), data.drawn_path))
+    else {
+        return 0;
+    };
+    if drawn != 0 {
+        return drawn;
+    }
+    let path = paths::new_path();
+    for (index, point) in points.iter().enumerate() {
+        let spot = Point {
+            x: f64::from(point[0]),
+            y: f64::from(point[1]),
+        };
+        if index == 0 {
+            paths::path_move(path, spot);
+        } else {
+            paths::path_line(path, spot);
+        }
+    }
+    if !points.is_empty() {
+        paths::path_close(path);
+    }
+    if let Some(data) = CONTOURS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+        .and_then(|table| table.get_mut(&this))
+    {
+        data.drawn_path = path;
+    }
+    path
 }
 
+// The traced picture's width over height, which is what Apple answers for every outline of it.
 extern "C" fn contour_aspect_ratio(this: Id, _: Sel) -> f32 {
-    let Some(points) = contour_points_of(this) else {
-        return 1.0;
-    };
-    if points.is_empty() {
-        return 1.0;
-    }
-    let min_x = points.iter().map(|point| point[0]).fold(f32::MAX, f32::min);
-    let max_x = points.iter().map(|point| point[0]).fold(f32::MIN, f32::max);
-    let min_y = points.iter().map(|point| point[1]).fold(f32::MAX, f32::min);
-    let max_y = points.iter().map(|point| point[1]).fold(f32::MIN, f32::max);
-    let height = (max_y - min_y).max(1.0e-6);
-    (max_x - min_x) / height
+    contour_shape_of(this) as f32
 }
 
 extern "C" fn contour_child_count(this: Id, _: Sel) -> isize {
@@ -603,50 +634,6 @@ extern "C" fn contour_polygon(this: Id, _: Sel, epsilon: f32, error_out: *mut Id
         write_vision_error(error_out, ERROR_INVALID_ARGUMENT, "invalid contour");
         return 0;
     };
-    // An outline is closed: simplify the way round, back to the first point.
-    let mut round = points;
-    if round.len() > 2 && round.first() != round.last() {
-        round.push(round[0]);
-    }
-    let simplified = douglas_peucker(&round, epsilon.max(0.0));
-    make_contour(simplified, Vec::new(), 0, contour_shape_of(this))
-}
-
-fn douglas_peucker(points: &[[f32; 2]], epsilon: f32) -> Vec<[f32; 2]> {
-    if points.len() <= 2 || epsilon <= 0.0 {
-        return points.to_vec();
-    }
-    let first = points[0];
-    let last = points[points.len() - 1];
-    let mut best_index = 0usize;
-    let mut best_distance = 0.0f32;
-    for (index, &point) in points.iter().enumerate().skip(1).take(points.len() - 2) {
-        let distance = point_to_segment_distance(point, first, last);
-        if distance > best_distance {
-            best_distance = distance;
-            best_index = index;
-        }
-    }
-    if best_distance > epsilon {
-        let mut left = douglas_peucker(&points[..=best_index], epsilon);
-        let right = douglas_peucker(&points[best_index..], epsilon);
-        left.pop();
-        left.extend_from_slice(&right);
-        left
-    } else {
-        vec![first, last]
-    }
-}
-
-fn point_to_segment_distance(point: [f32; 2], start: [f32; 2], end: [f32; 2]) -> f32 {
-    let delta_x = end[0] - start[0];
-    let delta_y = end[1] - start[1];
-    let squared = delta_x * delta_x + delta_y * delta_y;
-    if squared < 1.0e-12 {
-        return (point[0] - start[0]).hypot(point[1] - start[1]);
-    }
-    let projection = (((point[0] - start[0]) * delta_x + (point[1] - start[1]) * delta_y) / squared).clamp(0.0, 1.0);
-    let closest_x = start[0] + projection * delta_x;
-    let closest_y = start[1] + projection * delta_y;
-    (point[0] - closest_x).hypot(point[1] - closest_y)
+    let shape = contour_shape_of(this);
+    make_contour(simplify(&points, epsilon.max(0.0), shape), Vec::new(), 0, shape)
 }

@@ -6,7 +6,9 @@
 //! by `super::keychain_sealed`, and `super::keychain_changes` adds, updates and deletes them.
 //!
 //! The keychain's lock is never held while the owner is being asked: a call opens what it needs, then
-//! looks at the items again.
+//! looks at the items again. The same holds for the lock that keeps the maker's other apps from changing a
+//! shared group meanwhile (`keychain_file::hold`). A call that names a group which is not the app's answers
+//! `errSecMissingEntitlement`.
 //!
 //! Uses `super::{collections, data, keychain_changes, keychain_file, keychain_keys, keychain_sealed, plist,
 //! security, string}`,
@@ -19,7 +21,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 
 use super::keychain_changes::{add, delete, update};
-use super::keychain_file::{load, save, wipe_value, Item, Items};
+use super::keychain_file::{foreign, hold, load, save, wipe_value, Item, Items};
 use super::security::access_control::{self, ACCESS_CONTROL_FLAGS_KEY};
 use super::{collections, data, keychain_keys, keychain_sealed, plist, string};
 use crate::apple::shared::{counted, user_check};
@@ -32,6 +34,7 @@ pub(super) const NOT_FOUND: i32 = -25300;
 pub(super) const DUPLICATE: i32 = -25299;
 pub(super) const BAD_PARAMETER: i32 = -50;
 pub(super) const AUTH_FAILED: i32 = -25293;
+pub(super) const MISSING_ENTITLEMENT: i32 = -34018;
 /// How often a call starts over because an item changed while its owner was being asked.
 pub(super) const MOST_TRIES: usize = 3;
 
@@ -333,6 +336,8 @@ fn asks(query: &[(String, Id)], name: &str) -> bool {
 /// The items a query finds, at most `limit`, copied so that the lock is given up.
 pub(super) fn find(query: &[(String, Id)], limit: usize) -> Result<Items, i32> {
     let _guard = LOCK.lock().unwrap();
+    // The groups' files and the app's own are read as of one moment.
+    let _held = hold()?;
     // `kSecUseAuthenticationUISkip` leaves out what would have to ask the owner.
     let skips = query
         .iter()
@@ -362,6 +367,9 @@ pub(super) fn seal_older(items: &mut [Item]) {
 
 extern "C" fn copy_matching(query: Id, result: *mut Id) -> i32 {
     let query = query_pairs(query);
+    if foreign(&query) {
+        return MISSING_ENTITLEMENT;
+    }
     user_check::with_asking(keychain_keys::asking(&query), || {
         (0..MOST_TRIES)
             .find_map(|_| copy_once(&query, result))
@@ -421,6 +429,10 @@ fn copy_once(query: &[(String, Id)], result: *mut Id) -> Option<i32> {
 /// After the owner was asked: `None` when an item is no longer as it was seen. Older items are sealed now.
 fn look_again(seen: &[Item]) -> Option<Result<(), i32>> {
     let _guard = LOCK.lock().unwrap();
+    let _held = match hold() {
+        Ok(held) => held,
+        Err(code) => return Some(Err(code)),
+    };
     let mut items = match load() {
         Ok(items) => items,
         Err(code) => return Some(Err(code)),

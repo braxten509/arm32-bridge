@@ -359,5 +359,5 @@ internal fun MainActivity.MoveAllButton(
     ) { Text(text, fontSize = 13.sp) }
 }
 
-/** Game Bridge's iPhone game screen runs in its own process (":ios"), alive while a game plays. */
+/** Whether an iPhone game's process is alive. */
 internal fun MainActivity.iphoneGameRunning() = Backups.iphoneGameRunning(this)

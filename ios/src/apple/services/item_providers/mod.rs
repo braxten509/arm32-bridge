@@ -8,6 +8,8 @@
 mod forms;
 mod loading;
 
+pub(crate) use loading::{bytes_of, offered_of, Offered};
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -172,6 +174,11 @@ pub fn register(registry: &mut Registry) {
     );
     loading::register(class);
     forms::register();
+}
+
+/// The kinds a provider offers, the best first.
+pub(crate) fn kinds_of(this: Id) -> Vec<String> {
+    offers(this).iter().map(|offer| offer.kind.clone()).collect()
 }
 
 /// The kind a call names by text or by a `UTType`.

@@ -35,17 +35,23 @@ impl Default for Float3x3 {
     }
 }
 
-/// Estimates the dominant horizon tilt angle (radians in `-pi/4..pi/4`) using gradient orientations.
+/// The angle (radians) that levels the dominant horizon, from gradient orientations.
 ///
-/// A slanted edge is a staircase of level and stepped runs, so one histogram bin does not say its
-/// slope: the answer is the strength-weighted mean of the edges near the strongest direction.
+/// As Apple answers: eighths of a degree, and nothing for a level picture or one tilted ten degrees
+/// or so.
+///
+/// A slanted edge is a staircase of level and stepped runs, so no one pixel says its slope. The
+/// gradients of all of them add up to one that stands square to the edge, however it was smoothed.
 pub(super) fn detect_horizon_angle(image: &GrayImage) -> Option<(f64, f32)> {
     if image.width < 8 || image.height < 8 {
         return None;
     }
-    const BINS: usize = 180;
+    // Half-degree directions, from -90 (bin 0) to 90: how strong, and the gradients added up.
+    const BINS: usize = 360;
+    // Apple found tilts of 5 degrees and none of 10; where it stops between them is not known.
+    const STEEPEST_DEGREES: f64 = 9.5;
     let mut weights = [0.0f64; BINS];
-    let mut moments = [0.0f64; BINS];
+    let mut sums = [(0.0f64, 0.0f64); BINS];
     let mut horizontal_energy = 0.0f64;
     let mut vertical_energy = 0.0f64;
     let width = image.width;
@@ -67,34 +73,43 @@ pub(super) fn detect_horizon_angle(image: &GrayImage) -> Option<(f64, f32)> {
             }
             if grad_y.abs() > grad_x.abs() {
                 horizontal_energy += magnitude;
-                let (signed_x, signed_y) = if grad_y < 0.0 {
-                    (-grad_x, -grad_y)
-                } else {
-                    (grad_x, grad_y)
-                };
-                let angle_deg = (-signed_x).atan2(signed_y).to_degrees().clamp(-45.0, 45.0);
-                let bin = ((((angle_deg + 45.0) / 90.0) * BINS as f64).floor() as usize).min(BINS - 1);
-                weights[bin] += magnitude;
-                moments[bin] += magnitude * angle_deg;
             } else {
                 vertical_energy += magnitude;
             }
+            // An edge dark above and one dark below lie the same way: point both downwards.
+            let (signed_x, signed_y) = if grad_y < 0.0 || (grad_y == 0.0 && grad_x < 0.0) {
+                (-grad_x, -grad_y)
+            } else {
+                (grad_x, grad_y)
+            };
+            let angle_deg = (-signed_x).atan2(signed_y).to_degrees();
+            let bin = (((angle_deg + 90.0) * 2.0).floor() as usize).min(BINS - 1);
+            weights[bin] += magnitude;
+            sums[bin] = (sums[bin].0 + signed_x, sums[bin].1 + signed_y);
         }
     }
     if horizontal_energy < 1.0 || horizontal_energy < vertical_energy * 2.0 {
         return None;
     }
-    // The strongest two degrees, then everything within fifteen degrees of them.
-    let near = |values: &[f64; BINS], middle: usize, reach: usize| -> f64 {
-        values[middle.saturating_sub(reach)..(middle + reach + 1).min(BINS)]
-            .iter()
-            .sum()
+    // The strongest two degrees of the level half, then everything within fifty degrees of them.
+    let around = |middle: usize, reach: isize| {
+        (-reach..=reach).map(move |step| (middle as isize + step).rem_euclid(BINS as isize) as usize)
     };
-    let peak = (0..BINS).max_by(|&left, &right| near(&weights, left, 2).total_cmp(&near(&weights, right, 2)))?;
-    let weight = near(&weights, peak, 30);
-    let angle_deg = near(&moments, peak, 30) / weight;
-    let confidence = (weight / horizontal_energy).clamp(0.1, 1.0) as f32;
-    Some((angle_deg.to_radians(), confidence))
+    let strength = |middle: usize| around(middle, 4).map(|bin| weights[bin]).sum::<f64>();
+    let peak = (BINS / 4..BINS * 3 / 4).max_by(|&left, &right| strength(left).total_cmp(&strength(right)))?;
+    let (mut sum_x, mut sum_y) = (0.0f64, 0.0f64);
+    for bin in around(peak, 100) {
+        // Past the upright, a direction comes round again pointing the other way.
+        let way = if bin.abs_diff(peak) > BINS / 2 { -1.0 } else { 1.0 };
+        sum_x += sums[bin].0 * way;
+        sum_y += sums[bin].1 * way;
+    }
+    let degrees = (-sum_x).atan2(sum_y).to_degrees();
+    if !(0.0625..=STEEPEST_DEGREES).contains(&degrees.abs()) {
+        return None;
+    }
+    // Apple mostly answers the eighth of a degree just above the true angle, and is always sure.
+    Some((((degrees * 8.0).ceil() / 8.0).to_radians(), 1.0))
 }
 
 /// Estimates `(dx, dy)` translation aligning `floating` onto `reference` by coarse-to-fine SAD search:

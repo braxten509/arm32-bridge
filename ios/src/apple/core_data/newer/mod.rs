@@ -9,6 +9,7 @@ mod coders;
 mod differences;
 mod duration_parts;
 mod durations;
+mod extension_item;
 mod file_handles;
 mod foundation_collections;
 mod foundation_extras;

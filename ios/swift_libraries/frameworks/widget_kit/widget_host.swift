@@ -131,11 +131,14 @@ private final class FirstAnswer: @unchecked Sendable {
     }
 }
 
-/// When the provider is to be asked again, in seconds since 1970; -1 never.
-private func nextAsk(_ answer: WidgetAnswer) -> Double {
-    if answer.policy.date == .distantFuture { return -1 }
+/// When the picture is to be made anew: at the next entry after `time`, or when the provider wants to be asked
+/// again, whichever is first; in seconds since 1970, -1 never.
+private func nextAsk(_ answer: WidgetAnswer, after time: Date) -> Double {
+    let entry = answer.moments.map(\.date).filter { $0 > time }.min()
+    let never = answer.policy.date == .distantFuture
+    let reload = never ? nil : (answer.policy.date ?? answer.moments.last?.date ?? .distantPast)
+    guard let wanted = [entry, reload].compactMap({ $0 }).min() else { return -1 }
     // An end that has passed would have the provider asked again at once, for ever.
-    let wanted = answer.policy.date ?? answer.moments.last?.date ?? .distantPast
     return max(wanted, Date().addingTimeInterval(leastReload)).timeIntervalSince1970
 }
 
@@ -180,7 +183,7 @@ public func gamebridgeWidgetPicture(
     _ answer: WidgetAnswer, family: WidgetFamily, size: CGSize, scale: Double, time: Date, marginsDisabled: Bool,
     context: UnsafeMutableRawPointer?, done: @escaping _GamebridgeWidgetPicture
 ) {
-    let next = nextAsk(answer)
+    let next = nextAsk(answer, after: time)
     guard let moment = answer.moments.last(where: { $0.date <= time }) ?? answer.moments.first else {
         done(context, nil, 0, next, nil)
         return

@@ -20,6 +20,7 @@ import kotlin.concurrent.thread
 /** The pickers of the game's screen; each has a request number of its own, so a late answer finds its asker. */
 internal class IosPhotoPicker(
     private val activity: Activity,
+    private val gameId: () -> String,
     private val answer: (Long, String) -> Unit,
 ) {
     private val waiting = mutableMapOf<Int, Long>()
@@ -134,7 +135,7 @@ internal class IosPhotoPicker(
         place: Int,
         uri: Uri,
     ): String? {
-        val folder = File(activity.cacheDir, "picked/$token/$place")
+        val folder = File(iosCache(activity, "picked", gameId()), "$token/$place")
         return try {
             folder.mkdirs()
             val file = File(folder, name(uri))

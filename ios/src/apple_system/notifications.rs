@@ -2,8 +2,8 @@
 //!
 //! Registered by `super::register`. Uses `crate::loader::symbols` and `super::mach` (queues).
 //!
-//! No other process posts notifications here, so a post is heard only by the game itself. A
-//! name has one state that all its tokens share: 0 until the game sets it, and forgotten with the
+//! Posts reach this app and, through `darwin_notices`, the other apps and extensions that run beside it.
+//! A name has one state that all its tokens share: 0 until someone sets it, and forgotten here with the
 //! name's last token, as Apple's server does.
 //! Tokens are checked and cancelled with Apple's `NOTIFY_STATUS_*` answers.
 //!
@@ -64,6 +64,7 @@ extern "C" fn register_check(name: *const libc::c_char, out_token: *mut i32) -> 
         return STATUS_NULL_INPUT;
     }
     let name = unsafe { varargs::null_terminated_bytes(name) }.to_vec();
+    super::darwin_notices::listen();
     let mut center = center();
     center.last_token += 1;
     let token = center.last_token;
@@ -93,17 +94,21 @@ extern "C" fn register_dispatch(
     status
 }
 
-/// A signal is never sent: only this app posts here, and it can check the token.
+/// No signal is sent for a post; the app can check the token.
 extern "C" fn register_signal(name: *const libc::c_char, _signal: i32, out_token: *mut i32) -> u32 {
     register_check(name, out_token)
 }
 
-/// `notify_post`: only this app hears it.
 extern "C" fn post(name: *const libc::c_char) -> u32 {
     if name.is_null() {
         return STATUS_INVALID_NAME;
     }
-    let name = unsafe { varargs::null_terminated_bytes(name) };
+    super::darwin_notices::post(unsafe { varargs::null_terminated_bytes(name) });
+    STATUS_OK
+}
+
+/// The name was posted: the tokens that watch it hear.
+pub(super) fn heard(name: &[u8]) {
     let mut center = center();
     let mut heard: Vec<i32> = center
         .tokens
@@ -133,7 +138,6 @@ extern "C" fn post(name: *const libc::c_char) -> u32 {
         }));
         mach::send_copied(queue, call);
     }
-    STATUS_OK
 }
 
 /// `notify_check`: whether the name was posted since the last check; always yes the first time.
@@ -169,6 +173,7 @@ extern "C" fn set_state(token: i32, state: u64) -> u32 {
     let Some(name) = center.tokens.as_ref().and_then(|tokens| tokens.get(&token)).cloned() else {
         return STATUS_INVALID_TOKEN;
     };
+    super::darwin_notices::keep_state(&name, state);
     center.states.get_or_insert_with(HashMap::new).insert(name, state);
     STATUS_OK
 }
@@ -181,7 +186,8 @@ extern "C" fn get_state(token: i32, out_state: *mut u64) -> u32 {
     if out_state.is_null() {
         return STATUS_NULL_INPUT;
     }
-    let state = center.states.as_ref().and_then(|states| states.get(name)).copied();
+    let own = || center.states.as_ref().and_then(|states| states.get(name)).copied();
+    let state = super::darwin_notices::kept_state(name).or_else(own);
     unsafe { out_state.write_unaligned(state.unwrap_or(0)) };
     STATUS_OK
 }

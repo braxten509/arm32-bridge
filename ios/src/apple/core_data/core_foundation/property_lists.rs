@@ -16,10 +16,11 @@ use std::sync::{Mutex, OnceLock};
 
 use super::read_streams::read_all_from_stream;
 use super::write_streams::write_all_to_stream;
-use crate::apple::core_data::{data, plist, string};
+use crate::apple::core_data::{data, plist, run_loop, string};
 use crate::apple::services::extras;
 use crate::apple::shared::{object, type_ids};
 use crate::apple_objects::runtime::{self, Class, Id};
+use crate::apple_system::darwin_notices;
 use crate::loader::symbols::Registry;
 
 const CENTER_INSTANCE_SIZE: usize = 8;
@@ -302,6 +303,29 @@ extern "C" fn cf_notification_center_add_observer(
         .entry(center)
         .or_default()
         .push(entry);
+    if DARWIN_CENTER.get() == Some(&center) {
+        darwin_notices::on_post(darwin_heard);
+        darwin_notices::listen();
+    }
+}
+
+thread_local! {
+    /// The object of a Darwin post this thread is making now.
+    static POSTED_OBJECT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A Darwin name was posted, here or by another app: the observers hear it on the main run loop, with no
+/// information. Posted by this app's center, they are handed the object given (asked Apple's); from another
+/// app, or by `notify_post`, there is none.
+fn darwin_heard(name: &[u8]) {
+    let posted = String::from_utf8_lossy(name).into_owned();
+    let object = POSTED_OBJECT.get();
+    run_loop::post(run_loop::Work::Native(Box::new(move || {
+        if let Some(&center) = DARWIN_CENTER.get() {
+            let name = string::hand_out(&posted);
+            call_observers(center, &posted, name, object, 0);
+        }
+    })));
 }
 
 extern "C" fn cf_notification_center_post(
@@ -315,6 +339,17 @@ extern "C" fn cf_notification_center_post(
         return;
     }
     let posted_name = string::get(name);
+    if DARWIN_CENTER.get() == Some(&center) {
+        // Heard on this thread, inside `post`, by `darwin_heard`.
+        POSTED_OBJECT.set(object);
+        darwin_notices::post(posted_name.as_bytes());
+        POSTED_OBJECT.set(0);
+        return;
+    }
+    call_observers(center, &posted_name, name, object, user_info);
+}
+
+fn call_observers(center: Id, posted_name: &str, name: Id, object: usize, user_info: Id) {
     let matching: Vec<ObserverEntry> = notification_observers()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -323,7 +358,8 @@ extern "C" fn cf_notification_center_post(
             list.iter()
                 .filter(|entry| {
                     let name_ok = entry.name.as_deref().is_none_or(|wanted| wanted == posted_name);
-                    let object_ok = entry.object == 0 || entry.object == object;
+                    // The Darwin center pays no heed to the object an observer asked about.
+                    let object_ok = DARWIN_CENTER.get() == Some(&center) || entry.object == 0 || entry.object == object;
                     name_ok && object_ok
                 })
                 .cloned()
