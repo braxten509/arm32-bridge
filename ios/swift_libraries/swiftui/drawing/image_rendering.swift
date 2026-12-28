@@ -63,6 +63,10 @@ public final class ImageRenderer<Content: View>: ObservableObject {
         host.items = output.items
         host.setNeedsLayout()
         host.layoutIfNeeded()
+        // Views that measure themselves ask for another layout, which on a screen the next turns give.
+        for _ in 0..<4 { host.updates.carryOut() }
+        host.layoutIfNeeded()
+        sharpen(host, to: rasterizationScale)
         renderer(size) { context in
             context.saveGState()
             defer { context.restoreGState() }
@@ -70,6 +74,15 @@ public final class ImageRenderer<Content: View>: ObservableObject {
             context.scaleBy(x: 1, y: -1)
             host.layer.render(in: context)
         }
+    }
+
+    /// Views that draw themselves, such as text, start at the screen's scale: raises them to a finer one.
+    @MainActor private func sharpen(_ view: UIView, to scale: CGFloat) {
+        if view.contentScaleFactor == UIScreen.main.scale && view.contentScaleFactor < scale {
+            view.contentScaleFactor = scale
+            view.setNeedsDisplay()
+        }
+        for child in view.subviews { sharpen(child, to: scale) }
     }
 
     private func changed() {

@@ -63,7 +63,7 @@ class PartsView: UIView {
     }
 
     func show(_ view: UIView, _ rectangle: CGRect, _ look: Look, _ inputs: _ViewInputs) {
-        let rectangle = moved(view, onPixels(look.real(rectangle)), inputs)
+        let rectangle = moved(view, onPixels(look.real(rectangle), inputs.environment.displayScale), inputs)
         let center = CGPoint(
             x: rectangle.origin.x + rectangle.size.width / 2, y: rectangle.origin.y + rectangle.size.height / 2)
         if view.bounds.size != rectangle.size {
@@ -118,8 +118,9 @@ class PartsView: UIView {
     }
 
     /// Edges between two pixels would look blurred.
-    private func onPixels(_ rectangle: CGRect) -> CGRect {
-        let scale = UIScreen.main.scale
+    private func onPixels(_ rectangle: CGRect, _ pixels: CGFloat) -> CGRect {
+        // The scale being drawn for: an image renderer's may differ from the screen's.
+        let scale = pixels > 0 ? pixels : UIScreen.main.scale
         func round(_ value: CGFloat) -> CGFloat { return (value * scale).rounded() / scale }
         let (left, top) = (round(rectangle.origin.x), round(rectangle.origin.y))
         return CGRect(

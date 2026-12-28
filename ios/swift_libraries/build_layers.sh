@@ -29,7 +29,8 @@ ORDER=(Darwin ObjectiveC CoreFoundation Combine Dispatch System XPC Foundation C
     GameController GameKit PhotosUI WebKit
     SwiftUI TouchController GameSave _SpriteKit_SwiftUI _SceneKit_SwiftUI _QuickLook_SwiftUI _SwiftData_SwiftUI
     ActivityKit AppIntents _AppIntents_SwiftUI _AppIntents_UIKit WidgetKit AlarmKit DeclaredAgeRange
-    PermissionKit _PermissionKit_UIKit _PermissionKit_SwiftUI ImagePlayground Translation _Translation_SwiftUI)
+    PermissionKit _PermissionKit_UIKit _PermissionKit_SwiftUI ImagePlayground Translation _Translation_SwiftUI
+    FoundationModels TipKit Charts)
 
 # Our own files for a framework: a whole layer of ours, or what we add to one of Swift's.
 own_folder() {
@@ -220,6 +221,8 @@ build_layer() {
         SwiftUI) folder=$HERE/swiftui own=(-package-name swiftui) ;;
         SwiftData) own=() ;;
         _SwiftData_CoreData) folder=$HERE/frameworks/swift_data_core_data own=() ;;
+        # Kits written in Swift alone: there is no module of the same name below them.
+        Charts | TipKit | FoundationModels) own=() ;;
         # Our own are whole; Swift 5.2's older ones would name the same things twice.
         Compression | NaturalLanguage | Accelerate | UIKit | CallKit | Contacts | CloudKit) folder=$(own_folder "$layer") ;;
         System)
