@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use super::glsl_subgroups;
-use super::{ShaderStage, GROUP_SIZE_LINE};
+use super::{has_name, ShaderStage, GROUP_SIZE_LINE};
 
 /// GLSL keywords and built-in names that a Metal shader may freely use for its own things.
 const RESERVED_WORDS: &str = "attribute const uniform varying buffer shared coherent volatile restrict \
@@ -337,10 +337,11 @@ pub(crate) fn header(stage: ShaderStage) -> String {
 }
 
 /// What a text says that GLSL ES 3.10 knows only with an extension.
-const EXTENSIONS: [(&str, &str); 12] = [
+const EXTENSIONS: [(&str, &str); 13] = [
     (" inout ", "GL_EXT_shader_framebuffer_fetch"),
     ("gl_SampleID", "GL_OES_sample_variables"),
     ("gl_SampleMask", "GL_OES_sample_variables"),
+    ("gl_SampleMaskIn", "GL_OES_sample_variables"),
     ("gl_SamplePosition", "GL_OES_sample_variables"),
     ("gl_ClipDistance", "GL_EXT_clip_cull_distance"),
     ("gl_PrimitiveID", "GL_OES_geometry_shader"),
@@ -349,7 +350,7 @@ const EXTENSIONS: [(&str, &str); 12] = [
     ("imageCubeArray", "GL_EXT_texture_cube_map_array"),
     ("sampler2DMSArray", "GL_OES_texture_storage_multisample_2d_array"),
     ("imageAtomic", "GL_OES_shader_image_atomic"),
-    ("index = ", "GL_EXT_blend_func_extended"),
+    (", index = ", "GL_EXT_blend_func_extended"),
 ];
 
 /// What the uniform that says a bound sampler counts pixels is called, after the stage's prefix
@@ -373,6 +374,8 @@ pub(crate) fn with_extensions(source: String) -> String {
         // Only a declared output is `inout` right after its place.
         let is_used = match word {
             " inout " => rest.contains(") inout "),
+            // A built-in's name, which a shader's own `m_gl_…` name must not stand for.
+            _ if word.starts_with("gl_") => has_name(rest, word),
             _ => rest.contains(word),
         };
         let line = format!("#extension {extension} : require\n");

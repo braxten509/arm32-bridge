@@ -23,8 +23,8 @@ use super::gles_symbols::{
 };
 use super::gles_varyings::{align_varying_interpolation, straighten_values};
 use crate::apple::graphics::metal_shaders::{
-    stage_prefix, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction, FIRST_INSTANCE, FIRST_VERTEX,
-    PIXEL_SAMPLER, SAMPLE_POSITIONS, STORAGE_START, TARGET_LAYER, TARGET_VIEWPORT,
+    has_name, replace_names, stage_prefix, ResourceKind, SamplerChoice, ShaderStage, TranslatedFunction,
+    FIRST_INSTANCE, FIRST_VERTEX, PIXEL_SAMPLER, SAMPLE_POSITIONS, STORAGE_START, TARGET_LAYER, TARGET_VIEWPORT,
 };
 use crate::apple::graphics::opengl::{self, Enum};
 
@@ -142,12 +142,12 @@ fn build_render_pipeline_inner(
 ) -> Result<CompiledRenderPipeline, String> {
     let mut vertex_source = rewrite_vertex_y_flip(&spec.vertex_function.glsl_source);
     // The flipped picture turns points over too: Metal counts their `y` from the top.
-    let mut fragment_source = spec
+    let written = spec
         .fragment_function
         .as_ref()
         .map(|function| function.glsl_source.as_str())
-        .unwrap_or(MINIMAL_FRAGMENT_GLSL)
-        .replace("gl_PointCoord", FLIPPED_POINT_COORD);
+        .unwrap_or(MINIMAL_FRAGMENT_GLSL);
+    let mut fragment_source = replace_names(written, &[("gl_PointCoord", FLIPPED_POINT_COORD)]);
     if version >= (3, 1) {
         for source in [&mut vertex_source, &mut fragment_source] {
             *source = source.replacen(OLD_VERSION_LINE, NEW_VERSION_LINE, 1);
@@ -349,7 +349,7 @@ fn clip_planes(source: &mut String) -> u32 {
     }
     let kept = source
         .lines()
-        .filter(|line| !line.contains("gl_ClipDistance") && !line.contains(CLIP_EXTENSION));
+        .filter(|line| !has_name(line, "gl_ClipDistance") && !line.contains(CLIP_EXTENSION));
     *source = kept.collect::<Vec<_>>().join("\n");
     0
 }

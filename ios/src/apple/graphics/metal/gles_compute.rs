@@ -34,7 +34,8 @@ use super::stage_input;
 use super::vulkan_compute::regions;
 use super::MetalSize;
 use crate::apple::graphics::metal_shaders::{
-    ResourceKind, ShaderStage, StageInUse, TranslatedFunction, GROUP_SIZE_LINE, SHARED_WORDS, STORAGE_START,
+    has_name, replace_names, ResourceKind, ShaderStage, StageInUse, TranslatedFunction, GROUP_SIZE_LINE, SHARED_WORDS,
+    STORAGE_START,
 };
 use crate::apple::graphics::opengl::{self, Enum};
 
@@ -236,13 +237,15 @@ impl CompiledComputePipeline {
         let written_images: Vec<usize> = written.map(|binding| binding.metal_index as usize).collect();
         let without_grid = source.replace(WHOLE_GROUPS_TEXT, GRID_SIZE);
         let marks = [
-            "gl_LocalInvocation",
-            "gl_WorkGroup",
+            "gl_LocalInvocationID",
+            "gl_LocalInvocationIndex",
+            "gl_WorkGroupID",
+            "gl_WorkGroupSize",
             "gl_NumWorkGroups",
-            "shared uint",
             ASKED_GROUP,
         ];
-        let sees_groups = marks.iter().any(|mark| without_grid.contains(mark));
+        let sees_groups =
+            without_grid.contains("shared uint") || marks.iter().any(|mark| has_name(&without_grid, mark));
         let mut pipeline = Self {
             limits,
             blocks: Arc::new(blocks),
@@ -335,16 +338,15 @@ fn build(function: &TranslatedFunction, shape: &Shape, limits: UnitLimits) -> Re
     );
     // A grid the groups do not divide runs in parts, each of one group size, so OpenGL's numbers
     // count from the part's start and the whole grid's are told apart.
-    let mut source = function
-        .glsl_source
-        .replace(WHOLE_GROUPS_TEXT, GRID_SIZE)
-        .replace("gl_NumWorkGroups", GROUP_COUNTS)
-        .replace("gl_WorkGroupID", &format!("(gl_WorkGroupID + {GROUP_BASE})"))
-        .replace(
-            "gl_GlobalInvocationID",
-            &format!("(gl_GlobalInvocationID + {THREAD_BASE})"),
-        )
-        .replace(GROUP_SIZE_LINE, &size_line);
+    let group_id = format!("(gl_WorkGroupID + {GROUP_BASE})");
+    let thread_id = format!("(gl_GlobalInvocationID + {THREAD_BASE})");
+    let swaps = [
+        ("gl_NumWorkGroups", GROUP_COUNTS),
+        ("gl_WorkGroupID", group_id.as_str()),
+        ("gl_GlobalInvocationID", thread_id.as_str()),
+    ];
+    let whole = function.glsl_source.replace(WHOLE_GROUPS_TEXT, GRID_SIZE);
+    let mut source = replace_names(&whole, &swaps).replace(GROUP_SIZE_LINE, &size_line);
     for (index, words) in function.shared_buffers.iter().zip(&shape.shared_words) {
         source = source.replace(&format!("{SHARED_WORDS}{index}]"), &format!("{words}]"));
     }

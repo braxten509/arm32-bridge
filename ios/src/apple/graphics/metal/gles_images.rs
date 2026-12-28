@@ -16,7 +16,7 @@ use super::gles_backend::{BoundTextureInfo, CompiledRenderPipeline, GlesState, G
 use super::gles_repack::{image_store_converter, wrap_image_stores};
 use super::gles_shaders::{build_render_pipeline_exact, UnitLimits};
 use super::gles_symbols::GL_TEXTURE_TWO_DIMENSIONAL;
-use crate::apple::graphics::metal_shaders::{ResourceBinding, ShaderStage, TranslatedFunction};
+use crate::apple::graphics::metal_shaders::{replace_names, ResourceBinding, ShaderStage, TranslatedFunction};
 use crate::apple::graphics::opengl::{self, Enum};
 
 const GL_READ_WRITE: Enum = 0x88BA;
@@ -217,7 +217,7 @@ pub(super) fn with_formats_at(
     }
 
     for (read_name, write_name) in &skipped_reads {
-        updated = replace_identifier(&updated, read_name, write_name);
+        updated = replace_names(&updated, &[(read_name, write_name)]);
     }
     if !converters.is_empty() {
         let helpers: String = converters.into_iter().collect();
@@ -251,29 +251,6 @@ fn replace_binding_number(declaration: &str, unit: u32) -> String {
     };
     let rest = after.trim_start_matches(|character: char| character.is_ascii_digit());
     format!("{before}binding = {unit}{rest}")
-}
-
-/// Replaces whole-word occurrences of `old_name` with `new_name` in GLSL source.
-fn replace_identifier(source: &str, old_name: &str, new_name: &str) -> String {
-    let bytes = source.as_bytes();
-    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-    let mut result = String::with_capacity(source.len());
-    let mut start = 0;
-    while let Some(found) = source[start..].find(old_name) {
-        let begin = start + found;
-        let end = begin + old_name.len();
-        let left_ok = begin == 0 || !is_word(bytes[begin - 1]);
-        let right_ok = end == bytes.len() || !is_word(bytes[end]);
-        result.push_str(&source[start..begin]);
-        if left_ok && right_ok {
-            result.push_str(new_name);
-        } else {
-            result.push_str(old_name);
-        }
-        start = end;
-    }
-    result.push_str(&source[start..]);
-    result
 }
 
 /// The GLSL name of a picture format OpenGL ES 3.1 can write, and what it holds.

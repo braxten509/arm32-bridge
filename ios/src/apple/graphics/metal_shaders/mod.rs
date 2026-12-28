@@ -37,6 +37,9 @@ mod glsl_memory;
 mod glsl_shapes;
 mod glsl_subgroups;
 mod glsl_textures;
+mod glsl_words;
+#[cfg(feature = "own_tests")]
+mod glsl_words_tests;
 mod linking;
 mod listed_constants;
 mod metallib;
@@ -85,6 +88,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub use argument_layouts::{ArgumentLayout, ArgumentSlot, HeldKind, HELD_BYTES};
 pub(crate) use bitcode_model::{AirConstant, AirFunction, AirGlobalValue, AirInstruction, AirModule};
 pub(crate) use glsl_shapes::{stage_prefix, PIXEL_SAMPLER, STRAIGHT_MARK};
+pub(crate) use glsl_words::{has_name, replace_names};
 pub use linking::{function_number, signatures, Signature, TABLE_HEADER_BYTES};
 pub use reflection::{
     ReflectedArgument, ReflectedArgumentKind, ReflectedArray, ReflectedMember, ReflectedStruct, DATA_TYPE_ARRAY,
