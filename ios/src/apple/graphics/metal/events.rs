@@ -58,6 +58,8 @@ struct Pending {
 }
 
 static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
+/// Held while values that came due are raised.
+static SETTLING: Mutex<()> = Mutex::new(());
 
 type Events = Option<HashMap<Id, Shared>>;
 
@@ -176,23 +178,32 @@ fn promise(event: Id, value: u64) -> bool {
     true
 }
 
-/// Raises the events whose work the chip has done.
+/// Raises the events whose work the chip has done. Every such value is there on return, also one
+/// another thread was raising at the time.
 pub(super) fn settle() {
-    let due = {
-        let mut pending = pending();
-        if pending.is_empty() {
-            return;
-        }
-        let (due, left): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut *pending)
-            .into_iter()
-            .partition(|waiting| backend().is_done(waiting.mark));
-        *pending = left;
-        due
+    let raised = {
+        let _turn = SETTLING.lock().unwrap_or_else(PoisonError::into_inner);
+        let due = {
+            let mut pending = pending();
+            let (due, left): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut *pending)
+                .into_iter()
+                .partition(|waiting| backend().is_done(waiting.mark));
+            *pending = left;
+            due
+        };
+        due.into_iter()
+            .map(|done| (done.event, raise_value(done.event, done.value)))
+            .collect::<Vec<_>>()
     };
-    for done in due {
-        signal(done.event, done.value);
-        counted::release(done.event);
+    if raised.is_empty() {
+        return;
     }
+    // Outside the turn: what a raised value lets run may settle too.
+    for (event, notes) in raised {
+        notes.into_iter().for_each(|note| call(event, note));
+        counted::release(event);
+    }
+    waiting::run_ready();
 }
 
 fn pending() -> MutexGuard<'static, Vec<Pending>> {
@@ -207,17 +218,23 @@ fn signal_queue() -> Id {
 
 /// Raises `event` to `value`, wakes those who wait for it and has its blocks called.
 pub(super) fn signal(event: Id, value: u64) {
+    let due = raise_value(event, value);
+    due.into_iter().for_each(|note| call(event, note));
+    waiting::run_ready();
+}
+
+/// Gives `event` the value and wakes those who wait; answers the blocks now to be called.
+fn raise_value(event: Id, value: u64) -> Vec<Note> {
     let due = {
         let mut events = events();
         let Some(shared) = events.as_mut().and_then(|all| all.get_mut(&event)) else {
-            return;
+            return Vec::new();
         };
         shared.value = shared.value.max(value);
         take_due(shared)
     };
     RISEN.notify_all();
-    due.into_iter().for_each(|note| call(event, note));
-    waiting::run_ready();
+    due
 }
 
 fn take_due(shared: &mut Shared) -> Vec<Note> {

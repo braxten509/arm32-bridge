@@ -119,7 +119,8 @@ impl State {
         self.commands()?;
         let device = Arc::clone(&self.device);
         let user = self.recorder.last_user(&self.timeline);
-        let completed = self.timeline.completed(&device);
+        let timeline = &self.timeline;
+        let completed = || timeline.completed(&device);
         self.transient
             .take(
                 &device,

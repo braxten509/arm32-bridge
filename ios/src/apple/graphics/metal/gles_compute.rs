@@ -30,9 +30,10 @@ use super::gles_symbols::{
     glBindBufferRange, glBufferData, glDeleteProgram, glUniform3ui, GL_DYNAMIC_DRAW, GL_SHADER_STORAGE_BUFFER,
 };
 use super::gles_views::{refresh, written};
+use super::vulkan_compute::regions;
 use super::MetalSize;
 use crate::apple::graphics::metal_shaders::{
-    ResourceKind, ShaderStage, TranslatedFunction, GRID_GUARD_LINE, GROUP_SIZE_LINE, SHARED_WORDS, STORAGE_START,
+    ResourceKind, ShaderStage, TranslatedFunction, GROUP_SIZE_LINE, SHARED_WORDS, STORAGE_START,
 };
 use crate::apple::graphics::opengl::{self, Enum};
 
@@ -71,6 +72,12 @@ const SMALLEST_INLINE_BUFFER: usize = 16;
 const GRID_SIZE: &str = "grid_size";
 /// The whole grid as translated shaders ask for it; OpenGL only counts whole groups.
 const WHOLE_GROUPS_TEXT: &str = "(gl_NumWorkGroups * gl_WorkGroupSize)";
+/// The threadgroup the dispatch named, and how many such cover the grid.
+const ASKED_GROUP: &str = "metal_asked_group";
+const GROUP_COUNTS: &str = "metal_group_counts";
+/// Where the groups being run start among all of them, in groups and in threads.
+const GROUP_BASE: &str = "metal_group_base";
+const THREAD_BASE: &str = "metal_thread_base";
 
 /// How large a thread group the graphics chip can run.
 #[derive(Clone, Copy)]
@@ -185,6 +192,8 @@ struct ComputeProgram {
     name: u32,
     textures: Vec<BoundTextureInfo>,
     grid_location: i32,
+    /// Where the uniforms of `ASKED_GROUP`, `GROUP_COUNTS`, `GROUP_BASE` and `THREAD_BASE` are.
+    group_locations: [i32; 4],
     /// For each buffer, the uniform that says at which word it starts, or -1.
     start_locations: Vec<i32>,
 }
@@ -223,9 +232,14 @@ impl CompiledComputePipeline {
         let written = written_bindings(&function);
         let written_images: Vec<usize> = written.map(|binding| binding.metal_index as usize).collect();
         let without_grid = source.replace(WHOLE_GROUPS_TEXT, GRID_SIZE);
-        let sees_groups = ["gl_LocalInvocation", "gl_WorkGroup", "gl_NumWorkGroups", "shared uint"]
-            .iter()
-            .any(|mark| without_grid.contains(mark));
+        let marks = [
+            "gl_LocalInvocation",
+            "gl_WorkGroup",
+            "gl_NumWorkGroups",
+            "shared uint",
+            ASKED_GROUP,
+        ];
+        let sees_groups = marks.iter().any(|mark| without_grid.contains(mark));
         let mut pipeline = Self {
             limits,
             blocks: Arc::new(blocks),
@@ -311,17 +325,22 @@ fn build(function: &TranslatedFunction, shape: &Shape, limits: UnitLimits) -> Re
     let [width, height, depth] = shape.group;
     let size_line = format!(
         "layout(local_size_x = {width}, local_size_y = {height}, local_size_z = {depth}) in;\n\
-         uniform highp uvec3 {GRID_SIZE};"
+         uniform highp uvec3 {GRID_SIZE};\nuniform highp uvec3 {ASKED_GROUP};\n\
+         uniform highp uvec3 {GROUP_COUNTS};\nuniform highp uvec3 {GROUP_BASE};\n\
+         uniform highp uvec3 {THREAD_BASE};"
     );
+    // A grid the groups do not divide runs in parts, each of one group size, so OpenGL's numbers
+    // count from the part's start and the whole grid's are told apart.
     let mut source = function
         .glsl_source
-        .replace(GROUP_SIZE_LINE, &size_line)
-        .replace(WHOLE_GROUPS_TEXT, GRID_SIZE);
-    // Threads that wait for each other must all reach the wait, so there none may stop early.
-    if !source.contains("barrier(") {
-        let guard = format!("if (any(greaterThanEqual(gl_GlobalInvocationID, {GRID_SIZE}))) return;");
-        source = source.replace(GRID_GUARD_LINE, &guard);
-    }
+        .replace(WHOLE_GROUPS_TEXT, GRID_SIZE)
+        .replace("gl_NumWorkGroups", GROUP_COUNTS)
+        .replace("gl_WorkGroupID", &format!("(gl_WorkGroupID + {GROUP_BASE})"))
+        .replace(
+            "gl_GlobalInvocationID",
+            &format!("(gl_GlobalInvocationID + {THREAD_BASE})"),
+        )
+        .replace(GROUP_SIZE_LINE, &size_line);
     for (index, words) in function.shared_buffers.iter().zip(&shape.shared_words) {
         source = source.replace(&format!("{SHARED_WORDS}{index}]"), &format!("{words}]"));
     }
@@ -359,6 +378,8 @@ fn build(function: &TranslatedFunction, shape: &Shape, limits: UnitLimits) -> Re
         start_locations,
         textures,
         grid_location: uniform_location(name, GRID_SIZE),
+        group_locations: [ASKED_GROUP, GROUP_COUNTS, GROUP_BASE, THREAD_BASE]
+            .map(|uniform| uniform_location(name, uniform)),
     })
 }
 
@@ -438,75 +459,87 @@ fn run(state: &mut GlesState, bindings: &mut Bindings, threads: MetalSize, per_g
         return;
     };
     let texture_format = |index: &usize| format_in(&state.textures, bindings.textures.get(index));
-    let shape = Shape {
-        group: pipeline.group_size(per_group, &limits),
-        shared_words: pipeline
-            .function
-            .shared_buffers
-            .iter()
-            .map(|index| bindings.shared_bytes.get(&(*index as usize)).copied().unwrap_or(0))
-            .map(|bytes| bytes.div_ceil(WORD_BYTES).max(1))
-            .collect(),
-        images: pipeline.written_images.iter().map(texture_format).collect(),
-    };
-    let group = shape.group;
+    let group = pipeline.group_size(per_group, &limits);
+    let shared_words: Vec<usize> = pipeline
+        .function
+        .shared_buffers
+        .iter()
+        .map(|index| bindings.shared_bytes.get(&(*index as usize)).copied().unwrap_or(0))
+        .map(|bytes| bytes.div_ceil(WORD_BYTES).max(1))
+        .collect();
+    let images: Vec<ImageFormat> = pipeline.written_images.iter().map(texture_format).collect();
     let blocks = pipeline.blocks.clone();
-    let Some(program) = pipeline.program(shape) else {
-        return;
-    };
-    let mut needed_barriers = 0u32;
-    if !blocks.is_empty() {
-        needed_barriers |= GL_SHADER_STORAGE_BARRIER_BIT;
-    }
-    let mut has_images = false;
-    for item in &program.textures {
-        if item.image_unit.is_some() {
-            has_images = true;
-            needed_barriers |= GL_SHADER_IMAGE_ACCESS_BARRIER_BIT;
-        } else {
-            needed_barriers |= GL_TEXTURE_FETCH_BARRIER_BIT;
+    let narrow = |side: usize| u32::try_from(side).unwrap_or(u32::MAX);
+    let (grid, group) = (grid.map(narrow), group.map(narrow));
+    let counts: [u32; 3] = std::array::from_fn(|axis| grid[axis].div_ceil(group[axis]));
+    let mut wrote_images = None;
+    for region in regions(grid, group) {
+        let shape = Shape {
+            group: region.size.map(|side| side as usize),
+            shared_words: shared_words.clone(),
+            images: images.clone(),
+        };
+        let held = state.compute_pipelines.get_mut(&bindings.pipeline);
+        let Some(program) = held.and_then(|pipeline| pipeline.program(shape)) else {
+            continue;
+        };
+        let mut needed_barriers = 0u32;
+        if !blocks.is_empty() {
+            needed_barriers |= GL_SHADER_STORAGE_BARRIER_BIT;
         }
-    }
-    state.sync_writes(needed_barriers);
-    unsafe {
-        opengl::glUseProgram(program.name);
-        if program.grid_location >= 0 {
-            let [width, height, depth] = grid.map(|side| u32::try_from(side).unwrap_or(u32::MAX));
-            glUniform3ui(program.grid_location, width, height, depth);
+        for item in &program.textures {
+            needed_barriers |= if item.image_unit.is_some() {
+                GL_SHADER_IMAGE_ACCESS_BARRIER_BIT
+            } else {
+                GL_TEXTURE_FETCH_BARRIER_BIT
+            };
         }
-    }
-    for (slot, (block, &start)) in blocks.iter().zip(&program.start_locations).enumerate() {
-        // Without a buffer it reads zeros, not what the kernel before had there.
-        let nothing = BoundBuffer::InlineBytes(Vec::new());
-        let bound = bindings.buffers.get(&block.metal_index).unwrap_or(&nothing);
-        let first_word = bind_storage(state, slot, block.binding_point, bound, &limits);
-        if start >= 0 {
-            unsafe { opengl::glUniform1i(start, first_word as i32) };
-        }
-    }
-    for item in &program.textures {
-        match item.image_unit {
-            Some(unit) => {
-                if let Some((handle, _)) = bindings.textures.get(&item.metal_index) {
-                    refresh(state, *handle);
+        state.sync_writes(needed_barriers);
+        let thread_base = std::array::from_fn(|axis| region.base[axis] * group[axis]);
+        unsafe {
+            opengl::glUseProgram(program.name);
+            let named = [group, counts, region.base, thread_base];
+            let told = program.group_locations.into_iter().zip(named);
+            for (location, [x, y, z]) in told.chain([(program.grid_location, grid)]) {
+                if location >= 0 {
+                    glUniform3ui(location, x, y, z);
                 }
-                bind_written_image(state, bindings.textures.get(&item.metal_index), item, unit);
             }
-            None => bind_texture(state, item, &bindings.textures, &bindings.samplers),
+        }
+        for (slot, (block, &start)) in blocks.iter().zip(&program.start_locations).enumerate() {
+            // Without a buffer it reads zeros, not what the kernel before had there.
+            let nothing = BoundBuffer::InlineBytes(Vec::new());
+            let bound = bindings.buffers.get(&block.metal_index).unwrap_or(&nothing);
+            let first_word = bind_storage(state, slot, block.binding_point, bound, &limits);
+            if start >= 0 {
+                unsafe { opengl::glUniform1i(start, first_word as i32) };
+            }
+        }
+        for item in &program.textures {
+            match item.image_unit {
+                Some(unit) => {
+                    if let Some((handle, _)) = bindings.textures.get(&item.metal_index) {
+                        refresh(state, *handle);
+                    }
+                    bind_written_image(state, bindings.textures.get(&item.metal_index), item, unit);
+                }
+                None => bind_texture(state, item, &bindings.textures, &bindings.samplers),
+            }
+        }
+        unsafe {
+            dispatch(region.count[0], region.count[1], region.count[2]);
+            opengl::glUseProgram(0);
+        }
+        if !blocks.is_empty() {
+            state.note_buffer_shader_write();
+        }
+        if program.textures.iter().any(|item| item.image_unit.is_some()) {
+            state.note_image_shader_write();
+            wrote_images = Some(program);
         }
     }
-    let counts = [0, 1, 2].map(|axis| grid[axis].div_ceil(group[axis]) as u32);
-    unsafe {
-        dispatch(counts[0], counts[1], counts[2]);
-        opengl::glUseProgram(0);
-    }
-    if !blocks.is_empty() {
-        state.note_buffer_shader_write();
-    }
-    if has_images {
-        state.note_image_shader_write();
-    }
-    for item in program.textures.iter().filter(|item| item.image_unit.is_some()) {
+    let written_items = wrote_images.iter().flat_map(|program| &program.textures);
+    for item in written_items.filter(|item| item.image_unit.is_some()) {
         if let Some((handle, _)) = bindings.textures.get(&item.metal_index) {
             written(state, *handle);
         }

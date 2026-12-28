@@ -17,6 +17,7 @@ use super::backend::{backend, channels_within, Channels, TextureSpec, OWN_CHANNE
 use super::buffers::buffer_info;
 use super::constants::{pixel_format_info, TEXTURE_TYPE_CUBE, TEXTURE_TYPE_CUBE_ARRAY};
 use super::gles_views::ViewPlace;
+use super::linear_textures::{self, OverBuffer};
 use super::texture_descriptor::texture_descriptor_spec;
 use super::{argument_encoders, define_metal_class, MetalRange, MetalRegion};
 use crate::apple::core_data::string;
@@ -109,6 +110,26 @@ pub(super) fn register() {
             ("gpuResourceID", argument_encoders::texture_resource as usize),
         ],
     );
+}
+
+fn as_over_buffer(state: &TextureState) -> Option<OverBuffer> {
+    (state.buffer != 0).then(|| OverBuffer {
+        handle: state.handle,
+        spec: state.spec.clone(),
+        buffer: state.buffer,
+        offset: state.buffer_offset,
+        bytes_per_row: state.buffer_bytes_per_row,
+    })
+}
+
+pub(super) fn over_buffer(object: Id) -> Option<OverBuffer> {
+    let table = textures().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    table.get(&object).and_then(as_over_buffer)
+}
+
+pub(super) fn over_buffers() -> Vec<OverBuffer> {
+    let table = textures().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    table.values().filter_map(as_over_buffer).collect()
 }
 
 /// Creates a new `+1` `MTLTexture` from an `MTLTextureDescriptor`.
@@ -209,6 +230,9 @@ pub(crate) fn upload_texture_region(
         bytes_per_row,
         bytes_per_image,
     );
+    if level == 0 {
+        linear_textures::replaced(object, region, bytes, bytes_per_row);
+    }
 }
 
 /// Reads pixel bytes from a region of an `MTLTexture` into `output`.
@@ -224,6 +248,7 @@ pub(crate) fn read_texture_region(
     let Some((handle, spec)) = texture_info(object) else {
         return;
     };
+    linear_textures::follow_texture(object);
     backend().read_texture(
         handle,
         &spec,

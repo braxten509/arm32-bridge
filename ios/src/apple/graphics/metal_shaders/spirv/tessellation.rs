@@ -334,7 +334,9 @@ impl Translator<'_> {
             .decorate(patch, decoration::BUILT_IN, &[builtin::PRIMITIVE_ID]);
         used.push(patch);
         let mut number = self.builder.value(op::LOAD, word, &[patch]);
-        if self.patch.instance.is_some() {
+        if let Some(seen) = self.patch.instance {
+            // Known only now: the evaluation shader's input takes the place this one writes.
+            self.builder.decorate(seen, decoration::LOCATION, &[instance_place]);
             let in_array = self.builder.type_array(word, MOST_CONTROL_POINTS);
             let from = self.stage_variable(storage::INPUT, in_array, Some(instance_place));
             let to = self.stage_variable(storage::OUTPUT, word, Some(instance_place));

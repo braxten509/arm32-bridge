@@ -23,6 +23,7 @@ use super::vulkan_render::Bindings;
 use super::vulkan_states::{class_of, cull_mode, front_face, sample_info, sample_spots, topology, DepthState, Variant};
 use super::vulkan_transfer;
 use crate::apple::graphics::metal_shaders::root_table as at;
+use crate::apple::graphics::vulkan::recorder::Sets;
 use crate::apple::graphics::vulkan::transient::{self, Slice};
 
 const MOST_VIEWPORTS: usize = 16;
@@ -233,16 +234,12 @@ fn emit(
     }
     let commands = state.commands()?;
     encoder.ask(state, commands, bound.visibility);
-    unsafe {
-        state
-            .device
-            .logical
-            .cmd_bind_pipeline(commands, vk::PipelineBindPoint::GRAPHICS, job.made);
-    }
+    let point = vk::PipelineBindPoint::GRAPHICS;
+    state.recorder.bind_pipeline(&state.device, point, job.made);
     if !set_state(state, encoder, commands, bound, job, viewport) {
         return Ok(());
     }
-    bind_tables(state, encoder, commands, job, &tables)?;
+    bind_tables(state, encoder, job, &tables)?;
     bind_vertices(state, commands, bound, job, extra)?;
     if job.facts.reads_colors {
         let drawn = [vk::MemoryBarrier::default()
@@ -264,16 +261,16 @@ fn emit(
     Ok(())
 }
 
-/// Viewports, scissors and everything else set per draw; `false` when nothing can be seen.
+/// Viewports, scissors and everything else set per draw; `false` when nothing can be seen. What the
+/// draw before set the same is left as it is.
 fn set_state(
-    state: &State,
+    state: &mut State,
     encoder: &Encoder,
     commands: vk::CommandBuffer,
     bound: &Bindings,
     job: &Job,
     first_viewport: usize,
 ) -> bool {
-    let logical = &state.device.logical;
     let count = if job.facts.writes_viewport {
         bound.viewports.len().clamp(1, MOST_VIEWPORTS)
     } else {
@@ -328,6 +325,48 @@ fn set_state(
         (vk::StencilFaceFlags::FRONT, stencil.front_stencil, bound.references[0]),
         (vk::StencilFaceFlags::BACK, stencil.back_stencil, bound.references[1]),
     ];
+    let places = encoder.targets.sample_places();
+    let mut words = Vec::with_capacity(48);
+    for viewport in &viewports {
+        let sides = [viewport.x, viewport.y, viewport.width, viewport.height];
+        words.extend(sides.map(f32::to_bits));
+        words.extend([viewport.min_depth, viewport.max_depth].map(f32::to_bits));
+    }
+    for scissor in &scissors {
+        words.extend([scissor.offset.x as u32, scissor.offset.y as u32]);
+        words.extend([scissor.extent.width, scissor.extent.height]);
+    }
+    words.extend([constant, clamp, slope].map(f32::to_bits));
+    words.extend(bound.blend_color.map(f32::to_bits));
+    for (_, spec, reference) in faces {
+        let spec = spec.unwrap_or_default();
+        words.extend([reference, spec.read_mask, spec.write_mask]);
+    }
+    words.extend(places.iter().flatten().map(|along| along.to_bits()));
+    let shaped = if job.facts.patches {
+        vk::PrimitiveTopology::PATCH_LIST
+    } else {
+        topology(job.primitive)
+    };
+    let strips = !job.facts.patches && matches!(job.primitive, PRIMITIVE_LINE_STRIP | PRIMITIVE_TRIANGLE_STRIP);
+    let depth = job.depth;
+    if state.device.features.dynamic_state {
+        words.extend([
+            cull_mode(bound.cull).as_raw(),
+            front_face(bound.winding).as_raw() as u32,
+        ]);
+        words.extend([shaped.as_raw() as u32, u32::from(strips), depth.compare.as_raw() as u32]);
+        words.extend([depth.depth_test, depth.depth_write, depth.stencil_test].map(u32::from));
+        for face in [depth.front, depth.back] {
+            let ops = [face.failure, face.pass, face.depth_failure].map(|op| op.as_raw() as u32);
+            words.extend(ops);
+            words.push(face.compare.as_raw() as u32);
+        }
+    }
+    if !state.recorder.state_differs(words) {
+        return true;
+    }
+    let logical = &state.device.logical;
     unsafe {
         logical.cmd_set_viewport(commands, 0, &viewports);
         logical.cmd_set_scissor(commands, 0, &scissors);
@@ -339,22 +378,14 @@ fn set_state(
             logical.cmd_set_stencil_compare_mask(commands, face, spec.read_mask);
             logical.cmd_set_stencil_write_mask(commands, face, spec.write_mask);
         }
-        let places = encoder.targets.sample_places();
         if let Some(sampling) = state.device.sample_locations.as_ref().filter(|_| !places.is_empty()) {
             let spots = sample_spots(places);
             sampling.cmd_set_sample_locations(commands, &sample_info(&spots));
         }
         if state.device.features.dynamic_state {
-            let depth = job.depth;
             logical.cmd_set_cull_mode(commands, cull_mode(bound.cull));
             logical.cmd_set_front_face(commands, front_face(bound.winding));
-            let shaped = if job.facts.patches {
-                vk::PrimitiveTopology::PATCH_LIST
-            } else {
-                topology(job.primitive)
-            };
             logical.cmd_set_primitive_topology(commands, shaped);
-            let strips = !job.facts.patches && matches!(job.primitive, PRIMITIVE_LINE_STRIP | PRIMITIVE_TRIANGLE_STRIP);
             logical.cmd_set_primitive_restart_enable(commands, strips);
             logical.cmd_set_depth_test_enable(commands, depth.depth_test);
             logical.cmd_set_depth_write_enable(commands, depth.depth_write);
@@ -462,28 +493,20 @@ fn write_by_chip(
     Ok(())
 }
 
-fn bind_tables(
-    state: &mut State,
-    encoder: &mut Encoder,
-    commands: vk::CommandBuffer,
-    job: &Job,
-    tables: &Slice,
-) -> Result<(), String> {
-    let offsets = [tables.offset as u32, (tables.offset + ROOT_STRIDE) as u32];
-    let mut sets = vec![tables.root_set, state.big_set.set];
-    if job.facts.reads_colors {
-        sets.push(encoder.input_set(state)?);
-    }
-    unsafe {
-        state.device.logical.cmd_bind_descriptor_sets(
-            commands,
-            vk::PipelineBindPoint::GRAPHICS,
-            state.big_set.pipeline_layout,
-            0,
-            &sets,
-            &offsets,
-        );
-    }
+fn bind_tables(state: &mut State, encoder: &mut Encoder, job: &Job, tables: &Slice) -> Result<(), String> {
+    let own = match job.facts.reads_colors {
+        true => Some(encoder.input_set(state)?),
+        false => None,
+    };
+    let sets = Sets {
+        layout: state.big_set.pipeline_layout,
+        root: tables.root_set,
+        offsets: [tables.offset as u32, (tables.offset + ROOT_STRIDE) as u32],
+        big: state.big_set.set,
+        own,
+    };
+    let point = vk::PipelineBindPoint::GRAPHICS;
+    state.recorder.bind_sets(&state.device, point, &sets);
     Ok(())
 }
 

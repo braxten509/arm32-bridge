@@ -394,6 +394,7 @@ fn make_frame(backend: &VulkanBackend, functions: Functions, width: u32, height:
                 stored_internal: GL_RGBA8,
                 // The bytes are already as the screen wants them.
                 srgb: false,
+                bgra: false,
                 smoothable: true,
                 levels: 1,
             };

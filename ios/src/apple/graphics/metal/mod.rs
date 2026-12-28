@@ -61,6 +61,7 @@ mod handlers;
 mod indirect_commands;
 mod lamp_pictures;
 mod libraries;
+mod linear_textures;
 mod mesh_kit;
 mod metal_layer;
 mod metal_view;
@@ -111,6 +112,7 @@ mod vulkan_texels;
 mod vulkan_textures;
 mod vulkan_tiles;
 mod vulkan_transfer;
+mod vulkan_widening;
 
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{define_class, methods, register_empty_protocol};

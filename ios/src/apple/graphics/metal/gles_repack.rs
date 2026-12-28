@@ -93,7 +93,7 @@ pub(super) fn repack_for_substitute(
             }
             Some((out, GL_RED_INTEGER, GL_INT))
         }
-        GL_RGBA8 => {
+        GL_RGBA8 | GL_SRGB8_ALPHA8 => {
             if matches!(format.gl_internal, 0x8D62 | 0x8057 | 0x8056) {
                 let mut out = Vec::with_capacity(count * 4);
                 for pixel in bytes.chunks_exact(2) {

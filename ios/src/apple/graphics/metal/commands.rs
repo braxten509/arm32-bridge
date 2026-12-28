@@ -24,6 +24,7 @@ use super::constants::{
     COMMAND_BUFFER_ERROR_DOMAIN, COMMAND_STATUS_COMMITTED, COMMAND_STATUS_COMPLETED, COMMAND_STATUS_ENQUEUED,
     COMMAND_STATUS_NOT_ENQUEUED, COMMAND_STATUS_SCHEDULED,
 };
+use super::events;
 use super::handlers::{self, When};
 use super::metal_layer::drawable_present_request;
 use super::render_encoder::make_render_encoder;
@@ -353,11 +354,16 @@ extern "C" fn command_buffer_blit_encoder(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn command_buffer_enqueue(this: Id, _selector: Sel) {
+    let mut queue = None;
     with_buffer_mut(this, |state| {
         if state.status == COMMAND_STATUS_NOT_ENQUEUED {
             state.status = COMMAND_STATUS_ENQUEUED;
+            queue = Some(state.queue);
         }
     });
+    if let Some(queue) = queue {
+        waiting::enqueue(queue, this);
+    }
 }
 
 extern "C" fn command_buffer_commit(this: Id, _selector: Sel) {
@@ -377,8 +383,9 @@ extern "C" fn command_buffer_commit(this: Id, _selector: Sel) {
     };
     // A buffer held back for an event is scheduled all the same, as on an iPhone, where the chip
     // does the waiting: the game may raise the event only once it knows.
-    if waiting::submit(queue, this, waits) {
-        running::scheduled(this);
+    for held in waiting::submit(queue, this, waits) {
+        running::scheduled(held);
+        counted::release(held);
     }
 }
 
@@ -481,6 +488,8 @@ extern "C" fn command_buffer_present_drawable_after_duration(this: Id, _selector
 extern "C" fn command_buffer_wait(this: Id, _selector: Sel) {
     waiting::wait_for(this);
     backend().wait_mark(read_buffer_field(this, 0, |state| state.mark));
+    // What the buffer signalled is there for whoever asks next.
+    events::settle();
     handlers::wait(this);
 }
 

@@ -4,7 +4,7 @@
 //! `super::constants`, `crate::apple::graphics::pvrtc`, `texture2ddecoder` and `ash`.
 //!
 //! Packed formats the chip cannot sample (PVRTC everywhere, ASTC and ETC2 where it lacks them) are
-//! opened here and kept as RGBA8.
+//! opened here and kept as RGBA8. Plain formats it lacks are kept wider by `super::vulkan_widening`.
 //!
 //! Main parts, in order: `Stored` and `stored`, `open_packed` for the formats that are opened, and the
 //! vertex formats.
@@ -12,6 +12,7 @@
 use ash::vk;
 
 use super::constants::{pixel_format_info, PIXEL_FORMAT_BGRG422, PIXEL_FORMAT_GBGR422};
+use super::vulkan_widening::Wider;
 use crate::apple::graphics::pvrtc;
 use crate::apple::graphics::vulkan::device::Device;
 
@@ -40,6 +41,15 @@ pub(super) enum Opening {
         two: bool,
         signed: bool,
     },
+    /// A plain format the chip lacks for this texture's uses, kept as four wider channels.
+    Widened(Wider),
+}
+
+impl Opening {
+    /// Whether the picture's pixels cannot be turned back, so that the game's blocks are kept.
+    pub(super) fn keeps_blocks(self) -> bool {
+        !matches!(self, Self::None | Self::Alpha | Self::Widened(_))
+    }
 }
 
 /// The picture format that keeps a Metal pixel format.
@@ -310,7 +320,7 @@ pub(super) fn open_packed(
             two: true,
             signed: true,
         } => texture2ddecoder::decode_eacrg_signed(bytes, width, height, &mut pixels),
-        Opening::None | Opening::Pvrtc(_) | Opening::Alpha | Opening::Paired(_) => return None,
+        Opening::None | Opening::Pvrtc(_) | Opening::Alpha | Opening::Paired(_) | Opening::Widened(_) => return None,
     };
     decoded.ok()?;
     // The decoder writes blue, green, red, alpha.

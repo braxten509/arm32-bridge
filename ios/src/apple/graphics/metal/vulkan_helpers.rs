@@ -192,9 +192,10 @@ impl State {
         let commands = self.barrier()?;
         let across = matches!(job.kind, JOB_GATHER | JOB_DEPTH);
         let groups = if across { job.count.div_ceil(GROUP_THREADS) } else { 1 };
+        let point = vk::PipelineBindPoint::COMPUTE;
+        self.recorder.bind_pipeline(&self.device, point, self.helpers.pipeline);
         let logical = &self.device.logical;
         unsafe {
-            logical.cmd_bind_pipeline(commands, vk::PipelineBindPoint::COMPUTE, self.helpers.pipeline);
             logical.cmd_push_constants(
                 commands,
                 self.helpers.layout,

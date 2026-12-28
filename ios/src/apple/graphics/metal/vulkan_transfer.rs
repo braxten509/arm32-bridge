@@ -13,6 +13,7 @@ use super::constants::pixel_format_info;
 use super::vulkan_backend::State;
 use super::vulkan_formats::{open_packed, Opening, Stored};
 use super::vulkan_textures::TEXTURE_TYPE_THREE_DIMENSIONAL;
+use super::vulkan_widening::{narrow, widen};
 use super::{vulkan_blit, vulkan_readback, MetalRegion};
 use crate::apple::graphics::pvrtc;
 use crate::apple::graphics::vulkan::transient;
@@ -269,6 +270,13 @@ pub(super) fn upload(state: &mut State, handle: u64, part: Part, bytes: &[u8], r
                 }]
             }
         }
+        Opening::Widened(wider) => {
+            (row_length, image_height) = (size.width, size.height);
+            vec![Plane {
+                aspect: spot.stored.aspect,
+                bytes: widen(wider, &gather(bytes, &layout)),
+            }]
+        }
         opening => {
             (row_length, image_height) = (size.width, size.height);
             let block = (format.block_width, format.block_height);
@@ -338,7 +346,11 @@ pub(super) fn read(state: &mut State, handle: u64, part: Part, output: &mut [u8]
     // An opened format cannot be packed again: its blocks were kept. Alpha alone is kept as four
     // channels, of which the last is read.
     let alpha = spot.stored.opening == Opening::Alpha;
-    if spot.stored.opening != Opening::None && !alpha {
+    let wider = match spot.stored.opening {
+        Opening::Widened(wider) => Some(wider),
+        _ => None,
+    };
+    if spot.stored.opening.keeps_blocks() {
         vulkan_readback::give(state, handle, &spot, &layout, output);
         return Ok(());
     }
@@ -352,6 +364,8 @@ pub(super) fn read(state: &mut State, handle: u64, part: Part, output: &mut [u8]
         (pixels * 4, pixels)
     } else if alpha {
         (pixels * 4, 0)
+    } else if wider.is_some() {
+        (pixels * spot.stored.bytes, 0)
     } else {
         (layout.tight_bytes(), 0)
     };
@@ -389,6 +403,8 @@ pub(super) fn read(state: &mut State, handle: u64, part: Part, output: &mut [u8]
     } else if alpha {
         let last: Vec<u8> = held(0, first_bytes).chunks_exact(4).map(|pixel| pixel[3]).collect();
         scatter(&last, output, &layout);
+    } else if let Some(wider) = wider {
+        scatter(&narrow(wider, held(0, first_bytes)), output, &layout);
     } else {
         scatter(held(0, first_bytes), output, &layout);
     }

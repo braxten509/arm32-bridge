@@ -75,6 +75,7 @@ pub(crate) const PIXEL_FORMAT_BGRA8_UNORM_SRGB: usize = 81;
 pub(crate) const PIXEL_FORMAT_RGB10_ALPHA2_UNORM: usize = 90;
 pub(crate) const PIXEL_FORMAT_RGB10_ALPHA2_UINT: usize = 91;
 pub(crate) const PIXEL_FORMAT_RG11_BLUE10_FLOAT: usize = 92;
+pub(crate) const PIXEL_FORMAT_BGR10_ALPHA2_UNORM: usize = 94;
 pub(crate) const PIXEL_FORMAT_RGB9_EXP5_FLOAT: usize = 93;
 pub(crate) const PIXEL_FORMAT_RG32_UINT: usize = 103;
 pub(crate) const PIXEL_FORMAT_RG32_SINT: usize = 104;
@@ -453,7 +454,7 @@ pub(crate) fn pixel_format_info(format: usize) -> PixelFormatInfo {
             ..plain(8, 0x8CAD, 0x84F9, 0x8DAD)
         },
         // BGR10A2, and the stencil of a depth picture.
-        94 => plain(4, 0x8059, 0x1908, 0x8368),
+        PIXEL_FORMAT_BGR10_ALPHA2_UNORM => plain(4, 0x8059, 0x1908, 0x8368),
         261 => plain(8, 0x8CAD, 0x84F9, 0x8DAD),
         262 => plain(4, 0x88F0, 0x84F9, 0x84FA),
         // The float ASTC formats (222 to 236) have the block sizes of the LDR ones, 18 below them.

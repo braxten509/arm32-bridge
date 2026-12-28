@@ -59,6 +59,8 @@ pub(crate) enum MslAttribute {
     ThreadgroupPositionInGrid,
     ThreadPositionInThreadgroup,
     ThreadsPerThreadgroup,
+    /// The size the dispatch named, which groups cut off at the grid's edge do not have.
+    DispatchThreadsPerThreadgroup,
     ThreadIndexInThreadgroup,
     ThreadIndexInSimdgroup,
     ThreadsPerSimdgroup,

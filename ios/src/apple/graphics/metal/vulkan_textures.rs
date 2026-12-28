@@ -24,6 +24,7 @@ use super::vulkan_backend::{said, State};
 use super::vulkan_buffers::Buffer;
 use super::vulkan_formats::{alpha_in_four, stored, Opening, Stored};
 use super::vulkan_readback;
+use super::vulkan_widening::{held, wider_formats, Wanted};
 use crate::apple::graphics::vulkan::memory::{Allocation, Kind};
 use crate::apple::graphics::vulkan::recorder::Trash;
 
@@ -107,10 +108,15 @@ impl State {
         let device = Arc::clone(&self.device);
         let unknown = || format!("Vulkan: this chip keeps no pixel format {}", spec.pixel_format);
         let written_to = spec.usage == 0 || spec.usage & (TEXTURE_USAGE_RENDER_TARGET | USAGE_SHADER_WRITE) != 0;
+        // Levels below the first may be filled by drawing: `generateMipmaps`.
+        let wanted = Wanted {
+            drawn_into: spec.usage == 0 || spec.usage & TEXTURE_USAGE_RENDER_TARGET != 0 || spec.mipmap_level_count > 1,
+            written: spec.usage == 0 || spec.usage & USAGE_SHADER_WRITE != 0,
+        };
         let kept = if spec.pixel_format == PIXEL_FORMAT_ALPHA8 && written_to {
             alpha_in_four()
         } else {
-            stored(&device, spec.pixel_format).ok_or_else(unknown)?
+            held(&device, spec.pixel_format, wanted).ok_or_else(unknown)?
         };
         let uses = device.format_uses(kept.format);
         let color = kept.aspect == vk::ImageAspectFlags::COLOR;
@@ -284,6 +290,13 @@ impl State {
         let held_alpha = picture.stored.opening == Opening::Alpha && spec.pixel_format == PIXEL_FORMAT_ALPHA8;
         let (format, aspect) = if held_alpha {
             (parent_format, picture.stored.aspect)
+        } else if let Opening::Widened(kept) = picture.stored.opening {
+            // The view's own format kept the same way, such as the sRGB twin.
+            let found = wider_formats(spec.pixel_format)
+                .into_iter()
+                .find(|&(_, own)| own == kept);
+            let unfit = || format!("Vulkan: pixel format {} does not fit its parent", spec.pixel_format);
+            (found.ok_or_else(unfit)?.0, picture.stored.aspect)
         } else if color {
             let fits = asked.aspect == vk::ImageAspectFlags::COLOR
                 && asked.bytes == picture.stored.bytes
@@ -430,6 +443,10 @@ impl State {
         let gone = || "Vulkan: a target texture is gone".to_string();
         let texture = self.textures.get(&handle).ok_or_else(gone)?;
         let picture = self.pictures.get(&texture.picture).ok_or_else(gone)?;
+        let targets = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
+        if !picture.usage.intersects(targets) {
+            return Err(format!("Vulkan: this chip draws into no {:?}", texture.format));
+        }
         let level = texture.base_level + level as u32;
         let first = texture.base_layer + layer as u32;
         let count = count.max(1) as u32;
@@ -596,11 +613,19 @@ fn components(channels: Channels, kept: Stored) -> vk::ComponentMapping {
     use vk::ComponentSwizzle as Swizzle;
     // `A8Unorm` has no colors; its alpha lies in the red of its picture, or in the alpha.
     let alpha_only = kept.red_is_alpha || kept.opening == Opening::Alpha;
+    // A widened picture has channels the game's format lacks, whatever was drawn into them.
+    let own = match kept.opening {
+        Opening::Widened(wider) => wider.channels(),
+        _ => 4,
+    };
     let from = |channel: u8| match channel {
         0 => Swizzle::ZERO,
         1 => Swizzle::ONE,
         2..=4 if alpha_only => Swizzle::ZERO,
         5 if kept.red_is_alpha => Swizzle::R,
+        3 if own < 2 => Swizzle::ZERO,
+        4 if own < 3 => Swizzle::ZERO,
+        5 if own < 4 => Swizzle::ONE,
         2 => Swizzle::R,
         3 => Swizzle::G,
         4 => Swizzle::B,

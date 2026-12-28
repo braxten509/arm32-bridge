@@ -189,10 +189,22 @@ impl Translator<'_> {
             let bits = module.globals[*index]
                 .initializer
                 .and_then(|initializer| module.constant(initializer));
-            let Some(AirConstant::Integer { value, .. }) = bits else {
+            // The settings are one word, or newer libraries' `[2 x i64]` whose first word they are.
+            let word = |constant: &AirConstant| match constant {
+                AirConstant::Integer { value, .. } => Some(*value as u64),
+                AirConstant::Data { values, .. } => values.first().copied(),
+                _ => None,
+            };
+            let bits = match bits {
+                Some(AirConstant::Aggregate { elements, .. }) => elements
+                    .first()
+                    .and_then(|&element| module.constant(element))
+                    .and_then(word),
+                other => other.and_then(word),
+            };
+            let Some(bits) = bits else {
                 continue;
             };
-            let bits = *value as u64;
             let number = match self.textures.fixed_samplers.iter().position(|&known| known == bits) {
                 Some(place) => place,
                 None => {

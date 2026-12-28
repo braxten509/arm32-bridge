@@ -1,10 +1,13 @@
-//! Command buffers that wait for an event: held back in their queue's order and run once it has come.
+//! The order of a queue's work.
+//!
+//! Command buffers run in the order they were enqueued or committed, and one that waits for an event
+//! is held back and run once it has come.
 //!
 //! Used by `super::super::{commands, events}` and `super::fourth`. Uses `commands` (running),
 //! `events` (values), `shared` and `core_data`.
 //!
-//! Main parts, in order: the held buffers, `submit`, `run_ready`, waiting for one to finish, and the
-//! error that tells what each encoder did.
+//! Main parts, in order: the held buffers, `enqueue` and `submit`, `run_ready`, waiting for one to
+//! finish, and the error that tells what each encoder did.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -42,8 +45,17 @@ impl Work {
     }
 }
 
+/// A command buffer's place in its queue, taken when it is enqueued or else committed.
+struct Place {
+    buffer: Id,
+    /// What each of its pieces waits for; `None` until it is committed.
+    waits: Option<Vec<Vec<(Id, u64)>>>,
+}
+
 #[derive(Default)]
 struct Scheduler {
+    /// By queue, the buffers with a place that have not been handed on. Each is held by a reference.
+    lines: HashMap<Id, VecDeque<Place>>,
     held: HashMap<Id, VecDeque<Work>>,
     /// Queues currently running a command buffer or queue job.
     busy: HashSet<Id>,
@@ -106,43 +118,57 @@ fn push(queue: Id, work: Work) {
     run_ready();
 }
 
-/// Runs a committed buffer's pieces, each once the queue is free and the events in `waits` for it
-/// have come. Takes the caller's references to those events. Answers whether an event holds it back.
-pub(in crate::apple::graphics::metal) fn submit(queue: Id, buffer: Id, waits: Vec<Vec<(Id, u64)>>) -> bool {
-    let mut pieces: VecDeque<Work> = waits
-        .into_iter()
-        .map(|waits| Work::Buffer(counted::retain(buffer), waits))
-        .collect();
-    // All at once, so that no other buffer of the queue comes between the pieces.
-    let (first, held_back) = {
+/// Gives a buffer the next place in its queue's order, if it has none yet.
+pub(in crate::apple::graphics::metal) fn enqueue(queue: Id, buffer: Id) {
+    let mut guard = scheduler();
+    let line = guard
+        .get_or_insert_with(Scheduler::default)
+        .lines
+        .entry(queue)
+        .or_default();
+    if line.iter().all(|place| place.buffer != buffer) {
+        line.push_back(Place {
+            buffer: counted::retain(buffer),
+            waits: None,
+        });
+    }
+}
+
+/// Takes a committed buffer's pieces, each to run once the queue is free and the events in `waits` for
+/// it have come; takes the caller's references to those events. Nothing runs before every buffer
+/// with an earlier place is committed too, so this may hand on others' buffers, or none. Answers
+/// those it handed on that an event holds back, each with a reference for the caller.
+pub(in crate::apple::graphics::metal) fn submit(queue: Id, buffer: Id, waits: Vec<Vec<(Id, u64)>>) -> Vec<Id> {
+    enqueue(queue, buffer);
+    let mut held_back = Vec::new();
+    let mut handed_on = Vec::new();
+    {
         let mut guard = scheduler();
         let state = guard.get_or_insert_with(Scheduler::default);
-        let earlier = state.held.get(&queue);
-        let free = earlier.is_none_or(VecDeque::is_empty) && !state.busy.contains(&queue);
-        let held_back = earlier
-            .into_iter()
-            .flatten()
-            .chain(pieces.front())
-            .any(|work| !work.ready());
-        let first = if free && pieces.front().is_some_and(Work::ready) {
-            pieces.pop_front()
-        } else {
-            None
-        };
-        let first = first.map(|work| {
-            state.busy.insert(queue);
-            (BusyGuard(queue), work)
-        });
-        if !pieces.is_empty() {
-            state.held.entry(queue).or_default().extend(pieces);
+        let line = state.lines.entry(queue).or_default();
+        if let Some(place) = line.iter_mut().find(|place| place.buffer == buffer) {
+            place.waits = Some(waits);
         }
-        (first, held_back)
-    };
-    if let Some((claim, work)) = first {
-        work.run();
-        drop(claim);
+        while line.front().is_some_and(|place| place.waits.is_some()) {
+            let Some(Place { buffer, waits }) = line.pop_front() else {
+                break;
+            };
+            // All at once, so that no other buffer of the queue comes between the pieces.
+            let pieces = waits.into_iter().flatten();
+            let held = state.held.entry(queue).or_default();
+            held.extend(pieces.map(|waits| Work::Buffer(counted::retain(buffer), waits)));
+            if held.iter().any(|work| !work.ready()) {
+                held_back.push(counted::retain(buffer));
+            }
+            handed_on.push(buffer);
+        }
+        if line.is_empty() {
+            state.lines.remove(&queue);
+        }
     }
     run_ready();
+    // Outside the lock: letting go of a buffer's last reference frees it.
+    handed_on.into_iter().for_each(counted::release);
     held_back
 }
 

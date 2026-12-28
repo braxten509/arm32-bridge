@@ -25,7 +25,7 @@ use super::vulkan_bindings::{write_root, Imageblock, Slots, Values};
 use super::vulkan_helpers::Job;
 use super::{vulkan_transfer, MetalSize};
 use crate::apple::graphics::metal_shaders::root_table::{GRID_AT, GROUPS_AT};
-use crate::apple::graphics::vulkan::recorder::order_dispatches;
+use crate::apple::graphics::vulkan::recorder::{order_dispatches, Sets};
 use crate::apple::graphics::vulkan::transient;
 
 /// How many threadgroups a dispatch runs.
@@ -59,10 +59,10 @@ pub(super) struct Tile {
 
 /// The groups of one size in a dispatch: where they start, how many they are, and their size.
 #[derive(Clone, Copy)]
-struct Region {
-    base: [u32; 3],
-    count: [u32; 3],
-    size: [u32; 3],
+pub(super) struct Region {
+    pub(super) base: [u32; 3],
+    pub(super) count: [u32; 3],
+    pub(super) size: [u32; 3],
 }
 
 /// `tile` is what a tile dispatch brings.
@@ -123,7 +123,7 @@ pub(super) fn run(state: &mut State, actions: &[ComputeAction], tile: Option<Til
 
 /// Cuts a grid of threads into whole groups and, along each axis they do not divide, a row of groups
 /// of just the threads left.
-fn regions(grid: [u32; 3], group: [u32; 3]) -> Vec<Region> {
+pub(super) fn regions(grid: [u32; 3], group: [u32; 3]) -> Vec<Region> {
     let mut regions = vec![Region {
         base: [0; 3],
         count: [0; 3],
@@ -271,21 +271,24 @@ fn dispatch(state: &mut State, bound: &Bindings, size: Size, per_group: MetalSiz
         None => None,
     };
     let commands = state.commands()?;
-    let mut sets = vec![tables.root_set, state.big_set.set];
     let layout = match colors {
-        Some(colors) => {
-            sets.push(colors);
-            state.big_set.tile_layout
-        }
+        Some(_) => state.big_set.tile_layout,
         None => state.big_set.pipeline_layout,
     };
-    let offsets = [tables.offset as u32; 2];
-    unsafe {
+    let sets = Sets {
+        layout,
+        root: tables.root_set,
+        offsets: [tables.offset as u32; 2],
+        big: state.big_set.set,
+        own: colors,
+    };
+    let point = vk::PipelineBindPoint::COMPUTE;
+    state.recorder.bind_sets(&state.device, point, &sets);
+    for (region, &pipeline) in cut.iter().zip(&made) {
+        state.recorder.bind_pipeline(&state.device, point, pipeline);
+        let ([x, y, z], [across, down, deep]) = (region.base, region.count);
         let logical = &state.device.logical;
-        logical.cmd_bind_descriptor_sets(commands, vk::PipelineBindPoint::COMPUTE, layout, 0, &sets, &offsets);
-        for (region, &pipeline) in cut.iter().zip(&made) {
-            logical.cmd_bind_pipeline(commands, vk::PipelineBindPoint::COMPUTE, pipeline);
-            let ([x, y, z], [across, down, deep]) = (region.base, region.count);
+        unsafe {
             match &safe {
                 Some(safe) => logical.cmd_dispatch_indirect(commands, safe.buffer, safe.offset),
                 None => logical.cmd_dispatch_base(commands, x, y, z, across, down, deep),

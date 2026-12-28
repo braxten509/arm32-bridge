@@ -1,10 +1,16 @@
 //! Command buffers, reused once the chip is done with them, and what waits until then to be destroyed.
 //!
 //! Used by `crate::apple::graphics::metal::vulkan_backend`. Uses `super::{big_set, device, memory,
-//! timeline}` and `ash`. Work is recorded into one open command buffer and handed over at the end of
-//! a batch, so that many small uploads cost one submission.
+//! timeline}` and `ash`.
 //!
-//! Main parts, in order: `Trash`, `Recorder` with `open`, `submit`, `discard` and `collect`, and `barrier`.
+//! Work is recorded into one open command buffer and handed over at the end of a batch, so that many
+//! small uploads cost one submission.
+//!
+//! What draws and dispatches bind is remembered, because binding the big set again or setting the
+//! same state costs a software chip more than the draw.
+//!
+//! Main parts, in order: `Trash`, `Recorder` with `open`, the binding calls, `submit`, `discard` and
+//! `collect`, and `barrier`.
 
 use std::collections::VecDeque;
 
@@ -31,6 +37,25 @@ pub(crate) enum Trash {
     SamplerPlace(u32),
 }
 
+/// What the open command buffer has bound where draws or where dispatches look.
+#[derive(Clone, Copy, Default)]
+struct Bound {
+    big_set: bool,
+    pipeline: vk::Pipeline,
+}
+
+/// The sets a draw or dispatch reads from.
+pub(crate) struct Sets {
+    pub(crate) layout: vk::PipelineLayout,
+    /// Set 0, the root tables, and where in their buffer each begins.
+    pub(crate) root: vk::DescriptorSet,
+    pub(crate) offsets: [u32; 2],
+    /// Set 1, the big set.
+    pub(crate) big: vk::DescriptorSet,
+    /// Set 2, the pass's own colors, for shaders that use them.
+    pub(crate) own: Option<vk::DescriptorSet>,
+}
+
 /// The command pool and its buffers.
 pub(crate) struct Recorder {
     pool: vk::CommandPool,
@@ -38,6 +63,10 @@ pub(crate) struct Recorder {
     busy: VecDeque<(u64, vk::CommandBuffer)>,
     open: Option<vk::CommandBuffer>,
     trash: VecDeque<(u64, Trash)>,
+    /// For draws and for dispatches.
+    bound: [Bound; 2],
+    /// The drawing state last set.
+    state: Vec<u32>,
 }
 
 impl Recorder {
@@ -52,6 +81,8 @@ impl Recorder {
             busy: VecDeque::new(),
             open: None,
             trash: VecDeque::new(),
+            bound: Default::default(),
+            state: Vec::new(),
         })
     }
 
@@ -73,9 +104,51 @@ impl Recorder {
         let begin = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
         unsafe { device.logical.begin_command_buffer(commands, &begin) }?;
         self.open = Some(commands);
+        self.bound = Default::default();
+        self.state.clear();
         // Orders this submission after the earlier ones.
         barrier(device, commands);
         Ok(commands)
+    }
+
+    /// Binds a pipeline in the open command buffer unless it is bound already.
+    pub(crate) fn bind_pipeline(&mut self, device: &Device, point: vk::PipelineBindPoint, pipeline: vk::Pipeline) {
+        let Some(commands) = self.open else {
+            return;
+        };
+        let bound = &mut self.bound[usize::from(point == vk::PipelineBindPoint::COMPUTE)];
+        if bound.pipeline != pipeline {
+            // SAFETY: the command buffer is being recorded.
+            unsafe { device.logical.cmd_bind_pipeline(commands, point, pipeline) };
+            bound.pipeline = pipeline;
+        }
+    }
+
+    /// Binds what a draw or dispatch reads from. The big set is bound once and stays: every layout
+    /// that reaches here has the same sets 0 and 1.
+    pub(crate) fn bind_sets(&mut self, device: &Device, point: vk::PipelineBindPoint, sets: &Sets) {
+        let Some(commands) = self.open else {
+            return;
+        };
+        let bound = &mut self.bound[usize::from(point == vk::PipelineBindPoint::COMPUTE)];
+        let both = [sets.root, sets.big];
+        let first = if bound.big_set { &both[..1] } else { &both[..] };
+        let logical = &device.logical;
+        // SAFETY: the command buffer is being recorded, and the sets are of this layout.
+        unsafe {
+            logical.cmd_bind_descriptor_sets(commands, point, sets.layout, 0, first, &sets.offsets);
+            if let Some(own) = sets.own {
+                logical.cmd_bind_descriptor_sets(commands, point, sets.layout, 2, &[own], &[]);
+            }
+        }
+        bound.big_set = true;
+    }
+
+    /// Whether the drawing state these words stand for has to be set, which the caller then does.
+    pub(crate) fn state_differs(&mut self, words: Vec<u32>) -> bool {
+        let differs = self.state != words;
+        self.state = words;
+        differs
     }
 
     /// Hands over what was recorded, if anything; `also` is signaled with it.

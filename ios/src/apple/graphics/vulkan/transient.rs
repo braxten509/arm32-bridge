@@ -60,15 +60,27 @@ impl Transient {
         big_set: &mut BigSet,
         size: u64,
         user: u64,
-        completed: u64,
+        completed: impl FnOnce() -> u64,
         root_bytes: u64,
     ) -> Result<Slice, vk::Result> {
         let size = size.max(1);
-        let found = self.chunks.iter().position(|chunk| {
-            let idle = chunk.last_user <= completed;
-            let used = if idle { 0 } else { chunk.used };
-            used.next_multiple_of(ALIGNMENT) + size <= chunk.size
-        });
+        let fits = |used: u64, chunk: &Chunk| used.next_multiple_of(ALIGNMENT) + size <= chunk.size;
+        // The chip is only asked how far it is once nothing has room left.
+        let found = self
+            .chunks
+            .iter()
+            .position(|chunk| fits(chunk.used, chunk))
+            .or_else(|| {
+                let completed = completed();
+                let found = self
+                    .chunks
+                    .iter()
+                    .position(|chunk| chunk.last_user <= completed && fits(0, chunk));
+                if let Some(index) = found {
+                    self.chunks[index].used = 0;
+                }
+                found
+            });
         let index = match found {
             Some(index) => index,
             None => {
@@ -80,9 +92,6 @@ impl Transient {
             }
         };
         let chunk = &mut self.chunks[index];
-        if chunk.last_user <= completed {
-            chunk.used = 0;
-        }
         let offset = chunk.used.next_multiple_of(ALIGNMENT);
         chunk.used = offset + size;
         chunk.last_user = user;

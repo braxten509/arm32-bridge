@@ -109,6 +109,8 @@ pub(super) struct GlesTexture {
     pub target: Enum,
     /// Original Metal-mapped GL internal format before any image storage substitution.
     pub original_internal: Enum,
+    /// Whether the format names blue before red; its bytes are stored the other way round.
+    pub bgra: bool,
     /// The actual GL internal format allocated (may be a GLES image substitute).
     pub stored_internal: Enum,
     pub srgb: bool,

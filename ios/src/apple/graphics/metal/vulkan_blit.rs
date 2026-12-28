@@ -421,7 +421,8 @@ fn copy_texture(state: &mut State, source: u64, from: Part, destination: u64, to
             .map_or(1, |texture| texture.spec.sample_count)
     };
     let same = first.stored.format == second.stored.format;
-    let sized = first.stored.bytes == second.stored.bytes
+    let sized = first.stored.opening == second.stored.opening
+        && first.stored.bytes == second.stored.bytes
         && first.stored.block == second.stored.block
         && first.stored.aspect == vk::ImageAspectFlags::COLOR
         && second.stored.aspect == vk::ImageAspectFlags::COLOR;
@@ -456,7 +457,7 @@ fn copy_texture(state: &mut State, source: u64, from: Part, destination: u64, to
             );
         }
         state.barrier()?;
-        if !matches!(first.stored.opening, Opening::None | Opening::Alpha) {
+        if first.stored.opening.keeps_blocks() {
             vulkan_readback::copy(state, (source, from), (destination, to));
         }
         return Ok(());

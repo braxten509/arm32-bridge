@@ -17,7 +17,7 @@ use super::super::command_order::run_in_order;
 use super::super::constants::{COMMAND_STATUS_COMPLETED, COMMAND_STATUS_ERROR, COMMAND_STATUS_SCHEDULED};
 use super::super::handlers::{self, When};
 use super::super::metal_layer::drawable_mark_presented;
-use super::super::{events, newer::waiting};
+use super::super::{events, linear_textures, newer::waiting};
 use super::{command_buffers, execution_error, nanoseconds_now, ChipPicture};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
@@ -163,6 +163,7 @@ pub(in crate::apple::graphics::metal) fn run_committed(this: Id) {
     for &buffer in turn.sync_in.iter().chain(written_only) {
         sync_buffer_to_gpu(buffer);
     }
+    linear_textures::follow();
     let result = if turn.failed {
         Ok(())
     } else {
@@ -177,6 +178,7 @@ pub(in crate::apple::graphics::metal) fn run_committed(this: Id) {
     for &buffer in &turn.sync_out {
         sync_buffer_from_gpu(buffer);
     }
+    linear_textures::write_back();
     if !turn.last {
         if let Some(state) = command_buffers()
             .lock()
