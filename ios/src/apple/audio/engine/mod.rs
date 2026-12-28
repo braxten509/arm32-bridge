@@ -8,7 +8,7 @@
 //! Main parts, in order: data (`formats`, `buffers`, `files`, `feed`, `times`, `converters`), the
 //! machinery (`rate_reader`, `player`, `rooms`, `effects`, `graph`, `running`, `news`), the unit
 //! side (`handles`), and the classes games call (`engine_objects`, `node_objects`, `player_objects`, `room_objects`,
-//! `effect_objects`, with `trouble` for their complaints).
+//! `effect_objects`, with `trouble` for their complaints and `input` for the microphone).
 
 mod alac_encoder;
 pub(crate) mod buffers;
@@ -22,12 +22,13 @@ mod effects;
 mod engine_objects;
 mod feed;
 mod files;
-pub(crate) mod formats;
+pub mod formats;
 pub(crate) mod graph;
 mod handles;
+mod input;
 mod news;
 mod node_objects;
-mod packet_encoders;
+pub(crate) mod packet_encoders;
 mod player;
 mod player_objects;
 mod rate_reader;

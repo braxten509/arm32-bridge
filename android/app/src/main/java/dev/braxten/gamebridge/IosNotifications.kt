@@ -26,6 +26,10 @@ internal class IosNotifications(
     override val name = "notifications"
     override val permissions = listOf(Manifest.permission.POST_NOTIFICATIONS)
 
+    // The board keeps its own level for each game, which also knows quiet (provisional) notifications.
+    override val open =
+        setOf("schedule", "show", "cancel", "cancel_all", "remove_shown", "game_allowed", "categories", "showing")
+
     private val board = IosNotificationBoard(screen.activity.applicationContext)
     private val timers = Handler(Looper.getMainLooper())
 

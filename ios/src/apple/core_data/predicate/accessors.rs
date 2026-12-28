@@ -33,7 +33,7 @@ pub(super) fn register(
         predicate_class,
         &[
             ("predicateFormat", predicate_format as usize),
-            ("description", predicate_format as usize),
+            ("description", predicate_description as usize),
             ("copyWithZone:", return_self as usize),
         ],
     );
@@ -468,9 +468,26 @@ extern "C" fn expression_for_variable(_class: Class, _selector: Sel, name: Id) -
 }
 
 extern "C" fn predicate_format(this: Id, _selector: Sel) -> Id {
-    string::hand_out(&predicate_text(this))
+    match predicate_of(this) {
+        Some(_) => string::hand_out(&predicate_text(this)),
+        None => without_parts(this),
+    }
+}
+
+/// A predicate's description is its format, which a subclass may write itself.
+extern "C" fn predicate_description(this: Id, _selector: Sel) -> Id {
+    runtime::send(this, "predicateFormat", &[])
 }
 
 extern "C" fn expression_description(this: Id, _selector: Sel) -> Id {
-    string::hand_out(&expression_text(this))
+    match expression_of(this) {
+        Some(_) => string::hand_out(&expression_text(this)),
+        None => without_parts(this),
+    }
+}
+
+/// The text of a subclass made elsewhere, which holds no parts of ours to write: asking the object for its
+/// description from here would ask this again, for ever.
+fn without_parts(this: Id) -> Id {
+    string::hand_out(&format!("<{}: {this:#x}>", string::describe_class_of(this)))
 }

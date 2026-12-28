@@ -4,11 +4,14 @@
 //! `media::video_assets` (for PCM/codec helpers). Uses `audio_file`, `sound`, `fw::runloop`,
 //! `apple_objects::runtime`, and `loader::symbols`.
 //!
+//! Recording queues are in `input`.
+//!
 //! Main parts, in order: submodules and re-exports, status/wait constants, queue state and
 //! callback-turn locking, `register()`, and shared internal decoding/flushing helpers.
 
 mod decode;
 mod extras;
+mod input;
 mod offline;
 mod playback;
 mod properties;
@@ -81,6 +84,8 @@ pub(super) struct State {
     pub(super) callback: usize,
     pub(super) user: usize,
     pub(super) is_input: bool,
+    /// A recording queue's buffers and what the microphone filled them with.
+    pub(super) input: input::Capture,
     pub(super) copied_block: usize,
     pub(super) run_loop: Id,
     pub(super) pending: VecDeque<Pending>,
@@ -311,6 +316,7 @@ pub(super) fn ensure_decoder(state: &mut State) -> bool {
 
 /// Drops enqueued and decoded data and returns every buffer not yet handed back.
 pub(super) fn clear(state: &mut State) -> Vec<usize> {
+    input::clear(state);
     state.pending.clear();
     state.decoding = false;
     let flushed = state.outstanding.drain(..).map(|entry| entry.0).collect();

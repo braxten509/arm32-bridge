@@ -12,11 +12,16 @@
 //! hardware ingestion and registration API, and main-thread sensor flush helpers.
 
 mod altimeter;
+mod answers;
 mod attitude;
 mod dispatch;
+mod history;
 mod manager;
+mod phone;
 mod records;
 mod samples;
+mod started;
+mod without_phone;
 
 #[cfg(feature = "own_tests")]
 mod motion_tests;
@@ -29,8 +34,8 @@ use std::sync::{Mutex, OnceLock};
 
 use attitude::{
     attitude_for_reference_frame, attitude_from_gravity, attitude_from_quaternion, gravity_from_quaternion,
-    heading_for_reference_frame, AttitudeState, CalibratedMagneticField, Quaternion, Triple,
-    REFERENCE_FRAME_ARBITRARY_VERTICAL, REFERENCE_FRAME_MAGNETIC_NORTH_VERTICAL,
+    heading_for_reference_frame, turned, turned_attitude, turned_heading, AttitudeState, CalibratedMagneticField,
+    Quaternion, Triple, REFERENCE_FRAME_ARBITRARY_VERTICAL, REFERENCE_FRAME_MAGNETIC_NORTH_VERTICAL,
 };
 use dispatch::{dispatch_delivery, PendingDelivery};
 use samples::{
@@ -92,6 +97,8 @@ pub(super) struct ManagerState {
     pub(super) reference_frame: usize,
     pub(super) initial_yaw_offset: Option<f64>,
     pub(super) shows_device_movement_display: bool,
+    /// How the view that device motion is told for is turned from upright, in quarter turns.
+    pub(super) anchor_turns: u8,
 }
 
 impl ManagerState {
@@ -295,13 +302,14 @@ pub fn on_app_paused() {
     run_loop::post(run_loop::Work::Native(Box::new(views::cancel_shake_for_pause)));
 }
 
-/// Registers `CMErrorDomain`, `CMMotionManager`, `CMAltimeter`, and CoreMotion sample classes.
+/// Registers `CMErrorDomain`, the motion, step, activity and height managers, and CoreMotion's records.
 pub(super) fn register(registry: &mut Registry) {
     registry.data(MOTION_ERROR_DOMAIN, leak(string::make(MOTION_ERROR_DOMAIN)));
     register_sample_classes();
     manager::register_manager();
     altimeter::register();
     records::register();
+    phone::register();
 }
 
 /// Clears all motion hub samples, availability flags, and active managers between unit tests.
@@ -399,14 +407,19 @@ pub(super) fn build_channel_sample(hub: &mut MotionHub, manager_id: Id, kind: Se
                 .magnetometer
                 .map_or_else(CalibratedMagneticField::default, |(field, _)| field);
             let heading = heading_for_reference_frame(&attitude, reference_frame, has_magnetic_reading);
+            let turns = hub.managers.get(&manager_id).map_or(0, |manager| manager.anchor_turns);
+            let magnetic_field = CalibratedMagneticField {
+                field: turned(magnetic_field.field, turns),
+                ..magnetic_field
+            };
             Some((
                 make_device_motion(
-                    attitude,
-                    rotation_rate,
-                    gravity,
-                    user_acceleration,
+                    turned_attitude(attitude, turns),
+                    turned(rotation_rate, turns),
+                    turned(gravity, turns),
+                    turned(user_acceleration, turns),
                     magnetic_field,
-                    heading,
+                    turned_heading(heading, turns),
                     timestamp,
                 ),
                 hub.device_motion_sequence,

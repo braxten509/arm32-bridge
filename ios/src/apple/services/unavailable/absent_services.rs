@@ -1,4 +1,4 @@
-//! Apple services this phone lacks, as tables: photos, contacts, calendars, health, and recording.
+//! Apple services this phone lacks, as tables: photos, contacts, health, and recording.
 //!
 //! Used by `super::register`. Uses `crate::apple::shared::described`, which makes the classes.
 //!
@@ -8,7 +8,7 @@
 //!
 //! Main parts, in order: short names for the tables, `register`, and one table for each group.
 
-use crate::apple::shared::described::Answer::{Close, EmptyList, Make, Nothing, Shared, Tell, TellElsewhere, Whole};
+use crate::apple::shared::described::Answer::{Close, EmptyList, Nothing, Shared, Tell, TellElsewhere, Whole};
 use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Weak};
 use crate::apple::shared::described::Told::{self, Failure};
 use crate::apple::shared::described::{describe, Described, Kind, BARE};
@@ -18,13 +18,17 @@ const NIL: Told = Told::Whole(0);
 /// What most of these frameworks count as "the player said no".
 const DENIED: isize = 2;
 const NO_PHOTOS: Told = Failure("PHPhotosErrorDomain", 3311, "Access to photos was denied.");
-const NO_CALENDAR: Told = Failure("EKErrorDomain", 1, "Access denied");
 const NO_HEALTH: Told = Failure("com.apple.healthkit", 1, "Health data is unavailable on this device");
-const NO_MOTION: Told = Failure("CMErrorDomain", 109, "Not available on this device");
 const NO_RECORDING: Told = Failure(
     "com.apple.ReplayKit.RPRecordingErrorDomain",
     -5803,
     "Recording failed to start",
+);
+/// Apple's answer to stopping what was never started.
+const NOT_RECORDING: Told = Failure(
+    "com.apple.ReplayKit.RPRecordingErrorDomain",
+    -5829,
+    "Failed due to attempting to stop a recording that wasn’t in recording state",
 );
 
 pub(super) fn register() {
@@ -126,87 +130,22 @@ const PHOTOS: &[Described] = &[
     },
 ];
 
-const PEOPLE: &[Described] = &[
-    Described {
-        name: "CNContactPickerViewController",
-        parent: "UIViewController",
-        properties: &[
-            ("delegate", Weak),
-            ("displayedPropertyKeys", Copied),
-            ("predicateForEnablingContact", Copied),
-            ("predicateForSelectionOfContact", Copied),
-            ("predicateForSelectionOfProperty", Copied),
-        ],
-        of_object: &[(
-            "gamebridgeAnswerShown",
-            Close("delegate", "contactPickerDidCancel:", NIL),
-        )],
-        ..BARE
-    },
-    Described {
-        name: "EKEventStore",
-        of_class: &[("authorizationStatusForEntityType:", Whole(DENIED))],
-        of_object: &[
-            (
-                "requestAccessToEntityType:completion:",
-                TellElsewhere(1, &[NIL, NO_CALENDAR]),
-            ),
-            (
-                "requestFullAccessToEventsWithCompletion:",
-                TellElsewhere(0, &[NIL, NO_CALENDAR]),
-            ),
-            (
-                "requestWriteOnlyAccessToEventsWithCompletion:",
-                TellElsewhere(0, &[NIL, NO_CALENDAR]),
-            ),
-            (
-                "requestFullAccessToRemindersWithCompletion:",
-                TellElsewhere(0, &[NIL, NO_CALENDAR]),
-            ),
-            ("defaultCalendarForNewEvents", Nothing),
-            ("calendarsForEntityType:", EmptyList),
-            ("sources", EmptyList),
-            ("eventsMatchingPredicate:", EmptyList),
-            ("eventWithIdentifier:", Nothing),
-            ("saveEvent:span:error:", Whole(NO)),
-            ("saveEvent:span:commit:error:", Whole(NO)),
-            ("removeEvent:span:error:", Whole(NO)),
-            ("commit:", Whole(NO)),
-            ("reset", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "EKObject",
-        ..BARE
-    },
-    Described {
-        name: "EKCalendarItem",
-        parent: "EKObject",
-        properties: &[
-            ("title", Copied),
-            ("location", Copied),
-            ("notes", Copied),
-            ("URL", Copied),
-            ("calendar", Strong),
-            ("alarms", Copied),
-            ("timeZone", Copied),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "EKEvent",
-        parent: "EKCalendarItem",
-        properties: &[
-            ("startDate", Copied),
-            ("endDate", Copied),
-            ("allDay", Flag(false)),
-            ("availability", Kind::Whole(-1)),
-        ],
-        of_class: &[("eventWithEventStore:", Make(&[]))],
-        ..BARE
-    },
-];
+const PEOPLE: &[Described] = &[Described {
+    name: "CNContactPickerViewController",
+    parent: "UIViewController",
+    properties: &[
+        ("delegate", Weak),
+        ("displayedPropertyKeys", Copied),
+        ("predicateForEnablingContact", Copied),
+        ("predicateForSelectionOfContact", Copied),
+        ("predicateForSelectionOfProperty", Copied),
+    ],
+    of_object: &[(
+        "gamebridgeAnswerShown",
+        Close("delegate", "contactPickerDidCancel:", NIL),
+    )],
+    ..BARE
+}];
 
 const HEALTH: &[Described] = &[
     Described {
@@ -222,67 +161,6 @@ const HEALTH: &[Described] = &[
             ("saveObjects:withCompletion:", TellElsewhere(1, &[NIL, NO_HEALTH])),
             ("executeQuery:", Nothing),
             ("stopQuery:", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "CMPedometer",
-        of_class: &[
-            ("isStepCountingAvailable", Whole(NO)),
-            ("isDistanceAvailable", Whole(NO)),
-            ("isFloorCountingAvailable", Whole(NO)),
-            ("isPaceAvailable", Whole(NO)),
-            ("isCadenceAvailable", Whole(NO)),
-            ("isPedometerEventTrackingAvailable", Whole(NO)),
-            ("authorizationStatus", Whole(DENIED)),
-        ],
-        of_object: &[
-            (
-                "queryPedometerDataFromDate:toDate:withHandler:",
-                Tell(2, &[NIL, NO_MOTION]),
-            ),
-            (
-                "startPedometerUpdatesFromDate:withHandler:",
-                TellElsewhere(1, &[NIL, NO_MOTION]),
-            ),
-            (
-                "startPedometerEventUpdatesWithHandler:",
-                TellElsewhere(0, &[NIL, NO_MOTION]),
-            ),
-            ("stopPedometerUpdates", Nothing),
-            ("stopPedometerEventUpdates", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "CMStepCounter",
-        of_class: &[("isStepCountingAvailable", Whole(NO))],
-        of_object: &[
-            (
-                "queryStepCountStartingFrom:to:toQueue:withHandler:",
-                Tell(3, &[NIL, NO_MOTION]),
-            ),
-            (
-                "startStepCountingUpdatesToQueue:updateOn:withHandler:",
-                Tell(2, &[NIL, NIL, NO_MOTION]),
-            ),
-            ("stopStepCountingUpdates", Nothing),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "CMMotionActivityManager",
-        of_class: &[
-            ("isActivityAvailable", Whole(NO)),
-            ("authorizationStatus", Whole(DENIED)),
-        ],
-        of_object: &[
-            (
-                "queryActivityStartingFromDate:toDate:toQueue:withHandler:",
-                Tell(3, &[NIL, NO_MOTION]),
-            ),
-            ("startActivityUpdatesToQueue:withHandler:", Nothing),
-            ("stopActivityUpdates", Nothing),
         ],
         ..BARE
     },
@@ -322,16 +200,16 @@ const RECORDING: &[Described] = &[
             ("cameraPreviewView", Nothing),
             ("startRecordingWithHandler:", Tell(0, &[NO_RECORDING])),
             ("startRecordingWithMicrophoneEnabled:handler:", Tell(1, &[NO_RECORDING])),
-            ("stopRecordingWithHandler:", Tell(0, &[NIL, NO_RECORDING])),
+            ("stopRecordingWithHandler:", Tell(0, &[NIL, NOT_RECORDING])),
             (
                 "stopRecordingWithOutputURL:completionHandler:",
-                Tell(1, &[NO_RECORDING]),
+                Tell(1, &[NOT_RECORDING]),
             ),
             ("discardRecordingWithHandler:", Tell(0, &[])),
             ("startCaptureWithHandler:completionHandler:", Tell(1, &[NO_RECORDING])),
-            ("stopCaptureWithHandler:", Tell(0, &[NIL])),
+            ("stopCaptureWithHandler:", Tell(0, &[NOT_RECORDING])),
             ("startClipBufferingWithCompletionHandler:", Tell(0, &[NO_RECORDING])),
-            ("stopClipBufferingWithCompletionHandler:", Tell(0, &[NIL])),
+            ("stopClipBufferingWithCompletionHandler:", Tell(0, &[NOT_RECORDING])),
         ],
         ..BARE
     },

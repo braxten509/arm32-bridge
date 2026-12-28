@@ -3,8 +3,8 @@
 //! Used by `fw::register`, `loader::android`, and Apple frameworks needing app state, device
 //! paths, or system settings. Uses `apple::shared`, `apple_objects`, `apple_system`, and `loader`.
 //!
-//! Main parts, in order: `accessibility`, `app`, `app_extensions`, `app_widgets`, `apple_archive`, `authentication_services`, `background_scheduler`, `branded_buttons`, `cloud_kit`, `contacts`, `contacts_framework`, `contact_access`, `credentials`, `extras`, `file_kinds`, `game_center`, `game_controller`,
-//! `gameplay_kit`, `haptics`, `item_providers`, `links`, `map_math`, `natural_language`, `network`, `newer`, `os_log_store`, `pass_kit`, `paths`, `photos_ui`, `services`, `small_classes`, `store_kit`, `system`,
+//! Main parts, in order: `accessibility`, `app`, `app_extensions`, `app_widgets`, `apple_archive`, `authentication_services`, `background_scheduler`, `branded_buttons`, `cloud_kit`, `contacts`, `contacts_framework`, `contact_access`, `core_location`, `credentials`, `extras`, `file_kinds`, `game_center`, `game_controller`,
+//! `gameplay_kit`, `haptics`, `item_providers`, `links`, `local_authentication`, `map_math`, `natural_language`, `network`, `newer`, `os_log_store`, `pass_kit`, `paths`, `photos_ui`, `services`, `small_classes`, `store_kit`, `system`,
 //! `unavailable`, `user_activity`, `web_kit`, and `xpc`.
 
 pub use gamebridge_base::apple::services::{
@@ -24,7 +24,10 @@ pub(crate) mod cloud_kit;
 mod contact_access;
 pub mod contacts;
 pub mod contacts_framework;
+pub mod core_bluetooth;
+pub mod core_location;
 pub mod credentials;
+pub mod event_kit;
 pub mod everyday;
 pub mod game_center;
 pub mod game_controller;
@@ -33,8 +36,10 @@ pub(crate) mod gss_authentication;
 mod gss_tokens;
 pub mod item_providers;
 pub mod links;
+pub mod local_authentication;
 pub mod map_kit;
 pub mod map_math;
+pub mod multipeer;
 pub mod natural_language;
 pub mod network;
 pub mod newer;

@@ -5,6 +5,7 @@
 //!
 //! Main parts, in order: the classes' table, `register`, making and copying, comparing and order.
 
+use super::fetched::{FETCHED, FETCHED_MUTABLE, KEYS, MASK, SNAPSHOT};
 use super::{list_of, name_it, text_of};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
@@ -77,8 +78,8 @@ pub(super) fn register() {
             ("init", init as usize),
             ("copyWithZone:", copy as usize),
             ("mutableCopyWithZone:", mutable_copy as usize),
-            ("isKeyAvailable:", every_key as usize),
-            ("areKeysAvailable:", every_key as usize),
+            ("isKeyAvailable:", known_key as usize),
+            ("areKeysAvailable:", known_keys as usize),
             ("imageDataAvailable", has_picture as usize),
             ("isUnifiedWithContactWithIdentifier:", same_identifier as usize),
             ("isEqual:", equal as usize),
@@ -97,7 +98,7 @@ pub(super) fn register() {
 
 /// Starts a new contact with its own identifier and empty lists.
 fn begin(contact: Id) {
-    name_it(contact);
+    name_it(contact, ":ABPerson");
     for key in LISTS {
         let empty = collections::array_from(&[]);
         property_set_object(contact, key, empty);
@@ -112,7 +113,21 @@ extern "C" fn init(this: Id, _: Sel) -> Id {
 
 /// A new contact of `class` with the same identifier and values, owned by the caller.
 fn duplicate(contact: Id, class: &str) -> Id {
+    // A copy of a fetched contact holds the same keys and no more.
+    let mask = property_get(contact, MASK);
+    let class = match (mask, class) {
+        (Some(_), "CNContact") => FETCHED,
+        (Some(_), _) => FETCHED_MUTABLE,
+        _ => class,
+    };
     let made = runtime::alloc_instance(runtime::class_named(class));
+    if let Some(mask) = mask {
+        property_set(made, MASK, mask);
+    }
+    // Saving a copy compares with what the phone said, as saving the one it was copied from does.
+    if let Some(snapshot) = property_get(contact, SNAPSHOT) {
+        property_set(made, SNAPSHOT, snapshot);
+    }
     for (key, kind) in all_properties(contact) {
         if let Some(value) = property_get(contact, key) {
             match kind {
@@ -134,9 +149,16 @@ extern "C" fn mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
     duplicate(this, "CNMutableContact")
 }
 
-/// Every key of a contact the game made or read is there.
-extern "C" fn every_key(_this: Id, _: Sel, _key: Id) -> bool {
-    true
+/// Every key of a contact the game made or read is there; a name that is no key is not.
+extern "C" fn known_key(_this: Id, _: Sel, key: Id) -> bool {
+    key != 0 && KEYS.contains(&string::get(key).as_str())
+}
+
+extern "C" fn known_keys(_this: Id, _: Sel, descriptors: Id) -> bool {
+    descriptors == 0
+        || collections::array_items(descriptors)
+            .into_iter()
+            .all(|key| !string::is_string(key) || KEYS.contains(&string::get(key).as_str()))
 }
 
 extern "C" fn has_picture(this: Id, _: Sel) -> bool {

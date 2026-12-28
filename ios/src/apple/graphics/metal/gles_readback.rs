@@ -10,12 +10,15 @@
 //! Main parts, in order: `read_texture`, how each format is read and packed, and `NumberReader`.
 
 use super::backend::TextureSpec;
-use super::constants::{pixel_format_info, PixelFormatInfo, PIXEL_FORMAT_BGR5551_UNORM};
+use super::constants::{
+    pixel_format_info, PixelFormatInfo, PIXEL_FORMAT_BGR10_ALPHA2_UNORM, PIXEL_FORMAT_BGR5551_UNORM,
+};
 use super::gles_backend::GlesState;
 use super::gles_shaders::compile_and_link_render_program;
 use super::gles_symbols::{glDeleteTextures, glTexStorage2D, GL_TEXTURE_TWO_DIMENSIONAL};
-use super::gles_textures::attach_texture_raw;
+use super::gles_textures::{attach_texture_raw, swap_red_and_blue_of_ten};
 use super::gles_values::{half_from_float, small_float};
+use super::vulkan_widening::shared_exponent;
 use super::MetalRegion;
 use crate::apple::graphics::opengl::{self, Enum};
 
@@ -32,6 +35,8 @@ const GL_PACKED_5551: Enum = 0x8034;
 const GL_PACKED_565: Enum = 0x8363;
 const GL_PACKED_1010102: Enum = 0x8368;
 const GL_PACKED_111110_FLOAT: Enum = 0x8C3B;
+const GL_PACKED_5999_FLOAT: Enum = 0x8C3E;
+const GL_RGBA16_FLOAT: Enum = 0x881A;
 const GL_RED: Enum = 0x1903;
 const GL_RG: Enum = 0x8227;
 const GL_RED_INTEGER: Enum = 0x8D94;
@@ -92,7 +97,15 @@ pub(super) fn read_texture(
     let (read_format, read_type) = if copied.is_some() {
         (GL_RGBA_INTEGER, GL_UNSIGNED_INT)
     } else {
-        read_layout(&format)
+        let widened = state
+            .textures
+            .get(&handle)
+            .is_some_and(|texture| texture.stored_internal == GL_RGBA16_FLOAT);
+        match format.gl_type {
+            // Packed fractions kept as half floats are read as floats.
+            GL_PACKED_1010102 if widened => (opengl::RGBA, GL_FLOAT),
+            _ => read_layout(&format),
+        }
     };
     let width = region.size.width.max(1);
     let height = region.size.height.max(1);
@@ -167,7 +180,7 @@ fn read_layout(format: &PixelFormatInfo) -> (Enum, Enum) {
         return (GL_RGBA_INTEGER, if signed { GL_INT } else { GL_UNSIGNED_INT });
     }
     let kind = match format.gl_type {
-        GL_HALF_FLOAT | GL_FLOAT | GL_PACKED_111110_FLOAT => GL_FLOAT,
+        GL_HALF_FLOAT | GL_FLOAT | GL_PACKED_111110_FLOAT | GL_PACKED_5999_FLOAT => GL_FLOAT,
         GL_BYTE | GL_SHORT | GL_UNSIGNED_SHORT | GL_PACKED_1010102 => format.gl_type,
         _ => GL_UNSIGNED_BYTE,
     };
@@ -226,6 +239,18 @@ fn pack(read: &[u8], format: &PixelFormatInfo, pixel_format: usize, place: &mut 
             let packed = (0..LANES_READ).fold(0, |packed, lane| packed | word(lane) << (lane * 10));
             place.copy_from_slice(&packed.to_le_bytes());
         }
+        GL_PACKED_1010102 if read.len() == LANES_READ * WORD_BYTES => {
+            let part = |lane, most: f32| (f32::from_bits(word(lane)).clamp(0.0, 1.0) * most).round() as u32;
+            let packed = part(0, 1023.0) | part(1, 1023.0) << 10 | part(2, 1023.0) << 20 | part(3, 3.0) << 30;
+            place.copy_from_slice(&packed.to_le_bytes());
+            if pixel_format == PIXEL_FORMAT_BGR10_ALPHA2_UNORM {
+                swap_red_and_blue_of_ten(place);
+            }
+        }
+        GL_PACKED_5999_FLOAT => {
+            let values = [0, 1, 2, 3].map(|lane| f32::from_bits(word(lane)));
+            place.copy_from_slice(&shared_exponent(values).to_le_bytes());
+        }
         GL_PACKED_111110_FLOAT => {
             let color = |lane, bits| small_float(f32::from_bits(word(lane)).max(0.0), bits);
             let packed = color(0, 6) | color(1, 6) << 11 | color(2, 5) << 22;
@@ -248,6 +273,9 @@ fn pack(read: &[u8], format: &PixelFormatInfo, pixel_format: usize, place: &mut 
             place.copy_from_slice(&read[..length]);
             if format.is_bgra {
                 place.swap(0, 2);
+            }
+            if pixel_format == PIXEL_FORMAT_BGR10_ALPHA2_UNORM {
+                swap_red_and_blue_of_ten(place);
             }
         }
     }

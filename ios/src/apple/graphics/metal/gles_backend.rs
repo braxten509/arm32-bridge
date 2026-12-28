@@ -27,7 +27,7 @@ use super::gles_corners::TurnedDraws;
 use super::gles_held::HeldCopies;
 use super::gles_images::RenderImages;
 use super::gles_readback::{read_texture, NumberReader};
-use super::gles_samplers::Samplers;
+use super::gles_samplers::{PixelFlag, Samplers};
 use super::gles_shaders::UnitLimits;
 use super::gles_state::DrawAbilities;
 use super::gles_symbols::{
@@ -70,6 +70,8 @@ pub(super) struct BoundTextureInfo {
     pub compares: bool,
     /// The uniform that wants its number of levels, or -1.
     pub levels_location: i32,
+    /// Set when the program asks whether this sampler counts pixels.
+    pub pixels: Option<PixelFlag>,
     /// Set for a texture the shader writes: the image unit it is bound to.
     pub image_unit: Option<u32>,
 }
@@ -109,6 +111,8 @@ pub(super) struct GlesTexture {
     pub target: Enum,
     /// Original Metal-mapped GL internal format before any image storage substitution.
     pub original_internal: Enum,
+    /// Whether the format names blue before red; its bytes are stored the other way round.
+    pub bgra: bool,
     /// The actual GL internal format allocated (may be a GLES image substitute).
     pub stored_internal: Enum,
     pub srgb: bool,

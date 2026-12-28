@@ -382,6 +382,19 @@ fn atomic(emitter: &mut Emitter<'_>, result_id: Option<usize>, name: &str, argum
             .ok_or_else(|| "atomic call without a value".to_string())?;
         Ok(format!("{word}({})", emitter.value(value)?))
     };
+    // A minimum or maximum read the other way than the word is typed, such as of a signed
+    // number in a buffer of unsigned words, is done by trading until no other thread came between.
+    if matches!(operation, "min" | "max") && (word == "uint") != is_unsigned {
+        let value = operand(emitter)?;
+        let read_as = if word == "uint" { "int" } else { "uint" };
+        let kept = result_id.map_or(String::new(), |id| format!(" v{id} = int(seen);"));
+        emitter.line(&format!(
+            "{{ {word} seen = {target}; for (;;) {{ {word} now = {word}({operation}({read_as}(seen), \
+             {read_as}({value}))); {word} got = atomicCompSwap({target}, seen, now); \
+             if (got == seen) break; seen = got; }}{kept} }}"
+        ));
+        return Ok(());
+    }
     let function = match operation {
         "cmpxchg" => {
             // The old value is the answer, and is written over the expected one.
@@ -409,8 +422,8 @@ fn atomic(emitter: &mut Emitter<'_>, result_id: Option<usize>, name: &str, argum
             return Ok(());
         }
         "add" | "sub" => "atomicAdd",
-        "min" if (word == "uint") == is_unsigned => "atomicMin",
-        "max" if (word == "uint") == is_unsigned => "atomicMax",
+        "min" => "atomicMin",
+        "max" => "atomicMax",
         "and" => "atomicAnd",
         "or" => "atomicOr",
         "xor" => "atomicXor",

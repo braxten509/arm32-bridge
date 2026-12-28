@@ -8,7 +8,9 @@
 //! parameter and timeline entry points, and private property serialization.
 
 use super::super::audio_file::{four, Asbd};
+use super::super::microphone;
 use super::super::sound;
+use super::input;
 use super::{queue, State, INVALID_PARAMETER, INVALID_PROPERTY, INVALID_PROPERTY_SIZE, MAX_CHANNELS, PARAMETER};
 
 const ASBD_SIZE: usize = 40;
@@ -186,14 +188,20 @@ fn property(state: &State, id: u32) -> Option<Vec<u8>> {
         b"aqft" => format.to_vec(),
         b"aqmc" => state.cookie.clone(),
         b"aqcl" if !state.layout.is_empty() => state.layout.clone(),
+        b"aqsr" if state.is_input => microphone::RATE.to_ne_bytes().to_vec(),
         b"aqsr" => (sound::output_rate() as f64).to_ne_bytes().to_vec(),
+        b"aqdc" if state.is_input => 1u32.to_ne_bytes().to_vec(),
         b"aqdc" => 2u32.to_ne_bytes().to_vec(),
+        // A recording queue has no largest packet to tell.
+        b"xops" if state.is_input => return None,
         b"xops" | b"dcbf" => 4096u32.to_ne_bytes().to_vec(),
         // Off / default policy / no converter error.
         b"aqcp" | b"aqme" | b"q_tp" | b"qtpb" | b"qcve" => 0u32.to_ne_bytes().to_vec(),
         // kAudioQueueTimePitchAlgorithm_TimeDomain, the iPhone's default.
         b"qtpa" => four(b"tido").to_ne_bytes().to_vec(),
-        // AudioQueueLevelMeterState (average, peak) per channel: silence.
+        // AudioQueueLevelMeterState (average, peak) per channel: what a recording queue hears, else silence.
+        b"aqmv" if state.is_input => input::meters(state, false),
+        b"aqmd" if state.is_input => input::meters(state, true),
         b"aqmv" => vec![0; 8 * state.format.channels.clamp(1, MAX_CHANNELS) as usize],
         b"aqmd" => (0..2 * state.format.channels.clamp(1, MAX_CHANNELS))
             .flat_map(|_| (-120.0f32).to_ne_bytes())

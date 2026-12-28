@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::{four_cc, graph_extras, start, unit_controls};
+use super::{four_cc, graph_extras, input_unit, start, unit_controls};
 use crate::loader::symbols::{leak, Registry};
 
 /// iOS's default maximum frames per render call.
@@ -168,6 +168,8 @@ pub(super) struct Unit {
     pub(super) component_handle: usize,
     pub(super) property_listeners: Vec<(u32, usize, usize)>,
     pub(super) render_notifies: Vec<(usize, usize)>,
+    /// The sides (scope and element) the game told to bring their own buffers.
+    pub(super) not_allocating: Vec<(u32, u32)>,
 }
 
 #[derive(Default)]
@@ -205,8 +207,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("AudioUnitGetProperty", unit_controls::unit_get_property as usize);
     registry.function("AudioUnitSetParameter", unit_controls::unit_set_parameter as usize);
     registry.function("AudioUnitGetParameter", unit_controls::unit_get_parameter as usize);
-    registry.function("AudioUnitInitialize", return_ok as usize);
-    registry.function("AudioUnitUninitialize", return_ok as usize);
+    registry.function("AudioUnitInitialize", unit_initialize as usize);
+    registry.function("AudioUnitUninitialize", unit_uninitialize as usize);
     registry.function("AudioUnitRender", unit_controls::unit_render as usize);
     registry.function("AudioComponentFindNext", component_find_next as usize);
     registry.function("AudioComponentGetDescription", component_get_description as usize);
@@ -317,11 +319,13 @@ pub(super) extern "C" fn graph_start(graph: usize) -> i32 {
     });
     crate::log!("audio: graph started");
     start();
+    input_unit::started(graph);
     0
 }
 
 /// `DisposeAUGraph`: removes the graph's units and waits so no callback runs afterward.
 pub(super) extern "C" fn graph_dispose(graph: usize) -> i32 {
+    input_unit::gone(graph);
     let owner = with_graph(|state| {
         state.running.remove(&graph);
         state.open.remove(&graph);
@@ -403,6 +407,7 @@ fn add_unit(graph: Option<usize>, description: [u32; 5], component_handle: usize
                 component_handle,
                 property_listeners: Vec::new(),
                 render_notifies: Vec::new(),
+                not_allocating: Vec::new(),
             },
         );
         state.nodes.insert(id, unit);
@@ -532,6 +537,7 @@ extern "C" fn component_instance_dispose(unit: usize) -> i32 {
 }
 
 extern "C" fn graph_stop(graph: usize) -> i32 {
+    input_unit::stopped(graph);
     let owner = with_graph(|state| {
         state.running.insert(graph, false);
         state.rendering.get(&graph).cloned()
@@ -565,6 +571,7 @@ extern "C" fn graph_open(graph: usize) -> i32 {
 }
 
 extern "C" fn graph_close(graph: usize) -> i32 {
+    input_unit::stopped(graph);
     with_graph(|state| {
         state.open.insert(graph, false);
         state.initialized.insert(graph, false);
@@ -582,10 +589,21 @@ extern "C" fn graph_initialize(graph: usize) -> i32 {
 }
 
 extern "C" fn graph_uninitialize(graph: usize) -> i32 {
+    input_unit::stopped(graph);
     with_graph(|state| {
         state.initialized.insert(graph, false);
         state.running.insert(graph, false);
     });
+    0
+}
+
+extern "C" fn unit_initialize(unit: usize) -> i32 {
+    with_graph(|state| state.initialized.insert(unit, true));
+    0
+}
+
+extern "C" fn unit_uninitialize(unit: usize) -> i32 {
+    with_graph(|state| state.initialized.insert(unit, false));
     0
 }
 
@@ -600,6 +618,17 @@ extern "C" fn graph_connect(
     dest_node: i32,
     dest_input: u32,
 ) -> i32 {
+    let (source, destination) = with_graph(|state| {
+        (
+            state.nodes.get(&source_node).copied(),
+            state.nodes.get(&dest_node).copied(),
+        )
+    });
+    if let (Some(source), Some(destination)) = (source, destination) {
+        if input_unit::connect(source, source_output, destination, dest_input) {
+            return 0;
+        }
+    }
     with_graph(|state| {
         if [source_node, dest_node].iter().any(|node| {
             state

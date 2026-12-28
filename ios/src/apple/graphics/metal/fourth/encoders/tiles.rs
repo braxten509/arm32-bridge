@@ -79,7 +79,9 @@ pub(super) extern "C" fn dispatch_tile(this: Id, _: Sel, per_tile: MetalSize) {
         }
     }
     actions.push(ComputeAction::Dispatch { threads, per_group });
-    render_encoder::push_action(this, RenderAction::DispatchTile { actions });
+    let side = |length: usize| u32::try_from(length).unwrap_or(u32::MAX);
+    let tile = [side(tile_width(this, 0)), side(tile_height(this, 0))];
+    render_encoder::push_action(this, RenderAction::DispatchTile { actions, tile });
 }
 
 pub(super) extern "C" fn draw_mesh_unsupported(this: Id, _: Sel, _first: usize, _second: usize, _third: usize) {

@@ -9,6 +9,9 @@ use super::msl_lexer::TokenKind;
 use super::msl_parser::Parser;
 use super::msl_types::MslAttribute;
 
+/// The attributes whose arguments are kept as written, beside what they are read as.
+const DETAILED: &[&str] = &["function_constant", "threadgroup", "depth"];
+
 impl Parser<'_> {
     pub(super) fn parse_attributes(&mut self) -> Result<Vec<MslAttribute>, String> {
         let mut attributes = Vec::new();
@@ -55,6 +58,13 @@ impl Parser<'_> {
                     None
                 };
                 attributes.push(self.decode_attribute(&attribute_name, argument.as_deref())?);
+                let kept = DETAILED.iter().find(|name| **name == attribute_name);
+                if let (Some(name), Some(argument)) = (kept, argument) {
+                    attributes.push(MslAttribute::Detail(name, argument));
+                }
+                if let "centroid_no_perspective" | "sample_no_perspective" = attribute_name.as_str() {
+                    attributes.push(MslAttribute::Detail("sampling", attribute_name));
+                }
                 self.eat(&TokenKind::Comma);
             }
         }
@@ -113,7 +123,8 @@ impl Parser<'_> {
             "thread_position_in_grid" => MslAttribute::ThreadPositionInGrid,
             "threadgroup_position_in_grid" => MslAttribute::ThreadgroupPositionInGrid,
             "thread_position_in_threadgroup" => MslAttribute::ThreadPositionInThreadgroup,
-            "threads_per_threadgroup" | "dispatch_threads_per_threadgroup" => MslAttribute::ThreadsPerThreadgroup,
+            "threads_per_threadgroup" => MslAttribute::ThreadsPerThreadgroup,
+            "dispatch_threads_per_threadgroup" => MslAttribute::DispatchThreadsPerThreadgroup,
             "thread_index_in_threadgroup" => MslAttribute::ThreadIndexInThreadgroup,
             "thread_index_in_simdgroup" => MslAttribute::ThreadIndexInSimdgroup,
             "threads_per_simdgroup" => MslAttribute::ThreadsPerSimdgroup,

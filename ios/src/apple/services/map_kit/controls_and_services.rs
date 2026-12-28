@@ -49,7 +49,8 @@ use super::snapshotter::{
     green_color, map_annotation_visible_rect, map_annotations_in_rect, map_convert_coord_to_point,
     map_convert_point_to_coord, map_convert_rect_to_region, map_convert_region_to_rect, map_noop,
     map_set_boundary_animated, map_set_camera_animated, map_set_tracking_animated, map_set_zoom_animated,
-    placemark_init, point_ann_init_coord, point_ann_init_full, purple_color, red_color,
+    placemark_init, placemark_with_address, placemark_with_dictionary, point_ann_init_coord, point_ann_init_full,
+    purple_color, red_color,
 };
 
 const EXTEND_EXISTING: &[Described] = &[
@@ -190,8 +191,11 @@ pub(super) fn register() {
         placemark,
         &[
             ("initWithCoordinate:", placemark_init as usize),
-            ("initWithCoordinate:addressDictionary:", placemark_init as usize),
-            ("initWithCoordinate:postalAddress:", placemark_init as usize),
+            (
+                "initWithCoordinate:addressDictionary:",
+                placemark_with_dictionary as usize,
+            ),
+            ("initWithCoordinate:postalAddress:", placemark_with_address as usize),
         ],
     );
 }

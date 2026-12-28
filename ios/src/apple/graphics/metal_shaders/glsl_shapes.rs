@@ -352,6 +352,19 @@ const EXTENSIONS: [(&str, &str); 12] = [
     ("index = ", "GL_EXT_blend_func_extended"),
 ];
 
+/// What the uniform that says a bound sampler counts pixels is called, after the stage's prefix
+/// and before the sampler's number. It is 0 or 1.
+pub(crate) const PIXEL_SAMPLER: &str = "_pixel_sampler_";
+
+/// The pixel-sampler uniforms a shader names, each once.
+fn pixel_sampler_flags(source: &str) -> std::collections::BTreeSet<&str> {
+    let part_of_name = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
+    source
+        .split(|letter| !part_of_name(letter))
+        .filter(|word| word.contains(PIXEL_SAMPLER))
+        .collect()
+}
+
 /// Asks for the extensions a finished shader needs.
 pub(crate) fn with_extensions(source: String) -> String {
     let (version, rest) = source.split_once('\n').unwrap_or((&source, ""));
@@ -376,10 +389,16 @@ pub(crate) fn with_extensions(source: String) -> String {
         || rest.contains("sampler2DMS")
         || rest.contains("memoryBarrier")
         || rest.contains("imageAtomic")
+        // Packing four bytes into a word came with 3.10.
+        || rest.contains("norm4x8(")
         || groups.is_some();
     let version = if needs_310 { "#version 310 es" } else { version };
     let groups = groups.unwrap_or_default();
-    format!("{version}\n{lines}{groups}{rest}")
+    let flags: String = pixel_sampler_flags(rest)
+        .iter()
+        .map(|flag| format!("uniform highp float {flag};\n"))
+        .collect();
+    format!("{version}\n{lines}{groups}{flags}{rest}")
 }
 
 /// The short prefix that keeps one stage's uniform names apart from another's.

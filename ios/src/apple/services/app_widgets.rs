@@ -9,11 +9,13 @@
 
 use std::ffi::{c_char, CStr, CString};
 
-use super::phone_services;
+use super::phone_services::{self, permission};
 use crate::apple_system::mach::find_symbol;
 
 const WIDGETS: &str = "widgets";
 const ACTIVITIES: &str = "activities";
+/// ActivityKit's state of an activity that is to leave the screen.
+const DISMISSED: i32 = 3;
 
 /// Joins the libraries' listeners to the phone app, when the program has them and the phone app draws them.
 pub fn connect() {
@@ -67,15 +69,25 @@ extern "C" fn activity_changed(
     attributes: *const c_char,
     content: *const c_char,
 ) {
-    let state = state.to_string();
-    let (type_name, identifier) = (text(type_name), text(identifier));
-    let (attributes, content) = (text(attributes), text(content));
+    let leaves = state == DISMISSED;
     let words = [
-        type_name.as_str(),
-        identifier.as_str(),
-        state.as_str(),
-        attributes.as_str(),
-        content.as_str(),
+        text(type_name),
+        text(identifier),
+        state.to_string(),
+        text(attributes),
+        text(content),
     ];
-    phone_services::ask(ACTIVITIES, "changed", &words);
+    // They show as notifications here, so this game's player is asked once, as an iPhone asks. What waits for
+    // the answer is passed on in its order.
+    let question = permission::Question {
+        title: format!("Allow Live Activities from “{}”?", permission::game_name()),
+        message: String::new(),
+    };
+    permission::request(ACTIVITIES, question, move |allowed| {
+        // One that leaves goes even while notifications are switched off.
+        if allowed || leaves {
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            phone_services::ask(ACTIVITIES, "changed", &words);
+        }
+    });
 }

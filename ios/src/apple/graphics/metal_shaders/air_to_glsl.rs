@@ -18,6 +18,7 @@ use super::air_metadata::{
     extract_entry_interface, function_constants, AirEntryInterface, OutputRole, ParameterSemantic,
 };
 use super::air_operators::per_lane;
+use super::air_pointer_selects::without_pointer_selects;
 use super::air_samplers::TextureUse;
 use super::air_values::{Buffer, Emitter, Operand, Pointer};
 use super::bitcode_model::{AirFunction, AirModule, AirType};
@@ -51,6 +52,8 @@ pub(crate) fn translate_air_entry(
     stage: ShaderStage,
     constants: &ConstantValues,
 ) -> Result<TranslatedFunction, String> {
+    let rewritten = without_pointer_selects(module, entry_name);
+    let module = rewritten.as_ref().unwrap_or(module);
     let function = find_entry_function(module, entry_name)
         .ok_or_else(|| format!("AIR bitcode missing function definition for '{entry_name}'"))?;
     let interface = extract_entry_interface(module, function, stage)?;

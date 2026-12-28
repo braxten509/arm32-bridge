@@ -1,8 +1,8 @@
-//! Stand-ins for iOS services unavailable on this device (ads, mail, location, Safari, accounts).
+//! Stand-ins for iOS services unavailable on this device (ads, mail, Safari, accounts).
 //!
 //! Used by `crate::apple::register`. Each framework answers the same way an iPhone does when
 //! the service is unavailable or the user cancels: ads fail to load, mail/message/tweet sheets
-//! cancel, location services report denied, Safari sheets close, and no accounts exist.
+//! cancel, Safari sheets close, and no accounts exist.
 //!
 //! Uses `crate::apple::shared::properties`, `crate::apple_objects::runtime`, and
 //! `crate::loader::symbols::Registry`.
@@ -13,18 +13,14 @@ mod absent_networks;
 mod absent_services;
 mod accounts;
 mod ads;
-mod authentication;
-mod bluetooth_and_credentials;
-mod bluetooth_identifiers;
 mod compose_phone;
 mod device_and_links;
 mod local_auth_modern;
-mod location;
-mod location_modern;
 mod messaging;
 mod metrics;
 mod notification_coding;
 mod notification_delivery;
+mod notification_extras;
 mod notification_items;
 mod notification_local;
 mod notification_phone;
@@ -37,6 +33,7 @@ mod safari_modern;
 mod safari_page;
 mod sign_in;
 mod social_and_telephony;
+mod strong_password;
 mod telephony_modern;
 
 #[cfg(feature = "own_tests")]
@@ -49,22 +46,19 @@ use crate::apple_objects::runtime::{Id, Sel};
 use crate::loader::symbols::Registry;
 
 /// Registers Accounts, AdSupport, AppTrackingTransparency, AuthenticationServices,
-/// LocalAuthentication, CoreLocation, iAd, MessageUI, MetricKit, SafariServices, Social, and
+/// iAd, MessageUI, MetricKit, SafariServices, Social, and
 /// CoreTelephony classes and constants.
 pub fn register(registry: &mut Registry) {
     absent_services::register();
     absent_networks::register();
     accounts::register(registry);
     ads::register(registry);
-    authentication::register(registry);
-    bluetooth_identifiers::register();
     device_and_links::register();
     local_auth_modern::register();
-    bluetooth_and_credentials::register(registry);
+    strong_password::register(registry);
     messaging::register(registry);
     compose_phone::register();
-    location::register(registry);
-    location_modern::register();
+    notification_extras::register();
     metrics::register();
     notifications::register();
     owed_answers::register();

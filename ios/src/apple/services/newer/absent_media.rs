@@ -9,7 +9,7 @@
 //! Main parts, in order: `register`, the tables (recording, filming, cutting, music by notes), and the answers
 //! that aren't whole numbers or are told later.
 
-use crate::apple::core_data::{collections, run_loop};
+use crate::apple::core_data::run_loop;
 use crate::apple::services::extras;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::{self, EmptyList, Fill, Itself, Make, Nothing, Real, Tell, Whole};
@@ -52,10 +52,6 @@ pub(super) fn register() {
     methods(
         runtime::class_named("AVCapturePhotoOutput"),
         &[("capturePhotoWithSettings:delegate:", no_photo as usize)],
-    );
-    methods(
-        runtime::class_named("AVCaptureMovieFileOutput"),
-        &[("startRecordingToOutputFileURL:recordingDelegate:", no_film as usize)],
     );
 }
 
@@ -201,18 +197,14 @@ extern "C" fn silence(_this: Id, _: Sel, _channel: usize) -> f32 {
 }
 
 /// Tells `listener` later that something about `output` failed, with each message it knows.
-fn tell_failure(output: Id, listener: Id, messages: &'static [&'static str], middle: Vec<Id>, denied: bool) {
+fn tell_failure(output: Id, listener: Id, messages: &'static [&'static str], middle: Vec<Id>) {
     if listener == 0 {
         return;
     }
     let held: Vec<Id> = [output, listener].into_iter().chain(middle.iter().copied()).collect();
     held.iter().for_each(|&object| counted::keep(object));
     let work = move || {
-        let error = if denied {
-            extras::error(DOMAIN, -11852, "This app is not authorized to use the camera.")
-        } else {
-            extras::error(DOMAIN, CANNOT, CANNOT_TEXT)
-        };
+        let error = extras::error(DOMAIN, -11852, "This app is not authorized to use the camera.");
         for message in messages {
             if runtime::responds(listener, message) {
                 let arguments: Vec<usize> = [output].into_iter().chain(middle).chain([error]).collect();
@@ -228,13 +220,7 @@ fn tell_failure(output: Id, listener: Id, messages: &'static [&'static str], mid
 
 extern "C" fn no_photo(this: Id, _: Sel, _settings: Id, delegate: Id) {
     let messages = &["captureOutput:didFinishProcessingPhoto:error:"];
-    tell_failure(this, delegate, messages, vec![0], true);
+    tell_failure(this, delegate, messages, vec![0]);
     let messages = &["captureOutput:didFinishCaptureForResolvedSettings:error:"];
-    tell_failure(this, delegate, messages, vec![0], true);
-}
-
-extern "C" fn no_film(this: Id, _: Sel, place: Id, delegate: Id) {
-    let messages = &["captureOutput:didFinishRecordingToOutputFileAtURL:fromConnections:error:"];
-    let none = counted::autorelease(collections::array_from(&[]));
-    tell_failure(this, delegate, messages, vec![place, none], true);
+    tell_failure(this, delegate, messages, vec![0]);
 }

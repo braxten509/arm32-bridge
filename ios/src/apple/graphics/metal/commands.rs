@@ -10,29 +10,34 @@
 //! `crate::apple_system::mach`.
 //!
 //! Main parts, in order: queue and command-buffer state types, `register`, sibling recording
-//! helpers, queue Objective-C handlers, and command-buffer Objective-C handlers.
+//! helpers, queue Objective-C handlers, and command-buffer Objective-C handlers. How a committed
+//! buffer then runs is in `running`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
 use super::backend::{backend, PresentRequest, RecordedCommand};
 use super::blit_encoder::make_blit_encoder;
-use super::buffers::{sync_buffer_from_gpu, sync_buffer_to_gpu};
 use super::chip_pictures::ChipPicture;
 use super::compute_encoder::make_compute_encoder;
 use super::constants::{
     COMMAND_BUFFER_ERROR_DOMAIN, COMMAND_STATUS_COMMITTED, COMMAND_STATUS_COMPLETED, COMMAND_STATUS_ENQUEUED,
-    COMMAND_STATUS_ERROR, COMMAND_STATUS_NOT_ENQUEUED, COMMAND_STATUS_SCHEDULED,
+    COMMAND_STATUS_NOT_ENQUEUED, COMMAND_STATUS_SCHEDULED,
 };
-use super::metal_layer::{drawable_mark_presented, drawable_present_request};
+use super::events;
+use super::handlers::{self, When};
+use super::metal_layer::drawable_present_request;
 use super::render_encoder::make_render_encoder;
 use super::{define_metal_class, make_error, newer::counters, newer::waiting};
-use super::{events, handlers};
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, BlockHeader};
+
+mod running;
+
+pub(super) use running::run_committed;
 
 const COMMAND_BUFFER_ERROR_INTERNAL: isize = 1;
 
@@ -56,19 +61,23 @@ struct CommandBufferState {
     scheduled_handlers: Vec<usize>,
     completed_handlers: Vec<usize>,
     resources: HashSet<Id>,
-    /// Events to raise once the commands have run, each held until then.
-    signals: Vec<(Id, u64)>,
+    /// Where the commands signal and wait for events, until the buffer is committed.
+    boundaries: Vec<running::Boundary>,
+    /// What of a committed buffer has still to run.
+    pieces: VecDeque<running::Piece>,
+    /// Why a piece that ran failed.
+    failure: Option<String>,
     /// Pictures of this project's own that a pass shows.
     pictures: Vec<ChipPicture>,
     /// Work told when the commands started and ended, in nanoseconds, once they have run.
     after_run: Vec<AfterRun>,
-    /// Events that must reach a value before the commands run.
-    waits: Vec<(Id, u64)>,
     /// The label of each finished encoder, told in errors when the game asked for that.
     encoders: Vec<String>,
     error_options: usize,
     /// When the commands started and ended, in nanoseconds.
     times: (u64, u64),
+    /// What the chip has to reach before the buffer's commands are done, where it runs on behind.
+    mark: u64,
 }
 
 pub(super) type AfterRun = Box<dyn FnOnce(u64, u64) + Send>;
@@ -127,7 +136,7 @@ pub(super) fn register() {
                 "presentDrawable:afterMinimumDuration:",
                 command_buffer_present_drawable_after_duration as usize,
             ),
-            ("waitUntilScheduled", command_buffer_wait as usize),
+            ("waitUntilScheduled", command_buffer_wait_scheduled as usize),
             ("waitUntilCompleted", command_buffer_wait as usize),
             ("addScheduledHandler:", command_buffer_add_scheduled_handler as usize),
             ("addCompletedHandler:", command_buffer_add_completed_handler as usize),
@@ -223,7 +232,9 @@ fn free_command_buffer(object: Id) {
         for block in state.scheduled_handlers.into_iter().chain(state.completed_handlers) {
             block_release(block as *mut BlockHeader);
         }
-        let events = state.signals.into_iter().map(|(event, _)| event);
+        let unsent = state.boundaries.into_iter().map(|boundary| boundary.event);
+        let unraised = state.pieces.into_iter().flat_map(|piece| piece.signals);
+        let events = unsent.chain(unraised.map(|(event, _)| event));
         for object in state
             .presented_drawables
             .into_iter()
@@ -266,13 +277,15 @@ fn make_command_buffer(queue: Id, retained_references: bool) -> Id {
                 scheduled_handlers: Vec::new(),
                 completed_handlers: Vec::new(),
                 resources: HashSet::new(),
-                signals: Vec::new(),
+                boundaries: Vec::new(),
+                pieces: VecDeque::new(),
+                failure: None,
                 pictures: Vec::new(),
                 after_run: Vec::new(),
-                waits: Vec::new(),
                 encoders: Vec::new(),
                 error_options: 0,
                 times: (0, 0),
+                mark: 0,
             },
         );
     counted::track(object, free_command_buffer);
@@ -341,11 +354,16 @@ extern "C" fn command_buffer_blit_encoder(this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn command_buffer_enqueue(this: Id, _selector: Sel) {
+    let mut queue = None;
     with_buffer_mut(this, |state| {
         if state.status == COMMAND_STATUS_NOT_ENQUEUED {
             state.status = COMMAND_STATUS_ENQUEUED;
+            queue = Some(state.queue);
         }
     });
+    if let Some(queue) = queue {
+        waiting::enqueue(queue, this);
+    }
 }
 
 extern "C" fn command_buffer_commit(this: Id, _selector: Sel) {
@@ -358,9 +376,17 @@ extern "C" fn command_buffer_commit(this: Id, _selector: Sel) {
             return;
         }
         state.status = COMMAND_STATUS_COMMITTED;
-        (state.queue, std::mem::take(&mut state.waits))
+        let commands = std::mem::take(&mut state.commands);
+        let (pieces, waits) = running::cut(commands, std::mem::take(&mut state.boundaries));
+        state.pieces = pieces;
+        (state.queue, waits)
     };
-    waiting::submit(queue, this, waits);
+    // A buffer held back for an event is scheduled all the same, as on an iPhone, where the chip
+    // does the waiting: the game may raise the event only once it knows.
+    for held in waiting::submit(queue, this, waits) {
+        running::scheduled(held);
+        counted::release(held);
+    }
 }
 
 /// Adds work that runs once the buffer's commands have.
@@ -383,8 +409,16 @@ pub(super) fn set_queue(command_buffer: Id, queue: Id) {
     with_buffer_mut(command_buffer, |state| state.queue = queue);
 }
 
-pub(super) fn status_of(command_buffer: Id) -> usize {
-    command_buffer_status(command_buffer, 0)
+/// Whether a committed buffer's commands have all been handed over, whatever the chip still does.
+pub(super) fn handed_over(command_buffer: Id) -> bool {
+    let status = read_buffer_field(command_buffer, COMMAND_STATUS_NOT_ENQUEUED, |state| state.status);
+    !(COMMAND_STATUS_COMMITTED..COMMAND_STATUS_COMPLETED).contains(&status)
+}
+
+/// Whether `waitUntilScheduled` has nothing left to wait for.
+pub(super) fn is_scheduled(command_buffer: Id) -> bool {
+    let status = read_buffer_field(command_buffer, COMMAND_STATUS_NOT_ENQUEUED, |state| state.status);
+    status != COMMAND_STATUS_COMMITTED
 }
 
 pub(super) fn times_of(command_buffer: Id) -> (u64, u64) {
@@ -429,119 +463,6 @@ fn nanoseconds_now() -> u64 {
     super::newer::nanoseconds_now()
 }
 
-/// Runs a committed buffer's commands; `waiting.rs` calls this once its events have come.
-pub(super) fn run_committed(this: Id) {
-    let extracted = {
-        let mut guard = command_buffers()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(state) = guard.get_mut(&this) else { return };
-        state.status = COMMAND_STATUS_SCHEDULED;
-        (
-            std::mem::take(&mut state.commands),
-            std::mem::take(&mut state.presents),
-            std::mem::take(&mut state.presented_drawables),
-            std::mem::take(&mut state.sync_in_buffers),
-            std::mem::take(&mut state.sync_out_buffers),
-            std::mem::take(&mut state.resources),
-            std::mem::take(&mut state.pictures),
-            std::mem::take(&mut state.signals),
-            std::mem::take(&mut state.after_run),
-        )
-    };
-    let (
-        commands,
-        presents,
-        presented_drawables,
-        sync_in_buffers,
-        sync_out_buffers,
-        resources,
-        pictures,
-        signals,
-        after,
-    ) = extracted;
-
-    // A buffer the GPU writes is read back whole, so it needs the CPU's bytes first too.
-    let written_only = sync_out_buffers.iter().filter(|&id| !sync_in_buffers.contains(id));
-    for &buffer_id in sync_in_buffers.iter().chain(written_only) {
-        sync_buffer_to_gpu(buffer_id);
-    }
-
-    let started = nanoseconds_now();
-    let execution_result = run_in_order(&commands, &presents);
-    let ended = nanoseconds_now().max(started + 1);
-    drop(pictures);
-
-    for buffer_id in sync_out_buffers {
-        sync_buffer_from_gpu(buffer_id);
-    }
-    after.into_iter().for_each(|work| work(started, ended));
-
-    for drawable in &presented_drawables {
-        drawable_mark_presented(*drawable);
-    }
-
-    // Built before locking: making an `NSError` sends messages.
-    let (status, error) = match execution_result {
-        Ok(()) => (COMMAND_STATUS_COMPLETED, 0),
-        Err(message) => {
-            crate::log!("Metal: command buffer execution failed: {message}");
-            let error = execution_error(this, &message);
-            (COMMAND_STATUS_ERROR, counted::retain(error))
-        }
-    };
-
-    let (scheduled, completed) = {
-        let mut guard = command_buffers()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(state) = guard.get_mut(&this) else {
-            return;
-        };
-        state.status = status;
-        state.error = error;
-        state.times = (started, ended);
-        (
-            std::mem::take(&mut state.scheduled_handlers),
-            std::mem::take(&mut state.completed_handlers),
-        )
-    };
-
-    for (event, value) in signals {
-        events::signal(event, value);
-        counted::release(event);
-    }
-    presented_drawables.into_iter().for_each(counted::release);
-    let handlers = scheduled.into_iter().chain(completed).collect();
-    handlers::call_later(this, handlers, resources.into_iter().collect());
-}
-
-/// Runs a buffer's commands, stopping the chip's work around each step the processor does.
-///
-/// A buffer with such a step is only done once the chip has finished what follows the last one, since
-/// apps read what the processor made as soon as the buffer completes.
-fn run_in_order(commands: &[RecordedCommand], presents: &[PresentRequest]) -> Result<(), String> {
-    let mut first = 0;
-    for (index, command) in commands.iter().enumerate() {
-        let RecordedCommand::Processor(step) = command else {
-            continue;
-        };
-        if index > first {
-            backend().execute_commands(&commands[first..index], &[])?;
-        }
-        (step.0)();
-        first = index + 1;
-    }
-    if first < commands.len() || !presents.is_empty() {
-        backend().execute_commands(&commands[first..], presents)?;
-        // `first` is past 0 only when the processor did a step.
-        if first > 0 {
-            backend().wait_until_done();
-        }
-    }
-    Ok(())
-}
-
 extern "C" fn command_buffer_present_drawable(this: Id, _selector: Sel, drawable: Id) {
     let Some(request) = drawable_present_request(drawable) else {
         return;
@@ -566,7 +487,15 @@ extern "C" fn command_buffer_present_drawable_after_duration(this: Id, _selector
 /// The commands themselves are over when `commit` returns; only the game's blocks may still be running.
 extern "C" fn command_buffer_wait(this: Id, _selector: Sel) {
     waiting::wait_for(this);
+    backend().wait_mark(read_buffer_field(this, 0, |state| state.mark));
+    // What the buffer signalled is there for whoever asks next.
+    events::settle();
     handlers::wait(this);
+}
+
+extern "C" fn command_buffer_wait_scheduled(this: Id, _selector: Sel) {
+    waiting::wait_scheduled(this);
+    handlers::wait_scheduled(this);
 }
 
 fn add_command_handler(this: Id, handler: usize, completed: bool) {
@@ -602,7 +531,12 @@ fn add_command_handler(this: Id, handler: usize, completed: bool) {
         }
     };
     if already_done {
-        handlers::call_later(this, vec![copied], Vec::new());
+        let when = if completed {
+            When::Completed(read_buffer_field(this, 0, |state| state.mark))
+        } else {
+            When::Scheduled
+        };
+        handlers::call_later(this, vec![copied], Vec::new(), when);
     }
 }
 
@@ -634,7 +568,13 @@ fn with_buffer_mut(this: Id, update: impl FnOnce(&mut CommandBufferState)) {
 }
 
 extern "C" fn command_buffer_status(this: Id, _selector: Sel) -> usize {
-    read_buffer_field(this, COMMAND_STATUS_NOT_ENQUEUED, |state| state.status)
+    let (status, mark) = read_buffer_field(this, (COMMAND_STATUS_NOT_ENQUEUED, 0), |state| {
+        (state.status, state.mark)
+    });
+    if status == COMMAND_STATUS_COMPLETED && !backend().is_done(mark) {
+        return COMMAND_STATUS_SCHEDULED;
+    }
+    status
 }
 
 extern "C" fn command_buffer_error(this: Id, _selector: Sel) -> Id {
@@ -680,11 +620,17 @@ extern "C" fn command_buffer_wait_event(this: Id, _selector: Sel, event: Id, val
         }
         // A value the buffer raises itself before this point needs no waiting.
         let raised = state
-            .signals
+            .boundaries
             .iter()
-            .any(|&(own, raised)| own == event && raised >= value);
+            .any(|own| !own.waits && own.event == event && own.value >= value);
         if !raised {
-            state.waits.push((event, value));
+            let at = state.commands.len();
+            state.boundaries.push(running::Boundary {
+                at,
+                event: counted::retain(event),
+                value,
+                waits: true,
+            });
         }
     });
 }
@@ -695,7 +641,13 @@ extern "C" fn command_buffer_signal_event(this: Id, _selector: Sel, event: Id, v
     }
     with_buffer_mut(this, |state| {
         if state.status < COMMAND_STATUS_COMMITTED {
-            state.signals.push((counted::retain(event), value));
+            let at = state.commands.len();
+            state.boundaries.push(running::Boundary {
+                at,
+                event: counted::retain(event),
+                value,
+                waits: false,
+            });
         }
     });
 }

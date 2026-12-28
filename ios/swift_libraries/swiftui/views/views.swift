@@ -198,7 +198,8 @@ public struct _ConditionalContent<TrueContent, FalseContent> {
     public let storage: Storage
 
     init(_ storage: Storage) { self.storage = storage }
-    init(storage: Storage) { self.init(storage) }
+    /// Also for the kits beside SwiftUI that build content of two kinds of their own.
+    @_spi(Kits) public init(storage: Storage) { self.init(storage) }
 }
 
 extension _ConditionalContent: View where TrueContent: View, FalseContent: View {
@@ -250,6 +251,10 @@ public struct Group<Content> {
     package var content: Content
 
     init(_content: Content) { content = _content }
+
+    /// For the kits beside SwiftUI whose content can be grouped too.
+    @_spi(Kits) public init(kitContent: Content) { content = kitContent }
+    @_spi(Kits) public var kitContent: Content { return content }
 }
 
 extension Group: View where Content: View {

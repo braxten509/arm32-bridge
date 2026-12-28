@@ -9,11 +9,15 @@
 
 use std::collections::HashMap;
 
+use super::bitcode_attributes::ParameterAlignments;
+
 /// Decoded LLVM / Apple AIR type table entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AirType {
     Void,
     Half,
+    /// The 16-bit float with the range of `float`, which the SPIR-V way tells from `half`.
+    BFloat,
     Float,
     Double,
     Integer(u32),
@@ -85,6 +89,20 @@ pub(crate) enum AirConstant {
 }
 
 impl AirConstant {
+    /// The settings of a sampler written in a shader: one number in older libraries, the first of
+    /// two in newer ones.
+    pub(crate) fn sampler_settings<'a>(&self, find: impl Fn(usize) -> Option<&'a AirConstant>) -> Option<u64> {
+        match self {
+            Self::Integer { value, .. } => Some(*value as u64),
+            Self::Data { values, .. } => values.first().copied(),
+            Self::Aggregate { elements, .. } => match find(*elements.first()?) {
+                Some(Self::Integer { value, .. }) => Some(*value as u64),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Returns the LLVM type table index of this constant.
     pub(crate) fn type_index(&self) -> usize {
         match self {
@@ -173,10 +191,14 @@ pub(crate) enum AirInstruction {
     Load {
         result_id: usize,
         pointer: usize,
+        /// Bytes the address is a multiple of; 0 when the bitcode does not say.
+        alignment: u32,
     },
     Store {
         value: usize,
         pointer: usize,
+        /// As `Load`'s.
+        alignment: u32,
     },
     ExtractElement {
         result_id: usize,
@@ -210,10 +232,18 @@ pub(crate) enum AirInstruction {
         result_id: Option<usize>,
         callee_name: String,
         arguments: Vec<usize>,
+        /// For `llvm.mem*` only: bytes both pointers are multiples of; 0 for other calls.
+        alignment: u32,
     },
     Phi {
         result_id: usize,
         incoming: Vec<(usize, usize)>,
+    },
+    /// A call through a computed address, as a function table gives.
+    CallPointer {
+        result_id: Option<usize>,
+        pointer: usize,
+        arguments: Vec<usize>,
     },
     Branch {
         target_block: usize,
@@ -262,6 +292,7 @@ pub(crate) struct AirModule {
     pub(crate) global_values: Vec<AirGlobalValue>,
     pub(crate) metadata_nodes: Vec<AirMetadataNode>,
     pub(crate) named_metadata: HashMap<String, Vec<usize>>,
+    pub(crate) parameter_alignments: ParameterAlignments,
 }
 
 impl AirModule {

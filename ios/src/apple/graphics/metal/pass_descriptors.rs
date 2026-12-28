@@ -19,6 +19,7 @@ use super::descriptor_parts::{
     allow_copies, array_object_at_indexed_subscript, array_set_object_at_indexed_subscript, array_slot_existing,
     ensure_child_array, ensure_child_object, set_copy,
 };
+use super::pass_samples;
 use super::pipeline_descriptors::MAX_COLOR_ATTACHMENTS;
 use super::textures::texture_info;
 use super::{alloc_tracked, define_metal_class, define_u32_property, define_usize_property, MetalClearColor};
@@ -124,6 +125,8 @@ pub(super) fn register() {
             ("setDepthAttachment:", prop_set_depth_attachment as usize),
             ("stencilAttachment", render_pass_stencil as usize),
             ("setStencilAttachment:", prop_set_stencil_attachment as usize),
+            ("imageblockSampleLength", prop_imageblock_length as usize),
+            ("setImageblockSampleLength:", prop_set_imageblock_length as usize),
             ("renderTargetWidth", prop_render_target_width as usize),
             ("setRenderTargetWidth:", prop_set_render_target_width as usize),
             ("renderTargetHeight", prop_render_target_height as usize),
@@ -138,6 +141,7 @@ pub(super) fn register() {
             ("setDefaultRasterSampleCount:", prop_set_default_sample_count as usize),
         ],
     );
+    pass_samples::register(pass);
     allow_copies(&["MTLRenderPassAttachmentDescriptor", "MTLRenderPassDescriptor"]);
 }
 
@@ -192,6 +196,8 @@ pub(super) fn render_pass_spec(descriptor: Id) -> RenderPassSpec {
         width: width.max(1),
         height: height.max(1),
         render_target_array_length,
+        sample_positions: pass_samples::sample_positions(descriptor),
+        imageblock_length: property_get(descriptor, "imageblockSampleLength").unwrap_or(0) as usize,
     }
 }
 
@@ -364,6 +370,12 @@ define_property!(
     0
 );
 define_property!(prop_rate_map, prop_set_rate_map, "rasterizationRateMap", id, 0);
+define_usize_property!(
+    prop_imageblock_length,
+    prop_set_imageblock_length,
+    "imageblockSampleLength",
+    0
+);
 define_usize_property!(
     prop_default_sample_count,
     prop_set_default_sample_count,

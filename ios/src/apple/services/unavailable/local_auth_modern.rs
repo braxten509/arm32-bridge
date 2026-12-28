@@ -14,13 +14,15 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use crate::apple::core_data::{collections, data, string};
-use crate::apple::services::extras;
+use crate::apple::services::{extras, local_authentication};
 use crate::apple::shared::counted;
-use crate::apple::shared::described::Answer::{EmptyList, Make, Nothing, Part, Shared, Whole as WholeAnswer};
+use crate::apple::shared::described::Answer::{EmptyList, Make, Nothing, Part, Shared, SharedOf, Whole as WholeAnswer};
 use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Whole};
 use crate::apple::shared::described::{describe, extend, Described, BARE};
+use crate::apple::shared::done_blocks::{self, DoneBlock};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::user_check::{self, Method};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach::{call_block, BlockHeader};
 
@@ -28,6 +30,10 @@ use crate::apple_system::mach::{call_block, BlockHeader};
 const BIOMETRY_NOT_AVAILABLE: isize = -6;
 /// `LAErrorPasscodeNotSet`.
 const PASSCODE_NOT_SET: isize = -5;
+// The classes of the requirements that demand something else than the usual.
+const PASSCODE_FALLBACK: &str = "LAPasscodeFallbackRequirement";
+const BIOMETRY_ONLY: &str = "LABiometryOnlyRequirement";
+const BIOMETRY_SET: &str = "LABiometrySetRequirement";
 
 fn persisted_rights() -> &'static Mutex<HashMap<String, (Id, Id)>> {
     static TABLE: OnceLock<Mutex<HashMap<String, (Id, Id)>>> = OnceLock::new();
@@ -37,17 +43,37 @@ fn persisted_rights() -> &'static Mutex<HashMap<String, (Id, Id)>> {
 const CLASSES: &[Described] = &[
     Described {
         name: "LABiometryFallbackRequirement",
-        of_class: &[("defaultRequirement", Shared), ("devicePasscodeRequirement", Shared)],
+        of_class: &[
+            ("defaultRequirement", Shared),
+            ("devicePasscodeRequirement", SharedOf(PASSCODE_FALLBACK)),
+        ],
+        ..BARE
+    },
+    // Ours, so that each requirement is an object of its own and says what it demands.
+    Described {
+        name: PASSCODE_FALLBACK,
+        parent: "LABiometryFallbackRequirement",
         ..BARE
     },
     Described {
         name: "LAAuthenticationRequirement",
+        properties: &[("fallback", Strong)],
         of_class: &[
             ("defaultRequirement", Shared),
-            ("biometryRequirement", Shared),
-            ("biometryCurrentSetRequirement", Shared),
-            ("biometryRequirementWithFallback:", Make(&[])),
+            ("biometryRequirement", SharedOf(BIOMETRY_ONLY)),
+            ("biometryCurrentSetRequirement", SharedOf(BIOMETRY_SET)),
+            ("biometryRequirementWithFallback:", Make(&["fallback"])),
         ],
+        ..BARE
+    },
+    Described {
+        name: BIOMETRY_ONLY,
+        parent: "LAAuthenticationRequirement",
+        ..BARE
+    },
+    Described {
+        name: BIOMETRY_SET,
+        parent: "LAAuthenticationRequirement",
         ..BARE
     },
     Described {
@@ -263,8 +289,62 @@ extern "C" fn right_init_requirement(this: Id, _: Sel, requirement: Id) -> Id {
     this
 }
 
-extern "C" fn right_authorize(this: Id, _: Sel, _reason: Id, completion: usize) {
-    property_set(this, "state", 3);
+/// `LARightStateAuthorized` and `LARightStateNotAuthorized`.
+const AUTHORIZED: u64 = 2;
+const NOT_AUTHORIZED: u64 = 3;
+
+fn class_name(object: Id) -> String {
+    if object == 0 {
+        return String::new();
+    }
+    let runtime_state = runtime::lock();
+    let class = runtime_state.class_of(object);
+    runtime_state.class_name(class).to_string()
+}
+
+/// What a right's requirement demands: a finger, face or the lock, unless it says otherwise.
+fn method_of(right: Id) -> Method {
+    let requirement = property_get(right, "laRightRequirement").unwrap_or(0) as Id;
+    match class_name(requirement).as_str() {
+        BIOMETRY_ONLY => Method::Biometry,
+        BIOMETRY_SET => Method::EnrolledBiometry,
+        _ => {
+            let fallback = property_get(requirement, "fallback").unwrap_or(0) as Id;
+            if fallback != 0 && class_name(fallback) != PASSCODE_FALLBACK {
+                Method::Biometry
+            } else {
+                Method::Any
+            }
+        }
+    }
+}
+
+extern "C" fn right_authorize(this: Id, _: Sel, reason: Id, completion: usize) {
+    let method = method_of(this);
+    if user_check::could_check(method.policy()).is_some() {
+        let why = if reason == 0 {
+            String::new()
+        } else {
+            string::get(reason)
+        };
+        let done = DoneBlock::new(completion, &[]);
+        counted::keep(this);
+        return local_authentication::check(why, method, move |code| {
+            property_set(this, "state", if code == 0 { AUTHORIZED } else { NOT_AUTHORIZED });
+            counted::release(this);
+            if let Some(done) = done {
+                done_blocks::run(0, move || {
+                    let error = if code == 0 {
+                        0
+                    } else {
+                        local_authentication::error(code)
+                    };
+                    done.give(&[error]);
+                });
+            }
+        });
+    }
+    property_set(this, "state", NOT_AUTHORIZED);
     if completion != 0 {
         let error = unavailable_error(BIOMETRY_NOT_AVAILABLE, "Biometry is not available on this device.");
         let invoke: extern "C" fn(usize, Id) =

@@ -263,6 +263,7 @@ pub(super) fn make_compute_pipeline_from_input(
         );
         return (0, None);
     };
+    let linked = input.linked_functions();
     let translated = match resolve_linked_compute(input) {
         Ok(translated) => translated,
         Err(reason) => {
@@ -272,6 +273,7 @@ pub(super) fn make_compute_pipeline_from_input(
     };
     let spec = ComputePipelineSpec {
         compute_function: translated.clone(),
+        linked,
     };
     let handle = match backend().create_compute_pipeline(&spec) {
         Ok(handle) => handle,

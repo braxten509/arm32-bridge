@@ -15,7 +15,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.RemoteViews
@@ -28,8 +27,12 @@ internal class IosLiveActivities(
 ) : PhoneService {
     override val name = "activities"
 
+    // They are notifications here, so a game shows one only with this player's yes (IosPhoneServices.kt).
+    override val permissions = listOf(Manifest.permission.POST_NOTIFICATIONS)
+
     private val context = screen.activity.applicationContext
-    private var asked = false
+
+    override fun allowed(screen: PhoneScreen): Boolean = manager(context).areNotificationsEnabled()
 
     override fun command(
         request: Long,
@@ -58,7 +61,6 @@ internal class IosLiveActivities(
     }
 
     private fun show(record: IosActivityRecord) {
-        askToNotify()
         IosWidgetStore.keepActivity(context, record)
         val extensions =
             IosApps
@@ -69,14 +71,6 @@ internal class IosLiveActivities(
         IosWidgetDrawing.ask(context, extensions.map { "activity|${it.folder.path}|${record.key}" })
     }
 
-    /** A live activity shows as a notification here, which Android shows only when the player allows. */
-    private fun askToNotify() {
-        val permission = Manifest.permission.POST_NOTIFICATIONS
-        if (asked || screen.activity.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return
-        asked = true
-        screen.activity.requestPermissions(arrayOf(permission), PERMISSION_CODE)
-    }
-
     internal companion object {
         private const val PENDING = 0
         private const val ACTIVE = 1
@@ -85,7 +79,6 @@ internal class IosLiveActivities(
 
         private const val TAG = "ios-activity"
         private const val CHANNEL = "ios-activities"
-        private const val PERMISSION_CODE = 0x5601
         private const val LIFETIME = 8L * 60 * 60 * 1000
 
         private fun manager(context: Context) = context.getSystemService(NotificationManager::class.java)

@@ -22,8 +22,8 @@ use super::gles_visibility::VisibilityTarget;
 use super::pass_descriptors::{pass_textures, render_pass_spec};
 use super::pipelines::{depth_stencil_state_spec, render_pipeline_handle};
 use super::{
-    argument_encoders, define_metal_class, draws_from_buffers, indirect_commands, render_bindings, MetalScissorRect,
-    MetalViewport,
+    amplification, argument_encoders, define_metal_class, draws_from_buffers, indirect_commands, render_bindings,
+    tessellation, MetalScissorRect, MetalViewport,
 };
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
@@ -141,6 +141,8 @@ pub(super) fn register() {
     );
     render_bindings::register(encoder);
     draws_from_buffers::register_draws(encoder);
+    tessellation::register_draws(encoder);
+    amplification::register(encoder);
     argument_encoders::register_uses(encoder);
     indirect_commands::register_running(encoder);
 }

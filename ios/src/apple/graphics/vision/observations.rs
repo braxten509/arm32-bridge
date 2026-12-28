@@ -345,9 +345,22 @@ pub(super) fn make_contours_observation(top_level: Vec<Id>, flat_all: Vec<Id>) -
 }
 
 pub(super) fn make_saliency_observation(pixel_buffer: Id, salient_boxes: Vec<Rect>) -> Id {
+    // `salientObjects` holds rectangle observations: a box with its four corners.
     let objects: Vec<Id> = salient_boxes
         .into_iter()
-        .map(|rect| make_detected_object(rect, 0.9))
+        .map(|rect| {
+            let (left, low) = (rect.origin.x, rect.origin.y);
+            let (right, high) = (left + rect.size.width, low + rect.size.height);
+            let corner = |x, y| Point { x, y };
+            make_rectangle_observation(
+                rect,
+                corner(left, high),
+                corner(right, high),
+                corner(right, low),
+                corner(left, low),
+                0.9,
+            )
+        })
         .collect();
     let list = counted::autorelease(collections::array_from(&objects));
     let kept_buffer = if pixel_buffer != 0 {

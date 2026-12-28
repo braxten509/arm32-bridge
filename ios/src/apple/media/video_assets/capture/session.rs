@@ -10,10 +10,11 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use super::super::{ERROR_DOMAIN, ERROR_NOT_AUTHORIZED, VIDEO};
+use super::super::{AUDIO, ERROR_DOMAIN, ERROR_NOT_AUTHORIZED, VIDEO};
 use super::cameras::{ask_app, request, status, ALLOWED, DENIED, NOT_ASKED};
 use super::devices::{camera_of, chosen_size, frames_for, size_for};
-use super::preview;
+use super::sound_output::{is_sound_connection, sound_connection_of};
+use super::{microphone_device, movie_output, preview, sound_output};
 use crate::apple::core_data::foundation::notifications;
 use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple::core_data::{collections, string};
@@ -32,6 +33,9 @@ const ENDING: &str = "GameBridgeCaptureEnd";
 const INPUTS: &str = "inputs";
 const OUTPUTS: &str = "outputs";
 pub(super) const CONNECTION: &str = "connection";
+/// An output's connection to the microphone, and the mark that connection carries.
+pub(super) const SOUND_CONNECTION: &str = "soundConnection";
+pub(super) const OF_SOUND: &str = "connectionSound";
 
 /// The session the camera runs for: its number, and the session as a weak reference.
 struct Now {
@@ -57,7 +61,7 @@ pub(super) fn register() {
         ],
     );
     let port = define_class("AVCaptureInputPort", "NSObject", 8);
-    methods(port, &[("mediaType", video_type as usize), ("isEnabled", yes as usize)]);
+    methods(port, &[("mediaType", port_type as usize), ("isEnabled", yes as usize)]);
     methods(
         runtime::class_named("AVCaptureSession"),
         &[
@@ -110,13 +114,14 @@ fn register_connection() {
             ("output", connection_output as usize),
             ("videoPreviewLayer", connection_layer as usize),
             ("inputPorts", connection_ports as usize),
-            ("isVideoOrientationSupported", yes as usize),
+            ("isVideoOrientationSupported", takes_turning as usize),
             ("videoOrientation", orientation as usize),
             ("setVideoOrientation:", set_orientation as usize),
             ("isVideoRotationAngleSupported:", takes_angle as usize),
             ("videoRotationAngle", rotation_angle as usize),
             ("setVideoRotationAngle:", set_rotation_angle as usize),
-            ("isVideoMirroringSupported", yes as usize),
+            ("isVideoMirroringSupported", takes_turning as usize),
+            ("audioChannels", sound_output::audio_channels as usize),
             ("isVideoMirrored", is_mirrored as usize),
             ("setVideoMirrored:", set_mirrored as usize),
             ("automaticallyAdjustsVideoMirroring", mirrors_itself as usize),
@@ -163,12 +168,23 @@ extern "C" fn make_input(class: Class, _: Sel, device: Id, error: *mut Id) -> Id
 
 extern "C" fn input_init(this: Id, _: Sel, device: Id, error: *mut Id) -> Id {
     let mut problem = 0;
-    if camera_of(device).is_none() || status() == DENIED {
-        let text = "Cannot use Back Camera";
+    let sound = microphone_device::is_it(device);
+    let allowed = match sound {
+        true => microphone_device::status(),
+        false => status(),
+    };
+    if (!sound && camera_of(device).is_none()) || allowed == DENIED {
+        let text = match sound {
+            true => "Cannot use iPhone Microphone",
+            false => "Cannot use Back Camera",
+        };
         problem = extras::error_autoreleased(ERROR_DOMAIN, ERROR_NOT_AUTHORIZED, text);
-    } else if status() == NOT_ASKED {
+    } else if allowed == NOT_ASKED {
         // An iPhone asks the player by itself now.
-        request(0);
+        match sound {
+            true => microphone_device::request(0),
+            false => request(0),
+        }
     }
     if !error.is_null() {
         // SAFETY: the game passes room for one object.
@@ -195,44 +211,72 @@ extern "C" fn input_ports(this: Id, _: Sel) -> Id {
     object(this, "ports")
 }
 
-extern "C" fn video_type(_: Id, _: Sel) -> Id {
-    string::hand_out(VIDEO)
+extern "C" fn port_type(this: Id, _: Sel) -> Id {
+    let sound = is_sound_input(object(this, "portInput"));
+    string::hand_out(if sound { AUDIO } else { VIDEO })
+}
+
+fn is_sound_input(input: Id) -> bool {
+    input != 0 && microphone_device::is_it(object(input, "device"))
+}
+
+/// The session's input of one of the two kinds.
+fn input_of(session: Id, sound: bool) -> Option<Id> {
+    items(session, INPUTS)
+        .into_iter()
+        .find(|&input| is_sound_input(input) == sound)
+}
+
+pub(super) fn sound_input_of(session: Id) -> Option<Id> {
+    input_of(session, true)
 }
 
 // ----- Connections -----
 
-/// The connection of an output or preview layer, once its session has a camera.
+/// The connection of pictures of an output or preview layer, once its session has a camera.
 pub(super) fn connection_of(end: Id) -> Id {
     let session = object(end, "session");
-    if session == 0 || items(session, INPUTS).is_empty() {
+    if session == 0 || input_of(session, false).is_none() || sound_output::is_sound_output(end) {
         return 0;
     }
-    let known = object(end, CONNECTION);
+    kept_connection(end, CONNECTION, false)
+}
+
+pub(super) fn kept_connection(end: Id, key: &'static str, sound: bool) -> Id {
+    let known = object(end, key);
     if known != 0 {
         return known;
     }
     let made = runtime::alloc_instance(runtime::class_named("AVCaptureConnection"));
     property_set(made, "connectionEnd", end as u64);
-    property_set_object(end, CONNECTION, made);
+    property_set(made, OF_SOUND, u64::from(sound));
+    property_set_object(end, key, made);
     counted::release(made);
     made
 }
 
+extern "C" fn takes_turning(this: Id, _: Sel) -> bool {
+    !is_sound_connection(this)
+}
+
 extern "C" fn output_connection(this: Id, _: Sel, media: Id) -> Id {
-    if media != 0 && string::get(media) == VIDEO {
-        connection_of(this)
-    } else {
-        0
+    match media {
+        0 => 0,
+        media if string::get(media) == VIDEO => connection_of(this),
+        media if string::get(media) == AUDIO => sound_connection_of(this),
+        _ => 0,
     }
 }
 
+fn connections_at(end: Id) -> impl Iterator<Item = Id> {
+    [connection_of(end), sound_connection_of(end)]
+        .into_iter()
+        .filter(|&connection| connection != 0)
+}
+
 extern "C" fn output_connections(this: Id, _: Sel) -> Id {
-    let connection = connection_of(this);
-    collections::array_autoreleased(if connection == 0 {
-        &[]
-    } else {
-        std::slice::from_ref(&connection)
-    })
+    let all: Vec<Id> = connections_at(this).collect();
+    collections::array_autoreleased(&all)
 }
 
 fn end_of(connection: Id) -> Id {
@@ -254,8 +298,8 @@ extern "C" fn connection_layer(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn connection_ports(this: Id, _: Sel) -> Id {
-    match items(object(end_of(this), "session"), INPUTS).first() {
-        Some(&input) => input_ports(input, 0),
+    match input_of(object(end_of(this), "session"), is_sound_connection(this)) {
+        Some(input) => input_ports(input, 0),
         None => collections::array_autoreleased(&[]),
     }
 }
@@ -372,7 +416,7 @@ fn keep(session: Id, key: &'static str, list: &[Id]) {
 
 /// The camera of a session.
 pub(super) fn device_of(session: Id) -> Option<Id> {
-    let input = items(session, INPUTS).first().copied()?;
+    let input = input_of(session, false)?;
     Some(object(input, "device")).filter(|&device| device != 0)
 }
 
@@ -389,18 +433,20 @@ extern "C" fn outputs(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn connections(this: Id, _: Sel) -> Id {
-    let ends = items(this, OUTPUTS).into_iter();
-    let all: Vec<Id> = ends.map(connection_of).filter(|&connection| connection != 0).collect();
+    let all: Vec<Id> = items(this, OUTPUTS).into_iter().flat_map(connections_at).collect();
     collections::array_autoreleased(&all)
 }
 
+/// One camera and one microphone.
 extern "C" fn takes_input(this: Id, _: Sel, input: Id) -> bool {
-    input != 0 && object(input, "device") != 0 && items(this, INPUTS).is_empty()
+    input != 0 && object(input, "device") != 0 && input_of(this, is_sound_input(input)).is_none()
 }
 
 extern "C" fn add_input(this: Id, selector: Sel, input: Id) {
     if takes_input(this, selector, input) {
-        keep(this, INPUTS, &[input]);
+        let mut list = items(this, INPUTS);
+        list.push(input);
+        keep(this, INPUTS, &list);
         changed(this);
     }
 }
@@ -428,8 +474,12 @@ extern "C" fn add_output(this: Id, selector: Sel, output: Id) {
 }
 
 fn leave_session(output: Id) {
+    if movie_output::is_movie_output(output) {
+        movie_output::interrupted(output);
+    }
     property_set(output, "session", 0);
     property_set_object(output, CONNECTION, 0);
+    property_set_object(output, SOUND_CONNECTION, 0);
 }
 
 extern "C" fn remove_output(this: Id, _: Sel, output: Id) {
@@ -491,6 +541,7 @@ fn session_ended(end: Id) {
         counted::store_weak(&mut *gone.session, 0);
         ask_app("stop", &[&number.to_string()]);
     }
+    sound_output::stop(number);
     items(end, OUTPUTS).into_iter().for_each(leave_session);
 }
 
@@ -541,6 +592,15 @@ fn changed(session: Id) {
     if is_running(session, 0) && property_get(session, "changesOpen").unwrap_or(0) == 0 {
         run_camera(session);
         preview::refresh(session);
+        sound_output::refresh(session);
+    }
+}
+
+/// The player allowed the microphone while a session had started.
+pub(super) fn sound_allowed() {
+    let number = now().as_ref().map(|now| now.number);
+    if let Some(number) = number {
+        later_with(number, sound_output::refresh);
     }
 }
 
@@ -597,6 +657,7 @@ extern "C" fn start(this: Id, _: Sel) {
     changing(this, RUNNING, || property_set(this, RUNNING, 1));
     run_camera(this);
     preview::refresh(this);
+    sound_output::refresh(this);
     post_later("AVCaptureSessionDidStartRunningNotification", this, 0);
 }
 
@@ -612,6 +673,11 @@ extern "C" fn stop(this: Id, _: Sel) {
     }
     changing(this, RUNNING, || property_set(this, RUNNING, 0));
     preview::refresh(this);
+    sound_output::stop(number);
+    outputs_of(this)
+        .into_iter()
+        .filter(|&output| movie_output::is_movie_output(output))
+        .for_each(movie_output::interrupted);
     post_later("AVCaptureSessionDidStopRunningNotification", this, 0);
 }
 

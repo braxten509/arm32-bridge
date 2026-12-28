@@ -219,7 +219,7 @@ fn replace_value(function: &mut AirFunction, old: usize, new: usize) {
 }
 
 /// Every value an instruction names, its own result among them.
-fn each_value(instruction: &mut AirInstruction, mut work: impl FnMut(&mut usize)) {
+pub(super) fn each_value(instruction: &mut AirInstruction, mut work: impl FnMut(&mut usize)) {
     use AirInstruction::*;
     match instruction {
         BinaryOp {
@@ -246,8 +246,8 @@ fn each_value(instruction: &mut AirInstruction, mut work: impl FnMut(&mut usize)
             ..
         } => [result_id, base].into_iter().chain(indices).for_each(work),
         Alloca { result_id, count, .. } => [result_id, count].into_iter().for_each(work),
-        Load { result_id, pointer } => [result_id, pointer].into_iter().for_each(work),
-        Store { value, pointer } => [value, pointer].into_iter().for_each(work),
+        Load { result_id, pointer, .. } => [result_id, pointer].into_iter().for_each(work),
+        Store { value, pointer, .. } => [value, pointer].into_iter().for_each(work),
         ExtractElement {
             result_id,
             vector,
@@ -277,6 +277,11 @@ fn each_value(instruction: &mut AirInstruction, mut work: impl FnMut(&mut usize)
         Call {
             result_id, arguments, ..
         } => result_id.iter_mut().chain(arguments).for_each(work),
+        CallPointer {
+            result_id,
+            pointer,
+            arguments,
+        } => result_id.iter_mut().chain([pointer]).chain(arguments).for_each(work),
         Phi { result_id, incoming } => {
             work(result_id);
             incoming.iter_mut().for_each(|(value, _)| work(value));

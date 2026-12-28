@@ -250,7 +250,7 @@ fn parse_input(description: &Description<'_>, stage: ShaderStage) -> Result<Para
         ("air.threadgroup_position_in_grid", "gl_WorkGroupID", true),
         ("air.thread_position_in_threadgroup", "gl_LocalInvocationID", true),
         ("air.threads_per_threadgroup", "gl_WorkGroupSize", true),
-        ("air.dispatch_threads_per_threadgroup", "gl_WorkGroupSize", true),
+        ("air.dispatch_threads_per_threadgroup", "metal_asked_group", true),
         ("air.threadgroups_per_grid", "gl_NumWorkGroups", true),
         ("air.threads_per_grid", "(gl_NumWorkGroups * gl_WorkGroupSize)", true),
         ("air.thread_index_in_threadgroup", "gl_LocalInvocationIndex", false),

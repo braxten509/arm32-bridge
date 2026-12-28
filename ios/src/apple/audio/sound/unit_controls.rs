@@ -23,11 +23,14 @@ use super::graph::{
     STREAM_FORMAT,
 };
 use super::graph_render::{render_unit, MAX_RENDER_BYTES};
+use super::input_unit;
 
 const ASBD_SIZE: u32 = 40;
 const GLOBAL_SCOPE: u32 = 0;
 const PARAMETER_LIST: u32 = 3;
 const PARAMETER_INFO: u32 = 4;
+/// `kAudioUnitProperty_ShouldAllocateBuffer`.
+const SHOULD_ALLOCATE: u32 = 51;
 
 #[repr(C)]
 struct AudioUnitParameterInfo {
@@ -63,10 +66,19 @@ pub(super) extern "C" fn unit_render(
     if list.is_null() {
         return PARAMETER_ERROR;
     }
-    let microphone = kind == Kind::Output && bus == 1;
     let frames = frames as usize;
-    if frames as u64 > MAX_RENDER_BYTES / 8 {
+    // Refused before anything is allocated or taken from a source.
+    // SAFETY: a buffer list begins with its count.
+    let buffers = unsafe { list.cast::<u32>().read_unaligned() } as usize;
+    if frames as u64 > MAX_RENDER_BYTES / 8 || buffers > MAX_CHANNELS {
         return PARAMETER_ERROR;
+    }
+    let microphone = kind == Kind::Output && bus == 1;
+    if microphone {
+        let refused = input_unit::refusal(unit, frames, list);
+        if let Some(status) = refused.or_else(|| input_unit::render(unit, flags, frames, list)) {
+            return status;
+        }
     }
     let mut samples = vec![0.0; if microphone { 0 } else { frames * 2 }];
     if !microphone {
@@ -78,10 +90,7 @@ pub(super) extern "C" fn unit_render(
         render_unit(unit, &mut samples, 44100.0, time);
     }
     unsafe {
-        let count = *(list as *const u32) as usize;
-        if count > MAX_CHANNELS {
-            return PARAMETER_ERROR;
-        }
+        let count = buffers;
         // Buffers the caller asked the unit to supply: sized all at once, so
         // growing the scratch never moves memory already handed out.
         let wants: Vec<(usize, usize)> = (0..count)
@@ -158,6 +167,9 @@ pub(super) extern "C" fn unit_set_property(
     data: *const u8,
     size: u32,
 ) -> i32 {
+    if let Some(status) = input_unit::set_property(unit, id, scope, element, data, size) {
+        return status;
+    }
     match id {
         // AudioUnitConnection: source unit, source output, destination input.
         1 if scope == INPUT_SCOPE && !data.is_null() && size >= 16 => {
@@ -168,6 +180,9 @@ pub(super) extern "C" fn unit_set_property(
                     data.add(12).cast::<u32>().read_unaligned(),
                 )
             };
+            if input_unit::connect(source, output, unit, input) {
+                return 0;
+            }
             with_graph(|state| {
                 if !state.units.contains_key(&unit) || (source != 0 && !state.units.contains_key(&source)) {
                     return INVALID_PROPERTY;
@@ -218,6 +233,16 @@ pub(super) extern "C" fn unit_set_property(
             });
             0
         }
+        SHOULD_ALLOCATE if !data.is_null() && size >= 4 => {
+            let on = unsafe { data.cast::<u32>().read_unaligned() } != 0;
+            with_graph(|state| {
+                if let Some(entry) = state.units.get_mut(&unit) {
+                    entry.not_allocating.retain(|&side| side != (scope, element));
+                    entry.not_allocating.extend((!on).then_some((scope, element)));
+                }
+            });
+            0
+        }
         SET_RENDER_CALLBACK if !data.is_null() && size >= 16 => {
             let (function, refcon) = unsafe { (*(data as *const usize), *(data as *const usize).add(1)) };
             with_input(unit, element, |input| {
@@ -242,6 +267,9 @@ pub(super) extern "C" fn unit_get_property(
 ) -> i32 {
     if data.is_null() || size.is_null() {
         return PARAMETER_ERROR;
+    }
+    if let Some(status) = input_unit::get_property(unit, id, scope, element, data, size) {
+        return status;
     }
     match id {
         STREAM_FORMAT if unsafe { *size } >= ASBD_SIZE => {
@@ -289,6 +317,20 @@ pub(super) extern "C" fn unit_get_property(
                 *(data as *mut u32) =
                     with_graph(|state| state.units.get(&unit).map(|unit_entry| unit_entry.max_frames))
                         .unwrap_or(DEFAULT_MAX_FRAMES);
+                *size = 4;
+            }
+            0
+        }
+        SHOULD_ALLOCATE if unsafe { *size } >= 4 => {
+            let on = with_graph(|state| {
+                let known = state.units.get(&unit);
+                known.map(|entry| !entry.not_allocating.contains(&(scope, element)))
+            });
+            let Some(on) = on else {
+                return INVALID_PROPERTY;
+            };
+            unsafe {
+                data.cast::<u32>().write_unaligned(u32::from(on));
                 *size = 4;
             }
             0

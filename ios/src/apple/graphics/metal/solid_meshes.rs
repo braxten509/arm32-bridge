@@ -10,9 +10,10 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use super::backend::MetalBackend;
 use super::backend::{
-    backend, BoundBuffer, ColorAttachmentBlend, DepthStencilSpec, RecordedCommand, RenderAction, RenderAttachmentSpec,
-    RenderPassSpec, RenderPipelineSpec, SamplerSpec, VertexAttributeSpec, VertexLayoutSpec,
+    own_backend, BoundBuffer, ColorAttachmentBlend, DepthStencilSpec, RecordedCommand, RenderAction,
+    RenderAttachmentSpec, RenderPassSpec, RenderPipelineSpec, SamplerSpec, VertexAttributeSpec, VertexLayoutSpec,
 };
 use super::chip_pictures::{white_picture, ChipPicture, Targets};
 use super::constants::{
@@ -65,17 +66,17 @@ impl MeshBuffers {
         let corner_bytes: Vec<u8> = corners.iter().flat_map(|number| number.to_ne_bytes()).collect();
         let order_bytes: Vec<u8> = order.iter().flat_map(|number| number.to_ne_bytes()).collect();
         Some(Self {
-            corners: backend().create_buffer(corner_bytes.len(), Some(&corner_bytes)),
+            corners: own_backend().create_buffer(corner_bytes.len(), Some(&corner_bytes)),
             corner_bytes: corner_bytes.len(),
-            order: backend().create_buffer(order_bytes.len(), Some(&order_bytes)),
+            order: own_backend().create_buffer(order_bytes.len(), Some(&order_bytes)),
         })
     }
 }
 
 impl Drop for MeshBuffers {
     fn drop(&mut self) {
-        backend().destroy_buffer(self.corners);
-        backend().destroy_buffer(self.order);
+        own_backend().destroy_buffer(self.corners);
+        own_backend().destroy_buffer(self.order);
     }
 }
 
@@ -209,7 +210,7 @@ pub(crate) fn draw_solid(frame: &SolidFrame, target: &ChipPicture, targets: &mut
     let Some(lamp_pictures) = pictures_for(&frame.lamps, targets) else {
         return false;
     };
-    let buffer = backend().create_buffer(bytes.len(), Some(&bytes));
+    let buffer = own_backend().create_buffer(bytes.len(), Some(&bytes));
     let shared = (buffer, bytes.len());
     let mut actions = Vec::with_capacity(frame.draws.len() * 8 + 2);
     actions.push(RenderAction::SetVertexBuffer {
@@ -251,9 +252,9 @@ pub(crate) fn draw_solid(frame: &SolidFrame, target: &ChipPicture, targets: &mut
         }
         let pass = pass_of(frame, target, smoothed.as_ref(), &depth);
         commands.push(RecordedCommand::RenderPass { pass, actions });
-        backend().execute_commands(&commands, &[])
+        own_backend().execute_commands(&commands, &[])
     });
-    backend().destroy_buffer(buffer);
+    own_backend().destroy_buffer(buffer);
     if let Err(problem) = &done {
         crate::log!("Metal: a 3D scene cannot be drawn: {problem}");
     }
@@ -466,7 +467,7 @@ fn sampler(beyond: [usize; 2], smooth: bool, has_smaller: bool, is_solid: bool) 
         } else {
             SAMPLER_FILTER_NEAREST
         };
-        backend().create_sampler(&SamplerSpec {
+        own_backend().create_sampler(&SamplerSpec {
             min_filter: filter,
             mag_filter: filter,
             mip_filter: if has_smaller {
@@ -574,7 +575,7 @@ fn make_pipeline(mixing: SolidMixing, looks: Looks) -> Result<u64, String> {
             attribute
         })
         .collect();
-    backend().create_render_pipeline(&RenderPipelineSpec {
+    own_backend().create_render_pipeline(&RenderPipelineSpec {
         vertex_function: function("solid_corner")?,
         fragment_function: Some(function("solid_color")?),
         vertex_attributes,
@@ -587,5 +588,6 @@ fn make_pipeline(mixing: SolidMixing, looks: Looks) -> Result<u64, String> {
         color_attachments: vec![blend_of(mixing)],
         alpha_to_coverage: false,
         rasterization_enabled: true,
+        extras: Default::default(),
     })
 }

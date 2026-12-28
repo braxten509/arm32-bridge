@@ -296,9 +296,13 @@ fn session_property_bytes(property_id: u32) -> Option<Vec<u8>> {
         return Some(stored);
     }
     Some(match &property_id.to_be_bytes() {
-        b"othr" | b"aiav" | b"chic" | b"cmix" | b"duck" | b"igas" => 0u32.to_le_bytes().to_vec(),
-        b"chsr" | b"hwsr" => DEFAULT_SAMPLE_RATE_HZ.to_le_bytes().to_vec(),
-        b"cbuf" | b"chbd" | b"iobd" => (DEFAULT_IO_BUFFER_SECONDS as f32).to_le_bytes().to_vec(),
+        b"aiav" | b"chic" => u32::from(crate::apple::audio::microphone::present())
+            .to_le_bytes()
+            .to_vec(),
+        b"othr" | b"cmix" | b"duck" | b"igas" => 0u32.to_le_bytes().to_vec(),
+        // A phone with a microphone runs at the microphone's rate, as an iPhone does.
+        b"chsr" | b"hwsr" => hardware_rate().to_le_bytes().to_vec(),
+        b"cbuf" | b"chbd" | b"iobd" => (block_seconds() as f32).to_le_bytes().to_vec(),
         b"choc" => DEFAULT_OUTPUT_CHANNELS.to_le_bytes().to_vec(),
         b"cvol" | b"igsv" => DEFAULT_OUTPUT_VOLUME.to_le_bytes().to_vec(),
         b"acat" => four_byte_code(b"ambi").to_le_bytes().to_vec(),
@@ -307,6 +311,21 @@ fn session_property_bytes(property_id: u32) -> Option<Vec<u8>> {
         b"rdes" => super::audio_route::legacy_description().to_le_bytes().to_vec(),
         _ => return None,
     })
+}
+
+/// The hardware's rate: the open stream's; before one, the microphone's where there is one.
+fn hardware_rate() -> f64 {
+    let without = match crate::apple::audio::microphone::present() {
+        true => crate::apple::audio::microphone::RATE,
+        false => DEFAULT_SAMPLE_RATE_HZ,
+    };
+    crate::apple::audio::sound::output_timing().rate.unwrap_or(without)
+}
+
+/// The seconds of sound a block holds: the open stream's, whatever a game asked for.
+fn block_seconds() -> f64 {
+    let timing = crate::apple::audio::sound::output_timing();
+    timing.block.unwrap_or(DEFAULT_IO_BUFFER_SECONDS)
 }
 
 /// Implements `AudioSessionGetProperty(property_id, *size, *data)`.
@@ -516,9 +535,14 @@ pub(super) fn has_active_recording_session() -> bool {
     let Some(&session) = SESSION.get() else {
         return false;
     };
-    if property_get(session, "active").unwrap_or(0) == 0 {
+    property_get(session, "active").unwrap_or(0) != 0 && has_recording_category()
+}
+
+/// Whether the session's category is one that records.
+pub(super) fn has_recording_category() -> bool {
+    let Some(&session) = SESSION.get() else {
         return false;
-    }
+    };
     let category_id = property_get(session, "category").unwrap_or(0) as Id;
     if category_id == 0 {
         return false;
@@ -534,7 +558,7 @@ extern "C" fn sample_rate(_this: Id, _selector: Sel) -> f64 {
 }
 
 extern "C" fn io_buffer_duration(_this: Id, _selector: Sel) -> f64 {
-    DEFAULT_IO_BUFFER_SECONDS
+    block_seconds()
 }
 
 extern "C" fn output_volume(_this: Id, _selector: Sel) -> f32 {

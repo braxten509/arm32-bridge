@@ -161,7 +161,7 @@ fn build_trak(track: &Track, track_id: u32, movie_duration: u64, quicktime: bool
 fn build_tkhd(track: &Track, track_id: u32, duration: u64) -> Vec<u8> {
     let (width, height, volume) = match &track.media {
         Media::Video { width, height, .. } => (*width, *height, 0u16),
-        Media::Pcm { .. } | Media::Aac { .. } => (0, 0, SOUND_FULL_VOLUME),
+        Media::Pcm { .. } | Media::Aac { .. } | Media::Alac { .. } => (0, 0, SOUND_FULL_VOLUME),
         Media::Text | Media::Metadata { .. } => (0, 0, 0),
     };
     let mut body = Vec::new();
@@ -206,7 +206,7 @@ fn build_mdhd(track: &Track) -> Vec<u8> {
 fn build_hdlr(track: &Track, quicktime: bool) -> Vec<u8> {
     let (handler_type, label) = match &track.media {
         Media::Video { .. } => (b"vide", b"VideoHandler\0".as_slice()),
-        Media::Pcm { .. } | Media::Aac { .. } => (b"soun", b"SoundHandler\0".as_slice()),
+        Media::Pcm { .. } | Media::Aac { .. } | Media::Alac { .. } => (b"soun", b"SoundHandler\0".as_slice()),
         Media::Text => (b"sbtl", b"SubtitleHandler\0".as_slice()),
         Media::Metadata { .. } => (b"meta", b"MetadataHandler\0".as_slice()),
     };
@@ -222,7 +222,9 @@ fn build_minf(track: &Track, shift: u64) -> Vec<u8> {
     let mut body = Vec::new();
     match &track.media {
         Media::Video { .. } => body.extend_from_slice(&wrap_full_box(b"vmhd", 0, 1, &[0u8; 8])),
-        Media::Pcm { .. } | Media::Aac { .. } => body.extend_from_slice(&wrap_full_box(b"smhd", 0, 0, &[0u8; 4])),
+        Media::Pcm { .. } | Media::Aac { .. } | Media::Alac { .. } => {
+            body.extend_from_slice(&wrap_full_box(b"smhd", 0, 0, &[0u8; 4]));
+        }
         Media::Text | Media::Metadata { .. } => body.extend_from_slice(&wrap_full_box(b"nmhd", 0, 0, &[])),
     }
     body.extend_from_slice(&build_dinf());
@@ -277,7 +279,20 @@ fn build_stsd(media: &Media) -> Vec<u8> {
             channels,
             setup,
             channel_layout,
-        } => build_audio_sample_entry(b"mp4a", *rate, *channels, Some(setup), channel_layout),
+        } => build_audio_sample_entry(
+            b"mp4a",
+            *rate,
+            *channels,
+            SOUND_BITS_PER_SAMPLE,
+            &build_esds(setup),
+            channel_layout,
+        ),
+        Media::Alac { rate, channels, cookie } => {
+            // The sixth of Apple's setup bytes is the depth of the samples.
+            let bits = cookie.get(5).map_or(SOUND_BITS_PER_SAMPLE, |&bits| u16::from(bits));
+            let setup = wrap_full_box(b"alac", 0, 0, cookie);
+            build_audio_sample_entry(b"alac", *rate, *channels, bits, &setup, &[])
+        }
         Media::Text => build_text_sample_entry(),
         Media::Metadata { keys } => build_metadata_sample_entry(keys),
     };
@@ -346,7 +361,8 @@ fn build_audio_sample_entry(
     codec: &[u8; 4],
     rate: u32,
     channels: u16,
-    aac_setup: Option<&[u8]>,
+    bits: u16,
+    setup: &[u8],
     channel_layout: &[u8],
 ) -> Vec<u8> {
     let mut body = Vec::new();
@@ -354,13 +370,11 @@ fn build_audio_sample_entry(
     body.extend_from_slice(&1u16.to_be_bytes());
     body.extend_from_slice(&[0u8; 8]);
     body.extend_from_slice(&channels.max(1).to_be_bytes());
-    body.extend_from_slice(&SOUND_BITS_PER_SAMPLE.to_be_bytes());
+    body.extend_from_slice(&bits.to_be_bytes());
     body.extend_from_slice(&0u16.to_be_bytes());
     body.extend_from_slice(&0u16.to_be_bytes());
     body.extend_from_slice(&((rate.min(u16::MAX as u32)) << 16).to_be_bytes());
-    if let Some(setup) = aac_setup {
-        body.extend_from_slice(&build_esds(setup));
-    }
+    body.extend_from_slice(setup);
     if !channel_layout.is_empty() {
         body.extend_from_slice(&build_chan_box(channel_layout));
     }

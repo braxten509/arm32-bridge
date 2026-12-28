@@ -14,10 +14,11 @@ use std::time::Duration;
 use super::super::audio_file::{Asbd, LPCM};
 use super::super::sound;
 use super::decode::{remap, stride, Decoder};
+use super::input;
 use super::{
-    callback_wait, clear, decode_pending, deliver, ensure_decoder, queue, InputCallback, OutputCallback, Pending,
-    PropertyListener, Queue, State, BUFFER_EMPTY, CANNOT_START, ENQUEUE_DURING_RESET, INVALID_BUFFER,
-    INVALID_RUN_STATE, IS_RUNNING, MAX_CHANNELS, MAX_SAMPLE_RATE, OUT_OF_MEMORY, PARAMETER, QUEUES, UNSUPPORTED_FORMAT,
+    callback_wait, clear, decode_pending, deliver, ensure_decoder, queue, OutputCallback, Pending, PropertyListener,
+    Queue, State, BUFFER_EMPTY, CANNOT_START, ENQUEUE_DURING_RESET, INVALID_BUFFER, INVALID_RUN_STATE, IS_RUNNING,
+    MAX_CHANNELS, MAX_SAMPLE_RATE, OUT_OF_MEMORY, PARAMETER, QUEUES, UNSUPPORTED_FORMAT,
 };
 use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple_objects::runtime::Id;
@@ -38,7 +39,7 @@ pub fn mix(out: &mut [f32], frames: usize, out_rate: f64) {
     let Some(queues) = guard.as_ref() else { return };
     for queue_ref in queues.values() {
         let mut state = queue_ref.lock();
-        if !state.running || state.offline.is_some() || state.stream_rate <= 0.0 {
+        if !state.running || state.is_input || state.offline.is_some() || state.stream_rate <= 0.0 {
             continue;
         }
         let step = state.stream_rate / out_rate;
@@ -187,12 +188,17 @@ pub(super) extern "C" fn start(handle: usize, _time: usize) -> i32 {
     state.running = true;
     state.stopping = false;
     let offline = state.offline.is_some();
+    let is_input = state.is_input;
     if !was_running {
         state.tell_running = !state.listeners.is_empty();
     }
     drop(state);
     if !offline {
-        sound::start();
+        if is_input {
+            input::listen(handle, &queue_ref);
+        } else {
+            sound::start();
+        }
         let mut worker = queue_ref.worker.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if !*worker {
             let worker_queue = queue_ref.clone();
@@ -219,7 +225,8 @@ pub(super) extern "C" fn stop(handle: usize, immediate: u8) -> i32 {
         return PARAMETER;
     };
     let mut state = queue_ref.lock();
-    if immediate != 0 || state.offline.is_some() || !state.running {
+    // A recording queue has nothing left to play out.
+    if immediate != 0 || state.offline.is_some() || !state.running || state.is_input {
         drop(state);
         return flush_all(&queue_ref, handle, true);
     }
@@ -235,6 +242,7 @@ pub(super) extern "C" fn pause(handle: usize) -> i32 {
         return PARAMETER;
     };
     queue_ref.lock().running = false;
+    input::unlisten(handle);
     0
 }
 
@@ -278,7 +286,7 @@ pub(super) extern "C" fn dispose(handle: usize, immediate: u8) -> i32 {
     };
     if immediate == 0 {
         let mut state = queue_ref.lock();
-        if state.running && state.offline.is_none() {
+        if state.running && state.offline.is_none() && !state.is_input {
             state.disposing = true;
             state.stopping = true;
             drop(state);
@@ -312,6 +320,7 @@ fn dispose_now(handle: usize, queue_ref: &Queue) -> i32 {
         (std::mem::take(&mut state.buffers), block)
     };
     drop(turn);
+    input::unlisten(handle);
     queue_ref.wake.notify_all();
     if copied_block != 0 {
         block_release(copied_block as *mut BlockHeader);
@@ -359,6 +368,10 @@ fn enqueue(handle: usize, buffer: usize, count: u32, descriptions: *const u8, tr
     }
     if state.resetting > 0 {
         return ENQUEUE_DURING_RESET;
+    }
+    if state.is_input {
+        input::take(&mut state, buffer);
+        return 0;
     }
     let (capacity, data, size) = unsafe {
         (
@@ -534,9 +547,7 @@ fn work(handle: usize, queue_ref: Arc<Queue>) {
 
 fn invoke_queue_callback(is_input: bool, callback: usize, user: usize, handle: usize, buffer: usize) {
     if is_input {
-        let stamp = [0u8; AUDIO_TIMESTAMP_SIZE];
-        let input: InputCallback = unsafe { std::mem::transmute(callback) };
-        input(user, handle, buffer, stamp.as_ptr(), 0, std::ptr::null());
+        input::invoke(callback, user, handle, buffer, input::Told::default());
     } else {
         let output: OutputCallback = unsafe { std::mem::transmute(callback) };
         output(user, handle, buffer);
@@ -590,7 +601,11 @@ fn flush_all(queue_ref: &Queue, handle: usize, stop_queue: bool) -> i32 {
         );
         return INVALID_RUN_STATE;
     };
-    let (flushed, callback, user, is_input) = {
+    if stop_queue {
+        // Before the state is locked: the listening function takes that lock.
+        input::unlisten(handle);
+    }
+    let (flushed, callback, user, is_input, told) = {
         let mut state = queue_ref.lock();
         if stop_queue {
             if state.running {
@@ -601,7 +616,8 @@ fn flush_all(queue_ref: &Queue, handle: usize, stop_queue: bool) -> i32 {
             state.played = 0.0;
         }
         state.resetting += 1;
-        (clear(&mut state), state.callback, state.user, state.is_input)
+        let told = input::hand_back(&mut state);
+        (clear(&mut state), state.callback, state.user, state.is_input, told)
     };
     queue_ref.wake.notify_all();
     if callback != 0 {
@@ -611,7 +627,10 @@ fn flush_all(queue_ref: &Queue, handle: usize, stop_queue: bool) -> i32 {
                 !state.quit && state.buffers.contains(&buffer)
             };
             if live {
-                invoke_queue_callback(is_input, callback, user, handle, buffer);
+                match told.get(&buffer) {
+                    Some(&told) => input::invoke(callback, user, handle, buffer, told),
+                    None => invoke_queue_callback(is_input, callback, user, handle, buffer),
+                }
             }
         }
     }

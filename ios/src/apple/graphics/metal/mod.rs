@@ -1,8 +1,9 @@
-//! Metal Objective-C framework, OpenGL ES 3 execution backend, `CAMetalLayer`, and live `MTKView`.
+//! Metal Objective-C framework, its OpenGL ES 3 and Vulkan backends, `CAMetalLayer`, and live `MTKView`.
 //!
 //! Used by `crate::apple::register` and `crate::apple::media::core_video::metal_texture_cache` to
 //! provide a real Metal device, shader library/pipeline compilation via `super::metal_shaders`,
-//! GPU buffers/textures/samplers, command encoders, and frame presentation over OpenGL ES 3.
+//! GPU buffers/textures/samplers, command encoders, and frame presentation. The `vulkan_*` files are
+//! used when `METAL_WAY=vulkan`; everything this project draws itself stays on OpenGL ES.
 //!
 //! Uses `super::{eagl, geometry, layers, metal_shaders, opengl, pvrtc}`, `crate::apple::core_data`,
 //! `crate::apple::screens::views`, `crate::apple::shared`, `crate::apple_objects::runtime`, and
@@ -11,11 +12,14 @@
 //! Main parts, in order: submodule declarations, public re-exports, property macros, Metal C ABI
 //! structs, `register`, and shared error, protocol, allocation, and class-definition utilities.
 
+mod amplification;
 mod argument_encoders;
 mod backend;
+mod backend_extras;
 mod blit_encoder;
 mod buffers;
 mod chip_pictures;
+mod command_order;
 mod commands;
 mod compute_encoder;
 mod constants;
@@ -57,11 +61,13 @@ mod handlers;
 mod indirect_commands;
 mod lamp_pictures;
 mod libraries;
+mod linear_textures;
 mod mesh_kit;
 mod metal_layer;
 mod metal_view;
 mod newer;
 mod pass_descriptors;
+mod pass_samples;
 mod picture_passes;
 mod pipeline_descriptors;
 mod pipelines;
@@ -71,11 +77,42 @@ mod render_encoder;
 mod samplers_sync;
 mod solid_meshes;
 mod solid_shaders;
+mod tessellation;
 mod texture_descriptor;
 mod texture_files;
 mod texture_loader;
 mod textures;
 mod view_frames;
+mod vulkan_backend;
+mod vulkan_bindings;
+mod vulkan_blit;
+mod vulkan_buffers;
+mod vulkan_compute;
+mod vulkan_draws;
+mod vulkan_formats;
+mod vulkan_frame;
+mod vulkan_helper_words;
+mod vulkan_helpers;
+mod vulkan_joined;
+mod vulkan_origins;
+mod vulkan_passes;
+mod vulkan_patches;
+mod vulkan_picture_shaders;
+mod vulkan_pipelines;
+mod vulkan_present;
+mod vulkan_present_android;
+mod vulkan_queries;
+mod vulkan_read_draws;
+mod vulkan_readback;
+mod vulkan_render;
+mod vulkan_samplers;
+mod vulkan_spirv;
+mod vulkan_states;
+mod vulkan_texels;
+mod vulkan_textures;
+mod vulkan_tiles;
+mod vulkan_transfer;
+mod vulkan_widening;
 
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::object::{define_class, methods, register_empty_protocol};

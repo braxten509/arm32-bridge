@@ -25,7 +25,8 @@
 //! 5. To open another activity for an answer, use `screen.startForResult` and take the answer in
 //!    `activityResult`.
 //! 6. List the Android permissions it needs in `permissions` and in `AndroidManifest.xml`. The host answers the
-//!    commands "permission" and "allowed" itself.
+//!    commands "permission", "allowed", "answer" and "keep" itself. What needs the player's yes is let through
+//!    only with it: name the commands that don't in `open`, and the guarded ones in `permission`'s `GUARDED`.
 //!
 //! In Rust:
 //!
@@ -118,7 +119,9 @@ fn joined(words: &[&str]) -> String {
 
 fn send(service: &str, command: &str, words: &[&str], bytes: Option<&[u8]>, request: u64) -> bool {
     match PHONE.get() {
-        Some(phone) if offers(service) => (phone.link.ask)(service, command, &joined(words), bytes, request),
+        Some(phone) if offers(service) && permission::may_send(service, command, words) => {
+            (phone.link.ask)(service, command, &joined(words), bytes, request)
+        }
         _ => false,
     }
 }
@@ -136,7 +139,9 @@ pub fn ask_with_bytes(service: &str, command: &str, words: &[&str], bytes: &[u8]
 /// Asks a service something it answers at once; `None` when it can't.
 pub fn ask_now(service: &str, command: &str, words: &[&str]) -> Option<String> {
     match PHONE.get() {
-        Some(phone) if offers(service) => (phone.link.ask_now)(service, command, &joined(words)),
+        Some(phone) if offers(service) && permission::may_send(service, command, words) => {
+            (phone.link.ask_now)(service, command, &joined(words))
+        }
         _ => None,
     }
 }

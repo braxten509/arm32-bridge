@@ -76,7 +76,7 @@ const CHANNEL_ORDER: [[usize; MOST_CHANNELS]; MOST_CHANNELS] = [
 ];
 
 /// Turns blocks of interleaved samples into ALAC packets.
-pub(super) struct AlacEncoder {
+pub(crate) struct AlacEncoder {
     rate: u32,
     pub(super) channels: usize,
     bit_depth: u32,

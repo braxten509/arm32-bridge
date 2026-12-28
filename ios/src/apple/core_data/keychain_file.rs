@@ -1,6 +1,6 @@
 //! The keychain's file, `Library/keychain.plist`, read and written so that only the app can.
 //!
-//! Used by `super::keychain`. Uses `super::{foundation, plist}`, `crate::apple_system::secret_bytes`,
+//! Used by `super::keychain`, `super::keychain_changes` and `super::keychain_sealed`. Uses `super::{foundation, plist}`, `crate::apple_system::secret_bytes`,
 //! `entitlements` and `shared_folder`.
 //!
 //! Items of a keychain group the app is entitled to share are kept in that group's file, which the maker's other
@@ -73,14 +73,23 @@ fn shared_groups() -> Vec<String> {
     groups
 }
 
-/// The group a new item gets that names none, when the app shares one.
-pub(super) fn default_group() -> Option<String> {
+/// The group of an item that names none, when the app shares one.
+fn default_group() -> Option<String> {
     entitlements::team()?;
     entitlements::keychain_groups().into_iter().next()
 }
 
+/// Puts an item that names no group into the app's usual one.
+pub(super) fn put_in_default_group(item: &mut Item) {
+    if group_of(item).is_none() {
+        if let Some(group) = default_group() {
+            item.push((GROUP_KEY.into(), plist::Value::String(group)));
+        }
+    }
+}
+
 /// Whether the app may put an item in `group`. One whose signature names no team may use any.
-pub(super) fn may_use(group: &str) -> bool {
+fn may_use(group: &str) -> bool {
     // Every app may name the token group (`kSecAttrAccessGroupToken`).
     group == "com.apple.token"
         || entitlements::team().is_none()
@@ -123,11 +132,7 @@ fn group_of(item: &Item) -> Option<&str> {
 pub(super) fn load() -> Result<Items, i32> {
     let mut items = read(&keychain_path())?;
     // Items saved before the app's groups were known are in its usual group.
-    if let Some(group) = default_group() {
-        for item in items.iter_mut().filter(|item| group_of(item).is_none()) {
-            item.push((GROUP_KEY.into(), plist::Value::String(group.clone())));
-        }
-    }
+    items.iter_mut().for_each(put_in_default_group);
     for group in shared_groups() {
         let mut shared = read(&group_file(&group).to_string_lossy())?;
         items.append(&mut shared.0);

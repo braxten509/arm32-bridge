@@ -6,7 +6,7 @@
 //!
 //! Main parts, in order: `wire_utilities`, bounding circle calculation, and Objective-C handlers.
 
-use super::geometry::{contour_points_of, make_circle, read_xy};
+use super::geometry::{contour_points_of, contour_shape_of, make_circle, read_xy};
 use super::{write_vision_error, ERROR_INVALID_ARGUMENT};
 use crate::apple::core_data::collections;
 use crate::apple::shared::counted;
@@ -50,12 +50,14 @@ pub(super) extern "C" fn geometry_bounding_circle_contour(_: Class, _: Sel, cont
         write_vision_error(error_out, ERROR_INVALID_ARGUMENT, "contour is nil or empty");
         return 0;
     };
+    // A circle is round in the picture, so measure with both axes in units of its width.
+    let shape = contour_shape_of(contour);
     let coords: Vec<(f64, f64)> = points
         .into_iter()
-        .map(|point| (point[0] as f64, point[1] as f64))
+        .map(|point| (point[0] as f64, point[1] as f64 / shape))
         .collect();
     match bounding_circle_from_coords(&coords) {
-        Some((cx, cy, radius)) => make_circle(cx, cy, radius),
+        Some((cx, cy, radius)) => make_circle(cx, cy * shape, radius),
         None => {
             write_vision_error(error_out, ERROR_INVALID_ARGUMENT, "contour has no points");
             0
@@ -123,6 +125,8 @@ pub(super) extern "C" fn geometry_area(
         let next = points[(i + 1) % points.len()];
         sum += current[0] as f64 * next[1] as f64 - next[0] as f64 * current[1] as f64;
     }
+    // In units of the picture's width, squared.
+    let sum = sum / contour_shape_of(contour);
     let area = if oriented != 0 { sum * 0.5 } else { (sum * 0.5).abs() };
     if !area_out.is_null() {
         unsafe { *area_out = area };

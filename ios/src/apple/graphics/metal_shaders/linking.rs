@@ -3,12 +3,17 @@
 //! Used by `msl_tables` and `graphics::metal::newer` (function tables and stitched libraries). Uses
 //! `msl_lexer`, `msl_parser` and `msl_types`.
 //!
-//! Main parts, in order: `function_number`, `Signature` and `signatures`.
+//! Main parts, in order: `function_number`, a table's header, `Signature` and `signatures`.
 
 use std::sync::{Mutex, PoisonError};
 
 use super::msl_types::{AddressSpace, MslType};
 use super::{msl_lexer, msl_parser, ConstantValues};
+
+/// Bytes before a table's first entry, a place every buffer may be bound at.
+///
+/// The last four of them hold the number of entries, which shaders read for the table's size.
+pub const TABLE_HEADER_BYTES: usize = 256;
 
 /// Every function name a table has been given, in the order first seen.
 static NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());

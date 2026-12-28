@@ -286,6 +286,7 @@ fn bind_parameter(
             MslAttribute::ThreadgroupPositionInGrid => "gl_WorkGroupID",
             MslAttribute::ThreadPositionInThreadgroup => "gl_LocalInvocationID",
             MslAttribute::ThreadsPerThreadgroup => "gl_WorkGroupSize",
+            MslAttribute::DispatchThreadsPerThreadgroup => "metal_asked_group",
             MslAttribute::ThreadIndexInThreadgroup => "gl_LocalInvocationIndex",
             MslAttribute::ThreadIndexInSimdgroup => "metal_simd_lane",
             MslAttribute::ThreadsPerSimdgroup => "metal_simd_size",
@@ -307,6 +308,7 @@ fn bind_parameter(
                 | "gl_WorkGroupID"
                 | "gl_LocalInvocationID"
                 | "gl_WorkGroupSize"
+                | "metal_asked_group"
                 | "gl_NumWorkGroups"
                 | "(gl_NumWorkGroups * gl_WorkGroupSize)"
                 | "uvec3(0u)"

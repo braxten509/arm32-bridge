@@ -1,6 +1,8 @@
-// Lets the player choose pictures and videos, or take a photo, for an iPhone game with Android's own screens.
-// Used by IosGameActivity.kt, which the iPhone layer asks (ios/src/loader/android_photos.rs).
-// The game gets copies in the cache, never the library itself.
+// Choosing pictures and videos, or taking them, for an iPhone game with Android's own screens.
+//
+// Used by IosGameActivity.kt, which the iPhone layer asks (ios/src/loader/android_photos.rs). The game gets
+// copies in the cache, never the library itself.
+//
 // Main parts: IosPhotoPicker (open, take, taken, chosen).
 
 package dev.braxten.gamebridge
@@ -34,7 +36,8 @@ internal class IosPhotoPicker(
     ) {
         val request = FIRST_REQUEST + opened++ % MOST_REQUESTS
         waiting.put(request, token)?.let { answer(it, "") }
-        if (kinds.startsWith(CAMERA)) return take(request, token, isFront = kinds != CAMERA)
+        if (kinds.startsWith(CAMERA)) return take(request, token, isFront = kinds.endsWith(FRONT))
+        if (kinds.startsWith(FILM)) return film(request, token, kinds, seconds = limit)
         val intent = Intent(MediaStore.ACTION_PICK_IMAGES)
         if (kinds.isNotEmpty()) intent.type = kinds
         val most = MediaStore.getPickImagesMaxLimit()
@@ -49,10 +52,35 @@ internal class IosPhotoPicker(
         token: Long,
         isFront: Boolean,
     ) {
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+        lend(request, token, intent, "photo", ".jpg", isFront)
+    }
+
+    /** The same for a film of at most [seconds], in full quality unless [kinds] asks for a small one. */
+    private fun film(
+        request: Int,
+        token: Long,
+        kinds: String,
+        seconds: Int,
+    ) {
+        val intent = Intent(MediaStore.ACTION_VIDEO_CAPTURE)
+        if (seconds > 0) intent.putExtra(MediaStore.EXTRA_DURATION_LIMIT, seconds)
+        intent.putExtra(MediaStore.EXTRA_VIDEO_QUALITY, if (SMALL in kinds) 0 else 1)
+        lend(request, token, intent, "film", ".mp4", kinds.endsWith(FRONT))
+    }
+
+    private fun lend(
+        request: Int,
+        token: Long,
+        intent: Intent,
+        name: String,
+        ending: String,
+        isFront: Boolean,
+    ) {
         val folder = File(activity.cacheDir, "camera").apply { mkdirs() }
-        val file = File.createTempFile("photo", ".jpg", folder)
+        val file = File.createTempFile(name, ending, folder)
         val place = FileProvider.getUriForFile(activity, activity.packageName + ".photos", file)
-        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, place)
+        intent.putExtra(MediaStore.EXTRA_OUTPUT, place)
         intent.addFlags(LENT)
         // Asked for by most camera apps' own names; the player can always turn it round.
         if (isFront) intent.putExtra("android.intent.extras.CAMERA_FACING", 1)
@@ -135,6 +163,9 @@ internal class IosPhotoPicker(
         const val FIRST_REQUEST = 0x5000
         const val MOST_REQUESTS = 0x100
         const val CAMERA = "camera"
+        const val FILM = "film"
+        const val FRONT = " front"
+        const val SMALL = " small"
         const val LENT = Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
     }
 }

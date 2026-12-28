@@ -46,11 +46,16 @@ pub(crate) struct MetallibFunction<'a> {
 #[derive(Clone, Debug)]
 pub(crate) struct MetallibArchive<'a> {
     pub(crate) functions: Vec<MetallibFunction<'a>>,
+    /// The functions that are no entry points of vertex, fragment or compute pipelines
+    /// (visible, intersection, object and mesh functions), by name and bitcode.
+    pub(crate) others: Vec<(String, &'a [u8])>,
 }
 
 /// Parsed metadata from one function-list entry before slicing `bitcode_section`.
 struct RawFunctionEntry {
     name: Option<String>,
+    /// The name of a function that is no vertex, fragment or kernel entry point.
+    other: Option<String>,
     stage: Option<ShaderStage>,
     bitcode_offset: Option<usize>,
     bitcode_size: Option<u64>,
@@ -107,7 +112,14 @@ pub(crate) fn parse_metallib(bytes: &[u8]) -> Result<MetallibArchive<'_>, String
     all_offsets.dedup();
 
     let mut functions = Vec::new();
+    let mut others = Vec::new();
     for entry in raw_entries {
+        if let (Some(other), Some(offset)) = (&entry.other, entry.bitcode_offset) {
+            // One that cannot be sliced only matters to whoever asks for it.
+            if let Ok(bitcode) = slice_entry_bitcode(other, bitcode_section, offset, entry.bitcode_size, &all_offsets) {
+                others.push((other.clone(), bitcode));
+            }
+        }
         let (Some(function_name), Some(function_stage)) = (entry.name, entry.stage) else {
             continue;
         };
@@ -128,7 +140,7 @@ pub(crate) fn parse_metallib(bytes: &[u8]) -> Result<MetallibArchive<'_>, String
         });
     }
 
-    Ok(MetallibArchive { functions })
+    Ok(MetallibArchive { functions, others })
 }
 
 /// Unwraps a Darwin LLVM bitcode wrapper (`0x0B17C0DE`) or returns raw `BC\xC0\xDE` bitcode directly.
@@ -254,6 +266,7 @@ fn parse_raw_entry(bytes: &[u8], start: usize, limit: usize) -> Result<RawFuncti
     if non_pipeline_stage {
         return Ok(RawFunctionEntry {
             name: None,
+            other: name,
             stage: None,
             bitcode_offset: relative_offset,
             bitcode_size,
@@ -264,6 +277,7 @@ fn parse_raw_entry(bytes: &[u8], start: usize, limit: usize) -> Result<RawFuncti
     }
     Ok(RawFunctionEntry {
         name,
+        other: None,
         stage,
         bitcode_offset: relative_offset,
         bitcode_size,

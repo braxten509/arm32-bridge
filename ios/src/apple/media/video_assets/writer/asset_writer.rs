@@ -39,6 +39,28 @@ const FILE_TYPE_QUICKTIME: &str = "com.apple.quicktime-movie";
 const FILE_TYPE_MP4: &str = "public.mpeg-4";
 const FILE_TYPE_APPLE_VIDEO: &str = "com.apple.m4v-video";
 const FILE_TYPE_APPLE_AUDIO: &str = "com.apple.m4a-audio";
+const FILE_TYPE_WAVE: &str = "com.microsoft.waveform-audio";
+/// The other kinds Apple's writer takes, which this one doesn't write.
+const OTHER_APPLE_TYPES: [&str; 10] = [
+    "com.scenarist.closed-caption",
+    "org.w3.webvtt",
+    "public.aiff-audio",
+    "org.3gpp.adaptive-multi-rate-audio",
+    "com.apple.coreaudio-format",
+    "com.apple.immersive-video",
+    "public.3gpp",
+    "com.apple.itunes-timed-text",
+    "public.aifc-audio",
+    "com.apple.avfoundation.fragmented-mpeg-4",
+];
+/// What Apple's exception for another kind of file names.
+const FILE_TYPES_SAID: &str = "com.scenarist.closed-caption, org.w3.webvtt, public.aiff-audio, \
+    com.apple.m4v-video, org.3gpp.adaptive-multi-rate-audio, com.apple.m4a-audio, com.microsoft.waveform-audio, \
+    com.apple.coreaudio-format, com.apple.immersive-video, public.3gpp, public.mpeg-4, \
+    com.apple.itunes-timed-text, com.apple.quicktime-movie, public.aifc-audio";
+const URL_ERROR_DOMAIN: &str = "NSURLErrorDomain";
+/// `NSURLErrorCannotCreateFile`.
+const CANNOT_CREATE_FILE: isize = -3000;
 
 const WRITER_PROPERTIES: &[Described] = &[Described {
     name: "AVAssetWriter",
@@ -58,6 +80,8 @@ struct WriterState {
     path: String,
     file_type: Id,
     quicktime: bool,
+    /// A WAVE file, which takes one track of plain sound.
+    wave: bool,
     status: isize,
     error: Id,
     inputs: Vec<Id>,
@@ -167,6 +191,10 @@ pub(super) fn with_movie<Output>(
 /// Transitions `writer` into `STATUS_FAILED` with an `AVFoundationErrorDomain` error, and throws
 /// its unfinished file away. A writer that ended already stays as it ended.
 pub(super) fn fail_writer(writer: Id, code: isize, message: &str) {
+    fail_in(writer, ERROR_DOMAIN, code, message);
+}
+
+fn fail_in(writer: Id, domain: &str, code: isize, message: &str) {
     let Some(lock) = WRITERS.value(writer) else {
         return;
     };
@@ -176,7 +204,7 @@ pub(super) fn fail_writer(writer: Id, code: isize, message: &str) {
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if matches!(state.status, STATUS_UNKNOWN | STATUS_WRITING) {
             state.status = STATUS_FAILED;
-            let new_error = extras::error(ERROR_DOMAIN, code, message);
+            let new_error = extras::error(domain, code, message);
             (std::mem::replace(&mut state.error, new_error), state.movie.take())
         } else {
             (0, None)
@@ -191,8 +219,16 @@ pub(super) fn fail_writer(writer: Id, code: isize, message: &str) {
 fn is_supported_file_type(kind: &str) -> bool {
     matches!(
         kind,
-        FILE_TYPE_QUICKTIME | FILE_TYPE_MP4 | FILE_TYPE_APPLE_VIDEO | FILE_TYPE_APPLE_AUDIO
+        FILE_TYPE_QUICKTIME | FILE_TYPE_MP4 | FILE_TYPE_APPLE_VIDEO | FILE_TYPE_APPLE_AUDIO | FILE_TYPE_WAVE
     )
+}
+
+/// Apple's exception for a method called in the wrong state.
+fn raise_wrong_status(method: &str, status: isize) {
+    collections::raise_named(
+        "NSInternalInconsistencyException",
+        format!("*** -[AVAssetWriter {method}] Cannot call method when status is {status}"),
+    );
 }
 
 fn set_out_error(error: *mut Id, message: &str) {
@@ -220,7 +256,7 @@ fn store_time_property(object: Id, key: &'static str, value: CmTime) {
     property_set(object, key, leak(value) as u64);
 }
 
-extern "C" fn writer_with_url(class: Class, _: Sel, url: Id, file_type: Id, error: *mut Id) -> Id {
+extern "C-unwind" fn writer_with_url(class: Class, _: Sel, url: Id, file_type: Id, error: *mut Id) -> Id {
     let instance = runtime::alloc_instance(class);
     let initialized = writer_init_url(instance, 0, url, file_type, error);
     if initialized == 0 {
@@ -230,7 +266,7 @@ extern "C" fn writer_with_url(class: Class, _: Sel, url: Id, file_type: Id, erro
     }
 }
 
-extern "C" fn writer_init_url(this: Id, _: Sel, url: Id, file_type: Id, error: *mut Id) -> Id {
+extern "C-unwind" fn writer_init_url(this: Id, _: Sel, url: Id, file_type: Id, error: *mut Id) -> Id {
     if url == 0 {
         collections::raise_named(
             "NSInvalidArgumentException",
@@ -245,6 +281,16 @@ extern "C" fn writer_init_url(this: Id, _: Sel, url: Id, file_type: Id, error: *
     };
     let kind_text = string::get(file_type);
     if !is_supported_file_type(&kind_text) {
+        if !OTHER_APPLE_TYPES.contains(&kind_text.as_str()) {
+            collections::raise_named(
+                "NSInvalidArgumentException",
+                format!(
+                    "*** -[AVAssetWriter initWithURL:fileType:error:] Invalid file type UTI.  Available file \
+                     types are: {FILE_TYPES_SAID}"
+                ),
+            );
+            return 0;
+        }
         set_out_error(error, "This output file type is not supported");
         return 0;
     }
@@ -257,6 +303,7 @@ extern "C" fn writer_init_url(this: Id, _: Sel, url: Id, file_type: Id, error: *
             string::make(FILE_TYPE_MP4)
         },
         quicktime: kind_text == FILE_TYPE_QUICKTIME,
+        wave: kind_text == FILE_TYPE_WAVE,
         status: STATUS_UNKNOWN,
         error: 0,
         inputs: Vec::new(),
@@ -279,6 +326,7 @@ extern "C" fn writer_init_content_type(this: Id, _: Sel, content_type: Id) -> Id
         path: String::new(),
         file_type: string::make(&identifier),
         quicktime: identifier == FILE_TYPE_QUICKTIME,
+        wave: identifier == FILE_TYPE_WAVE,
         status: STATUS_UNKNOWN,
         error: 0,
         inputs: Vec::new(),
@@ -383,11 +431,10 @@ extern "C" fn writer_input_groups(this: Id, _: Sel) -> Id {
     collections::array_autoreleased(&list)
 }
 
-extern "C" fn writer_can_apply_settings(_this: Id, _: Sel, _settings: Id, media_type: Id) -> bool {
-    matches!(
-        string::get(media_type).as_str(),
-        VIDEO | AUDIO | "text" | "sbtl" | "clcp" | "meta"
-    )
+extern "C" fn writer_can_apply_settings(_this: Id, _: Sel, settings: Id, media_type: Id) -> bool {
+    let media = string::get(media_type);
+    let known = matches!(media.as_str(), VIDEO | AUDIO | "text" | "sbtl" | "clcp" | "meta");
+    known && (media != VIDEO || settings == 0 || super::encoding::known_codec(settings))
 }
 
 extern "C" fn writer_can_add_input(this: Id, _: Sel, input: Id) -> bool {
@@ -397,21 +444,42 @@ extern "C" fn writer_can_add_input(this: Id, _: Sel, input: Id) -> bool {
     let Some(lock) = WRITERS.value(this) else {
         return false;
     };
-    let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (quicktime, wave, taken) = {
+        let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !is_new_to(&state, input) {
+            return false;
+        }
+        (state.quicktime, state.wave, !state.inputs.is_empty())
+    };
+    match wave {
+        true => !taken && inputs::fits_wave(input),
+        false => inputs::fits_file(input, quicktime),
+    }
+}
+
+fn is_new_to(state: &WriterState, input: Id) -> bool {
     state.status == STATUS_UNKNOWN && !state.inputs.contains(&input) && inputs::owner_of(input) == 0
 }
 
-extern "C" fn writer_add_input(this: Id, selector: Sel, input: Id) {
-    if !writer_can_add_input(this, selector, input) {
+extern "C-unwind" fn writer_add_input(this: Id, _: Sel, input: Id) {
+    let Some(lock) = WRITERS.value(this).filter(|_| input != 0) else {
+        return;
+    };
+    let (status, new) = {
+        let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        (state.status, is_new_to(&state, input))
+    };
+    if status != STATUS_UNKNOWN {
+        return raise_wrong_status("addInput:", status);
+    }
+    if !new {
         return;
     }
-    if let Some(lock) = WRITERS.value(this) {
-        lock.lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .inputs
-            .push(counted::retain(input));
-        inputs::attach_to_writer(input, this);
-    }
+    lock.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .inputs
+        .push(counted::retain(input));
+    inputs::attach_to_writer(input, this);
 }
 
 extern "C" fn writer_can_add_input_group(this: Id, _: Sel, group: Id) -> bool {
@@ -425,7 +493,7 @@ extern "C" fn writer_can_add_input_group(this: Id, _: Sel, group: Id) -> bool {
     state.status == STATUS_UNKNOWN && !state.input_groups.contains(&group)
 }
 
-extern "C" fn writer_add_input_group(this: Id, selector: Sel, group: Id) {
+extern "C-unwind" fn writer_add_input_group(this: Id, selector: Sel, group: Id) {
     if !writer_can_add_input_group(this, selector, group) {
         return;
     }
@@ -442,27 +510,37 @@ extern "C" fn writer_add_input_group(this: Id, selector: Sel, group: Id) {
     }
 }
 
-extern "C" fn writer_start_writing(this: Id, _: Sel) -> bool {
+extern "C-unwind" fn writer_start_writing(this: Id, _: Sel) -> bool {
     let Some(lock) = WRITERS.value(this) else {
         return false;
     };
-    let (path, quicktime, input_list) = {
+    let (status, path, quicktime, wave, input_list) = {
         let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.status != STATUS_UNKNOWN || state.path.is_empty() {
-            return false;
-        }
-        (state.path.clone(), state.quicktime, state.inputs.clone())
+        let kind = (state.quicktime, state.wave);
+        (state.status, state.path.clone(), kind.0, kind.1, state.inputs.clone())
     };
+    if status != STATUS_UNKNOWN {
+        raise_wrong_status("startWriting", status);
+        return false;
+    }
+    if path.is_empty() {
+        return false;
+    }
     let metadata_list = runtime::send(this, "metadata", &[]);
-    let mut movie = match Movie::create(&path, quicktime) {
+    let made = match wave {
+        true => Movie::create_wave(&path),
+        false => Movie::create(&path, quicktime),
+    };
+    let mut movie = match made {
         Ok(movie) => movie,
         Err(error) => {
-            let code = if error.kind() == std::io::ErrorKind::AlreadyExists {
-                ERROR_FILE_ALREADY_EXISTS
-            } else {
-                ERROR_UNKNOWN
-            };
-            fail_writer(this, code, &format!("Cannot create movie file: {error}"));
+            match error.kind() {
+                std::io::ErrorKind::AlreadyExists => fail_writer(this, ERROR_FILE_ALREADY_EXISTS, "Cannot Save"),
+                std::io::ErrorKind::NotFound => {
+                    fail_in(this, URL_ERROR_DOMAIN, CANNOT_CREATE_FILE, "Cannot create file");
+                }
+                _ => fail_writer(this, ERROR_UNKNOWN, &format!("Cannot create movie file: {error}")),
+            }
             return false;
         }
     };
@@ -480,15 +558,16 @@ extern "C" fn writer_start_writing(this: Id, _: Sel) -> bool {
     true
 }
 
-extern "C" fn writer_start_session(this: Id, _: Sel, start_time: CmTime) {
+extern "C-unwind" fn writer_start_session(this: Id, _: Sel, start_time: CmTime) {
     let Some(lock) = WRITERS.value(this) else {
         return;
     };
+    let status = status_of(this);
+    if status != STATUS_WRITING {
+        return raise_wrong_status("startSessionAtSourceTime:", status);
+    }
     let inputs_to_wake = {
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.status != STATUS_WRITING {
-            return;
-        }
         state.session_start = Some(if start_time.is_numeric() {
             start_time.seconds()
         } else {
@@ -572,11 +651,24 @@ fn finish_sync(writer: Id) -> bool {
     completed
 }
 
-extern "C" fn writer_finish_writing(this: Id, _: Sel) -> bool {
-    finish_sync(this)
+/// Whether finishing is called where Apple raises: before the writing began, or after it was done.
+fn finish_is_wrong(writer: Id, method: &str) -> bool {
+    let status = status_of(writer);
+    let wrong = WRITERS.value(writer).is_some() && matches!(status, STATUS_UNKNOWN | STATUS_COMPLETED);
+    if wrong {
+        raise_wrong_status(method, status);
+    }
+    wrong
 }
 
-extern "C" fn writer_finish_with_handler(this: Id, _: Sel, handler: usize) {
+extern "C-unwind" fn writer_finish_writing(this: Id, _: Sel) -> bool {
+    !finish_is_wrong(this, "finishWriting") && finish_sync(this)
+}
+
+extern "C-unwind" fn writer_finish_with_handler(this: Id, _: Sel, handler: usize) {
+    if finish_is_wrong(this, "finishWritingWithCompletionHandler:") {
+        return;
+    }
     finish_sync(this);
     done_blocks::tell(handler, &[]);
 }

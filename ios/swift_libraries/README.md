@@ -12,7 +12,7 @@ the same libraries from the pinned public sources.
 | `libswiftSystem` | apple/swift-system 1.9.1 (Apache 2.0 with the runtime library exception) |
 | `libswiftCombine` | OpenCombine, an open rebuild of Apple's Combine, with the parts it lacks (`combine/`) |
 | `libswiftFoundation` | the layer of Swift 5.2.5, everything newer from apple/swift-foundation 6.4.4 with swift-collections 1.1.6, ICU 76 and swift-cmark, and our own parts (`foundation/`, `frameworks/foundation/`) |
-| `libswiftSwiftUI`, `libswift_SpriteKit_SwiftUI`, `libswift_SceneKit_SwiftUI`, `libswift_QuickLook_SwiftUI`, `libswift_SwiftData_SwiftUI` | our own SwiftUI, on top of UIKit (`swiftui/`) |
+| `libswiftSwiftUI` and the add-ons Apple keeps beside it, such as `libswift_SpriteKit_SwiftUI`, `libswift_StoreKit_SwiftUI`, `libswift_MapKit_SwiftUI` and `libswift_SwiftData_SwiftUI` | our own SwiftUI, on top of UIKit (`swiftui/`) |
 | `libswiftSwiftData`, `libswift_SwiftData_CoreData` | our own, over Game Bridge's Core Data (`frameworks/swift_data/`, `frameworks/swift_data_core_data/`) |
 | the layers over Apple's frameworks that Swift 5.2.5 still had, such as `libswiftUIKit` and `libswiftMetal` | Swift 5.2.5, with what came later written by us (`frameworks/`) |
 | the layers it never had, such as `libswiftCryptoKit`, `libswiftGameKit` and `libswiftNaturalLanguage` | our own (`frameworks/`) |

@@ -11,6 +11,8 @@ mod changes;
 mod resources;
 mod tables;
 
+pub(in crate::apple::media) use changes::{forget_details, forget_result, make_fetch_result, make_placeholder};
+
 use crate::loader::symbols::Registry;
 
 pub(super) const PHOTOS_ERROR_DOMAIN: &str = "PHPhotosErrorDomain";

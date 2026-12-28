@@ -11,7 +11,7 @@ use super::glsl_shapes::{identifier, Scalar, Shape, TextureShape};
 use super::glsl_textures::{compared_name, read_name};
 use super::msl_scope::{convert, Term, TextureUse, Translator};
 use super::msl_types::MslExpression;
-use super::{ResourceKind, SamplerChoice, ShaderStage, FIXED_SAMPLER_COUNTS_PIXELS};
+use super::{ResourceKind, SamplerChoice, ShaderStage};
 
 impl Translator<'_> {
     /// Translates `receiver.method(arguments)`, which only textures support.
@@ -271,8 +271,8 @@ impl Translator<'_> {
         // Argument 0 is the sampler, whose state OpenGL keeps with the texture.
         let given = Shape::of(Scalar::Float, texture.given_lanes());
         let mut coordinate = texture.point(&self.argument(arguments, 1, &given)?);
-        if matches!(sampler, Some(SamplerChoice::Fixed(settings)) if settings & FIXED_SAMPLER_COUNTS_PIXELS != 0) {
-            coordinate = texture.coordinate_from_pixels(&coordinate, name);
+        if let Some(sampler) = sampler {
+            coordinate = texture.coordinate_counted(coordinate, name, sampler, self.stage);
         }
         let mut next = 2;
         if texture.has_slices() {

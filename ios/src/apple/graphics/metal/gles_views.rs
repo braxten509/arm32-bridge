@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use super::backend::TextureSpec;
+use super::backend::{TextureSpec, OWN_CHANNELS};
 use super::constants::pixel_format_info;
 use super::gles_backend::{GlesState, GlesTexture};
 use super::gles_compute::{GL_FRAMEBUFFER_BARRIER_BIT, GL_TEXTURE_FETCH_BARRIER_BIT, GL_TEXTURE_UPDATE_BARRIER_BIT};
@@ -102,6 +102,19 @@ pub(super) fn layers(spec: &TextureSpec, target: Enum) -> usize {
 pub(super) fn make_view(state: &mut GlesState, spec: &TextureSpec, place: ViewPlace) -> Option<(GlesTexture, bool)> {
     let shown = state.textures.get(&place.parent)?;
     let (parent, parent_target) = (shown.gl_name, shown.target);
+    // Seen in the other order of red and blue than the parent's, the view swaps them as it looks.
+    let mut spec = spec.clone();
+    if pixel_format_info(spec.pixel_format).is_bgra != shown.bgra {
+        let [red, _, blue, _] = OWN_CHANNELS;
+        for channel in &mut spec.channels {
+            if *channel == red {
+                *channel = blue;
+            } else if *channel == blue {
+                *channel = red;
+            }
+        }
+    }
+    let spec = &spec;
     let version = (state.gles_major, state.gles_minor);
     if let Some(address) = extension_function("glTextureView", "texture_view") {
         let share: TextureView = unsafe { std::mem::transmute(address) };

@@ -175,7 +175,7 @@ impl BitcodeKernel {
                         let base_lanes = read_value(&self.module, function, &values, *base);
                         values.insert(*result_id, base_lanes);
                     }
-                    AirInstruction::Load { result_id, pointer } => {
+                    AirInstruction::Load { result_id, pointer, .. } => {
                         let slot = read_value(&self.module, function, &values, *pointer)
                             .first()
                             .copied()
@@ -183,7 +183,7 @@ impl BitcodeKernel {
                         let loaded = memory.get(&slot).cloned().unwrap_or_else(|| vec![0.0; 4]);
                         values.insert(*result_id, loaded);
                     }
-                    AirInstruction::Store { value, pointer } => {
+                    AirInstruction::Store { value, pointer, .. } => {
                         let slot = read_value(&self.module, function, &values, *pointer)
                             .first()
                             .copied()
@@ -278,6 +278,7 @@ impl BitcodeKernel {
                         result_id,
                         callee_name,
                         arguments: call_args,
+                        ..
                     } => {
                         let evaluated: Vec<Vec<f32>> = call_args
                             .iter()
@@ -338,7 +339,8 @@ impl BitcodeKernel {
                             ]),
                         };
                     }
-                    AirInstruction::Unreachable => return Value::Vec4([0.0; 4]),
+                    // Core Image kernels call no function tables.
+                    AirInstruction::Unreachable | AirInstruction::CallPointer { .. } => return Value::Vec4([0.0; 4]),
                 }
             }
             let Some(target) = next_block else { break };

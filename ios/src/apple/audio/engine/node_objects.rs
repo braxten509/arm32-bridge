@@ -194,6 +194,11 @@ pub(super) fn register() {
         type_ids::bind_counted_class(end);
     }
     add_mixing(runtime::class_named("AVAudioInputNode"));
+    // Apple's recorded answer: the input node has the one bus the microphone is on.
+    methods(
+        runtime::class_named("AVAudioInputNode"),
+        &[("numberOfInputs", one_input as usize)],
+    );
     let source = define_class("AVAudioSourceNode", "AVAudioNode", 8);
     methods(
         source,
@@ -256,6 +261,10 @@ extern "C" fn number_of_inputs(this: Id, _: Sel) -> usize {
         _ => 0,
     })
     .unwrap_or(0)
+}
+
+extern "C" fn one_input(_: Id, _: Sel) -> usize {
+    1
 }
 
 extern "C" fn number_of_outputs(this: Id, _: Sel) -> usize {

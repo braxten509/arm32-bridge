@@ -4,6 +4,9 @@
 //! `guest32::fw::audio`. Uses `graph`, `unit_controls`, `graph_render`, `music_decode`,
 //! `music_player`, `system_sounds`, `tone`, `aaudio` on Android, `audio_queue::mix`, and `openal::mix`.
 //!
+//! The output unit's microphone bus is in `input_unit`; a screen recording hears the mix through
+//! `recording_tap`.
+//!
 //! Main parts, in order: submodules and crate-internal re-exports, output stream statics, public
 //! mixer/device/registration functions, `four_cc()` and `wav_header()`, and the host device loop.
 
@@ -12,9 +15,11 @@ mod aaudio;
 mod graph;
 mod graph_extras;
 pub mod graph_render;
+mod input_unit;
 pub(super) mod music_decode;
 mod music_meters;
 mod music_player;
+pub mod recording_tap;
 mod system_sounds;
 pub mod tone;
 mod unit_controls;
@@ -46,6 +51,29 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 /// How long the sound thread may wait for a lock, well inside the time one turn of it has.
 const LONGEST_WAIT: Duration = Duration::from_millis(1);
 const SHORT_WAIT: Duration = Duration::from_micros(30);
+
+/// What the phone's open output stream really does. Nothing is known without one, as on a PC.
+#[derive(Default)]
+pub struct Timing {
+    /// Its frames a second.
+    pub rate: Option<f64>,
+    /// The seconds of sound mixed at a time.
+    pub block: Option<f64>,
+    /// The seconds from mixing a frame until it is heard.
+    pub delay: Option<f64>,
+}
+
+/// What the open output stream really does.
+#[cfg(target_os = "android")]
+pub fn output_timing() -> Timing {
+    aaudio::timing()
+}
+
+/// What the open output stream really does.
+#[cfg(not(target_os = "android"))]
+pub fn output_timing() -> Timing {
+    Timing::default()
+}
 
 /// Returns the active stereo output sample rate in Hz.
 pub fn output_rate() -> u32 {
@@ -79,6 +107,7 @@ pub fn mix(out: &mut [f32], rate: u32) {
         // A sound gone wrong must not reach the speaker, nor may "not a number".
         *sample = if sample.is_nan() { 0.0 } else { sample.clamp(-1.0, 1.0) };
     }
+    recording_tap::heard(out, rate);
 }
 
 /// Takes `lock` for the sound thread, which may wait only a moment: a game asking for the time or

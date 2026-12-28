@@ -36,12 +36,16 @@ impl Default for Float3x3 {
 }
 
 /// Estimates the dominant horizon tilt angle (radians in `-pi/4..pi/4`) using gradient orientations.
+///
+/// A slanted edge is a staircase of level and stepped runs, so one histogram bin does not say its
+/// slope: the answer is the strength-weighted mean of the edges near the strongest direction.
 pub(super) fn detect_horizon_angle(image: &GrayImage) -> Option<(f64, f32)> {
     if image.width < 8 || image.height < 8 {
         return None;
     }
-    let bins = 180usize;
-    let mut histogram = vec![0.0f64; bins];
+    const BINS: usize = 180;
+    let mut weights = [0.0f64; BINS];
+    let mut moments = [0.0f64; BINS];
     let mut horizontal_energy = 0.0f64;
     let mut vertical_energy = 0.0f64;
     let width = image.width;
@@ -69,8 +73,9 @@ pub(super) fn detect_horizon_angle(image: &GrayImage) -> Option<(f64, f32)> {
                     (grad_x, grad_y)
                 };
                 let angle_deg = (-signed_x).atan2(signed_y).to_degrees().clamp(-45.0, 45.0);
-                let bin = (((angle_deg + 45.0) / 90.0) * bins as f64).floor() as usize;
-                histogram[bin.min(bins - 1)] += magnitude;
+                let bin = ((((angle_deg + 45.0) / 90.0) * BINS as f64).floor() as usize).min(BINS - 1);
+                weights[bin] += magnitude;
+                moments[bin] += magnitude * angle_deg;
             } else {
                 vertical_energy += magnitude;
             }
@@ -79,64 +84,121 @@ pub(super) fn detect_horizon_angle(image: &GrayImage) -> Option<(f64, f32)> {
     if horizontal_energy < 1.0 || horizontal_energy < vertical_energy * 2.0 {
         return None;
     }
-    let (best_bin, &peak) = histogram
-        .iter()
-        .enumerate()
-        .max_by(|left, right| left.1.total_cmp(right.1))?;
-    let angle_deg = (best_bin as f64 + 0.5) / bins as f64 * 90.0 - 45.0;
-    let confidence = (peak / (horizontal_energy / bins as f64 * 4.0)).clamp(0.1, 1.0) as f32;
+    // The strongest two degrees, then everything within fifteen degrees of them.
+    let near = |values: &[f64; BINS], middle: usize, reach: usize| -> f64 {
+        values[middle.saturating_sub(reach)..(middle + reach + 1).min(BINS)]
+            .iter()
+            .sum()
+    };
+    let peak = (0..BINS).max_by(|&left, &right| near(&weights, left, 2).total_cmp(&near(&weights, right, 2)))?;
+    let weight = near(&weights, peak, 30);
+    let angle_deg = near(&moments, peak, 30) / weight;
+    let confidence = (weight / horizontal_energy).clamp(0.1, 1.0) as f32;
     Some((angle_deg.to_radians(), confidence))
 }
 
-/// Estimates `(dx, dy)` translation aligning `floating` onto `reference` by coarse-to-fine SAD search.
+/// Estimates `(dx, dy)` translation aligning `floating` onto `reference` by coarse-to-fine SAD search:
+/// a wide search on a 64-pixel copy, then narrow ones on copies twice as large, up to full size.
 pub(super) fn register_translation(reference: &GrayImage, floating: &GrayImage) -> Transform {
-    let small_side = 64usize;
-    let ref_small = downsample(reference, small_side, small_side);
-    let flt_small = downsample(floating, small_side, small_side);
-    let max_shift = 20isize;
-    let mut best_dx = 0isize;
-    let mut best_dy = 0isize;
-    let mut best_score = f64::MAX;
-    for dy in -max_shift..=max_shift {
-        for dx in -max_shift..=max_shift {
-            let mut sum_error = 0.0f64;
-            let mut samples = 0usize;
-            for y in 0..small_side as isize {
-                let sy = y + dy;
-                if sy < 0 || sy >= small_side as isize {
-                    continue;
-                }
-                for x in 0..small_side as isize {
-                    let sx = x + dx;
-                    if sx < 0 || sx >= small_side as isize {
-                        continue;
-                    }
-                    let diff = ref_small[y as usize * small_side + x as usize] as f64
-                        - flt_small[sy as usize * small_side + sx as usize] as f64;
-                    sum_error += diff.abs();
-                    samples += 1;
-                }
-            }
-            if samples > 100 {
-                let mean = sum_error / samples as f64;
-                if mean < best_score {
-                    best_score = mean;
-                    best_dx = dx;
-                    best_dy = dy;
-                }
-            }
+    let (full_width, full_height) = (reference.width.max(1), reference.height.max(1));
+    let mut side = 64usize;
+    let (mut width, mut height) = (side.min(full_width), side.min(full_height));
+    let mut reach = 20isize;
+    let (mut best_dx, mut best_dy) = (0isize, 0isize);
+    loop {
+        let fixed = shrink(reference, width, height);
+        let moving = shrink(floating, width, height);
+        (best_dx, best_dy) = best_shift(&fixed, &moving, (width, height), (best_dx, best_dy), reach);
+        if width == full_width && height == full_height {
+            break;
         }
+        side = side.saturating_mul(2);
+        let (next_width, next_height) = (side.min(full_width), side.min(full_height));
+        best_dx = (best_dx as f64 * next_width as f64 / width as f64).round() as isize;
+        best_dy = (best_dy as f64 * next_height as f64 / height as f64).round() as isize;
+        (width, height, reach) = (next_width, next_height, 3);
     }
-    let scale_x = reference.width as f64 / small_side as f64;
-    let scale_y = reference.height as f64 / small_side as f64;
     Transform {
         a: 1.0,
         b: 0.0,
         c: 0.0,
         d: 1.0,
-        tx: -best_dx as f64 * scale_x,
-        ty: best_dy as f64 * scale_y,
+        tx: -best_dx as f64,
+        ty: best_dy as f64,
     }
+}
+
+// The shift within `reach` of `around` whose overlapping pixels differ least.
+fn best_shift(
+    fixed: &[u8],
+    moving: &[u8],
+    (width, height): (usize, usize),
+    around: (isize, isize),
+    reach: isize,
+) -> (isize, isize) {
+    // Large copies are compared at evenly spaced pixels, about 16,000 of them.
+    let step = ((width * height) as f64 / 16_384.0).sqrt().ceil().max(1.0) as usize;
+    let mut best = around;
+    let mut best_score = f64::MAX;
+    for dy in around.1 - reach..=around.1 + reach {
+        for dx in around.0 - reach..=around.0 + reach {
+            let mut sum_error = 0u64;
+            let mut samples = 0usize;
+            for y in (0..height).step_by(step) {
+                let sy = y as isize + dy;
+                if sy < 0 || sy >= height as isize {
+                    continue;
+                }
+                for x in (0..width).step_by(step) {
+                    let sx = x as isize + dx;
+                    if sx < 0 || sx >= width as isize {
+                        continue;
+                    }
+                    sum_error += u64::from(fixed[y * width + x].abs_diff(moving[sy as usize * width + sx as usize]));
+                    samples += 1;
+                }
+            }
+            if samples > 100 {
+                let mean = sum_error as f64 / samples as f64;
+                // Where several shifts fit alike, as between plain pictures, the smallest one.
+                let size = |(x, y): (isize, isize)| x * x + y * y;
+                if mean
+                    .total_cmp(&best_score)
+                    .then(size((dx, dy)).cmp(&size(best)))
+                    .is_lt()
+                {
+                    best_score = mean;
+                    best = (dx, dy);
+                }
+            }
+        }
+    }
+    best
+}
+
+// Area averaging: every source pixel counts, so thin shapes survive the shrinking.
+fn shrink(image: &GrayImage, target_w: usize, target_h: usize) -> Vec<u8> {
+    if image.width == target_w && image.height == target_h {
+        return image.pixels.clone();
+    }
+    if image.width < target_w || image.height < target_h {
+        return downsample(image, target_w, target_h);
+    }
+    let mut output = vec![0u8; target_w * target_h];
+    for y in 0..target_h {
+        let rows = y * image.height / target_h..(y + 1) * image.height / target_h;
+        for x in 0..target_w {
+            let columns = x * image.width / target_w..(x + 1) * image.width / target_w;
+            let mut sum = 0u64;
+            for row in rows.clone() {
+                let line = &image.pixels[row * image.width..][columns.clone()];
+                sum += line.iter().map(|&byte| u64::from(byte)).sum::<u64>();
+            }
+            let count = (rows.len() * columns.len()).max(1) as u64;
+            output[y * target_w + x] = ((sum + count / 2) / count) as u8;
+        }
+    }
+    output
 }
 
 /// Builds a normalized 64-float visual feature print combining 4x4 spatial intensity, variance,

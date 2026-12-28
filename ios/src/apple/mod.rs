@@ -55,6 +55,8 @@ pub fn register(registry: &mut Registry) {
     screens::tables::register(registry);
     screens::nib::register(registry);
     services::unavailable::register(registry);
+    services::core_location::register(registry);
+    services::local_authentication::register();
     screens::storyboard::register(registry);
     graphics::drawing::register(registry);
     graphics::vision::register(registry);
@@ -153,17 +155,28 @@ pub fn register(registry: &mut Registry) {
     core_data::newer::register();
     core_data::saved_objects::register(registry);
     services::newer::register();
+    services::event_kit::register(registry);
+    services::core_bluetooth::register();
+    services::multipeer::register();
+    services::contacts_framework::register_pickers();
     media::media::media_player::register(registry);
     audio::sequencer::register(registry);
     audio::avfaudio_extras::register(registry);
     audio::audio_units::register(registry);
     audio::phase::register();
     services::map_kit::register(registry);
+    services::core_location::register_map();
     screens::controls::modern::register();
     screens::pencil_kit::register(registry);
     services::capture_and_vision_kit::register(registry);
     media::video_assets::capture::register();
     services::photos_ui::camera_screen::register();
+    // After every table that answers for a phone without a microphone.
+    media::recording::register();
+    // After every table that answers for a phone that shows the game no photos.
+    media::photo_library::register(registry);
+    // After every table that answers for a phone that can't record the screen.
+    media::screen_recording::register();
     audio::speech::register(registry);
     audio::sound_analysis::register(registry);
     audio::shazam_kit::register(registry);

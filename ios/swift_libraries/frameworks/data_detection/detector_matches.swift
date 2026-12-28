@@ -34,6 +34,13 @@ extension DataDetector {
         return taken.sorted { $0.place.location < $1.place.location }
     }
 
+    /// The finds with where they are, for the kit that marks them in a view's text.
+    @_spi(Kits) public static func kitFind(
+        _ types: MatchType, in text: NSString, options: Options
+    ) -> [(place: NSRange, details: Match.SemanticDetails, style: Match.HighlightStyle)] {
+        return find(types, in: text, options: options).map { ($0.place, $0.details, style(of: $0.details)) }
+    }
+
     static func style(of details: Match.SemanticDetails) -> Match.HighlightStyle {
         switch details {
         case .link, .emailAddress, .phoneNumber, .postalAddress: .url

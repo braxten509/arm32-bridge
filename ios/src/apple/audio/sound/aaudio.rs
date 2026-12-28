@@ -9,11 +9,11 @@
 
 use std::cell::Cell;
 use std::ffi::CStr;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use super::{is_interrupted, mix, OUT_RATE};
+use super::{is_interrupted, mix, Timing, OUT_RATE};
 
 const STEREO_CHANNELS: i32 = 2;
 const FORMAT_PCM_FLOAT: i32 = 2;
@@ -21,6 +21,8 @@ const PERFORMANCE_LOW_LATENCY: i32 = 12;
 const USAGE_GAME: i32 = 14;
 const INITIAL_RETRY_MILLIS: u64 = 200;
 const MAX_RETRY_MILLIS: u64 = 2000;
+/// The frames between two looks at the stream's delay.
+const DELAY_LOOK_FRAMES: i64 = 4096;
 
 /// Only the owner touches stream handles. Callbacks use a generation even if a handle is reused.
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
@@ -29,6 +31,10 @@ static OWNER: OnceLock<std::thread::Thread> = OnceLock::new();
 static SUBMITTED: AtomicI64 = AtomicI64::new(0);
 static PRESENTED: AtomicI64 = AtomicI64::new(0);
 static OBSERVE_PRESENTATION: AtomicBool = AtomicBool::new(false);
+/// The frames the stream takes at a time.
+static BLOCK_FRAMES: AtomicU32 = AtomicU32::new(0);
+/// The nanoseconds from mixing a frame until it is heard; negative while the stream cannot say.
+static DELAY_NANOS: AtomicI64 = AtomicI64::new(-1);
 
 thread_local! {
     static RENDER_POSITION: Cell<Option<(usize, i64)>> = const { Cell::new(None) };
@@ -56,6 +62,41 @@ pub(super) fn presented(generation: usize, frame: i64) -> bool {
     reached
 }
 
+/// What the open stream really does; nothing is known while none is open.
+pub(super) fn timing() -> Timing {
+    if CURRENT.load(Ordering::Acquire) == 0 {
+        return Timing::default();
+    }
+    let rate = f64::from(OUT_RATE.load(Ordering::Relaxed));
+    let frames = BLOCK_FRAMES.load(Ordering::Relaxed);
+    let delay = DELAY_NANOS.load(Ordering::Relaxed);
+    Timing {
+        rate: Some(rate),
+        block: (frames > 0).then(|| f64::from(frames) / rate),
+        delay: (delay >= 0).then(|| delay as f64 / 1e9),
+    }
+}
+
+/// Notes how long `frame`, about to be mixed, takes to be heard, from the stream's timestamp.
+fn note_delay(stream: Stream, frame: i64) {
+    let Some(api) = api() else { return };
+    let (mut heard, mut heard_at) = (0, 0);
+    if (api.timestamp)(stream, libc::CLOCK_MONOTONIC, &mut heard, &mut heard_at) != 0 {
+        return;
+    }
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `now` is a place for one time.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) } != 0 {
+        return;
+    }
+    let rate = i64::from(OUT_RATE.load(Ordering::Relaxed).max(1));
+    let due = heard_at + (frame - heard) * 1_000_000_000 / rate;
+    let delay = due - (now.tv_sec * 1_000_000_000 + now.tv_nsec);
+    if delay >= 0 {
+        DELAY_NANOS.store(delay, Ordering::Relaxed);
+    }
+}
+
 type Builder = usize;
 type Stream = usize;
 
@@ -72,6 +113,7 @@ struct Api {
     start: extern "C" fn(Stream) -> i32,
     close: extern "C" fn(Stream) -> i32,
     sample_rate: extern "C" fn(Stream) -> i32,
+    frames_per_burst: extern "C" fn(Stream) -> i32,
     timestamp: extern "C" fn(Stream, i32, *mut i64, *mut i64) -> i32,
 }
 
@@ -159,6 +201,8 @@ fn open(api: &Api, generation: usize) -> Stream {
     if rate > 0 {
         OUT_RATE.store(rate as u32, Ordering::Relaxed);
     }
+    BLOCK_FRAMES.store((api.frames_per_burst)(stream).max(0) as u32, Ordering::Relaxed);
+    DELAY_NANOS.store(-1, Ordering::Relaxed);
     SUBMITTED.store(0, Ordering::Relaxed);
     PRESENTED.store(0, Ordering::Relaxed);
     CURRENT.store(generation, Ordering::Release);
@@ -196,17 +240,22 @@ fn api() -> Option<&'static Api> {
             start: std::mem::transmute(find(c"AAudioStream_requestStart")?),
             close: std::mem::transmute(find(c"AAudioStream_close")?),
             sample_rate: std::mem::transmute(find(c"AAudioStream_getSampleRate")?),
+            frames_per_burst: std::mem::transmute(find(c"AAudioStream_getFramesPerBurst")?),
             timestamp: std::mem::transmute(find(c"AAudioStream_getTimestamp")?),
         })
     })
     .as_ref()
 }
 
-extern "C" fn on_data(_stream: Stream, generation: usize, data: *mut f32, frames: i32) -> i32 {
+extern "C" fn on_data(stream: Stream, generation: usize, data: *mut f32, frames: i32) -> i32 {
     if !data.is_null() && frames > 0 {
         let out = unsafe { std::slice::from_raw_parts_mut(data, frames as usize * 2) };
         if CURRENT.load(Ordering::Acquire) == generation && !output_unavailable() {
             let first = SUBMITTED.fetch_add(i64::from(frames), Ordering::Relaxed);
+            BLOCK_FRAMES.store(frames as u32, Ordering::Relaxed);
+            if first % DELAY_LOOK_FRAMES < i64::from(frames) {
+                note_delay(stream, first);
+            }
             RENDER_POSITION.set(Some((generation, first)));
             mix(out, OUT_RATE.load(Ordering::Relaxed));
             RENDER_POSITION.set(None);

@@ -35,6 +35,8 @@ nonisolated public struct Canvas<Symbols: View>: View {
             inputs.node.kept["canvas"] = canvas
             canvas.isOpaque = value.isOpaque
             canvas.contentMode = .redraw
+            // At the scale being drawn for: an image renderer's may be finer than the screen's.
+            canvas.contentScaleFactor = max(1, inputs.environment.displayScale)
             canvas.layer.contentsFormat = value.colorMode == .extendedLinear ? .RGBA16Float : .RGBA8Uint
             canvas.render = { context, bounds in
                 var symbols: [AnyHashable: Item] = [:]

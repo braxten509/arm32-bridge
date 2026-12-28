@@ -5,9 +5,11 @@
 //! `crate::apple::shared::user_check`.
 //!
 //! The protection stays with the key: in its object, and in the keychain under Apple's attribute names.
+//!
 //! A new key takes one only where Apple keeps it (`super::key_management`).
 //! A key that needs the owner's presence, a passcode or biometry is checked every time it would be made,
-//! used or handed out, and the check cannot succeed here (`user_check`), so those calls fail.
+//! used or handed out, for exactly what its access control demands (`user_check`). Without a phone nobody
+//! can be checked, so those calls fail.
 //!
 //! Main parts, in order: names and numbers, `Protection`, reading it from a caller's attributes and from
 //! a stored item, writing it, and what it refuses.
@@ -20,6 +22,9 @@ use super::access_control::{access_control_parts, ACCESS_CONTROL_FLAGS_KEY};
 use super::keys::SECURE_ENCLAVE;
 use super::{AUTH_FAILED, PARAM_ERROR};
 
+/// `errSecInteractionNotAllowed` and `errSecUserCanceled`.
+const INTERACTION_NOT_ALLOWED: i32 = -25308;
+const USER_CANCELED: i32 = -128;
 /// `errSecUnimplemented`, what Apple answers when a key's bytes cannot be exported.
 pub const NOT_EXPORTABLE: i32 = -4;
 /// The names of `kSecAttrIsExtractable`, `kSecAttrTokenID`, `kSecAttrAccessible` and `kSecAttrAccessControl`.
@@ -129,13 +134,19 @@ impl Protection {
             .is_some_and(|flags| flags & !FLAGS_ASKING_NOTHING != 0)
     }
 
-    /// Passes when nothing is asked of the owner or the owner was checked; else `errSecAuthFailed`.
+    /// What has to be passed before use; `None` when nothing the phone can ask would do.
+    pub fn demand(&self) -> Option<user_check::Demand> {
+        self.access_flags.and_then(user_check::demand)
+    }
+
+    /// Passes when nothing is asked of the owner or the owner was checked; else `errSecAuthFailed`, or what
+    /// Apple says when the owner gave up or nothing may be put up.
     pub fn check_owner(&self) -> Result<(), i32> {
-        if self.needs_owner() {
-            user_check::check_owner().map_err(|_| AUTH_FAILED)
-        } else {
-            Ok(())
+        if !self.needs_owner() {
+            return Ok(());
         }
+        let demand = self.demand().ok_or(AUTH_FAILED)?;
+        user_check::check_owner(demand).map_err(refusal_status)
     }
 
     /// Whether the key's private operations may run now. A public half is free to use.
@@ -153,6 +164,15 @@ impl Protection {
             return Err(NOT_EXPORTABLE);
         }
         self.may_use(is_private)
+    }
+}
+
+/// The `OSStatus` for an owner who was not checked.
+pub fn refusal_status(refusal: user_check::Refusal) -> i32 {
+    match refusal {
+        user_check::Refusal::CannotCheck => AUTH_FAILED,
+        user_check::Refusal::MayNotAsk => INTERACTION_NOT_ALLOWED,
+        user_check::Refusal::Cancelled => USER_CANCELED,
     }
 }
 

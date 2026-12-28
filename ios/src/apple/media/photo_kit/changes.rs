@@ -196,6 +196,12 @@ fn call_nsobject_dealloc(this: Id) {
 }
 
 extern "C" fn fetch_dealloc(this: Id, _: Sel) {
+    forget_result(this);
+    call_nsobject_dealloc(this);
+}
+
+/// Lets go of what a fetch result holds.
+pub(in crate::apple::media) fn forget_result(this: Id) {
     let removed = FETCH_ITEMS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -208,10 +214,15 @@ extern "C" fn fetch_dealloc(this: Id, _: Sel) {
             }
         }
     }
-    call_nsobject_dealloc(this);
 }
 
 extern "C" fn details_dealloc(this: Id, _: Sel) {
+    forget_details(this);
+    call_nsobject_dealloc(this);
+}
+
+/// Forgets the moves of a change's details.
+pub(in crate::apple::media) fn forget_details(this: Id) {
     if let Some(table) = MOVE_PAIRS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -219,7 +230,6 @@ extern "C" fn details_dealloc(this: Id, _: Sel) {
     {
         table.remove(&this);
     }
-    call_nsobject_dealloc(this);
 }
 
 extern "C" fn cloud_id_init(this: Id, _: Sel, value: Id) -> Id {
@@ -243,7 +253,7 @@ extern "C" fn cloud_id_init(this: Id, _: Sel, value: Id) -> Id {
 }
 
 /// Creates an autoreleased `PHFetchResult` backed by `items`.
-pub(super) fn make_fetch_result(items: Vec<Id>) -> Id {
+pub(in crate::apple::media) fn make_fetch_result(items: Vec<Id>) -> Id {
     let object = counted::autorelease(runtime::alloc_instance(runtime::class_named("PHFetchResult")));
     let retained: Vec<Id> = items.into_iter().map(counted::retain).collect();
     FETCH_ITEMS
@@ -271,7 +281,7 @@ pub(super) fn fetch_items_of(object: Id) -> Vec<Id> {
 }
 
 /// Creates an autoreleased `PHObjectPlaceholder` with a generated UUID identifier.
-pub(super) fn make_placeholder() -> Id {
+pub(in crate::apple::media) fn make_placeholder() -> Id {
     let object = counted::autorelease(runtime::alloc_instance(runtime::class_named("PHObjectPlaceholder")));
     let uuid = runtime::send(runtime::class_named("NSUUID"), "UUID", &[]);
     let text = if uuid != 0 {

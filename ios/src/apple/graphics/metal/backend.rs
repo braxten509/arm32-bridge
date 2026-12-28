@@ -2,15 +2,16 @@
 //!
 //! Used by all Metal Objective-C modules (`buffers_textures`, `commands`, `compute_blit_encoder`,
 //! `device`, `layer_view`, `library_pipeline`, `render_encoder`) so the Objective-C layer never
-//! depends directly on OpenGL ES 3 and a Vulkan backend can plug in later without API changes.
+//! depends directly on OpenGL ES 3 or Vulkan, the two ways that carry it out.
 //!
 //! Uses `super::{constants, gles_backend, MetalClearColor, MetalOrigin, MetalRegion, MetalScissorRect,
 //! MetalSize, MetalViewport}`, `crate::apple::graphics::metal_shaders::TranslatedFunction`, and
 //! `crate::apple_objects::runtime::Id`.
 //!
 //! Main parts, in order: resource/pipeline spec types, command recording types, `MetalBackend`
-//! trait definition, and the `backend()` singleton accessor.
+//! trait definition, and the `backend()`, `own_backend()` and `vulkan()` accessors.
 
+use super::backend_extras::{FactorBuffer, PatchDraw, PipelineExtras};
 use super::constants::{
     BLEND_FACTOR_ONE, BLEND_FACTOR_ZERO, BLEND_OPERATION_ADD, COLOR_WRITE_MASK_ALL, COMPARE_ALWAYS, COMPARE_NEVER,
     LOAD_ACTION_DONT_CARE, PIXEL_FORMAT_BGRA8_UNORM, SAMPLER_ADDRESS_CLAMP_TO_EDGE, SAMPLER_BORDER_TRANSPARENT_BLACK,
@@ -19,10 +20,13 @@ use super::constants::{
 };
 use super::draws_from_buffers::{CountsPlace, IndexList};
 use super::gles_backend::GlesBackend;
+use super::gles_held::{address_of, place_of};
 use super::gles_views::ViewPlace;
 use super::gles_visibility::VisibilityTarget;
+use super::vulkan_backend::VulkanBackend;
 use super::{MetalClearColor, MetalOrigin, MetalRegion, MetalScissorRect, MetalSize, MetalViewport};
-use crate::apple::graphics::metal_shaders::TranslatedFunction;
+use crate::apple::graphics::metal_shaders::{LinkedFunction, TranslatedFunction};
+use crate::apple::graphics::vulkan::device::Features;
 use crate::apple_objects::runtime::Id;
 use std::sync::OnceLock;
 
@@ -177,12 +181,15 @@ pub(super) struct RenderPipelineSpec {
     pub color_attachments: Vec<ColorAttachmentBlend>,
     pub alpha_to_coverage: bool,
     pub rasterization_enabled: bool,
+    pub extras: PipelineExtras,
 }
 
 /// Compiled compute shader specification for `MTLComputePipelineState`.
 #[derive(Clone, Debug)]
 pub(super) struct ComputePipelineSpec {
     pub compute_function: TranslatedFunction,
+    /// The functions its function tables can hold. Vulkan only.
+    pub linked: Vec<LinkedFunction>,
 }
 
 /// Per-face stencil test and operation rules from `MTLStencilDescriptor`.
@@ -274,6 +281,10 @@ pub(super) struct RenderPassSpec {
     pub width: usize,
     pub height: usize,
     pub render_target_array_length: usize,
+    /// Where in a pixel each sample lies, when the game places them itself.
+    pub sample_positions: Vec<[f32; 2]>,
+    /// `imageblockSampleLength`: bytes of a sample's record in an imageblock the shaders lay out.
+    pub imageblock_length: usize,
 }
 
 /// Bound buffer source for a vertex, fragment, or compute buffer slot.
@@ -378,11 +389,22 @@ pub(super) enum RenderAction {
     },
     /// Actions after which the encoder's state is as it was before them.
     Group(Vec<RenderAction>),
+    /// Vertex amplification: `views` layers drawn at once from `first` on. Vulkan only.
+    SetAmplification {
+        views: u32,
+        first: u32,
+    },
+    SetTessellationFactors(FactorBuffer),
+    SetTessellationScale(f32),
+    /// Vulkan only.
+    DrawPatches(PatchDraw),
     /// Ensures earlier shader writes in the pass are visible to later draws.
     MemoryBarrier,
     /// Dispatches a tile compute kernel mid-pass, then restores the render framebuffer.
     DispatchTile {
         actions: Vec<ComputeAction>,
+        /// The tile's size in pixels.
+        tile: [u32; 2],
     },
     /// Fails the command buffer with the given error message.
     Fail(String),
@@ -524,6 +546,11 @@ pub(super) struct PresentRequest {
 /// Abstract GPU execution backend consumed by the Metal Objective-C layer.
 pub(super) trait MetalBackend: Send + Sync {
     fn create_buffer(&self, length: usize, initial_bytes: Option<&[u8]>) -> u64;
+    /// Whether a texture of this format can be kept at all; Metal gives no texture for the others.
+    fn keeps_format(&self, _pixel_format: usize) -> bool {
+        true
+    }
+
     fn update_buffer(&self, handle: u64, offset: usize, bytes: &[u8]);
     fn read_buffer(&self, handle: u64, offset: usize, output: &mut [u8]);
     fn destroy_buffer(&self, handle: u64);
@@ -577,10 +604,82 @@ pub(super) trait MetalBackend: Send + Sync {
     fn present_texture(&self, request: &PresentRequest);
     /// Returns once the chip has finished everything it was given.
     fn wait_until_done(&self);
+
+    /// The 64-bit number a shader holds for a place in a buffer, and `gpuAddress` answers.
+    fn buffer_address(&self, handle: u64, offset: usize) -> u64 {
+        address_of(handle, offset)
+    }
+
+    /// The buffer and the place in it that such a number stands for.
+    fn place_of_address(&self, address: u64) -> (u64, usize) {
+        place_of(address)
+    }
+
+    /// The 8 bytes that name a texture in argument buffers (`gpuResourceID`); 0 for none.
+    fn texture_name(&self, handle: u64) -> u64 {
+        handle
+    }
+
+    /// The texture that such a name stands for.
+    fn texture_of_name(&self, name: u64) -> u64 {
+        name
+    }
+
+    /// The 8 bytes that name a sampler in argument buffers; 0 for none.
+    fn sampler_name(&self, handle: u64) -> u64 {
+        handle
+    }
+
+    /// The sampler that such a name stands for.
+    fn sampler_of_name(&self, name: u64) -> u64 {
+        name
+    }
+
+    /// Where the processor finds a buffer's own bytes, when the chip reads the very same.
+    ///
+    /// With `None` the Metal objects keep their own copy and send it over.
+    fn buffer_contents(&self, _handle: u64) -> Option<*mut u8> {
+        None
+    }
+
+    /// A mark for all work handed over so far.
+    fn completion_mark(&self) -> u64 {
+        0
+    }
+
+    /// Whether the chip has done all work up to a mark.
+    fn is_done(&self, _mark: u64) -> bool {
+        true
+    }
+
+    /// Returns once it has. Where reading a result back waits by itself, there is nothing to do.
+    fn wait_mark(&self, _mark: u64) {}
+
+    /// Has a texture show the bytes a buffer holds from `offset` on, as linear textures do.
+    fn link_texture(&self, _texture: u64, _buffer: u64, _offset: usize, _bytes_per_row: usize) {}
 }
 
-/// Returns the active process-wide Metal execution backend (OpenGL ES 3).
+/// The backend of the game's Metal objects: the way `METAL_WAY` chose, settled once per process.
 pub(super) fn backend() -> &'static dyn MetalBackend {
+    match vulkan() {
+        Some(vulkan) => vulkan,
+        None => own_backend(),
+    }
+}
+
+/// The backend of the pictures and scenes this project draws with its own shaders: always OpenGL ES.
+pub(super) fn own_backend() -> &'static GlesBackend {
     static BACKEND: OnceLock<GlesBackend> = OnceLock::new();
     BACKEND.get_or_init(GlesBackend::new)
+}
+
+/// What the chip has, when the game's Metal runs over Vulkan.
+pub(super) fn chip_features() -> Option<Features> {
+    vulkan().map(|vulkan| vulkan.device.features)
+}
+
+/// The Vulkan backend, when the game's Metal runs over it.
+pub(super) fn vulkan() -> Option<&'static VulkanBackend> {
+    static CHOSEN: OnceLock<Option<VulkanBackend>> = OnceLock::new();
+    CHOSEN.get_or_init(VulkanBackend::chosen).as_ref()
 }

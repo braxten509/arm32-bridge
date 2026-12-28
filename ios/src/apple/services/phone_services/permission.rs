@@ -1,13 +1,18 @@
 //! Whether this game may use a phone service that needs an Android permission, and asking the player.
 //!
-//! Used by the kits behind such services (notifications; later location, microphone, contacts, Bluetooth).
-//! Uses `super` for the app, `core_data::foundation::bundle` for where the answer is kept, and `UIAlertView`.
+//! Used by the kits behind such services (notifications, location, contacts, Bluetooth and the rest) and by
+//! `super`, which holds back guarded commands. Uses `super` for the app, `core_data::foundation::bundle` for
+//! a game's old answers, and `UIAlertView`.
 //!
 //! As the camera does: the player is asked once for each game, the first time the game asks. Android asks once
 //! for all of Game Bridge, so when another game already got the permission, this game's question is put up by
-//! us. The answer is kept in `Library/Preferences/gamebridge-<service>.txt`.
+//! us. The phone app keeps the answer in its own files (`IosGameAnswers.kt`), where the game can't write.
 //!
-//! Main parts, in order: `State` and `Question`, `state`, `request`, and the question.
+//! Where the game gives its own reason (its `Info.plist` purpose text), Android's question can't say it, so ours
+//! is put up first and Android's after it.
+//!
+//! Main parts, in order: `State` and `Question`, `state`, `request`, `request_explained`, `ask_for_now`,
+//! and the question.
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -16,7 +21,7 @@ use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
-use crate::apple::shared::properties::{property_get, property_set_object};
+use crate::apple::shared::properties::{property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const YES: &str = "yes";
@@ -50,8 +55,64 @@ fn waiting() -> MutexGuard<'static, Vec<(&'static str, Vec<Then>)>> {
     WAITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn answer_file(service: &str) -> String {
-    format!("{}/Library/Preferences/gamebridge-{service}.txt", bundle::home())
+/// What each service does only for a game whose player said yes.
+const GUARDED: [(&str, &[&str]); 6] = [
+    ("activities", &["changed"]),
+    ("contacts", &["rows", "groups", "photo", "save"]),
+    (
+        "calendar",
+        &["calendars", "events", "event", "alarms", "save", "remove"],
+    ),
+    ("location", &["once", "watch"]),
+    (
+        "bluetooth",
+        &[
+            "scan",
+            "connect",
+            "discover",
+            "read",
+            "readdesc",
+            "write",
+            "writedesc",
+            "notify",
+            "rssi",
+            "addservice",
+            "advertise",
+            "update",
+            "respond",
+        ],
+    ),
+    ("motion", &["query", "count", "detect", "pressure"]),
+];
+
+/// Whether a command may go to the app: what is guarded only with this game's yes.
+pub(super) fn may_send(service: &str, command: &str, words: &[&str]) -> bool {
+    let guarded = GUARDED
+        .iter()
+        .any(|(name, commands)| *name == service && commands.contains(&command));
+    // Asking to watch with no quality stops watching.
+    if !guarded || (command == "watch" && words.first() == Some(&"0")) {
+        return true;
+    }
+    let said = |name: &str| kept(name).as_deref() == Some(YES);
+    match (service, command) {
+        ("contacts", "save") => said("contacts") && said("contacts_save"),
+        ("calendar", "save") => said("calendar") || said("calendar_write"),
+        _ => said(service),
+    }
+}
+
+/// The answer the phone app keeps for this game.
+fn kept(service: &str) -> Option<String> {
+    super::ask_now(service, "answer", &[]).filter(|answer| !answer.is_empty())
+}
+
+/// An answer this game got before the phone app kept them, in a file the game could write itself: only a
+/// refusal is taken from it.
+fn old_refusal(service: &str) -> Option<String> {
+    let file = format!("{}/Library/Preferences/gamebridge-{service}.txt", bundle::home());
+    let answer = std::fs::read_to_string(file).ok()?.trim().to_string();
+    (answer == NO || answer == NEVER).then_some(answer)
 }
 
 fn android_allows(service: &str) -> bool {
@@ -59,10 +120,11 @@ fn android_allows(service: &str) -> bool {
 }
 
 pub fn state(service: &str) -> State {
-    match std::fs::read_to_string(answer_file(service)).as_deref().map(str::trim) {
-        Ok(YES) if android_allows(service) => State::Allowed,
-        Ok(YES | NO) => State::Refused,
-        Ok(NEVER) => State::RefusedForGood,
+    let answer = kept(service).or_else(|| old_refusal(service));
+    match answer.as_deref() {
+        Some(YES) if android_allows(service) => State::Allowed,
+        Some(YES | NO) => State::Refused,
+        Some(NEVER) => State::RefusedForGood,
         _ => State::NotAsked,
     }
 }
@@ -71,6 +133,15 @@ pub fn state(service: &str) -> State {
 ///
 /// It runs here and now when the answer is known, else later on any thread.
 pub fn request(service: &'static str, question: Question, then: impl FnOnce(bool) + Send + 'static) {
+    ask(service, question, false, Box::new(then));
+}
+
+/// The same, with our question (and the game's reason in it) always before Android's.
+pub fn request_explained(service: &'static str, question: Question, then: impl FnOnce(bool) + Send + 'static) {
+    ask(service, question, true, Box::new(then));
+}
+
+fn ask(service: &'static str, question: Question, explain: bool, then: Then) {
     let known = state(service);
     if known != State::NotAsked || !super::offers(service) {
         return then(known == State::Allowed);
@@ -79,11 +150,11 @@ pub fn request(service: &'static str, question: Question, then: impl FnOnce(bool
         let mut waiting = waiting();
         match waiting.iter_mut().find(|(name, _)| *name == service) {
             Some((_, list)) => {
-                list.push(Box::new(then));
+                list.push(then);
                 false
             }
             None => {
-                waiting.push((service, vec![Box::new(then) as Then]));
+                waiting.push((service, vec![then]));
                 true
             }
         }
@@ -91,17 +162,22 @@ pub fn request(service: &'static str, question: Question, then: impl FnOnce(bool
     if !first {
         return;
     }
-    if android_allows(service) {
-        run_loop::later::later(move || put_up(service, &question));
+    if explain || android_allows(service) {
+        run_loop::later::later(move || put_up(service, &question, false));
         return;
     }
+    ask_android(service);
+}
+
+fn ask_android(service: &str) {
+    let name = service.to_string();
     let sent = super::ask_and_wait_for_news(service, "permission", &[], None, move |news| {
         match news.as_ref().map(|news| news.event.as_str()) {
-            Some("allowed") => answered(service, Some(YES)),
-            Some("refused") => answered(service, Some(NO)),
-            Some("never") => answered(service, Some(NEVER)),
+            Some("allowed") => answered(&name, Some(YES)),
+            Some("refused") => answered(&name, Some(NO)),
+            Some("never") => answered(&name, Some(NEVER)),
             // Cancelled: nothing was answered, and the game may ask again.
-            _ => answered(service, None),
+            _ => answered(&name, None),
         }
     });
     if !sent {
@@ -111,10 +187,8 @@ pub fn request(service: &'static str, question: Question, then: impl FnOnce(bool
 
 fn answered(service: &str, answer: Option<&str>) {
     if let Some(answer) = answer {
-        let file = answer_file(service);
-        if let Err(problem) = std::fs::write(&file, answer) {
-            crate::log!("the answer about {service} can't be kept in {file}: {problem}");
-        }
+        // Kept before anyone hears it, so that what they then send goes through.
+        super::ask_now(service, "keep", &[answer]);
     }
     let list = {
         let mut waiting = waiting();
@@ -124,7 +198,56 @@ fn answered(service: &str, answer: Option<&str>) {
     list.into_iter().for_each(|then| then(answer == Some(YES)));
 }
 
-fn put_up(service: &str, question: &Question) {
+/// Who waits for a yes that counts this once, by service.
+static FOR_NOW: Mutex<Vec<(&'static str, Then)>> = Mutex::new(Vec::new());
+
+fn for_now() -> MutexGuard<'static, Vec<(&'static str, Then)>> {
+    FOR_NOW.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Puts our question up for this once: nothing is kept, and `then` hears the answer on any thread.
+pub fn ask_for_now(service: &'static str, question: Question, then: impl FnOnce(bool) + Send + 'static) {
+    if !super::offers(service) {
+        return then(false);
+    }
+    let first = {
+        let mut waiting = for_now();
+        let first = !waiting.iter().any(|(name, _)| *name == service);
+        waiting.push((service, Box::new(then)));
+        first
+    };
+    if first {
+        run_loop::later::later(move || put_up(service, &question, true));
+    }
+}
+
+fn answered_for_now(service: &str, yes: bool) {
+    let list: Vec<Then> = {
+        let mut waiting = for_now();
+        let (mine, others) = std::mem::take(&mut *waiting)
+            .into_iter()
+            .partition(|(name, _)| *name == service);
+        *waiting = others;
+        mine.into_iter().map(|(_, then)| then).collect()
+    };
+    list.into_iter().for_each(|then| then(yes));
+}
+
+/// The player said yes to our question; Android may still have to be asked.
+fn allowed_for_now(service: &str) {
+    if android_allows(service) {
+        return answered_for_now(service, true);
+    }
+    let name = service.to_string();
+    let sent = super::ask_and_wait_for_news(service, "permission", &[], None, move |news| {
+        answered_for_now(&name, news.is_some_and(|news| news.event == "allowed"));
+    });
+    if !sent {
+        answered_for_now(service, false);
+    }
+}
+
+fn put_up(service: &str, question: &Question, is_for_now: bool) {
     const LISTENER: &str = "GameBridgePermissionQuestion";
     if runtime::class_named(LISTENER) == 0 {
         let class = define_class(LISTENER, "NSObject", 8);
@@ -134,6 +257,7 @@ fn put_up(service: &str, question: &Question) {
     // The listener goes when it has been told the answer.
     let listener = runtime::send(make(LISTENER), "init", &[]);
     property_set_object(listener, "service", string::hand_out(service));
+    property_set(listener, "forNow", u64::from(is_for_now));
     let words = [
         string::hand_out(&question.title),
         string::hand_out(&question.message),
@@ -150,7 +274,19 @@ fn put_up(service: &str, question: &Question) {
 
 extern "C" fn chosen(this: Id, _: Sel, _alert: Id, button: isize) {
     let service = string::get(property_get(this, "service").unwrap_or(0) as Id);
-    answered(&service, Some(if button == 1 { YES } else { NO }));
+    if property_get(this, "forNow") == Some(1) {
+        if button == 1 {
+            allowed_for_now(&service);
+        } else {
+            answered_for_now(&service, false);
+        }
+    } else if button != 1 {
+        answered(&service, Some(NO));
+    } else if android_allows(&service) {
+        answered(&service, Some(YES));
+    } else {
+        ask_android(&service);
+    }
     counted::autorelease(this);
 }
 

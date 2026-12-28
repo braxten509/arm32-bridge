@@ -1,11 +1,12 @@
-//! The contact store, its requests and its records, with the player's address book not opened.
+//! The contact store's classes, its requests and records, and its answers without a phone.
 //!
 //! Used by `super::register` and the vCard reader. Uses `crate::apple::shared`, `screens::controls`,
-//! `services::extras` and `predicates`. Requests keep what they are told; the store refuses them all.
+//! `services::extras` and `predicates`. Without a phone the store refuses every request; with one,
+//! `phone_store` answers instead.
 //!
 //! Main parts, in order: the classes' tables, `register`, the store's answers, and the save request.
 
-use super::predicates::{identifier_predicate, record_predicate};
+use super::predicates::{container_predicate, identifier_predicate, record_predicate};
 use super::{name_it, text_of};
 use crate::apple::core_data::{collections, string};
 use crate::apple::screens::controls::call_block_later_releasing;
@@ -217,14 +218,13 @@ pub(super) fn register(_registry: &mut Registry) {
     );
     methods(runtime::class_named("CNSaveRequest"), &operations);
     methods(runtime::class_named("CNSaveRequest"), &paired);
-    for class in ["CNMutableGroup", "CNContainer"] {
-        methods(runtime::class_named(class), &[("init", new_record as usize)]);
-    }
+    methods(runtime::class_named("CNMutableGroup"), &[("init", new_group as usize)]);
+    methods(runtime::class_named("CNContainer"), &[("init", new_container as usize)]);
     class_methods(
         runtime::class_named("CNGroup"),
         &[
             ("predicateForGroupsWithIdentifiers:", with_identifiers as usize),
-            ("predicateForGroupsInContainerWithIdentifier:", with_record as usize),
+            ("predicateForGroupsInContainerWithIdentifier:", with_container as usize),
             ("predicateForSubgroupsInGroupWithIdentifier:", with_record as usize),
         ],
     );
@@ -236,6 +236,9 @@ pub(super) fn register(_registry: &mut Registry) {
             ("predicateForContainerOfGroupWithIdentifier:", with_record as usize),
         ],
     );
+    if super::phone::has_phone() {
+        super::phone_store::register();
+    }
 }
 
 /// Puts a Contacts error where the caller asked for one.
@@ -276,8 +279,8 @@ extern "C" fn execute(_this: Id, _: Sel, _request: Id, error: *mut Id) -> bool {
     false
 }
 
-/// Adds a record to the request's list, under the name of the operation.
-fn remember(request: Id, selector: Sel, record: Id) {
+/// Adds to the request's list the operation's name, its record and the group or container named with it.
+fn remember(request: Id, selector: Sel, record: Id, other: Id) {
     let name = runtime::lock().sel_name(selector).to_string();
     let kept = property_get(request, "operations").unwrap_or(0) as Id;
     let mut list = match kept {
@@ -285,8 +288,12 @@ fn remember(request: Id, selector: Sel, record: Id) {
         kept => collections::array_items(kept),
     };
     let operation = string::make(&name);
-    list.push(operation);
-    list.push(record);
+    // An array holds no nil.
+    let other = match other {
+        0 => runtime::send(runtime::class_named("NSNull"), "null", &[]),
+        other => other,
+    };
+    list.extend([operation, record, other]);
     let list = collections::array_from(&list);
     property_set_object(request, "operations", list);
     counted::release(list);
@@ -294,19 +301,31 @@ fn remember(request: Id, selector: Sel, record: Id) {
 }
 
 extern "C" fn one(this: Id, selector: Sel, record: Id) {
-    remember(this, selector, record);
+    remember(this, selector, record, 0);
 }
 
-extern "C" fn two(this: Id, selector: Sel, record: Id, _where: Id) {
-    remember(this, selector, record);
+extern "C" fn two(this: Id, selector: Sel, record: Id, other: Id) {
+    remember(this, selector, record, other);
 }
 
 /// A new group or container, with an identifier of its own.
-extern "C" fn new_record(this: Id, _: Sel) -> Id {
+fn new_record(this: Id, kind: &str) -> Id {
     if text_of(this, "identifier").is_empty() {
-        name_it(this);
+        name_it(this, kind);
     }
     this
+}
+
+extern "C" fn new_group(this: Id, _: Sel) -> Id {
+    new_record(this, ":ABGroup")
+}
+
+extern "C" fn new_container(this: Id, _: Sel) -> Id {
+    new_record(this, ":ABAccount")
+}
+
+extern "C" fn with_container(_this: Class, _: Sel, identifier: Id) -> Id {
+    container_predicate(identifier)
 }
 
 extern "C" fn with_identifiers(_this: Class, _: Sel, identifiers: Id) -> Id {

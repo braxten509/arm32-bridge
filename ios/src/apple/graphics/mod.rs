@@ -6,7 +6,7 @@
 //!
 //! Main parts, in order: animation and layers, 2D drawing and geometry (`drawing`, `bezier`,
 //! `geometry`, `image_files`), image filtering (`core_image`), OpenGL ES, Metal, and textures
-//! (`eagl`, `metal`, `opengl`, `pvrtc`, `texture_cache`, `frame_slots`, `frame_power`, `vsync`), and UIKit
+//! (`eagl`, `metal`, `opengl`, `pvrtc`, `texture_cache`, `frame_slots`, `frame_power`, `vsync`, `vulkan`), and UIKit
 //! picture list encoding (`pictures`, `png`).
 
 pub use gamebridge_base::apple::graphics::{geometry, vsync};
@@ -40,3 +40,4 @@ mod soft_corners;
 pub mod sprite_kit;
 pub mod texture_cache;
 pub mod vision;
+pub mod vulkan;

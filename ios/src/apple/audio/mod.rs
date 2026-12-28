@@ -3,10 +3,11 @@
 //! Used by `fw::register`, `loader::android`, and 32-bit iOS audio bridges. Uses `apple::shared`,
 //! `apple_objects`, `apple_system`, and `loader::symbols`.
 //!
-//! Main parts, in order: audio converters and stream parsers (`audio_converter`,
-//! `audio_file_stream`), audio file readers/writers (`audio_file`, `extended_audio_file`,
-//! `extended_audio_file_write`), streaming queues (`audio_queue`), `AVAudioEngine` (`engine`), MIDI sequences
-//! (`music_sequence`), OpenAL (`openal`), PCM resampling (`resample`), and sound mixer (`sound`).
+//! Main parts, in order: audio converters and stream parsers (`audio_converter`, `audio_file_stream`), audio
+//! file readers and writers (`audio_file`, `extended_audio_file`, `extended_audio_file_write`), streaming
+//! queues (`audio_queue`), `AVAudioEngine` (`engine`), MIDI sequences (`music_sequence`), OpenAL (`openal`).
+//!
+//! Then PCM resampling (`resample`), the sound mixer (`sound`) and the phone's microphone (`microphone`).
 
 pub mod audio_converter;
 pub mod audio_file;
@@ -21,6 +22,7 @@ pub mod extended_audio_file;
 pub mod extended_audio_file_write;
 pub mod later_calls;
 pub mod listeners;
+pub mod microphone;
 pub mod midi;
 pub mod music_sequence;
 pub mod openal;

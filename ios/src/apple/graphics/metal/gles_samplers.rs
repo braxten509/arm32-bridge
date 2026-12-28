@@ -7,10 +7,12 @@
 //! Used by `gles_backend.rs` (keeping the game's samplers), `gles_draw.rs` and `gles_compute.rs`
 //! (binding). Uses `backend::SamplerSpec`, `gles_symbols` and `metal_shaders::SamplerChoice`.
 //!
-//! Main parts, in order: `Samplers` and its keys, `bind_texture`, making a GL sampler, and reading
-//! the settings of a sampler written in a shader.
+//! Main parts, in order: `Samplers` and its keys, `PixelFlag`, `bind_texture`, making a GL sampler,
+//! and reading the settings of a sampler written in a shader.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use super::backend::SamplerSpec;
 use super::constants::{
@@ -61,6 +63,30 @@ enum Look {
     ComparingDepths,
 }
 
+/// A program's uniform that says whether a sampler counts pixels, and what it was last told. A
+/// program starts with 0 there, so one only looked at with ordinary samplers is never written.
+pub(super) struct PixelFlag {
+    location: i32,
+    /// Shared by every texture of the program that names the same sampler.
+    told: Arc<AtomicBool>,
+}
+
+impl PixelFlag {
+    /// The flag at a location, none when the program has no such uniform.
+    pub(super) fn of(location: i32, others: &[BoundTextureInfo]) -> Option<Self> {
+        if location < 0 {
+            return None;
+        }
+        let same = others.iter().filter_map(|other| other.pixels.as_ref());
+        let told = same
+            .filter(|flag| flag.location == location)
+            .map(|flag| flag.told.clone())
+            .next()
+            .unwrap_or_default();
+        Some(Self { location, told })
+    }
+}
+
 /// What the graphics chip offers beyond plain OpenGL ES 3.0.
 #[derive(Clone, Copy)]
 struct Abilities {
@@ -92,6 +118,11 @@ impl Samplers {
             }
             !gone
         });
+    }
+
+    /// Whether a sampler the game made takes its coordinates in pixels.
+    fn counts_pixels(&self, handle: u64) -> bool {
+        self.given.get(&handle).is_some_and(|spec| !spec.normalized_coordinates)
     }
 
     fn object(&mut self, source: Source, look: Look, version: (i32, i32)) -> u32 {
@@ -156,6 +187,13 @@ pub(super) fn bind_texture(
         opengl::glBindSampler(item.texture_unit, sampler);
         if item.levels_location >= 0 {
             opengl::glUniform1i(item.levels_location, levels);
+        }
+        if let Some(flag) = &item.pixels {
+            let pixels = matches!(source, Some(Source::Given(handle)) if state.samplers.counts_pixels(handle));
+            // The program keeps what it was last told, so most draws tell it nothing.
+            if flag.told.swap(pixels, Ordering::Relaxed) != pixels {
+                opengl::glUniform1f(flag.location, f32::from(u8::from(pixels)));
+            }
         }
     }
 }
@@ -245,7 +283,7 @@ fn border_color(spec: &SamplerSpec) -> [f32; 4] {
 }
 
 /// Reads the settings Apple's shader compiler packs into one number.
-fn written_settings(packed: u64) -> SamplerSpec {
+pub(super) fn written_settings(packed: u64) -> SamplerSpec {
     let bits = |from: u32, count: u32| ((packed >> from) & ((1 << count) - 1)) as usize;
     let address = |from: u32| match bits(from, 3) {
         0 => SAMPLER_ADDRESS_CLAMP_TO_ZERO,

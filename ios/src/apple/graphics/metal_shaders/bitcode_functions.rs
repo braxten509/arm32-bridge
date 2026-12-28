@@ -2,12 +2,13 @@
 //!
 //! Used by `bitcode.rs` to decode each defined function's local constants and SSA instructions
 //! into `AirBasicBlock` sequences. An instruction it cannot read is an error, because skipping one
-//! would shift every later value number. Uses `bitcode`, `bitcode_model`, and `bitcode_reader`.
+//! would shift every later value number. Uses `bitcode`, `bitcode_calls`, `bitcode_model`, and `bitcode_reader`.
 //!
 //! Main parts, in order: `FUNC_CODE_*` constants, `decode_function_body`, the operand reader, and
 //! private decoders for each instruction family.
 
 use super::bitcode::{decode_constant_record, decode_signed_vbr, CONSTANTS_BLOCK_ID};
+use super::bitcode_calls::decode_call;
 use super::bitcode_model::{AirBasicBlock, AirGlobalValue, AirInstruction, AirModule, AirType};
 use super::bitcode_reader::{BitstreamBlock, BitstreamRecord};
 
@@ -47,14 +48,12 @@ const FUNC_CODE_DEBUG_RECORD_FIRST: u64 = 61;
 const FUNC_CODE_DEBUG_RECORD_LAST: u64 = 64;
 
 const CAST_BITCAST: u64 = 11;
-const CALL_EXPLICIT_TYPE_BIT: u64 = 15;
-const CALL_FAST_MATH_BIT: u64 = 17;
 /// Set on an alloca whose first operand is the element type itself.
 const ALLOCA_EXPLICIT_TYPE_BIT: u64 = 6;
 const MAX_BASIC_BLOCKS: usize = 16_384;
 
 /// Walks one record's operands, turning relative value numbers into absolute ones.
-struct Operands<'a> {
+pub(super) struct Operands<'a> {
     values: &'a [u64],
     cursor: usize,
     next_value_id: usize,
@@ -62,7 +61,7 @@ struct Operands<'a> {
 }
 
 impl Operands<'_> {
-    fn raw(&mut self) -> Result<u64, String> {
+    pub(super) fn raw(&mut self) -> Result<u64, String> {
         let value = self
             .values
             .get(self.cursor)
@@ -72,7 +71,7 @@ impl Operands<'_> {
         Ok(value)
     }
 
-    fn remaining(&self) -> usize {
+    pub(super) fn remaining(&self) -> usize {
         self.values.len() - self.cursor
     }
 
@@ -86,13 +85,13 @@ impl Operands<'_> {
     }
 
     /// An operand whose type is already known from its neighbours.
-    fn value(&mut self) -> Result<usize, String> {
+    pub(super) fn value(&mut self) -> Result<usize, String> {
         let raw = self.raw()?;
         Ok(self.absolute(raw))
     }
 
     /// An operand that carries its type when it refers forward.
-    fn typed(&mut self, function: &mut Body<'_>) -> Result<usize, String> {
+    pub(super) fn typed(&mut self, function: &mut Body<'_>) -> Result<usize, String> {
         let id = self.value()?;
         if id >= self.next_value_id {
             let type_index = self.raw()? as usize;
@@ -105,8 +104,8 @@ impl Operands<'_> {
 }
 
 /// The function being decoded.
-struct Body<'a> {
-    module: &'a mut AirModule,
+pub(super) struct Body<'a> {
+    pub(super) module: &'a mut AirModule,
     index: usize,
     next_value_id: usize,
     blocks: Vec<AirBasicBlock>,
@@ -125,14 +124,14 @@ impl Body<'_> {
     }
 
     /// Takes the next value number for a result of the given type.
-    fn define(&mut self, type_index: usize) -> usize {
+    pub(super) fn define(&mut self, type_index: usize) -> usize {
         let id = self.next_value_id;
         self.next_value_id += 1;
         self.module.functions[self.index].value_types.insert(id, type_index);
         id
     }
 
-    fn push(&mut self, instruction: AirInstruction) -> Result<(), String> {
+    pub(super) fn push(&mut self, instruction: AirInstruction) -> Result<(), String> {
         self.blocks
             .get_mut(self.current_block)
             .ok_or_else(|| "LLVM function has more blocks than it declared".to_string())?
@@ -151,6 +150,17 @@ impl Body<'_> {
         match self.module.type_at(pointer_type) {
             AirType::Pointer { pointee, .. } => *pointee,
             _ => None,
+        }
+    }
+
+    /// The memory a pointer is in. A global variable has no pointer type, only its own space.
+    fn space_of(&self, value_id: usize) -> u32 {
+        if let Some(AirGlobalValue::Global(index)) = self.module.global_values.get(value_id) {
+            return self.module.globals[*index].address_space;
+        }
+        match self.module.type_at(self.type_of(value_id)) {
+            AirType::Pointer { address_space, .. } => *address_space,
+            _ => 0,
         }
     }
 
@@ -372,20 +382,32 @@ fn decode_memory(code: u64, operands: &mut Operands<'_>, body: &mut Body<'_>) ->
                 body.pointee(body.type_of(pointer))
                     .ok_or_else(|| "LLVM load has no result type".to_string())?
             };
+            let alignment = decode_alignment(operands.raw().unwrap_or(0));
             AirInstruction::Load {
                 result_id: body.define(result_type),
                 pointer,
+                alignment,
             }
         }
         FUNC_CODE_INST_STORE => {
             let pointer = operands.typed(body)?;
             let value = operands.typed(body)?;
-            AirInstruction::Store { value, pointer }
+            let alignment = decode_alignment(operands.raw().unwrap_or(0));
+            AirInstruction::Store {
+                value,
+                pointer,
+                alignment,
+            }
         }
         FUNC_CODE_INST_STORE_OLD => {
             let pointer = operands.typed(body)?;
             let value = operands.value()?;
-            AirInstruction::Store { value, pointer }
+            let alignment = decode_alignment(operands.raw().unwrap_or(0));
+            AirInstruction::Store {
+                value,
+                pointer,
+                alignment,
+            }
         }
         _ => {
             let source_type = if code == FUNC_CODE_INST_GEP {
@@ -400,10 +422,7 @@ fn decode_memory(code: u64, operands: &mut Operands<'_>, body: &mut Body<'_>) ->
                 indices.push(operands.typed(body)?);
             }
             let base_type = body.type_of(base);
-            let address_space = match body.module.type_at(base_type) {
-                AirType::Pointer { address_space, .. } => *address_space,
-                _ => 0,
-            };
+            let address_space = body.space_of(base);
             // Follow the indices to find what the new pointer points at.
             let mut reached = source_type.or_else(|| body.pointee(base_type));
             for &index in indices.iter().skip(1) {
@@ -495,49 +514,12 @@ fn decode_aggregate(code: u64, operands: &mut Operands<'_>, body: &mut Body<'_>)
     body.push(instruction)
 }
 
-fn decode_call(operands: &mut Operands<'_>, body: &mut Body<'_>) -> Result<(), String> {
-    let _attributes = operands.raw()?;
-    let flags = operands.raw()?;
-    if (flags >> CALL_FAST_MATH_BIT) & 1 != 0 {
-        let _fast_math_flags = operands.raw()?;
+/// LLVM writes an alignment as one more than its power of two, and 0 for none.
+fn decode_alignment(code: u64) -> u32 {
+    match code & 0x1F {
+        0 => 0,
+        power => 1 << (power - 1),
     }
-    let explicit_type = if (flags >> CALL_EXPLICIT_TYPE_BIT) & 1 != 0 {
-        Some(operands.raw()? as usize)
-    } else {
-        None
-    };
-    let callee = operands.typed(body)?;
-    let Some(AirGlobalValue::Function(target_index)) = body.module.global_values.get(callee) else {
-        return Err("LLVM call through a computed address is not supported".to_string());
-    };
-    let target = &body.module.functions[*target_index];
-    let callee_name = target.name.clone();
-    let (mut return_type, mut parameters, mut variadic) = (target.return_type, target.parameter_types.clone(), false);
-    if let Some(AirType::Function {
-        return_type: declared_return,
-        parameters: declared,
-        variadic: declared_variadic,
-    }) = explicit_type.map(|type_index| body.module.type_at(type_index))
-    {
-        (return_type, parameters, variadic) = (*declared_return, declared.clone(), *declared_variadic);
-    }
-    let mut arguments = Vec::new();
-    for _ in &parameters {
-        arguments.push(operands.value()?);
-    }
-    while variadic && operands.remaining() > 0 {
-        arguments.push(operands.typed(body)?);
-    }
-    let result_id = if matches!(body.module.type_at(return_type), AirType::Void) {
-        None
-    } else {
-        Some(body.define(return_type))
-    };
-    body.push(AirInstruction::Call {
-        result_id,
-        callee_name,
-        arguments,
-    })
 }
 
 fn decode_control(code: u64, operands: &mut Operands<'_>, body: &mut Body<'_>) -> Result<(), String> {

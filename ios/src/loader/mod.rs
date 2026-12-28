@@ -4,8 +4,9 @@
 //! loader, the list of stand-ins, the log) is in the base part (`ios/src/base.rs`).
 //!
 //! Main parts, in order: the base part's modules, `start` and `pretend_video`, the 32-bit translator's
-//! link, and the Android bridge (`android`, `android_controllers`, `android_home`, `android_photos`, `android_pointing`,
-//! `android_print`, `android_services`, `android_video`, `android_web`, `android_widgets`, `java_text`).
+//! link, and the Android bridge (`android`, `android_controllers`, `android_home`, `android_microphone`,
+//! `android_photos`, `android_pointing`, `android_print`, `android_services`, `android_video`, `android_web`,
+//! `android_widgets`, `java_text`).
 
 pub use gamebridge_base::loader::*;
 
@@ -19,6 +20,8 @@ mod android_controllers;
 mod android_home;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub mod android_http;
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+mod android_microphone;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub(crate) mod android_photos;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]

@@ -116,6 +116,9 @@ public struct ScrollPosition: Sendable {
     }
     public func viewID<ID: Hashable & Sendable>(type: ID.Type) -> ID? { return viewID as? ID }
 
+    /// For the kits beside SwiftUI whose own views scroll: a finger moved it.
+    @_spi(Kits) public mutating func kitNoteMoved() { note([]) }
+
     fileprivate var name: AnyHashable? { return viewID.map { AnyHashable($0) } }
 
     /// Notes what a finger moved it to: the view that is there, if it has a name of the right type.

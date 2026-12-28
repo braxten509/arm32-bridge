@@ -114,6 +114,8 @@ pub(super) fn register_manager() {
                 start_magnetometer_with_handler as usize,
             ),
             ("stopMagnetometerUpdates", stop_magnetometer_updates as usize),
+            // Ours: what SwiftUI's `deviceMotionAnchor` asks for.
+            ("gamebridgeSetAnchorTurns:", set_anchor_turns as usize),
         ],
     );
 }
@@ -425,6 +427,10 @@ extern "C" fn set_shows_movement_display(this: Id, _selector: Sel, value: u8) {
         .entry(this)
         .or_default()
         .shows_device_movement_display = value != 0;
+}
+
+extern "C" fn set_anchor_turns(this: Id, _selector: Sel, turns: isize) {
+    lock_hub().managers.entry(this).or_default().anchor_turns = turns.rem_euclid(4) as u8;
 }
 
 extern "C" fn start_device_motion_updates(this: Id, _selector: Sel) {

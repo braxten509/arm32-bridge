@@ -9,10 +9,8 @@
 //! methods that need more than a table: the pictures of a song.
 
 use crate::apple::graphics::geometry::{Rect, Size};
-use crate::apple::shared::described::Answer::{
-    Close, EmptyList, Fails, Fill, Itself, Make, Nothing, Same, Tell, Whole,
-};
-use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong, Weak, Whole as Number};
+use crate::apple::shared::described::Answer::{Close, EmptyList, Fails, Fill, Itself, Make, Nothing, Tell, Whole};
+use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Weak, Whole as Number};
 use crate::apple::shared::described::Told::{self, Failure};
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::methods;
@@ -76,80 +74,9 @@ const PEOPLE: &[Described] = &[
         )],
         ..BARE
     },
-    Described {
-        name: "EKEventEditViewController",
-        parent: "UINavigationController",
-        properties: &[("editViewDelegate", Weak), ("eventStore", Strong), ("event", Strong)],
-        of_object: &[(
-            SHOWN,
-            Close(
-                "editViewDelegate",
-                "eventEditViewController:didCompleteWithAction:",
-                NIL,
-            ),
-        )],
-        ..BARE
-    },
-    Described {
-        name: "EKReminder",
-        properties: &[
-            ("title", Copied),
-            ("notes", Copied),
-            ("calendar", Strong),
-            ("completed", Flag(false)),
-            ("completionDate", Copied),
-            ("dueDateComponents", Copied),
-            ("priority", Number(0)),
-        ],
-        of_class: &[("reminderWithEventStore:", Make(&[]))],
-        of_object: &[("addAlarm:", Nothing)],
-        ..BARE
-    },
-    Described {
-        name: "EKAlarm",
-        properties: &[("relativeOffset", Real(0.0)), ("absoluteDate", Copied)],
-        of_class: &[("alarmWithAbsoluteDate:", Make(&["absoluteDate"]))],
-        ..BARE
-    },
 ];
 
 const MAPS: &[Described] = &[
-    Described {
-        name: "CLBeaconRegion",
-        parent: "CLRegion",
-        properties: &[
-            ("identifier", Copied),
-            ("proximityUUID", Copied),
-            ("major", Copied),
-            ("minor", Copied),
-            ("notifyEntryStateOnDisplay", Flag(false)),
-        ],
-        of_object: &[
-            (
-                "initWithProximityUUID:identifier:",
-                Fill(&["proximityUUID", "identifier"]),
-            ),
-            ("initWithUUID:identifier:", Fill(&["proximityUUID", "identifier"])),
-            // Two names for the same thing.
-            ("UUID", Same("proximityUUID")),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "CLPlacemark",
-        properties: &[
-            ("name", Copied),
-            ("country", Copied),
-            ("ISOcountryCode", Copied),
-            ("locality", Copied),
-            ("administrativeArea", Copied),
-            ("postalCode", Copied),
-            ("thoroughfare", Copied),
-            ("location", Copied),
-            ("timeZone", Copied),
-        ],
-        ..BARE
-    },
     Described {
         name: "MKPlacemark",
         parent: "CLPlacemark",

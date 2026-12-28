@@ -6,9 +6,10 @@
 //! Main parts, in order: `register`, handles, the pipeline states' makers, the tables' methods and
 //! the encoders' methods.
 
-use super::super::{alloc_tracked, buffers, define_metal_class, MetalRange};
+use super::super::backend::vulkan;
+use super::super::{alloc_tracked, argument_encoders, buffers, define_metal_class, MetalRange};
 use super::residency::listed;
-use crate::apple::graphics::metal_shaders::function_number;
+use crate::apple::graphics::metal_shaders::{function_number, TABLE_HEADER_BYTES};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::{counted, properties};
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -163,9 +164,13 @@ extern "C" fn device_of(this: Id, _: Sel) -> Id {
     properties::property_get(this, "device").unwrap_or(0) as Id
 }
 
-/// The object stands for itself on the chip.
+/// What an argument buffer holds for a table. Over Vulkan shaders follow it, so it is the address of
+/// the first entry; over OpenGL ES no shader does, and the object stands for itself.
 extern "C" fn resource_id(this: Id, _: Sel) -> u64 {
-    this as u64
+    if vulkan().is_none() {
+        return this as u64;
+    }
+    argument_encoders::buffer_address(buffer_of(this), TABLE_HEADER_BYTES)
 }
 
 fn make_handle(device: Id, name: Id, function_type: usize) -> Id {
@@ -213,7 +218,9 @@ extern "C" fn with_more_functions(this: Id, _: Sel, _functions: Id, _error: *mut
 fn make_table(class: &str, device: Id, descriptor: Id) -> Id {
     let count = properties::property_get(descriptor, "functionCount").unwrap_or(0) as usize;
     let count = count.clamp(1, 1 << 16);
-    let buffer = buffers::make_buffer_with_length(device, (count * ENTRY_BYTES).next_multiple_of(16), SHARED_STORAGE);
+    let length = TABLE_HEADER_BYTES + (count * ENTRY_BYTES).next_multiple_of(16);
+    let buffer = buffers::make_buffer_with_length(device, length, SHARED_STORAGE);
+    write_count(buffer, count as u32);
     let table = alloc_tracked(class);
     properties::property_set_object(table, "buffer", buffer);
     counted::release(buffer);
@@ -244,15 +251,32 @@ fn buffer_of(table: Id) -> Id {
     properties::property_get(table, "buffer").unwrap_or(0) as Id
 }
 
+/// The number of entries, just before the first of them.
+fn write_count(buffer: Id, count: u32) {
+    let Some((address, length)) = buffers::buffer_memory(buffer) else {
+        return;
+    };
+    if length >= TABLE_HEADER_BYTES {
+        // SAFETY: the count lies inside the header of the table's own buffer.
+        unsafe {
+            (address as *mut u32)
+                .add(TABLE_HEADER_BYTES / ENTRY_BYTES - 1)
+                .write_unaligned(count)
+        };
+        buffers::sync_buffer_to_gpu(buffer);
+    }
+}
+
 fn write_entry(table: Id, index: usize, number: u32) {
     let buffer = buffer_of(table);
     let Some((address, length)) = buffers::buffer_memory(buffer) else {
         return;
     };
     let count = properties::property_get(table, "count").unwrap_or(0) as usize;
-    if index < count && (index + 1) * ENTRY_BYTES <= length {
+    let at = TABLE_HEADER_BYTES + index * ENTRY_BYTES;
+    if index < count && at + ENTRY_BYTES <= length {
         // SAFETY: the entry lies inside the table's own buffer.
-        unsafe { (address as *mut u32).add(index).write_unaligned(number) };
+        unsafe { ((address as *mut u8).add(at) as *mut u32).write_unaligned(number) };
         buffers::sync_buffer_to_gpu(buffer);
     }
 }
@@ -332,10 +356,10 @@ extern "C" fn set_label(this: Id, _: Sel, label: Id) {
 
 // ----- Encoders -----
 
-/// Binds a table's numbers as the buffer the shader reads them from.
+/// Binds a table's numbers as the buffer the shader reads them from, past the header.
 fn bind(encoder: Id, selector: &str, table: Id, index: usize) {
     let buffer = buffer_of(table);
-    runtime::send(encoder, selector, &[buffer, 0, index]);
+    runtime::send(encoder, selector, &[buffer, TABLE_HEADER_BYTES, index]);
 }
 
 fn bind_many(encoder: Id, selector: &str, list: *const Id, range: MetalRange) {

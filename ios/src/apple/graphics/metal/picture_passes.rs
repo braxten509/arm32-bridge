@@ -16,7 +16,7 @@
 use std::sync::OnceLock;
 
 use super::backend::{
-    backend, ColorAttachmentBlend, DepthStencilSpec, RenderAction, RenderPipelineSpec, SamplerSpec, TextureSpec,
+    backend, vulkan, ColorAttachmentBlend, DepthStencilSpec, RenderAction, RenderPipelineSpec, SamplerSpec, TextureSpec,
 };
 use super::chip_pictures::ChipPicture;
 use super::constants::{
@@ -93,6 +93,11 @@ pub(crate) fn draw_picture(encoder: Id, picture: &Bitmap, place: Rect) {
 
 /// Like `draw_picture`, for a picture already on the chip.
 pub(crate) fn draw_chip_picture(encoder: Id, picture: &ChipPicture, place: Rect) {
+    // A chip picture is an OpenGL ES texture, which a Vulkan encoder can only be given a copy of.
+    if vulkan().is_some() {
+        draw_picture(encoder, &picture.bitmap(), place);
+        return;
+    }
     hold_chip_picture(encoder, picture);
     draw_texture(encoder, picture.handle(), place);
 }
@@ -159,6 +164,9 @@ fn shared() -> &'static Option<(u64, u64)> {
 }
 
 fn make_pipeline() -> Result<u64, String> {
+    if let Some(vulkan) = vulkan() {
+        return vulkan.state().make_picture_pipeline();
+    }
     let library = compile_msl(SHADERS, &[])?;
     let function = |name: &str| {
         let known = library.functions.iter().find(|function| function.name == name);
@@ -180,5 +188,6 @@ fn make_pipeline() -> Result<u64, String> {
         color_attachments: vec![over],
         alpha_to_coverage: false,
         rasterization_enabled: true,
+        extras: Default::default(),
     })
 }

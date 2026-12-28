@@ -8,11 +8,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use super::super::backend::vulkan;
 use super::super::descriptor_parts::{ensure_child_object, set_copy};
 use super::super::libraries::{self, function_translated};
-use super::super::{alloc_tracked, define_metal_class, write_error};
+use super::super::{alloc_tracked, define_metal_class, vulkan_origins, write_error};
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::metal_shaders::{self, ConstantValues, TranslatedFunction};
+use crate::apple::graphics::metal_shaders::{self, ConstantValues, LinkedFunction, TranslatedFunction};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{self, define_property};
 use crate::apple::shared::{counted, done_blocks};
@@ -249,14 +250,39 @@ fn linked_list(descriptor: Id) -> Vec<Id> {
         .collect()
 }
 
+/// The bitcode of the functions a pipeline descriptor links, which Vulkan's function tables call.
+pub(in crate::apple::graphics::metal) fn linked_bitcode(descriptor: Id) -> Vec<LinkedFunction> {
+    if descriptor == 0 || vulkan().is_none() {
+        return Vec::new();
+    }
+    linked_list(descriptor)
+        .into_iter()
+        .filter_map(|function| {
+            let name = runtime::send(function, "name", &[]);
+            if name == 0 {
+                return None;
+            }
+            let name = string::get(name);
+            let bitcode = libraries::library_of(function)?.function_bitcode(&name)?;
+            Some(LinkedFunction { name, bitcode })
+        })
+        .collect()
+}
+
 /// Snapshotted inputs needed to translate a compute function with linked libraries off-thread.
 pub(in crate::apple::graphics::metal) struct LinkedComputeInput {
     translated: TranslatedFunction,
     linked_source: Option<String>,
     constants: ConstantValues,
+    linked: Vec<LinkedFunction>,
 }
 
 impl LinkedComputeInput {
+    /// The functions the descriptor links, for Vulkan's function tables.
+    pub(in crate::apple::graphics::metal) fn linked_functions(&self) -> Vec<LinkedFunction> {
+        self.linked.clone()
+    }
+
     /// Returns the name of the compute entry point captured in this snapshot.
     pub(in crate::apple::graphics::metal) fn function_name(&self) -> &str {
         &self.translated.name
@@ -303,6 +329,7 @@ pub(in crate::apple::graphics::metal) fn snapshot_linked_compute(
         translated,
         linked_source,
         constants,
+        linked: linked_bitcode(descriptor),
     })
 }
 
@@ -314,8 +341,11 @@ pub(in crate::apple::graphics::metal) fn resolve_linked_compute(
         return Ok(input.translated);
     };
     metal_shaders::compile_msl(&joined, &[]).and_then(|library| {
+        let library = Arc::new(library);
         let found = library.specialized(&input.translated.name, &input.constants);
-        found.ok_or_else(|| "the function is gone after linking".to_string())?
+        let linked = found.ok_or_else(|| "the function is gone after linking".to_string())??;
+        vulkan_origins::remember(&linked, &library, &input.constants);
+        Ok(linked)
     })
 }
 

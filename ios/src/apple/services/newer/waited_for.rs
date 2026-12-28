@@ -14,15 +14,13 @@ use crate::apple::shared::described::{extend, Described, BARE};
 
 const NIL: Told = Says(0);
 const NO: Told = Says(0);
-/// `CLAuthorizationStatusDenied` and `MPMediaLibraryAuthorizationStatusDenied`.
-const PLACE_DENIED: isize = 2;
+/// `MPMediaLibraryAuthorizationStatusDenied`.
 const MUSIC_DENIED: isize = 1;
 const SHOP: Told = Failure(
     "SKErrorDomain",
     6,
     "The user has not allowed access to Cloud service information",
 );
-const NO_PLACES: Told = Failure("kCLErrorDomain", 2, "The network is unavailable");
 const NO_GAME_CENTER: Told = Failure(
     "GKErrorDomain",
     6,
@@ -159,37 +157,6 @@ const MEDIA_CALLS: &[Described] = &[
 ];
 
 const OTHER_CALLS: &[Described] = &[
-    Described {
-        name: "CLLocationManager",
-        of_object: &[
-            ("authorizationStatus", Whole(PLACE_DENIED)),
-            ("accuracyAuthorization", Whole(0)),
-            (
-                "requestTemporaryFullAccuracyAuthorizationWithPurposeKey:completion:",
-                Tell(1, &[NO_PLACES]),
-            ),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "CLGeocoder",
-        of_object: &[
-            (
-                "geocodeAddressDictionary:completionHandler:",
-                Tell(1, &[NIL, NO_PLACES]),
-            ),
-            (
-                "geocodeAddressString:inRegion:completionHandler:",
-                Tell(2, &[NIL, NO_PLACES]),
-            ),
-            (
-                "geocodeAddressString:inRegion:preferredLocale:completionHandler:",
-                Tell(3, &[NIL, NO_PLACES]),
-            ),
-            ("geocodePostalAddress:completionHandler:", Tell(1, &[NIL, NO_PLACES])),
-        ],
-        ..BARE
-    },
     Described {
         name: "CMMotionManager",
         of_class: &[("authorizationStatus", Whole(3))],

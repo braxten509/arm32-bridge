@@ -154,18 +154,23 @@ fn mark_edge_visited(visited: &mut [u8], edge: EdgeKey, width: usize) {
     visited[byte_index] |= mask;
 }
 
-fn edge_midpoint(key: EdgeKey, width: usize, height: usize) -> [f32; 2] {
-    if key.vertical {
-        [
-            key.column as f32 / width as f32,
-            1.0 - (key.row as f32 + 0.5) / height as f32,
-        ]
+// The middle of the background pixel across `key` from the shape: outlines run just outside it.
+fn outline_point(binary: &[u8], width: usize, height: usize, key: EdgeKey) -> [f32; 2] {
+    let (column, row) = (key.column as isize, key.row as isize);
+    let before = if key.vertical {
+        (column - 1, row)
     } else {
-        [
-            (key.column as f32 + 0.5) / width as f32,
-            1.0 - key.row as f32 / height as f32,
-        ]
-    }
+        (column, row - 1)
+    };
+    let (column, row) = if binary_pixel(binary, width, height, before.0, before.1) {
+        (column, row)
+    } else {
+        before
+    };
+    [
+        ((column as f32 + 0.5) / width as f32).clamp(0.0, 1.0),
+        (1.0 - (row as f32 + 0.5) / height as f32).clamp(0.0, 1.0),
+    ]
 }
 
 fn next_marching_edge(binary: &[u8], width: usize, height: usize, edge: EdgeKey) -> Option<EdgeKey> {
@@ -248,34 +253,40 @@ fn trace_single_loop(
             break;
         }
         mark_edge_visited(visited, current, width);
-        let point = edge_midpoint(current, width, height);
-        if step == 0 {
-            first_point = point;
-        } else {
-            twice_area += previous_point[0] as f64 * point[1] as f64 - point[0] as f64 * previous_point[1] as f64;
-        }
-        previous_point = point;
-        if step.is_multiple_of(keep_stride) {
-            if scratch.len() >= MAX_POINTS_PER_CONTOUR {
-                let mut write_index = 0usize;
-                for read_index in (0..scratch.len()).step_by(2) {
-                    scratch[write_index] = scratch[read_index];
-                    write_index += 1;
-                }
-                scratch.truncate(write_index);
-                keep_stride = keep_stride.saturating_mul(2);
-                if step.is_multiple_of(keep_stride) {
+        let point = outline_point(binary, width, height, current);
+        // One pixel can lie across two edges in a row; it is one point of the outline.
+        if step == 0 || point != previous_point {
+            if step == 0 {
+                first_point = point;
+            } else {
+                twice_area += previous_point[0] as f64 * point[1] as f64 - point[0] as f64 * previous_point[1] as f64;
+            }
+            previous_point = point;
+            if step.is_multiple_of(keep_stride) {
+                if scratch.len() >= MAX_POINTS_PER_CONTOUR {
+                    let mut write_index = 0usize;
+                    for read_index in (0..scratch.len()).step_by(2) {
+                        scratch[write_index] = scratch[read_index];
+                        write_index += 1;
+                    }
+                    scratch.truncate(write_index);
+                    keep_stride = keep_stride.saturating_mul(2);
+                    if step.is_multiple_of(keep_stride) {
+                        scratch.push(point);
+                    }
+                } else {
                     scratch.push(point);
                 }
-            } else {
-                scratch.push(point);
             }
+            step += 1;
         }
-        step += 1;
         match next_marching_edge(binary, width, height, current) {
             Some(next_edge) => current = next_edge,
             None => break,
         }
+    }
+    if scratch.len() > 1 && scratch.last() == scratch.first() {
+        scratch.pop();
     }
     if step >= 3 {
         twice_area +=

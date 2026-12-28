@@ -15,6 +15,9 @@ import Security
     private var bridge: WebPageBridge?
     private nonisolated let registrar = ObservationRegistrar()
 
+    /// The view that loads for this page, for the kit that puts it on the screen.
+    @_spi(Kits) public var kitWebView: WKWebView { webView }
+
     private init(
         configuration: WebPage.Configuration, decider: (any WebPage.NavigationDeciding)?,
         presenter: (any WebPage.DialogPresenting)?

@@ -25,6 +25,8 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 
 pub(super) const VISION_ERROR_DOMAIN: &str = "com.apple.Vision";
+/// `VNErrorInternalError` (9): a neural request with nothing to run its model on.
+pub(super) const ERROR_INTERNAL: isize = 9;
 /// `VNErrorInvalidImage` (13).
 pub(super) const ERROR_INVALID_IMAGE: isize = 13;
 /// `VNErrorUnsupportedRevision` (16), returned when a request requires a model revision unavailable here.

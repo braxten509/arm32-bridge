@@ -17,6 +17,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use super::argument_encoders::{layout_of, make_encoder};
+use super::backend::chip_features;
 use super::buffers::{
     make_buffer_with_bytes, make_buffer_with_bytes_no_copy, make_buffer_with_length, MAX_BUFFER_LENGTH_BYTES,
 };
@@ -61,6 +62,8 @@ const MAX_THREADGROUP_HEIGHT: usize = 256;
 const MAX_THREADGROUP_DEPTH: usize = 64;
 /// As on phones up to Apple's A12: every texture has to be named before a draw.
 const ARGUMENT_BUFFERS_FIRST_TIER: usize = 0;
+/// Over Vulkan a shader finds any texture by its place, as on the A13 and after.
+const ARGUMENT_BUFFERS_SECOND_TIER: usize = 1;
 const MOST_ARGUMENT_SAMPLERS: usize = 16;
 const HEAP_ALIGNMENT_BYTES: usize = 256;
 const LIBRARY_ERROR_COMPILE_FAILURE: isize = 3;
@@ -190,7 +193,12 @@ pub(super) fn register(registry: &mut Registry) {
 pub(crate) fn system_default_device() -> Id {
     *DEFAULT_DEVICE.get_or_init(|| {
         let device = runtime::alloc_instance(runtime::class_named("MTLDevice"));
-        crate::log!("Metal: created default device {device:#x} (OpenGL ES 3 backend)");
+        let way = if chip_features().is_some() {
+            "Vulkan"
+        } else {
+            "OpenGL ES 3"
+        };
+        crate::log!("Metal: created default device {device:#x} ({way} backend)");
         device
     })
 }
@@ -235,7 +243,11 @@ extern "C" fn device_max_buffer_length(_this: Id, _selector: Sel) -> usize {
 }
 
 extern "C" fn device_argument_support(_this: Id, _selector: Sel) -> usize {
-    ARGUMENT_BUFFERS_FIRST_TIER
+    if chip_features().is_some() {
+        ARGUMENT_BUFFERS_SECOND_TIER
+    } else {
+        ARGUMENT_BUFFERS_FIRST_TIER
+    }
 }
 
 extern "C" fn device_argument_samplers(_this: Id, _selector: Sel) -> usize {

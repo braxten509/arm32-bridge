@@ -77,7 +77,7 @@ fn register_route_classes() {
     add_missing_methods(
         route,
         &[
-            ("inputs", empty_array as usize),
+            ("inputs", super::audio_route::route_inputs as usize),
             ("outputs", super::audio_route::route_outputs as usize),
         ],
     );
@@ -104,8 +104,8 @@ fn register_audio_session_extras() {
             ("inputIsAvailable", stubs::return_false as usize),
             ("isInputAvailable", stubs::return_false as usize),
             ("isInputGainSettable", stubs::return_false as usize),
-            ("inputLatency", zero_double as usize),
-            ("outputLatency", session_io_buffer_duration as usize),
+            ("inputLatency", session_input_latency as usize),
+            ("outputLatency", session_output_latency as usize),
             ("inputNumberOfChannels", zero_integer as usize),
             ("mode", session_mode as usize),
             ("outputDataSource", stubs::return_nil as usize),
@@ -264,10 +264,6 @@ extern "C" fn zero_float(_: Id, _: Sel) -> f32 {
     0.0
 }
 
-extern "C" fn zero_double(_: Id, _: Sel) -> f64 {
-    0.0
-}
-
 extern "C" fn empty_array(_: Id, _: Sel) -> Id {
     collections::array_autoreleased(&[])
 }
@@ -301,6 +297,17 @@ extern "C" fn session_io_buffer_duration(this: Id, _: Sel) -> f64 {
         .map(f64::from_bits)
         .filter(|duration| *duration > 0.0)
         .unwrap_or(DEFAULT_IO_BUFFER_SECONDS)
+}
+
+/// The open stream's delay; before there is one, what the buffer would take.
+extern "C" fn session_output_latency(this: Id, selector: Sel) -> f64 {
+    let delay = crate::apple::audio::sound::output_timing().delay;
+    delay.unwrap_or_else(|| session_io_buffer_duration(this, selector))
+}
+
+/// The recording microphone's delay; nothing while none records.
+extern "C" fn session_input_latency(_: Id, _: Sel) -> f64 {
+    crate::apple::audio::microphone::delay_seconds().unwrap_or(0.0)
 }
 
 extern "C" fn session_override_port(this: Id, _: Sel, port: usize, error_out: *mut Id) -> bool {

@@ -18,7 +18,7 @@ use super::descriptor_parts::{
     ensure_child_array, ensure_child_object, set_copy,
 };
 use super::libraries::function_translated;
-use super::{alloc_tracked, define_metal_class, define_usize_property};
+use super::{alloc_tracked, define_metal_class, define_usize_property, tessellation};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
@@ -109,7 +109,13 @@ pub(super) fn render_pipeline_spec(descriptor: Id) -> Result<RenderPipelineSpec,
         color_attachments,
         alpha_to_coverage: property_get(descriptor, "alphaToCoverageEnabled").unwrap_or(0) != 0,
         rasterization_enabled: property_get(descriptor, "rasterizationEnabled").unwrap_or(1) != 0,
+        extras: tessellation::pipeline_extras(descriptor),
     })
+}
+
+/// `rasterSampleCount` of a render pipeline descriptor, however it was set.
+pub(super) fn sample_count(descriptor: Id) -> usize {
+    property_get(descriptor, "sampleCount").unwrap_or(1) as usize
 }
 
 fn extract_vertex_descriptor(descriptor: Id) -> (Vec<VertexAttributeSpec>, Vec<VertexLayoutSpec>) {
@@ -316,6 +322,7 @@ fn register_pipeline_descriptors() {
             ("reset", render_pipeline_reset as usize),
         ],
     );
+    tessellation::register_properties(render);
     let compute = define_metal_class("MTLComputePipelineDescriptor", "NSObject", &[]);
     methods(
         compute,

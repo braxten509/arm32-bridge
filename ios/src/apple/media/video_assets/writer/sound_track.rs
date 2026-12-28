@@ -397,6 +397,13 @@ impl SoundTrack {
         }
     }
 
+    /// Whether the settings ask for plain samples of 16 bits or more, smallest byte first.
+    pub(super) fn is_plain_little_endian(&self) -> bool {
+        matches!(self.wanted, Wanted::AsItComes | Wanted::Plain)
+            && self.big_endian != Some(true)
+            && self.bits.is_none_or(|bits| bits >= 16)
+    }
+
     /// What the track is said to hold before its first sample.
     pub(super) fn first_media(&self) -> Media {
         let bits = self.bits.unwrap_or(16);

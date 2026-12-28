@@ -1,4 +1,4 @@
-//! `UIImagePickerController`, which has no photos or camera to show here.
+//! `UIImagePickerController` with nothing to show; `photos_ui::camera_screen` takes over on a phone.
 //!
 //! Used by `super::register` during UIKit control setup, so that programs hear that the user cancelled.
 //!
@@ -61,6 +61,8 @@ pub(super) fn register(registry: &mut Registry) {
             ("setShowsCameraControls:", picker_set_shows_controls as usize),
             ("cameraOverlayView", picker_overlay as usize),
             ("setCameraOverlayView:", picker_set_overlay as usize),
+            ("cameraCaptureMode", picker_capture_mode as usize),
+            ("setCameraCaptureMode:", picker_set_capture_mode as usize),
             ("videoQuality", picker_quality as usize),
             ("setVideoQuality:", picker_set_quality as usize),
             ("videoMaximumDuration", picker_duration as usize),
@@ -88,6 +90,13 @@ define_property!(
     true
 );
 define_property!(picker_overlay, picker_set_overlay, "cameraOverlayView", id, 0);
+define_property!(
+    picker_capture_mode,
+    picker_set_capture_mode,
+    "cameraCaptureMode",
+    isize,
+    0
+);
 define_property!(picker_quality, picker_set_quality, "videoQuality", isize, 1);
 define_property!(
     picker_duration,

@@ -18,7 +18,6 @@ use super::backend::backend;
 use super::constants::{
     RESOURCE_CPU_CACHE_MODE_MASK, RESOURCE_STORAGE_MODE_MASK, RESOURCE_STORAGE_MODE_SHIFT, STORAGE_MODE_PRIVATE,
 };
-use super::gles_held::place_of;
 use super::texture_descriptor::texture_descriptor_spec;
 use super::textures::create_texture_backed_by_buffer;
 use super::{argument_encoders, define_metal_class, MetalOrigin, MetalRange, MetalRegion, MetalSize};
@@ -35,7 +34,12 @@ const PURGEABLE_STATE_NON_VOLATILE: usize = 2;
 /// The bytes behind a buffer. Owned memory is kept as a raw pointer because the game writes to it.
 enum BufferMemory {
     Owned(*mut [u8]),
-    External { pointer: *mut u8, deallocator: usize },
+    /// The very bytes the chip reads, where the way offers them: nothing is copied over.
+    Mapped(*mut u8),
+    External {
+        pointer: *mut u8,
+        deallocator: usize,
+    },
 }
 
 unsafe impl Send for BufferMemory {}
@@ -50,6 +54,14 @@ impl Drop for BufferMemory {
 
 fn owned_memory(bytes: Vec<u8>) -> BufferMemory {
     BufferMemory::Owned(Box::into_raw(bytes.into_boxed_slice()))
+}
+
+/// The chip's own bytes where the processor can see them, and a copy of `bytes` where it cannot.
+fn memory_of(handle: u64, bytes: impl FnOnce() -> Vec<u8>) -> BufferMemory {
+    match backend().buffer_contents(handle) {
+        Some(pointer) => BufferMemory::Mapped(pointer),
+        None => owned_memory(bytes()),
+    }
 }
 
 fn valid_length(length: usize) -> bool {
@@ -71,6 +83,7 @@ impl BufferState {
     fn raw_pointer(&self) -> *mut u8 {
         match &self.memory {
             BufferMemory::Owned(bytes) => bytes.cast::<u8>(),
+            BufferMemory::Mapped(pointer) => *pointer,
             BufferMemory::External { pointer, .. } => *pointer,
         }
     }
@@ -144,7 +157,7 @@ pub(super) fn make_buffer_with_length(device: Id, length: usize, options: usize)
         storage_mode,
         cpu_cache_mode,
         resource_options: options,
-        memory: owned_memory(vec![0u8; length]),
+        memory: memory_of(handle, || vec![0u8; length]),
         label: String::new(),
     })
 }
@@ -168,7 +181,7 @@ pub(super) fn make_buffer_with_bytes(device: Id, pointer: *const u8, length: usi
         storage_mode,
         cpu_cache_mode,
         resource_options: options,
-        memory: owned_memory(backing),
+        memory: memory_of(handle, || backing),
         label: String::new(),
     })
 }
@@ -226,7 +239,7 @@ pub(super) fn buffer_memory(object: Id) -> Option<(usize, usize)> {
 
 /// The buffer that an address made from its `gpuAddress` lies in, and how far in it is.
 pub(super) fn buffer_at(address: u64) -> Option<(Id, usize)> {
-    let (handle, offset) = place_of(address);
+    let (handle, offset) = backend().place_of_address(address);
     let table = buffers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (&object, _) = table
         .iter()
@@ -234,12 +247,19 @@ pub(super) fn buffer_at(address: u64) -> Option<(Id, usize)> {
     Some((object, offset))
 }
 
+impl BufferState {
+    /// Whether bytes have to be carried between the game's memory and the chip's.
+    fn keeps_own_copy(&self) -> bool {
+        !matches!(self.memory, BufferMemory::Mapped(_))
+    }
+}
+
 /// Uploads CPU-accessible `MTLBuffer` bytes to the backend GPU buffer before GPU execution.
 pub(super) fn sync_buffer_to_gpu(object: Id) {
     let payload = {
         let guard = buffers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.get(&object).and_then(|state| {
-            (state.storage_mode != STORAGE_MODE_PRIVATE && state.length > 0)
+            (state.keeps_own_copy() && state.storage_mode != STORAGE_MODE_PRIVATE && state.length > 0)
                 .then(|| (state.handle, state.as_slice().to_vec()))
         })
     };
@@ -253,7 +273,8 @@ pub(super) fn sync_buffer_from_gpu(object: Id) {
     let target = {
         let guard = buffers().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.get(&object).and_then(|state| {
-            (state.storage_mode != STORAGE_MODE_PRIVATE && state.length > 0).then_some((state.handle, state.length))
+            let copied = state.keeps_own_copy() && state.storage_mode != STORAGE_MODE_PRIVATE;
+            (copied && state.length > 0).then_some((state.handle, state.length))
         })
     };
     let Some((handle, length)) = target else { return };
@@ -316,11 +337,14 @@ extern "C" fn buffer_contents(this: Id, _selector: Sel) -> usize {
 extern "C" fn buffer_did_modify_range(this: Id, _selector: Sel, range: MetalRange) {
     let update = {
         let guard = buffers().lock().unwrap();
-        guard.get(&this).and_then(|state| {
-            let start = range.location.min(state.length);
-            let end = range.location.saturating_add(range.length).min(state.length);
-            (end > start).then(|| (state.handle, start, state.as_slice()[start..end].to_vec()))
-        })
+        guard
+            .get(&this)
+            .filter(|state| state.keeps_own_copy())
+            .and_then(|state| {
+                let start = range.location.min(state.length);
+                let end = range.location.saturating_add(range.length).min(state.length);
+                (end > start).then(|| (state.handle, start, state.as_slice()[start..end].to_vec()))
+            })
     };
     if let Some((handle, offset, bytes)) = update {
         backend().update_buffer(handle, offset, &bytes);

@@ -15,9 +15,9 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use super::backend::backend;
 use super::buffers::{buffer_info, buffer_memory};
 use super::function_constants::type_room;
-use super::gles_held::address_of;
 use super::samplers_sync::{heap_resources, sampler_handle};
 use super::textures::texture_info;
 use super::{
@@ -77,6 +77,10 @@ pub(super) fn register() {
             ("setTextures:withRange:", set_textures as usize),
             ("setSamplerState:atIndex:", set_sampler as usize),
             ("setSamplerStates:withRange:", set_samplers as usize),
+            ("setVisibleFunctionTable:atIndex:", set_table as usize),
+            ("setIntersectionFunctionTable:atIndex:", set_table as usize),
+            ("setVisibleFunctionTables:withRange:", set_tables as usize),
+            ("setIntersectionFunctionTables:withRange:", set_tables as usize),
             ("constantDataAtIndex:", constant_data as usize),
             ("newArgumentEncoderForBufferAtIndex:", new_inner_encoder as usize),
         ],
@@ -250,12 +254,23 @@ extern "C" fn set_textures(this: Id, _: Sel, textures: *const Id, range: MetalRa
 }
 
 extern "C" fn set_sampler(this: Id, _: Sel, sampler: Id, index: usize) {
-    write_name(this, index, sampler_handle(sampler));
+    write_name(this, index, backend().sampler_name(sampler_handle(sampler)));
 }
 
 extern "C" fn set_samplers(this: Id, _: Sel, samplers: *const Id, range: MetalRange) {
     for (position, sampler) in listed(samplers, range.length) {
         set_sampler(this, 0, sampler, range.location.wrapping_add(position));
+    }
+}
+
+/// A function table is named by its `gpuResourceID`; no table gives 0.
+extern "C" fn set_table(this: Id, _: Sel, table: Id, index: usize) {
+    write_name(this, index, runtime::send(table, "gpuResourceID", &[]) as u64);
+}
+
+extern "C" fn set_tables(this: Id, _: Sel, tables: *const Id, range: MetalRange) {
+    for (position, table) in listed(tables, range.length) {
+        set_table(this, 0, table, range.location.wrapping_add(position));
     }
 }
 
@@ -347,11 +362,11 @@ extern "C" fn use_heaps(this: Id, _: Sel, heaps: *const Id, count: usize, _stage
 }
 
 pub(super) fn buffer_address(buffer: Id, offset: usize) -> u64 {
-    buffer_info(buffer).map_or(0, |(handle, _)| address_of(handle, offset))
+    buffer_info(buffer).map_or(0, |(handle, _)| backend().buffer_address(handle, offset))
 }
 
 fn texture_name(texture: Id) -> u64 {
-    texture_info(texture).map_or(0, |(handle, _)| handle)
+    texture_info(texture).map_or(0, |(handle, _)| backend().texture_name(handle))
 }
 
 /// `gpuAddress` of a buffer, which newer games write into argument buffers themselves.
@@ -366,5 +381,5 @@ pub(super) extern "C" fn texture_resource(this: Id, _: Sel) -> u64 {
 
 /// `gpuResourceID` of a sampler.
 pub(super) extern "C" fn sampler_resource(this: Id, _: Sel) -> u64 {
-    sampler_handle(this)
+    backend().sampler_name(sampler_handle(this))
 }

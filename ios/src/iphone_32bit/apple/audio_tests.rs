@@ -189,6 +189,8 @@ fn graph_pulls_its_mixer_input_from_game_code() {
 #[own_test]
 fn audio_unit_render_gives_32_bit_callers_guest_buffers() {
     let unit = remote_io_unit(44100.0, 1);
+    // Apple renders no unit that was never initialized.
+    assert_eq!(call("AudioUnitInitialize", [unit, 0, 0, 0], &[]).0, 0);
     let (list, flags, stamp) = (alloc(16), alloc(4), alloc(64));
     for (i, word) in [1, 1, 0, 0].iter().enumerate() {
         mem().write_u32(list + i as u32 * 4, *word);

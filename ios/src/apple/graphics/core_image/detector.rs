@@ -1,7 +1,7 @@
 //! Core Image `CIDetector`, `CIFeature` hierarchy, and real QR, rectangle, and text detectors.
 //!
 //! Used by `super::register` and `graphics::vision::algorithms` (which shares rectangle and
-//! grayscale extraction). Uses `super::{barcodes, image, raster, recipe}`, `core_data`,
+//! grayscale extraction). Uses `super::{barcodes, image, quad_corners, raster, recipe}`, `core_data`,
 //! `graphics::geometry`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: feature state types, `register`, public grayscale and rectangle
@@ -13,6 +13,7 @@ use std::sync::Mutex;
 use super::barcodes::{descriptor_for, scan_barcodes};
 use super::counted_class;
 use super::image::recipe_of;
+use super::quad_corners;
 use super::raster::to_encoded;
 use super::recipe::{covering, is_empty, is_endless, Recipe};
 use crate::apple::core_data::{collections, string};
@@ -179,7 +180,7 @@ pub(super) fn recipe_to_grayscale(recipe: &Recipe) -> Option<(Vec<u8>, usize, us
     Some((gray, area.width, area.height, area.x as f64, area.y as f64))
 }
 
-/// Finds high-contrast rectangular regions via Sobel gradient connected-component bounds.
+/// Finds high-contrast four-sided regions among connected Sobel edges, with their real corners.
 pub(crate) fn detect_rectangles(
     gray: &[u8],
     width: usize,
@@ -219,8 +220,10 @@ pub(crate) fn detect_rectangles(
             let (mut min_x, mut max_x) = (start_x, start_x);
             let (mut min_y, mut max_y) = (start_y, start_y);
             let mut count = 0usize;
+            let mut members = Vec::new();
             while let Some((px, py)) = stack.pop() {
                 count += 1;
+                members.push((px as i64, py as i64));
                 min_x = min_x.min(px);
                 max_x = max_x.max(px);
                 min_y = min_y.min(py);
@@ -243,29 +246,27 @@ pub(crate) fn detect_rectangles(
             let box_h = (max_y - min_y + 1) as f64;
             let perimeter = 2.0 * (box_w + box_h);
             if box_w >= min_side && box_h >= min_side && count as f64 >= perimeter * 0.45 {
-                let bottom_y = height as f64 - (max_y + 1) as f64;
-                let top_y = height as f64 - min_y as f64;
-                let bounds = Rect::new(min_x as f64, bottom_y, box_w, box_h);
-                let fill_ratio = (count as f64 / perimeter.max(1.0)).clamp(0.4, 1.0) as f32;
+                // A tilted shape's corners are not those of its bounding box.
+                let (left, right) = (min_x as i64, max_x as i64);
+                let (top, bottom) = (min_y as i64, max_y as i64);
+                let square = [(left, top), (right, top), (right, bottom), (left, bottom)];
+                let corners = quad_corners::four_corners(&members).unwrap_or(square);
+                let all = corners.map(|(column, row)| Point {
+                    x: column as f64,
+                    y: (height as i64 - row - 1) as f64,
+                });
+                let low_x = all.iter().map(|corner| corner.x).fold(f64::MAX, f64::min);
+                let low_y = all.iter().map(|corner| corner.y).fold(f64::MAX, f64::min);
+                let high_x = all.iter().map(|corner| corner.x).fold(f64::MIN, f64::max);
+                let high_y = all.iter().map(|corner| corner.y).fold(f64::MIN, f64::max);
+                let [top_left, top_right, bottom_right, bottom_left] = all;
                 candidates.push(DetectedQuad {
-                    bounds,
-                    top_left: Point {
-                        x: min_x as f64,
-                        y: top_y,
-                    },
-                    top_right: Point {
-                        x: (max_x + 1) as f64,
-                        y: top_y,
-                    },
-                    bottom_right: Point {
-                        x: (max_x + 1) as f64,
-                        y: bottom_y,
-                    },
-                    bottom_left: Point {
-                        x: min_x as f64,
-                        y: bottom_y,
-                    },
-                    confidence: fill_ratio,
+                    bounds: Rect::new(low_x, low_y, high_x - low_x, high_y - low_y),
+                    top_left,
+                    top_right,
+                    bottom_right,
+                    bottom_left,
+                    confidence: (count as f64 / perimeter.max(1.0)).clamp(0.4, 1.0) as f32,
                 });
             }
         }

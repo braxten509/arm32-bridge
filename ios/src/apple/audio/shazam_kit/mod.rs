@@ -26,7 +26,9 @@ use crate::apple::shared::properties::{property_get, property_set, property_set_
 use crate::apple::shared::{counted, done_blocks};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
-use fingerprint::{decode_signature, encode_signature, extract_peaks, frame_duration_for_rate, SpectralPeak};
+use fingerprint::{
+    decode_signature, encode_signature, extract_peaks, frame_duration_for_rate, slice_signature, SpectralPeak,
+};
 
 pub(super) const SHAZAM_ERROR_DOMAIN: &str = "com.apple.ShazamKit";
 /// `SHErrorCodeMatchAttemptFailed` (202).
@@ -211,7 +213,11 @@ fn wire_range_and_signature() {
     );
     methods(
         signature,
-        &[("initWithDataRepresentation:error:", signature_init_data as usize)],
+        &[
+            ("initWithDataRepresentation:error:", signature_init_data as usize),
+            // For the Swift layer's `slices(from:duration:stride:)`.
+            ("gamebridgeSliceFrom:duration:", signature_slice as usize),
+        ],
     );
 
     let generator = runtime::class_named("SHSignatureGenerator");
@@ -240,6 +246,8 @@ fn wire_media_item() {
         &[
             ("valueForProperty:", media_item_value as usize),
             ("objectForKeyedSubscript:", media_item_value as usize),
+            // For the Swift layer's `properties`, which reads every value at once.
+            ("gamebridgeProperties", media_item_properties as usize),
             ("shazamID", media_item_shazam_id as usize),
             ("title", media_item_title as usize),
             ("subtitle", media_item_subtitle as usize),
@@ -313,6 +321,23 @@ extern "C" fn signature_init_data(this: Id, _: Sel, raw: Id, error_out: *mut Id)
     this
 }
 
+/// A new signature of one part of this one, or nil where there is no such part.
+extern "C" fn signature_slice(this: Id, _: Sel, start: f64, duration: f64) -> Id {
+    let raw = property_get(this, "dataRepresentation").unwrap_or(0) as Id;
+    let Some((encoded, length)) = slice_signature(&data::bytes(raw), start, duration) else {
+        return 0;
+    };
+    make_signature(&encoded, length)
+}
+
+fn make_signature(encoded: &[u8], duration: f64) -> Id {
+    let raw = counted::autorelease(data::make(encoded));
+    let signature = counted::autorelease(runtime::alloc_instance(runtime::class_named("SHSignature")));
+    property_set_object(signature, "dataRepresentation", raw);
+    property_set(signature, "duration", duration.to_bits());
+    signature
+}
+
 pub(super) fn read_pcm_mono(buffer: Id) -> Option<(Vec<f32>, f64)> {
     let samples = samples_of(buffer)?;
     let frame_count = samples.length();
@@ -376,12 +401,7 @@ pub(super) extern "C" fn generator_signature(this: Id, _: Sel) -> Id {
         .get(&this)
         .map(|state| (state.peaks.clone(), state.duration, state.frame_duration))
         .unwrap_or_else(|| (Vec::new(), 0.0, frame_duration_for_rate(44_100.0)));
-    let encoded = encode_signature(&peaks, duration, frame_duration);
-    let raw = counted::autorelease(data::make(&encoded));
-    let signature = counted::autorelease(runtime::alloc_instance(runtime::class_named("SHSignature")));
-    property_set_object(signature, "dataRepresentation", raw);
-    property_set(signature, "duration", duration.to_bits());
-    signature
+    make_signature(&encode_signature(&peaks, duration, frame_duration), duration)
 }
 
 extern "C" fn generator_from_asset(_: Class, _: Sel, _asset: Id, completion: usize) {
@@ -418,6 +438,10 @@ extern "C" fn media_item_value(this: Id, _: Sel, key: Id) -> Id {
         return 0;
     }
     runtime::send(dict, "objectForKey:", &[key])
+}
+
+extern "C" fn media_item_properties(this: Id, _: Sel) -> Id {
+    property_get(this, "properties").unwrap_or(0) as Id
 }
 
 extern "C" fn media_item_shazam_id(this: Id, _: Sel) -> Id {

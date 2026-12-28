@@ -14,8 +14,10 @@ use std::sync::OnceLock;
 
 use super::backend::{channels_within, Channels, TextureSpec, OWN_CHANNELS};
 use super::constants::{
-    pixel_format_info, PixelFormatInfo, PIXEL_FORMAT_ALPHA8_UNORM, PIXEL_FORMAT_BGR5551_UNORM,
+    pixel_format_info, PixelFormatInfo, PIXEL_FORMAT_ALPHA8_UNORM, PIXEL_FORMAT_BGR10_ALPHA2_UNORM,
+    PIXEL_FORMAT_BGR5551_UNORM, PIXEL_FORMAT_RED8_UNORM_SRGB, PIXEL_FORMAT_RG8_UNORM_SRGB,
     TEXTURE_TYPE_TWO_DIMENSIONAL_MULTISAMPLE, TEXTURE_TYPE_TWO_DIMENSIONAL_MULTISAMPLE_ARRAY,
+    TEXTURE_USAGE_RENDER_TARGET,
 };
 use super::gles_backend::GlesTexture;
 use super::gles_images::image_substitute;
@@ -35,6 +37,9 @@ use crate::apple::graphics::opengl::{self, Enum};
 use crate::apple::graphics::pvrtc;
 
 const GL_SRGB8_ALPHA8: Enum = 0x8C43;
+const GL_RGB: Enum = 0x1907;
+const GL_SHARED_EXPONENT_COLOR: Enum = 0x8C3D;
+const GL_RGBA16_FLOAT: Enum = 0x881A;
 const GL_RED_INTEGER: Enum = 0x8D94;
 const GL_RG_INTEGER: Enum = 0x8228;
 const GL_RGBA_INTEGER: Enum = 0x8D99;
@@ -115,6 +120,9 @@ const RG_IN_RGBA: Channels = [OWN_CHANNELS[0], OWN_CHANNELS[1], 0, 1];
 const GL_RED: Enum = 0x1903;
 const GL_RG: Enum = 0x8227;
 
+/// Three channels widened into an RGBA substitute: (r, g, b, 1).
+const RGB_IN_RGBA: Channels = [OWN_CHANNELS[0], OWN_CHANNELS[1], OWN_CHANNELS[2], 1];
+
 /// What the backend remembers of a new texture.
 pub(super) fn describe_texture(gl_name: u32, target: Enum, spec: &TextureSpec) -> GlesTexture {
     let format = pixel_format_info(spec.pixel_format);
@@ -123,6 +131,7 @@ pub(super) fn describe_texture(gl_name: u32, target: Enum, spec: &TextureSpec) -
         gl_name,
         target,
         original_internal: format.gl_internal,
+        bgra: format.is_bgra,
         stored_internal,
         srgb: stored_internal == GL_SRGB8_ALPHA8,
         smoothable: is_filterable_stored(stored_internal, &format),
@@ -132,6 +141,18 @@ pub(super) fn describe_texture(gl_name: u32, target: Enum, spec: &TextureSpec) -
 
 /// The OpenGL format a texture's pixels are stored in, including writable-image substitutes.
 pub(super) fn stored_format_for(spec: &TextureSpec, format: &PixelFormatInfo) -> Enum {
+    // OpenGL ES has no sRGB of one or two channels without an extension, so those take four.
+    if matches!(
+        spec.pixel_format,
+        PIXEL_FORMAT_RED8_UNORM_SRGB | PIXEL_FORMAT_RG8_UNORM_SRGB
+    ) {
+        return GL_SRGB8_ALPHA8;
+    }
+    // It draws into no shared-exponent format; levels below the first may be drawn too.
+    let drawn = spec.usage & TEXTURE_USAGE_RENDER_TARGET != 0 || spec.mipmap_level_count > 1;
+    if format.gl_internal == GL_SHARED_EXPONENT_COLOR && drawn {
+        return GL_RGBA16_FLOAT;
+    }
     image_substitute(format, spec.usage)
         .or_else(|| stand_in(format))
         .unwrap_or(format.gl_internal)
@@ -169,6 +190,8 @@ pub(super) fn set_first_look(gl_name: u32, target: Enum, spec: &TextureSpec) {
             RED_IN_RGBA
         } else if widened_rgba && matches!(info.gl_format, GL_RG | GL_RG_INTEGER) {
             RG_IN_RGBA
+        } else if widened_rgba && info.gl_format == GL_RGB {
+            RGB_IN_RGBA
         } else {
             OWN_CHANNELS
         };
@@ -180,6 +203,13 @@ pub(super) fn set_first_look(gl_name: u32, target: Enum, spec: &TextureSpec) {
         }
         opengl::glBindTexture(target, 0);
     }
+}
+
+/// Turns a `BGR10A2` pixel into `RGB10A2`, which OpenGL ES has, or back.
+pub(super) fn swap_red_and_blue_of_ten(pixel: &mut [u8]) {
+    let word = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
+    let swapped = word & 0xC00F_FC00 | (word & 0x3FF) << 20 | (word >> 20) & 0x3FF;
+    pixel.copy_from_slice(&swapped.to_le_bytes());
 }
 
 /// Makes a texture with several samples per pixel, which smooths edges; needs OpenGL ES 3.1.
@@ -430,6 +460,11 @@ pub(super) fn upload_texture_with_current_context(
                     for pixel in packed[destination_offset..destination_offset + available].chunks_exact_mut(2) {
                         let moved = u16::from_le_bytes([pixel[0], pixel[1]]).rotate_left(1);
                         pixel.copy_from_slice(&moved.to_le_bytes());
+                    }
+                }
+                if spec.pixel_format == PIXEL_FORMAT_BGR10_ALPHA2_UNORM {
+                    for pixel in packed[destination_offset..destination_offset + available].chunks_exact_mut(4) {
+                        swap_red_and_blue_of_ten(pixel);
                     }
                 }
                 if format.is_bgra && pixel_size == 4 {

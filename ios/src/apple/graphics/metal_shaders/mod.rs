@@ -21,11 +21,14 @@ mod air_math;
 mod air_memory;
 mod air_metadata;
 mod air_operators;
+mod air_pointer_selects;
 mod air_samplers;
 mod air_to_glsl;
 mod air_values;
 mod argument_layouts;
 mod bitcode;
+mod bitcode_attributes;
+mod bitcode_calls;
 mod bitcode_functions;
 mod bitcode_metadata;
 mod bitcode_model;
@@ -35,6 +38,7 @@ mod glsl_shapes;
 mod glsl_subgroups;
 mod glsl_textures;
 mod linking;
+mod listed_constants;
 mod metallib;
 mod msl_argument_buffers;
 mod msl_attributes;
@@ -62,10 +66,12 @@ mod msl_tables;
 mod msl_templates;
 mod msl_texture_arrays;
 mod msl_textures;
+mod msl_to_air;
 mod msl_to_glsl;
 mod msl_type_parser;
 mod msl_types;
 mod reflection;
+mod spirv;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -75,11 +81,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 pub use argument_layouts::{ArgumentLayout, ArgumentSlot, HeldKind, HELD_BYTES};
 pub(crate) use bitcode_model::{AirConstant, AirFunction, AirGlobalValue, AirInstruction, AirModule};
-pub(crate) use glsl_shapes::STRAIGHT_MARK;
-pub use linking::{function_number, signatures, Signature};
+pub(crate) use glsl_shapes::{stage_prefix, PIXEL_SAMPLER, STRAIGHT_MARK};
+pub use linking::{function_number, signatures, Signature, TABLE_HEADER_BYTES};
 pub use reflection::{
     ReflectedArgument, ReflectedArgumentKind, ReflectedArray, ReflectedMember, ReflectedStruct, DATA_TYPE_ARRAY,
     DATA_TYPE_NONE, DATA_TYPE_POINTER, DATA_TYPE_STRUCT,
+};
+pub use spirv::{
+    keep_shaders_without_glsl, root_table, LinkedFunction, SpirvGeometry, SpirvNeeds, SpirvOptions, SpirvShader,
+    SpirvVarying, VaryingNumeric,
 };
 
 /// The line that sets a compute shader's group size, which the game only names when it runs it.
@@ -327,7 +337,10 @@ pub struct ShaderLibrary {
     pub source: Option<Arc<str>>,
     /// The functions that function tables can hold, by name.
     pub visible: Vec<String>,
+    /// The functions OpenGL ES cannot run, such as those of patches, by name.
+    pub untranslated: Vec<String>,
     specialized_cache: SpecializationCache,
+    spirv_cache: spirv::Cache,
 }
 
 /// What a library was made of.
@@ -464,10 +477,11 @@ pub fn compile_metallib(bytes: &[u8]) -> Result<ShaderLibrary, String> {
         .functions
         .iter()
         .map(|entry| (entry.name.as_str(), translate_entry(entry, &ConstantValues::default())));
-    let mut library = collect_library(results)?;
-    if library.functions.iter().any(|function| !function.constants.is_empty()) {
-        library.origin = Some(Origin::Archive(bytes.into()));
-    }
+    let mut library = collect_library(results, spirv::keeps_shaders_without_glsl())?;
+    // What is no entry point of a pipeline is found by name too, for a function table.
+    library.visible = archive.others.iter().map(|(name, _)| name.clone()).collect();
+    // Kept for other constants and for making SPIR-V later.
+    library.origin = Some(Origin::Archive(bytes.into()));
     Ok(library)
 }
 
@@ -536,45 +550,62 @@ fn translate_msl(source: &str, defines: &[(String, String)]) -> Result<ShaderLib
     }
     let tokens = msl_lexer::tokenize(&preprocessed)?;
     let program = msl_parser::parse_program(&tokens, &ConstantValues::default())?;
-    let results = msl_to_glsl::translate_program(&program)?;
+    // With SPIR-V as a second way out, what OpenGL ES cannot run is still in the library.
+    let keep_without_glsl = spirv::keeps_shaders_without_glsl();
+    let results = match msl_to_glsl::translate_program(&program) {
+        Ok(results) => results,
+        Err(reason) if keep_without_glsl => program
+            .functions
+            .iter()
+            .filter(|function| function.stage.is_some())
+            .map(|function| (function.name.as_str(), Err(reason.clone())))
+            .collect(),
+        Err(reason) => return Err(reason),
+    };
     let first_failure = results
         .iter()
         .find_map(|(name, result)| Some((name, result.as_ref().err()?)));
     if let Some((name, reason)) = first_failure {
         keep_failed(source, &format!("{name}: {reason}"));
     }
-    let mut library = collect_library(results.into_iter())?;
+    let mut library = collect_library(results.into_iter(), keep_without_glsl)?;
     library.visible = program.visible.clone();
     library.source = Some(preprocessed.into());
-    if !program.constants.is_empty() {
-        library.origin = Some(Origin::Source(tokens.into()));
-    }
+    // Kept for other constants and for making SPIR-V later.
+    library.origin = Some(Origin::Source(tokens.into()));
     Ok(library)
 }
 
 /// Keeps the functions that translated and reports the rest.
+///
+/// With `keep_empty`, a library none of whose functions translated is still a library.
 fn collect_library<'a>(
     results: impl Iterator<Item = (&'a str, Result<TranslatedFunction, String>)>,
+    keep_empty: bool,
 ) -> Result<ShaderLibrary, String> {
     let mut functions = Vec::new();
     let mut first_failure = None;
+    let mut untranslated = Vec::new();
     for (name, result) in results {
         match result {
             Ok(function) => functions.push(function),
             Err(reason) => {
                 crate::log!("Metal shader {name}: not translated: {reason}");
                 first_failure.get_or_insert_with(|| format!("Metal shader {name}: {reason}"));
+                untranslated.push(name.to_string());
             }
         }
     }
     match first_failure {
-        Some(reason) if functions.is_empty() => Err(reason),
+        Some(reason) if functions.is_empty() && !keep_empty => Err(reason),
         _ => Ok(ShaderLibrary {
             functions,
             origin: None,
             source: None,
             visible: Vec::new(),
+            untranslated,
             specialized_cache: SpecializationCache::default(),
+            spirv_cache: spirv::Cache::default(),
         }),
     }
 }
