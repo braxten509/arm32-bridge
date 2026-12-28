@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
-use super::{copy_activity, providers};
+use super::{copy_activity, phone, providers};
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::graphics::layers::send_struct;
@@ -226,6 +226,7 @@ fn eligible_activities(controller: Id) -> Vec<Id> {
         .collect();
     let mut candidates = collections::array_items(get_id(controller, "applicationActivities"));
     candidates.push(copy_activity());
+    candidates.extend(phone::activity());
 
     let mut allowed = Vec::new();
     for activity in candidates {

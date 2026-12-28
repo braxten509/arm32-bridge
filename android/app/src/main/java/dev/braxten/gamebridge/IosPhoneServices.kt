@@ -1,0 +1,304 @@
+// The one door between an iPhone game and the phone's services: notifications, links, sharing and later ones.
+//
+// Used by IosGameActivity.kt, which passes on the game's commands and the screen's life. The game's side is
+// ios/src/apple/services/phone_services, joined by ios/src/loader/android_services.rs. Uses one file for each
+// service (IosNotifications.kt, IosLinks.kt, IosSharing.kt).
+//
+// To add a service, write a class that is a PhoneService and add it to the list in IosPhoneServices.start.
+// Main parts: IosServiceNatives, PhoneService, PhoneScreen (what a service gets), and IosPhoneServices.
+
+package dev.braxten.gamebridge
+
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import java.io.File
+
+/** Stands between the words of a command or of news. */
+internal const val BETWEEN_WORDS = "\u001f"
+
+/** The game's side of the phone's services (ios/src/loader/android_services.rs). */
+internal object IosServiceNatives {
+    /** Tells before the game starts which services there are, their names joined with [BETWEEN_WORDS]. */
+    external fun available(names: String)
+
+    /** News of request `request`, or (0) by itself. The event "cancelled" means a request gets no answer. */
+    external fun news(
+        service: String,
+        request: Long,
+        event: String,
+        words: String,
+        bytes: ByteArray?,
+    )
+}
+
+/** One of the phone's services for a game. */
+internal interface PhoneService {
+    val name: String
+
+    /** The Android permissions it needs, asked only when the game asks to use it. */
+    val permissions: List<String> get() = emptyList()
+
+    /** Whether Android lets Game Bridge use it now. */
+    fun allowed(screen: PhoneScreen): Boolean =
+        permissions.all { screen.activity.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+
+    /** Just before the game starts. */
+    fun start() {}
+
+    /** A command of the game, on the screen's thread. A `request` other than 0 is owed one piece of news. */
+    fun command(
+        request: Long,
+        command: String,
+        words: List<String>,
+        bytes: ByteArray?,
+    ) {}
+
+    /** A question the game waits for, on the game's own thread. */
+    fun now(
+        command: String,
+        words: List<String>,
+    ): String? = null
+
+    fun pause() {}
+
+    fun resume() {}
+
+    /** The screen goes away. */
+    fun stop() {}
+
+    /** An activity started for `request` came back. */
+    fun activityResult(
+        request: Long,
+        result: Int,
+        data: Intent?,
+    ) {}
+
+    /** The screen was opened or brought to the front with this request. */
+    fun opened(intent: Intent) {}
+}
+
+/** What a service gets of the game's screen. */
+internal class PhoneScreen(
+    val activity: Activity,
+    val gameId: String,
+    val app: File,
+    val home: File,
+) {
+    /** The requests still owed an answer, by service. */
+    private val owed = mutableSetOf<Pair<String, Long>>()
+
+    /** Activities that are to come back, by the number Android was given. */
+    private val started = mutableMapOf<Int, Pair<String, Long>>()
+    private var startedCount = 0
+
+    /** Tells the game news; with a `request`, only if it is still owed. */
+    @Synchronized
+    fun news(
+        service: String,
+        request: Long,
+        event: String,
+        words: List<String> = emptyList(),
+        bytes: ByteArray? = null,
+    ) {
+        if (request != 0L && !owed.remove(service to request)) return
+        IosServiceNatives.news(service, request, event, words.joinToString(BETWEEN_WORDS), bytes)
+    }
+
+    @Synchronized
+    fun owe(
+        service: String,
+        request: Long,
+    ) {
+        if (request != 0L) owed.add(service to request)
+    }
+
+    /** Opens `intent` for an answer, which the service gets in `activityResult`; false when nothing can. */
+    fun startForResult(
+        service: String,
+        request: Long,
+        intent: Intent,
+    ): Boolean {
+        val code = FIRST_RESULT + startedCount++ % MOST_CODES
+        started[code] = service to request
+        return try {
+            activity.startActivityForResult(intent, code)
+            true
+        } catch (_: ActivityNotFoundException) {
+            started.remove(code)
+            false
+        } catch (_: SecurityException) {
+            started.remove(code)
+            false
+        }
+    }
+
+    fun whose(code: Int) = started.remove(code)
+
+    /** Every request still owed is answered as cancelled. */
+    @Synchronized
+    fun cancelAll() {
+        for ((service, request) in owed.toList()) news(service, request, "cancelled")
+        started.clear()
+    }
+
+    private companion object {
+        const val FIRST_RESULT = 0x5500
+        const val MOST_CODES = 0x100
+    }
+}
+
+/** The services of the game's screen. */
+internal class IosPhoneServices(
+    private val activity: Activity,
+) {
+    private var screen: PhoneScreen? = null
+    private var services = emptyMap<String, PhoneService>()
+
+    /** Permission questions Android has up, by the number it was given. */
+    private val questions = mutableMapOf<Int, Pair<PhoneService, Long>>()
+    private var asked = 0
+
+    /** Taps and links that came before the services were there, for them to hear once. */
+    private val early = mutableListOf<Intent>()
+
+    /** Tells the game, just before it starts, what this phone has. */
+    fun start(
+        gameId: String,
+        app: File,
+        home: File,
+        isResumed: Boolean,
+    ) {
+        val screen = PhoneScreen(activity, gameId, app, home)
+        this.screen = screen
+        val list =
+            listOf<PhoneService>(
+                IosNotifications(screen),
+                IosLinks(screen),
+                IosSharing(screen),
+            )
+        services = list.associateBy { it.name }
+        list.forEach { it.start() }
+        IosServiceNatives.available(list.joinToString(BETWEEN_WORDS) { it.name })
+        if (isResumed) resume()
+        opened(activity.intent)
+        early.forEach(::opened)
+        early.clear()
+    }
+
+    /** A command of the game, on the screen's thread. */
+    fun command(
+        name: String,
+        command: String,
+        words: String,
+        bytes: ByteArray?,
+        request: Long,
+    ) {
+        val screen = screen
+        val service = services[name]
+        if (screen == null || service == null) {
+            if (request != 0L) IosServiceNatives.news(name, request, "cancelled", "", null)
+            return
+        }
+        screen.owe(name, request)
+        if (command == "permission") {
+            ask(screen, service, request)
+        } else {
+            service.command(request, command, words.split(BETWEEN_WORDS), bytes)
+        }
+    }
+
+    /** A question the game waits for, on its own thread. */
+    fun now(
+        name: String,
+        command: String,
+        words: String,
+    ): String? {
+        val screen = screen ?: return null
+        val service = services[name] ?: return null
+        if (command == "allowed") return if (service.allowed(screen)) "1" else "0"
+        return service.now(command, words.split(BETWEEN_WORDS))
+    }
+
+    private fun ask(
+        screen: PhoneScreen,
+        service: PhoneService,
+        request: Long,
+    ) {
+        if (service.allowed(screen) || service.permissions.isEmpty()) {
+            screen.news(service.name, request, if (service.allowed(screen)) "allowed" else "never")
+            return
+        }
+        val code = FIRST_QUESTION + asked++ % MOST_QUESTIONS
+        questions[code] = service to request
+        activity.requestPermissions(service.permissions.toTypedArray(), code)
+    }
+
+    /** Takes Android's answer to a permission question if it is one of these. */
+    fun answered(
+        code: Int,
+        permissions: Array<out String>,
+        results: IntArray,
+    ): Boolean {
+        val (service, request) = questions.remove(code) ?: return false
+        val screen = screen ?: return true
+        val refusedForGood =
+            permissions.indices.any {
+                results.getOrNull(it) != PackageManager.PERMISSION_GRANTED &&
+                    !activity.shouldShowRequestPermissionRationale(permissions[it])
+            }
+        val event =
+            when {
+                results.isEmpty() -> "cancelled"
+
+                service.allowed(screen) -> "allowed"
+
+                // Granted, yet switched off in Android's settings; or Android no longer asks.
+                results.all { it == PackageManager.PERMISSION_GRANTED } || refusedForGood -> "never"
+
+                else -> "refused"
+            }
+        screen.news(service.name, request, event)
+        return true
+    }
+
+    /** Takes the activity result if a service started that activity. */
+    fun result(
+        code: Int,
+        result: Int,
+        data: Intent?,
+    ): Boolean {
+        val (name, request) = screen?.whose(code) ?: return false
+        services[name]?.activityResult(request, result, data)
+        return true
+    }
+
+    fun opened(intent: Intent) {
+        // Brought back from the recent apps with the request it was first opened with: already heard.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        if (screen == null) {
+            early.add(intent)
+        } else {
+            services.values.forEach { it.opened(intent) }
+        }
+    }
+
+    fun pause() = services.values.forEach { it.pause() }
+
+    fun resume() = services.values.forEach { it.resume() }
+
+    fun close() {
+        services.values.forEach { it.stop() }
+        screen?.cancelAll()
+        screen = null
+        services = emptyMap()
+        questions.clear()
+        early.clear()
+    }
+
+    private companion object {
+        const val FIRST_QUESTION = 0x5400
+        const val MOST_QUESTIONS = 0x100
+    }
+}

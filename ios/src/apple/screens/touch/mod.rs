@@ -33,7 +33,7 @@ use crate::loader::symbols::Registry;
 pub(crate) use delivery::heard_by;
 #[cfg(feature = "own_tests")]
 pub(crate) use delivery::{content_delay_passed, deliver_in, touch_seq};
-pub use delivery::{deliver, fingers_down};
+pub use delivery::{deliver, fingers_down, seconds_since_touch};
 #[cfg(feature = "own_tests")]
 pub(crate) use geometry::origin_in_window;
 pub(crate) use geometry::screen_to_window_with;

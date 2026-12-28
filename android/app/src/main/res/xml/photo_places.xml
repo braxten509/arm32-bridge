@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The only folder the phone's camera app is lent (IosPhotoPicker.kt). -->
+<!-- The only folders other apps are ever lent from: the camera app's photo (IosPhotoPicker.kt), and copies of
+     what an iPhone game shares (IosSharing.kt). -->
 <paths>
     <cache-path
         name="camera"
         path="camera/" />
+    <cache-path
+        name="shared"
+        path="shared/" />
 </paths>

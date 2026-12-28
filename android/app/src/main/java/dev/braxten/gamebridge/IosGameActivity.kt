@@ -1,11 +1,10 @@
 // The full-screen Android screen that runs an iPhone game, in its own process.
 // Used by IphoneGames.kt (it starts the screen); its native methods are called from the Rust iPhone layer (ios/src/android.rs).
-// Uses IosPicturesView.kt, IosPhoneViews.kt, IosSensors.kt, IosControllers.kt, IosVibration.kt, KeyboardInput.kt, IosPhotoPicker.kt, IosActivityHelpers.kt, IphoneScreen.kt, GameSettings.kt and Plist.kt.
+// Uses IosPicturesView.kt, IosPhoneViews.kt, IosSensors.kt, IosControllers.kt, IosVibration.kt, KeyboardInput.kt, IosPhotoPicker.kt, IosServicesActivity.kt, IosActivityHelpers.kt, IphoneScreen.kt, GameSettings.kt and Plist.kt.
 // Main parts: lifecycle (create, pause, resume), the game surface, touches, controllers, video, sound interruptions, and the native calls.
 
 package dev.braxten.gamebridge
 
-import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.os.Handler
@@ -31,7 +30,7 @@ import java.io.File
  * Game Bridge down with it.
  */
 class IosGameActivity :
-    Activity(),
+    IosServicesActivity(),
     SurfaceHolder.Callback {
     companion object {
         /** The game running in this process (one per process), or null. */
@@ -201,7 +200,7 @@ class IosGameActivity :
             recreate()
             return
         }
-        switchingGames(intent)
+        if (!switchingGames(intent)) tellPhoneServices(intent)
     }
 
     /** The game's folder; a shortcut made before the game moved into the Game Bridge folder still has the old one. */
@@ -262,6 +261,7 @@ class IosGameActivity :
         }
         nativeSetVibrates(vibration.phoneVibrates)
         phoneViews?.start(this, iosGameId(File(app)))
+        startPhoneServices(iosGameId(File(app)), File(app), File(home), resumed)
         val gameNetwork =
             IosNetwork(
                 applicationContext,

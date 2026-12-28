@@ -43,6 +43,7 @@ pub fn register(registry: &mut Registry) {
     core_data::foundation::register(registry);
     services::app::register(registry);
     screens::views::register(registry);
+    services::links::register();
     graphics::layers::register();
     graphics::animation::register(registry);
     screens::controls::register(registry);

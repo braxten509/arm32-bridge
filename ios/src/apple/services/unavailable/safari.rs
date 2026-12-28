@@ -9,7 +9,7 @@
 //! Main parts, in order: `register`, `SFSafariViewController` methods, and its configuration.
 
 use super::{delegate, get_id, safari_page};
-use crate::apple::core_data::string;
+use crate::apple::core_data::{collections, string};
 use crate::apple::screens::controls::{not_drawn, tell};
 use crate::apple::screens::web_pages;
 use crate::apple::shared::object::{define_class, methods};
@@ -50,6 +50,15 @@ pub(super) fn register() {
 }
 
 extern "C" fn safari_init(this: Id, _: Sel, url: Id) -> Id {
+    if url != 0 {
+        let scheme = string::get(runtime::send(url, "scheme", &[])).to_ascii_lowercase();
+        if scheme != "http" && scheme != "https" {
+            // Apple documents that only web addresses may be given.
+            let reason = "The specified URL has an unsupported scheme. Only HTTP and HTTPS URLs are supported.";
+            collections::raise_named("NSInvalidArgumentException", reason.into());
+            return 0;
+        }
+    }
     if web_pages::is_available() && property_get(this, PRESENTATION).is_none() {
         // Safari covers the whole screen unless the game says otherwise.
         property_set(this, PRESENTATION, FULL_SCREEN);

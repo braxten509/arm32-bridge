@@ -1,6 +1,6 @@
 //! `UIDocumentInteractionController`: file UTI/name/icon metadata, Quick Look preview, and action menus.
 //!
-//! Used by `super::register_late`. Uses `super::{control, fonts, helpers}`, `screens::{traits, views}`,
+//! Used by `super::register_late`. Uses `super::{control, fonts, helpers, phone_share}`, `screens::{traits, views}`,
 //! `core_data::{collections, string}`, `graphics::{drawing, geometry, layers}`, `shared`, and
 //! `apple_objects::runtime`.
 //!
@@ -14,12 +14,15 @@ use super::fonts::{font, BOLD_FONT, SYSTEM_FONT};
 use super::helpers::{
     colored, copied, frame_of, get_id, new_view_named, tell, text_of, view_class, OBJECT_INSTANCE_SIZE,
 };
-use crate::apple::core_data::{collections, string};
+use super::phone_documents::mime_of;
+use super::phone_share::{self, SERVICE};
+use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::drawing::symbol_picture;
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::traits::{shade_color, Shade};
 use crate::apple::screens::views::{key_window, place_upright};
+use crate::apple::services::phone_services::{self, News};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
@@ -90,6 +93,7 @@ pub(super) fn register() {
             ("_documentClosePreview:", close_preview_tapped as usize),
             ("_documentQuickLook:", quick_look_tapped as usize),
             ("_documentCopy:", copy_tapped as usize),
+            ("_documentShareOut:", share_out_tapped as usize),
             ("_documentCancelMenu:", cancel_menu_tapped as usize),
         ],
     );
@@ -355,6 +359,13 @@ fn show_menu(this: Id, kind: u64) -> bool {
     if path.is_empty() || window == 0 {
         return false;
     }
+    // As on an iPhone, the menu doesn't show when no app can open the file.
+    let words = [path.clone(), mime_of_controller(this)];
+    let opens = phone_share::on_phone()
+        && phone_services::ask_now(SERVICE, "can_view", &[&words[0], &words[1]]).as_deref() == Some("1");
+    if kind == MENU_OPEN_IN && phone_share::on_phone() && !opens {
+        return false;
+    }
     dismiss_menu_internal(this);
     let listener = delegate(this, 0);
     let will_message = if kind == MENU_OPTIONS {
@@ -397,6 +408,9 @@ fn show_menu(this: Id, kind: u64) -> bool {
     let mut rows: Vec<(&str, &str)> = Vec::new();
     if kind == MENU_OPTIONS && load_preview_payload(&path).is_some() {
         rows.push(("Quick Look", "_documentQuickLook:"));
+    }
+    if opens {
+        rows.push(("Open in…", "_documentShareOut:"));
     }
     rows.push(("Copy", "_documentCopy:"));
 
@@ -533,6 +547,49 @@ extern "C" fn copy_tapped(overlay: Id, _: Sel, _sender: Id) {
         }
     }
     dismiss_menu_internal(owner);
+}
+
+fn mime_of_controller(this: Id) -> String {
+    mime_of(&text_of(uti(this, 0)))
+}
+
+/// Hands the file to an app of the phone that the player picks.
+extern "C" fn share_out_tapped(overlay: Id, _: Sel, _sender: Id) {
+    let owner = property_get(overlay, "documentOwner").unwrap_or(0) as Id;
+    if owner == 0 {
+        return;
+    }
+    let words = [file_path(owner), mime_of_controller(owner)];
+    counted::retain(owner);
+    dismiss_menu_internal(owner);
+    let sent = phone_services::ask_and_wait_for_news(SERVICE, "view", &[&words[0], &words[1]], None, move |news| {
+        run_loop::later::later(move || shared_out(owner, news));
+    });
+    if !sent {
+        counted::release(owner);
+    }
+}
+
+/// Tells the delegate which app the file went to, when the player chose one.
+fn shared_out(owner: Id, news: Option<News>) {
+    let app = news
+        .filter(|news| news.event == "done")
+        .and_then(|news| news.words.first().cloned());
+    if let Some(app) = app {
+        let app = string::hand_out(&app);
+        let listener = delegate(owner, 0);
+        tell(
+            listener,
+            "documentInteractionController:willBeginSendingToApplication:",
+            &[owner, app],
+        );
+        tell(
+            listener,
+            "documentInteractionController:didEndSendingToApplication:",
+            &[owner, app],
+        );
+    }
+    counted::release(owner);
 }
 
 extern "C" fn cancel_menu_tapped(overlay: Id, _: Sel, _sender: Id) {

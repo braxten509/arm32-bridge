@@ -203,6 +203,11 @@ pub fn mime_name_of_ending(ending: &str) -> Option<&'static str> {
     with_tag(ENDING_CLASS, ending).find_map(|kind| kind.mime_names.first().copied())
 }
 
+/// How a server names files of this kind, when it is known.
+pub fn mime_name_of_kind(identifier: &str) -> Option<&'static str> {
+    find(identifier)?.mime_names.first().copied()
+}
+
 /// The kind of files with this ending.
 pub fn kind_of_ending(ending: &str) -> Option<&'static str> {
     with_tag(ENDING_CLASS, ending).next().map(|kind| kind.identifier)

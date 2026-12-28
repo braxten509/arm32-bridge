@@ -4,11 +4,11 @@
 //! paths, or system settings. Uses `apple::shared`, `apple_objects`, `apple_system`, and `loader`.
 //!
 //! Main parts, in order: `accessibility`, `app`, `apple_archive`, `authentication_services`, `background_scheduler`, `branded_buttons`, `contacts`, `contacts_framework`, `contact_access`, `credentials`, `extras`, `file_kinds`, `game_center`, `game_controller`,
-//! `gameplay_kit`, `haptics`, `item_providers`, `map_math`, `natural_language`, `network`, `newer`, `os_log_store`, `pass_kit`, `paths`, `photos_ui`, `services`, `small_classes`, `store_kit`, `system`,
+//! `gameplay_kit`, `haptics`, `item_providers`, `links`, `map_math`, `natural_language`, `network`, `newer`, `os_log_store`, `pass_kit`, `paths`, `photos_ui`, `services`, `small_classes`, `store_kit`, `system`,
 //! `unavailable`, `user_activity`, `web_kit`, and `xpc`.
 
 pub use gamebridge_base::apple::services::{
-    background_tasks, connectivity, extras, file_kinds, haptics, paths, small_classes,
+    background_tasks, connectivity, extras, file_kinds, haptics, paths, phone_services, small_classes,
 };
 
 pub mod accessibility;
@@ -29,6 +29,7 @@ pub mod gameplay_kit;
 pub(crate) mod gss_authentication;
 mod gss_tokens;
 pub mod item_providers;
+pub mod links;
 pub mod map_kit;
 pub mod map_math;
 pub mod natural_language;

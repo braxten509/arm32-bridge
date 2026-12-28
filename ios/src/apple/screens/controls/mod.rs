@@ -67,6 +67,8 @@ mod newer_views;
 mod notifications;
 mod page_and_split;
 pub(in crate::apple::screens) mod page_control;
+mod phone_documents;
+pub mod phone_share;
 mod picture_picker;
 pub(super) mod presenting;
 pub mod presses;
@@ -276,5 +278,6 @@ pub(crate) fn register_late() {
     image_assets::register();
     activities::register();
     document_interaction::register();
+    phone_documents::register();
     video_editor::register();
 }

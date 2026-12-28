@@ -13,6 +13,7 @@ mod extension_classes;
 mod identities;
 mod requests;
 mod web_session;
+mod web_session_page;
 
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;

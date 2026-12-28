@@ -130,6 +130,7 @@ pub mod apple {
         pub mod file_kinds;
         pub mod haptics;
         pub mod paths;
+        pub mod phone_services;
         pub mod small_classes;
         pub mod system;
 

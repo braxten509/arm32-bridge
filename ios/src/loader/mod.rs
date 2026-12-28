@@ -5,7 +5,7 @@
 //!
 //! Main parts, in order: the base part's modules, `start` and `pretend_video`, the 32-bit translator's
 //! link, and the Android bridge (`android`, `android_controllers`, `android_photos`, `android_pointing`,
-//! `android_print`, `android_video`, `android_web`, `java_text`).
+//! `android_print`, `android_services`, `android_video`, `android_web`, `java_text`).
 
 pub use gamebridge_base::loader::*;
 
@@ -23,6 +23,8 @@ pub(crate) mod android_photos;
 mod android_pointing;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod android_print;
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+mod android_services;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod android_video;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]

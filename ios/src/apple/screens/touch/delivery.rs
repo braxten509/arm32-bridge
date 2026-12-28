@@ -39,6 +39,8 @@ const MAX_SCROLL_ANCESTORS: usize = 256;
 const LOGGED_INITIAL_TOUCHES: usize = 12;
 
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
+/// When a finger last came down or left, for what only the player's own touch may do.
+static LAST_TOUCH: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 pub(super) static TOUCHES: Mutex<Option<HashMap<i32, Touch>>> = Mutex::new(None);
 
 pub(super) struct Touch {
@@ -65,6 +67,12 @@ pub fn fingers_down() -> bool {
         .is_some_and(|touches| !touches.is_empty())
 }
 
+/// How long ago a finger came down or left; `None` before the first one.
+pub fn seconds_since_touch() -> Option<f64> {
+    let last = LAST_TOUCH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    last.map(|last| last.elapsed().as_secs_f64())
+}
+
 /// Queues Android's current sample and any history already attached to that event. `is_last` is false while more
 /// fingers of the same change follow.
 pub fn deliver(finger: i32, phase: Phase, sample: Sample, history: Vec<Sample>, is_last: bool) {
@@ -80,6 +88,7 @@ pub fn deliver(finger: i32, phase: Phase, sample: Sample, history: Vec<Sample>, 
         Box::new(move || deliver_moves(batch.take()))
     } else {
         close_batch();
+        *LAST_TOUCH.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(std::time::Instant::now());
         Box::new(move || deliver_samples(finger, phase, sample, history))
     };
     run_loop::post(run_loop::Work::Native(work));

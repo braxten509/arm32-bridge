@@ -7,6 +7,7 @@
 //! activity.
 
 mod cloud;
+mod phone;
 mod providers;
 mod sheet;
 
@@ -26,6 +27,7 @@ const COPY_ICON_POINTS: f64 = 22.0;
 pub(super) fn register() {
     register_activity();
     register_copy_activity();
+    phone::register();
     providers::register();
     sheet::register();
     cloud::register();

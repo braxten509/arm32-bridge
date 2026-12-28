@@ -28,6 +28,8 @@
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Asked for only when an iPhone game asks to send notifications. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Sees which converted games are installed, to offer Open. -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
@@ -67,6 +69,15 @@
             android:noHistory="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- The way into a game from its own notifications (OpenNotifiedIphoneGame.kt). Not exported: what was
+             tapped or typed under a notification must not come from another app. -->
+        <activity
+            android:name=".OpenNotifiedIphoneGame"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <!-- iPhone games (64-bit): own process and task, landscape, full screen. Opened by
              Game Bridge itself (a game's card or its home-screen icon) with the unpacked game
              folder in the "app" extra, always through OpenIphoneGame, which checks the folder first;
@@ -81,6 +92,16 @@
             android:screenOrientation="unspecified"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+        <!-- Shows the notifications of iPhone games at their times, and sets their alarms again after a restart. -->
+        <receiver
+            android:name=".IosNotificationAlarms"
+            android:process=":ios"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <!-- Lends the phone's camera app a place for the one photo an iPhone game asked for. -->
         <provider
             android:name="androidx.core.content.FileProvider"

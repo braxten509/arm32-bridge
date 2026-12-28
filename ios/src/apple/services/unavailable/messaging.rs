@@ -1,21 +1,24 @@
 //! MessageUI mail/SMS compose screens and Twitter compose sheet stand-ins.
 //!
 //! Used by `super::register`. Reports `canSendMail`, `canSendText`, and `canSendTweet` as
-//! `NO`, and cancels any compose screen that a game presents anyway.
+//! `NO`, makes no mail or message screen while nothing can send, as an iPhone does, and cancels a tweet sheet
+//! a game presents anyway. Where the phone has mail and message apps, `super::compose_phone` puts its own
+//! answers in place of the mail and message ones.
 //!
-//! Uses `super::get_id`, `crate::apple::shared::{object, properties, stubs}`,
+//! Uses `super::get_id`, `super::compose_phone`, `crate::apple::shared::{counted, object, properties, stubs}`,
 //! `crate::apple_objects::runtime`, `crate::apple_system::mach`, and `crate::apple::screens::controls`.
 //!
 //! Main parts, in order: `register`, `define_property!` delegate accessors, MessageUI
-//! handlers, and `TWTweetComposeViewController` handlers.
+//! screens and their handlers, and `TWTweetComposeViewController` handlers.
 
 use super::get_id;
 use crate::apple::core_data::string;
 use crate::apple::screens::controls::{call_block_later, tell};
+use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple::shared::stubs;
-use crate::apple_objects::runtime::{Id, Sel};
+use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::mach;
 use crate::loader::symbols::{leak, Registry};
 
@@ -57,6 +60,7 @@ pub(super) fn register(registry: &mut Registry) {
     methods(
         mail,
         &[
+            ("init", mail_init as usize),
             ("mailComposeDelegate", mail_delegate as usize),
             ("setMailComposeDelegate:", mail_set_delegate as usize),
             ("setSubject:", stubs::ignore_object as usize),
@@ -84,6 +88,7 @@ pub(super) fn register(registry: &mut Registry) {
     methods(
         message,
         &[
+            ("init", message_init as usize),
             ("messageComposeDelegate", message_delegate as usize),
             ("setMessageComposeDelegate:", message_set_delegate as usize),
             ("setBody:", stubs::ignore_object as usize),
@@ -102,6 +107,31 @@ define_property!(
     assign,
     0
 );
+
+/// The `init` of a compose screen: the navigation controller's while something can send, else the screen is let
+/// go and the answer is nil.
+fn screen_if(this: Id, can_send: bool) -> Id {
+    if !can_send {
+        counted::release(this);
+        return 0;
+    }
+    let class = runtime::class_named("UINavigationController");
+    let selector = runtime::sel("init");
+    let found = runtime::lock().lookup(class, selector);
+    match found {
+        // SAFETY: an `init` takes the object and its selector and answers the object.
+        Some(init) => unsafe { std::mem::transmute::<usize, extern "C" fn(Id, Sel) -> Id>(init)(this, selector) },
+        None => this,
+    }
+}
+
+extern "C" fn mail_init(this: Id, _: Sel) -> Id {
+    screen_if(this, super::compose_phone::can("can_mail"))
+}
+
+extern "C" fn message_init(this: Id, _: Sel) -> Id {
+    screen_if(this, super::compose_phone::can("can_text"))
+}
 
 /// Notifies the mail delegate with `MFMailComposeResultCancelled` when presented.
 extern "C" fn mail_answer_shown(this: Id, _: Sel) {

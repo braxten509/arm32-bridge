@@ -1,12 +1,17 @@
 // The one way into an iPhone game: a card's Play, a home-screen shortcut, and a game's own app all start here.
+//
 // It is the one part of Game Bridge other apps may open (declared in AndroidManifest.xml); the launcher apps
-// made in IphoneApps.kt use it. Uses TrustedGames.kt to decide, and IphoneGames.kt to start the game screen.
-// Main parts: onCreate (checks the folder), decide (open it or ask), and ask (the question to the user).
+// made in IphoneApps.kt use it. OpenNotifiedIphoneGame.kt, which other apps can't open, is built on it.
+// Uses TrustedGames.kt to decide, IphoneGames.kt to start the game screen, and IosLinks.kt for a game's link names.
+//
+// Main parts: onCreate (checks the folder), decide (open it or ask), ask (the question to the user), and carry
+// (what of the request goes on to the game).
 
 package dev.braxten.gamebridge
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.os.Bundle
 import android.os.Environment
 import android.widget.Toast
@@ -19,7 +24,7 @@ import java.io.File
  * So it only takes an iPhone game folder on the phone's shared storage, and opens it straight away
  * only when TrustedGames knows it with the same program. Anything else asks the user first.
  */
-class OpenIphoneGame : Activity() {
+open class OpenIphoneGame : Activity() {
     companion object {
         /** Whether this screen is up, perhaps with its question: an update of the app would end it. */
         @Volatile
@@ -119,7 +124,25 @@ class OpenIphoneGame : Activity() {
     }
 
     private fun open(folder: File) {
-        startActivity(IphoneGames.intent(this, folder))
+        val game = IphoneGames.intent(this, folder)
+        carry(folder, game)
+        startActivity(game)
         finish()
+    }
+
+    /**
+     * Puts what goes on to the game from the request onto `game`.
+     *
+     * Any app can ask here and make up what it sends, so only a link goes on, and only one whose name the game
+     * claims for itself.
+     */
+    protected open fun carry(
+        folder: File,
+        game: Intent,
+    ) {
+        val address = intent.getStringExtra(OPENED_URL) ?: return
+        if (address.substringBefore(':', "").lowercase() in iosLinkSchemes(folder)) {
+            game.putExtra(OPENED_URL, address)
+        }
     }
 }

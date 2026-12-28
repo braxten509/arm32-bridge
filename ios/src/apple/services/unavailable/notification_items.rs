@@ -1,17 +1,14 @@
 //! UserNotifications model classes: sounds, attachments, content, triggers, and requests.
 //!
 //! Used by `super::notifications::register`. Implements `UNNotificationSound`,
-//! `UNNotificationAttachment`, `UNNotificationContent`, `UNMutableNotificationContent`,
-//! `UNNotificationTrigger`, `UNTimeIntervalNotificationTrigger`,
-//! `UNCalendarNotificationTrigger`, and `UNNotificationRequest`.
+//! `UNNotificationAttachment`, `UNNotificationContent`, `UNMutableNotificationContent` and
+//! `UNNotificationRequest`; the triggers are in `super::notification_triggers`.
 //!
 //! Uses `super::super::extras`, `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::shared::{counted, object, properties}`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: constants, `register` and shared `retain_self_copy`, sound and
-//! attachment methods, notification content getters/setters, triggers, and request builders.
-
-use std::sync::OnceLock;
+//! attachment methods, notification content getters/setters, and request builders.
 
 use super::super::extras;
 use crate::apple::core_data::{collections, string};
@@ -22,8 +19,8 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
 const NOTIFICATION_ERROR_DOMAIN: &str = "UNErrorDomain";
-/// `UNErrorCodeAttachmentInvalidURL`.
-const ERROR_ATTACHMENT_INVALID_URL: isize = 100;
+/// `UNErrorCodeAttachmentUnrecognizedType`, which an iPhone also answers for no address at all.
+const ERROR_ATTACHMENT_UNRECOGNIZED: isize = 101;
 /// `UNNotificationInterruptionLevelActive`.
 const INTERRUPTION_LEVEL_ACTIVE: usize = 1;
 
@@ -32,7 +29,6 @@ pub(super) fn register() {
     register_sound();
     register_attachment();
     register_content();
-    register_triggers();
     super::notification_triggers::register();
     register_request();
 }
@@ -134,54 +130,6 @@ fn register_content() {
     );
 }
 
-fn register_triggers() {
-    let trigger = define_class("UNNotificationTrigger", "NSObject", OBJECT_INSTANCE_SIZE);
-    methods(
-        trigger,
-        &[
-            ("repeats", trigger_repeats as usize),
-            ("copyWithZone:", retain_self_copy as usize),
-        ],
-    );
-
-    let interval = define_class(
-        "UNTimeIntervalNotificationTrigger",
-        "UNNotificationTrigger",
-        OBJECT_INSTANCE_SIZE,
-    );
-    class_methods(
-        interval,
-        &[("triggerWithTimeInterval:repeats:", interval_trigger_create as usize)],
-    );
-    methods(
-        interval,
-        &[
-            ("timeInterval", interval_trigger_seconds as usize),
-            ("nextTriggerDate", interval_trigger_next_date as usize),
-        ],
-    );
-
-    let calendar = define_class(
-        "UNCalendarNotificationTrigger",
-        "UNNotificationTrigger",
-        OBJECT_INSTANCE_SIZE,
-    );
-    class_methods(
-        calendar,
-        &[(
-            "triggerWithDateMatchingComponents:repeats:",
-            calendar_trigger_create as usize,
-        )],
-    );
-    methods(
-        calendar,
-        &[
-            ("dateComponents", calendar_trigger_components as usize),
-            ("nextTriggerDate", calendar_trigger_next_date as usize),
-        ],
-    );
-}
-
 fn register_request() {
     let request = define_class("UNNotificationRequest", "NSObject", OBJECT_INSTANCE_SIZE);
     class_methods(
@@ -218,8 +166,8 @@ define_property!(
 );
 
 extern "C" fn sound_default(_: Class, _: Sel) -> Id {
-    static DEFAULT_SOUND: OnceLock<Id> = OnceLock::new();
-    *DEFAULT_SOUND.get_or_init(|| runtime::alloc_instance(runtime::class_named("UNNotificationSound")))
+    // A new object each time, as on an iPhone.
+    counted::autorelease(runtime::alloc_instance(runtime::class_named("UNNotificationSound")))
 }
 
 extern "C" fn sound_default_volume(class: Class, selector: Sel, _volume: f32) -> Id {
@@ -240,33 +188,45 @@ extern "C" fn sound_named_volume(class: Class, selector: Sel, name: Id, _volume:
     sound_named(class, selector, name)
 }
 
-extern "C" fn attachment_create(class: Class, _: Sel, identifier: Id, url: Id, _options: Id, error_out: *mut Id) -> Id {
-    if url == 0 {
-        if !error_out.is_null() {
-            let error = extras::error(
-                NOTIFICATION_ERROR_DOMAIN,
-                ERROR_ATTACHMENT_INVALID_URL,
-                "Attachment URL must not be nil.",
-            );
-            unsafe { *error_out = counted::autorelease(error) };
-        }
-        return 0;
+/// Answers no attachment, with why in `error_out`.
+fn unrecognized(error_out: *mut Id) -> Id {
+    if !error_out.is_null() {
+        let error = extras::error(
+            NOTIFICATION_ERROR_DOMAIN,
+            ERROR_ATTACHMENT_UNRECOGNIZED,
+            "Unrecognized attachment file type",
+        );
+        unsafe { *error_out = counted::autorelease(error) };
     }
+    0
+}
+
+/// The kind the app says the file is, under `UNNotificationAttachmentOptionsTypeHintKey`.
+fn type_hint(options: Id) -> Option<String> {
+    if options == 0 {
+        return None;
+    }
+    let value = runtime::send(options, "objectForKey:", &[string::hand_out("typeHint")]);
+    (value != 0 && string::is_string(value)).then(|| string::get(value))
+}
+
+extern "C" fn attachment_create(class: Class, _: Sel, identifier: Id, url: Id, options: Id, error_out: *mut Id) -> Id {
+    if url == 0 {
+        return unrecognized(error_out);
+    }
+    // The file need not be there yet; its name or the app's hint says what it is.
+    let kind = type_hint(options).or_else(|| uti_for_extension(&url_extension(url)).map(str::to_string));
+    let Some(kind) = kind else {
+        return unrecognized(error_out);
+    };
     let identifier_text = if identifier != 0 && string::is_string(identifier) {
-        let text = string::get(identifier);
-        if text.is_empty() {
-            generated_identifier()
-        } else {
-            text
-        }
+        string::get(identifier)
     } else {
         generated_identifier()
     };
-    let extension = url_extension(url);
-    let uti = uti_for_extension(&extension);
     let attachment = runtime::alloc_instance(class);
     let id_object = string::make(&identifier_text);
-    let type_object = string::make(uti);
+    let type_object = string::make(&kind);
     property_set_object(attachment, "identifier", id_object);
     property_set_object(attachment, "URL", url);
     property_set_object(attachment, "type", type_object);
@@ -298,6 +258,14 @@ fn string_or_empty(this: Id, key: &'static str) -> Id {
     empty
 }
 
+fn set_string_or_nil(this: Id, key: &'static str, value: Id) {
+    if value == 0 {
+        property_set_object(this, key, 0);
+    } else {
+        set_copied_string(this, key, value);
+    }
+}
+
 fn set_copied_string(this: Id, key: &'static str, value: Id) {
     let copied = if value == 0 {
         string::make("")
@@ -309,27 +277,27 @@ fn set_copied_string(this: Id, key: &'static str, value: Id) {
 }
 
 extern "C" fn content_title(this: Id, _: Sel) -> Id {
-    string_or_empty(this, "title")
+    property_get(this, "title").unwrap_or(0) as Id
 }
 
 extern "C" fn content_set_title(this: Id, _: Sel, value: Id) {
-    set_copied_string(this, "title", value);
+    set_string_or_nil(this, "title", value);
 }
 
 extern "C" fn content_subtitle(this: Id, _: Sel) -> Id {
-    string_or_empty(this, "subtitle")
+    property_get(this, "subtitle").unwrap_or(0) as Id
 }
 
 extern "C" fn content_set_subtitle(this: Id, _: Sel, value: Id) {
-    set_copied_string(this, "subtitle", value);
+    set_string_or_nil(this, "subtitle", value);
 }
 
 extern "C" fn content_body(this: Id, _: Sel) -> Id {
-    string_or_empty(this, "body")
+    property_get(this, "body").unwrap_or(0) as Id
 }
 
 extern "C" fn content_set_body(this: Id, _: Sel, value: Id) {
-    set_copied_string(this, "body", value);
+    set_string_or_nil(this, "body", value);
 }
 
 extern "C" fn content_launch_image(this: Id, _: Sel) -> Id {
@@ -365,6 +333,9 @@ extern "C" fn content_set_summary_argument(this: Id, _: Sel, value: Id) {
 }
 
 extern "C" fn content_user_info(this: Id, _: Sel) -> Id {
+    if property_get(this, "userInfoCleared").unwrap_or(0) != 0 {
+        return 0;
+    }
     let existing = property_get(this, "userInfo").unwrap_or(0) as Id;
     if existing != 0 {
         return existing;
@@ -376,12 +347,12 @@ extern "C" fn content_user_info(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn content_set_user_info(this: Id, _: Sel, value: Id) {
-    let pairs = if value == 0 {
-        Vec::new()
-    } else {
-        collections::dictionary_pairs(value)
-    };
-    let copy = collections::dictionary_from(&pairs);
+    property_set(this, "userInfoCleared", u64::from(value == 0));
+    if value == 0 {
+        property_set_object(this, "userInfo", 0);
+        return;
+    }
+    let copy = collections::dictionary_from(&collections::dictionary_pairs(value));
     property_set_object(this, "userInfo", copy);
     counted::release(copy);
 }
@@ -446,7 +417,12 @@ fn clone_content_as(source: Id, target_class: &str) -> Id {
             property_set_object(copy, key, value);
         }
     }
-    for key in ["summaryArgumentCount", "interruptionLevel", "relevanceScore"] {
+    for key in [
+        "summaryArgumentCount",
+        "interruptionLevel",
+        "relevanceScore",
+        "userInfoCleared",
+    ] {
         if let Some(raw) = property_get(source, key) {
             property_set(copy, key, raw);
         }
@@ -460,157 +436,6 @@ extern "C" fn content_copy(this: Id, _: Sel, _zone: usize) -> Id {
 
 extern "C" fn content_mutable_copy(this: Id, _: Sel, _zone: usize) -> Id {
     clone_content_as(this, "UNMutableNotificationContent")
-}
-
-extern "C" fn trigger_repeats(this: Id, _: Sel) -> bool {
-    property_get(this, "repeats").unwrap_or(0) != 0
-}
-
-extern "C" fn interval_trigger_create(class: Class, _: Sel, interval: f64, repeats: u8) -> Id {
-    if !interval.is_finite() || interval <= 0.0 {
-        return 0;
-    }
-    let trigger = runtime::alloc_instance(class);
-    property_set(trigger, "timeInterval", interval.to_bits());
-    property_set(trigger, "repeats", u64::from(repeats != 0));
-    property_set(trigger, "createdAt", extras::now_since_2001().to_bits());
-    counted::autorelease(trigger)
-}
-
-extern "C" fn interval_trigger_seconds(this: Id, _: Sel) -> f64 {
-    property_get(this, "timeInterval").map(f64::from_bits).unwrap_or(0.0)
-}
-
-extern "C" fn interval_trigger_next_date(this: Id, _: Sel) -> Id {
-    let interval = interval_trigger_seconds(this, 0);
-    if interval <= 0.0 {
-        return 0;
-    }
-    let created = property_get(this, "createdAt")
-        .map(f64::from_bits)
-        .unwrap_or_else(extras::now_since_2001);
-    let now = extras::now_since_2001();
-    let repeats = trigger_repeats(this, 0);
-    let next = if created + interval > now {
-        created + interval
-    } else if repeats {
-        let elapsed = (now - created).max(0.0);
-        let steps = (elapsed / interval).floor() + 1.0;
-        created + steps * interval
-    } else {
-        return 0;
-    };
-    counted::autorelease(extras::date(next))
-}
-
-extern "C" fn calendar_trigger_create(class: Class, _: Sel, components: Id, repeats: u8) -> Id {
-    let trigger = runtime::alloc_instance(class);
-    let copied = if components == 0 {
-        0
-    } else {
-        runtime::send(components, "copy", &[])
-    };
-    property_set_object(trigger, "dateComponents", copied);
-    if copied != 0 {
-        counted::release(copied);
-    }
-    property_set(trigger, "repeats", u64::from(repeats != 0));
-    counted::autorelease(trigger)
-}
-
-extern "C" fn calendar_trigger_components(this: Id, _: Sel) -> Id {
-    property_get(this, "dateComponents").unwrap_or(0) as Id
-}
-
-extern "C" fn calendar_trigger_next_date(this: Id, _: Sel) -> Id {
-    const UNDEFINED: isize = isize::MAX;
-    const ALL_UNITS: usize = (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 9);
-    let given = calendar_trigger_components(this, 0);
-    if given == 0 {
-        return 0;
-    }
-    let calendar = match runtime::send(given, "calendar", &[]) {
-        0 => runtime::send(runtime::class_named("NSCalendar"), "currentCalendar", &[]),
-        found => found,
-    };
-    let now = extras::now_since_2001();
-    let base = runtime::send(calendar, "components:fromDate:", &[ALL_UNITS, extras::date(now)]);
-    if base == 0 {
-        return 0;
-    }
-    let time_zone = runtime::send(given, "timeZone", &[]);
-    if time_zone != 0 {
-        runtime::send(base, "setTimeZone:", &[time_zone]);
-    }
-    let [year, month, day, hour, minute, second, weekday] =
-        ["year", "month", "day", "hour", "minute", "second", "weekday"]
-            .map(|selector| runtime::send(given, selector, &[]) as isize);
-    let current_weekday = runtime::send(base, "weekday", &[]) as isize;
-    let mut reset_finer = false;
-    for (value, setter, floor) in [
-        (year, "setYear:", 1usize),
-        (month, "setMonth:", 1),
-        (day, "setDay:", 1),
-        (hour, "setHour:", 0),
-        (minute, "setMinute:", 0),
-        (second, "setSecond:", 0),
-    ] {
-        if value != UNDEFINED {
-            runtime::send(base, setter, &[value as usize]);
-            reset_finer = true;
-        } else if reset_finer {
-            runtime::send(base, setter, &[floor]);
-        }
-        if setter == "setDay:" && weekday != UNDEFINED {
-            reset_finer = true;
-        }
-    }
-    runtime::send(base, "setWeekday:", &[UNDEFINED as usize]);
-    let mut candidate = runtime::send(calendar, "dateFromComponents:", &[base]);
-    if candidate == 0 {
-        return 0;
-    }
-    let add_unit = |unit, step, date| {
-        runtime::send(
-            calendar,
-            "dateByAddingUnit:value:toDate:options:",
-            &[unit, step, date, 0],
-        )
-    };
-    if weekday != UNDEFINED && day == UNDEFINED {
-        let offset = (weekday - current_weekday).rem_euclid(7);
-        if offset != 0 {
-            candidate = add_unit(1 << 4, offset as usize, candidate);
-        }
-    }
-    if extras::date_value(candidate) <= now {
-        if year != UNDEFINED {
-            return 0;
-        }
-        let Some((_, unit, step)) = [
-            (month, 1 << 2, 1usize),
-            (day, 1 << 3, 1),
-            (weekday, 1 << 4, 7),
-            (hour, 1 << 4, 1),
-            (minute, 1 << 5, 1),
-            (second, 1 << 6, 1),
-        ]
-        .into_iter()
-        .find(|&(value, _, _)| value != UNDEFINED) else {
-            return 0;
-        };
-        for _ in 0..2 {
-            candidate = add_unit(unit, step, candidate);
-            if candidate == 0 || extras::date_value(candidate) > now {
-                break;
-            }
-        }
-    }
-    if candidate != 0 && extras::date_value(candidate) > now {
-        candidate
-    } else {
-        0
-    }
 }
 
 extern "C" fn request_create(class: Class, _: Sel, identifier: Id, content: Id, trigger: Id) -> Id {
@@ -661,8 +486,8 @@ fn url_extension(url: Id) -> String {
     }
 }
 
-fn uti_for_extension(extension: &str) -> &'static str {
-    match extension {
+fn uti_for_extension(extension: &str) -> Option<&'static str> {
+    Some(match extension {
         "png" => "public.png",
         "jpg" | "jpeg" => "public.jpeg",
         "gif" => "com.compuserve.gif",
@@ -671,7 +496,10 @@ fn uti_for_extension(extension: &str) -> &'static str {
         "m4a" => "public.mpeg-4-audio",
         "aiff" | "aif" => "public.aiff-audio",
         "mp4" => "public.mpeg-4",
+        "mpg" | "mpeg" => "public.mpeg",
+        "m2v" | "mp2" => "public.mpeg-2-video",
+        "avi" => "public.avi",
         "mov" => "public.quicktime-movie",
-        _ => "public.data",
-    }
+        _ => return None,
+    })
 }
