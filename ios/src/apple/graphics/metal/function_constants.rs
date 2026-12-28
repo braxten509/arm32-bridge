@@ -14,7 +14,7 @@ use std::sync::{Mutex, OnceLock};
 
 use super::{alloc_tracked, define_metal_class, MetalRange};
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::metal_shaders::{ConstantValues, FunctionConstant};
+use crate::apple::graphics::metal_shaders::{metal_data_type, ConstantEntry, ConstantValues, FunctionConstant};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
@@ -96,14 +96,7 @@ pub(super) fn constants_dictionary(constants: &[FunctionConstant]) -> Id {
 
 /// The number Metal gives a type name such as `float3`, or 0 for none it knows.
 fn type_number(name: &str) -> usize {
-    let (family, lanes) = match name.char_indices().last() {
-        Some((end, digit @ '2'..='4')) => (&name[..end], digit as usize - '0' as usize),
-        _ => (name, 1),
-    };
-    TYPE_FAMILIES
-        .iter()
-        .find(|(_, known, _)| *known == family)
-        .map_or(0, |(first, ..)| first + lanes - 1)
+    metal_data_type(name)
 }
 
 /// The bytes a value of a type takes, and the step to the next one in a list.
@@ -147,7 +140,11 @@ extern "C" fn values_init(this: Id, _: Sel) -> Id {
 extern "C" fn values_set_at_index(this: Id, _: Sel, value: *const u8, kind: usize, index: usize) {
     if let Some(bytes) = read_value(value, kind) {
         let mut table = values().lock().unwrap();
-        table.entry(this).or_default().by_index.insert(index as u32, bytes);
+        table
+            .entry(this)
+            .or_default()
+            .by_index
+            .insert(index as u32, ConstantEntry { data_type: kind, bytes });
     }
 }
 
@@ -173,7 +170,7 @@ extern "C" fn values_set_named(this: Id, _: Sel, value: *const u8, kind: usize, 
             .entry(this)
             .or_default()
             .by_name
-            .insert(name, bytes);
+            .insert(name, ConstantEntry { data_type: kind, bytes });
     }
 }
 

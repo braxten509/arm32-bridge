@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::backend::{
     backend, BoundBuffer, ColorAttachmentBlend, DepthStencilSpec, RecordedCommand, RenderAction, RenderAttachmentSpec,
@@ -432,12 +432,9 @@ fn record(
 // ----- Pipelines and samplers, kept for good -----
 
 fn white() -> Result<u64, String> {
-    static WHITE: Mutex<Option<ChipPicture>> = Mutex::new(None);
-    let mut white = WHITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if white.is_none() {
-        *white = white_picture();
-    }
-    white
+    static WHITE: OnceLock<Option<ChipPicture>> = OnceLock::new();
+    WHITE
+        .get_or_init(white_picture)
         .as_ref()
         .map(ChipPicture::handle)
         .ok_or_else(|| "no picture could be made".into())
@@ -486,14 +483,19 @@ fn sampler(beyond: [usize; 2], smooth: bool, has_smaller: bool, is_solid: bool) 
 }
 
 fn pipeline_of(mixing: SolidMixing, looks: Looks) -> Result<u64, String> {
-    type Known = HashMap<(SolidMixing, Looks), Result<u64, String>>;
+    type Entry = Arc<OnceLock<Result<u64, String>>>;
+    type Known = HashMap<(SolidMixing, Looks), Entry>;
     static PIPELINES: Mutex<Option<Known>> = Mutex::new(None);
-    let mut pipelines = PIPELINES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let known = pipelines.get_or_insert_with(HashMap::new);
-    known
-        .entry((mixing, looks))
-        .or_insert_with(|| make_pipeline(mixing, looks))
-        .clone()
+    let cell = {
+        let mut pipelines = PIPELINES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let known = pipelines.get_or_insert_with(HashMap::new);
+        Arc::clone(
+            known
+                .entry((mixing, looks))
+                .or_insert_with(|| Arc::new(OnceLock::new())),
+        )
+    };
+    cell.get_or_init(|| make_pipeline(mixing, looks)).clone()
 }
 
 fn blend_of(mixing: SolidMixing) -> ColorAttachmentBlend {

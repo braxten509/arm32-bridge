@@ -6,7 +6,7 @@
 //! Main parts, in order: the classes, the color attachment list, and `register`.
 
 use super::super::descriptor_parts::{
-    array_object_at_indexed_subscript, array_set_object_at_indexed_subscript, ensure_child_array,
+    allow_copies, array_object_at_indexed_subscript, array_set_object_at_indexed_subscript, ensure_child_array,
 };
 use crate::apple::shared::described::Answer::Make;
 use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Whole};
@@ -234,4 +234,20 @@ pub(super) fn register() {
             &[("colorAttachments", color_attachments as usize)],
         );
     }
+    allow_copies(&[
+        "MTL4CompilerTaskOptions",
+        "MTL4LibraryDescriptor",
+        "MTL4LibraryFunctionDescriptor",
+        "MTL4SpecializedFunctionDescriptor",
+        "MTL4StitchedFunctionDescriptor",
+        "MTL4RenderPipelineDescriptor",
+        "MTL4ComputePipelineDescriptor",
+        "MTL4MeshRenderPipelineDescriptor",
+        "MTL4TileRenderPipelineDescriptor",
+        "MTL4MachineLearningPipelineDescriptor",
+        "MTL4RenderPipelineColorAttachmentDescriptor",
+        "MTL4BinaryFunctionDescriptor",
+        "MTL4PipelineStageDynamicLinkingDescriptor",
+        "MTL4StaticLinkingDescriptor",
+    ]);
 }

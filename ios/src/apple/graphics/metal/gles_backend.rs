@@ -11,12 +11,13 @@
 //! `GlesBackend` implementing `MetalBackend`, and shader compile/link helpers.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::backend::{
     ColorAttachmentBlend, ComputePipelineSpec, MetalBackend, PresentRequest, RecordedCommand, RenderPipelineSpec,
     SamplerSpec, TextureSpec, VertexAttributeSpec, VertexLayoutSpec,
 };
+use super::gles_compile_pool::{driver_takes_several_threads, CompileInfo, CompilePool};
 use super::gles_compute::{
     CompiledComputePipeline, ComputeLimits, GL_BUFFER_UPDATE_BARRIER_BIT, GL_FRAMEBUFFER_BARRIER_BIT,
     GL_TEXTURE_FETCH_BARRIER_BIT, GL_TEXTURE_UPDATE_BARRIER_BIT,
@@ -27,7 +28,7 @@ use super::gles_held::HeldCopies;
 use super::gles_images::RenderImages;
 use super::gles_readback::{read_texture, NumberReader};
 use super::gles_samplers::Samplers;
-use super::gles_shaders::{build_render_pipeline, UnitLimits};
+use super::gles_shaders::UnitLimits;
 use super::gles_state::DrawAbilities;
 use super::gles_symbols::{
     glBufferData, glBufferSubData, glDeleteBuffers, glDeleteProgram, glDeleteTextures, glGenBuffers,
@@ -145,6 +146,8 @@ pub(super) struct GlesState {
     pub draw_abilities: DrawAbilities,
     pub compute_limits: ComputeLimits,
     pub unit_limits: UnitLimits,
+    /// Whether the driver lets several threads compile at once, each with its own context.
+    pub threaded_driver: bool,
     /// Pending GLES memory barrier bits for incoherent SSBO or image writes not yet synchronized.
     pub pending_barrier_bits: u32,
     pub number_reader: NumberReader,
@@ -203,6 +206,7 @@ impl GlesState {
             draw_abilities: DrawAbilities::default(),
             compute_limits: ComputeLimits::default(),
             unit_limits: UnitLimits::default(),
+            threaded_driver: false,
             pending_barrier_bits: 0,
             number_reader: NumberReader::default(),
             turned_draws: TurnedDraws::default(),
@@ -233,6 +237,7 @@ impl GlesState {
             }
             state.draw_abilities = DrawAbilities::find((state.gles_major, state.gles_minor));
             state.unit_limits = UnitLimits::read((state.gles_major, state.gles_minor));
+            state.threaded_driver = driver_takes_several_threads();
             if (state.gles_major, state.gles_minor) >= (3, 1) {
                 state.compute_limits = ComputeLimits::read();
             }
@@ -251,7 +256,7 @@ impl GlesState {
         state
     }
 
-    fn alloc_handle(&mut self) -> u64 {
+    pub(super) fn alloc_handle(&mut self) -> u64 {
         let handle = self.next_handle;
         self.next_handle += 1;
         handle
@@ -277,22 +282,42 @@ impl Drop for GlesState {
     }
 }
 
-/// Process-wide OpenGL ES 3 Metal backend synchronized behind one mutex.
+/// Process-wide OpenGL ES 3 Metal backend with shared compile contexts and one drawing state mutex.
 pub(super) struct GlesBackend {
+    compile_pool: CompilePool,
     state: Mutex<Option<GlesState>>,
+    compile_info: OnceLock<CompileInfo>,
 }
 
 impl GlesBackend {
     pub(super) fn new() -> Self {
         Self {
+            compile_pool: CompilePool::new(),
             state: Mutex::new(None),
+            compile_info: OnceLock::new(),
         }
     }
 
-    fn with_state<Output>(&self, action: impl FnOnce(&mut GlesState) -> Output) -> Output {
+    pub(super) fn with_state<Output>(&self, action: impl FnOnce(&mut GlesState) -> Output) -> Output {
         let mut guard = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let state = guard.get_or_insert_with(GlesState::initialize);
         action(state)
+    }
+
+    pub(super) fn compile_pool(&self) -> &CompilePool {
+        &self.compile_pool
+    }
+
+    pub(super) fn compile_info(&self) -> CompileInfo {
+        *self.compile_info.get_or_init(|| {
+            self.with_state(|state| CompileInfo {
+                egl: state.egl,
+                share_context: state.context,
+                version: (state.gles_major, state.gles_minor),
+                unit_limits: state.unit_limits,
+                threaded_driver: state.threaded_driver,
+            })
+        })
     }
 }
 
@@ -512,15 +537,7 @@ impl MetalBackend for GlesBackend {
     }
 
     fn create_render_pipeline(&self, spec: &RenderPipelineSpec) -> Result<u64, String> {
-        self.with_state(|state| {
-            let Some(_guard) = EglContextGuard::enter(state) else {
-                return Err("Metal EGL context unavailable".to_string());
-            };
-            let compiled = build_render_pipeline(spec, (state.gles_major, state.gles_minor), state.unit_limits)?;
-            let handle = state.alloc_handle();
-            state.render_pipelines.insert(handle, Arc::new(compiled));
-            Ok(handle)
-        })
+        self.compile_render_pipeline(spec)
     }
 
     fn destroy_render_pipeline(&self, handle: u64) {
@@ -539,21 +556,7 @@ impl MetalBackend for GlesBackend {
     }
 
     fn create_compute_pipeline(&self, spec: &ComputePipelineSpec) -> Result<u64, String> {
-        self.with_state(|state| {
-            if state.gles_major < 3 || (state.gles_major == 3 && state.gles_minor < 1) {
-                return Err(format!(
-                    "Compute shaders require OpenGL ES 3.1+ (host is GLES {}.{})",
-                    state.gles_major, state.gles_minor
-                ));
-            }
-            let Some(_guard) = EglContextGuard::enter(state) else {
-                return Err("Metal EGL context unavailable".to_string());
-            };
-            let compiled = CompiledComputePipeline::new(spec, state.unit_limits)?;
-            let handle = state.alloc_handle();
-            state.compute_pipelines.insert(handle, compiled);
-            Ok(handle)
-        })
+        self.compile_compute_pipeline(spec)
     }
 
     fn destroy_compute_pipeline(&self, handle: u64) {

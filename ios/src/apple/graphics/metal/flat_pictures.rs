@@ -9,7 +9,7 @@
 //! other in one buffer, and neighbors with the same picture and mixing are drawn with one call.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::backend::{
     backend, BoundBuffer, ColorAttachmentBlend, RecordedCommand, RenderAction, RenderAttachmentSpec, RenderPassSpec,
@@ -38,18 +38,6 @@ const PIECE_NUMBERS: usize = 18;
 const PIECE_BYTES: usize = PIECE_NUMBERS * NUMBER_BYTES;
 /// How many numbers each attribute of a piece has, in the order of `FlatPiece::write`.
 const ATTRIBUTES: [usize; 6] = [2, 2, 2, 4, 4, 4];
-const ALL_MIXINGS: [Mixing; 10] = [
-    Mixing::Over,
-    Mixing::Add,
-    Mixing::Subtract,
-    Mixing::Multiply,
-    Mixing::MultiplyTwice,
-    Mixing::Screen,
-    Mixing::Replace,
-    Mixing::MultiplyAlpha,
-    Mixing::ThroughMask,
-    Mixing::ThroughHole,
-];
 
 const SHADERS: &str = "
 #include <metal_stdlib>
@@ -173,7 +161,7 @@ uniform sampler2D u_texture;
 pub(crate) struct FlatShader {
     function: TranslatedFunction,
     /// The chip's programs for the ways of mixing asked for so far; `None` for one that can't be made.
-    pipelines: Mutex<HashMap<Mixing, Option<u64>>>,
+    pipelines: Mutex<HashMap<Mixing, Arc<OnceLock<Option<u64>>>>>,
 }
 
 impl FlatShader {
@@ -228,8 +216,11 @@ impl FlatShader {
     }
 
     fn pipeline(&self, mixing: Mixing) -> Option<u64> {
-        let mut known = self.pipelines.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        *known.entry(mixing).or_insert_with(|| {
+        let cell = {
+            let mut known = self.pipelines.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            Arc::clone(known.entry(mixing).or_insert_with(|| Arc::new(OnceLock::new())))
+        };
+        *cell.get_or_init(|| {
             let made = pipeline_with(self.function.clone(), mixing);
             if let Err(problem) = &made {
                 crate::log!(
@@ -390,10 +381,14 @@ pub(crate) fn draw_passes(passes: &[FlatPass]) -> bool {
         return false;
     }
     let mut offset = 0;
-    let commands: Vec<RecordedCommand> = passes
+    let Some(commands) = passes
         .iter()
         .map(|pass| record(pass, tools, (buffer, length), &mut offset))
-        .collect();
+        .collect::<Option<Vec<RecordedCommand>>>()
+    else {
+        backend().destroy_buffer(buffer);
+        return false;
+    };
     let done = backend().execute_commands(&commands, &[]);
     backend().destroy_buffer(buffer);
     if let Err(problem) = &done {
@@ -402,7 +397,12 @@ pub(crate) fn draw_passes(passes: &[FlatPass]) -> bool {
     done.is_ok()
 }
 
-fn record(pass: &FlatPass, tools: &Tools, (buffer, length): (u64, usize), offset: &mut usize) -> RecordedCommand {
+fn record(
+    pass: &FlatPass,
+    tools: &Tools,
+    (buffer, length): (u64, usize),
+    offset: &mut usize,
+) -> Option<RecordedCommand> {
     let [red, green, blue, alpha] = pass.background.unwrap_or_default();
     let target = RenderAttachmentSpec {
         texture_handle: pass.target.handle(),
@@ -444,7 +444,7 @@ fn record(pass: &FlatPass, tools: &Tools, (buffer, length): (u64, usize), offset
             );
         } else if mixing != Some(run.mixing) {
             mixing = Some(run.mixing);
-            actions.push(RenderAction::SetPipeline(tools.pipelines[run.mixing as usize]));
+            actions.push(RenderAction::SetPipeline(tools.pipeline(run.mixing)?));
         }
         actions.push(RenderAction::SetVertexBuffer {
             index: 0,
@@ -471,7 +471,7 @@ fn record(pass: &FlatPass, tools: &Tools, (buffer, length): (u64, usize), offset
         });
         *offset += run.count * PIECE_BYTES;
     }
-    RecordedCommand::RenderPass {
+    Some(RecordedCommand::RenderPass {
         pass: Box::new(RenderPassSpec {
             color_attachments: vec![Some(target)],
             width: pass.target.width(),
@@ -479,15 +479,27 @@ fn record(pass: &FlatPass, tools: &Tools, (buffer, length): (u64, usize), offset
             ..RenderPassSpec::default()
         }),
         actions,
-    }
+    })
 }
 
 struct Tools {
-    /// One for each of `ALL_MIXINGS`.
-    pipelines: Vec<u64>,
+    /// One slot per `Mixing`, built lazily on first use so mixings compile independently.
+    pipelines: [OnceLock<Option<u64>>; 10],
     smooth: u64,
     sharp: u64,
     white: ChipPicture,
+}
+
+impl Tools {
+    fn pipeline(&self, mixing: Mixing) -> Option<u64> {
+        *self.pipelines[mixing as usize].get_or_init(|| match make_pipeline(mixing) {
+            Ok(handle) => Some(handle),
+            Err(problem) => {
+                crate::log!("Metal: scenes are drawn without the graphics chip: {problem}");
+                None
+            }
+        })
+    }
 }
 
 /// What every frame is drawn with; `None` if the chip cannot make it.
@@ -495,17 +507,13 @@ fn tools() -> Option<&'static Tools> {
     static TOOLS: OnceLock<Option<Tools>> = OnceLock::new();
     TOOLS
         .get_or_init(|| {
-            let pipelines: Result<Vec<u64>, String> = ALL_MIXINGS.iter().map(|&mixing| make_pipeline(mixing)).collect();
-            if let Err(problem) = &pipelines {
-                crate::log!("Metal: scenes are drawn without the graphics chip: {problem}");
-            }
             let linear = SamplerSpec {
                 min_filter: SAMPLER_FILTER_LINEAR,
                 mag_filter: SAMPLER_FILTER_LINEAR,
                 ..SamplerSpec::default()
             };
             Some(Tools {
-                pipelines: pipelines.ok()?,
+                pipelines: std::array::from_fn(|_| OnceLock::new()),
                 smooth: backend().create_sampler(&linear),
                 sharp: backend().create_sampler(&SamplerSpec::default()),
                 white: white_picture()?,

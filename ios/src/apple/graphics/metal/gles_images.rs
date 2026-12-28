@@ -338,6 +338,20 @@ pub(super) fn bind_written_image(state: &GlesState, slot: Option<&(u64, usize)>,
     }
 }
 
+/// Returns the single-unit collapsed `r32*` image formats matching each written image declaration.
+pub(super) fn collapsed_formats(function: &TranslatedFunction) -> Vec<ImageFormat> {
+    written_bindings(function)
+        .map(|binding| {
+            let format = match written_declaration(&function.glsl_source, &binding.name) {
+                Some(declaration) if declaration.contains(" iimage") => GL_RED32_SIGNED,
+                Some(declaration) if declaration.contains(" uimage") => GL_RED32_UNSIGNED,
+                _ => GL_RED32_FLOAT,
+            };
+            ImageFormat::native(format)
+        })
+        .collect()
+}
+
 /// A render pipeline that writes pictures, built once for each set of pixel formats it meets.
 pub(super) struct RenderImages {
     spec: RenderPipelineSpec,
@@ -357,12 +371,27 @@ impl RenderImages {
     ) -> Option<Self> {
         let functions = std::iter::once(&spec.vertex_function).chain(&spec.fragment_function);
         let mut written = functions.flat_map(written_bindings);
-        written.next().map(|_| Self {
+        written.next()?;
+        let mut initial = HashMap::new();
+        if !has_default {
+            // Precompile the collapsed R32* variant on the compile context when uncollapsed RGBA8 does not fit.
+            let vertex = collapsed_formats(&spec.vertex_function);
+            let fragment = spec
+                .fragment_function
+                .as_ref()
+                .map(collapsed_formats)
+                .unwrap_or_default();
+            let shape: Vec<ImageFormat> = vertex.iter().chain(&fragment).copied().collect();
+            if let Some(program) = build_render_variant(spec, version, limits, &vertex, &fragment) {
+                initial.insert(shape, Some(program));
+            }
+        }
+        Some(Self {
             spec: spec.clone(),
             version,
             limits,
             has_default,
-            built: Mutex::new(HashMap::new()),
+            built: Mutex::new(initial),
         })
     }
 
@@ -399,29 +428,39 @@ impl RenderImages {
         }
         let shape: Vec<ImageFormat> = vertex.iter().chain(&fragment).copied().collect();
         let mut built = self.built.lock().unwrap_or_else(PoisonError::into_inner);
-        let program = built.entry(shape).or_insert_with(|| {
-            let mut spec = self.spec.clone();
-            let mut next_unit = 0;
-            if let (Some(original), Some(changed)) = (&self.spec.fragment_function, &mut spec.fragment_function) {
-                let (source, after) = with_formats_at(original, &original.glsl_source, &fragment, next_unit);
-                changed.glsl_source = source;
-                next_unit = after;
-            }
-            let (source, _) = with_formats_at(
-                &self.spec.vertex_function,
-                &spec.vertex_function.glsl_source,
-                &vertex,
-                next_unit,
-            );
-            spec.vertex_function.glsl_source = source;
-            match build_render_pipeline_exact(&spec, self.version, self.limits) {
-                Ok(program) => Some(Arc::new(program)),
-                Err(reason) => {
-                    crate::log!("Metal: a pipeline that writes textures failed: {reason}");
-                    None
-                }
-            }
-        });
+        let program = built
+            .entry(shape)
+            .or_insert_with(|| build_render_variant(&self.spec, self.version, self.limits, &vertex, &fragment));
         program.clone()
+    }
+}
+
+fn build_render_variant(
+    base: &RenderPipelineSpec,
+    version: (i32, i32),
+    limits: UnitLimits,
+    vertex: &[ImageFormat],
+    fragment: &[ImageFormat],
+) -> Option<Arc<CompiledRenderPipeline>> {
+    let mut spec = base.clone();
+    let mut next_unit = 0;
+    if let (Some(original), Some(changed)) = (&base.fragment_function, &mut spec.fragment_function) {
+        let (source, after) = with_formats_at(original, &original.glsl_source, fragment, next_unit);
+        changed.glsl_source = source;
+        next_unit = after;
+    }
+    let (source, _) = with_formats_at(
+        &base.vertex_function,
+        &spec.vertex_function.glsl_source,
+        vertex,
+        next_unit,
+    );
+    spec.vertex_function.glsl_source = source;
+    match build_render_pipeline_exact(&spec, version, limits) {
+        Ok(program) => Some(Arc::new(program)),
+        Err(reason) => {
+            crate::log!("Metal: a pipeline that writes textures failed: {reason}");
+            None
+        }
     }
 }

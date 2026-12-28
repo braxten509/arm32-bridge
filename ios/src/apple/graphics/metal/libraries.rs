@@ -12,7 +12,7 @@
 //! lookup helpers, and Objective-C method handlers.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::argument_encoders::make_encoder;
 use super::constants::{FUNCTION_TYPE_FRAGMENT, FUNCTION_TYPE_KERNEL, FUNCTION_TYPE_VERTEX, LIBRARY_ERROR_DOMAIN};
@@ -20,11 +20,11 @@ use super::descriptor_parts::allow_copies;
 use super::function_constants::{constants_dictionary, given_values};
 use super::{alloc_tracked, define_metal_class, define_usize_property, write_error};
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::metal_shaders::{self, ShaderLibrary, ShaderStage, TranslatedFunction};
-use crate::apple::shared::counted;
+use crate::apple::graphics::metal_shaders::{self, ConstantValues, ShaderLibrary, ShaderStage, TranslatedFunction};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple::shared::stubs::return_nil;
+use crate::apple::shared::{counted, done_blocks};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const LIBRARY_ERROR_COMPILE_FAILURE: isize = 3;
@@ -34,7 +34,7 @@ const LIBRARY_ERROR_FUNCTION_NOT_FOUND: isize = 5;
 
 struct LibraryState {
     device: Id,
-    library: ShaderLibrary,
+    library: Arc<ShaderLibrary>,
     label: String,
 }
 
@@ -66,6 +66,10 @@ pub(super) fn register() {
             (
                 "newFunctionWithName:constantValues:error:",
                 library_new_function_constants as usize,
+            ),
+            (
+                "newFunctionWithName:constantValues:completionHandler:",
+                library_new_function_constants_async as usize,
             ),
             ("device", library_device as usize),
             ("label", library_label as usize),
@@ -206,7 +210,7 @@ fn store_library(device: Id, library: ShaderLibrary) -> Id {
         object,
         LibraryState {
             device,
-            library,
+            library: Arc::new(library),
             label: String::new(),
         },
     );
@@ -236,31 +240,31 @@ extern "C" fn library_new_function(this: Id, _: Sel, name: Id) -> Id {
     library_new_function_constants(this, 0, name, 0, std::ptr::null_mut())
 }
 
-extern "C" fn library_new_function_constants(
-    this: Id,
-    _: Sel,
-    name: Id,
+fn make_function_with_values(
+    library_id: Id,
+    wanted: &str,
     constant_values: Id,
+    constants: &ConstantValues,
     out_error: *mut Id,
 ) -> Id {
-    if name == 0 {
+    if let Some(function) = visible_function(library_id, wanted) {
+        return function;
+    }
+    let found = libraries()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&library_id)
+        .map(|state| (state.device, Arc::clone(&state.library)));
+    let Some((device, library)) = found else {
         write_error(
             out_error,
             LIBRARY_ERROR_DOMAIN,
             LIBRARY_ERROR_FUNCTION_NOT_FOUND,
-            "Function name is nil",
+            &format!("Function '{wanted}' not found in library"),
         );
         return 0;
-    }
-    let wanted = string::get(name);
-    if let Some(function) = visible_function(this, &wanted) {
-        return function;
-    }
-    let found = libraries().lock().unwrap().get(&this).and_then(|state| {
-        let function = state.library.specialized(&wanted, &given_values(constant_values))?;
-        Some((state.device, function))
-    });
-    let Some((device, translated)) = found else {
+    };
+    let Some(translated) = library.specialized(wanted, constants) else {
         write_error(
             out_error,
             LIBRARY_ERROR_DOMAIN,
@@ -278,20 +282,93 @@ extern "C" fn library_new_function_constants(
         }
     };
     let object = runtime::alloc_instance(runtime::class_named("MTLFunction"));
-    functions().lock().unwrap().insert(
-        object,
-        FunctionState {
-            device,
-            translated,
-            label: String::new(),
-        },
-    );
+    functions()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            object,
+            FunctionState {
+                device,
+                translated,
+                label: String::new(),
+            },
+        );
     counted::track(object, |dead| {
-        functions().lock().unwrap().remove(&dead);
+        functions()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&dead);
     });
-    property_set_object(object, "libraryObject", this);
+    property_set_object(object, "libraryObject", library_id);
     property_set_object(object, "constantValues", constant_values);
     object
+}
+
+extern "C" fn library_new_function_constants(
+    this: Id,
+    _: Sel,
+    name: Id,
+    constant_values: Id,
+    out_error: *mut Id,
+) -> Id {
+    if name == 0 {
+        write_error(
+            out_error,
+            LIBRARY_ERROR_DOMAIN,
+            LIBRARY_ERROR_FUNCTION_NOT_FOUND,
+            "Function name is nil",
+        );
+        return 0;
+    }
+    let wanted = string::get(name);
+    let constants = given_values(constant_values);
+    let copied_values = if constant_values != 0 {
+        runtime::send(constant_values, "copy", &[])
+    } else {
+        0
+    };
+    let function = make_function_with_values(this, &wanted, copied_values, &constants, out_error);
+    if copied_values != 0 {
+        counted::release(copied_values);
+    }
+    function
+}
+
+extern "C" fn library_new_function_constants_async(this: Id, _: Sel, name: Id, constant_values: Id, completion: usize) {
+    let Some(done) = done_blocks::DoneBlock::new(completion, &[]) else {
+        return;
+    };
+    let wanted = (name != 0).then(|| string::get(name));
+    let constants = given_values(constant_values);
+    let retained_library = counted::retain(this);
+    let copied_values = if constant_values != 0 {
+        runtime::send(constant_values, "copy", &[])
+    } else {
+        0
+    };
+    done_blocks::run(0, move || {
+        let mut error = 0;
+        let function = match wanted.as_deref() {
+            Some(wanted) => make_function_with_values(retained_library, wanted, copied_values, &constants, &mut error),
+            None => {
+                write_error(
+                    &mut error,
+                    LIBRARY_ERROR_DOMAIN,
+                    LIBRARY_ERROR_FUNCTION_NOT_FOUND,
+                    "Function name is nil",
+                );
+                0
+            }
+        };
+        done.give(&[function, error]);
+        if function != 0 {
+            counted::release(function);
+        }
+        if copied_values != 0 {
+            counted::release(copied_values);
+        }
+        counted::release(retained_library);
+    });
 }
 
 /// A `[[visible]]` or `[[stitchable]]` function, which only tables and other functions call.

@@ -16,9 +16,10 @@ use std::sync::{Mutex, OnceLock};
 use super::backend::{backend, ComputePipelineSpec, DepthStencilSpec, RenderPipelineSpec, StencilOpSpec};
 use super::constants::{COMPARE_ALWAYS, LIBRARY_ERROR_DOMAIN, STENCIL_KEEP};
 use super::descriptor_parts::{allow_copies, ensure_child_object, set_copy};
-use super::newer::linking::linked_translation;
+use super::newer::linking::{resolve_linked_compute, snapshot_linked_compute, LinkedComputeInput};
 use super::{define_metal_class, define_u32_property, define_usize_property, write_error};
 use crate::apple::core_data::string;
+use crate::apple::graphics::metal_shaders::TranslatedFunction;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{define_property, property_get};
@@ -168,6 +169,22 @@ pub(super) fn make_render_pipeline_state(
     spec: RenderPipelineSpec,
     out_error: *mut Id,
 ) -> Id {
+    let label_id = property_get(descriptor, "label").unwrap_or(0) as Id;
+    let label = if label_id != 0 {
+        string::get(label_id)
+    } else {
+        String::new()
+    };
+    make_render_pipeline_state_with_label(device, label, spec, out_error)
+}
+
+/// Builds a `+1` `MTLRenderPipelineState` from an already extracted `label` and `spec`.
+pub(super) fn make_render_pipeline_state_with_label(
+    device: Id,
+    label: String,
+    spec: RenderPipelineSpec,
+    out_error: *mut Id,
+) -> Id {
     let handle = match backend().create_render_pipeline(&spec) {
         Ok(handle) => handle,
         Err(reason) => {
@@ -175,12 +192,6 @@ pub(super) fn make_render_pipeline_state(
             write_error(out_error, LIBRARY_ERROR_DOMAIN, LIBRARY_ERROR_COMPILE_FAILURE, &reason);
             return 0;
         }
-    };
-    let label_id = property_get(descriptor, "label").unwrap_or(0) as Id;
-    let label = if label_id != 0 {
-        string::get(label_id)
-    } else {
-        String::new()
     };
     let object = runtime::alloc_instance(runtime::class_named("MTLRenderPipelineState"));
     render_pipelines()
@@ -212,49 +223,75 @@ pub(super) fn make_compute_pipeline_state(device: Id, function: Id, out_error: *
 
 /// The same with the functions a pipeline descriptor links to the kernel.
 pub(super) fn make_linked_compute_pipeline(device: Id, function: Id, descriptor: Id, out_error: *mut Id) -> Id {
-    let found = linked_translation(function, descriptor);
-    let Some(found) = found else {
+    make_linked_compute_pipeline_with_translation(device, function, descriptor, out_error).0
+}
+
+/// Builds a linked compute pipeline and returns its final translated function for reflection.
+pub(super) fn make_linked_compute_pipeline_with_translation(
+    device: Id,
+    function: Id,
+    descriptor: Id,
+    out_error: *mut Id,
+) -> (Id, Option<TranslatedFunction>) {
+    let label_id = if descriptor != 0 {
+        property_get(descriptor, "label").unwrap_or(0) as Id
+    } else {
+        0
+    };
+    let label = if label_id != 0 {
+        string::get(label_id)
+    } else {
+        String::new()
+    };
+    let input = snapshot_linked_compute(function, descriptor);
+    make_compute_pipeline_from_input(device, label, input, out_error)
+}
+
+/// Builds a `+1` `MTLComputePipelineState` from snapshotted inputs, returning its translated kernel.
+pub(super) fn make_compute_pipeline_from_input(
+    device: Id,
+    label: String,
+    input: Option<LinkedComputeInput>,
+    out_error: *mut Id,
+) -> (Id, Option<TranslatedFunction>) {
+    let Some(input) = input else {
         write_error(
             out_error,
             LIBRARY_ERROR_DOMAIN,
             LIBRARY_ERROR_FUNCTION_NOT_FOUND,
             "Compute function is nil or invalid",
         );
-        return 0;
+        return (0, None);
     };
-    let translated = match found {
+    let translated = match resolve_linked_compute(input) {
         Ok(translated) => translated,
         Err(reason) => {
             write_error(out_error, LIBRARY_ERROR_DOMAIN, LIBRARY_ERROR_COMPILE_FAILURE, &reason);
-            return 0;
+            return (0, None);
         }
     };
     let spec = ComputePipelineSpec {
-        compute_function: translated,
+        compute_function: translated.clone(),
     };
     let handle = match backend().create_compute_pipeline(&spec) {
         Ok(handle) => handle,
         Err(reason) => {
             crate::log!("Metal: compute pipeline build failed: {reason}");
             write_error(out_error, LIBRARY_ERROR_DOMAIN, LIBRARY_ERROR_COMPILE_FAILURE, &reason);
-            return 0;
+            return (0, None);
         }
     };
     let object = runtime::alloc_instance(runtime::class_named("MTLComputePipelineState"));
-    compute_pipelines().lock().unwrap().insert(
-        object,
-        ComputePipelineState {
-            device,
-            handle,
-            label: String::new(),
-        },
-    );
+    compute_pipelines()
+        .lock()
+        .unwrap()
+        .insert(object, ComputePipelineState { device, handle, label });
     counted::track(object, |dead| {
         if let Some(state) = compute_pipelines().lock().unwrap().remove(&dead) {
             backend().destroy_compute_pipeline(state.handle);
         }
     });
-    object
+    (object, Some(translated))
 }
 
 /// Returns the backend compute pipeline handle for an `MTLComputePipelineState`, or `0`.

@@ -6,6 +6,7 @@
 
 mod arguments;
 mod compiler;
+mod compiler_tasks;
 mod descriptors;
 mod encoders;
 mod queue;

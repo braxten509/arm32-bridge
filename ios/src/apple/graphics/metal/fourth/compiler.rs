@@ -7,9 +7,10 @@
 
 use super::super::newer::counters;
 use super::super::{alloc_tracked, define_metal_class, write_error, MetalRange};
+use super::compiler_tasks::{self, release_optional, retain_optional, run_task, snapshot_descriptor};
 use crate::apple::core_data::data;
 use crate::apple::shared::object::methods;
-use crate::apple::shared::{counted, done_blocks, properties};
+use crate::apple::shared::{counted, properties};
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 const ERROR_DOMAIN: &str = "MTLLibraryErrorDomain";
@@ -17,8 +18,6 @@ const ERROR_COMPILE: isize = 3;
 /// `MTL4BlendStateEnabled` and `MTL4AlphaToCoverageStateEnabled`.
 const ENABLED: usize = 1;
 const ATTACHMENTS: usize = 8;
-/// `MTL4CompilerTaskStatusFinished`.
-const TASK_FINISHED: isize = 3;
 const ENTRY_BYTES: usize = 8;
 
 pub(super) fn register() {
@@ -130,15 +129,7 @@ pub(super) fn register() {
             ),
         ],
     );
-    let task = define_metal_class("MTL4CompilerTask", "NSObject", &["MTL4CompilerTask"]);
-    methods(
-        task,
-        &[
-            ("compiler", task_compiler as usize),
-            ("status", task_status as usize),
-            ("waitUntilCompleted", nothing as usize),
-        ],
-    );
+    compiler_tasks::register();
     let heap = define_metal_class("MTL4CounterHeap", "NSObject", &["MTL4CounterHeap"]);
     methods(
         heap,
@@ -152,8 +143,6 @@ pub(super) fn register() {
         ],
     );
 }
-
-extern "C" fn nothing(_: Id, _: Sel) {}
 
 fn value(object: Id, key: &'static str) -> usize {
     properties::property_get(object, key).unwrap_or(0) as usize
@@ -223,27 +212,53 @@ extern "C" fn dynamic_from_url(this: Id, _: Sel, url: Id, out_error: *mut Id) ->
 /// The `MTLFunction` a Metal 4 function descriptor names, owned by the caller.
 fn function_of(descriptor: Id, out_error: *mut Id) -> Id {
     if descriptor == 0 {
+        write_error(out_error, ERROR_DOMAIN, ERROR_COMPILE, "The function descriptor is nil");
         return 0;
     }
     let inner = value(descriptor, "functionDescriptor");
     if inner != 0 {
         let library = value(inner, "library");
-        let name = value(inner, "name");
-        let constants = value(descriptor, "constantValues");
-        return send_for_error(
+        if library == 0 {
+            write_error(out_error, ERROR_DOMAIN, ERROR_COMPILE, "The shader library is missing");
+            return 0;
+        }
+        let mut local_error = 0;
+        let found = send_for_error(
             library,
             "newFunctionWithName:constantValues:error:",
-            name,
-            constants,
-            out_error,
+            value(inner, "name"),
+            value(descriptor, "constantValues"),
+            &mut local_error,
         );
+        if found == 0 {
+            if local_error != 0 && !out_error.is_null() {
+                unsafe { *out_error = local_error };
+            } else {
+                write_error(
+                    out_error,
+                    ERROR_DOMAIN,
+                    ERROR_COMPILE,
+                    "The shader function was not found",
+                );
+            }
+        }
+        return found;
     }
     let library = value(descriptor, "library");
     if library == 0 {
-        0
-    } else {
-        runtime::send(library, "newFunctionWithName:", &[value(descriptor, "name")])
+        write_error(out_error, ERROR_DOMAIN, ERROR_COMPILE, "The shader library is missing");
+        return 0;
     }
+    let found = runtime::send(library, "newFunctionWithName:", &[value(descriptor, "name")]);
+    if found == 0 {
+        write_error(
+            out_error,
+            ERROR_DOMAIN,
+            ERROR_COMPILE,
+            "The shader function was not found",
+        );
+    }
+    found
 }
 
 extern "C" fn new_binary_function(this: Id, _: Sel, descriptor: Id, _options: Id, out_error: *mut Id) -> Id {
@@ -268,16 +283,26 @@ fn new_of(class: &str) -> Id {
 
 /// An `MTLRenderPipelineDescriptor` that says what the Metal 4 one does.
 fn render_descriptor(descriptor: Id, out_error: *mut Id) -> Id {
+    if descriptor == 0 {
+        write_error(out_error, ERROR_DOMAIN, ERROR_COMPILE, "The pipeline descriptor is nil");
+        return 0;
+    }
     let made = new_of("MTLRenderPipelineDescriptor");
     for (from, to) in [
         ("vertexFunctionDescriptor", "setVertexFunction:"),
         ("fragmentFunctionDescriptor", "setFragmentFunction:"),
     ] {
-        let function = function_of(value(descriptor, from), out_error);
-        if function != 0 {
-            runtime::send(made, to, &[function]);
-            counted::release(function);
+        let stage = value(descriptor, from);
+        if stage == 0 {
+            continue;
         }
+        let function = function_of(stage, out_error);
+        if function == 0 {
+            counted::release(made);
+            return 0;
+        }
+        runtime::send(made, to, &[function]);
+        counted::release(function);
     }
     let vertex_layout = value(descriptor, "vertexDescriptor");
     if vertex_layout != 0 {
@@ -336,7 +361,6 @@ fn render_state(device: Id, descriptor: Id, out_error: *mut Id) -> Id {
     if descriptor != 0 && tile_class != 0 && runtime::is_kind_of(descriptor, tile_class) {
         let function = function_of(value(descriptor, "tileFunctionDescriptor"), out_error);
         if function == 0 {
-            write_error(out_error, ERROR_DOMAIN, ERROR_COMPILE, "The tile function is missing");
             return 0;
         }
         let state = runtime::send(
@@ -348,6 +372,9 @@ fn render_state(device: Id, descriptor: Id, out_error: *mut Id) -> Id {
         return state;
     }
     let made = render_descriptor(descriptor, out_error);
+    if made == 0 {
+        return 0;
+    }
     let state = runtime::send(
         device,
         "newRenderPipelineStateWithDescriptor:error:",
@@ -360,12 +387,6 @@ fn render_state(device: Id, descriptor: Id, out_error: *mut Id) -> Id {
 fn compute_state(device: Id, descriptor: Id, out_error: *mut Id) -> Id {
     let function = function_of(value(descriptor, "computeFunctionDescriptor"), out_error);
     if function == 0 {
-        write_error(
-            out_error,
-            ERROR_DOMAIN,
-            ERROR_COMPILE,
-            "The compute function is missing",
-        );
         return 0;
     }
     let state = runtime::send(
@@ -443,34 +464,47 @@ extern "C" fn new_ml_pipeline(_this: Id, _: Sel, _descriptor: Id, out_error: *mu
 
 // ----- Async -----
 
-/// Makes the thing, tells the block, and answers a task that is finished already.
-fn task(compiler: Id, completion: usize, work: impl FnOnce(*mut Id) -> Id) -> Id {
-    let mut error = 0;
-    let made = work(&mut error);
-    done_blocks::tell(completion, &[made, error]);
-    if made != 0 {
-        counted::release(made);
-    }
-    let task = alloc_tracked("MTL4CompilerTask");
-    properties::property_set_object(task, "compiler", compiler);
-    counted::autorelease(task)
-}
-
 extern "C" fn new_library_async(this: Id, selector: Sel, descriptor: Id, completion: usize) -> Id {
-    task(this, completion, |error| new_library(this, selector, descriptor, error))
+    let compiler = counted::retain(this);
+    let copied = snapshot_descriptor(descriptor);
+    run_task(this, completion, move |error| {
+        let made = new_library(compiler, selector, copied, error);
+        release_optional(copied);
+        counted::release(compiler);
+        made
+    })
 }
 
 extern "C" fn new_dynamic_async(this: Id, _: Sel, library: Id, completion: usize) -> Id {
-    task(this, completion, |error| new_dynamic(this, 0, library, error))
+    let compiler = counted::retain(this);
+    let held_library = retain_optional(library);
+    run_task(this, completion, move |error| {
+        let made = new_dynamic(compiler, 0, held_library, error);
+        release_optional(held_library);
+        counted::release(compiler);
+        made
+    })
 }
 
 extern "C" fn dynamic_from_url_async(this: Id, _: Sel, url: Id, completion: usize) -> Id {
-    task(this, completion, |error| dynamic_from_url(this, 0, url, error))
+    let compiler = counted::retain(this);
+    let held_url = retain_optional(url);
+    run_task(this, completion, move |error| {
+        let made = dynamic_from_url(compiler, 0, held_url, error);
+        release_optional(held_url);
+        counted::release(compiler);
+        made
+    })
 }
 
 extern "C" fn new_render_async(this: Id, _: Sel, descriptor: Id, _options: Id, completion: usize) -> Id {
-    task(this, completion, |error| {
-        render_state(device_of(this, 0), descriptor, error)
+    let device = retain_optional(device_of(this, 0));
+    let copied = snapshot_descriptor(descriptor);
+    run_task(this, completion, move |error| {
+        let made = render_state(device, copied, error);
+        release_optional(copied);
+        release_optional(device);
+        made
     })
 }
 
@@ -482,20 +516,37 @@ extern "C" fn new_render_linked_async(
     _options: Id,
     completion: usize,
 ) -> Id {
-    task(this, completion, |error| {
-        render_state(device_of(this, 0), descriptor, error)
+    let device = retain_optional(device_of(this, 0));
+    let copied = snapshot_descriptor(descriptor);
+    run_task(this, completion, move |error| {
+        let made = render_state(device, copied, error);
+        release_optional(copied);
+        release_optional(device);
+        made
     })
 }
 
 extern "C" fn new_render_specialized_async(this: Id, _: Sel, descriptor: Id, pipeline: Id, completion: usize) -> Id {
-    task(this, completion, |error| {
-        new_render_specialized(this, 0, descriptor, pipeline, error)
+    let compiler = counted::retain(this);
+    let copied = snapshot_descriptor(descriptor);
+    let held_pipeline = retain_optional(pipeline);
+    run_task(this, completion, move |error| {
+        let made = new_render_specialized(compiler, 0, copied, held_pipeline, error);
+        release_optional(held_pipeline);
+        release_optional(copied);
+        counted::release(compiler);
+        made
     })
 }
 
 extern "C" fn new_compute_async(this: Id, _: Sel, descriptor: Id, _options: Id, completion: usize) -> Id {
-    task(this, completion, |error| {
-        compute_state(device_of(this, 0), descriptor, error)
+    let device = retain_optional(device_of(this, 0));
+    let copied = snapshot_descriptor(descriptor);
+    run_task(this, completion, move |error| {
+        let made = compute_state(device, copied, error);
+        release_optional(copied);
+        release_optional(device);
+        made
     })
 }
 
@@ -507,27 +558,38 @@ extern "C" fn new_compute_linked_async(
     _options: Id,
     completion: usize,
 ) -> Id {
-    task(this, completion, |error| {
-        compute_state(device_of(this, 0), descriptor, error)
+    let device = retain_optional(device_of(this, 0));
+    let copied = snapshot_descriptor(descriptor);
+    run_task(this, completion, move |error| {
+        let made = compute_state(device, copied, error);
+        release_optional(copied);
+        release_optional(device);
+        made
     })
 }
 
 extern "C" fn new_binary_function_async(this: Id, _: Sel, descriptor: Id, options: Id, completion: usize) -> Id {
-    task(this, completion, |error| {
-        new_binary_function(this, 0, descriptor, options, error)
+    let compiler = counted::retain(this);
+    let copied = snapshot_descriptor(descriptor);
+    let copied_options = snapshot_descriptor(options);
+    run_task(this, completion, move |error| {
+        let made = new_binary_function(compiler, 0, copied, copied_options, error);
+        release_optional(copied_options);
+        release_optional(copied);
+        counted::release(compiler);
+        made
     })
 }
 
 extern "C" fn new_ml_pipeline_async(this: Id, _: Sel, descriptor: Id, completion: usize) -> Id {
-    task(this, completion, |error| new_ml_pipeline(this, 0, descriptor, error))
-}
-
-extern "C" fn task_compiler(this: Id, _: Sel) -> Id {
-    value(this, "compiler")
-}
-
-extern "C" fn task_status(_: Id, _: Sel) -> isize {
-    TASK_FINISHED
+    let compiler = counted::retain(this);
+    let copied = snapshot_descriptor(descriptor);
+    run_task(this, completion, move |error| {
+        let made = new_ml_pipeline(compiler, 0, copied, error);
+        release_optional(copied);
+        counted::release(compiler);
+        made
+    })
 }
 
 // ----- Counter heaps -----

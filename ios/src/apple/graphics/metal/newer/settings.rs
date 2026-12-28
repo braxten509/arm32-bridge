@@ -330,5 +330,9 @@ pub(super) fn register() {
         "MTLBlitPassDescriptor",
         "MTLResourceStatePassDescriptor",
         "MTLStageInputOutputDescriptor",
+        "MTLStitchedLibraryDescriptor",
+        "MTLFunctionStitchingGraph",
+        "MTLFunctionStitchingFunctionNode",
+        "MTLFunctionStitchingInputNode",
     ]);
 }

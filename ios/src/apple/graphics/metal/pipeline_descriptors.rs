@@ -327,6 +327,8 @@ fn register_pipeline_descriptors() {
             ("stageInputDescriptor", compute_stage_input as usize),
             ("setStageInputDescriptor:", compute_set_stage_input as usize),
             ("buffers", compute_buffers as usize),
+            ("binaryArchives", prop_binary_archives as usize),
+            ("setBinaryArchives:", prop_set_binary_archives as usize),
             (
                 "threadGroupSizeIsMultipleOfThreadExecutionWidth",
                 prop_threadgroup_multiple as usize,

@@ -159,6 +159,8 @@ fn copy_of_part(part: Id) -> Option<Id> {
         let class = runtime::lock().class_of(part);
         return Some(new_list(class, (element_class, own)));
     }
-    let copies = runtime::imp_for(part, runtime::sel("copyWithZone:")) == Some(copy_descriptor as usize);
+    let constant_values = runtime::class_named("MTLFunctionConstantValues");
+    let copies = runtime::imp_for(part, runtime::sel("copyWithZone:")) == Some(copy_descriptor as usize)
+        || (constant_values != 0 && runtime::is_kind_of(part, constant_values));
     copies.then(|| own_copy(part))
 }

@@ -21,7 +21,15 @@ use super::buffers::{
     make_buffer_with_bytes, make_buffer_with_bytes_no_copy, make_buffer_with_length, MAX_BUFFER_LENGTH_BYTES,
 };
 use super::commands::make_command_queue;
-use super::constants::{pixel_format_info, LIBRARY_ERROR_DOMAIN};
+use super::constants::{
+    pixel_format_info, BINARY_ARCHIVE_ERROR_COMPILATION_FAILURE, BINARY_ARCHIVE_ERROR_DOMAIN, LIBRARY_ERROR_DOMAIN,
+    PIPELINE_OPTION_FAIL_ON_BINARY_ARCHIVE_MISS, PIPELINE_OPTION_REFLECTION_MASK,
+};
+use super::device_async::{
+    device_new_compute_pipeline_descriptor_async, device_new_compute_pipeline_function_async,
+    device_new_compute_pipeline_function_options_async, device_new_library_source_async,
+    device_new_render_pipeline_async, device_new_render_pipeline_options_async,
+};
 use super::events::{event_of_handle, make_event, make_shared_event};
 use super::indirect_commands::make_command_list;
 use super::libraries::{
@@ -30,7 +38,8 @@ use super::libraries::{
 use super::newer::linking;
 use super::pipeline_descriptors::render_pipeline_spec;
 use super::pipelines::{
-    make_compute_pipeline_state, make_depth_stencil_state, make_linked_compute_pipeline, make_render_pipeline_state,
+    make_compute_pipeline_state, make_depth_stencil_state, make_linked_compute_pipeline_with_translation,
+    make_render_pipeline_state,
 };
 use super::reflection::{make_compute_reflection, make_render_reflection};
 use super::samplers_sync::{make_fence, make_heap, make_sampler};
@@ -39,7 +48,7 @@ use super::textures::make_texture_from_descriptor;
 use super::{define_metal_class, write_error, MetalSize, MetalSizeAndAlign};
 use crate::apple::core_data::{collections, data, string};
 use crate::apple::shared::object::methods;
-use crate::apple::shared::{counted, done_blocks, properties};
+use crate::apple::shared::{counted, properties};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::apple_system::phone_models;
 use crate::loader::symbols::Registry;
@@ -139,6 +148,10 @@ pub(super) fn register(registry: &mut Registry) {
             (
                 "newComputePipelineStateWithFunction:options:reflection:error:",
                 device_new_compute_pipeline_function_reflection as usize,
+            ),
+            (
+                "newComputePipelineStateWithFunction:options:completionHandler:",
+                device_new_compute_pipeline_function_options_async as usize,
             ),
             (
                 "newComputePipelineStateWithDescriptor:options:reflection:error:",
@@ -391,15 +404,6 @@ extern "C" fn device_new_library_source(this: Id, _selector: Sel, source: Id, op
     library
 }
 
-extern "C" fn device_new_library_source_async(this: Id, _selector: Sel, source: Id, options: Id, completion: usize) {
-    let mut error_object = 0;
-    let library = device_new_library_source(this, 0, source, options, &mut error_object);
-    done_blocks::tell(completion, &[library, error_object]);
-    if library != 0 {
-        counted::release(library);
-    }
-}
-
 extern "C" fn device_new_buffer_length(this: Id, _selector: Sel, length: usize, options: usize) -> Id {
     make_buffer_with_length(this, length, options)
 }
@@ -448,67 +452,45 @@ extern "C" fn device_new_render_pipeline_reflection(
     this: Id,
     _selector: Sel,
     descriptor: Id,
-    _options: usize,
+    options: usize,
     out_reflection: *mut Id,
     out_error: *mut Id,
 ) -> Id {
-    let pipeline = device_new_render_pipeline(this, 0, descriptor, out_error);
-    write_render_reflection(out_reflection, descriptor, pipeline);
+    let spec = match render_pipeline_spec(descriptor) {
+        Ok(spec) => spec,
+        Err(message) => {
+            write_error(out_error, LIBRARY_ERROR_DOMAIN, LIBRARY_ERROR_COMPILE_FAILURE, &message);
+            write_reflection_output(out_reflection, 0);
+            return 0;
+        }
+    };
+    if options & PIPELINE_OPTION_FAIL_ON_BINARY_ARCHIVE_MISS != 0 {
+        let fragment_name = spec.fragment_function.as_ref().map(|function| function.name.as_str());
+        if !linking::render_in_binary_archives(descriptor, &spec.vertex_function.name, fragment_name) {
+            write_error(
+                out_error,
+                BINARY_ARCHIVE_ERROR_DOMAIN,
+                BINARY_ARCHIVE_ERROR_COMPILATION_FAILURE,
+                "Render pipeline not found in binary archives",
+            );
+            write_reflection_output(out_reflection, 0);
+            return 0;
+        }
+    }
+    let want_reflection = options & PIPELINE_OPTION_REFLECTION_MASK != 0;
+    let reflection_pair = want_reflection.then(|| (spec.vertex_function.clone(), spec.fragment_function.clone()));
+    let pipeline = make_render_pipeline_state(this, descriptor, spec, out_error);
+    let reflection_object = match (pipeline != 0, reflection_pair) {
+        (true, Some((vertex, fragment))) => make_render_reflection(Some(&vertex), fragment.as_ref()),
+        _ => 0,
+    };
+    write_reflection_output(out_reflection, reflection_object);
     pipeline
 }
 
-/// Hands back an autoreleased render reflection filled from the pipeline's shaders.
-fn write_render_reflection(out_reflection: *mut Id, descriptor: Id, pipeline: Id) {
+fn write_reflection_output(out_reflection: *mut Id, reflection_object: Id) {
     if !out_reflection.is_null() {
-        let reflection_object = if pipeline != 0 {
-            let vertex_id = properties::property_get(descriptor, "vertexFunction").unwrap_or(0) as Id;
-            let fragment_id = properties::property_get(descriptor, "fragmentFunction").unwrap_or(0) as Id;
-            let vertex = function_translated(vertex_id);
-            let fragment = function_translated(fragment_id);
-            make_render_reflection(vertex.as_ref(), fragment.as_ref())
-        } else {
-            0
-        };
         unsafe { *out_reflection = reflection_object };
-    }
-}
-
-/// Hands back an autoreleased compute reflection filled from the kernel's bindings.
-fn write_compute_reflection(out_reflection: *mut Id, function: Id, pipeline: Id) {
-    if !out_reflection.is_null() {
-        let reflection_object = if pipeline != 0 {
-            let compute = function_translated(function);
-            make_compute_reflection(compute.as_ref())
-        } else {
-            0
-        };
-        unsafe { *out_reflection = reflection_object };
-    }
-}
-
-extern "C" fn device_new_render_pipeline_async(this: Id, _selector: Sel, descriptor: Id, completion: usize) {
-    let mut error_object = 0;
-    let pipeline = device_new_render_pipeline(this, 0, descriptor, &mut error_object);
-    done_blocks::tell(completion, &[pipeline, error_object]);
-    if pipeline != 0 {
-        counted::release(pipeline);
-    }
-}
-
-extern "C" fn device_new_render_pipeline_options_async(
-    this: Id,
-    _selector: Sel,
-    descriptor: Id,
-    _options: usize,
-    completion: usize,
-) {
-    let mut error_object = 0;
-    let pipeline = device_new_render_pipeline(this, 0, descriptor, &mut error_object);
-    let mut reflection_object = 0;
-    write_render_reflection(&mut reflection_object, descriptor, pipeline);
-    done_blocks::tell(completion, &[pipeline, reflection_object, error_object]);
-    if pipeline != 0 {
-        counted::release(pipeline);
     }
 }
 
@@ -520,29 +502,36 @@ extern "C" fn device_new_compute_pipeline_function_reflection(
     this: Id,
     _selector: Sel,
     function: Id,
-    _options: usize,
+    options: usize,
     out_reflection: *mut Id,
     out_error: *mut Id,
 ) -> Id {
-    let pipeline = make_compute_pipeline_state(this, function, out_error);
-    write_compute_reflection(out_reflection, function, pipeline);
-    pipeline
-}
-
-extern "C" fn device_new_compute_pipeline_function_async(this: Id, _selector: Sel, function: Id, completion: usize) {
-    let mut error_object = 0;
-    let pipeline = make_compute_pipeline_state(this, function, &mut error_object);
-    done_blocks::tell(completion, &[pipeline, error_object]);
-    if pipeline != 0 {
-        counted::release(pipeline);
+    if options & PIPELINE_OPTION_FAIL_ON_BINARY_ARCHIVE_MISS != 0 {
+        write_error(
+            out_error,
+            BINARY_ARCHIVE_ERROR_DOMAIN,
+            BINARY_ARCHIVE_ERROR_COMPILATION_FAILURE,
+            "Compute pipeline not found in binary archives",
+        );
+        write_reflection_output(out_reflection, 0);
+        return 0;
     }
+    let pipeline = make_compute_pipeline_state(this, function, out_error);
+    let reflection_object = if pipeline != 0 && options & PIPELINE_OPTION_REFLECTION_MASK != 0 {
+        let compute = function_translated(function);
+        make_compute_reflection(compute.as_ref())
+    } else {
+        0
+    };
+    write_reflection_output(out_reflection, reflection_object);
+    pipeline
 }
 
 extern "C" fn device_new_compute_pipeline_descriptor(
     this: Id,
     _selector: Sel,
     descriptor: Id,
-    _options: usize,
+    options: usize,
     out_reflection: *mut Id,
     out_error: *mut Id,
 ) -> Id {
@@ -551,26 +540,28 @@ extern "C" fn device_new_compute_pipeline_descriptor(
     } else {
         0
     };
-    let pipeline = make_linked_compute_pipeline(this, function, descriptor, out_error);
-    write_compute_reflection(out_reflection, function, pipeline);
-    pipeline
-}
-
-extern "C" fn device_new_compute_pipeline_descriptor_async(
-    this: Id,
-    _selector: Sel,
-    descriptor: Id,
-    options: usize,
-    completion: usize,
-) {
-    let mut reflection = 0;
-    let mut error_object = 0;
-    let pipeline =
-        device_new_compute_pipeline_descriptor(this, 0, descriptor, options, &mut reflection, &mut error_object);
-    done_blocks::tell(completion, &[pipeline, reflection, error_object]);
-    if pipeline != 0 {
-        counted::release(pipeline);
+    if options & PIPELINE_OPTION_FAIL_ON_BINARY_ARCHIVE_MISS != 0 {
+        let found = function_translated(function)
+            .is_some_and(|translated| linking::compute_in_binary_archives(descriptor, &translated.name));
+        if !found {
+            write_error(
+                out_error,
+                BINARY_ARCHIVE_ERROR_DOMAIN,
+                BINARY_ARCHIVE_ERROR_COMPILATION_FAILURE,
+                "Compute pipeline not found in binary archives",
+            );
+            write_reflection_output(out_reflection, 0);
+            return 0;
+        }
     }
+    let (pipeline, translated) = make_linked_compute_pipeline_with_translation(this, function, descriptor, out_error);
+    let reflection_object = if pipeline != 0 && options & PIPELINE_OPTION_REFLECTION_MASK != 0 {
+        make_compute_reflection(translated.as_ref())
+    } else {
+        0
+    };
+    write_reflection_output(out_reflection, reflection_object);
+    pipeline
 }
 
 extern "C" fn device_new_depth_stencil(this: Id, _selector: Sel, descriptor: Id) -> Id {

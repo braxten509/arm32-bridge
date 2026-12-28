@@ -5,7 +5,8 @@
 //!
 //! Main parts, in order: `register`, sources, linked translation, dynamic libraries and archives.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::super::descriptor_parts::{ensure_child_object, set_copy};
 use super::super::libraries::{self, function_translated};
@@ -104,8 +105,14 @@ pub(super) fn register() {
             ("device", device_of as usize),
             ("label", label_of as usize),
             ("setLabel:", set_label as usize),
-            ("addComputePipelineFunctionsWithDescriptor:error:", archive_add as usize),
-            ("addRenderPipelineFunctionsWithDescriptor:error:", archive_add as usize),
+            (
+                "addComputePipelineFunctionsWithDescriptor:error:",
+                archive_add_compute as usize,
+            ),
+            (
+                "addRenderPipelineFunctionsWithDescriptor:error:",
+                archive_add_render as usize,
+            ),
             (
                 "addTileRenderPipelineFunctionsWithDescriptor:error:",
                 archive_add as usize,
@@ -242,48 +249,91 @@ fn linked_list(descriptor: Id) -> Vec<Id> {
         .collect()
 }
 
-/// The kernel behind `function`, translated again with what a pipeline descriptor links to it.
-pub(in crate::apple::graphics::metal) fn linked_translation(
+/// Snapshotted inputs needed to translate a compute function with linked libraries off-thread.
+pub(in crate::apple::graphics::metal) struct LinkedComputeInput {
+    translated: TranslatedFunction,
+    linked_source: Option<String>,
+    constants: ConstantValues,
+}
+
+impl LinkedComputeInput {
+    /// Returns the name of the compute entry point captured in this snapshot.
+    pub(in crate::apple::graphics::metal) fn function_name(&self) -> &str {
+        &self.translated.name
+    }
+}
+
+/// Captures a compute function and any descriptor-linked library sources on the calling thread.
+pub(in crate::apple::graphics::metal) fn snapshot_linked_compute(
     function: Id,
     descriptor: Id,
-) -> Option<Result<TranslatedFunction, String>> {
+) -> Option<LinkedComputeInput> {
     let translated = function_translated(function)?;
     let own = source_of(function);
-    let mut sources: Vec<Arc<str>> =
-        sources_of(properties::property_get(descriptor, "insertLibraries").unwrap_or(0) as Id);
-    for linked in linked_list(descriptor) {
-        if let Some(source) = source_of(linked) {
-            let known = sources.contains(&source) || own.as_ref() == Some(&source);
-            if !known {
-                sources.push(source);
+    let mut sources: Vec<Arc<str>> = if descriptor != 0 {
+        sources_of(properties::property_get(descriptor, "insertLibraries").unwrap_or(0) as Id)
+    } else {
+        Vec::new()
+    };
+    if descriptor != 0 {
+        for linked in linked_list(descriptor) {
+            if let Some(source) = source_of(linked) {
+                let known = sources.contains(&source) || own.as_ref() == Some(&source);
+                if !known {
+                    sources.push(source);
+                }
             }
         }
     }
-    let Some(own) = own.filter(|_| !sources.is_empty()) else {
-        return Some(Ok(translated));
-    };
-    sources.push(own);
-    let joined = sources.iter().map(|part| part.as_ref()).collect::<Vec<_>>().join("\n");
-    let constants = properties::property_get(function, "constantValues").unwrap_or(0) as Id;
-    let values = if constants == 0 {
-        ConstantValues::default()
-    } else {
-        super::super::function_constants::given_values(constants)
-    };
-    let linked = metal_shaders::compile_msl(&joined, &[]).and_then(|library| {
-        let found = library.specialized(&translated.name, &values);
-        found.ok_or_else(|| "the function is gone after linking".to_string())?
+    let linked_source = own.filter(|_| !sources.is_empty()).map(|own_source| {
+        sources.push(own_source);
+        sources.iter().map(|part| part.as_ref()).collect::<Vec<_>>().join("\n")
     });
-    Some(linked)
+    let constants = if linked_source.is_some() {
+        let constant_object = properties::property_get(function, "constantValues").unwrap_or(0) as Id;
+        if constant_object == 0 {
+            ConstantValues::default()
+        } else {
+            super::super::function_constants::given_values(constant_object)
+        }
+    } else {
+        ConstantValues::default()
+    };
+    Some(LinkedComputeInput {
+        translated,
+        linked_source,
+        constants,
+    })
+}
+
+/// Completes linked MSL translation for a previously snapshotted compute input.
+pub(in crate::apple::graphics::metal) fn resolve_linked_compute(
+    input: LinkedComputeInput,
+) -> Result<TranslatedFunction, String> {
+    let Some(joined) = input.linked_source else {
+        return Ok(input.translated);
+    };
+    metal_shaders::compile_msl(&joined, &[]).and_then(|library| {
+        let found = library.specialized(&input.translated.name, &input.constants);
+        found.ok_or_else(|| "the function is gone after linking".to_string())?
+    })
 }
 
 extern "C" fn new_stitched_async(this: Id, _: Sel, descriptor: Id, completion: usize) {
-    let mut error = 0;
-    let library = super::stitching::new_library(this, 0, descriptor, &mut error);
-    done_blocks::tell(completion, &[library, error]);
-    if library != 0 {
-        counted::release(library);
-    }
+    let Some(done) = done_blocks::DoneBlock::new(completion, &[]) else {
+        return;
+    };
+    let retained_device = counted::retain(this);
+    let snapshot = super::stitching::snapshot_descriptor(descriptor);
+    done_blocks::run(0, move || {
+        let mut error = 0;
+        let library = super::stitching::compile_snapshot(retained_device, snapshot, &mut error);
+        done.give(&[library, error]);
+        if library != 0 {
+            counted::release(library);
+        }
+        counted::release(retained_device);
+    });
 }
 
 // ----- Dynamic libraries -----
@@ -362,25 +412,168 @@ extern "C" fn set_label(this: Id, _: Sel, label: Id) {
 
 // ----- Binary archives -----
 
-// Shaders are translated when a library is loaded, so an archive remembers only what was put in.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ArchiveEntry {
+    Render {
+        vertex_name: String,
+        fragment_name: Option<String>,
+    },
+    Compute {
+        name: String,
+    },
+}
+
+fn archive_entries() -> &'static Mutex<HashMap<Id, HashSet<ArchiveEntry>>> {
+    static ARCHIVES: OnceLock<Mutex<HashMap<Id, HashSet<ArchiveEntry>>>> = OnceLock::new();
+    ARCHIVES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn parse_archive_entries(body: &str) -> HashSet<ArchiveEntry> {
+    let mut entries = HashSet::new();
+    for line in body.lines() {
+        let mut parts = line.split('\t');
+        match parts.next() {
+            Some("render") => {
+                if let Some(vertex_name) = parts.next().filter(|name| !name.is_empty()) {
+                    let fragment_name = parts.next().filter(|name| !name.is_empty()).map(str::to_string);
+                    entries.insert(ArchiveEntry::Render {
+                        vertex_name: vertex_name.to_string(),
+                        fragment_name,
+                    });
+                }
+            }
+            Some("compute") => {
+                if let Some(name) = parts.next().filter(|name| !name.is_empty()) {
+                    entries.insert(ArchiveEntry::Compute { name: name.to_string() });
+                }
+            }
+            _ => {}
+        }
+    }
+    entries
+}
+
+fn archives_contain(descriptor: Id, entry: &ArchiveEntry) -> bool {
+    if descriptor == 0 {
+        return false;
+    }
+    let list = properties::property_get(descriptor, "binaryArchives").unwrap_or(0) as Id;
+    if list == 0 {
+        return false;
+    }
+    let table = archive_entries().lock().unwrap_or_else(PoisonError::into_inner);
+    collections::array_items(list)
+        .into_iter()
+        .any(|archive| table.get(&archive).is_some_and(|known| known.contains(entry)))
+}
+
+/// Returns whether any `MTLBinaryArchive` attached to `descriptor` recorded this render pipeline.
+pub(in crate::apple::graphics::metal) fn render_in_binary_archives(
+    descriptor: Id,
+    vertex_name: &str,
+    fragment_name: Option<&str>,
+) -> bool {
+    archives_contain(
+        descriptor,
+        &ArchiveEntry::Render {
+            vertex_name: vertex_name.to_string(),
+            fragment_name: fragment_name.map(str::to_string),
+        },
+    )
+}
+
+/// Returns whether any `MTLBinaryArchive` attached to `descriptor` recorded this compute pipeline.
+pub(in crate::apple::graphics::metal) fn compute_in_binary_archives(descriptor: Id, compute_name: &str) -> bool {
+    archives_contain(
+        descriptor,
+        &ArchiveEntry::Compute {
+            name: compute_name.to_string(),
+        },
+    )
+}
+
+// Shaders are translated when a library is loaded, so an archive records the pipelines put into it.
 extern "C" fn new_archive(this: Id, _: Sel, descriptor: Id, out_error: *mut Id) -> Id {
     let url = properties::property_get(descriptor, "url").unwrap_or(0) as Id;
+    let mut loaded = HashSet::new();
     if url != 0 {
         let text = path_of(url).and_then(|path| std::fs::read_to_string(path).ok());
-        if !text.is_some_and(|text| text.starts_with(ARCHIVE_HEADER)) {
+        let Some(body) = text.as_deref().and_then(|text| text.strip_prefix(ARCHIVE_HEADER)) else {
             let reason = "No binary archive written here is at this place";
             write_error(out_error, ARCHIVE_DOMAIN, 1, reason);
             return 0;
-        }
+        };
+        loaded = parse_archive_entries(body);
     }
-    let archive = alloc_tracked("MTLBinaryArchive");
+    let archive = runtime::alloc_instance(runtime::class_named("MTLBinaryArchive"));
+    archive_entries()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(archive, loaded);
+    counted::track(archive, |dead| {
+        archive_entries()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&dead);
+    });
     properties::property_set_object(archive, "device", this);
     archive
 }
 
-fn remember(archive: Id) {
+fn remember(archive: Id, entry: Option<ArchiveEntry>) {
     let count = properties::property_get(archive, "count").unwrap_or(0);
     properties::property_set(archive, "count", count + 1);
+    if let Some(entry) = entry {
+        archive_entries()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(archive)
+            .or_default()
+            .insert(entry);
+    }
+}
+
+extern "C" fn archive_add_render(this: Id, _: Sel, descriptor: Id, out_error: *mut Id) -> bool {
+    if descriptor == 0 {
+        write_error(out_error, ARCHIVE_DOMAIN, 1, "No descriptor");
+        return false;
+    }
+    let vertex_id = properties::property_get(descriptor, "vertexFunction").unwrap_or(0) as Id;
+    let Some(vertex) = function_translated(vertex_id) else {
+        write_error(
+            out_error,
+            ARCHIVE_DOMAIN,
+            3,
+            "Render pipeline missing valid vertexFunction",
+        );
+        return false;
+    };
+    let fragment_id = properties::property_get(descriptor, "fragmentFunction").unwrap_or(0) as Id;
+    let fragment_name = (fragment_id != 0)
+        .then(|| function_translated(fragment_id).map(|function| function.name))
+        .flatten();
+    remember(
+        this,
+        Some(ArchiveEntry::Render {
+            vertex_name: vertex.name,
+            fragment_name,
+        }),
+    );
+    true
+}
+
+extern "C" fn archive_add_compute(this: Id, _: Sel, descriptor: Id, out_error: *mut Id) -> bool {
+    if descriptor == 0 {
+        write_error(out_error, ARCHIVE_DOMAIN, 1, "No descriptor");
+        return false;
+    }
+    let function_id = runtime::send(descriptor, "computeFunction", &[]);
+    let Some(function) = function_translated(function_id) else {
+        write_error(out_error, ARCHIVE_DOMAIN, 3, "Compute function is nil or invalid");
+        return false;
+    };
+    remember(this, Some(ArchiveEntry::Compute { name: function.name }));
+    true
 }
 
 extern "C" fn archive_add(this: Id, _: Sel, descriptor: Id, out_error: *mut Id) -> bool {
@@ -388,7 +581,7 @@ extern "C" fn archive_add(this: Id, _: Sel, descriptor: Id, out_error: *mut Id) 
         write_error(out_error, ARCHIVE_DOMAIN, 1, "No descriptor");
         return false;
     }
-    remember(this);
+    remember(this, None);
     true
 }
 
@@ -397,8 +590,25 @@ extern "C" fn archive_add_function(this: Id, _: Sel, descriptor: Id, _library: I
 }
 
 extern "C" fn serialize_archive(this: Id, _: Sel, url: Id, out_error: *mut Id) -> bool {
-    let count = properties::property_get(this, "count").unwrap_or(0);
-    let text = format!("{ARCHIVE_HEADER}{count}\n");
+    let mut text = String::from(ARCHIVE_HEADER);
+    let table = archive_entries().lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(entries) = table.get(&this) {
+        for entry in entries {
+            match entry {
+                ArchiveEntry::Render {
+                    vertex_name,
+                    fragment_name,
+                } => {
+                    let fragment = fragment_name.as_deref().unwrap_or("");
+                    text.push_str(&format!("render\t{vertex_name}\t{fragment}\n"));
+                }
+                ArchiveEntry::Compute { name } => {
+                    text.push_str(&format!("compute\t{name}\n"));
+                }
+            }
+        }
+    }
+    drop(table);
     let written = path_of(url).is_some_and(|path| std::fs::write(path, text).is_ok());
     if !written {
         write_error(out_error, ARCHIVE_DOMAIN, 1, "The archive could not be written");

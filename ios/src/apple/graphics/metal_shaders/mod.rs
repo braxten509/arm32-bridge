@@ -71,7 +71,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub use argument_layouts::{ArgumentLayout, ArgumentSlot, HeldKind, HELD_BYTES};
 pub(crate) use bitcode_model::{AirConstant, AirFunction, AirGlobalValue, AirInstruction, AirModule};
@@ -151,22 +151,83 @@ pub struct FunctionConstant {
     pub index: u32,
 }
 
-/// The values a game gives for function constants, as raw bytes.
+/// One value supplied in `MTLFunctionConstantValues`, carrying its `MTLDataType` tag and bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ConstantEntry {
+    pub data_type: usize,
+    pub bytes: Vec<u8>,
+}
+
+/// The values a game gives for function constants, with each value's `MTLDataType` and raw bytes.
 #[derive(Clone, Debug, Default)]
 pub struct ConstantValues {
-    pub by_index: HashMap<u32, Vec<u8>>,
-    pub by_name: HashMap<String, Vec<u8>>,
+    pub by_index: HashMap<u32, ConstantEntry>,
+    pub by_name: HashMap<String, ConstantEntry>,
 }
 
 impl ConstantValues {
+    /// The entry given for a constant, or `None` when the game left it out.
+    pub fn entry(&self, constant: &FunctionConstant) -> Option<&ConstantEntry> {
+        self.by_index
+            .get(&constant.index)
+            .or_else(|| self.by_name.get(&constant.name))
+    }
+
     /// The bytes given for a constant, or `None` when the game left it out.
     pub fn bytes(&self, constant: &FunctionConstant) -> Option<&[u8]> {
-        let given = self
-            .by_index
-            .get(&constant.index)
-            .or_else(|| self.by_name.get(&constant.name));
-        given.map(Vec::as_slice)
+        self.entry(constant).map(|entry| entry.bytes.as_slice())
     }
+
+    /// Returns the supplied constant entry after verifying its `MTLDataType` matches the shader.
+    pub fn checked_entry(&self, constant: &FunctionConstant) -> Result<Option<&ConstantEntry>, String> {
+        let Some(entry) = self.entry(constant) else {
+            return Ok(None);
+        };
+        let expected = metal_data_type(&constant.type_name);
+        if expected != 0 && entry.data_type != expected {
+            return Err(format!(
+                "Function constant '{}' expects '{}' (MTLDataType {}), got MTLDataType {}",
+                constant.name, constant.type_name, expected, entry.data_type
+            ));
+        }
+        Ok(Some(entry))
+    }
+}
+
+/// Returns Metal's `MTLDataType` number for a scalar or vector Metal type name, or `0` if unknown.
+pub fn metal_data_type(name: &str) -> usize {
+    const FAMILIES: [(usize, &str); 11] = [
+        (3, "float"),
+        (16, "half"),
+        (29, "int"),
+        (33, "uint"),
+        (37, "short"),
+        (41, "ushort"),
+        (45, "char"),
+        (49, "uchar"),
+        (53, "bool"),
+        (81, "long"),
+        (85, "ulong"),
+    ];
+    let normalized = match name {
+        "int8_t" => "char",
+        "uint8_t" => "uchar",
+        "int16_t" => "short",
+        "uint16_t" => "ushort",
+        "int32_t" => "int",
+        "uint32_t" => "uint",
+        "int64_t" => "long",
+        "uint64_t" => "ulong",
+        other => other,
+    };
+    let (family, lanes) = match normalized.char_indices().last() {
+        Some((end, digit @ '2'..='4')) => (&normalized[..end], digit as usize - '0' as usize),
+        _ => (normalized, 1),
+    };
+    FAMILIES
+        .iter()
+        .find(|(_, known)| *known == family)
+        .map_or(0, |(first, _)| first + lanes - 1)
 }
 
 /// Reflection metadata mapping one Metal resource slot to its GLSL declaration and binding.
@@ -226,6 +287,36 @@ pub struct TranslatedFunction {
     pub constants: Vec<FunctionConstant>,
 }
 
+const MAX_SPECIALIZED_CACHE_ENTRIES: usize = 256;
+
+type SpecializationKey = (String, Vec<Option<ConstantEntry>>);
+type SpecializationCell = Arc<OnceLock<Result<TranslatedFunction, String>>>;
+
+struct CachedSpecialization {
+    cell: SpecializationCell,
+    finished: bool,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct SpecializationStore {
+    clock: u64,
+    finished_count: usize,
+    entries: HashMap<SpecializationKey, CachedSpecialization>,
+}
+
+/// Bounded LRU specialization cache that deduplicates in-flight translations and drops failures.
+#[derive(Clone, Default)]
+struct SpecializationCache {
+    store: Arc<Mutex<SpecializationStore>>,
+}
+
+impl std::fmt::Debug for SpecializationCache {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SpecializationCache")
+    }
+}
+
 /// Collection of translated Metal shader functions from one `.metallib` or MSL source unit.
 #[derive(Clone, Debug)]
 pub struct ShaderLibrary {
@@ -236,6 +327,7 @@ pub struct ShaderLibrary {
     pub source: Option<Arc<str>>,
     /// The functions that function tables can hold, by name.
     pub visible: Vec<String>,
+    specialized_cache: SpecializationCache,
 }
 
 /// What a library was made of.
@@ -249,19 +341,116 @@ impl ShaderLibrary {
     /// One function translated with the constants the game gives; `None` when there is no such one.
     pub fn specialized(&self, name: &str, constants: &ConstantValues) -> Option<Result<TranslatedFunction, String>> {
         let function = self.functions.iter().find(|function| function.name == name)?;
-        let origin = self.origin.as_ref().filter(|_| !function.constants.is_empty());
-        Some(match origin {
-            None => Ok(function.clone()),
-            Some(Origin::Archive(bytes)) => metallib::parse_metallib(bytes).and_then(|archive| {
-                let entry = archive.functions.iter().find(|entry| entry.name == name);
-                translate_entry(entry.ok_or("the function is gone")?, constants)
-            }),
-            Some(Origin::Source(tokens)) => msl_parser::parse_program(tokens, constants).and_then(|program| {
-                let results = msl_to_glsl::translate_program(&program)?;
-                let entry = results.into_iter().find(|(entry, _)| *entry == name);
-                entry.ok_or("the function is gone")?.1
-            }),
-        })
+        let Some(origin) = self.origin.as_ref().filter(|_| !function.constants.is_empty()) else {
+            return Some(Ok(function.clone()));
+        };
+        let mut values = Vec::with_capacity(function.constants.len());
+        for constant in &function.constants {
+            match constants.checked_entry(constant) {
+                Ok(entry) => values.push(entry.cloned()),
+                Err(reason) => return Some(Err(reason)),
+            }
+        }
+        if values.iter().all(Option::is_none) {
+            return Some(Ok(function.clone()));
+        }
+        let key = (name.to_string(), values);
+        let cell = {
+            let mut store = self
+                .specialized_cache
+                .store
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            store.clock = store.clock.saturating_add(1);
+            let stamp = store.clock;
+            if let Some(cached) = store.entries.get_mut(&key) {
+                cached.last_used = stamp;
+                Arc::clone(&cached.cell)
+            } else {
+                let cell = Arc::new(OnceLock::new());
+                store.entries.insert(
+                    key.clone(),
+                    CachedSpecialization {
+                        cell: Arc::clone(&cell),
+                        finished: false,
+                        last_used: stamp,
+                    },
+                );
+                cell
+            }
+        };
+        let mut computed = false;
+        let result = cell
+            .get_or_init(|| {
+                computed = true;
+                translate_origin(origin, name, constants)
+            })
+            .clone();
+        if computed {
+            let mut store = self
+                .specialized_cache
+                .store
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if result.is_err() {
+                if store
+                    .entries
+                    .get(&key)
+                    .is_some_and(|cached| Arc::ptr_eq(&cached.cell, &cell))
+                {
+                    if let Some(removed) = store.entries.remove(&key) {
+                        if removed.finished {
+                            store.finished_count = store.finished_count.saturating_sub(1);
+                        }
+                    }
+                }
+            } else {
+                store.clock = store.clock.saturating_add(1);
+                let stamp = store.clock;
+                let mut newly_finished = false;
+                if let Some(cached) = store.entries.get_mut(&key) {
+                    if Arc::ptr_eq(&cached.cell, &cell) {
+                        if !cached.finished {
+                            cached.finished = true;
+                            newly_finished = true;
+                        }
+                        cached.last_used = stamp;
+                    }
+                }
+                if newly_finished {
+                    store.finished_count += 1;
+                }
+            }
+            while store.finished_count > MAX_SPECIALIZED_CACHE_ENTRIES {
+                let oldest = store
+                    .entries
+                    .iter()
+                    .filter(|(candidate, cached)| cached.finished && *candidate != &key)
+                    .min_by_key(|(_, cached)| cached.last_used)
+                    .map(|(candidate, _)| candidate.clone());
+                let Some(evict_key) = oldest else {
+                    break;
+                };
+                if store.entries.remove(&evict_key).is_some() {
+                    store.finished_count = store.finished_count.saturating_sub(1);
+                }
+            }
+        }
+        Some(result)
+    }
+}
+
+fn translate_origin(origin: &Origin, name: &str, constants: &ConstantValues) -> Result<TranslatedFunction, String> {
+    match origin {
+        Origin::Archive(bytes) => metallib::parse_metallib(bytes).and_then(|archive| {
+            let entry = archive.functions.iter().find(|entry| entry.name == name);
+            translate_entry(entry.ok_or("the function is gone")?, constants)
+        }),
+        Origin::Source(tokens) => msl_parser::parse_program(tokens, constants).and_then(|program| {
+            let results = msl_to_glsl::translate_program(&program)?;
+            let entry = results.into_iter().find(|(entry, _)| *entry == name);
+            entry.ok_or("the function is gone")?.1
+        }),
     }
 }
 
@@ -385,6 +574,7 @@ fn collect_library<'a>(
             origin: None,
             source: None,
             visible: Vec::new(),
+            specialized_cache: SpecializationCache::default(),
         }),
     }
 }

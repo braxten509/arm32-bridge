@@ -14,8 +14,17 @@ use crate::apple::core_data::string;
 use crate::loader::symbols::{leak, Registry};
 
 pub(super) const LIBRARY_ERROR_DOMAIN: &str = "MTLLibraryErrorDomain";
+pub(super) const BINARY_ARCHIVE_ERROR_DOMAIN: &str = "MTLBinaryArchiveDomain";
+pub(super) const BINARY_ARCHIVE_ERROR_COMPILATION_FAILURE: isize = 3;
 pub(super) const COMMAND_BUFFER_ERROR_DOMAIN: &str = "MTLCommandBufferErrorDomain";
 pub(super) const TEXTURE_LOADER_ERROR_DOMAIN: &str = "MTKTextureLoaderErrorDomain";
+
+// `MTLPipelineOption`
+pub(super) const PIPELINE_OPTION_ARGUMENT_INFO: usize = 1 << 0;
+pub(super) const PIPELINE_OPTION_BUFFER_TYPE_INFO: usize = 1 << 1;
+pub(super) const PIPELINE_OPTION_FAIL_ON_BINARY_ARCHIVE_MISS: usize = 1 << 2;
+pub(super) const PIPELINE_OPTION_REFLECTION_MASK: usize =
+    PIPELINE_OPTION_ARGUMENT_INFO | PIPELINE_OPTION_BUFFER_TYPE_INFO;
 
 // `MTLTextureType`
 pub(super) const TEXTURE_TYPE_TWO_DIMENSIONAL: usize = 2;

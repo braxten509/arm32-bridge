@@ -18,7 +18,10 @@ use super::draws_from_buffers::{threads_and_group_from, threads_from};
 use super::gles_backend::{BoundBlockInfo, BoundTextureInfo, GlesState};
 use super::gles_draw::{update_buffer_offset, update_buffer_slot};
 use super::gles_held::{bind_held, StageBindings};
-use super::gles_images::{bind_written_image, format_in, with_formats_at, written_bindings, ImageFormat, GL_RGBA8};
+use super::gles_images::{
+    bind_written_image, collapsed_formats, format_in, min_image_units, with_formats_at, written_bindings, ImageFormat,
+    GL_RGBA8,
+};
 use super::gles_samplers::bind_texture;
 use super::gles_shaders::{
     compile_and_link_compute_program, count_declared_units, find_textures, uniform_location, UnitLimits,
@@ -252,6 +255,13 @@ impl CompiledComputePipeline {
         if declared_images <= max_images {
             let program = build(&pipeline.function, &shape, limits)?;
             pipeline.programs.insert(shape, Some(Arc::new(program)));
+        } else if min_image_units(&pipeline.function, &pipeline.function.glsl_source) <= max_images {
+            let collapsed = Shape {
+                images: collapsed_formats(&pipeline.function),
+                ..shape
+            };
+            let program = build(&pipeline.function, &collapsed, limits)?;
+            pipeline.programs.insert(collapsed, Some(Arc::new(program)));
         }
         Ok(pipeline)
     }
