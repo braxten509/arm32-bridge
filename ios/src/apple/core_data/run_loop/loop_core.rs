@@ -17,7 +17,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use super::clock::now;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) use super::loop_work::take_due;
 use super::loop_work::{discard, is_cancelled, next_due, run_queued, run_woken, runs_in, runs_now, Part};
 pub(super) use super::loop_work::{message, Later, MAIN_LATER};
@@ -34,7 +34,7 @@ use crate::loader::translator_link::waiting;
 
 const MAX_IDLE_WAIT_SECONDS: f64 = 0.25;
 /// An end time already past: a run loop given it does one turn and returns.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) const ALREADY_OVER: f64 = 0.0;
 
 pub(super) static MAIN_LOOP: Loop = Loop::new();
@@ -47,7 +47,7 @@ static THREAD_RUN_LOOPS: Mutex<Vec<(Id, Id)>> = Mutex::new(Vec::new());
 /// Cached `NSString` mode objects for non-exported run-loop modes (pointer-comparable).
 static MODE_OBJECTS: Mutex<Vec<(String, Id)>> = Mutex::new(Vec::new());
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 thread_local! {
     /// Test hook invoked on this thread right where a run-loop turn commits.
     pub(super) static AT_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -97,7 +97,7 @@ pub struct Loop {
     /// Extra modes added via `CFRunLoopAddCommonMode`.
     common_modes: Mutex<Vec<String>>,
     /// Test-only flag letting a private loop exercise main-loop scroll-tracking mode switching.
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     test_main: AtomicBool,
 }
 
@@ -114,7 +114,7 @@ impl Loop {
             ports: AtomicUsize::new(0),
             mode: Mutex::new(None),
             common_modes: Mutex::new(Vec::new()),
-            #[cfg(test)]
+            #[cfg(feature = "own_tests")]
             test_main: AtomicBool::new(false),
         }
     }
@@ -131,7 +131,7 @@ impl Loop {
     }
 
     /// Marks this loop as acting like the main loop for isolated scroll-tracking tests.
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     pub(super) fn mark_main_for_test(&'static self) {
         self.test_main.store(true, Ordering::Relaxed);
     }
@@ -406,7 +406,7 @@ pub(super) fn run_turns(
     // Each turn of the loop drains its own autorelease pool after the commit, matching UIKit.
     let pool = counted::pool_mark();
     let main = std::ptr::eq(run_loop, &MAIN_LOOP);
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     let main = main || run_loop.test_main.load(Ordering::Relaxed);
     let mut running_mode = mode;
     // An app's own calls at fixed points of the turn.
@@ -458,7 +458,7 @@ pub(super) fn run_turns(
         if pictures {
             crate::apple::graphics::pictures::tick();
         }
-        #[cfg(test)]
+        #[cfg(feature = "own_tests")]
         if let Some(check) = AT_COMMIT.with(|cell| cell.borrow_mut().take()) {
             check();
         }
@@ -503,7 +503,7 @@ pub(super) fn run_turns(
             && wait_until > current
         {
             let seconds = (wait_until - current).min(MAX_IDLE_WAIT_SECONDS);
-            #[cfg(test)]
+            #[cfg(feature = "own_tests")]
             crate::apple::shared::test_gate::about_to_block();
             waiting(|| drop(run_loop.wake.wait_timeout(guard, Duration::from_secs_f64(seconds))));
         } else {
@@ -551,8 +551,8 @@ pub(super) extern "C" fn run_loop_add_timer(this: Id, _: Sel, timer_object: Id, 
 
 /// Serializes main-loop work across parallel unit test threads while allowing same-thread nesting.
 pub(super) fn main_work<R>(main: bool, work: impl FnOnce() -> R) -> R {
-    #[cfg(test)]
-    let _turn = main.then(super::main_turn);
+    #[cfg(feature = "own_tests")]
+    let _turn = (main && crate::own_tests::running()).then(super::main_turn);
     let _ = main;
     work()
 }

@@ -425,9 +425,9 @@ fn finish(
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
-    #[test]
+    #[own_test]
     fn forwarding_frame_matches_bridge_host_frame() {
         use crate::apple_objects::forward::Frame;
         use std::mem::{offset_of, size_of};

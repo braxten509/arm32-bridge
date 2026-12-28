@@ -50,7 +50,7 @@ mod msl_operators;
 mod msl_parser;
 mod msl_pointers;
 mod msl_preprocess;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod msl_reading_tests;
 mod msl_resources;
 mod msl_samplers;

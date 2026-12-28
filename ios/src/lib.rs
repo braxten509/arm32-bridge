@@ -5,14 +5,19 @@
 //! `apple` (feature-grouped frameworks), and `iphone_32bit`.
 //!
 //! Main parts, in order: crate lint allowance for function-pointer table casts and the canonical
-//! feature modules (`loader`, `apple`, `apple_objects`, `apple_system`, `iphone_32bit`).
+//! feature modules (`loader`, `own_tests`, `apple`, `apple_objects`, `apple_system`, `iphone_32bit`).
 
 // Stand-ins are registered by address, so functions are turned into numbers on purpose.
 #![allow(unknown_lints, function_casts_as_integer)]
 // The 64-bit side has helpers only the 32-bit side calls, which the engine for 64-bit games leaves out.
 #![cfg_attr(not(feature = "games_32_bit"), allow(dead_code, unused_imports))]
 
+#[cfg(feature = "own_tests")]
+#[macro_use]
+extern crate gamebridge_own_test;
+
 pub mod loader;
+pub mod own_tests;
 
 #[cfg(target_arch = "aarch64")]
 pub mod apple;

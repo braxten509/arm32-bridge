@@ -257,13 +257,13 @@ pub fn register(registry: &mut Registry) {
     registry.function("gethostname", ios_gethostname as usize);
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
     /// An interface's link address entry: an if_msghdr (112 bytes) then a
     /// sockaddr_dl naming en0 with the address iOS gives apps (02:00:00:00:00:00).
-    #[test]
+    #[own_test]
     fn the_link_address_entry_reads_like_darwins() {
         let entry = sysctl_numeric(&[4, 17, 0, 18, 3, 2]).expect("an answer");
         assert_eq!(u16::from_le_bytes([entry[0], entry[1]]) as usize, entry.len());

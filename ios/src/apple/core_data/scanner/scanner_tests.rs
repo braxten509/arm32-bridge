@@ -9,7 +9,7 @@
 
 use super::{trim, Builtin, Scanner, Set};
 
-#[test]
+#[own_test]
 fn scanner_reads_like_ios() {
     // The receipt-check pattern: skip to a key, read past it, read a number.
     let mut receipt = Scanner::new("{\"receipt\":{}, \"status\": 21007}");
@@ -37,7 +37,7 @@ fn scanner_reads_like_ios() {
     assert_eq!(runs.scan_characters(&digits, true).as_deref(), Some("123"));
 }
 
-#[test]
+#[own_test]
 fn character_sets_trim_and_match() {
     let units: Vec<u16> = "<ab cd>".encode_utf16().collect();
     assert_eq!(String::from_utf16_lossy(&trim(&units, &Set::of_text("<>"))), "ab cd");

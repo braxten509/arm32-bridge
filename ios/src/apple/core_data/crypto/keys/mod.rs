@@ -11,7 +11,7 @@ mod lattices;
 mod twisted_curves;
 pub(super) mod wrapping;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod keys_tests;
 
 use super::read_bytes;

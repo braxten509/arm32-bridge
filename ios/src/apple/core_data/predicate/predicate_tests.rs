@@ -1,6 +1,6 @@
 //! Unit tests for predicate format parsing, KVC evaluation, array filtering, and sorting.
 //!
-//! Compiled under `#[cfg(test)]` by `super::mod`. Uses `super::{accessors, from_format, matches,
+//! Compiled under `#[cfg(feature = "own_tests")]` by `super::mod`. Uses `super::{accessors, from_format, matches,
 //! KEY_PATH_TYPE}`, `crate::apple::core_data::{collections, exception, string}`,
 //! `crate::apple_objects::runtime`, and `crate::loader::run::setup`.
 //!
@@ -31,7 +31,7 @@ fn make_dictionary(pairs: &[(&str, Id)]) -> Id {
 }
 
 /// Verifies predicate formats, `%K`/`%@`/`%d` arguments, KVC evaluation, filtering, and sorting.
-#[test]
+#[own_test]
 fn predicate_formats_parse_and_evaluate() {
     ready();
     let make_number = collections::number_int;
@@ -136,7 +136,7 @@ fn predicate_formats_parse_and_evaluate() {
 }
 
 /// Verifies an uninitialized `NSPredicate` returns `NO` and raises `NSInvalidArgumentException`.
-#[test]
+#[own_test]
 fn uninitialised_predicate_raises() {
     ready();
     let bare = runtime::send(runtime::class_named("NSPredicate"), "alloc", &[]);

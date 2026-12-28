@@ -14,7 +14,7 @@ mod mixer;
 mod more_calls;
 mod sources;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod openal_tests;
 
 use std::collections::{HashMap, VecDeque};

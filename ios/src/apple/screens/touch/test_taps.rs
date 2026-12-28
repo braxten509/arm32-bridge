@@ -139,7 +139,7 @@ pub(super) fn taps_armed() -> bool {
     TAPS_ARMED.load(Ordering::Relaxed)
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn disarm_test_taps() {
     TAPS_ARMED.store(false, Ordering::SeqCst);
 }

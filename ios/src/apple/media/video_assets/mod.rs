@@ -43,7 +43,7 @@ pub(crate) mod video_composition;
 mod video_reader;
 pub(crate) mod writer;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod video_assets_tests;
 
 use crate::apple::core_data::string;

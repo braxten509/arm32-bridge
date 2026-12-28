@@ -132,13 +132,13 @@ impl FreeRuns {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
     /// Pages given back twice, or inside or across free runs, keep every free page listed once, in joined
     /// runs; taking and claiming cut exactly what was asked for.
-    #[test]
+    #[own_test]
     fn free_runs_join_and_never_lose_pages() {
         let mut free = FreeRuns::new(0x10000, 0x40000, 0x1000).unwrap();
         assert!(free.claim(0x20000, 0x40000, false));

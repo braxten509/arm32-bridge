@@ -28,9 +28,9 @@ pub(crate) mod plural_rules;
 mod plurals;
 pub(crate) mod validated_format;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod plural_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod string_tests;
 
 use std::collections::HashMap;

@@ -1,6 +1,6 @@
 //! Unit tests for audio sessions, `AVPlayer` KVC status boxing, and `MPMoviePlayerController`.
 //!
-//! Compiled under `#[cfg(test)]` by `super::mod`. Uses `super::{audio_session, movie_player}`,
+//! Compiled under `#[cfg(feature = "own_tests")]` by `super::mod`. Uses `super::{audio_session, movie_player}`,
 //! `crate::apple::shared::object`, `crate::apple_objects::runtime`, `crate::fw::{collections,
 //! invocation, string}`, and `crate::loader::run`.
 //!
@@ -22,7 +22,7 @@ static INTERRUPTIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static MOVIE_HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Sound engines (FMOD) ask whether a microphone is there before starting; the answer is no.
-#[test]
+#[own_test]
 fn audio_session_says_no_input_is_available() {
     let mut available = 7u32;
     let mut size = 4u32;
@@ -39,7 +39,7 @@ fn audio_session_says_no_input_is_available() {
 ///
 /// Both `status` getters must carry `NSInteger` Objective-C type encodings so observers asking for
 /// the initial value receive an `NSNumber` rather than a raw integer.
-#[test]
+#[own_test]
 fn player_status_is_boxed_as_number() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -69,7 +69,7 @@ fn player_status_is_boxed_as_number() {
 /// observers hear `AVAudioSessionInterruptionNotification`.
 ///
 /// Duplicate losses while interrupted, or gains without an active interruption, emit nothing.
-#[test]
+#[own_test]
 fn losing_audio_focus_interrupts_the_audio_session() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -120,7 +120,7 @@ fn losing_audio_focus_interrupts_the_audio_session() {
 }
 
 /// Verifies `MPMoviePlayerController` posts load, duration, preload, and playback-state notices.
-#[test]
+#[own_test]
 fn the_movie_player_posts_load_and_playback_state_changes() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -182,7 +182,7 @@ fn the_movie_player_posts_load_and_playback_state_changes() {
 }
 
 /// Verifies `MPMoviePlayerViewController` owns a fullscreen `MPMoviePlayerController` and supports presentation.
-#[test]
+#[own_test]
 fn movie_player_view_controller_wraps_player_and_presents() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -222,7 +222,7 @@ extern "C" fn native_listener(data: usize, state: u32) {
 }
 
 /// Verifies `AVPlayerItem` and `AVPlayer` `seekToTime:` update `currentTime` and invoke completion blocks.
-#[test]
+#[own_test]
 fn player_item_and_player_seek_to_time_update_current_time() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

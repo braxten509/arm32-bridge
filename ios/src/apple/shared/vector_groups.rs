@@ -61,7 +61,7 @@ pub(crate) unsafe fn ask_vectors(method: usize, object: Id, selector: Sel, time:
     [first, second, third, fourth]
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use std::arch::aarch64::{vdupq_n_f32, vgetq_lane_f32};
 
@@ -83,7 +83,7 @@ mod tests {
     }
 
     /// Each vector arrives in its own register, and the parameters reach the method.
-    #[test]
+    #[own_test]
     fn group_of_vectors_arrives_in_order() {
         // SAFETY: the address is that of a method with these parameters.
         let vectors = unsafe { ask_vectors(gives_vectors!(group), 100, 20, 0.5) };

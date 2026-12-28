@@ -6,7 +6,7 @@
 
 use super::*;
 
-#[test]
+#[own_test]
 fn text_survives_every_alphabet_that_holds_it() {
     let samples = [
         "plain words 123",

@@ -431,13 +431,13 @@ extern "C" fn rect_make_with_dictionary(dictionary: Id, rect: *mut Rect) -> bool
     true
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
     /// CoreGraphics' `CGRectInset` (0x1942a): returns `CGRectNull` when the result would
     /// have a negative side; null and infinite rects come back unchanged.
-    #[test]
+    #[own_test]
     fn insetting_too_far_gives_the_null_rect() {
         assert_eq!(
             rect_inset(Rect::new(0.0, 0.0, 10.0, 10.0), 2.0, 3.0),

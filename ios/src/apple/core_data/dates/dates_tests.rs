@@ -32,7 +32,7 @@ fn moment(wall: f64, offset: i64) -> Moment {
     }
 }
 
-#[test]
+#[own_test]
 fn date_patterns_format_like_ios() {
     // 2026-10-21 14:05:09.250 wall clock, six hours behind GMT.
     let wall = cal_wall(Kind::Gregorian, 1, 2026, 10, 21, 14, 5, 9, 250_000_000);
@@ -71,7 +71,7 @@ fn date_patterns_format_like_ios() {
     assert_eq!(format_date("d M y", &islamic), "22 10 1389");
 }
 
-#[test]
+#[own_test]
 fn date_strings_parse_back() {
     let parsed = parse_date(
         "yyyy-MM-dd'T'HH:mm:ssZZZZZ",
@@ -190,7 +190,7 @@ fn date_strings_parse_back() {
     assert_eq!(start, default_two_digit_start() + 7.0 * 3600.0);
 }
 
-#[test]
+#[own_test]
 fn calendar_math_matches_ios() {
     let jan_31 = cal_wall(Kind::Gregorian, 1, 2024, 1, 31, 10, 0, 0, 0);
     let feb = cal_date(Kind::Gregorian, add_months(Kind::Gregorian, jan_31, 1));

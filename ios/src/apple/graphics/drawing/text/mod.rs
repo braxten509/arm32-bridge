@@ -23,7 +23,7 @@ mod styles;
 mod system_faces;
 mod system_fonts;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod text_tests;
 
 pub(crate) use apple_fonts::{families, family_of, names_in, Measures};

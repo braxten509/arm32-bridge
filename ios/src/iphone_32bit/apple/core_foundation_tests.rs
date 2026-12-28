@@ -26,7 +26,7 @@ const CF_UTF8: u32 = 0x0800_0100;
 const CF_ASCII: u32 = 0x0600;
 const CF_UNICODE: u32 = 0x0100;
 
-#[test]
+#[own_test]
 fn cf_data_bytes_live_in_guest_memory_and_follow_the_length() {
     let _guest_bytes = crate::iphone_32bit::tests::guest_data_bytes();
     let source = alloc(5);
@@ -75,7 +75,7 @@ fn cf_data_bytes_live_in_guest_memory_and_follow_the_length() {
     assert_eq!(one("CFDataGetLength", borrowed), 5);
 }
 
-#[test]
+#[own_test]
 fn released_data_gives_its_guest_heap_bytes_back() {
     let (guest_bytes, _serial) = crate::iphone_32bit::tests::guest_data_bytes();
     const SIZE: u32 = 4 << 20;
@@ -178,7 +178,7 @@ fn released_data_gives_its_guest_heap_bytes_back() {
     assert!(at >> 32 != 0, "data bytes still made in guest memory");
 }
 
-#[test]
+#[own_test]
 fn cf_collections_and_numbers_use_32_bit_words() {
     setup();
     let (first, second) = (string::make("a"), string::make("b"));
@@ -227,7 +227,7 @@ fn cf_collections_and_numbers_use_32_bit_words() {
     );
 }
 
-#[test]
+#[own_test]
 fn cf_string_bytes_use_32_bit_ranges_and_counts() {
     setup();
     let text = guest_of(string::make("h\u{e9}llo"));
@@ -253,7 +253,7 @@ fn cf_string_bytes_use_32_bit_ranges_and_counts() {
     assert_eq!(call("CFStringGetMaximumSizeForEncoding", [5, CF_UTF8, 0, 0], &[]).0, 15);
 }
 
-#[test]
+#[own_test]
 fn digest_contexts_stay_inside_apples_sizes() {
     let input = alloc(3);
     mem().write_bytes(input, b"abc");
@@ -279,7 +279,7 @@ fn digest_contexts_stay_inside_apples_sizes() {
     }
 }
 
-#[test]
+#[own_test]
 fn cccrypt_round_trips_with_32_bit_sizes() {
     // CCCrypt(op, alg, options, key | key length, iv, in, in length, out,
     // room, &moved): the last seven on the stack, size_t 4 bytes.
@@ -305,7 +305,7 @@ fn cccrypt_round_trips_with_32_bit_sizes() {
     assert_eq!(mem().read_u32(moved), 16, "with the room it needs");
 }
 
-#[test]
+#[own_test]
 fn foundation_constants_have_32_bit_forms() {
     setup();
     let word = |name: &str| mem().read_u32(crate::iphone_32bit::data_address(name).unwrap_or_else(|| panic!("{name}")));
@@ -348,7 +348,7 @@ fn foundation_constants_have_32_bit_forms() {
     );
 }
 
-#[test]
+#[own_test]
 fn the_bundle_url_path_is_the_bundle_path() {
     setup();
     if loader::try_app_folder().is_none() {
@@ -383,7 +383,7 @@ fn the_bundle_url_path_is_the_bundle_path() {
     assert_eq!(string::get(host_of(home)), foundation::home());
 }
 
-#[test]
+#[own_test]
 fn cf_run_loop_run_in_mode_takes_the_guest_double_and_times_out() {
     setup();
     let mode = guest_of(string::make("kCFRunLoopDefaultMode"));
@@ -417,7 +417,7 @@ fn cf_run_loop_run_in_mode_takes_the_guest_double_and_times_out() {
     });
 }
 
-#[test]
+#[own_test]
 fn class_responds_to_selector_answers_for_framework_classes() {
     setup();
     let _ = crate::iphone_32bit::objects::wire::test_bridge();
@@ -443,7 +443,7 @@ fn class_responds_to_selector_answers_for_framework_classes() {
     );
 }
 
-#[test]
+#[own_test]
 fn cf_raw_collections_and_callbacks_bridge_32bit() {
     setup();
 
@@ -513,7 +513,7 @@ fn cf_raw_collections_and_callbacks_bridge_32bit() {
     assert_eq!(call("CFBinaryHeapGetMinimum", [raw_heap, 0, 0, 0], &[]).0, 15);
 }
 
-#[test]
+#[own_test]
 fn cf_allocator_uses_guest_heap_on_32bit() {
     setup();
     let block = call("CFAllocatorAllocate", [0, 16, 0, 0], &[]).0;
@@ -525,7 +525,7 @@ fn cf_allocator_uses_guest_heap_on_32bit() {
     call("CFAllocatorDeallocate", [0, grown, 0, 0], &[]);
 }
 
-#[test]
+#[own_test]
 fn cf_gregorian_calendar_and_streams_bridge_32bit() {
     setup();
 

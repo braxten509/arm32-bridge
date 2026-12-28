@@ -427,14 +427,14 @@ extern "C" fn color_set(this: Id, selector: Sel) {
     color_set_stroke(this, selector);
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
     /// A red oval filled into a 20x10 context covers its middle and leaves
     /// its corners; a stroked line marks its pixels; a curve's points stay
     /// inside its control hull and end at its end point.
-    #[test]
+    #[own_test]
     fn bezier_paths_fill_and_stroke_the_current_context() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::loader::run::setup);
@@ -481,7 +481,7 @@ mod tests {
 
     /// `fillWithBlendMode:alpha:` sets the alpha and blend mode (not on top
     /// of the context's); `-stroke` draws with the path's cap and dashes.
-    #[test]
+    #[own_test]
     fn bezier_settings_apply_to_their_drawing() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::loader::run::setup);

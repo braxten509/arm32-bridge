@@ -1,6 +1,6 @@
 //! Unit tests for keyframe interpolation, 3D transform slerp, path/cumulative playback, and `Program`.
 //!
-//! Runs under `#[cfg(test)]` via `super`. Exercises `super::{curves, layer_bridge, objects, program,
+//! Runs under `#[cfg(feature = "own_tests")]` via `super`. Exercises `super::{curves, layer_bridge, objects, program,
 //! query, running, timing, values}`, `super::super::{drawing, geometry, layers}`,
 //! `crate::apple::core_data::{collections, run_loop, string}`, `crate::apple_objects::runtime`, and
 //! `crate::loader::run::setup`.
@@ -58,7 +58,7 @@ fn number_of(found: Option<(String, Value)>) -> f64 {
 
 /// Keyframes interpolate across explicit or uniform key times, support discrete steps,
 /// and transform animations rotate cleanly through their angle.
-#[test]
+#[own_test]
 fn keyframes_and_transforms_interpolate() {
     setup();
     let class = runtime::class_named("CAKeyframeAnimation");
@@ -107,7 +107,7 @@ fn keyframes_and_transforms_interpolate() {
 
 /// Cumulative animations accumulate each lap's end, paced keyframes ignore per-segment
 /// timing functions, and path animations move at uniform speed while optionally rotating.
-#[test]
+#[own_test]
 fn cumulative_paced_and_path_animations() {
     setup();
     let layer = runtime::send(
@@ -193,7 +193,7 @@ fn cumulative_paced_and_path_animations() {
 
 /// A 3D turn past a quarter (a card flipped about `y`) rotates about `y` the whole way:
 /// halfway to 170 degrees is 85 degrees about `y`.
-#[test]
+#[own_test]
 fn transforms_turn_in_3d() {
     // CATransform3DMakeRotation(170°, 0, 1, 0).
     let (sine, cosine) = 170f64.to_radians().sin_cos();
@@ -214,7 +214,7 @@ fn transforms_turn_in_3d() {
 ///
 /// A slide added without a `beginTime` starts at its commit, a `fromValue`-only animation interpolates
 /// toward the model value supplied to `present`, and past the end both revert to the model.
-#[test]
+#[own_test]
 fn programs_are_finished_at_the_commit_and_shown_at_any_moment() {
     let _still = run_loop::hold_media_time();
     setup();
@@ -268,7 +268,7 @@ fn programs_are_finished_at_the_commit_and_shown_at_any_moment() {
 ///
 /// The app copy keeps a forwards fill until ticked; non-removed programs hold only when filled
 /// forwards; backwards fill holds during a delay; autoreversing repeats return smoothly.
-#[test]
+#[own_test]
 fn programs_end_as_the_render_server_ends_them() {
     let refresh = 1.0 / 120.0;
     let fade = |removed: bool, forwards: bool, backwards: bool| {
@@ -355,7 +355,7 @@ fn programs_end_as_the_render_server_ends_them() {
 /// A 1 s linear group holds a 0.5 s slide (`x: 0 -> 100`, no fill) and a 0.25 s fade (`0 -> 1`,
 /// forwards fill, removed on completion): the fade holds until the group ends, when the screen drops
 /// the entire group.
-#[test]
+#[own_test]
 fn group_animations_end_inside_their_group_as_apple_shows_them() {
     setup();
     run_loop::as_main(|| {

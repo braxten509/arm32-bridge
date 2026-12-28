@@ -21,7 +21,7 @@ fn read_string_constant(name: &str) -> String {
     string::get(object)
 }
 
-#[test]
+#[own_test]
 fn apple_string_constants_match_ios61_values() {
     run::setup();
     assert_eq!(read_string_constant("NSCocoaErrorDomain"), "NSCocoaErrorDomain");
@@ -41,7 +41,7 @@ fn apple_string_constants_match_ios61_values() {
     );
 }
 
-#[test]
+#[own_test]
 fn apple_scalar_and_size_constants_match_ios61_values() {
     run::setup();
     let (dimension_address, _) =
@@ -78,7 +78,7 @@ fn apple_scalar_and_size_constants_match_ios61_values() {
     assert!((fast_deceleration - 0.99).abs() < 1e-5, "got {fast_deceleration}");
 }
 
-#[test]
+#[own_test]
 fn generated_constants_raise_host_symbol_table_past_nine_thousand() {
     run::setup();
     let count = symbols::with(|table| table.len());

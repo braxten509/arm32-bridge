@@ -519,12 +519,12 @@ fn autoreleased_string(value: &str) -> Id {
     counted::autorelease(string::make(value))
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
     /// One second once came out in its long form, as the short ones have no pattern of their own for "one".
-    #[test]
+    #[own_test]
     fn short_times_stay_short_for_one_unit() {
         let keys = ["f:one", "f:other"];
         let long = lookup_pattern(&["en"], PatternWidth::Long, RelativeUnit::Second, &keys);

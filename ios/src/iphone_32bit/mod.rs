@@ -51,21 +51,21 @@ pub mod signals;
 pub mod system;
 pub mod zlib;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) mod test_support;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use test_support as tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod darwin_abi_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod exceptions_and_dispatch_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod net_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod runtime_libraries_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod sqlite_and_dispatch_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod system_tests;
 
 use std::sync::atomic::Ordering;
@@ -94,7 +94,7 @@ static IMAGE: OnceLock<(u32, u32, String)> = OnceLock::new();
 /// Guest address span `(start, end)` covered by the loaded program image.
 static IMAGE_SPAN: OnceLock<(u32, u32)> = OnceLock::new();
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 thread_local! {
     /// Every `(kind, name)` registered on this thread, checked by the duplicate-registration test.
     static REGISTERED: std::cell::RefCell<Vec<(&'static str, String)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -102,14 +102,14 @@ thread_local! {
 
 /// Registers C function `name` (without its Mach-O leading underscore).
 pub fn function(name: &str, handler: Handler) {
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     REGISTERED.with(|names| names.borrow_mut().push(("function", name.to_string())));
     iphone_32bit::register_function(name, handler);
 }
 
 /// Registers data import `name` whose `make` builds the guest object once and returns its address.
 pub fn data(name: &str, make: impl Fn() -> u32 + Send + Sync + 'static) {
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     REGISTERED.with(|names| names.borrow_mut().push(("data", name.to_string())));
     iphone_32bit::register_data(name, Box::new(make));
 }

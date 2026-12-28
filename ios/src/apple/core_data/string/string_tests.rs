@@ -19,7 +19,7 @@ use crate::apple_system::mach::BlockHeader;
 use crate::loader::run;
 
 /// Checks that iOS's default C string encoding is Mac Roman (30) and single-byte tables round-trip.
-#[test]
+#[own_test]
 fn mac_roman_is_the_default_cstring_encoding() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -35,7 +35,7 @@ fn mac_roman_is_the_default_cstring_encoding() {
 }
 
 /// Checks character-set trimming and `boolValue` handling of signs and leading zeros.
-#[test]
+#[own_test]
 fn apple_trimming_uses_the_set_and_bool_value_skips_sign_and_zeros() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -73,7 +73,7 @@ fn apple_trimming_uses_the_set_and_bool_value_skips_sign_and_zeros() {
 }
 
 /// Checks `%C` (unichar) and `%S` (UTF-16 string) formatting in `format_object`.
-#[test]
+#[own_test]
 fn apple_format_reads_unichar_text() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -83,7 +83,7 @@ fn apple_format_reads_unichar_text() {
 }
 
 /// Checks that `-capitalizedString` capitalizes every run of letters, as Apple does.
-#[test]
+#[own_test]
 fn capitalized_string_starts_each_word_upper_case() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -97,7 +97,7 @@ fn capitalized_string_starts_each_word_upper_case() {
 }
 
 /// Checks `-rangeOfString:options:` and `-rangeOfString:options:range:` search flags and bounds.
-#[test]
+#[own_test]
 fn range_of_string_with_options_and_range() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -167,7 +167,7 @@ fn range_of_string_with_options_and_range() {
 }
 
 /// Checks that paths starting with `/` or `~` report as absolute.
-#[test]
+#[own_test]
 fn paths_from_the_root_or_home_are_absolute() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -179,7 +179,7 @@ fn paths_from_the_root_or_home_are_absolute() {
 }
 
 /// Checks that `+pathWithComponents:` reverses `-pathComponents` and cleans slashes.
-#[test]
+#[own_test]
 fn path_with_components_joins_what_path_components_splits() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -198,7 +198,7 @@ fn path_with_components_joins_what_path_components_splits() {
 }
 
 /// Checks string padding, range replacement, and line enumeration across line-break styles.
-#[test]
+#[own_test]
 fn padding_replacing_and_lines() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -263,7 +263,7 @@ fn padding_replacing_and_lines() {
 }
 
 /// `NSMutableString` supports inserting, deleting, replacing ranges, and optioned replacement.
-#[test]
+#[own_test]
 fn mutable_string_insert_delete_and_replace_work() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

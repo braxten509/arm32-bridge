@@ -133,12 +133,12 @@ unsafe fn call_with_error(block: usize) {
     counted::release(error);
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::has_completion;
 
     /// A game would wait forever for a block that is taken for a stored one, and crash on the opposite.
-    #[test]
+    #[own_test]
     fn only_blocks_called_when_done_are_answered() {
         for waits in [
             "loadEntriesWithCompletionHandler:",

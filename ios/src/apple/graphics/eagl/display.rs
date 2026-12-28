@@ -135,7 +135,7 @@ pub(super) fn clear_native_window() {
 /// Replaces the window surface with a headless pbuffer of `width` x `height` for tests.
 ///
 /// Passing `0, 0` clears the test window surface again.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub fn use_test_window(width: i32, height: i32) {
     let egl = egl();
     let surface = if width > 0 && height > 0 {

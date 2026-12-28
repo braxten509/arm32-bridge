@@ -102,13 +102,13 @@ mod link {
         summary
     }
 
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     mod tests {
         use super::*;
 
         /// The crash summary names every missing 32-bit call with its count and caller, in the form
         /// `tools/test_ipa_batch.py` reads.
-        #[test]
+        #[own_test]
         fn missing_32_bit_summary_keeps_every_call_and_count() {
             let call = |name: &str, count, caller| MissingCall {
                 name: name.into(),

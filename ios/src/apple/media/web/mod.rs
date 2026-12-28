@@ -48,9 +48,9 @@ mod transport;
 mod url_cache_entries;
 mod url_protocol;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod network_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod web_tests;
 
 pub(crate) use film_fetch::fetch_film;
@@ -60,14 +60,14 @@ pub(crate) use transport::build_ns_http_response;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 static OFFLINE_SETTING: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 /// Keeps the offline setting, which the whole test program shares, off until the guard is dropped.
 ///
 /// For a test whose result depends on it. Take it before any other test lock or a turn as the main
 /// thread, so that no two tests wait for each other.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) fn keep_offline_setting_off() -> std::sync::RwLockReadGuard<'static, ()> {
     OFFLINE_SETTING
         .read()
@@ -75,7 +75,7 @@ pub(crate) fn keep_offline_setting_off() -> std::sync::RwLockReadGuard<'static, 
 }
 
 /// Lets one test switch the offline setting while every test that depends on it waits.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 fn take_offline_setting() -> std::sync::RwLockWriteGuard<'static, ()> {
     OFFLINE_SETTING
         .write()

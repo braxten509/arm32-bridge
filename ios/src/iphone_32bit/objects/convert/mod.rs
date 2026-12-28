@@ -18,11 +18,11 @@ mod host_call;
 mod registers;
 mod values;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod guest_call_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod host_call_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod test_boundary;
 
 pub use guest_call::{finish_guest_call, prepare_guest_call, prepare_guest_call_typed, PreparedGuestCall};

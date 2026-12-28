@@ -52,7 +52,7 @@ impl TileMove for Move {
 }
 
 /// Verifies paid shop items are dropped in order and clean lists return `None`.
-#[test]
+#[own_test]
 fn real_money_items_leave_the_shop_list() {
     let paid = |item: u32| Ok(item.is_multiple_of(10));
     assert_eq!(without_paid(&[1, 20, 3, 40], paid), Ok(Some(vec![1, 3])));
@@ -63,7 +63,7 @@ fn real_money_items_leave_the_shop_list() {
 ///
 /// Simulates up to 0.8 ms frame-delivery jitter while stepping `CCMoveTo` actions and chaining
 /// each 0.2 s tile through [`walk_on`].
-#[test]
+#[own_test]
 fn dungeon_plunder_walks_on_without_still_frame_per_tile() {
     let at = Rc::new(Cell::new(0.0f32));
     let (mut current, mut last): (Option<Move>, Option<Move>) = (None, None);
@@ -112,7 +112,7 @@ fn dungeon_plunder_walks_on_without_still_frame_per_tile() {
     );
 }
 
-#[test]
+#[own_test]
 fn thumb_calls_read_and_write_like_the_listing() {
     // The game's own call at 0xbe81e: bl 0xca12c (nodeTransform).
     assert_eq!(
@@ -130,7 +130,7 @@ fn thumb_calls_read_and_write_like_the_listing() {
     );
 }
 
-#[test]
+#[own_test]
 fn only_moving_animations_are_drawn_ahead() {
     let mut half = HalfSteps::default();
     half.begin(1, 0.0);
@@ -163,7 +163,7 @@ fn only_moving_animations_are_drawn_ahead() {
     );
 }
 
-#[test]
+#[own_test]
 fn spellcraft_keeps_sixty_steps_per_second_at_any_tick_rate() {
     let mut steps = Steps::default();
     let made = run_ticks(&mut steps, 10.0, 1.0 / 120.0, 241);

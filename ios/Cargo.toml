@@ -22,10 +22,17 @@ default = ["games_32_bit", "swift_libraries"]
 games_32_bit = ["arm32-bridge/translator", "dep:guest32-image"]
 # Swift's open libraries, packed in for the games that expect them on the phone.
 swift_libraries = []
+# The own tests, inside the program: `ios-run own-tests`. For work on the PC only, never in an app.
+own_tests = ["dep:gamebridge-own-test", "dep:jni-sys", "dep:libmimalloc-sys"]
 
 [dependencies]
 arm32-bridge = { path = "..", default-features = false }
 gamebridge-offline = { path = "../offline_engine" }
+gamebridge-own-test = { path = "parts/own_test", optional = true }
+# Tests drive the phone app's way in (java_text.rs) with a stand-in JNI table.
+jni-sys = { version = "0.3", optional = true }
+# A test checks that the bridge's memory comes from mimalloc (src/lib.rs).
+libmimalloc-sys = { version = "0.1.49", features = ["extended"], optional = true }
 # Reads the Mach-O files of 32-bit games.
 guest32-image = { path = "iphone_32bit_reader", optional = true }
 aes = "0.8"
@@ -98,12 +105,6 @@ jni-sys = "0.3"
 # `AMediaCodec` exclusively so no source-built H.264 codec is shipped in release APKs.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 openh264 = "0.9"
-
-[dev-dependencies]
-# Tests drive the phone app's way in (java_text.rs) with a stand-in JNI table.
-jni-sys = "0.3"
-# Checks that the bridge's memory comes from mimalloc (src/lib.rs).
-libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 
 [lints]
 workspace = true

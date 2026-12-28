@@ -12,7 +12,7 @@
 mod east_asian;
 mod one_byte;
 mod seven_bits;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests;
 
 use std::collections::HashMap;

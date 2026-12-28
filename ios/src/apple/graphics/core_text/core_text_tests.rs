@@ -66,7 +66,7 @@ fn make_attributed(text: &str, attributes: Id) -> Id {
     )
 }
 
-#[test]
+#[own_test]
 fn core_text_fonts_descriptors_metrics_and_tables_work() {
     run::setup();
     let version: extern "C" fn() -> u32 = unsafe { std::mem::transmute(symbol("CTGetCoreTextVersion")) };
@@ -147,7 +147,7 @@ fn core_text_fonts_descriptors_metrics_and_tables_work() {
     counted::release(font);
 }
 
-#[test]
+#[own_test]
 fn core_text_paragraph_style_tabs_glyph_info_and_run_delegate_work() {
     run::setup();
     DELEGATE_DEALLOCATED.store(false, Ordering::Relaxed);
@@ -231,7 +231,7 @@ fn core_text_paragraph_style_tabs_glyph_info_and_run_delegate_work() {
     counted::release(delegate);
 }
 
-#[test]
+#[own_test]
 fn core_text_lines_frames_hit_testing_and_rendering_work() {
     run::setup();
     let create_font: extern "C" fn(Id, f64, *const Transform) -> Id =

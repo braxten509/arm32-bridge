@@ -154,12 +154,12 @@ mod choreographer {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
     /// Late calls still snap onto the display refresh grid instead of drifting off it.
-    #[test]
+    #[own_test]
     fn late_frames_stay_on_the_refreshes() {
         let (origin, step) = (10.0, 0.01);
         for (time, next, last) in [

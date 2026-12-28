@@ -17,7 +17,7 @@ mod refusals;
 mod serialization;
 mod xml_format;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod plist_tests;
 
 use super::{collections, data, dates, string};

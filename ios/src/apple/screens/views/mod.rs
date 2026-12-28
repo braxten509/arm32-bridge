@@ -43,19 +43,19 @@ mod updates;
 mod view;
 mod window;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod animation_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod controller_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod image_and_color_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod layout_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod presentation_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod screen_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod view_tests;
 
 use crate::apple::graphics::geometry;
@@ -64,7 +64,7 @@ use crate::loader::symbols::Registry;
 pub use crate::apple::shared::properties::{
     content_stamp, property_get, property_set, property_set_held, property_set_object,
 };
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use accelerometer::reset_for_tests as reset_accelerometer_for_tests;
 pub(crate) use accelerometer::{cancel_shake_for_pause, deliver_sample as deliver_accelerometer_sample};
 pub(crate) use animations::{animate_evenly, animate_here, in_animation, may_animate, will_change, without_animation};
@@ -73,17 +73,17 @@ pub use application::ignoring_touches;
 pub use color::color;
 pub(in crate::apple::screens) use color::COLOR_INSTANCE_SIZE;
 pub(crate) use color::{gray, is_gray, mark_gray};
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use controller::controller_transition;
 pub(crate) use controller::load_default_view;
 #[cfg(target_os = "android")]
 pub(crate) use controller::warn_loaded_controllers;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use device::reset_orientation_for_tests;
 pub(crate) use device::{built_for_ios6, reported_system_version, update_orientation_from_gravity};
 pub(super) use hierarchy::{attach, convert_point_between, convert_rect_between};
 pub(crate) use hierarchy::{convert_rect, detach, window_of};
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub use image::clear_app_files;
 pub(crate) use image::{copy_image_marks, image_changed};
 pub use image::{image_info, image_points, make_image, ImageInfo};
@@ -107,7 +107,7 @@ pub(crate) use transitions::add_view_transition;
 pub(in crate::apple::screens) use view::view_state_raw;
 pub(crate) use view::{content_scale, send_rect, view_frame};
 pub use view::{view_state, view_state_mut, ViewState};
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use window::count_as_shown;
 pub(super) use window::{
     appeared_at_once, did_appear, did_appear_without_layout, did_disappear, disappeared_at_once, leaves_after_all,

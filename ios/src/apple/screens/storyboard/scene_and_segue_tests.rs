@@ -25,7 +25,7 @@ use crate::apple_objects::runtime::{self, Id};
 const SLIDE_OVER_SECONDS: f64 = 0.5;
 
 /// Decodes a scene controller's view nib name and segue templates, plus `-awakeFromNib`.
-#[test]
+#[own_test]
 fn view_controller_reads_its_scene_from_coder() {
     setup();
     let template = decoded(
@@ -62,7 +62,7 @@ fn view_controller_reads_its_scene_from_coder() {
 }
 
 /// A scene that only stands for another storyboard gives that storyboard's first screen.
-#[test]
+#[own_test]
 fn references_lead_to_the_other_storyboard() {
     setup();
     let app = test_app("references");
@@ -81,7 +81,7 @@ fn references_lead_to_the_other_storyboard() {
 }
 
 /// Finds storyboards in localized or root folders and lazily loads scene controllers and views.
-#[test]
+#[own_test]
 fn storyboard_makes_its_scenes_and_their_views() {
     setup();
     let app = test_app("scenes");
@@ -174,7 +174,7 @@ fn storyboard_makes_its_scenes_and_their_views() {
 }
 
 /// Runs modal segues, checks appearance callbacks and dismissal, and honors template refusal.
-#[test]
+#[own_test]
 fn segue_prepares_and_presents_its_destination_in_the_window() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // One main turn throughout: no other test's run loop runs anything between what is asked
@@ -335,7 +335,7 @@ fn segue_prepares_and_presents_its_destination_in_the_window() {
 }
 
 /// Runs the block passed to `+[UIStoryboardSegue segueWithIdentifier:source:destination:performHandler:]`.
-#[test]
+#[own_test]
 fn segue_made_in_code_runs_its_handler() {
     setup();
     static RAN: AtomicUsize = AtomicUsize::new(0);
@@ -364,7 +364,7 @@ fn segue_made_in_code_runs_its_handler() {
 }
 
 /// Selects the device-specific main storyboard, assigns the delegate window, and shows it once.
-#[test]
+#[own_test]
 fn the_main_storyboard_makes_and_shows_the_window() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     setup();
@@ -468,7 +468,7 @@ fn the_main_storyboard_makes_and_shows_the_window() {
 }
 
 /// `-loadView` probes `<ClassWithoutController>.nib` then `<Class>.nib` when `nibName` is nil.
-#[test]
+#[own_test]
 fn load_view_finds_implicit_class_named_nib() {
     setup();
     let app = test_app("implicit-nib");

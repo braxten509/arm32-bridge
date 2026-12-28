@@ -20,7 +20,7 @@ mod texture_cache;
 mod time;
 mod time_extras;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod core_video_tests;
 
 use crate::apple::shared::object::define_class;

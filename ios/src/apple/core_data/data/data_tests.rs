@@ -24,7 +24,7 @@ extern "C" fn foreign_bytes(_this: Id, _: Sel) -> *const u8 {
 }
 
 /// Foreign `NSData` subclasses are read through their `-length` and `-bytes` methods.
-#[test]
+#[own_test]
 fn other_data_objects_are_read_through_length_and_bytes() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(run::setup);
@@ -47,7 +47,7 @@ fn other_data_objects_are_read_through_length_and_bytes() {
 }
 
 /// File URLs read their target files while web URLs return `nil` on an offline device.
-#[test]
+#[own_test]
 fn data_from_urls_reads_files_only() {
     let _offline = crate::apple::media::web::keep_offline_setting_off();
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -90,7 +90,7 @@ fn data_from_urls_reads_files_only() {
 }
 
 /// Verifies byte range copying/replacement, zero-extended length growth, and file read/write errors.
-#[test]
+#[own_test]
 fn byte_ranges_and_files() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(run::setup);
@@ -155,7 +155,7 @@ fn byte_ranges_and_files() {
 ///
 /// The free is counted here instead of asking the shared heap about the block: another test may
 /// already have that address again, or have moved `NSData` to the 32-bit heap for a while.
-#[test]
+#[own_test]
 fn handed_over_bytes_go_with_the_last_release() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(run::setup);

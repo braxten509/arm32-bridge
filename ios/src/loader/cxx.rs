@@ -195,7 +195,7 @@ extern "C" fn gamebridge_cxx_terminate(type_name: *const c_char, what: *const c_
     super::report::finish(1);
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use std::ffi::c_void;
 
@@ -210,7 +210,7 @@ mod tests {
     /// Apple's copy-on-write std::string: a pointer to the characters, with
     /// length, capacity and reference count in the 24 bytes before them;
     /// copies share until one is changed; "" is the shared empty string.
-    #[test]
+    #[own_test]
     fn strings_have_apples_shared_layout() {
         type Construct = extern "C" fn(*mut usize, *const u8, *const u8);
         type Copy = extern "C" fn(*mut usize, *const usize);
@@ -249,7 +249,7 @@ mod tests {
 
     /// An ostringstream formats numbers the way Apple's does and keeps its
     /// characters where a game's inlined code reads them (stringbuf's put area).
-    #[test]
+    #[own_test]
     fn ostringstream_formats_into_its_buffer() {
         type Construct = extern "C" fn(*mut c_void, u32);
         type PutInt = extern "C" fn(*mut c_void, i32) -> *mut c_void;
@@ -285,7 +285,7 @@ mod tests {
     ///
     /// Also checks DWARF-only frames (`remember_state`/`restore_state`) and
     /// Objective-C `@catch` matching against game-defined exception subclasses.
-    #[test]
+    #[own_test]
     fn game_code_throws_and_catches() {
         crate::loader::symbols::with(|registry| {
             crate::apple_objects::register(registry);

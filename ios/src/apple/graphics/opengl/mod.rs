@@ -20,7 +20,7 @@ mod merged_textures;
 mod shaders;
 mod textures;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod opengl_tests;
 
 use crate::loader::symbols::{Kind, Registry};

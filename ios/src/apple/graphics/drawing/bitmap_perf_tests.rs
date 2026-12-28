@@ -48,7 +48,7 @@ fn card_picture(width: usize, height: usize, info: u32, edge: &dyn Fn(usize, usi
 }
 
 /// Multi-core row-band rendering produces byte-identical pixels to single-core rendering.
-#[test]
+#[own_test]
 fn pictures_drawn_on_several_cores_match_one_core() {
     let mut data = vec![0u8; 37 * 23 * 4];
     let mut state = 3u32;
@@ -103,7 +103,7 @@ fn pictures_drawn_on_several_cores_match_one_core() {
 }
 
 /// Pictures aligned pixel-for-pixel read one source pixel per output pixel, matching 4-tap reads.
-#[test]
+#[own_test]
 fn pictures_drawn_pixel_for_pixel_read_each_picture_pixel_once() {
     for info in [PREMULTIPLIED_LAST, ALPHA_LAST, NONE_SKIP_LAST] {
         let picture = card_picture(37, 23, info, &|x, y| [255u8, 0, 128, 37, 200][(x * 7 + y * 3) % 5]);
@@ -162,7 +162,7 @@ fn pictures_drawn_pixel_for_pixel_read_each_picture_pixel_once() {
 }
 
 /// Fast solid fills process only perimeter pixels individually, filling row interiors in runs.
-#[test]
+#[own_test]
 fn plain_fill_works_out_only_its_edge_pixels_one_by_one() {
     for fill in [[0.1, 0.05, 0.0, 0.6], [0.3, 0.6, 0.9, 1.0]] {
         for info in [
@@ -187,8 +187,7 @@ fn plain_fill_works_out_only_its_edge_pixels_one_by_one() {
     }
 }
 
-#[test]
-#[ignore]
+#[own_test(ignore)]
 fn timing_scaled_bitmap_with_rectangle_clip() {
     let (w, h) = (512usize, 512usize);
     let data: Vec<u8> = (0..(w * h) as u32)
@@ -247,8 +246,7 @@ fn timing_scaled_bitmap_with_rectangle_clip() {
 }
 
 /// Benchmarks a SpellCraft card snapshot (2x backing, frame, art, and flipped texture copy).
-#[test]
-#[ignore]
+#[own_test(ignore)]
 fn timing_card_snapshot() {
     let corner = |x: usize, y: usize, w: usize, h: usize| {
         let (edge_x, edge_y) = (x.min(w - 1 - x), y.min(h - 1 - y));

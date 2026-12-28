@@ -25,7 +25,7 @@ fn note_finished(object: Id) {
     FINISHED.lock().unwrap().push(object);
 }
 
-#[test]
+#[own_test]
 fn nib_coder_answers_every_decode_message() {
     test_classes();
     let mut builder = Builder::new();
@@ -109,7 +109,7 @@ fn nib_coder_answers_every_decode_message() {
     );
 }
 
-#[test]
+#[own_test]
 fn nib_resolves_placeholders_connects_and_wakes() {
     test_classes();
     let mut builder = Builder::new();
@@ -238,7 +238,7 @@ fn nib_resolves_placeholders_connects_and_wakes() {
 }
 
 /// Instantiates objects in UIKit's order and applies accessibility and key-value settings.
-#[test]
+#[own_test]
 fn nib_objects_are_made_in_uikits_order_and_get_their_settings() {
     test_classes();
     let mut builder = Builder::new();
@@ -323,7 +323,7 @@ fn nib_objects_are_made_in_uikits_order_and_get_their_settings() {
 }
 
 /// Decodes button edge insets from 32-bit float archive structs via `-decodeUIEdgeInsetsForKey:`.
-#[test]
+#[own_test]
 fn nib_button_insets_are_read_from_the_archive() {
     test_classes();
     let mut builder = Builder::new();
@@ -366,7 +366,7 @@ fn nib_button_insets_are_read_from_the_archive() {
 }
 
 /// An outlet with no setter writes the object's `_name` instance variable.
-#[test]
+#[own_test]
 fn nib_outlet_without_setter_sets_the_field() {
     test_classes();
     let mut builder = Builder::new();
@@ -392,7 +392,7 @@ fn nib_outlet_without_setter_sets_the_field() {
 }
 
 /// Instantiates a storyboard scene controller nib with storyboard external objects.
-#[test]
+#[own_test]
 fn nib_instantiates_scene_controller_nib() {
     test_classes();
     let scene = new_object("NibTestOwner");
@@ -421,7 +421,7 @@ fn nib_instantiates_scene_controller_nib() {
 }
 
 /// A nested nib inside another nib (such as a table cell nib) decodes into a `UINib`.
-#[test]
+#[own_test]
 fn nib_inside_nib_becomes_nib() {
     test_classes();
     let mut inner = Builder::new();
@@ -450,7 +450,7 @@ fn nib_inside_nib_becomes_nib() {
 }
 
 /// A list or dictionary that holds itself decodes as one object without infinite recursion.
-#[test]
+#[own_test]
 fn nib_collections_that_hold_themselves_decode() {
     let mut builder = Builder::new();
     let name = builder.string("name");
@@ -486,7 +486,7 @@ fn nib_collections_that_hold_themselves_decode() {
 }
 
 /// Releases coder state after `-instantiateWithOwner:options:` and notifies object-finished hooks.
-#[test]
+#[own_test]
 fn nib_coder_is_let_go_after_instantiation() {
     test_classes();
     runtime::on_object_finished(note_finished);

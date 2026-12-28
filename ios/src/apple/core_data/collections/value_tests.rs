@@ -71,7 +71,7 @@ unsafe fn call_apple_variadic(
 }
 
 /// Checks that nil-terminated array and dictionary makers retain each inserted entry once.
-#[test]
+#[own_test]
 fn nil_terminated_makers_keep_each_entry_once() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -98,7 +98,7 @@ fn nil_terminated_makers_keep_each_entry_once() {
     );
 }
 
-#[test]
+#[own_test]
 fn nil_terminated_initializers_read_the_stack() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -126,7 +126,7 @@ fn nil_terminated_initializers_read_the_stack() {
 }
 
 /// Checks `NSNumber`'s `-stringValue` matches Apple (shortest digits, `nan`, `inf`, u64).
-#[test]
+#[own_test]
 fn apple_number_text_matches_cfnumber() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -150,7 +150,7 @@ fn apple_number_text_matches_cfnumber() {
 }
 
 /// Checks that `-objCType` reports the C type encoding each `NSNumber` was constructed from.
-#[test]
+#[own_test]
 fn apple_numbers_report_their_own_type() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -171,7 +171,7 @@ fn apple_numbers_report_their_own_type() {
 }
 
 /// Checks `NSNumber` unsigned/short accessors and `NSDecimalNumber` mantissa/string/NaN creation.
-#[test]
+#[own_test]
 fn numbers_and_decimals_keep_their_values() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -205,7 +205,7 @@ fn numbers_and_decimals_keep_their_values() {
 }
 
 /// Checks `-getObjects:range:`, `-getObjects:andKeys:`, and `NSValue` raw byte boxing.
-#[test]
+#[own_test]
 fn apple_get_objects_and_bytes_values() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -267,7 +267,7 @@ fn apple_get_objects_and_bytes_values() {
 }
 
 /// Checks `NSValue` pointer and nonretained object boxing, equality, hashing, and `getValue:`.
-#[test]
+#[own_test]
 fn values_box_pointers() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -287,7 +287,7 @@ fn values_box_pointers() {
 }
 
 /// Checks that `NSValue` reads and writes 4-byte longs/pointers inside 32-bit guest memory.
-#[test]
+#[own_test]
 fn apple_values_from_32_bit_game_use_its_sizes() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -318,7 +318,7 @@ fn apple_values_from_32_bit_game_use_its_sizes() {
 }
 
 /// Checks `NSValue` boxing and unboxing for `CGPoint`, `CGSize`, `CGRect`, and transforms.
-#[test]
+#[own_test]
 fn values_box_geometry_structs() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

@@ -283,7 +283,7 @@ extern "C" fn exception_raise_format_arguments(class: Class, _: Sel, name: Id, f
     raise_new(class, name, reason);
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
@@ -291,7 +291,7 @@ mod tests {
     ///
     /// That lock is non-reentrant, so holding it would freeze the app on an uncaught exception
     /// instead of printing a `STOP` line and exiting.
-    #[test]
+    #[own_test]
     fn an_exception_summary_does_not_lock_itself() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::loader::run::setup);

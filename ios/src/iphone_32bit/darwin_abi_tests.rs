@@ -14,7 +14,7 @@ use super::system::{RUNE_ALPHA, RUNE_LOWER, RUNE_LOWER_MAP, RUNE_TYPES, RUNE_XDI
 use super::test_support::{alloc, call, call_stub, cstring, errno, setup};
 use crate::apple_system::system_information;
 
-#[test]
+#[own_test]
 fn host_threads_give_their_guest_stack_back_even_when_android_clears_the_slot_first() {
     // Every dispatch worker takes a 1 MB guest stack and must return it on exit even when
     // Android clears the engine slot before the thread-end hook runs.
@@ -30,7 +30,7 @@ fn host_threads_give_their_guest_stack_back_even_when_android_clears_the_slot_fi
     }
 }
 
-#[test]
+#[own_test]
 fn doubles_take_the_next_two_words() {
     // __sincos_stret(struct*, double): the double is in r1:r2, not r2:r3.
     let out = alloc(16);
@@ -60,7 +60,7 @@ fn doubles_take_the_next_two_words() {
     );
 }
 
-#[test]
+#[own_test]
 fn stat_fills_darwins_layout() {
     let path = std::env::temp_dir().join(format!("guest32-stat-{}", std::process::id()));
     std::fs::write(&path, b"12345").unwrap();
@@ -77,7 +77,7 @@ fn stat_fills_darwins_layout() {
     assert_eq!(mem().read_u32(out + 76), 4096, "st_blksize at 76");
 }
 
-#[test]
+#[own_test]
 fn statfs_and_statvfs_fill_darwins_layouts() {
     // Darwin armv7 (64-bit inodes): struct statfs is 2168 bytes; struct statvfs is 44 bytes.
     let folder = std::env::temp_dir();
@@ -131,7 +131,7 @@ fn statfs_and_statvfs_fill_darwins_layouts() {
     assert_eq!(errno(), 2, "ENOENT");
 }
 
-#[test]
+#[own_test]
 fn directories_list_with_darwins_dirent() {
     // struct dirent (64-bit inodes): d_ino 0, d_seekoff 8, d_reclen 16, d_namlen 18, d_type 20, d_name 21.
     let folder = std::env::temp_dir().join(format!("guest32-dir-{}", std::process::id()));
@@ -175,7 +175,7 @@ fn directories_list_with_darwins_dirent() {
     assert_eq!(errno(), 2, "ENOENT");
 }
 
-#[test]
+#[own_test]
 fn packed_byte_extends_translate() {
     // UXTB16/SXTB16/UXTAB16/SXTAB16, Thumb-2 and ARM: bytes 0 and 2 of rotated Rm expand to halfwords.
     setup();
@@ -210,7 +210,7 @@ fn packed_byte_extends_translate() {
     }
 }
 
-#[test]
+#[own_test]
 fn fmax_and_fmin_take_doubles_and_skip_nan() {
     // Doubles in r0:r1 and r2:r3 (softfp), result in r0:r1.
     let both = |name: &str, x: f64, y: f64| {
@@ -224,14 +224,14 @@ fn fmax_and_fmin_take_doubles_and_skip_nan() {
     assert_eq!(both("fmin", -4.0, f64::NAN), -4.0);
 }
 
-#[test]
+#[own_test]
 fn system_has_no_shell_as_in_the_ios_sandbox() {
     assert_eq!(call("system", [0; 4], &[]).0, 0, "system(NULL): no command processor");
     assert_eq!(call("system", [cstring("ls"), 0, 0, 0], &[]).0 as i32, -1);
     assert_eq!(errno(), 1, "EPERM: apps may not start processes");
 }
 
-#[test]
+#[own_test]
 fn uname_fills_darwins_five_256_byte_fields() {
     let names = alloc(5 * 256);
     assert_eq!(call("uname", [names, 0, 0, 0], &[]).0, 0);
@@ -248,7 +248,7 @@ fn uname_fills_darwins_five_256_byte_fields() {
     );
 }
 
-#[test]
+#[own_test]
 fn scheduling_uses_darwins_policies_and_priorities() {
     // Darwin: SCHED_OTHER 1, SCHED_RR 2, SCHED_FIFO 4; priorities 15-47 (31 default).
     for policy in [1, 2, 4] {
@@ -318,7 +318,7 @@ fn scheduling_uses_darwins_policies_and_priorities() {
     );
 }
 
-#[test]
+#[own_test]
 fn mbrtowc_keeps_partial_character_in_its_state() {
     // UTF-8 é (C3 A9) fed one byte at a time stores state in mbstate_t (128 bytes on Darwin).
     let (out, state, text) = (alloc(4), alloc(128), alloc(4));
@@ -349,7 +349,7 @@ fn mbrtowc_keeps_partial_character_in_its_state() {
     assert_eq!(call("mbrlen_l", [text + 1, 1, state, 0], &[]).0, 1);
 }
 
-#[test]
+#[own_test]
 fn poll_and_ioctl_use_darwins_numbers() {
     // GNU libstdc++'s filebuf queries ioctl(FIONREAD) and poll to check readable bytes.
     let mut descriptors = [0i32; 2];
@@ -387,7 +387,7 @@ fn poll_and_ioctl_use_darwins_numbers() {
     unsafe { libc::close(descriptors[1]) };
 }
 
-#[test]
+#[own_test]
 fn ctype_tables_sit_where_inline_code_reads_them() {
     setup();
     let locale = super::data_address("_DefaultRuneLocale").expect("_DefaultRuneLocale is registered");
@@ -401,7 +401,7 @@ fn ctype_tables_sit_where_inline_code_reads_them() {
     assert_eq!(call("__maskrune", [0x263A, RUNE_ALPHA, 0, 0], &[]).0, 0);
 }
 
-#[test]
+#[own_test]
 fn errno_uses_darwins_numbers() {
     let base = std::env::temp_dir().join(format!("guest32-errno-{}", std::process::id()));
     let (from, to) = (base.join("from"), base.join("to"));
@@ -418,7 +418,7 @@ fn errno_uses_darwins_numbers() {
     assert_eq!(error, 66, "ENOTEMPTY is 66 on Darwin (39 on Linux)");
 }
 
-#[test]
+#[own_test]
 fn unknown_data_is_zeroed_memory_that_names_itself_when_called() {
     // Only reached through pointers, so treated as data; calling it still hits a named stand-in.
     setup();
@@ -434,7 +434,7 @@ fn unknown_data_is_zeroed_memory_that_names_itself_when_called() {
     );
 }
 
-#[test]
+#[own_test]
 fn bionic_library_calls_keep_androids_rules() {
     // Built-in libz uses bionic's ABI: lseek64 aligns its off64_t into r2:r3 and uses Linux errno.
     let base = std::env::temp_dir().join(format!("guest32-bionic-{}", std::process::id()));
@@ -481,7 +481,7 @@ fn bionic_library_calls_keep_androids_rules() {
     assert_eq!(f64::from_bits(mem().read_u64(out)), 0.25f64.sin());
 }
 
-#[test]
+#[own_test]
 fn checked_printf_stops_at_the_object_size() {
     // __sprintf_chk(buffer, flags, object_size, format, ...): faults instead of overflowing.
     let buffer = alloc(16);

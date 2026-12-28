@@ -210,7 +210,7 @@ fn mode_array(names: &[&str]) -> Id {
 }
 
 /// `performSelector:onThread:withObject:waitUntilDone:` executes inline or on the target thread's loop.
-#[test]
+#[own_test]
 fn messages_performed_on_thread_run_on_its_run_loop() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -259,7 +259,7 @@ fn messages_performed_on_thread_run_on_its_run_loop() {
 }
 
 /// `-currentMode` returns the active mode while running and `nil` outside a run.
-#[test]
+#[own_test]
 fn run_loop_tells_the_mode_it_runs_in() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -279,7 +279,7 @@ fn run_loop_tells_the_mode_it_runs_in() {
 }
 
 /// `perform_pending` reports true for queued delayed performs until cancelled.
-#[test]
+#[own_test]
 fn delayed_perform_is_known_to_be_waiting_until_cancelled() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -303,7 +303,7 @@ fn delayed_perform_is_known_to_be_waiting_until_cancelled() {
 }
 
 /// `-currentMode` returns pointer-stable objects for both built-in and custom mode names.
-#[test]
+#[own_test]
 fn run_loop_mode_is_the_same_object_every_time() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -324,7 +324,7 @@ fn run_loop_mode_is_the_same_object_every_time() {
 }
 
 /// Performed cross-thread messages retain receiver and argument until execution completes.
-#[test]
+#[own_test]
 fn performed_message_holds_receiver_and_argument_until_ran() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -370,7 +370,7 @@ fn performed_message_holds_receiver_and_argument_until_ran() {
 }
 
 /// Cancelling performs invokes `-isEqual:` outside timer locks so re-entrant cancels do not hang.
-#[test]
+#[own_test]
 fn reentrant_is_equal_that_cancels_performs_does_not_hang() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -405,7 +405,7 @@ fn reentrant_is_equal_that_cancels_performs_does_not_hang() {
 }
 
 /// When an `NSThread` finishes, its run loop invalidates timers and releases their targets.
-#[test]
+#[own_test]
 fn thread_timers_release_targets_when_thread_ends() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -436,7 +436,7 @@ fn thread_timers_release_targets_when_thread_ends() {
 }
 
 /// Queued and post-exit work targeting an ended thread releases operands and wakes waiters.
-#[test]
+#[own_test]
 fn work_for_ended_thread_is_released() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -485,7 +485,7 @@ fn work_for_ended_thread_is_released() {
 }
 
 /// Work sent to a thread that exited before anything was ever queued discards cleanly too.
-#[test]
+#[own_test]
 fn work_for_already_ended_thread_is_released() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -537,7 +537,7 @@ fn work_for_already_ended_thread_is_released() {
 }
 
 /// `modes:` with `nil` or an empty array does nothing; common modes include default mode.
-#[test]
+#[own_test]
 fn performed_messages_with_nil_or_no_modes_do_nothing() {
     let (_, perform, heard) = modes_setup(0, "a:");
     perform("nil", 0, 1);
@@ -552,7 +552,7 @@ fn performed_messages_with_nil_or_no_modes_do_nothing() {
 }
 
 /// A message for named modes waits until the target thread runs its loop in one of those modes.
-#[test]
+#[own_test]
 fn performed_messages_with_modes_run_only_in_those_modes() {
     let (worker, perform, heard) = modes_setup(1, "b:");
     perform("other", mode_array(&["TestOtherMode"]), 0);

@@ -21,7 +21,7 @@ pub use affine::{apply, concat, invert, tidy, Transform, IDENTITY};
 pub use decompose::{decompose, recompose, Decomposed};
 pub(crate) use rectangles::NULL_RECT;
 pub(crate) use text::{numbers, pair_text, rect_text};
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use transform_3d::transform_3d_make_rotation;
 pub use transform_3d::{concat_3d, Transform3D, IDENTITY_MATRIX as IDENTITY_3D};
 

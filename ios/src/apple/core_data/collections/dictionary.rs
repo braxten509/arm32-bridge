@@ -239,7 +239,7 @@ pub(super) fn register_methods(dictionary: Class, mutable_dictionary: Class) {
     );
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn init_with_objects_and_keys_address() -> usize {
     ios_dict_init_with_objects_and_keys as usize
 }

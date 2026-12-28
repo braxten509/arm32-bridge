@@ -221,7 +221,7 @@ impl Bytes {
     }
 
     /// Returns whether the bytes stay in inline storage without heap allocation.
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     pub(super) fn is_inline(&self) -> bool {
         self.length <= INLINE_CAPACITY
     }

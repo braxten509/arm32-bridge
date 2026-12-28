@@ -6,7 +6,7 @@
 //! Main parts, in order: `java_units` UTF-16 reader, the JNI entry points, and the
 //! test-only stand-in JNI table (`type_through_jni`).
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use std::ffi::c_char;
 
 use jni_sys::*;
@@ -105,7 +105,7 @@ pub extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeKeyboardTop(
 /// For tests: `text` typed through nativeType with a stand-in JNI table,
 /// then the posted typing run on the main loop. Whether every string the
 /// table handed out was given back.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub fn type_through_jni(text: &str) -> bool {
     use std::sync::Mutex;
     static HANDED: Mutex<Vec<usize>> = Mutex::new(Vec::new());

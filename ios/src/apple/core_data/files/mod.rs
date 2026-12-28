@@ -23,9 +23,9 @@ mod standard_folders;
 mod stream_events;
 mod streams;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod files_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod streams_tests;
 
 pub(crate) use file_errors::save_atomically;

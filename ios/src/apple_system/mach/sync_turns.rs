@@ -45,7 +45,7 @@ impl Turn {
 
     /// The caller's side: waits, and runs `work` here unless the main queue ran the block itself.
     pub(super) fn wait(&self, work: impl FnOnce()) {
-        #[cfg(test)]
+        #[cfg(feature = "own_tests")]
         crate::apple::shared::test_gate::about_to_block();
         if self.wait_while(|stage| stage == Stage::Queued) == Stage::Called {
             work();

@@ -1,6 +1,6 @@
 //! Unit tests for `CFNumber` conversions, `CFString` encodings, BOM handling, and byte codecs.
 //!
-//! Compiled under `#[cfg(test)]` by `super::mod`. Uses `super::{collections_bridge, encodings,
+//! Compiled under `#[cfg(feature = "own_tests")]` by `super::mod`. Uses `super::{collections_bridge, encodings,
 //! strings}`, `crate::apple::core_data::{collections, string}`, and `crate::loader::run::setup`.
 //!
 //! Main parts, in order: `CFNumberGetValue` and encoding-table checks, byte-order mark behavior
@@ -16,7 +16,7 @@ use super::strings::{cf_string_create_with_bytes, cf_string_get_bytes};
 use super::{cf_encoding, number_get_value, CFRange};
 use crate::apple::core_data::{collections, string};
 
-#[test]
+#[own_test]
 fn cf_numbers_and_encodings_convert_like_apple() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(crate::loader::run::setup);
@@ -67,7 +67,7 @@ fn cf_numbers_and_encodings_convert_like_apple() {
 }
 
 /// Verifies byte-order mark emission and parsing match Apple's `CFStringEncodings` rules.
-#[test]
+#[own_test]
 fn byte_order_marks_follow_apple() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(crate::loader::run::setup);
@@ -122,7 +122,7 @@ fn byte_order_marks_follow_apple() {
 }
 
 /// Verifies `CFStringGetBytes`, `CFStringCreateWithBytes`, max size, IANA lookup, and fast encoding.
-#[test]
+#[own_test]
 fn cf_string_bytes_convert_like_apple() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(crate::loader::run::setup);

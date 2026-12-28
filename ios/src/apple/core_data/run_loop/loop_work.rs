@@ -30,7 +30,7 @@ pub(super) struct Later {
     pub(super) at: f64,
     pub(super) work: LaterWork,
     /// The thread that asked for it, so a test can bring its own work forward and no one else's.
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     pub(super) asked_by: std::thread::ThreadId,
 }
 
@@ -39,7 +39,7 @@ impl Later {
         Later {
             at,
             work,
-            #[cfg(test)]
+            #[cfg(feature = "own_tests")]
             asked_by: std::thread::current().id(),
         }
     }

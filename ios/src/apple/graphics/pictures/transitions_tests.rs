@@ -27,7 +27,7 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 /// The old side of a transition shows a GL view's last frame (Core Animation
 /// renders the `CAEAGLLayer`'s contents into it), so what lies behind the GL
 /// view can't show through once the game deleted its framebuffer.
-#[test]
+#[own_test]
 fn transitions_old_side_keeps_gl_views_last_frame() {
     let full = rect(0.0, 0.0, 960.0, 540.0);
     let mut gl = view(full, None, vec![]);
@@ -69,7 +69,7 @@ fn transitions_old_side_keeps_gl_views_last_frame() {
 /// The encoded list emits the transition header (type, subtype, duration, begin time, timing
 /// curve, progress, layer place/size, and fixed clip), old pictures, `! to`, new pictures, and
 /// `! end`, while sibling views stay outside. Any key maps to `"transition"`.
-#[test]
+#[own_test]
 fn transition_takes_only_its_layer_from_old_pictures_to_new() {
     setup();
     let color = |name: &str| runtime::send(runtime::class_named("UIColor"), name, &[]);
@@ -156,7 +156,7 @@ fn transition_takes_only_its_layer_from_old_pictures_to_new() {
 /// Even when the previous screen list was produced earlier during a busy turn, sampling uses the
 /// transition's begin time rather than the start of the older list—both for baked multi-frame
 /// lists and single-frame live lists.
-#[test]
+#[own_test]
 fn transitions_old_pictures_are_screen_as_it_begins() {
     setup();
     for count in [5, 1] {
@@ -224,7 +224,7 @@ fn transitions_old_pictures_are_screen_as_it_begins() {
 /// faded parent) still runs: the group is drawn once as it was and once
 /// as it is, and the two dissolve along the transition's timing (a slide
 /// or flip of one layer can't be drawn inside the group's one picture).
-#[test]
+#[own_test]
 fn transition_inside_group_dissolves_groups_old_and_new_pictures() {
     setup();
     let _files = TEXT_FILES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -278,7 +278,7 @@ fn transition_inside_group_dissolves_groups_old_and_new_pictures() {
 /// Mirrors `+[UIViewAnimationState popAnimationState]`: flips map to `"oglFlip"`, curls map to
 /// `"pageCurl"` / `"pageUnCurl"`, and cross-dissolve maps to `"fade"`, with the block's duration,
 /// curve (defaulting to ease-in-out), and `"both"` fill mode.
-#[test]
+#[own_test]
 fn view_transitions_are_uikits_catransitions_on_view() {
     setup();
     let target = new_view("UIView", rect(0.0, 0.0, 100.0, 100.0));
@@ -342,7 +342,7 @@ fn view_transitions_are_uikits_catransitions_on_view() {
 /// A view resized in place (`setBounds:` keeps its centre) grows around
 /// its anchor on the way, as Core Animation draws a layer's bounds about
 /// its position.
-#[test]
+#[own_test]
 fn view_growing_in_place_grows_around_its_middle() {
     setup();
     let target = new_view("UIView", rect(0.0, 0.0, 100.0, 100.0));
@@ -379,7 +379,7 @@ fn view_growing_in_place_grows_around_its_middle() {
 }
 
 /// Moving views sample their coming frames and encode frame timestamps in nanoseconds.
-#[test]
+#[own_test]
 fn moving_views_send_their_coming_frames() {
     setup();
     let parent = new_view("UIView", rect(0.0, 0.0, 300.0, 300.0));

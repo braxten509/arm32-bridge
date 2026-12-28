@@ -60,7 +60,7 @@ const GL_COLOR_WRITEMASK: u32 = 0x0C23;
 const GL_VIEWPORT: u32 = 0x0BA2;
 const GL_SCISSOR_BOX: u32 = 0x0C10;
 
-#[test]
+#[own_test]
 fn es1_contexts_get_the_systems_oes_framebuffer_functions() {
     // The Pixel's PowerVR driver has no glGenFramebuffers in an OpenGL ES 1
     // context (the call jumped to address 0), so SpellCraft stopped at Play.
@@ -79,7 +79,7 @@ fn es1_contexts_get_the_systems_oes_framebuffer_functions() {
     }
 }
 
-#[test]
+#[own_test]
 fn es1_contexts_draw_textured_coloured_client_arrays() {
     setup();
     es1_context();
@@ -144,7 +144,7 @@ fn es1_contexts_draw_textured_coloured_client_arrays() {
 }
 
 /// Discarding Apple's read and draw framebuffer names succeeds with no GL error in ES 1.
-#[test]
+#[own_test]
 fn es1_discarding_the_read_or_draw_framebuffer_is_no_error() {
     setup();
     es1_context();
@@ -161,7 +161,7 @@ fn es1_discarding_the_read_or_draw_framebuffer_is_no_error() {
     make_current(0);
 }
 
-#[test]
+#[own_test]
 fn es1_frames_reach_the_window_and_the_game_state_stays() {
     setup();
     let context = es1_context();
@@ -285,7 +285,7 @@ fn es1_frames_reach_the_window_and_the_game_state_stays() {
 }
 
 /// Verifies rotated presentation driven by a `CAEAGLLayer` view transform without clobbering GL state.
-#[test]
+#[own_test]
 fn es3_frames_are_turned_with_the_layers_view_and_game_state_stays() {
     setup();
     let context = eagl_context(0);

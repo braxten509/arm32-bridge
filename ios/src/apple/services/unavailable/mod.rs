@@ -32,9 +32,9 @@ mod sign_in;
 mod social_and_telephony;
 mod telephony_modern;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod social_and_telephony_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod unavailable_tests;
 
 use crate::apple::shared::properties::property_get;

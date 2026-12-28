@@ -79,7 +79,7 @@ extern "C" fn on_stream_packets(_client: usize, _bytes: u32, packets: u32, _data
     STREAM_PACKETS_SEEN.fetch_add(packets, Ordering::Relaxed);
 }
 
-#[test]
+#[own_test]
 fn audio_converter_and_audio_format_convert_pcm() {
     run::setup();
     let new_converter: extern "C" fn(*const u8, *const u8, *mut usize) -> i32 =
@@ -188,7 +188,7 @@ fn audio_converter_and_audio_format_convert_pcm() {
     assert_eq!(incomplete.frames_per_packet, 1);
 }
 
-#[test]
+#[own_test]
 fn audio_file_stream_and_writable_audio_file_round_trip() {
     run::setup();
     STREAM_PROPERTIES_SEEN.store(0, Ordering::Relaxed);
@@ -287,7 +287,7 @@ fn audio_file_stream_and_writable_audio_file_round_trip() {
     let _ = std::fs::remove_file(&path);
 }
 
-#[test]
+#[own_test]
 fn graph_extras_session_constants_and_queue_timeline_work() {
     run::setup();
     let new_graph: extern "C" fn(*mut usize) -> i32 = unsafe { std::mem::transmute(symbol("NewAUGraph")) };
@@ -336,7 +336,7 @@ fn graph_extras_session_constants_and_queue_timeline_work() {
     assert_eq!(string::get(route_key), "OutputDeviceDidChange_Reason");
 }
 
-#[test]
+#[own_test]
 fn music_sequence_tempo_iterator_and_smf_round_trip() {
     run::setup();
     let new_seq: extern "C" fn(*mut usize) -> i32 = unsafe { std::mem::transmute(symbol("NewMusicSequence")) };

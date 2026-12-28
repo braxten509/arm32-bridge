@@ -13,7 +13,7 @@ mod invocation_operation;
 mod operation;
 mod queue;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod operations_tests;
 
 use std::time::Duration;

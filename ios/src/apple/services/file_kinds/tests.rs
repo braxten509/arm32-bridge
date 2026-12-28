@@ -6,7 +6,7 @@
 
 use super::*;
 
-#[test]
+#[own_test]
 fn every_parent_in_the_list_is_there() {
     for kind in kinds_of_phone() {
         for parent in &kind.parents {
@@ -16,7 +16,7 @@ fn every_parent_in_the_list_is_there() {
     }
 }
 
-#[test]
+#[own_test]
 fn made_up_names_hold_their_tag_and_parent() {
     let name = made_up::identifier(ENDING_CLASS, "a:b=c,d\\é", Some("my.own.kind"));
     assert_eq!(

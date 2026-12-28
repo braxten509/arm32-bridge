@@ -22,7 +22,7 @@ mod functions;
 mod lookups;
 mod sort;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod predicate_tests;
 
 use std::sync::OnceLock;

@@ -29,7 +29,7 @@ use crate::apple_objects::runtime::{self, lock, Id, Sel};
 use crate::loader::run;
 
 /// Changing a scroll view's content offset triggers `-layoutSubviews`, while repeating it does not.
-#[test]
+#[own_test]
 fn scrolling_lays_the_scroll_view_out_again() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -54,7 +54,7 @@ fn scrolling_lays_the_scroll_view_out_again() {
 }
 
 /// `-setContentOffset:` rounds to screen pixels, routes through `-setBounds:`, and notifies delegates.
-#[test]
+#[own_test]
 fn content_offset_moves_only_when_it_changes() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -99,7 +99,7 @@ fn content_offset_moves_only_when_it_changes() {
 ///
 /// Verifies `delaysContentTouches`, cancellation when dragging begins after content received the
 /// touch, clamping without bouncing, `isDragging`/`isTracking`, and plain tap delivery.
-#[test]
+#[own_test]
 fn drag_scrolls_and_short_tap_still_reaches_content() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -108,7 +108,7 @@ fn drag_scrolls_and_short_tap_still_reaches_content() {
 }
 
 /// Enabled buttons inside a scroll view retain a drag once they receive the touch.
-#[test]
+#[own_test]
 fn pressed_button_keeps_finger_in_scroll_view() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -117,7 +117,7 @@ fn pressed_button_keeps_finger_in_scroll_view() {
 }
 
 /// Scroll views inside a rotated root view measure finger movement in their own coordinate frame.
-#[test]
+#[own_test]
 fn scroll_view_in_turned_view_follows_finger_on_screen() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -126,7 +126,7 @@ fn scroll_view_in_turned_view_follows_finger_on_screen() {
 }
 
 /// Nested scroll views let the innermost movable view claim each drag axis.
-#[test]
+#[own_test]
 fn nested_scroll_views_scroll_the_innermost_that_moves_on_the_axis() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();

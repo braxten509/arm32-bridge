@@ -375,11 +375,11 @@ fn flights(text: &str) -> Vec<Found> {
     found.collect()
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::{find, Item, ALL};
 
-    #[test]
+    #[own_test]
     fn links_and_numbers_stand_out_from_the_text_around_them() {
         let found = |text: &str| {
             let items = find(text, ALL).into_iter();

@@ -21,7 +21,7 @@ use super::objects::mirror;
 use super::objects::testing::Fake;
 use super::test_support::{alloc, call, cstring, setup};
 
-#[test]
+#[own_test]
 fn sqlite_round_trip_with_guest_callbacks() {
     static ROWS: Mutex<Vec<Vec<String>>> = Mutex::new(Vec::new());
     static FREED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -139,7 +139,7 @@ fn sqlite_round_trip_with_guest_callbacks() {
     assert_eq!(call("sqlite3_close", [database, 0, 0, 0], &[]).0, 0);
 }
 
-#[test]
+#[own_test]
 fn dispatch_groups_timers_and_after_run_guest_blocks() {
     setup();
     let guest = Fake::new();
@@ -229,7 +229,7 @@ fn dispatch_groups_timers_and_after_run_guest_blocks() {
     assert_eq!(count(6), fired, "suspended, it stops");
 }
 
-#[test]
+#[own_test]
 fn sqlite_bind_text_destructors_follow_sqlites_contract() {
     static FREED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     fn destructor(_uc: &mut Uc, args: &mut Args) -> Ret {
@@ -308,8 +308,7 @@ fn sqlite_bind_text_destructors_follow_sqlites_contract() {
 }
 
 /// Verifies GIL-mode SQLite callbacks release the guest lock without deadlocking another thread.
-#[test]
-#[ignore = "GIL mode: test-pc.sh runs it with ARM32_PARALLEL=0"]
+#[own_test(ignore)]
 fn gil_mode_sqlite_callbacks_let_other_threads_wait_for_the_connection() {
     static DATABASE: AtomicU32 = AtomicU32::new(0);
     static OTHER: Mutex<Option<std::sync::mpsc::Receiver<u32>>> = Mutex::new(None);

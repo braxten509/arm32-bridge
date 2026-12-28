@@ -378,7 +378,7 @@ impl LiveAnim {
     }
 
     /// When its last animation stops changing what shows (media time; infinity: never).
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(target_os = "android", feature = "own_tests"))]
     pub(super) fn end(&self) -> f64 {
         let local = self
             .programs
@@ -563,7 +563,7 @@ pub(super) fn phone_anim_setting(value: Option<&str>) -> bool {
 }
 
 /// Temporarily overrides `IOS_PHONE_ANIM` on the current thread during tests.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn with_phone_anim<T>(on: bool, make: impl FnOnce() -> T) -> T {
     let before = PHONE_ANIM.with(|setting| setting.replace(Some(on)));
     let made = make();

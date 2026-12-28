@@ -78,7 +78,7 @@ fn overriding_controller_class() -> Class {
     })
 }
 
-#[test]
+#[own_test]
 fn attachment_checks_geometry_before_reading_an_overridden_controller_view() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -126,7 +126,7 @@ fn attachment_checks_geometry_before_reading_an_overridden_controller_view() {
     );
 }
 
-#[test]
+#[own_test]
 fn controller_links_identify_view_without_back_pointer() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -152,7 +152,7 @@ fn controller_links_identify_view_without_back_pointer() {
     assert!(!linked_controller_view(parent, parent_view, child_view));
 }
 
-#[test]
+#[own_test]
 fn only_linked_controller_view_gets_old_landscape_frame() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -276,7 +276,7 @@ fn only_linked_controller_view_gets_old_landscape_frame() {
 }
 
 /// Checks container controller transition ordering and appearance callbacks.
-#[test]
+#[own_test]
 fn controller_transitions_put_the_new_view_on_top_and_drop_the_old_at_once() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -361,7 +361,7 @@ fn controller_transitions_put_the_new_view_on_top_and_drop_the_old_at_once() {
 }
 
 /// Checks that a default controller view fills `screen_bounds()` with flexible width and height.
-#[test]
+#[own_test]
 fn default_controller_view_fills_the_screen_and_resizes() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -376,7 +376,7 @@ fn default_controller_view_fills_the_screen_and_resizes() {
 }
 
 /// Checks that `addChildViewController:` notifies the child before moving it between parents.
-#[test]
+#[own_test]
 fn adding_child_controller_tells_it_first() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -399,7 +399,7 @@ fn adding_child_controller_tells_it_first() {
 }
 
 /// Checks that a hidden window defers attaching its root controller view until `makeKeyAndVisible`.
-#[test]
+#[own_test]
 fn hidden_window_root_view_waits_for_make_key_and_visible() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();

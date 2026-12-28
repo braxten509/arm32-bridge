@@ -20,28 +20,28 @@ mod perform;
 mod port;
 mod running;
 mod socket_ports;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod test_turns;
 mod thread;
 mod timer;
 mod timer_blocks;
 pub(in crate::apple::core_data) mod timer_bridge;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod loop_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod perform_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod timer_tests;
 
 use crate::apple::core_data::string;
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::symbols::Registry;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use clock::lead_with_extra;
 pub use clock::{animation_time, media_time, set_animation_lead};
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub use clock::{hold_media_time, with_animation_lead};
 pub(crate) use display_link::refresh_seconds;
 pub(super) use loop_core::current_run_loop;
@@ -51,7 +51,7 @@ pub use loop_core::{
     run_main_loop, this_threads_loop, wake_main, Loop, Work,
 };
 pub use perform::perform_pending;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub use test_turns::{
     as_main, main_turn, run_main_loop_after, run_main_loop_briefly, run_main_loop_until, run_this_threads_loop_briefly,
     run_this_threads_loop_in, run_this_threads_loop_once,

@@ -73,7 +73,7 @@ fn events(object: Id) -> Vec<&'static str> {
         .collect()
 }
 
-#[test]
+#[own_test]
 fn runtime_functions_retain_store_properties_classes_and_ivars() {
     let host_class = counted_class();
     let guest = Fake::new();
@@ -186,7 +186,7 @@ fn runtime_functions_retain_store_properties_classes_and_ivars() {
     assert_eq!(call("objc_getAssociatedObject", &[object, 0x78]), 0);
 }
 
-#[test]
+#[own_test]
 fn autorelease_pools_belong_to_their_thread() {
     // Thread 1 pushes, thread 2 pushes, thread 1 pops, then thread 2 pops its own pool.
     fn pool(name: &str, token: u32) -> Result<u64, String> {
@@ -214,7 +214,7 @@ fn autorelease_pools_belong_to_their_thread() {
     );
 }
 
-#[test]
+#[own_test]
 fn game_object_dealloc_releases_associated_objects_and_clears_weak_references() {
     let host_class = {
         let mut state = runtime::lock();
@@ -296,7 +296,7 @@ fn game_object_dealloc_releases_associated_objects_and_clears_weak_references() 
 }
 
 /// Verifies `NSAllocateObject`, `NSGetSizeAndAlignment`, and `CFStringAppendFormat`.
-#[test]
+#[own_test]
 fn foundation_allocation_layout_and_format_functions() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

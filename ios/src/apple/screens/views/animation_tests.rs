@@ -62,7 +62,7 @@ fn test_completion(invoke: extern "C" fn(usize, u8)) -> usize {
 }
 
 /// Checks nested legacy `beginAnimations:context:` / `commitAnimations` delegate callbacks.
-#[test]
+#[own_test]
 fn old_style_animations_tell_their_delegate_when_they_stop() {
     let _old_animation_guard = OLD_ANIMATION_TEST_LOCK
         .lock()
@@ -129,7 +129,7 @@ fn old_style_animations_tell_their_delegate_when_they_stop() {
 }
 
 /// Checks view animation presentation values, completion timing, legacy blocks, and touch ignoring.
-#[test]
+#[own_test]
 fn view_animations_show_the_way_and_finish_at_the_end() {
     let _still = run_loop::hold_media_time();
     let _turn = typing::TEST_LOCK
@@ -263,7 +263,7 @@ fn view_animations_show_the_way_and_finish_at_the_end() {
 }
 
 /// Checks `transitionFromView:toView:` subview ordering with and without a transition style.
-#[test]
+#[own_test]
 fn view_transitions_add_on_top_and_remove_when_apple_does() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -291,7 +291,7 @@ fn view_transitions_add_on_top_and_remove_when_apple_does() {
 }
 
 /// Checks that copied completion blocks are released after running across all animation APIs.
-#[test]
+#[own_test]
 fn completion_blocks_are_released_after_they_run() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -326,7 +326,7 @@ fn completion_blocks_are_released_after_they_run() {
 }
 
 /// Checks that committing an empty iOS 3 animation block calls did-stop immediately without will-start.
-#[test]
+#[own_test]
 fn empty_old_style_commits_tell_did_stop_at_once() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -387,7 +387,7 @@ fn empty_old_style_commits_tell_did_stop_at_once() {
 }
 
 /// Checks no-op animation skipping and `BeginFromCurrentState` starting values.
-#[test]
+#[own_test]
 fn setting_the_value_an_animation_heads_for_adds_no_animation() {
     let _still = run_loop::hold_media_time();
     static ONCE: Once = Once::new();
@@ -456,7 +456,7 @@ fn setting_the_value_an_animation_heads_for_adds_no_animation() {
 }
 
 /// Checks nested block timing inheritance and `UIViewAnimationOptionLayoutSubviews`.
-#[test]
+#[own_test]
 fn nested_animation_blocks_take_the_outer_blocks_timing() {
     let _still = run_loop::hold_media_time();
     static ONCE: Once = Once::new();
@@ -493,7 +493,7 @@ fn nested_animation_blocks_take_the_outer_blocks_timing() {
 }
 
 /// Checks that bounds, position, and backgroundColor animate inside an animation block.
-#[test]
+#[own_test]
 fn size_and_colour_animate_in_block() {
     let _still = run_loop::hold_media_time();
     static ONCE: Once = Once::new();
@@ -528,7 +528,7 @@ fn size_and_colour_animate_in_block() {
 }
 
 /// Checks that legacy `setAnimationTransition:forView:cache:` attaches its `CATransition` at commit.
-#[test]
+#[own_test]
 fn old_style_block_transition_is_made_at_its_commit() {
     let _old_animation_guard = OLD_ANIMATION_TEST_LOCK
         .lock()

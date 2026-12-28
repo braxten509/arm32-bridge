@@ -168,7 +168,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// The object a game passes for a source type.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn type_object(kind: Kind) -> usize {
     let index = KINDS.iter().position(|&(other, _)| other == kind).unwrap_or(0);
     type_objects()[index]

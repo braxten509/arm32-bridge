@@ -21,20 +21,20 @@ mod samples;
 mod test_pinches;
 mod test_taps;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod delivery_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod hit_test_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod test_taps_tests;
 
 use crate::loader::symbols::Registry;
 
 pub(crate) use delivery::heard_by;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use delivery::{content_delay_passed, deliver_in, touch_seq};
 pub use delivery::{deliver, fingers_down};
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use geometry::origin_in_window;
 pub(crate) use geometry::screen_to_window_with;
 pub use geometry::window_to_points;

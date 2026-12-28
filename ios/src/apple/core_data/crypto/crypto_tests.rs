@@ -1,6 +1,6 @@
 //! Unit tests for CommonCrypto digests, HMAC, one-shot `CCCrypt`, and streaming `Cryptor`.
 //!
-//! Compiled under `#[cfg(test)]` by `super::mod`. Uses `super::{cipher, digest, ...}` and
+//! Compiled under `#[cfg(feature = "own_tests")]` by `super::mod`. Uses `super::{cipher, digest, ...}` and
 //! `crate::apple::graphics::opengl::move_global_initializers`.
 //!
 //! Main parts, in order: hex helpers, streaming-vs-one-shot digest tests, known digest/HMAC test
@@ -29,7 +29,7 @@ fn decode_hex(text: &str) -> Vec<u8> {
 }
 
 /// Verifies streaming MD5, SHA-1, and SHA-256 contexts match one-shot digests and Apple sizes.
-#[test]
+#[own_test]
 fn digests_in_pieces_match_one_shot() {
     type Init = extern "C" fn(*mut u8) -> i32;
     type Update = extern "C" fn(*mut u8, *const u8, u32) -> i32;
@@ -95,7 +95,7 @@ fn digests_in_pieces_match_one_shot() {
     }
 }
 
-#[test]
+#[own_test]
 fn known_digests() {
     assert_eq!(encode_hex(&md5(b"abc")), "900150983cd24fb0d6963f7d28e17f72");
     assert_eq!(encode_hex(&sha1(b"abc")), "a9993e364706816aba3e25717850c26c9cd0d89d");
@@ -116,7 +116,7 @@ fn known_digests() {
     );
 }
 
-#[test]
+#[own_test]
 fn known_ciphertexts() {
     let block = decode_hex("00112233445566778899aabbccddeeff");
     // FIPS-197 appendix C (one block, so ECB).
@@ -170,7 +170,7 @@ fn known_ciphertexts() {
     );
 }
 
-#[test]
+#[own_test]
 fn padding_and_errors() {
     let key = [7u8; 32];
     for length in [0, 1, 15, 16, 17, 100] {
@@ -238,7 +238,7 @@ fn padding_and_errors() {
     assert_eq!((status, moved, &back[..20]), (SUCCESS, 20, &plain[..]));
 }
 
-#[test]
+#[own_test]
 fn streaming_matches_one_shot() {
     let initial_vector = [9u8; 16];
     let kinds: [(u32, u32, &[u8]); 5] = [
@@ -288,7 +288,7 @@ fn streaming_matches_one_shot() {
     assert_eq!(cryptor.finish(), Err(ALIGNMENT_ERROR));
 }
 
-#[test]
+#[own_test]
 fn global_initializers_move_into_main() {
     let source = "uniform float A;\nfloat B = A * 2.0;\nlowp vec2 C = vec2(A, 1.0), D;\nvoid main()\n{\n gl_FragColor = vec4(B);\n}\n";
     let fixed = crate::apple::graphics::opengl::move_global_initializers(source);

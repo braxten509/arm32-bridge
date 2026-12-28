@@ -23,7 +23,7 @@ use crate::apple::screens::views::{self, make_image, ImageInfo};
 use crate::apple_objects::runtime::{self, Id};
 
 /// Child view origins accumulate with parent frames and bounds origins; hidden views are skipped.
-#[test]
+#[own_test]
 fn positions_add_up_and_hidden_views_are_skipped() {
     let mut hidden = view(rect(0.0, 0.0, 5.0, 5.0), Some("hidden.png"), vec![]);
     hidden.hidden = true;
@@ -57,7 +57,7 @@ fn positions_add_up_and_hidden_views_are_skipped() {
 }
 
 /// A video view covers earlier pictures underneath it while leaving pictures on top intact.
-#[test]
+#[own_test]
 fn playing_video_covers_what_is_under_it() {
     let mut video = view(rect(0.0, 0.0, 960.0, 540.0), None, vec![]);
     video.video = true;
@@ -73,7 +73,7 @@ fn playing_video_covers_what_is_under_it() {
 /// A stretchable picture filling its view comes in nine parts: the
 /// corners keep their size, the edges stretch one way, the middle both.
 /// Too small for its caps, they shrink to fit; other modes show it whole.
-#[test]
+#[own_test]
 fn stretchable_pictures_keep_their_caps() {
     let mut button = view(rect(10.0, 10.0, 100.0, 40.0), None, vec![]);
     let caps = Some([3.0, 4.0, 3.0, 4.0]);
@@ -153,7 +153,7 @@ fn stretchable_pictures_keep_their_caps() {
 
 /// A tiling picture repeats its edges and middle at their own size
 /// between the caps, the last copy cut off at the cap.
-#[test]
+#[own_test]
 fn tiling_pictures_repeat_their_middle() {
     let mut button = view(rect(10.0, 10.0, 100.0, 40.0), None, vec![]);
     let caps = Some([3.0, 4.0, 3.0, 4.0]);
@@ -195,7 +195,7 @@ fn tiling_pictures_repeat_their_middle() {
 
 /// A real tiling `UIImage` in an image view: repeated at its size, also
 /// with no caps at all (the whole picture tiles).
-#[test]
+#[own_test]
 fn tiling_images_repeat_in_their_views() {
     setup();
     let image = make_image(ImageInfo {
@@ -227,7 +227,7 @@ fn tiling_images_repeat_in_their_views() {
 }
 
 /// Rotated and scaled views transform about their centres and encode cleanly.
-#[test]
+#[own_test]
 fn turned_and_scaled_views_keep_their_centre() {
     // An upright 320x480 launch picture turned a quarter so it fills a 480x320 screen.
     let mut splash = view(rect(80.0, -80.0, 320.0, 480.0), Some("Default.png"), vec![]);
@@ -265,7 +265,7 @@ fn turned_and_scaled_views_keep_their_centre() {
 /// they show and what they hold; a clear colour shows nothing. A GL view
 /// covers what is behind it (the GL picture is under every UIKit one,
 /// so nothing behind may be drawn over it), not what it holds.
-#[test]
+#[own_test]
 fn background_colours_fill_views_and_gl_views_cover_what_is_behind() {
     let full = rect(0.0, 0.0, 960.0, 540.0);
     let mut panel = view(
@@ -313,7 +313,7 @@ fn background_colours_fill_views_and_gl_views_cover_what_is_behind() {
 }
 
 /// A GL view covers only its own box: a picture beside it stays.
-#[test]
+#[own_test]
 fn gl_view_covers_only_what_is_under_it() {
     let beside = view(rect(500.0, 0.0, 100.0, 100.0), Some("beside.png"), vec![]);
     let under = view(rect(10.0, 10.0, 50.0, 50.0), Some("under.png"), vec![]);
@@ -347,7 +347,7 @@ fn gl_view_covers_only_what_is_under_it() {
 /// The list says how much of the window's GL picture shows: only while
 /// the layer that drew it is shown (at its opacity); nothing once it
 /// left the window or another GL layer that has drawn nothing yet shows.
-#[test]
+#[own_test]
 fn gl_picture_shows_only_while_its_layer_is_shown() {
     let gl_view = |layer: Id, alpha: f64| {
         let mut node = view(rect(0.0, 0.0, 960.0, 540.0), None, vec![]);
@@ -387,7 +387,7 @@ fn gl_picture_shows_only_while_its_layer_is_shown() {
 /// A GL view whose alpha animates fades: each coming frame of the list
 /// carries how much of the GL picture shows then (after its `@` line),
 /// not only the first frame's amount.
-#[test]
+#[own_test]
 fn fading_gl_view_fades_its_picture_frame_by_frame() {
     let pose = |alpha: f64| Pose {
         origin: Point::default(),
@@ -419,7 +419,7 @@ fn fading_gl_view_fades_its_picture_frame_by_frame() {
 /// A view that clips to its bounds keeps what it holds inside them: each
 /// picture carries the screen area it may draw in (nested clips meet),
 /// and one wholly outside is left out. Others may use the whole screen.
-#[test]
+#[own_test]
 fn clipping_views_keep_what_they_hold_inside() {
     let inner = view(rect(20.0, 20.0, 100.0, 100.0), Some("inner.png"), vec![]);
     let mut small = view(
@@ -456,7 +456,7 @@ fn clipping_views_keep_what_they_hold_inside() {
 /// A window does not clip what it holds, the screen does: a game's
 /// 320x480 window on a 568x320 screen still shows the right side of its
 /// 568x320 views (as on an iPhone 5, where only touches miss there).
-#[test]
+#[own_test]
 fn windows_do_not_clip_what_they_hold() {
     let small = Node {
         alpha: 1.0,
@@ -473,7 +473,7 @@ fn windows_do_not_clip_what_they_hold() {
 ///
 /// With phone animation on, a layer turned in 3D that only clips to its bounds wraps its children
 /// in `CUT_MARK`/`UNCUT_MARK` holding its four screen corners; with it off, it becomes a group.
-#[test]
+#[own_test]
 fn turned_clipping_layers_cut_to_their_corners_on_phone() {
     let (sine, cosine) = 60f64.to_radians().sin_cos();
     let mut turn = IDENTITY_3D;

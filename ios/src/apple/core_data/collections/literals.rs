@@ -145,7 +145,7 @@ extern "C" fn map_keys(this: &Map, _: Sel) -> Id {
     enumerator::enumerator_for(this as *const Map as Id, 0, constant_map_next_key, |_| 0, false)
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::super::{array_items, dictionary_named, number_as_f64, number_as_i64, number_is_float};
     use super::*;
@@ -153,7 +153,7 @@ mod tests {
     use crate::apple_objects::runtime;
 
     /// Catches a wrong place for a part of these objects, whose layout only the compiler decides.
-    #[test]
+    #[own_test]
     fn ready_made_lists_maps_and_numbers_read_as_the_compiler_wrote_them() {
         crate::loader::run::setup();
         let class = runtime::class_named;

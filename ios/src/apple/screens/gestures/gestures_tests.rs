@@ -72,7 +72,7 @@ extern "C" fn handle_refused(_this: Id, _: Sel, recognizer: Id) {
 }
 
 /// Ensures a waiter disabled by an earlier waiter's action is never fired.
-#[test]
+#[own_test]
 fn waiter_that_stopped_waiting_is_not_told() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -118,7 +118,7 @@ fn waiter_that_stopped_waiting_is_not_told() {
 ///
 /// A stationary press and release triggers the tap, whereas dragging past 10 points starts the
 /// pan, fails the tap, removes startup hysteresis, and cancels the view's touch.
-#[test]
+#[own_test]
 fn taps_and_pans_are_recognized_and_take_the_touch() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -197,7 +197,7 @@ fn taps_and_pans() {
 }
 
 /// Ensures recognizer subclasses receive `touchesBegan:withEvent:` and related callbacks.
-#[test]
+#[own_test]
 fn recognizers_hear_the_touch_methods() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -233,7 +233,7 @@ fn recognizers_hear_the_touch_methods() {
 }
 
 /// Checks that `-[UIView gestureRecognizerShouldBegin:]` can veto recognition on a touched view.
-#[test]
+#[own_test]
 fn touched_view_may_refuse_recognizer() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -279,7 +279,7 @@ fn touched_view_may_refuse_recognizer() {
 }
 
 /// Checks failure requirements, mid-touch disabling, and scaled-view pan translation coordinates.
-#[test]
+#[own_test]
 fn recognizers_wait_for_failure_stay_off_and_measure_in_their_view() {
     let _still = run_loop::hold_media_time();
     static ONCE: Once = Once::new();
@@ -374,7 +374,7 @@ fn wait_for_failure_stay_off_and_measure() {
 }
 
 /// Checks swipe direction evaluation under a rotated view transform.
-#[test]
+#[own_test]
 fn swipes_go_the_way_their_view_sees() {
     // LandscapeRight: window points mapped to an upright controller view.
     let turned = Transform {
@@ -411,7 +411,7 @@ fn swipes_go_the_way_their_view_sees() {
 }
 
 /// Checks multi-tap gap timing, swipe distance thresholds, and pinch scaling.
-#[test]
+#[own_test]
 fn multi_taps_count_their_taps() {
     let settings = |taps| Settings {
         taps_before: 0,
@@ -453,7 +453,7 @@ fn multi_taps_count_their_taps() {
 }
 
 /// Checks incremental pinch and rotation rebasing after games reset scale or rotation.
-#[test]
+#[own_test]
 fn pinch_and_rotation_count_from_scale_the_game_set() {
     let settings = Settings {
         taps_before: 0,
@@ -500,7 +500,7 @@ fn pinch_and_rotation_count_from_scale_the_game_set() {
 }
 
 /// Verifies that a second pinch on the same recognizer resets and starts from scale `1.0`.
-#[test]
+#[own_test]
 fn new_pinch_starts_from_scale_one() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -550,7 +550,7 @@ fn run_new_pinch_from_scale_one() {
 }
 
 /// Checks that every gesture method has a 32-bit signature row in `framework_selectors.tsv`.
-#[test]
+#[own_test]
 fn every_gesture_method_has_32_bit_row() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

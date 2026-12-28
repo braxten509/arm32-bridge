@@ -11,7 +11,7 @@
 //! `with_host_buffer_list` and `register`, and internal `open_into` helper.
 
 pub(crate) use super::audio_render::guest_render_for;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use super::audio_render::{guest_render, retired_render_threads};
 
 use std::collections::HashMap;

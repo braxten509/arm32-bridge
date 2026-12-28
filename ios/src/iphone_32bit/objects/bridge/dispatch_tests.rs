@@ -20,7 +20,7 @@ use super::super::{functions, mirror, testing::Fake};
 use super::test_support::{class32, game, host_class, method, send, HOST_ALPHA, HOST_BYTES};
 use super::{dispatch_from_host, install, send_from_guest, Bridge, GuestSide, SendKind};
 
-#[test]
+#[own_test]
 fn guest_messages_reach_game_code_host_code_and_super() {
     let host_view = host_class("G32HostView");
     let fake = Fake::new();
@@ -137,7 +137,7 @@ fn guest_messages_reach_game_code_host_code_and_super() {
 /// A game class whose superclass grew after it was compiled (ivars in the
 /// superclass's `@implementation`) gets its ivars moved past the superclass,
 /// keeping their alignment, like Apple's runtime does when it realizes classes.
-#[test]
+#[own_test]
 fn subclass_ivars_slide_past_larger_game_superclass() {
     host_class("G32HostSlideRoot");
     let fake = Fake::new();
@@ -229,7 +229,7 @@ fn subclass_ivars_slide_past_larger_game_superclass() {
     );
 }
 
-#[test]
+#[own_test]
 fn super_calls_pass_through_intermediate_game_classes() {
     host_class("G32HostPanel");
     let fake = Fake::new();
@@ -285,7 +285,7 @@ fn super_calls_pass_through_intermediate_game_classes() {
     assert!(HOST_ALPHA.lock().unwrap().contains(&(host, 0.25)));
 }
 
-#[test]
+#[own_test]
 fn repeated_game_message_uses_the_remembered_method_until_the_game_adds_one() {
     // SpellCraft's fights stalled ~70 ms twice a second: every message
     // looked its method up again by name. The answer is now remembered per
@@ -333,7 +333,7 @@ fn repeated_game_message_uses_the_remembered_method_until_the_game_adds_one() {
     assert_eq!(send(&bridge, fake, &[object, spin]).unwrap(), 2);
 }
 
-#[test]
+#[own_test]
 fn repeated_host_call_into_game_method_is_remembered_until_the_game_replaces_it() {
     // Card flips spent ~1.3 ms per burst finding the same game methods by
     // name for the host's calls. The answer is now remembered per (class,
@@ -382,7 +382,7 @@ fn repeated_host_call_into_game_method_is_remembered_until_the_game_replaces_it(
     assert_eq!(call(3), 103);
 }
 
-#[test]
+#[own_test]
 fn host_address_reused_by_another_class_gets_its_own_game_object() {
     // A freed object's address can come back as another class's object:
     // the game object remembered for the address must not be handed out.
@@ -412,7 +412,7 @@ fn host_address_reused_by_another_class_gets_its_own_game_object() {
     assert_ne!(state.guest_object(fake, host).unwrap(), object);
 }
 
-#[test]
+#[own_test]
 fn bytes_asks_game_override_of_length_without_holding_the_bridge() {
     host_class("G32HostBlobBase");
     let fake = Fake::new();
@@ -450,7 +450,7 @@ fn bytes_asks_game_override_of_length_without_holding_the_bridge() {
     assert_eq!(fake.read(copy, 2), &HOST_BYTES[..2]);
 }
 
-#[test]
+#[own_test]
 fn repeated_framework_message_is_remembered_and_still_reaches_the_host() {
     // SpellCraft's HUD sends ~700 messages twice a second, most to the
     // framework: each repeat looked its target and types up by name again.

@@ -147,12 +147,12 @@ impl Spring {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::Glide;
 
     /// A fast flick runs past the end without a jump, turns around there and rests at the end.
-    #[test]
+    #[own_test]
     fn flick_past_the_end_comes_back() {
         let glide = Glide::new(100.0, 3000.0, (0.0, 400.0), 0.998, true);
         let places: Vec<f64> = (0..400).map(|step| glide.at(f64::from(step) / 120.0).0).collect();

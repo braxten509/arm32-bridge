@@ -1,6 +1,6 @@
 //! Unit tests and shared test fixtures for `NSObject`, Key-Value Coding, ivar fields, and allocation.
 //!
-//! Used by `super` under `#[cfg(test)]` and shared with `super::observing_tests` (via `make_thing`,
+//! Used by `super` under `#[cfg(feature = "own_tests")]` and shared with `super::observing_tests` (via `make_thing`,
 //! `note_taker`, `setup_once`, `text`, `thing_title`, and `thing_child`). Uses `super::fields`,
 //! `crate::apple::shared::{counted, properties}`, `crate::apple_objects::runtime`, `crate::loader`,
 //! and `crate::fw::{collections, exception, string}`.
@@ -213,7 +213,7 @@ extern "C" fn closed_ivars(_class: Class, _: Sel) -> bool {
 
 /// Key-value coding boxes getter scalars, traverses object/dictionary key paths, unboxes setters,
 /// and evaluates collection operators (`@sum`, `@max`, `@min`, `@avg`, `@count`).
-#[test]
+#[own_test]
 fn key_paths_reach_through_objects_and_collections() {
     setup_once();
     let make_string = string::make;
@@ -291,7 +291,7 @@ fn key_paths_reach_through_objects_and_collections() {
 
 /// Checks Apple's KVC getter search order (`get<Key>` first), `@count` ignoring trailing paths,
 /// and `NSUnknownKeyException` interrupting array-wide `setValue:forKey:`.
-#[test]
+#[own_test]
 fn key_value_coding_follows_apples_rules() {
     setup_once();
     let make_string = string::make;
@@ -340,7 +340,7 @@ fn key_value_coding_follows_apples_rules() {
 }
 
 /// Apple's `+alloc` delegates to a class's custom `+allocWithZone:` (used by singleton stores).
-#[test]
+#[own_test]
 fn alloc_goes_through_class_alloc_with_zone() {
     setup_once();
     let class = define_class("AllocZoneSingleton", "NSObject", INSTANCE_HEADER_BYTES);
@@ -353,7 +353,7 @@ fn alloc_goes_through_class_alloc_with_zone() {
 }
 
 /// KVC ivar fallback notifies observers on writes and respects `+accessInstanceVariablesDirectly`.
-#[test]
+#[own_test]
 fn key_value_coding_of_an_ivar_notifies_and_asks_the_class_first() {
     setup_once();
     let make_string = string::make;
@@ -397,7 +397,7 @@ fn key_value_coding_of_an_ivar_notifies_and_asks_the_class_first() {
 }
 
 /// Removing an unregistered observer raises `NSRangeException` and nil for a number raises `NSInvalidArgumentException`.
-#[test]
+#[own_test]
 fn removing_unregistered_observer_and_setting_nil_number_raise() {
     setup_once();
     let make_string = string::make;
@@ -421,7 +421,7 @@ fn removing_unregistered_observer_and_setting_nil_number_raise() {
 }
 
 /// A 32-bit game object's `-retain`/`-release`/`-autorelease` count it and log dealloc at safe points.
-#[test]
+#[own_test]
 fn game_object_last_release_is_logged_as_would_be_dealloc() {
     setup_once();
     let class = define_class("GameCountedThing", "NSObject", INSTANCE_HEADER_BYTES);
@@ -457,7 +457,7 @@ fn game_object_last_release_is_logged_as_would_be_dealloc() {
 }
 
 /// 32-bit guest fields treat `long` as 4 bytes, allow 4-byte-aligned doubles, and leave neighbors intact.
-#[test]
+#[own_test]
 fn fields_read_and_write_in_their_classes_layout() {
     setup_once();
     let mut words = [0u32, 0xAAAA_AAAA, 0, 0, 0xBBBB_BBBB];

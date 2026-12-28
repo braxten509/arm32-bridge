@@ -46,7 +46,7 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-#[test]
+#[own_test]
 fn apple_keyed_archive_reads_as_its_objects() {
     ready();
     let root = unarchive(&plist::parse(&hex(APPLE_ARCHIVE)).unwrap()).unwrap();
@@ -60,7 +60,7 @@ fn apple_keyed_archive_reads_as_its_objects() {
     assert_eq!(string::get(names[0]), "Siris");
 }
 
-#[test]
+#[own_test]
 fn keyed_archive_round_trip() {
     ready();
     let list = collections::array_from(&[
@@ -93,7 +93,7 @@ fn keyed_archive_round_trip() {
 }
 
 /// Verifies boxed geometry values archive in Foundation's text format and decode back equally.
-#[test]
+#[own_test]
 fn keyed_archives_keep_boxed_values() {
     ready();
     let point = collections::value_with(collections::POINT_TYPE, &Point { x: 1.5, y: -2.0 });
@@ -127,7 +127,7 @@ fn keyed_archives_keep_boxed_values() {
     }
 }
 
-#[test]
+#[own_test]
 fn plain_property_lists_are_not_archives() {
     ready();
     let value = Value::Dict(vec![("score".into(), Value::Integer(1))]);
@@ -135,7 +135,7 @@ fn plain_property_lists_are_not_archives() {
 }
 
 /// Verifies container cycles round-trip intact while nesting past `MAX_DEPTH` fails cleanly.
-#[test]
+#[own_test]
 fn keyed_archives_with_container_loops_and_deep_nesting() {
     ready();
     let list = runtime::send(
@@ -286,7 +286,7 @@ fn hero(name: &str, level: i32) -> Id {
 }
 
 /// Verifies custom `NSCoding` objects round-trip all scalar, struct, and cyclic object fields.
-#[test]
+#[own_test]
 fn keyed_coders_save_and_read_game_objects() {
     ready();
     let (siris, drake) = (hero("Siris", -7), hero("Drake", 3));
@@ -366,7 +366,7 @@ extern "C" fn public_face(_this: Id, _: Sel) -> Class {
 }
 
 /// Verifies archives store the class named by `-classForKeyedArchiver` / `-classForCoder`.
-#[test]
+#[own_test]
 fn apple_archives_name_the_class_for_keyed_archiver() {
     ready();
     let _ = hero_class();

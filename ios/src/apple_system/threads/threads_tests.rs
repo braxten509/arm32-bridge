@@ -1,6 +1,6 @@
 //! Unit tests for Apple thread creation, stack-size rules, cancellation, and Mach thread IDs.
 //!
-//! Compiled under `#[cfg(test)]` by `super::mod`. Uses `super::{cancellation, lifecycle, locks}`,
+//! Compiled under `#[cfg(feature = "own_tests")]` by `super::mod`. Uses `super::{cancellation, lifecycle, locks}`,
 //! `crate::apple_system::host`, and `crate::loader::symbols::Registry`.
 //!
 //! Main parts, in order: shared test state and `Waiter` struct, unit tests covering real-time
@@ -30,7 +30,7 @@ static CHILD_THREAD_ID: AtomicU64 = AtomicU64::new(0);
 static BLOCKING: LazyLock<Arc<Gate>> = LazyLock::new(Default::default);
 
 /// A thread requesting real-time priority still starts and leaves the caller's attributes intact.
-#[test]
+#[own_test]
 fn real_time_thread_still_starts() {
     extern "C" fn body(argument: *mut libc::c_void) -> *mut libc::c_void {
         argument
@@ -57,7 +57,7 @@ fn real_time_thread_still_starts() {
 }
 
 /// Stack sizes accept whole 16 KiB Apple pages from 16 KiB up and reject smaller or unaligned sizes.
-#[test]
+#[own_test]
 fn stack_sizes_follow_apple_rules() {
     let mut registry = Registry::default();
     crate::apple_system::register(&mut registry);
@@ -96,7 +96,7 @@ fn stack_sizes_follow_apple_rules() {
 }
 
 /// Cancelling wakes condition and pipe-read waiters, returning `APPLE_PTHREAD_CANCELED` with mutex held.
-#[test]
+#[own_test]
 fn cancelled_condition_waiter_ends_cancelled() {
     let waiter = Box::leak(Box::new(Waiter {
         mutex: libc::PTHREAD_MUTEX_INITIALIZER,
@@ -143,7 +143,7 @@ fn cancelled_condition_waiter_ends_cancelled() {
     }
 }
 
-#[test]
+#[own_test]
 fn mach_thread_numbers_belong_to_the_asked_thread() {
     let mut thread: libc::pthread_t = 0;
     assert_eq!(ios_pthread_create(&mut thread, std::ptr::null(), child as usize, 0), 0);

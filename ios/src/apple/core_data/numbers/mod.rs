@@ -21,7 +21,7 @@ mod quantity_formatters;
 mod unit_table;
 mod units;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod numbers_tests;
 
 pub(crate) use formatting::group_digits_min;

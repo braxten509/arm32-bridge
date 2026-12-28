@@ -46,7 +46,7 @@ struct BlockDescriptor {
 }
 
 /// Opened each time a queued delivery lets go of what it held, so a test can wait for that.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) static DELIVERY_RELEASED: crate::apple::shared::test_gate::Gate =
     crate::apple::shared::test_gate::Gate::new();
 
@@ -114,7 +114,7 @@ fn release_delivery_resources(delivery: &QueuedMotionDelivery) {
     if was_in_flight {
         finish_in_flight(delivery.manager_id, delivery.kind, delivery.generation);
     }
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     DELIVERY_RELEASED.open();
 }
 
@@ -160,6 +160,6 @@ extern "C" fn run_queued_motion(block: usize) {
     if was_in_flight {
         finish_in_flight(delivery.manager_id, delivery.kind, delivery.generation);
     }
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     DELIVERY_RELEASED.open();
 }

@@ -50,7 +50,7 @@ impl Guest {
 }
 
 /// Marshals floats, doubles, integers, booleans, and `CGRect` structs across the 32-bit ABI.
-#[test]
+#[own_test]
 fn nib_coder_values_cross_the_32_bit_bridge() {
     let mut builder = Builder::new();
     builder.root(vec![
@@ -103,7 +103,7 @@ fn nib_coder_values_cross_the_32_bit_bridge() {
 }
 
 /// Copies decoded byte buffers into guest memory for the coder's lifetime and releases them on finish.
-#[test]
+#[own_test]
 fn nib_coder_bytes_cross_the_32_bit_bridge() {
     let mut builder = Builder::new();
     builder.root(vec![
@@ -141,7 +141,7 @@ fn nib_coder_bytes_cross_the_32_bit_bridge() {
 }
 
 /// Verifies `UINibDecoder` and `UINib` selector encodings in the 32-bit bridge table.
-#[test]
+#[own_test]
 fn nib_messages_have_32_bit_encodings() {
     let table = FrameworkSelectors::builtin();
     for (selector, encoding) in [

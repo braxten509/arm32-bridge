@@ -99,7 +99,7 @@ fn time_words(value: i64, timescale: i32) -> [u32; 6] {
     [value as u32, (value >> 32) as u32, timescale as u32, 1, 0, 0]
 }
 
-#[test]
+#[own_test]
 fn float_host_property_reaches_the_host_as_float() {
     // The game's CDLongAudioSource has its own `-setVolume:` (`v12@0:4f8`) and
     // forwards it to AVAudioPlayer's, whose volume is a C float on the
@@ -145,7 +145,7 @@ fn float_host_property_reaches_the_host_as_float() {
 /// failed NSScanner scan leaves `*into` as it was); one it sets is the new
 /// value. SpellCraft scans each map cell, then tries a second scan into the
 /// same variable: the cell was wiped to nil, so the dungeon had no rooms.
-#[test]
+#[own_test]
 fn an_out_object_the_host_does_not_set_keeps_the_games_value() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -170,7 +170,7 @@ fn an_out_object_the_host_does_not_set_keeps_the_games_value() {
     assert_eq!(text(fake.u32_at(slot)), "0", "a failed scan leaves the variable alone");
 }
 
-#[test]
+#[own_test]
 fn va_list_of_format_arguments_reaches_the_host() {
     // `-initWithFormat:arguments:` from a game's logging helper: the `va_list`
     // points at the guest's variadic words (armv7), read by the format.
@@ -201,7 +201,7 @@ fn va_list_of_format_arguments_reaches_the_host() {
     assert_eq!(apple_string::get(host), format!("7 wizards {}", 5u64 | 1 << 32));
 }
 
-#[test]
+#[own_test]
 fn format_argument_that_is_no_object_shows_as_null() {
     // SpellCraft's shop tutorial formatted a `%@` whose word was no object
     // every frame: the message failed, the game's code stopped there, and
@@ -226,7 +226,7 @@ fn format_argument_that_is_no_object_shows_as_null() {
     assert_eq!(apple_string::get(host), "wizards and (null)");
 }
 
-#[test]
+#[own_test]
 fn host_pictures_size_is_cgsize_even_when_the_game_has_union_size() {
     // SpellCraft's engine has its own `-size` returning a union (`_AEVector2`)
     // and asks UIImage for its `-size`: the types come from the framework
@@ -278,7 +278,7 @@ fn host_pictures_size_is_cgsize_even_when_the_game_has_union_size() {
     assert_eq!(floats, [3.0, 4.0]);
 }
 
-#[test]
+#[own_test]
 fn host_player_answers_play_even_when_the_game_has_void_play() {
     // Dungeon Plunder's music manager plays AVAudioPlayer itself and checks
     // `-play`'s BOOL ("Couldn't play Intro.mp3" when NO). The same game holds
@@ -333,7 +333,7 @@ fn host_player_answers_play_even_when_the_game_has_void_play() {
     }
 }
 
-#[test]
+#[own_test]
 fn float_volume_beside_media_time_reaches_the_host_as_float() {
     // AVMutableAudioMixInputParameters' `-setVolume:atTime:` and
     // `-setVolumeRampFromStartVolume:toEndVolume:timeRange:` take C floats.
@@ -403,7 +403,7 @@ fn float_volume_beside_media_time_reaches_the_host_as_float() {
     );
 }
 
-#[test]
+#[own_test]
 fn host_functions_reach_host_with_converted_types() {
     let host = runtime::alloc_instance(host_class("G32HostThing"));
     let fake = Fake::new();

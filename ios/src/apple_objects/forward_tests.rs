@@ -35,7 +35,7 @@ struct Rect {
     h: f64,
 }
 
-#[test]
+#[own_test]
 fn host_proxies_forward_by_target_and_by_invocation() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -116,7 +116,7 @@ fn host_proxies_forward_by_target_and_by_invocation() {
 }
 
 /// objc4 looks the method up again whatever the resolver returned.
-#[test]
+#[own_test]
 fn resolver_that_says_no_still_resolves_when_it_added_the_method() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -129,7 +129,7 @@ fn resolver_that_says_no_still_resolves_when_it_added_the_method() {
 
 /// A super send's miss is resolved by the class the lookup started at,
 /// not by the receiver's class.
-#[test]
+#[own_test]
 fn super_send_resolves_against_its_start_class() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -148,7 +148,7 @@ fn super_send_resolves_against_its_start_class() {
 
 /// A resolver that added nothing is not asked again for that class until
 /// the class's methods change.
-#[test]
+#[own_test]
 fn refused_resolution_is_remembered_until_class_gains_method() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -175,7 +175,7 @@ fn refused_resolution_is_remembered_until_class_gains_method() {
 
 /// A class-method miss falls back to +resolveInstanceMethod: on the
 /// metaclass, as objc4 does.
-#[test]
+#[own_test]
 fn class_message_falls_back_to_metaclass_resolve_instance_method() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

@@ -170,7 +170,7 @@ pub(crate) fn cancel_shake_for_pause() {
 }
 
 /// Resets throttling, delegate, and shake state between unit tests.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) fn reset_for_tests() {
     *LAST_DELIVERED_TIMESTAMP
         .lock()

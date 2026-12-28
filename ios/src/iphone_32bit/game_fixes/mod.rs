@@ -15,7 +15,7 @@ mod dungeon_plunder;
 mod spellcraft_render;
 mod spellcraft_screens;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod game_fixes_tests;
 
 pub use dungeon_plunder::{walk_on, TileMove};

@@ -7,7 +7,7 @@
 //! run loop and async primitives, and predicates/CoreFoundation/files/security modules.
 
 pub mod accelerate;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod accelerate_tests;
 pub(crate) mod adaptive_image_glyph;
 mod adaptive_image_heic;

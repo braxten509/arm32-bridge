@@ -70,7 +70,7 @@ fn pixel_at(pixels: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
     pixels[(y * width + x) * 4..(y * width + x) * 4 + 4].try_into().unwrap()
 }
 
-#[test]
+#[own_test]
 fn four_byte_pixels_read_and_write_like_the_slot_by_slot_way() {
     // RGB 4-byte pixels use fixed byte offsets that must match slot-by-slot reads and writes.
     let infos = [
@@ -104,7 +104,7 @@ fn four_byte_pixels_read_and_write_like_the_slot_by_slot_way() {
     }
 }
 
-#[test]
+#[own_test]
 fn formats_put_components_where_apple_does() {
     let premultiplied_first_little = layout(Space::Rgb, 8, 32, PREMULTIPLIED_FIRST | ORDER_32_LITTLE).unwrap();
     let mut pixel = [0u8; 4];
@@ -129,7 +129,7 @@ fn formats_put_components_where_apple_does() {
     assert_eq!(test_canvas(5, 1, PREMULTIPLIED_LAST).bytes_per_row, 32);
 }
 
-#[test]
+#[own_test]
 fn origin_is_bottom_left_and_uikit_flip_puts_it_top_left() {
     let mut canvas_mut = test_canvas(4, 4, PREMULTIPLIED_LAST);
     canvas_mut.state.fill = [1.0, 0.0, 0.0, 1.0];
@@ -153,7 +153,7 @@ fn origin_is_bottom_left_and_uikit_flip_puts_it_top_left() {
     assert_eq!(bytes_at(&mut flipped, 0, 0), [0, 0, 128, 128]); // first row in memory
 }
 
-#[test]
+#[own_test]
 fn images_draw_upright_and_blend_over() {
     // 1x2 picture: red on top, green below.
     let picture = Bitmap {
@@ -181,7 +181,7 @@ fn images_draw_upright_and_blend_over() {
     assert_eq!(orient(7, 0.0, 0.0), (1.0, 1.0));
 }
 
-#[test]
+#[own_test]
 fn gradients_follow_their_stops() {
     let gradient = Gradient {
         stops: vec![(0.0, [0.0, 0.0, 0.0, 1.0]), (1.0, [1.0, 1.0, 1.0, 1.0])],
@@ -192,7 +192,7 @@ fn gradients_follow_their_stops() {
     assert_eq!(row, [32, 96, 159, 223]);
 }
 
-#[test]
+#[own_test]
 fn crushed_png_rows_unfilter() {
     // Two rows of one RGBA pixel: "sub" does nothing, "up" adds the row above.
     let raw = [0, 10, 20, 30, 40, 2, 1, 1, 1, 1];
@@ -209,7 +209,7 @@ fn crushed_png_rows_unfilter() {
 }
 
 /// Table-based straight RGBA conversion matches pixel-by-pixel conversion for all 4-byte layouts.
-#[test]
+#[own_test]
 fn four_byte_pictures_become_straight_rgba_as_pixel_by_pixel() {
     let (width, height) = (256usize, 256usize);
     for info in [
@@ -255,7 +255,7 @@ fn four_byte_pictures_become_straight_rgba_as_pixel_by_pixel() {
 }
 
 /// Crushed 24-bit RGB PNGs decode with blue/green/red channels swapped back to RGB.
-#[test]
+#[own_test]
 fn crushed_rgb_pngs_are_read() {
     let idat = miniz_oxide::deflate::compress_to_vec(&[0, 3, 2, 1, 6, 5, 4], 6);
     let png = png_of(&[
@@ -269,7 +269,7 @@ fn crushed_rgb_pngs_are_read() {
 }
 
 /// Stretchable images draw in nine slices using their own alpha (ignoring context alpha).
-#[test]
+#[own_test]
 fn stretchable_images_draw_in_nine_parts_at_their_own_alpha() {
     setup();
     let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
@@ -301,7 +301,7 @@ fn stretchable_images_draw_in_nine_parts_at_their_own_alpha() {
 }
 
 /// Shadowed layers size strictly to their drawing and fall back to direct draws past budget.
-#[test]
+#[own_test]
 fn layers_cover_only_their_drawing_and_stop_at_budget() {
     let mut canvas_mut = Canvas::new(std::ptr::null_mut(), 2000, 2000, 8, 0, Space::Rgb, PREMULTIPLIED_LAST).unwrap();
     let read_pixel = |canvas_ref: &mut Canvas, x: usize, y: usize| -> [u8; 4] {
@@ -366,7 +366,7 @@ fn layers_cover_only_their_drawing_and_stop_at_budget() {
 }
 
 /// Off-canvas shapes still cast their shifted shadows onto visible canvas pixels.
-#[test]
+#[own_test]
 fn shapes_off_the_canvas_cast_their_shadows_onto_it() {
     let mut canvas_mut = Canvas::new(std::ptr::null_mut(), 20, 20, 8, 0, Space::Rgb, PREMULTIPLIED_LAST).unwrap();
     canvas_mut.state.shadow = Some(Shadow {
@@ -397,7 +397,7 @@ fn shapes_off_the_canvas_cast_their_shadows_onto_it() {
 }
 
 /// UIKit image contexts align row strides up to 32 bytes (`CGBitmapGetAlignedBytesPerRow`).
-#[test]
+#[own_test]
 fn image_context_rows_are_padded_to_32_bytes() {
     setup();
     graphics_begin_image_context_with_options(
@@ -413,7 +413,7 @@ fn image_context_rows_are_padded_to_32_bytes() {
 }
 
 /// `UIGraphicsPushContext` retains pushed contexts and `UIGraphicsPopContext` releases any top item.
-#[test]
+#[own_test]
 fn push_holds_and_pop_takes_any_context() {
     setup();
     let own = bitmap_context_create(std::ptr::null_mut(), 2, 2, 8, 0, space_create_rgb(), PREMULTIPLIED_LAST);
@@ -432,7 +432,7 @@ fn push_holds_and_pop_takes_any_context() {
     counted::release(own);
 }
 
-#[test]
+#[own_test]
 fn jpeg_exif_orientation_turns_the_image_like_uikit() {
     let mut jpeg = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)

@@ -22,7 +22,7 @@ use crate::loader::run;
 /// Serializes tests that arm the shared global `IOS_TAPS` list.
 static ARMED_TAPS: Mutex<()> = Mutex::new(());
 
-#[test]
+#[own_test]
 fn test_taps_name_the_line_they_tap_on() {
     let taps = parse_test_taps(
         "on=screen shown: IntroViewController=>505,29;after=Mainmenu.jpg=>283,211;on=-[TileMapLayer init]=>389,297>400,300",
@@ -47,7 +47,7 @@ fn test_taps_name_the_line_they_tap_on() {
     );
 }
 
-#[test]
+#[own_test]
 fn test_tap_steps_that_make_no_sense_are_left_out() {
     let taps = parse_test_taps("after=a line with no place;soon:1,2;30:3,4;on=ready=>;on=go=>3,4");
     assert_eq!(taps.len(), 1, "only the last step is whole: {taps:?}");
@@ -55,7 +55,7 @@ fn test_tap_steps_that_make_no_sense_are_left_out() {
 }
 
 /// A line the game logs while it is asked who is under the finger is seen at once; a held tap list would never return.
-#[test]
+#[own_test]
 fn line_logged_while_hit_testing_is_seen() {
     let _turn = ARMED_TAPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static SENT: Mutex<Vec<f64>> = Mutex::new(Vec::new());
@@ -71,7 +71,7 @@ fn line_logged_while_hit_testing_is_seen() {
     assert_eq!(*SENT.lock().unwrap(), [7.0, 3.0]);
 }
 
-#[test]
+#[own_test]
 fn ready_tap_goes_once_the_drawn_screen_has_something_there_to_take_it() {
     let _turn = ARMED_TAPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let taps = parse_test_taps("ready=>505,29;on=after=>1,2");
@@ -95,7 +95,7 @@ fn ready_tap_goes_once_the_drawn_screen_has_something_there_to_take_it() {
     );
 }
 
-#[test]
+#[own_test]
 fn test_tap_is_sent_the_moment_its_line_is_logged() {
     let _turn = ARMED_TAPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static SENT: Mutex<Vec<(f64, f64)>> = Mutex::new(Vec::new());
@@ -119,14 +119,14 @@ fn test_tap_is_sent_the_moment_its_line_is_logged() {
     assert_eq!(sent(), [(10.0, 20.0), (30.0, 40.0)]);
 }
 
-#[test]
+#[own_test]
 fn test_tap_stays_down_for_drawn_frame() {
     assert!(!tap_can_lift(41, 41), "no frame drawn since the press");
     assert!(tap_can_lift(41, 42));
     assert!(tap_can_lift(0, 0), "no GL frames at all");
 }
 
-#[test]
+#[own_test]
 fn held_finger_lifts_when_its_line_is_logged() {
     let taps = parse_test_taps("on=egg shown=>290,200 until frame 660 shown;on=next=>1,2");
     assert_eq!(taps.len(), 2, "{taps:?}");
@@ -145,7 +145,7 @@ fn held_finger_lifts_when_its_line_is_logged() {
     assert!(held.is_empty());
 }
 
-#[test]
+#[own_test]
 fn jump_step_skips_the_steps_still_waiting_before_it() {
     let mut taps: VecDeque<TestTap> =
         parse_test_taps("on=saved=>1,1;on=saved=>2,2;on=saved=>3,3;jump=fight shown=>9,9;on=next=>5,5").into();
@@ -170,7 +170,7 @@ fn jump_step_skips_the_steps_still_waiting_before_it() {
     assert!(taps.is_empty());
 }
 
-#[test]
+#[own_test]
 fn every_step_answers_its_line_whenever_it_comes() {
     let mut taps: VecDeque<TestTap> = parse_test_taps("every=help shown=>7,7;on=round=>1,1;on=round=>2,2").into();
     let from = |tap: Option<TestTap>| tap.map(|step| step.from.x);
@@ -195,7 +195,7 @@ fn every_step_answers_its_line_whenever_it_comes() {
     assert_eq!(taps.len(), 1, "the every step stays");
 }
 
-#[test]
+#[own_test]
 fn settled_every_step_waits_for_the_screen_to_settle() {
     let _turn = ARMED_TAPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static SENT: Mutex<Vec<f64>> = Mutex::new(Vec::new());
@@ -235,7 +235,7 @@ fn make_view(class_name: &str, frame: Rect) -> Id {
     init(allocated, selector, frame)
 }
 
-#[test]
+#[own_test]
 fn settled_target_transforms_rotated_landscape_screen_points() {
     setup();
     let window = make_view("UIWindow", Rect::new(0.0, 0.0, 320.0, 480.0));
@@ -263,7 +263,7 @@ fn settled_target_transforms_rotated_landscape_screen_points() {
     counted::release(window);
 }
 
-#[test]
+#[own_test]
 fn uikit_controls_and_alerts_lift_without_waiting_for_gl_frame() {
     setup();
     let button = make_view("UIButton", Rect::new(0.0, 0.0, 80.0, 40.0));

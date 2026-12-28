@@ -47,7 +47,7 @@ extern "C" fn host_observe_manual(_this: Id, _: Sel, path: Id, object: Id, chang
 /// A game's own setter sent to an object something observes tells the
 /// observer, as Apple's automatic KVO does. SpellCraft's wand learns of its
 /// new spell this way; without it the wand never charged.
-#[test]
+#[own_test]
 fn game_setter_on_an_observed_game_object_tells_the_observer() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -117,7 +117,7 @@ fn game_setter_on_an_observed_game_object_tells_the_observer() {
 /// (`translator::send_cache`). A game method the bridge found goes in, and a
 /// method change empties it; a setter KVO announces must keep coming back
 /// to the bridge, so observing it empties the lane and it stays out.
-#[test]
+#[own_test]
 fn remembered_game_methods_go_into_the_send_lane_but_not_observed_setters() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -212,7 +212,7 @@ fn remembered_game_methods_go_into_the_send_lane_but_not_observed_setters() {
 /// itself (`+automaticallyNotifiesObserversForKey:` returning NO). The
 /// bridge must ask the game's own class method: inheriting NSObject's YES
 /// would announce every change a second time.
-#[test]
+#[own_test]
 fn game_that_announces_its_own_changes_is_not_announced_for_twice() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

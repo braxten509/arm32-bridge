@@ -178,7 +178,7 @@ fn scene_view_nib() -> Vec<u8> {
     builder.bytes()
 }
 
-#[test]
+#[own_test]
 fn nib_reader_reads_every_value_kind() {
     let mut builder = Builder::new();
     let thing = builder.object_with_fallbacks("NibTestThing", &["UIView"], vec![("name", Put::Data(b"x".to_vec()))]);
@@ -230,7 +230,7 @@ fn nib_reader_reads_every_value_kind() {
     assert_eq!(struct_fields(&[6, 0, 0]), None, "not a whole number of fields");
 }
 
-#[test]
+#[own_test]
 fn nib_reader_rejects_damaged_archives() {
     let mut builder = Builder::new();
     let name = builder.string("hello");
@@ -250,7 +250,7 @@ fn nib_reader_rejects_damaged_archives() {
     );
 }
 
-#[test]
+#[own_test]
 fn nib_reader_reads_scene_controller_nib() {
     let archive = parse(&scene_controller_nib()).expect("scene nib reads");
     for key in [
@@ -293,7 +293,7 @@ fn nib_reader_reads_scene_controller_nib() {
 }
 
 /// Positions and sizes are stored as data with 32-bit floats.
-#[test]
+#[own_test]
 fn nib_reader_reads_scene_view_nib() {
     let archive = parse(&scene_view_nib()).expect("view nib reads");
     let Some(&Value::Object(top)) = archive.value(0, "UINibTopLevelObjectsKey") else {
@@ -337,7 +337,7 @@ fn nib_reader_reads_scene_view_nib() {
 }
 
 /// Checks real storyboard nibs from a local game copy when present on this computer.
-#[test]
+#[own_test]
 fn nib_reader_reads_the_local_game_nibs_when_present() {
     let folder = "/home/braxtenchenay/.cache/ipa-inspect/dungeon-plunder/Payload/Dungeon Plunder.app/en.lproj/MainStoryboard_iPhone.storyboardc";
     let Ok(entries) = std::fs::read_dir(folder) else {

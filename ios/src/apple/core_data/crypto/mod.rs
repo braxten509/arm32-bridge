@@ -25,7 +25,7 @@ mod streaming_hmac;
 mod wide_digest;
 mod wide_streams;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod crypto_tests;
 
 use crate::loader::symbols::Registry;

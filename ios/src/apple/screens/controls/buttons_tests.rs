@@ -32,7 +32,7 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::run;
 
 /// A button retains the pictures it is given per state and releases replaced or cleared ones.
-#[test]
+#[own_test]
 fn buttons_keep_their_state_pictures() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -71,7 +71,7 @@ fn buttons_keep_their_state_pictures() {
 ///
 /// Preloads both highlighted and selected pictures via `button_press_pictures`, while keeping
 /// `-backgroundImageForState:` aligned with UIKit's normal-state fallback.
-#[test]
+#[own_test]
 fn tab_button_shows_selected_picture_while_still_pressed() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -107,7 +107,7 @@ fn tab_button_shows_selected_picture_while_still_pressed() {
 }
 
 /// Button state setters mark the button for layout so subclass `-layoutSubviews` runs.
-#[test]
+#[own_test]
 fn button_state_changes_lay_the_button_out() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -128,7 +128,7 @@ fn button_state_changes_lay_the_button_out() {
 }
 
 /// `showsTouchWhenHighlighted` attaches a centered glow image view that fades out over 0.25 s.
-#[test]
+#[own_test]
 fn pressed_button_can_glow() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -192,7 +192,7 @@ fn pressed_button_can_glow() {
 ///
 /// Verifies rect placement, non-interactive hit-testing, highlight darkening versus glow mode,
 /// glow insertion order below the foreground image, and hiding emptied parts.
-#[test]
+#[own_test]
 fn button_parts_are_its_subviews() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -293,7 +293,7 @@ fn button_parts_are_its_subviews() {
 }
 
 /// Changing `titleLabel.font` marks the enclosing button for layout so the title frame grows.
-#[test]
+#[own_test]
 fn title_label_font_change_lays_button_out_again() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -312,7 +312,7 @@ fn title_label_font_change_lays_button_out_again() {
 }
 
 /// Resizing a button via `-setFrame:` or `-sizeToFit` lays out its parts and autoresizing subviews.
-#[test]
+#[own_test]
 fn button_new_size_lays_it_out_at_once() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -343,7 +343,7 @@ fn button_new_size_lays_it_out_at_once() {
 }
 
 /// `-textRectForBounds:limitedToNumberOfLines:` aligns the box inside bounds and includes shadows.
-#[test]
+#[own_test]
 fn label_text_rect_follows_its_alignment() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -390,7 +390,7 @@ fn label_text_rect_follows_its_alignment() {
 }
 
 /// Letters count with their own widths, long text wraps, and a line limit cuts the height.
-#[test]
+#[own_test]
 fn text_is_measured_wrapped_and_cut_like_uikit() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

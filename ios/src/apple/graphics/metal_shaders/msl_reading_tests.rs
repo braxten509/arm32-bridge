@@ -50,7 +50,7 @@ fragment float4 paint(Spot spot [[stage_in]], uint sample_number [[sample_id]],
 }
 "#;
 
-#[test]
+#[own_test]
 fn tool_written_shaders_are_read() {
     let library = compile_msl(TOOL_WRITTEN, &[]).expect("the text can be read");
     let stages: Vec<_> = library
@@ -67,7 +67,7 @@ fn tool_written_shaders_are_read() {
 }
 
 /// Parts picked from picked parts count within the first choice, not within the whole value.
-#[test]
+#[own_test]
 fn parts_picked_twice_are_the_right_ones() {
     let translated = |parts: &str| {
         let text = format!(

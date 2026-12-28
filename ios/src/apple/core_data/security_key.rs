@@ -345,7 +345,7 @@ fn subtract_in_place(target: &mut [u32], subtrahend: &[u32]) {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
@@ -362,7 +362,7 @@ mod tests {
             .collect()
     }
 
-    #[test]
+    #[own_test]
     fn raw_verify_checks_pkcs1_signatures() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::loader::run::setup);

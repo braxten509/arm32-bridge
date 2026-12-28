@@ -29,7 +29,7 @@ fn new_test_view(class: &str, frame: Rect) -> Id {
 }
 
 /// Checks `convertPoint:` and `convertRect:` across bounds origins, transforms, and windows.
-#[test]
+#[own_test]
 fn points_and_rects_convert_between_views() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -149,7 +149,7 @@ fn points_and_rects_convert_between_views() {
 }
 
 /// Checks UIKit's move-hook delivery order across superview and window transitions.
-#[test]
+#[own_test]
 fn views_hear_their_moves_in_uikits_order() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -248,7 +248,7 @@ fn views_hear_their_moves_in_uikits_order() {
     );
 }
 
-#[test]
+#[own_test]
 fn subview_moved_above_or_below_sibling_lands_next_to_it() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -278,7 +278,7 @@ fn subview_moved_above_or_below_sibling_lands_next_to_it() {
 }
 
 /// Checks that a transformed view's frame reflects its transformed bounds and keeps its transform.
-#[test]
+#[own_test]
 fn transformed_view_frame_is_its_transformed_box() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -319,7 +319,7 @@ fn transformed_view_frame_is_its_transformed_box() {
 }
 
 /// Checks UIKit autoresizing masks propagating across subviews on frame and bounds changes.
-#[test]
+#[own_test]
 fn subviews_follow_their_autoresizing_masks() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -362,7 +362,7 @@ fn subviews_follow_their_autoresizing_masks() {
 }
 
 /// Checks responder-chain linkage across controller views, controllers, and superviews.
-#[test]
+#[own_test]
 fn responder_chain_links_views_controllers_and_superviews() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -396,7 +396,7 @@ fn responder_chain_links_views_controllers_and_superviews() {
 }
 
 /// Checks that touches on plain views and scroll views forward up the responder chain.
-#[test]
+#[own_test]
 fn touches_on_plain_view_pass_to_its_superview() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -462,7 +462,7 @@ fn touches_on_plain_view_pass_to_its_superview() {
 }
 
 /// Checks that hit-testing queries each view's own `-pointInside:withEvent:` override.
-#[test]
+#[own_test]
 fn hit_testing_asks_each_views_own_point_inside() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -491,7 +491,7 @@ fn hit_testing_asks_each_views_own_point_inside() {
 }
 
 /// Checks that `sizeToFit` updates frame size using `-sizeThatFits:`.
-#[test]
+#[own_test]
 fn size_to_fit_asks_size_that_fits() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

@@ -15,7 +15,7 @@ const FIRST: Imp = 0x1000_1110;
 const SECOND: Imp = 0x1000_2220;
 const TEST_INSTANCE_SIZE: usize = 16;
 
-#[test]
+#[own_test]
 fn traced_message_is_logged_up_to_limit() {
     let pattern = regex::Regex::new(r"^-\[CDAudioManager ").unwrap();
     let wanted = "-[CDAudioManager playBackgroundMusic:loop:]";
@@ -30,7 +30,7 @@ fn traced_message_is_logged_up_to_limit() {
 }
 
 /// Found methods are kept per thread; a method added later still wins.
-#[test]
+#[own_test]
 fn method_added_after_lookup_is_used() {
     let (class, spin) = {
         let mut runtime = lock();
@@ -48,7 +48,7 @@ fn method_added_after_lookup_is_used() {
 }
 
 /// A late change reaches existing descendants and survives reading the Method first.
-#[test]
+#[own_test]
 fn arc_uses_swizzled_methods_on_existing_subclasses() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -96,7 +96,7 @@ fn arc_uses_swizzled_methods_on_existing_subclasses() {
 }
 
 /// Values past the sixth travel in memory; every one has to arrive in its own place.
-#[test]
+#[own_test]
 fn message_with_eight_values_keeps_their_order() {
     type Word = usize;
     extern "C" fn joined(

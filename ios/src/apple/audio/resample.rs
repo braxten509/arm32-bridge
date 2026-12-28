@@ -136,7 +136,7 @@ fn kernel(x: f64) -> f32 {
     table[index] + (table[index + 1] - table[index]) * part
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
@@ -144,7 +144,7 @@ mod tests {
     ///
     /// Also checks that `read_slice` returns `None` whenever the filter reaches past either end
     /// of the slice.
-    #[test]
+    #[own_test]
     fn reading_straight_from_buffer_matches_read() {
         let mut seed = 12345u64;
         let mut next = || {

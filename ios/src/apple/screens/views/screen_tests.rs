@@ -49,7 +49,7 @@ fn new_test_view(class: &str, frame: Rect) -> Id {
 }
 
 /// Asking to rotate to the device's orientation is fine; the interface is already there.
-#[test]
+#[own_test]
 fn rotation_request_keeps_the_device_orientation() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -68,7 +68,7 @@ fn rotation_request_keeps_the_device_orientation() {
 }
 
 /// The screen takes one of its own modes back, and keeps its overscan setting.
-#[test]
+#[own_test]
 fn screen_takes_its_mode_and_overscan_setting() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -86,7 +86,7 @@ fn screen_takes_its_mode_and_overscan_setting() {
     runtime::send(screen, "setOverscanCompensation:", &[0]);
 }
 
-#[test]
+#[own_test]
 fn old_app_keeps_its_launch_image_shape_at_the_display_height() {
     let files = vec!["Default-568h@2x.png".to_string(), "Default.png".to_string()];
     let aspect = app_aspect((2424.0, 1080.0), Some(&Value::Dict(vec![])), &files);
@@ -96,14 +96,14 @@ fn old_app_keeps_its_launch_image_shape_at_the_display_height() {
     assert!(w / h > 1.7 && w / h < 1.8);
 }
 
-#[test]
+#[own_test]
 fn storyboard_app_fills_the_display() {
     let info = Value::Dict(vec![("UILaunchStoryboardName".into(), Value::String("Launch".into()))]);
     let aspect = app_aspect((2424.0, 1080.0), Some(&info), &[]);
     assert_eq!(fit_points((2424.0, 1080.0), aspect), (1212.0, 540.0));
 }
 
-#[test]
+#[own_test]
 fn old_apps_get_real_iphone_size_unreal_and_storyboard_apps_the_display() {
     let display = (2424.0, 1080.0);
     let tall = ["Default-568h@2x.png".to_string()];
@@ -127,7 +127,7 @@ fn old_apps_get_real_iphone_size_unreal_and_storyboard_apps_the_display() {
     );
 }
 
-#[test]
+#[own_test]
 fn launch_image_list_and_no_images() {
     let image = Value::Dict(vec![("UILaunchImageSize".into(), Value::String("{375, 667}".into()))]);
     let info = Value::Dict(vec![("UILaunchImages".into(), Value::Array(vec![image]))]);
@@ -140,7 +140,7 @@ fn launch_image_list_and_no_images() {
     assert_eq!(fit_points((2048.0, 1536.0), aspect), (1024.0, 682.0));
 }
 
-#[test]
+#[own_test]
 fn old_landscape_apps_report_portrait_but_keep_landscape_game_geometry() {
     let info = screen_info(
         "iphoneos6.1",
@@ -162,7 +162,7 @@ fn old_landscape_apps_report_portrait_but_keep_landscape_game_geometry() {
     assert_eq!(screen_pixel_size((568.0, 320.0, 2.0)), (640.0, 1136.0));
 }
 
-#[test]
+#[own_test]
 fn portrait_apps_stay_portrait_old_or_new_and_blank_apps_start_upright() {
     let portrait = screen_info("iphoneos7.1", &["UIInterfaceOrientationPortrait"]);
     assert_eq!(
@@ -238,7 +238,7 @@ fn portrait_apps_stay_portrait_old_or_new_and_blank_apps_start_upright() {
 
 /// An app built with the iOS 6 SDK (or older) is told it runs on iOS 6.1,
 /// the system it was made for; newer apps keep the newer answer.
-#[test]
+#[own_test]
 fn old_apps_are_told_the_ios_they_were_made_for() {
     assert_eq!(system_version_for(Some(&screen_info("iphoneos6.1", &[]))), "6.1");
     assert_eq!(system_version_for(Some(&screen_info("iphoneos5.0", &[]))), "6.1");
@@ -253,7 +253,7 @@ fn old_apps_are_told_the_ios_they_were_made_for() {
 }
 
 /// Legacy landscape windows stay upright while the screen turns them; newer and portrait windows do not.
-#[test]
+#[own_test]
 fn old_landscape_windows_stay_upright_and_the_screen_turns_them() {
     let right = old_landscape("UIInterfaceOrientationLandscapeRight");
     let turn = screen_turn(right).expect("an old landscape app's window is turned");
@@ -278,7 +278,7 @@ fn old_landscape_windows_stay_upright_and_the_screen_turns_them() {
 }
 
 /// Controller views inside an old app's window are turned back upright to fill the screen.
-#[test]
+#[own_test]
 fn old_apps_controller_views_are_turned_upright() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -323,7 +323,7 @@ fn old_apps_controller_views_are_turned_upright() {
 }
 
 /// Hand-rotated views added straight to a legacy window come out upright and centered on screen.
-#[test]
+#[own_test]
 fn hand_turned_views_on_an_old_window_come_out_upright() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -359,7 +359,7 @@ fn hand_turned_views_on_an_old_window_come_out_upright() {
 }
 
 /// Touches follow each view's transform inside turned legacy views and scaled views.
-#[test]
+#[own_test]
 fn touches_follow_turned_and_scaled_views() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -403,7 +403,7 @@ fn touches_follow_turned_and_scaled_views() {
 }
 
 /// Upright overlays stay centered on screen even when a legacy landscape window has landscape or smaller bounds.
-#[test]
+#[own_test]
 fn place_upright_centers_in_mismatched_legacy_windows() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -445,7 +445,7 @@ fn place_upright_centers_in_mismatched_legacy_windows() {
 }
 
 /// A window made without a frame fills the screen, so what measures itself by the window has room.
-#[test]
+#[own_test]
 fn plain_window_fills_the_screen() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

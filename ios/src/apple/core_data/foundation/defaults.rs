@@ -44,7 +44,7 @@ static DEFAULTS_LOCK: Reentrant = Reentrant::new();
 static DEFAULTS_CHANGED: AtomicBool = AtomicBool::new(false);
 
 /// Override path used by unit tests so tests never write into the real app home folder.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) static TEST_DEFAULTS_PATH: Mutex<Option<String>> = Mutex::new(None);
 
 struct Defaults {
@@ -143,7 +143,7 @@ fn load_defaults_from(path: &str) -> Defaults {
 }
 
 fn defaults_path() -> String {
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     if let Some(path) = TEST_DEFAULTS_PATH.lock().unwrap().clone() {
         return path;
     }

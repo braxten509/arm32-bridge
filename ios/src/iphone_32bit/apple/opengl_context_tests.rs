@@ -32,7 +32,7 @@ const GL_STATIC_DRAW: u32 = 0x88E4;
 const GL_MAP_READ_BIT: u32 = 0x0001;
 const GL_MAP_WRITE_BIT: u32 = 0x0002;
 
-#[test]
+#[own_test]
 fn every_advertised_gl_extension_function_is_provided() {
     setup();
     let missing: Vec<&str> = opengl::extension_names()
@@ -42,7 +42,7 @@ fn every_advertised_gl_extension_function_is_provided() {
     assert!(missing.is_empty(), "no guest handler for {missing:?}");
 }
 
-#[test]
+#[own_test]
 fn indexed_gl_queries_reach_the_guest_registry() {
     setup();
     for name in ["glGetIntegeri_v", "glGetInteger64i_v", "glGetBooleani_v"] {
@@ -50,7 +50,7 @@ fn indexed_gl_queries_reach_the_guest_registry() {
     }
 }
 
-#[test]
+#[own_test]
 fn shared_eagl_contexts_share_mappings_but_not_bindings() {
     setup();
     let first = eagl_context(0);
@@ -87,7 +87,7 @@ fn shared_eagl_contexts_share_mappings_but_not_bindings() {
     make_current(first);
 }
 
-#[test]
+#[own_test]
 fn unshared_eagl_contexts_keep_their_bindings_and_mappings() {
     setup();
     let first = eagl_context(0);
@@ -117,7 +117,7 @@ fn unshared_eagl_contexts_keep_their_bindings_and_mappings() {
     );
 }
 
-#[test]
+#[own_test]
 fn freed_eagl_contexts_leave_the_gles_tracking() {
     setup();
     let release = |context: usize| objc_runtime::send(context, "release", &[]);
@@ -171,7 +171,7 @@ fn freed_eagl_contexts_leave_the_gles_tracking() {
     assert!(!gles::context_tracked(current_egl), "then goes once let go");
 }
 
-#[test]
+#[own_test]
 fn game_retains_autoreleases_and_releases_reach_the_eagl_context_count() {
     setup();
     let guest = Fake::new();

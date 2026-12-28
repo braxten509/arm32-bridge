@@ -19,7 +19,7 @@ use super::shapes;
 use crate::apple::core_data::workers;
 use crate::apple::graphics::geometry::{self, Rect, Transform};
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 thread_local! {
     /// Total source pixels read by `draw_bitmap_fast_on` on this thread.
     pub(super) static PICTURE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -260,15 +260,15 @@ impl Canvas {
         let height = self.height;
         let (bytes_per_row, dest_bytes) = (self.bytes_per_row, self.layout.bytes);
         let memory = self.memory();
-        #[cfg(test)]
+        #[cfg(feature = "own_tests")]
         let four_taps = FOUR_TAPS.with(|flag_cell| flag_cell.get());
-        #[cfg(not(test))]
+        #[cfg(not(feature = "own_tests"))]
         let four_taps = false;
 
         let draw_row = |row_index: usize, memory: &mut [u8]| {
             let (coverage_y, y0_base, y1_base, weight_y) = rows[row_index];
             let dev_y = row_index + y_start;
-            #[cfg(test)]
+            #[cfg(feature = "own_tests")]
             let mut reads = 0usize;
             for (col_index, &(coverage_x, x0_off, x1_off, weight_x)) in columns.iter().enumerate() {
                 let coverage = coverage_x * coverage_y;
@@ -337,7 +337,7 @@ impl Canvas {
                         mix_fix(top.3, low.3, weight_y),
                     )
                 };
-                #[cfg(test)]
+                #[cfg(feature = "own_tests")]
                 {
                     let single = |weight: u32| !four_taps && (weight == 0 || weight == FIX);
                     reads += if single(weight_x) { 1 } else { 2 } * if single(weight_y) { 1 } else { 2 };
@@ -372,7 +372,7 @@ impl Canvas {
                 memory[base + target_fast.blue] = out_blue as u8;
                 memory[base + target_fast.fourth] = if target_fast.alpha { out_alpha as u8 } else { 255 };
             }
-            #[cfg(test)]
+            #[cfg(feature = "own_tests")]
             PICTURE_READS.with(|reads_cell| reads_cell.set(reads_cell.get() + reads));
         };
         // Collect target rows (stored top-first in memory) that overlap the draw rect.

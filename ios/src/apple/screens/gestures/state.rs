@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use super::super::touch::view_to_window;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::{invert, Point, Transform, IDENTITY};
 use crate::apple::shared::object::methods;
@@ -365,9 +365,10 @@ pub(super) fn holding(finger: i32) -> bool {
 
 /// Serializes recognizer transitions on the main loop during multi-threaded tests.
 pub(super) fn on_main<Output>(work: impl FnOnce() -> Output) -> Output {
-    #[cfg(test)]
-    return run_loop::as_main(work);
-    #[cfg(not(test))]
+    #[cfg(feature = "own_tests")]
+    if crate::own_tests::running() {
+        return run_loop::as_main(work);
+    }
     work()
 }
 
@@ -403,7 +404,7 @@ pub(super) fn allowed_movement_of(recognizer: Id) -> f64 {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn set_taps_required_for_test(recognizer: Id, taps: isize) {
     set_taps_required(recognizer, 0, taps);
 }

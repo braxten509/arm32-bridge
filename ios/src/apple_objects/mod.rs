@@ -18,7 +18,7 @@ pub mod runtime;
 pub mod swift_bridge;
 mod swift_runtime;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod forward_tests;
 
 use std::collections::HashMap;

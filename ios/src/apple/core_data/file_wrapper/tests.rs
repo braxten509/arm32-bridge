@@ -15,7 +15,7 @@ fn file(name: &str, bytes: &[u8]) -> Entry {
     }
 }
 
-#[test]
+#[own_test]
 fn packed_folder_comes_back_whole_and_cut_off_data_is_refused() {
     let inner = Entry {
         item: Item::Folder(vec![file("deep", b"x")]),

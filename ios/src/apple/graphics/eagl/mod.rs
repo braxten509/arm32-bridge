@@ -21,7 +21,7 @@ mod present_es1;
 mod present_es3;
 mod window;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod eagl_tests;
 
 use crate::apple::core_data::string;
@@ -31,11 +31,11 @@ use crate::loader::symbols::{leak, Registry};
 
 pub use capture::{last_frame_image, picture_area};
 pub(crate) use capture::{layer_turn, save_top_down_frame_if_asked, turn_for_picture};
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub use context::set_drawable_size;
 pub(crate) use context::{current_api, next_error, save_error};
 pub use context::{current_is_es1, set_context_created_observer, set_context_destroyed_observer};
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub use display::use_test_window;
 pub use display::{
     attach_window, current_egl_context, eglBindAPI, eglChooseConfig, eglCreateContext, eglCreatePbufferSurface,

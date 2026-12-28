@@ -21,7 +21,13 @@ macro_rules! log {
 }
 
 /// Number of recent log lines kept in memory while a test watches for output.
-const LINES_KEPT: usize = if cfg!(test) { 100_000 } else { 512 };
+fn lines_kept() -> usize {
+    if crate::own_tests::running() {
+        100_000
+    } else {
+        512
+    }
+}
 
 static OUTPUT_LOCK: Mutex<()> = Mutex::new(());
 static MILESTONE: Mutex<Option<(bool, String)>> = Mutex::new(None);
@@ -78,7 +84,7 @@ impl LineWatch {
                 self.seen = recent.written;
                 return false;
             }
-            #[cfg(test)]
+            #[cfg(feature = "own_tests")]
             crate::apple::shared::test_gate::about_to_block();
             recent = RECENT_CHANGED
                 .wait_timeout(recent, remaining)
@@ -315,7 +321,7 @@ fn write_line(text: &str) {
         recent.written += 1;
         let number = recent.written;
         recent.lines.push_back((number, text.to_string()));
-        while recent.lines.len() > LINES_KEPT {
+        while recent.lines.len() > lines_kept() {
             recent.lines.pop_front();
         }
         drop(recent);
@@ -358,14 +364,14 @@ fn save_report() -> bool {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
     use crate::apple::shared::test_gate::{open_when_blocking, Gate, HANG_LIMIT};
     use std::sync::Arc;
     use std::time::Duration;
 
-    #[test]
+    #[own_test]
     fn line_wait_catches_line_written_after_start() {
         let mut watch = LineWatch::now();
         let waiting = Arc::new(Gate::new());
@@ -378,20 +384,20 @@ mod tests {
         assert!(watch.wait_for("the menu is ready", HANG_LIMIT));
     }
 
-    #[test]
+    #[own_test]
     fn line_wait_gives_up_at_limit() {
         let mut watch = LineWatch::now();
         assert!(!watch.wait_for("a line this test never writes", Duration::ZERO));
     }
 
-    #[test]
+    #[own_test]
     fn line_wait_ignores_lines_written_before_start() {
         line("line wait test: an old line");
         let mut watch = LineWatch::now();
         assert!(!watch.wait_for("an old line", Duration::ZERO));
     }
 
-    #[test]
+    #[own_test]
     fn line_wait_sees_line_written_during_previous_wait() {
         let mut watch = LineWatch::now();
         // Both lines arrive before the first wait inspects them, so the second wait still sees it.

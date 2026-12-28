@@ -13,7 +13,7 @@ mod sets;
 mod string_methods;
 mod text_scanner;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod scanner_tests;
 
 use crate::loader::symbols::Registry;

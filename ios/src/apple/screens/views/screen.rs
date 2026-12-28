@@ -331,25 +331,22 @@ pub(crate) fn turn_interface(orientation: isize) {
     TURNED.store(orientation, Ordering::Relaxed);
 }
 
-/// Unit tests run with no game loaded; they stand for a landscape game, as most of them were written for.
-#[cfg(test)]
+/// What a game without an Info.plist says of its orientations: nothing, so iOS's own default (upright) applies.
+///
+/// The own tests run with no game loaded; they stand for a landscape game, as most of them were written for.
 fn no_game_info() -> Option<&'static plist::Value> {
     static LANDSCAPE: OnceLock<plist::Value> = OnceLock::new();
-    Some(LANDSCAPE.get_or_init(|| {
-        plist::Value::Dict(vec![(
-            "UISupportedInterfaceOrientations".into(),
-            plist::Value::Array(vec![
-                plist::Value::String("UIInterfaceOrientationLandscapeRight".into()),
-                plist::Value::String("UIInterfaceOrientationLandscapeLeft".into()),
-            ]),
-        )])
-    }))
-}
-
-/// A real run always has its game's Info.plist; without one, iOS's own default (upright) applies.
-#[cfg(not(test))]
-fn no_game_info() -> Option<&'static plist::Value> {
-    None
+    crate::own_tests::running().then(|| {
+        LANDSCAPE.get_or_init(|| {
+            plist::Value::Dict(vec![(
+                "UISupportedInterfaceOrientations".into(),
+                plist::Value::Array(vec![
+                    plist::Value::String("UIInterfaceOrientationLandscapeRight".into()),
+                    plist::Value::String("UIInterfaceOrientationLandscapeLeft".into()),
+                ]),
+            )])
+        })
+    })
 }
 
 /// Computes window-to-screen rotation for iOS 6 and older landscape apps.

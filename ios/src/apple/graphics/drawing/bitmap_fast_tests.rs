@@ -35,7 +35,7 @@ pub(super) fn speckle(canvas_mut: &mut Canvas, seed: u32) {
     }
 }
 
-#[test]
+#[own_test]
 fn pixel_exact_draws_and_clears_match_the_general_path() {
     // 7x5 picture containing opaque, clear, and semi-transparent premultiplied pixels.
     let data: Vec<u8> = (0..35u32)
@@ -109,7 +109,7 @@ fn pixel_exact_draws_and_clears_match_the_general_path() {
 }
 
 /// Whole-pixel byte copying matches float blending across every 4-byte source/target layout pair.
-#[test]
+#[own_test]
 fn whole_pixel_byte_path_matches_the_float_path() {
     let source_infos = [
         PREMULTIPLIED_LAST,
@@ -169,7 +169,7 @@ fn whole_pixel_byte_path_matches_the_float_path() {
     }
 }
 
-#[test]
+#[own_test]
 fn fast_bitmap_path_matches_the_general_path() {
     let source_infos = [PREMULTIPLIED_LAST, ALPHA_LAST, NONE_SKIP_LAST];
     let target_infos = [
@@ -241,7 +241,7 @@ fn fast_bitmap_path_matches_the_general_path() {
 }
 
 /// Fast solid rectangle fills produce byte-identical results to per-pixel painting.
-#[test]
+#[own_test]
 fn plain_colour_fills_match_the_pixel_by_pixel_way() {
     let transforms = [
         Transform {
@@ -309,7 +309,7 @@ fn plain_colour_fills_match_the_pixel_by_pixel_way() {
 }
 
 /// Quarter-turned pictures and maps with sub-pixel rounding noise stay on the fast path.
-#[test]
+#[own_test]
 fn quarter_turned_pictures_take_the_quick_way() {
     let mut data = vec![0u8; 37 * 23 * 4];
     let mut state = 5u32;
@@ -410,7 +410,7 @@ fn quarter_turned_pictures_take_the_quick_way() {
 }
 
 /// Translucent solid fills compute at most 256 byte-table blends and opaque fills compute one.
-#[test]
+#[own_test]
 fn see_through_fill_is_worked_out_once_per_byte_value() {
     for info in [
         PREMULTIPLIED_LAST,
@@ -429,7 +429,7 @@ fn see_through_fill_is_worked_out_once_per_byte_value() {
 }
 
 /// Painting a row at once gives exactly the pixels that painting them one by one gives.
-#[test]
+#[own_test]
 fn rows_are_painted_like_single_pixels() {
     let paint = |x: usize, y: usize| {
         let strength = [0.0f32, 0.3, 1.0, 1.0][(x / 3 + y) % 4];

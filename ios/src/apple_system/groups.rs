@@ -80,7 +80,7 @@ pub(crate) extern "C" fn dispatch_group_wait(handle: usize, timeout: u64) -> isi
     }
     let started = state.emptied;
     while state.emptied == started {
-        #[cfg(test)]
+        #[cfg(feature = "own_tests")]
         crate::apple::shared::test_gate::about_to_block();
         match deadline {
             None => state = group.empty.wait(state).unwrap(),
@@ -190,13 +190,13 @@ pub fn register(registry: &mut Registry) {
     registry.function("dispatch_group_async", dispatch_group_async as usize);
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
     use crate::apple::shared::test_gate::{open_when_blocking, Gate, HANG_LIMIT};
     use std::sync::Arc;
 
-    #[test]
+    #[own_test]
     fn wait_ends_when_work_finished_even_if_new_work_entered_since() {
         let group = dispatch_group_create();
         dispatch_group_enter(group);
@@ -217,7 +217,7 @@ mod tests {
     }
 
     /// A wait that times out answers KERN_OPERATION_TIMED_OUT (49), as Apple's.
-    #[test]
+    #[own_test]
     fn timed_out_wait_answers_49() {
         let group = dispatch_group_create();
         dispatch_group_enter(group);

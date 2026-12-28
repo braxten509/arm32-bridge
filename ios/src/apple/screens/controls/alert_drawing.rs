@@ -81,14 +81,14 @@ const IOS6_SHEET_BOX: Gloss = Gloss {
     radius: 0.0,
 };
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 thread_local! {
     /// Forces iOS 6 alert styling (`Some(true)`), iOS 7 (`Some(false)`), or app SDK default (`None`).
     static IOS6_LOOK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// Overrides iOS 6 alert rendering on the current thread during unit tests.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn set_ios6_look(enabled: Option<bool>) {
     IOS6_LOOK.with(|cell| cell.set(enabled));
 }
@@ -331,7 +331,7 @@ fn add_alert_label(parent: Id, text: &str, label_font: Id, color: [f64; 4], y: f
 }
 
 fn ios6_look() -> bool {
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     if let Some(look) = IOS6_LOOK.with(|cell| cell.get()) {
         return look;
     }

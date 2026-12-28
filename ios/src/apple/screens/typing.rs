@@ -11,7 +11,7 @@
 //! points, private keyboard-slide and Objective-C responder handlers, and inline tests.
 
 use std::cell::Cell;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -26,7 +26,7 @@ mod keyboard;
 
 use crate::apple::core_data::{foundation, run_loop, string};
 use crate::apple::graphics::geometry::Point;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::property_get;
@@ -34,7 +34,7 @@ use crate::apple_objects::runtime::{self, lock, Id, Sel};
 use crate::loader::symbols::Registry;
 pub(crate) use editing::{offset_of, position_at, range_of, register_text_editing, selection, store_selection};
 pub(crate) use keyboard::keyboard_height;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use keyboard::keyboard_settled;
 pub(super) use keyboard::shown_frame;
 pub use keyboard::{keyboard_reaches, set_keyboard_screen};
@@ -53,7 +53,7 @@ pub const NOTIFICATIONS: [&str; 6] = [
 ];
 
 /// Serializes tests that change the key window, edit text, or deliver touches against shared UIKit state.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 // `UIControlEvents` flags for text field editing.
@@ -130,7 +130,7 @@ pub(crate) fn reload_input_views(object: Id) {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) fn first_responder() -> Id {
     with_keyboard_responder(|object| object)
 }
@@ -454,7 +454,7 @@ fn press_return(field: Id) {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::super::touch::{deliver_in, Phase};
     use super::*;
@@ -480,7 +480,7 @@ mod tests {
     /// A tap starts editing if the delegate agrees, typed characters pass through the delegate and
     /// fire `EditingChanged`, backspace and return behave like iOS, and password/placeholder looks
     /// match UIKit.
-    #[test]
+    #[own_test]
     fn text_fields_are_edited_through_their_delegate() {
         let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         static ONCE: std::sync::Once = std::sync::Once::new();

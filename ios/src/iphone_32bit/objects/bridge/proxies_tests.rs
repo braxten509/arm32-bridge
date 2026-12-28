@@ -38,7 +38,7 @@ extern "C" fn host_init_with_cg_image(this: Id, _: Sel, image: Id) -> Id {
     this
 }
 
-#[test]
+#[own_test]
 fn cg_objects_from_getters_cross_as_their_proxies() {
     let class = host_class("G32HostImage");
     {
@@ -67,7 +67,7 @@ fn cg_objects_from_getters_cross_as_their_proxies() {
     assert_eq!(*HOST_CG.lock().unwrap(), [cg_image]);
 }
 
-#[test]
+#[own_test]
 fn game_protocols_cross_the_bridge_and_game_classes_conform_to_them() {
     // SpellCraft asks `-conformsToProtocol:` with its own protocols: each is a
     // `protocol_t` in the game's image (isa 0 there), which the host's
@@ -149,7 +149,7 @@ fn game_protocols_cross_the_bridge_and_game_classes_conform_to_them() {
     );
 }
 
-#[test]
+#[own_test]
 fn framework_classes_are_built_in_guest_memory_with_their_chain() {
     host_class("G32HostBase");
     let fake = Fake::new();
@@ -179,7 +179,7 @@ fn framework_classes_are_built_in_guest_memory_with_their_chain() {
 /// Data that only looks like a pointer (Mach's `NDR_record` reads as
 /// `0x1_0000_0000`; nothing is mapped there) is not an object, and checking
 /// it must not read that memory.
-#[test]
+#[own_test]
 fn values_pointing_at_unmapped_memory_are_not_host_objects() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -204,7 +204,7 @@ fn values_pointing_at_unmapped_memory_are_not_host_objects() {
 /// Apple's retain of a heap block does): reading it back later gives the
 /// game its own block, alive. SpellCraft's purchase handlers wait in a
 /// dictionary in an array until the purchase ends.
-#[test]
+#[own_test]
 fn game_blocks_kept_by_framework_collections_come_back_alive() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -266,7 +266,7 @@ fn game_blocks_kept_by_framework_collections_come_back_alive() {
 /// on through the host's own release of it, as Apple's retain by the
 /// collection keeps it. A kept block belongs to its bridge: another bridge
 /// with a block at the same guest address doesn't get it.
-#[test]
+#[own_test]
 fn kept_host_copy_outlives_its_release_and_belongs_to_its_bridge() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -320,7 +320,7 @@ fn kept_host_copy_outlives_its_release_and_belongs_to_its_bridge() {
 /// (SpellCraft's `encounterCardSlidOff:finished:context:`): as on iOS it runs,
 /// and the arguments the sender didn't pass are nil, not whatever the
 /// argument registers last held.
-#[test]
+#[own_test]
 fn game_method_sent_fewer_arguments_than_it_takes_runs_with_nil_for_the_rest() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -370,7 +370,7 @@ fn game_method_sent_fewer_arguments_than_it_takes_runs_with_nil_for_the_rest() {
     );
 }
 
-#[test]
+#[own_test]
 fn tutorial_waiting_for_skipped_story_box_goes_on() {
     // SpellCraft: a story box can line up a next box that shows only once.
     // After a quit mid-tutorial that next box was seen already, so the game
@@ -442,7 +442,7 @@ fn tutorial_waiting_for_skipped_story_box_goes_on() {
     assert_eq!(BEGUN.load(SeqCst), 2);
 }
 
-#[test]
+#[own_test]
 fn spellcrafts_news_bar_is_hidden_when_it_joins_window() {
     // SpellCraft: its news bar (AELiveBarView) can only say "Offline" now that
     // its server is gone; the owner asked for it gone. It is hidden as it
@@ -500,7 +500,7 @@ fn spellcrafts_news_bar_is_hidden_when_it_joins_window() {
 /// Guest `performSelector:withObject:` targeting a host `void` setter (such as AdMob's
 /// `-[GADWebView performSelector:@selector(setMediaPlaybackAllowsAirPlay:) withObject:nil]`)
 /// must use the target selector's void/scalar encoding instead of boxing stale `x0` as an object.
-#[test]
+#[own_test]
 fn perform_selector_from_guest_uses_target_void_and_object_signatures() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

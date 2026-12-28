@@ -56,7 +56,7 @@ extern "C" fn target(
     }
 }
 
-#[test]
+#[own_test]
 fn results_smaller_than_four_bytes_keep_their_sign() {
     let mut integer_results = [0u64; 2];
     let mut float_results = [0u64; 4];
@@ -94,7 +94,7 @@ fn results_smaller_than_four_bytes_keep_their_sign() {
     assert_eq!(integer_results[0], 0xffff, "(unsigned short)65535 stays 65535");
 }
 
-#[test]
+#[own_test]
 fn invocations_follow_the_arm64_rules() {
     let signature = parse_signature(
         "{CGRect={CGPoint=dd}{CGSize=dd}}96q8c16i20q24q32q40q48q56q64q72f80{CGRect={CGPoint=dd}{CGSize=dd}}84{Big=QQQ}116",

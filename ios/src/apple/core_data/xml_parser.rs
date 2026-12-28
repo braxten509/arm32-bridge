@@ -332,7 +332,7 @@ extern "C" fn parser_parse(this: Id, _: Sel) -> bool {
     true
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use std::sync::Mutex;
 
@@ -345,7 +345,7 @@ mod tests {
     /// The parser tells its delegate each event (attributes as a
     /// dictionary), and parse answers whether the XML was whole; the
     /// delegate may stop it with abortParsing.
-    #[test]
+    #[own_test]
     fn the_parser_tells_its_delegate_what_it_reads() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(run::setup);

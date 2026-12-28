@@ -41,7 +41,7 @@ static FINISHED: Condvar = Condvar::new();
 /// send it are polled on a backoff schedule from 20 ms up to once per second.
 pub(super) static PENDING: Mutex<Vec<(Id, Instant, Duration)>> = Mutex::new(Vec::new());
 /// Opened each time an operation joins `PENDING`, so a test can wait for that.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) static WATCHED: crate::apple::shared::test_gate::Gate = crate::apple::shared::test_gate::Gate::new();
 
 // ----- NSOperation: { isa, *mut Operation } -----
@@ -220,7 +220,7 @@ pub(super) fn watch(target: Id) {
     let start_poller = pending.is_empty();
     pending.push((target, Instant::now() + POLL, POLL));
     drop(pending);
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     WATCHED.open();
     if start_poller {
         std::thread::spawn(|| loop {
@@ -282,7 +282,7 @@ pub(super) extern "C" fn operation_wait(this: Id, _: Sel) {
         }
         // Release the 32-bit guest lock while waiting so queue threads can run guest code.
         let waited = waiting(|| {
-            #[cfg(test)]
+            #[cfg(feature = "own_tests")]
             crate::apple::shared::test_gate::about_to_block();
             FINISHED
                 .wait_timeout(guard, POLL)

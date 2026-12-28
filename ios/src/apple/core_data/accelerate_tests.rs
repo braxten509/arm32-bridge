@@ -24,7 +24,7 @@ fn lookup_function<F>(name: &str) -> F {
     unsafe { std::mem::transmute_copy(&address) }
 }
 
-#[test]
+#[own_test]
 fn accelerate_vdsp_fft_and_cblas_sgemm_compute_expected_results() {
     run::setup();
 
@@ -94,7 +94,7 @@ fn accelerate_vdsp_fft_and_cblas_sgemm_compute_expected_results() {
     assert_eq!(product, [19.0, 22.0, 43.0, 50.0]);
 }
 
-#[test]
+#[own_test]
 fn bsd_reentrant_sort_atomics_and_darwin_suffix_lookup_match_apple() {
     run::setup();
 
@@ -161,7 +161,7 @@ fn bsd_reentrant_sort_atomics_and_darwin_suffix_lookup_match_apple() {
     assert_eq!(parsed_transform.ty, 20.0);
 }
 
-#[test]
+#[own_test]
 fn host_reflection_lists_classes_and_exchanges_method_implementations() {
     run::setup();
 

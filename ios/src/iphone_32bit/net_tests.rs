@@ -28,7 +28,7 @@ fn close(descriptor: i32) {
     unsafe { libc::close(descriptor) };
 }
 
-#[test]
+#[own_test]
 fn getaddrinfo_gives_an_armv7_list_that_freeaddrinfo_frees() {
     let _offline = crate::apple::media::web::keep_offline_setting_off();
     let hints = alloc(32);
@@ -102,7 +102,7 @@ fn getaddrinfo_gives_an_armv7_list_that_freeaddrinfo_frees() {
     assert_eq!(mem().read_u32(out), 0xAAAA, "the answer pointer was written on failure");
 }
 
-#[test]
+#[own_test]
 fn loopback_tcp_round_trip_uses_darwin_numbers() {
     let _offline = crate::apple::media::web::keep_offline_setting_off();
     let server = call("socket", [2, 1, 0, 0], &[]).0 as i32;
@@ -235,7 +235,7 @@ fn loopback_tcp_round_trip_uses_darwin_numbers() {
     close(server);
 }
 
-#[test]
+#[own_test]
 fn gethostbyname_returns_32_bit_hostent() {
     let _offline = crate::apple::media::web::keep_offline_setting_off();
     let entry = call("gethostbyname", [cstring("127.0.0.1"), 0, 0, 0], &[]).0;
@@ -254,7 +254,7 @@ fn gethostbyname_returns_32_bit_hostent() {
     assert_eq!(call("gethostbyname", [cstring("example.com"), 0, 0, 0], &[]).0, 0);
 }
 
-#[test]
+#[own_test]
 fn inet_pton_and_ntop_use_darwin_families() {
     let address = alloc(16);
     let text = alloc(64);
@@ -300,7 +300,7 @@ fn inet_pton_and_ntop_use_darwin_families() {
     );
 }
 
-#[test]
+#[own_test]
 fn select_refuses_more_descriptors_than_its_fd_sets_hold() {
     // Darwin's FD_SETSIZE is 1024 (128-byte fd_set): nfds outside 0..=1024 returns EINVAL.
     let set = alloc(128);
@@ -322,7 +322,7 @@ fn select_refuses_more_descriptors_than_its_fd_sets_hold() {
     assert_eq!(call("select", [1024, set, 0, 0], &[timeout]).0, 0, "nfds 1024");
 }
 
-#[test]
+#[own_test]
 fn so_nosigpipe_needs_real_descriptor() {
     // Answered without a syscall, but Darwin still validates the descriptor.
     let one = word(1);
@@ -351,7 +351,7 @@ fn so_nosigpipe_needs_real_descriptor() {
     close(descriptor);
 }
 
-#[test]
+#[own_test]
 fn poll_and_select_read_armv7_fd_sets_and_timevals() {
     let mut descriptors = [0i32; 2];
     assert_eq!(

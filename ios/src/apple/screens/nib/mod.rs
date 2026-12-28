@@ -15,15 +15,15 @@ mod loader;
 mod outlet_collection;
 mod placeholders;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod archive_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod bridge_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod decoder_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod loading_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod test_support;
 
 use std::collections::HashSet;

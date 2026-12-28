@@ -16,7 +16,7 @@ mod fingerprint;
 mod group;
 mod layer_pictures;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod compose_tests;
 
 pub use backdrop::{backdrop_picture, image_of_pictures, merged_picture, mixed_picture, takes_away};

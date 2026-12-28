@@ -409,7 +409,7 @@ pub(super) fn null() -> Id {
     runtime::send(runtime::class_named("NSNull"), "null", &[])
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
     use crate::loader::run;
@@ -420,7 +420,7 @@ mod tests {
         super::read(text.as_bytes(), ALLOW_FRAGMENTS)
     }
 
-    #[test]
+    #[own_test]
     fn json_grammar_is_enforced() {
         for good in [
             "0",

@@ -220,11 +220,11 @@ fn computer_families() -> Vec<Family> {
     families
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::phone_families;
 
-    #[test]
+    #[own_test]
     fn the_phones_list_of_fonts_is_read_with_languages_places_and_weights() {
         let list = r#"<familyset><family name="sans-serif"><font weight="100" style="normal">Roboto-Regular.ttf
             <axis tag="wght" stylevalue="100" /></font><font weight="400" style="italic">Slanted.ttf</font></family>

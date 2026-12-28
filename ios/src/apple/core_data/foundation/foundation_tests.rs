@@ -104,7 +104,7 @@ extern "C" fn needs_guest_lock(block: usize) {
     block.got.store(got.is_some(), SeqCst);
 }
 
-#[test]
+#[own_test]
 fn bundles_open_existing_folders_only() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -189,7 +189,7 @@ fn bundles_open_existing_folders_only() {
 }
 
 /// Localized strings load from text UTF-16/UTF-8 and binary `.strings` tables with fallback.
-#[test]
+#[own_test]
 fn localized_strings_come_from_the_bundles_tables() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -228,7 +228,7 @@ fn localized_strings_come_from_the_bundles_tables() {
 }
 
 /// An observer removed by an earlier observer during posting is skipped, matching Apple.
-#[test]
+#[own_test]
 fn apple_observer_removed_during_post_is_not_called() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -258,7 +258,7 @@ fn apple_observer_removed_during_post_is_not_called() {
 }
 
 /// `-removeObserver:name:object:` removes only entries matching that sender.
-#[test]
+#[own_test]
 fn apple_removing_an_observer_for_one_sender_keeps_the_others() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -281,7 +281,7 @@ fn apple_removing_an_observer_for_one_sender_keeps_the_others() {
 }
 
 /// `NSUserDefaults` stores an immutable property-list copy and rejects non-plist objects.
-#[test]
+#[own_test]
 fn apple_defaults_keep_copy() {
     let _turn = defaults_turn();
     let defaults = test_defaults();
@@ -307,7 +307,7 @@ fn apple_defaults_keep_copy() {
 }
 
 /// Dirty defaults flush automatically on background and termination notifications.
-#[test]
+#[own_test]
 fn apple_defaults_save_on_entering_the_background() {
     let _turn = defaults_turn();
     let defaults = test_defaults();
@@ -342,7 +342,7 @@ fn apple_defaults_save_on_entering_the_background() {
 }
 
 /// A failed save preserves the dirty flag so the next save writes the pending change.
-#[test]
+#[own_test]
 fn apple_defaults_keep_change_whose_save_failed() {
     let _turn = defaults_turn();
     let defaults = test_defaults();
@@ -365,7 +365,7 @@ fn apple_defaults_keep_change_whose_save_failed() {
 }
 
 /// Concurrent defaults edits and synchronizations leave an intact, readable plist file.
-#[test]
+#[own_test]
 fn apple_defaults_saved_from_two_threads_stay_whole() {
     let _turn = defaults_turn();
     let defaults = test_defaults();
@@ -396,7 +396,7 @@ fn apple_defaults_saved_from_two_threads_stay_whole() {
 }
 
 /// Block observers targeting an `NSOperationQueue` execute on that queue before post returns.
-#[test]
+#[own_test]
 fn apple_queued_block_observers_run_on_their_queue_before_the_post_returns() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -462,8 +462,7 @@ fn apple_queued_block_observers_run_on_their_queue_before_the_post_returns() {
 }
 
 /// Waiting on a queued notification observer releases the 32-bit guest lock in GIL mode.
-#[test]
-#[ignore = "GIL mode: test-pc.sh runs it with ARM32_PARALLEL=0"]
+#[own_test(ignore)]
 fn queued_block_gets_guest_lock_while_post_waits() {
     assert!(
         !arm32_bridge::engine::runtime::parallel(),
@@ -501,7 +500,7 @@ fn queued_block_gets_guest_lock_while_post_waits() {
 }
 
 /// `pathForResource:` prefers device-specific suffixes and searches nested `.lproj` folders.
-#[test]
+#[own_test]
 fn apple_resources_prefer_device_variants_and_folder_languages() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -542,7 +541,7 @@ fn apple_resources_prefer_device_variants_and_folder_languages() {
 }
 
 /// Verifies common Foundation helper methods expected by games respond and return expected values.
-#[test]
+#[own_test]
 fn apple_small_foundation_methods_answer() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -590,7 +589,7 @@ fn apple_small_foundation_methods_answer() {
 }
 
 /// Key-value coding on `NSUserDefaults` resolves through `-valueForKey:` and `-setValue:forKey:`.
-#[test]
+#[own_test]
 fn defaults_answer_value_for_key() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

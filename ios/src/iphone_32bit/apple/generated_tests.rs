@@ -12,7 +12,7 @@ use arm32_bridge::iphone_32bit;
 
 use super::test_support::{alloc, call, cstring, setup};
 
-#[test]
+#[own_test]
 fn selector_table_covers_full_ios61_sdk_with_overrides_and_notes() {
     let text = include_str!("../objects/framework_selectors.tsv");
     let rows: Vec<&str> = text
@@ -31,7 +31,7 @@ fn selector_table_covers_full_ios61_sdk_with_overrides_and_notes() {
     assert!(rows.contains(&"setDuration:\tv@:{CMTime=qiIq}\tclass:AVMutableMetadataItem"));
 }
 
-#[test]
+#[own_test]
 fn generated_core_media_and_core_video_wrappers_bridge_end_to_end() {
     setup();
     // CMTimeMake(value=30, timescale=60): 24-byte struct returned via hidden r0 (STRET).
@@ -94,7 +94,7 @@ fn generated_core_media_and_core_video_wrappers_bridge_end_to_end() {
     call("CVPixelBufferRelease", [pixel_buffer, 0, 0, 0], &[]);
 }
 
-#[test]
+#[own_test]
 fn generated_cfnetwork_crypto_and_type_id_wrappers_work() {
     setup();
     let (array_type_id, _) = call("CFArrayGetTypeID", [0; 4], &[]);
@@ -177,7 +177,7 @@ fn generated_cfnetwork_crypto_and_type_id_wrappers_work() {
     );
 }
 
-#[test]
+#[own_test]
 fn audio_queue_create_allocate_free_and_dispose_bridge_cleanly() {
     setup();
     // 40-byte AudioStreamBasicDescription: 44100 Hz 16-bit stereo PCM.
@@ -209,7 +209,7 @@ fn audio_queue_create_allocate_free_and_dispose_bridge_cleanly() {
     assert_eq!(call("AudioQueueDispose", [queue, 1, 0, 0], &[]).0, 0);
 }
 
-#[test]
+#[own_test]
 fn newly_wired_system_mach_and_dispatch_functions_work() {
     setup();
     let _ = super::super::objects::wire::test_bridge();
@@ -256,7 +256,7 @@ fn newly_wired_system_mach_and_dispatch_functions_work() {
     assert_eq!(mem().string(formatted), "en0:2.0.0.0.0.0");
 }
 
-#[test]
+#[own_test]
 fn generated_image_io_wrappers_round_trip_on_32_bit() {
     setup();
     let _ = super::super::objects::wire::test_bridge();
@@ -305,7 +305,7 @@ fn generated_image_io_wrappers_round_trip_on_32_bit() {
     call("CFRelease", [guest_data, 0, 0, 0], &[]);
 }
 
-#[test]
+#[own_test]
 fn generated_audio_toolbox_wrappers_round_trip_on_32_bit() {
     setup();
     let _ = super::super::objects::wire::test_bridge();
@@ -399,7 +399,7 @@ fn generated_audio_toolbox_wrappers_round_trip_on_32_bit() {
     assert!(iphone_32bit::provides_function("MusicEventIteratorGetEventInfo"));
 }
 
-#[test]
+#[own_test]
 fn generated_core_text_wrappers_round_trip_on_32_bit() {
     setup();
     let _ = super::super::objects::wire::test_bridge();
@@ -478,7 +478,7 @@ fn generated_core_text_wrappers_round_trip_on_32_bit() {
     call("CFRelease", [font, 0, 0, 0], &[]);
 }
 
-#[test]
+#[own_test]
 fn generated_core_graphics_wrappers_round_trip_on_32_bit() {
     setup();
     let _ = super::super::objects::wire::test_bridge();

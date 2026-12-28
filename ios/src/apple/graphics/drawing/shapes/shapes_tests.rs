@@ -37,7 +37,7 @@ use super::providers::{
 };
 use super::stroke::{oriented_edges, stroke_polygons, Pen};
 
-#[test]
+#[own_test]
 fn filled_and_stroked_shapes_cover_the_right_pixels() {
     // A unit-free square from (2, 2) to (6, 6): inside fully, outside not at all.
     let mut square = Outline::default();
@@ -67,7 +67,7 @@ fn filled_and_stroked_shapes_cover_the_right_pixels() {
     assert!(end.0.abs() < 1e-9 && (end.1 + 1.0).abs() < 1e-9);
 }
 
-#[test]
+#[own_test]
 fn rectangle_clip_covers_interior_edge_and_outside() {
     // A clip rectangle from (2, 2) to (6, 5) on an 8x8 canvas: whole
     // pixels inside are 1, outside 0.
@@ -86,7 +86,7 @@ fn rectangle_clip_covers_interior_edge_and_outside() {
     assert!(edge > 0.0 && edge < 1.0, "edge pixel is a fraction, got {edge}");
 }
 
-#[test]
+#[own_test]
 fn closed_context_lets_go_of_its_clip_saved_states_and_path() {
     let mut surface = Canvas::new(std::ptr::null_mut(), 64, 64, 8, 0, Space::Rgb, PREMULTIPLIED_LAST).unwrap();
     surface.state.clip = Some(Clip::default());
@@ -101,7 +101,7 @@ fn closed_context_lets_go_of_its_clip_saved_states_and_path() {
 /// A palette PNG without transparency stays 8 bits of palette indices
 /// per pixel, as ImageIO gives it, so its bytes make an image mask (the
 /// dungeon map's fog of war); with transparency it is RGBA.
-#[test]
+#[own_test]
 fn palette_pngs_keep_their_indices_and_make_masks() {
     setup();
     let palette: Vec<u8> = (0..4u8).flat_map(|i| [i * 80; 3]).collect();
@@ -149,7 +149,7 @@ fn palette_pngs_keep_their_indices_and_make_masks() {
 /// A bitmap context's fill colour space is DeviceGray until set
 /// (CGContextSetFillColor reads gray and alpha); a drawRect: context's
 /// is DeviceRGB (UIKit sets it).
-#[test]
+#[own_test]
 fn fill_colours_are_gray_until_space_is_set() {
     setup();
     let surface = context(1, 1);
@@ -175,7 +175,7 @@ fn fill_colours_are_gray_until_space_is_set() {
 /// A transparency layer is drawn on its own and put down as one picture
 /// with the context's alpha and shadow; a shadow set on the context
 /// falls under each shape (offset in device space, y up).
-#[test]
+#[own_test]
 fn transparency_layers_and_shadows_draw_as_one_picture() {
     setup();
     let surface = context(1, 1);
@@ -215,7 +215,7 @@ fn transparency_layers_and_shadows_draw_as_one_picture() {
 /// Strokes as Core Graphics draws them: miter joins and butt caps until
 /// set, round caps past the end, dashes, and the width in user space
 /// (stretched by the CTM).
-#[test]
+#[own_test]
 fn strokes_follow_joins_caps_dashes_and_the_ctm() {
     setup();
     let surface = context(16, 16);
@@ -265,7 +265,7 @@ fn strokes_follow_joins_caps_dashes_and_the_ctm() {
 /// formulas): the separable and non-separable ones mix with what is
 /// there; the Porter-Duff ones replace it where the drawing covers and
 /// leave the rest. Pictures (whole-pixel and scaled) blend the same way.
-#[test]
+#[own_test]
 fn blend_modes_mix_colours_as_quartz_does() {
     setup();
     let near = |first: [u8; 4], second: [u8; 4]| {
@@ -348,7 +348,7 @@ fn blend_modes_mix_colours_as_quartz_does() {
 ///
 /// A clear picture drawn destination-in (with a shadow, through a layer of its own) clears only
 /// what it covers; an explicit transparency layer drawn destination-in clears unpainted areas.
-#[test]
+#[own_test]
 fn clear_pixels_clear_under_destination_in_layers() {
     setup();
     let red = |surface: Id| {
@@ -392,7 +392,7 @@ fn clear_pixels_clear_under_destination_in_layers() {
 /// CGContextStrokeLineSegments uses up the context's path; a
 /// UIBezierPath fill draws the context's path with its own and uses it
 /// up; CGContextAddArcToPoint with no current point adds nothing.
-#[test]
+#[own_test]
 fn line_segments_and_bezier_fills_use_up_the_context_path() {
     setup();
     let surface = context(8, 8);
@@ -412,7 +412,7 @@ fn line_segments_and_bezier_fills_use_up_the_context_path() {
     assert!(outline.figures.is_empty());
 }
 
-#[test]
+#[own_test]
 fn data_provider_gives_its_bytes_back_on_the_last_release_only() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

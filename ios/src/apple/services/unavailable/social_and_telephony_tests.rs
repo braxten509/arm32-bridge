@@ -47,7 +47,7 @@ fn setup() {
     ONCE.call_once(run::setup);
 }
 
-#[test]
+#[own_test]
 fn ad_client_twitter_social_and_telephony_classes_answer_offline() {
     setup();
     let client = runtime::send(runtime::class_named("ADClient"), "sharedClient", &[]);
@@ -147,7 +147,7 @@ fn ad_client_twitter_social_and_telephony_classes_answer_offline() {
     assert_eq!(runtime::send(telephony, "currentRadioAccessTechnology", &[]), 0);
 }
 
-#[test]
+#[own_test]
 fn game_center_motion_and_location_missing_selectors_round_trip() {
     let _motion_guard = crate::apple::services::system::MOTION_TEST_LOCK
         .lock()

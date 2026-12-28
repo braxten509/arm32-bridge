@@ -110,7 +110,7 @@ pub fn image_info(image: Id) -> Option<&'static ImageInfo> {
 }
 
 /// Clears cached app-folder listings for tests that create and remove temporary bundle files.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub fn clear_app_files() {
     if let Some(folders) = APP_FILES
         .lock()

@@ -49,23 +49,23 @@ mod sqlite;
 mod unicode;
 mod xml;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod audio_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod contacts_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod core_foundation_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod generated_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod graphics_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod opengl_context_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod opengl_present_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod test_support;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod xml_tests;
 
 pub use arguments::*;

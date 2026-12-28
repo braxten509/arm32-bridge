@@ -16,9 +16,9 @@ mod fields;
 mod kind_questions;
 mod observing;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod object_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod observing_tests;
 
 pub use coding::register_collection_coding;

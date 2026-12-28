@@ -26,7 +26,7 @@ use crate::apple_objects::runtime::Id;
 /// Maximum pixels held by all open transparency layers at once (four large compose buffers).
 const LAYER_PIXELS: usize = 16_000_000;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 thread_local! {
     /// Device-pixel area covered by the most recent transparency layer begun on this thread.
     pub(in crate::apple::graphics) static LAST_LAYER: std::cell::Cell<Area> =
@@ -374,7 +374,7 @@ impl Canvas {
                 y1: canvas.y1 + 1,
             };
         }
-        #[cfg(test)]
+        #[cfg(feature = "own_tests")]
         LAST_LAYER.with(|last| last.set(region));
         let held: usize = self
             .layers

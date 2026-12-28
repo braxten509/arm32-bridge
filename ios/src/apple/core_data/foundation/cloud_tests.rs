@@ -18,7 +18,7 @@ fn setup() {
     ONCE.call_once(crate::loader::run::setup);
 }
 
-#[test]
+#[own_test]
 fn invocation_operation_and_offline_networking_classes_work() {
     setup();
     let sample = string::make("hello");
@@ -106,7 +106,7 @@ fn invocation_operation_and_offline_networking_classes_work() {
     assert_eq!(string::get(tag), "yes");
 }
 
-#[test]
+#[own_test]
 fn ubiquitous_store_file_version_and_metadata_query_work_offline() {
     setup();
     let store = runtime::send(runtime::class_named("NSUbiquitousKeyValueStore"), "defaultStore", &[]);
@@ -172,7 +172,7 @@ fn ubiquitous_store_file_version_and_metadata_query_work_offline() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
-#[test]
+#[own_test]
 fn review_regressions_copy_cycle_replace_rollback_and_attributed_retains() {
     setup();
     let folder = std::env::temp_dir().join(format!("arm32_bridge_rev4b_{}", std::process::id()));

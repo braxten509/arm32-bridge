@@ -464,7 +464,7 @@ fn become_active() {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
     use std::sync::Mutex;
@@ -492,7 +492,7 @@ mod tests {
     }
 
     /// Verifies iOS launch state order: inactive through launch, then active.
-    #[test]
+    #[own_test]
     fn app_is_inactive_until_it_becomes_active() {
         crate::loader::run::setup();
         let delegate_class = define_class("AppTestLaunchDelegate", "NSObject", 8);

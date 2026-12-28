@@ -443,12 +443,12 @@ fn times(pixel: Pixel, factor: i32) -> Pixel {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
     /// One opaque color in every block (both colors equal) produces that flat color everywhere.
-    #[test]
+    #[own_test]
     fn flat_color_four_bits_per_pixel() {
         // Color B opaque RGB555 (31, 0, 0); color A opaque RGB554 (31, 0, 0); mode 0.
         let color: u32 = 0x8000_0000 | (31 << 26) | 0x8000 | (31 << 10);
@@ -484,7 +484,7 @@ mod tests {
     }
 
     /// Multi-core decoding yields the exact same pixels as single-core decoding across all sizes.
-    #[test]
+    #[own_test]
     fn every_core_count_unpacks_the_same_pixels() {
         let cases: [(u32, u32, bool, u64); 6] = [
             (8, 8, false, 2797267487922463627),
@@ -513,7 +513,7 @@ mod tests {
         assert_eq!(found, cases.iter().map(|case| case.3).collect::<Vec<_>>());
     }
 
-    #[test]
+    #[own_test]
     fn sizes() {
         assert_eq!(size(256, 256, false), 32768);
         assert_eq!(size(4, 4, false), 32);

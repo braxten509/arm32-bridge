@@ -28,7 +28,7 @@ mod world_calendars;
 pub(crate) mod zone_data;
 pub(crate) mod zone_names;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod dates_tests;
 
 use std::collections::HashSet;

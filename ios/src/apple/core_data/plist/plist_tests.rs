@@ -14,7 +14,7 @@ use crate::apple_objects::runtime::{self, Id};
 use crate::loader::run;
 
 /// Verifies round-trip encoding and decoding through both modern and legacy plist selectors.
-#[test]
+#[own_test]
 fn property_lists_turn_into_data_and_back() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(run::setup);
@@ -99,7 +99,7 @@ fn property_lists_turn_into_data_and_back() {
 }
 
 /// Plain parsing rejects empty/comment/bare text while `.strings` parsing accepts lenient tables.
-#[test]
+#[own_test]
 fn plain_property_list_parsing_refuses_non_list_text() {
     assert!(parse(b"").is_none(), "empty text");
     assert!(parse(b"/* nothing */\n").is_none(), "comments alone");
@@ -114,7 +114,7 @@ fn plain_property_list_parsing_refuses_non_list_text() {
 }
 
 /// Rejects an entire graph when any nested value or dictionary key is not a valid plist type.
-#[test]
+#[own_test]
 fn apple_lists_with_invalid_value_inside_are_refused_whole() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(run::setup);
@@ -143,7 +143,7 @@ fn apple_lists_with_invalid_value_inside_are_refused_whole() {
 }
 
 /// Saves and reloads `NSDate` values faithfully across both XML and binary property lists.
-#[test]
+#[own_test]
 fn apple_dates_save_and_load_as_dates() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(run::setup);
@@ -165,7 +165,7 @@ fn apple_dates_save_and_load_as_dates() {
 }
 
 /// Preserves exact integer, float, and boolean kinds through XML and binary property lists.
-#[test]
+#[own_test]
 fn numbers_keep_their_exact_values_and_kinds() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(run::setup);

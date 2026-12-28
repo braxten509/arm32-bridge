@@ -239,7 +239,7 @@ fn did_move(change: Slide) {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) fn keyboard_settled() {
     let sequence = STATE.lock().unwrap().sequence;
     settle(sequence);

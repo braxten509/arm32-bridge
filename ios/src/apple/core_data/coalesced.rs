@@ -183,7 +183,7 @@ fn without_bias(value: &str) -> Option<String> {
         .then(|| format!("{}0{}", &value[..start], &value[start + digits..]))
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
@@ -226,13 +226,13 @@ mod tests {
         }])
     }
 
-    #[test]
+    #[own_test]
     fn reads_back_what_it_writes() {
         let bytes = sample("1");
         assert_eq!(write(&read(&bytes).unwrap()), bytes);
     }
 
-    #[test]
+    #[own_test]
     fn texture_groups_go_back_to_full_size() {
         let (bytes, changed) = full_size_textures(&sample("2")).unwrap();
         assert_eq!(changed, 1);
@@ -248,7 +248,7 @@ mod tests {
         assert_eq!(files[0].name.value, "..\\Config\\IPhone-Engine.ini");
     }
 
-    #[test]
+    #[own_test]
     fn left_alone_when_nothing_to_change_or_not_this_layout() {
         assert!(full_size_textures(&sample("0")).is_none());
         // Encrypted settings (random-looking bytes) and cut-off files aren't read.

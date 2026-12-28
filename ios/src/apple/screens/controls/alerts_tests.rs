@@ -27,7 +27,7 @@ use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
 use crate::loader::run;
 
-#[test]
+#[own_test]
 fn alert_and_sheet_button_indices_follow_uikit() {
     let alert = Buttons::alert(Some("Cancel".into()), vec!["OK".into(), "Rate".into()]);
     assert_eq!((alert.cancel, alert.first_other, alert.destructive), (0, 1, -1));
@@ -44,7 +44,7 @@ fn alert_and_sheet_button_indices_follow_uikit() {
 }
 
 /// Alert delegates receive paired will/did present and dismiss callbacks around animations.
-#[test]
+#[own_test]
 fn alerts_tell_their_delegate_around_the_animations() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -94,7 +94,7 @@ fn alerts_tell_their_delegate_around_the_animations() {
 ///
 /// Checks that `alertViewShouldEnableFirstOtherButton:` toggles the action button as text is
 /// typed, tapping notifies the delegate and dismisses, and action sheets stack buttons vertically.
-#[test]
+#[own_test]
 fn alerts_are_drawn_and_answer_their_buttons() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -208,7 +208,7 @@ fn alerts_are_drawn_and_answer_their_buttons() {
 }
 
 /// Apps linked against iOS 6 render dark-blue glossy alerts and dark translucent action sheets.
-#[test]
+#[own_test]
 fn old_apps_get_ios_6_alerts() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();

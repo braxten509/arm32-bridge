@@ -13,7 +13,7 @@ mod extras;
 mod methods;
 mod storage;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod data_tests;
 
 use std::sync::OnceLock;

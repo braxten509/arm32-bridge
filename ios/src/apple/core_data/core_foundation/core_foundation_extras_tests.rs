@@ -1,6 +1,6 @@
 //! End-to-end 64-bit symbol tests for expanded CoreFoundation APIs and constants.
 //!
-//! Compiled under `#[cfg(test)]` by `super::mod`. Invokes registered C symbols through
+//! Compiled under `#[cfg(feature = "own_tests")]` by `super::mod`. Invokes registered C symbols through
 //! `crate::loader::symbols::lookup` to verify allocators, bit vectors, strings, and standard/raw
 //! collections (`CFArray`, `CFDictionary`, `CFBag`, `CFSet`, `CFTree`, `CFBinaryHeap`).
 //!
@@ -94,7 +94,7 @@ extern "C" fn source_perform_callback(_info: usize) {
     SOURCE_PERFORM_HITS.fetch_add(1, Ordering::Relaxed);
 }
 
-#[test]
+#[own_test]
 fn allocators_bit_vectors_constants_and_strings_work() {
     init();
     assert_eq!(string::get(data_word("kCFGregorianCalendar")), "gregorian");
@@ -186,7 +186,7 @@ fn allocators_bit_vectors_constants_and_strings_work() {
     }
 }
 
-#[test]
+#[own_test]
 fn collections_raw_and_object_variants_work() {
     init();
     let array_mutable: unsafe extern "C" fn(usize, isize, usize) -> usize = function("CFArrayCreateMutable");
@@ -311,7 +311,7 @@ fn collections_raw_and_object_variants_work() {
     }
 }
 
-#[test]
+#[own_test]
 fn attributed_strings_character_sets_urls_and_dates_work() {
     init();
     let create_attr: unsafe extern "C" fn(usize, isize) -> usize = function("CFAttributedStringCreateMutable");
@@ -406,7 +406,7 @@ fn attributed_strings_character_sets_urls_and_dates_work() {
     }
 }
 
-#[test]
+#[own_test]
 fn plists_notifications_ports_run_loop_and_streams_work() {
     init();
     let dict_mutable: unsafe extern "C" fn(usize, isize, usize, usize) -> usize = function("CFDictionaryCreateMutable");

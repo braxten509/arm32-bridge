@@ -302,11 +302,11 @@ fn strengthen_barriers_in(words: &mut [u32]) -> usize {
     count
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::strengthen_barriers_in;
 
-    #[test]
+    #[own_test]
     fn store_only_barriers_become_full_barriers() {
         let dsb_st = 0xD503_3E9F;
         let dmb_ishst = 0xD503_3ABF;

@@ -35,7 +35,7 @@ const CONTROL_STYLE_FULLSCREEN: u64 = 2;
 /// `MPMovieScalingModeAspectFit`.
 const SCALING_MODE_ASPECT_FIT: u64 = 1;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 thread_local! {
     /// Delivers movie notifications immediately in unit tests without pumping other tests' work.
     static NOTICES_AT_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -177,14 +177,14 @@ pub(super) fn movie_player_ended(player: Id) {
     run_loop::post(run_loop::Work::Block(block));
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn set_notices_at_once(immediate: bool) {
     NOTICES_AT_ONCE.with(|cell| cell.set(immediate));
 }
 
 /// Posts a movie player notification on a later turn, matching MediaPlayer.
 fn movie_notice_later(player: Id, name: &'static str) {
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     if NOTICES_AT_ONCE.with(|cell| cell.get()) {
         return foundation::post(name, player, 0);
     }

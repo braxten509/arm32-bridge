@@ -36,7 +36,7 @@ fn heard() -> Vec<String> {
 ///
 /// Tests long-press timer cancellation, `delaysTouchesBegan` buffering on pan failure vs.
 /// recognition, and default `delaysTouchesEnded` waiting for a possible double tap.
-#[test]
+#[own_test]
 fn recognizers_hold_back_and_cancel_the_views_touches() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -147,7 +147,7 @@ fn hold_back_and_cancel() {
 /// Covers `TouchDown`, `TouchUpInside` (with the 70-point margin and 0.12 s quick-tap highlight),
 /// `TouchUpOutside`, `TouchCancel`, disabled/hidden/untouchable pass-through, and custom
 /// `begin`/`continue`/`endTrackingWithTouch:withEvent:` subclasses.
-#[test]
+#[own_test]
 fn controls_track_the_finger_and_send_their_actions() {
     let _still = run_loop::hold_media_time();
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -398,7 +398,7 @@ fn controls_track_the_finger_and_send_their_actions() {
 }
 
 /// Checks consecutive tap counting and `-[UITouch window]` ownership.
-#[test]
+#[own_test]
 fn touches_count_their_taps_and_know_their_window() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -432,7 +432,7 @@ fn touches_count_their_taps_and_know_their_window() {
 }
 
 /// Verifies single-touch views ignore a second finger while still recording it in `UIEvent`.
-#[test]
+#[own_test]
 fn single_touch_view_hears_only_its_first_finger() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -498,7 +498,7 @@ fn single_touch_view_hears_only_its_first_finger() {
 }
 
 /// Queued moves are joined, all fingers' together, without dropping a sample or passing a finger that goes down.
-#[test]
+#[own_test]
 fn newer_moves_join_those_that_wait() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let sample = |time: u32| Sample {
@@ -539,7 +539,7 @@ fn newer_moves_join_those_that_wait() {
 }
 
 /// Games read a pinch from the touches of one message: two fingers that move at once must come together.
-#[test]
+#[own_test]
 fn fingers_that_move_at_once_are_told_at_once() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -580,7 +580,7 @@ fn fingers_that_move_at_once_are_told_at_once() {
 }
 
 /// Checks that unhandled touches bubble from a view up the responder chain to its controller.
-#[test]
+#[own_test]
 fn touches_reach_view_controllers_touches_began() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();

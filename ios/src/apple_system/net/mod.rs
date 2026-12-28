@@ -19,7 +19,7 @@ mod resolver;
 mod send_file;
 mod sockets;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod net_tests;
 
 use crate::loader::symbols::Registry;
@@ -29,7 +29,7 @@ pub(crate) use lookup::{
     apple_lookup_error, find_addresses, ios_gethostbyname, ios_getnameinfo, ios_inet_ntop, ios_inet_pton, AddressEntry,
     Hints,
 };
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use lookup::{ios_getaddrinfo, AppleAddrinfo};
 pub(crate) use lookup_errors::last_lookup_error;
 pub(crate) use options::{ios_getsockopt, ios_setsockopt};

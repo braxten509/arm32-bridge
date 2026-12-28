@@ -23,7 +23,7 @@ fn setup() {
     ONCE.call_once(crate::loader::run::setup);
 }
 
-#[test]
+#[own_test]
 fn streams_read_write_memory_buffer_and_files() {
     setup();
     let folder = std::env::temp_dir().join(format!("arm32_bridge_streams_{}", std::process::id()));
@@ -115,7 +115,7 @@ fn streams_read_write_memory_buffer_and_files() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
-#[test]
+#[own_test]
 fn file_manager_urls_calendar_locale_formatters_and_archiver() {
     setup();
     let folder = std::env::temp_dir().join(format!("arm32_bridge_phase4b_{}", std::process::id()));
@@ -267,7 +267,7 @@ fn file_manager_urls_calendar_locale_formatters_and_archiver() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
-#[test]
+#[own_test]
 fn review_regressions_weak_tables_attributed_runs_and_barriers() {
     setup();
     let weak_table = runtime::send(runtime::class_named("NSHashTable"), "weakObjectsHashTable", &[]);

@@ -31,7 +31,13 @@ pub(super) const MOST_PIXELS: f64 = 4.0e6;
 /// Tests keep everything: they run side by side, each making screen checks
 /// of its own, so the shared count would let one test's checks clean up
 /// files another test is about to read.
-const KEPT_CHECKS: u64 = if cfg!(test) { u64::MAX } else { 40 };
+fn kept_checks() -> u64 {
+    if crate::own_tests::running() {
+        u64::MAX
+    } else {
+        40
+    }
+}
 
 /// Maximum decoded picture files kept in memory before clearing the cache.
 const DECODED_CACHE_LIMIT: usize = 64;
@@ -108,7 +114,7 @@ pub(super) fn made(key: String, make: impl FnOnce() -> Option<String>) -> Option
         }
     }
     kept.retain(|_, entry| {
-        let keep = check.saturating_sub(entry.used) < KEPT_CHECKS;
+        let keep = check.saturating_sub(entry.used) < kept_checks();
         if let (false, Some(file)) = (keep, &entry.file) {
             remove_picture_file(file);
         }

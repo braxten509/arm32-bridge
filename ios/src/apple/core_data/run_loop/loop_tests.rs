@@ -32,7 +32,7 @@ fn record_main_queue(label: &'static str) {
     MAIN_QUEUE_RAN.lock().unwrap().push(label);
 }
 
-#[test]
+#[own_test]
 fn display_link_runs_at_the_screens_top_rate() {
     assert_eq!(refresh_hz(None, Some("120")), 120.0);
     assert_eq!(refresh_hz(Some("90"), Some("120")), 90.0, "the test switch wins");
@@ -40,7 +40,7 @@ fn display_link_runs_at_the_screens_top_rate() {
     assert_eq!(refresh_hz(Some("x"), Some("0")), 60.0);
 }
 
-#[test]
+#[own_test]
 fn asking_for_every_second_frame_does_not_slow_the_game() {
     let refresh = 1.0 / 120.0;
     assert_eq!(link_interval(refresh, 2, false), refresh);
@@ -52,7 +52,7 @@ fn asking_for_every_second_frame_does_not_slow_the_game() {
 }
 
 /// Work posted for later runs on the main loop once its time has come, earliest first.
-#[test]
+#[own_test]
 fn work_posted_for_later_waits_for_its_time() {
     static ORDER: Mutex<Vec<u8>> = Mutex::new(Vec::new());
     let note = |number: u8, at: f64| Later::new(at, Box::new(move || ORDER.lock().unwrap().push(number)));
@@ -73,7 +73,7 @@ fn work_posted_for_later_waits_for_its_time() {
 }
 
 /// A timer created with plain `alloc`/`init` answers like an invalidated timer.
-#[test]
+#[own_test]
 fn plain_alloc_init_timer_can_be_invalidated() {
     ready();
     let class = runtime::class_named("NSTimer");
@@ -84,7 +84,7 @@ fn plain_alloc_init_timer_can_be_invalidated() {
 }
 
 /// Each turn drains only main-queue blocks queued before it, skipping private modes and nesting.
-#[test]
+#[own_test]
 fn turn_runs_only_main_queue_blocks_queued_before_it() {
     let run_loop: &'static Loop = Box::leak(Box::new(Loop::new()));
     let turn = |mode: &str| run_loop_until(run_loop, Some(ALREADY_OVER), true, mode);
@@ -119,7 +119,7 @@ fn turn_runs_only_main_queue_blocks_queued_before_it() {
 }
 
 /// A main-queue block that unwinds still clears the draining flag so later blocks execute.
-#[test]
+#[own_test]
 fn main_queue_block_that_unwinds_leaves_queue_running() {
     static RAN: AtomicBool = AtomicBool::new(false);
     let run_loop: &'static Loop = Box::leak(Box::new(Loop::new()));
@@ -132,7 +132,7 @@ fn main_queue_block_that_unwinds_leaves_queue_running() {
 }
 
 /// The turn's autorelease pool drains after the commit so autoreleased objects live through it.
-#[test]
+#[own_test]
 fn turn_autoreleased_object_lives_through_commit() {
     const ISA: usize = 0x7000_0000;
     counted::count_class(ISA);
@@ -157,7 +157,7 @@ fn turn_autoreleased_object_lives_through_commit() {
 }
 
 /// A run without an end time goes on round after round, until the loop is told to stop.
-#[test]
+#[own_test]
 fn running_the_loop_goes_on_until_it_is_stopped() {
     static ROUNDS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
     static STOPPED_LOOP: Loop = Loop::new();

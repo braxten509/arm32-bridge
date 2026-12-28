@@ -38,7 +38,7 @@ extern "C" fn host_dealloc(_: Id, _: Sel) {
     CXX_EVENTS.lock().unwrap().push("host dealloc");
 }
 
-#[test]
+#[own_test]
 fn load_runs_parents_first_then_categories_and_initialize_runs_once_before_first_message() {
     host_class("G32HostRoot");
     let fake = Fake::new();
@@ -93,7 +93,7 @@ fn load_runs_parents_first_then_categories_and_initialize_runs_once_before_first
     assert_eq!(*calls.lock().unwrap(), [(0x2301, base_class), (0x2301, sub_class)]);
 }
 
-#[test]
+#[own_test]
 fn other_threads_wait_for_initialize_and_the_owner_may_reenter() {
     host_class("G32HostRootI");
     let fake = Fake::new();
@@ -156,7 +156,7 @@ fn other_threads_wait_for_initialize_and_the_owner_may_reenter() {
     assert!(log[end + 1..].contains(&2) && log[end + 1..].contains(&0));
 }
 
-#[test]
+#[own_test]
 fn framework_category_initialize_runs_for_the_class_and_its_subclasses() {
     let root = host_class("G32HostRootC");
     let leaf = runtime::lock().define_class("G32HostLeafC", root, 16);
@@ -216,7 +216,7 @@ fn framework_category_initialize_runs_for_the_class_and_its_subclasses() {
     assert_eq!(*calls.lock().unwrap(), [root_guest, kid_class, leaf_guest]);
 }
 
-#[test]
+#[own_test]
 fn framework_categories_reach_subclasses_from_guest_and_host() {
     let parent = host_class("G32HostObj");
     let sub = runtime::lock().define_class("G32HostStr", parent, 16);
@@ -279,7 +279,7 @@ fn framework_categories_reach_subclasses_from_guest_and_host() {
     assert_eq!(mirror::call_host(implementation, &args).x[0] as u32, 16);
 }
 
-#[test]
+#[own_test]
 fn cxx_constructors_run_after_alloc_parents_first_and_destructors_at_dealloc_children_first() {
     {
         let mut runtime_state = runtime::lock();
@@ -376,7 +376,7 @@ fn cxx_constructors_run_after_alloc_parents_first_and_destructors_at_dealloc_chi
 /// Superviews and collections retain the object so the game's release is not the
 /// last; once the final holder releases it, `-dealloc` and `[super dealloc]` free it,
 /// later framework messages do nothing, and the bridge returns nil to the game.
-#[test]
+#[own_test]
 fn game_object_deallocs_when_its_last_holder_lets_go() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -461,7 +461,7 @@ fn game_object_deallocs_when_its_last_holder_lets_go() {
 /// SpellCraft's item slots do): Apple's `-dealloc` just nests on the stack.
 /// Near the translator's nesting limit one waits for the safe point a level
 /// up instead of failing, so every link is still freed.
-#[test]
+#[own_test]
 fn long_chain_of_deallocs_frees_every_link() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

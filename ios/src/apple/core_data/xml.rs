@@ -415,7 +415,7 @@ fn windows_1252(byte: u8) -> char {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
@@ -438,7 +438,7 @@ mod tests {
     /// Elements, attributes (either quote, entities decoded), text and
     /// CDATA in order; empty elements start and end; the declaration and
     /// the DOCTYPE are skipped; broken XML says where.
-    #[test]
+    #[own_test]
     fn xml_is_read_into_events_in_order() {
         let text = "<?xml version=\"1.0\"?>\n<!DOCTYPE map>\n<!-- a map -->\n<map w='2' name=\"a &amp; b\">\n <tile gid=\"1\"/>\n <data>AB&lt;C<![CDATA[x<y]]></data>\n</map>\n";
         assert_eq!(

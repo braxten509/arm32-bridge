@@ -15,7 +15,7 @@ mod requests;
 mod storage;
 mod values;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod store_kit_tests;
 
 use super::extras;
@@ -49,12 +49,12 @@ pub fn register(registry: &mut Registry) {
     missing_methods::register(registry);
 }
 
-/// Posts StoreKit callbacks to the main run loop, or to the active test loop under `cfg(test)`.
+/// Posts StoreKit callbacks to the main run loop, or to the active test loop while the own tests run.
 ///
 /// Running test callbacks on the test thread's own loop prevents parallel tests
 /// running the main loop from interleaving delivery order.
 pub(super) fn post(work: Work) {
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     if let Some(run_loop) = store_kit_tests::OWN_LOOP.with(|loop_cell| loop_cell.get()) {
         return run_loop::post_to(run_loop, work);
     }

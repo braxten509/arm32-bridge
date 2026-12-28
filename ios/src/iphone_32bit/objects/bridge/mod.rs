@@ -22,19 +22,19 @@ mod lookup;
 mod proxies;
 mod specials;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod dispatch_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod framework_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod kvo_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod lifecycle_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod proxies_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod specials_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod test_support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -52,7 +52,7 @@ use crate::apple_objects::runtime;
 
 use super::classes::GuestClasses;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use block_signatures::fallback_block_signature;
 pub use blocks::{in_wrapper_scope, set_block_owner};
 pub(crate) use blocks::{set_wrapper_fallback_signature, wrapper_guest};

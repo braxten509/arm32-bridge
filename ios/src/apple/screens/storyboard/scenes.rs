@@ -301,7 +301,7 @@ fn implicit_nib_for(this: Id) -> Option<(String, Id)> {
 }
 
 fn nib_class() -> Class {
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     if super::TEST_NIB_READY.load(std::sync::atomic::Ordering::Acquire) {
         if let Some(class) = runtime::existing_class(super::TEST_NIB_CLASS, false) {
             return class;

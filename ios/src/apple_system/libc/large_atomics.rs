@@ -208,12 +208,12 @@ unsafe fn change_pair(place: *mut u8, change: impl Fn([u64; 2]) -> [u64; 2]) -> 
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
     /// A mismatch must leave the target alone and tell what is there, for both ways of doing it.
-    #[test]
+    #[own_test]
     fn exchange_and_compare_agree_for_pairs_and_large_values() {
         unsafe fn check<const WORDS: usize>() {
             #[repr(align(16))]

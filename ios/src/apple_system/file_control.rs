@@ -186,13 +186,13 @@ fn refused(error: i32) -> i32 {
     -1
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
     use std::os::fd::AsRawFd;
 
     /// SQLite asks whether anybody holds a lock, takes one, and trusts a flush only when it is real.
-    #[test]
+    #[own_test]
     fn locks_and_flushes_answer_as_darwins() {
         let path = std::env::temp_dir().join(format!("file-control-{}", std::process::id()));
         let [first, second] = [(); 2].map(|()| {

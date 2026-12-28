@@ -143,7 +143,7 @@ fn texts(list: Id) -> Vec<String> {
 }
 
 /// Checks that `-setDictionary:` replaces all entries and nil clears the table.
-#[test]
+#[own_test]
 fn set_dictionary_replaces_every_entry() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -165,7 +165,7 @@ fn set_dictionary_replaces_every_entry() {
 }
 
 /// Checks that `mutableCopy` retains each entry so the copy outlives earlier owners.
-#[test]
+#[own_test]
 fn mutable_copies_keep_their_entries() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -188,7 +188,7 @@ fn mutable_copies_keep_their_entries() {
 }
 
 /// Checks fast UTF-16 key comparison for plain strings while invoking custom `-isEqual:` overrides.
-#[test]
+#[own_test]
 fn string_keys_compare_text_and_custom_is_equal_is_asked() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -217,7 +217,7 @@ fn string_keys_compare_text_and_custom_is_equal_is_asked() {
 }
 
 /// Checks that copying foreign class-cluster collections reads through their primitive methods.
-#[test]
+#[own_test]
 fn copies_read_other_collections_through_their_primitive_methods() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -267,7 +267,7 @@ fn copies_read_other_collections_through_their_primitive_methods() {
 }
 
 /// Checks that `-addObjectsFromArray:` retains every entry added to the destination array.
-#[test]
+#[own_test]
 fn apple_adding_from_another_array_keeps_each_entry() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -284,7 +284,7 @@ fn apple_adding_from_another_array_keeps_each_entry() {
 }
 
 /// Checks that `-removeObjectIdenticalTo:` removes by object pointer identity only.
-#[test]
+#[own_test]
 fn apple_remove_identical_removes_only_that_object() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -295,7 +295,7 @@ fn apple_remove_identical_removes_only_that_object() {
 }
 
 /// Checks that non-primitive array and dictionary methods route through subclass primitives.
-#[test]
+#[own_test]
 fn apple_collection_methods_go_through_subclass_primitives() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -389,7 +389,7 @@ fn apple_collection_methods_go_through_subclass_primitives() {
 }
 
 /// Checks that overriding only `-objectForKey:` still routes value reads through the override.
-#[test]
+#[own_test]
 fn apple_subclass_overriding_one_reading_primitive_is_read_through_it() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -407,7 +407,7 @@ fn apple_subclass_overriding_one_reading_primitive_is_read_through_it() {
 }
 
 /// Checks merge sort with a non-total-order comparator and 32-bit `NSComparisonResult` values.
-#[test]
+#[own_test]
 fn apple_sorting_takes_any_comparator() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -432,7 +432,7 @@ fn apple_sorting_takes_any_comparator() {
 }
 
 /// Checks immutable `-copy`, catchable out-of-bounds/nil exceptions, and dictionary key copying.
-#[test]
+#[own_test]
 fn apple_collections_copy_raise_and_copy_keys_as_foundation_does() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

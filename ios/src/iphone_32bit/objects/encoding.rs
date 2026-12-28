@@ -356,7 +356,7 @@ impl Parser<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
@@ -364,7 +364,7 @@ mod tests {
         Signature::parse("{CGRect={CGPoint=ff}{CGSize=ff}}@:").unwrap().ret
     }
 
-    #[test]
+    #[own_test]
     fn method_types_parse_with_offsets_qualifiers_and_class_names() {
         let signature = Signature::parse("c16@0:4@\"UIApplication\"8r^{__CFDictionary=}12").unwrap();
         assert_eq!(signature.ret, Ty::Char { signed: true });
@@ -390,7 +390,7 @@ mod tests {
         assert!(Signature::parse("v@:{CGPoint=ff").is_err());
     }
 
-    #[test]
+    #[own_test]
     fn armv7_sizes_alignment_and_struct_returns() {
         assert_eq!((rect_type().guest_size(), rect_type().guest_align()), (16, 4));
         assert!(rect_type().guest_returns_in_memory() && rect_type().is_cgfloat_struct());
@@ -403,7 +403,7 @@ mod tests {
         assert_eq!((mixed.guest_size(), mixed.guest_align()), (16, 4));
     }
 
-    #[test]
+    #[own_test]
     fn argument_words_pack_without_even_register_padding() {
         // self, _cmd, int, double, float -> words 0,1,2,3-4,5
         let signature = Signature::parse("v@:idf").unwrap();
@@ -417,7 +417,7 @@ mod tests {
         assert_eq!(Signature::parse("v@:c@").unwrap().guest_arg_words(), [0, 1, 2, 3]);
     }
 
-    #[test]
+    #[own_test]
     fn framework_table_parses_and_has_each_selector_once() {
         let table = super::super::selectors::FrameworkSelectors::builtin();
         assert!(table.len() > 500);
@@ -435,7 +435,7 @@ mod tests {
         assert!(table.get("noSuchSelector:").is_none());
     }
 
-    #[test]
+    #[own_test]
     fn host_methods_taking_single_float_have_float_rows() {
         // Our framework methods that take a C float (f32), not a CGFloat. A
         // game may implement the same selector name on its own class (the

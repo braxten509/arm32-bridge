@@ -117,7 +117,7 @@ fn product_of(transaction: Id) -> String {
     ))
 }
 
-#[test]
+#[own_test]
 fn product_requests_fail_as_when_the_store_cannot_be_reached() {
     let delegate = start();
     // As main-loop work: the queue's answers wait on the main loop in tests,
@@ -137,7 +137,7 @@ fn product_requests_fail_as_when_the_store_cannot_be_reached() {
     });
 }
 
-#[test]
+#[own_test]
 fn observers_hear_each_transaction_once_while_they_listen() {
     let listener = start();
     run_loop::as_main(|| {
@@ -206,7 +206,7 @@ fn observers_hear_each_transaction_once_while_they_listen() {
 }
 
 /// Verifies observers hear `Purchasing` inside `addPayment:`, then final state later.
-#[test]
+#[own_test]
 fn observers_hear_purchasing_inside_add_payment_then_the_end() {
     let observer = start();
     run_loop::as_main(|| {
@@ -311,7 +311,7 @@ fn observers_hear_purchasing_inside_add_payment_then_the_end() {
     });
 }
 
-#[test]
+#[own_test]
 fn restoring_brings_back_nothing_and_says_it_is_done() {
     let observer = start();
     run_loop::as_main(|| {
@@ -326,7 +326,7 @@ fn restoring_brings_back_nothing_and_says_it_is_done() {
     });
 }
 
-#[test]
+#[own_test]
 fn payments_fail_as_when_the_store_cannot_be_reached() {
     let observer = start();
     run_loop::as_main(|| {

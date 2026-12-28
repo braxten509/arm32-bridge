@@ -18,7 +18,7 @@ mod ivars;
 mod metadata;
 mod system_code;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod reflect_tests;
 
 use crate::loader::symbols::Registry;

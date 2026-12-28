@@ -93,7 +93,7 @@ pub(crate) fn heard_by(finger: i32) -> Option<Id> {
 }
 
 /// Returns the active touch sequence number for `finger` so tests can trigger timers directly.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) fn touch_seq(finger: i32) -> u64 {
     TOUCHES
         .lock()
@@ -104,7 +104,7 @@ pub(crate) fn touch_seq(finger: i32) -> u64 {
 }
 
 /// Delivers a synthetic finger change through the same path as Android.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) fn deliver_in(window: Id, finger: i32, phase: Phase, point: Point) {
     deliver_samples_in(
         window,
@@ -120,8 +120,8 @@ pub(crate) fn deliver_in(window: Id, finger: i32, phase: Phase, point: Point) {
 
 fn deliver_samples_in(window: Id, finger: i32, phase: Phase, sample: Sample, history: Vec<Sample>) {
     // A new finger stops every scroll that coasts, so another test's must not run meanwhile.
-    #[cfg(test)]
-    let _turn = run_loop::main_turn();
+    #[cfg(feature = "own_tests")]
+    let _turn = crate::own_tests::running().then(run_loop::main_turn);
     if window == 0 {
         return;
     }
@@ -354,7 +354,7 @@ fn deliver_samples(finger: i32, phase: Phase, mut sample: Sample, mut history: V
     deliver_samples_in(window_under(sample.point), finger, phase, sample, history);
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn active_touch_object(finger: i32) -> Option<Id> {
     TOUCHES
         .lock()

@@ -89,7 +89,7 @@ fn metadata() -> ObjcMetadata32 {
     }
 }
 
-#[test]
+#[own_test]
 fn lookup_walks_game_classes_then_reports_the_framework_class() {
     let table = GuestClasses::from_metadata(&metadata()).unwrap();
     let found = |class, selector| match table.lookup(class, selector) {
@@ -131,7 +131,7 @@ fn lookup_walks_game_classes_then_reports_the_framework_class() {
     assert_eq!(own, ["draw", "layout", "shake"]);
 }
 
-#[test]
+#[own_test]
 fn methods_added_at_run_time_are_found_and_not_doubled() {
     let mut table = GuestClasses::from_metadata(&metadata()).unwrap();
     assert!(table.add_method(0x2000, "jump", 0x51, "v8@0:4"));

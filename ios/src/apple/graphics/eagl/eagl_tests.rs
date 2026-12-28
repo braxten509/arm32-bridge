@@ -10,7 +10,7 @@ use super::capture::{present_corners, quarter_turn, turn_for_picture};
 use super::present::frames_show;
 
 /// A GL view's frames follow the committed picture list once present, or window membership before.
-#[test]
+#[own_test]
 fn gl_views_frames_show_with_the_list_that_puts_it_up() {
     assert!(!frames_show(true, Some(false)), "the garden waits for its list");
     assert!(
@@ -25,7 +25,7 @@ fn gl_views_frames_show_with_the_list_that_puts_it_up() {
 }
 
 /// Straight layers keep identity UVs while quarter turns rotate texture coordinates either way.
-#[test]
+#[own_test]
 fn present_corners_turn_the_picture_and_straight_stays_straight() {
     let straight = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
     assert_eq!(present_corners(None), straight);
@@ -50,7 +50,7 @@ fn present_corners_turn_the_picture_and_straight_stays_straight() {
 }
 
 /// Only tall portrait buffers are rotated by a quarter turn; wide buffers and half turns stay straight.
-#[test]
+#[own_test]
 fn only_tall_pictures_are_turned() {
     let quarter = Some((0.0, -1.0, 1.0, 0.0));
     assert_eq!(turn_for_picture(quarter, (640, 1136)), quarter);

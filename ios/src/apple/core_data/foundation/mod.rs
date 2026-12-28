@@ -31,9 +31,9 @@ mod process;
 mod shared_observers;
 mod task_progress;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod cloud_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod foundation_tests;
 
 use crate::apple::core_data::string;

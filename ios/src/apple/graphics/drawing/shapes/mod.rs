@@ -25,7 +25,7 @@ mod providers;
 mod reversed;
 mod stroke;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod shapes_tests;
 
 use crate::loader::symbols::Registry;

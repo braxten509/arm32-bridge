@@ -145,12 +145,12 @@ pub(super) fn page_after_tap(current: isize, count: isize, x: f64, size: Size) -
     clamp_page(if x < middle { current - 1 } else { current + 1 }, count)
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
     /// Dots are centred and a tap moves one page toward its side of the current dot, never past the ends.
-    #[test]
+    #[own_test]
     fn page_taps_move_one_page_toward_their_side() {
         let size = Size {
             width: 100.0,

@@ -25,7 +25,13 @@ const MAX_LABEL_PIXELS: f64 = 16e6;
 const SHRINK_FIT_MARGIN: f64 = 0.999;
 
 /// Maximum cached label PNGs kept when not running tests (tests keep every file).
-const KEPT_TEXT_FILES: usize = if cfg!(test) { usize::MAX } else { 256 };
+fn kept_text_files() -> usize {
+    if crate::own_tests::running() {
+        usize::MAX
+    } else {
+        256
+    }
+}
 
 /// What a UILabel shows (or a UIButton's title): its text drawn in its
 /// bounds as -[UILabel drawTextInRect:] does.
@@ -89,7 +95,7 @@ impl TextFiles {
     /// The files for one screen's looks (made by `make` the first time);
     /// beyond `keep` files the least recently used ones not on this screen
     /// are deleted.
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     pub(super) fn files(
         &mut self,
         looks: &[&TextLook],
@@ -253,8 +259,8 @@ pub fn text_pictures(looks: &[&TextLook], scale: f64) -> Vec<Option<String>> {
             .and_then(|bytes| write_png_file(&format!("text \"{}\"", look.text), &bytes))
     };
     // Tests keep every file: side by side, one test's screens would delete
-    // the files another is about to read (`compose::cache::KEPT_CHECKS`).
-    made.files_parallel(looks, scale, KEPT_TEXT_FILES, &draw)
+    // the files another is about to read (`compose::cache::kept_checks`).
+    made.files_parallel(looks, scale, kept_text_files(), &draw)
 }
 
 /// Renders plain UTF-8 text onto a white-backed top-down RGBA bitmap for thumbnails.

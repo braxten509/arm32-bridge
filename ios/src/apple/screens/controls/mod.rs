@@ -119,17 +119,17 @@ mod wheel_motion;
 mod wheel_picker;
 mod writing;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod alerts_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod buttons_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod controls_drawing_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod scroll_drag_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod scroll_motion_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tables_and_system_tests;
 
 use crate::loader::symbols::Registry;
@@ -149,7 +149,7 @@ pub(crate) use button_layout::{button_title_view, is_system_button_picture};
 pub(crate) use buttons::{button_take_content, show_ready_made};
 pub(crate) use control::{control_touches_ended, listens_for, send_actions};
 pub(crate) use control_parts::slide;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use field_looks::field_words;
 pub(crate) use field_looks::{field_pieces, is_on_clear};
 pub(crate) use font_descriptor_traits::{attributes_with_traits, traits_of_attributes};
@@ -173,7 +173,7 @@ pub(in crate::apple::screens) use page_and_split::view_joined_window as controll
 #[cfg(target_os = "android")]
 pub use presses::cancel_all;
 pub use presses::{hardware_key, KeyFromPhone};
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use scroll::set_test_tracking;
 pub(crate) use scroll::{
     clamp_content_offset, content_offset_of, insets_around, scroll_to_offset, scrolling, stay_within_end, tracking,

@@ -1,6 +1,6 @@
 //! Unit tests for `CFNetwork` messages, authentication, hosts, proxies, FTP listings, and Bonjour.
 //!
-//! Compiled under `#[cfg(test)]` by `super::mod`. Uses `crate::apple::core_data::{collections,
+//! Compiled under `#[cfg(feature = "own_tests")]` by `super::mod`. Uses `crate::apple::core_data::{collections,
 //! data, string}`, `crate::apple_objects::runtime`, and `crate::loader::{run, symbols}`.
 //!
 //! Main parts, in order: shared symbol lookup helpers and unit tests covering `CFHTTPMessage`,
@@ -30,7 +30,7 @@ fn data_object(name: &str) -> Id {
     unsafe { *(address as *const Id) }
 }
 
-#[test]
+#[own_test]
 fn http_message_parses_serializes_and_copies_with_type_ids() {
     setup();
     let get_type_id: extern "C" fn() -> usize = unsafe { std::mem::transmute(function("CFHTTPMessageGetTypeID")) };
@@ -106,7 +106,7 @@ fn http_message_parses_serializes_and_copies_with_type_ids() {
     cf_release(request);
 }
 
-#[test]
+#[own_test]
 fn http_authentication_applies_basic_and_digest_credentials() {
     setup();
     let create_response: extern "C" fn(usize, isize, Id, Id) -> Id =
@@ -177,7 +177,7 @@ fn http_authentication_applies_basic_and_digest_credentials() {
     assert!(digest_header.contains("response=\""));
 }
 
-#[test]
+#[own_test]
 fn host_proxy_diagnostics_ftp_and_net_services_work_offline() {
     setup();
     // CFHost resolves localhost offline into an Apple sockaddr_in.

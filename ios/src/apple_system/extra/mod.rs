@@ -8,7 +8,7 @@
 //! and stdio wrappers, string and environment helpers, `uname`/`atexit`, and `register`.
 
 mod attributes;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod extra_tests;
 mod locale;
 mod locale_objects;

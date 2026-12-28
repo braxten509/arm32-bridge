@@ -233,11 +233,11 @@ fn paragraph_around(units: &[u16], at: usize) -> Units<usize> {
     before.map_or(0, |place| place + 1)..after.map_or(units.len(), |place| at + place)
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::{paragraph_around, word_around};
 
-    #[test]
+    #[own_test]
     fn taps_take_whole_words_and_paragraphs() {
         let units: Vec<u16> = "One, two\nthree".encode_utf16().collect();
         assert_eq!(word_around(&units, 1), 0..3);

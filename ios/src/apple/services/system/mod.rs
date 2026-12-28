@@ -22,7 +22,7 @@ mod secure_archives;
 pub(crate) mod time_zone;
 pub(crate) mod unarchiver;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod archive_tests;
 
 pub(crate) use pasteboard_providers::apply_options;
@@ -35,7 +35,7 @@ use crate::loader::symbols::Registry;
 
 pub use encoding::{guest_memory, set_guest_memory, GuestMemory};
 pub(crate) use encoding::{guest_memory_at, type_size};
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use motion::MOTION_TEST_LOCK;
 pub use motion::{
     deliver_accelerometer, deliver_attitude, deliver_gyroscope, deliver_magnetometer, on_app_paused,

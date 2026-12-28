@@ -19,7 +19,7 @@ mod system_sounds;
 pub(crate) mod tone;
 mod unit_controls;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod sound_tests;
 
 use std::io::{Seek, SeekFrom, Write};
@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use crate::loader::symbols::Registry;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use graph_render::render_input;
 pub(crate) use graph_render::{pan_gains, Stream, MAX_RENDER_BYTES};
 pub(super) use presentation::Presentation;

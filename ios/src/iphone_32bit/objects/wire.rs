@@ -179,7 +179,7 @@ impl guest_apple::ObjectBridge for FrameworkObjects {
 }
 
 /// The runner's bridge for tests: one with no game classes.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub fn test_bridge() -> &'static Mutex<Bridge> {
     BRIDGE.get_or_init(|| Mutex::new(Bridge::new(&ObjcMetadata32::default()).unwrap()))
 }

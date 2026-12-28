@@ -109,7 +109,7 @@ fn hand_to_queue(target: Id) {
 }
 
 /// Operations retain their dependencies so a waited-on game operation cannot dealloc early.
-#[test]
+#[own_test]
 fn operation_holds_its_dependencies() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -125,7 +125,7 @@ fn operation_holds_its_dependencies() {
 }
 
 /// `-completionBlock` returns the block retained and autoreleased so concurrent replacement is safe.
-#[test]
+#[own_test]
 fn completion_block_getter_outlives_replacement() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -150,7 +150,7 @@ fn completion_block_getter_outlives_replacement() {
 }
 
 /// A queued operation outlives the `-start` in which it finishes itself, then deallocs afterward.
-#[test]
+#[own_test]
 fn queued_operation_outlives_its_own_finish() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -171,7 +171,7 @@ fn queued_operation_outlives_its_own_finish() {
 }
 
 /// An operation finished later via `isFinished` without KVO deallocs on the poller thread.
-#[test]
+#[own_test]
 fn poller_finished_operation_deallocs() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -186,7 +186,7 @@ fn poller_finished_operation_deallocs() {
     );
 }
 
-#[test]
+#[own_test]
 fn completion_runs_after_the_operation_leaves_its_serial_queue() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

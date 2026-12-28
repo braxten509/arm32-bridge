@@ -24,7 +24,7 @@ use crate::apple_objects::runtime;
 /// Round corners that clip, masks and shadows are drawn into pictures:
 /// what the corners, the bounds or the mask's clear part cut away is
 /// clear, and the shadow lies under the layer, moved by its offset.
-#[test]
+#[own_test]
 fn clipped_masked_and_shadowed_layers_become_pictures() {
     setup();
     let _files = TEXT_FILES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -163,7 +163,7 @@ fn clipped_masked_and_shadowed_layers_become_pictures() {
 /// A layer turned in 3D with perspective (`m34`) is drawn with it: its line
 /// carries the projective part; turned away with `doubleSided` off, it
 /// isn't drawn.
-#[test]
+#[own_test]
 fn layers_turned_in_3d_keep_their_perspective_and_back_faces_hide() {
     setup();
     let parent = new_view("UIView", rect(0.0, 0.0, 300.0, 300.0));
@@ -199,7 +199,7 @@ fn layers_turned_in_3d_keep_their_perspective_and_back_faces_hide() {
 /// `doubleSided` NO hides only the layer's own contents, and only when its
 /// plane faces away (its normal's z): a mirrored layer still shows, and
 /// the sublayers of one turned away still draw (theirs default to YES).
-#[test]
+#[own_test]
 fn one_sided_layers_hide_only_their_own_contents_when_turned_away() {
     setup();
     let parent = new_view("UIView", rect(0.0, 0.0, 300.0, 300.0));
@@ -234,7 +234,7 @@ fn one_sided_layers_hide_only_their_own_contents_when_turned_away() {
 }
 
 /// A replicator's copies run its sublayers' animations `instanceDelay` apart.
-#[test]
+#[own_test]
 fn replicator_copies_run_instance_delay_apart() {
     setup();
     let parent = new_view("UIView", rect(0.0, 0.0, 300.0, 300.0));
@@ -279,7 +279,7 @@ fn replicator_copies_run_instance_delay_apart() {
 /// Turned 60 degrees about y with `m34 = -1/200`, a 100-point square centred at `(100, 100)`
 /// spans x 68 to 121, with its near left edge spanning y 36 to 164 and its far right edge 59 to
 /// 141 rather than the affine skew from x 53 to 147.
-#[test]
+#[own_test]
 fn layers_turned_in_3d_keep_their_perspective_inside_groups() {
     setup();
     let _files = TEXT_FILES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -324,7 +324,7 @@ fn layers_turned_in_3d_keep_their_perspective_inside_groups() {
 
 /// A rasterized layer is drawn as one picture and its opacity applies to
 /// it as a whole (overlapping sublayers don't show through each other).
-#[test]
+#[own_test]
 fn rasterized_layers_fade_as_one_picture() {
     setup();
     let _files = TEXT_FILES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

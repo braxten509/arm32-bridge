@@ -13,7 +13,7 @@ mod offline;
 mod playback;
 mod properties;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod audio_queue_tests;
 
 use std::collections::{HashMap, VecDeque};
@@ -47,10 +47,9 @@ pub(super) const MAX_CHANNELS: u32 = 64;
 pub(super) const MAX_SAMPLE_RATE: f64 = 1e7;
 
 /// Maximum time Stop, Reset, and Dispose wait for an in-flight callback on another thread.
-#[cfg(not(test))]
 const CALLBACK_WAIT: Duration = Duration::from_secs(2);
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 thread_local! {
     /// How long this thread's Stop, Reset and Dispose wait: in tests only a hung run ends the
     /// wait, unless the test asks for another limit.
@@ -174,7 +173,7 @@ impl Queue {
         let deadline = limit.map(|duration| Instant::now() + duration);
         let mut busy = self.busy.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         while busy.depth > 0 && busy.owner != Some(me) {
-            #[cfg(test)]
+            #[cfg(feature = "own_tests")]
             crate::apple::shared::test_gate::about_to_block();
             busy = match deadline {
                 None => self.idle.wait(busy).unwrap_or_else(|poisoned| poisoned.into_inner()),
@@ -202,9 +201,10 @@ impl Queue {
 
 /// Returns how long Stop, Reset, and Dispose wait for a callback on another thread.
 pub(super) fn callback_wait() -> Duration {
-    #[cfg(test)]
-    return CALLBACK_WAIT_HERE.get();
-    #[cfg(not(test))]
+    #[cfg(feature = "own_tests")]
+    if crate::own_tests::running() {
+        return CALLBACK_WAIT_HERE.get();
+    }
     CALLBACK_WAIT
 }
 

@@ -20,7 +20,7 @@ static CHANGES: Changes = Changes::new();
 /// Marks made on non-main threads so the main loop avoids sleeping past cross-thread updates.
 static ELSEWHERE: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 thread_local! {
     /// Per-thread change counter for tests so parallel tests do not disturb each other's skip checks.
     static LOCAL: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -92,17 +92,15 @@ impl Dirty {
 
 /// Marks `object` as changed so `pictures` can rebuild its subtree on the next commit.
 pub fn changed(object: Id) {
-    #[cfg(test)]
-    {
+    #[cfg(feature = "own_tests")]
+    if crate::own_tests::running() {
         CHANGES.generation.fetch_add(1, Ordering::Relaxed);
         LOCAL.with(|counter| counter.set(counter.get() + 1));
         DIRTY.with(|dirty_set| dirty_set.borrow_mut().push(object));
+        return;
     }
-    #[cfg(not(test))]
-    {
-        CHANGES.mark(object, || {});
-        wake_if_elsewhere();
-    }
+    CHANGES.mark(object, || {});
+    wake_if_elsewhere();
 }
 
 /// Returns how many marks non-main threads have recorded so the main loop skips sleeping.
@@ -113,11 +111,11 @@ pub fn elsewhere() -> u64 {
 /// Bumps the counter without marking a specific object (for scroll steps, GL frames, or image loads).
 pub fn touch() {
     CHANGES.generation.fetch_add(1, Ordering::Relaxed);
-    #[cfg(test)]
-    {
+    #[cfg(feature = "own_tests")]
+    if crate::own_tests::running() {
         LOCAL.with(|counter| counter.set(counter.get() + 1));
+        return;
     }
-    #[cfg(not(test))]
     wake_if_elsewhere();
 }
 
@@ -128,50 +126,40 @@ pub fn generation() -> u64 {
 
 /// Returns the generation counter used to skip unchanged commits (thread-local in unit tests).
 pub fn commit_generation() -> u64 {
-    #[cfg(test)]
-    {
-        LOCAL.with(|counter| counter.get())
+    #[cfg(feature = "own_tests")]
+    if crate::own_tests::running() {
+        return LOCAL.with(|counter| counter.get());
     }
-    #[cfg(not(test))]
-    {
-        CHANGES.generation.load(Ordering::Relaxed)
-    }
+    CHANGES.generation.load(Ordering::Relaxed)
 }
 
 /// Takes the objects marked since the last commit (`None` if overflowed and everything is dirty).
 pub fn take_dirty() -> Option<Vec<Id>> {
-    #[cfg(test)]
-    {
-        DIRTY.with(|dirty_set| dirty_set.borrow_mut().take())
+    #[cfg(feature = "own_tests")]
+    if crate::own_tests::running() {
+        return DIRTY.with(|dirty_set| dirty_set.borrow_mut().take());
     }
-    #[cfg(not(test))]
-    {
-        CHANGES.take()
-    }
+    CHANGES.take()
 }
 
 /// Copies up to `most` pending dirty object IDs without clearing them (for diagnostic logging).
 pub fn peek_dirty(most: usize) -> Vec<Id> {
-    #[cfg(test)]
-    {
-        DIRTY.with(|dirty_set| dirty_set.borrow().objects.iter().take(most).copied().collect())
+    #[cfg(feature = "own_tests")]
+    if crate::own_tests::running() {
+        return DIRTY.with(|dirty_set| dirty_set.borrow().objects.iter().take(most).copied().collect());
     }
-    #[cfg(not(test))]
-    {
-        CHANGES
-            .dirty
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .objects
-            .iter()
-            .take(most)
-            .copied()
-            .collect()
-    }
+    CHANGES
+        .dirty
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .objects
+        .iter()
+        .take(most)
+        .copied()
+        .collect()
 }
 
 /// Wakes the main run loop when a change happens on another thread (such as background decoding).
-#[cfg(not(test))]
 fn wake_if_elsewhere() {
     if !super::run_loop::is_main_thread() {
         ELSEWHERE.fetch_add(1, Ordering::Relaxed);
@@ -179,7 +167,7 @@ fn wake_if_elsewhere() {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
@@ -187,7 +175,7 @@ mod tests {
     ///
     /// Any cross-thread mark whose counter increment was observed must already be in the taken set,
     /// or the commit would reuse a stale node and later ticks would skip it.
-    #[test]
+    #[own_test]
     fn counted_mark_is_in_the_set_the_commit_takes() {
         let changes = &Changes::new();
         changes.mark(0x10, || {

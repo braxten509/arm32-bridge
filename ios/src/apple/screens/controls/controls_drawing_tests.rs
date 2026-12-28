@@ -27,7 +27,7 @@ fn setup() {
     ONCE.call_once(run::setup);
 }
 
-#[test]
+#[own_test]
 fn bars_collection_webview_textview_and_popover_render_without_not_drawn_flags() {
     setup();
     for class_name in [
@@ -96,7 +96,7 @@ fn bars_collection_webview_textview_and_popover_render_without_not_drawn_flags()
     assert_eq!(runtime::send(popover, "isPopoverVisible", &[]) & 0xFF, 0);
 }
 
-#[test]
+#[own_test]
 fn collection_view_computes_flow_grid_reuses_cells_and_answers_hit_queries() {
     setup();
     static DEQUEUED: AtomicUsize = AtomicUsize::new(0);
@@ -182,7 +182,7 @@ fn collection_view_computes_flow_grid_reuses_cells_and_answers_hit_queries() {
     );
 }
 
-#[test]
+#[own_test]
 fn tab_bar_document_search_collation_constraints_and_outlet_collections_work() {
     setup();
     let first = new_object("UIViewController");
@@ -299,7 +299,7 @@ fn tab_bar_document_search_collation_constraints_and_outlet_collections_work() {
     assert_ne!(runtime::class_named("UIAcceleration"), 0);
 }
 
-#[test]
+#[own_test]
 fn foundation_review_regressions_streams_cookies_protocol_and_attributed_proxy() {
     setup();
     let sample = data::make(b"abcdefgh");
@@ -498,7 +498,7 @@ fn foundation_review_regressions_streams_cookies_protocol_and_attributed_proxy()
     let _ = std::fs::remove_dir_all(&folder);
 }
 
-#[test]
+#[own_test]
 fn direct_navigation_bar_hide_survives_push_and_controller_unhide_restores_it() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

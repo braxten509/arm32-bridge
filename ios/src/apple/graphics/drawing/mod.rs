@@ -49,15 +49,15 @@ mod symbols;
 mod text;
 mod ui_image;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod bitmap_fast_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod bitmap_perf_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod core_graphics_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod drawing_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use drawing_tests as tests;
 
 use crate::loader::symbols::Registry;
@@ -79,7 +79,7 @@ pub use context_calls::{
     current_ui_context, draw_image_in, draw_picture, draw_text_here, multiply_alpha, restore_state, save_state,
     set_alpha_and_blend, set_fill_in, set_stroke_in,
 };
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub use context_calls::{test_begin_context, test_end_context, test_fill, test_solid_image};
 pub(crate) use context_extras::context_color_component_count;
 pub(crate) use context_text::draw_glyph_outline_in;
@@ -102,7 +102,7 @@ pub use picture_files::{
     image_cg, noting_unready, picture_file, picture_part_file, pin_files, remove_picture_file, ui_image_clean_up,
     unpin_files,
 };
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub use picture_files::{marked_here, pin_count, test_hold_writing, writing_here, PICTURE_WRITTEN};
 pub use pixel_format::{
     layout, Bitmap, Layout, Palette, Space, ALPHA_FIRST, ALPHA_LAST, ALPHA_MASK, ALPHA_NONE, ALPHA_ONLY,
@@ -141,7 +141,7 @@ pub(crate) use picture_files::draw_log;
 pub(crate) use ui_image::{ui_image_jpeg_representation, ui_image_png_representation};
 
 pub(super) use canvas_state::Area;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) use canvas_state::LAST_LAYER;
 pub(super) use ui_image::{draw_shown, shown_image, ShownImage};
 
@@ -158,22 +158,22 @@ use pattern_tiles::set_color;
 use picture_files::write_png_file;
 use pixel_format::{over, premultiply, scaled, to_byte};
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use color_space::space_get_number_of_components;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use context_calls::{
     bitmap_context_create_image, bitmap_context_get_bytes_per_row, bitmap_context_get_data, bitmap_context_get_height,
     context_draw_image, context_fill_rect, context_set_alpha, context_set_rgb_fill_color,
     graphics_begin_image_context_with_options, graphics_end_image_context,
     graphics_get_image_from_current_image_context, graphics_pop_context, graphics_push_context, locked,
 };
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use image_decode::unfilter_rows;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use image_objects::{
     image_get_bits_per_component, image_get_bits_per_pixel, image_get_color_space, image_get_data_provider,
 };
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use pixel_format::context_supported;
 
 /// Registers Core Graphics classes, C drawing/image functions, `UIImage` methods, shapes, and text.

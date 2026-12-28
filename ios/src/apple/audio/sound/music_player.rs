@@ -60,7 +60,7 @@ pub(super) struct Queue {
 }
 
 /// Opened each time a decoder thread has got further, or ended, so a test can wait for that.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) static DECODER_MOVED: crate::apple::shared::test_gate::Gate = crate::apple::shared::test_gate::Gate::new();
 
 pub(super) struct Player {
@@ -111,7 +111,7 @@ impl Player {
                 .name("ios-music".into())
                 .spawn(move || {
                     player_ref.work();
-                    #[cfg(test)]
+                    #[cfg(feature = "own_tests")]
                     {
                         drop(player_ref);
                         DECODER_MOVED.open();
@@ -312,7 +312,7 @@ impl Player {
                         if queue.epoch == epoch {
                             queue.ended = true;
                         }
-                        #[cfg(test)]
+                        #[cfg(feature = "own_tests")]
                         {
                             drop(queue);
                             DECODER_MOVED.open();
@@ -346,7 +346,7 @@ impl Player {
                 }
                 None => queue.ended = true,
             }
-            #[cfg(test)]
+            #[cfg(feature = "own_tests")]
             {
                 drop(queue);
                 DECODER_MOVED.open();

@@ -549,7 +549,7 @@ extern "C" fn window_hidden(this: Id, _selector: Sel) -> bool {
 }
 
 /// Lets a test's window take touches without putting it on the screen every test shares.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) fn count_as_shown(window: Id) {
     property_set(window, "hidden", 0);
 }

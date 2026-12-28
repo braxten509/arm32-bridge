@@ -1,6 +1,6 @@
 //! Unit tests for Apple socket address translation, socket options, and offline lookups.
 //!
-//! Compiled under `#[cfg(test)]` by `super::mod`. Uses `super::{addresses, lookup, options,
+//! Compiled under `#[cfg(feature = "own_tests")]` by `super::mod`. Uses `super::{addresses, lookup, options,
 //! sockets}` and `crate::apple_system::io::error_location` to verify Apple-side error codes.
 //!
 //! Main parts, in order: test constants and unit tests covering IPv6 round-tripping through a
@@ -18,7 +18,7 @@ const APPLE_SO_TYPE: i32 = 0x1008;
 const APPLE_AI_NUMERICHOST: i32 = 0x4;
 
 /// An Apple IPv6 loopback address round-trips through a real socket with Apple length and family.
-#[test]
+#[own_test]
 fn apple_addresses_round_trip_through_socket() {
     let mut apple = [0u8; 28];
     apple[0] = 28;
@@ -63,7 +63,7 @@ fn apple_addresses_round_trip_through_socket() {
 }
 
 /// Offline mode refuses remote hosts and names without waiting while keeping loopback working.
-#[test]
+#[own_test]
 fn the_network_is_offline_without_waiting() {
     let _offline = crate::apple::media::web::keep_offline_setting_off();
     let descriptor = ios_socket(libc::AF_INET, libc::SOCK_STREAM, 0);
@@ -156,7 +156,7 @@ fn the_network_is_offline_without_waiting() {
     }
 }
 
-#[test]
+#[own_test]
 fn numeric_lookups_come_back_in_apple_layout() {
     let hints = AppleAddrinfo {
         flags: APPLE_AI_NUMERICHOST,

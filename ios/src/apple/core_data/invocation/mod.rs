@@ -12,7 +12,7 @@ mod encoding;
 mod message;
 mod signature;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod invocation_tests;
 
 use crate::loader::symbols::Registry;

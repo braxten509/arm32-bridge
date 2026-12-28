@@ -184,14 +184,14 @@ impl FrameworkSelectors {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
     /// A selector whose types differ by class (CALayer's `setTransform:` takes
     /// a `CATransform3D`, UIView's a `CGAffineTransform`) gets the row of the
     /// receiver's class, else the general one; a class listed twice is a mistake.
-    #[test]
+    #[own_test]
     fn rows_for_one_class_win_for_its_receivers() {
         let table = FrameworkSelectors::parse(
             "setTransform:\tv@:{CGAffineTransform=ffffff}\nsetTransform:\tv@:{CATransform3D=ffffffffffffffff}\tclass:CALayer\n",

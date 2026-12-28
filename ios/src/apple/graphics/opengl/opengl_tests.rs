@@ -14,7 +14,7 @@ use super::register;
 use super::shaders::move_global_initializers;
 use crate::loader::symbols::Registry;
 
-#[test]
+#[own_test]
 fn extension_names_reach_this_layers_own_version_of_their_function() {
     // glBindFramebufferOES must bind the drawable's framebuffer as
     // glBindFramebuffer does here, not go straight to the system's.
@@ -38,7 +38,7 @@ fn extension_names_reach_this_layers_own_version_of_their_function() {
     }
 }
 
-#[test]
+#[own_test]
 fn no_saved_shader_programs_like_the_iphone() {
     // Unity turns on a shader cache when there are formats; its file names
     // aren't unique, so shaders got each other's programs.
@@ -50,7 +50,7 @@ fn no_saved_shader_programs_like_the_iphone() {
     assert_eq!(formats, [7, 7], "no formats are written");
 }
 
-#[test]
+#[own_test]
 fn merged_list_and_astc_sizes() {
     let list = read_merged_list(
         "# comment\n\
@@ -71,7 +71,7 @@ fn merged_list_and_astc_sizes() {
     assert_eq!(picture_key(b"a"), 0xaf63_dc4c_8601_ec8c);
 }
 
-#[test]
+#[own_test]
 fn conditional_global_initializers_stay_guarded_in_main() {
     let source = "\
 #if NEED_VERTEX_COLOR

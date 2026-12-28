@@ -1,6 +1,6 @@
 //! Unit tests for `apple_system::extra` hash tables, checked formatting, and locales.
 //!
-//! Compiled only under `#[cfg(test)]` by `super`. Uses `super::attributes`, `super::locale`,
+//! Compiled only under `#[cfg(feature = "own_tests")]` by `super`. Uses `super::attributes`, `super::locale`,
 //! `super::vsnprintf_chk`, and `crate::apple_system::libc::overflows`.
 //!
 //! Main parts, in order: string hash table tests, `_chk` overflow guard tests, and Apple
@@ -11,7 +11,7 @@ use super::locale::{ios_setlocale, with_guest_ctype, APPLE_LC_ALL, APPLE_LC_CTYP
 use super::vsnprintf_chk;
 use std::ffi::CStr;
 
-#[test]
+#[own_test]
 fn hash_tables_keep_first_data_unless_replaced() {
     let table = hash_create(0);
     let (key, other) = (c"Swift.Int", c"Swift.String");
@@ -34,7 +34,7 @@ fn hash_tables_keep_first_data_unless_replaced() {
 }
 
 /// Apple's _chk calls stop the game only when the size passes the known room.
-#[test]
+#[own_test]
 fn chk_calls_check_their_room() {
     use crate::apple_system::libc::overflows;
     assert!(!overflows(16, 16));
@@ -55,7 +55,7 @@ fn chk_calls_check_their_room() {
     assert_eq!(&buffer, b"abcdefg\0");
 }
 
-#[test]
+#[own_test]
 fn setlocale_uses_apple_categories() {
     let name = |pointer: usize| unsafe {
         CStr::from_ptr(pointer as *const libc::c_char)

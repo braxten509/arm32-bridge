@@ -93,7 +93,7 @@ mod android_pointing;
 mod android_print;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod android_video;
-#[cfg(any(test, all(target_arch = "aarch64", target_os = "android")))]
+#[cfg(any(feature = "own_tests", all(target_arch = "aarch64", target_os = "android")))]
 pub mod java_text;
 
 #[cfg(target_arch = "aarch64")]

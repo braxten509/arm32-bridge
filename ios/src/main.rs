@@ -14,6 +14,7 @@ use gamebridge_ios::loader::macho::{BindKind, Image};
 fn usage() -> ExitCode {
     eprintln!("usage: ios-run fixups <program>          print the program's fix-up lists");
     eprintln!("       ios-run run <App.app> [--keep-going]  start the game (64-bit ARM only)");
+    eprintln!("       ios-run own-tests [part of a name] [--ignored]  run the own tests (builds with own_tests only)");
     ExitCode::from(2)
 }
 
@@ -22,6 +23,15 @@ fn main() -> ExitCode {
     match args.get(1).map(String::as_str) {
         Some("fixups") if args.len() == 3 => print_fixups(&args[2]),
         Some("run") if args.len() >= 3 => run(&args[2], args[3..].iter().any(|arg| arg == "--keep-going")),
+        #[cfg(all(target_arch = "aarch64", feature = "own_tests"))]
+        Some("own-tests") => {
+            let wanted = args[2..].iter().find(|arg| !arg.starts_with("--"));
+            let ignored = args[2..].iter().any(|arg| arg == "--ignored");
+            match gamebridge_ios::own_tests::run_all(wanted.map_or("", String::as_str), ignored) {
+                true => ExitCode::SUCCESS,
+                false => ExitCode::FAILURE,
+            }
+        }
         _ => usage(),
     }
 }

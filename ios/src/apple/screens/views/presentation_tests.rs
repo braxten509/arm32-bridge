@@ -33,7 +33,7 @@ fn new_test_view(class: &str, frame: Rect) -> Id {
     view_init_with_frame(runtime::send(runtime::class_named(class), "alloc", &[]), 0, frame)
 }
 
-#[test]
+#[own_test]
 fn dismissing_closes_the_stack_and_animations_complete() {
     // A shows B shows C (plain objects; only the stored links are used,
     // and the dismissed ones are let go of).
@@ -104,7 +104,7 @@ fn dismissing_closes_the_stack_and_animations_complete() {
 }
 
 /// Checks that presented views fill the landscape screen even in a portrait-bounded window.
-#[test]
+#[own_test]
 fn presented_views_fill_the_landscape_window() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -131,7 +131,7 @@ fn presented_views_fill_the_landscape_window() {
 }
 
 /// Checks that animated modal presentations slide over the presenter's view until finished.
-#[test]
+#[own_test]
 fn animated_presentations_slide_over_the_presenter() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -168,7 +168,7 @@ fn animated_presentations_slide_over_the_presenter() {
 }
 
 /// Checks that re-presenting a controller overrides an older dismissal's pending end callback.
-#[test]
+#[own_test]
 fn newer_presentation_outlives_older_dismissal_end() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -206,7 +206,7 @@ fn newer_presentation_outlives_older_dismissal_end() {
 }
 
 /// Checks that active modal transitions refuse overlapping presents/dismissals and block touches.
-#[test]
+#[own_test]
 fn running_modal_transition_refuses_more_and_takes_no_touches() {
     let _turn = typing::TEST_LOCK
         .lock()
@@ -276,7 +276,7 @@ fn running_modal_transition_refuses_more_and_takes_no_touches() {
 }
 
 /// Checks that dismissing a modal stack animates only the top screen away over the root view.
-#[test]
+#[own_test]
 fn dismissed_stack_slides_only_its_top_screen_away() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

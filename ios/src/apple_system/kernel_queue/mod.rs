@@ -11,7 +11,7 @@ mod descriptors;
 mod queue;
 mod sources;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 #[path = "kernel_queue_tests.rs"]
 mod kernel_queue_tests;
 
@@ -163,7 +163,7 @@ pub(crate) unsafe extern "C" fn event_extended(
     )
 }
 
-#[cfg(any(feature = "games_32_bit", test))]
+#[cfg(any(feature = "games_32_bit", feature = "own_tests"))]
 pub(crate) unsafe fn event_narrow(
     descriptor: i32,
     changes: *const EventNarrow,

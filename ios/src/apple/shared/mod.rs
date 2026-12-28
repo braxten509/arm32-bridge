@@ -20,7 +20,7 @@ pub(crate) mod answer_blocks;
 pub(crate) mod asking;
 pub mod bridge_hooks;
 pub mod counted;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod counted_tests;
 pub mod described;
 pub mod done_blocks;
@@ -35,13 +35,13 @@ mod process_memory;
 pub mod properties;
 mod release_turns;
 pub mod sdk_constants;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod sdk_constants_tests;
 pub mod self_counted;
 pub mod stored_settings;
 pub mod stubs;
 pub mod sweeper;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub mod test_gate;
 pub mod type_ids;
 pub(crate) mod user_check;

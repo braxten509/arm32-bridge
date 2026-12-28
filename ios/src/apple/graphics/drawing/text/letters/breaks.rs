@@ -44,11 +44,11 @@ fn after_spaces(units: &[u16]) -> Vec<(usize, bool)> {
     ends.collect()
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::{line_breaks, Break};
 
-    #[test]
+    #[own_test]
     fn lines_end_after_words_signs_and_eastern_letters_but_not_before_their_marks() {
         let ends = |text: &str| {
             let units: Vec<u16> = text.encode_utf16().collect();

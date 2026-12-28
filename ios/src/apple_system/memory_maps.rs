@@ -125,13 +125,13 @@ pub(super) fn whole_pages(address: usize, length: usize) -> usize {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
     use std::os::fd::AsRawFd;
 
     /// A file whose last bytes end a small page can still be read as text with a zero after it.
-    #[test]
+    #[own_test]
     fn mapped_files_end_in_zeros() {
         let path = std::env::temp_dir().join(format!("memory-maps-{}", std::process::id()));
         std::fs::write(&path, vec![7u8; 4096]).unwrap();

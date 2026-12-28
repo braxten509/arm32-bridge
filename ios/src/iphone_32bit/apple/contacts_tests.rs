@@ -15,7 +15,7 @@ use crate::apple::core_data::{collections, string};
 
 use super::test_support::{alloc, call, guest_of, host_of, setup};
 
-#[test]
+#[own_test]
 fn address_book_records_and_multivalues_round_trip() {
     setup();
     let word = |name: &str| mem().read_u32(crate::iphone_32bit::data_address(name).unwrap_or_else(|| panic!("{name}")));

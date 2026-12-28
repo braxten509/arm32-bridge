@@ -256,14 +256,14 @@ extern "C" fn cache_set_cost_limit(this: Id, _: Sel, most: usize) {
     });
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
     use crate::apple::core_data::string;
     use crate::loader::run;
 
     /// Beyond a limit what was used longest ago leaves, not what was put in first.
-    #[test]
+    #[own_test]
     fn full_cache_throws_out_what_was_used_longest_ago() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(run::setup);

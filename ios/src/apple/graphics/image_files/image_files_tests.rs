@@ -48,7 +48,7 @@ fn sample_rgba_png(width: usize, height: usize) -> Vec<u8> {
     encode_png(width, height, &pixels, true).expect("sample PNG encodes")
 }
 
-#[test]
+#[own_test]
 fn image_source_reads_properties_images_thumbnails_and_incremental_updates() {
     setup();
     let create_with_data: extern "C" fn(Id, Id) -> Id =
@@ -155,7 +155,7 @@ fn image_source_reads_properties_images_thumbnails_and_incremental_updates() {
     cf_release(cf_data);
 }
 
-#[test]
+#[own_test]
 fn image_destination_and_data_consumer_encode_png_jpeg_bmp_and_tiff() {
     setup();
     #[repr(C)]

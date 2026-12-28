@@ -27,7 +27,7 @@ fn settings_for(style: i64, identifier: &str) -> Settings {
     Settings::for_style(style, &info, &code, &symbol)
 }
 
-#[test]
+#[own_test]
 fn numbers_format_like_ios() {
     let us = |style| settings_for(style, "en_US");
     assert_eq!(format_number(1234.5, &us(STYLE_CURRENCY)), "$1,234.50");
@@ -77,7 +77,7 @@ fn numbers_format_like_ios() {
 }
 
 /// `-stringFromNumber:` routes through `-stringForObjectValue:` so subclasses control output.
-#[test]
+#[own_test]
 fn string_from_number_asks_string_for_object_value() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(run::setup);
@@ -92,7 +92,7 @@ fn string_from_number_asks_string_for_object_value() {
 }
 
 /// Rounding uses the 15-significant-digit decimal form like ICU rather than raw binary floats.
-#[test]
+#[own_test]
 fn apple_rounding_uses_the_decimal_form() {
     assert_eq!(rounded_text(2.675, 2, 4), "2.68", "half even, 7 is odd");
     assert_eq!(rounded_text(0.125, 2, 4), "0.12", "half even, a true half");
@@ -109,7 +109,7 @@ fn apple_rounding_uses_the_decimal_form() {
     assert_eq!(rounded_text(1.5e20, 0, 4), "150000000000000000000");
 }
 
-#[test]
+#[own_test]
 fn numbers_parse_back() {
     assert_eq!(
         parse_number("$1,234.50", &settings_for(STYLE_CURRENCY, "en_US"), false),

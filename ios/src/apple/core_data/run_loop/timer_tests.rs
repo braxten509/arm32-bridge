@@ -115,7 +115,7 @@ extern "C" fn default_fired(_this: Id, _: Sel, _timer: Id) {
 }
 
 /// Timers, display links, and delayed performs retain target/userInfo until invalidated or cancelled.
-#[test]
+#[own_test]
 fn timers_hold_their_target_until_invalidated() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -167,7 +167,7 @@ fn timers_hold_their_target_until_invalidated() {
 }
 
 /// A timer retains its target across its callback even if the callback invalidates the timer.
-#[test]
+#[own_test]
 fn timer_holds_its_target_through_its_call() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -208,7 +208,7 @@ fn timer_holds_its_target_through_its_call() {
 }
 
 /// Due timers fire earliest fire date first, and a 0-second timer starts 0.1 ms in the future.
-#[test]
+#[own_test]
 fn due_timers_fire_earliest_first() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -237,7 +237,7 @@ fn due_timers_fire_earliest_first() {
 }
 
 /// A repeating timer computes its next firing after its callback returns, letting at-once work go first.
-#[test]
+#[own_test]
 fn at_once_call_in_long_timer_comes_before_next_call() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -269,7 +269,7 @@ fn at_once_call_in_long_timer_comes_before_next_call() {
 }
 
 /// Zero-delay delayed performs increment `asked_at_once()`, while positive delays do not.
-#[test]
+#[own_test]
 fn zero_delay_perform_counts_as_asked_at_once() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -290,7 +290,7 @@ fn zero_delay_perform_counts_as_asked_at_once() {
 }
 
 /// Timers fire only in modes they were added to (common modes include the default mode).
-#[test]
+#[own_test]
 fn timers_fire_only_in_their_modes() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -320,7 +320,7 @@ fn timers_fire_only_in_their_modes() {
 }
 
 /// Adding a timer already scheduled on one loop to a second loop is ignored.
-#[test]
+#[own_test]
 fn timer_added_to_second_loop_stays_on_first() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -361,7 +361,7 @@ fn timer_added_to_second_loop_stays_on_first() {
 }
 
 /// Removing a `CADisplayLink` from a loop it is not on leaves its actual loop untouched.
-#[test]
+#[own_test]
 fn removing_display_link_from_another_loop_leaves_it_on_own() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -383,7 +383,7 @@ fn removing_display_link_from_another_loop_leaves_it_on_own() {
 }
 
 /// While a scroll view tracks, default-mode timers pause and tracking-mode timers fire.
-#[test]
+#[own_test]
 fn scroll_tracking_puts_main_loop_in_tracking_mode() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

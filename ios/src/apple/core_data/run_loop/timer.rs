@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use super::clock::now;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) use super::display_link::{
     display_link_add_to_run_loop, display_link_remove, display_link_with_target, link_interval, refresh_hz,
 };
@@ -38,7 +38,7 @@ static TIMERS_FIRED: AtomicUsize = AtomicUsize::new(0);
 
 /// Count of zero-delay timers and delayed performs scheduled on the main thread.
 static AT_ONCE: AtomicU64 = AtomicU64::new(0);
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 thread_local! {
     /// The part of `AT_ONCE` asked for on this thread, which no other test can change.
     static AT_ONCE_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -105,7 +105,7 @@ pub fn asked_at_once() -> u64 {
 }
 
 /// Returns [`asked_at_once`]'s count of the requests made on this thread alone.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn asked_at_once_here() -> u64 {
     AT_ONCE_HERE.with(|count| count.get())
 }
@@ -240,7 +240,7 @@ pub(super) fn make_timer(class: Class, interval: f64, target: Id, selector: Sel,
     hold(target, user_info);
     if interval <= 0.0 && is_main_thread() {
         AT_ONCE.fetch_add(1, Ordering::Relaxed);
-        #[cfg(test)]
+        #[cfg(feature = "own_tests")]
         AT_ONCE_HERE.with(|count| count.set(count.get() + 1));
     }
     let interval = if interval <= 0.0 {

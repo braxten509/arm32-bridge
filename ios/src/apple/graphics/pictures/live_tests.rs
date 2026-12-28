@@ -27,7 +27,7 @@ use crate::apple_objects::runtime::{self, Id};
 ///
 /// While the GL view and its ancestors stay still, the phone keeps showing its frames underneath
 /// the live scene; moving or fading the GL view (or an ancestor) forces baked frames instead.
-#[test]
+#[own_test]
 fn still_gl_view_can_be_under_live_scene() {
     setup();
     let _files = TEXT_FILES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -106,7 +106,7 @@ fn still_gl_view_can_be_under_live_scene() {
 /// A scene holds each file from when it is made (before `keep`), so a
 /// still layer made later can't push an earlier file out of a cache
 /// meanwhile. One let go, or one whose build fails partway, holds none.
-#[test]
+#[own_test]
 fn scene_holds_its_files_from_when_they_are_made() {
     setup();
     let _files = TEXT_FILES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -177,7 +177,7 @@ fn scene_holds_its_files_from_when_they_are_made() {
 /// its way), however many come after it, until it lets go; a cache letting
 /// one of its files go leaves it until then. Without a screen that says
 /// what it put up (a PC run), the last `MOST_SCENES` are kept.
-#[test]
+#[own_test]
 fn live_scenes_last_until_phone_lets_them_go() {
     setup();
     let _files = TEXT_FILES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -259,7 +259,7 @@ fn live_scenes_last_until_phone_lets_them_go() {
 /// where the game thread's own list puts it then: at the list's frame
 /// times and 0.37 of a refresh past one; and it does so on another
 /// thread while this one holds the runtime (it asks no object).
-#[test]
+#[own_test]
 fn live_scenes_show_any_moment_where_list_would() {
     setup();
     let _files = TEXT_FILES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -381,7 +381,7 @@ fn live_scenes_show_any_moment_where_list_would() {
 /// Here a rasterized, faded layer is rendered once during `Scene::build` and reused at `(200, 200)`
 /// with opacity `0.5`. Animating either the layer itself or a child inside it rejects the live
 /// scene with a descriptive reason naming the layer class.
-#[test]
+#[own_test]
 fn still_one_picture_layer_can_be_in_live_scene() {
     setup();
     let _files = TEXT_FILES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

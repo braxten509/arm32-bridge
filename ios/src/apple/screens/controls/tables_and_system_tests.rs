@@ -29,7 +29,7 @@ use crate::apple_system::mach::test_blocks::{counting, Counts};
 use crate::loader::run;
 
 /// Copied framework completion blocks are released after running, replacement, or observer removal.
-#[test]
+#[own_test]
 fn framework_completion_blocks_are_released_when_done() {
     let _offline = crate::apple::media::web::keep_offline_setting_off();
     run_loop::as_main(release_each_completion_block);
@@ -92,7 +92,7 @@ fn release_each_completion_block() {
     assert_eq!(counts.get(), (12, 9), "all but the three kept handlers were let go of");
 }
 
-#[test]
+#[own_test]
 fn control_targets_and_selection_bookkeeping_follow_uikit() {
     const DOWN: usize = 1 << 0;
     const UP_INSIDE: usize = 1 << 6;
@@ -132,7 +132,7 @@ fn control_targets_and_selection_bookkeeping_follow_uikit() {
 }
 
 /// Tables display rows at delegate heights, lay out subtitle cells, and handle tap selection.
-#[test]
+#[own_test]
 fn tables_show_their_rows_and_take_taps() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -257,7 +257,7 @@ fn tables_show_their_rows_and_take_taps() {
 }
 
 /// Tables instantiate cells only for visible rows and recycle off-screen cells via dequeue.
-#[test]
+#[own_test]
 fn tables_make_cells_only_for_the_rows_on_show() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -342,7 +342,7 @@ fn tables_make_cells_only_for_the_rows_on_show() {
 }
 
 /// The keyboard posts will/did show and hide notifications with frame userInfo across responder changes.
-#[test]
+#[own_test]
 fn the_keyboard_tells_when_it_shows_and_hides() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -410,7 +410,7 @@ fn the_keyboard_tells_when_it_shows_and_hides() {
 }
 
 /// Animated progress-bar updates ease the drawn fill while updating the stored property at once.
-#[test]
+#[own_test]
 fn progress_bars_animate_their_fill() {
     let _still = run_loop::hold_media_time();
     static ONCE: Once = Once::new();
@@ -434,7 +434,7 @@ fn progress_bars_animate_their_fill() {
 }
 
 /// `UINavigationController` lazily hosts the top controller's view and swaps it on push/pop.
-#[test]
+#[own_test]
 fn navigation_controller_hosts_and_swaps_top_controller_views() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();

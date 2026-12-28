@@ -36,7 +36,7 @@ extern "C" fn host_keep(_: Id, _: Sel, block: usize) {
     *KEPT.lock().unwrap() = mach::block_copy(block as *mut _) as usize;
 }
 
-#[test]
+#[own_test]
 fn blocks_copy_to_the_heap_and_run_when_the_host_calls_them() {
     let guest = Fake::new();
     let bridge: &'static Mutex<Bridge> =
@@ -98,7 +98,7 @@ fn blocks_copy_to_the_heap_and_run_when_the_host_calls_them() {
 }
 
 /// Verifies `BLOCK_BYREF_CALLER | BLOCK_FIELD_IS_BLOCK` (135) assigns without copying or releasing.
-#[test]
+#[own_test]
 fn block_in_byref_variable_is_neither_copied_nor_released() {
     let guest = Fake::new();
     let bridge: &'static Mutex<Bridge> =
@@ -123,7 +123,7 @@ fn block_in_byref_variable_is_neither_copied_nor_released() {
     assert_eq!(guest.u32_at(heap + 4) & 0xfffe, 2, "the block was released");
 }
 
-#[test]
+#[own_test]
 fn block_counts_change_atomically_and_saturated_counts_stay() {
     let guest = Fake::new();
     let bridge: &'static Mutex<Bridge> =
@@ -172,7 +172,7 @@ fn block_counts_change_atomically_and_saturated_counts_stay() {
     assert!(!guest.freed.lock().unwrap().contains(&byref));
 }
 
-#[test]
+#[own_test]
 fn exported_blocks_live_as_long_as_their_host_owners() {
     let host_class = {
         let mut state = runtime::lock();
@@ -246,7 +246,7 @@ fn exported_blocks_live_as_long_as_their_host_owners() {
     assert!(guest.freed.lock().unwrap().contains(&heap));
 }
 
-#[test]
+#[own_test]
 fn signatureless_blocks_use_api_fallback_signatures() {
     let guest = Fake::new();
     let bridge: &'static Mutex<Bridge> =
@@ -354,7 +354,7 @@ fn signatureless_blocks_use_api_fallback_signatures() {
     call("_Block_release", &[heap_block]);
 }
 
-#[test]
+#[own_test]
 fn generated_fallback_block_signatures_resolve_conflicts_and_subclasses() {
     crate::loader::run::setup();
     assert_eq!(

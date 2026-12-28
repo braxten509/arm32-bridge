@@ -26,7 +26,7 @@ struct Feeder {
     refused: usize,
 }
 
-#[test]
+#[own_test]
 fn offline_render_decodes_resamples_and_hands_buffers_back() {
     let parsed = audio_file::parse(&wav(22050, 0.5)).unwrap();
     assert_eq!(

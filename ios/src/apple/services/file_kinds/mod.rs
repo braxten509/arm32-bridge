@@ -9,7 +9,7 @@ mod functions;
 mod made_up;
 mod names;
 pub(crate) mod objects;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests;
 
 use std::collections::HashMap;

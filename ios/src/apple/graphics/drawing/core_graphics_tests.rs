@@ -39,7 +39,7 @@ fn data_pointer<ValueType>(name: &str) -> *const ValueType {
     address as *const ValueType
 }
 
-#[test]
+#[own_test]
 fn core_graphics_geometry_colors_fonts_and_paths_work() {
     ensure_setup();
 
@@ -171,7 +171,7 @@ fn core_graphics_geometry_colors_fonts_and_paths_work() {
     assert!(path_box(curve_path).size.height > path_tight_box(curve_path).size.height);
 }
 
-#[test]
+#[own_test]
 fn core_graphics_images_shading_layers_and_context_extras_work() {
     ensure_setup();
 
@@ -302,7 +302,7 @@ fn core_graphics_images_shading_layers_and_context_extras_work() {
     assert!(RELEASED.load(Ordering::Relaxed));
 }
 
-#[test]
+#[own_test]
 fn core_graphics_pdf_context_document_and_scanner_round_trip() {
     ensure_setup();
 

@@ -23,7 +23,7 @@ use super::{box_picture, gradient_picture, group_pictures, shape_picture};
 /// clip changes nothing when the picture lies inside the bounds, so the
 /// picture is shown as it is (no group drawn on the CPU each time the
 /// layer turns, as fight icons do); one reaching past them is still cut.
-#[test]
+#[own_test]
 fn turned_clip_that_cuts_nothing_draws_no_group() {
     let (sin, cos) = 0.3f64.sin_cos();
     let place = Transform {
@@ -78,7 +78,7 @@ fn turned_clip_that_cuts_nothing_draws_no_group() {
 /// A shadowed layer that only moves (a floating fight piece) keeps its
 /// one drawn shadow, placed where the layer now is, instead of drawing
 /// it again for every step of the move.
-#[test]
+#[own_test]
 fn moved_shadow_is_drawn_once() {
     let file = box_picture((40.0, 30.0), (0.0, 0), [1.0, 0.0, 0.0, 1.0], ([0.0; 4], 0.0), 2.0).unwrap();
     let shown = |shift_x: f64, shift_y: f64| {
@@ -136,7 +136,7 @@ fn moved_shadow_is_drawn_once() {
 /// A shadow whose strength pulses (a glow under a fight piece) is drawn
 /// once at full strength and faded as a picture, the way the phone
 /// fades any picture, instead of being drawn again for each strength.
-#[test]
+#[own_test]
 fn pulsing_shadow_is_drawn_once() {
     let file = box_picture((40.0, 30.0), (0.0, 0), [0.0, 0.0, 1.0, 1.0], ([0.0; 4], 0.0), 2.0).unwrap();
     let shown = |strength: f64| {
@@ -193,7 +193,7 @@ fn pulsing_shadow_is_drawn_once() {
 /// A fading shadowed picture (a damage number floating away): its shadow
 /// is drawn once and faded with it, as strong as drawing it faded; a
 /// shadow cast from a set path doesn't fade with the picture.
-#[test]
+#[own_test]
 fn fading_shadowed_picture_draws_its_shadow_once() {
     let file = box_picture((40.0, 30.0), (0.0, 0), [0.0, 0.0, 1.0, 1.0], ([0.0; 4], 0.0), 2.0).unwrap();
     let place = Transform {
@@ -300,7 +300,7 @@ fn fading_shadowed_picture_draws_its_shadow_once() {
 /// A group's key is short (every number formatted as text took most of
 /// a busy fight's group time), the same for the same group anywhere,
 /// and different when anything it shows changes.
-#[test]
+#[own_test]
 fn group_keys_are_short_and_tell_groups_apart() {
     let screen = Rect::new(0.0, 0.0, 568.0, 320.0);
     let place = Transform {
@@ -443,7 +443,7 @@ fn group_keys_are_short_and_tell_groups_apart() {
 
 /// A group's colours become the file's bytes directly, the same bytes
 /// as written into a premultiplied canvas and read back straight.
-#[test]
+#[own_test]
 fn group_colours_become_the_same_straight_bytes() {
     let mut colours = Vec::new();
     let mut state = 9u32;
@@ -483,7 +483,7 @@ fn group_colours_become_the_same_straight_bytes() {
 /// However big a layer is, its drawn pictures stay within the pixels a
 /// group may have (made coarser past that), so huge bounds can't use up
 /// the memory.
-#[test]
+#[own_test]
 fn drawn_pictures_have_at_most_so_many_pixels() {
     let big = (3000.0, 3000.0);
     let red = [1.0, 0.0, 0.0, 1.0];
@@ -518,7 +518,7 @@ fn drawn_pictures_have_at_most_so_many_pixels() {
 
 /// A gradient's stops are taken in location order, whatever order they
 /// were given in (as renderInContext: draws them).
-#[test]
+#[own_test]
 fn gradient_stops_go_by_location() {
     let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
     let file = gradient_picture(

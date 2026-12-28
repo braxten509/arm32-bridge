@@ -107,7 +107,7 @@ pub fn current_is_es1() -> bool {
 }
 
 /// Sets a context's recorded screen-memory dimensions in tests, as `renderbufferStorage:fromDrawable:` does.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub fn set_drawable_size(context: Id, width: i32, height: i32) {
     let mut name = 0;
     unsafe { opengl::glGetIntegerv(opengl::RENDERBUFFER_BINDING, &mut name) };

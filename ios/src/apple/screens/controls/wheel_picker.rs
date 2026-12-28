@@ -591,14 +591,14 @@ pub(in crate::apple::screens) fn pieces(this: Id) -> Vec<Piece> {
     output
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
     use crate::apple::shared::properties::property_get;
     use crate::loader::run;
 
     /// A tap turns the wheel to the row it lands on; places without a row do not count.
-    #[test]
+    #[own_test]
     fn picker_taps_find_their_row() {
         let middle = PICKER_SIZE.height / 2.0;
         let tap = |row: isize, rows: isize, y: f64| {
@@ -621,7 +621,7 @@ mod tests {
     }
 
     /// Making a picker runs `UIView`'s initializer without holding the runtime lock.
-    #[test]
+    #[own_test]
     fn pickers_can_be_made() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(run::setup);

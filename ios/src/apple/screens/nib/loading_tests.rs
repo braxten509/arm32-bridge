@@ -198,7 +198,7 @@ fn rect_of(object: Id, selector_name: &str) -> Rect {
     getter(object, selector)
 }
 
-#[test]
+#[own_test]
 fn storyboard_scenes_load_through_the_nib_reader() {
     test_classes();
     let menu = runtime::existing_class("NibTestMenuController", false)
@@ -275,7 +275,7 @@ fn storyboard_scenes_load_through_the_nib_reader() {
 }
 
 /// Caches parsed nib archives so repeated loads do not re-read from disk.
-#[test]
+#[own_test]
 fn nib_files_are_read_once() {
     test_classes();
     let folder = std::env::temp_dir().join(format!("gamebridge-nib-once-{}", std::process::id()));
@@ -302,7 +302,7 @@ fn nib_files_are_read_once() {
     assert_eq!(record(top[0]).count, 7);
 }
 
-#[test]
+#[own_test]
 fn nib_files_are_found_in_the_bundle() {
     test_classes();
     let folder = std::env::temp_dir().join(format!("gamebridge-nib-{}", std::process::id()));
@@ -361,7 +361,7 @@ fn nib_files_are_found_in_the_bundle() {
 }
 
 /// Loads `NSMainNibFile` with the app as owner so outlets populate its delegate and window.
-#[test]
+#[own_test]
 fn the_main_nib_gives_the_app_its_delegate() {
     test_classes();
     let info = Plist::Dict(vec![
@@ -438,7 +438,7 @@ fn the_main_nib_gives_the_app_its_delegate() {
 }
 
 /// Resolves `UIImageNibPlaceholder` images from the nib's bundle or falls back to a blank image.
-#[test]
+#[own_test]
 fn nib_image_placeholders_become_images() {
     test_classes();
     let folder = std::env::temp_dir().join(format!("gamebridge-nib-image-{}", std::process::id()));

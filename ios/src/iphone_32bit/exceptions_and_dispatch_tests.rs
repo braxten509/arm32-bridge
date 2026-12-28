@@ -37,7 +37,7 @@ fn guest_exception(name: &str, reason: &str) -> u32 {
     test_bridge().lock().unwrap().guest_object(&Translator, host).unwrap()
 }
 
-#[test]
+#[own_test]
 fn an_uncaught_objc_exception_runs_the_games_handler_then_stops() {
     static HANDLED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     fn handler(_uc: &mut Uc, args: &mut Args) -> Ret {
@@ -67,7 +67,7 @@ fn an_uncaught_objc_exception_runs_the_games_handler_then_stops() {
     );
 }
 
-#[test]
+#[own_test]
 fn raise_and_raise_format_from_game_code_throw_through_the_guest_runtime() {
     cxx();
     let exception = guest_exception("RaisedException", "raised on purpose");
@@ -106,7 +106,7 @@ fn raise_and_raise_format_from_game_code_throw_through_the_guest_runtime() {
 }
 
 /// Verifies that an exception raised in host code reaches the game as a guest Objective-C throw.
-#[test]
+#[own_test]
 fn host_raises_reach_game_code_as_game_throws() {
     cxx();
     let (object, value_for_key, key) = {
@@ -130,7 +130,7 @@ fn host_raises_reach_game_code_as_game_throws() {
 }
 
 /// Verifies warm barriers reuse their cached personality without relocking the shared stub table.
-#[test]
+#[own_test]
 fn warm_exception_barriers_do_not_relock_the_stub_table() {
     setup();
     let _gil = runtime::hold_gil();
@@ -169,7 +169,7 @@ fn warm_exception_barriers_do_not_relock_the_stub_table() {
 }
 
 /// Verifies a guest exception escaping a host-invoked guest call stops at the host barrier.
-#[test]
+#[own_test]
 fn game_exceptions_stop_at_the_host_call_they_escape() {
     static OUTER_ASKED: AtomicU32 = AtomicU32::new(0);
     fn outer_personality(_uc: &mut Uc, _: &mut Args) -> Ret {
@@ -211,7 +211,7 @@ fn game_exceptions_stop_at_the_host_call_they_escape() {
     assert_eq!(left, outer, "the outer frame's context is the top again");
 }
 
-#[test]
+#[own_test]
 fn objc_catch_clauses_match_by_class_and_hand_over_the_object() {
     cxx();
     let exception = guest_exception("Caught", "by class");
@@ -279,7 +279,7 @@ fn objc_catch_clauses_match_by_class_and_hand_over_the_object() {
     );
 }
 
-#[test]
+#[own_test]
 fn dispatch_runs_guest_blocks_once_and_in_queue_order() {
     setup();
     let guest = Fake::new();
@@ -345,8 +345,7 @@ fn dispatch_runs_guest_blocks_once_and_in_queue_order() {
 }
 
 /// Verifies GIL-mode waiting threads release the guest lock so target threads can run guest code.
-#[test]
-#[ignore = "GIL mode: test-pc.sh runs it with ARM32_PARALLEL=0"]
+#[own_test(ignore)]
 fn gil_mode_waiting_threads_let_others_run_game_code() {
     static CALLS: AtomicU32 = AtomicU32::new(0);
     fn callback(_uc: &mut Uc, _: &mut Args) -> Ret {
@@ -397,7 +396,7 @@ fn gil_mode_waiting_threads_let_others_run_game_code() {
 }
 
 /// Verifies variadic guest methods receive every register and stack word passed by the caller.
-#[test]
+#[own_test]
 fn game_methods_get_the_variable_arguments_their_caller_passed() {
     cxx();
     setup();

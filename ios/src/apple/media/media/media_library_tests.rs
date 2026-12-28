@@ -23,7 +23,7 @@ fn setup() {
     ONCE.call_once(run::setup);
 }
 
-#[test]
+#[own_test]
 fn audio_session_audio_player_av_player_and_movie_extras_round_trip() {
     setup();
     let session = runtime::send(runtime::class_named("AVAudioSession"), "sharedInstance", &[]);
@@ -112,7 +112,7 @@ fn audio_session_audio_player_av_player_and_movie_extras_round_trip() {
     assert_eq!(runtime::send(movie, "movieMediaTypes", &[]), 3);
 }
 
-#[test]
+#[own_test]
 fn music_player_media_query_library_collection_and_volume_view_work_offline() {
     setup();
     let app_player = runtime::send(

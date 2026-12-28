@@ -15,7 +15,7 @@ mod draw;
 mod gather;
 mod snapshot_cache;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod render_tests;
 
 use std::time::{Duration, Instant};

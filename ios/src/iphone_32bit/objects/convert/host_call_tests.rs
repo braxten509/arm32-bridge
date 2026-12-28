@@ -14,7 +14,7 @@ use super::format::{format_kinds, FormatArg};
 use super::test_boundary::{float_bits, plain_options, words, FakeBoundary, BASE, HOST_ID, HOST_SEL};
 use super::{finish_host_call, prepare_host_call, Boundary, HostCallOptions, HostRet};
 
-#[test]
+#[own_test]
 fn guest_arguments_land_in_aapcs64_registers() {
     let mut boundary = FakeBoundary::new();
     // -[UIView initWithFrame:]: self, _cmd, CGRect (floats) -> x0, x1, d0-d3 as doubles.
@@ -60,7 +60,7 @@ fn guest_arguments_land_in_aapcs64_registers() {
     assert_eq!(real_call.args.d[0], u64::from(float_bits(0.25)));
 }
 
-#[test]
+#[own_test]
 fn struct_returns_and_float_returns_convert_back() {
     let mut boundary = FakeBoundary::new();
     // -[UIView frame]: guest stret pointer in r0, host HFA in d0-d3.
@@ -139,7 +139,7 @@ fn struct_returns_and_float_returns_convert_back() {
 ///
 /// Applies to `not-found` rows (such as `indexOfObject:`) and `NSRange` locations; ordinary
 /// numbers and range lengths pass through unchanged.
-#[test]
+#[own_test]
 fn not_found_reaches_32_bit_games_as_their_own() {
     let mut boundary = FakeBoundary::new();
     let not_found = isize::MAX as u64;
@@ -203,7 +203,7 @@ fn not_found_reaches_32_bit_games_as_their_own() {
     assert_eq!(&call.args.x[2..5], &[not_found, 0x7fff_ffff, 0x7fff_ffff]);
 }
 
-#[test]
+#[own_test]
 fn cstring_and_out_parameters_cross_into_guest_memory() {
     let mut boundary = FakeBoundary::new();
     // UTF8String: the host's bytes are copied into guest memory.
@@ -260,7 +260,7 @@ fn cstring_and_out_parameters_cross_into_guest_memory() {
     assert_eq!(boundary.get(slot, 4), (-42i32).to_le_bytes().to_vec());
 }
 
-#[test]
+#[own_test]
 fn opaque_host_pointers_cross_as_guest_words_both_ways() {
     let mut boundary = FakeBoundary::new();
     // -[UIImage CGImage] returns a host pointer outside guest memory as an opaque handle word.
@@ -291,7 +291,7 @@ fn opaque_host_pointers_cross_as_guest_words_both_ways() {
     assert_eq!(call.args.x[2] as usize, boundary.host_address(BASE + 0x40));
 }
 
-#[test]
+#[own_test]
 fn counted_id_arrays_and_fast_enumeration() {
     let mut boundary = FakeBoundary::new();
     // +arrayWithObjects:count: reads `count` ids from the pointer.
@@ -348,7 +348,7 @@ fn counted_id_arrays_and_fast_enumeration() {
 }
 
 /// Verifies `-getObjects:range:` sizes its output id array from the `NSRange` length field.
-#[test]
+#[own_test]
 fn apple_id_arrays_counted_by_range_length() {
     let mut boundary = FakeBoundary::new();
     let row = FrameworkSelectors::builtin()
@@ -378,7 +378,7 @@ fn apple_id_arrays_counted_by_range_length() {
 }
 
 /// Verifies `CGFloat` input and counted-output arrays cross as host doubles while C `float *` stays 4 bytes.
-#[test]
+#[own_test]
 fn cgfloat_arrays_cross_as_doubles() {
     let mut boundary = FakeBoundary::new();
     let floats = |values: &[f32]| values.iter().flat_map(|item| item.to_le_bytes()).collect::<Vec<u8>>();
@@ -448,7 +448,7 @@ fn cgfloat_arrays_cross_as_doubles() {
     assert_eq!(boundary.get(phase, 4), floats(&[7.25]));
 }
 
-#[test]
+#[own_test]
 fn variadic_arguments_go_to_stack_slots() {
     let mut boundary = FakeBoundary::new();
     boundary.texts.insert(0x300, "%d %@ %f %lld %s".into());
@@ -531,7 +531,7 @@ fn variadic_arguments_go_to_stack_slots() {
 }
 
 /// Verifies positional format specifiers (`%2$@`) count arguments once by highest index.
-#[test]
+#[own_test]
 fn positional_format_arguments_are_counted_once() {
     assert_eq!(format_kinds("%1$@"), [FormatArg::Object]);
     assert_eq!(format_kinds("%2$d"), [FormatArg::Int, FormatArg::Int]);

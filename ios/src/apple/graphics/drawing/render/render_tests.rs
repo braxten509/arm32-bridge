@@ -78,7 +78,7 @@ fn near(left: [u8; 4], right: [u8; 4]) -> bool {
 
 /// A translucent view draws as one flat picture faded as a whole (transparency layer),
 /// so its red subview underneath its blue subview does not bleed through.
-#[test]
+#[own_test]
 fn faded_view_fades_as_one_picture() {
     setup();
     let holder = view("UIView", Rect::new(0.0, 0.0, 4.0, 4.0), None);
@@ -99,7 +99,7 @@ fn faded_view_fades_as_one_picture() {
 }
 
 /// Sublayers draw in list order (`zPosition` only orders on screen) in the layer's own space.
-#[test]
+#[own_test]
 fn sublayers_draw_in_list_order_in_the_layers_own_space() {
     setup();
     let holder = plain_layer("CALayer", Rect::new(0.0, 0.0, 4.0, 4.0), None);
@@ -132,7 +132,7 @@ fn sublayers_draw_in_list_order_in_the_layers_own_space() {
 }
 
 /// A layer's shadow draws under it and a superlayer's `sublayerTransform` shifts children.
-#[test]
+#[own_test]
 fn shadows_and_sublayer_transforms_are_drawn() {
     setup();
     let holder = plain_layer("CALayer", Rect::new(0.0, 0.0, 12.0, 12.0), None);
@@ -173,7 +173,7 @@ fn shadows_and_sublayer_transforms_are_drawn() {
 }
 
 /// Core Animation blurs shadows by twice `shadowRadius` (Gaussian deviation = `shadowRadius`).
-#[test]
+#[own_test]
 fn shadows_blur_by_twice_their_radius() {
     setup();
     let holder = plain_layer("CALayer", Rect::new(0.0, 0.0, 44.0, 44.0), None);
@@ -196,7 +196,7 @@ fn shadows_blur_by_twice_their_radius() {
 }
 
 /// A layer without contents paints itself into the context through `-drawInContext:`.
-#[test]
+#[own_test]
 fn layer_without_contents_draws_in_the_context() {
     setup();
     extern "C" fn draw(_this: Id, _: Sel, context: Id) {
@@ -216,7 +216,7 @@ fn layer_without_contents_draws_in_the_context() {
 }
 
 /// A button's background picture and an image view's highlighted picture show when rendered.
-#[test]
+#[own_test]
 fn buttons_and_highlighted_image_views_show_their_pictures() {
     setup();
     let button = view("UIButton", Rect::new(0.0, 0.0, 20.0, 10.0), None);
@@ -304,7 +304,7 @@ fn holder_with(rgba: [f64; 4]) -> (Id, Id) {
 }
 
 /// Drawing a card-like view tree twice serves the second snapshot from cache identically.
-#[test]
+#[own_test]
 fn tree_drawn_again_uses_its_kept_picture() {
     setup();
     let card = view("UIView", Rect::new(0.0, 0.0, 40.0, 50.0), Some([0.2, 0.3, 0.4, 1.0]));
@@ -332,7 +332,7 @@ fn tree_drawn_again_uses_its_kept_picture() {
 }
 
 /// Changing any layer visual property between snapshots forces a fresh redraw.
-#[test]
+#[own_test]
 fn every_drawn_input_changed_is_drawn_anew() {
     setup();
     let size = (8.0, 8.0);
@@ -413,7 +413,7 @@ fn every_drawn_input_changed_is_drawn_anew() {
 }
 
 /// Pictures, labels, gradients, and shapes mutated in place invalidate cached snapshots.
-#[test]
+#[own_test]
 fn changed_pictures_text_and_shapes_are_drawn_anew() {
     setup();
     let size = (8.0, 8.0);
@@ -481,7 +481,7 @@ fn changed_pictures_text_and_shapes_are_drawn_anew() {
 }
 
 /// Custom game drawing, pre-painted canvases, and differing CTMs never reuse wrong snapshots.
-#[test]
+#[own_test]
 fn game_drawing_and_drawn_on_canvases_are_never_kept() {
     setup();
     extern "C" fn draw(_this: Id, _: Sel, context: Id) {

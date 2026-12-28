@@ -329,7 +329,7 @@ pub fn present(programs: &[Arc<Program>], model: Shown, local: f64, screen: bool
 }
 
 /// Evaluates an Objective-C property animation at `progress` and `lap` for unit tests.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn value_at(animation: Id, progress: f64, lap: f64, under: &Shown) -> Option<(String, Value)> {
     let program = program_of(animation, super::DEFAULT_DURATION);
     let ProgramKind::Property(property) = &program.kind else {

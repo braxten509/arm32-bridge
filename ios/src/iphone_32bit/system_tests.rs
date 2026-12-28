@@ -19,7 +19,7 @@ use arm32_bridge::translator::send_cache;
 use super::test_support::{alloc, call, cstring, errno, setup, three_words, words};
 use crate::apple::shared::test_gate::HANG_LIMIT;
 
-#[test]
+#[own_test]
 fn signals_use_darwins_numbers_and_layouts() {
     // Records (signal, si_signo) for each handler invocation.
     static RUNS: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
@@ -80,7 +80,7 @@ fn signals_use_darwins_numbers_and_layouts() {
     assert_eq!(three_words(second), (stack, 65536, 0));
 }
 
-#[test]
+#[own_test]
 fn regex_uses_darwins_flags_and_match_layout() {
     const REG_EXTENDED: u32 = 1;
     const REG_ICASE: u32 = 2;
@@ -130,7 +130,7 @@ fn regex_uses_darwins_flags_and_match_layout() {
     );
 }
 
-#[test]
+#[own_test]
 fn mach_memory_calls_work_on_guest_memory() {
     const TASK: u32 = 0x103;
     let address = alloc(4);
@@ -167,7 +167,7 @@ fn mach_memory_calls_work_on_guest_memory() {
 }
 
 /// Checks that a blocked host call can be suspended twice and keeps the original ARM state.
-#[test]
+#[own_test]
 fn mach_suspends_blocked_guest_with_nested_counts() {
     use std::sync::mpsc;
 
@@ -225,7 +225,7 @@ fn mach_suspends_blocked_guest_with_nested_counts() {
 }
 
 /// Checks that a worker spinning in guest code reaches a safe point with its own ARM state.
-#[test]
+#[own_test]
 fn mach_suspends_running_guest() {
     setup();
     let gate = words(&[0, 0]);
@@ -289,7 +289,7 @@ fn mach_suspends_running_guest() {
 }
 
 /// Verifies host threads (dispatch workers, timers) return their guest stack when they exit.
-#[test]
+#[own_test]
 fn host_threads_give_their_guest_stack_back_when_they_end() {
     setup();
     let room = (memory::STACK_TOP - memory::STACK_BASE) / runtime::THREAD_STACK_SIZE;
@@ -303,7 +303,7 @@ fn host_threads_give_their_guest_stack_back_when_they_end() {
     }
 }
 
-#[test]
+#[own_test]
 fn backtrace_follows_apples_frame_chain() {
     // Apple armv7 frames: r7 points at { saved_r7, return_address }, callers higher on stack.
     let frames = alloc(16);
@@ -327,7 +327,7 @@ fn backtrace_follows_apples_frame_chain() {
     );
 }
 
-#[test]
+#[own_test]
 fn signal_raised_in_its_own_handler_runs_when_handler_returns() {
     static RUNS: AtomicU32 = AtomicU32::new(0);
     static DURING: AtomicU32 = AtomicU32::new(0);
@@ -355,7 +355,7 @@ fn signal_raised_in_its_own_handler_runs_when_handler_returns() {
     );
 }
 
-#[test]
+#[own_test]
 fn phone_function_parks_its_callers_registers() {
     // Signal delivery for a thread parked inside a host function reads its parked registers.
     static PARKED: Mutex<Option<[u32; 16]>> = Mutex::new(None);
@@ -387,7 +387,7 @@ fn phone_function_parks_its_callers_registers() {
     assert_eq!(parked, wanted);
 }
 
-#[test]
+#[own_test]
 fn send_lane_jumps_straight_to_remembered_method() {
     // Remembered (class, selector) pairs bypass the host objc_msgSend stub directly into guest code.
     static CALLS: AtomicU32 = AtomicU32::new(0);
@@ -447,7 +447,7 @@ fn send_lane_jumps_straight_to_remembered_method() {
     assert_eq!(call(stub, receiver, selector), 1000, "forgotten");
 }
 
-#[test]
+#[own_test]
 fn vm_allocate_at_taken_address_answers_no_space() {
     const TASK: u32 = 0x103;
     let address = alloc(4);
@@ -468,7 +468,7 @@ fn vm_allocate_at_taken_address_answers_no_space() {
     call("vm_deallocate", [TASK, block, 8192, 0], &[]);
 }
 
-#[test]
+#[own_test]
 fn darwin_mmap_mprotect_munmap_and_alarm_work() {
     const PROT_READ_WRITE: u32 = 3;
     const PROT_READ: u32 = 1;
@@ -492,7 +492,7 @@ fn darwin_mmap_mprotect_munmap_and_alarm_work() {
     assert_eq!(call("alarm", [0, 0, 0, 0], &[]).0, 0);
 }
 
-#[test]
+#[own_test]
 fn is_guest32_program_matches_header_even_when_body_is_truncated() {
     let mut thin_arm32 = Vec::new();
     thin_arm32.extend_from_slice(&0xFEED_FACEu32.to_le_bytes());
@@ -509,7 +509,7 @@ fn is_guest32_program_matches_header_even_when_body_is_truncated() {
     assert!(!super::is_guest32_program(b"not a macho header"));
 }
 
-#[test]
+#[own_test]
 fn darwin_named_semaphores_cancel_type_localeconv_and_wide_strings_work() {
     const DARWIN_OPEN_CREATE: u32 = 0x0200;
     const DARWIN_OPEN_EXCLUSIVE: u32 = 0x0800;

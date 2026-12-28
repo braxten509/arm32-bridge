@@ -10,21 +10,21 @@
 //! (`parts`), path builders (`color_path`, `box_path`), pixel scale and file resolution
 //! (`drawn_file`, `resolve`, `resolve_each`), and offscreen group composition (`compose_groups`).
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use super::cache::Classes;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use super::snapshot::snapshot;
 use super::transitions::{dissolving, transition_side};
 use super::types::{
     mark_picture, Node, Picture, Shown, END_MARK, GROUP_MARK, MASK_MARK, TRANSITION_END_MARK, TRANSITION_MARK,
     TRANSITION_TO_MARK,
 };
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use super::walk::flatten;
 use crate::apple::graphics::drawing::{self, StrokeStyle, TextLook};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::screens::views;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use crate::apple_objects::runtime::Id;
 
 /// Stands for a round dot of a colour in a picture path until `resolve`.
@@ -416,7 +416,7 @@ fn finish_group(
 
 /// Every window's pictures, back to front, with files to draw them from
 /// (made for all windows at once, so no window's text files are let go).
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn screen_pictures(windows: &[Id], classes: &Classes) -> Vec<Picture> {
     drawing::new_screen_check();
     compose_groups(resolve(

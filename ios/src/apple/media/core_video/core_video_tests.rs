@@ -1,6 +1,6 @@
 //! Unit tests for `CMTime` arithmetic/rounding, planar `CVPixelBuffer` layout, and BGRA swizzling.
 //!
-//! Compiled under `#[cfg(test)]` by `super::mod`. Uses `super::{pixel_buffer, texture_cache, time}`
+//! Compiled under `#[cfg(feature = "own_tests")]` by `super::mod`. Uses `super::{pixel_buffer, texture_cache, time}`
 //! to exercise CoreMedia time operations, planar headers, texture deletion filtering, and pixel
 //! packing round-trips.
 //!
@@ -13,7 +13,7 @@ use super::time::{
     TIME_POSITIVE_INFINITY, TIME_ROUNDED, TIME_VALID,
 };
 
-#[test]
+#[own_test]
 fn times_compare_and_round_like_ios() {
     let half = CmTime::new(1, 2);
     let thirds = CmTime::new(2, 3);
@@ -134,7 +134,7 @@ fn times_compare_and_round_like_ios() {
     assert_eq!(time_convert_scale(CmTime::new(1, 3), 4, 4).value, 2);
 }
 
-#[test]
+#[own_test]
 fn pixel_planes_and_bgra_round_trip() {
     let planes = layout(FORMAT_YUV420_VIDEO_RANGE, 33, 17).unwrap();
     assert_eq!(planes[0].stride, 64);

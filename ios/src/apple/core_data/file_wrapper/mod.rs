@@ -7,7 +7,7 @@
 
 mod disk;
 mod packed;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests;
 
 use std::time::{SystemTime, UNIX_EPOCH};

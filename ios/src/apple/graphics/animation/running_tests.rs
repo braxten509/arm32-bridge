@@ -1,6 +1,6 @@
 //! Unit tests for running layer animations, delegates, transaction commits, and completion blocks.
 //!
-//! Runs under `#[cfg(test)]` via `super`. Exercises `super::{curves, layer_bridge, objects, query,
+//! Runs under `#[cfg(feature = "own_tests")]` via `super`. Exercises `super::{curves, layer_bridge, objects, query,
 //! running, values}`, `super::super::{geometry, layers}`, `crate::apple::core_data::{collections,
 //! run_loop, string}`, `crate::apple::shared::object`, `crate::apple_objects::runtime`,
 //! `crate::apple_system::mach::BlockHeader`, and `crate::loader::run::setup`.
@@ -83,7 +83,7 @@ extern "C" fn replaced_done(_block: usize) {
 ///
 /// Work done later in the same turn does not consume a 0.2 s slide before its first frame, while an
 /// animation given an explicit `beginTime` keeps it untouched.
-#[test]
+#[own_test]
 fn animations_start_when_their_turn_is_done() {
     setup();
     run_loop::as_main(|| {
@@ -128,7 +128,7 @@ fn animations_start_when_their_turn_is_done() {
 ///
 /// A retained forwards-filled animation keeps its final value after completion, while removing an
 /// active animation delivers `animationDidStop:finished:(NO)` on the next run-loop turn.
-#[test]
+#[own_test]
 fn layer_animations_run_tell_their_delegate_and_hold() {
     setup();
     // One main turn throughout: no other test's run loop runs or ticks anything between
@@ -231,7 +231,7 @@ fn layer_animations_run_tell_their_delegate_and_hold() {
 ///
 /// Paused or infinitely repeating animations hold the completion block until removed, and dropping
 /// the layer's animation copy releases its strong delegate reference.
-#[test]
+#[own_test]
 fn transactions_give_duration_and_wait_for_their_animations() {
     setup();
     // One main turn throughout: no other test's run loop runs or ticks anything between
@@ -308,7 +308,7 @@ fn transactions_give_duration_and_wait_for_their_animations() {
 ///
 /// A zero effective duration removes any existing animation without adding the new one; a nil
 /// `keyPath` defaults to the key; transaction timing functions inherit; stacking follows `beginTime`.
-#[test]
+#[own_test]
 fn adding_follows_apples_rules_for_duration_key_and_order() {
     setup();
     let transaction = runtime::class_named("CATransaction");
@@ -389,7 +389,7 @@ fn adding_follows_apples_rules_for_duration_key_and_order() {
 /// Nested `CATransaction` completions wait only for their own animations, while outer completions wait for both.
 ///
 /// A replaced completion block within a transaction still runs when that transaction completes.
-#[test]
+#[own_test]
 fn inner_completions_wait_only_for_their_own_animations() {
     use Ordering::SeqCst;
     setup();

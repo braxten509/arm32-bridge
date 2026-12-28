@@ -306,7 +306,7 @@ pub(super) fn coast_step(view: Id, now: f64) -> bool {
 }
 
 /// Stops every active coast and slide.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn stop_all_coasting() {
     let views: Vec<Id> = COASTING
         .lock()

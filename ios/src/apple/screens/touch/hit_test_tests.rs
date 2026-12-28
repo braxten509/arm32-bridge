@@ -25,7 +25,7 @@ use crate::apple::shared::properties::property_set;
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::run;
 
-#[test]
+#[own_test]
 fn touches_reach_views_inside_and_under_undrawn_views() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -56,7 +56,7 @@ fn touches_reach_views_inside_and_under_undrawn_views() {
 }
 
 /// Checks that hit-testing queries `-isHidden`, `-alpha`, and `-isUserInteractionEnabled` via messaging.
-#[test]
+#[own_test]
 fn hit_testing_asks_the_views() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -112,7 +112,7 @@ fn hit_testing_asks_the_views() {
 }
 
 /// Checks that a new touch passes its `UIEvent` into `-[UIWindow hitTest:withEvent:]`.
-#[test]
+#[own_test]
 fn new_touches_are_hit_tested_with_their_event() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -134,7 +134,7 @@ fn new_touches_are_hit_tested_with_their_event() {
 }
 
 /// Verifies `-alpha` is skipped while a 32-bit guest exception is pending.
-#[test]
+#[own_test]
 fn hit_testing_asks_no_alpha_while_an_exception_is_on_its_way() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -155,7 +155,7 @@ fn hit_testing_asks_no_alpha_while_an_exception_is_on_its_way() {
     assert_eq!(ASKED.load(Ordering::SeqCst), 0, "alpha wasn't sent");
 }
 
-#[test]
+#[own_test]
 fn window_pixels_map_through_the_letterbox() {
     let (wide, high, _) = screen_points();
     let (x0, _, x1, _) = eagl::picture_area(2400, 1080);
@@ -170,7 +170,7 @@ fn window_pixels_map_through_the_letterbox() {
     assert!((right.x - wide).abs() < 0.01 && (right.y - high).abs() < 0.01);
 }
 
-#[test]
+#[own_test]
 fn touches_land_where_the_picture_is_drawn_with_an_odd_spare_row() {
     // GL counts `picture_area` y from the bottom, so an odd spare row sits at the top.
     let (wide, high, _) = screen_points();

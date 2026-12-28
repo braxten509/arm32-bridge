@@ -1,6 +1,6 @@
 //! Unit tests for `CALayer` geometry, hierarchy, actions, timing, presentation, KVC, and subclasses.
 //!
-//! Runs under `#[cfg(test)]` via `super`. Exercises `layers` together with `animation`, `drawing`,
+//! Runs under `#[cfg(feature = "own_tests")]` via `super`. Exercises `layers` together with `animation`, `drawing`,
 //! `geometry`, `core_data::{collections, string}`, `shared::properties`, `apple_objects::runtime`,
 //! `loader::run::setup`, and `crate::apple::screens::views`.
 //!
@@ -46,7 +46,7 @@ fn call_point(object: Id, name: &str) -> Point {
 
 /// Layers convert points and rects through positions, anchors, bounds
 /// origins, and transforms; `nil` is the root layer's space (a window's).
-#[test]
+#[own_test]
 fn layers_convert_points_and_rects() {
     setup();
     let window = runtime::send(runtime::class_named("UIWindow"), "alloc", &[]);
@@ -103,7 +103,7 @@ fn layers_convert_points_and_rects() {
 
 /// Layers put above or below a subview's layer, or in place of one of
 /// the app's layers, sit among the subviews as in Apple's one sublayer list.
-#[test]
+#[own_test]
 fn sublayers_go_among_subviews_where_put() {
     setup();
     let view = new_view(Rect::new(0.0, 0.0, 100.0, 100.0));
@@ -147,7 +147,7 @@ fn sublayers_go_among_subviews_where_put() {
 /// A new anchor point keeps the layer's position and moves its frame;
 /// a view's center is its layer's position, so it stays too, and later
 /// centers and sizes keep to the anchor (UIKit's rules).
-#[test]
+#[own_test]
 fn anchor_point_keeps_the_position_and_moves_the_frame() {
     setup();
     let view = new_view(Rect::new(100.0, 100.0, 40.0, 20.0));
@@ -220,7 +220,7 @@ fn anchor_point_keeps_the_position_and_moves_the_frame() {
 /// A view's layer's transform and opacity changed inside a `UIView`
 /// animation block animate, as `UIView`'s `actionForLayer:forKey:` makes
 /// them (SpellCraft's card reveal); its full 3D transform is kept.
-#[test]
+#[own_test]
 fn view_layer_changes_animate_in_view_blocks_and_keep_3d() {
     setup();
     let view = new_view(Rect::new(0.0, 0.0, 100.0, 100.0));
@@ -250,7 +250,7 @@ fn view_layer_changes_animate_in_view_blocks_and_keep_3d() {
 
 /// A view's layer added to another layer leaves its old superview (UIKit's
 /// subviews are its layer's sublayers) and is drawn there as a view.
-#[test]
+#[own_test]
 fn view_layer_moved_to_another_layer_leaves_its_superview() {
     setup();
     let (parent, child) = (
@@ -269,7 +269,7 @@ fn view_layer_moved_to_another_layer_leaves_its_superview() {
 /// A layer of its own animates a change implicitly (0.25 s, from the old
 /// value) once it has been committed, unless actions are disabled; a
 /// view's layer doesn't outside an animation block.
-#[test]
+#[own_test]
 fn layers_of_their_own_animate_changes_implicitly() {
     setup();
     let transaction = runtime::class_named("CATransaction");
@@ -303,7 +303,7 @@ fn layers_of_their_own_animate_changes_implicitly() {
 
 /// A view's new transform replaces its layer's whole transform, even when
 /// its 2D part is the same (a perspective set on the layer goes).
-#[test]
+#[own_test]
 fn view_transform_replaces_its_layers_3d_one() {
     setup();
     let view = new_view(Rect::new(0.0, 0.0, 10.0, 10.0));
@@ -317,7 +317,7 @@ fn view_transform_replaces_its_layers_3d_one() {
 
 /// `removeFromSuperlayer` on a view's layer takes the view out of its
 /// superview too (UIKit's superview is its layer's superlayer's delegate).
-#[test]
+#[own_test]
 fn view_layer_removed_from_its_superlayer_leaves_the_superview() {
     setup();
     let (parent, child) = (
@@ -333,7 +333,7 @@ fn view_layer_removed_from_its_superlayer_leaves_the_superview() {
 
 /// `setFrame:` on a committed standalone layer eases its size along with its
 /// position (Apple's implicit action covers bounds too): the size doesn't jump.
-#[test]
+#[own_test]
 fn layer_new_frame_eases_its_size_too() {
     let _still = crate::apple::core_data::run_loop::hold_media_time();
     setup();
@@ -355,7 +355,7 @@ fn layer_new_frame_eases_its_size_too() {
 
 /// `presentationLayer`: a copy with what shows now (animations included);
 /// `modelLayer`: the layer itself.
-#[test]
+#[own_test]
 fn presentation_layers_show_animated_values() {
     let _still = crate::apple::core_data::run_loop::hold_media_time();
     setup();
@@ -388,7 +388,7 @@ fn presentation_layers_show_animated_values() {
 
 /// Layer time: a stopped layer (`speed == 0`) keeps its `timeOffset`, which
 /// is how games pause animations; times convert both ways between layers.
-#[test]
+#[own_test]
 fn layer_time_follows_speed_offset_and_superlayers() {
     setup();
     let class = runtime::class_named("CALayer");
@@ -413,7 +413,7 @@ fn layer_time_follows_speed_offset_and_superlayers() {
 
 /// Key-value coding: known keys go through their accessors (opacity of
 /// a view's layer is the view's alpha), while unknown keys are stored for the app.
-#[test]
+#[own_test]
 fn layers_keep_any_key() {
     setup();
     let layer = layer_class_layer(runtime::class_named("CAGradientLayer"), 0);

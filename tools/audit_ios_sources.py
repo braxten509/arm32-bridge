@@ -182,8 +182,9 @@ def collect_coverage() -> tuple[HostCoverage, Guest32Coverage]:
 
 
 def _strip_test_module(source: str) -> str:
-    """Removes inline `#[cfg(test)] mod ... {` blocks while keeping top-of-file declarations."""
-    match = re.search(r"(?m)^\s*#\[cfg\(test\)\]\s*(?:pub\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{", source)
+    """Removes inline `#[cfg(feature = "own_tests")] mod ... {` blocks while keeping top-of-file declarations."""
+    marks = r"(?m)^\s*#\[cfg\((?:test|feature = \"own_tests\")\)\]\s*"
+    match = re.search(marks + r"(?:pub\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{", source)
     return source[: match.start()] if match else source
 
 

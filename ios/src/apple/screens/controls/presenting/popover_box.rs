@@ -301,12 +301,12 @@ fn outline(body: Rect, arrow: usize, offset: f64, edge: Edge) -> Id {
     path
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
     /// A box that would reach over the screen's edge, or point away from what it belongs to.
-    #[test]
+    #[own_test]
     fn boxes_stay_in_their_room_and_point_at_their_source() {
         let wish = Wish {
             content: Size {

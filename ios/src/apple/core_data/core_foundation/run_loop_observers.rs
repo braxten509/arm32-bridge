@@ -333,7 +333,7 @@ extern "C" fn cf_run_loop_observer_is_valid(observer: Id) -> bool {
         .is_some_and(|state| state.valid)
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::super::run_loop_control::cf_run_loop_add_observer;
     use super::*;
@@ -356,7 +356,7 @@ mod tests {
     }
 
     /// Lowest order first whatever was added first; one that does not repeat is called once.
-    #[test]
+    #[own_test]
     fn observers_are_called_in_their_order_and_single_ones_once() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(run::setup);

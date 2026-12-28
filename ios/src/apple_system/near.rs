@@ -221,11 +221,11 @@ pub fn first_used_part(start: usize, end: usize) -> Option<(usize, usize)> {
     lock_free(area).runs.first_used_part(start, end)
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
-    #[test]
+    #[own_test]
     fn pages_come_back_and_join() {
         let first = map(100_000, libc::PROT_READ | libc::PROT_WRITE, 16384).unwrap();
         assert_eq!(first % 16384, 0);

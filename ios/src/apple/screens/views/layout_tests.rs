@@ -28,7 +28,7 @@ use crate::apple::shared::properties::{property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::run;
 
-#[test]
+#[own_test]
 fn readding_the_top_subview_during_layout_does_not_schedule_another_layout() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -75,7 +75,7 @@ fn readding_the_top_subview_during_layout_does_not_schedule_another_layout() {
     );
 }
 
-#[test]
+#[own_test]
 fn children_added_during_controller_layout_do_not_restart_the_parent_layout() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -167,7 +167,7 @@ fn children_added_during_controller_layout_do_not_restart_the_parent_layout() {
 }
 
 /// Checks deferred layout passes, controller layout hooks, and immediate `-layoutIfNeeded`.
-#[test]
+#[own_test]
 fn views_are_laid_out_once_per_change_before_the_next_frame() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -271,7 +271,7 @@ fn check_layout_once_per_change() {
 }
 
 /// Checks that views added by a timer are laid out within the same run-loop turn.
-#[test]
+#[own_test]
 fn view_added_by_timer_is_laid_out_in_the_same_turn() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -327,7 +327,7 @@ fn view_added_by_timer_is_laid_out_in_the_same_turn() {
 }
 
 /// Checks that `-renderInContext:` lays out offscreen views before drawing their subviews.
-#[test]
+#[own_test]
 fn picture_of_view_lays_it_out_first() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -362,7 +362,7 @@ fn picture_of_view_lays_it_out_first() {
 }
 
 /// Checks that `-renderInContext:` clips bottom-aligned image views to their own bounds.
-#[test]
+#[own_test]
 fn picture_of_view_keeps_clipped_bottom_picture_inside() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -391,7 +391,7 @@ fn picture_of_view_keeps_clipped_bottom_picture_inside() {
 }
 
 /// Checks that views overriding `-drawRect:` render into layer contents once per display mark.
-#[test]
+#[own_test]
 fn views_with_their_own_draw_rect_draw_into_their_layer() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

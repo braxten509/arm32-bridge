@@ -242,7 +242,7 @@ fn make_test_block(invoke: extern "C" fn(usize, Id, Id)) -> Box<TestMotionBlock>
     })
 }
 
-#[test]
+#[own_test]
 fn ui_accelerometer_delivers_distinct_samples_respects_interval_and_cleans_up() {
     let _guard = setup_motion_test();
     run_loop::as_main(|| {
@@ -283,7 +283,7 @@ fn ui_accelerometer_delivers_distinct_samples_respects_interval_and_cleans_up() 
     });
 }
 
-#[test]
+#[own_test]
 fn motion_manager_pull_updates_cover_all_four_sensors_frames_and_attitude_math() {
     let _guard = setup_motion_test();
     run_loop::as_main(|| {
@@ -406,7 +406,7 @@ fn motion_manager_pull_updates_cover_all_four_sensors_frames_and_attitude_math()
     });
 }
 
-#[test]
+#[own_test]
 fn motion_manager_push_handlers_respect_queue_suspension_generation_and_dispose_samples() {
     let _guard = setup_motion_test();
     run_loop::as_main(|| {
@@ -503,7 +503,7 @@ fn motion_manager_push_handlers_respect_queue_suspension_generation_and_dispose_
     });
 }
 
-#[test]
+#[own_test]
 fn ui_device_tracks_physical_orientation_first_responder_shake_and_pause_cancel() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let _guard = setup_motion_test();

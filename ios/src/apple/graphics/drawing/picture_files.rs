@@ -35,14 +35,14 @@ thread_local! {
     static UNREADY: Cell<bool> = const { Cell::new(false) };
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 static HELD_WRITERS: (Mutex<Vec<Id>>, std::sync::Condvar) = (Mutex::new(Vec::new()), std::sync::Condvar::new());
 
 /// Opened each time a background picture writer has finished, so a test can wait for that.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub static PICTURE_WRITTEN: crate::apple::shared::test_gate::Gate = crate::apple::shared::test_gate::Gate::new();
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 thread_local! {
     /// How many of the writers started by this thread are still at work.
     static WRITING_HERE: Arc<AtomicUsize> = Arc::default();
@@ -51,7 +51,7 @@ thread_local! {
 }
 
 /// Returns how many picture writers started by the calling thread have not finished.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub fn writing_here() -> usize {
     WRITING_HERE.with(|writing| writing.load(Ordering::SeqCst))
 }
@@ -59,7 +59,7 @@ pub fn writing_here() -> usize {
 /// Returns how many picture writers started by the calling thread marked a change.
 ///
 /// Counted as each finishes, from its own thread's marks, so no other thread's marks count.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub fn marked_here() -> usize {
     MARKED_HERE.with(|marked| marked.load(Ordering::SeqCst))
 }
@@ -95,7 +95,7 @@ pub fn unpin_files(files: &[String]) {
 }
 
 /// Returns how many live scenes currently pin `file` (for unit tests).
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub fn pin_count(file: &str) -> usize {
     PINNED
         .lock()
@@ -176,7 +176,7 @@ pub fn noting_unready<Value>(make: impl FnOnce() -> Value) -> (Value, bool) {
 }
 
 /// Pauses or resumes background PNG writers for `picture` during tests.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub fn test_hold_writing(picture: Id, held: bool) {
     let mut list = HELD_WRITERS.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     list.retain(|&entry| entry != picture);
@@ -279,7 +279,7 @@ pub(super) fn write_png_file(what: &str, bytes: &[u8]) -> Option<String> {
 
 /// Blocks background writer threads while a test explicitly holds `picture`.
 fn writer_may_start(picture: Id) {
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     {
         let mut list = HELD_WRITERS.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         while list.contains(&picture) {
@@ -353,16 +353,16 @@ fn write_picture_file(picture: Id) -> Option<String> {
 
 /// Runs `write` on its own thread.
 fn spawn_writer(write: impl FnOnce() + Send + 'static) {
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     let writing = WRITING_HERE.with(|writing| {
         writing.fetch_add(1, Ordering::SeqCst);
         writing.clone()
     });
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     let marked = MARKED_HERE.with(Arc::clone);
     std::thread::spawn(move || {
         write();
-        #[cfg(test)]
+        #[cfg(feature = "own_tests")]
         {
             // A new thread: every mark it holds is the writer's own.
             if changes::commit_generation() != 0 {

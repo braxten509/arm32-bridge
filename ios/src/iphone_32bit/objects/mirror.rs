@@ -35,7 +35,7 @@ struct HostCall {
 }
 
 /// Tests that install a dispatch hook hold this, so they do not swap each other's hook.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) static DISPATCH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static DISPATCH: RwLock<Option<Arc<Dispatch>>> = RwLock::new(None);
 /// Host class or metaclass -> `(guest class, is metaclass)`.
@@ -217,11 +217,11 @@ extern "C" fn ios_guest32_dispatch(frame: *mut HostFrame) {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
-    #[test]
+    #[own_test]
     fn mirror_methods_reach_the_dispatch_hook_with_every_register() {
         let class = define_mirror_class("G32MirrorTest", 0, 0x4321, &["touch:at:scale:"], &["make"]).unwrap();
         assert_eq!(mirror_guest_class(class), Some(0x4321));
@@ -256,7 +256,7 @@ mod tests {
         assert_eq!(result.d[3], selector as u64);
     }
 
-    #[test]
+    #[own_test]
     fn frame_layout_matches_the_assembly() {
         assert_eq!(std::mem::offset_of!(HostFrame, d), 72);
         assert_eq!(std::mem::offset_of!(HostFrame, stack), 136);

@@ -10,7 +10,6 @@
 //! cache storage, cache lookup and insert functions, and tree/look/after fingerprint builders.
 
 use std::sync::Arc;
-#[cfg(not(test))]
 use std::sync::Mutex;
 
 use super::super::{
@@ -29,16 +28,15 @@ const MOST_ONE_KEPT_BYTES: usize = 16 << 20;
 /// Maximum recursion depth matching `draw::draw_layer`.
 const MAX_LAYER_DEPTH: usize = 64;
 
-#[cfg(not(test))]
 static SHELF: Mutex<Shelf> = Mutex::new(Shelf {
     kept: Vec::new(),
     clock: 0,
 });
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 thread_local! {
     /// Tests keep pictures per thread so parallel tests do not evict each other's entries.
-    static SHELF: std::cell::RefCell<Shelf> = std::cell::RefCell::new(Shelf::default());
+    static SHELF_HERE: std::cell::RefCell<Shelf> = std::cell::RefCell::new(Shelf::default());
     /// Snapshots served from a kept picture on this thread.
     pub(super) static KEPT_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Snapshots newly stored in the shelf on this thread.
@@ -154,7 +152,7 @@ struct Shelf {
 
 /// Computes the canvas key and tree fingerprint when caching is allowed, or explains why not.
 pub(super) fn keep_plan(context: Id, layer: Id) -> Result<(Vec<u64>, Print), String> {
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     if KEEP_OFF.with(|off| off.get()) {
         return Err("off".into());
     }
@@ -188,7 +186,7 @@ pub(super) fn take_kept(context: Id, key: &[u64], print: &Print) -> bool {
         }
         memory.copy_from_slice(&found.bytes);
         found.used = clock;
-        #[cfg(test)]
+        #[cfg(feature = "own_tests")]
         KEPT_HITS.with(|hits_cell| hits_cell.set(hits_cell.get() + 1));
         true
     })
@@ -229,16 +227,17 @@ pub(super) fn keep(context: Id, layer: Id, key: Vec<u64>, print: Print) -> Strin
             shelf.kept.remove(oldest);
         }
     });
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     KEPT_STORED.with(|stored_cell| stored_cell.set(stored_cell.get() + 1));
     "drawn, kept".into()
 }
 
 fn with_shelf<ResultType>(action: impl FnOnce(&mut Shelf) -> ResultType) -> ResultType {
-    #[cfg(not(test))]
-    return action(&mut SHELF.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-    #[cfg(test)]
-    return SHELF.with(|shelf| action(&mut shelf.borrow_mut()));
+    #[cfg(feature = "own_tests")]
+    if crate::own_tests::running() {
+        return SHELF_HERE.with(|shelf| action(&mut shelf.borrow_mut()));
+    }
+    action(&mut SHELF.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
 }
 
 /// Fingerprints the canvas format and graphics state when it is blank and safe to cache.

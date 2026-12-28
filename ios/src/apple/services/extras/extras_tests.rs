@@ -13,7 +13,7 @@ use crate::apple_objects::runtime;
 use crate::loader::run;
 
 /// Verifies `setByAdding...` returns a new set without altering the original.
-#[test]
+#[own_test]
 fn adding_to_set_leaves_original_alone() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(run::setup);
@@ -33,7 +33,7 @@ fn adding_to_set_leaves_original_alone() {
 }
 
 /// Verifies relative `NSURL` resolution against RFC 3986 reference examples.
-#[test]
+#[own_test]
 fn relative_links_resolve_against_their_base() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(run::setup);

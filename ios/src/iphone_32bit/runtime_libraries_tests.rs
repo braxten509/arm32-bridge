@@ -22,7 +22,7 @@ use super::objects::wire::{replace_block_classes, test_bridge};
 use super::test_support::{alloc, call, cstring, cxx, guest_export, program_import, setup};
 use crate::apple::core_data::crypto;
 
-#[test]
+#[own_test]
 fn streaming_cryptor_round_trip() {
     // AES-128 CBC with PKCS7 padding (options 1), fed in two chunks each way.
     let (key, init_vector) = (alloc(16), alloc(16));
@@ -71,7 +71,7 @@ fn streaming_cryptor_round_trip() {
     assert_eq!(mem().bytes(decrypted, length as usize), &plain[..]);
 }
 
-#[test]
+#[own_test]
 fn cryptor_final_measures_the_unpadded_output() {
     // One plaintext byte with AES-CBC PKCS7 padding produces one 16-byte cipher block.
     let (key, init_vector) = (alloc(16), alloc(16));
@@ -108,7 +108,7 @@ fn cryptor_final_measures_the_unpadded_output() {
     assert_eq!((mem().read_u32(moved), mem().read_u8(out)), (1, 0x5A));
 }
 
-#[test]
+#[own_test]
 fn reset_cryptor_starts_again_from_the_new_iv() {
     // AES-128 CBC without padding: one block, reset to another IV, then the same block.
     let (key, init_vector, other_vector) = (alloc(16), alloc(16), alloc(16));
@@ -142,13 +142,13 @@ fn reset_cryptor_starts_again_from_the_new_iv() {
     call("CCCryptorRelease", [cryptor, 0, 0, 0], &[]);
 }
 
-#[test]
+#[own_test]
 fn cxx_runtime_imports_are_all_provided() {
     cxx();
     assert_eq!(iphone_32bit::missing_library_imports(), Vec::<String>::new());
 }
 
-#[test]
+#[own_test]
 fn cxx_runtime_checks_pass_on_this_libc() {
     // Runs guest32-cxx/test/cxxtest.cpp against this layer's C stand-ins.
     fn no_locks_counted(_uc: &mut Uc, _args: &mut Args) -> Ret {
@@ -167,7 +167,7 @@ fn cxx_runtime_checks_pass_on_this_libc() {
     assert_eq!(failed, 0, "run_all: one bit per failed check");
 }
 
-#[test]
+#[own_test]
 fn cxx_runtime_gnu_checks_pass_on_this_libc() {
     // Runs guest32-cxx/test/gnutest.cc (GCC 4.2.1 libstdc++ compatibility) on this layer's libc.
     cxx();
@@ -182,7 +182,7 @@ fn cxx_runtime_gnu_checks_pass_on_this_libc() {
     assert_eq!(failed, 0, "gnu_run_all: one bit per failed check");
 }
 
-#[test]
+#[own_test]
 fn cxx_runtime_keeps_nothing_in_register_nine_across_game_code() {
     // Apple armv7 callers may clobber r9, so libc++ must not hold live state in r9 across callbacks.
     static SCRATCH: AtomicU32 = AtomicU32::new(0);
@@ -219,7 +219,7 @@ fn cxx_runtime_keeps_nothing_in_register_nine_across_game_code() {
     assert_eq!(mem().bytes(out, text.len()), text.as_bytes());
 }
 
-#[test]
+#[own_test]
 fn zlib_keeps_nothing_in_register_nine_across_game_callbacks() {
     // Android's libz keeps live values in r9 across zalloc/zfree/in/out; wrapped callbacks must restore it.
     const CHANGED_REGISTER_NINE: u32 = 24;
@@ -352,7 +352,7 @@ fn zlib_keeps_nothing_in_register_nine_across_game_callbacks() {
     assert_eq!(zlib("inflateBackEnd", &[back]), 0);
 }
 
-#[test]
+#[own_test]
 fn exit_runs_static_destructors_first() {
     static RAN_WITH: AtomicU32 = AtomicU32::new(0);
     fn destructor(_uc: &mut Uc, args: &mut Args) -> Ret {
@@ -379,7 +379,7 @@ fn exit_runs_static_destructors_first() {
     );
 }
 
-#[test]
+#[own_test]
 fn clocks_use_apples_ids_and_libstdcxx_is_absent() {
     let out = alloc(8);
     // CLOCK_UPTIME_RAW (8; Linux 8 is CLOCK_REALTIME_ALARM): time since boot.
@@ -396,7 +396,7 @@ fn clocks_use_apples_ids_and_libstdcxx_is_absent() {
     );
 }
 
-#[test]
+#[own_test]
 fn sjlj_slot_stays_the_unwinders() {
     // TLS slot 18 holds each thread's SjLj context list and must never be allocated as a key.
     for _ in 0..24 {
@@ -412,7 +412,7 @@ fn sjlj_slot_stays_the_unwinders() {
     assert_eq!(mem().read_u32(block + 18 * 4), 0);
 }
 
-#[test]
+#[own_test]
 fn statically_initialized_mutexes_work() {
     // PTHREAD_RECURSIVE_MUTEX_INITIALIZER: locks twice from one thread.
     let recursive = alloc(44);
@@ -432,7 +432,7 @@ fn statically_initialized_mutexes_work() {
 }
 
 /// Verifies every function and data name is registered at most once across all 32-bit modules.
-#[test]
+#[own_test]
 fn register_all_names_each_function_and_data_once() {
     setup();
     super::REGISTERED.with(|names| names.borrow_mut().clear());
@@ -450,7 +450,7 @@ fn register_all_names_each_function_and_data_once() {
     assert!(twice.is_empty(), "registered more than once: {twice:?}");
 }
 
-#[test]
+#[own_test]
 fn block_classes_are_replaced_before_anything_binds_them() {
     setup();
     let _ = test_bridge();
@@ -462,7 +462,7 @@ fn block_classes_are_replaced_before_anything_binds_them() {
     assert!(error.contains("_NSConcreteStackBlock"), "{error}");
 }
 
-#[test]
+#[own_test]
 fn the_bridges_own_memory_comes_from_the_fast_allocator() {
     let block = Box::new([7u8; 24]);
     assert!(

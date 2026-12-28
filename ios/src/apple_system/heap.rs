@@ -365,13 +365,13 @@ pub fn register(registry: &mut Registry) {
     zones::register(registry);
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
     /// Apple's malloc_size gives 0 for a pointer malloc never handed out, like one
     /// inside another allocator's pool, even if the bytes before it look like a header.
-    #[test]
+    #[own_test]
     fn malloc_size_is_zero_inside_block() {
         unsafe {
             let pool = malloc(512) as *mut u8;
@@ -391,7 +391,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[own_test]
     fn malloc_size_follows_every_allocation_path() {
         let mut aligned = std::ptr::null_mut();
         assert_eq!(posix_memalign(&mut aligned, 64, 100), 0);
@@ -430,7 +430,7 @@ mod tests {
     }
 
     /// Blocks of many threads keep their contents when another thread enlarges and frees them all.
-    #[test]
+    #[own_test]
     fn blocks_go_back_to_the_heap_they_came_from() {
         const LENGTHS: [usize; 6] = [16, 40, 300, 4000, 30_000, 200_000];
         let fill = |thread: usize, turn: usize| (thread * 31 + turn) as u8;
@@ -465,7 +465,7 @@ mod tests {
     /// Unity tracks the address ranges its memory comes from and fails past 16 GiB, while
     /// Android's allocator spreads blocks far apart. Blocks of every size from several threads,
     /// plus pages from `mmap` and `vm_allocate`, must all stay close together.
-    #[test]
+    #[own_test]
     fn game_memory_stays_close_together() {
         let threads: Vec<_> = (0..4)
             .map(|_| {

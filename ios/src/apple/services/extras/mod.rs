@@ -25,7 +25,7 @@ mod url_text;
 mod urls;
 mod uuids;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod extras_tests;
 
 use std::sync::OnceLock;

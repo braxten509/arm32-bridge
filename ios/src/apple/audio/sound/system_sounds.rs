@@ -93,7 +93,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// Starts playing `source` as the single active system sound, retiring any previous one.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn play_system_source(source: Source) -> Option<Arc<Player>> {
     play_system_source_with_id(0, source, 0)
 }

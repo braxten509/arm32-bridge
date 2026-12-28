@@ -567,12 +567,12 @@ extern "C" fn cf_release(object: Id) {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
     /// `kSecReturnPersistentRef` returns data identifying the item for `kSecValuePersistentRef`.
-    #[test]
+    #[own_test]
     fn persistent_reference_finds_its_item_again() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(crate::loader::run::setup);

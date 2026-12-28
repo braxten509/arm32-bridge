@@ -279,7 +279,7 @@ pub(super) fn make_event(touches: &[Id], stamp: f64) -> Id {
     event
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn current_event() -> Id {
     *EVENT.get().unwrap() as Id
 }

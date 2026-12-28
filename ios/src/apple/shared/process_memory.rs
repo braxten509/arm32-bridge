@@ -179,7 +179,7 @@ impl Reader {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -187,7 +187,7 @@ mod tests {
 
     /// A word that stands in a list, on the stack or in a static is found. Were one missed, objects
     /// that are still used would be freed.
-    #[test]
+    #[own_test]
     fn every_word_is_found_wherever_it_stands() {
         const WORD_IN_LIST: usize = 0x5ca1_ab1e_0000_1001;
         static FOUND: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];

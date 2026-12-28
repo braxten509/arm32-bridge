@@ -20,7 +20,7 @@ use crate::apple_system::mach::BlockHeader;
 use crate::loader::run;
 
 /// Checks `NSIndexSet` enumeration, array range/index removals, key sorting, and `.strings` format.
-#[test]
+#[own_test]
 fn index_sets_and_collection_edits() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -112,7 +112,7 @@ fn index_sets_and_collection_edits() {
 }
 
 /// Checks that `NSIndexSet` splits and merges huge ranges without allocating per index.
-#[test]
+#[own_test]
 fn index_sets_hold_huge_ranges() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -151,7 +151,7 @@ fn index_sets_hold_huge_ranges() {
 }
 
 /// Checks that `-[NSString hash]` matches Apple's `__CFStringHash` for short and >96-unit strings.
-#[test]
+#[own_test]
 fn string_hashes_are_apples_cfstring_hashes() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -164,7 +164,7 @@ fn string_hashes_are_apples_cfstring_hashes() {
 }
 
 /// Checks that `-[NSNumber hash]` matches Apple's `__CFNumberHash` for integers and floats.
-#[test]
+#[own_test]
 fn number_hashes_are_apples_cfnumber_hashes() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -176,7 +176,7 @@ fn number_hashes_are_apples_cfnumber_hashes() {
 }
 
 /// Checks that dictionaries and sets enumerate in Apple `CFBasicHash` bucket order across resizes.
-#[test]
+#[own_test]
 fn dictionaries_enumerate_in_cfbasichash_bucket_order() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

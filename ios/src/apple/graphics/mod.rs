@@ -20,7 +20,7 @@ mod frame_power;
 pub mod frame_slots;
 pub mod geometry;
 pub mod glkit;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod glkit_tests;
 pub mod image_files;
 pub mod io_surface;

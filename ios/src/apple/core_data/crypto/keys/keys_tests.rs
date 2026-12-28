@@ -46,7 +46,7 @@ type SignCurve = unsafe extern "C" fn(u32, *const u8, *const u8, isize, *mut u8)
 type CheckCurve = unsafe extern "C" fn(u32, *const u8, *const u8, isize, *const u8) -> i32;
 type OneIn = unsafe extern "C" fn(u32, *const u8, *mut u8) -> i32;
 
-#[test]
+#[own_test]
 fn keys_and_ciphers_give_published_answers() {
     // The GCM paper's cases 4 and 6: a usual nonce and a long one.
     let plain = bytes(concat!(
@@ -138,7 +138,7 @@ the future, sunscreen would be it.";
     assert_eq!(signature[..], bytes(wanted));
 }
 
-#[test]
+#[own_test]
 fn changed_signatures_and_secrets_are_refused() {
     // A digest shorter than the curve's numbers is taken as well.
     let digest = super::super::sha256(b"a score");

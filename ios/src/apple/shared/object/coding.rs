@@ -308,7 +308,7 @@ fn boxed_unknown_result(receiver: Id, selector: Sel, implementation: usize) -> I
     crate::log!(
         "KVC valueForKey: missing method type encoding for -[{class_name} {selector_name}]; add it to method_types/known_types.txt"
     );
-    if cfg!(debug_assertions) && from_host && !cfg!(test) {
+    if cfg!(debug_assertions) && from_host && !crate::own_tests::running() {
         let reason = format!("KVC valueForKey: missing method type encoding for -[{class_name} {selector_name}]");
         crate::apple::core_data::exception::raise(exception_named("NSInternalInconsistencyException", &reason));
         return 0;

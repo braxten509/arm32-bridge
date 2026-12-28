@@ -81,12 +81,12 @@ fn finish(guard: &Guard, state: u32) {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
     /// One static's set-up waits for a thread that sets up another, then lets in those that waited for itself.
-    #[test]
+    #[own_test]
     fn statics_do_not_wait_for_each_other() {
         static OUTER: Guard = Guard {
             state: AtomicU32::new(0),

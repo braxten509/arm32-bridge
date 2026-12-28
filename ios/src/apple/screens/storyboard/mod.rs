@@ -27,18 +27,18 @@ pub(in crate::apple::screens) mod trait_storage;
 mod unwinding;
 mod view_decoders;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod control_decoder_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod lifecycle_and_bridge_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod scene_and_segue_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod test_support;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod view_decoder_tests;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use std::sync::atomic::AtomicBool;
 
 use crate::loader::symbols::Registry;
@@ -53,10 +53,10 @@ pub use scenes::{
 pub(in crate::apple::screens) use static_tables::perform_cell_segue;
 
 /// Stand-in `UINib` class name registered by storyboard unit tests.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) const TEST_NIB_CLASS: &str = "StoryboardTestNib";
 /// Set once `TEST_NIB_CLASS` has both its class and instance methods attached.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) static TEST_NIB_READY: AtomicBool = AtomicBool::new(false);
 
 /// Registers UIKit `-initWithCoder:` handlers, `UIStoryboard`, scenes, segues, and templates.

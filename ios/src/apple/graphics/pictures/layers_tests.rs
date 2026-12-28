@@ -25,7 +25,7 @@ use crate::apple_objects::runtime::{self, Id};
 /// `lineDashPattern` and `lineDashPhase` (as `-[CAShapeLayer
 /// _renderForegroundInContext:]` sets them), on the screen and in a
 /// picture of it (`renderInContext:`).
-#[test]
+#[own_test]
 fn shape_layers_stroke_with_their_caps_joins_and_dashes() {
     setup();
     let shape = runtime::send(runtime::class_named("CAShapeLayer"), "layer", &[]);
@@ -82,7 +82,7 @@ fn shape_layers_stroke_with_their_caps_joins_and_dashes() {
 /// A view's layer decides how it is drawn: it turns around its anchor
 /// point, a higher `zPosition` puts it in front of its siblings, and a
 /// running Core Animation animation shows over its own values.
-#[test]
+#[own_test]
 fn views_follow_their_layers_anchor_z_order_and_animations() {
     let _still = crate::apple::core_data::run_loop::hold_media_time();
     setup();
@@ -146,7 +146,7 @@ fn views_follow_their_layers_anchor_z_order_and_animations() {
 /// its anchor point, in 3D before flattening: with a perspective there
 /// (as card flips set it), a sublayer turned about y is drawn in
 /// perspective.
-#[test]
+#[own_test]
 fn sublayer_transforms_move_and_turn_what_is_inside() {
     setup();
     let holder = new_view("UIView", rect(0.0, 0.0, 100.0, 100.0));
@@ -185,7 +185,7 @@ fn sublayer_transforms_move_and_turn_what_is_inside() {
 ///
 /// Sublayers inserted at index 0 sit behind view subviews, higher `zPosition` sits in front,
 /// hidden sublayers are omitted, and opacity multiplies down the hierarchy.
-#[test]
+#[own_test]
 fn layers_draw_in_core_animation_order() {
     setup();
     let rgba = drawing::make_color;
@@ -279,7 +279,7 @@ fn layers_draw_in_core_animation_order() {
 /// Every `contentsGravity`, for a plain iOS layer (`contentsAreFlipped`:
 /// Core Animation's `"top"` is the visual bottom) and a `geometryFlipped` one
 /// (not flipped: `"top"` is the top). 20x20 contents in a 100x50 layer.
-#[test]
+#[own_test]
 fn contents_gravity_places_contents() {
     let size = Size {
         width: 100.0,
@@ -316,7 +316,7 @@ fn contents_gravity_places_contents() {
 
 /// A `CGImage` as a layer's contents shows at `contentsScale` pixels per
 /// point where its gravity puts it; `geometryFlipped` turns `"bottom"` up.
-#[test]
+#[own_test]
 fn cg_image_contents_follow_scale_and_gravity() {
     setup();
     let window = new_view("UIWindow", rect(0.0, 0.0, 200.0, 200.0));

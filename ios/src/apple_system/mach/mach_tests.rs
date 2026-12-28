@@ -1,6 +1,6 @@
 //! Unit tests for Mach ports, Apple Blocks, Grand Central Dispatch queues, and worker pooling.
 //!
-//! Compiled under `#[cfg(test)]` by `super::mod`. Uses `super::{blocks, dispatch, kernel, queues,
+//! Compiled under `#[cfg(feature = "own_tests")]` by `super::mod`. Uses `super::{blocks, dispatch, kernel, queues,
 //! test_blocks}`, `crate::apple_system::groups`, `crate::apple::shared::counted`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: shared test block types and state, unit tests covering block lifetime,
@@ -46,7 +46,7 @@ static SYNC_RUNS: Mutex<Vec<(usize, ThreadId, bool)>> = Mutex::new(Vec::new());
 static SYNC_GATE: LazyLock<Arc<Gate>> = LazyLock::new(Default::default);
 
 /// Every copy made by dispatch calls is released after running, and heap block counts balance.
-#[test]
+#[own_test]
 fn dispatched_blocks_are_disposed_after_they_ran() {
     let counts: &'static Counts = Box::leak(Box::default());
     let queue = dispatch_queue_create(0, 0);
@@ -72,7 +72,7 @@ fn dispatched_blocks_are_disposed_after_they_ran() {
 }
 
 /// `dispatch_after` with an already-passed deadline submits at once so later blocks stay behind it.
-#[test]
+#[own_test]
 fn dispatch_after_now_keeps_order_with_later_blocks() {
     let queue = dispatch_queue_create(0, 0);
     static STARTED: Gate = Gate::new();
@@ -97,7 +97,7 @@ fn dispatch_after_now_keeps_order_with_later_blocks() {
 }
 
 /// One autorelease pool covers everything a worker runs before going idle, matching libdispatch.
-#[test]
+#[own_test]
 fn worker_drains_its_pool_when_idle() {
     crate::apple::shared::counted::count_class(TEST_CLASS_ISA);
     let object = leak([TEST_CLASS_ISA, 0]);
@@ -132,7 +132,7 @@ fn worker_drains_its_pool_when_idle() {
 }
 
 /// Each priority has a distinct plain and overcommit global queue; invalid inputs return NULL.
-#[test]
+#[own_test]
 fn each_priority_has_its_own_global_queue() {
     let queues: Vec<usize> = [2, 0, -2, -32768]
         .iter()
@@ -166,7 +166,7 @@ fn each_priority_has_its_own_global_queue() {
 }
 
 /// Semaphore timeouts return `TIMED_OUT` (49) and signals that wake a waiter return non-zero.
-#[test]
+#[own_test]
 fn semaphore_answers_match_apples() {
     let semaphore = dispatch_semaphore_create(0);
     // A time that has already come when the wait looks at it.
@@ -187,7 +187,7 @@ fn semaphore_answers_match_apples() {
 }
 
 /// Deallocating or dropping send rights on task, host, and thread ports succeeds as on Apple.
-#[test]
+#[own_test]
 fn thread_and_task_ports_can_be_let_go() {
     let port_function = |name: &str| {
         let mut registry = Registry::default();
@@ -218,7 +218,7 @@ fn thread_and_task_ports_can_be_let_go() {
 }
 
 /// `dispatch_sync` runs inline on an idle serial queue, and waits its turn on a busy one.
-#[test]
+#[own_test]
 fn sync_onto_an_idle_serial_queue_runs_on_the_callers_thread() {
     let queue = dispatch_queue_create(0, 0);
     let noting = |identifier: usize| {
@@ -254,7 +254,7 @@ fn sync_onto_an_idle_serial_queue_runs_on_the_callers_thread() {
     );
 }
 
-#[test]
+#[own_test]
 fn background_jobs_reuse_an_idle_thread() {
     // SpellCraft froze ~1 s on each screen change when every queued job spawned a new thread.
     static POOL: Workers = Workers::new();
@@ -276,7 +276,7 @@ fn background_jobs_reuse_an_idle_thread() {
     );
 }
 
-#[test]
+#[own_test]
 fn queues_sharing_serial_target_take_turns() {
     let _suspending = SUSPENDING.lock().unwrap_or_else(PoisonError::into_inner);
     let target = dispatch_queue_create(0, 0);

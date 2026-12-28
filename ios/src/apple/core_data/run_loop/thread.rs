@@ -31,7 +31,7 @@ const DEFAULT_THREAD_PRIORITY: f64 = 0.5;
 const QUALITY_OF_SERVICE_DEFAULT: isize = -1;
 
 /// Opened each time an `NSThread` has finished, so a test can wait for that.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) static THREAD_FINISHED: crate::apple::shared::test_gate::Gate = crate::apple::shared::test_gate::Gate::new();
 
 thread_local! {
@@ -130,7 +130,7 @@ fn end_started_thread(thread: Id) {
     end_thread_loop(thread);
     properties::property_set(thread, "executing", 0);
     properties::property_set(thread, "finished", 1);
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     THREAD_FINISHED.open();
     counted::release(thread);
     // Final safe point for any deallocations queued while this thread ran.

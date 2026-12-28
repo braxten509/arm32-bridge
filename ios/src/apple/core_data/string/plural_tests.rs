@@ -48,7 +48,7 @@ fn chosen(language: &str, coins_held: i32, bags: u64) -> String {
     choose(format, &get(format), &Numbers::Slots(slots.as_ptr())).expect("an entry with wordings")
 }
 
-#[test]
+#[own_test]
 fn wording_follows_each_number_and_language() {
     setup();
     assert_eq!(chosen("en", 0, 1), "%2$@ has nothing, 100%%");
@@ -58,7 +58,7 @@ fn wording_follows_each_number_and_language() {
     assert_eq!(chosen("pl", 3, 1), "%2$@ has %1$d monety, 100%%");
 }
 
-#[test]
+#[own_test]
 fn values_are_counted_through_every_wording() {
     setup();
     let format = make_localized(coins(), "en").expect("an entry with a text");

@@ -33,9 +33,9 @@ mod tap_preparing;
 mod video_output;
 mod video_player;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod media_library_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod media_tests;
 
 use crate::loader::symbols::Registry;

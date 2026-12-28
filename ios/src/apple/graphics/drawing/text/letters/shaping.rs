@@ -463,7 +463,7 @@ fn spread(glyphs: &mut [Glyph], kern: f64, backward: bool) {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::{directions, shape, Wish};
 
@@ -471,7 +471,7 @@ mod tests {
         text.encode_utf16().collect()
     }
 
-    #[test]
+    #[own_test]
     fn mixed_directions_get_their_levels_and_the_first_letter_sets_the_whole() {
         assert_eq!(directions(&units("ab 1"), None), (vec![0; 4], false));
         assert_eq!(directions(&units("אב 12"), None), (vec![1, 1, 1, 2, 2], true));
@@ -479,7 +479,7 @@ mod tests {
         assert_eq!(directions(&units("ab"), Some(true)), (vec![2, 2], true));
     }
 
-    #[test]
+    #[own_test]
     fn letters_without_fonts_still_have_places_and_ends_of_lines_take_no_room() {
         let wish = Wish {
             loaded: None,

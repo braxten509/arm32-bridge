@@ -12,7 +12,7 @@
 //! public KVO queries and change notifications, `NSObject` Objective-C handlers, and private
 //! dependency/delivery helpers.
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -112,7 +112,7 @@ thread_local! {
     static PENDING: RefCell<Vec<PendingChange>> = const { RefCell::new(Vec::new()) };
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 thread_local! {
     /// Counts how often this thread scanned the full observer list for a setter (used by tests).
     pub(super) static WALKS: Cell<usize> = const { Cell::new(0) };
@@ -147,7 +147,7 @@ pub fn observed_setter_key(object: Id, selector: &str) -> Option<String> {
         if !state.setters.contains(selector) || !state.link_objects.contains_key(&object) {
             return None;
         }
-        #[cfg(test)]
+        #[cfg(feature = "own_tests")]
         WALKS.with(|walks| walks.set(walks.get() + 1));
         let found = state
             .observers

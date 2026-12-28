@@ -21,7 +21,7 @@ use super::{install, Bridge};
 
 /// `UIProgressView`'s progress is a C float: a 32-bit game's `setProgress:`
 /// (and `setProgress:animated:`) reach it with the value it sent.
-#[test]
+#[own_test]
 fn progress_bars_get_their_float_progress_from_32_bit_games() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -50,7 +50,7 @@ fn progress_bars_get_their_float_progress_from_32_bit_games() {
 /// `-sortUsingFunction:context:` / `-sortedArrayUsingFunction:context:` from a
 /// 32-bit game: the comparator is game code, called with the elements' guest
 /// ids and the game's context.
-#[test]
+#[own_test]
 fn framework_arrays_sort_with_game_function() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -126,7 +126,7 @@ fn framework_arrays_sort_with_game_function() {
 
 /// `-getObjects:andKeys:` from a 32-bit game: both arrays come back whole (as
 /// many guest ids as the dictionary holds), either may be NULL.
-#[test]
+#[own_test]
 fn apple_dictionary_get_objects_and_keys_fills_whole_guest_arrays() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -166,7 +166,7 @@ fn apple_dictionary_get_objects_and_keys_fills_whole_guest_arrays() {
 
 /// `NSFileHandle`'s methods have rows in `framework_selectors.tsv`: a 32-bit game
 /// reaches them with their real types (a missing row is "no type encoding").
-#[test]
+#[own_test]
 fn guest_file_handles_reach_the_host_with_their_types() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

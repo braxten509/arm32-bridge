@@ -16,7 +16,7 @@ use crate::apple::audio::sound;
 
 use super::test_support::{alloc, call, setup};
 
-#[test]
+#[own_test]
 fn openal_device_and_context_are_guest_handles() {
     let (device, _) = call("alcOpenDevice", [0; 4], &[]);
     assert!(device != 0);
@@ -27,7 +27,7 @@ fn openal_device_and_context_are_guest_handles() {
     assert_eq!(mem().string(version), "1.1");
 }
 
-#[test]
+#[own_test]
 fn audio_buffer_lists_use_the_32_bit_layout() {
     // { mNumberBuffers; { mNumberChannels, mDataByteSize, mData } ... } with 4-byte pointers.
     setup();
@@ -51,7 +51,7 @@ fn audio_buffer_lists_use_the_32_bit_layout() {
     assert_eq!(mem().read_u8(data), 0x5A);
 }
 
-#[test]
+#[own_test]
 fn audio_unit_structs_cross_from_32_bit() {
     let unit = remote_io_unit(22050.0, 1);
     let (format, size) = (alloc(40), alloc(4));
@@ -65,7 +65,7 @@ fn audio_unit_structs_cross_from_32_bit() {
     assert_eq!(call("AudioComponentInstanceDispose", [unit, 0, 0, 0], &[]).0, 0);
 }
 
-#[test]
+#[own_test]
 fn guest_render_callback_fills_the_host_buffer() {
     let unit = ramp_unit();
     let out = sound::render_input(super::handle_to_host(unit), 0, 64);
@@ -74,8 +74,7 @@ fn guest_render_callback_fills_the_host_buffer() {
 }
 
 /// Verifies GIL-mode silence when another thread holds the guest lock past the render wait.
-#[test]
-#[ignore = "GIL mode: test-pc.sh runs it with ARM32_PARALLEL=0"]
+#[own_test(ignore)]
 fn render_call_is_silent_while_the_guest_lock_is_kept() {
     let unit = super::handle_to_host(ramp_unit());
     assert!(!runtime::parallel(), "run with ARM32_PARALLEL=0 (test-pc.sh does)");
@@ -106,7 +105,7 @@ fn render_call_is_silent_while_the_guest_lock_is_kept() {
     );
 }
 
-#[test]
+#[own_test]
 fn render_callback_with_its_own_buffer_hands_host_copy() {
     setup();
     let own = alloc(128);
@@ -152,7 +151,7 @@ fn render_callback_with_its_own_buffer_hands_host_copy() {
 }
 
 /// Verifies the `AUGraph` route where a multichannel mixer input pulls from 32-bit game code.
-#[test]
+#[own_test]
 fn graph_pulls_its_mixer_input_from_game_code() {
     let out = alloc(4);
     assert_eq!(call("NewAUGraph", [out, 0, 0, 0], &[]).0, 0);
@@ -187,7 +186,7 @@ fn graph_pulls_its_mixer_input_from_game_code() {
 }
 
 /// Verifies `AudioUnitRender` supplies guest scratch memory when the caller leaves buffers null.
-#[test]
+#[own_test]
 fn audio_unit_render_gives_32_bit_callers_guest_buffers() {
     let unit = remote_io_unit(44100.0, 1);
     let (list, flags, stamp) = (alloc(16), alloc(4), alloc(64));
@@ -208,7 +207,7 @@ fn audio_unit_render_gives_32_bit_callers_guest_buffers() {
 }
 
 /// Verifies a sound thread exiting releases its guest thread and engine slot.
-#[test]
+#[own_test]
 fn sound_thread_that_ends_gives_back_its_guest_thread() {
     let unit = super::handle_to_host(ramp_unit());
     let id = std::thread::spawn(move || {

@@ -25,7 +25,7 @@ use crate::iphone_32bit::objects::selectors::FrameworkSelectors;
 use crate::loader::run;
 
 /// Checks 32-bit selector table encodings for `UIImageView` animations and `CAShapeLayer` dash phase.
-#[test]
+#[own_test]
 fn image_view_animation_and_dash_phase_selectors_have_32_bit_rows() {
     let table = FrameworkSelectors::builtin();
     let image_view = |class: &str| class == "UIImageView";
@@ -55,7 +55,7 @@ fn image_view_animation_and_dash_phase_selectors_have_32_bit_rows() {
 }
 
 /// Checks that `animationImages` and `highlightedAnimationImages` copy their array on set.
-#[test]
+#[own_test]
 fn image_view_animation_lists_are_copied() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -78,7 +78,7 @@ fn image_view_animation_lists_are_copied() {
 }
 
 /// Checks that every named `UIColor` constructor matches Apple's RGBA values and has a 32-bit row.
-#[test]
+#[own_test]
 fn every_named_colour_has_apples_value() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -116,7 +116,7 @@ fn every_named_colour_has_apples_value() {
 }
 
 /// Checks resizable and legacy stretchable image copies, cap insets, and nine-patch slices.
-#[test]
+#[own_test]
 fn resizable_images_keep_the_picture_and_their_caps() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -205,7 +205,7 @@ fn resizable_images_keep_the_picture_and_their_caps() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-#[test]
+#[own_test]
 fn resizable_copies_reuse_the_sources_file_bytes_and_pixels() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -241,7 +241,7 @@ fn resizable_copies_reuse_the_sources_file_bytes_and_pixels() {
 }
 
 /// Checks that retained stretchable image copies outlive their file or in-memory source image.
-#[test]
+#[own_test]
 fn stretchable_copies_outlive_their_source() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

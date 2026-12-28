@@ -1,6 +1,6 @@
 //! Unit tests for MP4/MOV track parsing and malformed box resilience.
 //!
-//! Compiled under `#[cfg(test)]` by `super::mod`. Uses `super::tracks` and
+//! Compiled under `#[cfg(feature = "own_tests")]` by `super::mod`. Uses `super::tracks` and
 //! `crate::apple::audio::audio_file` to verify parsed track geometry, frame rates, and bounds checks.
 //!
 //! Main parts, in order: MP4 box builder helper and the track-listing unit test.
@@ -10,7 +10,7 @@ use super::VIDEO;
 use crate::apple::audio::audio_file;
 
 /// Verifies MP4 tracks report dimensions, duration, codec, frame rate, and resist malformed sizes.
-#[test]
+#[own_test]
 fn mp4_tracks_are_listed_with_size_length_and_rate() {
     // A 640x360 picture track, 2 s at 30 frames a second (timescale 600).
     let mut tkhd = vec![0u8; 84];

@@ -62,9 +62,9 @@ mod url_resources;
 mod urls;
 pub(crate) mod write_streams;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod core_foundation_extras_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod core_foundation_tests;
 
 use std::sync::OnceLock;

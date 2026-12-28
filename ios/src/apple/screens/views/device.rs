@@ -107,7 +107,7 @@ pub(crate) fn update_orientation_from_gravity(x: f64, y: f64, z: f64) {
 }
 
 /// Resets physical orientation and notification-generation nesting between unit tests.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) fn reset_orientation_for_tests() {
     PHYSICAL_ORIENTATION.store(ORIENTATION_UNKNOWN, Ordering::Release);
     ORIENTATION_GENERATING_COUNT.store(0, Ordering::Release);

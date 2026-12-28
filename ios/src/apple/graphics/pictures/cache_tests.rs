@@ -29,7 +29,7 @@ use crate::apple_objects::runtime::{self, Id};
 /// A window and label with no change since their commit need nothing;
 /// committing new layers alone still needs nothing; `setText`, `setAlpha`,
 /// `cornerRadius` and `addSubview` each mark a change (Apple's layer mark).
-#[test]
+#[own_test]
 fn no_change_commits_nothing_and_view_changes_do() {
     setup();
     let window = new_view("UIWindow", rect(0.0, 0.0, 320.0, 480.0));
@@ -57,7 +57,7 @@ fn no_change_commits_nothing_and_view_changes_do() {
 
 /// A picture file made on its own thread marks a change when it is ready,
 /// so the next tick shows the picture that was missing before.
-#[test]
+#[own_test]
 fn picture_file_finishing_in_background_marks_change() {
     setup();
     let image = white_picture(4, 4);
@@ -71,7 +71,7 @@ fn picture_file_finishing_in_background_marks_change() {
 /// still being written the list is held back (the old one stays on the
 /// screen), and once the file is there the next list shows the picture
 /// (Apple shows new contents in the frame they are committed).
-#[test]
+#[own_test]
 fn new_picture_comes_with_rest_of_its_change() {
     setup();
     let window = new_view("UIWindow", rect(0.0, 0.0, 320.0, 480.0));
@@ -106,7 +106,7 @@ fn new_picture_comes_with_rest_of_its_change() {
 /// A label's look is worked out again only when what it shows changed (its
 /// text, font, colour; its size), not when it fades, hides or moves, as
 /// Apple keeps a layer's backing store until `-setNeedsDisplay`.
-#[test]
+#[own_test]
 fn labels_look_is_made_again_only_when_its_content_changes() {
     setup();
     let label = new_view("UILabel", rect(0.0, 0.0, 100.0, 20.0));
@@ -133,7 +133,7 @@ fn labels_look_is_made_again_only_when_its_content_changes() {
 
 /// A picture that can't be made into a file holds nothing back: it is
 /// left out, as before.
-#[test]
+#[own_test]
 fn picture_that_cant_be_made_holds_nothing() {
     setup();
     let window = new_view("UIWindow", rect(0.0, 0.0, 320.0, 480.0));
@@ -167,7 +167,7 @@ fn picture_that_cant_be_made_holds_nothing() {
 /// A picture whose file never comes (a game making a new picture every
 /// frame) holds the screen back at most `HOLD_MOST`: after that each list
 /// goes, and holding starts afresh only once nothing waited.
-#[test]
+#[own_test]
 fn picture_file_that_never_comes_holds_screen_at_most_moment() {
     setup();
     let window = new_view("UIWindow", rect(0.0, 0.0, 320.0, 480.0));
@@ -196,7 +196,7 @@ fn picture_file_that_never_comes_holds_screen_at_most_moment() {
 
 /// Editing a `CGPath` the game installed on a shape layer (or used by a
 /// shadow) changes what is drawn: the mutation marks a change.
-#[test]
+#[own_test]
 fn editing_installed_path_marks_change() {
     setup();
     let shape = runtime::send(runtime::class_named("CAShapeLayer"), "layer", &[]);
@@ -218,7 +218,7 @@ fn editing_installed_path_marks_change() {
 /// Changing one sibling rebuilds only its own part of the tree: the
 /// untouched sibling's node is reused (the same `Arc`), and the list equals
 /// a full build's.
-#[test]
+#[own_test]
 fn changing_one_sibling_reuses_other_and_matches_full_build() {
     setup();
     let window = new_view("UIWindow", rect(0.0, 0.0, 320.0, 480.0));
@@ -251,7 +251,7 @@ fn changing_one_sibling_reuses_other_and_matches_full_build() {
 /// A shape layer keeps a copy of the dash pattern it was given (Core
 /// Animation's `lineDashPattern` is `copy`): editing the game's own array
 /// later changes nothing drawn, so a cached build still equals a full one.
-#[test]
+#[own_test]
 fn editing_dash_array_after_setting_it_keeps_cache_true() {
     setup();
     let window = new_view("UIWindow", rect(0.0, 0.0, 320.0, 480.0));
@@ -279,7 +279,7 @@ fn editing_dash_array_after_setting_it_keeps_cache_true() {
 /// A view moved deeper keeps only what is drawn at its new depth: the
 /// tree stops at 64 levels, so a child built shallow (with its own child)
 /// is not reused there (also for a layer of its own).
-#[test]
+#[own_test]
 fn subtree_moved_near_depth_limit_matches_full_build() {
     setup();
     let red = || runtime::send(runtime::class_named("UIColor"), "redColor", &[]);
@@ -327,7 +327,7 @@ fn subtree_moved_near_depth_limit_matches_full_build() {
 
 /// A view changed while it is off the window shows the change once it is
 /// added back.
-#[test]
+#[own_test]
 fn off_screen_change_shows_when_view_is_re_added() {
     setup();
     let window = new_view("UIWindow", rect(0.0, 0.0, 320.0, 480.0));
@@ -358,7 +358,7 @@ fn off_screen_change_shows_when_view_is_re_added() {
 /// An animated view under a still parent is built again every commit
 /// (also when its last build had no coming frames to work out), its
 /// still sibling is reused, and every coming frame equals a full build's.
-#[test]
+#[own_test]
 fn animated_child_under_static_parent_is_rebuilt_while_list_matches_full_build() {
     setup();
     let window = new_view("UIWindow", rect(0.0, 0.0, 320.0, 480.0));

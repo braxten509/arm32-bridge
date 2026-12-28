@@ -36,7 +36,7 @@ pub(crate) struct Workers {
     wake: Condvar,
     started: AtomicUsize,
     /// Told each time a thread starts waiting for a job.
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     went_idle: Condvar,
 }
 
@@ -70,7 +70,7 @@ impl Workers {
             }),
             wake: Condvar::new(),
             started: AtomicUsize::new(0),
-            #[cfg(test)]
+            #[cfg(feature = "own_tests")]
             went_idle: Condvar::new(),
         }
     }
@@ -92,13 +92,13 @@ impl Workers {
     }
 
     /// How many threads the pool has started so far.
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     pub(crate) fn started(&self) -> usize {
         self.started.load(Ordering::SeqCst)
     }
 
     /// Waits until one thread waits for work, none is queued, and `done` is true.
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     pub(crate) fn wait_until_idle(&self, done: impl Fn() -> bool) {
         let state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let (state, limit) = self
@@ -129,7 +129,7 @@ impl Workers {
                 continue;
             }
             state.idle += 1;
-            #[cfg(test)]
+            #[cfg(feature = "own_tests")]
             self.went_idle.notify_all();
             let (returned, waited) = self
                 .wake
@@ -207,7 +207,7 @@ pub(super) extern "C" fn dispatch_semaphore_wait(semaphore: usize, timeout: u64)
     let deadline = deadline_nanos(timeout);
     count.1 += 1;
     while count.0 <= 0 {
-        #[cfg(test)]
+        #[cfg(feature = "own_tests")]
         crate::apple::shared::test_gate::about_to_block();
         match deadline {
             None => count = semaphore.wake.wait(count).unwrap(),

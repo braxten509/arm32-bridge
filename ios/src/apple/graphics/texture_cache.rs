@@ -257,7 +257,7 @@ fn save_copy(folder: &str, path: &str, width: u32, height: u32, pixels: &[u8]) {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
@@ -268,7 +268,7 @@ mod tests {
     }
 
     /// The first lookup unpacks and saves the texture; later lookups read back the saved copy.
-    #[test]
+    #[own_test]
     fn texture_is_unpacked_once_then_read_back() {
         let folder = test_folder("once");
         let packed = vec![7u8; 512];
@@ -296,7 +296,7 @@ mod tests {
     }
 
     /// Preloaded copies are served from memory without touching disk or unpacking again.
-    #[test]
+    #[own_test]
     fn saved_copies_are_read_ahead() {
         let folder = test_folder("ahead");
         let pixels: Vec<u8> = (0..16 * 8 * 4).map(|index| (index * 3) as u8).collect();
@@ -314,7 +314,7 @@ mod tests {
     }
 
     /// Truncated cache files are ignored and decoded cleanly from the compressed source.
-    #[test]
+    #[own_test]
     fn damaged_copy_is_not_used() {
         let folder = test_folder("damaged");
         let packed = vec![9u8; 512];
@@ -336,7 +336,7 @@ mod tests {
     }
 
     /// Trimming evicts the oldest unused entries first until total size fits within the limit.
-    #[test]
+    #[own_test]
     fn trimming_drops_the_oldest_copies() {
         let folder = test_folder("trim");
         let pixels = vec![1u8; 16 * 8 * 4];

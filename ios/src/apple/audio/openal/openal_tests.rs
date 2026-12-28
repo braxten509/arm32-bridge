@@ -17,7 +17,7 @@ use super::with_devices;
 use super::{Listener, Samples, Source, AL_FORMAT_MONO8, AL_FORMAT_STEREO16, AL_INVERSE_DISTANCE_CLAMPED, AL_STOPPED};
 
 /// A replacement context can still use the device's buffers, but owns its own sources.
-#[test]
+#[own_test]
 fn destroying_one_context_keeps_the_other_context_and_device_buffers() {
     let device = alc_open_device(std::ptr::null());
     let first = alc_create_context(device, std::ptr::null());
@@ -41,7 +41,7 @@ fn destroying_one_context_keeps_the_other_context_and_device_buffers() {
     assert_eq!(alc_close_device(device), 1);
 }
 
-#[test]
+#[own_test]
 fn inverse_clamped_distance_halves_at_twice_the_reference() {
     let source = Source {
         reference_distance: 1.0,
@@ -53,7 +53,7 @@ fn inverse_clamped_distance_halves_at_twice_the_reference() {
     assert_eq!(distance_gain(0, 100.0, &source), 1.0);
 }
 
-#[test]
+#[own_test]
 fn queued_buffers_play_in_order_and_are_processed() {
     let mut buffers = HashMap::new();
     buffers.insert(
@@ -118,7 +118,7 @@ fn queued_buffers_play_in_order_and_are_processed() {
 ///
 /// Linear interpolation dulls the 8 kHz tone (~4 dB) and leaves a 14050 Hz mirror tone only
 /// ~14 dB down; windowed-sinc resampling suppresses the mirror below -60 dB.
-#[test]
+#[own_test]
 fn slow_rate_sound_keeps_its_highs_and_gains_no_mirror_tone() {
     let rate = 22050.0;
     let data: Vec<f32> = (0..22050)
@@ -169,7 +169,7 @@ fn slow_rate_sound_keeps_its_highs_and_gains_no_mirror_tone() {
     );
 }
 
-#[test]
+#[own_test]
 fn eight_and_sixteen_bit_samples_convert() {
     let samples = convert(AL_FORMAT_STEREO16, [0x00, 0x40, 0x00, 0xC0].as_ptr(), 4, 22050).unwrap();
     assert_eq!(samples.data, vec![0.5, -0.5]);

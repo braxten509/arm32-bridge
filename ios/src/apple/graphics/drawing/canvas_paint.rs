@@ -18,7 +18,7 @@ use super::pixel_format::{over, premultiply, scaled};
 use super::shapes;
 use crate::apple::graphics::geometry::{self, Point, Rect};
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 thread_local! {
     /// Blend evaluations performed by the last fast solid fill (tests verify it stays bounded).
     pub(super) static FILL_BLENDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -201,9 +201,9 @@ impl Canvas {
     ///
     /// Returns `false` when any precondition fails so the caller falls back to `paint`.
     pub(super) fn fill_rect_quickly(&mut self, rect: Rect, color: [f32; 4]) -> bool {
-        #[cfg(test)]
+        #[cfg(feature = "own_tests")]
         FILL_BLENDS.with(|count_cell| count_cell.set(0));
-        #[cfg(test)]
+        #[cfg(feature = "own_tests")]
         FILL_PIXEL_STEPS.with(|steps_cell| steps_cell.set(0));
         let ctm = self.state.ctm;
         if !self.is_clipped_to_box()
@@ -260,7 +260,7 @@ impl Canvas {
             let mut table = [[0u8; 256]; 4];
             for byte_value in 0u8..=255 {
                 let mut sample = [byte_value; 4];
-                #[cfg(test)]
+                #[cfg(feature = "own_tests")]
                 FILL_BLENDS.with(|count_cell| count_cell.set(count_cell.get() + 1));
                 let blended = over(source, layout.read(&sample));
                 layout.write(&mut sample, blended);
@@ -273,7 +273,7 @@ impl Canvas {
         // Opaque fills ignore existing pixel bytes, so compute the target pixel once.
         let solid = (source[3] == 1.0).then(|| {
             let mut sample = [0u8; 4];
-            #[cfg(test)]
+            #[cfg(feature = "own_tests")]
             FILL_BLENDS.with(|count_cell| count_cell.set(count_cell.get() + 1));
             layout.write(&mut sample, source);
             sample
@@ -294,7 +294,7 @@ impl Canvas {
             match last {
                 Some((before, after)) if before == was => pixel.copy_from_slice(&after),
                 _ => {
-                    #[cfg(test)]
+                    #[cfg(feature = "own_tests")]
                     FILL_BLENDS.with(|count_cell| count_cell.set(count_cell.get() + 1));
                     layout.write(pixel, over(source, layout.read(pixel)));
                     last = Some((was, (*pixel).try_into().unwrap()));
@@ -313,7 +313,7 @@ impl Canvas {
                 col_end..col_end
             };
             for x in (col_start..run.start).chain(run.end.max(run.start)..col_end) {
-                #[cfg(test)]
+                #[cfg(feature = "own_tests")]
                 FILL_PIXEL_STEPS.with(|steps_cell| steps_cell.set(steps_cell.get() + 1));
                 let coverage = part(x, x0, x1) * coverage_y;
                 if coverage <= 0.0 {

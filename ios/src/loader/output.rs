@@ -83,12 +83,12 @@ fn take(pending: &mut Vec<u8>, bytes: &[u8], emit: &mut dyn FnMut(&str)) {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
     /// Lines split across reads come out whole, without their line ends.
-    #[test]
+    #[own_test]
     fn lines_come_out_whole() {
         let mut lines = Vec::new();
         let mut pending = Vec::new();

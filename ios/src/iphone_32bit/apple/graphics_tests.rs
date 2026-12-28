@@ -22,7 +22,7 @@ const IDENTITY_MATRIX: [f32; 16] = [
     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];
 
-#[test]
+#[own_test]
 fn structs_by_value_straddle_registers_and_stack() {
     // CGRectGetMaxY(CGRect): four floats in r0-r3, a float back in r0.
     let (max_y, _) = call(
@@ -60,7 +60,7 @@ fn structs_by_value_straddle_registers_and_stack() {
     assert_eq!(floats(identity, 6), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
 }
 
-#[test]
+#[own_test]
 fn graphics_objects_cross_as_guest_words() {
     let (space, _) = call("CGColorSpaceCreateDeviceRGB", [0; 4], &[]);
     assert_ne!(space, 0);
@@ -89,7 +89,7 @@ fn graphics_objects_cross_as_guest_words() {
     call("CGContextRelease", [context, 0, 0, 0], &[]);
 }
 
-#[test]
+#[own_test]
 fn data_provider_runs_the_games_release_on_the_last_release_only() {
     // Guest code for the release callback: *(int*)info = 1; return.
     let code = alloc(12);
@@ -120,7 +120,7 @@ fn data_provider_runs_the_games_release_on_the_last_release_only() {
     assert_eq!(mem().read_u32(flag), 1, "release message ran the callback");
 }
 
-#[test]
+#[own_test]
 fn transform_3d_functions_give_apples_matrices() {
     // Rows m11..m14, ..., m41..m44; a point is a row vector on the left.
     let quarter = std::f32::consts::FRAC_PI_2;
@@ -208,7 +208,7 @@ fn transform_3d_functions_give_apples_matrices() {
     );
 }
 
-#[test]
+#[own_test]
 fn image_providers_give_back_the_pictures_bytes() {
     let bytes = [255, 0, 0, 255, 0, 0, 255, 255];
     let image = picture(&bytes);
@@ -226,7 +226,7 @@ fn image_providers_give_back_the_pictures_bytes() {
     assert_eq!(mem().bytes(pixels, 8), bytes);
 }
 
-#[test]
+#[own_test]
 fn image_masks_hide_where_their_samples_are_one() {
     let image = picture(&[255, 0, 0, 255, 0, 0, 255, 255]);
     // An 8-bit image mask: 0 paints, 255 hides.
@@ -302,7 +302,7 @@ fn image_masks_hide_where_their_samples_are_one() {
     assert_eq!(call("CGImageCreateWithMask", [image, rgb_image, 0, 0], &[]).0, 0);
 }
 
-#[test]
+#[own_test]
 fn gradients_from_colour_arrays_and_points_from_dictionaries() {
     setup();
     let color = |value: f64| drawing::make_color([value, value, value, 1.0]);
@@ -355,7 +355,7 @@ fn gradients_from_colour_arrays_and_points_from_dictionaries() {
     );
 }
 
-#[test]
+#[own_test]
 fn ui_rect_fill_replaces_the_pixels_with_the_fill_colour() {
     // A 2x1 point image context, then half-transparent red over opaque blue.
     call(

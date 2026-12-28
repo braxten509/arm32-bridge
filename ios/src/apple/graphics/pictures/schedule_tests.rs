@@ -29,7 +29,7 @@ use crate::loader::report::LineWatch;
 
 /// The seam gauge's card box goes with the frame it belongs to: the
 /// first frame's after the list's first line, each later one's after its `@`.
-#[test]
+#[own_test]
 fn each_frames_card_box_follows_its_own_frame_line() {
     let text = "960\t540\t100\n!\tgl\t1\nA\n@\t200\nB\n@\t300\nC\n";
     let boxes = [Some(rect(1.0, 2.0, 3.0, 4.0)), None, Some(rect(5.0, 6.0, 7.0, 8.0))];
@@ -45,7 +45,7 @@ fn each_frames_card_box_follows_its_own_frame_line() {
 /// animation (a card turned edge-on, then to its face in the first one's
 /// completion) shows its first frames as soon as a short list can be made
 /// and read; the full one follows a tick later.
-#[test]
+#[own_test]
 fn animations_beginning_now_go_out_in_short_list_first() {
     let refresh = 1.0 / 120.0;
     let (step, count) = sampling_plan(0.0, 0.25, refresh, None, true);
@@ -81,7 +81,7 @@ fn animations_beginning_now_go_out_in_short_list_first() {
 /// The phone's coming frames reach through a sleep on the main thread
 /// (Apple's render server keeps animating while the app's thread sleeps),
 /// at most `MAX_AHEAD_FRAMES` of them.
-#[test]
+#[own_test]
 fn coming_frames_reach_through_sleep_on_main_thread() {
     let refresh = 1.0 / 120.0;
     let plain = sampling_plan(0.0, 3.0, refresh, None, false);
@@ -105,7 +105,7 @@ fn coming_frames_reach_through_sleep_on_main_thread() {
 /// A list already sent is reused only if it reaches the next tick; for a
 /// sleep it must reach through the whole sleep, not the 0.15 s a normal
 /// tick needs.
-#[test]
+#[own_test]
 fn sent_list_stopping_short_of_sleep_is_made_again() {
     // A sleep to 20 s makes sampling_now plan frames out to 20 s.
     let sampling = Sampling {
@@ -136,7 +136,7 @@ fn sent_list_stopping_short_of_sleep_is_made_again() {
 /// A tick that starts while one runs on the same thread (a `-drawRect:`
 /// that sleeps calls the sleep hook, which ticks) runs nothing: the outer
 /// tick holds the picture locks.
-#[test]
+#[own_test]
 fn tick_inside_tick_runs_nothing() {
     let first = TickGuard::enter().expect("a first tick runs");
     assert!(TickGuard::enter().is_none(), "a nested tick is refused");
@@ -147,7 +147,7 @@ fn tick_inside_tick_runs_nothing() {
 /// A GL layer added to the window is in the list that puts it on the
 /// screen: its frames may show from when that list goes (an iPhone shows
 /// a `CAEAGLLayer`'s frames from the commit that adds it, `eagl::present`).
-#[test]
+#[own_test]
 fn list_tells_which_gl_layers_it_puts_on_screen() {
     setup();
     let window = new_view("UIWindow", rect(0.0, 0.0, 320.0, 480.0));
@@ -166,7 +166,7 @@ fn list_tells_which_gl_layers_it_puts_on_screen() {
 /// The next tick comes a refresh after a change not yet committed (or while
 /// things move), every 50 ms while something on the screen changes by itself
 /// or animates, and else only every quarter second.
-#[test]
+#[own_test]
 fn next_tick_comes_with_change_not_clock() {
     let refresh = 1.0 / 120.0;
     assert_eq!(
@@ -195,7 +195,7 @@ fn next_tick_comes_with_change_not_clock() {
 /// On the phone a list is up only once its new pictures are decoded:
 /// its GL layers count from the phone's word that it put the list up
 /// (or a newer one), else from a quarter second after it went.
-#[test]
+#[own_test]
 fn gl_layers_count_from_when_phone_puts_their_list_up() {
     let start = Instant::now();
     let at = |ms: u64| start + Duration::from_millis(ms);
@@ -242,7 +242,7 @@ fn gl_layers_count_from_when_phone_puts_their_list_up() {
 /// The phone's word arrives when it hands a list to the screen, which may present a refresh or
 /// two later; holding the previous layers briefly prevents the new layer from flashing under old
 /// UI pictures.
-#[test]
+#[own_test]
 fn new_gl_layer_waits_for_its_list_to_reach_screen() {
     let start = Instant::now();
     let at = |ms: u64| start + Duration::from_millis(ms);
@@ -265,7 +265,7 @@ fn new_gl_layer_waits_for_its_list_to_reach_screen() {
 /// The phone's word that a list is up may come back before sending it
 /// returns (another thread): the list is waiting by then, so the word
 /// finds it, its GL layers show and a live scene counts as up.
-#[test]
+#[own_test]
 fn list_waits_for_its_word_before_it_goes() {
     let (gl, up) = (Mutex::new(GlCommit::default()), Mutex::new(LiveUp::default()));
     let now = Instant::now();
@@ -285,7 +285,7 @@ fn list_waits_for_its_word_before_it_goes() {
 }
 
 /// Queued `on_next_draw` lines log once the screen has changed and then settled.
-#[test]
+#[own_test]
 fn line_waiting_for_next_draw_comes_once_screen_has_changed_and_settled() {
     let mut watch = LineWatch::now();
     let seen = |watch: &mut LineWatch| watch.wait_for("draw test: the screen after a tap", Duration::ZERO);
@@ -309,7 +309,7 @@ fn line_waiting_for_next_draw_comes_once_screen_has_changed_and_settled() {
 }
 
 /// PC runs without a phone screen keep each list numbered in the frames folder.
-#[test]
+#[own_test]
 fn lists_are_kept_in_frames_folder_on_pc() {
     let folder = std::env::temp_dir().join(format!("gamebridge-pictures-{}", std::process::id()));
     let folder_text = folder.to_string_lossy().into_owned();
@@ -334,7 +334,7 @@ fn lists_are_kept_in_frames_folder_on_pc() {
 
 /// Animations run on the phone unless `IOS_PHONE_ANIM=0` turns that off
 /// (as on an iPhone, where the render server plays them).
-#[test]
+#[own_test]
 fn animations_run_on_phone_unless_turned_off() {
     assert!(phone_anim_setting(None), "on without the switch");
     assert!(phone_anim_setting(Some("1")), "on with it on");
@@ -345,7 +345,7 @@ fn animations_run_on_phone_unless_turned_off() {
 /// (a millionth of a point, far under a pixel) with trailing zeros cut,
 /// so the phone reads the same places. A list goes out each refresh while
 /// a finger scrolls, so writing them must be quick.
-#[test]
+#[own_test]
 fn list_numbers_are_short() {
     let picture = Picture {
         path: "/p.png".into(),
@@ -378,7 +378,7 @@ fn list_numbers_are_short() {
 /// While the list up is a live scene, running animations alone don't make
 /// the game thread list the screen again (the phone works out the frames);
 /// a change still does, and without a scene animations do, as before.
-#[test]
+#[own_test]
 fn running_animations_skip_rebuild_only_under_live_scene() {
     assert!(tick_may_skip(false, false, true, true), "animating under a scene");
     assert!(!tick_may_skip(false, false, true, false), "animating, baked list");
@@ -394,7 +394,7 @@ fn running_animations_skip_rebuild_only_under_live_scene() {
 /// mask's) keeps the tick from skipping: one left running on a layer off
 /// the screen (a view taken out of its window, still animating) can't
 /// change what shows, and putting that layer back marks a change.
-#[test]
+#[own_test]
 fn only_animations_on_screen_keep_tick_from_skipping() {
     let layered = |layer: Id, children: Vec<Arc<Node>>| {
         Arc::new(Node {
@@ -419,7 +419,7 @@ fn only_animations_on_screen_keep_tick_from_skipping() {
 ///
 /// Off-screen animations would only repeat identical frames, whereas a layer moved onto screen
 /// this turn or scheduled to start later enables coming frames immediately.
-#[test]
+#[own_test]
 fn coming_frames_only_while_layer_in_tree_animates() {
     setup();
     let window = new_view("UIWindow", rect(0.0, 0.0, 200.0, 200.0));
@@ -473,7 +473,7 @@ fn coming_frames_only_while_layer_in_tree_animates() {
 /// show: a kept list whose coming frames start earlier (the same
 /// pictures, the window only shifted) is no missed change; a frame that
 /// differs at any of the new list's times is one, as is a changed mark.
-#[test]
+#[own_test]
 fn kept_list_is_judged_by_what_phone_would_show() {
     let list = |start: u64, bodies: &[&str], gl: &str| {
         let mut text = format!("557\t320\t{start}\n!\tgl\t{gl}\n{}\n", bodies[0]);
@@ -510,7 +510,7 @@ fn kept_list_is_judged_by_what_phone_would_show() {
 /// Running animations skip the rebuild only once the phone says the live
 /// list is up: until then the list it shows may be an older baked one,
 /// whose frames run out.
-#[test]
+#[own_test]
 fn skipping_waits_for_phone_to_put_live_list_up() {
     let mut list = LiveUp::default();
     list.sent(5, true);

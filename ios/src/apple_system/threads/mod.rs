@@ -24,7 +24,7 @@ mod specific_data;
 pub(crate) mod storage_table;
 mod unfair_lock;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod threads_tests;
 
 use crate::loader::symbols::Registry;

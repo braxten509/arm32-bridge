@@ -35,7 +35,7 @@ fn fake_object() -> Id {
     Box::leak(Box::new(FAKE_COUNTED_CLASS)) as *mut usize as Id
 }
 
-#[test]
+#[own_test]
 fn counts_pools_and_holders_free_once_at_the_right_time() {
     let (image, kept) = (fake_object(), fake_object());
     let other = Box::leak(Box::new(FAKE_UNCOUNTED_CLASS)) as *mut usize as Id;
@@ -74,7 +74,7 @@ fn counts_pools_and_holders_free_once_at_the_right_time() {
     store_weak(&mut slot, 0);
 }
 
-#[test]
+#[own_test]
 fn counting_from_many_threads_frees_exactly_once() {
     let object = fake_object();
     track(object, note);
@@ -96,7 +96,7 @@ fn counting_from_many_threads_frees_exactly_once() {
     assert_eq!(cleaned(object), 1);
 }
 
-#[test]
+#[own_test]
 fn plausible_object_accepts_android_top_byte_tags_and_rejects_sentinels() {
     assert!(is_plausible_object(0x0000_7fff_1234_5678));
     assert!(is_plausible_object(0xb400_d9d1_2102_d300));

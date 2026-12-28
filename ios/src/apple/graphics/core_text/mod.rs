@@ -29,7 +29,7 @@ mod paragraph;
 mod run;
 mod setting;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod core_text_tests;
 
 use std::sync::OnceLock;

@@ -23,7 +23,7 @@ use super::{add_method, class_read_only, get_instance_method, method_set_impleme
 
 /// Swizzling a parent's method after its answer was cached reaches
 /// both the parent and a child that inherits it.
-#[test]
+#[own_test]
 fn set_implementation_reaches_cached_callers() {
     let parent = new_class("ReflectTestParent", 0);
     let child = new_class("ReflectTestChild", parent);
@@ -44,7 +44,7 @@ fn set_implementation_reaches_cached_callers() {
 
 /// class_addMethod overrides a parent but refuses a second add;
 /// class_replaceMethod swaps it, and the Method handle follows.
-#[test]
+#[own_test]
 fn add_and_replace_keep_tables_and_handles_in_step() {
     let parent = new_class("ReflectTestBase", 0);
     let child = new_class("ReflectTestDerived", parent);
@@ -70,7 +70,7 @@ fn add_and_replace_keep_tables_and_handles_in_step() {
 
 /// A class made at run time is hidden until registered, and its class
 /// object has room for the extra bytes asked for.
-#[test]
+#[own_test]
 fn class_pairs_register_and_give_extra_bytes() {
     let name = CString::new("ReflectTestMade").unwrap();
     let class = allocate_class_pair(0, name.as_ptr(), 32);
@@ -91,7 +91,7 @@ fn class_pairs_register_and_give_extra_bytes() {
 /// Code that copies a compiled class into a new pair reads where the
 /// parent's fields end, writes its own field list and final size, then
 /// registers; objects then get that size and the field is found.
-#[test]
+#[own_test]
 fn copied_class_metadata_sets_sizes() {
     let parent = lock().define_class("ReflectTestSized", 0, 24);
     let name = CString::new("ReflectTestCopied").unwrap();
@@ -131,7 +131,7 @@ fn copied_class_metadata_sets_sizes() {
 
 /// Every hierarchy's metaclasses point at its own root metaclass, and a
 /// compiler-laid-out root class can be read in.
-#[test]
+#[own_test]
 fn root_classes_keep_their_own_hierarchy() {
     let root_name = CString::new("ReflectTestRootA").unwrap();
     let root = allocate_class_pair(0, root_name.as_ptr(), 0);
@@ -201,7 +201,7 @@ fn root_classes_keep_their_own_hierarchy() {
 /// A class that Swift lays out while running is laid out once, by its first message and before `+initialize`.
 ///
 /// Without this its fields all lie at 0 and overwrite the object's own class.
-#[test]
+#[own_test]
 fn swift_prepares_classes_before_their_first_use() {
     use std::sync::Mutex;
 
@@ -245,7 +245,7 @@ fn swift_prepares_classes_before_their_first_use() {
 }
 
 /// A new method's type string is the runtime's own copy.
-#[test]
+#[own_test]
 fn method_types_outlive_the_callers_buffer() {
     let class = new_class("ReflectTestTypes", 0);
     let (added, replaced) = (runtime::sel("reflectTestAdded"), runtime::sel("reflectTestReplaced"));
@@ -265,7 +265,7 @@ fn method_types_outlive_the_callers_buffer() {
 }
 
 /// protocol_t { isa, name, protocols, instanceMethods, classMethods, optional... }
-#[test]
+#[own_test]
 fn protocol_lists_are_copied() {
     let child = leak([0usize, leak_cstr("ReflectTestChildProtocol"), 0, 0, 0, 0, 0, 0, 0]);
     let entry = |name: &str, types: &str| [leak_cstr(name), leak_cstr(types), 0];
@@ -313,7 +313,7 @@ fn protocol_lists_are_copied() {
     unsafe { libc::free(list as *mut _) };
 }
 
-#[test]
+#[own_test]
 fn property_attributes_round_trip() {
     let pairs = vec![
         ("T".to_string(), "@\"NSString\"".to_string()),

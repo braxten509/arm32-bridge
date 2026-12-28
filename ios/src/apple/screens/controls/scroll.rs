@@ -33,7 +33,7 @@ pub(super) const AXIS_HORIZONTAL: u8 = 1;
 pub(super) const AXIS_VERTICAL: u8 = 2;
 const CONTENT_OFFSET: &str = "contentOffset";
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 thread_local! {
     /// Forces this thread's main-loop turns into tracking mode (`Some`) or uses live scroll state (`None`).
     static TEST_TRACKING: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
@@ -49,7 +49,7 @@ pub(crate) fn scrolling() -> bool {
 /// Covers active finger drags, coasting, bouncing, and paging settle slides (when UIKit runs
 /// the main run loop in `UITrackingRunLoopMode`), excluding animated `-setContentOffset:`.
 pub(crate) fn tracking() -> bool {
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     if let Some(enabled) = TEST_TRACKING.with(|cell| cell.get()) {
         return enabled;
     }
@@ -57,7 +57,7 @@ pub(crate) fn tracking() -> bool {
 }
 
 /// Overrides `tracking()` on the current thread during unit tests.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) fn set_test_tracking(enabled: Option<bool>) {
     TEST_TRACKING.with(|cell| cell.set(enabled));
 }

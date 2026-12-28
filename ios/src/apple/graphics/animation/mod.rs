@@ -29,11 +29,11 @@ mod steered;
 mod timing;
 mod values;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod program_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod running_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod timing_tests;
 
 use crate::loader::symbols::Registry;
@@ -50,7 +50,7 @@ pub use query::{
     presented_contents_at, presented_value_at, programs, running_layers, transitions, TransitionLook,
 };
 pub(crate) use running::lead_changed;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use running::tick_at;
 pub use running::{
     add, animate_view_change, animate_view_keys, call_off, commit, reschedule, tick, uncommitted, when_stopped,

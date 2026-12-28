@@ -58,7 +58,7 @@ fn class32(fake: &Fake, name: &str, root: &str, methods: Vec<Method32>) -> ObjcC
 /// `G32FwdTarget : NSProxy` hands every message to a host dictionary via
 /// `-forwardingTargetForSelector:`; `G32FwdInvoker : NSProxy` builds armv7 `NSInvocation`s for
 /// `G32FwdReal` across object, `double`, and `CGRect` returns plus unrecognized selectors.
-#[test]
+#[own_test]
 fn proxies_forward_by_target_and_by_invocation_with_armv7_arguments() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -222,7 +222,7 @@ fn proxies_forward_by_target_and_by_invocation_with_armv7_arguments() {
 ///
 /// Later sends call `-forwardingTargetForSelector:` directly once per message, fall through to
 /// Apple's later steps on a `nil` answer, and invalidate the cache when a new method is added.
-#[test]
+#[own_test]
 fn forwarded_message_skips_lookups_next_time_but_still_asks_each_time() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

@@ -43,7 +43,7 @@ fn lookup_function<F>(name: &str) -> F {
     unsafe { std::mem::transmute_copy(&address) }
 }
 
-#[test]
+#[own_test]
 fn ordered_sets_counted_sets_and_pointer_tables_behave_like_foundation() {
     run::setup();
 
@@ -88,7 +88,7 @@ fn ordered_sets_counted_sets_and_pointer_tables_behave_like_foundation() {
     assert_eq!(runtime::send(map, "count", &[]), 0);
 }
 
-#[test]
+#[own_test]
 fn strings_paragraph_styles_data_and_values_match_foundation() {
     run::setup();
 
@@ -168,7 +168,7 @@ fn strings_paragraph_styles_data_and_values_match_foundation() {
     assert_eq!(runtime::send(attributes, "fileSize", &[]), 4096);
 }
 
-#[test]
+#[own_test]
 fn phase3_review_fixes_cover_negative_blas_stride_rlimit_and_barriers() {
     run::setup();
 

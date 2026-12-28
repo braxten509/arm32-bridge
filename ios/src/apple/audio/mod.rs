@@ -33,5 +33,5 @@ pub mod sound_analysis;
 mod sound_classifications;
 pub mod speech;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod audio_toolbox_tests;

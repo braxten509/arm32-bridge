@@ -462,7 +462,7 @@ pub(crate) fn letter_of(loaded: LoadedFace, glyph: u16) -> Option<char> {
     letters.get(&glyph).copied()
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::LetterWidths;
 
@@ -479,7 +479,7 @@ mod tests {
         ("Menlo-Regular", 400, 12.0, "Settings", 57.797),
     ];
 
-    #[test]
+    #[own_test]
     fn texts_are_as_wide_as_on_the_iphone() {
         for (name, weight, size, text, expected) in MEASURED {
             let widths = LetterWidths::of(name, weight).expect("one of Apple's fonts").at(size);

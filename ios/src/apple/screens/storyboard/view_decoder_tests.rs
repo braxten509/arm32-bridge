@@ -17,7 +17,7 @@ use crate::apple::screens::views::{clear_app_files, property_get, screen_points,
 use crate::apple_objects::runtime::{self, Id};
 
 /// Decodes view geometry, subview order, visual properties, and absent-key defaults.
-#[test]
+#[own_test]
 fn view_reads_its_place_look_and_subviews_from_coder() {
     setup();
     let first = plain_view(10.0, 10.0);
@@ -79,7 +79,7 @@ fn view_reads_its_place_look_and_subviews_from_coder() {
 }
 
 /// Nib views accept touches unless disabled and invoke subclass setters after adding subviews.
-#[test]
+#[own_test]
 fn nib_views_take_touches_unless_told_and_their_setters_are_sent() {
     setup();
     let image_view = decoded(
@@ -122,7 +122,7 @@ fn nib_views_take_touches_unless_told_and_their_setters_are_sent() {
 }
 
 /// A decoded window starts hidden and receives its root view controller.
-#[test]
+#[own_test]
 fn nib_window_gets_its_root_view_controller() {
     setup();
     let controller = runtime::send(
@@ -142,7 +142,7 @@ fn nib_window_gets_its_root_view_controller() {
 }
 
 /// Windows marked `UIResizesToFullScreen` expand to screen size while unmarked ones keep nib size.
-#[test]
+#[own_test]
 fn full_screen_nib_window_takes_the_screens_size() {
     setup();
     let nib_size = vec![
@@ -159,7 +159,7 @@ fn full_screen_nib_window_takes_the_screens_size() {
 }
 
 /// Decodes `UIProgressView` progress value, style, and tint color.
-#[test]
+#[own_test]
 fn progress_bar_reads_its_progress_from_coder() {
     setup();
     let red = runtime::send(runtime::class_named("UIColor"), "redColor", &[]);
@@ -187,7 +187,7 @@ fn progress_bar_reads_its_progress_from_coder() {
 }
 
 /// Skips game subclass `-initWithFrame:` overrides during decoding while keeping framework setup.
-#[test]
+#[own_test]
 fn decoding_skips_the_games_init_with_frame_but_keeps_ours() {
     setup();
     let view = decoded(
@@ -213,7 +213,7 @@ fn decoding_skips_the_games_init_with_frame_but_keeps_ours() {
 }
 
 /// Decodes `UILabel` text, font, colors, shadow, alignment, and system font traits.
-#[test]
+#[own_test]
 fn label_reads_its_text_font_and_colours_from_coder() {
     setup();
     let font = decoded(
@@ -294,7 +294,7 @@ fn label_reads_its_text_font_and_colours_from_coder() {
 }
 
 /// Caches both found and missing lookups in `+[UIImage imageNamed:]`.
-#[test]
+#[own_test]
 fn image_named_answers_seen_name_from_its_cache() {
     setup();
     let _image_tests = IMAGE_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -327,7 +327,7 @@ fn image_named_answers_seen_name_from_its_cache() {
 }
 
 /// Retains raw image file bytes so `CGImage` decodes even after the file is removed.
-#[test]
+#[own_test]
 fn picture_keeps_its_bytes_until_it_is_decoded() {
     setup();
     let _image_tests = IMAGE_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -370,7 +370,7 @@ fn picture_keeps_its_bytes_until_it_is_decoded() {
 }
 
 /// Decodes `UIImageNibPlaceholder` and `UIImageView` image, highlighted image, and touch flags.
-#[test]
+#[own_test]
 fn image_view_reads_its_picture_from_coder() {
     setup();
     let _image_tests = IMAGE_TESTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -434,7 +434,7 @@ fn image_view_reads_its_picture_from_coder() {
 }
 
 /// Decodes RGBA floats, legacy `NSRGB`/`NSWhite` text, white floats, and named system colors.
-#[test]
+#[own_test]
 fn colours_read_their_parts_from_coder() {
     setup();
     let parts = decoded(

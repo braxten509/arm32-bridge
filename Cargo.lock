@@ -722,6 +722,7 @@ dependencies = [
  "encoding_rs",
  "fancy-regex",
  "gamebridge-offline",
+ "gamebridge-own-test",
  "ghash",
  "guest32-image",
  "idna",
@@ -766,6 +767,10 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
 ]
+
+[[package]]
+name = "gamebridge-own-test"
+version = "0.1.0"
 
 [[package]]
 name = "gamebridge-pacer"

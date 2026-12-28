@@ -44,10 +44,10 @@ mod sync_turns;
 mod thread_state;
 mod work_groups;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) mod test_blocks;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod mach_tests;
 
 use crate::loader::symbols::Registry;
@@ -72,13 +72,13 @@ pub(crate) use queue_records::{
 };
 pub(crate) use queues::{dispatch_async, send_copied};
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use dispatch::Workers;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use kernel::vm_allocate;
 pub(crate) use kernel::APPLE_PAGE_SIZE;
 pub(crate) use queue_records::dispatch_queue_create;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use queues::{resume_queue, suspend_queue};
 
 /// Registers all Mach kernel, block runtime, Grand Central Dispatch, and dynamic-loader stand-ins.

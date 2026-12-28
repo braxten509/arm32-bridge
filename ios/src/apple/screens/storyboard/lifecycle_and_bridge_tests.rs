@@ -22,7 +22,7 @@ use crate::iphone_32bit::objects::bridge::{send_from_guest, Bridge, SendKind};
 use crate::iphone_32bit::objects::testing::Fake;
 
 /// Lays out a newly added child controller's view between `-viewWillAppear:` and `-viewDidAppear:`.
-#[test]
+#[own_test]
 fn controller_is_laid_out_before_it_appears() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     setup();
@@ -44,7 +44,7 @@ fn controller_is_laid_out_before_it_appears() {
 }
 
 /// Preserves Apple's transition order: `viewWillAppear:`, run-loop layout, then `viewDidAppear:`.
-#[test]
+#[own_test]
 fn transition_lays_out_the_arriving_view_after_will_appear() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     setup();
@@ -83,7 +83,7 @@ fn transition_lays_out_the_arriving_view_after_will_appear() {
 ///
 /// Covers root controllers, child controllers, nested holder views, and containers that disable
 /// automatic appearance forwarding via `automaticallyForwardAppearanceAndRotationMethodsToChildViewControllers`.
-#[test]
+#[own_test]
 fn controllers_appear_and_disappear_with_their_views() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     setup();
@@ -194,7 +194,7 @@ fn controllers_appear_and_disappear_with_their_views() {
 }
 
 /// Notifies arriving/leaving controllers during transitions and skips covered middle controllers on dismissal.
-#[test]
+#[own_test]
 fn transitions_and_stacked_dismissals_tell_the_right_controllers() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // One main turn throughout: no other test's run loop runs anything between what is asked
@@ -283,7 +283,7 @@ fn transitions_and_stacked_dismissals_tell_the_right_controllers() {
 }
 
 /// Fires `-viewDidLoad` before `-viewWillAppear:` when assigning a new root on a visible window.
-#[test]
+#[own_test]
 fn new_root_of_shown_window_loads_its_view_before_it_appears() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     setup();
@@ -306,7 +306,7 @@ fn new_root_of_shown_window_loads_its_view_before_it_appears() {
 }
 
 /// Closes any modal presentation when replacing a window's root view controller.
-#[test]
+#[own_test]
 fn replacing_presenting_root_closes_what_it_presented() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     setup();
@@ -354,7 +354,7 @@ fn replacing_presenting_root_closes_what_it_presented() {
 }
 
 /// Exercises storyboard, segue, controller, and coder selectors through the 32-bit guest bridge.
-#[test]
+#[own_test]
 fn games_on_the_32_bit_bridge_reach_the_storyboard_messages() {
     setup();
     let app = test_app("bridge");

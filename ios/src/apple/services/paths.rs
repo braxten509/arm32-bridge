@@ -330,11 +330,11 @@ fn write_copy(asked: &str, contents: &[u8]) -> Option<CString> {
     CString::new(path).ok()
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
-    #[test]
+    #[own_test]
     fn command_line_points_at_our_commands() {
         assert_eq!(
             with_our_commands("-exec=\"Commands.txt\""),
@@ -360,7 +360,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[own_test]
     fn line_added_in_the_file_encoding() {
         assert_eq!(append_line(b"Stat FPS".to_vec(), "X"), b"Stat FPS\r\nX\r\n".to_vec());
         assert_eq!(

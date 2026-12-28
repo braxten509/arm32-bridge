@@ -18,9 +18,9 @@ mod manager;
 mod records;
 mod samples;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod motion_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use motion_tests::MOTION_TEST_LOCK;
 
 use std::collections::HashMap;
@@ -305,7 +305,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// Clears all motion hub samples, availability flags, and active managers between unit tests.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn reset_for_tests() {
     FLUSH_PENDING.store(false, Ordering::Release);
     let released = {

@@ -35,7 +35,7 @@ use super::system_fonts::{system_loaded_face, REGULAR};
 const CANVAS_WIDTH: usize = 64;
 const CANVAS_HEIGHT: usize = 64;
 
-#[test]
+#[own_test]
 fn strings_draw_upright_aligned_and_wrapped_where_uikit_puts_them() {
     let all = Rect::new(0.0, 0.0, CANVAS_WIDTH as f64, CANVAS_HEIGHT as f64);
     // One line at the top, upright: a T's bar (its top painted row) is wider than its stem.
@@ -93,7 +93,7 @@ fn strings_draw_upright_aligned_and_wrapped_where_uikit_puts_them() {
 
 /// Text drawn into a context with a shadow casts it, as every Quartz
 /// drawing does (CGContextSetShadow then -drawInRect:withFont:).
-#[test]
+#[own_test]
 fn strings_cast_the_contexts_shadow() {
     let all = Rect::new(0.0, 0.0, CANVAS_WIDTH as f64, CANVAS_HEIGHT as f64);
     let (_, plain) = draw("i", all, 0, 0);
@@ -119,7 +119,7 @@ fn strings_cast_the_contexts_shadow() {
 
 /// Text drawn with a clip mode and a shadow: the letters still clip the
 /// context (not only the shadow's own drawing surface).
-#[test]
+#[own_test]
 fn shadowed_clip_text_clips_the_context() {
     let all = Rect::new(0.0, 0.0, CANVAS_WIDTH as f64, CANVAS_HEIGHT as f64);
     let shadow = Some(Shadow {
@@ -140,7 +140,7 @@ fn shadowed_clip_text_clips_the_context() {
 /// UILabel's text: in the middle of its bounds up and down, aligned
 /// across, in its colour, its shadow under it at the offset; at the
 /// screen's scale.
-#[test]
+#[own_test]
 fn labels_draw_their_text_centred_with_its_colour_and_shadow() {
     let mut centred = look("T", (64.0, 64.0));
     centred.alignment = CENTER;
@@ -176,7 +176,7 @@ fn labels_draw_their_text_centred_with_its_colour_and_shadow() {
 
 /// Lines: one line is cut ("…"), any number wraps; a label that adjusts
 /// its font to fit draws smaller instead of cutting.
-#[test]
+#[own_test]
 fn labels_wrap_cut_or_shrink_their_text() {
     let span = |look: &TextLook| {
         let (width, _, pixels) = drawn(look, 1.0);
@@ -205,7 +205,7 @@ fn labels_wrap_cut_or_shrink_their_text() {
 
 /// Every look on screen keeps its file, however many there are, and is
 /// drawn only once; files no longer shown go when there are too many.
-#[test]
+#[own_test]
 fn shown_text_keeps_its_picture_files() {
     let folder = std::env::temp_dir().join(format!("text-files-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -246,7 +246,7 @@ fn shown_text_keeps_its_picture_files() {
 
 /// B3: files are found by their look (not a search through all of them),
 /// and a file on the screen is never deleted however few are kept.
-#[test]
+#[own_test]
 fn text_file_is_found_by_its_look_and_kept_while_shown() {
     let folder = std::env::temp_dir().join(format!("text-files-b3-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -279,7 +279,7 @@ fn text_file_is_found_by_its_look_and_kept_while_shown() {
 /// A file a live scene holds (pinned, `pictures::live`) stays on
 /// disk when the cache lets its look go under pressure, until the last
 /// scene holding it lets go; an unpinned one goes at once, as before.
-#[test]
+#[own_test]
 fn pinned_text_file_outlives_the_cache_until_let_go() {
     let folder = std::env::temp_dir().join(format!("text-files-pinned-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -313,7 +313,7 @@ fn pinned_text_file_outlives_the_cache_until_let_go() {
 
 /// A label drawn once in the serial order and once by the parallel
 /// worker threads comes out byte for byte the same.
-#[test]
+#[own_test]
 fn parallel_and_serial_text_pictures_match() {
     setup();
     let looks: Vec<TextLook> = (0..5)
@@ -341,7 +341,7 @@ fn parallel_and_serial_text_pictures_match() {
 /// New labels are drawn on the kept drawing threads: a screen full of
 /// new text (a fight opening) starts no threads of its own, which cost
 /// more than the drawing and waited on the phone's slow cores.
-#[test]
+#[own_test]
 fn new_labels_start_no_threads() {
     let looks: Vec<TextLook> = (0..12)
         .map(|index| look(&format!("label {index}"), (48.0, 24.0)))
@@ -363,7 +363,7 @@ fn new_labels_start_no_threads() {
 }
 
 /// 32-bit games reach these methods only through a framework_selectors.tsv row.
-#[test]
+#[own_test]
 fn every_string_drawing_selector_has_32_bit_type_encoding() {
     let table = FrameworkSelectors::builtin();
     let missing: Vec<&str> = selectors()
@@ -376,7 +376,7 @@ fn every_string_drawing_selector_has_32_bit_type_encoding() {
 
 /// A rect one line high wraps first and keeps the first wrapped line
 /// (not the whole paragraph); text never paints outside the rect's width.
-#[test]
+#[own_test]
 fn rect_text_wraps_before_the_line_limit_and_stays_in_its_width() {
     let (one, _) = draw(
         "one",
@@ -401,7 +401,7 @@ fn rect_text_wraps_before_the_line_limit_and_stays_in_its_width() {
 /// A letter the game's own font has no glyph for is measured with the
 /// system font at the same point size, the way iOS draws it, not as the
 /// game font's missing-glyph box.
-#[test]
+#[own_test]
 fn letter_the_game_font_lacks_is_measured_with_the_system_font() {
     let path = "/usr/share/tessdata/pdf.ttf";
     if !Path::new(path).is_file() {
@@ -433,7 +433,7 @@ fn letter_the_game_font_lacks_is_measured_with_the_system_font() {
 
 /// The clip text modes (4-7) add the glyphs to the context's clip;
 /// mode 7 paints nothing itself.
-#[test]
+#[own_test]
 fn clip_text_modes_clip_to_the_glyphs() {
     let all = Rect::new(0.0, 0.0, CANVAS_WIDTH as f64, CANVAS_HEIGHT as f64);
     let fill_all = |surface: &mut Canvas| {

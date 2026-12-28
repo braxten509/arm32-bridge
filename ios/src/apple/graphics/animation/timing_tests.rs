@@ -1,6 +1,6 @@
 //! Unit tests for `CAMediaTimingFunction` curves, `Timing` evaluation, animation clock lead, and commit clamping.
 //!
-//! Runs under `#[cfg(test)]` via `super`. Exercises `super::{curves, layer_bridge, objects, program,
+//! Runs under `#[cfg(feature = "own_tests")]` via `super`. Exercises `super::{curves, layer_bridge, objects, program,
 //! running, timing, values}`, `super::super::geometry`, `crate::apple::core_data::{collections,
 //! run_loop, string}`, `crate::apple_objects::runtime`, and `crate::loader::run::setup`.
 //!
@@ -39,7 +39,7 @@ fn basic(path: &str, from: Id, to: Id) -> Id {
 
 /// Apple's named curves: ease-in-ease-out is symmetric and halfway at
 /// half time; ease-in lags, ease-out leads; linear is a straight line.
-#[test]
+#[own_test]
 fn timing_curves_bend_like_apples() {
     let both = Curve::named("easeInEaseOut").unwrap();
     assert!(close(both.at(0.5), 0.5) && close(both.at(0.0), 0.0) && close(both.at(1.0), 1.0));
@@ -51,7 +51,7 @@ fn timing_curves_bend_like_apples() {
 
 /// `CAMediaTiming`: begin, speed, repeats, autoreverse, and fill modes
 /// decide what shows when, matching Core Animation.
-#[test]
+#[own_test]
 fn timing_follows_begin_speed_repeats_and_fill() {
     let plain = Timing {
         begin: 10.0,
@@ -118,7 +118,7 @@ fn timing_follows_begin_speed_repeats_and_fill() {
 
 /// `timeOffset` shifts where an animation starts, not when it ends
 /// (Apple's `end = begin + active / speed`; the phase wraps).
-#[test]
+#[own_test]
 fn time_offset_shifts_the_phase_only() {
     let shifted = Timing {
         begin: 10.0,
@@ -141,7 +141,7 @@ fn time_offset_shifts_the_phase_only() {
 ///
 /// An animation added now begins at `media_time + lead`, shifts to `commit_time + lead` on commit,
 /// and finishes `lead` seconds sooner in real time; with zero lead it matches media time.
-#[test]
+#[own_test]
 fn the_animation_clock_leads_by_the_phones_present_lead() {
     setup();
     // IOS_ANIM_LEAD_EXTRA_MS: a margin on the measured lead (0-20 ms), clamped to 100 ms total.
@@ -222,7 +222,7 @@ fn check_animation_under_lead(lead: f64) {
 /// For the p-x8a seam, the first half ends at `end_time`, the second commits at `end_time + 3.4 ms`,
 /// and a frame sampled at `end_time + 1.8 ms` shows the second half's start rather than the model.
 /// An animation with an explicit `beginTime` still shows the model before its begin time.
-#[test]
+#[own_test]
 fn screen_shows_nothing_from_before_commit() {
     let (end_time, begin_time) = (10.25, 10.25 + 0.0034);
     let turn = |begin: f64, from: f64, to: f64, committed: Option<f64>| {
@@ -268,7 +268,7 @@ fn screen_shows_nothing_from_before_commit() {
 
 /// When the clock lead grows by 10 ms after a wake is already armed, rearming schedules
 /// the same animation timestamp 10 ms earlier in real time.
-#[test]
+#[own_test]
 fn lead_change_moves_the_wake_already_set() {
     let _still = run_loop::hold_media_time();
     let wake = Mutex::new(f64::INFINITY);

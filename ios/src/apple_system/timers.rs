@@ -12,18 +12,18 @@
 //! `register`, and unit tests.
 
 use super::mach;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use super::mach::BlockHeader;
 use super::mach::MachTimespec;
 use super::near::Quiet;
 use super::sources::{self, Kind, Source, SourceState};
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use super::sources::{
     dispatch_source_cancel, dispatch_source_create, dispatch_source_get_data, dispatch_source_set_cancel_handler,
     dispatch_source_set_event_handler, dispatch_source_testcancel,
 };
 use super::suspend::{wait_while, wake_some};
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use crate::loader::symbols::leak;
 use crate::loader::symbols::Registry;
 use std::collections::HashMap;
@@ -37,11 +37,11 @@ const KERN_TERMINATED: i32 = 37;
 const KERN_INVALID_VALUE: i32 = 18;
 const KERN_OPERATION_TIMED_OUT: i32 = 49;
 const NANOSECONDS_PER_SECOND: u32 = 1_000_000_000;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 const BLOCK_IS_GLOBAL: i32 = 1 << 28;
 
 /// What the game passes as DISPATCH_SOURCE_TYPE_TIMER (&_dispatch_source_type_timer).
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 fn timer_type() -> usize {
     sources::type_object(Kind::Timer)
 }
@@ -340,7 +340,7 @@ pub fn register(registry: &mut Registry) {
     registry.function("semaphore_timedwait_signal", semaphore_timedwait_signal as usize);
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
     use crate::apple::shared::test_gate::Gate;
@@ -405,7 +405,7 @@ mod tests {
     /// sent waits while the source is suspended; late firings merge (get_data
     /// counts them); it never overlaps itself; after cancel it stops and the
     /// cancel handler runs once.
-    #[test]
+    #[own_test]
     fn timer_sources_fire_after_resume_without_overlap() {
         let queue = mach::dispatch_queue_create(0, 0);
         let source = dispatch_source_create(timer_type(), 0, 0, queue);
@@ -466,7 +466,7 @@ mod tests {
     }
 
     /// Setting a new handler lets go of the old one (libdispatch releases it).
-    #[test]
+    #[own_test]
     fn replaced_handler_is_released() {
         use crate::apple_system::mach::test_blocks::{counting, Counts};
         let counts: &'static Counts = Box::leak(Box::default());

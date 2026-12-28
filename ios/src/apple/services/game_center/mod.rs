@@ -18,7 +18,7 @@ mod player;
 mod screens;
 mod voice;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod game_center_tests;
 
 use std::sync::{Mutex, OnceLock};

@@ -487,7 +487,7 @@ unsafe fn integrate_qng(
     (result_87, error_87, status)
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
@@ -504,7 +504,7 @@ mod tests {
     }
 
     /// Both need the careful method: the first grows without end at 0, the second has no ends.
-    #[test]
+    #[own_test]
     fn integrals_with_difficult_ends_are_found() {
         let options = IntegrateOptions {
             integrator: INTEGRATOR_QAGS,

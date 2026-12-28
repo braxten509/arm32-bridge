@@ -21,7 +21,7 @@ fn constant(name: &str) -> Id {
 }
 
 /// Verifies `authenticateHandler` is stored and re-invoked on foreground return.
-#[test]
+#[own_test]
 fn the_authenticate_handler_is_kept_and_asked_again_on_return() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(run::setup);
@@ -41,7 +41,7 @@ fn the_authenticate_handler_is_kept_and_asked_again_on_return() {
 }
 
 /// Verifies `GKErrorDomain` and Accounts string constants are exported as expected.
-#[test]
+#[own_test]
 fn error_domain_and_account_keys_are_exported_strings() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(run::setup);

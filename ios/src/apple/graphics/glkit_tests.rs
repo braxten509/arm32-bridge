@@ -31,7 +31,7 @@ fn setup() {
     ONCE.call_once(run::setup);
 }
 
-#[test]
+#[own_test]
 fn shader_rewriter_handles_trailing_comments_commented_main_and_arrays() {
     let source = "\
 uniform float uniform_alpha;
@@ -82,7 +82,7 @@ void main() { gl_FragColor = vec4(gain * 2.0); }
     );
 }
 
-#[test]
+#[own_test]
 fn layer_extras_and_glkit_classes_and_math_behave_consistently() {
     setup();
     let layer = runtime::send(runtime::class_named("CALayer"), "layer", &[]);
@@ -191,7 +191,7 @@ fn layer_extras_and_glkit_classes_and_math_behave_consistently() {
     counted::release(effect);
 }
 
-#[test]
+#[own_test]
 fn collection_scroll_document_close_and_stream_delegate_regressions() {
     setup();
     let layout = runtime::send(

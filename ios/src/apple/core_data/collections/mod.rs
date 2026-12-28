@@ -34,13 +34,13 @@ mod subclasses;
 pub(crate) mod table;
 mod value;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod collection_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod index_and_hash_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod ordered_and_tables_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod value_tests;
 
 use std::cmp::Ordering;

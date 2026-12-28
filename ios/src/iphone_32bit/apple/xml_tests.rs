@@ -9,7 +9,7 @@
 
 use super::test_support::{call, cstring};
 
-#[test]
+#[own_test]
 fn xml_text_writer_writes_the_file() {
     let path = std::env::temp_dir().join(format!("guest32-xml-{}.xml", std::process::id()));
     let (writer, _) = call(

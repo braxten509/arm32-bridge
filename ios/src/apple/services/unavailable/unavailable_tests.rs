@@ -28,7 +28,7 @@ extern "C" fn heard(block: usize, granted: bool, error: Id) {
 }
 
 /// Verifies unavailable Accounts, AdSupport, and Twitter APIs return Apple's standard answers.
-#[test]
+#[own_test]
 fn services_give_apples_answers_for_none() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);

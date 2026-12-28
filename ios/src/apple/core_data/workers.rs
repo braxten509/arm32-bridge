@@ -159,13 +159,13 @@ fn pool() -> &'static Pool {
     })
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
     use crate::apple::shared::test_gate::Gate;
 
     /// When pool cores are slower or wake late, the calling thread takes more than an equal share.
-    #[test]
+    #[own_test]
     fn the_caller_takes_up_the_work_of_slow_cores() {
         let mut items: Vec<u32> = (0..64).collect();
         let mine = AtomicUsize::new(0);
@@ -190,7 +190,7 @@ mod tests {
         assert!(mine > 32, "the caller did {mine} of 64");
     }
 
-    #[test]
+    #[own_test]
     fn every_item_is_worked_once_and_no_thread_is_started_per_call() {
         let mut items: Vec<u32> = (0..1000).collect();
         split(&mut items, 8, &|part| part.iter_mut().for_each(|x| *x += 1));

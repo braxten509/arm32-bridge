@@ -31,7 +31,7 @@ extern "C" fn plain_root_bounds(_: Id, selector: Sel) -> geometry::Rect {
 }
 
 /// Verifies `class_getInstanceMethod` on framework classes reports each class's own type row.
-#[test]
+#[own_test]
 fn framework_methods_report_their_class_own_types() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -55,7 +55,7 @@ fn framework_methods_report_their_class_own_types() {
 }
 
 /// Verifies `instanceMethodForSelector:` and `methodForSelector:` return game IMPs or `objc_msgSend` stubs.
-#[test]
+#[own_test]
 fn method_for_selector_gives_the_game_own_function() {
     {
         let mut state = runtime::lock();
@@ -169,7 +169,7 @@ fn method_for_selector_gives_the_game_own_function() {
 }
 
 /// Verifies `class_copyPropertyList` returns category properties before class properties.
-#[test]
+#[own_test]
 fn property_lists_come_from_the_game_metadata() {
     runtime::lock().define_class("G32PropertyRoot", 0, 16);
     let guest = Fake::new();
@@ -272,7 +272,7 @@ fn property_lists_come_from_the_game_metadata() {
     assert_eq!(call("class_copyPropertyList", &[meta, count]), 0);
 }
 
-#[test]
+#[own_test]
 fn dynamic_class_pairs_method_swizzling_and_class_lists_work_on_32bit() {
     crate::loader::run::setup();
     let guest = Fake::new();

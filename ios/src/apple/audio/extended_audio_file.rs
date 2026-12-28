@@ -498,11 +498,11 @@ extern "C" fn tell(id: usize, out: *mut i64) -> i32 {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
-    #[test]
+    #[own_test]
     fn client_formats_get_converted_frames() {
         // Mono at 100 Hz to stereo at 200 Hz: each channel doubled, frames doubled.
         let out = convert(&[0.0, 1.0], 1, 100.0, 2, 200.0);
@@ -568,7 +568,7 @@ mod tests {
         set_property(id, CLIENT_DATA_FORMAT, ASBD_SIZE as u32, asbd_bytes(&client).as_ptr())
     }
 
-    #[test]
+    #[own_test]
     fn reads_past_the_end_give_no_frames() {
         let id = add(100.0, 1, vec![0.25; 10]);
         assert_eq!(seek(id, 11), 0);
@@ -577,7 +577,7 @@ mod tests {
         assert_eq!(read_into(id, 5, 64).1, 0);
     }
 
-    #[test]
+    #[own_test]
     fn seek_and_tell_count_file_frames() {
         // 2 s at 22050 Hz, read at 44100 Hz: file frame 22050 is 1.0 s in.
         let ramp: Vec<f32> = (0..44100).map(|i| i as f32 / 44100.0).collect();
@@ -592,7 +592,7 @@ mod tests {
         assert!((f32::from_le_bytes(data[..4].try_into().unwrap()) - 0.5).abs() < 1e-3);
     }
 
-    #[test]
+    #[own_test]
     fn reads_stop_at_what_the_buffers_hold() {
         let id = add(100.0, 1, vec![0.0; 100]);
         // Room for 10 16-bit frames out of the 100 asked for.
@@ -608,7 +608,7 @@ mod tests {
         assert_eq!(read(id, &mut wanted, list.as_mut_ptr() as *mut u8), PARAMETER);
     }
 
-    #[test]
+    #[own_test]
     fn unsigned_wide_samples_are_refused() {
         let id = add(100.0, 1, vec![0.0; 4]);
         let mut client = audio_file::pcm(100.0, 1, 16, false, false);

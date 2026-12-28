@@ -21,7 +21,7 @@ mod source;
 mod xmp;
 mod xmp_io;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod image_files_tests;
 
 use std::sync::OnceLock;

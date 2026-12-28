@@ -81,7 +81,7 @@ impl CmTime {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     pub(super) fn seconds(self) -> f64 {
         cm_time_get_seconds(self)
     }

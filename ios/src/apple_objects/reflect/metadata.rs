@@ -17,7 +17,7 @@ use super::super::runtime::{self, compiled_methods, cstr, lock, Class, Sel};
 use super::{class_read_only, read};
 
 pub(crate) use super::ivars::get_instance_variable;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) use super::ivars::{object_get_indexed_ivars, object_get_ivar};
 
 const CLASS_RO_PROPERTIES_OFFSET: usize = 64;

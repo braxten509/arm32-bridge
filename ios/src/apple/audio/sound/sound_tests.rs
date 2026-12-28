@@ -31,7 +31,7 @@ static TONE_MOST_FRAMES: AtomicU32 = AtomicU32::new(0);
 static DISPOSING_GRAPH: AtomicUsize = AtomicUsize::new(0);
 static DISPOSING_CALLS: AtomicU32 = AtomicU32::new(0);
 
-#[test]
+#[own_test]
 fn mixer_plays_game_callback_panned_and_resampled() {
     let description = [
         u32::from_be_bytes(*b"aumx"),
@@ -120,7 +120,7 @@ fn mixer_plays_game_callback_panned_and_resampled() {
 }
 
 /// Verifies `AVAudioPlayer` reports `-data` when created from data and `-url` when from a file.
-#[test]
+#[own_test]
 fn player_keeps_data_or_url_it_was_made_from() {
     run::setup();
     let make = |selector: &str, from: Id| {
@@ -146,7 +146,7 @@ fn player_keeps_data_or_url_it_was_made_from() {
 }
 
 /// Verifies releasing the last reference to an `AVAudioPlayer` stops it while retained ones play.
-#[test]
+#[own_test]
 fn released_player_stops_playing() {
     run::setup();
     let make = || {
@@ -167,7 +167,7 @@ fn released_player_stops_playing() {
 }
 
 /// Verifies `AVAudioPlayer` plays, reports duration, and seeks inside CAF files via `audio_file`.
-#[test]
+#[own_test]
 fn music_in_caf_file_plays_and_seeks() {
     let source = Source::Bytes(Arc::new(caf(22050, 1.0)));
     let (_, rate) = open(&source).expect("a CAF file opens");
@@ -194,7 +194,7 @@ fn music_in_caf_file_plays_and_seeks() {
 }
 
 /// Verifies a truncated packet does not terminate decoding before subsequent packets run out.
-#[test]
+#[own_test]
 fn packet_running_past_data_is_not_end_of_sound() {
     let format = audio_file::pcm(22050.0, 1, 16, false, false);
     let file = audio_file::Parsed {
@@ -232,7 +232,7 @@ fn packet_running_past_data_is_not_end_of_sound() {
     );
 }
 
-#[test]
+#[own_test]
 fn music_player_keeps_time_loops_and_seeks() {
     let player = Player::new(Source::Bytes(Arc::new(wav(22050, 1.0))), 22050.0);
     player.queue().loops = 1;
@@ -262,7 +262,7 @@ fn music_player_keeps_time_loops_and_seeks() {
 }
 
 /// Verifies playing a second system sound stops the first and ends its worker thread.
-#[test]
+#[own_test]
 fn new_system_sound_stops_playing_sound() {
     let first = play_system_source(Source::Bytes(Arc::new(wav(22050, 1.0)))).unwrap();
     let second = play_system_source(Source::Bytes(Arc::new(wav(22050, 1.0)))).unwrap();
@@ -283,7 +283,7 @@ fn new_system_sound_stops_playing_sound() {
     *SOUNDING.lock().unwrap() = None;
 }
 
-#[test]
+#[own_test]
 fn mp3_music_decodes() {
     let Some(path) = std::env::var_os("IOS_TEST_MP3") else {
         return;

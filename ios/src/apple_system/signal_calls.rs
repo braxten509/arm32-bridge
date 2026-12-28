@@ -186,7 +186,7 @@ extern "C" fn set_stack(new: *const SignalStack, old: *mut SignalStack) -> i32 {
     0
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
@@ -202,7 +202,7 @@ mod tests {
 
     /// Go moves threads with `SIGURG` (16) sent by `pthread_kill`; its handler runs on the thread's own signal
     /// stack. `SIGUSR1` (30) belongs to Android's Java runtime, and still reaches the game's handler.
-    #[test]
+    #[own_test]
     fn threads_get_the_signals_sent_to_them() {
         const SIGURG: i32 = 16;
         const SIGUSR1: i32 = 30;

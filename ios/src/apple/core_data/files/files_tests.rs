@@ -1,6 +1,6 @@
 //! Unit tests for `NSLocale` display names and `NSFileHandle` file/pipe I/O behavior.
 //!
-//! Compiled under `#[cfg(test)]` by `super::mod`. Uses `crate::apple::core_data::{data, string}`,
+//! Compiled under `#[cfg(feature = "own_tests")]` by `super::mod`. Uses `crate::apple::core_data::{data, string}`,
 //! `crate::apple_objects::runtime`, and `crate::loader::run::setup`.
 //!
 //! Main parts, in order: `NSLocale` display-name tests, `NSFileHandle` read/write/seek/close
@@ -10,7 +10,7 @@ use crate::apple::core_data::{data, string};
 use crate::apple_objects::runtime::{self, Id};
 
 /// Verifies `-displayNameForKey:value:` for languages, countries, scripts, and currencies.
-#[test]
+#[own_test]
 fn locales_name_languages_countries_and_currencies() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(crate::loader::run::setup);
@@ -53,7 +53,7 @@ fn locales_name_languages_countries_and_currencies() {
 }
 
 /// Verifies `NSFileHandle` reading, writing, seeking, truncating, standard streams, and closing.
-#[test]
+#[own_test]
 fn file_handles_read_write_seek_and_close() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(crate::loader::run::setup);
@@ -144,7 +144,7 @@ fn file_handles_read_write_seek_and_close() {
 }
 
 /// Verifies `-availableData` reads one chunk from a pipe without blocking and all of a regular file.
-#[test]
+#[own_test]
 fn available_data_reads_pipe_once_and_file_to_end() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(crate::loader::run::setup);

@@ -30,7 +30,7 @@ use crate::loader::run;
 const REST: f64 = 10.0;
 
 /// Animated content offsets slide over 0.3 s, overscroll rubber-bands and bounces, and paging settles.
-#[test]
+#[own_test]
 fn scroll_views_slide_bounce_and_page() {
     let _still = run_loop::hold_media_time();
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -40,7 +40,7 @@ fn scroll_views_slide_bounce_and_page() {
 }
 
 /// Paging advances in the flick direction above threshold velocity and snaps to nearest when slow.
-#[test]
+#[own_test]
 fn flick_turns_the_page() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -55,7 +55,7 @@ fn flick_turns_the_page() {
 }
 
 /// Delegate `scrollViewWillEndDragging:withVelocity:targetContentOffset:` overrides the stop offset.
-#[test]
+#[own_test]
 fn delegate_chooses_where_drag_stops() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -64,7 +64,7 @@ fn delegate_chooses_where_drag_stops() {
 }
 
 /// A failing gesture recognizer does not shorten a scroll view's 0.15 s content-touch delay.
-#[test]
+#[own_test]
 fn touch_waits_for_every_hold() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -73,7 +73,7 @@ fn touch_waits_for_every_hold() {
 }
 
 /// Held touches replay original phase, location, timestamps, and finger counts when released.
-#[test]
+#[own_test]
 fn content_hears_held_touch_as_it_was() {
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     static ONCE: Once = Once::new();
@@ -82,7 +82,7 @@ fn content_hears_held_touch_as_it_was() {
 }
 
 /// A fast release coasts with deceleration and stops once speed drops below threshold.
-#[test]
+#[own_test]
 fn flick_coasts_and_stops() {
     let _still = run_loop::hold_media_time();
     static ONCE: Once = Once::new();
@@ -91,7 +91,7 @@ fn flick_coasts_and_stops() {
 }
 
 /// Content that a finger catches past its end comes back once the finger is lifted.
-#[test]
+#[own_test]
 fn caught_past_the_end_springs_back() {
     let _still = run_loop::hold_media_time();
     let _turn = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

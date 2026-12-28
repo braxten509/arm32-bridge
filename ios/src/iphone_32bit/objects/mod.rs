@@ -20,13 +20,13 @@ pub mod functions;
 pub mod mirror;
 pub mod protocols;
 pub mod selectors;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub mod testing;
 pub mod wire;
 
 pub use super::game_fixes;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod classes_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod forward_tests;

@@ -16,7 +16,7 @@ mod paragraph_writer;
 mod reader;
 mod setting;
 mod table_reader;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests;
 pub(super) mod web_writer;
 pub(super) mod writer;

@@ -63,7 +63,7 @@ impl Drop for Retire {
                 super::super::free(block);
             }
         }
-        #[cfg(test)]
+        #[cfg(feature = "own_tests")]
         RETIRED
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -85,11 +85,11 @@ thread_local! {
     static RETIRE: Retire = const { Retire };
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 static RETIRED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 /// Returns the guest thread numbers of sound threads that have ended.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) fn retired_render_threads() -> Vec<u32> {
     RETIRED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
 }

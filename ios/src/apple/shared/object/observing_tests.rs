@@ -1,6 +1,6 @@
 //! Unit tests for Key-Value Observing (KVO) setters, key paths, derived keys, and thread isolation.
 //!
-//! Used by `super` under `#[cfg(test)]`. Uses `super::object_tests` for shared `KvcTestThing` and
+//! Used by `super` under `#[cfg(feature = "own_tests")]`. Uses `super::object_tests` for shared `KvcTestThing` and
 //! `KvoNoteWatcher` fixtures, `super::observing` for internal fast-path checks, `crate::apple_objects`,
 //! `crate::apple::shared::properties`, and `crate::fw::{collections, exception, misc, string}`.
 //!
@@ -115,7 +115,7 @@ extern "C" fn state_observe(_this: Id, _: Sel, _path: Id, object: Id, change: Id
 ///
 /// Sending the key's setter through `objc_msgSend` or pairing `-willChangeValueForKey:` with
 /// `-didChangeValueForKey:` reports old and new values; unrelated keys and removed observers hear nothing.
-#[test]
+#[own_test]
 fn observers_hear_setters_and_announced_changes() {
     setup_once();
     let make_string = string::make;
@@ -167,7 +167,7 @@ fn observers_hear_setters_and_announced_changes() {
 }
 
 /// An observer of a multi-segment key path hears changes at any link and re-links when middle links swap.
-#[test]
+#[own_test]
 fn observers_of_key_path_hear_changes_along_it() {
     setup_once();
     let make_string = string::make;
@@ -215,7 +215,7 @@ fn observers_of_key_path_hear_changes_along_it() {
 }
 
 /// Sending an observed setter to an unobserved object skips scanning the observer list.
-#[test]
+#[own_test]
 fn unobserved_object_setter_does_not_walk_observers() {
     setup_once();
     let make_string = string::make;
@@ -243,7 +243,7 @@ fn unobserved_object_setter_does_not_walk_observers() {
 }
 
 /// Key-value coding's setter path announces changes of observed keys just like `objc_msgSend`.
-#[test]
+#[own_test]
 fn setting_an_observed_key_by_key_value_coding_notifies() {
     setup_once();
     let make_string = string::make;
@@ -299,7 +299,7 @@ fn setting_an_observed_key_by_key_value_coding_notifies() {
 }
 
 /// `-didChangeValueForKey:` notifies only observers that `-willChangeValueForKey:` recorded.
-#[test]
+#[own_test]
 fn did_change_tells_only_whom_will_change_found() {
     setup_once();
     let make_string = string::make;
@@ -331,7 +331,7 @@ fn did_change_tells_only_whom_will_change_found() {
 }
 
 /// `+keyPathsForValuesAffecting<Key>` makes derived keys receive changes from their dependent paths.
-#[test]
+#[own_test]
 fn observers_of_derived_key_hear_changes_of_dependent_keys() {
     setup_once();
     let make_string = string::make;
@@ -421,7 +421,7 @@ fn observers_of_derived_key_hear_changes_of_dependent_keys() {
 }
 
 /// Observing a key path through an `NSProxy` skips `+keyPathsForValuesAffectingValueForKey:` cleanly.
-#[test]
+#[own_test]
 fn key_path_through_proxy_observes_without_exception() {
     setup_once();
     let proxy = runtime::alloc_instance(runtime::class_named("NSProxy"));
@@ -443,7 +443,7 @@ fn key_path_through_proxy_observes_without_exception() {
 }
 
 /// Framework-driven changes (`NSOperation` finishing) deliver Prior and old/new change notices.
-#[test]
+#[own_test]
 fn framework_changes_tell_the_old_value_and_prior() {
     setup_once();
     let make_string = string::make;
@@ -472,7 +472,7 @@ fn framework_changes_tell_the_old_value_and_prior() {
 }
 
 /// A framework change's Prior notice fires while the old state is still visible on the object.
-#[test]
+#[own_test]
 fn prior_notice_of_framework_change_comes_before_change() {
     setup_once();
     let class = define_class("KvoStateWatcher", "NSObject", INSTANCE_HEADER_BYTES);
@@ -495,7 +495,7 @@ fn prior_notice_of_framework_change_comes_before_change() {
 }
 
 /// Pending `-willChangeValueForKey:` old values are isolated per thread, matching Apple's runtime.
-#[test]
+#[own_test]
 fn pending_changes_belong_to_their_thread() {
     setup_once();
     let make_string = string::make;

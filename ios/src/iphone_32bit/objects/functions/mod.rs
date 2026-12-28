@@ -18,11 +18,11 @@ mod reflection;
 mod reflection_extras;
 mod reflection_protocols;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod blocks_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod ownership_tests;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod reflection_tests;
 
 use super::bridge::{

@@ -30,7 +30,7 @@ pub fn window_to_points(x: f64, y: f64, width: i32, height: i32) -> Point {
 }
 
 /// Returns a view's top-left origin accumulated in window points for test assertions.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) fn origin_in_window(view: Id) -> Point {
     let mut point = Point::default();
     let mut current = view;

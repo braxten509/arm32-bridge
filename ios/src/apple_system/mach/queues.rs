@@ -374,17 +374,17 @@ pub(super) fn set_width(queue: usize, width: usize) -> bool {
     true
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn waiting_job_count(queue: usize) -> usize {
     serial_queue(queue).unwrap().jobs.lock().unwrap().waiting.len()
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn suspended_queue_count() -> usize {
     ANY_SUSPENDED.load(Ordering::SeqCst)
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(super) fn held_job_count(queue: usize) -> usize {
     let suspensions = SUSPENSIONS.lock().unwrap();
     suspensions

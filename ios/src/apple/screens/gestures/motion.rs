@@ -55,7 +55,7 @@ pub(crate) fn count_from_here(pinch: Id) {
 }
 
 /// Gives the fingers a speed, for tests of what happens once they let go.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) fn set_speed(recognizer: Id, velocity: Point) {
     with(recognizer, |record| record.velocity = velocity);
 }

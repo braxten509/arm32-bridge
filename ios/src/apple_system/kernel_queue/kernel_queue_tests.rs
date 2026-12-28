@@ -38,7 +38,7 @@ impl Drop for QueueDescriptor {
     }
 }
 
-#[test]
+#[own_test]
 fn socket_filters_keep_separate_delivery_state() {
     let queue = QueueDescriptor::new();
     let (mut socket, mut peer) = UnixStream::pair().unwrap();
@@ -94,7 +94,7 @@ fn socket_filters_keep_separate_delivery_state() {
     close(std::os::fd::IntoRawFd::into_raw_fd(socket));
 }
 
-#[test]
+#[own_test]
 fn user_triggers_merge_and_change_receipts_leave_readiness_pending() {
     let queue = QueueDescriptor::new();
     let add = Event {

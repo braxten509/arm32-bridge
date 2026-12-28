@@ -176,7 +176,7 @@ impl FrameSources {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use super::*;
 
@@ -184,7 +184,7 @@ mod tests {
     ///
     /// Once two drawers collide across two consecutive refreshes, the second overwrites the first;
     /// frames from non-main threads still swap immediately.
-    #[test]
+    #[own_test]
     fn only_the_newest_of_close_frames_reaches_the_screen() {
         let mut slots = FrameSlots::new(0.010);
         let mut shown = Vec::new();
@@ -224,7 +224,7 @@ mod tests {
     ///
     /// Holding a lone drawer by half a refresh caused Android to miss roughly 10 refreshes per
     /// second, and an occasional 6 ms late frame colliding once must not activate holding.
-    #[test]
+    #[own_test]
     fn lone_drawers_frames_are_not_held() {
         let mut slots = FrameSlots::new(0.010);
         for tick in 0..30 {
@@ -239,7 +239,7 @@ mod tests {
     ///
     /// When the original buffer later resumes after idling, it reclaims ownership from the second
     /// buffer immediately.
-    #[test]
+    #[own_test]
     fn the_newest_drawing_buffer_has_the_window() {
         let mut sources = FrameSources::new();
         let mut shown = Vec::new();
@@ -288,7 +288,7 @@ mod tests {
     }
 
     /// Off-screen buffers never take the window, and a failed presenter yields back to the previous one.
-    #[test]
+    #[own_test]
     fn only_buffers_on_screen_and_shown_keep_the_window() {
         let mut sources = FrameSources::new();
         assert!(sources.shows((0, 1), 0.0, true));

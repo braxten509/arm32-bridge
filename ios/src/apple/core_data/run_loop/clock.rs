@@ -26,13 +26,13 @@ thread_local! {
     /// Per-thread animation lead override used by unit tests via [`with_animation_lead`].
     static LEAD_HERE: Cell<Option<f64>> = const { Cell::new(None) };
     /// What [`media_time`] gives this thread while a test holds it (`hold_media_time`).
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     static HELD_HERE: Cell<Option<f64>> = const { Cell::new(None) };
 }
 
 /// Returns monotonic seconds matching `CACurrentMediaTime` (for touches, timers, and GL frames).
 pub fn media_time() -> f64 {
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     if let Some(held) = HELD_HERE.with(|cell| cell.get()) {
         return held;
     }
@@ -73,7 +73,7 @@ pub fn set_animation_lead(seconds: f64) {
 }
 
 /// Runs `make` with a thread-local animation clock lead override in unit tests.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub fn with_animation_lead<T>(lead: f64, make: impl FnOnce() -> T) -> T {
     let before = LEAD_HERE.with(|cell| cell.replace(Some(lead)));
     let made = make();
@@ -85,7 +85,7 @@ pub fn with_animation_lead<T>(lead: f64, make: impl FnOnce() -> T) -> T {
 ///
 /// A slow computer then can't move an animation on between a test's steps, and no other
 /// test's tick, on the real clock, can finish it.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub fn hold_media_time() -> HeldMediaTime {
     const AHEAD_SECONDS: f64 = 3600.0;
     HELD_HERE.with(|cell| cell.set(Some(now() + AHEAD_SECONDS)));
@@ -95,10 +95,10 @@ pub fn hold_media_time() -> HeldMediaTime {
 /// Lets this thread's media clock run again when dropped (`hold_media_time`).
 ///
 /// Only unit tests make one.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub struct HeldMediaTime;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 impl Drop for HeldMediaTime {
     fn drop(&mut self) {
         HELD_HERE.with(|cell| cell.set(None));

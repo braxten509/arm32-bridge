@@ -44,6 +44,8 @@ It runs by itself before every commit (git hook `tools/githooks/pre-commit`, tur
 | `ios/src/apple/media/` | Apple video players, asset readers, CoreVideo, photos, and web views. |
 | `ios/src/apple/services/` | Game Center, StoreKit, network status, contacts, and unavailable-service responses (ads, mail, location). |
 | `ios/src/iphone_32bit/` | The 32-bit iPhone adapter (`apple/` for Apple C functions, `objects/` for 32-bit objects, `game_fixes/` for isolated per-game fixes). |
+| `ios/src/own_tests/` | The runner of the own tests, which are inside the PC program (`ios-run own-tests`, feature `own_tests`). |
+| `ios/parts/` | The build recipes of the iPhone layer's parts, and the `#[own_test]` mark. |
 | `ios/iphone_32bit_reader/` | Pure-Rust 32-bit Apple program reader and memory planner. |
 | `ios/libcxx64/` | Build of LLVM's libc++ for 64-bit iPhone games and its additions to the C++ runtime. |
 | `ios/build/`, `ios/tools/` | iOS build helpers and PC/phone run scripts. |
@@ -168,7 +170,7 @@ command without `{files}` runs once for the whole project; add one only once the
 ```style
 **/*.rs | rustfmt --check --edition 2021 {files}
 **/*.rs | cargo clippy --quiet -p arm32-bridge -p apk-convert -p gamebridge-pacer -p guest32-image -p gamebridge-offline --tests -- -D warnings
-**/*.rs | LDFLAGS="-L$PWD/android-link-stubs" cargo clippy --quiet --target aarch64-linux-android --workspace --tests -- -D warnings
+**/*.rs | LDFLAGS="-L$PWD/android-link-stubs" cargo clippy --quiet --target aarch64-linux-android --workspace --tests --features gamebridge-ios/own_tests -- -D warnings
 **/*.py | ruff check --quiet {files}
 **/*.py | ruff format --check --quiet {files}
 **/*.kt | ktlint {files}
@@ -228,6 +230,8 @@ ios/src/loader/**
 ios/src/apple_objects/**
 ios/src/apple_system/**
 ios/src/apple/**
+ios/src/own_tests/**
+ios/parts/**
 ios/src/iphone_32bit/**
 ios/iphone_32bit_reader/**
 ios/cxxrt/**

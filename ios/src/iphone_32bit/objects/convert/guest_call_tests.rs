@@ -16,7 +16,7 @@ use super::{
     CallPlan, HostCallOptions, HostFrame, HostRet, HostTy,
 };
 
-#[test]
+#[own_test]
 fn host_calls_into_guest_methods_convert_both_ways() {
     let mut boundary = FakeBoundary::new();
     // -[GameView touchAt:scale:object:]: CGPoint in d0/d1, CGFloat in d2, object in x2.
@@ -58,7 +58,7 @@ fn host_calls_into_guest_methods_convert_both_ways() {
 ///
 /// Mirrors Apple passing `+beginAnimations:context:`'s `void *` straight back into a game
 /// delegate method whose encoding declares `id`.
-#[test]
+#[own_test]
 fn game_pointer_comes_back_unchanged_where_method_says_id() {
     let mut boundary = FakeBoundary::new();
     let signature = Signature::parse("v20@0:4@8@12@16").unwrap();
@@ -75,7 +75,7 @@ fn game_pointer_comes_back_unchanged_where_method_says_id() {
     assert_eq!(&call.words[2..5], &[3, 4, context]);
 }
 
-#[test]
+#[own_test]
 fn host_pointer_arguments_reach_guest_methods_as_typed_temporaries() {
     let mut boundary = FakeBoundary::new();
     // -getResourceValue:(id *)value forKey:(id)key error:(NSError **)error
@@ -143,7 +143,7 @@ fn host_pointer_arguments_reach_guest_methods_as_typed_temporaries() {
 }
 
 /// Verifies a precomputed [`CallPlan`] matches fresh preparation across common argument shapes.
-#[test]
+#[own_test]
 fn call_plan_made_once_converts_each_call_like_fresh_one() {
     let mut boundary = FakeBoundary::new();
     let (slot, range_out) = (boundary.alloc(8), boundary.alloc(8));
@@ -239,7 +239,7 @@ fn call_plan_made_once_converts_each_call_like_fresh_one() {
 }
 
 /// Verifies common argument and result buffers stay inline without heap allocations.
-#[test]
+#[own_test]
 fn common_arguments_and_results_take_no_heap() {
     let list = [7u32; 16];
     for size in [1, 4, 8, 16, 24] {

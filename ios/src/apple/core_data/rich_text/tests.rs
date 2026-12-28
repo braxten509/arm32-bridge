@@ -6,7 +6,7 @@
 
 use super::{read, writer, Document, Look, Paragraph, Piece};
 
-#[test]
+#[own_test]
 fn text_and_looks_survive_being_written() {
     let piece = |text: &str, look: Look| Piece {
         text: text.to_string(),
@@ -67,7 +67,7 @@ fn text_and_looks_survive_being_written() {
     assert_eq!(set, Some((1, 20.0, 20.0)));
 }
 
-#[test]
+#[own_test]
 fn broken_files_end_quietly() {
     let source: &[u8] = b"{\\rtf1{\\fonttbl{\\f0 Arial;}}\\f0 a\\'e9\\u8364?{\\field{\\*\\fldinst{HYPERLINK \"x\"}}{\\fldrslt b}}\\ls3\\ilvl-2\\pard c}";
     assert!(read(source).is_ok());

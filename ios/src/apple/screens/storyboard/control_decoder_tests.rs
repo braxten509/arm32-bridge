@@ -30,7 +30,7 @@ extern "C" fn coder_button_layout(this: Id, selector: Sel) {
 }
 
 /// Decodes scroll view paging, bouncing, indicators, content size, zoom, and delegate.
-#[test]
+#[own_test]
 fn scroll_view_reads_its_scrolling_from_coder() {
     setup();
     let delegate = runtime::send(
@@ -76,7 +76,7 @@ fn scroll_view_reads_its_scrolling_from_coder() {
 }
 
 /// Decodes `UITextField` and `UITextView` text, appearance, and keyboard input traits.
-#[test]
+#[own_test]
 fn text_fields_and_text_views_read_their_text_from_coder() {
     setup();
     let white = decoded(
@@ -150,7 +150,7 @@ fn text_fields_and_text_views_read_their_text_from_coder() {
 }
 
 /// Decodes button type, edge insets, title line break, and `UIRoundedRectButton`.
-#[test]
+#[own_test]
 fn button_reads_its_type_insets_and_line_break_from_coder() {
     setup();
     let insets = |top, left, bottom, right| Insets {
@@ -188,7 +188,7 @@ fn button_reads_its_type_insets_and_line_break_from_coder() {
 }
 
 /// Reads both modern and legacy nib keys for `reversesTitleShadowWhenHighlighted`.
-#[test]
+#[own_test]
 fn button_reads_either_name_of_its_shadow_reversing() {
     setup();
     let newer = decoded(
@@ -206,7 +206,7 @@ fn button_reads_either_name_of_its_shadow_reversing() {
 }
 
 /// Verifies decoders dispatch setters by message when UIKit lets subclasses override them.
-#[test]
+#[own_test]
 fn decoders_send_the_setters_game_can_override() {
     setup();
     let button = decoded(
@@ -228,7 +228,7 @@ fn decoders_send_the_setters_game_can_override() {
 }
 
 /// Decodes activity indicator, slider, and web view archived attributes.
-#[test]
+#[own_test]
 fn spinners_sliders_and_web_views_read_their_settings_from_coder() {
     setup();
     let red = runtime::send(runtime::class_named("UIColor"), "redColor", &[]);
@@ -282,7 +282,7 @@ fn spinners_sliders_and_web_views_read_their_settings_from_coder() {
 }
 
 /// Decodes button per-state titles, colors, images, font, and title shadow offset.
-#[test]
+#[own_test]
 fn button_reads_its_content_per_state_from_coder() {
     setup();
     let white = decoded(
@@ -359,7 +359,7 @@ fn button_reads_its_content_per_state_from_coder() {
 }
 
 /// Defers `-layoutSubviews` while decoding a selected button with stateful content.
-#[test]
+#[own_test]
 fn decoded_selected_button_is_not_laid_out_during_its_init() {
     setup();
     let class = define_class("StoryboardTestLayoutButton", "UIButton", 16);
@@ -389,7 +389,7 @@ fn decoded_selected_button_is_not_laid_out_during_its_init() {
 }
 
 /// Registers storyboard table prototype nibs and dequeues fresh decoded cells with externals.
-#[test]
+#[own_test]
 fn table_makes_cells_from_its_prototypes() {
     setup();
     fake_nib("TestCharacterCell", |_owner, _external| {
@@ -478,7 +478,7 @@ fn table_makes_cells_from_its_prototypes() {
 }
 
 /// Skips nil cell subview entries and verifies `UITableViewLabel` and `UITableViewCellContentView`.
-#[test]
+#[own_test]
 fn cell_nibs_name_uikits_own_cell_classes() {
     setup();
     let without = decoded(

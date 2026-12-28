@@ -27,7 +27,7 @@ mod subclasses;
 mod text_layer;
 mod timing;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod layers_tests;
 
 use crate::apple_objects::runtime;
@@ -52,7 +52,7 @@ pub use state::{
 };
 pub use subclasses::{gradient_points, gradient_stops, replication, shape_fill, shape_line, shape_look};
 pub use text_layer::text_layer_look;
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) use timing::layer_set_speed;
 pub use timing::{global_time, local_time};
 

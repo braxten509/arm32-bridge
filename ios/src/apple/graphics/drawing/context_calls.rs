@@ -166,14 +166,14 @@ pub fn draw_text_here(look: &TextLook, rect: Rect) {
 }
 
 /// Opens a 1x UIKit image context of `width` x `height` points for unit tests.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub fn test_begin_context(width: f64, height: f64) -> Id {
     graphics_begin_image_context_with_options(Size { width, height }, false, 1.0);
     current_context()
 }
 
 /// Reads the current test image context as straight RGBA rows and closes it.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub fn test_end_context() -> Vec<u8> {
     let picture = bitmap_context_create_image(current_context());
     let pixels = super::ui_image::straight_pixels(picture).unwrap_or_default();
@@ -183,7 +183,7 @@ pub fn test_end_context() -> Vec<u8> {
 }
 
 /// Builds a retained 1x `UIImage` filled with `rgba` for unit tests.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub fn test_solid_image(width: f64, height: f64, rgba: [f64; 4]) -> Id {
     test_begin_context(width, height);
     test_fill(Rect::new(0.0, 0.0, width, height), rgba);
@@ -193,7 +193,7 @@ pub fn test_solid_image(width: f64, height: f64, rgba: [f64; 4]) -> Id {
 }
 
 /// Fills `rect` in the current UIKit test context with `rgba` via `UIRectFill`.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub fn test_fill(rect: Rect, rgba: [f64; 4]) {
     set_fill_in(current_context(), rgba);
     ui_rect_fill(rect);

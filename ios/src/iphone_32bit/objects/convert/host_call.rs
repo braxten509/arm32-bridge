@@ -107,7 +107,7 @@ impl PreparedHostCall {
     }
 
     /// Returns the element count of each allocated out-parameter buffer for unit tests.
-    #[cfg(test)]
+    #[cfg(feature = "own_tests")]
     pub fn out_counts(&self) -> Vec<u32> {
         self.out_parameters.iter().map(|out| out.count).collect()
     }

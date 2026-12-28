@@ -1,6 +1,6 @@
 //! Unit tests for offline `NSURLConnection` delegate lifetime and `NSURLCache` capacities.
 //!
-//! Compiled under `#[cfg(test)]` by `super::mod`. Uses `crate::apple::shared::object`,
+//! Compiled under `#[cfg(feature = "own_tests")]` by `super::mod`. Uses `crate::apple::shared::object`,
 //! `crate::apple_objects::runtime`, `crate::fw::{runloop, string}`, and `crate::loader::run`.
 //!
 //! Main parts, in order: shared retain-count tracking statics, delegate test methods, and tests
@@ -27,7 +27,7 @@ static RECEIVED_EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Matches Apple's `NSURLConnectionInternal` (`-initWithInfo:` retains the delegate, and
 /// `_withConnectionDisconnectFromConnection` releases it after the last callback). A cancelled
 /// connection tells its delegate nothing more and releases it immediately.
-#[test]
+#[own_test]
 fn connection_holds_its_delegate_until_its_last_callback() {
     let _offline = keep_offline_setting_off();
     static ONCE: Once = Once::new();
@@ -92,7 +92,7 @@ fn connection_holds_its_delegate_until_its_last_callback() {
     assert_eq!((count_of(failing), count_of(cancelled)), (0, 0), "both let go of");
 }
 
-#[test]
+#[own_test]
 fn url_caches_keep_their_capacities_and_the_shared_one_can_change() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
@@ -186,7 +186,7 @@ extern "C" fn session_delegate_complete(_this: Id, _selector: Sel, _session: Id,
         .push(format!("session_complete:{error}"));
 }
 
-#[test]
+#[own_test]
 fn url_connection_and_session_record_then_replay_offline_without_server() {
     let _offline = take_offline_setting();
     static ONCE: Once = Once::new();

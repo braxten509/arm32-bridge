@@ -20,7 +20,7 @@ mod method_lists;
 mod missing_answers;
 mod swift_classes;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod runtime_tests;
 
 use std::ffi::CStr;

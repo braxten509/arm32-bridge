@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 use super::graph::with_input;
 use super::graph::{
     begin_render, try_graph, Graph, Input, Kind, FLAG_FLOAT, FLAG_NON_INTERLEAVED, MAX_CHANNELS, OUTPUT_IS_SILENCE,
@@ -118,7 +118,7 @@ pub(crate) fn pan_gains(pan: f32, volume: f32, stereo_source: bool) -> (f32, f32
 }
 
 /// Pulls one render slice of `unit`'s input `bus` as stereo floats for unit tests.
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 pub(crate) fn render_input(unit: usize, bus: u32, frames: usize) -> Vec<f32> {
     let input = with_input(unit, bus, |entry| entry.clone()).unwrap_or_default();
     let mut out = Vec::new();

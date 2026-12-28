@@ -437,7 +437,7 @@ unsafe fn apply_neon_registers(slot: &Slot, context: *mut libc::ucontext_t) {
     write_neon_to_context(&neon, packed as u32, (packed >> 32) as u32, context);
 }
 
-#[cfg(test)]
+#[cfg(feature = "own_tests")]
 mod tests {
     use crate::apple::shared::test_gate::HANG_LIMIT;
     use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -457,7 +457,7 @@ mod tests {
 
     /// Garbage collectors (Mono's Boehm GC) stop each thread with thread_suspend,
     /// read its registers with thread_get_state, then let it go with thread_resume.
-    #[test]
+    #[own_test]
     fn suspended_threads_stop_and_show_their_registers() {
         let suspend: extern "C" fn(u32) -> i32 = unsafe { std::mem::transmute(function("thread_suspend")) };
         let resume: extern "C" fn(u32) -> i32 = unsafe { std::mem::transmute(function("thread_resume")) };

@@ -33,7 +33,7 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// Text on two windows at once keeps every file while both show it,
 /// however many labels there are between them.
-#[test]
+#[own_test]
 fn text_on_every_window_keeps_its_files() {
     setup();
     let _files = TEXT_FILES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -76,7 +76,7 @@ fn text_on_every_window_keeps_its_files() {
 /// draw a coin, then `[super drawTextInRect:]`) is drawn by the display
 /// pass into its layer, coin and text, and has no separate text
 /// picture (the text would show twice). Plain labels keep the picture.
-#[test]
+#[own_test]
 fn labels_that_draw_their_own_text_draw_into_their_layer() {
     setup();
     extern "C" fn draw_text(this: Id, selector: Sel, area: Rect) {
@@ -130,7 +130,7 @@ fn labels_that_draw_their_own_text_draw_into_their_layer() {
 /// A `UILabel` shows its text: a picture over its bounds drawn from its
 /// text, font, colours, alignment and lines, made into a file at the
 /// screen's pixels when shown. A label with no text shows nothing.
-#[test]
+#[own_test]
 fn labels_show_their_text() {
     setup();
     let label = new_view("UILabel", rect(10.0, 20.0, 100.0, 30.0));
@@ -182,7 +182,7 @@ fn labels_show_their_text() {
 ///
 /// Stretchable backgrounds keep their caps, icon and title sit centred inside content insets and
 /// shift by their own edge insets, and hiding the `titleLabel` hides the title.
-#[test]
+#[own_test]
 fn buttons_show_their_state_pictures_and_title() {
     setup();
     let picture = |w: u32, h: u32, caps| {
@@ -311,7 +311,7 @@ fn buttons_show_their_state_pictures_and_title() {
 /// thread: the pictures a pressed button would show of its own (not the
 /// normal ones drawn darker) have their files started while it is shown
 /// unpressed, so the first press doesn't show the button without them.
-#[test]
+#[own_test]
 fn shown_buttons_own_pressed_pictures_are_made_beforehand() {
     setup();
     let picture = |caps| {
@@ -341,7 +341,7 @@ fn shown_buttons_own_pressed_pictures_are_made_beforehand() {
 
 /// A title given only as an attributed string is drawn with its text,
 /// font and colour.
-#[test]
+#[own_test]
 fn buttons_draw_their_attributed_titles() {
     setup();
     let red = runtime::send(runtime::class_named("UIColor"), "redColor", &[]);
@@ -369,7 +369,7 @@ fn buttons_draw_their_attributed_titles() {
 
 /// Content alignment Fill (3) stretches the picture over the content
 /// area (less its insets) that way; the other way it keeps its size.
-#[test]
+#[own_test]
 fn filled_button_content_stretches_picture() {
     setup();
     let icon = make_image(ImageInfo {
@@ -400,7 +400,7 @@ fn filled_button_content_stretches_picture() {
 /// A progress bar shows its track over its bounds and the part done
 /// from the left, in their colours (or pictures); its progress stays
 /// between 0 and 1.
-#[test]
+#[own_test]
 fn progress_bars_show_how_far_along_they_are() {
     setup();
     assert_ne!(runtime::class_named("UIProgressView"), 0, "no UIProgressView");
@@ -436,7 +436,7 @@ fn progress_bars_show_how_far_along_they_are() {
 /// animates (Apple: a discrete key frame animation of their pictures on
 /// its layer's contents, `animationDuration` long, repeating for ever), then
 /// its image again once stopped.
-#[test]
+#[own_test]
 fn image_views_show_their_animation_pictures_in_turn() {
     setup();
     let shown = new_view("UIImageView", rect(0.0, 0.0, 4.0, 4.0));
@@ -507,7 +507,7 @@ fn image_views_show_their_animation_pictures_in_turn() {
 /// unless it has a picture of its own for being pressed); disabled, they
 /// are drawn darker too, still solid (`adjustsImageWhenDisabled`; Apple's
 /// docs: "drawn darker"). The title stays as it is.
-#[test]
+#[own_test]
 fn pressed_and_disabled_buttons_darken() {
     setup();
     let (background, icon) = (white_picture(4, 4), white_picture(2, 2));
@@ -562,7 +562,7 @@ fn pressed_and_disabled_buttons_darken() {
 
 /// A press is often one frame long: the darker pictures are made while
 /// the button shows normally, so the first pressed frame has them all.
-#[test]
+#[own_test]
 fn pressed_pictures_are_ready_on_first_pressed_frame() {
     setup();
     let background = white_picture(6, 6);
