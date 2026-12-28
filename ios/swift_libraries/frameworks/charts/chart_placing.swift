@@ -58,10 +58,30 @@ struct ChartPlacing: Layout {
     }
 }
 
+extension AxisText {
+    /// The label in its look, as it is measured and drawn.
+    var view: some View {
+        Group {
+            if let content {
+                content
+            } else {
+                Text(verbatim: text ?? "")
+            }
+        }
+        .font(font ?? .caption2)
+        .foregroundStyle(style)
+        .lineLimit(widest == nil ? nil : 1)
+    }
+}
+
+extension AxisTitle {
+    /// The title in its look, as it is measured and drawn.
+    var view: some View { content.font(.caption2).foregroundStyle(.secondary).fixedSize() }
+}
+
 /// The labels of one axis.
 struct AxisLabels: View {
     let labels: [AxisText]
-    @Binding var measured: [String: CGSize]
 
     var body: some View {
         ChartPlacing {
@@ -73,17 +93,7 @@ struct AxisLabels: View {
 
     @ViewBuilder
     private func label(_ label: AxisText) -> some View {
-        let text = Group {
-            if let content = label.content {
-                content
-            } else {
-                Text(verbatim: label.text ?? "")
-            }
-        }
-        .font(label.font ?? .caption2)
-        .foregroundStyle(label.style)
-        .lineLimit(label.widest == nil ? nil : 1)
-
+        let text = label.view
         if label.turn != 0 {
             // A turned label is placed by its middle, found from its size turned on its side.
             let middle = CGPoint(
@@ -91,9 +101,7 @@ struct AxisLabels: View {
                 y: label.point.y + (0.5 - label.anchor.y) * label.size.width)
             text.fixedSize().rotationEffect(.degrees(label.turn)).placed(middle, anchor: .center)
         } else if label.content != nil || label.font != nil {
-            text.fixedSize()
-                .onGeometryChange(for: CGSize.self, of: { $0.size }) { measured[label.key] = $0 }
-                .placed(label.point, anchor: label.anchor)
+            text.fixedSize().placed(label.point, anchor: label.anchor)
         } else if let widest = label.widest, label.size.width > widest {
             text.truncationMode(.tail).placed(label.point, anchor: label.anchor, width: widest)
         } else {
@@ -106,21 +114,16 @@ struct AxisTitleView: View {
     let title: AxisTitle
     let frame: CGRect
     let isUpright: Bool
-    /// The name the title's measured size is kept under.
-    let key: String
     /// Where along its edge the title stands when the program does not say.
-    let usual: Alignment
-    @Binding var measured: [String: CGSize]
+    let usual: HorizontalAlignment
+    /// The side of its room that faces the plot, which the title keeps to.
+    let toward: VerticalAlignment
 
     var body: some View {
         let across = isUpright ? frame.height : frame.width
-        title.content
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            .fixedSize()
-            .onGeometryChange(for: CGSize.self, of: { $0.size }) { measured[key] = $0 }
+        title.view
             .frame(width: across, height: isUpright ? frame.width : frame.height,
-                   alignment: title.alignment ?? usual)
+                   alignment: title.alignment ?? Alignment(horizontal: usual, vertical: toward))
             .rotationEffect(.degrees(isUpright ? -90 : 0))
             .placed(CGPoint(x: frame.midX, y: frame.midY), anchor: .center)
     }

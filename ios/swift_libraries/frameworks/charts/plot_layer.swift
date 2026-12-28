@@ -39,7 +39,7 @@ struct PlotLayer: View {
             Canvas { context, _ in
                 for line in lines {
                     let path = Charts.placed(line, pixels: context.environment.displayScale)
-                    context.stroke(path, with: .style(line.style), style: line.stroke)
+                    context.stroke(straight: path, isDown: line.isX, with: .style(line.style), style: line.stroke)
                 }
             }
             ForEach(0..<runs.count, id: \.self) { index in
@@ -106,7 +106,18 @@ private func paint(_ mark: DrawnMark, _ context: GraphicsContext, _ geometry: Ma
     } else if record.alignsWithPlot == true {
         context.clip(to: mark.path)
         context.fill(Path(CGRect(x: 0, y: 0, width: geometry.width, height: geometry.height)), with: shading)
+    } else if isSquare(record) {
+        // Apple clips a bar to its own outline, which a rectangle mark is not.
+        context.fill(upright: mark.bounds, with: shading, isClipped: record.kind == .bar)
     } else {
         context.fill(mark.path, with: shading)
     }
+}
+
+/// Whether the mark is a plain rectangle: no rounded corners, blur or shadow.
+private func isSquare(_ record: MarkRecord) -> Bool {
+    guard record.kind == .bar || record.kind == .rectangle, record.blur <= 0, record.shadows.isEmpty else {
+        return false
+    }
+    return (record.cornerRadius ?? 0) <= 0
 }

@@ -3,7 +3,7 @@
 //! The app's calls arrive here straight from Java, on its recording thread. Uses
 //! `crate::apple::audio::microphone`; what the game asks of the app goes through the phone services' door.
 //!
-//! Main parts, in order: the recorded sound, whether it records, and the player leaving.
+//! Main parts, in order: the recorded sound and its delay, whether it records, and the player leaving.
 
 use jni_sys::*;
 
@@ -27,6 +27,15 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosMicrophoneNatives_heard(
         return;
     }
     microphone::phone_heard(std::slice::from_raw_parts(start as *const i16, frames));
+}
+
+#[no_mangle]
+pub extern "C" fn Java_dev_braxten_gamebridge_IosMicrophoneNatives_delay(
+    _environment: *mut JNIEnv,
+    _natives: jobject,
+    nanos: jlong,
+) {
+    microphone::phone_delay(nanos);
 }
 
 #[no_mangle]

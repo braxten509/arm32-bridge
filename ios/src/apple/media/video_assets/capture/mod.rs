@@ -51,10 +51,11 @@ const ENDING: &[&str] = &[
 
 /// Gives the capture classes the phone's cameras, if it has some.
 pub fn register() {
+    // The film output's defaults and its refusal to start unconnected are the same on every phone.
+    movie_output::register();
     if !cameras::cameras().is_empty() || microphone::present() {
         devices::register();
         sound_output::register();
-        movie_output::register();
         session::register();
         preview::register();
         frames::register();

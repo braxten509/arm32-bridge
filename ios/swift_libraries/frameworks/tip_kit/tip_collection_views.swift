@@ -47,6 +47,7 @@ import UIKit
     }
 
     @discardableResult
+    @preconcurrency
     final public func configureTip(
         _ tip: any Tip, arrowEdge: Edge? = nil,
         actionHandler: @escaping @MainActor @Sendable (Tips.Action) -> Void = { _ in }
@@ -62,6 +63,7 @@ import UIKit
 
     @discardableResult
     @_disfavoredOverload
+    @preconcurrency
     final public func configureTip(
         _ tip: some Tip, arrowEdge: Edge? = nil,
         actionHandler: @escaping @MainActor @Sendable (Tips.Action) -> Void = { _ in }
@@ -141,6 +143,7 @@ import UIKit
     }
 
     @discardableResult
+    @preconcurrency
     final public func configureTip(
         _ tip: any Tip, arrowEdge: Edge? = nil,
         actionHandler: @escaping @MainActor @Sendable (Tips.Action) -> Void = { _ in }
@@ -156,6 +159,7 @@ import UIKit
 
     @discardableResult
     @_disfavoredOverload
+    @preconcurrency
     final public func configureTip(
         _ tip: some Tip, arrowEdge: Edge? = nil,
         actionHandler: @escaping @MainActor @Sendable (Tips.Action) -> Void = { _ in }

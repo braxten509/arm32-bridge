@@ -1,8 +1,8 @@
-//! A sound file written while it is recorded: WAVE, AIFF, Core Audio (CAF) and AAC in MPEG-4.
+//! A sound file written while it is recorded: WAVE, AIFF, Core Audio (CAF) and MPEG-4.
 //!
 //! Used by `recorder`. Takes the bytes `audio::microphone::encode` makes; uses
-//! `video_assets::writer::AacFile` for MPEG-4. The layouts are the open ones (Microsoft WAVE, AIFF-C,
-//! Apple's published CAF).
+//! `video_assets::writer`'s `AacFile` and `PacketFile` for MPEG-4 (AAC, Apple
+//! Lossless). The layouts are the open ones (Microsoft WAVE, AIFF-C, Apple's published CAF).
 //!
 //! The disk is written by the file's own thread. A recording that is cut off still plays: the file is
 //! whole from the start, and its lengths and tables are saved again about every second of sound.
@@ -19,7 +19,7 @@ use std::thread::{self, JoinHandle};
 use super::recorder::lock;
 use crate::apple::audio::audio_file::{four, Asbd, FLAG_BIG_ENDIAN, FLAG_FLOAT, FLAG_SIGNED, LPCM};
 use crate::apple::audio::microphone::encode::Encoded;
-use crate::apple::media::video_assets::writer::AacFile;
+use crate::apple::media::video_assets::writer::{wave_header, AacFile, PacketFile};
 
 /// The bit rate of AAC when the game names none, for each channel.
 const AAC_BITS_PER_CHANNEL: u32 = 64_000;
@@ -44,6 +44,7 @@ pub(super) fn container_for(path: &str, format: u32) -> Option<Container> {
         "wav" | "wave" => plain.then_some(Container::Wave),
         "aif" | "aiff" | "aifc" => (format == LPCM).then_some(Container::Aiff),
         "caf" => Some(Container::Caf),
+        "m4a" | "mp4" if format == four(b"alac") => Some(Container::Mpeg4),
         _ if format == four(b"aac ") => Some(Container::Mpeg4),
         "m4a" | "mp4" if plain => None,
         _ => Some(Container::Caf),
@@ -111,7 +112,7 @@ impl SoundFile {
         })
     }
 
-    /// Adds sound: interleaved samples for MPEG-4, the encoder's bytes for the rest.
+    /// Adds sound: interleaved samples for AAC, the encoder's bytes for the rest.
     pub(super) fn write(&mut self, samples: Vec<f32>, made: Encoded, frames: u64) -> Result<(), String> {
         if let Some(reason) = lock(&self.trouble).take() {
             return Err(reason);
@@ -168,7 +169,9 @@ enum Kind {
         packets: Vec<(usize, u32)>,
         format: Asbd,
     },
-    Mpeg4(AacFile),
+    Aac(AacFile),
+    /// Apple Lossless in MPEG-4; the recorder makes its packets.
+    Lossless(PacketFile),
 }
 
 /// The file itself, on its thread.
@@ -186,10 +189,15 @@ impl Disk {
                 chosen => chosen,
             };
             let _ = std::fs::remove_file(path);
-            let file = AacFile::create(path, format.rate as u32, format.channels as u16, bit_rate)?;
+            let (rate, channels) = (format.rate as u32, format.channels as u16);
+            let kind = if format.format == four(b"alac") {
+                Kind::Lossless(PacketFile::lossless(path, rate, channels, cookie)?)
+            } else {
+                Kind::Aac(AacFile::create(path, rate, channels, bit_rate)?)
+            };
             return Ok(Disk {
                 container,
-                kind: Kind::Mpeg4(file),
+                kind,
                 frames: 0,
             });
         }
@@ -240,7 +248,18 @@ impl Disk {
     fn write(&mut self, piece: &Piece) -> Result<(), String> {
         self.frames += piece.frames;
         match &mut self.kind {
-            Kind::Mpeg4(file) => file.write(&piece.samples),
+            Kind::Aac(file) => file.write(&piece.samples),
+            Kind::Lossless(file) => {
+                let mut left = piece.made.bytes.as_slice();
+                for &(size, frames) in &piece.made.packets {
+                    let Some((packet, rest)) = left.split_at_checked(size) else {
+                        break;
+                    };
+                    file.add(packet.to_vec(), frames);
+                    left = rest;
+                }
+                Ok(())
+            }
             Kind::Flat {
                 file,
                 bytes,
@@ -264,7 +283,8 @@ impl Disk {
     fn save(&mut self) -> Result<(), String> {
         let frames = self.frames;
         match &mut self.kind {
-            Kind::Mpeg4(file) => return file.save(),
+            Kind::Aac(file) => return file.save(),
+            Kind::Lossless(file) => return file.save(),
             Kind::Flat {
                 file,
                 start,
@@ -287,13 +307,14 @@ impl Disk {
     }
 
     fn finish(mut self) -> Result<(), String> {
-        if let Kind::Mpeg4(file) = self.kind {
+        if let Kind::Aac(file) = self.kind {
             return file.finish();
         }
+        // What the others hold is whole as soon as it is saved.
         self.save()?;
         match &mut self.kind {
             Kind::Flat { file, .. } => file.flush().map_err(|problem| problem.to_string()),
-            Kind::Mpeg4(_) => Ok(()),
+            Kind::Aac(_) | Kind::Lossless(_) => Ok(()),
         }
     }
 
@@ -333,28 +354,6 @@ impl Disk {
         file.seek(SeekFrom::Start(start + bytes))?;
         Ok(())
     }
-}
-
-fn wave_header(format: &Asbd) -> Vec<u8> {
-    let channels = format.channels as u16;
-    let rate = format.rate as u32;
-    let align = format.bytes_per_frame as u16;
-    let tag: u16 = match &format.format.to_be_bytes() {
-        b"alaw" => 6,
-        b"ulaw" => 7,
-        _ if format.flags & FLAG_FLOAT != 0 => 3,
-        _ => 1,
-    };
-    let mut header = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
-    header.extend_from_slice(&16u32.to_le_bytes());
-    header.extend_from_slice(&tag.to_le_bytes());
-    header.extend_from_slice(&channels.to_le_bytes());
-    header.extend_from_slice(&rate.to_le_bytes());
-    header.extend_from_slice(&(rate * u32::from(align)).to_le_bytes());
-    header.extend_from_slice(&align.to_le_bytes());
-    header.extend_from_slice(&(format.bits as u16).to_le_bytes());
-    header.extend_from_slice(b"data\0\0\0\0");
-    header
 }
 
 /// A whole number as AIFF's 80-bit float.

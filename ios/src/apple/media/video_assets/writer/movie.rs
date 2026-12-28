@@ -1,20 +1,26 @@
-//! Writing a QuickTime or MP4 movie file: the sample data first, the tables that describe it last.
+//! Writing a QuickTime or MP4 movie file, or a WAVE file of one sound track.
 //!
-//! Used by `super::asset_writer` and `super::inputs`. Uses `super::boxes`.
+//! Used by `super::asset_writer`, `super::inputs` and the recordings. Uses `super::boxes`.
 //!
-//! Main parts, in order: what a track holds, `Movie` with its samples, and finishing the file.
+//! A movie has the sample data first and the tables that describe it last.
+//!
+//! Main parts, in order: what a track holds, `Movie` with its samples, finishing the file, and the WAVE
+//! header.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::boxes;
+use crate::apple::audio::audio_file::{self, Asbd, FLAG_FLOAT};
 
 /// Ticks a second of the movie header and of video tracks (Apple defaults to 600).
 pub(super) const MOVIE_SCALE: u32 = 600;
 pub(super) const VIDEO_SCALE: u32 = 600;
 /// The bytes before the sample data: a box header with a 64-bit length.
 const DATA_HEADER: u64 = 16;
+/// A WAVE file's header: `RIFF`, a `fmt ` of 16 bytes, and the sound's name and length.
+const WAVE_HEADER: u64 = 44;
 
 /// What a track's samples are.
 #[derive(Clone)]
@@ -41,6 +47,8 @@ pub(super) enum Media {
         setup: Vec<u8>,
         channel_layout: Vec<u8>,
     },
+    /// Apple Lossless packets, with the decoder's setup bytes.
+    Alac { rate: u32, channels: u16, cookie: Vec<u8> },
     /// Plain timed text.
     Text,
     /// Timed metadata items; each sample holds items named by these keys.
@@ -96,6 +104,8 @@ pub(super) struct Movie {
     broken: Option<String>,
     /// Finished: the file stays when the movie is let go of.
     kept: bool,
+    /// A WAVE file, not a movie: its header stands before the samples.
+    wave: bool,
 }
 
 impl Drop for Movie {
@@ -125,12 +135,32 @@ impl Movie {
             facts: Vec::new(),
             broken: None,
             kept: false,
+            wave: false,
         };
         movie.file.write_all(&brands)?;
         // The length is filled in at the end.
         movie.file.write_all(&1u32.to_be_bytes())?;
         movie.file.write_all(b"mdat")?;
         movie.file.write_all(&0u64.to_be_bytes())?;
+        Ok(movie)
+    }
+
+    /// Starts a WAVE file, which takes one track of plain little-endian sound.
+    pub(super) fn create_wave(path: &str) -> std::io::Result<Movie> {
+        let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        let mut movie = Movie {
+            file,
+            path: path.to_string(),
+            quicktime: false,
+            end: WAVE_HEADER,
+            start_of_data: 0,
+            tracks: Vec::new(),
+            facts: Vec::new(),
+            broken: None,
+            kept: false,
+            wave: true,
+        };
+        movie.file.write_all(&[0; WAVE_HEADER as usize])?;
         Ok(movie)
     }
 
@@ -144,7 +174,7 @@ impl Movie {
         let scale = match explicit_scale.filter(|&value| value > 0) {
             Some(chosen) => chosen,
             None => match media {
-                Media::Pcm { rate, .. } | Media::Aac { rate, .. } => rate.max(1),
+                Media::Pcm { rate, .. } | Media::Aac { rate, .. } | Media::Alac { rate, .. } => rate.max(1),
                 _ => VIDEO_SCALE,
             },
         };
@@ -256,6 +286,9 @@ impl Movie {
         if let Some(reason) = &self.broken {
             return Err(std::io::Error::other(reason.clone()));
         }
+        if self.wave {
+            return self.finish_wave();
+        }
         self.file.seek(SeekFrom::Start(self.start_of_data + 8))?;
         self.file.write_all(&(self.end - self.start_of_data).to_be_bytes())?;
         self.file.seek(SeekFrom::Start(self.end))?;
@@ -266,6 +299,31 @@ impl Movie {
             self.move_header_to_front(header.len() as u64)?;
         }
         Ok(())
+    }
+
+    fn finish_wave(&mut self) -> std::io::Result<()> {
+        let [track] = self.tracks.as_slice() else {
+            return Err(std::io::Error::other("a WAVE file holds one track of sound"));
+        };
+        let Media::Pcm {
+            rate,
+            channels,
+            bits,
+            flags,
+            ..
+        } = track.media
+        else {
+            return Err(std::io::Error::other("a WAVE file holds plain sound only"));
+        };
+        let float = flags & FLAG_FLOAT != 0;
+        let format = audio_file::pcm(f64::from(rate), u32::from(channels), u32::from(bits), float, false);
+        let mut header = wave_header(&format);
+        let data = u32::try_from(self.end - WAVE_HEADER).unwrap_or(u32::MAX);
+        header[4..8].copy_from_slice(&data.saturating_add(WAVE_HEADER as u32 - 8).to_le_bytes());
+        header[40..44].copy_from_slice(&data.to_le_bytes());
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.write_all(&header)?;
+        self.file.flush()
     }
 
     /// Rewrites the file with the tables first, every data offset moved along by their length.
@@ -303,6 +361,29 @@ impl Movie {
     pub(super) fn keep(&mut self) {
         self.kept = true;
     }
+}
+
+/// The header of a WAVE file for sound of this format, its two lengths still empty.
+pub(crate) fn wave_header(format: &Asbd) -> Vec<u8> {
+    let channels = format.channels as u16;
+    let rate = format.rate as u32;
+    let align = format.bytes_per_frame as u16;
+    let tag: u16 = match &format.format.to_be_bytes() {
+        b"alaw" => 6,
+        b"ulaw" => 7,
+        _ if format.flags & FLAG_FLOAT != 0 => 3,
+        _ => 1,
+    };
+    let mut header = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+    header.extend_from_slice(&16u32.to_le_bytes());
+    header.extend_from_slice(&tag.to_le_bytes());
+    header.extend_from_slice(&channels.to_le_bytes());
+    header.extend_from_slice(&rate.to_le_bytes());
+    header.extend_from_slice(&(rate * u32::from(align)).to_le_bytes());
+    header.extend_from_slice(&align.to_le_bytes());
+    header.extend_from_slice(&(format.bits as u16).to_le_bytes());
+    header.extend_from_slice(b"data\0\0\0\0");
+    header
 }
 
 /// A new empty file next to `path`, under a name nothing else has.

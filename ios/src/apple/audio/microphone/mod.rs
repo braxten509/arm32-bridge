@@ -6,13 +6,16 @@
 //! and its permission.
 //!
 //! As an iPhone does, one that may not hear (refused, or still being asked) hears silence in real time.
-//! Where there is no phone, `present` is false and every kit answers as a phone without a microphone.
+//! Where there is no phone, `present` is false and every kit answers as a phone without a microphone,
+//! unless a PC run asks for the tone of `pretend`.
 //!
 //! Main parts, in order: whether there is a microphone and whether the game may use it, `listen` and `Ear`,
 //! what the phone app tells, and the thread that hands the sound out.
 
 mod convert;
 pub mod encode;
+#[cfg(not(target_os = "android"))]
+mod pretend;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -74,6 +77,8 @@ struct Hub {
     asked: Option<bool>,
     /// The number of that wish. The app drops one that a newer one overtook on the way.
     wish: u64,
+    /// The seconds from a sound reaching the microphone until the game's side has it, while it records.
+    delay: Option<f64>,
     /// The player left a game that may not listen meanwhile.
     away: bool,
     /// The listener being called, and on which thread.
@@ -92,13 +97,28 @@ fn with_hub<Output>(work: impl FnOnce(&mut Hub) -> Output) -> Output {
     work(hub().get_or_insert_with(Hub::default))
 }
 
+/// Whether this PC run was told to make a microphone up; never so on a phone.
+#[cfg(not(target_os = "android"))]
+pub fn pretending() -> bool {
+    pretend::on()
+}
+
+/// Whether this PC run was told to make a microphone up; never so on a phone.
+#[cfg(target_os = "android")]
+pub fn pretending() -> bool {
+    false
+}
+
 /// Whether this phone has a microphone games can use.
 pub fn present() -> bool {
-    phone_services::offers(SERVICE)
+    pretending() || phone_services::offers(SERVICE)
 }
 
 /// Whether this game may use the microphone, as far as the player has said.
 pub fn state() -> State {
+    if pretending() {
+        return State::Allowed;
+    }
     if !present() {
         return State::Refused;
     }
@@ -112,6 +132,10 @@ pub fn allowed() -> bool {
 
 /// Asks the player if nobody did yet; `then` hears whether the game may listen, now or on any thread.
 pub fn ask(then: impl FnOnce(bool) + Send + 'static) {
+    if pretending() {
+        bring_up_to_date();
+        return then(true);
+    }
     if !present() {
         return then(false);
     }
@@ -216,6 +240,17 @@ impl Drop for Ear {
     }
 }
 
+/// Gives a numbered wish to the phone app, or on a PC to the pretend microphone.
+fn tell(command: &str, number: u64, more: &[&str]) {
+    #[cfg(not(target_os = "android"))]
+    if pretend::on() {
+        return pretend::tell(command, number);
+    }
+    let number = number.to_string();
+    let words: Vec<&str> = std::iter::once(number.as_str()).chain(more.iter().copied()).collect();
+    phone_services::ask(SERVICE, command, &words);
+}
+
 /// Starts or stops the phone's recording so that it runs only while somebody allowed listens.
 fn bring_up_to_date() {
     if !present() {
@@ -229,20 +264,19 @@ fn bring_up_to_date() {
             hub.wish += 1;
             if wanted.is_none() {
                 hub.delivering = false;
+                hub.delay = None;
                 hub.waiting.clear();
             }
-            (wanted, hub.wish.to_string())
+            (wanted, hub.wish)
         })
     });
     match change {
         Some((Some(voice), number)) => {
             let word = |yes: bool| if yes { "1" } else { "0" };
             let background = word(records_in_background());
-            phone_services::ask(SERVICE, "start", &[&number, word(voice), background]);
+            tell("start", number, &[word(voice), background]);
         }
-        Some((None, number)) => {
-            phone_services::ask(SERVICE, "stop", &[&number]);
-        }
+        Some((None, number)) => tell("stop", number, &[]),
         None => {}
     }
 }
@@ -262,6 +296,20 @@ pub fn phone_heard(samples: &[i16]) {
     CHANGED.notify_all();
 }
 
+/// How long ago, in nanoseconds, the phone's microphone heard what the app has just read.
+pub fn phone_delay(nanos: i64) {
+    with_hub(|hub| {
+        if hub.asked.is_some() && nanos >= 0 {
+            hub.delay = Some(nanos as f64 / 1e9);
+        }
+    });
+}
+
+/// The phone microphone's delay in seconds, known only while it records.
+pub fn delay_seconds() -> Option<f64> {
+    with_hub(|hub| hub.delay)
+}
+
 /// The phone's recording started, or ended with a problem.
 pub fn phone_recording(running: bool) {
     with_hub(|hub| hub.delivering = running && hub.asked.is_some());
@@ -273,6 +321,7 @@ pub fn phone_away(away: bool) {
     with_hub(|hub| {
         hub.away = away;
         hub.delivering = false;
+        hub.delay = None;
         hub.waiting.clear();
     });
     CHANGED.notify_all();

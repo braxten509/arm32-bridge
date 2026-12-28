@@ -3,7 +3,7 @@
 //! Used by `graph` (starting, stopping, connecting) and `unit_controls` (properties and `AudioUnitRender`).
 //! Uses `audio::microphone` for the sound. A game enables input on bus 1, sets the format it wants on that
 //! bus's output, and either gives an input callback or renders bus 1 from its own callbacks; or it connects
-//! bus 1 on to another unit. Where there is no microphone nothing here answers and the unit is as before.
+//! bus 1 on to another unit. Where there is no microphone only the two sides are turned on and off here.
 //!
 //! Main parts, in order: `InputUnit`, properties, starting and stopping, hearing, rendering, and passing the
 //! sound on to another unit.
@@ -31,6 +31,8 @@ const INPUT_BUS: u32 = 1;
 const ASBD_SIZE: u32 = 40;
 /// `kAudioUnitErr_InvalidElement`.
 const INVALID_ELEMENT: i32 = -10877;
+/// `kAudioUnitErr_Uninitialized`.
+const UNINITIALIZED: i32 = -10867;
 /// `kAudioUnitErr_FormatNotSupported`.
 const FORMAT_NOT_SUPPORTED: i32 = -10868;
 /// The most heard frames kept for a game that renders later, in blocks.
@@ -43,6 +45,8 @@ type InputCallback = extern "C" fn(usize, *mut u32, *const u8, u32, u32, *mut u8
 
 struct InputUnit {
     enabled: bool,
+    /// The speaker's side, which a game may turn off.
+    output: bool,
     voice: bool,
     callback: usize,
     refcon: usize,
@@ -79,6 +83,7 @@ fn with_unit<Output>(unit: usize, work: impl FnOnce(&mut InputUnit) -> Output) -
         let channels = if voice { 1 } else { 2 };
         InputUnit {
             enabled: false,
+            output: true,
             voice,
             callback: 0,
             refcon: 0,
@@ -106,23 +111,24 @@ fn with_unit<Output>(unit: usize, work: impl FnOnce(&mut InputUnit) -> Output) -
 
 /// `AudioUnitSetProperty` for what concerns the microphone; `None` for the rest.
 pub(super) fn set_property(unit: usize, id: u32, scope: u32, element: u32, data: *const u8, size: u32) -> Option<i32> {
-    if !microphone::present() || data.is_null() {
+    if data.is_null() {
+        return None;
+    }
+    // The two sides are turned on and off alike on a phone without a microphone.
+    if id == ENABLE_IO && size >= 4 {
+        // SAFETY: the game gives at least four bytes.
+        let on = unsafe { data.cast::<u32>().read_unaligned() } != 0;
+        io_unit(unit)?;
+        return Some(match (scope, element) {
+            (INPUT_SCOPE, INPUT_BUS) => with_unit(unit, |entry| entry.enabled = on).map(|()| 0)?,
+            (OUTPUT_SCOPE, 0) => with_unit(unit, |entry| entry.output = on).map(|()| 0)?,
+            _ => INVALID_ELEMENT,
+        });
+    }
+    if !microphone::present() {
         return None;
     }
     match id {
-        ENABLE_IO if size >= 4 => {
-            io_unit(unit)?;
-            // SAFETY: the game gives at least four bytes.
-            let on = unsafe { data.cast::<u32>().read_unaligned() } != 0;
-            match (scope, element) {
-                (INPUT_SCOPE, INPUT_BUS) => {
-                    with_unit(unit, |entry| entry.enabled = on);
-                    Some(0)
-                }
-                (OUTPUT_SCOPE, 0) => Some(0),
-                _ => Some(INVALID_ELEMENT),
-            }
-        }
         SET_INPUT_CALLBACK if size >= 16 => {
             // SAFETY: an `AURenderCallbackStruct` is a function and its value.
             let (callback, refcon) = unsafe {
@@ -170,25 +176,26 @@ pub(super) fn get_property(
     data: *mut u8,
     size: *mut u32,
 ) -> Option<i32> {
+    // SAFETY: the caller checked both pointers.
+    let room = unsafe { *size };
+    if id == ENABLE_IO && room >= 4 {
+        io_unit(unit)?;
+        let on = match (scope, element) {
+            (INPUT_SCOPE, INPUT_BUS) => with_unit(unit, |entry| entry.enabled)?,
+            (OUTPUT_SCOPE, 0) => with_unit(unit, |entry| entry.output)?,
+            _ => return Some(INVALID_ELEMENT),
+        };
+        // SAFETY: there is room for four bytes.
+        unsafe {
+            data.cast::<u32>().write_unaligned(u32::from(on));
+            *size = 4;
+        }
+        return Some(0);
+    }
     if !microphone::present() {
         return None;
     }
-    // SAFETY: the caller checked both pointers.
-    let room = unsafe { *size };
     match id {
-        ENABLE_IO if room >= 4 => {
-            let on = match (scope, element) {
-                (INPUT_SCOPE, INPUT_BUS) => with_unit(unit, |entry| entry.enabled)?,
-                (OUTPUT_SCOPE, 0) => io_unit(unit).map(|_| true)?,
-                _ => return io_unit(unit).map(|_| INVALID_ELEMENT),
-            };
-            // SAFETY: there is room for four bytes.
-            unsafe {
-                data.cast::<u32>().write_unaligned(u32::from(on));
-                *size = 4;
-            }
-            Some(0)
-        }
         STREAM_FORMAT if element == INPUT_BUS && room >= ASBD_SIZE => {
             let format = with_unit(unit, |entry| {
                 if scope == OUTPUT_SCOPE {
@@ -316,6 +323,21 @@ fn hear(unit: usize, converter: &mut Converter, shape: &mut (f64, u32), heard: &
 }
 
 // ----- Rendering -----
+
+/// Why bus 1 of an output unit can't be rendered: it isn't initialized, or a buffer is too small.
+pub(super) fn refusal(unit: usize, frames: usize, list: *mut u8) -> Option<i32> {
+    io_unit(unit)?;
+    let initialized = with_graph(|state| {
+        let graph = state.units.get(&unit).map_or(unit, |unit| unit.graph);
+        let marked = |key| state.initialized.get(&key).copied().unwrap_or(false);
+        marked(unit) || marked(graph)
+    });
+    if !initialized {
+        return Some(UNINITIALIZED);
+    }
+    let format = with_unit(unit, |entry| entry.format)?;
+    (!has_room(&format, frames, list)).then_some(PARAMETER_ERROR)
+}
 
 /// The next `frames` frames of bus 1 into a buffer list; `None` when the unit has no input to give.
 pub(super) fn render(unit: usize, flags: *mut u32, frames: usize, list: *mut u8) -> Option<i32> {

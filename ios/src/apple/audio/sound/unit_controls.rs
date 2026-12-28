@@ -29,6 +29,8 @@ const ASBD_SIZE: u32 = 40;
 const GLOBAL_SCOPE: u32 = 0;
 const PARAMETER_LIST: u32 = 3;
 const PARAMETER_INFO: u32 = 4;
+/// `kAudioUnitProperty_ShouldAllocateBuffer`.
+const SHOULD_ALLOCATE: u32 = 51;
 
 #[repr(C)]
 struct AudioUnitParameterInfo {
@@ -73,7 +75,8 @@ pub(super) extern "C" fn unit_render(
     }
     let microphone = kind == Kind::Output && bus == 1;
     if microphone {
-        if let Some(status) = input_unit::render(unit, flags, frames, list) {
+        let refused = input_unit::refusal(unit, frames, list);
+        if let Some(status) = refused.or_else(|| input_unit::render(unit, flags, frames, list)) {
             return status;
         }
     }
@@ -230,6 +233,16 @@ pub(super) extern "C" fn unit_set_property(
             });
             0
         }
+        SHOULD_ALLOCATE if !data.is_null() && size >= 4 => {
+            let on = unsafe { data.cast::<u32>().read_unaligned() } != 0;
+            with_graph(|state| {
+                if let Some(entry) = state.units.get_mut(&unit) {
+                    entry.not_allocating.retain(|&side| side != (scope, element));
+                    entry.not_allocating.extend((!on).then_some((scope, element)));
+                }
+            });
+            0
+        }
         SET_RENDER_CALLBACK if !data.is_null() && size >= 16 => {
             let (function, refcon) = unsafe { (*(data as *const usize), *(data as *const usize).add(1)) };
             with_input(unit, element, |input| {
@@ -304,6 +317,20 @@ pub(super) extern "C" fn unit_get_property(
                 *(data as *mut u32) =
                     with_graph(|state| state.units.get(&unit).map(|unit_entry| unit_entry.max_frames))
                         .unwrap_or(DEFAULT_MAX_FRAMES);
+                *size = 4;
+            }
+            0
+        }
+        SHOULD_ALLOCATE if unsafe { *size } >= 4 => {
+            let on = with_graph(|state| {
+                let known = state.units.get(&unit);
+                known.map(|entry| !entry.not_allocating.contains(&(scope, element)))
+            });
+            let Some(on) = on else {
+                return INVALID_PROPERTY;
+            };
+            unsafe {
+                data.cast::<u32>().write_unaligned(u32::from(on));
                 *size = 4;
             }
             0

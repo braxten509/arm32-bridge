@@ -51,6 +51,7 @@ private struct PopoverTip: ViewModifier {
 }
 
 extension View {
+    @preconcurrency
     nonisolated public func popoverTip(
         _ tip: (any Tip)?, isPresented: Binding<Bool>? = nil,
         attachmentAnchor: PopoverAttachmentAnchor = .rect(.bounds), arrowEdge: Edge? = nil,
@@ -62,6 +63,7 @@ extension View {
                 action: action))
     }
 
+    @preconcurrency
     nonisolated public func popoverTip(
         _ tip: (any Tip)?, isPresented: Binding<Bool>? = nil,
         attachmentAnchor: PopoverAttachmentAnchor = .rect(.bounds), arrowEdges: Edge.Set,
@@ -76,6 +78,7 @@ extension View {
     }
 
     @_disfavoredOverload
+    @preconcurrency
     nonisolated public func popoverTip(
         _ tip: (any Tip)?, arrowEdge: Edge? = nil,
         action: @escaping @MainActor @Sendable (Tips.Action) -> Void = { _ in }
@@ -86,6 +89,7 @@ extension View {
     }
 
     @_disfavoredOverload
+    @preconcurrency
     nonisolated public func popoverTip(
         _ tip: (any Tip)?, arrowEdge: Edge = .top,
         action: @escaping @MainActor @Sendable (Tips.Action) -> Void = { _ in }
@@ -96,6 +100,7 @@ extension View {
     }
 
     @_disfavoredOverload
+    @preconcurrency
     nonisolated public func popoverTip<Content>(
         _ tip: Content, arrowEdge: Edge = .top,
         action: @escaping @MainActor @Sendable (Tips.Action) -> Void = { _ in }

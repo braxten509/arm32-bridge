@@ -15,9 +15,11 @@ extension Tips {
         public let id: String
         public let index: Int?
         public let label: @Sendable () -> Text
+        @preconcurrency
         public let handler: @MainActor @Sendable () -> Void
 
         @_silgen_name("$s6TipKit4TipsO6ActionV2id7perform_AESSSg_yyc7SwiftUI4TextVyYbctcfC")
+        @preconcurrency
         public init(
             id: String? = nil, perform handler: @escaping @MainActor @Sendable () -> Void = {},
             _ label: @escaping @Sendable () -> Text
@@ -28,6 +30,7 @@ extension Tips {
             self.handler = handler
         }
 
+        @preconcurrency
         nonisolated public init(
             id: String? = nil, title: some StringProtocol,
             perform handler: @escaping @MainActor @Sendable () -> Void = {}

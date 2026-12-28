@@ -1,12 +1,13 @@
 //! What the audio session says on a phone with a microphone: the permission to record and the inputs.
 //!
 //! Used by `super::register_microphone`, after the tables that answer for a phone without one. Uses
-//! `audio::microphone`, `super::audio_route` and `shared::done_blocks`.
+//! `audio::microphone`, `audio::sound`, `super::audio_route` and `shared::done_blocks`.
 //!
-//! Main parts, in order: `register`, the permission, and the inputs.
+//! Main parts, in order: `register`, the permission, and the inputs and timing.
 
 use super::audio_route;
 use crate::apple::audio::microphone::{self, State};
+use crate::apple::audio::sound;
 use crate::apple::core_data::collections;
 use crate::apple::shared::done_blocks::{self, DoneBlock};
 use crate::apple::shared::object::{class_methods, methods};
@@ -16,8 +17,13 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 const UNDETERMINED: usize = u32::from_be_bytes(*b"undt") as usize;
 const DENIED: usize = u32::from_be_bytes(*b"deny") as usize;
 const GRANTED: usize = u32::from_be_bytes(*b"grnt") as usize;
-/// The delay of the built-in microphone, as Apple's recorded answer says it.
-const INPUT_LATENCY: f64 = 0.0001;
+// The next two, and the two inputs at most, are the answers Apple's simulator recorded. A real phone
+// says what it has, so only the pretend microphone of a PC gives them.
+
+/// The delays of the built-in microphone and speaker.
+const LATENCY: f64 = 0.0001_f32 as f64;
+/// The time a slice of sound covers.
+const SLICE_SECONDS: f64 = 0.01;
 
 pub(super) fn register() {
     let session = runtime::class_named("AVAudioSession");
@@ -32,10 +38,22 @@ pub(super) fn register() {
             ("currentHardwareInputNumberOfChannels", one as usize),
             ("maximumInputNumberOfChannels", one as usize),
             ("availableInputs", available_inputs as usize),
-            ("inputLatency", input_latency as usize),
             ("inputGain", input_gain as usize),
+            ("sampleRate", sample_rate as usize),
+            ("currentHardwareSampleRate", sample_rate as usize),
         ],
     );
+    if microphone::pretending() {
+        methods(
+            session,
+            &[
+                ("maximumInputNumberOfChannels", two as usize),
+                ("inputLatency", latency as usize),
+                ("outputLatency", latency as usize),
+                ("IOBufferDuration", slice_seconds as usize),
+            ],
+        );
+    }
     let application = runtime::class_named("AVAudioApplication");
     methods(application, &[("recordPermission", record_permission as usize)]);
     class_methods(
@@ -79,12 +97,24 @@ extern "C" fn one(_: Id, _: Sel) -> isize {
     1
 }
 
+extern "C" fn two(_: Id, _: Sel) -> isize {
+    2
+}
+
 extern "C" fn available_inputs(_: Id, _: Sel) -> Id {
     collections::array_autoreleased(&[audio_route::microphone_port()])
 }
 
-extern "C" fn input_latency(_: Id, _: Sel) -> f64 {
-    INPUT_LATENCY
+extern "C" fn latency(_: Id, _: Sel) -> f64 {
+    LATENCY
+}
+
+extern "C" fn sample_rate(_: Id, _: Sel) -> f64 {
+    sound::output_timing().rate.unwrap_or(microphone::RATE)
+}
+
+extern "C" fn slice_seconds(_: Id, _: Sel) -> f64 {
+    SLICE_SECONDS
 }
 
 extern "C" fn input_gain(_: Id, _: Sel) -> f32 {

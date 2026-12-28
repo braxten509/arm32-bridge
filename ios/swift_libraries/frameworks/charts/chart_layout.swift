@@ -83,12 +83,13 @@ struct ChartLayout {
         return CGRect(origin: plot.origin, size: CGSize(width: cut(plot.width), height: cut(plot.height)))
     }
 
-    /// - Parameter measured: the sizes of the program's own label views, once they have been drawn.
+    /// - Parameter sizeOf: the size one of the program's own views takes.
     /// - Parameter density: how many screens long a scrolled axis is, which gets as many times the marks.
     /// - Parameter legendWidth: the room the legend has, when that is less than the whole length.
     init(
-        records: [MarkRecord], settings: ChartSettings, size: CGSize, measured: [String: CGSize],
-        density: CGSize = CGSize(width: 1, height: 1), legendWidth: CGFloat? = nil, pixels: CGFloat
+        records: [MarkRecord], settings: ChartSettings, size: CGSize, pixels: CGFloat,
+        density: CGSize = CGSize(width: 1, height: 1), legendWidth: CGFloat? = nil,
+        sizeOf: (AnyView, ProposedViewSize) -> CGSize
     ) {
         self.size = size
         self.pixels = max(pixels, 1)
@@ -100,21 +101,35 @@ struct ChartLayout {
         y.density = density.height
         looks = LookScales(records, settings)
         legend = settings.legend.hidden == true ? [] : legendEntries(looks, records)
-        ownLegendSize = measured["legend"]
+        if settings.legend.hidden != true, let content = settings.legend.content {
+            // A legend under or over the plot is offered the chart's length; one at a side, what it likes.
+            let side = settings.legend.position.place
+            let isAtSide = side == .leading || side == .trailing
+            ownLegendSize = sizeOf(content, ProposedViewSize(width: isAtSide ? nil : self.legendWidth, height: nil))
+        }
 
         let showX = !data.isPolar && settings.xAxis.hidden != true && x.kind != .empty
         let showY = !data.isPolar && settings.yAxis.hidden != true && y.kind != .empty
         var axisLines: [AxisLine] = []
-        if showX { collect(isX: true, settings.xAxis, measured, &axisLines) }
-        if showY { collect(isX: false, settings.yAxis, measured, &axisLines) }
-        arrange(settings, axisLines, measured)
+        if showX { collect(isX: true, settings.xAxis, sizeOf, &axisLines) }
+        if showY { collect(isX: false, settings.yAxis, sizeOf, &axisLines) }
+        // A title is as thick as its view, in whole points.
+        var xTitle: CGFloat = 0, yTitle: CGFloat = 0
+        if let title = settings.xAxis.title, settings.xAxis.hidden != true {
+            xTitle = sizeOf(AnyView(title.view), .unspecified).height.rounded(.up)
+        }
+        if let title = settings.yAxis.title, settings.yAxis.hidden != true {
+            yTitle = sizeOf(AnyView(title.view), .unspecified).height.rounded(.up)
+        }
+        arrange(settings, axisLines, titleThickness: (xTitle, yTitle))
         placeScales(settings)
         placeLabels()
         placeLines(axisLines)
     }
 
     private mutating func collect(
-        isX: Bool, _ setting: AxisSetting, _ measured: [String: CGSize], _ axisLines: inout [AxisLine]
+        isX: Bool, _ setting: AxisSetting, _ sizeOf: (AnyView, ProposedViewSize) -> CGSize,
+        _ axisLines: inout [AxisLine]
     ) {
         let scale = isX ? x : y
         let specs = setting.specs ?? [AxisMarksSpec(pieces: { _ in
@@ -163,7 +178,9 @@ struct ChartLayout {
                             style: label.look.style ?? AnyShapeStyle(HierarchicalShapeStyle.secondary), at: value,
                             spacing: CGSize(width: label.horizontalSpacing ?? 4, height: label.verticalSpacing ?? 4),
                             offset: label.look.offset, side: side, collision: label.collision.form)
-                        shown.size = measured[key] ?? labelSize(fallback)
+                        // The program's own views and fonts are measured; the chart's own words are worked out.
+                        shown.size = shown.content == nil && shown.font == nil
+                            ? labelSize(fallback) : sizeOf(AnyView(shown.view.fixedSize()), .unspecified)
                         shown.band = band
                         shown.isInside = isInside
                         shown.givenAnchor = label.anchor
@@ -189,7 +206,7 @@ struct ChartLayout {
 
     /// Takes the labels', titles' and legend's room off the chart; the rest is the plot.
     private mutating func arrange(
-        _ settings: ChartSettings, _ axisLines: [AxisLine], _ measured: [String: CGSize]
+        _ settings: ChartSettings, _ axisLines: [AxisLine], titleThickness: (x: CGFloat, y: CGFloat)
     ) {
         var leading: CGFloat = 0, trailing: CGFloat = 0, top: CGFloat = 0, bottom: CGFloat = 0
         for label in labels where !label.isInside {
@@ -210,7 +227,7 @@ struct ChartLayout {
             }
         }
 
-        // A title is as thick as its view, 14 points for one line of words, and stands 8 points off.
+        // A title stands 8 points off.
         var xTitleSide: AnnotationPosition.Place?
         var yTitleSide: AnnotationPosition.Place?
         var xThick: CGFloat = 0, yThick: CGFloat = 0
@@ -218,7 +235,7 @@ struct ChartLayout {
         if let title = settings.xAxis.title, settings.xAxis.hidden != true {
             let side: AnnotationPosition.Place = title.position.place == .top ? .top : .bottom
             xTitleSide = side
-            xThick = measured["xTitle"]?.height ?? 14
+            xThick = titleThickness.x
             let room = xThick + (title.spacing ?? 8)
             if side == .top { topTitles = max(topTitles, room) } else { bottomTitles = max(bottomTitles, room) }
         }
@@ -226,7 +243,7 @@ struct ChartLayout {
             let asked = title.position.place
             let side: AnnotationPosition.Place = [.leading, .trailing, .bottom].contains(asked) ? asked : .top
             yTitleSide = side
-            yThick = measured["yTitle"]?.height ?? 14
+            yThick = titleThickness.y
             let room = yThick + (title.spacing ?? 8)
             switch side {
             case .leading: leading += room
@@ -291,7 +308,8 @@ struct ChartLayout {
         }
         guard legendSize.height > 0 else { return LegendRoom(side: side, size: .zero, taken: 0) }
         // The chart's own legend under or over the plot stands closer than one at a side or one given.
-        let close = (4.25 * 2 * pixels).rounded(.up) / (2 * pixels)
+        // Apple's legend and its gap take 17.5 points at four pixels a point, 18.65 at one.
+        let close = pixels < 2 ? 4.65 : (4.35 * pixels).rounded(.down) / pixels
         let spacing = settings.legend.spacing ?? (across || isOwn ? 8 : close)
         let taken = (across ? legendSize.width : legendSize.height) + spacing
         switch side {
@@ -435,7 +453,7 @@ struct ChartLayout {
                 path.move(to: CGPoint(x: plot.minX, y: plot.minY + place))
                 path.addLine(to: CGPoint(x: plot.maxX, y: plot.minY + place))
             }
-            let style = line.look.style ?? AnyShapeStyle(Color(uiColor: .separator))
+            let style = line.look.style ?? AnyShapeStyle(GridInk())
             path = path.offsetBy(dx: line.look.offset.width, dy: line.look.offset.height)
             lines.append(AxisStroke(
                 path: path, stroke: stroke, style: style, isX: line.isX,

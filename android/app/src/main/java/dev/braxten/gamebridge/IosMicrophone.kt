@@ -12,6 +12,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.AudioTimestamp
 import android.media.MediaRecorder
 import android.os.Process
 import java.nio.ByteBuffer
@@ -25,6 +26,9 @@ internal object IosMicrophoneNatives {
         buffer: ByteBuffer,
         frames: Int,
     )
+
+    /** How long ago the microphone heard what was just read. */
+    external fun delay(nanos: Long)
 
     external fun running(running: Boolean)
 
@@ -129,13 +133,28 @@ internal class IosMicrophone : PhoneService {
         private fun read() {
             val buffer = ByteBuffer.allocateDirect(CHUNK_FRAMES * FRAME_BYTES).order(ByteOrder.nativeOrder())
             IosMicrophoneNatives.running(true)
+            val stamp = AudioTimestamp()
+            var frames = 0L
+            var reads = 0
             while (!ended) {
                 buffer.clear()
                 val got = recorder.read(buffer, buffer.capacity(), AudioRecord.READ_BLOCKING)
                 if (got <= 0) break
+                frames += got / FRAME_BYTES
+                if (reads++ % READS_PER_DELAY == 0) tellDelay(stamp, frames)
                 IosMicrophoneNatives.heard(buffer, got / FRAME_BYTES)
             }
             if (!ended) IosMicrophoneNatives.running(false)
+        }
+
+        /** Tells the game's side how old the newest of the [frames] read so far is. */
+        private fun tellDelay(
+            stamp: AudioTimestamp,
+            frames: Long,
+        ) {
+            if (recorder.getTimestamp(stamp, AudioTimestamp.TIMEBASE_MONOTONIC) != AudioRecord.SUCCESS) return
+            val heardAt = stamp.nanoTime + (frames - stamp.framePosition) * NANOS_PER_SECOND / RATE
+            IosMicrophoneNatives.delay(System.nanoTime() - heardAt)
         }
 
         fun end() {
@@ -151,6 +170,8 @@ internal class IosMicrophone : PhoneService {
             private const val CHUNK_FRAMES = 480
             private const val FRAME_BYTES = 2
             private const val MOST_WAIT_MILLIS = 500L
+            private const val READS_PER_DELAY = 10
+            private const val NANOS_PER_SECOND = 1_000_000_000L
 
             /** Null when Android won't record: no permission, or the microphone is taken. */
             @SuppressLint("MissingPermission")

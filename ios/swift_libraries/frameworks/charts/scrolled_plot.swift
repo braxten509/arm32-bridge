@@ -10,7 +10,8 @@ import SwiftUI
 
 /// The layout of the whole length, or nil when the chart does not need to scroll.
 func scrolledLayout(
-    _ whole: ChartLayout, _ records: [MarkRecord], _ settings: ChartSettings, _ measured: [String: CGSize]
+    _ whole: ChartLayout, _ records: [MarkRecord], _ settings: ChartSettings,
+    _ sizeOf: (AnyView, ProposedViewSize) -> CGSize
 ) -> ChartLayout? {
     let scroll = settings.scroll
     guard !scroll.axes.isEmpty, !whole.data.isPolar else { return nil }
@@ -27,8 +28,8 @@ func scrolledLayout(
         width: whole.size.width + whole.plot.width * (across - 1),
         height: whole.size.height + whole.plot.height * (down - 1))
     return ChartLayout(
-        records: records, settings: settings, size: size, measured: measured,
-        density: CGSize(width: across, height: down), legendWidth: whole.size.width, pixels: whole.pixels)
+        records: records, settings: settings, size: size, pixels: whole.pixels,
+        density: CGSize(width: across, height: down), legendWidth: whole.size.width, sizeOf: sizeOf)
 }
 
 extension PlaceScale {
@@ -62,7 +63,6 @@ struct ScrolledPlot: View {
     let viewport: ChartLayout
     let content: ChartLayout
     let settings: ChartSettings
-    @Binding var measured: [String: CGSize]
     @Binding var offset: CGPoint
     @State private var position = ScrollPosition()
 
@@ -101,7 +101,7 @@ struct ScrolledPlot: View {
                 PlotLayer(
                     layout: content, marks: marks, lines: content.lines.filter { $0.isX ? isAcross : isDown },
                     styles: [], isAnchor: false)
-                AxisLabels(labels: labels, measured: $measured)
+                AxisLabels(labels: labels)
                     .placed(.zero, width: content.size.width, height: content.size.height)
                 AnnotationViews(marks: marks, plot: inner, size: content.size)
                 MarkElements(marks: marks, plot: inner)

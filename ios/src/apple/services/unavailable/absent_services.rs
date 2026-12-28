@@ -26,6 +26,12 @@ const NO_RECORDING: Told = Failure(
     -5803,
     "Recording failed to start",
 );
+/// Apple's answer to stopping what was never started.
+const NOT_RECORDING: Told = Failure(
+    "com.apple.ReplayKit.RPRecordingErrorDomain",
+    -5829,
+    "Failed due to attempting to stop a recording that wasn’t in recording state",
+);
 
 pub(super) fn register() {
     for table in [PHOTOS, PEOPLE, HEALTH, RECORDING] {
@@ -322,16 +328,16 @@ const RECORDING: &[Described] = &[
             ("cameraPreviewView", Nothing),
             ("startRecordingWithHandler:", Tell(0, &[NO_RECORDING])),
             ("startRecordingWithMicrophoneEnabled:handler:", Tell(1, &[NO_RECORDING])),
-            ("stopRecordingWithHandler:", Tell(0, &[NIL, NO_RECORDING])),
+            ("stopRecordingWithHandler:", Tell(0, &[NIL, NOT_RECORDING])),
             (
                 "stopRecordingWithOutputURL:completionHandler:",
-                Tell(1, &[NO_RECORDING]),
+                Tell(1, &[NOT_RECORDING]),
             ),
             ("discardRecordingWithHandler:", Tell(0, &[])),
             ("startCaptureWithHandler:completionHandler:", Tell(1, &[NO_RECORDING])),
-            ("stopCaptureWithHandler:", Tell(0, &[NIL])),
+            ("stopCaptureWithHandler:", Tell(0, &[NOT_RECORDING])),
             ("startClipBufferingWithCompletionHandler:", Tell(0, &[NO_RECORDING])),
-            ("stopClipBufferingWithCompletionHandler:", Tell(0, &[NIL])),
+            ("stopClipBufferingWithCompletionHandler:", Tell(0, &[NOT_RECORDING])),
         ],
         ..BARE
     },

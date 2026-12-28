@@ -6,7 +6,7 @@
 // Main parts, in order: Chart, the view that measures its room, the view that puts the chart together.
 
 import Foundation
-import SwiftUI
+@_spi(GameBridge) import SwiftUI
 
 /// A chart of marks.
 public struct Chart<Content: ChartContent>: View {
@@ -49,33 +49,34 @@ struct ChartRoot: View {
     let records: [MarkRecord]
     @Environment(\.chartSettings) private var settings
     @Environment(\.displayScale) private var pixels
-    /// The sizes of the program's own labels and legend, once drawn.
-    @State private var measured: [String: CGSize] = [:]
     @State private var offset = CGPoint.zero
 
     var body: some View {
         GeometryReader { geometry in
-            ChartPicture(
-                records: records, settings: settings, size: geometry.size, pixels: pixels, measured: $measured,
-                offset: $offset)
+            // The program's own views are measured first, so that the first layout is the right one.
+            _SizingReader { sizeOf in picture(geometry.size, sizeOf) }
         }
         // What a chart takes when nothing says how large it is to be.
         .frame(idealWidth: 100, idealHeight: 100)
     }
+
+    private func picture(_ size: CGSize, _ sizeOf: (AnyView, ProposedViewSize) -> CGSize) -> ChartPicture {
+        let whole = ChartLayout(
+            records: records, settings: settings, size: size, pixels: pixels, sizeOf: sizeOf)
+        let content = scrolledLayout(whole, records, settings, sizeOf)
+        return ChartPicture(whole: whole, content: content, settings: settings, size: size, offset: $offset)
+    }
 }
 
 private struct ChartPicture: View {
-    let records: [MarkRecord]
+    let whole: ChartLayout
+    /// The layout of the whole length of a chart that scrolls.
+    let content: ChartLayout?
     let settings: ChartSettings
     let size: CGSize
-    let pixels: CGFloat
-    @Binding var measured: [String: CGSize]
     @Binding var offset: CGPoint
 
     var body: some View {
-        let whole = ChartLayout(
-            records: records, settings: settings, size: size, measured: measured, pixels: pixels)
-        let content = scrolledLayout(whole, records, settings, measured)
         // What the proxy and the gestures see: the places as they are now on screen.
         var seen = whole
         if let content {
@@ -85,8 +86,7 @@ private struct ChartPicture: View {
         let shown = content == nil ? MarkGeometry(whole).drawn() : []
         return ChartPlacing {
             if let content {
-                ScrolledPlot(
-                    viewport: whole, content: content, settings: settings, measured: $measured, offset: $offset)
+                ScrolledPlot(viewport: whole, content: content, settings: settings, offset: $offset)
             } else {
                 PlotLayer(layout: whole, marks: shown, lines: whole.lines, styles: settings.plotStyles)
             }
@@ -120,7 +120,7 @@ private struct ChartPicture: View {
         let axis = isX ? settings.xAxis : settings.yAxis
         let labels = hidden ? [] : layout.labels.filter { $0.isX == isX }
         if !labels.isEmpty {
-            let group = AxisLabels(labels: labels, measured: $measured)
+            let group = AxisLabels(labels: labels)
             if let style = axis.style {
                 style(ChartAxisContent(axis: AnyView(group)))
                     .placed(.zero, width: size.width, height: size.height)
@@ -134,14 +134,17 @@ private struct ChartPicture: View {
     private func titles(_ layout: ChartLayout) -> some View {
         if let title = settings.xAxis.title, settings.xAxis.hidden != true {
             AxisTitleView(
-                title: title, frame: layout.xTitleFrame, isUpright: false, key: "xTitle", usual: .leading,
-                measured: $measured)
+                title: title, frame: layout.xTitleFrame, isUpright: false, usual: .leading,
+                toward: title.position.place == .top ? .bottom : .top)
         }
         if let title = settings.yAxis.title, settings.yAxis.hidden != true {
-            let upright = title.position.place == .leading || title.position.place == .trailing
+            // Upright, a title is turned a quarter back: its foot then faces right, its head left.
+            let place = title.position.place
+            let upright = place == .leading || place == .trailing
             AxisTitleView(
-                title: title, frame: layout.yTitleFrame, isUpright: upright, key: "yTitle",
-                usual: upright ? .center : .trailing, measured: $measured)
+                title: title, frame: layout.yTitleFrame, isUpright: upright,
+                usual: upright ? .center : .trailing,
+                toward: place == .trailing || place == .bottom ? .top : .bottom)
         }
     }
 
@@ -152,9 +155,7 @@ private struct ChartPicture: View {
         let column = setting.position.place == .leading || setting.position.place == .trailing
         if setting.hidden != true {
             if let content = setting.content {
-                content
-                    .onGeometryChange(for: CGSize.self, of: { $0.size }) { measured["legend"] = $0 }
-                    .placed(CGPoint(x: frame.minX, y: frame.minY), width: frame.width)
+                content.placed(CGPoint(x: frame.minX, y: frame.minY), width: frame.width)
             } else if !layout.legend.isEmpty {
                 LegendView(
                     entries: layout.legend, width: frame.width, column: column,

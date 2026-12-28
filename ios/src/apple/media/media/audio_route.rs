@@ -50,6 +50,8 @@ fn names(route: u64) -> (&'static str, &'static str) {
         6 => ("Receiver", "Receiver"),
         7 => ("USBOutput", "USB Audio"),
         8 => ("HDMIOutput", "HDMI"),
+        // Apple's simulator names the port by its type; an iPhone says what it is.
+        100 if microphone::pretending() => ("MicrophoneBuiltIn", "MicrophoneBuiltIn"),
         100 => ("MicrophoneBuiltIn", "iPhone Microphone"),
         _ => ("Speaker", "Speaker"),
     }

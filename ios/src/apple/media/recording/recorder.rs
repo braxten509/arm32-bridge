@@ -214,7 +214,7 @@ fn open(recorder: &Recorder) -> Result<Open, String> {
     }
     let container = container_for(&recorder.path, format.format).ok_or("this kind of file doesn't hold this format")?;
     let encoder = match container {
-        Container::Mpeg4 => None,
+        Container::Mpeg4 if format.format == four(b"aac ") => None,
         _ => Some(Encoder::new(format, recorder.bit_rate).ok_or("this phone can't make this format")?),
     };
     let (made, cookie) = match &encoder {

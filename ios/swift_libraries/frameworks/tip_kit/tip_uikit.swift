@@ -55,6 +55,7 @@ import UIKit
         .zero
     }
 
+    @preconcurrency
     public init(
         _ tip: any Tip, arrowEdge: Edge? = nil,
         actionHandler: @escaping @MainActor @Sendable (Tips.Action) -> Void = { _ in }
@@ -64,6 +65,7 @@ import UIKit
     }
 
     @_disfavoredOverload
+    @preconcurrency
     public init(
         _ tip: some Tip, arrowEdge: Edge? = nil,
         actionHandler: @escaping @MainActor @Sendable (Tips.Action) -> Void = { _ in }
@@ -187,6 +189,7 @@ private final class PopoverWatcher: NSObject, UIPopoverPresentationControllerDel
         super.popoverPresentationController
     }
 
+    @preconcurrency
     public convenience init(
         _ tip: any Tip, sourceItem: any UIPopoverPresentationControllerSourceItem,
         actionHandler: @escaping @MainActor @Sendable (Tips.Action) -> Void = { _ in }
@@ -196,6 +199,7 @@ private final class PopoverWatcher: NSObject, UIPopoverPresentationControllerDel
     }
 
     @_disfavoredOverload
+    @preconcurrency
     public convenience init(
         _ tip: some Tip, sourceItem: any UIPopoverPresentationControllerSourceItem,
         actionHandler: @escaping @MainActor @Sendable (Tips.Action) -> Void = { _ in }

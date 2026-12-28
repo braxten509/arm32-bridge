@@ -168,6 +168,8 @@ pub(super) struct Unit {
     pub(super) component_handle: usize,
     pub(super) property_listeners: Vec<(u32, usize, usize)>,
     pub(super) render_notifies: Vec<(usize, usize)>,
+    /// The sides (scope and element) the game told to bring their own buffers.
+    pub(super) not_allocating: Vec<(u32, u32)>,
 }
 
 #[derive(Default)]
@@ -205,8 +207,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("AudioUnitGetProperty", unit_controls::unit_get_property as usize);
     registry.function("AudioUnitSetParameter", unit_controls::unit_set_parameter as usize);
     registry.function("AudioUnitGetParameter", unit_controls::unit_get_parameter as usize);
-    registry.function("AudioUnitInitialize", return_ok as usize);
-    registry.function("AudioUnitUninitialize", return_ok as usize);
+    registry.function("AudioUnitInitialize", unit_initialize as usize);
+    registry.function("AudioUnitUninitialize", unit_uninitialize as usize);
     registry.function("AudioUnitRender", unit_controls::unit_render as usize);
     registry.function("AudioComponentFindNext", component_find_next as usize);
     registry.function("AudioComponentGetDescription", component_get_description as usize);
@@ -405,6 +407,7 @@ fn add_unit(graph: Option<usize>, description: [u32; 5], component_handle: usize
                 component_handle,
                 property_listeners: Vec::new(),
                 render_notifies: Vec::new(),
+                not_allocating: Vec::new(),
             },
         );
         state.nodes.insert(id, unit);
@@ -591,6 +594,16 @@ extern "C" fn graph_uninitialize(graph: usize) -> i32 {
         state.initialized.insert(graph, false);
         state.running.insert(graph, false);
     });
+    0
+}
+
+extern "C" fn unit_initialize(unit: usize) -> i32 {
+    with_graph(|state| state.initialized.insert(unit, true));
+    0
+}
+
+extern "C" fn unit_uninitialize(unit: usize) -> i32 {
+    with_graph(|state| state.initialized.insert(unit, false));
     0
 }
 

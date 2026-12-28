@@ -52,6 +52,29 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 const LONGEST_WAIT: Duration = Duration::from_millis(1);
 const SHORT_WAIT: Duration = Duration::from_micros(30);
 
+/// What the phone's open output stream really does. Nothing is known without one, as on a PC.
+#[derive(Default)]
+pub struct Timing {
+    /// Its frames a second.
+    pub rate: Option<f64>,
+    /// The seconds of sound mixed at a time.
+    pub block: Option<f64>,
+    /// The seconds from mixing a frame until it is heard.
+    pub delay: Option<f64>,
+}
+
+/// What the open output stream really does.
+#[cfg(target_os = "android")]
+pub fn output_timing() -> Timing {
+    aaudio::timing()
+}
+
+/// What the open output stream really does.
+#[cfg(not(target_os = "android"))]
+pub fn output_timing() -> Timing {
+    Timing::default()
+}
+
 /// Returns the active stereo output sample rate in Hz.
 pub fn output_rate() -> u32 {
     OUT_RATE.load(Ordering::Relaxed)

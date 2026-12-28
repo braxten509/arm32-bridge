@@ -50,6 +50,8 @@ func legendEntries(_ looks: LookScales, _ marks: [MarkRecord]) -> [LegendEntry] 
 }
 
 private let legendGap: CGFloat = 8
+/// The space between an entry's symbol and its name.
+private let symbolGap: CGFloat = 5
 /// The space between the lines of a legend that stands at a side of the plot.
 private let columnGap: CGFloat = 8
 
@@ -60,7 +62,7 @@ private func onPixels(_ length: CGFloat, _ pixels: CGFloat) -> CGFloat {
 
 private func entryWidth(_ entry: LegendEntry, _ font: UIFont, _ pixels: CGFloat) -> CGFloat {
     let width = (entry.name as NSString).size(withAttributes: [.font: font]).width
-    return (entry.dashes == nil ? 8 : 18) + 4 + onPixels(width, pixels)
+    return (entry.dashes == nil ? 8 : 18) + symbolGap + onPixels(width, pixels)
 }
 
 /// The entries in lines that each fit the width.
@@ -140,7 +142,7 @@ private struct LegendItem: View {
     let entry: LegendEntry
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: symbolGap) {
             if let dashes = entry.dashes {
                 Path { path in
                     path.move(to: CGPoint(x: 0, y: 4))

@@ -39,13 +39,13 @@ const FILE_TYPE_QUICKTIME: &str = "com.apple.quicktime-movie";
 const FILE_TYPE_MP4: &str = "public.mpeg-4";
 const FILE_TYPE_APPLE_VIDEO: &str = "com.apple.m4v-video";
 const FILE_TYPE_APPLE_AUDIO: &str = "com.apple.m4a-audio";
+const FILE_TYPE_WAVE: &str = "com.microsoft.waveform-audio";
 /// The other kinds Apple's writer takes, which this one doesn't write.
-const OTHER_APPLE_TYPES: [&str; 11] = [
+const OTHER_APPLE_TYPES: [&str; 10] = [
     "com.scenarist.closed-caption",
     "org.w3.webvtt",
     "public.aiff-audio",
     "org.3gpp.adaptive-multi-rate-audio",
-    "com.microsoft.waveform-audio",
     "com.apple.coreaudio-format",
     "com.apple.immersive-video",
     "public.3gpp",
@@ -80,6 +80,8 @@ struct WriterState {
     path: String,
     file_type: Id,
     quicktime: bool,
+    /// A WAVE file, which takes one track of plain sound.
+    wave: bool,
     status: isize,
     error: Id,
     inputs: Vec<Id>,
@@ -217,7 +219,7 @@ fn fail_in(writer: Id, domain: &str, code: isize, message: &str) {
 fn is_supported_file_type(kind: &str) -> bool {
     matches!(
         kind,
-        FILE_TYPE_QUICKTIME | FILE_TYPE_MP4 | FILE_TYPE_APPLE_VIDEO | FILE_TYPE_APPLE_AUDIO
+        FILE_TYPE_QUICKTIME | FILE_TYPE_MP4 | FILE_TYPE_APPLE_VIDEO | FILE_TYPE_APPLE_AUDIO | FILE_TYPE_WAVE
     )
 }
 
@@ -301,6 +303,7 @@ extern "C-unwind" fn writer_init_url(this: Id, _: Sel, url: Id, file_type: Id, e
             string::make(FILE_TYPE_MP4)
         },
         quicktime: kind_text == FILE_TYPE_QUICKTIME,
+        wave: kind_text == FILE_TYPE_WAVE,
         status: STATUS_UNKNOWN,
         error: 0,
         inputs: Vec::new(),
@@ -323,6 +326,7 @@ extern "C" fn writer_init_content_type(this: Id, _: Sel, content_type: Id) -> Id
         path: String::new(),
         file_type: string::make(&identifier),
         quicktime: identifier == FILE_TYPE_QUICKTIME,
+        wave: identifier == FILE_TYPE_WAVE,
         status: STATUS_UNKNOWN,
         error: 0,
         inputs: Vec::new(),
@@ -440,14 +444,17 @@ extern "C" fn writer_can_add_input(this: Id, _: Sel, input: Id) -> bool {
     let Some(lock) = WRITERS.value(this) else {
         return false;
     };
-    let quicktime = {
+    let (quicktime, wave, taken) = {
         let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if !is_new_to(&state, input) {
             return false;
         }
-        state.quicktime
+        (state.quicktime, state.wave, !state.inputs.is_empty())
     };
-    inputs::fits_file(input, quicktime)
+    match wave {
+        true => !taken && inputs::fits_wave(input),
+        false => inputs::fits_file(input, quicktime),
+    }
 }
 
 fn is_new_to(state: &WriterState, input: Id) -> bool {
@@ -507,9 +514,10 @@ extern "C-unwind" fn writer_start_writing(this: Id, _: Sel) -> bool {
     let Some(lock) = WRITERS.value(this) else {
         return false;
     };
-    let (status, path, quicktime, input_list) = {
+    let (status, path, quicktime, wave, input_list) = {
         let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        (state.status, state.path.clone(), state.quicktime, state.inputs.clone())
+        let kind = (state.quicktime, state.wave);
+        (state.status, state.path.clone(), kind.0, kind.1, state.inputs.clone())
     };
     if status != STATUS_UNKNOWN {
         raise_wrong_status("startWriting", status);
@@ -519,7 +527,11 @@ extern "C-unwind" fn writer_start_writing(this: Id, _: Sel) -> bool {
         return false;
     }
     let metadata_list = runtime::send(this, "metadata", &[]);
-    let mut movie = match Movie::create(&path, quicktime) {
+    let made = match wave {
+        true => Movie::create_wave(&path),
+        false => Movie::create(&path, quicktime),
+    };
+    let mut movie = match made {
         Ok(movie) => movie,
         Err(error) => {
             match error.kind() {

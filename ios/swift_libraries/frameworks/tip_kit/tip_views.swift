@@ -280,6 +280,7 @@ struct TipCard: View {
 extension TipView: Sendable {}
 
 extension TipView {
+    @preconcurrency
     @MainActor public init(
         _ tip: (any Tip)?, isPresented: Binding<Bool>? = nil, arrowEdge: Edge? = nil,
         action: @escaping @MainActor @Sendable (Tips.Action) -> Void = { _ in }
@@ -287,6 +288,7 @@ extension TipView {
         self.init(any: tip, isPresented: isPresented, arrowEdge: arrowEdge, anchorID: nil, action: action)
     }
 
+    @preconcurrency
     @MainActor public init<AnchorID>(
         _ tip: (any Tip)?, isPresented: Binding<Bool>? = nil, arrowEdge: Edge? = nil, anchorID: AnchorID,
         action: @escaping @MainActor @Sendable (Tips.Action) -> Void = { _ in }
@@ -296,6 +298,7 @@ extension TipView {
     }
 
     @_disfavoredOverload
+    @preconcurrency
     @MainActor public init(
         _ tip: (any Tip)?, arrowEdge: Edge? = nil,
         action: @escaping @MainActor @Sendable (Tips.Action) -> Void = { _ in }
@@ -304,6 +307,7 @@ extension TipView {
     }
 
     @_disfavoredOverload
+    @preconcurrency
     @MainActor public init(
         _ tip: Content, arrowEdge: Edge? = nil,
         action: @escaping @MainActor @Sendable (Tips.Action) -> Void = { _ in }

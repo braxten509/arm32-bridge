@@ -370,6 +370,14 @@ pub(super) fn fits_file(input: Id, quicktime: bool) -> bool {
     }
 }
 
+/// Whether a WAVE file takes what the input gives: plain little-endian sound.
+pub(super) fn fits_wave(input: Id) -> bool {
+    INPUTS.value(input).is_some_and(|lock| {
+        let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.media_kind == AUDIO && state.sound.is_plain_little_endian()
+    })
+}
+
 extern "C-unwind" fn input_make(class: Class, _: Sel, media_type: Id, settings: Id) -> Id {
     let instance = runtime::alloc_instance(class);
     counted::autorelease(input_init_hint(instance, 0, media_type, settings, 0))
