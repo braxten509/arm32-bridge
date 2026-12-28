@@ -73,6 +73,8 @@ fn built_in_key(attribute: &MslAttribute) -> Option<&str> {
         A::RenderTargetArrayIndex => "air.render_target_array_index",
         A::ViewportArrayIndex => "air.viewport_array_index",
         A::ThreadsPerGrid => "air.threads_per_grid",
+        A::GridOrigin => "air.stage_in_grid_origin",
+        A::GridSize => "air.stage_in_grid_size",
         A::ThreadgroupsPerGrid => "air.threadgroups_per_grid",
         A::ThreadPositionInGrid => "air.thread_position_in_grid",
         A::ThreadgroupPositionInGrid => "air.threadgroup_position_in_grid",
@@ -319,12 +321,6 @@ impl Lowerer<'_> {
         let name = parameter.name.as_str();
         let attributes = &parameter.attributes;
         let type_name = kind.metal_name();
-        // A dispatch without a stage-in region starts at the origin.
-        if attributes.contains(&MslAttribute::GridOrigin) {
-            let zero = self.zero_value(kind);
-            self.declare(name, Operand::Value(zero));
-            return Ok(());
-        }
         let color = attributes.iter().find_map(|attribute| match attribute {
             MslAttribute::Color(place) => Some(*place),
             _ => None,
@@ -374,9 +370,6 @@ impl Lowerer<'_> {
         let Type::Struct(fields) = kind else {
             return Err("'[[stage_in]]' on what is no struct".to_string());
         };
-        if stage == ShaderStage::Compute {
-            return Err("a kernel's '[[stage_in]]' is not supported".to_string());
-        }
         let fields = fields.clone();
         let room = self.variable(kind);
         for (number, field) in fields.fields.iter().enumerate() {
@@ -386,13 +379,16 @@ impl Lowerer<'_> {
             let value_type = field.value_type.loaded();
             let type_name = value_type.metal_name();
             let mut words = Vec::new();
-            if stage == ShaderStage::Vertex {
+            if stage != ShaderStage::Fragment {
                 let location = field.attributes.iter().find_map(|attribute| match attribute {
                     MslAttribute::Attribute(location) => Some(*location),
                     _ => None,
                 });
                 let location = location.ok_or_else(|| format!("'{}' has no '[[attribute]]'", field.name))?;
-                words.push(self.builder.text("air.vertex_input"));
+                words.push(self.builder.text(match stage {
+                    ShaderStage::Compute => "air.stage_in",
+                    _ => "air.vertex_input",
+                }));
                 words.extend(self.location_words(location, 1));
             } else if field.attributes.contains(&MslAttribute::Position) {
                 for word in ["air.position", "air.center", "air.no_perspective"] {

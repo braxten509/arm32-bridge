@@ -235,6 +235,7 @@ impl Translator<'_> {
             shared_buffers: self.arguments.shared_buffers,
             outputs_depth: self.outputs.writes_depth,
             geometry: self.geometry,
+            stage_in: None,
         }
     }
 }

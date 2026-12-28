@@ -72,6 +72,9 @@ mod msl_type_parser;
 mod msl_types;
 mod reflection;
 mod spirv;
+mod stage_in;
+mod stage_in_fetch;
+mod stage_in_values;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -91,6 +94,7 @@ pub use spirv::{
     keep_shaders_without_glsl, root_table, LinkedFunction, SpirvGeometry, SpirvNeeds, SpirvOptions, SpirvShader,
     SpirvVarying, VaryingNumeric,
 };
+pub use stage_in::{StageAttribute, StageBuffer, StageInLayout, StageInUse};
 
 /// The line that sets a compute shader's group size, which the game only names when it runs it.
 pub const GROUP_SIZE_LINE: &str = "layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;";
@@ -295,6 +299,8 @@ pub struct TranslatedFunction {
     pub corner_varyings: Vec<String>,
     /// Constants the game may set; the text here was made with those it gave.
     pub constants: Vec<FunctionConstant>,
+    /// How a kernel that takes a stage input was made.
+    pub stage_in: Option<StageInUse>,
 }
 
 const MAX_SPECIALIZED_CACHE_ENTRIES: usize = 256;
@@ -459,11 +465,8 @@ fn translate_origin(origin: &Origin, name: &str, constants: &ConstantValues) -> 
             let entry = archive.functions.iter().find(|entry| entry.name == name);
             translate_entry(entry.ok_or("the function is gone")?, constants)
         }),
-        Origin::Source(tokens) => msl_parser::parse_program(tokens, constants).and_then(|program| {
-            let results = msl_to_glsl::translate_program(&program)?;
-            let entry = results.into_iter().find(|(entry, _)| *entry == name);
-            entry.ok_or("the function is gone")?.1
-        }),
+        Origin::Source(tokens) => msl_parser::parse_program(tokens, constants)
+            .and_then(|program| stage_in::translate_written(&program, name, constants, None)),
     }
 }
 
@@ -507,7 +510,7 @@ fn translate_entry(
     constants: &ConstantValues,
 ) -> Result<TranslatedFunction, String> {
     let module = metallib::unwrap_bitcode(entry.bitcode).and_then(bitcode::decode_bitcode)?;
-    air_to_glsl::translate_air_entry(&module, &entry.name, entry.stage, constants)
+    stage_in::translate_air(&module, &entry.name, entry.stage, constants, None)
 }
 
 /// The types Metal itself declares for draws and dispatches whose sizes lie in a buffer (on one line, so the
@@ -552,7 +555,7 @@ fn translate_msl(source: &str, defines: &[(String, String)]) -> Result<ShaderLib
     let program = msl_parser::parse_program(&tokens, &ConstantValues::default())?;
     // With SPIR-V as a second way out, what OpenGL ES cannot run is still in the library.
     let keep_without_glsl = spirv::keeps_shaders_without_glsl();
-    let results = match msl_to_glsl::translate_program(&program) {
+    let mut results = match msl_to_glsl::translate_program(&program) {
         Ok(results) => results,
         Err(reason) if keep_without_glsl => program
             .functions
@@ -562,6 +565,7 @@ fn translate_msl(source: &str, defines: &[(String, String)]) -> Result<ShaderLib
             .collect(),
         Err(reason) => return Err(reason),
     };
+    stage_in::retranslate_written(&program, &ConstantValues::default(), &mut results);
     let first_failure = results
         .iter()
         .find_map(|(name, result)| Some((name, result.as_ref().err()?)));

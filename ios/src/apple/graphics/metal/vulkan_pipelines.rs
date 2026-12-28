@@ -296,6 +296,11 @@ impl State {
         let features = self.device.features;
         let asked = Asked {
             linked: spec.linked.clone(),
+            stage_in: spec
+                .compute_function
+                .stage_in
+                .as_ref()
+                .and_then(|used| used.layout.clone()),
             ..Asked::default()
         };
         let shader = vulkan_origins::spirv(&spec.compute_function, &features, &asked)?;

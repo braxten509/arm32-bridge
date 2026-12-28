@@ -30,10 +30,11 @@ use super::gles_symbols::{
     glBindBufferRange, glBufferData, glDeleteProgram, glUniform3ui, GL_DYNAMIC_DRAW, GL_SHADER_STORAGE_BUFFER,
 };
 use super::gles_views::{refresh, written};
+use super::stage_input;
 use super::vulkan_compute::regions;
 use super::MetalSize;
 use crate::apple::graphics::metal_shaders::{
-    ResourceKind, ShaderStage, TranslatedFunction, GROUP_SIZE_LINE, SHARED_WORDS, STORAGE_START,
+    ResourceKind, ShaderStage, StageInUse, TranslatedFunction, GROUP_SIZE_LINE, SHARED_WORDS, STORAGE_START,
 };
 use crate::apple::graphics::opengl::{self, Enum};
 
@@ -208,6 +209,8 @@ pub(super) struct CompiledComputePipeline {
     /// Whether the kernel can tell how its threads are grouped.
     sees_groups: bool,
     programs: HashMap<Shape, Option<Arc<ComputeProgram>>>,
+    /// What the kernel takes of a stage input, if anything.
+    stage_in: Option<StageInUse>,
 }
 
 impl CompiledComputePipeline {
@@ -246,6 +249,7 @@ impl CompiledComputePipeline {
             written_images,
             sees_groups,
             programs: HashMap::new(),
+            stage_in: function.stage_in.clone(),
             function,
         };
         let shape = Shape {
@@ -391,6 +395,7 @@ struct Bindings {
     textures: HashMap<usize, (u64, usize)>,
     samplers: HashMap<usize, u64>,
     shared_bytes: HashMap<usize, usize>,
+    region: Option<BoundBuffer>,
 }
 
 /// Runs recorded compute actions; Metal's context must be current.
@@ -418,6 +423,7 @@ pub(super) fn execute_compute_actions(state: &mut GlesState, actions: &[ComputeA
             ComputeAction::SetSampler { index, handle } => {
                 bindings.samplers.insert(*index, *handle);
             }
+            ComputeAction::SetStageInRegion(region) => bindings.region = Some(region.clone()),
             ComputeAction::Dispatch { threads, per_group } => run(state, &mut bindings, *threads, *per_group),
             ComputeAction::DispatchFromBuffer { counts, per_group } => {
                 state.sync_writes(GL_COMMAND_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
@@ -469,6 +475,9 @@ fn run(state: &mut GlesState, bindings: &mut Bindings, threads: MetalSize, per_g
         .collect();
     let images: Vec<ImageFormat> = pipeline.written_images.iter().map(texture_format).collect();
     let blocks = pipeline.blocks.clone();
+    let given = pipeline.stage_in.as_ref();
+    let given = given.map(|used| stage_input::bound_for(used, bindings.region.as_ref(), &bindings.buffers));
+    let given = given.unwrap_or_default();
     let narrow = |side: usize| u32::try_from(side).unwrap_or(u32::MAX);
     let (grid, group) = (grid.map(narrow), group.map(narrow));
     let counts: [u32; 3] = std::array::from_fn(|axis| grid[axis].div_ceil(group[axis]));
@@ -509,7 +518,11 @@ fn run(state: &mut GlesState, bindings: &mut Bindings, threads: MetalSize, per_g
         for (slot, (block, &start)) in blocks.iter().zip(&program.start_locations).enumerate() {
             // Without a buffer it reads zeros, not what the kernel before had there.
             let nothing = BoundBuffer::InlineBytes(Vec::new());
-            let bound = bindings.buffers.get(&block.metal_index).unwrap_or(&nothing);
+            let own = given.iter().find(|(slot, _)| *slot == block.metal_index);
+            let bound = own
+                .map(|(_, bound)| bound)
+                .or_else(|| bindings.buffers.get(&block.metal_index))
+                .unwrap_or(&nothing);
             let first_word = bind_storage(state, slot, block.binding_point, bound, &limits);
             if start >= 0 {
                 unsafe { opengl::glUniform1i(start, first_word as i32) };

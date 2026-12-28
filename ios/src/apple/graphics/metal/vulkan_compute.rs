@@ -18,12 +18,12 @@ use std::collections::HashMap;
 
 use ash::vk;
 
-use super::backend::ComputeAction;
+use super::backend::{BoundBuffer, ComputeAction};
 use super::draws_from_buffers::CountsPlace;
 use super::vulkan_backend::{State, ROOT_STRIDE};
 use super::vulkan_bindings::{write_root, Imageblock, Slots, Values};
 use super::vulkan_helpers::Job;
-use super::{vulkan_transfer, MetalSize};
+use super::{stage_input, vulkan_transfer, MetalSize};
 use crate::apple::graphics::metal_shaders::root_table::{GRID_AT, GROUPS_AT};
 use crate::apple::graphics::vulkan::recorder::{order_dispatches, Sets};
 use crate::apple::graphics::vulkan::transient;
@@ -44,6 +44,7 @@ struct Bindings {
     slots: Slots,
     shared_bytes: HashMap<usize, usize>,
     tile: Option<Tile>,
+    region: Option<BoundBuffer>,
 }
 
 /// What a tile dispatch of a render pass brings.
@@ -89,6 +90,7 @@ pub(super) fn run(state: &mut State, actions: &[ComputeAction], tile: Option<Til
             &ComputeAction::SetSharedMemory { index, length } => {
                 bound.shared_bytes.insert(index, length);
             }
+            ComputeAction::SetStageInRegion(region) => bound.region = Some(region.clone()),
             &ComputeAction::Dispatch { threads, per_group } => {
                 dispatch(state, &bound, Size::Threads(threads), per_group)?;
             }
@@ -215,6 +217,8 @@ fn dispatch(state: &mut State, bound: &Bindings, size: Size, per_group: MetalSiz
         return Err("Vulkan: more threadgroups than the chip takes".to_string());
     }
     let fixed = pipeline.fixed.places.clone();
+    let given = pipeline.shader.stage_in.as_ref();
+    let given = given.map(|used| stage_input::bound_for(used, bound.region.as_ref(), &bound.slots.buffers));
     let writes = pipeline.shader.writes_images;
     let colored = pipeline.shader.reads_colors != 0;
     let colors = bound.tile.and_then(|tile| tile.colors).filter(|_| colored);
@@ -252,7 +256,16 @@ fn dispatch(state: &mut State, bound: &Bindings, size: Size, per_group: MetalSiz
         made.push(state.compute_variant(bound.pipeline, region.size, &shared_words)?);
     }
     let tables = state.slice(ROOT_STRIDE)?;
-    write_root(state, &bound.slots, &fixed, &values, &tables, 0)?;
+    match given {
+        Some(given) => {
+            let mut slots = bound.slots.clone();
+            for (slot, buffer) in given {
+                slots.set_buffer(slot, &Some(buffer));
+            }
+            write_root(state, &slots, &fixed, &values, &tables, 0)?;
+        }
+        None => write_root(state, &bound.slots, &fixed, &values, &tables, 0)?,
+    }
     // For counts the chip wrote: the most it takes, which it turns into the counts to dispatch.
     let safe = match counted {
         Some((_, source)) => {

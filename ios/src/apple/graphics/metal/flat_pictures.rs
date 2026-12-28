@@ -211,6 +211,7 @@ impl FlatShader {
                 outputs_depth: false,
                 corner_varyings: Vec::new(),
                 constants: Vec::new(),
+                stage_in: None,
             },
             pipelines: Mutex::new(HashMap::new()),
         }

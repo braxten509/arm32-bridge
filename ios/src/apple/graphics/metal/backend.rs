@@ -492,6 +492,8 @@ pub(super) enum ComputeAction {
         index: usize,
         length: usize,
     },
+    /// The six words of the stage-in region: its origin, then its size.
+    SetStageInRegion(BoundBuffer),
     Dispatch {
         threads: MetalSize,
         per_group: MetalSize,

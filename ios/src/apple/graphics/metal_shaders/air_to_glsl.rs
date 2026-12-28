@@ -117,6 +117,7 @@ pub(crate) fn translate_air_entry(
             .into_iter()
             .map(|(_, constant)| constant)
             .collect(),
+        stage_in: None,
     })
 }
 
@@ -268,9 +269,17 @@ fn bind_arguments(
                     module.type_at(type_index),
                     AirType::Pointer { address_space, .. } if *address_space == THREADGROUP_ADDRESS_SPACE
                 );
-                let buffer = emitter.buffers.len();
-                let added = new_buffer(stage, *metal_index, shared, layout.clone());
-                emitter.buffers.push(added);
+                // Two arguments at one index see the same memory, so they share its block.
+                let known = emitter
+                    .buffers
+                    .iter()
+                    .position(|buffer| buffer.metal_index == *metal_index && buffer.shared == shared);
+                let buffer = known.unwrap_or_else(|| {
+                    emitter
+                        .buffers
+                        .push(new_buffer(stage, *metal_index, shared, layout.clone()));
+                    emitter.buffers.len() - 1
+                });
                 let pointee = match module.type_at(type_index) {
                     AirType::Pointer { pointee, .. } => *pointee,
                     _ => return Err("buffer argument is not a pointer".to_string()),

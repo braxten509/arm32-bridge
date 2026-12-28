@@ -19,7 +19,7 @@ use super::commands::{append_recorded_command, hold_resource};
 use super::pipelines::compute_pipeline_handle;
 use super::samplers_sync::sampler_handle;
 use super::textures::texture_info;
-use super::{argument_encoders, define_metal_class, draws_from_buffers, MetalRange, MetalSize};
+use super::{argument_encoders, define_metal_class, draws_from_buffers, stage_input, MetalRange, MetalSize};
 use crate::apple::core_data::string;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
@@ -94,6 +94,7 @@ pub(super) fn register() {
     );
     draws_from_buffers::register_runs(compute);
     argument_encoders::register_uses(compute);
+    stage_input::register_region_calls(compute);
 }
 
 /// Allocates an autoreleased `MTLComputeCommandEncoder` for `command_buffer`.

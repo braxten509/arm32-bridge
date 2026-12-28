@@ -142,7 +142,11 @@ pub(crate) enum AirGlobalValue {
 #[derive(Clone, Debug)]
 pub(crate) enum AirMetadataNode {
     String(String),
-    Value { value_id: usize },
+    Value {
+        value_id: usize,
+    },
+    /// A number added after decoding, which has no constant of its own.
+    Number(i64),
     Tuple(Vec<Option<usize>>),
     Other,
 }
@@ -331,6 +335,7 @@ impl AirModule {
     /// Returns the integer value of a `Metadata::Value` node referencing an integer constant.
     pub(crate) fn metadata_int(&self, node_id: usize) -> Option<i64> {
         match self.metadata_nodes.get(node_id) {
+            Some(AirMetadataNode::Number(value)) => Some(*value),
             Some(AirMetadataNode::Value { value_id }) => match self.constant(*value_id)? {
                 AirConstant::Integer { value, .. } => Some(*value),
                 AirConstant::Zero { .. } => Some(0),

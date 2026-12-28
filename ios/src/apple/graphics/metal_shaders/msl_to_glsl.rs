@@ -168,6 +168,7 @@ fn translate_entry_with_storage(
         outputs_depth,
         corner_varyings: interface.corner_varyings,
         constants: program.constants.iter().map(|item| item.constant.clone()).collect(),
+        stage_in: None,
     })
 }
 
@@ -279,7 +280,8 @@ fn bind_parameter(
             MslAttribute::PrimitiveId => "gl_PrimitiveID",
             MslAttribute::RenderTargetArrayIndex => TARGET_LAYER,
             MslAttribute::ViewportArrayIndex => TARGET_VIEWPORT,
-            MslAttribute::GridOrigin => "uvec3(0u)",
+            // Without the region's buffer, the region is the one nothing has set.
+            MslAttribute::GridOrigin | MslAttribute::GridSize => "uvec3(0u)",
             MslAttribute::ThreadsPerGrid => "(gl_NumWorkGroups * gl_WorkGroupSize)",
             MslAttribute::ThreadgroupsPerGrid => "gl_NumWorkGroups",
             MslAttribute::ThreadPositionInGrid => "gl_GlobalInvocationID",

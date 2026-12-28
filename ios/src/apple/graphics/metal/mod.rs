@@ -77,6 +77,7 @@ mod render_encoder;
 mod samplers_sync;
 mod solid_meshes;
 mod solid_shaders;
+mod stage_input;
 mod tessellation;
 mod texture_descriptor;
 mod texture_files;

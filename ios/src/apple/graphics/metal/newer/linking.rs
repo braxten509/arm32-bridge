@@ -11,9 +11,11 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use super::super::backend::vulkan;
 use super::super::descriptor_parts::{ensure_child_object, set_copy};
 use super::super::libraries::{self, function_translated};
-use super::super::{alloc_tracked, define_metal_class, vulkan_origins, write_error};
+use super::super::{alloc_tracked, define_metal_class, stage_input, vulkan_origins, write_error};
 use crate::apple::core_data::{collections, string};
-use crate::apple::graphics::metal_shaders::{self, ConstantValues, LinkedFunction, TranslatedFunction};
+use crate::apple::graphics::metal_shaders::{
+    self, ConstantValues, LinkedFunction, ShaderLibrary, StageInLayout, TranslatedFunction,
+};
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{self, define_property};
 use crate::apple::shared::{counted, done_blocks};
@@ -275,6 +277,9 @@ pub(in crate::apple::graphics::metal) struct LinkedComputeInput {
     linked_source: Option<String>,
     constants: ConstantValues,
     linked: Vec<LinkedFunction>,
+    library: Option<Arc<ShaderLibrary>>,
+    /// The descriptor's stage input, as it was when the pipeline was asked for.
+    layout: Option<Arc<StageInLayout>>,
 }
 
 impl LinkedComputeInput {
@@ -315,7 +320,13 @@ pub(in crate::apple::graphics::metal) fn snapshot_linked_compute(
         sources.push(own_source);
         sources.iter().map(|part| part.as_ref()).collect::<Vec<_>>().join("\n")
     });
-    let constants = if linked_source.is_some() {
+    // An ordinary kernel's descriptor is not looked through.
+    let takes_input = translated
+        .stage_in
+        .as_ref()
+        .is_some_and(|used| !used.attributes.is_empty());
+    let layout = takes_input.then(|| stage_input::layout_of(descriptor)).flatten();
+    let constants = if linked_source.is_some() || layout.is_some() {
         let constant_object = properties::property_get(function, "constantValues").unwrap_or(0) as Id;
         if constant_object == 0 {
             ConstantValues::default()
@@ -330,6 +341,8 @@ pub(in crate::apple::graphics::metal) fn snapshot_linked_compute(
         linked_source,
         constants,
         linked: linked_bitcode(descriptor),
+        library: libraries::library_of(function),
+        layout,
     })
 }
 
@@ -337,16 +350,17 @@ pub(in crate::apple::graphics::metal) fn snapshot_linked_compute(
 pub(in crate::apple::graphics::metal) fn resolve_linked_compute(
     input: LinkedComputeInput,
 ) -> Result<TranslatedFunction, String> {
-    let Some(joined) = input.linked_source else {
-        return Ok(input.translated);
+    let (translated, library) = match input.linked_source {
+        None => (input.translated, input.library),
+        Some(joined) => {
+            let library = Arc::new(metal_shaders::compile_msl(&joined, &[])?);
+            let found = library.specialized(&input.translated.name, &input.constants);
+            let linked = found.ok_or_else(|| "the function is gone after linking".to_string())??;
+            vulkan_origins::remember(&linked, &library, &input.constants);
+            (linked, Some(library))
+        }
     };
-    metal_shaders::compile_msl(&joined, &[]).and_then(|library| {
-        let library = Arc::new(library);
-        let found = library.specialized(&input.translated.name, &input.constants);
-        let linked = found.ok_or_else(|| "the function is gone after linking".to_string())??;
-        vulkan_origins::remember(&linked, &library, &input.constants);
-        Ok(linked)
-    })
+    stage_input::with_layout(translated, library.as_ref(), &input.constants, input.layout.as_ref())
 }
 
 extern "C" fn new_stitched_async(this: Id, _: Sel, descriptor: Id, completion: usize) {

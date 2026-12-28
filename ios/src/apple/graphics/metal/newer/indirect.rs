@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 use super::super::backend::{ComputeAction, RenderAction};
 use super::super::indirect_commands::{self, change, Kept};
 use super::super::pipelines::depth_stencil_state_spec;
-use super::super::{buffers, compute_encoder, define_metal_class, render_encoder, MetalRange, MetalSize};
+use super::super::{
+    buffers, compute_encoder, define_metal_class, render_encoder, stage_input, MetalRange, MetalRegion, MetalSize,
+};
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -27,6 +29,7 @@ pub(in crate::apple::graphics::metal) struct KernelCommand {
     buffers: BTreeMap<usize, (Kept, usize)>,
     shared_memory: BTreeMap<usize, usize>,
     dispatch: Option<(MetalSize, MetalSize)>,
+    stage_in_region: Option<MetalRegion>,
 }
 
 pub(super) fn register() {
@@ -52,7 +55,7 @@ pub(super) fn register() {
             ("setBarrier", nothing as usize),
             ("clearBarrier", nothing as usize),
             ("setImageblockWidth:height:", nothing_two as usize),
-            ("setStageInRegion:", nothing as usize),
+            ("setStageInRegion:", set_region as usize),
             ("reset", reset as usize),
         ],
     );
@@ -145,6 +148,10 @@ extern "C" fn dispatch_threads(this: Id, _: Sel, threads: MetalSize, per_group: 
     change(this, |command| command.kernel.dispatch = Some((threads, per_group)));
 }
 
+extern "C" fn set_region(this: Id, _: Sel, region: MetalRegion) {
+    change(this, |command| command.kernel.stage_in_region = Some(region));
+}
+
 extern "C" fn reset(this: Id, _: Sel) {
     change(this, |command| command.kernel = KernelCommand::default());
 }
@@ -164,6 +171,10 @@ extern "C" fn run_kernels(encoder: Id, _: Sel, list: Id, range: MetalRange) {
         }
         for (&index, &length) in &kernel.shared_memory {
             runtime::send(encoder, "setThreadgroupMemoryLength:atIndex:", &[length, index]);
+        }
+        if let Some(region) = kernel.stage_in_region {
+            let region = stage_input::region_of(region);
+            compute_encoder::push_action(encoder, ComputeAction::SetStageInRegion(region));
         }
         compute_encoder::push_action(encoder, ComputeAction::Dispatch { threads, per_group });
     }

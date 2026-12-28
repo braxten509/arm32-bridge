@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use super::backend::vulkan;
 use crate::apple::graphics::metal_shaders::{
     keep_shaders_without_glsl, ConstantValues, LinkedFunction, ShaderLibrary, SpirvNeeds, SpirvOptions, SpirvShader,
-    TranslatedFunction,
+    StageInLayout, TranslatedFunction,
 };
 use crate::apple::graphics::vulkan::device::Features;
 
@@ -67,6 +67,8 @@ pub(super) struct Asked {
     pub(super) clockwise: bool,
     /// The functions the pipeline's function tables can hold.
     pub(super) linked: Vec<LinkedFunction>,
+    /// The stage-input layout of a compute pipeline.
+    pub(super) stage_in: Option<Arc<StageInLayout>>,
 }
 
 fn options(features: &Features, asked: &Asked) -> SpirvOptions {
@@ -90,6 +92,7 @@ fn options(features: &Features, asked: &Asked) -> SpirvOptions {
         tessellation_spacing: asked.spacing,
         tessellation_clockwise: asked.clockwise,
         linked: asked.linked.clone(),
+        stage_in: asked.stage_in.clone(),
         // `per_primitive` is a mesh pipeline's, which the chip side does not draw.
         ..SpirvOptions::default()
     }
@@ -229,6 +232,7 @@ pub(super) fn only_spirv(
             outputs_depth: shader.outputs_depth,
             corner_varyings: Vec::new(),
             constants: library.listed_constants(name),
+            stage_in: shader.stage_in.clone(),
         });
     Some(made)
 }

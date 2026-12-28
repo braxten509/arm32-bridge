@@ -46,6 +46,8 @@ pub(crate) enum MslAttribute {
     RenderTargetArrayIndex,
     ViewportArrayIndex,
     GridOrigin,
+    /// `[[grid_size]]`, the size of the stage-in region.
+    GridSize,
     FunctionConstant(u32),
     Depth,
     User(String),

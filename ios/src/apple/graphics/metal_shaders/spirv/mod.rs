@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use super::argument_layouts::ArgumentLayout;
 use super::bitcode_model::AirModule;
 use super::reflection::ReflectedArgument;
+use super::stage_in::{self, StageInLayout, StageInUse};
 use super::{
     bitcode, metallib, msl_lexer, msl_parser, msl_to_air, ConstantEntry, ConstantValues, Origin, ResourceBinding,
     ShaderLibrary, ShaderStage, VertexAttribute,
@@ -89,6 +90,8 @@ pub struct SpirvShader {
     pub outputs_depth: bool,
     /// For a `[[patch]]`, object or mesh shader: its own settings.
     pub geometry: Option<SpirvGeometry>,
+    /// What a kernel that takes a stage input needs bound.
+    pub stage_in: Option<StageInUse>,
 }
 
 /// The settings of the shader kinds `ShaderStage` has no name for.
@@ -165,6 +168,8 @@ pub struct SpirvOptions {
     pub per_primitive: Vec<String>,
     /// The functions its function tables can hold.
     pub linked: Vec<LinkedFunction>,
+    /// The stage-input layout of a kernel's pipeline.
+    pub stage_in: Option<Arc<StageInLayout>>,
 }
 
 /// Optional Vulkan features, one bit each.
@@ -332,7 +337,9 @@ fn translate_text(
     for function in &options.linked {
         linked.push((function.name.clone(), linked_module(&function.bitcode)?));
     }
-    entry::translate(&module, &linked, name, options, constants)
+    stage_in::into_spirv(module, name, options.stage_in.as_ref(), |module| {
+        entry::translate(module, &linked, name, options, constants)
+    })
 }
 
 fn find_bitcode<'a>(archive: &metallib::MetallibArchive<'a>, name: &str) -> Option<&'a [u8]> {
@@ -365,7 +372,9 @@ fn translate(
         linked.push((function.name.clone(), found));
     }
     add_referred(&archive, &module, &mut linked, &mut seen)?;
-    entry::translate(&module, &linked, name, options, constants)
+    stage_in::into_spirv(module, name, options.stage_in.as_ref(), |module| {
+        entry::translate(module, &linked, name, options, constants)
+    })
 }
 
 /// Adds the library's functions that `module` names by address, each after those it names itself.
