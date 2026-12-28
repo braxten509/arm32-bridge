@@ -18,6 +18,7 @@ use crate::apple::audio::sound;
 use crate::apple::core_data::collections;
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{self, Size, Transform};
+use crate::apple::services::phone_services::music_files;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_held};
@@ -292,7 +293,11 @@ pub(in crate::apple::media) fn asset_path(asset: Id) -> Option<String> {
     if url == 0 {
         return None;
     }
-    if runtime::send(url, "isFileURL", &[]) & BOOL_BYTE_MASK == 0 {
+    let is_song = || {
+        let address = runtime::send(url, "absoluteString", &[]);
+        address != 0 && music_files::is_library_address(&string::get(address))
+    };
+    if runtime::send(url, "isFileURL", &[]) & BOOL_BYTE_MASK == 0 && !is_song() {
         return game_fed::film_file(asset);
     }
     Some(string::get(runtime::send(url, "path", &[])))

@@ -4,7 +4,7 @@
 //! `AVSpeechSynthesisProviderVoice`, `AVSpeechSynthesisProviderRequest`,
 //! `AVSpeechSynthesisProviderAudioUnit`, and missing speech synthesizer/utterance/voice selectors.
 //!
-//! Uses `crate::apple::core_data::{collections, string}`, `crate::apple::shared::{counted,
+//! Uses `crate::apple::core_data::collections`, `crate::apple::shared::{counted,
 //! done_blocks, handler_blocks, object, properties}`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: marker constants and `TextRange`, `register`, property helpers, and
@@ -19,7 +19,8 @@ use crate::apple::shared::properties::{define_property, property_get, property_s
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
-const PERMISSION_DENIED: usize = 1;
+/// What an iPhone that cannot make a personal voice answers.
+const PERSONAL_VOICE_UNSUPPORTED: usize = 2;
 const MARKER_PHONEME: isize = 0;
 const MARKER_WORD: isize = 1;
 const MARKER_SENTENCE: isize = 2;
@@ -156,25 +157,15 @@ fn register_speech_provider_and_markers() {
                 ("setOutputChannels:", synthesizer_set_output_channels as usize),
                 ("mixToTelephonyUplink", synthesizer_mix_uplink as usize),
                 ("setMixToTelephonyUplink:", synthesizer_set_mix_uplink as usize),
-                ("writeUtterance:toBufferCallback:", synthesizer_write_utterance as usize),
-                (
-                    "writeUtterance:toBufferCallback:toMarkerCallback:",
-                    synthesizer_write_utterance_markers as usize,
-                ),
             ],
         );
     }
 
     let utterance = runtime::class_named("AVSpeechUtterance");
     if utterance != 0 {
-        class_methods(
-            utterance,
-            &[("speechUtteranceWithSSMLRepresentation:", utterance_with_ssml as usize)],
-        );
         methods(
             utterance,
             &[
-                ("initWithSSMLRepresentation:", utterance_init_ssml as usize),
                 (
                     "prefersAssistiveTechnologySettings",
                     utterance_prefers_assistive as usize,
@@ -189,14 +180,7 @@ fn register_speech_provider_and_markers() {
 
     let voice = runtime::class_named("AVSpeechSynthesisVoice");
     if voice != 0 {
-        methods(
-            voice,
-            &[
-                ("voiceTraits", session_zero_usize as usize),
-                ("gender", session_zero_isize as usize),
-                ("audioFileSettings", voice_audio_file_settings as usize),
-            ],
-        );
+        methods(voice, &[("voiceTraits", session_zero_usize as usize)]);
     }
 }
 
@@ -220,13 +204,16 @@ extern "C" fn provider_voice_set_size(this: Id, _: Sel, value: i64) {
 define_property!(provider_voice_version, provider_voice_set_version, "version", copy, 0);
 define_property!(provider_voice_gender, provider_voice_set_gender, "gender", isize, 0);
 define_property!(provider_voice_age, provider_voice_set_age, "age", isize, 0);
-define_property!(
-    synthesizer_output_channels,
-    synthesizer_set_output_channels,
-    "outputChannels",
-    id,
-    0
-);
+extern "C" fn synthesizer_output_channels(this: Id, _: Sel) -> Id {
+    match property_get(this, "outputChannels").unwrap_or(0) as Id {
+        0 => collections::array_autoreleased(&[]),
+        channels => channels,
+    }
+}
+
+extern "C" fn synthesizer_set_output_channels(this: Id, _: Sel, channels: Id) {
+    property_set_object(this, "outputChannels", channels);
+}
 define_property!(
     synthesizer_mix_uplink,
     synthesizer_set_mix_uplink,
@@ -245,10 +232,6 @@ define_property!(
 extern "C" fn class_return_nothing(_: Class, _: Sel) {}
 
 extern "C" fn session_zero_usize(_: Id, _: Sel) -> usize {
-    0
-}
-
-extern "C" fn session_zero_isize(_: Id, _: Sel) -> isize {
     0
 }
 
@@ -389,58 +372,9 @@ extern "C" fn provider_unit_cancel(this: Id, _: Sel) {
 }
 
 extern "C" fn synthesizer_personal_voice_status(_: Class, _: Sel) -> usize {
-    PERMISSION_DENIED
+    PERSONAL_VOICE_UNSUPPORTED
 }
 
 extern "C" fn synthesizer_request_personal_voice(_: Class, _: Sel, handler: usize) {
-    done_blocks::tell_words(handler, [PERMISSION_DENIED, 0, 0], Vec::new());
-}
-
-extern "C" fn synthesizer_write_utterance(this: Id, selector: Sel, utterance: Id, buffer_callback: usize) {
-    synthesizer_write_utterance_markers(this, selector, utterance, buffer_callback, 0);
-}
-
-extern "C" fn synthesizer_write_utterance_markers(
-    _: Id,
-    _: Sel,
-    _utterance: Id,
-    buffer_callback: usize,
-    _marker_callback: usize,
-) {
-    if buffer_callback == 0 {
-        return;
-    }
-    let format = runtime::send(
-        runtime::alloc_instance(runtime::class_named("AVAudioFormat")),
-        "initStandardFormatWithSampleRate:channels:",
-        &[22_050.0f64.to_bits() as usize, 1],
-    );
-    let empty_buffer = runtime::send(
-        runtime::alloc_instance(runtime::class_named("AVAudioPCMBuffer")),
-        "initWithPCMFormat:frameCapacity:",
-        &[format, 0],
-    );
-    counted::release(format);
-    done_blocks::tell_words(buffer_callback, [empty_buffer, 0, 0], vec![empty_buffer]);
-}
-
-extern "C" fn utterance_with_ssml(class: Class, _: Sel, ssml: Id) -> Id {
-    let allocated = runtime::send(class, "alloc", &[]);
-    let initialized = runtime::send(allocated, "initWithSSMLRepresentation:", &[ssml]);
-    if initialized == 0 {
-        0
-    } else {
-        counted::autorelease(initialized)
-    }
-}
-
-extern "C" fn utterance_init_ssml(this: Id, _: Sel, ssml: Id) -> Id {
-    if ssml == 0 {
-        return 0;
-    }
-    runtime::send(this, "initWithString:", &[ssml])
-}
-
-extern "C" fn voice_audio_file_settings(_: Id, _: Sel) -> Id {
-    collections::dictionary_from(&[])
+    done_blocks::tell_words(handler, [PERSONAL_VOICE_UNSUPPORTED, 0, 0], Vec::new());
 }

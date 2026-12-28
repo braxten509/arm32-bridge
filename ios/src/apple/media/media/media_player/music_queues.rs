@@ -29,7 +29,6 @@ const PLAYBACK_SEEKING_FORWARD: u64 = 4;
 const PLAYBACK_SEEKING_BACKWARD: u64 = 5;
 
 static APPLICATION_MUSIC_PLAYER: OnceLock<Id> = OnceLock::new();
-static APPLICATION_QUEUE_PLAYER: OnceLock<Id> = OnceLock::new();
 static SYSTEM_MUSIC_PLAYER: OnceLock<Id> = OnceLock::new();
 static DESCRIPTOR_BOUNDS: Mutex<Option<HashMap<(Id, Id), (Option<f64>, Option<f64>)>>> = Mutex::new(None);
 
@@ -160,7 +159,8 @@ fn register_controller_extensions() {
         controller,
         &[
             ("applicationMusicPlayer", application_music_player as usize),
-            ("applicationQueuePlayer", application_queue_player as usize),
+            // As on an iPhone, the queue player is the application's player.
+            ("applicationQueuePlayer", application_music_player as usize),
             ("iPodMusicPlayer", system_music_player as usize),
             ("systemMusicPlayer", system_music_player as usize),
         ],
@@ -419,10 +419,6 @@ fn make_controller_instance(class_name: &str) -> Id {
 
 extern "C" fn application_music_player(_: Class, _: Sel) -> Id {
     *APPLICATION_MUSIC_PLAYER.get_or_init(|| make_controller_instance("MPMusicPlayerApplicationController"))
-}
-
-extern "C" fn application_queue_player(_: Class, _: Sel) -> Id {
-    *APPLICATION_QUEUE_PLAYER.get_or_init(|| make_controller_instance("MPMusicPlayerApplicationController"))
 }
 
 extern "C" fn system_music_player(_: Class, _: Sel) -> Id {

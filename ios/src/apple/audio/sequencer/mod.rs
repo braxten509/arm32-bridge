@@ -1,10 +1,10 @@
-//! Full `AVAudioSequencer`: Standard MIDI File reading/writing, tracks, events, and real playback.
+//! Full `AVAudioSequencer` and `AVMIDIPlayer`: Standard MIDI File reading/writing, tracks, events, and playback.
 //!
 //! Used by `crate::apple::register` to register `AVAudioSequencer`, `AVMusicTrack`, all
 //! `AVMusicEvent` subclasses, and `AVAudioUnitSampler`.
 //!
-//! Uses `midi_file`, `music_events`, `music_track`, `playback`, `sampler` (with `bank`, `synth`,
-//! `soundfont`, `dls` and `riff` behind it).
+//! Uses `midi_file`, `midi_player`, `music_events`, `music_track`, `playback`, `sampler` (with `bank`,
+//! `synth`, `soundfont`, `dls` and `riff` behind it).
 //!
 //! Also uses `crate::apple::core_data::{collections, data, string}`, `crate::apple::services::extras`,
 //! `crate::apple::shared::{counted, handler_blocks, object, properties}`,
@@ -16,7 +16,10 @@
 mod bank;
 mod dls;
 mod extended_events;
-mod midi_file;
+pub(super) mod midi_file;
+#[cfg(feature = "own_tests")]
+mod midi_file_tests;
+mod midi_player;
 mod music_events;
 mod music_track;
 mod playback;
@@ -106,6 +109,7 @@ pub fn register(registry: &mut Registry) {
     extended_events::register();
     music_track::register();
     sampler::register();
+    midi_player::register();
 
     let sequencer = define_class("AVAudioSequencer", "NSObject", OBJECT_INSTANCE_SIZE);
     methods(
@@ -241,7 +245,9 @@ extern "C" fn sequencer_load_data(this: Id, _: Sel, raw_data: Id, options: usize
 
 fn load_bytes_into_sequencer(this: Id, bytes: &[u8], options: usize, error_out: *mut Id) -> bool {
     ensure_sequencer(this, 0);
-    let parsed = match parse_midi_bytes(bytes, options) {
+    // Unlike a `MusicSequence`, a sequencer takes nothing of a song that ends early.
+    let read = parse_midi_bytes(bytes, options).and_then(|parsed| parsed.error.map_or(Ok(parsed), Err));
+    let parsed = match read {
         Ok(parsed) => parsed,
         Err(code) => {
             set_error(error_out, code as isize, "Invalid Standard MIDI File data.");

@@ -59,7 +59,7 @@ pub(super) fn register() {
                 "decodeDictionaryWithKeysOfClasses:objectsOfClasses:forKey:",
                 decode_table as usize,
             ),
-            ("decodePropertyListForKey:", decode_object as usize),
+            ("decodePropertyListForKey:", decode_property_list as usize),
             ("decodeValueOfObjCType:at:size:", decode_sized as usize),
         ],
     );
@@ -155,8 +155,31 @@ extern "C" fn decode_edges(this: Id, _: Sel, key: Id) -> Edges {
     Edges(read(this, key))
 }
 
-extern "C" fn decode_object(this: Id, _: Sel, key: Id) -> Id {
-    runtime::send(this, "decodeObjectForKey:", &[key])
+/// Reads `key` naming what may be there: a careful unarchiver makes no other class, not even a list.
+fn decode_allowing(coder: Id, classes: &[Class], key: Id) -> Id {
+    let set = runtime::send(
+        runtime::class_named("NSSet"),
+        "setWithArray:",
+        &[collections::array_autoreleased(classes)],
+    );
+    runtime::send(coder, "decodeObjectOfClasses:forKey:", &[set, key])
+}
+
+/// The classes `wanted` names: it is a class, a set of classes, or 0 for none.
+fn classes_of(wanted: Id) -> Vec<Class> {
+    if wanted == 0 {
+        Vec::new()
+    } else if runtime::responds(wanted, "allObjects") {
+        collections::array_items(runtime::send(wanted, "allObjects", &[]))
+    } else {
+        vec![wanted]
+    }
+}
+
+/// `decodePropertyListForKey:`, which may give any kind of property list.
+extern "C" fn decode_property_list(this: Id, _: Sel, key: Id) -> Id {
+    let kinds = ["NSArray", "NSDictionary", "NSString", "NSData", "NSDate", "NSNumber"].map(runtime::class_named);
+    decode_allowing(this, &kinds, key)
 }
 
 extern "C" fn decode_sized(this: Id, _: Sel, kind: usize, at: usize, _size: usize) {
@@ -165,17 +188,13 @@ extern "C" fn decode_sized(this: Id, _: Sel, kind: usize, at: usize, _size: usiz
 
 // ----- Lists of one class -----
 
-/// `wanted` is a class, a set of classes, or 0 for any.
+/// Whether everything in `list` is of a class `wanted` names; 0 allows any.
 fn all_are(list: &[Id], wanted: Id) -> bool {
-    let classes: Vec<Class> = if wanted == 0 {
-        return true;
-    } else if runtime::responds(wanted, "allObjects") {
-        collections::array_items(runtime::send(wanted, "allObjects", &[]))
-    } else {
-        vec![wanted]
-    };
-    list.iter()
-        .all(|&item| classes.iter().any(|&class| runtime::is_kind_of(item, class)))
+    let classes = classes_of(wanted);
+    wanted == 0
+        || list
+            .iter()
+            .all(|&item| classes.iter().any(|&class| runtime::is_kind_of(item, class)))
 }
 
 /// `list` when it is an array of the wanted class only.
@@ -203,11 +222,16 @@ fn checked_table(table: Id, keys: Id, objects: Id) -> Id {
 }
 
 extern "C" fn decode_list(this: Id, _: Sel, class: Id, key: Id) -> Id {
-    checked_list(runtime::send(this, "decodeObjectForKey:", &[key]), class)
+    let mut allowed = classes_of(class);
+    allowed.push(runtime::class_named("NSArray"));
+    checked_list(decode_allowing(this, &allowed, key), class)
 }
 
 extern "C" fn decode_table(this: Id, _: Sel, keys: Id, objects: Id, key: Id) -> Id {
-    checked_table(runtime::send(this, "decodeObjectForKey:", &[key]), keys, objects)
+    let mut allowed = classes_of(keys);
+    allowed.extend(classes_of(objects));
+    allowed.push(runtime::class_named("NSDictionary"));
+    checked_table(decode_allowing(this, &allowed, key), keys, objects)
 }
 
 fn root(class: Class, data: Id, error: *mut Id) -> Id {

@@ -4,21 +4,37 @@
 // the services that look for themselves. Android grants a permission to all of Game Bridge at once; these
 // answers keep one game from using what was granted for another.
 //
-// One file for each game in the app's own files, outside every game's home. Main parts: reading and keeping.
+// One file for each game in the app's own files, outside every game's home. Main parts: naming the file,
+// reading and keeping.
 
 package dev.braxten.gamebridge
 
 import android.content.Context
 import java.io.File
+import java.security.MessageDigest
 
 internal const val SAID_YES = "yes"
+
+/** The longest id that is its file's name, and the most of another id that its file's name starts with. */
+private const val LONGEST_PLAIN = 200
+private const val LONGEST_CLEANED = 100
+
+/**
+ * The name of a game's file: its id where that is a plain file name. Another id is cleaned and gets its own
+ * hash after a "~", which no plain id holds, so that two games never share a file.
+ */
+private fun fileName(gameId: String): String {
+    val cleaned = gameId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+    if (cleaned == gameId && gameId.length <= LONGEST_PLAIN && gameId != "." && gameId != "..") return gameId
+    val hash = MessageDigest.getInstance("SHA-256").digest(gameId.toByteArray())
+    return cleaned.take(LONGEST_CLEANED) + "~" + hash.joinToString("") { "%02x".format(it) }
+}
 
 internal class IosGameAnswers(
     context: Context,
     gameId: String,
 ) {
-    private val file =
-        File(context.filesDir, "ios-answers/" + gameId.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+    private val file = File(context.filesDir, "ios-answers/" + fileName(gameId))
 
     private val answers: MutableMap<String, String> = read().toMutableMap()
 
@@ -46,7 +62,8 @@ internal class IosGameAnswers(
         answers[service] = answer
         runCatching {
             file.parentFile?.mkdirs()
-            val fresh = File(file.path + ".new")
+            // No game's file is named so: a plain id holds no "~", and a hash is not "new".
+            val fresh = File(file.path + "~new")
             fresh.writeText(answers.entries.joinToString("") { "${it.key}=${it.value}\n" })
             fresh.renameTo(file)
         }

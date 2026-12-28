@@ -6,7 +6,7 @@
 //!
 //! Main parts, in order: what the link to the app is, the news it brings, `set_phone` and `offers`, asking
 //! (`ask`, `ask_with_bytes`, `ask_now`, `ask_and_wait_for_news`), and hearing (`listen`, `news_came`). The
-//! Android permissions a service needs are in `permission`.
+//! Android permissions a service needs are in `permission`, the files of the library's songs in `music_files`.
 //!
 //! # How to add a service
 //!
@@ -47,6 +47,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+pub mod music_files;
 pub mod permission;
 
 /// Stands between the words of a command or of news.

@@ -269,17 +269,21 @@ fn audio_files(paths: &[String]) -> Result<Bank, (isize, String)> {
 }
 
 /// One preset of an `.sf2` or `.dls` bank, told apart by the file's own header.
-fn sound_bank(path: &str, program: u8, bank_msb: u8, bank_lsb: u8) -> Result<Bank, (isize, String)> {
+pub(super) fn sound_bank(path: &str, program: u8, bank_msb: u8, bank_lsb: u8) -> Result<Bank, (isize, String)> {
     let file = std::fs::read(path).map_err(|_| (FILE_NOT_FOUND, format!("There is no file at {path}.")))?;
-    let drums = bank_msb == PERCUSSION_BANK;
-    let loaded = match file.get(8..12) {
-        Some(b"DLS ") => dls::load(&file, drums, bank_lsb, program),
-        _ => soundfont::load(&file, drums, bank_lsb, program),
-    };
-    loaded.ok_or_else(|| {
+    preset_of(&file, program, bank_msb, bank_lsb).ok_or_else(|| {
         let reason = format!("The sound bank {path} has no readable instrument for program {program}.");
         (INVALID_FILE, reason)
     })
+}
+
+/// As `sound_bank`, from the bytes of a bank that was read already.
+pub(super) fn preset_of(file: &[u8], program: u8, bank_msb: u8, bank_lsb: u8) -> Option<Bank> {
+    let drums = bank_msb == PERCUSSION_BANK;
+    match file.get(8..12) {
+        Some(b"DLS ") => dls::load(file, drums, bank_lsb, program),
+        _ => soundfont::load(file, drums, bank_lsb, program),
+    }
 }
 
 extern "C" fn sampler_load_audio_files(this: Id, _: Sel, urls: Id, error_out: *mut Id) -> bool {

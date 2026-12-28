@@ -246,10 +246,15 @@ extern "C" fn entity_value_for_property(this: Id, _: Sel, property: Id) -> Id {
     }
     let table = property_get(this, "entityProperties").unwrap_or(0) as Id;
     if table != 0 {
-        runtime::send(table, "objectForKey:", &[property])
-    } else {
-        0
+        return runtime::send(table, "objectForKey:", &[property]);
     }
+    // An item the game made itself holds nothing: an iPhone wants it to answer for itself.
+    if runtime::is_kind_of(this, runtime::class_named("MPMediaItem")) {
+        let name = string::get(runtime::send(runtime::send(this, "class", &[]), "description", &[]));
+        let reason = format!("Subclass {name} must implement -valueForProperty: defined in [MPMediaItem class].");
+        collections::raise_named("NSInternalInconsistencyException", reason);
+    }
+    0
 }
 
 extern "C" fn entity_persistent_id(this: Id, _: Sel) -> u64 {

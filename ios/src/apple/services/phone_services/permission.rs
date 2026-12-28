@@ -56,8 +56,10 @@ fn waiting() -> MutexGuard<'static, Vec<(&'static str, Vec<Then>)>> {
 }
 
 /// What each service does only for a game whose player said yes.
-const GUARDED: [(&str, &[&str]); 6] = [
+const GUARDED: [(&str, &[&str]); 8] = [
     ("activities", &["changed"]),
+    ("hearing", &["listen"]),
+    ("music", &["songs", "playlists", "path", "art", "pick", "watch"]),
     ("contacts", &["rows", "groups", "photo", "save"]),
     (
         "calendar",

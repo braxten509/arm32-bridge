@@ -135,17 +135,6 @@ const MEDIA_CALLS: &[Described] = &[
         ..BARE
     },
     Described {
-        name: "AVSpeechSynthesizer",
-        of_class: &[
-            ("personalVoiceAuthorizationStatus", Whole(2)),
-            (
-                "requestPersonalVoiceAuthorizationWithCompletionHandler:",
-                TellElsewhere(0, &[Says(2)]),
-            ),
-        ],
-        ..BARE
-    },
-    Described {
         name: "RPScreenRecorder",
         // The clip's length is not among the whole-number arguments.
         of_object: &[(

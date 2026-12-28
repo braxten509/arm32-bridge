@@ -18,6 +18,7 @@ use std::path::Path;
 use super::url_grammar::decode;
 use super::url_text::{cleaned, file_text, resolved, Pieces};
 use crate::apple::core_data::{collections, string};
+use crate::apple::services::phone_services::music_files;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::{counted, stubs};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
@@ -303,7 +304,16 @@ extern "C" fn url_absolute(this: Id, _: Sel) -> Id {
 }
 
 pub(super) extern "C" fn url_path(this: Id, _: Sel) -> Id {
-    plain_path(&url_text(this))
+    let text = url_text(this);
+    // A library song is opened by its file.
+    if let Some(file) = music_files::library_file(&text) {
+        return string::make(&file);
+    }
+    // A library address of another shape must not open the file its path would name.
+    if music_files::is_library_address(&text) && music_files::song_number(&text).is_none() {
+        return string::make("/ipod-library/no-such-song");
+    }
+    plain_path(&text)
 }
 
 extern "C" fn url_relative_path(this: Id, _: Sel) -> Id {

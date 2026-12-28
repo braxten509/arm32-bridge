@@ -123,8 +123,18 @@ extension PersonNameComponents {
         public init() {}
 
         public func parse(_ value: String) throws -> PersonNameComponents {
-            guard let name = PersonNameComponentsFormatter().personNameComponents(from: value) else {
+            guard var name = PersonNameComponentsFormatter().personNameComponents(from: value) else {
                 throw ParseError.noName
+            }
+            // Read this way, the first two first names make the given name together; the formatter
+            // itself only keeps usual pairs together. A nickname in quotation marks stays apart.
+            if let given = name.givenName, !given.contains(" "), let middle = name.middleName {
+                var rest = middle.split(separator: " ")
+                if let second = rest.first, !second.hasPrefix("\""), !second.hasPrefix("“") {
+                    name.givenName = given + " " + String(second)
+                    rest.removeFirst()
+                    name.middleName = rest.isEmpty ? nil : rest.joined(separator: " ")
+                }
             }
             return name
         }

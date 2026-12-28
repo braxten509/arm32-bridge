@@ -96,6 +96,7 @@ pub fn mix(out: &mut [f32], rate: u32) {
     super::engine::mix(out, frames, rate as f64);
     super::sequencer::advance_and_mix(out, frames, rate as f64);
     super::phase::mix(out, frames, rate as f64);
+    super::speaking::mix(out, frames, rate as f64);
     crate::doors::audio::mix_sample_renderers(out, frames, rate as f64);
     crate::doors::audio::mix_audio_mix_players(out, frames, rate as f64);
     crate::doors::audio::mix_streaming_audio(out, frames, rate as f64);

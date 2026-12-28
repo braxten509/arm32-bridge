@@ -7,7 +7,8 @@
 //! file readers and writers (`audio_file`, `extended_audio_file`, `extended_audio_file_write`), streaming
 //! queues (`audio_queue`), `AVAudioEngine` (`engine`), MIDI sequences (`music_sequence`), OpenAL (`openal`).
 //!
-//! Then PCM resampling (`resample`), the sound mixer (`sound`) and the phone's microphone (`microphone`).
+//! Then PCM resampling (`resample`), the sound mixer (`sound`), the phone's microphone (`microphone`),
+//! text spoken by the phone's voices (`speaking`) and speech heard by it (`speech`).
 
 pub mod audio_converter;
 pub mod audio_file;
@@ -33,6 +34,7 @@ pub mod shazam_kit;
 pub mod sound;
 pub mod sound_analysis;
 mod sound_classifications;
+pub mod speaking;
 pub mod speech;
 
 #[cfg(feature = "own_tests")]

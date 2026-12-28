@@ -3,7 +3,7 @@
 // Used by IosGameActivity.kt, which passes on the game's commands and the screen's life. The game's side is
 // ios/src/apple/services/phone_services, joined by ios/src/loader/android_services.rs. Uses one file for each
 // service (IosNotifications.kt, IosLinks.kt, IosSharing.kt, IosMicrophone.kt, IosPhotos.kt,
-// IosScreenRecording.kt) and IosGameAnswers.kt.
+// IosScreenRecording.kt, IosVoice.kt, IosHearing.kt, IosOwnMusic.kt) and IosGameAnswers.kt.
 //
 // This is where a service that needs an Android permission is closed to a game whose player didn't say yes.
 //
@@ -235,6 +235,9 @@ internal class IosPhoneServices(
                 IosExtensions(screen),
                 IosWidgetRequests(screen),
                 IosLiveActivities(screen),
+                IosVoice(screen),
+                IosHearing(screen).takeIf { IosHearing.isThere(activity) },
+                IosOwnMusic(screen),
             )
         services = list.associateBy { it.name }
         list.forEach { it.start() }

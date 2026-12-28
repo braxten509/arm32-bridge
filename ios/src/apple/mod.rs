@@ -160,6 +160,8 @@ pub fn register(registry: &mut Registry) {
     services::contacts_framework::register_pickers();
     media::media::media_player::register(registry);
     audio::sequencer::register(registry);
+    // Before `avfaudio_extras`, which adds to these classes.
+    audio::speaking::register();
     audio::avfaudio_extras::register(registry);
     audio::audio_units::register(registry);
     audio::phase::register();
@@ -178,6 +180,9 @@ pub fn register(registry: &mut Registry) {
     // After every table that answers for a phone that can't record the screen.
     media::screen_recording::register();
     audio::speech::register(registry);
+    media::media::register_speech_feed();
+    // After every table that answers for a phone without music.
+    media::media::register_own_music();
     audio::sound_analysis::register(registry);
     audio::shazam_kit::register(registry);
     screens::register_late(registry);

@@ -1,12 +1,13 @@
 //! Standard MIDI File (SMF) parser and Format 1 writer for `AVAudioSequencer`.
 //!
 //! Used by `super::mod` to implement `loadFromData:options:error:`, `loadFromURL:options:error:`,
-//! `dataWithSMPTEResolution:error:`, and `writeToURL:SMPTEResolution:replaceExisting:error:`.
+//! `dataWithSMPTEResolution:error:`, and `writeToURL:SMPTEResolution:replaceExisting:error:`; by
+//! `super::midi_player`; and `walk_tracks` also by `music_sequence`, so all readers find tracks alike.
 //!
 //! Uses `super::music_events::EventPayload` and `super::music_track::DEFAULT_TIME_RESOLUTION`.
 //!
-//! Main parts, in order: SMF constants, `ParsedMidiFile`, `parse_midi_bytes`, `encode_midi_bytes`,
-//! and private VLQ and track parsing/encoding helpers.
+//! Main parts, in order: SMF constants, `ParsedMidiFile`, `walk_tracks`, `parse_midi_bytes`,
+//! `encode_midi_bytes`, and private VLQ and track parsing/encoding helpers.
 
 use std::collections::HashMap;
 
@@ -34,11 +35,52 @@ pub(super) struct ParsedMidiFile {
     pub(super) tempo_events: Vec<(f64, EventPayload)>,
     pub(super) tracks: Vec<Vec<(f64, EventPayload)>>,
     pub(super) info: HashMap<String, String>,
+    /// The error of a song that ends early. What was read before the end is still here.
+    pub(super) error: Option<i32>,
 }
 
 struct EncodedRawEvent {
     tick: u64,
     bytes: Vec<u8>,
+}
+
+/// Gives `read` the bytes of each of the `count` tracks, the first chunk head being at `cursor`.
+///
+/// A track ends at its own end mark, whatever length it says, so `read` gets all the bytes after the head and
+/// answers how many it used up to and with the mark, or `None` when they ran out first. A said length must
+/// still fit in the song.
+pub(in crate::apple::audio) fn walk_tracks(
+    bytes: &[u8],
+    mut cursor: usize,
+    count: usize,
+    mut read: impl FnMut(&[u8]) -> Option<usize>,
+) -> Result<(), i32> {
+    let is_head = |at: usize| {
+        bytes
+            .get(at..at + 8)
+            .is_some_and(|head| head[..4].iter().all(u8::is_ascii_alphanumeric))
+    };
+    let mut found = 0;
+    while found < count {
+        let head = bytes.get(cursor..cursor + 8).ok_or(EOF_ERROR)?;
+        let said = u32::from_be_bytes(head[4..8].try_into().unwrap()) as usize;
+        cursor += 8;
+        if said > bytes.len() - cursor {
+            return Err(EOF_ERROR);
+        }
+        let said_end = cursor + said;
+        // Chunks of other kinds are passed over.
+        if head[..4] != *b"MTrk" {
+            cursor = said_end;
+            continue;
+        }
+        found += 1;
+        let end = cursor + read(&bytes[cursor..]).ok_or(EOF_ERROR)?;
+        // A track may be padded up to the length it says.
+        let padded = said_end > end && !is_head(end) && is_head(said_end);
+        cursor = if padded { said_end } else { end };
+    }
+    Ok(())
 }
 
 /// Parses Standard MIDI File `bytes` into tempo events, note/channel tracks, and metadata.
@@ -66,32 +108,18 @@ pub(super) fn parse_midi_bytes(bytes: &[u8], options: usize) -> Result<ParsedMid
     };
     let ticks_per_beat = resolution as f64;
 
-    let mut cursor = 8 + header_length;
     let mut tempo_events = Vec::new();
     let mut tracks = Vec::new();
     let mut info = HashMap::new();
 
-    // Every declared track must be there whole; chunks of other kinds are passed over.
-    let mut found = 0;
-    while found < track_count {
-        let Some(head) = bytes.get(cursor..cursor + 8) else {
-            return Err(EOF_ERROR);
-        };
-        let chunk_length = u32::from_be_bytes(head[4..8].try_into().unwrap()) as usize;
-        cursor += 8;
-        let Some(chunk) = cursor.checked_add(chunk_length).and_then(|end| bytes.get(cursor..end)) else {
-            return Err(EOF_ERROR);
-        };
-        cursor += chunk_length;
-        if head[..4] != *b"MTrk" {
-            continue;
-        }
-        found += 1;
-        let events = parse_track_chunk(chunk, ticks_per_beat, &mut tempo_events, &mut info).ok_or(EOF_ERROR)?;
-        if !events.is_empty() {
+    let walked = walk_tracks(bytes, 8 + header_length, track_count, |track| {
+        let (events, used) = parse_track_chunk(track, ticks_per_beat, &mut tempo_events, &mut info);
+        // A track that was cut short is kept even when nothing in it could be read.
+        if !events.is_empty() || used.is_none() {
             tracks.push(events);
         }
-    }
+        used
+    });
 
     if options & LOAD_CHANNELS_TO_TRACKS != 0 {
         let mut by_channel: Vec<Vec<(f64, EventPayload)>> = vec![Vec::new(); 16];
@@ -116,6 +144,7 @@ pub(super) fn parse_midi_bytes(bytes: &[u8], options: usize) -> Result<ParsedMid
         tempo_events,
         tracks,
         info,
+        error: walked.err(),
     })
 }
 
@@ -188,23 +217,61 @@ fn write_variable_length(output: &mut Vec<u8>, mut value: u64) {
     }
 }
 
+/// The notes that are down, by channel and key: where each began and how hard.
+type HeldNotes = HashMap<(u8, u8), Vec<(f64, u8)>>;
+
+/// Reads one track: its events, and how many bytes it takes up to and with its end mark, if it has one.
 fn parse_track_chunk(
     slice: &[u8],
     ticks_per_beat: f64,
     tempo_events: &mut Vec<(f64, EventPayload)>,
     info: &mut HashMap<String, String>,
-) -> Option<Vec<(f64, EventPayload)>> {
+) -> (Vec<(f64, EventPayload)>, Option<usize>) {
+    let mut events = Vec::new();
+    let mut held = HeldNotes::new();
+    let end = read_events(slice, ticks_per_beat, &mut events, &mut held, tempo_events, info);
+    for ((channel, key), remaining) in held {
+        for (start_beat, velocity) in remaining {
+            // A note still down at the end mark lasts until it; in a track cut short it has no length.
+            let duration = end.map_or(0.0, |(_, final_beat)| (final_beat - start_beat).max(0.0));
+            events.push((
+                start_beat,
+                EventPayload::MidiNote {
+                    channel: u32::from(channel),
+                    key: u32::from(key),
+                    velocity: u32::from(velocity),
+                    duration,
+                },
+            ));
+        }
+    }
+    events.sort_by(|left, right| left.0.total_cmp(&right.0));
+    (events, end.map(|(used, _)| used))
+}
+
+/// Reads events up to the end mark: the bytes used and the mark's beat, or `None` when no more can be read.
+fn read_events(
+    slice: &[u8],
+    ticks_per_beat: f64,
+    events: &mut Vec<(f64, EventPayload)>,
+    active_notes: &mut HeldNotes,
+    tempo_events: &mut Vec<(f64, EventPayload)>,
+    info: &mut HashMap<String, String>,
+) -> Option<(usize, f64)> {
     let mut cursor = 0usize;
     let mut tick = 0u64;
     let mut running_status = 0u8;
-    let mut saw_end = false;
-    let mut events = Vec::new();
-    let mut active_notes: HashMap<(u8, u8), Vec<(f64, u8)>> = HashMap::new();
 
     while cursor < slice.len() {
         let delta = read_variable_length(slice, &mut cursor)?;
         tick += u64::from(delta);
         let beat = tick as f64 / ticks_per_beat;
+        // Bare data bytes with no running status are skipped to the next status byte, which has the same time.
+        if running_status == 0 {
+            while slice.get(cursor).is_some_and(|&byte| byte < 0x80) {
+                cursor += 1;
+            }
+        }
         let &first = slice.get(cursor)?;
         let status = if first & 0x80 != 0 {
             cursor += 1;
@@ -212,14 +279,8 @@ fn parse_track_chunk(
                 running_status = first;
             }
             first
-        } else if running_status != 0 {
-            running_status
         } else {
-            // Bare data bytes with no running status are skipped up to the next status byte.
-            while cursor < slice.len() && slice[cursor] < 0x80 {
-                cursor += 1;
-            }
-            continue;
+            running_status
         };
 
         if status == STATUS_META {
@@ -230,8 +291,7 @@ fn parse_track_chunk(
             let meta_bytes = slice.get(cursor..end)?.to_vec();
             cursor = end;
             if meta_type == 0x2F {
-                saw_end = true;
-                break;
+                return Some((cursor, beat));
             }
             if meta_type == 0x51 && meta_bytes.len() == 3 {
                 let microseconds =
@@ -386,25 +446,7 @@ fn parse_track_chunk(
         }
     }
 
-    if !saw_end {
-        return None;
-    }
-    let final_beat = tick as f64 / ticks_per_beat;
-    for ((channel, key), remaining) in active_notes {
-        for (start_beat, velocity) in remaining {
-            events.push((
-                start_beat,
-                EventPayload::MidiNote {
-                    channel: u32::from(channel),
-                    key: u32::from(key),
-                    velocity: u32::from(velocity),
-                    duration: (final_beat - start_beat).max(0.0),
-                },
-            ));
-        }
-    }
-    events.sort_by(|left, right| left.0.total_cmp(&right.0));
-    Some(events)
+    None
 }
 
 fn append_track_chunk(output: &mut Vec<u8>, events: &[(f64, EventPayload)], ticks_per_beat: f64) {

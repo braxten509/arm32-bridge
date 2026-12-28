@@ -2,13 +2,14 @@
 //!
 //! Used by `music_sequence` to implement `MusicSequenceFileLoad*` and `MusicSequenceFileCreate*`
 //! (plus legacy `MusicSequenceLoadSMFData*` and `MusicSequenceSaveSMFData`). Uses `music_sequence`
-//! event and track tables.
+//! event and track tables, and `sequencer::midi_file::walk_tracks` to find the tracks.
 //!
 //! Main parts, in order: MIDI header/status constants, `load_smf_bytes()`, `encode_smf_bytes()`,
 //! and private VLQ/track parsing and serialization helpers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use super::super::sequencer::midi_file::walk_tracks;
 use super::{
     create_track_handle, find_sequence, find_track, StoredEvent, TrackState, DEFAULT_TIME_RESOLUTION,
     EVENT_EXTENDED_TEMPO, EVENT_META, EVENT_MIDI_CHANNEL, EVENT_MIDI_NOTE, EVENT_MIDI_RAW_DATA, PARAMETER_ERROR,
@@ -51,41 +52,18 @@ pub(super) fn load_smf_bytes(sequence_handle: usize, bytes: &[u8], flags: u32) -
         DEFAULT_TIME_RESOLUTION as f64
     };
 
-    let mut cursor = 8 + header_len;
     let mut tempo_events = Vec::new();
     let mut parsed_tracks: Vec<(Vec<StoredEvent>, f64)> = Vec::new();
     let mut info = HashMap::new();
-    let mut status = 0;
-
-    let mut found = 0;
-    while found < track_count {
-        if cursor + 8 > bytes.len() {
-            status = EOF_ERROR;
-            break;
-        }
-        let header = &bytes[cursor..cursor + 4];
-        let chunk_len = u32::from_be_bytes(bytes[cursor + 4..cursor + 8].try_into().unwrap()) as usize;
-        cursor += 8;
-        if cursor.checked_add(chunk_len).is_none_or(|end| end > bytes.len()) {
-            status = EOF_ERROR;
-            break;
-        }
-        let track_slice = &bytes[cursor..cursor + chunk_len];
-        cursor += chunk_len;
-        if header != b"MTrk" {
-            continue;
-        }
-        found += 1;
-        let (track_events, final_beat, saw_end) =
-            parse_midi_track(track_slice, ticks_per_quarter, &mut tempo_events, &mut info);
-        if !track_events.is_empty() || !saw_end {
+    let status = walk_tracks(bytes, 8 + header_len, track_count, |track| {
+        let (track_events, final_beat, used) = parse_midi_track(track, ticks_per_quarter, &mut tempo_events, &mut info);
+        if !track_events.is_empty() || used.is_none() {
             parsed_tracks.push((track_events, final_beat));
         }
-        if !saw_end {
-            status = EOF_ERROR;
-            break;
-        }
-    }
+        used
+    })
+    .err()
+    .unwrap_or(0);
 
     let split_length = parsed_tracks.iter().map(|(_, end)| *end).fold(0.0f64, f64::max);
 
@@ -186,13 +164,15 @@ fn parse_midi_track(
     ticks_per_quarter: f64,
     tempo_events: &mut Vec<StoredEvent>,
     info: &mut HashMap<String, String>,
-) -> (Vec<StoredEvent>, f64, bool) {
-    let mut events = Vec::new();
+) -> (Vec<StoredEvent>, f64, Option<usize>) {
+    let mut events: Vec<StoredEvent> = Vec::new();
+    // Where in `events` the notes are whose release has not come.
+    let mut unreleased = HashSet::new();
     let mut open_notes: HashMap<(u8, u8), (usize, f64)> = HashMap::new();
     let mut cursor = 0usize;
     let mut tick = 0u64;
     let mut running_status = 0u8;
-    let mut saw_end = false;
+    let mut used = None;
 
     while cursor < data.len() {
         let Some((delta, next)) = read_vlq(data, cursor) else {
@@ -201,6 +181,12 @@ fn parse_midi_track(
         cursor = next;
         tick = tick.saturating_add(delta as u64);
         let beat = tick as f64 / ticks_per_quarter;
+        // Bare data bytes with no running status are skipped to the next status byte, which has the same time.
+        if running_status == 0 {
+            while data.get(cursor).is_some_and(|&byte| byte < 0x80) {
+                cursor += 1;
+            }
+        }
         let Some(&peek) = data.get(cursor) else {
             break;
         };
@@ -214,11 +200,13 @@ fn parse_midi_track(
             let Some((length, payload_start)) = read_vlq(data, cursor) else {
                 break;
             };
-            let payload_end = payload_start.saturating_add(length as usize).min(data.len());
-            let payload = &data[payload_start..payload_end];
+            let payload_end = payload_start.saturating_add(length as usize);
+            let Some(payload) = data.get(payload_start..payload_end) else {
+                break;
+            };
             cursor = payload_end;
             if meta_type == 0x2F {
-                saw_end = true;
+                used = Some(cursor);
                 break;
             }
             if meta_type == 0x51 && payload.len() >= 3 {
@@ -266,8 +254,10 @@ fn parse_midi_track(
             let Some((length, payload_start)) = read_vlq(data, cursor) else {
                 break;
             };
-            let payload_end = payload_start.saturating_add(length as usize).min(data.len());
-            let payload = &data[payload_start..payload_end];
+            let payload_end = payload_start.saturating_add(length as usize);
+            let Some(payload) = data.get(payload_start..payload_end) else {
+                break;
+            };
             cursor = payload_end;
             let total = payload.len() + usize::from(peek == 0xF0);
             let mut raw = Vec::with_capacity(4 + total);
@@ -291,12 +281,6 @@ fn parse_midi_track(
         } else {
             running_status
         };
-        if status < 0x80 {
-            while cursor < data.len() && data[cursor] < 0x80 {
-                cursor += 1;
-            }
-            continue;
-        }
         let kind = status & 0xF0;
         let channel = status & 0x0F;
         let data_bytes = if matches!(kind, 0xC0 | 0xD0) { 1 } else { 2 };
@@ -319,10 +303,12 @@ fn parse_midi_track(
                     payload: note_payload,
                 });
                 open_notes.insert((channel, data1), (event_index, beat));
+                unreleased.insert(event_index);
             }
             0x80 | 0x90 => {
                 if let Some((event_index, start_beat)) = open_notes.remove(&(channel, data1)) {
                     let duration = (beat - start_beat).max(0.0) as f32;
+                    unreleased.remove(&event_index);
                     if let Some(event) = events.get_mut(event_index) {
                         if event.payload.len() >= 8 {
                             event.payload[3] = data2;
@@ -340,7 +326,14 @@ fn parse_midi_track(
             }
         }
     }
-    (events, tick as f64 / ticks_per_quarter, saw_end)
+    if used.is_some() {
+        return (events, tick as f64 / ticks_per_quarter, used);
+    }
+    // In a track cut short, a note with no release has no length, and nothing lasts past what was read.
+    for index in unreleased {
+        events[index].payload[4..8].copy_from_slice(&0.0f32.to_ne_bytes());
+    }
+    (events, 0.0, used)
 }
 
 fn encode_track_chunk(track_handle: usize, ticks_per_quarter: u16) -> Vec<u8> {

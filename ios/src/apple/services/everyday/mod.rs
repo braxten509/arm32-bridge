@@ -1,4 +1,4 @@
-//! Smaller everyday classes games lean on: settings kept in tables, friendly texts, undo, file access, speech.
+//! Smaller everyday classes games lean on: settings kept in tables, friendly texts, undo, file access.
 //!
 //! Used by `crate::apple::register`. Uses `crate::apple::shared`.
 //!
@@ -12,7 +12,6 @@ mod names;
 mod names_reading;
 mod setting_classes;
 mod setting_screens;
-mod speech;
 mod undo;
 
 /// Registers every class of this folder.
@@ -23,6 +22,5 @@ pub fn register() {
     friendly_texts::register();
     relative_date_formatter::register();
     names::register();
-    speech::register();
     undo::register();
 }

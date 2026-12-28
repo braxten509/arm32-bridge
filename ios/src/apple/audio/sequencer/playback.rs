@@ -14,7 +14,7 @@ use std::thread::Thread;
 use super::music_events::EventPayload;
 use super::music_track::{beats_for_seconds, seconds_for_beats, tempo_points, tracks_lock};
 use super::synth::{self, Action};
-use super::{sampler, sequencers, SequencerState};
+use super::{midi_player, sampler, sequencers, SequencerState};
 use crate::apple::audio::core_midi;
 use crate::apple::audio::engine::graph::{with_graph, Kind};
 use crate::apple::core_data::data;
@@ -41,6 +41,7 @@ pub fn advance_and_mix(output: &mut [f32], frames: usize, rate: f64) {
         return;
     }
     sampler::mix_free_units(output, rate);
+    midi_player::mix(output, frames, rate);
     synth::advance_clock(frames, rate);
     if let Some(thread) = THREAD.get() {
         thread.unpark();
@@ -123,6 +124,7 @@ fn turn() {
     for (sequencer, item) in due {
         deliver(sequencer, item);
     }
+    midi_player::deliver();
 }
 
 /// Where a track's events go.

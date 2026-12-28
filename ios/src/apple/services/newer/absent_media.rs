@@ -155,42 +155,26 @@ const CUTTING: &[Described] = &[Described {
     ..BARE
 }];
 
-/// Music written as notes, which needs a bank of instruments this phone doesn't have.
-const NOTES: &[Described] = &[
-    Described {
-        name: "AVMIDIPlayer",
-        properties: &[("rate", Single(1.0)), ("currentPosition", Kind::Real(0.0))],
-        of_object: &[
-            ("initWithContentsOfURL:soundBankURL:error:", Itself),
-            ("initWithData:soundBankURL:error:", Itself),
-            ("prepareToPlay", Nothing),
-            ("play:", Tell(0, &[])),
-            ("stop", Nothing),
-            ("isPlaying", Whole(NO)),
-            ("duration", Real(0.0)),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "AVAudioSequencer",
-        properties: &[
-            ("rate", Single(1.0)),
-            ("currentPositionInBeats", Kind::Real(0.0)),
-            ("currentPositionInSeconds", Kind::Real(0.0)),
-        ],
-        of_object: &[
-            ("initWithAudioEngine:", Itself),
-            ("loadFromURL:options:error:", cannot(2)),
-            ("loadFromData:options:error:", cannot(2)),
-            ("prepareToPlay", Nothing),
-            ("startAndReturnError:", cannot(0)),
-            ("stop", Nothing),
-            ("isPlaying", Whole(NO)),
-            ("tracks", EmptyList),
-        ],
-        ..BARE
-    },
-];
+/// Music written as notes, until `audio::sequencer` puts its own methods over these.
+const NOTES: &[Described] = &[Described {
+    name: "AVAudioSequencer",
+    properties: &[
+        ("rate", Single(1.0)),
+        ("currentPositionInBeats", Kind::Real(0.0)),
+        ("currentPositionInSeconds", Kind::Real(0.0)),
+    ],
+    of_object: &[
+        ("initWithAudioEngine:", Itself),
+        ("loadFromURL:options:error:", cannot(2)),
+        ("loadFromData:options:error:", cannot(2)),
+        ("prepareToPlay", Nothing),
+        ("startAndReturnError:", cannot(0)),
+        ("stop", Nothing),
+        ("isPlaying", Whole(NO)),
+        ("tracks", EmptyList),
+    ],
+    ..BARE
+}];
 
 extern "C" fn silence(_this: Id, _: Sel, _channel: usize) -> f32 {
     SILENCE

@@ -24,11 +24,13 @@ mod metrics_events;
 mod microphone_session;
 mod movie_player;
 mod music_library;
+mod own_music;
 mod player_outputs;
 mod player_video_output;
 mod player_view_controller;
 mod queue_player;
 pub mod sample_renderers;
+mod speech_feed;
 pub mod streaming;
 mod tap_preparing;
 pub mod video_output;
@@ -62,6 +64,16 @@ pub use video_player::{
 /// The session's answers on a phone with a microphone, put in place of those without one.
 pub(super) fn register_microphone() {
     microphone_session::register();
+}
+
+/// What speech recognition takes from sample buffers, once its classes are there.
+pub fn register_speech_feed() {
+    speech_feed::register();
+}
+
+/// The phone's own music behind MediaPlayer's classes, once all of them are there.
+pub fn register_own_music() {
+    own_music::register();
 }
 
 /// Registers the movie player, audio session, `AVPlayer`, and MediaPlayer library classes and symbols.

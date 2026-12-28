@@ -1,4 +1,4 @@
-//! Apple services this phone lacks, as tables: search, players nearby the old way, wallet, augmented reality and speech.
+//! Apple services this phone lacks, as tables: search, players nearby the old way, and wallet.
 //!
 //! Used by `super::register`. Uses `crate::apple::shared::described`, which makes the classes.
 //!
@@ -9,16 +9,16 @@
 //! Main parts, in order: short names for the tables, `register`, and one table for each group.
 
 use crate::apple::shared::described::Answer::{
-    Close, EmptyList, Fill, Itself, Make, Nothing, Shared, Tell, TellElsewhere, Text, Whole,
+    Close, EmptyList, Fill, Itself, Nothing, Shared, Tell, TellElsewhere, Text, Whole,
 };
-use crate::apple::shared::described::Kind::{Copied, Flag, Single, Strong, Weak};
+use crate::apple::shared::described::Kind::{Copied, Flag, Strong, Weak};
 use crate::apple::shared::described::Told::{self, Failure};
 use crate::apple::shared::described::{describe, Described, Kind, BARE};
 
 const NO: isize = 0;
 const NIL: Told = Told::Whole(0);
 pub(super) fn register() {
-    for table in [SEARCH, OLD_NEARBY, WALLET, REALITY_AND_SPEECH] {
+    for table in [SEARCH, OLD_NEARBY, WALLET] {
         describe(table);
     }
 }
@@ -104,20 +104,6 @@ const SEARCH: &[Described] = &[
         of_class: &[("attributionTokenWithError:", Nothing)],
         ..BARE
     },
-    Described {
-        name: "SFSpeechRecognizer",
-        properties: &[("delegate", Weak)],
-        of_class: &[
-            ("authorizationStatus", Whole(1)),
-            ("requestAuthorization:", TellElsewhere(0, &[Told::Whole(1)])),
-        ],
-        of_object: &[
-            ("isAvailable", Whole(NO)),
-            ("supportsOnDeviceRecognition", Whole(NO)),
-            ("initWithLocale:", Itself),
-        ],
-        ..BARE
-    },
 ];
 
 /// The way older games looked for players nearby, over Bluetooth.
@@ -194,46 +180,6 @@ const WALLET: &[Described] = &[
                 "updateStorePromotionVisibility:forProduct:completionHandler:",
                 Tell(2, &[NIL]),
             ),
-        ],
-        ..BARE
-    },
-];
-
-const REALITY_AND_SPEECH: &[Described] = &[
-    Described {
-        name: "AVSpeechSynthesisVoice",
-        properties: &[("language", Copied), ("identifier", Copied), ("name", Copied)],
-        of_class: &[
-            ("speechVoices", EmptyList),
-            ("voiceWithLanguage:", Make(&["language"])),
-            ("voiceWithIdentifier:", Nothing),
-            ("currentLanguageCode", Text("en-US")),
-        ],
-        ..BARE
-    },
-    Described {
-        name: "AVSpeechUtterance",
-        properties: &[
-            ("speechString", Copied),
-            ("attributedSpeechString", Copied),
-            ("voice", Strong),
-            ("rate", Single(0.5)),
-            ("pitchMultiplier", Single(1.0)),
-            ("volume", Single(1.0)),
-            ("preUtteranceDelay", Kind::Real(0.0)),
-            ("postUtteranceDelay", Kind::Real(0.0)),
-            ("prefersAssistiveTechnologySettings", Flag(false)),
-        ],
-        of_class: &[
-            ("speechUtteranceWithString:", Make(&["speechString"])),
-            (
-                "speechUtteranceWithAttributedString:",
-                Make(&["attributedSpeechString"]),
-            ),
-        ],
-        of_object: &[
-            ("initWithString:", Fill(&["speechString"])),
-            ("initWithAttributedString:", Fill(&["attributedSpeechString"])),
         ],
         ..BARE
     },
