@@ -11,11 +11,11 @@
 use super::super::animation::{self, Value};
 use super::state::{is_kind, read, view_of};
 use crate::apple::core_data::{collections, string};
-use crate::apple::screens::views::will_change;
 use crate::apple::services::small_classes;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{define_property, property_get};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::doors::graphics::will_change;
 
 /// Keys that automatically generate an implicit animation on committed standalone layers.
 const IMPLICIT_KEYS: &[&str] = &["opacity", "position", "bounds", "transform", "backgroundColor"];

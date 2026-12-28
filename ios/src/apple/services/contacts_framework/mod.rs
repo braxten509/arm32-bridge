@@ -21,7 +21,7 @@ use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
 
 /// Registers every class of the framework.
-pub(crate) fn register(registry: &mut Registry) {
+pub fn register(registry: &mut Registry) {
     values::register();
     contact::register();
     formatting::register();

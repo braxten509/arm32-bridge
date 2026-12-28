@@ -95,7 +95,7 @@ pub(super) fn register() {
 }
 
 /// Keeps an ended encoder's label for the errors of its command buffer.
-pub(in crate::apple::graphics::metal) fn ended(encoder: Id, command_buffer: Id) {
+pub fn ended(encoder: Id, command_buffer: Id) {
     let label = runtime::send(encoder, "label", &[]);
     let text = if label == 0 { String::new() } else { string::get(label) };
     commands::note_encoder(command_buffer, &text);

@@ -59,14 +59,14 @@ pub fn missing_methods() -> Vec<(String, u64)> {
 
 /// Whether the test switch IOS_TRACE_MESSAGES is set at all (a caller with
 /// work to do before asking for the message's text checks this first).
-pub(crate) fn message_trace_on() -> bool {
+pub fn message_trace_on() -> bool {
     message_trace().is_some()
 }
 
 /// The "-[Class selector]" text of a message, when the test switch wants it
 /// logged. The 32-bit bridge asks for the same text with the guest class's
 /// name, so one switch traces both kinds of game.
-pub(crate) fn traced_message_text(class: &str, is_class: bool, selector: &str) -> Option<String> {
+pub fn traced_message_text(class: &str, is_class: bool, selector: &str) -> Option<String> {
     let pattern = message_trace()?;
     let text = format!("{}[{class} {selector}]", if is_class { "+" } else { "-" });
     trace_wants(pattern, TRACE_LIMIT, &text).then_some(text)

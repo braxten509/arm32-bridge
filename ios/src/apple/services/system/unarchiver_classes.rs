@@ -103,7 +103,7 @@ pub(super) fn decode_custom(coder: Id, state: &Mutex<Reader>, number: u64, class
             coder,
             read_entry(coder, Some("UIOriginalClassName".into())),
         ));
-        crate::apple::screens::nib::swapped_class([named.as_str(), original.as_str()]).map_or(0, |(_, class)| class)
+        swapped_class([named.as_str(), original.as_str()]).map_or(0, |(_, class)| class)
     } else {
         let primary = named_class(name);
         maker = if secure { None } else { maker_of(name) };
@@ -254,4 +254,11 @@ pub(super) extern "C" fn instance_get_class(this: Id, _: Sel, coded_name: Id) ->
     reader_of(this)
         .and_then(|state| guard(state).class_map.get(&name).copied())
         .unwrap_or(0)
+}
+
+/// Resolves a class swap, including game classes already mirrored into the runtime.
+pub fn swapped_class<'name>(names: impl IntoIterator<Item = &'name str>) -> Option<(&'name str, Class)> {
+    names
+        .into_iter()
+        .find_map(|name| runtime::existing_class(name, false).map(|class| (name, class)))
 }

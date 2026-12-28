@@ -146,7 +146,7 @@ const SYRIAC: &str = "Noto Sans Syriac";
 const PINGFANG: &str = "PingFang";
 
 /// What `symbolicTraits` tells of the font of this name.
-pub(crate) fn symbolic_traits(name: &str) -> u32 {
+pub fn symbolic_traits(name: &str) -> u32 {
     match SystemFace::of_name(name) {
         Some(face) => face.symbolic_traits(),
         None => known_traits(name),
@@ -165,13 +165,13 @@ pub(super) fn traits_by_name(name: &str, own: Option<LoadedFace>) -> u32 {
 }
 
 /// The face of Apple's that this name stands for, unless the app brought a font of that name itself.
-pub(crate) fn apple_face(name: &str) -> Option<&'static str> {
+pub fn apple_face(name: &str) -> Option<&'static str> {
     face_named(name).filter(|_| !is_games_own(name))
 }
 
 /// The face of the family of `start` with the traits `traits`, as `-fontDescriptorWithSymbolicTraits:` picks it;
 /// None where the family has none.
-pub(crate) fn face_with_traits(start: &'static str, traits: u32) -> Option<&'static str> {
+pub fn face_with_traits(start: &'static str, traits: u32) -> Option<&'static str> {
     let own = apple_traits(start);
     let wanted = traits & !CLASS_TRAITS;
     let asked = wanted & MONOSPACE_TRAIT;
@@ -195,7 +195,7 @@ pub(crate) fn face_with_traits(start: &'static str, traits: u32) -> Option<&'sta
 }
 
 /// The face Core Text copies `start` to when the traits in `mask` are to be those of `value`.
-pub(crate) fn face_changed(start: &'static str, value: u32, mask: u32) -> Option<&'static str> {
+pub fn face_changed(start: &'static str, value: u32, mask: u32) -> Option<&'static str> {
     let own = apple_traits(start);
     if own & mask == value & mask {
         return Some(start);
@@ -212,7 +212,7 @@ pub(crate) fn face_changed(start: &'static str, value: u32, mask: u32) -> Option
 
 /// The app's own font of the family of `name`, as the files tell families, whose bold and italic are the ones
 /// `traits` ask for: its name and its letters.
-pub(crate) fn own_face_with_traits(name: &str, traits: u32) -> Option<(String, LoadedFace)> {
+pub fn own_face_with_traits(name: &str, traits: u32) -> Option<(String, LoadedFace)> {
     let start = games_own(name)?;
     // The family of up to four faces, and the wider one that holds every thickness and width.
     let small = |face: LoadedFace| record(face, &[1]);

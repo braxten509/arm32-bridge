@@ -6,9 +6,9 @@
 //! Main parts, in order: shared retain-count tracking statics, delegate test methods, and tests
 //! for `NSURLConnection` delegate lifetime and `NSURLCache` configuration.
 
-use super::{keep_offline_setting_off, take_offline_setting};
 use crate::apple::core_data::{data, run_loop, string};
 use crate::apple::shared::object::{define_class, methods};
+use crate::apple::shared::test_gate::{keep_offline_setting_off, take_offline_setting};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::run;
 use gamebridge_offline::{EngineOptions, OfflineMode};

@@ -42,7 +42,7 @@ impl Drop for Busy {
 }
 
 /// Works out the tree around `view` if anything in it changed. Moves nothing yet.
-pub(crate) fn refresh(view: Id) {
+pub fn refresh(view: Id) {
     if !in_use() || view == 0 {
         return;
     }
@@ -84,7 +84,7 @@ pub(super) fn update_rules(view: Id, depth: usize) {
 }
 
 /// Moves the views in `view` where the rules put them.
-pub(crate) fn place_children(view: Id) {
+pub fn place_children(view: Id) {
     if !in_use() {
         return;
     }
@@ -102,7 +102,7 @@ fn put_in_place(view: Id) {
 
 /// Gives a view the size its rules ask for while it stays around the middle it has. Apple does this
 /// for the view that is asked to lay out at once; moving it is up to the view around it.
-pub(crate) fn take_own_size(view: Id) {
+pub fn take_own_size(view: Id) {
     let state = view_state(view);
     let Some(place) = state.automatic.place.filter(|_| state.automatic.placed_by_rules) else {
         return;

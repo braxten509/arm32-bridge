@@ -1,6 +1,6 @@
 //! `UIImageSymbolConfiguration`: the size, weight and colors a symbol picture is drawn with.
 //!
-//! Used by `super::{register, symbols}`. Uses `graphics::drawing` for colors, `controls::helpers`, `shared` and
+//! Used by `super::{register, symbols}`. Uses `graphics::drawing` for colors, `shared` and
 //! `apple_objects::runtime`.
 //!
 //! A configuration only says some of it. Put over another one, what it says wins and the rest stays.
@@ -9,7 +9,6 @@
 
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{color_rgba, weight_of};
-use crate::apple::screens::controls::helpers::{get_float, get_id};
 use crate::apple::shared::asking::ask;
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Answer::{Make, Shared};
@@ -17,6 +16,7 @@ use crate::apple::shared::described::Kind::{Copied, Real, Strong, Whole};
 use crate::apple::shared::described::{describe, Described, BARE};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
+use crate::apple::shared::readers::{get_float, get_id};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const CLASS: &str = "UIImageSymbolConfiguration";
@@ -76,7 +76,7 @@ const CLASSES: &[Described] = &[
     },
 ];
 
-pub(super) fn register() {
+pub fn register() {
     describe(CLASSES);
     methods(
         runtime::class_named("UIImageConfiguration"),

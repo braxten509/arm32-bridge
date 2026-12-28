@@ -45,7 +45,8 @@ It runs by itself before every commit (git hook `tools/githooks/pre-commit`, tur
 | `ios/src/apple/services/` | Game Center, StoreKit, network status, contacts, and unavailable-service responses (ads, mail, location). |
 | `ios/src/iphone_32bit/` | The 32-bit iPhone adapter (`apple/` for Apple C functions, `objects/` for 32-bit objects, `game_fixes/` for isolated per-game fixes). |
 | `ios/src/own_tests/` | The runner of the own tests, which are inside the PC program (`ios-run own-tests`, feature `own_tests`). |
-| `ios/parts/` | The build recipes of the iPhone layer's parts, and the `#[own_test]` mark. |
+| `ios/parts/`, `ios/src/<part>.rs`, `ios/src/lib.rs` | The iPhone layer is built in parts, each on top of the ones before it: base, graphics, audio, media, screens, services, and the rest (`lib.rs`: 32-bit games, the start and the way in from Android). `ios/parts/<part>/` holds a part's build recipe and `ios/src/<part>.rs` lists its modules, so one folder under `ios/src/apple/` may have files in two parts. `ios/parts/own_test/` is the `#[own_test]` mark. |
+| `ios/src/doors/`, `ios/src/open_doors.rs` | The doors: the few functions a lower part calls in a higher one, listed by the lower part and opened at the start. |
 | `ios/iphone_32bit_reader/` | Pure-Rust 32-bit Apple program reader and memory planner. |
 | `ios/libcxx64/` | Build of LLVM's libc++ for 64-bit iPhone games and its additions to the C++ runtime. |
 | `ios/build/`, `ios/tools/` | iOS build helpers and PC/phone run scripts. |
@@ -88,7 +89,8 @@ It runs by itself before every commit (git hook `tools/githooks/pre-commit`, tur
 5. **One-way layers:** `src/translator/` never imports `src/android/` or `src/game_tweaks/`.
    `src/engine/` never imports `src/android/app` or individual game tweaks (only default
    system-call hooks in `src/android/system_calls/` and the generic hook table in `src/game_tweaks/wraps`).
-   `ios/src/apple/` never reaches directly into `ios/src/iphone_32bit/` (use one shared hook instead). The phone app
+   `ios/src/apple/` never reaches directly into `ios/src/iphone_32bit/` (use one shared hook instead). A lower part of
+   the iPhone layer never names a higher one: move the shared piece down, or add a door in `ios/src/doors/`. The phone app
    (`android/`) never duplicates APK parsing that belongs in `converter/`.
 6. **No bare magic numbers.** A number that means something gets a name (a constant at the top, or a setting).
 
@@ -225,6 +227,14 @@ ios/build.rs
 ios/build/**
 ios/tools/**
 ios/src/lib.rs
+ios/src/base.rs
+ios/src/graphics.rs
+ios/src/audio.rs
+ios/src/media.rs
+ios/src/screens.rs
+ios/src/services.rs
+ios/src/open_doors.rs
+ios/src/doors/**
 ios/src/main.rs
 ios/src/loader/**
 ios/src/apple_objects/**

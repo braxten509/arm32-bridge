@@ -18,8 +18,12 @@ pub mod exceptions;
 pub mod forward;
 pub mod functions;
 pub mod mirror;
+#[cfg(feature = "own_tests")]
+mod nib_tests;
 pub mod protocols;
 pub mod selectors;
+#[cfg(feature = "own_tests")]
+mod storyboard_tests;
 #[cfg(feature = "own_tests")]
 pub mod testing;
 pub mod wire;

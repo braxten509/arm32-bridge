@@ -3,17 +3,17 @@
 //! Used by `controls::register` to expose `NSShadow` alongside `NSAttributedString` and
 //! `NSParagraphStyle` text attributes.
 //!
-//! Uses `super::helpers`, `crate::apple::core_data::string`, `crate::apple::graphics::geometry`,
+//! Uses `shared::readers`, `crate::apple::core_data::string`, `crate::apple::graphics::geometry`,
 //! `crate::apple::shared::{object, properties}`, and `crate::apple_objects::runtime`.
 //!
 //! Main parts, in order: coding key constants, `register`, Objective-C accessors, copying,
 //! coding, equality/hashing, and private coder helpers.
 
-use super::helpers::{class_is, get_float, get_id, set_float, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::string;
 use crate::apple::graphics::geometry::{numbers, Size};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_set_object;
+use crate::apple::shared::readers::{class_is, get_float, get_id, set_float, OBJECT_INSTANCE_SIZE};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const KEY_OFFSET_WIDTH: &str = "shadow.offsetWidth";
@@ -28,7 +28,7 @@ const DEFAULT_COLOR_ALPHA: f64 = 1.0 / 3.0;
 const HASH_MULTIPLIER: usize = 31;
 
 /// Registers the `NSShadow` class and its `NSCopying` and `NSSecureCoding` methods.
-pub(super) fn register() {
+pub fn register() {
     let shadow_class = define_class("NSShadow", "NSObject", OBJECT_INSTANCE_SIZE);
     class_methods(
         shadow_class,

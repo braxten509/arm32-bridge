@@ -121,7 +121,7 @@ fn body_from_stream(stream: Id) -> Vec<u8> {
 }
 
 /// Builds an `NSHTTPURLResponse` and uncompressed body bytes matching iOS automatic gzip decoding.
-pub(crate) fn build_ns_http_response(url_object: Id, response: &Response) -> (Id, Vec<u8>) {
+pub fn build_ns_http_response(url_object: Id, response: &Response) -> (Id, Vec<u8>) {
     let body = response.unpacked_body();
     (response_object(url_object, response, Some(body.len() as u64)), body)
 }
@@ -223,7 +223,7 @@ pub(crate) fn fetch_url_bytes(url_text: &str) -> Option<Vec<u8>> {
 
 #[cfg(target_os = "android")]
 fn perform_live(request: &Request) -> Option<Response> {
-    crate::loader::android_http::perform_live_http(request, super::session_transfer::Limits::legacy(), None, 0).ok()
+    crate::doors::media::perform_live_http(request, super::session_transfer::Limits::legacy(), None, 0).ok()
 }
 
 #[cfg(not(target_os = "android"))]

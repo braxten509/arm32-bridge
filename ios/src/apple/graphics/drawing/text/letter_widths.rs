@@ -43,28 +43,28 @@ const TOLD_SLANT: &str = ";slanted";
 const LINE_SHARE: &str = ";line";
 
 /// A font's name as programs know it.
-pub(crate) fn plain_name(name: &str) -> &str {
+pub fn plain_name(name: &str) -> &str {
     name.split(';').next().unwrap_or(name)
 }
 
-pub(crate) fn has_even_digits(name: &str) -> bool {
+pub fn has_even_digits(name: &str) -> bool {
     name.contains(EVEN_DIGITS)
 }
 
 /// The same font with digits that are all equally wide, or with its usual ones.
-pub(crate) fn with_even_digits(name: &str, even: bool) -> String {
+pub fn with_even_digits(name: &str, even: bool) -> String {
     let digits = if even { EVEN_DIGITS } else { "" };
     let slant = if tells_slant(name) { TOLD_SLANT } else { "" };
     let lines = name.find(LINE_SHARE).map_or("", |start| &name[start..]);
     format!("{}{digits}{slant}{lines}", plain_name(name))
 }
 
-pub(crate) fn tells_slant(name: &str) -> bool {
+pub fn tells_slant(name: &str) -> bool {
     name.contains(TOLD_SLANT)
 }
 
 /// The same font, telling of a slant that its letters do not have.
-pub(crate) fn with_told_slant(name: &str) -> String {
+pub fn with_told_slant(name: &str) -> String {
     if tells_slant(name) {
         return name.to_string();
     }
@@ -73,13 +73,13 @@ pub(crate) fn with_told_slant(name: &str) -> String {
 }
 
 /// How far apart the lines of a text style's font lie, as a share of its size; None for other fonts.
-pub(crate) fn line_share(name: &str) -> Option<f64> {
+pub fn line_share(name: &str) -> Option<f64> {
     let (_, share) = name.split_once(LINE_SHARE)?;
     share.parse().ok()
 }
 
 /// The same font with lines that lie this far apart.
-pub(crate) fn with_line_share(name: &str, share: f64) -> String {
+pub fn with_line_share(name: &str, share: f64) -> String {
     format!("{}{LINE_SHARE}{share}", without_line_share(name))
 }
 
@@ -330,7 +330,7 @@ enum Source {
 
 /// The widths of one of Apple's fonts at any size.
 #[derive(Clone, Copy)]
-pub(crate) struct LetterWidths {
+pub struct LetterWidths {
     source: Source,
     even_digits: bool,
     /// How much narrower or wider than the measured letters the face's width makes them.
@@ -445,7 +445,7 @@ impl AtSize {
 }
 
 /// The letter a glyph of this face stands for by itself.
-pub(crate) fn letter_of(loaded: LoadedFace, glyph: u16) -> Option<char> {
+pub fn letter_of(loaded: LoadedFace, glyph: u16) -> Option<char> {
     type Letters = HashMap<u16, char>;
     static KNOWN: Mutex<Option<HashMap<usize, Letters>>> = Mutex::new(None);
     let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

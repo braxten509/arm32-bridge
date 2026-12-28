@@ -12,7 +12,7 @@ mod payments;
 mod wallet;
 
 /// Registers every class and function of the framework.
-pub(crate) fn register() {
+pub fn register() {
     payments::register();
     wallet::register();
     buttons::register();

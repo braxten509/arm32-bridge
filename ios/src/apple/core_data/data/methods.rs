@@ -210,7 +210,7 @@ extern "C" fn data_with_contents_of_url(class: Class, selector: Sel, url: Id) ->
         0 => {
             if url != 0 {
                 let text = string::get(runtime::send(url, "absoluteString", &[]));
-                if let Some(fetched) = crate::apple::media::web::fetch_url_bytes(&text) {
+                if let Some(fetched) = crate::doors::base::fetch_url_bytes(&text) {
                     let object = new_object(class);
                     store(object).set(&fetched);
                     return counted::autorelease(object);
@@ -227,7 +227,7 @@ extern "C" fn data_init_with_contents_of_url(this: Id, selector: Sel, url: Id) -
         0 => {
             if url != 0 {
                 let text = string::get(runtime::send(url, "absoluteString", &[]));
-                if let Some(fetched) = crate::apple::media::web::fetch_url_bytes(&text) {
+                if let Some(fetched) = crate::doors::base::fetch_url_bytes(&text) {
                     store(this).set(&fetched);
                     return this;
                 }

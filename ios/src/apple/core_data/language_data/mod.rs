@@ -10,7 +10,7 @@
 //! Main parts, in order: submodules and public re-exports, `LocaleParts` parsing, `locale_chain`
 //! (CLDR `likelySubtags` + `parentLocales`), and POSIX / RTL helpers.
 
-mod date_templates;
+pub mod date_templates;
 pub mod dates;
 pub(crate) mod ios_defaults;
 pub(crate) mod ios_names;

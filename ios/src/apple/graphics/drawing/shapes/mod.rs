@@ -20,7 +20,7 @@ mod path_extras;
 mod path_regions;
 mod path_views;
 mod path_walk;
-mod paths;
+pub mod paths;
 mod providers;
 mod reversed;
 mod stroke;

@@ -12,14 +12,13 @@ use std::cell::RefCell;
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
+use crate::apple_system::net::{INTERFACE_INDEX, INTERFACE_NAME};
 use crate::loader::symbols::{leak, leak_cstr, Registry};
 
 const IFADDRS_WORDS: usize = 7;
 const SOCKADDR_DL_BYTES: usize = 20;
 const AF_LINK_FAMILY: u8 = 18;
-pub(crate) const INTERFACE_INDEX: u16 = 1;
 const ETHERNET_INTERFACE_TYPE: u8 = 6;
-pub(crate) const INTERFACE_NAME: &str = "en0";
 const INTERFACE_NAME_LENGTH: u8 = 3;
 const HARDWARE_ADDRESS_LENGTH: u8 = 6;
 const HARDWARE_ADDRESS: [u8; 6] = [2, 0, 0, 0, 0, 0];

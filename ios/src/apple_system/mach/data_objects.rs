@@ -128,7 +128,7 @@ pub(super) fn contiguous(data: usize) -> (usize, usize) {
 }
 
 /// For `NSData`'s storage: the bytes of `object` if it is dispatch data.
-pub(crate) fn nsdata_contents(object: usize) -> Option<(usize, usize)> {
+pub fn nsdata_contents(object: usize) -> Option<(usize, usize)> {
     record(object)?;
     let (pointer, length) = contiguous(object);
     (length > 0).then_some((pointer, length))

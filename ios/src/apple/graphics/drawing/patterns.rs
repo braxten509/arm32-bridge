@@ -71,7 +71,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// Reports whether `pattern` is a colored `CGPattern` (`Some(true)`), uncolored (`Some(false)`), or invalid.
-pub(crate) fn pattern_is_colored(pattern: Id) -> Option<bool> {
+pub fn pattern_is_colored(pattern: Id) -> Option<bool> {
     pattern_state(pattern).map(|state| state.is_colored)
 }
 

@@ -44,16 +44,16 @@ pub(super) fn register() {
 }
 
 /// A new tab `place` points from the edge.
-pub(in crate::apple::core_data) fn make(kind: isize, place: f64, choices: Id) -> Id {
+pub fn make(kind: isize, place: f64, choices: Id) -> Id {
     let tab = runtime::send(runtime::class_named("NSTextTab"), "alloc", &[]);
     init(tab, 0, kind, place, choices)
 }
 
-pub(in crate::apple::core_data) extern "C" fn alignment(this: Id, _: Sel) -> isize {
+pub extern "C" fn alignment(this: Id, _: Sel) -> isize {
     property_get(this, ALIGNMENT).unwrap_or(0) as isize
 }
 
-pub(in crate::apple::core_data) extern "C" fn location(this: Id, _: Sel) -> f64 {
+pub extern "C" fn location(this: Id, _: Sel) -> f64 {
     property_get(this, LOCATION).map_or(0.0, f64::from_bits)
 }
 

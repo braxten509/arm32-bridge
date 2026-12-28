@@ -15,8 +15,9 @@
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
-use super::screen::{app_info, current_interface, plist_text, sdk_major};
-use crate::apple::core_data::{foundation, plist, string};
+use super::screen::current_interface;
+use crate::apple::core_data::system_version::reported_system_version;
+use crate::apple::core_data::{foundation, string};
 use crate::apple::services::extras;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::define_property;
@@ -25,11 +26,6 @@ use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::apple_system::system_information;
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
-const IOS6_MAX_SDK_MAJOR: u32 = 6;
-const IOS6_VERSION: &str = "6.1";
-/// What newer apps are told, unless they need a later one (Infinity Blade II checks for iOS 8).
-const USUAL_VERSION: &str = "8.2";
-const SCENES_VERSION: &str = "13.0";
 const IDIOM_PHONE: isize = 0;
 const IDIOM_PAD: isize = 1;
 const BATTERY_STATE_FULL: isize = 3;
@@ -69,24 +65,11 @@ static PHYSICAL_ORIENTATION: AtomicIsize = AtomicIsize::new(ORIENTATION_UNKNOWN)
 /// Active nesting depth of `-beginGeneratingDeviceOrientationNotifications`.
 static ORIENTATION_GENERATING_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-/// Reports whether the app was built with the iOS 6 SDK or older.
-///
-/// Used by UIKit controls (alerts and action sheets) that switch between iOS 6 and iOS 7+ styling.
-pub(crate) fn built_for_ios6() -> bool {
-    reported_system_version() == IOS6_VERSION
-}
-
-/// The iOS version this app is told it runs on.
-pub(crate) fn reported_system_version() -> &'static str {
-    static VERSION: OnceLock<String> = OnceLock::new();
-    VERSION.get_or_init(|| system_version_for(app_info()))
-}
-
 /// Updates physical `UIDevice.orientation` from an iOS-signed gravity vector and notifies observers.
 ///
 /// Must be called on the main thread. Ignores freefall and violent shake magnitudes so orientation
 /// stays steady during shake gestures, and applies hysteresis near flat and 45-degree boundaries.
-pub(crate) fn update_orientation_from_gravity(x: f64, y: f64, z: f64) {
+pub fn update_orientation_from_gravity(x: f64, y: f64, z: f64) {
     let previous = PHYSICAL_ORIENTATION.load(Ordering::Acquire);
     let Some(next) = classify_orientation(x, y, z, previous) else {
         return;
@@ -108,7 +91,7 @@ pub(crate) fn update_orientation_from_gravity(x: f64, y: f64, z: f64) {
 
 /// Resets physical orientation and notification-generation nesting between unit tests.
 #[cfg(feature = "own_tests")]
-pub(crate) fn reset_orientation_for_tests() {
+pub fn reset_orientation_for_tests() {
     PHYSICAL_ORIENTATION.store(ORIENTATION_UNKNOWN, Ordering::Release);
     ORIENTATION_GENERATING_COUNT.store(0, Ordering::Release);
 }
@@ -155,28 +138,6 @@ pub(super) fn register() {
             ("identifierForVendor", device_identifier_for_vendor as usize),
         ],
     );
-}
-
-/// Returns the iOS version reported to the app based on its build SDK.
-///
-/// Apps built with the iOS 6 SDK or older get `"6.1"` so they follow their iOS 6 code paths;
-/// newer apps get `"8.2"`, or the oldest iOS they say they run on when that is later. An app that
-/// starts with scenes gets at least iOS 13, which brought them: on an older one it would start itself
-/// from its app delegate too, and so twice.
-pub(super) fn system_version_for(info: Option<&plist::Value>) -> String {
-    let sdk = plist_text(info, "DTSDKName")
-        .and_then(sdk_major)
-        .or_else(|| plist_text(info, "DTPlatformVersion").and_then(sdk_major));
-    if sdk.is_some_and(|major| major <= IOS6_MAX_SDK_MAJOR) {
-        return IOS6_VERSION.to_string();
-    }
-    let numbers = |version: &str| -> Vec<u32> { version.split('.').map_while(|part| part.parse().ok()).collect() };
-    let has_scenes = info.is_some_and(|info| info.get("UIApplicationSceneManifest").is_some());
-    let usual = if has_scenes { SCENES_VERSION } else { USUAL_VERSION };
-    plist_text(info, "MinimumOSVersion")
-        .filter(|oldest| numbers(oldest) > numbers(usual))
-        .unwrap_or(usual)
-        .to_string()
 }
 
 /// Maps an iOS-signed gravity vector `(x, y, z)` to a `UIDeviceOrientation` constant.

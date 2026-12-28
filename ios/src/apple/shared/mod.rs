@@ -16,8 +16,8 @@
 //!
 //! For tests only: how they wait for another thread (`test_gate`).
 
-pub(crate) mod answer_blocks;
-pub(crate) mod asking;
+pub mod answer_blocks;
+pub mod asking;
 pub mod bridge_hooks;
 pub mod counted;
 #[cfg(feature = "own_tests")]
@@ -27,22 +27,24 @@ pub mod done_blocks;
 pub mod game_objects;
 pub mod handler_blocks;
 pub mod held;
-pub(crate) mod noise_field;
+pub mod noise_field;
 pub mod object;
 pub mod object_tally;
-pub(crate) mod per_object;
+pub mod per_object;
 mod process_memory;
 pub mod properties;
+pub mod readers;
 mod release_turns;
 pub mod sdk_constants;
 #[cfg(feature = "own_tests")]
 mod sdk_constants_tests;
 pub mod self_counted;
+pub mod sound_format;
 pub mod stored_settings;
 pub mod stubs;
 pub mod sweeper;
 #[cfg(feature = "own_tests")]
 pub mod test_gate;
 pub mod type_ids;
-pub(crate) mod user_check;
-pub(crate) mod vector_groups;
+pub mod user_check;
+pub mod vector_groups;

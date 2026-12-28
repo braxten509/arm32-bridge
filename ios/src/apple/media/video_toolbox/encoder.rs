@@ -10,21 +10,21 @@ use super::pictures::{self, Picture};
 
 /// What a stream is to be like.
 #[derive(Clone, Copy)]
-pub(crate) struct Settings {
-    pub(crate) width: usize,
-    pub(crate) height: usize,
-    pub(crate) bit_rate: u32,
-    pub(crate) frame_rate: f32,
+pub struct Settings {
+    pub width: usize,
+    pub height: usize,
+    pub bit_rate: u32,
+    pub frame_rate: f32,
     /// Frames from one key frame to the next.
-    pub(crate) key_interval: u32,
-    pub(crate) hevc: bool,
+    pub key_interval: u32,
+    pub hevc: bool,
 }
 
 /// One encoded picture, its NAL units each behind a four-byte length.
-pub(crate) struct EncodedFrame {
-    pub(crate) data: Vec<u8>,
-    pub(crate) keyframe: bool,
-    pub(crate) time_us: i64,
+pub struct EncodedFrame {
+    pub data: Vec<u8>,
+    pub keyframe: bool,
+    pub time_us: i64,
 }
 
 /// The NAL units of a stream that separates them with start codes.
@@ -80,7 +80,7 @@ fn sort_units(stream: &[u8], hevc: bool, parameter_sets: &mut Vec<Vec<u8>>) -> (
     (data, keyframe)
 }
 
-pub(crate) struct VideoEncoder {
+pub struct VideoEncoder {
     settings: Settings,
     parameter_sets: Vec<Vec<u8>>,
     frames_since_key: u32,
@@ -89,7 +89,7 @@ pub(crate) struct VideoEncoder {
 
 impl VideoEncoder {
     /// An encoder for even sizes; odd ones are rounded up.
-    pub(crate) fn new(mut settings: Settings) -> Result<VideoEncoder, String> {
+    pub fn new(mut settings: Settings) -> Result<VideoEncoder, String> {
         settings.width = settings.width.next_multiple_of(2).max(2);
         settings.height = settings.height.next_multiple_of(2).max(2);
         Ok(VideoEncoder {
@@ -100,22 +100,17 @@ impl VideoEncoder {
         })
     }
 
-    pub(crate) fn settings(&self) -> Settings {
+    pub fn settings(&self) -> Settings {
         self.settings
     }
 
     /// The stream's parameter sets, known once the first frame has come out.
-    pub(crate) fn parameter_sets(&self) -> &[Vec<u8>] {
+    pub fn parameter_sets(&self) -> &[Vec<u8>] {
         &self.parameter_sets
     }
 
     /// Feeds one picture; gives the frames that are ready, which may be none yet.
-    pub(crate) fn encode(
-        &mut self,
-        picture: &Picture,
-        time_us: i64,
-        force_key: bool,
-    ) -> Result<Vec<EncodedFrame>, String> {
+    pub fn encode(&mut self, picture: &Picture, time_us: i64, force_key: bool) -> Result<Vec<EncodedFrame>, String> {
         let (width, height) = (self.settings.width, self.settings.height);
         let key = force_key || self.frames_since_key >= self.settings.key_interval.max(1);
         self.frames_since_key = if key { 1 } else { self.frames_since_key + 1 };
@@ -129,7 +124,7 @@ impl VideoEncoder {
     }
 
     /// Ends the stream and gives the frames still inside.
-    pub(crate) fn finish(&mut self) -> Vec<EncodedFrame> {
+    pub fn finish(&mut self) -> Vec<EncodedFrame> {
         let streams = self.backend.finish();
         self.frames_from(streams)
     }

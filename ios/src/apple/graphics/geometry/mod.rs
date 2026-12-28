@@ -8,21 +8,21 @@
 //! Main parts, in order: submodule declarations and re-exports, ABI geometry structs (`Point`, `Size`,
 //! `Rect`), and `register` for shared zero constants and submodule C exports.
 
-mod affine;
-mod decompose;
-mod rectangles;
+pub mod affine;
+pub mod decompose;
+pub mod rectangles;
 mod small_calls;
-mod text;
-mod transform_3d;
+pub mod text;
+pub mod transform_3d;
 
 use crate::loader::symbols::{leak, Registry};
 
 pub use affine::{apply, concat, invert, tidy, Transform, IDENTITY};
 pub use decompose::{decompose, recompose, Decomposed};
-pub(crate) use rectangles::NULL_RECT;
-pub(crate) use text::{numbers, pair_text, rect_text};
+pub use rectangles::NULL_RECT;
+pub use text::{numbers, pair_text, rect_text};
 #[cfg(feature = "own_tests")]
-pub(crate) use transform_3d::transform_3d_make_rotation;
+pub use transform_3d::transform_3d_make_rotation;
 pub use transform_3d::{concat_3d, Transform3D, IDENTITY_MATRIX as IDENTITY_3D};
 
 /// A 2D point passed in floating-point registers (`CGPoint`).
@@ -71,6 +71,16 @@ impl Rect {
         }
         rect
     }
+}
+
+/// `UIEdgeInsets` layout padding around a view or button part.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Insets {
+    pub top: f64,
+    pub left: f64,
+    pub bottom: f64,
+    pub right: f64,
 }
 
 /// Registers Core Graphics and Core Animation geometry C functions and constants.

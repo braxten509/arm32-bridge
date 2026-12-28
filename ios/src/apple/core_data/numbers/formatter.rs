@@ -152,7 +152,7 @@ pub fn register(_registry: &mut Registry) {
 }
 
 /// Extracts the exact numeric value of an `NSNumber` or `-doubleValue`-capable object.
-pub(super) fn number_value(number: Id) -> Amount {
+pub fn number_value(number: Id) -> Amount {
     if collections::is_number(number) {
         if collections::number_is_float(number) {
             Amount::Float(collections::number_as_f64(number))

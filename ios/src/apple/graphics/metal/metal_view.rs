@@ -183,7 +183,7 @@ extern "C" fn view_set_content_scale(this: Id, _: Sel, scale: f64) {
 }
 
 fn scaled_drawable_size(this: Id) -> Size {
-    let scale = views::content_scale(this);
+    let scale = crate::doors::graphics::content_scale(this);
     let frame = view_state(this).frame;
     Size {
         width: (frame.size.width * scale).round(),

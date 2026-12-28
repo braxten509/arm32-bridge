@@ -18,7 +18,6 @@ use super::types::{with_gl_contents, Node, Picture};
 use super::walk::walk_alone;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::{drawing, eagl};
-use crate::apple::screens::views;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 
@@ -27,7 +26,7 @@ use crate::apple_objects::runtime::Id;
 /// The view is shown whole, whatever covers or turns it on the screen. The caller releases the image.
 pub fn view_image(view: Id, updated: bool, scale: f64) -> Id {
     if updated {
-        views::display_pass();
+        crate::doors::graphics::display_pass();
     }
     let node = snapshot(view, &Classes::find(), 0);
     let size = node.pose(0).bounds.size;

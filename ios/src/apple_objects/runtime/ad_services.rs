@@ -69,13 +69,13 @@ extern "C" {
 }
 
 /// The ad services one game has.
-pub(crate) struct AdServices(Vec<&'static [&'static str]>);
+pub struct AdServices(Vec<&'static [&'static str]>);
 
 impl AdServices {
     /// The services whose own class `has_class` finds in the game.
     ///
     /// `IOS_KEEP_ADS=1` leaves them all working, to compare the two.
-    pub(crate) fn in_game(has_class: impl Fn(&str) -> bool) -> AdServices {
+    pub fn in_game(has_class: impl Fn(&str) -> bool) -> AdServices {
         if std::env::var_os("IOS_KEEP_ADS").is_some() {
             return AdServices(Vec::new());
         }
@@ -84,7 +84,7 @@ impl AdServices {
     }
 
     /// Whether a class of the game named `name` belongs to one of them.
-    pub(crate) fn own(&self, name: &str) -> bool {
+    pub fn own(&self, name: &str) -> bool {
         let belongs = |beginning: &&str| {
             name.strip_prefix(*beginning)
                 .is_some_and(|rest| rest.is_empty() || starts_word(rest, only_capitals(beginning)))

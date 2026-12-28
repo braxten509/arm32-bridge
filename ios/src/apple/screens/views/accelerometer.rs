@@ -106,14 +106,7 @@ pub(super) fn register() {
 ///
 /// Allocates a fresh autoreleased `UIAcceleration` per delivery so delegates that retain the
 /// previous sample (such as for shake deltas) observe distinct immutable readings.
-pub(crate) fn deliver_sample(
-    x: f64,
-    y: f64,
-    z: f64,
-    timestamp: f64,
-    shake_peak_magnitude: f64,
-    shake_peak_timestamp: f64,
-) {
+pub fn deliver_sample(x: f64, y: f64, z: f64, timestamp: f64, shake_peak_magnitude: f64, shake_peak_timestamp: f64) {
     update_shake_gesture(shake_peak_magnitude, shake_peak_timestamp);
 
     let Some(&shared) = SHARED_ACCELEROMETER.get() else {
@@ -152,7 +145,7 @@ pub(crate) fn deliver_sample(
 }
 
 /// Resets throttling and cancels any in-progress shake gesture when the game moves to the background.
-pub(crate) fn cancel_shake_for_pause() {
+pub fn cancel_shake_for_pause() {
     *LAST_DELIVERED_TIMESTAMP
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
@@ -171,7 +164,7 @@ pub(crate) fn cancel_shake_for_pause() {
 
 /// Resets throttling, delegate, and shake state between unit tests.
 #[cfg(feature = "own_tests")]
-pub(crate) fn reset_for_tests() {
+pub fn reset_for_tests() {
     *LAST_DELIVERED_TIMESTAMP
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;

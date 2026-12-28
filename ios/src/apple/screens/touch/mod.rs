@@ -11,15 +11,15 @@
 //! Main parts, in order: job submodules (`delivery`, `geometry`, `hit_test`, `objects`,
 //! `test_taps`, and split companion tests), public and crate-internal re-exports, and `register`.
 
-mod delivery;
-mod geometry;
+pub mod delivery;
+pub mod geometry;
 mod hit_test;
 mod holds;
 mod moves;
-mod objects;
-mod samples;
+pub mod objects;
+pub mod samples;
 mod test_pinches;
-mod test_taps;
+pub mod test_taps;
 
 #[cfg(feature = "own_tests")]
 mod delivery_tests;
@@ -38,7 +38,7 @@ pub use delivery::{deliver, fingers_down};
 pub(crate) use geometry::origin_in_window;
 pub(crate) use geometry::screen_to_window_with;
 pub use geometry::window_to_points;
-pub(crate) use geometry::{point_in_view, view_step, view_to_screen, view_to_window, window_to_screen};
+pub(crate) use geometry::{point_in_view, view_to_screen, view_to_window, window_to_screen};
 pub(crate) use hit_test::{hit_test, view_hit_test, view_point_inside};
 pub(crate) use holds::{release_many, take_from_views};
 pub use objects::{location_in, Phase};

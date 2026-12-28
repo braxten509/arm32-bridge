@@ -85,7 +85,7 @@ const LAYER_KEYS: &[(&str, Kind)] = &[
 
 /// Storage type of a Core Animation property key for `valueForKey:` and `setValue:forKey:`.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) enum Kind {
+pub enum Kind {
     Object,
     Double,
     Float,
@@ -100,7 +100,7 @@ pub(crate) enum Kind {
 }
 
 /// Sends a one-argument struct message to `object`, doing nothing if it does not respond.
-pub(crate) fn send_struct<Value: Copy>(object: Id, name: &str, value: Value) {
+pub fn send_struct<Value: Copy>(object: Id, name: &str, value: Value) {
     let selector = runtime::sel(name);
     if let Some(implementation) = runtime::imp_for(object, selector) {
         let method: extern "C" fn(Id, Sel, Value) = unsafe { std::mem::transmute(implementation) };
@@ -109,7 +109,7 @@ pub(crate) fn send_struct<Value: Copy>(object: Id, name: &str, value: Value) {
 }
 
 /// Boxes a C struct into an `NSValue` via class factory selector `name`, returning `0` if unsupported.
-pub(crate) fn boxed<Value: Copy>(name: &str, value: Value) -> Id {
+pub fn boxed<Value: Copy>(name: &str, value: Value) -> Id {
     let class = runtime::class_named("NSValue");
     let selector = runtime::sel(name);
     match runtime::imp_for(class, selector) {
@@ -122,7 +122,7 @@ pub(crate) fn boxed<Value: Copy>(name: &str, value: Value) -> Id {
 }
 
 /// Unboxes a C struct from an `NSValue` via getter selector `name`, returning `None` if absent.
-pub(crate) fn unboxed<Value: Copy>(value: Id, name: &str) -> Option<Value> {
+pub fn unboxed<Value: Copy>(value: Id, name: &str) -> Option<Value> {
     if value == 0 {
         return None;
     }
@@ -133,7 +133,7 @@ pub(crate) fn unboxed<Value: Copy>(value: Id, name: &str) -> Option<Value> {
 }
 
 /// Reads an `NSNumber`'s `f64` value, or returns `0.0` for non-number objects.
-pub(crate) fn number_value(value: Id) -> f64 {
+pub fn number_value(value: Id) -> f64 {
     if collections::is_number(value) {
         collections::number_as_f64(value)
     } else {
@@ -142,7 +142,7 @@ pub(crate) fn number_value(value: Id) -> f64 {
 }
 
 /// Implements `valueForKey:` on Core Animation objects using known typed getters or an arbitrary key store.
-pub(crate) fn kvc_get(object: Id, key: Id, keys: &[(&str, Kind)]) -> Id {
+pub fn kvc_get(object: Id, key: Id, keys: &[(&str, Kind)]) -> Id {
     let name = string::get(key);
     let Some(&(_, kind)) = keys.iter().find(|(known_key, _)| *known_key == name) else {
         let store = property_get(object, "kvcValues").unwrap_or(0) as Id;
@@ -197,7 +197,7 @@ pub(crate) fn kvc_get(object: Id, key: Id, keys: &[(&str, Kind)]) -> Id {
 }
 
 /// Implements `setValue:forKey:` on Core Animation objects using known typed setters or an arbitrary key store.
-pub(crate) fn kvc_set(object: Id, value: Id, key: Id, keys: &[(&str, Kind)]) {
+pub fn kvc_set(object: Id, value: Id, key: Id, keys: &[(&str, Kind)]) {
     let name = string::get(key);
     let known = keys
         .iter()

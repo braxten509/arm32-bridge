@@ -10,13 +10,14 @@
 //! Main parts, in order: helper constructor, coordinate-conversion and hierarchy tests,
 //! frame/autoresizing/sizing tests, and responder/hit-testing tests.
 
+use super::state::{send_rect, view_state, window_of};
 use crate::apple::screens::views::count_as_shown;
 use std::sync::{Mutex, Once};
 
 use super::hierarchy::{
-    attach, view_convert_point_from, view_convert_point_to, view_convert_rect_from, view_convert_rect_to, window_of,
+    attach, view_convert_point_from, view_convert_point_to, view_convert_rect_from, view_convert_rect_to,
 };
-use super::view::{send_rect, send_transform, view_center, view_init_with_frame, view_set_transform, view_state};
+use super::view::{send_transform, view_center, view_init_with_frame, view_set_transform};
 use crate::apple::graphics::geometry::{Point, Rect, Size, Transform, IDENTITY};
 use crate::apple::screens::touch;
 use crate::apple::shared::object::{define_class, methods};

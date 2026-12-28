@@ -1,7 +1,7 @@
 //! Command-line runner for inspecting Mach-O fixups and launching 64-bit iOS app bundles.
 //!
 //! Used by PC test scripts (`ios/tools/run-pc.sh`, `ios/tools/check-fixups.sh`) and developer
-//! runs under QEMU. Uses `gamebridge_ios::loader::{macho, pretend_video, run, trap}`
+//! runs under QEMU. Uses `gamebridge_ios::loader::{macho, pretend_video, start, trap}`
 //! and `gamebridge_offline` (web access, off by default).
 //!
 //! Main parts, in order: usage message, `main` argument dispatch, `go_online`, `run` launcher, and
@@ -27,6 +27,7 @@ fn main() -> ExitCode {
         Some("own-tests") => {
             let wanted = args[2..].iter().find(|arg| !arg.starts_with("--"));
             let ignored = args[2..].iter().any(|arg| arg == "--ignored");
+            gamebridge_ios::open_doors();
             match gamebridge_ios::own_tests::run_all(wanted.map_or("", String::as_str), ignored) {
                 true => ExitCode::SUCCESS,
                 false => ExitCode::FAILURE,
@@ -76,7 +77,7 @@ fn run(app: &str, keep_going: bool) -> ExitCode {
         arm32_bridge::engine::missing_list::keep_in(file.as_ref(), &game.to_string_lossy());
     }
     gamebridge_ios::loader::trap::KEEP_GOING.store(keep_going, std::sync::atomic::Ordering::Relaxed);
-    match gamebridge_ios::loader::run::run(app) {
+    match gamebridge_ios::loader::start::run(app) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("can't start {app}: {error}");

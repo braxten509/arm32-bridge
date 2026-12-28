@@ -555,7 +555,7 @@ define_usize_property!(
 
 /// The newest shader language the iOS a game is told of knows, which is what Metal starts with.
 fn newest_language_version() -> usize {
-    let version = crate::apple::screens::views::reported_system_version();
+    let version = crate::apple::core_data::system_version::reported_system_version();
     let major = version.split('.').next().and_then(|text| text.parse::<u32>().ok());
     let (major, minor) = match major.unwrap_or(0) {
         ..=8 => (1, 0),

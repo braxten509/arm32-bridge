@@ -11,7 +11,6 @@
 //! Main parts, in order: constants and touch-ignoring state, `ignoring_touches`, registration
 //! helpers, `UIApplication` methods, and notification methods.
 
-use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -20,7 +19,6 @@ use super::window::{key_window, WINDOWS};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::controls;
-use crate::apple::services::app;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::define_property;
 use crate::apple::shared::stubs::{
@@ -28,6 +26,7 @@ use crate::apple::shared::stubs::{
     return_true,
 };
 use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::doors::screens as doors;
 use crate::loader::symbols::{leak, Registry};
 
 /// `UIBackgroundRefreshStatusAvailable`.
@@ -234,7 +233,7 @@ extern "C" fn app_windows(_this: Id, _selector: Sel) -> Id {
 }
 
 extern "C" fn app_state(_this: Id, _selector: Sel) -> isize {
-    app::STATE.load(Ordering::SeqCst) as isize
+    doors::app_state() as isize
 }
 
 /// Allowed, as on a phone whose owner left the setting alone; no refresh is ever started here.

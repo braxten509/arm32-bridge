@@ -19,7 +19,7 @@
 //! shared table helpers, and `UITableView` Objective-C methods.
 
 mod band_sizing;
-mod cells;
+pub mod cells;
 mod changes;
 mod choosing;
 mod display;

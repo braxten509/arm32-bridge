@@ -10,6 +10,7 @@
 //! Main parts, in order: dirty limit and thread-local caches, class-lookup tables (`Classes`,
 //! `Kinds`), label look caching, node caching/reuse, and dirty-object invalidation.
 
+use crate::doors::graphics as doors;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -23,7 +24,6 @@ use crate::apple::graphics::drawing::TextLook;
 use crate::apple::graphics::geometry::Transform;
 use crate::apple::graphics::layers;
 use crate::apple::graphics::metal;
-use crate::apple::screens::controls;
 use crate::apple::screens::views::{self, view_state};
 use crate::apple_objects::runtime::{self, Class, Id};
 
@@ -139,7 +139,7 @@ pub(super) fn label_look_kept(label: Id, size: (f64, f64)) -> Option<TextLook> {
         }
     }
     LOOKS_MADE.with(|made| made.set(made.get() + 1));
-    let look = controls::label_look(label);
+    let look = doors::label_look(label);
     if caching {
         LOOKS.with(|looks| looks.borrow_mut()[0].insert(label, (stamp, size, look.clone())));
     }
@@ -211,7 +211,7 @@ pub(super) fn reusable(node: &Node, still: bool) -> bool {
 /// Clears the entire cache when screen size, window turn, or pixel scale changed, or when too
 /// many objects were marked in one burst.
 pub(super) fn commit_dirty() {
-    let screen = (views::screen_points(), views::window_turn(), pixels_per_point());
+    let screen = (doors::screen_points(), doors::window_turn(), pixels_per_point());
     let moved = CACHE_SCREEN.with(|cache_screen| cache_screen.replace(Some(screen))) != Some(screen);
     let dirty = changes::take_dirty();
     let cleared = NODE_CACHE.with(|cache_cell| {

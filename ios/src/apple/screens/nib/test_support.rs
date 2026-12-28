@@ -30,14 +30,14 @@ const ARCHIVE_CODER_VERSION: usize = 9;
 const RO_DATA_MASK: usize = !7;
 const RO_IVARS_OFFSET: usize = 48;
 
-pub(super) static MADE: Mutex<Vec<(Id, &'static str)>> = Mutex::new(Vec::new());
+pub static MADE: Mutex<Vec<(Id, &'static str)>> = Mutex::new(Vec::new());
 
 static RECORDS: Mutex<Option<HashMap<Id, Record>>> = Mutex::new(None);
 static AWAKE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// Archive value entry serialized by `Builder` into a binary `NIBArchive` stream.
 #[derive(Clone)]
-pub(super) enum Put {
+pub enum Put {
     I8(i8),
     I16(i16),
     I32(i32),
@@ -52,22 +52,28 @@ pub(super) enum Put {
 }
 
 /// Builds a binary `NIBArchive` matching Xcode's layout, with object 0 as the root.
-pub(super) struct Builder {
-    pub(super) objects: Vec<(String, Vec<String>, Vec<(String, Put)>)>,
+pub struct Builder {
+    pub objects: Vec<(String, Vec<String>, Vec<(String, Put)>)>,
 }
 
-impl Builder {
-    pub(super) fn new() -> Builder {
+impl Default for Builder {
+    fn default() -> Builder {
         Builder {
             objects: vec![("NSObject".into(), Vec::new(), Vec::new())],
         }
     }
+}
 
-    pub(super) fn object(&mut self, class: &str, values: Vec<(&str, Put)>) -> usize {
+impl Builder {
+    pub fn new() -> Builder {
+        Builder::default()
+    }
+
+    pub fn object(&mut self, class: &str, values: Vec<(&str, Put)>) -> usize {
         self.object_with_fallbacks(class, &[], values)
     }
 
-    pub(super) fn object_with_fallbacks(&mut self, class: &str, fallbacks: &[&str], values: Vec<(&str, Put)>) -> usize {
+    pub fn object_with_fallbacks(&mut self, class: &str, fallbacks: &[&str], values: Vec<(&str, Put)>) -> usize {
         let values = values
             .into_iter()
             .map(|(key, value)| (key.to_string(), value))
@@ -80,30 +86,30 @@ impl Builder {
         self.objects.len() - 1
     }
 
-    pub(super) fn root(&mut self, values: Vec<(&str, Put)>) {
+    pub fn root(&mut self, values: Vec<(&str, Put)>) {
         self.objects[0].2 = values
             .into_iter()
             .map(|(key, value)| (key.to_string(), value))
             .collect();
     }
 
-    pub(super) fn string(&mut self, text: &str) -> usize {
+    pub fn string(&mut self, text: &str) -> usize {
         self.object("NSString", vec![("NS.bytes", Put::Data(text.as_bytes().to_vec()))])
     }
 
-    pub(super) fn list(&mut self, class: &str, entries: &[usize]) -> usize {
+    pub fn list(&mut self, class: &str, entries: &[usize]) -> usize {
         let mut values = vec![("NSInlinedValue", Put::True)];
         values.extend(entries.iter().map(|&entry| ("UINibEncoderEmptyKey", Put::Ref(entry))));
         self.object(class, values)
     }
 
-    pub(super) fn proxy(&mut self, identifier: &str) -> usize {
+    pub fn proxy(&mut self, identifier: &str) -> usize {
         let name = self.string(identifier);
         self.object("UIProxyObject", vec![("UIProxiedObjectIdentifier", Put::Ref(name))])
     }
 
     /// Populates object 0 with standard nib root keys (`objects`, `top`, `connections`, empty windows).
-    pub(super) fn standard_root(&mut self, objects: &[usize], top: &[usize], connections: &[usize]) {
+    pub fn standard_root(&mut self, objects: &[usize], top: &[usize], connections: &[usize]) {
         let objects = self.list("NSArray", objects);
         let top = self.list("NSArray", top);
         let connections = self.list("NSArray", connections);
@@ -116,7 +122,7 @@ impl Builder {
         ]);
     }
 
-    pub(super) fn bytes(&self) -> Vec<u8> {
+    pub fn bytes(&self) -> Vec<u8> {
         let mut class_names: Vec<(String, Vec<String>)> = Vec::new();
         let mut keys: Vec<String> = Vec::new();
         let class_index = |names: &mut Vec<(String, Vec<String>)>, name: &str, fallbacks: &[String]| match names
@@ -199,35 +205,35 @@ impl Builder {
 
 /// Values and events captured by `NibTestRecorder` and related test classes.
 #[derive(Default, Clone)]
-pub(super) struct Record {
-    pub(super) count: i64,
-    pub(super) int32: i32,
-    pub(super) flag: bool,
-    pub(super) alpha: f32,
-    pub(super) size: f64,
-    pub(super) center: Point,
-    pub(super) precise: Point,
-    pub(super) bounds: Rect,
-    pub(super) offset: Size,
-    pub(super) title: String,
-    pub(super) items: Vec<i64>,
-    pub(super) table: Vec<(String, String)>,
-    pub(super) shared: Id,
-    pub(super) image: Id,
-    pub(super) has_count: bool,
-    pub(super) has_missing: bool,
-    pub(super) bytes: Vec<u8>,
-    pub(super) partner: Id,
-    pub(super) thing: Id,
+pub struct Record {
+    pub count: i64,
+    pub int32: i32,
+    pub flag: bool,
+    pub alpha: f32,
+    pub size: f64,
+    pub center: Point,
+    pub precise: Point,
+    pub bounds: Rect,
+    pub offset: Size,
+    pub title: String,
+    pub items: Vec<i64>,
+    pub table: Vec<(String, String)>,
+    pub shared: Id,
+    pub image: Id,
+    pub has_count: bool,
+    pub has_missing: bool,
+    pub bytes: Vec<u8>,
+    pub partner: Id,
+    pub thing: Id,
     /// Order of `-awakeFromNib` among all objects (0 means never woken).
-    pub(super) awake_order: usize,
+    pub awake_order: usize,
     /// The coder passed to `-initWithCoder:`.
-    pub(super) coder: Id,
-    pub(super) partner_when_woken: Id,
-    pub(super) targets: Vec<(Id, String, usize)>,
+    pub coder: Id,
+    pub partner_when_woken: Id,
+    pub targets: Vec<(Id, String, usize)>,
 }
 
-pub(super) fn floats(prefix: u8, list: &[f32]) -> Vec<u8> {
+pub fn floats(prefix: u8, list: &[f32]) -> Vec<u8> {
     let mut out = vec![prefix];
     for value in list {
         out.extend(value.to_le_bytes());
@@ -235,7 +241,7 @@ pub(super) fn floats(prefix: u8, list: &[f32]) -> Vec<u8> {
     out
 }
 
-pub(super) fn text_of(archive: &Archive, value: Option<&Value>) -> String {
+pub fn text_of(archive: &Archive, value: Option<&Value>) -> String {
     let Some(&Value::Object(index)) = value else {
         panic!("not an object: {value:?}")
     };
@@ -245,7 +251,7 @@ pub(super) fn text_of(archive: &Archive, value: Option<&Value>) -> String {
     String::from_utf8(bytes.clone()).unwrap()
 }
 
-pub(super) fn record(object: Id) -> Record {
+pub fn record(object: Id) -> Record {
     RECORDS
         .lock()
         .unwrap()
@@ -255,14 +261,14 @@ pub(super) fn record(object: Id) -> Record {
         .unwrap_or_default()
 }
 
-pub(super) fn ask<ResultType>(coder: Id, selector: &str, key: &str) -> ResultType {
+pub fn ask<ResultType>(coder: Id, selector: &str, key: &str) -> ResultType {
     let implementation =
         runtime::imp_for(coder, runtime::sel(selector)).unwrap_or_else(|| panic!("the coder can't answer {selector}"));
     let method: extern "C" fn(Id, Sel, Id) -> ResultType = unsafe { std::mem::transmute_copy(&implementation) };
     method(coder, runtime::sel(selector), string::make(key))
 }
 
-pub(super) fn test_classes() {
+pub fn test_classes() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         run::setup();
@@ -308,17 +314,17 @@ pub(super) fn test_classes() {
     });
 }
 
-pub(super) fn new_object(class: &str) -> Id {
+pub fn new_object(class: &str) -> Id {
     let object = runtime::send(runtime::class_named(class), "alloc", &[]);
     runtime::send(object, "init", &[])
 }
 
-pub(super) fn class_of(object: Id) -> String {
+pub fn class_of(object: Id) -> String {
     let runtime_lock = runtime::lock();
     runtime_lock.class_name(runtime_lock.class_of(object))
 }
 
-pub(super) fn nib_from(bytes: &[u8]) -> Id {
+pub fn nib_from(bytes: &[u8]) -> Id {
     let nib = runtime::send(
         runtime::class_named("UINib"),
         "nibWithData:bundle:",
@@ -328,7 +334,7 @@ pub(super) fn nib_from(bytes: &[u8]) -> Id {
     nib
 }
 
-pub(super) fn small_nib(count: i8) -> Vec<u8> {
+pub fn small_nib(count: i8) -> Vec<u8> {
     let mut builder = Builder::new();
     let thing = builder.object("NibTestRecorder", vec![("count", Put::I8(count))]);
     builder.standard_root(&[thing], &[thing], &[]);
@@ -336,12 +342,12 @@ pub(super) fn small_nib(count: i8) -> Vec<u8> {
 }
 
 /// Creates a live `UINibDecoder` positioned at the root object of `builder`.
-pub(super) fn coder_for(builder: &Builder) -> Id {
+pub fn coder_for(builder: &Builder) -> Id {
     test_classes();
     new_coder(Arc::new(parse(&builder.bytes()).unwrap()), 0, 0, 0)
 }
 
-pub(super) extern "C" fn recorder_set_thing(this: Id, _: Sel, thing: Id) {
+pub extern "C" fn recorder_set_thing(this: Id, _: Sel, thing: Id) {
     change(this, |recorded| recorded.thing = thing);
 }
 

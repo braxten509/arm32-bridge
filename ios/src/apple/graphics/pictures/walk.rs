@@ -9,6 +9,7 @@
 //! Main parts, in order: facing constant and thread-local group/still state, public flattening
 //! and geometry helpers (`flatten`, `screen_box`, `meet`), frame/place helpers, and `walk_node`.
 
+use crate::doors::graphics as doors;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,7 +23,6 @@ use super::types::{
 };
 use crate::apple::graphics::geometry::{concat_3d, Point, Rect, Transform, Transform3D};
 use crate::apple::graphics::layers::affine_to_3d;
-use crate::apple::screens::views;
 
 /// The turn (3x3, a point a row on the left) of the window's plane: none.
 pub(super) const FACING_VIEWER: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
@@ -48,13 +48,13 @@ pub(super) struct Still {
 }
 
 /// The pictures under `node` (a window, at the screen's top-left, turned
-/// as an old app's window is: `views::window_turn`), back to front.
+/// as an old app's window is: `doors::window_turn`), back to front.
 pub fn flatten(node: &Node) -> Vec<Picture> {
     let mut out = Vec::new();
     // A window clips nothing (its own clipsToBounds aside), the screen does:
     // on an iPhone 5 a 320x480 window still shows its views below 480. The
     // area reaches over the window too; past the screen the phone cuts it.
-    let (wide, high, _) = views::screen_points();
+    let (wide, high, _) = doors::screen_points();
     let area = Rect::new(
         0.0,
         0.0,
@@ -64,7 +64,7 @@ pub fn flatten(node: &Node) -> Vec<Picture> {
     walk(
         node,
         0,
-        views::window_turn().map(|turn| (Proj::affine(turn), None)),
+        doors::window_turn().map(|turn| (Proj::affine(turn), None)),
         FACING_VIEWER,
         1.0,
         area,
@@ -117,7 +117,7 @@ pub(crate) fn meet(first: Rect, second: Rect) -> Rect {
 
 /// `flatten` in coming frame `frame_index` (see `Sampling`).
 pub(super) fn flatten_at(node: &Node, frame_index: usize) -> Vec<Picture> {
-    let (wide, high, _) = views::screen_points();
+    let (wide, high, _) = doors::screen_points();
     let area = Rect::new(
         0.0,
         0.0,
@@ -128,7 +128,7 @@ pub(super) fn flatten_at(node: &Node, frame_index: usize) -> Vec<Picture> {
     walk(
         node,
         frame_index,
-        views::window_turn().map(|turn| (Proj::affine(turn), None)),
+        doors::window_turn().map(|turn| (Proj::affine(turn), None)),
         FACING_VIEWER,
         1.0,
         area,

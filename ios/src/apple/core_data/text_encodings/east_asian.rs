@@ -73,7 +73,7 @@ pub(super) fn letters(encoding: u32) -> Option<Letters> {
 }
 
 /// The letter of a pair of bytes in one of the plain two-byte encodings.
-pub(super) fn letter_of(encoding: &'static Encoding, bytes: &[u8]) -> Option<char> {
+pub fn letter_of(encoding: &'static Encoding, bytes: &[u8]) -> Option<char> {
     let text = encoding.decode_without_bom_handling_and_without_replacement(bytes)?;
     let mut letters = text.chars();
     letters.next().filter(|_| letters.next().is_none())

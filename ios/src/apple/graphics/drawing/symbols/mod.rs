@@ -14,8 +14,9 @@ mod marks;
 mod painting;
 mod reading;
 mod sizes;
-mod wheel;
+pub mod wheel;
 
+use crate::doors::graphics as doors;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -99,7 +100,7 @@ pub fn symbol_picture_sized(name: &str, size: Size, weight: f64) -> Id {
 
 /// An autoreleased picture of a symbol as large as Apple's, or 0 for a name that isn't one.
 pub fn symbol_picture_in(name: &str, look: &SymbolLook) -> Id {
-    let screen_scale = views::screen_points().2.max(1.0);
+    let screen_scale = doors::screen_points().2.max(1.0);
     let metrics = sizes::metrics_for(name, look.points, look.weight_level, look.scale, screen_scale);
     let size = Size {
         width: metrics.width,
@@ -121,7 +122,7 @@ fn picture_later(name: &str, look: &SymbolLook, size: Size, mode: i64) -> Id {
     if reading::read(name).is_none() {
         return 0;
     }
-    let scale = views::screen_points().2.max(1.0);
+    let scale = doors::screen_points().2.max(1.0);
     let pixels = |side: f64| (side * scale).ceil().max(1.0) as u32;
     let (name, look) = (name.to_string(), *look);
     counted::autorelease(views::make_image(ImageInfo {

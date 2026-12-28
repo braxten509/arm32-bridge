@@ -48,13 +48,13 @@ pub(super) fn register() {
 }
 
 /// A new list whose items start at `first`.
-pub(in crate::apple::core_data) fn make(format: &str, first: i64) -> Id {
+pub fn make(format: &str, first: i64) -> Id {
     let list = runtime::send(runtime::class_named("NSTextList"), "alloc", &[]);
     init(list, 0, string::hand_out(format), 0, first as isize)
 }
 
 /// The marker's form, such as `{decimal}.`.
-pub(in crate::apple::core_data) fn format_of(this: Id) -> String {
+pub fn format_of(this: Id) -> String {
     match property_get(this, FORMAT).unwrap_or(0) as Id {
         0 => String::new(),
         text => string::get(text),
@@ -91,7 +91,7 @@ extern "C" fn list_options(this: Id, _: Sel) -> usize {
     property_get(this, CHOICES).unwrap_or(0) as usize
 }
 
-pub(in crate::apple::core_data) extern "C" fn start(this: Id, _: Sel) -> isize {
+pub extern "C" fn start(this: Id, _: Sel) -> isize {
     property_get(this, START).unwrap_or(1) as isize
 }
 
@@ -169,7 +169,7 @@ fn picture(name: &str) -> Option<&'static str> {
 }
 
 /// The marker before the item with this number.
-pub(in crate::apple::core_data) fn marker(format: &str, number: i64) -> String {
+pub fn marker(format: &str, number: i64) -> String {
     let Some(name) = name_in(format) else {
         return format.to_string();
     };

@@ -22,7 +22,7 @@ struct AnswerBlock {
 }
 
 /// A heap block that gives its first call's arguments to `work`; the caller releases it.
-pub(crate) fn answer_block(work: Work) -> usize {
+pub fn answer_block(work: Work) -> usize {
     /// Its reserved word, the block's size, and the helpers that copy and free what it holds.
     static DESCRIPTOR: OnceLock<[usize; 4]> = OnceLock::new();
     let size = std::mem::size_of::<AnswerBlock>();
@@ -54,7 +54,7 @@ struct RepeatingBlock {
 }
 
 /// A heap block that runs `work` each time it is called, as a menu action's handler may be; the caller releases it.
-pub(crate) fn repeating_block(work: Repeated) -> usize {
+pub fn repeating_block(work: Repeated) -> usize {
     static DESCRIPTOR: OnceLock<[usize; 4]> = OnceLock::new();
     let size = std::mem::size_of::<RepeatingBlock>();
     let descriptor = DESCRIPTOR.get_or_init(|| [0, size, keep as usize, free_repeating as usize]);
@@ -96,7 +96,7 @@ struct ConvertingBlock {
 }
 
 /// A heap block that answers each call with what `work` makes of its argument; the caller releases it.
-pub(crate) fn converting_block(work: Converting) -> usize {
+pub fn converting_block(work: Converting) -> usize {
     static DESCRIPTOR: OnceLock<[usize; 4]> = OnceLock::new();
     let size = std::mem::size_of::<ConvertingBlock>();
     let descriptor = DESCRIPTOR.get_or_init(|| [0, size, keep as usize, free_converting as usize]);

@@ -40,7 +40,7 @@ thread_local! {
 }
 
 /// Reports whether any scroll view is actively dragging, coasting, or sliding.
-pub(crate) fn scrolling() -> bool {
+pub fn scrolling() -> bool {
     scroll_drag::any_dragging() || scroll_motion::any_coasting() || scroll_motion::any_sliding()
 }
 
@@ -48,7 +48,7 @@ pub(crate) fn scrolling() -> bool {
 ///
 /// Covers active finger drags, coasting, bouncing, and paging settle slides (when UIKit runs
 /// the main run loop in `UITrackingRunLoopMode`), excluding animated `-setContentOffset:`.
-pub(crate) fn tracking() -> bool {
+pub fn tracking() -> bool {
     #[cfg(feature = "own_tests")]
     if let Some(enabled) = TEST_TRACKING.with(|cell| cell.get()) {
         return enabled;
@@ -58,7 +58,7 @@ pub(crate) fn tracking() -> bool {
 
 /// Overrides `tracking()` on the current thread during unit tests.
 #[cfg(feature = "own_tests")]
-pub(crate) fn set_test_tracking(enabled: Option<bool>) {
+pub fn set_test_tracking(enabled: Option<bool>) {
     TEST_TRACKING.with(|cell| cell.set(enabled));
 }
 
@@ -162,12 +162,12 @@ pub(super) fn movable_axes(view: Id) -> u8 {
 }
 
 /// Returns a scroll view's current `contentOffset`, which equals its `bounds.origin`.
-pub(crate) fn content_offset_of(view: Id) -> Point {
+pub fn content_offset_of(view: Id) -> Point {
     view_state(view).bounds_origin
 }
 
 /// The empty room around a scroll view's content: the game's, and what a bar and a refresh control take above.
-pub(crate) fn insets_around(view: Id) -> Insets {
+pub fn insets_around(view: Id) -> Insets {
     let own: Insets = match property_get(view, "contentInset") {
         Some(pointer) => unsafe { *(pointer as *const Insets) },
         None => Insets::default(),
@@ -179,7 +179,7 @@ pub(crate) fn insets_around(view: Id) -> Insets {
 }
 
 /// Clamps `offset` between the scroll view's inset start and inset end bounds.
-pub(crate) fn clamp_content_offset(view: Id, offset: Point) -> Point {
+pub fn clamp_content_offset(view: Id, offset: Point) -> Point {
     let size = view_state(view).frame.size;
     let inset = insets_around(view);
     let (min_x, max_x) = (
@@ -202,7 +202,7 @@ extern "C" fn scroll_change_enabled(this: Id, selector: Sel, enabled: u8) {
 }
 
 /// Moves a scroll view at rest back when it shows a place past the end of its content.
-pub(crate) fn stay_within_end(view: Id) {
+pub fn stay_within_end(view: Id) {
     let moving = |name: &str| runtime::send(view, name, &[]) & 0xFF != 0;
     if moving("isDragging") || moving("isDecelerating") {
         return;
@@ -354,7 +354,7 @@ extern "C" fn scroll_set_content_offset_animated(this: Id, _: Sel, offset: Point
 }
 
 /// Scrolls to `offset` the way a game would ask for it.
-pub(crate) fn scroll_to_offset(view: Id, offset: Point, animated: bool) {
+pub fn scroll_to_offset(view: Id, offset: Point, animated: bool) {
     let selector = runtime::sel("setContentOffset:animated:");
     if let Some(found) = runtime::imp_for(view, selector) {
         let method: extern "C" fn(Id, Sel, Point, u8) = unsafe { std::mem::transmute(found) };

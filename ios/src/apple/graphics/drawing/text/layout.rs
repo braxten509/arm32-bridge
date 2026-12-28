@@ -34,7 +34,7 @@ const FIT: f64 = 0.001;
 
 /// What counts for the height of a line.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Heights {
+pub enum Heights {
     /// The asked fonts, without the gap between lines: as strings and labels are drawn.
     Asked,
     AskedWithGap,
@@ -56,30 +56,30 @@ pub(crate) type FreeParts<'a> = &'a dyn Fn(f64, f64, usize) -> Vec<(f64, f64)>;
 
 /// Where text may go.
 #[derive(Clone, Copy)]
-pub(crate) struct Room<'a> {
+pub struct Room<'a> {
     /// Infinite: lines are as long as they need to be.
-    pub(crate) width: f64,
-    pub(crate) height: f64,
+    pub width: f64,
+    pub height: f64,
     /// The most lines, 0 for any number.
-    pub(crate) lines: usize,
+    pub lines: usize,
     /// Only the first paragraph, on one line.
-    pub(crate) single: bool,
+    pub single: bool,
     /// Some: breaks lines after words (or anywhere for `CHARACTER_WRAP`) and cuts the last one shown this way; None:
     /// each paragraph as its own style says.
-    pub(crate) line_break: Option<isize>,
+    pub line_break: Option<isize>,
     /// How the last line that fits is cut when the text goes on.
-    pub(crate) cuts_last: Option<isize>,
+    pub cuts_last: Option<isize>,
     /// Where in the text to begin: the text before it is somewhere else.
-    pub(crate) from: usize,
-    pub(crate) heights: Heights,
+    pub from: usize,
+    pub heights: Heights,
     /// Some: text flows around something, so a line may come in several parts, or stand lower.
-    pub(crate) free: Option<FreeParts<'a>>,
+    pub free: Option<FreeParts<'a>>,
     /// Some: has a last word on where each line and its letters stand.
-    pub(crate) adjust: Option<&'a dyn Fn(&mut Line)>,
+    pub adjust: Option<&'a dyn Fn(&mut Line)>,
 }
 
 impl Room<'_> {
-    pub(crate) fn wide(width: f64) -> Self {
+    pub fn wide(width: f64) -> Self {
         Room {
             width,
             height: f64::INFINITY,
@@ -97,36 +97,36 @@ impl Room<'_> {
 
 /// One line; heights are measured down from the top of the text.
 #[derive(Clone)]
-pub(crate) struct Line {
+pub struct Line {
     /// The text it stands for, with its line end and what was cut from it.
-    pub(crate) units: Range<usize>,
+    pub units: Range<usize>,
     /// With the room before and after the paragraph.
-    pub(crate) row: (f64, f64),
-    pub(crate) top: f64,
-    pub(crate) height: f64,
+    pub row: (f64, f64),
+    pub top: f64,
+    pub height: f64,
     /// The line the letters stand on.
-    pub(crate) baseline: f64,
+    pub baseline: f64,
     /// Where the letters start, and how much of the width they take with spaces at the end.
-    pub(crate) left: f64,
-    pub(crate) width: f64,
-    pub(crate) pieces: Vec<Piece>,
+    pub left: f64,
+    pub width: f64,
+    pub pieces: Vec<Piece>,
     /// Below the line for its lowest letter, before any set line height.
     pub(crate) descent: f64,
     /// How far in its paragraph wants it to start.
     pub(crate) indent: f64,
     /// How much of `height`, and of `row`, only keeps the next line away.
-    pub(crate) spacing: f64,
-    pub(crate) after: f64,
+    pub spacing: f64,
+    pub after: f64,
     /// The left and right edge of the room it was given.
-    pub(crate) span: (f64, f64),
+    pub span: (f64, f64),
 }
 
 /// Text in its lines.
 #[derive(Clone, Default)]
-pub(crate) struct Laid {
-    pub(crate) lines: Vec<Line>,
+pub struct Laid {
+    pub lines: Vec<Line>,
     /// Whether the last line only stands for the end of a line before it, or for no text at all.
-    pub(crate) ends_empty: bool,
+    pub ends_empty: bool,
 }
 
 impl Laid {
@@ -154,14 +154,14 @@ impl Laid {
         }
     }
 
-    pub(crate) fn height(&self) -> f64 {
+    pub fn height(&self) -> f64 {
         let bottoms = self.lines.iter().map(|line| line.row.0 + line.row.1);
         bottoms.fold(0.0, f64::max)
     }
 }
 
 /// Lays `rich` out in `room`.
-pub(crate) fn lay_out(rich: &Rich, room: &Room) -> Laid {
+pub fn lay_out(rich: &Rich, room: &Room) -> Laid {
     let mut setter = Setter {
         rich,
         room,
@@ -236,7 +236,7 @@ struct Setting<'a> {
 }
 
 /// A paragraph measured for Core Text, which places lines itself; places count from the start of the whole text.
-pub(crate) struct Measured<'a>(Setting<'a>);
+pub struct Measured<'a>(Setting<'a>);
 
 impl<'a> Measured<'a> {
     /// The paragraph that begins at `start`.

@@ -1,7 +1,7 @@
 //! CoreMedia `CMSampleBuffer`, `CMBlockBuffer`, and `CMFormatDescription` stand-ins.
 //!
 //! Used by `super::{lifetime, mod}` and `super::super::video_assets` (via `make_audio_sample`).
-//! Uses `super::{lifetime, pixel_buffer, time}`, `crate::apple::audio::audio_file::Asbd`,
+//! Uses `super::{lifetime, pixel_buffer, time}`, `crate::apple::shared::sound_format::Asbd`,
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: error constants and global sample/part tables, `Sample` and `Part` types,
@@ -12,8 +12,8 @@ use super::block_memory::BorrowedMemory;
 use super::lifetime::{new_object, retained};
 use super::pixel_buffer::with_buffer;
 use super::time::CmTime;
-use crate::apple::audio::audio_file::Asbd;
 use crate::apple::shared::counted;
+use crate::apple::shared::sound_format::Asbd;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 use std::collections::HashMap;
@@ -30,7 +30,7 @@ static PARTS: Mutex<Option<HashMap<Id, Part>>> = Mutex::new(None);
 
 /// Codec and parameter-set metadata stored on a video `CMFormatDescription`.
 #[derive(Clone, Debug)]
-pub(crate) struct VideoDescription {
+pub struct VideoDescription {
     pub(crate) codec: u32,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -58,9 +58,9 @@ pub struct Sample {
 }
 
 /// Shared bytes and format metadata backing a `CMBlockBuffer` or `CMFormatDescription`.
-pub(crate) struct Part {
+pub struct Part {
     pub(crate) data: Arc<Vec<u8>>,
-    pub(crate) format: Option<Arc<Asbd>>,
+    pub format: Option<Arc<Asbd>>,
     pub(crate) media_type: u32,
     pub(crate) media_subtype: u32,
     pub(crate) width: u32,
@@ -146,7 +146,7 @@ pub fn make_audio_sample(data: Vec<u8>, format: Asbd, samples: usize, frames: us
 }
 
 /// Creates a standalone `CMBlockBuffer` backed by `data`.
-pub(crate) fn make_block_part(data: Vec<u8>) -> Id {
+pub fn make_block_part(data: Vec<u8>) -> Id {
     let object = new_object("CMBlockBuffer");
     PARTS
         .lock()
@@ -172,7 +172,7 @@ pub(crate) fn make_block_part(data: Vec<u8>) -> Id {
 }
 
 /// Creates a standalone video `CMFormatDescription` with optional retained `extensions` dictionary.
-pub(crate) fn make_video_description_part(video: VideoDescription, extensions: Id) -> Id {
+pub fn make_video_description_part(video: VideoDescription, extensions: Id) -> Id {
     if extensions != 0 {
         counted::retain(extensions);
     }
@@ -201,7 +201,7 @@ pub(crate) fn make_video_description_part(video: VideoDescription, extensions: I
 }
 
 /// Creates a sound's `CMFormatDescription` with optional retained `extensions` dictionary.
-pub(crate) fn make_audio_description_part(format: Asbd, extensions: Id) -> Id {
+pub fn make_audio_description_part(format: Asbd, extensions: Id) -> Id {
     if extensions != 0 {
         counted::retain(extensions);
     }
@@ -230,7 +230,7 @@ pub(crate) fn make_audio_description_part(format: Asbd, extensions: Id) -> Id {
 }
 
 /// Creates a `CMFormatDescription` of any media kind, retaining `extensions`.
-pub(crate) fn make_description_part(media_type: u32, media_subtype: u32, extensions: Id) -> Id {
+pub fn make_description_part(media_type: u32, media_subtype: u32, extensions: Id) -> Id {
     if extensions != 0 {
         counted::retain(extensions);
     }
@@ -259,7 +259,7 @@ pub(crate) fn make_description_part(media_type: u32, media_subtype: u32, extensi
 }
 
 /// How long each sample lasts when `samples` of them last `total` together.
-pub(crate) fn per_sample(total: CmTime, samples: usize) -> CmTime {
+pub fn per_sample(total: CmTime, samples: usize) -> CmTime {
     let count = i64::try_from(samples).unwrap_or(i64::MAX);
     if count <= 1 || !total.is_numeric() {
         return total;
@@ -281,7 +281,7 @@ pub(crate) fn per_sample(total: CmTime, samples: usize) -> CmTime {
 }
 
 /// How long `samples` of them last when each lasts `each`.
-pub(crate) fn whole_duration(each: CmTime, samples: usize) -> CmTime {
+pub fn whole_duration(each: CmTime, samples: usize) -> CmTime {
     if samples <= 1 || !each.is_numeric() {
         return each;
     }
@@ -293,12 +293,12 @@ pub(crate) fn whole_duration(each: CmTime, samples: usize) -> CmTime {
 }
 
 /// How long all of a buffer's samples last.
-pub(crate) fn sample_total_duration(sample: Id) -> CmTime {
+pub fn sample_total_duration(sample: Id) -> CmTime {
     with_sample(sample, |entry| entry.duration).unwrap_or(CmTime::INVALID)
 }
 
 /// The bytes all of a buffer's samples take.
-pub(crate) fn sample_total_size(sample: Id) -> usize {
+pub fn sample_total_size(sample: Id) -> usize {
     with_sample(sample, |entry| {
         if !entry.sample_sizes.is_empty() {
             entry.sample_sizes.iter().sum()
@@ -313,7 +313,7 @@ pub(crate) fn sample_total_size(sample: Id) -> usize {
 
 /// Creates a `CMSampleBuffer` from an existing `CMBlockBuffer` and `CMFormatDescription`, retaining both.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn make_sample_with_parts(
+pub fn make_sample_with_parts(
     block: Id,
     description: Id,
     time: CmTime,
@@ -346,7 +346,7 @@ pub(crate) fn make_sample_with_parts(
 }
 
 /// Runs `callback` with an immutable reference to a tracked `CMSampleBuffer`.
-pub(crate) fn with_sample_ref<Output>(object: Id, callback: impl FnOnce(&Sample) -> Output) -> Option<Output> {
+pub fn with_sample_ref<Output>(object: Id, callback: impl FnOnce(&Sample) -> Output) -> Option<Output> {
     SAMPLES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -356,17 +356,17 @@ pub(crate) fn with_sample_ref<Output>(object: Id, callback: impl FnOnce(&Sample)
 }
 
 /// Runs `callback` with a mutable reference to a tracked `CMSampleBuffer`.
-pub(crate) fn with_sample_mut<Output>(object: Id, callback: impl FnOnce(&mut Sample) -> Output) -> Option<Output> {
+pub fn with_sample_mut<Output>(object: Id, callback: impl FnOnce(&mut Sample) -> Output) -> Option<Output> {
     with_sample(object, callback)
 }
 
 /// Runs `callback` with an immutable reference to a tracked `CMBlockBuffer` or `CMFormatDescription`.
-pub(crate) fn with_part_ref<Output>(object: Id, callback: impl FnOnce(&Part) -> Output) -> Option<Output> {
+pub fn with_part_ref<Output>(object: Id, callback: impl FnOnce(&Part) -> Output) -> Option<Output> {
     with_part(object, callback)
 }
 
 /// Runs `callback` with a mutable reference to a tracked `CMBlockBuffer` or `CMFormatDescription`.
-pub(crate) fn with_part_mut<Output>(object: Id, callback: impl FnOnce(&mut Part) -> Output) -> Option<Output> {
+pub fn with_part_mut<Output>(object: Id, callback: impl FnOnce(&mut Part) -> Output) -> Option<Output> {
     PARTS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -527,7 +527,7 @@ extern "C" fn sample_data_is_ready(sample: Id) -> u8 {
 }
 
 /// Implements `CMSampleBufferGetDataBuffer`; returns an attached or lazily created `CMBlockBuffer`.
-pub(crate) extern "C" fn sample_data_buffer(sample: Id) -> Id {
+pub extern "C" fn sample_data_buffer(sample: Id) -> Id {
     let existing = with_sample(sample, |entry| {
         if entry.block != 0 {
             Some(entry.block)
@@ -544,7 +544,7 @@ pub(crate) extern "C" fn sample_data_buffer(sample: Id) -> Id {
     part(sample, |entry| &mut entry.block, "CMBlockBuffer")
 }
 
-pub(crate) extern "C" fn sample_format_description(sample: Id) -> Id {
+pub extern "C" fn sample_format_description(sample: Id) -> Id {
     if with_sample(sample, |_| ()).is_none() {
         return 0;
     }

@@ -19,7 +19,7 @@ const CREDENTIAL_SESSION_PERSISTENCE: usize = 1;
 const IDENTITY: &str = "credentialIdentity";
 const CERTIFICATES: &str = "credentialCertificates";
 
-pub(super) fn register() {
+pub fn register() {
     let credential_class = define_class("NSURLCredential", "NSObject", 40);
     class_methods(
         credential_class,

@@ -261,7 +261,7 @@ pub fn is_proxy_class(class: Class) -> bool {
 /// A 64-bit message found no method from `start`: the method to run
 /// instead, with `*receiver` possibly replaced (a forwarding target).
 /// None: report it as missing.
-pub(crate) fn after_miss(receiver: &mut Id, start: Class, selector: Sel, caller: usize) -> Option<Imp> {
+pub fn after_miss(receiver: &mut Id, start: Class, selector: Sel, caller: usize) -> Option<Imp> {
     if let Some(answer) = super::endings::answer_for(*receiver, selector, caller) {
         return Some(answer);
     }

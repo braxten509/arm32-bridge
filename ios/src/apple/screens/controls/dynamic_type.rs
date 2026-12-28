@@ -94,7 +94,7 @@ const FONT_WEIGHTS: [(&str, f32, &str); 9] = [
 static PREFERRED_CATEGORY: OnceLock<Id> = OnceLock::new();
 
 /// Registers the constants, the category functions and the `UIFont` and `UIApplication` methods.
-pub(super) fn register(registry: &mut Registry) {
+pub fn register(registry: &mut Registry) {
     for (index, (symbol, value)) in CONTENT_SIZE_CATEGORIES.into_iter().enumerate() {
         let object = string::make(value);
         if index == LARGE_CATEGORY {
@@ -240,7 +240,7 @@ pub(super) fn preferred(style: Id, traits: Id) -> Preferred {
 }
 
 /// The system's face of the weight nearest to `weight`.
-pub(super) fn face_for_weight(weight: f64) -> SystemFace {
+pub fn face_for_weight(weight: f64) -> SystemFace {
     SystemFace::of_name(font_name_for_weight(weight)).unwrap_or(SystemFace::REGULAR)
 }
 
@@ -255,7 +255,7 @@ pub(super) fn font_name_for_weight(weight: f64) -> &'static str {
 }
 
 /// Returns a font with `text_style` and explicit `weight` at the default content size category.
-pub(super) fn styled_font_with_weight(style_name: &str, weight: f64) -> Id {
+pub fn styled_font_with_weight(style_name: &str, weight: f64) -> Id {
     let size = form_of(string::hand_out(style_name)).size(USUAL_SIZE);
     let share = line_share_of_style(style_name, size);
     style_font(font_name_for_weight(weight), size, share, style_name)

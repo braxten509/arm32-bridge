@@ -20,16 +20,16 @@ const FIT: f64 = 0.001;
 
 /// Glyphs of one look, or a tab or picture, whose one glyph only takes room.
 #[derive(Clone)]
-pub(crate) struct Piece {
-    pub(crate) style: Arc<Style>,
-    pub(crate) left: f64,
-    pub(crate) width: f64,
-    pub(crate) stretch: Stretch,
-    pub(crate) kind: Kind,
+pub struct Piece {
+    pub style: Arc<Style>,
+    pub left: f64,
+    pub width: f64,
+    pub stretch: Stretch,
+    pub kind: Kind,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Kind {
+pub enum Kind {
     Letters,
     /// The "…" in place of what was cut.
     Dots,

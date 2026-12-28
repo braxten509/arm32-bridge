@@ -12,11 +12,11 @@
 //! Main parts, in order: the tables' types (`Described`, `Kind`, `Answer`, `Told`), `describe`, `extend`, the
 //! lookup, getters and setters, answers, and makers.
 
-mod coding;
+pub mod coding;
 mod screens;
-mod types;
+pub mod types;
 
-pub(crate) use coding::add_coding;
+pub use coding::add_coding;
 pub use types::{encoding, wide_encoding};
 
 use std::collections::hash_map::Entry;
@@ -28,9 +28,9 @@ use screens::{leave, start_shown};
 use super::object::{capitalized, class_methods, define_class, methods};
 use super::properties::{property_get, property_set, property_set_object};
 use super::{counted, done_blocks};
+use crate::apple::core_data::run_loop::later::call_block_later_releasing;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect};
-use crate::apple::screens::controls::call_block_later_releasing;
 use crate::apple::services::extras;
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 
@@ -304,7 +304,7 @@ fn answer_of(object: Id, selector: Sel) -> Option<Answer> {
 }
 
 /// The described properties of an object, its parents' too.
-pub(crate) fn all_properties(object: Id) -> Vec<(&'static str, Kind)> {
+pub fn all_properties(object: Id) -> Vec<(&'static str, Kind)> {
     let own = OWN.read().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some(own) = own.as_ref() else {
         return Vec::new();

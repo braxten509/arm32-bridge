@@ -14,10 +14,11 @@ use super::appearance::hidden;
 use super::geometry::bounds;
 use super::state::{anchor, is_kind, read, sublayers_of, view_of, with, z_position};
 use crate::apple::core_data::collections;
-use crate::apple::screens::views::{detach as detach_view, view_state, view_state_mut};
+use crate::apple::screens::views::{view_state, view_state_mut};
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple::shared::properties::{property_set, property_set_object};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::doors::graphics::detach as detach_view;
 
 const MAX_TREE_DEPTH: usize = 256;
 

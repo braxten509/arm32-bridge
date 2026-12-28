@@ -31,7 +31,7 @@ impl Passing {
     }
 
     /// Tells `controller` and those inside its `view` that they go.
-    pub(super) fn leaving(controller: Id, view: Id, animated: bool) -> Passing {
+    pub fn leaving(controller: Id, view: Id, animated: bool) -> Passing {
         Passing::told(controller, view, "disappearing", |screen| {
             will_disappear(screen, animated)
         })

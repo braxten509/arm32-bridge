@@ -82,7 +82,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// Looks up an instance variable by name on `class` or its superclasses (dynamic or compiled).
-pub(crate) extern "C" fn get_instance_variable(class: Class, name: *const libc::c_char) -> usize {
+pub extern "C" fn get_instance_variable(class: Class, name: *const libc::c_char) -> usize {
     if class == 0 || name.is_null() {
         return 0;
     }

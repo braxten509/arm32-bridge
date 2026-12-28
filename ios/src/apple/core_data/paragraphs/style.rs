@@ -112,19 +112,19 @@ pub(super) fn register() {
 }
 
 /// The value of a setting, also while nobody has set it.
-pub(in crate::apple::core_data) fn word(style: Id, name: &str) -> u64 {
+pub fn word(style: Id, name: &str) -> u64 {
     stored_setting(style, name).unwrap_or_else(|| {
         let known = SETTINGS.iter().find(|(known, _, _)| *known == name);
         known.map_or(0, |(_, setting, _)| first_value(*setting))
     })
 }
 
-pub(in crate::apple::core_data) fn number(style: Id, name: &str) -> f64 {
+pub fn number(style: Id, name: &str) -> f64 {
     f64::from_bits(word(style, name))
 }
 
 /// Tells a new style one of its measures.
-pub(in crate::apple::core_data) fn set_number(style: Id, name: &'static str, value: f64) {
+pub fn set_number(style: Id, name: &'static str, value: f64) {
     property_set(style, name, value.to_bits());
 }
 
@@ -225,7 +225,7 @@ extern "C" fn text_lists(this: Id, _: Sel) -> Id {
     }
 }
 
-pub(in crate::apple::core_data) extern "C" fn tab_stops(this: Id, _: Sel) -> Id {
+pub extern "C" fn tab_stops(this: Id, _: Sel) -> Id {
     stored_setting_object(this).unwrap_or_else(|| {
         let tabs: Vec<Id> = (1..=USUAL_TABS)
             .map(|place| tab::make(0, place as f64 * USUAL_TAB_DISTANCE, 0))
@@ -236,7 +236,7 @@ pub(in crate::apple::core_data) extern "C" fn tab_stops(this: Id, _: Sel) -> Id 
     })
 }
 
-pub(in crate::apple::core_data) extern "C" fn set_tab_stops(this: Id, _: Sel, tabs: Id) {
+pub extern "C" fn set_tab_stops(this: Id, _: Sel, tabs: Id) {
     let copy = match tabs {
         0 => 0,
         _ => runtime::send(tabs, "copy", &[]),

@@ -61,7 +61,7 @@ pub fn color_rgba(color: Id) -> Option<[f64; 4]> {
     if color == 0 {
         return None;
     }
-    let now = crate::apple::screens::traits::resolved_now(color);
+    let now = crate::doors::graphics::color_now(color);
     now.or_else(|| Some(unsafe { *((color + 8) as *const [f64; 4]) }))
 }
 

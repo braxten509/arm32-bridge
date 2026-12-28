@@ -18,7 +18,7 @@ use crate::apple_objects::runtime::{self, Class, Id};
 
 /// What an archive holds of one object.
 #[derive(Clone)]
-pub(crate) struct Saved {
+pub struct Saved {
     /// 0 when there is nothing to read.
     coder: Id,
     /// Held by everything that still reads an archive opened here.
@@ -40,7 +40,7 @@ impl Saved {
     /// The object whose `initWithCoder:` was called with `coder`.
     ///
     /// Only an `NSKeyedUnarchiver` can be asked; there is nothing to read with any other coder.
-    pub(crate) fn of(coder: Id) -> Saved {
+    pub fn of(coder: Id) -> Saved {
         let known = runtime::is_kind_of(coder, runtime::class_named("NSKeyedUnarchiver"));
         Saved {
             coder: if known { coder } else { 0 },
@@ -50,7 +50,7 @@ impl Saved {
     }
 
     /// The outermost entries of an archive, where `classes` stand in for the classes of these names.
-    pub(crate) fn open(archive: &[u8], classes: &[(&str, Class)]) -> Option<Saved> {
+    pub fn open(archive: &[u8], classes: &[(&str, Class)]) -> Option<Saved> {
         let value = plist::parse(archive)?;
         let coder = open_reader(value, classes)?;
         Some(Saved {
@@ -60,14 +60,14 @@ impl Saved {
     }
 
     /// The object that an archive inside another one holds; 0 when it can't be read.
-    pub(crate) fn root_of(archive: &[u8]) -> Id {
+    pub fn root_of(archive: &[u8]) -> Id {
         plist::parse(archive)
             .and_then(|value| unarchive_quietly(&value))
             .unwrap_or(0)
     }
 
     /// The outermost entries of the archive this is in.
-    pub(crate) fn outermost(&self) -> Saved {
+    pub fn outermost(&self) -> Saved {
         Saved {
             coder: self.coder,
             open: self.open.clone(),
@@ -76,7 +76,7 @@ impl Saved {
     }
 
     /// The class the object had when it was saved.
-    pub(crate) fn class_name(&self) -> String {
+    pub fn class_name(&self) -> String {
         saved_class_name(self.coder, self.part.as_ref()).unwrap_or_default()
     }
 
@@ -103,11 +103,11 @@ impl Saved {
 
     // ----- Single values -----
 
-    pub(crate) fn has(&self, key: &str) -> bool {
+    pub fn has(&self, key: &str) -> bool {
         self.value(key).is_some()
     }
 
-    pub(crate) fn real(&self, key: &str, usual: f64) -> f64 {
+    pub fn real(&self, key: &str, usual: f64) -> f64 {
         match self.value(key) {
             Some(Value::String(text)) => text.trim().parse().unwrap_or(usual),
             Some(value @ (Value::Integer(_) | Value::Unsigned(_) | Value::Real(_) | Value::Bool(_))) => {
@@ -117,7 +117,7 @@ impl Saved {
         }
     }
 
-    pub(crate) fn whole(&self, key: &str, usual: i64) -> i64 {
+    pub fn whole(&self, key: &str, usual: i64) -> i64 {
         match self.value(key) {
             Some(Value::Integer(number)) => number,
             Some(Value::Unsigned(number)) => number as i64,
@@ -125,19 +125,19 @@ impl Saved {
         }
     }
 
-    pub(crate) fn flag(&self, key: &str, usual: bool) -> bool {
+    pub fn flag(&self, key: &str, usual: bool) -> bool {
         self.whole(key, i64::from(usual)) != 0
     }
 
     /// A text that is not empty.
-    pub(crate) fn text(&self, key: &str) -> Option<String> {
+    pub fn text(&self, key: &str) -> Option<String> {
         match self.value(key)? {
             Value::String(text) => Some(text).filter(|text| !text.is_empty()),
             _ => None,
         }
     }
 
-    pub(crate) fn bytes(&self, key: &str) -> Option<Vec<u8>> {
+    pub fn bytes(&self, key: &str) -> Option<Vec<u8>> {
         bytes_in(self.value(key)?)
     }
 
@@ -148,27 +148,27 @@ impl Saved {
         written_numbers(self.coder, self.value(key)?)
     }
 
-    pub(crate) fn point(&self, key: &str) -> Option<Point> {
+    pub fn point(&self, key: &str) -> Option<Point> {
         self.numbers(key).map(|[x, y]| Point { x, y })
     }
 
-    pub(crate) fn size(&self, key: &str) -> Option<Size> {
+    pub fn size(&self, key: &str) -> Option<Size> {
         self.numbers(key).map(|[width, height]| Size { width, height })
     }
 
-    pub(crate) fn rect(&self, key: &str) -> Option<Rect> {
+    pub fn rect(&self, key: &str) -> Option<Rect> {
         self.numbers(key)
             .map(|[x, y, width, height]| Rect::new(x, y, width, height))
     }
 
     /// A color saved as four entries, `keyR` to `keyA`.
-    pub(crate) fn color(&self, key: &str) -> Option<[f64; 4]> {
+    pub fn color(&self, key: &str) -> Option<[f64; 4]> {
         let has_color = self.has(&format!("{key}R"));
         has_color.then(|| ["R", "G", "B", "A"].map(|part| self.real(&format!("{key}{part}"), 1.0)))
     }
 
     /// Another saved object, to be read without making it.
-    pub(crate) fn part(&self, key: &str) -> Option<Saved> {
+    pub fn part(&self, key: &str) -> Option<Saved> {
         self.as_part(self.entry(key)?)
     }
 
@@ -182,7 +182,7 @@ impl Saved {
     }
 
     /// The whole numbers of a saved list.
-    pub(crate) fn wholes(&self, key: &str) -> Vec<i64> {
+    pub fn wholes(&self, key: &str) -> Vec<i64> {
         let members = self.members_of_list(key);
         members.iter().map(SavedObject::whole).collect()
     }
@@ -193,7 +193,7 @@ impl Saved {
     }
 
     /// The members of a saved list, to be read without making them.
-    pub(crate) fn parts(&self, key: &str) -> Vec<Saved> {
+    pub fn parts(&self, key: &str) -> Vec<Saved> {
         self.items(key)
             .into_iter()
             .filter_map(|item| self.as_part(item))
@@ -203,12 +203,12 @@ impl Saved {
     // ----- Objects -----
 
     /// The object of an entry, made now if it was not before; 0 for none.
-    pub(crate) fn object(&self, key: &str) -> Id {
+    pub fn object(&self, key: &str) -> Id {
         entry_object(self.coder, self.entry(key))
     }
 
     /// The objects of a saved list.
-    pub(crate) fn objects(&self, key: &str) -> Vec<Id> {
+    pub fn objects(&self, key: &str) -> Vec<Id> {
         let made = self
             .items(key)
             .into_iter()
@@ -217,12 +217,12 @@ impl Saved {
     }
 
     /// The members of a saved list, each with what makes its object.
-    pub(crate) fn members_of_list(&self, key: &str) -> Vec<SavedObject> {
+    pub fn members_of_list(&self, key: &str) -> Vec<SavedObject> {
         self.items(key).into_iter().map(|entry| self.member_of(entry)).collect()
     }
 
     /// The object of an entry, or an `NSNumber` where a plain number is written; 0 for none.
-    pub(crate) fn object_or_number(&self, key: &str) -> Id {
+    pub fn object_or_number(&self, key: &str) -> Id {
         match self.entry(key) {
             Some(Value::Integer(number)) => collections::number_int(number),
             Some(Value::Unsigned(number)) => collections::number_unsigned(number),
@@ -233,12 +233,12 @@ impl Saved {
     }
 
     /// The entries of a saved dictionary: each key with what makes its object.
-    pub(crate) fn pairs(&self, key: &str) -> Vec<(String, SavedObject)> {
+    pub fn pairs(&self, key: &str) -> Vec<(String, SavedObject)> {
         self.part(key).map_or_else(Vec::new, |part| part.members())
     }
 
     /// The entries of the dictionary that is read here itself.
-    pub(crate) fn members(&self) -> Vec<(String, SavedObject)> {
+    pub fn members(&self) -> Vec<(String, SavedObject)> {
         let [names, entries] = match &self.part {
             Some(part) if part.get("NS.keys").is_none() => ["NS.key", "NS.object"].map(|name| numbered(part, name)),
             _ => ["NS.keys", "NS.objects"].map(|name| self.items(name)),
@@ -261,7 +261,7 @@ impl Saved {
     }
 
     /// One entry of the dictionary that is read here itself.
-    pub(crate) fn member(&self, name: &str) -> Option<SavedObject> {
+    pub fn member(&self, name: &str) -> Option<SavedObject> {
         let members = self.members().into_iter();
         members.filter(|(key, _)| key == name).map(|(_, member)| member).next()
     }
@@ -269,31 +269,31 @@ impl Saved {
 
 /// An object of an archive that need not be made yet.
 #[derive(Clone)]
-pub(crate) struct SavedObject {
+pub struct SavedObject {
     coder: Id,
     open: Option<Arc<Opened>>,
     entry: Value,
 }
 
 impl SavedObject {
-    pub(crate) fn make(&self) -> Id {
+    pub fn make(&self) -> Id {
         entry_object(self.coder, Some(self.entry.clone()))
     }
 
-    pub(crate) fn real(&self) -> f64 {
+    pub fn real(&self) -> f64 {
         entry_real(followed(self.coder, self.entry.clone()))
     }
 
-    pub(crate) fn whole(&self) -> i64 {
+    pub fn whole(&self) -> i64 {
         super::unarchiver::entry_integer(followed(self.coder, self.entry.clone()))
     }
 
-    pub(crate) fn bytes(&self) -> Option<Vec<u8>> {
+    pub fn bytes(&self) -> Option<Vec<u8>> {
         bytes_in(followed(self.coder, self.entry.clone())?)
     }
 
     /// The text it is; empty for anything else.
-    pub(crate) fn text(&self) -> String {
+    pub fn text(&self) -> String {
         match followed(self.coder, self.entry.clone()) {
             Some(Value::String(text)) => text,
             _ => String::new(),
@@ -301,7 +301,7 @@ impl SavedObject {
     }
 
     /// The points of a list of them.
-    pub(crate) fn points(&self) -> Vec<Point> {
+    pub fn points(&self) -> Vec<Point> {
         let list = followed(self.coder, self.entry.clone()).map_or_else(Vec::new, list_items);
         list.into_iter()
             .filter_map(|item| written_numbers(self.coder, followed(self.coder, item)?))
@@ -310,7 +310,7 @@ impl SavedObject {
     }
 
     /// The object to be read without making it.
-    pub(crate) fn read(&self) -> Option<Saved> {
+    pub fn read(&self) -> Option<Saved> {
         let whole = Saved {
             coder: self.coder,
             open: self.open.clone(),

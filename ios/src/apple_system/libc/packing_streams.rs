@@ -36,7 +36,7 @@ const BROTLI_WINDOW_BITS: i32 = 22;
 
 /// `compression_stream`: the game moves the first four along with what it gives and takes.
 #[repr(C)]
-pub(super) struct Stream {
+pub struct Stream {
     to: *mut u8,
     room: usize,
     from: *const u8,

@@ -4,7 +4,7 @@
 //! writes to GL textures, reads GPU-rendered textures back on lock, and defers `glDeleteTextures`
 //! until the owning EGL context is current.
 //!
-//! Uses `super::{lifetime, pixel_buffer}`, `crate::apple::audio::sound`,
+//! Uses `super::{lifetime, pixel_buffer}`, `crate::apple::shared::sound_format`,
 //! `crate::apple_objects::runtime`, `crate::apple::graphics::opengl`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: GL constants and texture-cache statics, `Texture` state, public pixel
@@ -14,8 +14,8 @@ use super::lifetime::new_object;
 use super::pixel_buffer::{
     buffer_of, PixelBuffer, Plane, RETURN_INVALID_ARGUMENT, RETURN_NOT_OPENGL_COMPATIBLE, RETURN_SUCCESS,
 };
-use crate::apple::audio::sound;
 use crate::apple::graphics::opengl::{self, Enum};
+use crate::apple::shared::sound_format;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 use std::collections::HashMap;
@@ -497,7 +497,7 @@ extern "C" fn cache_create_texture(
         if !fits {
             crate::log!(
                 "CoreVideo: a {width}x{height} texture (format {format:#x}/{kind:#x}) can't be made from plane {plane} of a {} {}x{} buffer",
-                sound::four_cc(guard.format),
+                sound_format::four_cc(guard.format),
                 guard.width,
                 guard.height
             );

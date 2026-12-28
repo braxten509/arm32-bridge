@@ -11,6 +11,7 @@
 //! Main parts, in order: thread-local skip/verify flags, `SkipKey`, public `set_verify_pictures`,
 //! commit-skip/verification helpers, list comparison (`shows_differently`), and `log_animated`.
 
+use crate::doors::graphics as doors;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,8 +28,6 @@ use super::walk::flatten_at;
 use crate::apple::core_data::{changes, string};
 use crate::apple::graphics::geometry::{Transform, IDENTITY_3D};
 use crate::apple::graphics::{animation, eagl, layers};
-use crate::apple::media::media;
-use crate::apple::screens::views;
 use crate::apple_objects::runtime::Id;
 
 thread_local! {
@@ -323,11 +322,11 @@ pub(super) fn log_animated(nodes: &[Arc<Node>]) {
 fn skip_key() -> SkipKey {
     SkipKey {
         generation: changes::commit_generation(),
-        screen: views::screen_points(),
-        turn: views::window_turn(),
+        screen: doors::screen_points(),
+        turn: doors::window_turn(),
         pixels: pixels_per_point(),
         frame_layer: eagl::shown_frame_layer(),
-        video: media::video_showing(),
+        video: doors::video_showing(),
     }
 }
 

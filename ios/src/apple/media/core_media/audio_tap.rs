@@ -4,7 +4,7 @@
 //! `crate::apple::media::media::audio_mix_player` to run real audio processing taps during both
 //! `AVAssetReaderAudioMixOutput` reading and `AVPlayer` playback.
 //!
-//! Uses `crate::apple::audio::audio_file::Asbd`, `crate::apple::media::core_video`,
+//! Uses `crate::apple::shared::sound_format::Asbd`, `crate::apple::media::core_video`,
 //! `crate::apple::shared::{held, type_ids}`, and `crate::loader::symbols`.
 //!
 //! Main parts, in order: tap constants and C ABI structs, thread-local active source guard,
@@ -14,9 +14,9 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use crate::apple::audio::audio_file::Asbd;
 use crate::apple::media::core_video::{time_from_seconds, CmTime, CmTimeRange};
 use crate::apple::shared::held::Kind;
+use crate::apple::shared::sound_format::Asbd;
 use crate::apple::shared::type_ids;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
@@ -134,13 +134,13 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// Reports whether `tap` was created with `kMTAudioProcessingTapCreationFlag_PostEffects` without locking.
-pub(in crate::apple::media) fn tap_is_post_effects(tap: Id) -> bool {
+pub fn tap_is_post_effects(tap: Id) -> bool {
     TAPS.value(tap)
         .is_some_and(|handle| handle.post_effects.load(Ordering::Relaxed))
 }
 
 /// Calls the tap's `prepare` callback (if present and not yet prepared) outside any lock.
-pub(in crate::apple::media) fn prepare_tap(tap: Id, max_frames: isize, processing_format: &Asbd) {
+pub fn prepare_tap(tap: Id, max_frames: isize, processing_format: &Asbd) {
     let Some(handle) = TAPS.value(tap) else {
         return;
     };
@@ -159,7 +159,7 @@ pub(in crate::apple::media) fn prepare_tap(tap: Id, max_frames: isize, processin
 }
 
 /// Calls the tap's `unprepare` callback (if currently prepared) outside any lock.
-pub(in crate::apple::media) fn unprepare_tap(tap: Id) {
+pub fn unprepare_tap(tap: Id) {
     let Some(handle) = TAPS.value(tap) else {
         return;
     };
@@ -179,7 +179,7 @@ pub(in crate::apple::media) fn unprepare_tap(tap: Id) {
 
 /// Runs `tap`'s `process` callback over preallocated planar slices with zero locks and zero heap allocations.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::apple::media) fn process_tap_realtime(
+pub fn process_tap_realtime(
     tap: Id,
     output_slices: &mut [&mut [f32]],
     source_slices: &mut [&mut [f32]],
@@ -267,7 +267,7 @@ pub(in crate::apple::media) fn process_tap_realtime(
 }
 
 /// Runs `tap`'s `process` callback over non-interleaved float32 `channels`, returning frames output.
-pub(in crate::apple::media) fn process_tap(
+pub fn process_tap(
     tap: Id,
     channels: &mut [Vec<f32>],
     sample_rate: f64,

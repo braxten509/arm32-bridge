@@ -23,7 +23,7 @@ const RECT_EDGE_MAX_X: u32 = 2;
 const RECT_EDGE_MAX_Y: u32 = 3;
 
 /// Core Graphics sentinel for a non-existent rectangle (`CGRectNull`).
-pub(crate) const NULL_RECT: Rect = Rect {
+pub const NULL_RECT: Rect = Rect {
     origin: Point {
         x: f64::INFINITY,
         y: f64::INFINITY,

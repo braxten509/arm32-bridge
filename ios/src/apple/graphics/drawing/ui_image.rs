@@ -429,7 +429,7 @@ extern "C" fn ui_image_draw_at_point_blend(this: Id, _: Sel, point: Point, blend
     );
 }
 
-pub(crate) extern "C" fn ui_image_png_representation(picture: Id) -> Id {
+pub extern "C" fn ui_image_png_representation(picture: Id) -> Id {
     // PNG stores raw orientation pixels without rotating, matching UIImagePNGRepresentation.
     let Some(bitmap) = image(image_cg(picture)) else {
         return 0;
@@ -444,7 +444,7 @@ pub(crate) extern "C" fn ui_image_png_representation(picture: Id) -> Id {
     }
 }
 
-pub(crate) extern "C" fn ui_image_jpeg_representation(picture: Id, quality: f64) -> Id {
+pub extern "C" fn ui_image_jpeg_representation(picture: Id, quality: f64) -> Id {
     let Some((width, height, rgba, _)) = upright_rgba(picture) else {
         return 0;
     };

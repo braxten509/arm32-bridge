@@ -49,14 +49,14 @@ struct Lock {
 #[derive(Clone, Copy)]
 struct Room {
     flags: u32,
-    from: i32,
+    pub from: i32,
     offset: i64,
     length: i64,
     given: i64,
 }
 
 /// Whether the command's argument is the address of a structure.
-pub(crate) fn takes_address(command: i32) -> bool {
+pub fn takes_address(command: i32) -> bool {
     matches!(
         command,
         APPLE_GET_LOCK
@@ -77,7 +77,7 @@ pub(crate) fn takes_address(command: i32) -> bool {
 ///
 /// # Safety
 /// `argument` is what the command asks for: a number, or a pointer to its structure.
-pub(crate) unsafe fn control(descriptor: i32, command: i32, argument: usize) -> Option<i32> {
+pub unsafe fn control(descriptor: i32, command: i32, argument: usize) -> Option<i32> {
     Some(match command {
         APPLE_DUPLICATE_CLOSE_ON_EXEC => libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, argument as i32),
         APPLE_GET_LOCK => lock(descriptor, libc::F_GETLK, argument as *mut Lock),

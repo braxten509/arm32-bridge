@@ -8,7 +8,7 @@
 
 mod container;
 mod entry;
-mod pack;
+pub mod pack;
 mod photos;
 mod plain_pixels;
 mod tiles;

@@ -13,6 +13,7 @@ use super::context::{current_context_id, state_of};
 use crate::apple::graphics::{drawing, layers, metal, opengl, png};
 use crate::apple::screens::views;
 use crate::apple_objects::runtime::Id;
+use crate::doors::graphics as doors;
 
 const TURN_ROUND_TOLERANCE: f64 = 1e-4;
 const DETERMINANT_TOLERANCE: f64 = 1e-6;
@@ -24,7 +25,7 @@ const OPAQUE_ALPHA: u8 = 255;
 
 /// Computes the centred, aspect-preserving OpenGL rectangle `(x0, y0, x1, y1)` inside a window.
 pub fn picture_area(window_width: i32, window_height: i32) -> (i32, i32, i32, i32) {
-    let (wide, high, _) = views::screen_points();
+    let (wide, high, _) = doors::screen_points();
     let scale = (window_width as f64 / wide).min(window_height as f64 / high);
     let (width, height) = ((wide * scale).round() as i32, (high * scale).round() as i32);
     let (x, y) = ((window_width - width) / 2, (window_height - height) / 2);
@@ -179,7 +180,7 @@ pub(crate) fn layer_turn(layer: Id) -> Option<(f64, f64, f64, f64)> {
     // view hand-turned by the game with no window turn, the view's own
     // transform. The window's own compensation on the view (place_upright) is
     // UIKit's, which the raw picture does not get, so it is left out here.
-    let turn = match views::window_turn() {
+    let turn = match doors::window_turn() {
         Some(window_turn) => window_turn,
         None => views::view_state(view).transform,
     };

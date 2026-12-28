@@ -102,7 +102,7 @@ extern "C" fn fallback_init_with_coder(this: Id, _: Sel, _coder: Id) -> Id {
 }
 
 /// Lets the kit's classes answer `supportsSecureCoding` and `-initWithCoder:`, once all exist.
-pub(crate) fn register_careful_classes() {
+pub fn register_careful_classes() {
     let init_with_coder = runtime::sel("initWithCoder:");
     for name in CAREFUL_CLASSES {
         let class = runtime::class_named(name);

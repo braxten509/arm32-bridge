@@ -18,14 +18,14 @@ pub(crate) mod compare;
 mod creation;
 mod encoding;
 mod encoding_extras;
-mod formatting;
+pub mod formatting;
 mod operations;
-pub(crate) mod operations_extras;
+pub mod operations_extras;
 mod other_storage;
 mod parsing;
 mod paths;
 pub(crate) mod plural_rules;
-mod plurals;
+pub mod plurals;
 pub(crate) mod validated_format;
 
 #[cfg(feature = "own_tests")]
@@ -46,7 +46,7 @@ use crate::loader::symbols::Registry;
 pub use encoding::encode;
 pub use formatting::format_object;
 pub(crate) use operations::with_changes;
-pub(crate) use operations_extras::character_bounds;
+pub use operations_extras::character_bounds;
 pub(crate) use other_storage::changed_by_own_method;
 pub(crate) use plural_rules::category as plural_category;
 pub use plurals::{argument_codes, make_localized};
@@ -291,14 +291,14 @@ pub fn make(value: &str) -> Id {
 }
 
 /// Allocates a new immutable `NSString` holding these UTF-16 units.
-pub(crate) fn make_units(units: Vec<u16>) -> Id {
+pub fn make_units(units: Vec<u16>) -> Id {
     let object = make_in(string_class(), "");
     unsafe { (*text(object)).units = units };
     object
 }
 
 /// Returns the UTF-16 unit length of a string without copying its contents.
-pub(crate) fn units_len(object: Id) -> usize {
+pub fn units_len(object: Id) -> usize {
     if object == 0 {
         return 0;
     }
@@ -341,7 +341,7 @@ pub(crate) fn with_several<const COUNT: usize, Result>(
 }
 
 /// Reports whether two strings hold identical UTF-16 units without lossy decoding.
-pub(crate) fn units_equal(first: Id, second: Id) -> bool {
+pub fn units_equal(first: Id, second: Id) -> bool {
     if first == second {
         return true;
     }
@@ -349,7 +349,7 @@ pub(crate) fn units_equal(first: Id, second: Id) -> bool {
 }
 
 /// Copies a UTF-16 subslice of `object`, preserving unpaired surrogates.
-pub(crate) fn slice_units(object: Id, start: usize, end: usize) -> Vec<u16> {
+pub fn slice_units(object: Id, start: usize, end: usize) -> Vec<u16> {
     with_units(object, |slice| {
         let clamped_end = end.min(slice.len());
         let clamped_start = start.min(clamped_end);
@@ -358,7 +358,7 @@ pub(crate) fn slice_units(object: Id, start: usize, end: usize) -> Vec<u16> {
 }
 
 /// Edits a string's UTF-16 buffer in place when it uses our storage.
-pub(crate) fn mutate_units_in_place(object: Id, edit: impl FnOnce(&mut Vec<u16>)) {
+pub fn mutate_units_in_place(object: Id, edit: impl FnOnce(&mut Vec<u16>)) {
     if object == 0 {
         return;
     }
@@ -376,7 +376,7 @@ pub(crate) fn mutate_units_in_place(object: Id, edit: impl FnOnce(&mut Vec<u16>)
 }
 
 /// Appends `other`'s UTF-16 units onto `object` in place, safely handling self-append.
-pub(crate) fn append_units_in_place(object: Id, other: Id) {
+pub fn append_units_in_place(object: Id, other: Id) {
     if object == 0 || other == 0 {
         return;
     }
@@ -401,7 +401,7 @@ pub(crate) fn append_units_in_place(object: Id, other: Id) {
 }
 
 /// Replaces `start..end` in `object` with `other`'s UTF-16 units in place.
-pub(crate) fn replace_units_in_place(object: Id, start: usize, end: usize, other: Id) {
+pub fn replace_units_in_place(object: Id, start: usize, end: usize, other: Id) {
     if object == 0 {
         return;
     }
@@ -444,7 +444,7 @@ pub(crate) fn replace_units_in_place(object: Id, start: usize, end: usize, other
 }
 
 /// A new text for a game to use, which goes with its pool unless the game keeps it.
-pub(crate) fn hand_out(value: &str) -> Id {
+pub fn hand_out(value: &str) -> Id {
     counted::autorelease(make(value))
 }
 
@@ -603,7 +603,7 @@ pub(crate) fn units_pointer(object: Id) -> Option<*const u16> {
 }
 
 /// A copy of any string's UTF-16 units.
-pub(crate) fn units(object: Id) -> Vec<u16> {
+pub fn units(object: Id) -> Vec<u16> {
     if object == 0 {
         return Vec::new();
     }

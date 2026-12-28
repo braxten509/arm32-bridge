@@ -21,7 +21,7 @@ mod loading;
 mod merging;
 mod objects;
 mod outline;
-pub(in crate::apple::graphics::drawing) mod pages;
+pub mod pages;
 mod parser;
 mod render;
 mod scanner;

@@ -112,7 +112,7 @@ pub(super) fn main_queue() -> usize {
 }
 
 /// Returns the global queue for a priority or QoS class and `DISPATCH_QUEUE_OVERCOMMIT`, or NULL if unknown.
-pub(crate) extern "C" fn dispatch_get_global_queue(priority: i64, flags: u64) -> usize {
+pub extern "C" fn dispatch_get_global_queue(priority: i64, flags: u64) -> usize {
     let class = match priority {
         PRIORITY_HIGH => QOS_USER_INITIATED,
         PRIORITY_DEFAULT => QOS_DEFAULT,
@@ -130,7 +130,7 @@ pub(crate) extern "C" fn dispatch_get_global_queue(priority: i64, flags: u64) ->
 }
 
 /// Creates a queue from a label and attributes (NULL: serial).
-pub(crate) extern "C" fn dispatch_queue_create(label: usize, attributes: usize) -> usize {
+pub extern "C" fn dispatch_queue_create(label: usize, attributes: usize) -> usize {
     create_with_target(label, attributes, 0)
 }
 
@@ -156,7 +156,7 @@ pub(super) fn label_text(queue: usize) -> String {
 }
 
 /// `dispatch_suspend` on a queue; false for the main queue, a global queue or a stranger.
-pub(crate) fn suspend(queue: usize) -> bool {
+pub fn suspend(queue: usize) -> bool {
     let Some(record) = record(queue) else { return false };
     if !queues::suspend_queue(queue) {
         return false;
@@ -166,7 +166,7 @@ pub(crate) fn suspend(queue: usize) -> bool {
 }
 
 /// `dispatch_resume` on a queue; an inactive one with nothing else holding it becomes active.
-pub(crate) fn resume(queue: usize) -> bool {
+pub fn resume(queue: usize) -> bool {
     let Some(record) = record(queue) else { return false };
     let suspended_by_game = record
         .suspensions
@@ -180,7 +180,7 @@ pub(crate) fn resume(queue: usize) -> bool {
 }
 
 /// `dispatch_activate` on a queue: starts one made inactive, and does nothing for others.
-pub(crate) fn activate(queue: usize) {
+pub fn activate(queue: usize) {
     if let Some(record) = record(queue) {
         if record.inactive.swap(false, Ordering::SeqCst) {
             queues::resume_queue(queue);

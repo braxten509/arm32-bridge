@@ -7,7 +7,7 @@
 
 mod activation;
 mod arrangement;
-mod geometry;
+pub mod geometry;
 mod links;
 mod turning;
 

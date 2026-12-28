@@ -408,9 +408,7 @@ extern "C" fn ios_pthread_testcancel() {
 fn sleep_for(span: libc::timespec, remaining: *mut libc::timespec) -> i32 {
     let mut request = span;
     // Notify the frame presenter so a main-thread sleep does not freeze queued animations.
-    crate::apple::graphics::pictures::sleep_starting(
-        span.tv_sec as f64 + span.tv_nsec as f64 / NANOSECONDS_PER_SECOND_FLOAT,
-    );
+    crate::doors::base::sleep_starting(span.tv_sec as f64 + span.tv_nsec as f64 / NANOSECONDS_PER_SECOND_FLOAT);
     let result = blocking(|| {
         let mut leftover = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         let outcome = unsafe { libc::nanosleep(&request, &mut leftover) };

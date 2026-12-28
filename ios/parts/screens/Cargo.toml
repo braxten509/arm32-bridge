@@ -1,0 +1,30 @@
+[package]
+name = "gamebridge-screens"
+version = "0.1.0"
+edition = "2021"
+description = "The screens part of Game Bridge's iPhone layer: views, controls, tables, storyboards, touches and typing"
+license = "GPL-2.0-or-later"
+
+[lib]
+path = "../../src/screens.rs"
+
+[features]
+# The own tests of this part (see `ios/Cargo.toml`).
+own_tests = ["dep:gamebridge-own-test", "gamebridge-base/own_tests", "gamebridge-graphics/own_tests", "gamebridge-audio/own_tests", "gamebridge-media/own_tests"]
+
+[dependencies]
+gamebridge-base = { path = "../base" }
+gamebridge-graphics = { path = "../graphics" }
+gamebridge-audio = { path = "../audio" }
+gamebridge-media = { path = "../media" }
+gamebridge-own-test = { path = "../own_test", optional = true }
+gamebridge-offline = { path = "../../../offline_engine" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+libc = "0.2.190"
+# A fast hash for the bridge's lookup tables (apple_objects/runtime, iphone_32bit/objects).
+rustc-hash = "2.1"
+# Checks spelling for UITextChecker with Hunspell word lists.
+spellbook = "0.4"
+
+[lints]
+workspace = true

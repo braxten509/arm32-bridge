@@ -10,37 +10,24 @@
 //! constants, `register`, shared coder state helpers, and `NSObject` coder methods.
 
 mod archiver;
-mod encoding;
-mod motion;
-mod pasteboard;
-mod pasteboard_detection;
-mod pasteboard_providers;
-pub(crate) mod saved_classes;
-pub(crate) mod saved_colors;
-pub(crate) mod saved_entries;
+pub mod encoding;
+pub mod saved_classes;
+pub mod saved_entries;
 mod secure_archives;
-pub(crate) mod time_zone;
-pub(crate) mod unarchiver;
+pub mod time_zone;
+pub mod unarchiver;
 
 #[cfg(feature = "own_tests")]
 mod archive_tests;
 
-pub(crate) use pasteboard_providers::apply_options;
-pub(crate) use secure_archives::register_careful_classes;
+pub use secure_archives::register_careful_classes;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::loader::symbols::Registry;
 
 pub use encoding::{guest_memory, set_guest_memory, GuestMemory};
 pub(crate) use encoding::{guest_memory_at, type_size};
-#[cfg(feature = "own_tests")]
-pub(crate) use motion::MOTION_TEST_LOCK;
-pub use motion::{
-    deliver_accelerometer, deliver_attitude, deliver_gyroscope, deliver_magnetometer, on_app_paused,
-    set_hardware_availability,
-};
 
 /// Objects nested deeper than this are treated as runaway recursion.
 pub(super) const MAX_DEPTH: usize = 256;
@@ -49,7 +36,7 @@ pub(super) const MAX_DEPTH: usize = 256;
 const STATE_OFFSET: usize = 8;
 
 /// Registers keyed coders, `NSObject` coding hooks, time zones, pasteboard, and motion sensors.
-pub fn register(registry: &mut Registry) {
+pub fn register() {
     if runtime::class_named("NSCoder") == 0 {
         define_class("NSCoder", "NSObject", 8);
     }
@@ -62,7 +49,6 @@ pub fn register(registry: &mut Registry) {
     );
     archiver::register();
     unarchiver::register();
-    saved_colors::register();
     secure_archives::register();
 
     let object = runtime::class_named("NSObject");
@@ -76,10 +62,6 @@ pub fn register(registry: &mut Registry) {
     class_methods(object, &[("version", class_version as usize)]);
 
     time_zone::register();
-    pasteboard::register(registry);
-    pasteboard_providers::register();
-    pasteboard_detection::register();
-    motion::register(registry);
 }
 
 extern "C" fn decode_untyped(this: Id, _: Sel, _: Id, key: Id) -> Id {

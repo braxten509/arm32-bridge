@@ -9,6 +9,8 @@
 //! (`eagl`, `metal`, `opengl`, `pvrtc`, `texture_cache`, `frame_slots`, `frame_power`, `vsync`), and UIKit
 //! picture list encoding (`pictures`, `png`).
 
+pub use gamebridge_base::apple::graphics::{geometry, vsync};
+
 pub mod animation;
 pub mod asset_packs;
 pub mod bezier;
@@ -18,7 +20,6 @@ pub mod drawing;
 pub mod eagl;
 mod frame_power;
 pub mod frame_slots;
-pub mod geometry;
 pub mod glkit;
 #[cfg(feature = "own_tests")]
 mod glkit_tests;
@@ -39,4 +40,3 @@ mod soft_corners;
 pub mod sprite_kit;
 pub mod texture_cache;
 pub mod vision;
-pub mod vsync;

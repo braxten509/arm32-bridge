@@ -82,14 +82,14 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// Current monotonic clock reading in nanoseconds.
-pub(crate) fn now_nanos() -> u64 {
+pub fn now_nanos() -> u64 {
     let mut timestamp = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut timestamp) };
     timestamp.tv_sec as u64 * NANOSECONDS_PER_SECOND + timestamp.tv_nsec as u64
 }
 
 /// Current wall-clock time in nanoseconds since the Unix epoch.
-pub(crate) fn wall_nanos() -> u64 {
+pub fn wall_nanos() -> u64 {
     let mut timestamp = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut timestamp) };
     timestamp.tv_sec as u64 * NANOSECONDS_PER_SECOND + timestamp.tv_nsec as u64
@@ -100,7 +100,7 @@ pub(crate) fn wall_nanos() -> u64 {
 /// Apple's times are 0 (now), `~0` (forever), a `mach_absolute_time` value, or a wall-clock time
 /// from `dispatch_walltime` stored negated. One with only its top bit set goes on counting while
 /// the device sleeps (Swift's `Task.sleep`).
-pub(crate) fn deadline_nanos(when: u64) -> Option<u64> {
+pub fn deadline_nanos(when: u64) -> Option<u64> {
     match when {
         0 => Some(now_nanos()),
         u64::MAX => None,
@@ -130,7 +130,7 @@ pub(super) fn later_continuous(when: u64, delta: i64) -> u64 {
 }
 
 /// Apple's wall-clock dispatch time: nanoseconds since 1970, negated.
-pub(crate) fn wall_time(nanoseconds: u64, delta: i64) -> u64 {
+pub fn wall_time(nanoseconds: u64, delta: i64) -> u64 {
     let total = (nanoseconds as i64).saturating_add(delta);
     if total <= WALL_TIME_MINIMUM_NANOSECONDS {
         // -1 and -0 mean "forever" and "now" (Apple's rule).

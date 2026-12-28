@@ -18,8 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::apple::core_data::string;
 use crate::apple::graphics::drawing;
-use crate::apple::graphics::geometry::Size;
-use crate::apple::screens::controls;
+use crate::apple::graphics::geometry::{Insets, Size};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set, property_set_object};
@@ -122,7 +121,7 @@ pub fn clear_app_files() {
 }
 
 /// Defines `UIImage` and attaches loading, sizing, and cap-inset methods.
-pub(super) fn register() {
+pub fn register() {
     let image = define_class("UIImage", "NSObject", IMAGE_INSTANCE_SIZE);
     class_methods(
         image,
@@ -150,7 +149,7 @@ pub(super) fn register() {
     );
 }
 
-pub(super) fn image_from_path(path: &str) -> Id {
+pub fn image_from_path(path: &str) -> Id {
     // The file is read once: its size, orientation and pixels all come from
     // these bytes (the CGImage is read from them too, the first time).
     let Some(bytes) = std::fs::read(path).ok() else {
@@ -180,7 +179,7 @@ pub(super) fn image_from_path(path: &str) -> Id {
     })
 }
 
-pub(super) extern "C" fn image_size(this: Id, _selector: Sel) -> Size {
+pub extern "C" fn image_size(this: Id, _selector: Sel) -> Size {
     image_points(this)
 }
 
@@ -237,7 +236,7 @@ fn list_files(folder: &str) -> HashSet<String> {
 }
 
 /// Checks whether `candidate` exists inside `folder` using the cached bundle listing when possible.
-pub(super) fn app_has_file(folder: &str, candidate: &str) -> bool {
+pub fn app_has_file(folder: &str, candidate: &str) -> bool {
     let listed = candidate.starts_with(folder)
         && APP_FILES
             .lock()
@@ -250,7 +249,7 @@ pub(super) fn app_has_file(folder: &str, candidate: &str) -> bool {
 }
 
 /// Creates an autoreleased `UIImage` sharing `image`'s pixels, after `change` has altered its settings.
-pub(crate) fn image_changed(image: Id, change: impl FnOnce(&mut ImageInfo)) -> Id {
+pub fn image_changed(image: Id, change: impl FnOnce(&mut ImageInfo)) -> Id {
     let Some(info) = image_info(image) else { return 0 };
     let bytes = info
         .bytes
@@ -289,7 +288,7 @@ pub(crate) fn image_changed(image: Id, change: impl FnOnce(&mut ImageInfo)) -> I
 }
 
 /// Copies symbol and animated-frame metadata from `source` onto a derived `UIImage`.
-pub(crate) fn copy_image_marks(source: Id, target: Id) {
+pub fn copy_image_marks(source: Id, target: Id) {
     if source == 0 || target == 0 {
         return;
     }
@@ -371,9 +370,9 @@ extern "C" fn image_top_cap_height(this: Id, _selector: Sel) -> isize {
         .map_or(0, |caps| caps[0] as isize)
 }
 
-extern "C" fn image_cap_insets(this: Id, _selector: Sel) -> controls::Insets {
+extern "C" fn image_cap_insets(this: Id, _selector: Sel) -> Insets {
     let [top, left, bottom, right] = image_info(this).and_then(|info| info.caps).unwrap_or([0.0; 4]);
-    controls::Insets {
+    Insets {
         top,
         left,
         bottom,

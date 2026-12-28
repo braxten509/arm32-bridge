@@ -253,7 +253,7 @@ pub fn when_stopped(animation: Id, then: Box<dyn FnOnce(bool) + Send>) {
 }
 
 /// Ticks running animations (restricted to `only` when set so tests do not end other layers' work).
-pub(crate) fn tick_at(only: Option<Id>, now: f64) {
+pub fn tick_at(only: Option<Id>, now: f64) {
     let mut started = Vec::new();
     let mut stopped = Vec::new();
     let mut next = f64::INFINITY;
@@ -386,7 +386,7 @@ pub(crate) fn commit_at(only: Option<Id>, now: f64) {
 }
 
 /// Rearms the scheduled wake timer when the animation clock lead shifts (`run_loop::set_animation_lead`).
-pub(crate) fn lead_changed() {
+pub fn lead_changed() {
     rearm(&WAKE, run_loop::post_after);
 }
 

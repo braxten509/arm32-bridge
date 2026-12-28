@@ -17,7 +17,6 @@ use super::pixel_format::PREMULTIPLIED_LAST;
 use super::shapes::Outline;
 use super::ui_image::shown_image;
 use crate::apple::graphics::geometry::{self, Rect, Size, Transform, IDENTITY};
-use crate::apple::screens::views;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id, Sel};
 
@@ -289,7 +288,7 @@ pub fn pattern_sheet(color: Id, area: &SheetBox) -> Option<Id> {
     if let Some(sheet) = kept_sheet(color, key) {
         return Some(sheet);
     }
-    let scale = views::screen_points().2;
+    let scale = crate::doors::graphics::screen_points().2;
     let pixels = |points: f64| (points * scale).ceil().clamp(1.0, LARGEST_SHEET) as usize;
     let (width, height) = (pixels(size.width), pixels(size.height));
     let context = bitmap_context_create(

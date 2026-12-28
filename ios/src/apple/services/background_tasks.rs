@@ -12,7 +12,7 @@ use crate::apple::core_data::run_loop;
 use crate::apple_system::mach::{self, BlockHeader};
 
 /// `UIBackgroundTaskInvalid`.
-pub(crate) const INVALID: usize = 0;
+pub const INVALID: usize = 0;
 const BUDGET_SECONDS: u64 = 25;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
@@ -32,8 +32,7 @@ fn now() -> u64 {
     mach::host_nanoseconds(libc::CLOCK_BOOTTIME)
 }
 
-pub(super) fn enter_background() {
-    super::background_scheduler::entered_background();
+pub fn enter_background() {
     let deadline = now().saturating_add(BUDGET_SECONDS * NANOS_PER_SECOND);
     TASKS.lock().unwrap_or_else(|closed| closed.into_inner()).deadline = Some(deadline);
     run_loop::post_after(
@@ -47,8 +46,7 @@ pub(super) fn enter_background() {
     );
 }
 
-pub(super) fn enter_foreground() {
-    super::background_scheduler::entered_foreground();
+pub fn enter_foreground() {
     let deadline = TASKS
         .lock()
         .unwrap_or_else(|closed| closed.into_inner())
@@ -59,7 +57,7 @@ pub(super) fn enter_foreground() {
     }
 }
 
-pub(crate) fn time_remaining() -> f64 {
+pub fn time_remaining() -> f64 {
     TASKS
         .lock()
         .unwrap_or_else(|closed| closed.into_inner())
@@ -69,7 +67,7 @@ pub(crate) fn time_remaining() -> f64 {
         })
 }
 
-pub(crate) fn begin(handler: usize) -> usize {
+pub fn begin(handler: usize) -> usize {
     let copied = mach::block_copy(handler as *mut BlockHeader) as usize;
     let mut tasks = TASKS.lock().unwrap_or_else(|closed| closed.into_inner());
     if tasks.next >= u32::MAX as usize || tasks.deadline.is_some_and(|deadline| deadline <= now()) {
@@ -83,7 +81,7 @@ pub(crate) fn begin(handler: usize) -> usize {
     number
 }
 
-pub(crate) fn end(number: usize) {
+pub fn end(number: usize) {
     let handler = TASKS
         .lock()
         .unwrap_or_else(|closed| closed.into_inner())
@@ -95,7 +93,7 @@ pub(crate) fn end(number: usize) {
 }
 
 /// Pops one handler at a time because a callback may end other pending tasks.
-pub(super) fn expire() {
+pub fn expire() {
     let last = {
         let mut tasks = TASKS.lock().unwrap_or_else(|closed| closed.into_inner());
         let last = tasks.next;

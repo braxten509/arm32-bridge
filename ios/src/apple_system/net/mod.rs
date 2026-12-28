@@ -8,32 +8,33 @@
 //! `lookup_errors`, `messages`, `options`, `resolver`, `send_file`, `sockets`), crate-internal re-exports for the 32-bit bridge, companion tests, and `register`.
 
 mod addresses;
-mod control;
-mod interfaces;
-mod lookup;
-mod lookup_errors;
+pub mod control;
+pub mod interfaces;
+pub mod lookup;
+pub mod lookup_errors;
 mod messages;
 mod names_and_pairs;
-mod options;
+pub mod options;
 mod resolver;
 mod send_file;
-mod sockets;
+pub mod sockets;
 
 #[cfg(feature = "own_tests")]
 mod net_tests;
 
 use crate::loader::symbols::Registry;
 
-pub(crate) use control::{ios_ioctl_handler, ios_select};
-pub(crate) use lookup::{
+pub use control::{ios_ioctl_handler, ios_select};
+pub use interfaces::{INTERFACE_INDEX, INTERFACE_NAME};
+pub use lookup::{
     apple_lookup_error, find_addresses, ios_gethostbyname, ios_getnameinfo, ios_inet_ntop, ios_inet_pton, AddressEntry,
     Hints,
 };
 #[cfg(feature = "own_tests")]
 pub(crate) use lookup::{ios_getaddrinfo, AppleAddrinfo};
-pub(crate) use lookup_errors::last_lookup_error;
-pub(crate) use options::{ios_getsockopt, ios_setsockopt};
-pub(crate) use sockets::{
+pub use lookup_errors::last_lookup_error;
+pub use options::{ios_getsockopt, ios_setsockopt};
+pub use sockets::{
     ios_accept, ios_bind, ios_connect, ios_getpeername, ios_getsockname, ios_listen, ios_recv, ios_recvfrom, ios_send,
     ios_sendto, ios_socket,
 };

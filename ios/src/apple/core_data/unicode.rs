@@ -270,7 +270,7 @@ impl LineBreaker {
 }
 
 /// Where the lines of a text may end, and whether they must; None if the host has no ICU.
-pub(crate) fn line_ends(units: &[u16]) -> Option<Vec<(usize, bool)>> {
+pub fn line_ends(units: &[u16]) -> Option<Vec<(usize, bool)>> {
     thread_local! {
         /// Making one reads the rules, so each thread keeps its own.
         static BREAKER: Option<LineBreaker> = LineBreaker::open();

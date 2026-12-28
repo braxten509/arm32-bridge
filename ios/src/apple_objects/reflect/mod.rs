@@ -14,8 +14,8 @@ mod block_implementations;
 mod classes;
 mod image_names;
 pub(super) mod instances;
-mod ivars;
-mod metadata;
+pub mod ivars;
+pub mod metadata;
 mod system_code;
 
 #[cfg(feature = "own_tests")]
@@ -28,7 +28,7 @@ use super::runtime::{cstr, lock, Class, ClassObject, Imp, MethodObject, Sel};
 pub(crate) use classes::is_made_at_runtime;
 pub(crate) use image_names::look_up_class;
 pub(crate) use instances::dispose as dispose_object;
-pub(crate) use metadata::{add_category_properties, get_instance_variable, property_attributes};
+pub use metadata::{add_category_properties, get_instance_variable, property_attributes};
 pub use metadata::{attribute_string, parse_attributes, MethodDescription};
 pub(crate) use system_code::system_code_at;
 
@@ -68,7 +68,7 @@ pub fn register(registry: &mut Registry) {
 }
 
 /// Splits an Objective-C method type encoding into `[return_type, arg0, arg1, ...]`.
-pub(crate) fn split_method_encoding(encoding: &str) -> Vec<String> {
+pub fn split_method_encoding(encoding: &str) -> Vec<String> {
     let bytes = encoding.as_bytes();
     let mut index = 0;
     let mut parts = Vec::new();

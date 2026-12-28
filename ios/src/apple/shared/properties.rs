@@ -51,6 +51,7 @@ impl Table {
 }
 
 /// Defines an Objective-C getter/setter pair backed by the shared property table.
+#[macro_export]
 macro_rules! define_property {
     ($get:ident, $set:ident, $key:literal, id, $default:expr) => {
         extern "C" fn $get(
@@ -201,7 +202,7 @@ macro_rules! define_property {
     };
 }
 
-pub(crate) use define_property;
+pub use define_property;
 
 /// Reads a raw 64-bit stored property value for `object` and `key`, if set.
 pub fn property_get(object: Id, key: &'static str) -> Option<u64> {

@@ -7,6 +7,7 @@
 //!
 //! Main parts, in order: the kept movies, `step_videos`, `register`, makers, and settings.
 
+use crate::doors::graphics::newest_video_frame;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -18,7 +19,6 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::core_image::bitmap_of_buffer;
 use crate::apple::graphics::drawing::Bitmap;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
-use crate::apple::media::media::newest_video_frame;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};

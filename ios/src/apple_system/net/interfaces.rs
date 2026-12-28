@@ -1,7 +1,6 @@
 //! Network interfaces by number and name, and the well-known IPv6 addresses.
 //!
-//! Used by `super::register`. Uses `crate::apple::services::services` (the one interface the
-//! rest of the layer reports), `crate::apple_system`, and `crate::loader::symbols`.
+//! Used by `super::register`. `apple::services` reports the same link. Uses `crate::apple_system` and `crate::loader::symbols`.
 //!
 //! The interfaces are the ones an iPhone game is told about, not the host's: `en0` with the
 //! number `getifaddrs` gives it, and the loopback `lo0`.
@@ -10,10 +9,12 @@
 
 use std::ffi::CStr;
 
-use crate::apple::services::services::{INTERFACE_INDEX, INTERFACE_NAME};
 use crate::apple_system::set_host_errno;
 use crate::loader::symbols::{leak, Registry};
 
+/// The number and name of the one Wi-Fi link a game sees.
+pub const INTERFACE_INDEX: u16 = 1;
+pub const INTERFACE_NAME: &str = "en0";
 /// `IF_NAMESIZE`: the room `if_indextoname`'s buffer has.
 const INTERFACE_NAME_BYTES: usize = 16;
 const LOOPBACK_NAME: &str = "lo0";

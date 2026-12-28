@@ -14,9 +14,9 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::screen::app_info;
 use super::window::{key_window, windows};
 use crate::apple::core_data::plist::Value;
+use crate::apple::core_data::system_version::app_info;
 use crate::apple::core_data::{collections, foundation, string};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::screens::storyboard::window_for;
@@ -230,7 +230,7 @@ fn make_scene(class: Class) -> Id {
 
 /// Whether the app starts with scenes: `Info.plist` has a scene manifest, and the manifest or
 /// the app delegate can name the scene delegate. Other apps start the classic way.
-pub(crate) fn uses_scenes(app_delegate: Id) -> bool {
+pub fn uses_scenes(app_delegate: Id) -> bool {
     manifest().is_some()
         && (manifest_text("UISceneDelegateClassName").is_some()
             || runtime::responds(app_delegate, CONFIGURATION_METHOD))
@@ -253,7 +253,7 @@ fn launch_configuration(app: Id, app_delegate: Id, options: Id) -> Id {
 }
 
 /// Connects a scene-based app's scene after `didFinishLaunching`, giving `false` for other apps.
-pub(crate) fn connect_launch_scene(app: Id, app_delegate: Id) -> bool {
+pub fn connect_launch_scene(app: Id, app_delegate: Id) -> bool {
     if !uses_scenes(app_delegate) {
         return false;
     }
@@ -339,7 +339,7 @@ fn tell_delegate(message: &str) {
 /// Tells a scene-based app's scene what `application_method` would tell a classic app's delegate.
 ///
 /// Returns `false` for apps without scenes, whose app delegate is told instead.
-pub(crate) fn scene_state_changed(application_method: &str) -> bool {
+pub fn scene_state_changed(application_method: &str) -> bool {
     if SCENE_LIFECYCLE.load(Ordering::SeqCst) == 0 {
         return false;
     }

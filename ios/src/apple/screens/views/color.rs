@@ -13,12 +13,12 @@ use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 /// The class, the four numbers, and whether it is a gray.
-pub(in crate::apple::screens) const COLOR_INSTANCE_SIZE: usize = 48;
+pub const COLOR_INSTANCE_SIZE: usize = 48;
 const COLOR_CHANNELS_OFFSET: usize = 8;
 const GRAY_MARK_OFFSET: usize = 40;
 
 /// Defines `UIColor` with RGBA, grayscale, named color constructors, and `-CGColor`.
-pub(super) fn register() {
+pub fn register() {
     let color_class = define_class("UIColor", "NSObject", COLOR_INSTANCE_SIZE);
     let picture = crate::apple::graphics::drawing::color_with_pattern_image;
     class_methods(color_class, &[("colorWithPatternImage:", picture as usize)]);
@@ -36,7 +36,7 @@ pub(super) fn register() {
     super::color_parts::register(color_class);
 }
 
-pub(in crate::apple::screens) fn is_named_color(name: &str) -> bool {
+pub fn is_named_color(name: &str) -> bool {
     named_colors().iter().any(|(selector, _)| *selector == name)
 }
 
@@ -46,16 +46,16 @@ pub(super) fn channels(color: Id) -> &'static mut [f64; 4] {
 }
 
 /// Whether a color was made as a gray: Apple then tells it in two numbers, how white and how opaque.
-pub(crate) fn is_gray(color: Id) -> bool {
+pub fn is_gray(color: Id) -> bool {
     unsafe { *((color + GRAY_MARK_OFFSET) as *const u64) != 0 }
 }
 
-pub(crate) fn mark_gray(color: Id, is_gray: bool) {
+pub fn mark_gray(color: Id, is_gray: bool) {
     unsafe { *((color + GRAY_MARK_OFFSET) as *mut u64) = u64::from(is_gray) };
 }
 
 /// A gray, as `colorWithWhite:alpha:` makes it.
-pub(crate) fn gray(white: f64, alpha: f64) -> Id {
+pub fn gray(white: f64, alpha: f64) -> Id {
     let object = color(white, white, white, alpha);
     mark_gray(object, true);
     object

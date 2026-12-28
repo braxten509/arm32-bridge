@@ -42,7 +42,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("getsockopt", ios_getsockopt as usize);
 }
 
-pub(crate) extern "C" fn ios_setsockopt(descriptor: i32, level: i32, name: i32, value: *const u8, length: u32) -> i32 {
+pub extern "C" fn ios_setsockopt(descriptor: i32, level: i32, name: i32, value: *const u8, length: u32) -> i32 {
     if level == libc::IPPROTO_TCP && gamebridge_offline::socket_http::is_offline_socket(descriptor) {
         return 0;
     }
@@ -98,13 +98,7 @@ pub(crate) extern "C" fn ios_setsockopt(descriptor: i32, level: i32, name: i32, 
     }
 }
 
-pub(crate) extern "C" fn ios_getsockopt(
-    descriptor: i32,
-    level: i32,
-    name: i32,
-    value: *mut u8,
-    length: *mut u32,
-) -> i32 {
+pub extern "C" fn ios_getsockopt(descriptor: i32, level: i32, name: i32, value: *mut u8, length: *mut u32) -> i32 {
     let Some((host_level, host_name, kind)) = host_option(level, name) else {
         crate::log!("getsockopt level {level:#x} option {name:#x}: not translated, refusing");
         set_errno(libc::ENOPROTOOPT);

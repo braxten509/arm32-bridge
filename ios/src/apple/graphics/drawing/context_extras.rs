@@ -434,7 +434,7 @@ extern "C" fn context_draw_tiled_image(context: Id, rect: Rect, source_image: Id
 }
 
 /// Returns the expected float count (color channels + alpha) for `CGContextSetFill/StrokeColor`.
-pub(crate) fn context_color_component_count(context: Id, fill: bool) -> usize {
+pub fn context_color_component_count(context: Id, fill: bool) -> usize {
     let Some(surface) = canvas("context_color_component_count", context) else {
         return 0;
     };

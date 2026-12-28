@@ -282,7 +282,7 @@ extern "C" fn paragraph_range(this: Id, _: Sel, range: Range) -> Range {
 /// Where the character a person sees at `index` starts and ends (a flag or a family is one).
 ///
 /// Only the text around `index` is looked at, so stepping through a long text stays quick.
-pub(crate) fn character_bounds(all: &[u16], index: usize) -> (usize, usize) {
+pub fn character_bounds(all: &[u16], index: usize) -> (usize, usize) {
     if all.is_empty() {
         return (0, 0);
     }

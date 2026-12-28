@@ -109,7 +109,7 @@ pub(in crate::apple::screens) fn shade_color(both: Shade) -> Id {
 }
 
 /// A color a program's block chooses for each look; the caller has it.
-pub(in crate::apple::screens) fn make_dynamic(block: usize) -> Id {
+pub fn make_dynamic(block: usize) -> Id {
     made(Source::Block(runtime::send(block, "copy", &[])))
 }
 
@@ -182,7 +182,7 @@ fn chosen_by(block: usize, set: Set) -> Id {
 }
 
 /// The numbers of a color for what is being drawn, if that is not the plain device and the color changes with it.
-pub(crate) fn resolved_now(object: Id) -> Option<Numbers> {
+pub fn resolved_now(object: Id) -> Option<Numbers> {
     if !is_special() || object == 0 {
         return None;
     }

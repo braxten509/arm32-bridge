@@ -57,7 +57,7 @@ const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 /// Mach's `mach_timespec_t`.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(crate) struct MachTimespec {
+pub struct MachTimespec {
     pub seconds: u32,
     pub nanoseconds: i32,
 }
@@ -345,7 +345,7 @@ extern "C" fn clock_alarm(
 /// The host clock behind one of Apple's `clockid_t` numbers, for `clock_gettime`.
 ///
 /// It picks the same clocks as `clock_gettime_nsec_np` below, so their readings compare.
-pub(crate) fn host_clock(apple: u32) -> Option<libc::clockid_t> {
+pub fn host_clock(apple: u32) -> Option<libc::clockid_t> {
     Some(match apple {
         APPLE_CLOCK_REALTIME => libc::CLOCK_REALTIME,
         APPLE_CLOCK_MONOTONIC | APPLE_CLOCK_MONOTONIC_RAW | APPLE_CLOCK_MONOTONIC_RAW_APPROXIMATE => {
@@ -370,7 +370,7 @@ extern "C" fn clock_nanoseconds(clock: u32) -> u64 {
     )
 }
 
-pub(crate) fn host_nanoseconds(clock: libc::clockid_t) -> u64 {
+pub fn host_nanoseconds(clock: libc::clockid_t) -> u64 {
     let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     unsafe { libc::clock_gettime(clock, &mut time) };
     time.tv_sec as u64 * NANOSECONDS_PER_SECOND + time.tv_nsec as u64

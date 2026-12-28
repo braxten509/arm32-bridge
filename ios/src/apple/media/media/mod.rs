@@ -9,9 +9,9 @@
 
 mod audio_application;
 mod audio_mix_decode;
-mod audio_mix_player;
-mod audio_route;
-mod audio_session;
+pub mod audio_mix_player;
+pub mod audio_route;
+pub mod audio_session;
 mod composed_output;
 mod composition_layer;
 mod integrated_timeline;
@@ -27,11 +27,11 @@ mod player_outputs;
 mod player_video_output;
 mod player_view_controller;
 mod queue_player;
-mod sample_renderers;
-mod streaming;
+pub mod sample_renderers;
+pub mod streaming;
 mod tap_preparing;
-mod video_output;
-mod video_player;
+pub mod video_output;
+pub mod video_player;
 
 #[cfg(feature = "own_tests")]
 mod media_library_tests;

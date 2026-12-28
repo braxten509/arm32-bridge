@@ -20,7 +20,7 @@ use crate::apple::shared::{counted, properties};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 use crate::apple_system::mach::{block_copy, block_release, call_block, BlockHeader};
 use crate::apple_system::threads;
-use crate::loader::translator_link::waiting;
+use crate::loader::waiting::waiting;
 
 // ----- NSThread: { isa, target, selector, argument, stack size } -----
 

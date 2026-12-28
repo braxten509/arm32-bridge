@@ -8,10 +8,10 @@
 //!
 //! One display link drives them all, so a phase finishes for every link before the next one starts.
 
+use super::state::window_of;
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
-use super::hierarchy::window_of;
 use super::screen::screen_points;
 use crate::apple::core_data::{changes, collections, run_loop, string};
 use crate::apple::shared::counted;

@@ -37,32 +37,32 @@ const LONGEST_REFERENCE: usize = 10;
 
 /// How one stretch of text looks.
 #[derive(Clone, PartialEq, Debug)]
-pub(super) struct TextStyle {
-    pub(super) bold: bool,
-    pub(super) italic: bool,
-    pub(super) underline: bool,
-    pub(super) strikethrough: bool,
-    pub(super) size: f64,
+pub struct TextStyle {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub size: f64,
     /// The CSS family name, or `None` for the default serif face.
-    pub(super) family: Option<String>,
+    pub family: Option<String>,
     /// Red, green, blue and alpha; `None` is black.
-    pub(super) color: Option<[f64; 4]>,
-    pub(super) link: Option<String>,
+    pub color: Option<[f64; 4]>,
+    pub link: Option<String>,
     /// An `NSTextAlignment`, or `None` when the HTML asks for none.
-    pub(super) alignment: Option<isize>,
+    pub alignment: Option<isize>,
 }
 
 /// A stretch of text with one style.
-pub(super) struct Piece {
-    pub(super) text: String,
-    pub(super) style: TextStyle,
+pub struct Piece {
+    pub text: String,
+    pub style: TextStyle,
 }
 
 /// What `parse` read.
-pub(super) struct Document {
-    pub(super) pieces: Vec<Piece>,
+pub struct Document {
+    pub pieces: Vec<Piece>,
     /// Whether the HTML had a style sheet or CSS class, which is not applied.
-    pub(super) has_style_sheet: bool,
+    pub has_style_sheet: bool,
 }
 
 /// An element that is still open.
@@ -84,7 +84,7 @@ struct Reader {
 }
 
 /// Reads `html` into styled text.
-pub(super) fn parse(html: &str) -> Document {
+pub fn parse(html: &str) -> Document {
     let mut reader = Reader::default();
     reader.open.push(Open {
         name: String::new(),

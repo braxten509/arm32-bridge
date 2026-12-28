@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use super::view::{changed_look, parts};
 use crate::apple::core_data::dates::SINCE_1970;
-use crate::apple::core_data::regex::detector::{self, Item};
+pub use crate::apple::core_data::regex::detector::{self, Item};
 use crate::apple::core_data::string::{self, Range};
 use crate::apple::graphics::drawing::Rich;
 use crate::apple::screens::controls::helpers::get_flag;

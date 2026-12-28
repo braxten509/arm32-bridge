@@ -11,6 +11,7 @@
 //! Main parts, in order: constants and the loaded-atlas cache, `register`, sprite naming, folder
 //! and plist loading, and the `SKTextureAtlas` Objective-C method handlers.
 
+use crate::doors::graphics::screen_points;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -26,7 +27,6 @@ use crate::apple::core_data::{collections, plist, string};
 use crate::apple::graphics::asset_packs;
 use crate::apple::graphics::drawing::{Bitmap, Space, ALPHA_LAST};
 use crate::apple::graphics::geometry::Rect;
-use crate::apple::screens::views::screen_points;
 use crate::apple::shared::done_blocks;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};

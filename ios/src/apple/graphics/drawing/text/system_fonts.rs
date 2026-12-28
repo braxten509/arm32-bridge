@@ -9,11 +9,11 @@ use std::sync::OnceLock;
 
 use ttf_parser::Tag;
 
-use super::fonts::{load_face_from_path, LoadedFace};
+pub use super::fonts::{load_face_from_path, LoadedFace};
 
 /// Thicknesses as font files count them.
-pub(crate) const REGULAR: u16 = 400;
-pub(crate) const BOLD: u16 = 700;
+pub const REGULAR: u16 = 400;
+pub const BOLD: u16 = 700;
 /// The thickest the names ask for, in hundreds.
 const THICKEST: usize = 9;
 pub(super) const THICKNESS: Tag = Tag::from_bytes(b"wght");
@@ -111,7 +111,7 @@ const WORDS: &[(&str, u16)] = &[
 ];
 
 /// How thick a font's name asks its letters to be.
-pub(crate) fn weight_of(name: &str) -> u16 {
+pub fn weight_of(name: &str) -> u16 {
     let lower = name.to_lowercase();
     // The family's own name may hold such a word too.
     let style = lower.rsplit_once('-').map_or(lower.as_str(), |(_, style)| style);
@@ -125,7 +125,7 @@ pub(crate) fn weight_of(name: &str) -> u16 {
 }
 
 /// The system's sans-serif face of this thickness, or the nearest there is, with the bytes of its file.
-pub(crate) fn system_loaded_face(weight: u16) -> Option<LoadedFace> {
+pub fn system_loaded_face(weight: u16) -> Option<LoadedFace> {
     face_of_kind(0, weight)
 }
 

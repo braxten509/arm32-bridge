@@ -116,7 +116,7 @@ pub fn make_compressed_video_sample(
 }
 
 /// Reads the compressed byte payload, timing, and optional format description from a `CMSampleBuffer`.
-pub(crate) fn read_sample_packet(sample: Id) -> Option<(Vec<u8>, CmTime, CmTime, Id)> {
+pub fn read_sample_packet(sample: Id) -> Option<(Vec<u8>, CmTime, CmTime, Id)> {
     let (block, inline_data, presentation_time, duration, description) = with_sample_ref(sample, |entry| {
         (
             entry.block,

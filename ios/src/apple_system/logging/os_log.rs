@@ -31,16 +31,16 @@ const STORED_LOG_CAPACITY: usize = 4096;
 
 /// One structured in-process log entry retained for `OSLogStore`.
 #[derive(Clone, Debug)]
-pub(crate) struct StoredLogEntry {
-    pub(crate) timestamp: f64,
-    pub(crate) level: isize,
-    pub(crate) process_id: i32,
-    pub(crate) thread_id: u64,
-    pub(crate) subsystem: String,
-    pub(crate) category: String,
-    pub(crate) format_string: String,
-    pub(crate) composed_message: String,
-    pub(crate) components: Vec<RecordedComponent>,
+pub struct StoredLogEntry {
+    pub timestamp: f64,
+    pub level: isize,
+    pub process_id: i32,
+    pub thread_id: u64,
+    pub subsystem: String,
+    pub category: String,
+    pub format_string: String,
+    pub composed_message: String,
+    pub components: Vec<RecordedComponent>,
 }
 
 static HISTORY: Mutex<Option<VecDeque<StoredLogEntry>>> = Mutex::new(None);
@@ -53,12 +53,12 @@ fn current_epoch_seconds() -> f64 {
 }
 
 /// Returns the Unix timestamp when the logging subsystem started.
-pub(crate) fn launch_epoch() -> f64 {
+pub fn launch_epoch() -> f64 {
     *LAUNCH_EPOCH.get_or_init(current_epoch_seconds)
 }
 
 /// Returns a chronological snapshot of in-process `os_log` entries.
-pub(crate) fn snapshot_entries() -> Vec<StoredLogEntry> {
+pub fn snapshot_entries() -> Vec<StoredLogEntry> {
     HISTORY
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

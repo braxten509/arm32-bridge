@@ -11,13 +11,12 @@
 //! Main parts, in order: layout/display flags and guard type, public pass entry points,
 //! submodule layout helpers, autoresizing math, display rendering, and `UIView` method registration.
 
+use super::state::{mark_display_pending, send_rect, take_display_pending, view_state, view_state_raw};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::screen::screen_points;
 use super::updates;
-use super::view::{
-    send_rect, view_bounds, view_content_mode, view_content_scale, view_hidden, view_layer, view_state, view_state_raw,
-};
+use super::view::{view_bounds, view_content_mode, view_content_scale, view_hidden, view_layer};
 use super::window::drawn_windows;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::{drawing, glkit};
@@ -41,9 +40,6 @@ const PIXEL_SLACK: f64 = 1e-6;
 
 /// Some view was marked for layout since the last layout pass.
 static LAYOUT_PENDING: AtomicBool = AtomicBool::new(false);
-/// Some view was marked for drawing since the last display pass.
-static DISPLAY_PENDING: AtomicBool = AtomicBool::new(true);
-
 struct ActiveLayout(Id);
 
 impl Drop for ActiveLayout {
@@ -68,7 +64,7 @@ pub fn layout_pass() {
 
 /// Runs the display pass over all shown windows so marked views draw into their layers.
 pub fn display_pass() {
-    if DISPLAY_PENDING.swap(false, Ordering::SeqCst) {
+    if take_display_pending() {
         for window in drawn_windows() {
             display_tree(window);
         }
@@ -78,7 +74,7 @@ pub fn display_pass() {
 /// Draws every visible view marked for display whose class overrides `-drawRect:`.
 ///
 /// Hidden views keep their display mark until shown again.
-pub(crate) fn display_tree(view: Id) {
+pub fn display_tree(view: Id) {
     if view_hidden(view, 0) {
         return;
     }
@@ -92,7 +88,7 @@ pub(crate) fn display_tree(view: Id) {
 }
 
 /// Reports whether `view`'s class overrides `-drawRect:` (plain `UIView` draws nothing).
-pub(crate) fn draws_itself(view: Id) -> bool {
+pub fn draws_itself(view: Id) -> bool {
     runtime::imp_for(view, runtime::sel("drawRect:")).is_some_and(|imp| imp != view_draw_rect as usize)
         && !controls::label_draws_plainly(view)
 }
@@ -121,10 +117,6 @@ pub(super) fn register_methods(view_class: Class) {
             ("layoutSubviews", view_layout_subviews as usize),
         ],
     );
-}
-
-pub(super) fn mark_display_pending() {
-    DISPLAY_PENDING.store(true, Ordering::SeqCst);
 }
 
 /// Has the run loop lay out soon, though no view is marked yet.

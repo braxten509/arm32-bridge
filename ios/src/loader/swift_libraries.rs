@@ -56,7 +56,7 @@ fn packed(name: &str) -> Option<&'static (&'static str, usize, &'static [u8])> {
 }
 
 /// Whether this file is our own build of Swift's main library.
-pub(crate) fn is_our_swift(file: &super::Loaded) -> bool {
+pub fn is_our_swift(file: &super::Loaded) -> bool {
     swift_name(&file.path) == Some("libswiftCore.dylib")
 }
 
@@ -75,7 +75,7 @@ pub(super) fn replacement(name: &str) -> Option<String> {
 ///
 /// Since iOS 16 Apple keeps the layers inside its frameworks, and the C library's in several
 /// small ones, so newer programs look for the same names there.
-pub(crate) fn layer_over(path: &str) -> Option<String> {
+pub fn layer_over(path: &str) -> Option<String> {
     let name = match swift_name(path) {
         Some(small) if DARWIN_PARTS.iter().any(|part| small == format!("libswift{part}.dylib")) => "Darwin",
         // Programs that also run before iOS 26 look for its newer types here; ours are in the standard library.

@@ -9,12 +9,11 @@
 //! Main parts, in order: forwarding depth guard and first-responder table, public responder-chain
 //! helpers, `register`, private responder lookup helpers, and `UIResponder` Objective-C methods.
 
+use super::state::{view_state, window_of};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use super::hierarchy::window_of;
-use super::view::view_state;
 use super::window::key_window;
 use crate::apple::screens::controls::input_views;
 use crate::apple::screens::typing;
@@ -46,7 +45,7 @@ impl Drop for ForwardingDepth {
 /// Returns the next responder along UIKit's chain for `object`.
 ///
 /// Follows view -> owning controller -> superview -> application -> application delegate.
-pub(crate) fn next_responder(object: Id) -> Id {
+pub fn next_responder(object: Id) -> Id {
     let app = runtime::send(runtime::class_named("UIApplication"), "sharedApplication", &[]);
     if object == 0 {
         return 0;
@@ -78,7 +77,7 @@ pub(crate) fn next_responder(object: Id) -> Id {
 }
 
 /// Forwards a `UIResponder` touch callback to `this`'s next responder when it implements `name`.
-pub(crate) fn pass_touch(this: Id, name: &'static str, touches: Id, event: Id) {
+pub fn pass_touch(this: Id, name: &'static str, touches: Id, event: Id) {
     if TOUCH_FORWARDING.with(Cell::get) >= MAX_FORWARDING_DEPTH {
         return;
     }
@@ -119,7 +118,7 @@ pub(super) fn resign_if_first_responder(view: Id, window: Id) {
 }
 
 /// What in `window` hears of keys while nothing is first responder, and whether it is retained for the caller.
-pub(crate) fn key_target(window: Id) -> (Id, bool) {
+pub fn key_target(window: Id) -> (Id, bool) {
     active_motion_responder(window)
 }
 
@@ -129,7 +128,7 @@ pub(crate) fn retained_first_responder(window: Id) -> Id {
 }
 
 /// Returns the weak-loaded retained first responder for `sender`'s window (or key window), if any.
-pub(crate) fn first_responder_for(sender: Id) -> (Id, bool) {
+pub fn first_responder_for(sender: Id) -> (Id, bool) {
     let window = responder_window(sender);
     if window == 0 {
         return (0, false);

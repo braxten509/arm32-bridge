@@ -14,7 +14,7 @@ use super::samples::{
     VideoDescription,
 };
 use super::time::CmTime;
-use crate::apple::audio::audio_file::Asbd;
+use crate::apple::shared::sound_format::Asbd;
 use crate::apple::shared::type_ids;
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;

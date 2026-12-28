@@ -11,12 +11,12 @@
 use super::view;
 use crate::apple::core_data::{run_loop, string};
 use crate::apple::graphics::geometry::Rect;
-use crate::apple::screens::storyboard;
-use crate::apple::screens::views::screen_points;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::doors::graphics as doors;
+use crate::doors::graphics::screen_points;
 
 const CONTROLLER_INSTANCE_SIZE: usize = 8;
 const DEFAULT_FRAMES_PER_SECOND: isize = 30;
@@ -83,9 +83,9 @@ define_property!(pauses_when_left, set_pauses_when_left, "pauseOnResign", bool, 
 define_property!(resumes_when_back, set_resumes_when_back, "resumeOnActive", bool, true);
 
 /// The view of the game's interface file when there is one, else a new `GLKView` of the screen's size.
-extern "C" fn load_view(this: Id, selector: Sel) {
-    if storyboard::has_interface_file(this) {
-        storyboard::controller_load_view(this, selector);
+extern "C" fn load_view(this: Id, _: Sel) {
+    if doors::has_interface_file(this) {
+        doors::load_view(this);
         return;
     }
     let (width, height, _) = screen_points();

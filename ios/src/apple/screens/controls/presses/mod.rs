@@ -6,7 +6,7 @@
 //! Main parts, in order: the submodules, the modifier bits, `register`.
 
 mod commands;
-mod delivery;
+pub mod delivery;
 mod objects;
 mod text_keys;
 mod usage;

@@ -82,7 +82,7 @@ impl FontState {
     }
 
     /// Whether all digits are as wide as each other by a setting.
-    pub(super) fn has_even_digits(&self) -> bool {
+    pub fn has_even_digits(&self) -> bool {
         has_even_digits(&self.name)
     }
 

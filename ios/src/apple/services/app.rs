@@ -14,7 +14,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use super::{background_tasks, game_center};
+use super::{background_scheduler, background_tasks, game_center};
 use crate::apple::core_data::foundation;
 use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;
@@ -67,12 +67,12 @@ static LAUNCH_FOCUSED: AtomicBool = AtomicBool::new(true);
 
 /// Records initial focus before UIApplicationMain can run on the game thread.
 #[cfg(target_os = "android")]
-pub(crate) fn set_launch_focus(focused: bool) {
+pub fn set_launch_focus(focused: bool) {
     LAUNCH_FOCUSED.store(focused, Ordering::Release);
 }
 
 /// Reports whether `UIApplicationMain` has created the shared application.
-pub(crate) fn is_running() -> bool {
+pub fn is_running() -> bool {
     APPLICATION.load(Ordering::Acquire) != 0
 }
 
@@ -112,6 +112,7 @@ fn transition(target: usize) {
         );
     }
     if target == STATE_BACKGROUND {
+        background_scheduler::entered_background();
         background_tasks::enter_background();
         announce(
             "applicationDidEnterBackground:",
@@ -120,6 +121,7 @@ fn transition(target: usize) {
         );
     } else {
         if current == STATE_BACKGROUND {
+            background_scheduler::entered_foreground();
             background_tasks::enter_foreground();
             announce(
                 "applicationWillEnterForeground:",
@@ -158,7 +160,7 @@ fn announce_to(app: Id, delegate: Id, method: &str, notification: &str, state: u
 
 /// Gives the game its last background callback and expires outstanding work before a host exit.
 #[cfg(target_os = "android")]
-pub(crate) fn prepare_shutdown() {
+pub fn prepare_shutdown() {
     enqueue(|| {
         transition(STATE_BACKGROUND);
         background_tasks::expire();
@@ -168,7 +170,7 @@ pub(crate) fn prepare_shutdown() {
 
 /// Queues a memory warning for a launched game that is still visible.
 #[cfg(target_os = "android")]
-pub(crate) fn memory_warning() {
+pub fn memory_warning() {
     if !LAUNCHED.load(Ordering::Acquire) {
         return;
     }

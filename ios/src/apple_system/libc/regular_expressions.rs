@@ -22,22 +22,22 @@ const REG_ICASE: u32 = 0x02;
 pub(crate) const REG_NOSUB: u32 = 0x04;
 const REG_NEWLINE: u32 = 0x08;
 pub(crate) const REG_NOSPEC: u32 = 0x10;
-pub(crate) const REG_PEND: u32 = 0x20;
+pub const REG_PEND: u32 = 0x20;
 /// `REG_ENHANCED` and `REG_MINIMAL`: a richer pattern language the host doesn't have.
 const REG_UNSUPPORTED: u32 = 0x100 | 0x40;
 
 /// `regexec` flags, the same numbers on the host.
 const REG_NOTBOL: u32 = 1;
 const REG_NOTEOL: u32 = 2;
-pub(crate) const REG_STARTEND: u32 = 4;
+pub const REG_STARTEND: u32 = 4;
 
 const REG_NOMATCH: u32 = 1;
-pub(crate) const REG_BADPAT: u32 = 2;
+pub const REG_BADPAT: u32 = 2;
 #[cfg(not(target_os = "android"))]
 const REG_EPAREN: u32 = 8;
 #[cfg(not(target_os = "android"))]
 const REG_ESPACE: u32 = 12;
-pub(crate) const REG_INVARG: u32 = 16;
+pub const REG_INVARG: u32 = 16;
 /// What Darwin calls each error, by its number.
 const ERROR_TEXTS: [&str; 18] = [
     "no error",
@@ -61,7 +61,7 @@ const ERROR_TEXTS: [&str; 18] = [
 ];
 const UNKNOWN_ERROR_TEXT: &str = "*** unknown regexp error code ***";
 /// Darwin Libc's `MAGIC1` tag at the start of a compiled `regex_t`.
-pub(crate) const REGEX_MAGIC: u32 = 0xF265;
+pub const REGEX_MAGIC: u32 = 0xF265;
 
 /// Offset of `re_nsub` in the host's `regex_t` (Bionic: 1 word; glibc: 6 words).
 #[cfg(target_os = "android")]
@@ -70,7 +70,7 @@ const HOST_NSUB_OFFSET: usize = std::mem::size_of::<usize>();
 const HOST_NSUB_OFFSET: usize = 6 * std::mem::size_of::<usize>();
 
 /// A compiled pattern of the host's.
-pub(crate) struct Pattern {
+pub struct Pattern {
     host: Box<libc::regex_t>,
     no_sub: bool,
 }
@@ -86,7 +86,7 @@ impl Drop for Pattern {
 }
 
 impl Pattern {
-    pub(crate) fn subexpressions(&self) -> usize {
+    pub fn subexpressions(&self) -> usize {
         unsafe {
             (&*self.host as *const libc::regex_t)
                 .cast::<u8>()
@@ -115,7 +115,7 @@ impl Pattern {
     /// # Safety
     ///
     /// `text` must be readable up to its ending zero, or to `range`'s end.
-    pub(crate) unsafe fn search(
+    pub unsafe fn search(
         &self,
         text: *const c_char,
         asked: usize,
@@ -182,7 +182,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// Compiles the pattern's bytes (no ending zero) under Darwin's compile flags.
-pub(crate) fn compile(pattern: &[u8], flags: u32) -> Result<Pattern, u32> {
+pub fn compile(pattern: &[u8], flags: u32) -> Result<Pattern, u32> {
     let mut text = if flags & REG_NOSPEC != 0 {
         if flags & REG_EXTENDED != 0 {
             return Err(REG_INVARG);
@@ -210,18 +210,18 @@ pub(crate) fn compile(pattern: &[u8], flags: u32) -> Result<Pattern, u32> {
 }
 
 /// Stores a compiled pattern and gives the number that finds it again.
-pub(crate) fn keep(pattern: Pattern) -> u32 {
+pub fn keep(pattern: Pattern) -> u32 {
     let number = NEXT_NUMBER.fetch_add(1, Ordering::Relaxed);
     patterns().insert(number, Arc::new(pattern));
     number
 }
 
 /// The pattern stays usable for the caller even if another thread frees it meanwhile.
-pub(crate) fn kept(number: u32) -> Option<Arc<Pattern>> {
+pub fn kept(number: u32) -> Option<Arc<Pattern>> {
     patterns().get(&number).cloned()
 }
 
-pub(crate) fn discard(number: u32) {
+pub fn discard(number: u32) {
     patterns().remove(&number);
 }
 

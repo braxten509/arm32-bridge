@@ -19,7 +19,7 @@ use super::types::{with_phone_anim, Node, Picture, Pose, Shown, CUT_MARK, END_MA
 use super::walk::flatten;
 use crate::apple::graphics::geometry::{Point, Rect, Transform, IDENTITY_3D};
 use crate::apple::graphics::layers;
-use crate::apple::screens::views::{self, make_image, ImageInfo};
+use crate::apple::screens::views::{make_image, ImageInfo};
 use crate::apple_objects::runtime::{self, Id};
 
 /// Child view origins accumulate with parent frames and bounds origins; hidden views are skipped.
@@ -465,7 +465,7 @@ fn windows_do_not_clip_what_they_hold() {
         ..Default::default()
     };
     let pictures = flatten(&small);
-    let (wide, high, _) = views::screen_points();
+    let (wide, high, _) = crate::doors::graphics::screen_points();
     assert_eq!(pictures[0].clip, rect(0.0, 0.0, wide.max(320.0), high.max(480.0)));
 }
 

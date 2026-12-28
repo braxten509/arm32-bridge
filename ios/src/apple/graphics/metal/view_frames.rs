@@ -168,7 +168,7 @@ fn fills_window(layer: Id) -> bool {
     let window = layers::bounds(top);
     let to_window = layers::to_root(layer);
     let covered = views::convert_rect(to_window, layers::bounds(layer));
-    let (wide, high, _) = views::screen_points();
+    let (wide, high, _) = crate::doors::graphics::screen_points();
     let near = |one: f64, other: f64| (one - other).abs() <= EDGE_TOLERANCE;
     let same = |size: Size, width: f64, height: f64| near(size.width, width) && near(size.height, height);
     let Transform { a, b, c, d, .. } = to_window;

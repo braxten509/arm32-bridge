@@ -5,13 +5,14 @@
 //! and an old one would not know a new model.
 //!
 //! Used by `system_information`, `mach`, `crate::iphone_32bit`, and the parts of `crate::apple`
-//! that tell games about the device. Uses `crate::apple::screens::views` for the game's age and
-//! screen.
+//! that tell games about the device. Uses `core_data::system_version` for the game's age and a
+//! door for the screen.
 //!
 //! Main parts, in order: `PhoneModel`, the models by age, `this_phone`, and its memory and
 //! processors.
 
-use crate::apple::screens::views;
+use crate::apple::core_data::system_version::sdk_of_app;
+use crate::doors::base as doors;
 use crate::loader::try_app_folder;
 use std::sync::OnceLock;
 
@@ -22,13 +23,13 @@ const PLUS_LONG_SIDE: f64 = 736.0;
 const X_LONG_SIDE: f64 = 812.0;
 
 /// What one iPhone says about itself.
-pub(crate) struct PhoneModel {
+pub struct PhoneModel {
     /// `hw.machine`, such as `iPhone6,1`.
     pub(crate) machine: &'static str,
     /// `hw.model`, the name of its main board.
     pub(crate) board: &'static str,
     /// The graphics chip's name in Metal.
-    pub(crate) graphics: &'static str,
+    pub graphics: &'static str,
     memory: u64,
     processors: usize,
 }
@@ -102,7 +103,7 @@ fn phone_for(sdk: u32, long_side: f64) -> &'static PhoneModel {
 }
 
 /// The iPhone the running game is told it has; `IOS_DEVICE` names another one.
-pub(crate) fn this_phone() -> &'static PhoneModel {
+pub fn this_phone() -> &'static PhoneModel {
     static CHOSEN: OnceLock<&'static PhoneModel> = OnceLock::new();
     if try_app_folder().is_none() {
         return &FALLBACK;
@@ -110,8 +111,8 @@ pub(crate) fn this_phone() -> &'static PhoneModel {
     CHOSEN.get_or_init(|| {
         let model = match std::env::var("IOS_DEVICE") {
             Ok(name) => named(name),
-            Err(_) => views::sdk_of_app().map_or(&FALLBACK, |sdk| {
-                let (width, height, _) = views::screen_points();
+            Err(_) => sdk_of_app().map_or(&FALLBACK, |sdk| {
+                let (width, height, _) = doors::screen_points();
                 phone_for(sdk, width.max(height))
             }),
         };
@@ -136,7 +137,7 @@ fn named(name: String) -> &'static PhoneModel {
 }
 
 /// The memory games are told of: the model's, but never more than the real device has.
-pub(crate) fn memory_bytes() -> u64 {
+pub fn memory_bytes() -> u64 {
     static REAL: OnceLock<u64> = OnceLock::new();
     let real = *REAL.get_or_init(|| {
         std::fs::read_to_string("/proc/meminfo")
@@ -148,7 +149,7 @@ pub(crate) fn memory_bytes() -> u64 {
 }
 
 /// The same for answers that only have 32 bits, where 2 GB would turn negative.
-pub(crate) fn memory_bytes_32bit() -> u32 {
+pub fn memory_bytes_32bit() -> u32 {
     memory_bytes().min(i32::MAX as u64) as u32
 }
 

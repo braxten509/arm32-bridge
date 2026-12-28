@@ -163,7 +163,7 @@ extern "C" fn with_provider(_: Class, _: Sel, provider: usize) -> Id {
     if provider == 0 {
         return 0;
     }
-    counted::autorelease(crate::apple::screens::traits::make_dynamic(provider))
+    counted::autorelease(crate::doors::graphics::make_dynamic(provider))
 }
 
 fn fill(this: Id, values: [f64; 4]) -> Id {

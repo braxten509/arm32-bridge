@@ -627,7 +627,7 @@ fn format_standalone_unit(unit_key: &str, fallback_symbol: &str, language: &str,
 }
 
 /// Formats `number_text` with a CLDR unit template (`style`: 1=short, 2=medium, 3=long).
-pub(crate) fn format_unit_value(
+pub fn format_unit_value(
     unit_key: &str,
     fallback_symbol: &str,
     locale_id: &str,
@@ -640,7 +640,7 @@ pub(crate) fn format_unit_value(
 }
 
 /// Returns the standalone localized unit label (`style`: 1=short, 2=medium, 3=long).
-pub(crate) fn standalone_unit_label(unit_key: &str, fallback_symbol: &str, locale_id: &str, style: isize) -> String {
+pub fn standalone_unit_label(unit_key: &str, fallback_symbol: &str, locale_id: &str, style: isize) -> String {
     let language = language_for_identifier(locale_id);
     format_standalone_unit(unit_key, fallback_symbol, &language, style)
 }

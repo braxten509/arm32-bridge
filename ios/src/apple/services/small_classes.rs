@@ -209,8 +209,6 @@ pub fn register(registry: &mut Registry) {
         ],
     );
 
-    super::credentials::register();
-
     let transaction = define_class("CATransaction", "NSObject", 8);
     class_methods(
         transaction,

@@ -188,7 +188,7 @@ pub(super) fn register() {
 }
 
 /// The zone new formatters and calendars use: the game's choice, or the phone's own.
-pub(crate) fn default_zone() -> Id {
+pub fn default_zone() -> Id {
     match DEFAULT_ZONE.load(Ordering::Acquire) {
         0 => local_zone(),
         chosen => chosen,
@@ -196,7 +196,7 @@ pub(crate) fn default_zone() -> Id {
 }
 
 /// Seconds east of GMT at a Unix time.
-pub(crate) fn offset_at(object: Id, unix: f64) -> i64 {
+pub fn offset_at(object: Id, unix: f64) -> i64 {
     match zone_of(object) {
         Some(zone) => zone.at(unix.floor() as i64).offset,
         // A game's own subclass answers for itself.

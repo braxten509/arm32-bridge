@@ -1,0 +1,43 @@
+[package]
+name = "gamebridge-services"
+version = "0.1.0"
+edition = "2021"
+description = "The services part of Game Bridge's iPhone layer: the app's own life, Game Center, purchases, networking, maps and Apple's smaller kits"
+license = "GPL-2.0-or-later"
+
+[lib]
+path = "../../src/services.rs"
+
+[features]
+# The own tests of this part (see `ios/Cargo.toml`).
+own_tests = ["dep:gamebridge-own-test", "gamebridge-base/own_tests", "gamebridge-graphics/own_tests", "gamebridge-audio/own_tests", "gamebridge-media/own_tests", "gamebridge-screens/own_tests"]
+
+[dependencies]
+gamebridge-base = { path = "../base" }
+gamebridge-graphics = { path = "../graphics" }
+gamebridge-audio = { path = "../audio" }
+gamebridge-media = { path = "../media" }
+gamebridge-screens = { path = "../screens" }
+gamebridge-own-test = { path = "../own_test", optional = true }
+aes = "0.8"
+cipher = "0.4"
+gamebridge-offline = { path = "../../../offline_engine" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+libc = "0.2.190"
+# Pure-Rust LZFSE and LZVN, the packing inside `Assets.car` picture packs.
+lzfse_rust = "0.2.1"
+miniz_oxide = "0.8"
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa"] }
+regex = "1.13.1"
+# A fast hash for the bridge's lookup tables (apple_objects/runtime, iphone_32bit/objects).
+rustc-hash = "2.1"
+# Comparing secrets in constant time (BSD-3-Clause) and wiping them (used under its MIT license).
+subtle = { version = "2.6", default-features = false }
+# RFC 6455 WebSocket handshake and frame codec for Apple's Network framework (plain TCP; no TLS).
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+# Which writing a letter belongs to.
+unicode-script = "0.5.8"
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
+
+[lints]
+workspace = true

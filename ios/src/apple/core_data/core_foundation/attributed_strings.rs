@@ -36,7 +36,7 @@ fn attribute_runs() -> &'static Mutex<HashMap<Id, Vec<AttributeRun>>> {
 }
 
 /// Registers all 20 `CFAttributedString*` C functions and the runtime type ID.
-pub(super) fn register(registry: &mut Registry) {
+pub fn register(registry: &mut Registry) {
     let attributed_class = runtime::class_named("NSAttributedString");
     if attributed_class != 0 {
         ATTRIBUTED_TYPE_ID.set(type_ids::register(attributed_class)).ok();

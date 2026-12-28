@@ -41,7 +41,7 @@ pub(super) fn unpack(bytes: &[u8]) -> Option<Vec<usize>> {
     (shift == 0).then_some(values)
 }
 
-pub(crate) fn encode(coder: Id, key: &str, values: impl IntoIterator<Item = usize>) {
+pub fn encode(coder: Id, key: &str, values: impl IntoIterator<Item = usize>) {
     runtime::send(
         coder,
         "encodeObject:forKey:",
@@ -49,7 +49,7 @@ pub(crate) fn encode(coder: Id, key: &str, values: impl IntoIterator<Item = usiz
     );
 }
 
-pub(crate) fn decode(coder: Id, key: &str) -> Option<Vec<usize>> {
+pub fn decode(coder: Id, key: &str) -> Option<Vec<usize>> {
     let object = runtime::send(
         coder,
         "decodeObjectOfClass:forKey:",

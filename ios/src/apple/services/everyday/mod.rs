@@ -4,11 +4,12 @@
 //!
 //! Main parts, in order: the submodules and `register`.
 
+pub use gamebridge_base::apple::services::everyday::relative_date_formatter;
+
 mod file_access;
 mod friendly_texts;
 mod names;
 mod names_reading;
-pub(crate) mod relative_date_formatter;
 mod setting_classes;
 mod setting_screens;
 mod speech;

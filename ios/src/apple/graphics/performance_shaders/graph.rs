@@ -518,7 +518,7 @@ extern "C" fn execute(this: Id, _: Sel, sources: Id, handler: usize) -> Id {
     runtime::send(command_buffer, "waitUntilCompleted", &[]);
     runtime::send(queue, "release", &[]);
     counted::retain(result);
-    crate::apple::screens::controls::call_block_later_releasing(handler, [result, 0, 0], vec![result]);
+    crate::apple::core_data::run_loop::later::call_block_later_releasing(handler, [result, 0, 0], vec![result]);
     result
 }
 

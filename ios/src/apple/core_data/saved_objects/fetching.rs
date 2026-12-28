@@ -652,7 +652,7 @@ extern "C" fn execute_any(this: Id, selector: Sel, request: Id, error: *mut Id) 
         runtime::send(result, "setManagedObjectContext:", &[this]);
         let block = crate::apple::shared::properties::property_get(request, "completionBlock").unwrap_or(0) as usize;
         if block != 0 {
-            crate::apple::screens::controls::call_block_later(block, [result, 0, 0]);
+            crate::apple::core_data::run_loop::later::call_block_later(block, [result, 0, 0]);
         }
         return result;
     }

@@ -7,9 +7,9 @@
 //! that check has to fail: it is never done without the check.
 
 /// Why the owner was not checked: there is no way to.
-pub(crate) struct CannotCheck;
+pub struct CannotCheck;
 
 /// Checks that the owner is the one asking. A real check would go here; only its success lets a caller go on.
-pub(crate) fn check_owner() -> Result<(), CannotCheck> {
+pub fn check_owner() -> Result<(), CannotCheck> {
     Err(CannotCheck)
 }

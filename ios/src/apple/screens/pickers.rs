@@ -10,7 +10,7 @@
 use std::sync::OnceLock;
 
 use super::controls;
-use crate::apple::graphics::drawing::TextLook;
+pub use crate::apple::graphics::drawing::render::pieces::Piece;
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple::shared::properties::{define_property, property_set};
@@ -24,17 +24,6 @@ const CONTROL_INSTANCE_SIZE: usize = 16;
 
 static PAGE_CONTROL_CLASS: OnceLock<Class> = OnceLock::new();
 static PICKER_VIEW_CLASS: OnceLock<Class> = OnceLock::new();
-
-/// Something a control without parts of its own shows, in its own points.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Piece {
-    Color([f64; 4], Rect),
-    /// A round dot filling the rectangle.
-    Dot([f64; 4], Rect),
-    Text(TextLook, Rect),
-    /// A `UIImage` over the rectangle, stretched as its caps say.
-    Picture(Id, Rect),
-}
 
 /// Returns the visual pieces a page control or picker draws, or `None` for other views.
 pub fn pieces(view: Id) -> Option<Vec<Piece>> {

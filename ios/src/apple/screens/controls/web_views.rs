@@ -188,7 +188,7 @@ fn html_to_plain_text(html: &str) -> String {
 }
 
 /// Shows a page as plain text.
-pub(crate) fn show_page(view: Id, html: &str) {
+pub fn show_page(view: Id, html: &str) {
     property_set_new(view, "lastHtml", string::make(html));
     let plain = html_to_plain_text(html);
     let bounds = frame_of(view).size;

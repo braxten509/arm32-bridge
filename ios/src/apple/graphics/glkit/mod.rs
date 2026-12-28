@@ -18,12 +18,12 @@ mod skybox;
 mod stack;
 mod textures;
 mod upload;
-mod view;
+pub mod view;
 
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
 
-pub(crate) use view::display_instead;
+pub use view::display_instead;
 
 /// Registers GLKit's classes and its math functions.
 pub fn register(registry: &mut Registry) {

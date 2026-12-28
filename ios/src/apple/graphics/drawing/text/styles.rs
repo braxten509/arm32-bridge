@@ -30,9 +30,9 @@ const NATURAL: isize = 4;
 /// Text whose parts may each look different.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rich {
-    pub(crate) units: Vec<u16>,
+    pub units: Vec<u16>,
     /// Which part has which look, in order, covering all of the text.
-    pub(crate) runs: Vec<(Range<usize>, Arc<Style>)>,
+    pub runs: Vec<(Range<usize>, Arc<Style>)>,
     /// The look of an empty text, and of the empty line after a last line end.
     pub(crate) usual: Arc<Style>,
     /// Told by `stamped`: a number that differs for texts that differ, quicker to compare.
@@ -41,38 +41,38 @@ pub struct Rich {
 
 /// How letters look.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Style {
+pub struct Style {
     /// Font name and size in points.
-    pub(crate) font: (String, f64),
+    pub font: (String, f64),
     /// Straight red, green, blue, alpha; None: what the drawing context fills with.
-    pub(crate) color: Option<[f64; 4]>,
-    pub(crate) background: Option<[f64; 4]>,
-    pub(crate) kern: Option<f64>,
+    pub color: Option<[f64; 4]>,
+    pub background: Option<[f64; 4]>,
+    pub kern: Option<f64>,
     /// How far the letters stand above the line.
-    pub(crate) lift: f64,
-    pub(crate) underline: Stroke,
-    pub(crate) strike: Stroke,
+    pub lift: f64,
+    pub underline: Stroke,
+    pub strike: Stroke,
     /// The outline's width as a share of the size (above 0: only the outline, below: filled too), and its color.
-    pub(crate) outline: (f64, Option<[f64; 4]>),
-    pub(crate) shadow: Option<TextShadow>,
+    pub outline: (f64, Option<[f64; 4]>),
+    pub shadow: Option<TextShadow>,
     /// How far tops lean to the right, and how much wider letters are (as a logarithm).
-    pub(crate) slant: f64,
-    pub(crate) widening: f64,
-    pub(crate) joined: bool,
-    pub(crate) picture: Option<Attached>,
-    pub(crate) link: bool,
-    pub(crate) paragraph: Arc<Paragraph>,
+    pub slant: f64,
+    pub widening: f64,
+    pub joined: bool,
+    pub picture: Option<Attached>,
+    pub link: bool,
+    pub paragraph: Arc<Paragraph>,
 }
 
 /// A line under or through letters: `NSUnderlineStyle`, and its color if it has its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Stroke {
+pub struct Stroke {
     pub(crate) style: usize,
     pub(crate) color: Option<[f64; 4]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct TextShadow {
+pub struct TextShadow {
     /// To the right and down, in points.
     pub(crate) offset: (f64, f64),
     pub(crate) blur: f64,
@@ -81,11 +81,11 @@ pub(crate) struct TextShadow {
 
 /// A picture that stands in the text like a letter.
 #[derive(Clone)]
-pub(crate) struct Attached {
+pub struct Attached {
     /// The `NSTextAttachment`, for telling pictures apart.
     pub(crate) object: Id,
     pub(crate) bitmap: Option<Arc<Bitmap>>,
-    pub(crate) size: (f64, f64),
+    pub size: (f64, f64),
     /// Its lower edge, up from the line the letters stand on.
     pub(crate) bottom: f64,
 }
@@ -111,24 +111,24 @@ impl std::fmt::Debug for Attached {
 
 /// How a paragraph is set (`NSParagraphStyle`).
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Paragraph {
-    pub(crate) alignment: isize,
-    pub(crate) line_break: isize,
-    pub(crate) line_spacing: f64,
-    pub(crate) space_after: f64,
-    pub(crate) space_before: f64,
-    pub(crate) first_indent: f64,
-    pub(crate) indent: f64,
+pub struct Paragraph {
+    pub alignment: isize,
+    pub line_break: isize,
+    pub line_spacing: f64,
+    pub space_after: f64,
+    pub space_before: f64,
+    pub first_indent: f64,
+    pub indent: f64,
     /// Where lines end: from the left if above 0, else from the right edge.
-    pub(crate) tail: f64,
-    pub(crate) multiple: f64,
-    pub(crate) lowest: f64,
-    pub(crate) highest: f64,
+    pub tail: f64,
+    pub multiple: f64,
+    pub lowest: f64,
+    pub highest: f64,
     /// Some(true): from right to left; None: as the first letter tells.
-    pub(crate) backward: Option<bool>,
+    pub backward: Option<bool>,
     /// Alignment and place of each tab.
-    pub(crate) tabs: Vec<(isize, f64)>,
-    pub(crate) tab_step: f64,
+    pub tabs: Vec<(isize, f64)>,
+    pub tab_step: f64,
 }
 
 impl Default for Paragraph {
@@ -176,11 +176,11 @@ impl Default for Style {
 
 impl Rich {
     /// Text that looks the same all through.
-    pub(crate) fn plain(text: &str, style: Style) -> Rich {
+    pub fn plain(text: &str, style: Style) -> Rich {
         Rich::of_units(text.encode_utf16().collect(), style)
     }
 
-    pub(crate) fn of_units(units: Vec<u16>, style: Style) -> Rich {
+    pub fn of_units(units: Vec<u16>, style: Style) -> Rich {
         let usual = Arc::new(style);
         let runs = if units.is_empty() {
             Vec::new()
@@ -196,7 +196,7 @@ impl Rich {
     }
 
     /// Reads an attributed string; `usual` fills in what its attributes leave open.
-    pub(crate) fn of_attributed(text: Id, usual: Style) -> Rich {
+    pub fn of_attributed(text: Id, usual: Style) -> Rich {
         let usual = Arc::new(usual);
         let mut units: Vec<u16> = Vec::new();
         let mut runs = Vec::new();
@@ -220,13 +220,13 @@ impl Rich {
     }
 
     /// The look of the letter at `unit`, or the usual one beyond the end.
-    pub(crate) fn style_at(&self, unit: usize) -> &Arc<Style> {
+    pub fn style_at(&self, unit: usize) -> &Arc<Style> {
         let at = self.runs.partition_point(|(range, _)| range.end <= unit);
         self.runs.get(at).map_or(&self.usual, |(_, style)| style)
     }
 
     /// The same text with every look changed.
-    pub(crate) fn changed(mut self, mut change: impl FnMut(&mut Style)) -> Rich {
+    pub fn changed(mut self, mut change: impl FnMut(&mut Style)) -> Rich {
         for (_, style) in &mut self.runs {
             change(Arc::make_mut(style));
         }
@@ -252,7 +252,7 @@ impl Rich {
         })
     }
 
-    pub(crate) fn stamped(mut self) -> Rich {
+    pub fn stamped(mut self) -> Rich {
         self.stamp = 0;
         let mut hasher = DefaultHasher::new();
         hasher.write(format!("{self:?}").as_bytes());
@@ -262,7 +262,7 @@ impl Rich {
 }
 
 impl Style {
-    pub(crate) fn of_font(font: Id) -> Style {
+    pub fn of_font(font: Id) -> Style {
         Style {
             font: core_text::font_name_and_point_size(font),
             ..Style::default()
@@ -270,7 +270,7 @@ impl Style {
     }
 
     /// The look a dictionary of attributes asks for.
-    pub(crate) fn of_attributes(attributes: Id, usual: &Style) -> Style {
+    pub fn of_attributes(attributes: Id, usual: &Style) -> Style {
         Style::read(
             |name| match attributes {
                 0 => 0,

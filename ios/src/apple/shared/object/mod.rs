@@ -12,9 +12,9 @@
 //! exception entry points, shared submodule helpers, and private `NSObject`/`NSProxy` methods.
 
 mod coding;
-mod fields;
+pub mod fields;
 mod kind_questions;
-mod observing;
+pub mod observing;
 
 #[cfg(feature = "own_tests")]
 mod object_tests;
@@ -425,7 +425,7 @@ pub(crate) fn plain_responds() -> usize {
 }
 
 /// What `NSObject`'s own `respondsToSelector:` says.
-pub(crate) fn plainly_responds(object: Id, selector: Sel) -> bool {
+pub fn plainly_responds(object: Id, selector: Sel) -> bool {
     responds_to(object, 0 as Sel, selector)
 }
 

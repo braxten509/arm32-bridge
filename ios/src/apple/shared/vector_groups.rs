@@ -18,6 +18,7 @@ use crate::apple_objects::runtime::{Id, Sel};
 ///
 /// Rust writes such an answer to the address in x8. This gives it a place there and loads the registers from it. The
 /// parameters stay where they are.
+#[macro_export]
 macro_rules! gives_vectors {
     ($work:path) => {{
         #[unsafe(naked)]
@@ -37,7 +38,7 @@ macro_rules! gives_vectors {
         entry as *const () as usize
     }};
 }
-pub(crate) use gives_vectors;
+pub use gives_vectors;
 
 /// What a method that returns up to four vectors answers; the unused ones hold nothing of use.
 ///
@@ -45,7 +46,7 @@ pub(crate) use gives_vectors;
 ///
 /// # Safety
 /// `method` has to be the address of a method of `object` with the name `selector`, that takes at most a `double`.
-pub(crate) unsafe fn ask_vectors(method: usize, object: Id, selector: Sel, time: f64) -> [float32x4_t; 4] {
+pub unsafe fn ask_vectors(method: usize, object: Id, selector: Sel, time: f64) -> [float32x4_t; 4] {
     let (first, second, third, fourth);
     std::arch::asm!(
         "blr {method}",

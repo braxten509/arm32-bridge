@@ -82,7 +82,7 @@ impl RelativeUnit {
 type PatternKey = (&'static str, PatternWidth, RelativeUnit, &'static str);
 
 /// Registers `NSRelativeDateTimeFormatter` as a subclass of `NSFormatter`.
-pub(super) fn register() {
+pub fn register() {
     let class = define_class("NSRelativeDateTimeFormatter", "NSFormatter", 8);
     methods(
         class,

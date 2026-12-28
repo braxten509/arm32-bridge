@@ -20,7 +20,7 @@ use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::shared::object::{changing, class_methods, define_class, methods};
 use crate::apple::shared::{counted, sweeper};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::loader::translator_link::waiting;
+use crate::loader::waiting::waiting;
 
 const QUEUE_WAIT_TIMEOUT: Duration = Duration::from_millis(50);
 /// The longest a finished wait stays for workers to let go of what they ran.

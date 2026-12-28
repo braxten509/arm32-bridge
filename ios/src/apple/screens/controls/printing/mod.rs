@@ -7,7 +7,7 @@
 
 mod formatters;
 mod information;
-mod interaction;
+pub mod interaction;
 mod pages;
 mod printers;
 mod renderer;

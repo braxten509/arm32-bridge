@@ -39,6 +39,13 @@ thread_local! {
     static ATTACHED: std::cell::RefCell<Option<Attached>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Runs when Android loads the library, before any other call into it.
+#[no_mangle]
+pub extern "C" fn JNI_OnLoad(_: *mut JavaVM, _: *mut std::ffi::c_void) -> jint {
+    crate::open_doors();
+    JNI_VERSION_1_6
+}
+
 /// Starts an iPhone game with its Android surface, app folder, home folder, and window size.
 #[no_mangle]
 pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeStart(
@@ -121,7 +128,7 @@ pub unsafe extern "C" fn Java_dev_braxten_gamebridge_IosGameActivity_nativeStart
         .name("ios-main".into())
         .stack_size(16 << 20)
         .spawn(move || {
-            if let Err(error) = super::run::run(&app) {
+            if let Err(error) = super::start::run(&app) {
                 crate::log!("STOP: can't start {app}: {error}");
                 super::report::finish(1);
             }

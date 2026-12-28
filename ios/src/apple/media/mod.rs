@@ -7,8 +7,8 @@
 //! movie playback (`media`), PhotoKit image requests (`photo_manager`), photo library (`photos`),
 //! asset readers (`video_assets`), VideoToolbox decoding (`video_toolbox`), and web views (`web`).
 
-pub mod core_media;
-pub mod core_video;
+pub use gamebridge_graphics::apple::media::*;
+
 pub mod javascript;
 #[allow(clippy::module_inception)]
 pub mod media;
@@ -16,5 +16,4 @@ pub mod photo_kit;
 pub mod photo_manager;
 pub mod photos;
 pub mod video_assets;
-pub mod video_toolbox;
 pub mod web;

@@ -19,7 +19,7 @@ pub(crate) type Maker = fn(Id) -> Id;
 static MAKERS: Mutex<Option<HashMap<&'static str, Maker>>> = Mutex::new(None);
 
 /// Has `maker` make every saved object of the classes `names`; it reads the entries through `Saved`.
-pub(crate) fn make_saved(names: &[&'static str], maker: Maker) {
+pub fn make_saved(names: &[&'static str], maker: Maker) {
     let mut makers = guard(&MAKERS);
     let table = makers.get_or_insert_with(HashMap::new);
     table.extend(names.iter().map(|&name| (name, maker)));

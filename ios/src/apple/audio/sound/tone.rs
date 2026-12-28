@@ -36,20 +36,20 @@ static WAVE: Mutex<Wave> = Mutex::new(Wave {
     loudness: 0.0,
 });
 
-pub(crate) fn start() {
+pub fn start() {
     IS_HEARD.store(false, Ordering::Relaxed);
     IS_ON.store(true, Ordering::Relaxed);
     super::start();
 }
 
-pub(crate) fn update(value: f64) {
+pub fn update(value: f64) {
     if value.is_finite() {
         VALUE.store(value.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
         IS_HEARD.store(true, Ordering::Relaxed);
     }
 }
 
-pub(crate) fn stop() {
+pub fn stop() {
     IS_ON.store(false, Ordering::Relaxed);
 }
 

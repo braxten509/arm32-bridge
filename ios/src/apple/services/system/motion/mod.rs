@@ -306,7 +306,7 @@ pub(super) fn register(registry: &mut Registry) {
 
 /// Clears all motion hub samples, availability flags, and active managers between unit tests.
 #[cfg(feature = "own_tests")]
-pub(super) fn reset_for_tests() {
+pub fn reset_for_tests() {
     FLUSH_PENDING.store(false, Ordering::Release);
     let released = {
         let mut hub = lock_hub();

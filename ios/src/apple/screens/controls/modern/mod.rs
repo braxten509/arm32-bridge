@@ -5,6 +5,8 @@
 //!
 //! Main parts, in order: the parts, `list`, and `register`.
 
+pub use gamebridge_graphics::apple::screens::controls::modern::{symbol_looks, symbols};
+
 mod actions;
 pub(super) mod button_contents;
 pub(super) mod button_looks;
@@ -22,9 +24,7 @@ mod pictures;
 mod saved_pictures;
 mod screen_settings;
 mod symbol_effects;
-mod symbol_looks;
 mod symbol_motion;
-pub(super) mod symbols;
 mod text_editing;
 mod touch_details;
 mod view_details;

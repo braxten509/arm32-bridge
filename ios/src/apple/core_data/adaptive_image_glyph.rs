@@ -19,7 +19,7 @@ use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple::shared::stubs;
-use crate::apple_objects::runtime::{self, Class, Id, Sel};
+pub use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const OBJECT_SIZE: usize = 8;
 const ADAPTIVE_GLYPH_UTI: &str = "com.apple.adaptive-image-glyph";
@@ -27,13 +27,13 @@ const ADAPTIVE_GLYPH_ATTRIBUTE: &str = "CTAdaptiveImageProvider";
 const ATTACHMENT_CHARACTER: &str = "\u{FFFC}";
 
 /// Persistent `NSString` key for `CTAdaptiveImageProvider` so text style lookups never re-allocate.
-pub(crate) fn adaptive_glyph_attribute_key() -> Id {
+pub fn adaptive_glyph_attribute_key() -> Id {
     static KEY: OnceLock<Id> = OnceLock::new();
     *KEY.get_or_init(|| string::make(ADAPTIVE_GLYPH_ATTRIBUTE))
 }
 
 /// Registers `NSAdaptiveImageGlyph` and `+[NSAttributedString attributedStringWithAdaptiveImageGlyph:attributes:]`.
-pub(super) fn register() {
+pub fn register() {
     let class = define_class("NSAdaptiveImageGlyph", "NSObject", OBJECT_SIZE);
     class_methods(
         class,
@@ -67,7 +67,7 @@ pub(super) fn register() {
 }
 
 /// Decodes a `UIImage` from an `NSAdaptiveImageGlyph`'s `imageContent` for text rendering.
-pub(crate) fn image_for_glyph(glyph: Id) -> Id {
+pub fn image_for_glyph(glyph: Id) -> Id {
     if glyph == 0 {
         return 0;
     }

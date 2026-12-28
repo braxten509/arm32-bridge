@@ -92,7 +92,7 @@ fn opening<Answer>(what: &str, work: impl FnOnce() -> Option<Answer>) -> Option<
 }
 
 /// The app's file `name`, with or without its ending; the player's language comes first.
-pub(crate) fn scene_file(name: &str, ending: &str) -> Option<PathBuf> {
+pub fn scene_file(name: &str, ending: &str) -> Option<PathBuf> {
     if name.is_empty() {
         return None;
     }
@@ -110,7 +110,7 @@ pub(crate) fn scene_file(name: &str, ending: &str) -> Option<PathBuf> {
 }
 
 /// Opens a scene file; its scene becomes one of `class` where that is a kind of scene (or node) of its own.
-pub(crate) fn open_scene(path: &Path, class: Class) -> Option<Saved> {
+pub fn open_scene(path: &Path, class: Class) -> Option<Saved> {
     let bases = ["SKScene", "SKEmitterNode", "SKReferenceNode", "SKSpriteNode"];
     let classes: Vec<(&str, Class)> = {
         let runtime = lock();

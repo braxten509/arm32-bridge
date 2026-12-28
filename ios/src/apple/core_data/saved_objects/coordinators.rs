@@ -490,7 +490,7 @@ extern "C" fn name_for_address(this: Id, _: Sel, url: Id) -> Id {
 
 extern "C" fn perform(_: Id, _: Sel, block: usize) {
     if block != 0 {
-        crate::apple::screens::controls::call_block_later(block, [0; 3]);
+        crate::apple::core_data::run_loop::later::call_block_later(block, [0; 3]);
     }
 }
 

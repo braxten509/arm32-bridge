@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::attributed_runs::{save_runs, AttributeSet};
 use super::html_text::{self, TextStyle};
 use super::rich_text::{self, attributes, facts};
-use crate::apple::core_data::files::{file_error, give, Doing};
+pub use crate::apple::core_data::files::{file_error, give, Doing};
 use crate::apple::core_data::{collections, data, file_wrapper, string};
 use crate::apple::graphics::drawing::{apple_face, face_with_traits, make_color};
 use crate::apple::screens::controls;

@@ -53,7 +53,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// Builds a `CodecConfig` from a CoreMedia video `CMFormatDescription`.
-pub(crate) fn codec_config_from_description(description: Id) -> Option<CodecConfig> {
+pub fn codec_config_from_description(description: Id) -> Option<CodecConfig> {
     with_part_ref(description, |part| {
         if let Some(video) = &part.video {
             let codec = codec_from_fourcc(video.codec)?;

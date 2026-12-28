@@ -16,7 +16,7 @@ macro_rules! both {
 
 mod bidiagonal_steps;
 mod bidiagonal_sweeps;
-mod biquad;
+pub mod biquad;
 mod blas_matrices;
 mod blas_matrix_vector;
 mod blas_numbers;
@@ -30,7 +30,7 @@ mod fourier;
 mod fourier_batches;
 mod fourier_calls;
 mod hessenberg_steps;
-mod image;
+pub mod image;
 mod lapack_dense;
 mod lapack_symmetric;
 mod least_squares;

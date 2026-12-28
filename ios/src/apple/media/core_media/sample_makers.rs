@@ -7,7 +7,6 @@
 //! packet descriptions, data from an `AudioBufferList`, copying a range, and visiting each sample.
 
 use super::sample_states::{self, Packet};
-use crate::apple::audio::audio_file::Asbd;
 use crate::apple::core_data::collections;
 use crate::apple::media::core_video::{
     make_block_part, make_sample_with_parts, per_sample, picture_sample, propagate_attachments, released, retained,
@@ -15,6 +14,7 @@ use crate::apple::media::core_video::{
     CmTime, Timing,
 };
 use crate::apple::media::video_toolbox::sample_buffers::{create_sample_buffer_common, CmSampleTimingInfo};
+use crate::apple::shared::sound_format::Asbd;
 use crate::apple_objects::runtime::Id;
 use crate::apple_system::mach::BlockHeader;
 use crate::loader::symbols::Registry;

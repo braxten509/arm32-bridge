@@ -32,7 +32,7 @@ const FILE_PERMISSIONS: i64 = 0o666;
 /// From the start of 1970 to the start of 2001, which Apple counts from.
 const APPLE_START: f64 = 978_307_200.0;
 
-pub(super) fn register() {
+pub fn register() {
     let class = define_class("NSFileWrapper", "NSObject", 8);
     class_methods(class, &[("supportsSecureCoding", supports_secure_coding as usize)]);
     methods(
@@ -156,7 +156,7 @@ extern "C" fn init_link(this: Id, _: Sel, destination: Id) -> Id {
 }
 
 /// A new wrapper for a file.
-pub(super) fn make_file(contents: Id, preferred: Option<&str>) -> Id {
+pub fn make_file(contents: Id, preferred: Option<&str>) -> Id {
     let wrapper = init_file(new_wrapper(), 0, contents);
     if let Some(preferred) = preferred {
         set_text(wrapper, PREFERRED_NAME, string::hand_out(preferred));
@@ -165,7 +165,7 @@ pub(super) fn make_file(contents: Id, preferred: Option<&str>) -> Id {
 }
 
 /// A new wrapper for an empty folder.
-pub(super) fn make_folder() -> Id {
+pub fn make_folder() -> Id {
     init_folder(new_wrapper(), 0, 0)
 }
 
@@ -229,7 +229,7 @@ fn fill(this: Id, entry: Entry) {
 
 // ----- What it is -----
 
-pub(super) extern "C" fn is_folder(this: Id, _: Sel) -> bool {
+pub extern "C" fn is_folder(this: Id, _: Sel) -> bool {
     holds(this, "NSDictionary")
 }
 
@@ -249,7 +249,7 @@ extern "C" fn set_name(this: Id, _: Sel, value: Id) {
     set_text(this, NAME, value);
 }
 
-pub(super) extern "C" fn preferred_name(this: Id, _: Sel) -> Id {
+pub extern "C" fn preferred_name(this: Id, _: Sel) -> Id {
     text(this, PREFERRED_NAME)
 }
 
@@ -265,7 +265,7 @@ extern "C" fn set_facts(this: Id, _: Sel, value: Id) {
     set_text(this, FACTS, value);
 }
 
-pub(super) extern "C-unwind" fn file_contents(this: Id, _: Sel) -> Id {
+pub extern "C-unwind" fn file_contents(this: Id, _: Sel) -> Id {
     if !is_file(this, 0) {
         stop_for_kind(this, "regularFileContents");
         return 0;
@@ -283,7 +283,7 @@ extern "C-unwind" fn link_destination(this: Id, _: Sel) -> Id {
 
 // ----- The files of a folder -----
 
-pub(super) extern "C-unwind" fn inner_wrappers(this: Id, _: Sel) -> Id {
+pub extern "C-unwind" fn inner_wrappers(this: Id, _: Sel) -> Id {
     if !is_folder(this, 0) {
         stop_for_kind(this, "fileWrappers");
         return 0;
@@ -292,7 +292,7 @@ pub(super) extern "C-unwind" fn inner_wrappers(this: Id, _: Sel) -> Id {
 }
 
 /// The name the file gets in the folder, which differs from its own when that is taken.
-pub(super) extern "C-unwind" fn add_wrapper(this: Id, _: Sel, added: Id) -> Id {
+pub extern "C-unwind" fn add_wrapper(this: Id, _: Sel, added: Id) -> Id {
     if !is_folder(this, 0) {
         stop_for_kind(this, "addFileWrapper:");
         return 0;
@@ -372,7 +372,7 @@ fn entry_of(this: Id, key: String) -> Entry {
     }
 }
 
-pub(super) extern "C" fn packed_form(this: Id, _: Sel) -> Id {
+pub extern "C" fn packed_form(this: Id, _: Sel) -> Id {
     let preferred = preferred_name(this, 0);
     let name = if preferred == 0 {
         String::new()

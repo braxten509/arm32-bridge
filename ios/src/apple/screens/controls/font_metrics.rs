@@ -1,6 +1,6 @@
 //! `UIFontMetrics`: scales fonts and lengths for the reader's text size.
 //!
-//! Used by `super::register`. Uses `super::{fonts, helpers}`, `shared`, and
+//! Used by `super::register`. Uses `super::fonts`, `shared`, and
 //! `apple_objects::runtime`.
 //!
 //! Main parts, in order: `register` and the methods.
@@ -10,14 +10,14 @@
 
 use super::dynamic_type::growth;
 use super::fonts::{font, font_name_and_size};
-use super::helpers::{get_id, OBJECT_INSTANCE_SIZE};
-use crate::apple::screens::views::screen_points;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_set_held;
+use crate::apple::shared::readers::{get_id, OBJECT_INSTANCE_SIZE};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::doors::graphics::screen_points;
 
 /// Registers `UIFontMetrics`.
-pub(super) fn register() {
+pub fn register() {
     let class = define_class("UIFontMetrics", "NSObject", OBJECT_INSTANCE_SIZE);
     class_methods(
         class,

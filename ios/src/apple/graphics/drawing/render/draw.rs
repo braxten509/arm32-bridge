@@ -15,8 +15,8 @@ use super::super::{
     draw_text_look, orient, set_color, shapes, shown_image, Gradient,
 };
 use super::gather::{gather, gather_after, placement, After, Look, Own};
+use crate::apple::graphics::drawing::render::pieces::Piece;
 use crate::apple::graphics::geometry::{self, Rect, IDENTITY};
-use crate::apple::screens::pickers::Piece;
 use crate::apple_objects::runtime::{self, Id};
 
 /// Maximum sublayer recursion depth to stop cyclic or runaway layer trees.

@@ -167,7 +167,7 @@ pub(super) struct Settings {
     pub(super) color: [f32; 4],
     pub(super) color_variation: ScnVector4,
     pub(super) first_frame: (f64, f64),
-    pub(super) frame_rate: (f64, f64),
+    pub frame_rate: (f64, f64),
     pub(super) damping: f64,
     pub(super) speed: f64,
     pub(super) bounce: (f64, f64),

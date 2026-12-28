@@ -14,33 +14,39 @@ use crate::apple_objects::runtime::Id;
 /// A table from an object to one value kept for it.
 ///
 /// The work done under its lock may not send messages: others wait meanwhile.
-pub(crate) struct PerObject<State>(Mutex<Option<FxHashMap<Id, State>>>);
+pub struct PerObject<State>(Mutex<Option<FxHashMap<Id, State>>>);
+
+impl<State: Default> Default for PerObject<State> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl<State: Default> PerObject<State> {
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self(Mutex::new(None))
     }
 
     /// Lets `work` read or change what `object` keeps, starting with the default.
-    pub(crate) fn with<Answer>(&self, object: Id, work: impl FnOnce(&mut State) -> Answer) -> Answer {
+    pub fn with<Answer>(&self, object: Id, work: impl FnOnce(&mut State) -> Answer) -> Answer {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         work(all.get_or_insert_with(FxHashMap::default).entry(object).or_default())
     }
 
     /// Reads what `object` keeps, if anything was kept for it.
-    pub(crate) fn read<Answer>(&self, object: Id, work: impl FnOnce(&State) -> Answer) -> Option<Answer> {
+    pub fn read<Answer>(&self, object: Id, work: impl FnOnce(&State) -> Answer) -> Option<Answer> {
         let all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         all.as_ref()?.get(&object).map(work)
     }
 
     /// Keeps `state` for `object` in the place of what it had.
-    pub(crate) fn set(&self, object: Id, state: State) {
+    pub fn set(&self, object: Id, state: State) {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         all.get_or_insert_with(FxHashMap::default).insert(object, state);
     }
 
     /// Keeps for `to` a copy of what `from` keeps.
-    pub(crate) fn carry(&self, from: Id, to: Id)
+    pub fn carry(&self, from: Id, to: Id)
     where
         State: Clone,
     {
@@ -50,7 +56,7 @@ impl<State: Default> PerObject<State> {
     }
 
     /// Takes away what an ended object kept.
-    pub(crate) fn forget(&self, object: Id) -> Option<State> {
+    pub fn forget(&self, object: Id) -> Option<State> {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         all.as_mut()?.remove(&object)
     }

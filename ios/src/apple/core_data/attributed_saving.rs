@@ -12,7 +12,7 @@ use super::attributed_documents::{
 };
 use super::attributed_runs::slice_stored_runs;
 use super::rich_text::{attributes, facts, web_writer, writer, Document, Piece};
-use crate::apple::core_data::files::give;
+pub use crate::apple::core_data::files::give;
 use crate::apple::core_data::{attributed, collections, data, file_wrapper, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;

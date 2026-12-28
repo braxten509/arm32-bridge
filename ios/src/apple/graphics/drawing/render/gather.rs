@@ -9,6 +9,7 @@
 //! Main parts, in order: layer snapshot types (`Look`, `Own`, `After`, `GradientLook`,
 //! `ShapeLook`), public-in-render gather and placement functions, and layer inspection helpers.
 
+use crate::doors::graphics as doors;
 use std::sync::{Arc, Mutex};
 
 use super::super::{
@@ -16,11 +17,10 @@ use super::super::{
 };
 use super::control_pieces::pieces_of;
 use super::draw::content_rect;
+use crate::apple::graphics::drawing::render::pieces::Piece;
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
 use crate::apple::graphics::layers::{self, Child};
 use crate::apple::graphics::metal;
-use crate::apple::screens::controls;
-use crate::apple::screens::pickers::Piece;
 use crate::apple::screens::views;
 use crate::apple::shared::bridge_hooks;
 use crate::apple_objects::runtime::{self, lock, Id};
@@ -168,7 +168,7 @@ pub(super) fn gather_after(layer: Id, bounds: Rect) -> After {
     let view = layers::view_of(layer);
     // A button's background, picture, and title are subviews (pressed or disabled ones darkened).
     let picture = if view != 0 && is_kind(view, "UIImageView") {
-        match views::image_view_drawn(view, views::image_view_shown(view)) {
+        match doors::image_view_drawn(view, doors::image_view_shown(view)) {
             0 => None,
             picture => {
                 let mode = views::property_get(view, "contentMode").unwrap_or(0) as i64;
@@ -180,8 +180,8 @@ pub(super) fn gather_after(layer: Id, bounds: Rect) -> After {
         None
     };
     // A label that draws itself already painted its text into its layer contents.
-    let label = if view != 0 && is_kind(view, "UILabel") && !views::draws_itself(view) {
-        controls::label_look(view).map(|look| {
+    let label = if view != 0 && is_kind(view, "UILabel") && !doors::draws_itself(view) {
+        doors::label_look(view).map(|look| {
             let rect = Rect {
                 origin: bounds.origin,
                 size: Size {

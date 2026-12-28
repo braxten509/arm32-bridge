@@ -10,12 +10,13 @@
 //!
 //! Main parts, in order: test helper, stack dismissal and sizing tests, and animated modal tests.
 
+use super::state::view_state;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Once;
 
 use super::animations::{animate_with, view_timing};
 use super::presentation::{dismiss, show_presented};
-use super::view::{view_center, view_init_with_frame, view_state};
+use super::view::{view_center, view_init_with_frame};
 use crate::apple::core_data::{run_loop, string};
 use crate::apple::graphics::geometry::{Point, Rect};
 use crate::apple::media::media;

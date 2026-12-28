@@ -8,13 +8,10 @@
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
-use gamebridge_offline::global_mode;
-
-#[cfg(target_os = "android")]
-use super::{network, reachability};
+pub use gamebridge_offline::global_mode;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Path {
+pub enum Path {
     #[default]
     Unavailable,
     Wifi,
@@ -52,12 +49,12 @@ fn effective(phone: Path) -> Path {
     }
 }
 
-pub(crate) fn current() -> Path {
+pub fn current() -> Path {
     effective(NETWORK.lock().unwrap_or_else(|closed| closed.into_inner()).phone)
 }
 
 #[cfg(target_os = "android")]
-pub(crate) fn update(phone: Option<Path>) {
+pub fn update(phone: Option<Path>) {
     {
         let mut state = NETWORK.lock().unwrap_or_else(|closed| closed.into_inner());
         if let Some(phone) = phone {
@@ -74,12 +71,11 @@ pub(crate) fn update(phone: Option<Path>) {
     // Resolve callbacks on a game thread, even when Android supplies the change.
     crate::apple::core_data::run_loop::post(crate::apple::core_data::run_loop::Work::Native(Box::new(|| {
         let path = current();
-        reachability::changed(path);
-        network::path_monitor::changed(path);
+        crate::doors::base::network_changed(path);
     })));
 }
 
-pub(crate) fn wait_for_change(duration: Duration, cancelled: impl Fn() -> bool) {
+pub fn wait_for_change(duration: Duration, cancelled: impl Fn() -> bool) {
     let state = NETWORK.lock().unwrap_or_else(|closed| closed.into_inner());
     let revision = state.revision;
     let _result = CHANGED.wait_timeout_while(state, duration, |state| {
@@ -90,7 +86,7 @@ pub(crate) fn wait_for_change(duration: Duration, cancelled: impl Fn() -> bool) 
     });
 }
 
-pub(crate) fn wake_waiters() {
+pub fn wake_waiters() {
     // Match the mutex used by wait_for_change so cancellation can't miss its wakeup.
     drop(NETWORK.lock().unwrap_or_else(|closed| closed.into_inner()));
     CHANGED.notify_all();

@@ -254,12 +254,17 @@ pub(super) fn below(object: Id) -> Vec<Id> {
 // ----- Drawing for a view -----
 
 /// While it lives, colors and pictures are chosen for a view: `UITraitCollection.currentTraitCollection` is its own.
-pub(crate) struct Look {
+pub struct Look {
     before: Id,
     is_changed: bool,
 }
 
 impl Look {
+    /// As `of`, or `None` where nothing chooses for itself.
+    pub fn if_changed(object: Id) -> Option<Self> {
+        has_overrides().then(|| Look::of(object))
+    }
+
     pub(crate) fn of(object: Id) -> Self {
         if !has_overrides() {
             return Look {

@@ -21,7 +21,7 @@ mod http_authentication;
 mod http_message;
 mod local_address;
 mod net_service;
-mod network_constants;
+pub mod network_constants;
 mod network_diagnostics;
 mod network_host;
 mod network_service_discovery;
@@ -36,7 +36,7 @@ mod session_delivery;
 mod session_metrics;
 mod session_progress;
 mod session_settings;
-pub(crate) mod session_transfer;
+pub mod session_transfer;
 mod socket_pair_connect;
 mod socket_pair_io;
 mod socket_pair_tls;
@@ -55,32 +55,10 @@ mod web_tests;
 
 pub(crate) use film_fetch::fetch_film;
 pub use network_constants::CFStreamError;
-pub(crate) use transport::build_ns_http_response;
+pub use transport::build_ns_http_response;
 
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
-
-#[cfg(feature = "own_tests")]
-static OFFLINE_SETTING: std::sync::RwLock<()> = std::sync::RwLock::new(());
-
-/// Keeps the offline setting, which the whole test program shares, off until the guard is dropped.
-///
-/// For a test whose result depends on it. Take it before any other test lock or a turn as the main
-/// thread, so that no two tests wait for each other.
-#[cfg(feature = "own_tests")]
-pub(crate) fn keep_offline_setting_off() -> std::sync::RwLockReadGuard<'static, ()> {
-    OFFLINE_SETTING
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Lets one test switch the offline setting while every test that depends on it waits.
-#[cfg(feature = "own_tests")]
-fn take_offline_setting() -> std::sync::RwLockWriteGuard<'static, ()> {
-    OFFLINE_SETTING
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 /// Registers percent-encoding helpers, full `CFNetwork` C APIs, and Foundation URL classes.
 pub fn register(registry: &mut Registry) {
@@ -111,11 +89,11 @@ pub fn register(registry: &mut Registry) {
 }
 
 /// Fetches a GET URL string through the shared offline engine (used by `NSData`).
-pub(crate) fn fetch_url_bytes(url_text: &str) -> Option<Vec<u8>> {
+pub fn fetch_url_bytes(url_text: &str) -> Option<Vec<u8>> {
     transport::fetch_url_bytes(url_text)
 }
 
 /// Fetches an `NSURLRequest` object through the shared offline engine (used by `UIWebView`/`WKWebView`).
-pub(crate) fn fetch_request_object(request_object: Id) -> Option<(Id, gamebridge_offline::Response)> {
+pub fn fetch_request_object(request_object: Id) -> Option<(Id, gamebridge_offline::Response)> {
     transport::fetch_request_object(request_object)
 }

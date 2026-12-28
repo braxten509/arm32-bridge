@@ -14,12 +14,12 @@ use std::sync::{Arc, Mutex};
 use super::helpers::{frame_of, get_flag, get_id, set_frame, text_of};
 use super::{chosen_tint, fonts, text_protocol};
 use crate::apple::core_data::attributed;
+use crate::apple::graphics::drawing::render::pieces::Piece;
 use crate::apple::graphics::drawing::{
     color_rgba, field_box_picture, symbol_picture, tinted_image, BoxLook, Paragraph, Rich, Style, TextLook,
     SIDE_PER_POINT,
 };
 use crate::apple::graphics::geometry::{Point, Rect};
-use crate::apple::screens::pickers::Piece;
 use crate::apple::screens::traits::{shade, Shade};
 use crate::apple::screens::typing::{is_editing, PLACEHOLDER};
 use crate::apple::screens::views::{built_for_ios6, view_state};
@@ -178,7 +178,7 @@ pub(super) extern "C" fn lay_side_views(field: Id, _: Sel) {
 }
 
 /// Whether a touch is on the clear button.
-pub(crate) fn is_on_clear(field: Id, at: Point) -> bool {
+pub fn is_on_clear(field: Id, at: Point) -> bool {
     let place = ask(field, "clearButtonRectForBounds:", own_bounds(field));
     let is_inside = |value: f64, start: f64, length: f64| value >= start - 4.0 && value <= start + length + 4.0;
     shows_clear(field)
@@ -198,7 +198,7 @@ fn is_dark_search(field: Id) -> bool {
 }
 
 /// Everything a field shows by itself, from the back to the front.
-pub(crate) fn field_pieces(field: Id, bounds: Rect) -> Vec<Piece> {
+pub fn field_pieces(field: Id, bounds: Rect) -> Vec<Piece> {
     let mut pieces = Vec::new();
     let is_search = get_flag(field, IS_SEARCH, false);
     let border = property_get(field, "borderStyle").unwrap_or(0);

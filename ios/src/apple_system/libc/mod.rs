@@ -8,6 +8,7 @@
 //! text, random numbers, regular expressions and so on), `parking::Reentrant`, `register`,
 //! and `div`, the pattern fill, `memset_s`, `strcat` check and C++ guard entry points.
 
+#[macro_export]
 macro_rules! variadic {
     ($tramp:ident, $fixed:literal, $target:ident) => {
         std::arch::global_asm!(
@@ -22,7 +23,7 @@ macro_rules! variadic {
         }
     };
 }
-pub(crate) use variadic;
+pub use variadic;
 
 mod availability;
 mod brotli_blocks;
@@ -43,11 +44,11 @@ mod lzma_decoder;
 mod lzma_encoder;
 mod maths;
 mod maths_more;
-mod numbers_and_lists;
-pub(crate) mod packing;
-mod packing_streams;
-pub(crate) mod random_numbers;
-pub(crate) mod regular_expressions;
+pub mod numbers_and_lists;
+pub mod packing;
+pub mod packing_streams;
+pub mod random_numbers;
+pub mod regular_expressions;
 mod runes;
 mod scanning;
 mod second_names;

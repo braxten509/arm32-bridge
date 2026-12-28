@@ -32,6 +32,7 @@ use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::stubs;
 use crate::apple::shared::{counted, game_objects};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+pub use unarchiver_classes::swapped_class;
 use unarchiver_classes::{
     class_get_class, class_set_class, decode_custom, instance_get_class, instance_set_class, mapped_class,
     validate_class,

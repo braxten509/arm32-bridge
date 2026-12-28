@@ -65,7 +65,7 @@ type Caller = extern "C" fn(usize, i32, usize, usize, usize, usize) -> i32;
 
 /// Calls the game's `function` from inside the image, as dyld calls `main` and every start-up
 /// function. A function that takes fewer arguments ignores the rest.
-pub(super) fn call(
+pub fn call(
     function: usize,
     count: i32,
     values: usize,

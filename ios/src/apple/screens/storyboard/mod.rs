@@ -19,7 +19,7 @@ mod extra_control_decoders;
 mod launch;
 mod layout_decoders;
 mod references;
-mod scenes;
+pub mod scenes;
 mod segues;
 mod showing;
 mod static_tables;
@@ -30,11 +30,11 @@ mod view_decoders;
 #[cfg(feature = "own_tests")]
 mod control_decoder_tests;
 #[cfg(feature = "own_tests")]
-mod lifecycle_and_bridge_tests;
+mod lifecycle_tests;
 #[cfg(feature = "own_tests")]
 mod scene_and_segue_tests;
 #[cfg(feature = "own_tests")]
-mod test_support;
+pub mod test_support;
 #[cfg(feature = "own_tests")]
 mod view_decoder_tests;
 

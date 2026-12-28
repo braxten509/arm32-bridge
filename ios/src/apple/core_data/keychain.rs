@@ -5,8 +5,7 @@
 //! are read and written by `super::keychain_file`.
 //!
 //! Uses `super::{collections, data, keychain_file, keychain_keys, plist, security, string}`,
-//! `crate::apple::media::core_video`, `crate::apple::shared::counted`, `crate::apple_objects`,
-//! `crate::apple::drawing::drawing`, and `crate::loader::symbols`.
+//! `crate::apple::shared::counted`, `crate::apple_objects`, `crate::doors` (pictures and films), and `crate::loader::symbols`.
 //!
 //! Main parts, in order: status/key/type-ID constants, `register`, query helpers, `SecItem*` C entry
 //! points, CoreFoundation type-ID/memory functions, and tests.
@@ -17,10 +16,9 @@ use std::sync::Mutex;
 use super::keychain_file::{load, save, wipe_value, Item, Items};
 use super::security::access_control::{self, ACCESS_CONTROL_FLAGS_KEY};
 use super::{collections, data, keychain_keys, plist, string};
-use crate::apple::graphics::drawing;
-use crate::apple::media::core_video;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{lock, Id};
+use crate::doors::base as doors;
 use crate::loader::symbols::{leak, Registry};
 
 const SUCCESS: i32 = 0;
@@ -552,8 +550,8 @@ extern "C" fn boolean_type_id() -> usize {
 
 extern "C" fn cf_retain(object: Id) -> Id {
     // Data providers keep their own reference count: CFRetain retains them directly.
-    if !drawing::cf_retain_provider(object) {
-        core_video::retained(object);
+    if !doors::retain_provider(object) {
+        doors::core_video_retained(object);
         counted::retain(object);
     }
     object
@@ -561,8 +559,8 @@ extern "C" fn cf_retain(object: Id) -> Id {
 
 extern "C" fn cf_release(object: Id) {
     // A data provider's release callback runs when its final reference drops.
-    if !drawing::cf_release_provider(object) {
-        core_video::released(object);
+    if !doors::release_provider(object) {
+        doors::core_video_released(object);
         counted::release_for_game(object);
     }
 }

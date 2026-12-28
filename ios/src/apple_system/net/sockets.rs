@@ -44,7 +44,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry.function("recvfrom", ios_recvfrom as usize);
 }
 
-pub(crate) extern "C" fn ios_socket(family: i32, kind: i32, protocol: i32) -> i32 {
+pub extern "C" fn ios_socket(family: i32, kind: i32, protocol: i32) -> i32 {
     let translated_family = host_family(family);
     if let Some(descriptor) = socket_http::create_offline_socket(translated_family, kind) {
         return descriptor;
@@ -57,7 +57,7 @@ pub(crate) extern "C" fn ios_socket(family: i32, kind: i32, protocol: i32) -> i3
 /// Wildcard addresses bind to loopback so nothing off-device can reach the socket, and off-device
 /// addresses return `EADDRNOTAVAIL`. Dual-stack IPv6 TCP sockets keep the wildcard address so
 /// both `::1` and `127.0.0.1` clients can connect while `accept` filters peers.
-pub(crate) extern "C" fn ios_bind(descriptor: i32, address: *const u8, length: u32) -> i32 {
+pub extern "C" fn ios_bind(descriptor: i32, address: *const u8, length: u32) -> i32 {
     let Some(mut host) = (unsafe { host_address(address, length) }) else {
         return -1;
     };
@@ -82,12 +82,12 @@ pub(crate) extern "C" fn ios_bind(descriptor: i32, address: *const u8, length: u
     unsafe { libc::bind(descriptor, host.pointer(), host.length) }
 }
 
-pub(crate) extern "C" fn ios_listen(descriptor: i32, backlog: i32) -> i32 {
+pub extern "C" fn ios_listen(descriptor: i32, backlog: i32) -> i32 {
     bind_loopback_if_unbound(descriptor);
     unsafe { libc::listen(descriptor, backlog) }
 }
 
-pub(crate) extern "C" fn ios_connect(descriptor: i32, address: *const u8, length: u32) -> i32 {
+pub extern "C" fn ios_connect(descriptor: i32, address: *const u8, length: u32) -> i32 {
     let Some(host) = (unsafe { host_address(address, length) }) else {
         return -1;
     };
@@ -113,7 +113,7 @@ pub(crate) extern "C" fn ios_connect(descriptor: i32, address: *const u8, length
     blocking(|| unsafe { libc::connect(descriptor, host.pointer(), host.length) })
 }
 
-pub(crate) extern "C" fn ios_accept(descriptor: i32, address: *mut u8, length: *mut u32) -> i32 {
+pub extern "C" fn ios_accept(descriptor: i32, address: *mut u8, length: *mut u32) -> i32 {
     loop {
         let mut host = HostAddress::empty();
         let result = blocking(|| unsafe { libc::accept(descriptor, host.pointer_mut(), &mut host.length) });
@@ -130,7 +130,7 @@ pub(crate) extern "C" fn ios_accept(descriptor: i32, address: *mut u8, length: *
     }
 }
 
-pub(crate) extern "C" fn ios_getsockname(descriptor: i32, address: *mut u8, length: *mut u32) -> i32 {
+pub extern "C" fn ios_getsockname(descriptor: i32, address: *mut u8, length: *mut u32) -> i32 {
     let mut host = HostAddress::empty();
     let result = unsafe { libc::getsockname(descriptor, host.pointer_mut(), &mut host.length) };
     if result == 0 {
@@ -139,7 +139,7 @@ pub(crate) extern "C" fn ios_getsockname(descriptor: i32, address: *mut u8, leng
     result
 }
 
-pub(crate) extern "C" fn ios_getpeername(descriptor: i32, address: *mut u8, length: *mut u32) -> i32 {
+pub extern "C" fn ios_getpeername(descriptor: i32, address: *mut u8, length: *mut u32) -> i32 {
     if let Some((ipv4, port)) = socket_http::offline_peer_address(descriptor) {
         let mut host = HostAddress::empty();
         let mut sockaddr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
@@ -168,11 +168,11 @@ pub(crate) extern "C" fn ios_getpeername(descriptor: i32, address: *mut u8, leng
     result
 }
 
-pub(crate) extern "C" fn ios_send(descriptor: i32, data: *const libc::c_void, length: usize, flags: i32) -> isize {
+pub extern "C" fn ios_send(descriptor: i32, data: *const libc::c_void, length: usize, flags: i32) -> isize {
     blocking(|| unsafe { libc::send(descriptor, data, length, host_message_flags(flags)) })
 }
 
-pub(crate) extern "C" fn ios_sendto(
+pub extern "C" fn ios_sendto(
     descriptor: i32,
     data: *const libc::c_void,
     length: usize,
@@ -201,11 +201,11 @@ pub(crate) extern "C" fn ios_sendto(
     blocking(|| unsafe { libc::sendto(descriptor, data, length, host_message_flags(flags), pointer, size) })
 }
 
-pub(crate) extern "C" fn ios_recv(descriptor: i32, data: *mut libc::c_void, length: usize, flags: i32) -> isize {
+pub extern "C" fn ios_recv(descriptor: i32, data: *mut libc::c_void, length: usize, flags: i32) -> isize {
     blocking(|| unsafe { libc::recv(descriptor, data, length, host_message_flags(flags)) })
 }
 
-pub(crate) extern "C" fn ios_recvfrom(
+pub extern "C" fn ios_recvfrom(
     descriptor: i32,
     data: *mut libc::c_void,
     length: usize,

@@ -13,15 +13,16 @@
 //! `key_window`, `window_shown`), `register`, controller appearance lifecycle helpers,
 //! view removal with appearance hooks, and `UIWindow` Objective-C methods.
 
+use super::state::{view_state, window_of};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::appearance_queue::{forget, tell_later, uses_modern_uikit, Told};
-use super::hierarchy::{attach, detach, tell_window_move, window_of};
+use super::hierarchy::{attach, detach, tell_window_move};
 use super::layout::{lay_out_tree, set_needs_layout};
 use super::presentation::close_presented;
 use super::screen::{main_screen, place_upright};
-use super::view::{view_set_hidden, view_state};
+use super::view::view_set_hidden;
 use crate::apple::core_data::{changes, foundation, string};
 use crate::apple::graphics::pictures;
 use crate::apple::screens::controls;
@@ -50,19 +51,19 @@ pub fn windows() -> Vec<Id> {
 }
 
 /// The windows to lay out and draw, back to front: the game's, then our own above them.
-pub(crate) fn drawn_windows() -> Vec<Id> {
+pub fn drawn_windows() -> Vec<Id> {
     let mut list = windows();
     list.extend(Some(overlay()).filter(|&window| window != 0));
     list
 }
 
 /// Our own window above the game's, or 0. The game is never told of it.
-pub(crate) fn overlay() -> Id {
+pub fn overlay() -> Id {
     OVERLAY.load(Ordering::Acquire)
 }
 
 /// Puts a window of ours above the game's windows, in place of the one there; 0 for none.
-pub(crate) fn set_overlay(window: Id) {
+pub fn set_overlay(window: Id) {
     let before = OVERLAY.swap(window, Ordering::AcqRel);
     if before != window {
         changes::changed(if window == 0 { before } else { window });
@@ -188,7 +189,7 @@ pub(super) fn tell_did_appear(controller: Id, animated: bool) {
     // As UIKit, the view is laid out before viewDidAppear: (SpellCraft adds
     // its drawer in -viewDidLayoutSubviews and opens a tutorial box in
     // -viewDidAppear:; laid out later, the drawer covered the box).
-    if (crate::apple::services::app::is_running() || !uses_modern_uikit())
+    if (crate::doors::screens::app_is_running() || !uses_modern_uikit())
         && runtime::send(controller, "isViewLoaded", &[]) & 0xFF != 0
     {
         let window = window_of(runtime::send(controller, "view", &[]));

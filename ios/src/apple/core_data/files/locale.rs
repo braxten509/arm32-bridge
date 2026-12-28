@@ -164,7 +164,7 @@ extern "C" fn current_locale(_class: Class, _selector: Sel) -> Id {
 }
 
 /// The process-wide ordered language preferences, shared by locale and bundles.
-pub(crate) fn language_preferences() -> &'static [String] {
+pub fn language_preferences() -> &'static [String] {
     static PREFERENCES: OnceLock<Vec<String>> = OnceLock::new();
     PREFERENCES.get_or_init(|| {
         let mut found = Vec::new();

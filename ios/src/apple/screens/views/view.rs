@@ -14,80 +14,19 @@
 
 use super::animations::{self, block_lays_out, will_change};
 use super::hierarchy;
-use super::layout::{self, has_screen_scale, lay_out_tree, mark_display_pending, resized_view};
+use super::layout::{self, has_screen_scale, lay_out_tree, resized_view};
 use super::screen::screen_points;
+use super::state::{view_frame, view_state, view_state_mut};
 use super::transitions;
-use crate::apple::core_data::changes;
 use crate::apple::graphics::geometry::{Point, Rect, Transform, IDENTITY};
 use crate::apple::graphics::layers;
-use crate::apple::screens::controls::{geometry_changed, offset_changed, relayout_holding_stack, LayoutNotes};
+use crate::apple::screens::controls::{geometry_changed, offset_changed, relayout_holding_stack};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_held};
 use crate::apple::shared::stubs::{ignore_bool, ignore_object, return_false_for_object, return_nothing};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
 
 const VIEW_INSTANCE_SIZE: usize = 16;
-const STATE_SLOT_OFFSET: usize = 8;
-
-/// Per-instance layout, hierarchy, layer, and transform state stored on every `UIView`.
-pub struct ViewState {
-    pub frame: Rect,
-    pub bounds_origin: Point,
-    pub superview: Id,
-    pub subviews: Vec<Id>,
-    pub layer: Id,
-    pub transform: Transform,
-    /// Marked for `-layoutSubviews` in the run loop's next layout pass.
-    pub needs_layout: bool,
-    /// Own layout has started and its subtree is still being laid out.
-    pub(super) layout_active: bool,
-    /// Marked for `-drawRect:` in the next display pass (starts true for initial draw).
-    pub(super) needs_display: bool,
-    /// What automatic layout knows about the view.
-    pub automatic: LayoutNotes,
-}
-
-/// Returns read-only access to `view`'s `ViewState`, initializing it lazily if needed.
-pub fn view_state(view: Id) -> &'static ViewState {
-    view_state_slot(view)
-}
-
-/// Returns mutable access to `view`'s `ViewState` and marks the view changed for redraw.
-pub fn view_state_mut(view: Id) -> &'static mut ViewState {
-    changes::changed(view);
-    view_state_slot(view)
-}
-
-/// Returns the view's frame, computed as the bounding box of its transformed bounds when rotated or scaled.
-pub(crate) extern "C" fn view_frame(this: Id, _selector: Sel) -> Rect {
-    let state = view_state(this);
-    if state.transform == IDENTITY {
-        return state.frame;
-    }
-    let (frame, transform) = (state.frame, state.transform);
-    let anchor = layers::view_anchor(this);
-    let center = Point {
-        x: frame.origin.x + frame.size.width * anchor.x,
-        y: frame.origin.y + frame.size.height * anchor.y,
-    };
-    let bounds_box = layers::transformed_box(frame.size, anchor, transform);
-    Rect {
-        origin: Point {
-            x: center.x + bounds_box.origin.x,
-            y: center.y + bounds_box.origin.y,
-        },
-        size: bounds_box.size,
-    }
-}
-
-/// Sends a method taking a `CGRect` (`setFrame:`, `setBounds:`) so game overrides run.
-pub(crate) fn send_rect(view: Id, name: &str, rect: Rect) {
-    let selector = runtime::sel(name);
-    if let Some(implementation) = runtime::imp_for(view, selector) {
-        let function: extern "C" fn(Id, Sel, Rect) = unsafe { std::mem::transmute(implementation) };
-        function(view, selector, rect);
-    }
-}
 
 /// Registers `UIView` and attaches class and instance methods across view submodules.
 pub(super) fn register() {
@@ -148,11 +87,6 @@ pub(super) fn register() {
     );
     hierarchy::register_methods(view);
     layout::register_methods(view);
-}
-
-/// Returns mutable access for layout/display bookkeeping without marking visual changes.
-pub(in crate::apple::screens) fn view_state_raw(view: Id) -> &'static mut ViewState {
-    view_state_slot(view)
 }
 
 /// Sends a method taking a `CGPoint` (`setCenter:`) so game overrides run.
@@ -309,28 +243,6 @@ pub(super) extern "C" fn view_layer(this: Id, _selector: Sel) -> Id {
     view_state(this).layer
 }
 
-fn view_state_slot(view: Id) -> &'static mut ViewState {
-    unsafe {
-        let slot = (view + STATE_SLOT_OFFSET) as *mut *mut ViewState;
-        if (*slot).is_null() {
-            *slot = Box::into_raw(Box::new(ViewState {
-                frame: Rect::default(),
-                bounds_origin: Point::default(),
-                superview: 0,
-                subviews: Vec::new(),
-                layer: 0,
-                transform: IDENTITY,
-                needs_layout: false,
-                layout_active: false,
-                needs_display: true,
-                automatic: LayoutNotes::default(),
-            }));
-            mark_display_pending();
-        }
-        &mut **slot
-    }
-}
-
 define_property!(
     view_user_interaction,
     view_set_user_interaction,
@@ -371,7 +283,7 @@ pub(super) extern "C" fn view_content_scale(this: Id, _selector: Sel) -> f64 {
 }
 
 /// The view's `contentScaleFactor`: how many pixels one of its points is.
-pub(crate) fn content_scale(view: Id) -> f64 {
+pub fn content_scale(view: Id) -> f64 {
     view_content_scale(view, 0)
 }
 

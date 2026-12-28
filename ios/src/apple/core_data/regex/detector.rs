@@ -17,16 +17,16 @@ use crate::apple::core_data::dates::{civil_from_days, days_from_civil, unix_to_w
 use crate::apple::core_data::string::Range as Span;
 
 // `NSTextCheckingType`
-pub(crate) const DATE: u64 = 1 << 3;
-pub(crate) const ADDRESS: u64 = 1 << 4;
-pub(crate) const LINK: u64 = 1 << 5;
-pub(crate) const PHONE: u64 = 1 << 11;
-pub(crate) const TRANSIT: u64 = 1 << 12;
+pub const DATE: u64 = 1 << 3;
+pub const ADDRESS: u64 = 1 << 4;
+pub const LINK: u64 = 1 << 5;
+pub const PHONE: u64 = 1 << 11;
+pub const TRANSIT: u64 = 1 << 12;
 pub(super) const ALL: u64 = DATE | ADDRESS | LINK | PHONE | TRANSIT;
 
 /// Something found, and what it says.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Item {
+pub enum Item {
     /// The address to open.
     Link(String),
     Phone(String),
@@ -84,7 +84,7 @@ pub(crate) fn find(text: &str, kinds: u64) -> Vec<Found> {
 }
 
 /// The same for a range of a text in UTF-16 units; the places count units of the whole text.
-pub(crate) fn find_in(units: &[u16], kinds: u64, range: Span) -> Vec<(Span, Item)> {
+pub fn find_in(units: &[u16], kinds: u64, range: Span) -> Vec<(Span, Item)> {
     let end = range.location.saturating_add(range.length).min(units.len());
     let start = range.location.min(end);
     let text = String::from_utf16_lossy(&units[start..end]);

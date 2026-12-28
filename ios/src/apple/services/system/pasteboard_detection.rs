@@ -5,7 +5,7 @@
 //!
 //! Main parts, in order: `register`, what one item holds, the matches, and the pasteboard's methods.
 
-use crate::apple::core_data::regex::detector::{find_in, Item, ADDRESS, DATE, LINK, PHONE, TRANSIT};
+pub use crate::apple::core_data::regex::detector::{find_in, Item, ADDRESS, DATE, LINK, PHONE, TRANSIT};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::described::Kind::{Copied, Flag, Real, Strong};

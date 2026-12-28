@@ -142,7 +142,7 @@ const CLASSES: &[Described] = &[
     },
 ];
 
-pub(crate) fn register(_registry: &mut Registry) {
+pub fn register(_registry: &mut Registry) {
     describe(CLASSES);
     let class = define_class("BGTaskScheduler", "NSObject", 8);
     class_methods(

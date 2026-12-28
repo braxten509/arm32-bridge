@@ -5,12 +5,12 @@
 //!
 //! Main parts, in order: the files, and `register`.
 
-pub(super) mod list;
-pub(super) mod style;
-pub(super) mod tab;
+pub mod list;
+pub mod style;
+pub mod tab;
 
 /// Makes `NSTextTab`, `NSTextList`, `NSParagraphStyle` and its mutable twin.
-pub(super) fn register() {
+pub fn register() {
     tab::register();
     list::register();
     style::register();

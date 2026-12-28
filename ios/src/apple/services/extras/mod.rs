@@ -11,11 +11,11 @@
 
 mod cocoa_error_texts;
 mod counted_sets;
-mod dates;
+pub mod dates;
 mod error_providers;
 mod error_texts;
-mod errors;
-mod sets;
+pub mod errors;
+pub mod sets;
 mod url_components;
 mod url_extras;
 mod url_file_links;
@@ -23,7 +23,7 @@ mod url_grammar;
 mod url_host_names;
 mod url_text;
 mod urls;
-mod uuids;
+pub mod uuids;
 
 #[cfg(feature = "own_tests")]
 mod extras_tests;

@@ -79,7 +79,7 @@ pub(crate) fn tap(device: i32, intensity: f32, sharpness: f32) {
 }
 
 /// Several taps on the phone, each at its own moment (in seconds from now).
-pub(crate) fn taps(list: &[(f64, Touch)]) {
+pub fn taps(list: &[(f64, Touch)]) {
     if !phone_vibrates() {
         return;
     }
@@ -94,7 +94,7 @@ pub(crate) fn taps(list: &[(f64, Touch)]) {
 }
 
 /// The plain vibration of a call or an alert.
-pub(crate) fn plain_vibration() {
+pub fn plain_vibration() {
     const LENGTH: f64 = 0.4;
     const SHARPNESS: f32 = 0.3;
     if phone_vibrates() {

@@ -1,6 +1,6 @@
 //! Builds libxml2 (`vendor/libxml2`), the XML library iPhones ship, for the 64-bit games.
 //!
-//! Used by `build.rs`. Uses the `cc` crate; `src/apple/core_data/xml_library.rs` hands its functions out.
+//! Used by `parts/base/build.rs`. Uses the `cc` crate; `src/apple/core_data/xml_library.rs` hands its functions out.
 //!
 //! Main parts, in order: `build`.
 

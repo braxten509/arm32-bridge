@@ -89,7 +89,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// Returns the UTF-16 code units backing any `CFString`/`NSString` object.
-pub(super) fn utf16_units(text: Id) -> Vec<u16> {
+pub fn utf16_units(text: Id) -> Vec<u16> {
     if text == 0 {
         return Vec::new();
     }
@@ -110,7 +110,7 @@ pub(super) fn set_mutable_units(text: Id, units: &[u16]) {
 }
 
 /// Clamps a `CFRange` into valid `[start, end]` indices for `length`.
-pub(super) fn clamp_range(length: usize, range: CFRange) -> (usize, usize) {
+pub fn clamp_range(length: usize, range: CFRange) -> (usize, usize) {
     let start = range.location.max(0) as usize;
     let count = range.length.max(0) as usize;
     let clamped_start = start.min(length);

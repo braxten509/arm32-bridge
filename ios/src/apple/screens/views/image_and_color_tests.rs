@@ -1,6 +1,6 @@
 //! Unit tests for `UIImage`, `UIImageView`, and `UIColor`.
 //!
-//! Covers 32-bit selector table rows for `UIImageView` animations, copied animation arrays,
+//! Covers copied animation arrays,
 //! named `UIColor` values, resizable/stretchable image cap insets, nine-patch slicing, and
 //! backing-pixel lifetime after source image release.
 //!
@@ -11,48 +11,17 @@
 //! Main parts, in order: `UIImageView` animation tests, named `UIColor` checks, and `UIImage`
 //! cap-inset and lifetime tests.
 
+use super::state::send_rect;
 use std::sync::Once;
 
 use super::image::{image_from_path, image_info, image_points, make_image, ImageInfo};
-use super::view::send_rect;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{self, Bitmap, Space, PREMULTIPLIED_LAST};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::png;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Id, Sel};
-use crate::iphone_32bit::objects::selectors::FrameworkSelectors;
 use crate::loader::run;
-
-/// Checks 32-bit selector table encodings for `UIImageView` animations and `CAShapeLayer` dash phase.
-#[own_test]
-fn image_view_animation_and_dash_phase_selectors_have_32_bit_rows() {
-    let table = FrameworkSelectors::builtin();
-    let image_view = |class: &str| class == "UIImageView";
-    for (selector, encoding) in [
-        ("animationImages", "@@:"),
-        ("setAnimationImages:", "v@:@"),
-        ("highlightedAnimationImages", "@@:"),
-        ("setHighlightedAnimationImages:", "v@:@"),
-        ("animationDuration", "d@:"),
-        ("setAnimationDuration:", "v@:d"),
-        ("animationRepeatCount", "i@:"),
-        ("setAnimationRepeatCount:", "v@:i"),
-        ("startAnimating", "v@:"),
-        ("stopAnimating", "v@:"),
-        ("isAnimating", "c@:"),
-        ("lineDashPhase", "f@:"),
-        ("setLineDashPhase:", "v@:f"),
-    ] {
-        let row = table.get_for(selector, image_view).map(|row| row.encoding);
-        assert_eq!(row, Some(encoding), "{selector}");
-    }
-    let view_class = table.get_for("setAnimationRepeatCount:", |_| false).unwrap();
-    assert!(
-        view_class.real_float && view_class.encoding == "v@:f",
-        "UIView's class method keeps its C float"
-    );
-}
 
 /// Checks that `animationImages` and `highlightedAnimationImages` copy their array on set.
 #[own_test]
@@ -101,10 +70,12 @@ fn every_named_colour_has_apples_value() {
         ("clearColor", [0.0, 0.0, 0.0, 0.0]),
     ];
     let class = runtime::class_named("UIColor");
-    let table = FrameworkSelectors::builtin();
     for (name, rgba) in named {
         assert!(runtime::responds(class, name), "+[UIColor {name}] is missing");
-        assert!(table.get(name).is_some(), "no framework_selectors.tsv row for {name}");
+        assert!(
+            crate::doors::base::guest_encoding(name).is_some(),
+            "no framework_selectors.tsv row for {name}"
+        );
         let got = drawing::color_rgba(runtime::send(class, name, &[])).unwrap();
         assert!(
             got.iter()

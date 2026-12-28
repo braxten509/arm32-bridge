@@ -292,7 +292,7 @@ mod tests {
             crate::apple_system::register(registry);
             super::register(registry);
         });
-        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/cxxrt/test");
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../cxxrt/test");
         let loaded = crate::loader::load(folder, &format!("{folder}/throw_test")).expect("load throw_test");
         let call = |name: &str| -> i32 {
             let symbol = loaded

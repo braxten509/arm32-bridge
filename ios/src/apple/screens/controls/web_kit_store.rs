@@ -234,7 +234,7 @@ extern "C" fn cookies_now(this: Id, _: Sel) -> Id {
 }
 
 extern "C" fn cookies_for_url(this: Id, _: Sel, url: Id, handler: usize) {
-    let matching = crate::apple::services::web_kit::matching_cookies(this, url);
+    let matching = crate::doors::screens::matching_cookies(this, url);
     call_block_later(handler, [collections::array_autoreleased(&matching), 0, 0]);
 }
 

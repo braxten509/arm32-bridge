@@ -20,16 +20,16 @@ use crate::apple::services::extras;
 use crate::apple::shared::{counted, object, type_ids};
 use crate::apple_objects::runtime::{self, Class, Id};
 use crate::apple_system::mach::{self, BlockHeader, BLOCK_HAS_COPY_DISPOSE, MALLOC_BLOCK_CLASS};
-use crate::loader::symbols::{self, leak, Registry};
+pub use crate::loader::symbols::{self, leak, Registry};
 
 /// Minimal Objective-C instance size (8-byte `isa` pointer only) for Network framework classes.
 pub(super) const NETWORK_OBJECT_SIZE: usize = 8;
 
 /// `nw_error_domain_t` values matching `<Network/error.h>`.
 pub(super) const ERROR_DOMAIN_INVALID: i32 = 0;
-pub(super) const ERROR_DOMAIN_POSIX: i32 = 1;
-pub(super) const ERROR_DOMAIN_DNS: i32 = 2;
-pub(super) const ERROR_DOMAIN_TLS: i32 = 3;
+pub const ERROR_DOMAIN_POSIX: i32 = 1;
+pub const ERROR_DOMAIN_DNS: i32 = 2;
+pub const ERROR_DOMAIN_TLS: i32 = 3;
 
 /// Heap block flag bits matching `apple_system::mach::blocks`.
 const BLOCK_NEEDS_FREE: i32 = 1 << 24;
@@ -112,7 +112,7 @@ fn errors() -> &'static Mutex<HashMap<Id, ErrorState>> {
 }
 
 /// Registers `nw_retain`, `nw_release`, `nw_error_*`, `NWCreate*Data*`, and `nwlog_*`.
-pub(super) fn register(registry: &mut Registry) {
+pub fn register(registry: &mut Registry) {
     let error_class = define_network_class("OS_nw_error");
     ERROR_CLASS.set(error_class).ok();
 
@@ -140,14 +140,14 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// Defines a reference-counted `NSObject` subclass for one Network framework object family.
-pub(in crate::apple::services) fn define_network_class(name: &str) -> Class {
+pub fn define_network_class(name: &str) -> Class {
     let class = object::define_class(name, "NSObject", NETWORK_OBJECT_SIZE);
     type_ids::bind_counted_class(class);
     class
 }
 
 /// Creates a `+1` retained `nw_error_t` with the given `nw_error_domain_t` and integer code.
-pub(super) fn create_error(domain: i32, code: i32) -> Id {
+pub fn create_error(domain: i32, code: i32) -> Id {
     let Some(&class) = ERROR_CLASS.get() else {
         return 0;
     };
@@ -164,12 +164,12 @@ pub(super) fn create_error(domain: i32, code: i32) -> Id {
 }
 
 /// Creates a `+1` retained POSIX-domain `nw_error_t` from an already-Darwin error code.
-pub(super) fn create_posix_error(darwin_code: i32) -> Id {
+pub fn create_posix_error(darwin_code: i32) -> Id {
     create_error(ERROR_DOMAIN_POSIX, darwin_code)
 }
 
 /// Copies a caller-provided block if non-zero, returning the owned heap/global block pointer.
-pub(super) fn copy_block(block: usize) -> usize {
+pub fn copy_block(block: usize) -> usize {
     if block == 0 {
         return 0;
     }
@@ -177,7 +177,7 @@ pub(super) fn copy_block(block: usize) -> usize {
 }
 
 /// Releases an owned block pointer if non-zero.
-pub(super) fn release_block(block: usize) {
+pub fn release_block(block: usize) {
     if block != 0 {
         mach::block_release(block as *mut BlockHeader);
     }
@@ -187,7 +187,7 @@ pub(super) fn release_block(block: usize) {
 ///
 /// Retains `queue` until the closure finishes or is disposed, and falls back to the default
 /// global queue when `queue` is 0.
-pub(crate) fn dispatch_closure(queue: usize, work: impl FnOnce() + Send + 'static) {
+pub fn dispatch_closure(queue: usize, work: impl FnOnce() + Send + 'static) {
     let (target_queue, keep_queue) = if queue != 0 {
         counted::retain(queue);
         (queue, RetainedQueue(queue))
@@ -204,7 +204,7 @@ pub(crate) fn dispatch_closure(queue: usize, work: impl FnOnce() + Send + 'stati
 }
 
 /// Builds a `+1` `dispatch_data_t` from raw bytes, interoperating with `dispatch_data_create` if present.
-pub(super) fn dispatch_data_from_bytes(bytes: &[u8]) -> Id {
+pub fn dispatch_data_from_bytes(bytes: &[u8]) -> Id {
     if let Some((address, symbols::Kind::Function)) = symbols::lookup("dispatch_data_create") {
         let create: extern "C" fn(*const u8, usize, usize, usize) -> Id = unsafe { std::mem::transmute(address) };
         let pointer = if bytes.is_empty() {
@@ -221,7 +221,7 @@ pub(super) fn dispatch_data_from_bytes(bytes: &[u8]) -> Id {
 }
 
 /// Extracts raw bytes from a `dispatch_data_t` (whether backed by `NSData` or libdispatch).
-pub(super) fn bytes_from_dispatch_data(dispatch_data: Id) -> Vec<u8> {
+pub fn bytes_from_dispatch_data(dispatch_data: Id) -> Vec<u8> {
     if dispatch_data == 0 {
         return Vec::new();
     }
@@ -260,7 +260,7 @@ pub(super) fn bytes_from_dispatch_data(dispatch_data: Id) -> Vec<u8> {
 }
 
 /// Copies a Rust string into a `libc::malloc`-allocated NUL-terminated C string for `nw_*_copy_*_string`.
-pub(super) fn allocate_cstring(text: &str) -> *mut libc::c_char {
+pub fn allocate_cstring(text: &str) -> *mut libc::c_char {
     let bytes = text.as_bytes();
     let total = bytes.len() + 1;
     let memory = unsafe { libc::malloc(total) } as *mut u8;
@@ -277,7 +277,7 @@ pub(super) fn allocate_cstring(text: &str) -> *mut libc::c_char {
 }
 
 /// Safely reads an optional NUL-terminated C string pointer into a Rust `String`.
-pub(super) fn read_cstring(pointer: *const libc::c_char) -> Option<String> {
+pub fn read_cstring(pointer: *const libc::c_char) -> Option<String> {
     if pointer.is_null() {
         return None;
     }
@@ -292,7 +292,7 @@ fn clean_up_error(object_id: Id) {
     runtime::object_finished(object_id);
 }
 
-pub(crate) fn allocate_closure_block(work: Box<dyn FnOnce() + Send>) -> usize {
+pub fn allocate_closure_block(work: Box<dyn FnOnce() + Send>) -> usize {
     extern "C" fn invoke_closure(block: *mut ClosureBlock) {
         let closure_slot = unsafe { (*block).closure };
         if !closure_slot.is_null() {

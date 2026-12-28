@@ -35,7 +35,7 @@ unsafe extern "C" fn version_check(count: u32, versions: *const BuildVersion) ->
     if count == 0 || versions.is_null() {
         return false;
     }
-    let system = packed(crate::apple::screens::views::reported_system_version());
+    let system = packed(crate::apple::core_data::system_version::reported_system_version());
     std::slice::from_raw_parts(versions, count as usize)
         .iter()
         .any(|wanted| wanted.platform == PLATFORM_IOS && system >= wanted.version)
@@ -46,7 +46,7 @@ unsafe extern "C" fn current_version(answer: *mut [u32; 3]) -> i32 {
     if answer.is_null() {
         return -1;
     }
-    let version = packed(crate::apple::screens::views::reported_system_version());
+    let version = packed(crate::apple::core_data::system_version::reported_system_version());
     answer.write([
         version >> MAJOR_SHIFT,
         version >> MINOR_SHIFT & PART_MASK,

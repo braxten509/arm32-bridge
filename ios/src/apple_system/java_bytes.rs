@@ -11,7 +11,7 @@ use std::ffi::CStr;
 use jni_sys::*;
 
 use super::secret_bytes::SecretBytes;
-use crate::loader::android::current_java_environment;
+use crate::doors::base::current_java_environment;
 
 /// Why a call into the activity gave no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

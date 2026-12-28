@@ -10,6 +10,7 @@
 //! Main parts, in order: the table of which node each finger started on, `register`,
 //! `forward_touches`, hit testing, and `SKNode`'s touch methods.
 
+use crate::doors::graphics::pass_touch;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -18,7 +19,6 @@ use super::node_query::{nodes_at_point_in, parent_of, scene_of};
 use super::scene::{convert_point_from_view, scene_view};
 use super::state::NODES;
 use crate::apple::core_data::collections;
-use crate::apple::screens::views::pass_touch;
 use crate::apple::services::extras;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};

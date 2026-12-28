@@ -28,8 +28,8 @@ LIBCXX64_RUNTIME_EXPORTS_PATH = REPO_ROOT / "ios/libcxx64/runtime_exports.txt"
 # a target triple.
 CARGO_TARGET_ROOT = Path(os.environ.get("CARGO_TARGET_DIR") or REPO_ROOT / "target")
 LIBCXX64_BUILT_EXPORTS_PATTERNS = (
-    "*/build/gamebridge-ios-*/out/cxxrt/libcxx64/exports.txt",
-    "*/*/build/gamebridge-ios-*/out/cxxrt/libcxx64/exports.txt",
+    "*/build/gamebridge-base-*/out/cxxrt/libcxx64/exports.txt",
+    "*/*/build/gamebridge-base-*/out/cxxrt/libcxx64/exports.txt",
 )
 SDK_CONSTANTS_TSV_PATH = REPO_ROOT / "ios/src/apple/shared/sdk_constants.tsv"
 
@@ -385,7 +385,7 @@ def _load_host_tables(host: HostCoverage) -> None:
     if built:
         export_lists.append(max(built, key=lambda path: path.stat().st_mtime))
     else:
-        print("note: libc++'s names are not counted until gamebridge-ios has been built", file=sys.stderr)
+        print("note: libc++'s names are not counted until gamebridge-base has been built", file=sys.stderr)
     for export_list in export_lists:
         if not export_list.is_file():
             continue

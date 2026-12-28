@@ -10,8 +10,8 @@
 //! Main parts, in order: submodule declarations, CoreHaptics constants and error codes,
 //! `register`, and shared error and clock helpers.
 
-mod engine;
-pub(crate) mod output;
+pub mod engine;
+pub mod output;
 mod pattern;
 mod pattern_format;
 mod players;
@@ -25,7 +25,7 @@ use crate::apple::services::extras;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::{leak, Registry};
 
-pub(crate) use engine::play_on_device;
+pub use engine::play_on_device;
 pub(super) use output::phone_vibrates;
 
 pub(super) const INSTANCE_SIZE: usize = 8;

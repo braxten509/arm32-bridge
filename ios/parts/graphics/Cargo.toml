@@ -1,0 +1,46 @@
+[package]
+name = "gamebridge-graphics"
+version = "0.1.0"
+edition = "2021"
+description = "The graphics part of Game Bridge's iPhone layer: drawing, pictures, layers, animations, 2D and 3D games, fonts and film pictures"
+license = "GPL-2.0-or-later"
+
+[lib]
+path = "../../src/graphics.rs"
+
+[features]
+# The own tests of this part (see `ios/Cargo.toml`).
+own_tests = ["dep:gamebridge-own-test", "gamebridge-base/own_tests"]
+
+[dependencies]
+gamebridge-base = { path = "../base" }
+gamebridge-own-test = { path = "../own_test", optional = true }
+# Japanese, Chinese and Korean text encodings.
+encoding_rs = "0.8"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+libc = "0.2.190"
+# Pure-Rust LZFSE and LZVN, the packing inside `Assets.car` picture packs.
+lzfse_rust = "0.2.1"
+miniz_oxide = "0.8"
+# Color profiles (ICC) for Core Graphics color spaces, used under its BSD-3-Clause license.
+moxcms = "0.8"
+regex = "1.13.1"
+# A fast hash for the bridge's lookup tables (apple_objects/runtime, iphone_32bit/objects).
+rustc-hash = "2.1"
+# Letters into glyphs as their writing asks (joined Arabic, Indian signs, pairs moved closer), and mixed directions.
+rustybuzz = { version = "0.20.1", default-features = false, features = ["std"] }
+# Software ASTC decoding, for packed pictures stored in the graphics chip's own format.
+texture2ddecoder = "0.1.2"
+# Font files: glyph outlines and measures for NSString drawing.
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "variable-fonts", "gvar-alloc"] }
+unicode-bidi = { version = "0.3", default-features = false, features = ["std", "hardcoded-data"] }
+# Which writing a letter belongs to.
+unicode-script = "0.5.8"
+
+# Software H.264 decode for local Linux PC test builds (`ios-run`) only; Android APKs use system
+# `AMediaCodec` exclusively so no source-built H.264 codec is shipped in release APKs.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+openh264 = "0.9"
+
+[lints]
+workspace = true

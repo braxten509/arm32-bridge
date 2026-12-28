@@ -15,7 +15,7 @@ const NARROW_BLOCK_BYTES: usize = 64;
 const WIDE_BLOCK_BYTES: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Hash {
+pub enum Hash {
     Sha1,
     Sha224,
     Sha256,
@@ -24,7 +24,7 @@ pub(crate) enum Hash {
 }
 
 impl Hash {
-    pub(crate) fn digest(self, data: &[u8]) -> Vec<u8> {
+    pub fn digest(self, data: &[u8]) -> Vec<u8> {
         self.function()(data)
     }
 
@@ -47,7 +47,7 @@ impl Hash {
         }
     }
 
-    pub(crate) fn hmac(self, key: &[u8], data: &[u8]) -> Vec<u8> {
+    pub fn hmac(self, key: &[u8], data: &[u8]) -> Vec<u8> {
         hmac_with_block(self.function(), self.block_bytes(), key, data)
     }
 

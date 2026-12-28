@@ -35,7 +35,7 @@ pub(super) struct Wishes {
 struct Line {
     first: usize,
     end: usize,
-    top: f64,
+    pub top: f64,
     bottom: f64,
 }
 

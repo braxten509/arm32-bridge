@@ -14,7 +14,7 @@ mod cache;
 mod composite;
 mod fingerprint;
 mod group;
-mod layer_pictures;
+pub mod layer_pictures;
 
 #[cfg(feature = "own_tests")]
 mod compose_tests;

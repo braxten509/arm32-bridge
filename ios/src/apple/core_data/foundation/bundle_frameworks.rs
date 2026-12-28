@@ -6,11 +6,11 @@
 //! Metal is only there for a program that is linked with it. The first Unity versions with Metal
 //! are not: they look for this bundle, and else draw with OpenGL ES, which suits them better here.
 //!
-//! Used by `super::bundle_info`. Uses `crate::apple::screens::views` and `crate::loader`.
+//! Used by `super::bundle_info`. Uses `super::super::system_version` and `crate::loader`.
 //!
 //! Main parts, in order: `known`, the iOS 6.1 list, and today's list.
 
-use crate::apple::screens::views::built_for_ios6;
+use crate::apple::core_data::system_version::built_for_ios6;
 
 const METAL: &str = "Metal";
 

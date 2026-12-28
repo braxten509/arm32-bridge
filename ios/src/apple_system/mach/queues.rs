@@ -139,7 +139,7 @@ pub(super) fn add_queue(queue: usize, concurrent: bool) {
 }
 
 /// Copies `block` and enqueues it on `queue`; the queue releases its copy after running it.
-pub(crate) extern "C" fn dispatch_async(queue: usize, block: usize) {
+pub extern "C" fn dispatch_async(queue: usize, block: usize) {
     send_copied(queue, block_copy(block as *mut BlockHeader) as usize);
 }
 
@@ -160,7 +160,7 @@ pub(crate) extern "C" fn dispatch_barrier_sync(queue: usize, block: usize) {
 }
 
 /// Enqueues a block already copied for the queue; the queue releases it once it has run.
-pub(crate) fn send_copied(queue: usize, copy: usize) {
+pub fn send_copied(queue: usize, copy: usize) {
     submit(make_job(copy, queue, None, dispatch_blocks::is_barrier(copy)));
 }
 

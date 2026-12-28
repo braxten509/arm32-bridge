@@ -26,7 +26,7 @@ const EXTRA_ROOM: f64 = 0.15;
 
 /// The measures of a font as shares of its size; the descender counts down from the line.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Measures {
+pub struct Measures {
     pub(crate) ascender: f64,
     pub(crate) descender: f64,
     pub(crate) leading: f64,
@@ -107,7 +107,7 @@ pub(super) fn face_named(name: &str) -> Option<&'static str> {
 }
 
 /// The names of the iPhone's font families.
-pub(crate) fn families() -> Vec<&'static str> {
+pub fn families() -> Vec<&'static str> {
     let mut found: Vec<&'static str> = rows()
         .iter()
         .map(|row| row.family)
@@ -118,14 +118,14 @@ pub(crate) fn families() -> Vec<&'static str> {
 }
 
 /// The names of a family's fonts.
-pub(crate) fn names_in(family: &str) -> Vec<&'static str> {
+pub fn names_in(family: &str) -> Vec<&'static str> {
     let wanted = simple(family);
     let own = rows().iter().filter(|row| simple(row.family) == wanted);
     own.map(|row| row.name).collect()
 }
 
 /// The family a font of this name belongs to.
-pub(crate) fn family_of(name: &str) -> Option<&'static str> {
+pub fn family_of(name: &str) -> Option<&'static str> {
     let wanted = simple(name);
     let found = rows().iter().find(|row| simple(row.name) == wanted);
     found.map(|row| row.family)

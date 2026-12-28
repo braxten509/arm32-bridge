@@ -8,9 +8,9 @@
 //! tests), public re-exports preserving the module API, and `register`.
 
 mod call;
-mod encoding;
-mod message;
-mod signature;
+pub mod encoding;
+pub mod message;
+pub mod signature;
 
 #[cfg(feature = "own_tests")]
 mod invocation_tests;

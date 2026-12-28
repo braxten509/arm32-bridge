@@ -11,6 +11,7 @@
 //! Main parts, in order: constants and child-controller table, `UIViewController` view and child
 //! helpers, `register`, transition helpers, and `UIViewController` Objective-C methods.
 
+use super::state::view_state;
 use std::collections::HashMap;
 #[cfg(target_os = "android")]
 use std::collections::HashSet;
@@ -20,7 +21,7 @@ use super::animations::{animate_with, view_timing};
 use super::presentation;
 use super::screen::{current_interface, screen_bounds};
 use super::transitions::{add_options_transition, SHOW_HIDE_TRANSITION_VIEWS};
-use super::view::{view_layer, view_state};
+use super::view::view_layer;
 use super::window::{controllers_in, did_appear, did_disappear, will_appear, will_disappear};
 use crate::apple::core_data::{collections, run_loop};
 use crate::apple::graphics::geometry::Rect;
@@ -45,7 +46,7 @@ static LOADED_CONTROLLERS: Mutex<Option<HashSet<Id>>> = Mutex::new(None);
 
 /// Takes a live snapshot so one controller's warning can release another safely.
 #[cfg(target_os = "android")]
-pub(crate) fn warn_loaded_controllers() {
+pub fn warn_loaded_controllers() {
     let controllers: Vec<_> = LOADED_CONTROLLERS
         .lock()
         .unwrap_or_else(|closed| closed.into_inner())

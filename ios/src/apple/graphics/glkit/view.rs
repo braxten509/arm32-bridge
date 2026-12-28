@@ -9,6 +9,7 @@
 //!
 //! The order of the steps, the sizes, and what is bound when were read from Apple's own view.
 
+use crate::doors::graphics::content_scale;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -16,7 +17,7 @@ use super::call_parent;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::Rect;
 use crate::apple::graphics::{drawing, eagl, opengl};
-use crate::apple::screens::views::{content_scale, send_rect, view_state};
+use crate::apple::screens::views::{send_rect, view_state};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
@@ -114,7 +115,7 @@ pub(super) fn new_view(frame: Rect) -> Id {
 }
 
 /// Draws and shows a `GLKView` the display pass came to; `false` for any other view.
-pub(crate) fn display_instead(view: Id) -> bool {
+pub fn display_instead(view: Id) -> bool {
     if !runtime::is_kind_of(view, runtime::class_named("GLKView")) {
         return false;
     }

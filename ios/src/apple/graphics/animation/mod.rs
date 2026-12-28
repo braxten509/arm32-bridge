@@ -17,17 +17,17 @@
 //! Main parts, in order: submodule declarations, public and crate-internal re-exports, default
 //! duration constant, and `register` to bind Core Animation classes, layer hooks, and constants.
 
-mod constants;
-mod curves;
-mod layer_bridge;
+pub mod constants;
+pub mod curves;
+pub mod layer_bridge;
 mod objects;
 mod program;
-mod query;
-mod running;
-mod spring;
-mod steered;
+pub mod query;
+pub mod running;
+pub mod spring;
+pub mod steered;
 mod timing;
-mod values;
+pub mod values;
 
 #[cfg(feature = "own_tests")]
 mod program_tests;
@@ -49,9 +49,9 @@ pub use query::{
     animated_layers, animates_contents, animating, any_running, keys, latest_end, presented, presented_at,
     presented_contents_at, presented_value_at, programs, running_layers, transitions, TransitionLook,
 };
-pub(crate) use running::lead_changed;
+pub use running::lead_changed;
 #[cfg(feature = "own_tests")]
-pub(crate) use running::tick_at;
+pub use running::tick_at;
 pub use running::{
     add, animate_view_change, animate_view_keys, call_off, commit, reschedule, tick, uncommitted, when_stopped,
     ViewTiming,

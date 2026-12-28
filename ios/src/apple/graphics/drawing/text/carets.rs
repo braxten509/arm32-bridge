@@ -14,17 +14,17 @@ const FIRST_JOINED_WRITING: u16 = 0x0590;
 
 /// One letter and the room it takes from left to right, counted as the line's pieces are.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Letter {
-    pub(crate) units: Range<usize>,
-    pub(crate) left: f64,
-    pub(crate) right: f64,
+pub struct Letter {
+    pub units: Range<usize>,
+    pub left: f64,
+    pub right: f64,
     /// Whether it is read from right to left.
-    pub(crate) backward: bool,
+    pub backward: bool,
 }
 
 impl Letter {
     /// The edge where the letter begins for a reader.
-    pub(crate) fn start(&self) -> f64 {
+    pub fn start(&self) -> f64 {
         if self.backward {
             self.right
         } else {
@@ -32,7 +32,7 @@ impl Letter {
         }
     }
 
-    pub(crate) fn end(&self) -> f64 {
+    pub fn end(&self) -> f64 {
         if self.backward {
             self.left
         } else {
@@ -43,7 +43,7 @@ impl Letter {
 
 impl Line {
     /// The line's letters in the order of the text `units`.
-    pub(crate) fn letters(&self, units: &[u16]) -> Vec<Letter> {
+    pub fn letters(&self, units: &[u16]) -> Vec<Letter> {
         let shown = self.pieces.iter().filter(|piece| piece.kind != Kind::Dots);
         let mut letters: Vec<Letter> = shown.flat_map(|piece| piece_letters(piece, units)).collect();
         letters.sort_by_key(|letter| letter.units.start);
@@ -53,7 +53,7 @@ impl Line {
 
 impl Line {
     /// The same line with only the letters in `units`, each where it was.
-    pub(crate) fn only(&self, units: &Range<usize>) -> Line {
+    pub fn only(&self, units: &Range<usize>) -> Line {
         let mut line = self.clone();
         if units.start <= line.units.start && units.end >= line.units.end {
             return line;
@@ -99,7 +99,7 @@ fn piece_letters(piece: &Piece, units: &[u16]) -> Vec<Letter> {
 
 /// The letters some glyphs stand for: `glyphs` tells the letter and width of each, from left to right; they begin at
 /// `left`, and their part of the text `units` ends at `end`.
-pub(crate) fn letters_between(
+pub fn letters_between(
     glyphs: impl Iterator<Item = (usize, f64)>,
     left: f64,
     end: usize,
@@ -149,7 +149,7 @@ fn is_mark(unit: u16) -> bool {
 
 impl Laid {
     /// The line at a place, the nearest one above or below all of them.
-    pub(crate) fn line_at(&self, across: f64, down: f64) -> Option<&Line> {
+    pub fn line_at(&self, across: f64, down: f64) -> Option<&Line> {
         let at = self.lines.partition_point(|line| line.row.0 + line.row.1 <= down);
         let first = self.lines.get(at).or(self.lines.last())?;
         // Lines around something may stand side by side.
@@ -160,7 +160,7 @@ impl Laid {
 }
 
 /// The letter at a place along a line, and how far through it the place is (0 to 1); None for a line without letters.
-pub(crate) fn letter_at(letters: &[Letter], across: f64) -> Option<(usize, f64)> {
+pub fn letter_at(letters: &[Letter], across: f64) -> Option<(usize, f64)> {
     let under = letters
         .iter()
         .position(|letter| letter.left <= across && across < letter.right);

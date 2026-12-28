@@ -704,7 +704,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
-name = "gamebridge-ios"
+name = "gamebridge-audio"
+version = "0.1.0"
+dependencies = [
+ "gamebridge-base",
+ "gamebridge-graphics",
+ "gamebridge-own-test",
+ "libc",
+ "symphonia",
+]
+
+[[package]]
+name = "gamebridge-base"
 version = "0.1.0"
 dependencies = [
  "aes",
@@ -724,37 +735,83 @@ dependencies = [
  "gamebridge-offline",
  "gamebridge-own-test",
  "ghash",
- "guest32-image",
  "idna",
- "image",
  "jni-sys 0.3.1",
  "libbz2-rs-sys",
  "libc",
- "libmimalloc-sys",
  "libsqlite3-sys",
  "lzfse_rust",
  "miniz_oxide 0.8.9",
  "ml-dsa",
  "ml-kem",
- "moxcms",
- "openh264",
  "p256",
  "p384",
  "p521",
  "regex",
- "rquickjs-sys",
  "rustc-hash",
- "rustybuzz",
- "spellbook",
- "subtle",
- "symphonia",
- "texture2ddecoder",
- "ttf-parser",
- "tungstenite",
  "unicode-bidi",
  "unicode-script",
  "x25519-dalek",
- "zeroize",
+]
+
+[[package]]
+name = "gamebridge-graphics"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "gamebridge-base",
+ "gamebridge-own-test",
+ "image",
+ "libc",
+ "lzfse_rust",
+ "miniz_oxide 0.8.9",
+ "moxcms",
+ "openh264",
+ "regex",
+ "rustc-hash",
+ "rustybuzz",
+ "texture2ddecoder",
+ "ttf-parser",
+ "unicode-bidi",
+ "unicode-script",
+]
+
+[[package]]
+name = "gamebridge-ios"
+version = "0.1.0"
+dependencies = [
+ "arm32-bridge",
+ "gamebridge-audio",
+ "gamebridge-base",
+ "gamebridge-graphics",
+ "gamebridge-media",
+ "gamebridge-offline",
+ "gamebridge-own-test",
+ "gamebridge-screens",
+ "gamebridge-services",
+ "guest32-image",
+ "jni-sys 0.3.1",
+ "libc",
+ "libmimalloc-sys",
+ "libsqlite3-sys",
+ "regex",
+ "rustc-hash",
+]
+
+[[package]]
+name = "gamebridge-media"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "cipher 0.4.4",
+ "gamebridge-audio",
+ "gamebridge-base",
+ "gamebridge-graphics",
+ "gamebridge-offline",
+ "gamebridge-own-test",
+ "image",
+ "libc",
+ "rquickjs-sys",
 ]
 
 [[package]]
@@ -780,6 +837,48 @@ dependencies = [
  "gamebridge-offline",
  "jni-sys 0.3.1",
  "libc",
+]
+
+[[package]]
+name = "gamebridge-screens"
+version = "0.1.0"
+dependencies = [
+ "gamebridge-audio",
+ "gamebridge-base",
+ "gamebridge-graphics",
+ "gamebridge-media",
+ "gamebridge-offline",
+ "gamebridge-own-test",
+ "image",
+ "libc",
+ "rustc-hash",
+ "spellbook",
+]
+
+[[package]]
+name = "gamebridge-services"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "cipher 0.4.4",
+ "gamebridge-audio",
+ "gamebridge-base",
+ "gamebridge-graphics",
+ "gamebridge-media",
+ "gamebridge-offline",
+ "gamebridge-own-test",
+ "gamebridge-screens",
+ "image",
+ "libc",
+ "lzfse_rust",
+ "miniz_oxide 0.8.9",
+ "p256",
+ "regex",
+ "rustc-hash",
+ "subtle",
+ "tungstenite",
+ "unicode-script",
+ "zeroize",
 ]
 
 [[package]]

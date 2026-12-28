@@ -506,7 +506,7 @@ pub fn crypt(
 
 /// C entry point for CommonCrypto `CCCrypt`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) extern "C" fn cc_crypt(
+pub extern "C" fn cc_crypt(
     operation: u32,
     algorithm: u32,
     options: u32,

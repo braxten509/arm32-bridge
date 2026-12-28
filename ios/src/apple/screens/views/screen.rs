@@ -11,17 +11,19 @@
 //! Main parts, in order: screen constants and types, public screen-size and turning helpers,
 //! internal geometry/orientation/launch-image helpers, Objective-C methods, and `register`.
 
+use super::state::{send_rect, view_state};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::OnceLock;
 
-use super::view::{send_point, send_rect, send_transform, view_state};
+use super::view::{send_point, send_transform};
+use crate::apple::core_data::system_version::{app_info, plist_text, sdk_major, sdk_of_app};
 use crate::apple::core_data::{collections, plist};
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::define_property;
 use crate::apple::shared::stubs::{ignore_object, return_nil};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::loader::{app_folder, try_app_folder};
+use crate::loader::app_folder;
 
 /// Scale reported when a screen fills the real display (matching an iPhone 5s).
 const DEFAULT_DISPLAY_SCALE: f64 = 2.0;
@@ -116,7 +118,7 @@ pub fn display() -> Option<(f64, f64)> {
 }
 
 /// Returns this app's window-to-screen rotation transform for legacy landscape apps.
-pub(crate) fn window_turn() -> Option<Transform> {
+pub fn window_turn() -> Option<Transform> {
     screen_turn(current_geometry())
 }
 
@@ -124,7 +126,7 @@ pub(crate) fn window_turn() -> Option<Transform> {
 ///
 /// In a turned window (iOS 6 and older), sets landscape bounds centered in the window and
 /// rotated back against the screen's turn so it appears upright on screen.
-pub(crate) fn place_upright(window: Id, view: Id) {
+pub fn place_upright(window: Id, view: Id) {
     place_upright_in(current_geometry(), window, view);
 }
 
@@ -163,17 +165,6 @@ pub(super) fn register() {
     );
 }
 
-pub(super) fn app_info() -> Option<&'static plist::Value> {
-    static INFO: OnceLock<Option<plist::Value>> = OnceLock::new();
-    INFO.get_or_init(|| {
-        let folder = try_app_folder()?;
-        std::fs::read(format!("{folder}/Info.plist"))
-            .ok()
-            .and_then(|bytes| plist::parse(&bytes))
-    })
-    .as_ref()
-}
-
 /// Whether a program made for iOS 13 or newer asks for the dark look all the time.
 pub(crate) fn wants_dark() -> bool {
     const FIRST_WITH_LOOKS: u32 = 13;
@@ -182,30 +173,6 @@ pub(crate) fn wants_dark() -> bool {
         plist_text(app_info(), "UIUserInterfaceStyle") == Some("Dark")
             && sdk_of_app().is_none_or(|major| major >= FIRST_WITH_LOOKS)
     })
-}
-
-pub(super) fn plist_text<'a>(info: Option<&'a plist::Value>, key: &str) -> Option<&'a str> {
-    match info.and_then(|value| value.get(key)) {
-        Some(plist::Value::String(text)) => Some(text),
-        _ => None,
-    }
-}
-
-pub(super) fn sdk_major(text: &str) -> Option<u32> {
-    text.strip_prefix("iphoneos")
-        .unwrap_or(text)
-        .split('.')
-        .next()?
-        .parse()
-        .ok()
-}
-
-/// The iOS SDK the running app was built with, such as 17.
-pub(crate) fn sdk_of_app() -> Option<u32> {
-    let info = app_info();
-    plist_text(info, "DTSDKName")
-        .and_then(sdk_major)
-        .or_else(|| plist_text(info, "DTPlatformVersion").and_then(sdk_major))
 }
 
 pub(super) fn legacy_screen(info: Option<&plist::Value>) -> bool {
@@ -327,7 +294,7 @@ fn turned(start: Geometry, orientation: isize) -> Geometry {
 }
 
 /// Makes the interface face another way from now on (`UIInterfaceOrientation` 1 to 4).
-pub(crate) fn turn_interface(orientation: isize) {
+pub fn turn_interface(orientation: isize) {
     TURNED.store(orientation, Ordering::Relaxed);
 }
 

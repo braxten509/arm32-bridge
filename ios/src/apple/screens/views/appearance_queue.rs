@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use super::layout::layout_wanted;
-use super::screen::sdk_of_app;
 use super::window::{tell_did_appear, tell_did_disappear};
 use crate::apple::core_data::run_loop;
+use crate::apple::core_data::system_version::sdk_of_app;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 
@@ -43,7 +43,7 @@ pub(in crate::apple::screens) fn uses_modern_uikit() -> bool {
 
 /// Whether the running app defers transitions and appearance completion until commit time.
 pub(in crate::apple::screens) fn defers_appearance() -> bool {
-    crate::apple::services::app::is_running() && uses_modern_uikit()
+    crate::doors::screens::app_is_running() && uses_modern_uikit()
 }
 
 /// Queues a transition start to run at commit time, immediately before the turn's layout pass.

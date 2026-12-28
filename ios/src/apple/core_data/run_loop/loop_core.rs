@@ -29,8 +29,9 @@ use crate::apple::core_data::{changes, collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::doors::base as doors;
 use crate::loader::symbols::{self, Registry};
-use crate::loader::translator_link::waiting;
+use crate::loader::waiting::waiting;
 
 const MAX_IDLE_WAIT_SECONDS: f64 = 0.25;
 /// An end time already past: a run loop given it does one turn and returns.
@@ -416,7 +417,7 @@ pub(super) fn run_turns(
     tell(mode, Activity::Entry);
     loop {
         // Switch default-mode main turns to tracking mode while a scroll view is tracking.
-        let turn_mode = if main && mode == DEFAULT_MODE && crate::apple::screens::controls::tracking() {
+        let turn_mode = if main && mode == DEFAULT_MODE && doors::scroll_tracking() {
             TRACKING_MODE
         } else {
             mode
@@ -426,7 +427,7 @@ pub(super) fn run_turns(
             running_mode = turn_mode;
         }
         if main {
-            main_work(main, crate::apple::graphics::eagl::show_waiting_frame);
+            main_work(main, doors::show_waiting_frame);
         }
         tell(turn_mode, Activity::BeforeTimers);
         tell(turn_mode, Activity::BeforeSources);
@@ -439,8 +440,8 @@ pub(super) fn run_turns(
         }
         if main {
             // Lay out dirty views and draw marked ones once per turn, matching CA's BeforeWaiting commit.
-            main_work(main, crate::apple::screens::views::layout_pass);
-            main_work(main, crate::apple::screens::views::display_pass);
+            main_work(main, doors::layout_pass);
+            main_work(main, doors::display_pass);
         }
         if once && handled {
             counted::pool_drain(pool);
@@ -450,13 +451,13 @@ pub(super) fn run_turns(
             tell(turn_mode, Activity::Exit);
             return End::Handled;
         }
-        let pictures = std::ptr::eq(run_loop, &MAIN_LOOP) && crate::apple::graphics::pictures::active();
+        let pictures = std::ptr::eq(run_loop, &MAIN_LOOP) && doors::pictures_active();
         if main && !pictures {
-            main_work(main, crate::apple::screens::views::display_pass);
-            main_work(main, crate::apple::graphics::animation::commit);
+            main_work(main, doors::display_pass);
+            main_work(main, doors::commit_animations);
         }
         if pictures {
-            crate::apple::graphics::pictures::tick();
+            doors::draw_pictures();
         }
         #[cfg(feature = "own_tests")]
         if let Some(check) = AT_COMMIT.with(|cell| cell.borrow_mut().take()) {
@@ -483,10 +484,10 @@ pub(super) fn run_turns(
         let mut wait_until = next_due(run_loop, turn_mode, main).unwrap_or(current + MAX_IDLE_WAIT_SECONDS);
         let marks = changes::elsewhere();
         if pictures {
-            wait_until = wait_until.min(current + crate::apple::graphics::pictures::gap());
+            wait_until = wait_until.min(current + doors::pictures_gap());
         }
         if main {
-            if let Some(due) = main_work(main, crate::apple::graphics::eagl::show_waiting_frame) {
+            if let Some(due) = main_work(main, doors::show_waiting_frame) {
                 wait_until = wait_until.min(due);
             }
         }
@@ -524,8 +525,8 @@ pub(super) fn run_turns(
         };
         // The next run may be far off, so what the work changed is laid out and let go of here.
         if main {
-            main_work(main, crate::apple::screens::views::layout_pass);
-            main_work(main, crate::apple::screens::views::display_pass);
+            main_work(main, doors::layout_pass);
+            main_work(main, doors::display_pass);
         }
         counted::pool_drain(pool);
         if main {

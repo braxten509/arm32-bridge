@@ -35,7 +35,7 @@ pub fn concat_3d(first: Transform3D, second: Transform3D) -> Transform3D {
 
 /// Builds a turn by `angle` radians about the axis `(x, y, z)`; a zero axis returns identity.
 #[rustfmt::skip]
-pub(crate) extern "C" fn transform_3d_make_rotation(angle: f64, x: f64, y: f64, z: f64) -> Transform3D {
+pub extern "C" fn transform_3d_make_rotation(angle: f64, x: f64, y: f64, z: f64) -> Transform3D {
     let length = (x * x + y * y + z * z).sqrt();
     if length == 0.0 || !length.is_finite() {
         return IDENTITY_MATRIX;

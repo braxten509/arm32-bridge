@@ -12,20 +12,20 @@
 //! to attach `CALayer` methods and define `CAGradientLayer`, `CAReplicatorLayer`, and `CAShapeLayer`.
 
 mod actions;
-mod appearance;
+pub mod appearance;
 mod completeness;
 mod emitter_layer;
 mod emitter_particles;
 mod extras;
-mod filters;
-mod geometry;
-mod hierarchy;
-mod key_value;
+pub mod filters;
+pub mod geometry;
+pub mod hierarchy;
+pub mod key_value;
 mod metal_display_link;
-mod state;
+pub mod state;
 mod subclasses;
 mod text_layer;
-mod timing;
+pub mod timing;
 
 #[cfg(feature = "own_tests")]
 mod layers_tests;
@@ -43,9 +43,9 @@ pub use filters::{effects, reach, show_material, ColorTable, Effects, Filter, Ma
 pub use geometry::{
     affine_of, affine_to_3d, bounds, frame, position, to_parent, to_root, transform, view_transform_set,
 };
-pub(crate) use geometry::{place_in_frame, transformed_box};
+pub use geometry::{place_in_frame, transformed_box};
 pub use hierarchy::{children, parent_of, shown, view_children, Child};
-pub(crate) use key_value::{boxed, kvc_get, kvc_set, number_value, send_struct, unboxed, Kind};
+pub use key_value::{boxed, kvc_get, kvc_set, number_value, send_struct, unboxed, Kind};
 pub(crate) use state::is_kind;
 pub use state::{
     anchor, commit_new, created, has_state, sublayer_transform, sublayers_of, view_anchor, view_of, z_position,

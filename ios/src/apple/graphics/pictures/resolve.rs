@@ -23,9 +23,9 @@ use super::types::{
 use super::walk::flatten;
 use crate::apple::graphics::drawing::{self, StrokeStyle, TextLook};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
-use crate::apple::screens::views;
 #[cfg(feature = "own_tests")]
 use crate::apple_objects::runtime::Id;
+use crate::doors::graphics as doors;
 
 /// Stands for a round dot of a colour in a picture path until `resolve`.
 pub(super) const DOT_PREFIX: &str = "\u{1}dot:";
@@ -261,8 +261,8 @@ pub(super) fn drawn_file(path: &str, scale: f64) -> Option<Option<String>> {
 /// Pixels per point on the phone's screen (the screen's scale, or more
 /// when the display is denser), so text is drawn sharp.
 pub(super) fn pixels_per_point() -> f64 {
-    let (_, high, scale) = views::screen_points();
-    let display = views::display().map_or(0.0, |(w, h)| w.min(h) / high);
+    let (_, high, scale) = doors::screen_points();
+    let display = doors::display().map_or(0.0, |(w, h)| w.min(h) / high);
     scale.max(display).min(4.0)
 }
 
@@ -397,7 +397,7 @@ fn finish_group(
     };
     let first = outer.map_or(0, |at| at + 1);
     if !effects.behind.is_empty() {
-        let (wide, high, _) = views::screen_points();
+        let (wide, high, _) = doors::screen_points();
         let screen = Rect::new(0.0, 0.0, wide, high);
         let behind = drawing::backdrop_picture(start, &out[first..], mask, screen, scale);
         out.extend(behind);

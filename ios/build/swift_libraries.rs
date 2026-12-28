@@ -1,6 +1,6 @@
 //! Packs our builds of Swift's open libraries into Game Bridge.
 //!
-//! Called by `build.rs`. Takes the libraries `swift_libraries/build.sh` made on a Mac from the
+//! Called by `parts/base/build.rs`. Takes the libraries `swift_libraries/build.sh` made on a Mac from the
 //! folder `IOS_SWIFT_LIBRARIES` names, or from its usual place; none are kept in Git. Without
 //! them the build goes on, and games that expect Swift on the phone can't start.
 //!
@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 const FOLDER_SETTING: &str = "IOS_SWIFT_LIBRARIES";
 /// Where `build.sh` puts them, inside the home folder.
 const BUILT_FOLDER: &str = ".cache/gamebridge/swift-libraries";
+/// `ios/` as seen from the base part's build: a folder given without its full path counts from there.
+const LAYER_FOLDER: &str = "../..";
 /// Half the size of the files; the highest level saves little more and takes far longer.
 const PACK_LEVEL: u8 = 8;
 
@@ -20,12 +22,12 @@ const PACK_LEVEL: u8 = 8;
 /// The list is empty when they are not `wanted`: the engine for 32-bit games holds Unicorn, whose
 /// license does not go together with theirs.
 pub fn build(wanted: bool) {
-    println!("cargo:rerun-if-changed=build/swift_libraries.rs");
+    println!("cargo:rerun-if-changed=../../build/swift_libraries.rs");
     println!("cargo:rerun-if-env-changed={FOLDER_SETTING}");
     println!("cargo:rerun-if-env-changed=HOME");
     let folder = std::env::var_os(FOLDER_SETTING)
         .filter(|folder| !folder.is_empty())
-        .map(PathBuf::from)
+        .map(|folder| Path::new(LAYER_FOLDER).join(folder))
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(BUILT_FOLDER));
     println!("cargo:rerun-if-changed={}", folder.display());
     let output = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"));

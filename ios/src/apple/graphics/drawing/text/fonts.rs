@@ -31,7 +31,7 @@ const SLANT: f64 = 0.2126;
 
 /// Parsed font face paired with its leaked raw SFNT/TrueType/OpenType bytes.
 #[derive(Clone, Copy)]
-pub(crate) struct LoadedFace {
+pub struct LoadedFace {
     pub(crate) bytes: &'static [u8],
     pub(crate) face: &'static Face<'static>,
 }
@@ -46,7 +46,7 @@ struct RegisteredFont {
 static REGISTERED_FONTS: Mutex<Vec<RegisteredFont>> = Mutex::new(Vec::new());
 /// How the letters of a face are reshaped when it stands in for another font.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) struct LetterShape {
+pub struct LetterShape {
     /// How far the letters have to lean to look as slanted as those of the name.
     pub(crate) lean: f64,
     /// How much narrower or wider than the face's own the letters are.
@@ -176,12 +176,12 @@ impl Font {
 }
 
 /// The measures of the font of this name, as shares of its size.
-pub(crate) fn font_measures(name: &str) -> Measures {
+pub fn font_measures(name: &str) -> Measures {
     Font::named(name, 1.0).shares()
 }
 
 /// Loads a TrueType/OpenType font file from `path`, validating before leaking its bytes.
-pub(crate) fn load_face_from_path(path: &str) -> Option<LoadedFace> {
+pub fn load_face_from_path(path: &str) -> Option<LoadedFace> {
     let raw = std::fs::read(path).ok()?;
     if Face::parse(&raw, 0).is_err() {
         crate::log!("font {path}: failed to parse font file");
@@ -211,7 +211,7 @@ pub(super) fn load_face_from_file(path: &str, place: u32, weight: u16) -> Option
 }
 
 /// Reports whether a custom font was already registered under `tag`.
-pub(crate) fn is_custom_font_registered(tag: &str) -> bool {
+pub fn is_custom_font_registered(tag: &str) -> bool {
     REGISTERED_FONTS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -220,7 +220,7 @@ pub(crate) fn is_custom_font_registered(tag: &str) -> bool {
 }
 
 /// Parses owned SFNT/TrueType/OpenType bytes into a reusable `LoadedFace` (validates before leaking).
-pub(crate) fn load_face_from_bytes(raw: &[u8]) -> Option<LoadedFace> {
+pub fn load_face_from_bytes(raw: &[u8]) -> Option<LoadedFace> {
     Face::parse(raw, 0).ok()?;
     let leaked: &'static [u8] = Box::leak(raw.to_vec().into_boxed_slice());
     parse_face_bytes(leaked)
@@ -236,7 +236,7 @@ pub(crate) fn parse_face_bytes(bytes: &'static [u8]) -> Option<LoadedFace> {
 }
 
 /// A font's PostScript name and the name of its family, as its file says.
-pub(crate) fn own_names(loaded: &LoadedFace) -> (String, String) {
+pub fn own_names(loaded: &LoadedFace) -> (String, String) {
     let named = |wanted: u16| {
         let mut records = loaded
             .face
@@ -251,7 +251,7 @@ pub(crate) fn own_names(loaded: &LoadedFace) -> (String, String) {
 }
 
 /// A name under which this very face is found, for text whose font no name leads to.
-pub(crate) fn name_for_face(loaded: LoadedFace) -> String {
+pub fn name_for_face(loaded: LoadedFace) -> String {
     let name = format!("face at {:p}", loaded.face);
     let mut faces = FACE_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     faces.get_or_insert_with(HashMap::new).insert(
@@ -269,7 +269,7 @@ pub(crate) fn name_for_face(loaded: LoadedFace) -> String {
 }
 
 /// Registers a dynamically loaded font (via `CTFontManager`) under `tag` for lookup by name.
-pub(crate) fn register_custom_font(tag: &str, fallback_name: &str, loaded: LoadedFace) -> bool {
+pub fn register_custom_font(tag: &str, fallback_name: &str, loaded: LoadedFace) -> bool {
     let mut names = extract_face_names(loaded.face);
     if !fallback_name.is_empty() {
         names.push(simple(fallback_name));
@@ -296,7 +296,7 @@ pub(crate) fn register_custom_font(tag: &str, fallback_name: &str, loaded: Loade
 }
 
 /// Unregisters a custom font previously registered under `tag`.
-pub(crate) fn unregister_custom_font(tag: &str) -> bool {
+pub fn unregister_custom_font(tag: &str) -> bool {
     let mut registry = REGISTERED_FONTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let before = registry.len();
     registry.retain(|entry| entry.tag != tag);
@@ -317,7 +317,7 @@ fn forget_known() {
 }
 
 /// Returns all known available `(name, LoadedFace)` entries (registered, app bundle, and system).
-pub(crate) fn all_available_fonts() -> Vec<(String, LoadedFace)> {
+pub fn all_available_fonts() -> Vec<(String, LoadedFace)> {
     let mut list = games_fonts();
     if let Some(regular) = system_loaded_face(REGULAR) {
         list.push(("Helvetica".to_string(), regular));
@@ -346,17 +346,17 @@ pub(super) fn games_own(name: &str) -> Option<LoadedFace> {
 }
 
 /// Resolves a font by PostScript, family, or filename, returning both face and raw SFNT bytes.
-pub(crate) fn loaded_face_named(name: &str) -> Option<LoadedFace> {
+pub fn loaded_face_named(name: &str) -> Option<LoadedFace> {
     known(name).loaded
 }
 
 /// What Apple's font of this name measures, when another one stands in for it.
-pub(crate) fn stand_in_measures(name: &str) -> Option<Measures> {
+pub fn stand_in_measures(name: &str) -> Option<Measures> {
     known(name).measures
 }
 
 /// Whether `loaded` stands in for Apple's font of this name.
-pub(crate) fn is_stand_in(name: &str, loaded: Option<LoadedFace>) -> bool {
+pub fn is_stand_in(name: &str, loaded: Option<LoadedFace>) -> bool {
     let known = known(name);
     let same = match (known.loaded, loaded) {
         (Some(own), Some(loaded)) => std::ptr::eq(own.face, loaded.face),
@@ -366,14 +366,14 @@ pub(crate) fn is_stand_in(name: &str, loaded: Option<LoadedFace>) -> bool {
 }
 
 /// How wide the letters of Apple's font of this name are, when `loaded` stands in for it.
-pub(crate) fn stand_in_widths(name: &str, loaded: LoadedFace) -> Option<LetterWidths> {
+pub fn stand_in_widths(name: &str, loaded: LoadedFace) -> Option<LetterWidths> {
     let known = known(name);
     let is_that = known.loaded.is_some_and(|own| std::ptr::eq(own.face, loaded.face));
     known.widths.filter(|_| is_that)
 }
 
 /// How the letters of `loaded` are reshaped when it stands in for the font of this name.
-pub(crate) fn stand_in_shape(name: &str, loaded: LoadedFace) -> LetterShape {
+pub fn stand_in_shape(name: &str, loaded: LoadedFace) -> LetterShape {
     let known = known(without_line_share(name));
     let is_that = known.loaded.is_some_and(|own| std::ptr::eq(own.face, loaded.face));
     if is_that {

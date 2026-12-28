@@ -29,7 +29,7 @@ mod morphology;
 mod resampling;
 mod shearing;
 mod sides;
-mod tables;
+pub mod tables;
 mod tone;
 mod ycbcr;
 

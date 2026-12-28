@@ -566,7 +566,7 @@ fn rect_placeholder() -> Rect {
 }
 
 /// Draws laid-out text lines directly into a specific `CGContext` at `origin`.
-pub(crate) fn draw_lines_in(context: Id, lines: &[super::text::Line], origin: (f64, f64)) {
+pub fn draw_lines_in(context: Id, lines: &[super::text::Line], origin: (f64, f64)) {
     if let Some(mut surface) = super::context_calls::canvas("-[NSTextLineFragment drawAtPoint:inContext:]", context) {
         let before = std::mem::replace(&mut surface.state.fill, [0.0, 0.0, 0.0, 1.0]);
         surface.draw_letters(lines, origin, None);

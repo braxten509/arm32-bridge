@@ -2,7 +2,7 @@
 //!
 //! Used by `crate::apple::services::game_controller::virtual_controller` (`show`, `hide`). Uses
 //! `super::{control_parts, fonts, helpers}`, `crate::apple::screens::{touch, views}`, and
-//! `crate::apple::services::game_controller` for what the fingers do.
+//! `crate::doors::screens` for what the fingers do.
 //!
 //! The parts lie in a window of their own (`views::set_overlay`), of which the game's window, its
 //! views and its gestures know nothing.
@@ -20,10 +20,10 @@ use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers::send_struct;
 use crate::apple::screens::touch;
 use crate::apple::screens::views::{place_upright, set_overlay, view_state};
-use crate::apple::services::game_controller;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set, property_set_new};
 use crate::apple_objects::runtime::{self, Id, Sel};
+use crate::doors::screens as doors;
 
 const STICK_SIDE: f64 = 128.0;
 const KNOB_SIDE: f64 = 60.0;
@@ -99,7 +99,7 @@ static PADS: Mutex<Pads> = Mutex::new(Pads {
 
 /// One thing on the controller, by Apple's name ("Button A").
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Part {
+pub struct Part {
     pub name: String,
     /// The game's own drawing for it, a `UIBezierPath`, or 0.
     pub path: Id,
@@ -158,7 +158,7 @@ pub(super) fn register() {
 /// Draws `parts` over the game; what the fingers do goes to `controller`. Main thread only.
 ///
 /// Parts already there stay as they are, so that a finger on one keeps holding it.
-pub(crate) fn show(controller: Id, parts: &[Part]) {
+pub fn show(controller: Id, parts: &[Part]) {
     let pad = pad_of(controller);
     let wanted: Vec<(&Part, Kind)> = parts
         .iter()
@@ -187,7 +187,7 @@ pub(crate) fn show(controller: Id, parts: &[Part]) {
 }
 
 /// Takes `controller`'s parts off the screen; what was held is let go. Main thread only.
-pub(crate) fn hide(controller: Id) {
+pub fn hide(controller: Id) {
     let mut pads = pads();
     let Some(place) = pads.used.iter().position(|&(owner, _)| owner == controller) else {
         return;
@@ -546,7 +546,7 @@ fn controller_of(part: Id) -> Id {
 
 fn press(part: Id, down: bool) {
     paint(part, if down { PRESSED } else { BUTTON });
-    game_controller::update_button(controller_of(part), &name_of(part), f32::from(u8::from(down)), down);
+    doors::update_button(controller_of(part), &name_of(part), f32::from(u8::from(down)), down);
 }
 
 fn steer(part: Id, point: Point) {
@@ -591,7 +591,7 @@ fn tell_stick(part: Id, across: f64, down: f64) {
     };
     send_struct(get_id(part, KNOB_VIEW), "setCenter:", place);
     // Up is positive on a controller.
-    game_controller::update_dpad(controller_of(part), &name_of(part), across as f32, (0.0 - down) as f32);
+    doors::update_dpad(controller_of(part), &name_of(part), across as f32, (0.0 - down) as f32);
 }
 
 fn tell_arrows(part: Id, across: i32, down: i32) {
@@ -599,5 +599,5 @@ fn tell_arrows(part: Id, across: i32, down: i32) {
     for (key, pressed) in ARROWS.into_iter().zip(held) {
         paint(get_id(part, key), if pressed { PRESSED } else { BUTTON });
     }
-    game_controller::update_dpad(controller_of(part), &name_of(part), across as f32, -down as f32);
+    doors::update_dpad(controller_of(part), &name_of(part), across as f32, -down as f32);
 }

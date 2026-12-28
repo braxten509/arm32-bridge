@@ -145,7 +145,7 @@ unsafe extern "C" fn create(_allocator: usize, tag_lists: Id, buffers: Id, out: 
 }
 
 /// The first pixel buffer a group holds, or zero.
-pub(in crate::apple::media) fn first_pixels(group: Id) -> Id {
+pub fn first_pixels(group: Id) -> Id {
     let entries = GROUPS.value(group).map(|group| group.entries.as_slice()).unwrap_or(&[]);
     let found = entries.iter().find(|entry| is_pixels(entry.buffer));
     found.map_or(0, |entry| entry.buffer)

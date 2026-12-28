@@ -114,11 +114,11 @@ extern "C" fn uniform(bound: u32) -> u32 {
     }
 }
 
-pub(crate) extern "C" fn additive_next() -> i64 {
+pub extern "C" fn additive_next() -> i64 {
     i64::from(additive().next())
 }
 
-pub(crate) extern "C" fn additive_seed(seed: u32) {
+pub extern "C" fn additive_seed(seed: u32) {
     let seeded = Additive::seeded(seed);
     *additive() = seeded;
 }

@@ -225,7 +225,7 @@ pub fn text_box(text: &str, font: &(String, f64), width: f64, lines: isize, mode
 }
 
 /// The size a label's text takes no wider than `width`, on at most `lines` lines, as `text_box`, but exact.
-pub(crate) fn rich_box(rich: &Rich, width: f64, lines: isize, mode: isize) -> (f64, f64) {
+pub fn rich_box(rich: &Rich, width: f64, lines: isize, mode: isize) -> (f64, f64) {
     let laid = lay_out(rich, &label_room(width, f64::INFINITY, lines, mode));
     let across = if width.is_finite() {
         laid.box_width()
@@ -266,7 +266,7 @@ pub fn text_pictures(looks: &[&TextLook], scale: f64) -> Vec<Option<String>> {
 /// Renders plain UTF-8 text onto a white-backed top-down RGBA bitmap for thumbnails.
 ///
 /// Lays out lines from the top-left margin with word wrapping inside `width` by `height` pixels.
-pub(crate) fn render_plain_text_page(text: &str, width: usize, height: usize, scale: f64) -> Option<Bitmap> {
+pub fn render_plain_text_page(text: &str, width: usize, height: usize, scale: f64) -> Option<Bitmap> {
     if width == 0 || height == 0 || (width as f64) * (height as f64) > MAX_LABEL_PIXELS {
         return None;
     }
@@ -319,7 +319,7 @@ pub(crate) fn render_plain_text_page(text: &str, width: usize, height: usize, sc
 }
 
 /// Renders a `TextLook` into a top-down bitmap at `scale` pixels per point.
-pub(crate) fn look_bitmap(look: &TextLook, scale: f64) -> Option<Bitmap> {
+pub fn look_bitmap(look: &TextLook, scale: f64) -> Option<Bitmap> {
     let (width, height) = ((look.size.0 * scale).ceil(), (look.size.1 * scale).ceil());
     if !(width >= 1.0 && height >= 1.0 && width * height <= MAX_LABEL_PIXELS) {
         return None;

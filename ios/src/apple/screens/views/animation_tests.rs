@@ -10,6 +10,7 @@
 //!
 //! Main parts, in order: test helpers, block and iOS 3 animation tests, and transition/completion tests.
 
+use super::state::{send_rect, view_state};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, Once};
 
@@ -20,8 +21,7 @@ use super::hierarchy::attach;
 use super::presentation::complete_after;
 use super::transitions::{commit_old_animation, set_animation_curve, set_animation_duration, transition_from_view};
 use super::view::{
-    send_rect, view_alpha, view_center, view_init_with_frame, view_layer, view_set_alpha, view_set_background,
-    view_set_center, view_state,
+    view_alpha, view_center, view_init_with_frame, view_layer, view_set_alpha, view_set_background, view_set_center,
 };
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::geometry::{Point, Rect, IDENTITY};

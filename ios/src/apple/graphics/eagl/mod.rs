@@ -12,11 +12,11 @@
 //! Main parts, in order: submodule declarations, public re-exports, class-size constant, and
 //! `register` for installing `EAGLContext` methods and `kEAGL*` drawable property constants.
 
-mod capture;
-mod context;
-mod display;
+pub mod capture;
+pub mod context;
+pub mod display;
 mod drawables;
-mod present;
+pub mod present;
 mod present_es1;
 mod present_es3;
 mod window;

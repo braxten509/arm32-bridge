@@ -10,6 +10,11 @@
 //! Main parts, in order: job submodules, companion test modules, public and crate-internal
 //! re-exports, and `register` in class-inheritance order.
 
+pub use gamebridge_graphics::apple::screens::controls::{
+    dynamic_type, font_descriptor, font_descriptor_matching, font_descriptor_traits, font_metrics, fonts, shadow,
+    text_styles,
+};
+
 mod accessibility;
 mod activities;
 mod alert_actions;
@@ -25,7 +30,7 @@ mod bar_items;
 mod bar_layout;
 mod bars;
 mod browser_names;
-mod button_layout;
+pub mod button_layout;
 mod buttons;
 mod calendar_view;
 mod choosers;
@@ -43,24 +48,18 @@ mod document_interaction;
 mod document_screens;
 mod documents;
 pub(super) mod drag_and_drop;
-mod dynamic_type;
-mod field_looks;
+pub mod field_looks;
 mod find;
-mod font_descriptor;
-mod font_descriptor_matching;
-mod font_descriptor_traits;
-mod font_metrics;
-mod fonts;
 mod formatting;
 mod haptics;
 mod helpers;
 mod image_assets;
 pub(crate) mod input_views;
 mod keyboard_dismissal;
-mod labels;
+pub mod labels;
 mod list_cells;
 mod menus;
-pub(crate) mod modern;
+pub mod modern;
 mod motion_effects;
 mod navigation;
 mod navigation_items;
@@ -70,10 +69,10 @@ mod page_and_split;
 pub(in crate::apple::screens) mod page_control;
 mod picture_picker;
 pub(super) mod presenting;
-mod presses;
+pub mod presses;
 pub mod printing;
 mod refresh_control;
-mod scroll;
+pub mod scroll;
 mod scroll_bar_drag;
 mod scroll_bars;
 mod scroll_drag;
@@ -86,7 +85,6 @@ pub(super) mod section_index;
 mod segmented_control;
 mod segments;
 mod selection;
-mod shadow;
 mod sharing;
 mod slider_tracks;
 mod sliders;
@@ -103,11 +101,10 @@ mod text_drag;
 mod text_inputs;
 mod text_kit;
 mod text_protocol;
-mod text_styles;
 mod tint;
 mod video_editor;
 mod view_extras;
-pub(crate) mod virtual_pad;
+pub mod virtual_pad;
 mod visual_effects;
 mod web_kit_calls;
 mod web_kit_scripts;
@@ -140,7 +137,7 @@ pub(in crate::apple::screens) use auto_layout::{
     adopt_rules, bounds_of, controller_respects_changed, fitting_size, has_rules_in_subtree, keyboard_layout_changed,
     layout_changed, margins_of, place_by_rules, set_strengths, system_minimum_margins, told_size,
 };
-pub(crate) use auto_layout::{
+pub use auto_layout::{
     ended, geometry_changed, joined, leaving, offset_changed, own_size_changed, place_children, refresh,
     register_layout, take_own_size, LayoutNotes,
 };
@@ -151,20 +148,17 @@ pub(crate) use control::{control_touches_ended, listens_for, send_actions};
 pub(crate) use control_parts::slide;
 #[cfg(feature = "own_tests")]
 pub(crate) use field_looks::field_words;
-pub(crate) use field_looks::{field_pieces, is_on_clear};
-pub(crate) use font_descriptor_traits::{attributes_with_traits, traits_of_attributes};
+pub use field_looks::{field_pieces, is_on_clear};
 pub use fonts::{font, font_name_and_size, system_font, text_size};
-pub(crate) use fonts::{system_face_name, system_font_names};
 pub(crate) use formatting::dismiss as end_formatting;
 pub use helpers::{call_block_later, call_block_later_releasing, later, not_drawn, tell, Insets};
-pub(crate) use helpers::{colored as color_of, relayout_holding_stack};
+pub use helpers::{colored as color_of, relayout_holding_stack};
 pub(in crate::apple::screens) use helpers::{get_id, new_view_named, object_dealloc};
 pub(crate) use labels::label_draws_plainly;
 pub use labels::label_look;
 pub(crate) use menus::offer as offer_text_commands;
 pub(crate) use modern::symbols::{
-    is_symbol as is_symbol_image, resolved_with_override as resolve_symbol_image_override,
-    resolved_with_preferred as resolve_symbol_image,
+    is_symbol as is_symbol_image, resolved_with_preferred as resolve_symbol_image,
     resolved_with_preferred_for_traits as resolve_symbol_image_for_traits, symbol_configuration_for_font,
     symbol_configuration_with_scale, symbol_uses_text_style,
 };
@@ -174,8 +168,8 @@ pub(in crate::apple::screens) use page_and_split::view_joined_window as controll
 pub use presses::cancel_all;
 pub use presses::{hardware_key, KeyFromPhone};
 #[cfg(feature = "own_tests")]
-pub(crate) use scroll::set_test_tracking;
-pub(crate) use scroll::{
+pub use scroll::set_test_tracking;
+pub use scroll::{
     clamp_content_offset, content_offset_of, insets_around, scroll_to_offset, scrolling, stay_within_end, tracking,
 };
 pub(crate) use scroll_bars::scroll_view_came;
@@ -188,10 +182,10 @@ pub(in crate::apple::screens) use scroll_motion::update_slide_target;
 pub use shadow::{make_shadow, shadow_parts};
 pub(crate) use spinners::spinner_show;
 pub(crate) use tint::{chosen_tint, tint_moved, tint_of};
-pub(crate) use web_views::show_page as show_web_page;
+pub use web_views::show_page as show_web_page;
 /// The content controller's handlers and scripts, for running them.
-pub(crate) mod script_content {
-    pub(crate) use super::web_kit_scripts::{handler, handler_names, scripts_of_view, world_of_pages};
+pub mod script_content {
+    pub use super::web_kit_scripts::{handler, handler_names, scripts_of_view, world_of_pages};
 }
 pub(crate) use tables::{
     add_path, clear_selection, deselect_path, heading_parts, registered_class, replace_selection, same_path,

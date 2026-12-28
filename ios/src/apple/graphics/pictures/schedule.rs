@@ -12,6 +12,7 @@
 //! `LiveUp` state machines, public hooks (`on_next_draw`, `sleep_starting`, `gl_committed`,
 //! `phone_put_up`, `gap`, `draw_soon`), and internal pacing/GL visibility helpers.
 
+use crate::doors::graphics as doors;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -24,8 +25,6 @@ use super::types::{Node, Sampling};
 use super::verify::{always_changing, commit_needed};
 use crate::apple::core_data::{changes, run_loop};
 use crate::apple::graphics::animation;
-use crate::apple::screens::controls;
-use crate::apple::screens::touch;
 use crate::apple_objects::runtime::Id;
 
 /// How far ahead coming frames are worked out: moving pictures keep moving
@@ -277,7 +276,7 @@ pub fn gap() -> f64 {
     let busy = animating || LAST_SCREEN.with(|last| always_changing(&last.borrow().0));
     gap_for(
         pending,
-        moving || touch::fingers_down(),
+        moving || doors::fingers_down(),
         busy,
         run_loop::refresh_seconds(),
     )
@@ -298,7 +297,7 @@ pub(super) fn after_check(changed: bool) {
     }
     announce_drawn(changed);
     if settled {
-        touch::screen_settled();
+        doors::screen_settled();
     }
 }
 
@@ -359,7 +358,7 @@ pub(super) fn sampling_now(now: f64, fresh: bool) -> Option<Sampling> {
     // While a finger drags or a scroll coasts, what shows changes every
     // refresh anyway: coming frames would be stale at once (and making 0.3 s
     // of them each list held scrolling to half the screen's rate).
-    if controls::scrolling() {
+    if doors::scrolling() {
         return None;
     }
     let end = animation::latest_end()?;

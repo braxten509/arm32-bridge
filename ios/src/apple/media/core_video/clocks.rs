@@ -222,7 +222,7 @@ fn shown(running: &Running, source_seconds: f64) -> CmTime {
     combine(&running.anchor, &time_from_seconds(passed, NANOSECONDS), false)
 }
 
-pub(crate) extern "C" fn timebase_time(timebase: Id) -> CmTime {
+pub extern "C" fn timebase_time(timebase: Id) -> CmTime {
     let Some((source, running)) = running(timebase) else {
         return CmTime::INVALID;
     };
@@ -249,7 +249,7 @@ extern "C" fn get_rate(timebase: Id) -> f64 {
 }
 
 /// The rate against the host clock: the product along the chain of timebases.
-pub(crate) extern "C" fn effective_rate(timebase: Id) -> f64 {
+pub extern "C" fn effective_rate(timebase: Id) -> f64 {
     running(timebase).map_or(1.0, |(source, running)| running.rate * effective_rate(source))
 }
 

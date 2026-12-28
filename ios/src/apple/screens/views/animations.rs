@@ -11,13 +11,14 @@
 //! Main parts, in order: option constants, `BlockTiming`/`OpenBlock` state, `will_change`,
 //! transaction helpers for sibling modules, and block animation Objective-C class methods.
 
+use super::state::view_state;
 use std::cell::RefCell;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::transitions::add_view_transition;
-use super::view::{make_layer_for, view_alpha, view_background, view_bounds, view_center, view_layer, view_state};
+use super::view::{make_layer_for, view_alpha, view_background, view_bounds, view_center, view_layer};
 use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple::graphics::animation::{self, Curve, Spring, Value, ViewTiming};
 use crate::apple::graphics::{drawing, layers};
@@ -46,12 +47,12 @@ thread_local! {
 static ANIMATIONS_ENABLED: AtomicBool = AtomicBool::new(true);
 
 /// Whether changes may be shown moving.
-pub(crate) fn may_animate() -> bool {
+pub fn may_animate() -> bool {
     ANIMATIONS_ENABLED.load(Ordering::Relaxed)
 }
 
 /// Whether a `UIView` animation block is currently open on this thread.
-pub(crate) fn in_animation() -> bool {
+pub fn in_animation() -> bool {
     OPEN_BLOCKS.with(|blocks| !blocks.borrow().is_empty())
 }
 
@@ -86,7 +87,7 @@ pub(super) struct OpenBlock {
 ///
 /// Captures either the model value or (with `BeginFromCurrentState`) the currently presented
 /// value, at most once per `(view, key)` within the innermost block.
-pub(crate) fn will_change(view: Id, key: &'static str) {
+pub fn will_change(view: Id, key: &'static str) {
     if !ANIMATIONS_ENABLED.load(Ordering::Relaxed) {
         return;
     }
@@ -365,7 +366,7 @@ fn animate(timing: BlockTiming, animations: usize, completion: usize) {
 }
 
 /// Animates the changes `work` makes, on a spring of this damping if one is given, then calls `done`.
-pub(crate) fn animate_here(
+pub fn animate_here(
     seconds: f64,
     damping: Option<f64>,
     work: impl FnOnce(),
@@ -382,7 +383,7 @@ pub(crate) fn animate_here(
 }
 
 /// Like `animate_here`, all the way at one speed, for a change that a finger steers.
-pub(crate) fn animate_evenly(seconds: f64, work: impl FnOnce(), done: Box<dyn FnOnce(bool) + Send>) {
+pub fn animate_evenly(seconds: f64, work: impl FnOnce(), done: Box<dyn FnOnce(bool) + Send>) {
     open_block(view_timing(seconds, 0.0, LINEAR_OPTION));
     work();
     let started = close_block();

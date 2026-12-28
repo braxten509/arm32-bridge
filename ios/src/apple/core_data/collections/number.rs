@@ -613,7 +613,7 @@ fn float_text(value: f64, code: u8) -> String {
 }
 
 /// A number as C's `%.*g` writes it, with at most `digits` significant digits.
-pub(crate) fn general_text(value: f64, digits: i32) -> String {
+pub fn general_text(value: f64, digits: i32) -> String {
     let mut buffer = [0u8; FLOAT_FORMAT_BUFFER_SIZE];
     let written = unsafe {
         libc::snprintf(

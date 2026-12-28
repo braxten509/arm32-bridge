@@ -19,12 +19,12 @@ use super::{brotli_blocks, lz4_blocks, lzbitmap_blocks, xz_blocks};
 use crate::loader::symbols::Registry;
 
 /// `compression_algorithm`.
-pub(crate) const LZ4: u32 = 0x100;
-pub(crate) const LZ4_RAW: u32 = 0x101;
-pub(crate) const ZLIB: u32 = 0x205;
-pub(crate) const LZMA: u32 = 0x306;
-pub(crate) const LZBITMAP: u32 = 0x702;
-pub(crate) const LZFSE: u32 = 0x801;
+pub const LZ4: u32 = 0x100;
+pub const LZ4_RAW: u32 = 0x101;
+pub const ZLIB: u32 = 0x205;
+pub const LZMA: u32 = 0x306;
+pub const LZBITMAP: u32 = 0x702;
+pub const LZFSE: u32 = 0x801;
 pub(crate) const BROTLI: u32 = 0xB02;
 /// zlib level 5 is what Apple's encoder uses.
 pub(super) const LEVEL: u8 = 5;
@@ -136,7 +136,7 @@ pub(crate) fn way_of_data(kind: isize) -> Option<u32> {
 }
 
 /// Packs `bytes`; `None` for a way that isn't known here.
-pub(crate) fn pack(algorithm: u32, bytes: &[u8]) -> Option<Vec<u8>> {
+pub fn pack(algorithm: u32, bytes: &[u8]) -> Option<Vec<u8>> {
     match algorithm {
         ZLIB => Some(miniz_oxide::deflate::compress_to_vec(bytes, LEVEL)),
         LZFSE => {
@@ -155,7 +155,7 @@ pub(crate) fn pack(algorithm: u32, bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Unpacks `bytes`; with `most`, data that would be longer gives at least that much of its start.
-pub(crate) fn unpack(algorithm: u32, bytes: &[u8], most: Option<usize>) -> Option<Vec<u8>> {
+pub fn unpack(algorithm: u32, bytes: &[u8], most: Option<usize>) -> Option<Vec<u8>> {
     match algorithm {
         ZLIB => match most {
             None => decompress_to_vec(bytes).ok(),

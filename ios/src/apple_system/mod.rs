@@ -9,7 +9,7 @@
 pub mod command_options;
 pub mod extra;
 pub mod file_calls;
-pub(crate) mod file_control;
+pub mod file_control;
 pub mod file_systems;
 mod free_runs;
 pub mod groups;
@@ -17,7 +17,7 @@ pub mod heap;
 pub mod io;
 #[cfg(target_os = "android")]
 pub(crate) mod java_bytes;
-pub(crate) mod kernel_queue;
+pub mod kernel_queue;
 pub(crate) mod key_engine;
 pub mod libc;
 pub mod logging;
@@ -27,7 +27,7 @@ pub(crate) mod memory_maps;
 pub mod near;
 pub mod net;
 pub mod notifications;
-pub(crate) mod phone_models;
+pub mod phone_models;
 pub mod priority;
 pub mod processes;
 pub mod program_arguments;

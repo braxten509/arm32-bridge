@@ -124,7 +124,7 @@ unsafe extern "C" fn make_folder_inside(folder: i32, name: *const c_char, mode: 
     }
 }
 
-pub(crate) unsafe extern "C" fn make_pipe_inside(folder: i32, name: *const c_char, mode: u32) -> i32 {
+pub unsafe extern "C" fn make_pipe_inside(folder: i32, name: *const c_char, mode: u32) -> i32 {
     match place(folder, name) {
         Some((folder, name)) => {
             let mode = libc::S_IFIFO | (mode & PERMISSION_BITS) as libc::mode_t;
@@ -134,7 +134,7 @@ pub(crate) unsafe extern "C" fn make_pipe_inside(folder: i32, name: *const c_cha
     }
 }
 
-pub(crate) unsafe extern "C" fn make_pipe(name: *const c_char, mode: u32) -> i32 {
+pub unsafe extern "C" fn make_pipe(name: *const c_char, mode: u32) -> i32 {
     make_pipe_inside(crate::apple_system::io::APPLE_CURRENT_DIRECTORY, name, mode)
 }
 

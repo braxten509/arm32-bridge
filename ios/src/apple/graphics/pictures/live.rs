@@ -13,6 +13,7 @@
 //! Main parts, in order: `NotLive` and `Scene` types, scene eligibility/traversal helpers,
 //! `Scene` building/checking/binary frame serialization, and the global live-scene table.
 
+use crate::doors::graphics as doors;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,7 +37,6 @@ use crate::apple::graphics::drawing::TextLook;
 #[cfg(any(target_os = "android", feature = "own_tests"))]
 use crate::apple::graphics::geometry::Transform3D;
 use crate::apple::graphics::geometry::{Point, Rect, Transform};
-use crate::apple::screens::views;
 use crate::apple_objects::runtime;
 #[cfg(any(target_os = "android", feature = "own_tests"))]
 use crate::apple_objects::runtime::Id;
@@ -56,7 +56,7 @@ pub(super) type NotLive = Cow<'static, str>;
 pub(crate) struct Scene {
     /// The windows as built, each with the area it may draw in.
     windows: Vec<(Arc<Node>, Rect)>,
-    /// The windows' turn on the screen (an old app's, `views::window_turn`).
+    /// The windows' turn on the screen (an old app's, `doors::window_turn`).
     turn: Option<Transform>,
     /// The files its pictures are drawn from (their numbers in a frame).
     pub(super) files: Vec<String>,
@@ -96,7 +96,7 @@ impl Scene {
         if lives.is_empty() {
             return Err("nothing moves".into());
         }
-        let (wide, high, _) = views::screen_points();
+        let (wide, high, _) = doors::screen_points();
         let windows = nodes
             .iter()
             .map(|node| {
@@ -119,7 +119,7 @@ impl Scene {
         }
         let mut scene = Scene {
             windows,
-            turn: views::window_turn(),
+            turn: doors::window_turn(),
             files: Vec::new(),
             // (Held from `keep` until the phone lets the scene go.)
             #[cfg(any(target_os = "android", feature = "own_tests"))]
@@ -423,7 +423,7 @@ impl Scene {
 
 /// The phone let scene `scene` go (no longer shown nor on its way): its
 /// frames and files go.
-pub(crate) fn release(scene: u64) {
+pub fn release(scene: u64) {
     let gone: Vec<_> = {
         let mut kept = scenes();
         let (gone, rest) = std::mem::take(&mut *kept)
@@ -438,7 +438,7 @@ pub(crate) fn release(scene: u64) {
 /// The frame of scene `number` at media `time` (any thread, `Scene::frame_bytes`);
 /// false when that scene is gone or can't draw it.
 #[cfg(any(target_os = "android", feature = "own_tests"))]
-pub(crate) fn frame(number: u64, time: f64, out: &mut Vec<u8>) -> bool {
+pub fn frame(number: u64, time: f64, out: &mut Vec<u8>) -> bool {
     let Some(scene) = scenes()
         .iter()
         .find(|(id, _, _)| *id == number)

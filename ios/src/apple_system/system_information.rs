@@ -217,7 +217,7 @@ extern "C" fn ios_sysconf(name: i32) -> i64 {
 }
 
 /// The game's program file's own name.
-pub(crate) fn program_name() -> String {
+pub fn program_name() -> String {
     try_loaded()
         .map(|loaded| loaded.path.rsplit('/').next().unwrap_or("game").to_string())
         .unwrap_or_else(|| "game".into())

@@ -75,7 +75,7 @@ extern "C" fn key_derivation(
 }
 
 /// PBKDF2 with HMAC over `hash`, filling all of `out`.
-pub(crate) fn pbkdf2(hash: Hash, password: &[u8], salt: &[u8], rounds: u32, out: &mut [u8]) {
+pub fn pbkdf2(hash: Hash, password: &[u8], salt: &[u8], rounds: u32, out: &mut [u8]) {
     let mut salt = salt.to_vec();
     fill_blocks(out, &mut salt, rounds, |data| hash.hmac(password, data));
 }

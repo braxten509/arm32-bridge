@@ -1,7 +1,7 @@
 //! Shared map-backed `NSCoder`, stand-in `UINib`, recording controllers, and bundle test helpers.
 //!
 //! Used by `super::view_decoder_tests`, `super::control_decoder_tests`,
-//! `super::scene_and_segue_tests`, and `super::lifecycle_and_bridge_tests` to exercise storyboard
+//! `super::scene_and_segue_tests`, and `super::lifecycle_tests` to exercise storyboard
 //! decoders, scenes, segues, and view-controller lifecycles purely through Apple's APIs.
 //!
 //! Uses `super::TEST_NIB_CLASS`, `crate::apple::core_data::{collections, string}`,
@@ -27,10 +27,10 @@ use crate::loader::{set_guest32_app, try_app_folder};
 const COLOR_PARTS_OFFSET: usize = 8;
 
 /// Serializes tests that temporarily write files into the process-wide app folder.
-pub(super) static IMAGE_TESTS: Mutex<()> = Mutex::new(());
-pub(super) static GAME_INIT_WITH_FRAME: Mutex<Vec<Id>> = Mutex::new(Vec::new());
+pub static IMAGE_TESTS: Mutex<()> = Mutex::new(());
+pub static GAME_INIT_WITH_FRAME: Mutex<Vec<Id>> = Mutex::new(Vec::new());
 /// Records `(view, setter_name, subview_count)` for overridden setters called while decoding.
-pub(super) static GAME_SETTERS: Mutex<Vec<(Id, &'static str, usize)>> = Mutex::new(Vec::new());
+pub static GAME_SETTERS: Mutex<Vec<(Id, &'static str, usize)>> = Mutex::new(Vec::new());
 
 static HELD: Mutex<Option<HashMap<Id, HashMap<String, Held>>>> = Mutex::new(None);
 static NIBS: Mutex<Vec<(String, NibContents)>> = Mutex::new(Vec::new());
@@ -40,7 +40,7 @@ static EVENTS: Mutex<Vec<(Id, String)>> = Mutex::new(Vec::new());
 type NibContents = Box<dyn Fn(Id, Id) -> Vec<Id> + Send>;
 
 #[derive(Clone, Copy)]
-pub(super) enum Held {
+pub enum Held {
     Object(Id),
     Bool(bool),
     Integer(i64),
@@ -52,15 +52,15 @@ pub(super) enum Held {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct NibLoad {
-    pub(super) name: String,
-    pub(super) bundle: Id,
-    pub(super) owner: Id,
-    pub(super) external: Id,
+pub struct NibLoad {
+    pub name: String,
+    pub bundle: Id,
+    pub owner: Id,
+    pub external: Id,
 }
 
 /// Registers the map-backed coder, stand-in `UINib`, and test view/controller classes once.
-pub(super) fn setup() {
+pub fn setup() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         run::setup();
@@ -156,7 +156,7 @@ pub(super) fn setup() {
     });
 }
 
-pub(super) fn coder(values: Vec<(&str, Held)>) -> Id {
+pub fn coder(values: Vec<(&str, Held)>) -> Id {
     let coder = runtime::alloc_instance(runtime::class_named("StoryboardTestCoder"));
     let map = values
         .into_iter()
@@ -166,21 +166,21 @@ pub(super) fn coder(values: Vec<(&str, Held)>) -> Id {
     coder
 }
 
-pub(super) fn text(value: &str) -> Held {
+pub fn text(value: &str) -> Held {
     Held::Object(string::make(value))
 }
 
-pub(super) fn array(list: &[Id]) -> Held {
+pub fn array(list: &[Id]) -> Held {
     Held::Object(collections::array_from(list))
 }
 
 /// Allocates `class` and initializes it with a test coder holding `values`.
-pub(super) fn decoded(class: &str, values: Vec<(&str, Held)>) -> Id {
+pub fn decoded(class: &str, values: Vec<(&str, Held)>) -> Id {
     let object = runtime::send(runtime::class_named(class), "alloc", &[]);
     decoded_into(object, values)
 }
 
-pub(super) fn decoded_into(object: Id, values: Vec<(&str, Held)>) -> Id {
+pub fn decoded_into(object: Id, values: Vec<(&str, Held)>) -> Id {
     assert!(
         runtime::responds(object, "initWithCoder:"),
         "{} has no initWithCoder:",
@@ -190,11 +190,11 @@ pub(super) fn decoded_into(object: Id, values: Vec<(&str, Held)>) -> Id {
 }
 
 /// Registers a stand-in nib callback that creates objects and wires outlets for `name`.
-pub(super) fn fake_nib(name: &str, contents: impl Fn(Id, Id) -> Vec<Id> + Send + 'static) {
+pub fn fake_nib(name: &str, contents: impl Fn(Id, Id) -> Vec<Id> + Send + 'static) {
     NIBS.lock().unwrap().push((name.to_string(), Box::new(contents)));
 }
 
-pub(super) fn nib_loads(name: &str) -> Vec<NibLoad> {
+pub fn nib_loads(name: &str) -> Vec<NibLoad> {
     NIB_LOADS
         .lock()
         .unwrap()
@@ -205,14 +205,14 @@ pub(super) fn nib_loads(name: &str) -> Vec<NibLoad> {
 }
 
 /// Drains and returns recorded lifecycle events for `controllers`, in order.
-pub(super) fn events_of(controllers: &[Id]) -> Vec<(Id, String)> {
+pub fn events_of(controllers: &[Id]) -> Vec<(Id, String)> {
     let mut events = EVENTS.lock().unwrap();
     let (mine, others): (Vec<_>, Vec<_>) = events.drain(..).partition(|(id, _)| controllers.contains(id));
     *events = others;
     mine
 }
 
-pub(super) fn call<ResultType>(object: Id, name: &str) -> ResultType {
+pub fn call<ResultType>(object: Id, name: &str) -> ResultType {
     let selector = runtime::sel(name);
     let implementation = runtime::imp_for(object, selector)
         .unwrap_or_else(|| panic!("{} has no {name}", string::describe_class_of(object)));
@@ -220,7 +220,7 @@ pub(super) fn call<ResultType>(object: Id, name: &str) -> ResultType {
     function(object, selector)
 }
 
-pub(super) fn call_with<Arg, ResultType>(object: Id, name: &str, argument: Arg) -> ResultType {
+pub fn call_with<Arg, ResultType>(object: Id, name: &str, argument: Arg) -> ResultType {
     let selector = runtime::sel(name);
     let implementation = runtime::imp_for(object, selector)
         .unwrap_or_else(|| panic!("{} has no {name}", string::describe_class_of(object)));
@@ -228,11 +228,11 @@ pub(super) fn call_with<Arg, ResultType>(object: Id, name: &str, argument: Arg) 
     function(object, selector, argument)
 }
 
-pub(super) fn flag(object: Id, name: &str) -> bool {
+pub fn flag(object: Id, name: &str) -> bool {
     call::<bool>(object, name)
 }
 
-pub(super) fn text_of(object: Id, name: &str) -> String {
+pub fn text_of(object: Id, name: &str) -> String {
     let value = runtime::send(object, name, &[]);
     if value == 0 {
         String::new()
@@ -242,24 +242,24 @@ pub(super) fn text_of(object: Id, name: &str) -> String {
 }
 
 /// Reads the four RGBA components stored directly after `UIColor`'s `isa` pointer.
-pub(super) fn parts_of(colour: Id) -> [f64; 4] {
+pub fn parts_of(colour: Id) -> [f64; 4] {
     assert_ne!(colour, 0, "no colour");
     unsafe { *((colour + COLOR_PARTS_OFFSET) as *const [f64; 4]) }
 }
 
-pub(super) fn new_window() -> Id {
+pub fn new_window() -> Id {
     let (width, height, _) = screen_points();
     let window = runtime::send(runtime::class_named("UIWindow"), "alloc", &[]);
     call_with::<Rect, Id>(window, "initWithFrame:", Rect::new(0.0, 0.0, width, height))
 }
 
-pub(super) fn test_app(test: &str) -> String {
+pub fn test_app(test: &str) -> String {
     let folder = std::env::temp_dir().join(format!("gamebridge-storyboard-{}/{test}/Test.app", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     folder.to_string_lossy().into_owned()
 }
 
-pub(super) fn bundle_at(folder: &str) -> Id {
+pub fn bundle_at(folder: &str) -> Id {
     let bundle = runtime::send(
         runtime::class_named("NSBundle"),
         "bundleWithPath:",
@@ -270,7 +270,7 @@ pub(super) fn bundle_at(folder: &str) -> Id {
 }
 
 /// Writes a compiled `.storyboardc` directory and `Info.plist` under `app`.
-pub(super) fn write_storyboard(app: &str, place: &str, name: &str, entry_point: &str, scenes: &[(&str, &str)]) {
+pub fn write_storyboard(app: &str, place: &str, name: &str, entry_point: &str, scenes: &[(&str, &str)]) {
     let folder = if place.is_empty() {
         format!("{app}/{name}.storyboardc")
     } else {
@@ -294,7 +294,7 @@ pub(super) fn write_storyboard(app: &str, place: &str, name: &str, entry_point: 
 }
 
 /// Lists `identifier` in a written storyboard as standing for the first screen of the storyboard `other`.
-pub(super) fn refer_to_storyboard(app: &str, name: &str, identifier: &str, other: &str) {
+pub fn refer_to_storyboard(app: &str, name: &str, identifier: &str, other: &str) {
     let path = format!("{app}/{name}.storyboardc/Info.plist");
     let plist = std::fs::read_to_string(&path).unwrap();
     let references = format!(
@@ -305,7 +305,7 @@ pub(super) fn refer_to_storyboard(app: &str, name: &str, identifier: &str, other
 }
 
 /// Returns the app folder used by `+[UIImage imageNamed:]`, initializing one for tests if unset.
-pub(super) fn image_folder() -> String {
+pub fn image_folder() -> String {
     if try_app_folder().is_none() {
         let folder = test_app("images");
         set_guest32_app("", &folder);
@@ -314,7 +314,7 @@ pub(super) fn image_folder() -> String {
 }
 
 /// Registers a stand-in controller nib that wires storyboard, scene, and template outlets.
-pub(super) fn scene_nib(name: &str, controller: Id, templates: Vec<Id>) {
+pub fn scene_nib(name: &str, controller: Id, templates: Vec<Id>) {
     fake_nib(name, move |owner, external| {
         let storyboard = collections::dictionary_get(external, string::make("UIStoryboardPlaceholder"));
         runtime::send(controller, "setStoryboard:", &[storyboard]);
@@ -327,14 +327,14 @@ pub(super) fn scene_nib(name: &str, controller: Id, templates: Vec<Id>) {
 }
 
 /// Registers a stand-in view nib that connects `view` to the owner's `view` outlet.
-pub(super) fn view_nib(name: &str, view: Id) {
+pub fn view_nib(name: &str, view: Id) {
     fake_nib(name, move |owner, _external| {
         runtime::send(owner, "setView:", &[view]);
         vec![view]
     });
 }
 
-pub(super) fn plain_view(width: f64, height: f64) -> Id {
+pub fn plain_view(width: f64, height: f64) -> Id {
     decoded(
         "UIView",
         vec![
@@ -350,7 +350,7 @@ pub(super) fn plain_view(width: f64, height: f64) -> Id {
     )
 }
 
-pub(super) fn test_controller(nib_name: &str, templates: &[Id]) -> Id {
+pub fn test_controller(nib_name: &str, templates: &[Id]) -> Id {
     let controller = runtime::send(runtime::class_named("StoryboardTestController"), "alloc", &[]);
     decoded_into(
         controller,

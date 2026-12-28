@@ -1,0 +1,23 @@
+[package]
+name = "gamebridge-audio"
+version = "0.1.0"
+edition = "2021"
+description = "The audio part of Game Bridge's iPhone layer: sound games play, record and mix, and MIDI"
+license = "GPL-2.0-or-later"
+
+[lib]
+path = "../../src/audio.rs"
+
+[features]
+# The own tests of this part (see `ios/Cargo.toml`).
+own_tests = ["dep:gamebridge-own-test", "gamebridge-base/own_tests", "gamebridge-graphics/own_tests"]
+
+[dependencies]
+gamebridge-base = { path = "../base" }
+gamebridge-graphics = { path = "../graphics" }
+gamebridge-own-test = { path = "../own_test", optional = true }
+libc = "0.2.190"
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "pcm", "aac", "alac", "isomp4"] }
+
+[lints]
+workspace = true

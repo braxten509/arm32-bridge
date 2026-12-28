@@ -12,7 +12,7 @@
 //! (`fetching`, `screening`, `batches`, `results`), and stores (`coordinators`, `containers`, `stores`, `database`, `database_writing`,
 //! `tables`, `sqlite_file`, `whole_file`).
 
-mod accessors;
+pub mod accessors;
 mod batches;
 mod cells;
 mod cloud_container;
@@ -66,7 +66,7 @@ mod unique;
 mod validation;
 mod whole_file;
 
-pub(crate) use accessors::encoding;
+pub use accessors::encoding;
 
 use crate::loader::symbols::Registry;
 

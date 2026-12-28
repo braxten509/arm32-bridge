@@ -16,7 +16,7 @@ use crate::loader::symbols::{leak, leak_cstr, Registry};
 use super::super::runtime::{self, compiled_methods, cstr, lock, Class, Sel};
 use super::{class_read_only, read};
 
-pub(crate) use super::ivars::get_instance_variable;
+pub use super::ivars::get_instance_variable;
 #[cfg(feature = "own_tests")]
 pub(super) use super::ivars::{object_get_indexed_ivars, object_get_ivar};
 
@@ -294,7 +294,7 @@ fn property_records(list: usize) -> Vec<usize> {
 }
 
 /// What a class says about a property it declares, such as `T@"NSString",C,D,N`.
-pub(crate) fn property_attributes(class: Class, name: &str) -> Option<String> {
+pub fn property_attributes(class: Class, name: &str) -> Option<String> {
     match find_property(class, name) {
         0 => None,
         property => Some(unsafe { cstr(read::<usize>(property + POINTER_BYTES)) }),
@@ -309,7 +309,7 @@ extern "C" fn get_property(class: Class, name: *const libc::c_char) -> usize {
 }
 
 /// Takes in the properties a category adds to `class`; they are listed before the class's own.
-pub(crate) fn add_category_properties(class: Class, list: usize) {
+pub fn add_category_properties(class: Class, list: usize) {
     let records = property_records(list);
     if records.is_empty() {
         return;

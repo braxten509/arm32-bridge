@@ -1,24 +1,30 @@
-//! Virtual iOS system version dictionary, plist document, and CoreFoundation version keys.
+//! The app's age, the iOS version it is told, and the system version dictionary, plist document, and CoreFoundation version keys.
 //!
 //! Used by `crate::apple::register`, `crate::apple::services::paths` (to serve virtual
 //! `/System/Library/CoreServices/SystemVersion.plist` files), and
 //! `crate::apple::core_data::foundation` (`NSProcessInfo` version queries).
 //!
-//! Uses `crate::apple::core_data::{collections, plist, string}`, `crate::apple::screens::views`,
+//! Uses `crate::apple::core_data::{collections, plist, string}`, and
 //! `crate::apple::shared::counted`, and `crate::loader::symbols`.
 //!
-//! Main parts, in order: iOS version constants, public version/plist/dictionary builders,
+//! Main parts, in order: iOS version constants, the app's SDK and the version it is told, public version/plist/dictionary builders,
 //! `register`, and CoreFoundation `_CFCopy*VersionDictionary*` C entry points.
 
+use std::sync::OnceLock;
+
 use crate::apple::core_data::{collections, plist, string};
-use crate::apple::screens::views;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::{leak, Registry};
+use crate::loader::try_app_folder;
 
 const PRODUCT_NAME: &str = "iPhone OS";
 const PRODUCT_COPYRIGHT: &str = "1983-2023 Apple Inc.";
+const IOS6_MAX_SDK_MAJOR: u32 = 6;
 const IOS6_VERSION: &str = "6.1";
+/// What newer apps are told, unless they need a later one (Infinity Blade II checks for iOS 8).
+const USUAL_VERSION: &str = "8.2";
+const SCENES_VERSION: &str = "13.0";
 const IOS6_BUILD_VERSION: &str = "10B141";
 const DEFAULT_BUILD_VERSION: &str = "12D508";
 /// The build of the first release of each later iOS, from iOS 9 on.
@@ -63,9 +69,82 @@ const VERSION_KEY_CONSTANTS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Reports whether the app was built with the iOS 6 SDK or older.
+///
+/// Used by UIKit controls (alerts and action sheets) that switch between iOS 6 and iOS 7+ styling.
+pub fn built_for_ios6() -> bool {
+    reported_system_version() == IOS6_VERSION
+}
+
+/// The iOS version this app is told it runs on.
+pub fn reported_system_version() -> &'static str {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION.get_or_init(|| system_version_for(app_info()))
+}
+
+/// Returns the iOS version reported to the app based on its build SDK.
+///
+/// Apps built with the iOS 6 SDK or older get `"6.1"` so they follow their iOS 6 code paths;
+/// newer apps get `"8.2"`, or the oldest iOS they say they run on when that is later. An app that
+/// starts with scenes gets at least iOS 13, which brought them: on an older one it would start itself
+/// from its app delegate too, and so twice.
+pub fn system_version_for(info: Option<&plist::Value>) -> String {
+    let sdk = plist_text(info, "DTSDKName")
+        .and_then(sdk_major)
+        .or_else(|| plist_text(info, "DTPlatformVersion").and_then(sdk_major));
+    if sdk.is_some_and(|major| major <= IOS6_MAX_SDK_MAJOR) {
+        return IOS6_VERSION.to_string();
+    }
+    let numbers = |version: &str| -> Vec<u32> { version.split('.').map_while(|part| part.parse().ok()).collect() };
+    let has_scenes = info.is_some_and(|info| info.get("UIApplicationSceneManifest").is_some());
+    let usual = if has_scenes { SCENES_VERSION } else { USUAL_VERSION };
+    plist_text(info, "MinimumOSVersion")
+        .filter(|oldest| numbers(oldest) > numbers(usual))
+        .unwrap_or(usual)
+        .to_string()
+}
+
+/// The app's Info.plist, read once.
+pub fn app_info() -> Option<&'static plist::Value> {
+    static INFO: OnceLock<Option<plist::Value>> = OnceLock::new();
+    INFO.get_or_init(|| {
+        let folder = try_app_folder()?;
+        std::fs::read(format!("{folder}/Info.plist"))
+            .ok()
+            .and_then(|bytes| plist::parse(&bytes))
+    })
+    .as_ref()
+}
+
+/// The text an Info.plist holds under `key`.
+pub fn plist_text<'a>(info: Option<&'a plist::Value>, key: &str) -> Option<&'a str> {
+    match info.and_then(|value| value.get(key)) {
+        Some(plist::Value::String(text)) => Some(text),
+        _ => None,
+    }
+}
+
+/// The main version in an SDK name such as `iphoneos17.2`.
+pub fn sdk_major(text: &str) -> Option<u32> {
+    text.strip_prefix("iphoneos")
+        .unwrap_or(text)
+        .split('.')
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// The iOS SDK the running app was built with, such as 17.
+pub fn sdk_of_app() -> Option<u32> {
+    let info = app_info();
+    plist_text(info, "DTSDKName")
+        .and_then(sdk_major)
+        .or_else(|| plist_text(info, "DTPlatformVersion").and_then(sdk_major))
+}
+
 /// Returns the iOS version string reported consistently across `UIDevice` and availability checks.
 pub fn version_string() -> &'static str {
-    views::reported_system_version()
+    reported_system_version()
 }
 
 /// Returns the iOS build identifier matching [`version_string`] and `kern.osversion`.

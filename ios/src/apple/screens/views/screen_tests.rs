@@ -10,17 +10,18 @@
 //! Main parts, in order: shared test helpers, screen/device sizing and orientation tests, and
 //! rotated window/view/touch geometry tests.
 
+use super::state::view_state;
 use crate::apple::screens::views::count_as_shown;
 use std::sync::Once;
 
-use super::device::system_version_for;
 use super::hierarchy::attach;
 use super::screen::{
     app_aspect, fit_points, geometry_for, interface, legacy_screen, oriented_screen, place_upright_in, reported_screen,
     screen_pixel_size, screen_turn, told_screen, Geometry, Interface,
 };
-use super::view::{view_bounds, view_center, view_init_with_frame, view_set_center, view_set_transform, view_state};
+use super::view::{view_bounds, view_center, view_init_with_frame, view_set_center, view_set_transform};
 use crate::apple::core_data::plist::Value;
+use crate::apple::core_data::system_version::system_version_for;
 use crate::apple::graphics::geometry::{apply, concat, Point, Rect, Size, Transform, IDENTITY};
 use crate::apple::screens::touch;
 use crate::apple_objects::runtime::{self, Id};

@@ -17,7 +17,7 @@ use ttf_parser::{Face, GlyphId};
 use crate::apple::core_data::{string, workers};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::iphone_32bit::objects::selectors::FrameworkSelectors;
+use crate::doors::base::guest_encoding;
 use crate::loader::run;
 
 use super::super::{
@@ -365,11 +365,10 @@ fn new_labels_start_no_threads() {
 /// 32-bit games reach these methods only through a framework_selectors.tsv row.
 #[own_test]
 fn every_string_drawing_selector_has_32_bit_type_encoding() {
-    let table = FrameworkSelectors::builtin();
     let missing: Vec<&str> = selectors()
         .iter()
         .map(|&(name, _)| name)
-        .filter(|name| table.get(name).is_none())
+        .filter(|name| guest_encoding(name).is_none())
         .collect();
     assert!(missing.is_empty(), "no framework_selectors.tsv row for {missing:?}");
 }

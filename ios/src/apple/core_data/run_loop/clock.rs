@@ -2,7 +2,7 @@
 //!
 //! Used by `super::{loop_core, timer, register}`, `crate::loader::android`, `crate::fw::{animation,
 //! gestures, uikit}`, and `crate::apple::core_data::progress`. Uses `super::loop_core::post_after`,
-//! `crate::apple::graphics::animation::lead_changed`, `crate::loader::symbols::Registry`, and `libc`.
+//! `crate::doors::base::animation_lead_changed`, `crate::loader::symbols::Registry`, and `libc`.
 //!
 //! Main parts, in order: clock constants and lead atomics, public `media_time`/`animation_time`/
 //! `set_animation_lead`/`lead_with_extra` entry points, `register`, and private clock helpers.
@@ -67,7 +67,7 @@ pub fn set_animation_lead(seconds: f64) {
         if LEAD.swap(lead.to_bits(), Ordering::Relaxed) != lead.to_bits() {
             crate::log!("animation clock: lead {:.1} ms", lead * MILLISECONDS_PER_SECOND);
             // Re-arm any pending animation wakeups on the main thread for the updated lead.
-            post_after(0.0, Box::new(crate::apple::graphics::animation::lead_changed));
+            post_after(0.0, Box::new(crate::doors::base::animation_lead_changed));
         }
     }
 }
@@ -106,7 +106,7 @@ impl Drop for HeldMediaTime {
 }
 
 /// Combines measured `lead` with `extra_ms` margin (`0..=20` ms), capped at `100` ms.
-pub(crate) fn lead_with_extra(lead: f64, extra_ms: f64) -> f64 {
+pub fn lead_with_extra(lead: f64, extra_ms: f64) -> f64 {
     (lead.max(0.0) + extra_ms.clamp(0.0, MAX_LEAD_EXTRA_MS) / MILLISECONDS_PER_SECOND).min(MAX_LEAD_SECONDS)
 }
 

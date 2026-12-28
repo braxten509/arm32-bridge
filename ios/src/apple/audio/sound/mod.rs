@@ -11,17 +11,18 @@
 mod aaudio;
 mod graph;
 mod graph_extras;
-mod graph_render;
+pub mod graph_render;
 pub(super) mod music_decode;
 mod music_meters;
 mod music_player;
 mod system_sounds;
-pub(crate) mod tone;
+pub mod tone;
 mod unit_controls;
 
 #[cfg(feature = "own_tests")]
 mod sound_tests;
 
+pub use crate::apple::shared::sound_format::four_cc;
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
@@ -30,8 +31,8 @@ use std::time::{Duration, Instant};
 use crate::loader::symbols::Registry;
 
 #[cfg(feature = "own_tests")]
-pub(crate) use graph_render::render_input;
-pub(crate) use graph_render::{pan_gains, Stream, MAX_RENDER_BYTES};
+pub use graph_render::render_input;
+pub use graph_render::{pan_gains, Stream, MAX_RENDER_BYTES};
 pub(super) use presentation::Presentation;
 pub(crate) use unit_controls::unit_parameter_range;
 mod presentation;
@@ -67,9 +68,9 @@ pub fn mix(out: &mut [f32], rate: u32) {
     super::engine::mix(out, frames, rate as f64);
     super::sequencer::advance_and_mix(out, frames, rate as f64);
     super::phase::mix(out, frames, rate as f64);
-    crate::apple::media::media::mix_sample_renderers(out, frames, rate as f64);
-    crate::apple::media::media::mix_audio_mix_players(out, frames, rate as f64);
-    crate::apple::media::media::mix_streaming_audio(out, frames, rate as f64);
+    crate::doors::audio::mix_sample_renderers(out, frames, rate as f64);
+    crate::doors::audio::mix_audio_mix_players(out, frames, rate as f64);
+    crate::doors::audio::mix_streaming_audio(out, frames, rate as f64);
     if is_interrupted() {
         out.fill(0.0);
         return;
@@ -94,7 +95,7 @@ fn soon_free<T>(lock: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
     }
 }
 
-pub(crate) fn set_interrupted(interrupted: bool) {
+pub fn set_interrupted(interrupted: bool) {
     INTERRUPTED.store(interrupted, Ordering::Release);
     #[cfg(target_os = "android")]
     aaudio::wake_owner();
@@ -135,15 +136,6 @@ pub fn register(registry: &mut Registry) {
     system_sounds::register(registry);
     music_player::register();
     super::engine::register();
-}
-
-/// Formats a big-endian four-character Apple code as printable ASCII (or `?` for non-graphic bytes).
-pub(crate) fn four_cc(value: u32) -> String {
-    value
-        .to_be_bytes()
-        .iter()
-        .map(|&byte| if byte.is_ascii_graphic() { byte as char } else { '?' })
-        .collect()
 }
 
 pub(super) fn wav_header(rate: u32, data_bytes: u32) -> Vec<u8> {

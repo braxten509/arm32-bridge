@@ -145,7 +145,7 @@ pub(super) fn engine_allows_haptic_output(engine: Id) -> bool {
 }
 
 /// Makes `engine` be felt in the controller with this device number.
-pub(crate) fn play_on_device(engine: Id, device: i32) {
+pub fn play_on_device(engine: Id, device: i32) {
     property_set(engine, KEY_DEVICE, (i64::from(device) + DEVICE_BASE) as u64);
 }
 

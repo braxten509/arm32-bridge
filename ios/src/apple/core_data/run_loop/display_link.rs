@@ -51,7 +51,7 @@ impl DisplayTiming {
 }
 
 /// Returns the display refresh period in seconds (`IOS_REFRESH_HZ`, `IOS_SCREEN_HZ`, or 60 Hz).
-pub(crate) fn refresh_seconds() -> f64 {
+pub fn refresh_seconds() -> f64 {
     static SECONDS: OnceLock<f64> = OnceLock::new();
     *SECONDS.get_or_init(|| {
         let hertz = refresh_hz(

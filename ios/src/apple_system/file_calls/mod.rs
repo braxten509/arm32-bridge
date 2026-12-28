@@ -10,7 +10,7 @@
 mod copying;
 mod descriptors;
 mod file_tree;
-mod folders;
+pub mod folders;
 mod limits;
 mod streams;
 mod terminals;
@@ -19,8 +19,7 @@ mod tree_reader;
 use crate::loader::symbols::Registry;
 
 pub(crate) use descriptors::{ios_dup2, ios_pread};
-#[cfg(feature = "games_32_bit")]
-pub(crate) use folders::{make_pipe, make_pipe_inside};
+pub use folders::{make_pipe, make_pipe_inside};
 
 pub(super) fn register(registry: &mut Registry) {
     copying::register(registry);

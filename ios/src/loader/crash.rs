@@ -2,7 +2,7 @@
 //!
 //! Used by `loader::run` at startup and re-exported through `loader::report` for callers that
 //! probe pointers or log stack traces. Uses `loader::load::describe_address`, `loader::report`,
-//! `loader::translator_link`, and Linux signal/pipe syscalls.
+//! `crate::doors`, and Linux signal/pipe syscalls.
 //!
 //! Main parts, in order: signal/probing constants and statics, public probing and diagnostic
 //! entry points, and private frame-reading and signal-handler helpers.
@@ -303,7 +303,7 @@ extern "C" fn on_crash(signal: i32, info: *mut libc::siginfo_t, context: *mut li
         }
         super::report::line(&format!("  {text}sp={:#x}", machine_context.sp));
         describe_pointed_memory(&machine_context.regs[..29]);
-        super::translator_link::describe_guest_state();
+        crate::doors::base::describe_guest_state();
         describe_stack(machine_context.sp as usize);
         let mut frame = machine_context.regs[29] as usize;
         for depth in 0..24 {

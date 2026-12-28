@@ -483,7 +483,7 @@ extern "C" fn path_monitor_start(monitor: Id) {
 }
 
 #[cfg(target_os = "android")]
-pub(in crate::apple::services) fn changed(path: Path) {
+pub fn changed(path: Path) {
     let ids: Vec<_> = monitors()
         .lock()
         .unwrap_or_else(|closed| closed.into_inner())

@@ -38,7 +38,7 @@ impl CellAddr {
 
 // ----- errno -----
 
-pub(crate) fn apple_errno(linux: i32) -> i32 {
+pub fn apple_errno(linux: i32) -> i32 {
     arm32_bridge::engine::apple_error_numbers::darwin_errno(linux)
 }
 
@@ -106,7 +106,7 @@ const APPLE_OPEN_RENUMBERED: [(i32, i32); 6] = [
     (0x100_0000, libc::O_CLOEXEC),
 ];
 
-pub(crate) fn open_flags(apple: i32) -> i32 {
+pub fn open_flags(apple: i32) -> i32 {
     let mut flags = apple & 3;
     if apple & APPLE_OPEN_NONBLOCK != 0 {
         flags |= libc::O_NONBLOCK;

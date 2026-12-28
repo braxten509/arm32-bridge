@@ -17,7 +17,7 @@ use super::graph::{
 };
 
 /// Upper bound on bytes requested from a single `AudioUnitRender` buffer list entry.
-pub(crate) const MAX_RENDER_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_RENDER_BYTES: u64 = 16 * 1024 * 1024;
 
 const MIN_PULL_FRAMES: usize = 64;
 const AUDIO_TIMESTAMP_SIZE: usize = 64;
@@ -30,15 +30,15 @@ type RenderCallback = extern "C" fn(usize, *mut u32, *const u8, u32, u32, *mut u
 
 /// A source's stereo samples waiting to be mixed, plus its fractional playback cursor.
 #[derive(Default)]
-pub(crate) struct Stream {
-    pub(crate) pending: Vec<f32>,
+pub struct Stream {
+    pub pending: Vec<f32>,
     position: f64,
     generation: u64,
     sample_time: f64,
 }
 
 impl Stream {
-    pub(crate) fn frames(&self) -> usize {
+    pub fn frames(&self) -> usize {
         self.pending.len() / 2
     }
 
@@ -46,7 +46,7 @@ impl Stream {
     ///
     /// Uses linear interpolation and returns the number of source frames consumed without reading
     /// past the buffered samples.
-    pub(crate) fn mix_into(&mut self, out: &mut [f32], frames: usize, step: f64, left: f32, right: f32) -> f64 {
+    pub fn mix_into(&mut self, out: &mut [f32], frames: usize, step: f64, left: f32, right: f32) -> f64 {
         self.mix_frames(out, frames, step, (left, right), false)
     }
 
@@ -105,7 +105,7 @@ struct Mixer {
 }
 
 /// Computes equal-power left/right gains for `pan` in `-1.0..=1.0` (center keeps full volume).
-pub(crate) fn pan_gains(pan: f32, volume: f32, stereo_source: bool) -> (f32, f32) {
+pub fn pan_gains(pan: f32, volume: f32, stereo_source: bool) -> (f32, f32) {
     if stereo_source || pan == 0.0 {
         return (volume, volume);
     }
@@ -119,7 +119,7 @@ pub(crate) fn pan_gains(pan: f32, volume: f32, stereo_source: bool) -> (f32, f32
 
 /// Pulls one render slice of `unit`'s input `bus` as stereo floats for unit tests.
 #[cfg(feature = "own_tests")]
-pub(crate) fn render_input(unit: usize, bus: u32, frames: usize) -> Vec<f32> {
+pub fn render_input(unit: usize, bus: u32, frames: usize) -> Vec<f32> {
     let input = with_input(unit, bus, |entry| entry.clone()).unwrap_or_default();
     let mut out = Vec::new();
     pull(&input, bus, frames, 0.0, &mut Vec::new(), &mut out);

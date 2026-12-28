@@ -21,7 +21,6 @@ use crate::apple::graphics::animation;
 use crate::apple::graphics::drawing;
 use crate::apple::graphics::geometry::{concat_3d, Point, Rect, Size, IDENTITY_3D};
 use crate::apple::graphics::layers::{self, Child, Drawn};
-use crate::apple::media::media;
 use crate::apple::screens::views;
 use crate::apple_objects::runtime::{self, Id};
 
@@ -437,7 +436,7 @@ fn layer_node_built(layer: Id, classes: &Classes, depth: usize) -> Node {
         background: shown
             .background
             .filter(|_| !drawing::has_pattern(layers::background(layer))),
-        video: media::layer_shows_video(layer),
+        video: crate::doors::graphics::layer_shows_video(layer),
         clips: layers::masks(layer),
         gl: classes.is_gpu_layer(layer),
         gl_layer: if classes.is_gpu_layer(layer) { layer } else { 0 },

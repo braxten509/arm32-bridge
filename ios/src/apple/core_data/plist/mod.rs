@@ -10,12 +10,12 @@
 //! `to_immutable_object`, `from_object`). `reading` reads as Apple's public readers do, and
 //! `refusals` holds the errors for what can't be saved or read.
 
-mod binary;
+pub mod binary;
 mod openstep;
 mod reading;
 mod refusals;
 mod serialization;
-mod xml_format;
+pub mod xml_format;
 
 #[cfg(feature = "own_tests")]
 mod plist_tests;
@@ -154,7 +154,7 @@ fn value_of(object: Id, depth: usize) -> Result<Value, Option<String>> {
 }
 
 /// Uses the same primitive representation in property lists and keyed archives.
-pub(crate) fn number_value(object: Id) -> Value {
+pub fn number_value(object: Id) -> Value {
     if collections::number_is_bool(object) {
         Value::Bool(collections::number_as_i64(object) != 0)
     } else if let Some(value) = collections::number_unsigned_value(object) {

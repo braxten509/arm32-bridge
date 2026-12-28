@@ -13,6 +13,8 @@
 //! `parameters`, `path_monitor`, `protocol_options`, `protocols`, `socket_helpers`, `support`,
 //! `websocket`, `websocket_frames`, `websocket_handshake`, `websocket_transport`) and `register`.
 
+pub use gamebridge_base::apple::services::network::support;
+
 mod browser;
 mod connection_groups;
 mod connection_io;
@@ -31,7 +33,7 @@ mod listener_worker;
 mod listeners;
 mod parameters;
 mod parameters_creation;
-pub(super) mod path_monitor;
+pub mod path_monitor;
 mod privacy;
 mod protocol_options;
 mod protocols;
@@ -39,7 +41,6 @@ mod proxy_configs;
 mod quic;
 mod reports;
 mod socket_helpers;
-pub(crate) mod support;
 mod text_records;
 mod tls_blocks;
 mod tls_transport;

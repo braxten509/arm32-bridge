@@ -11,7 +11,7 @@
 //! `generated_images`, `image_*`, `picture_files`, `pixel_format`, `render`, `shapes`, `text`,
 //! `ui_image`), companion tests, public/internal re-exports, and `register()`.
 
-mod box_pictures;
+pub mod box_pictures;
 mod buffer_providers;
 mod canvas_bitmap;
 mod canvas_paint;
@@ -21,33 +21,33 @@ mod clip;
 mod color_data;
 mod color_extras;
 mod color_models;
-mod color_space;
-mod compose;
+pub mod color_space;
+pub mod compose;
 mod constants;
-mod context_calls;
-mod context_extras;
+pub mod context_calls;
+pub mod context_extras;
 mod context_text;
-mod generated_images;
+pub mod generated_images;
 mod graphics_font;
-mod hdr_extras;
-mod image_decode;
+pub mod hdr_extras;
+pub mod image_decode;
 mod image_extras;
 mod image_headroom;
-mod image_objects;
-mod image_renderer;
+pub mod image_objects;
+pub mod image_renderer;
 mod named_colors;
 mod pattern_tiles;
-mod patterns;
-mod pdf;
-mod picture_files;
-mod pixel_format;
+pub mod patterns;
+pub mod pdf;
+pub mod picture_files;
+pub mod pixel_format;
 mod rect_frames;
-mod render;
+pub mod render;
 mod shading_layer;
-mod shapes;
-mod symbols;
-mod text;
-mod ui_image;
+pub mod shapes;
+pub mod symbols;
+pub mod text;
+pub mod ui_image;
 
 #[cfg(feature = "own_tests")]
 mod bitmap_fast_tests;
@@ -71,7 +71,7 @@ pub use compose::{
     backdrop_picture, box_picture, cg_picture, cg_size, gradient_picture, group_pictures, image_of_pictures,
     merged_picture, mixed_picture, new_screen_check, only_made, shape_picture, takes_away,
 };
-pub(crate) use context_calls::{
+pub use context_calls::{
     bitmap_context_create, context_scale_ctm, context_text_style, context_text_transform, context_translate_ctm,
     draw_color_glyph_in, draw_lines_here, set_context_text_position,
 };
@@ -81,22 +81,22 @@ pub use context_calls::{
 };
 #[cfg(feature = "own_tests")]
 pub use context_calls::{test_begin_context, test_end_context, test_fill, test_solid_image};
-pub(crate) use context_extras::context_color_component_count;
+pub use context_extras::context_color_component_count;
 pub(crate) use context_text::draw_glyph_outline_in;
 pub use generated_images::{
     color_picture, darker_image, dot_picture, drawn_at_size, glossy_image, glow_image, multiplied_picture,
     tinted_image, Gloss, DOT_PIXELS,
 };
-pub(crate) use hdr_extras::draw_lines_in;
+pub use hdr_extras::draw_lines_in;
 pub use image_decode::{decode, file_orientation, orientation_from_exif};
 pub use image_objects::{image_bitmap, is_from_file, make_image, make_image_shared, set_image_release, set_image_type};
-pub(crate) use image_renderer::layer_picture;
+pub use image_renderer::layer_picture;
 pub(crate) use named_colors::name_of as space_name_of;
 pub use pattern_tiles::{
     color_with_pattern_image, has_pattern, init_with_pattern_image, pattern_sheet, set_ui_color, SheetBox,
 };
-pub(crate) use patterns::pattern_is_colored;
-pub(crate) use pdf::pages::{draw_document_page, merge_pdf_documents, pages_as_pdf, read_document, render_first_page};
+pub use patterns::pattern_is_colored;
+pub use pdf::pages::{draw_document_page, merge_pdf_documents, pages_as_pdf, read_document, render_first_page};
 pub(crate) use pdf::{is_pdf_context, record_pdf_text};
 pub use picture_files::{
     image_cg, noting_unready, picture_file, picture_part_file, pin_files, remove_picture_file, ui_image_clean_up,
@@ -120,7 +120,7 @@ pub use symbols::{
     growing_wheel_picture, symbol_picture, symbol_picture_in, symbol_picture_sized, wheel_picture, SymbolLook,
     SIDE_PER_POINT,
 };
-pub(crate) use text::{
+pub use text::{
     all_available_fonts, apple_face, face_changed, face_with_traits, families, family_of, font_measures,
     has_even_digits, is_custom_font_registered, is_stand_in, letter_of, line_share, load_face_from_bytes,
     load_face_from_path, loaded_face_named, name_for_face, names_in, own_face_with_traits, own_names, plain_name,
@@ -130,7 +130,7 @@ pub(crate) use text::{
     BOLD_TRAIT, CLASS_TRAITS, COMPOSITE_TRAIT, CONDENSED_TRAIT, EXPANDED_TRAIT, ITALIC_TRAIT, LOOSE_LINES_TRAIT,
     MONOSPACE_TRAIT, REGULAR, TIGHT_LINES_TRAIT,
 };
-pub(crate) use text::{
+pub use text::{
     lay_out, letter_at, letters_between, look_bitmap, rich_box, Attached, Heights, Kind, Laid, Letter, Line, Measured,
     Paragraph, Piece, Rich, Room, Style,
 };
@@ -138,7 +138,7 @@ pub use text::{text_box, text_pictures, TextLook};
 pub use ui_image::{cf_release_provider, cf_retain_provider, encode_png, orient, straight_pixels, uikit_image_from_cg};
 
 pub(crate) use picture_files::draw_log;
-pub(crate) use ui_image::{ui_image_jpeg_representation, ui_image_png_representation};
+pub use ui_image::{ui_image_jpeg_representation, ui_image_png_representation};
 
 pub(super) use canvas_state::Area;
 #[cfg(feature = "own_tests")]
@@ -148,7 +148,7 @@ pub(super) use ui_image::{draw_shown, shown_image, ShownImage};
 // Internal drawing items shared across sibling submodules (`compose`, `render`, `shapes`, `text`).
 use canvas_state::{standard, Blend, GraphicsState, Shadow};
 use color_space::{space_components, to_rgba, Gradient};
-pub(crate) use context_calls::current_context;
+pub use context_calls::current_context;
 use context_calls::{
     canvas, context_concat_ctm, context_get_ctm, context_restore_gstate, context_save_gstate, draw_text_look,
 };

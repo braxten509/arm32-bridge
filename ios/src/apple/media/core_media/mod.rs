@@ -5,8 +5,8 @@
 //!
 //! Main parts, in order: job submodules, shared retain and release, `register`, and `forget`.
 
-pub(in crate::apple::media) mod audio_formats;
-mod audio_tap;
+pub mod audio_formats;
+pub mod audio_tap;
 mod buffer_queue;
 mod constants;
 mod memory_pool;
@@ -17,7 +17,7 @@ mod queue_triggers;
 mod sample_makers;
 mod sample_states;
 mod tag_collections;
-mod tagged_groups;
+pub mod tagged_groups;
 mod tags;
 mod timebase_timers;
 
@@ -26,12 +26,10 @@ use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
 
-pub(crate) use audio_formats::sound_description;
-pub(in crate::apple::media) use audio_tap::{
-    prepare_tap, process_tap, process_tap_realtime, tap_is_post_effects, unprepare_tap,
-};
+pub use audio_formats::sound_description;
+pub use audio_tap::{prepare_tap, process_tap, process_tap_realtime, tap_is_post_effects, unprepare_tap};
 pub(super) use sample_states::note_callbacks;
-pub(super) use tagged_groups::first_pixels as tagged_group_first_pixels;
+pub use tagged_groups::first_pixels as tagged_group_first_pixels;
 pub(super) use timebase_timers::timebase_changed;
 
 /// Takes one more reference to whatever Core Foundation object a game handed in.

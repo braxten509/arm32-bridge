@@ -50,7 +50,7 @@ pub(super) fn note_system_error() {
 }
 
 /// The last failed lookup's error.
-pub(crate) fn last_lookup_error() -> i32 {
+pub fn last_lookup_error() -> i32 {
     LOOKUP_ERROR.load(Ordering::Relaxed)
 }
 

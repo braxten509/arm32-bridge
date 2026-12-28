@@ -14,11 +14,11 @@
 //! Main parts, in order: submodule declarations, public re-exports, `register`, and shared raw
 //! byte-slice helpers used by both submodules.
 
-mod cipher;
+pub mod cipher;
 mod cipher_calls;
-mod derivation;
-mod digest;
-mod hash_kind;
+pub mod derivation;
+pub mod digest;
+pub mod hash_kind;
 mod keys;
 mod random_bytes;
 mod streaming_hmac;
@@ -30,11 +30,11 @@ mod crypto_tests;
 
 use crate::loader::symbols::Registry;
 
-pub(crate) use cipher::cc_crypt;
+pub use cipher::cc_crypt;
 pub use cipher::{crypt, Cryptor};
-pub(crate) use derivation::pbkdf2;
+pub use derivation::pbkdf2;
 pub use digest::{md5, sha1, sha256, RunningSha256};
-pub(crate) use hash_kind::Hash;
+pub use hash_kind::Hash;
 
 /// Registers CommonCrypto digest, HMAC, encryption, and key derivation C entry points.
 pub fn register(registry: &mut Registry) {

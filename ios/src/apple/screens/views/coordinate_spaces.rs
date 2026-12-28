@@ -8,7 +8,8 @@
 //!
 //! Main parts, in order: `register` and the four conversions.
 
-use super::hierarchy::{convert_point, convert_rect};
+use super::hierarchy::convert_point;
+use super::state::convert_rect;
 use crate::apple::graphics::geometry::{self, Point, Rect, Transform, IDENTITY};
 use crate::apple::screens::touch;
 use crate::apple::shared::object::methods;

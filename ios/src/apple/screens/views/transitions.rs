@@ -12,13 +12,14 @@
 //! sibling helpers and class-method registration, legacy `beginAnimations:`/`commitAnimations`
 //! handlers, and block-based view transitions.
 
+use super::state::view_state;
 use std::sync::Mutex;
 
 use super::animations::{
     animate_with, close_block, open_block, view_curve, view_timing, when_all_stopped, with_open_blocks, BlockTiming,
     BEGIN_FROM_CURRENT_STATE,
 };
-use super::view::{view_layer, view_state};
+use super::view::view_layer;
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::animation::{self, Curve};
 use crate::apple::shared::game_objects::note_named;

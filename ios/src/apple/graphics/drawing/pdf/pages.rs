@@ -27,7 +27,7 @@ use crate::apple_objects::runtime::Id;
 const CROP_BOX: i32 = 1;
 
 /// A new PDF of pages this large. `draw` calls what it is given before each page, then draws as in a view.
-pub(crate) fn pages_as_pdf(paper: Rect, draw: impl FnOnce(&dyn Fn())) -> Vec<u8> {
+pub fn pages_as_pdf(paper: Rect, draw: impl FnOnce(&dyn Fn())) -> Vec<u8> {
     let into = data::make_mutable(0);
     begin_to_data(into, paper, 0);
     draw(&|| begin_page());
@@ -38,18 +38,18 @@ pub(crate) fn pages_as_pdf(paper: Rect, draw: impl FnOnce(&dyn Fn())) -> Vec<u8>
 }
 
 /// Losslessly merges multiple PDF documents into one PDF, returning `(bytes, page_count)`.
-pub(crate) fn merge_pdf_documents(sources: &[&[u8]]) -> Option<(Vec<u8>, usize)> {
+pub fn merge_pdf_documents(sources: &[&[u8]]) -> Option<(Vec<u8>, usize)> {
     merge_pdf_bytes(sources)
 }
 
 /// The document in these bytes, which the caller releases, and how many pages it has.
-pub(crate) fn read_document(bytes: &[u8]) -> Option<(Id, usize)> {
+pub fn read_document(bytes: &[u8]) -> Option<(Id, usize)> {
     let document = parse_pdf_document(bytes)?;
     Some((document, document_get_number_of_pages(document)))
 }
 
 /// Draws a page, counted from 1, inside `place` of the PDF page that is being written.
-pub(crate) fn draw_document_page(document: Id, number: usize, place: Rect) {
+pub fn draw_document_page(document: Id, number: usize, place: Rect) {
     let page = document_get_page(document, number);
     let Some((context, true)) = current() else {
         return;
@@ -71,7 +71,7 @@ pub(crate) fn draw_document_page(document: Id, number: usize, place: Rect) {
 ///
 /// Preserves page aspect ratio inside `max_width` by `max_height` pixels and returns `None` when
 /// `bytes` is not a valid PDF or contains no pages.
-pub(crate) fn render_first_page(bytes: &[u8], max_width: usize, max_height: usize) -> Option<Bitmap> {
+pub fn render_first_page(bytes: &[u8], max_width: usize, max_height: usize) -> Option<Bitmap> {
     if max_width == 0 || max_height == 0 {
         return None;
     }

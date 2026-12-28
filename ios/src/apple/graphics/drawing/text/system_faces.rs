@@ -13,25 +13,25 @@
 use super::letter_widths::plain_name;
 
 /// The bits of `UIFontDescriptorSymbolicTraits` and `CTFontSymbolicTraits`.
-pub(crate) const ITALIC_TRAIT: u32 = 1 << 0;
-pub(crate) const BOLD_TRAIT: u32 = 1 << 1;
-pub(crate) const EXPANDED_TRAIT: u32 = 1 << 5;
-pub(crate) const CONDENSED_TRAIT: u32 = 1 << 6;
-pub(crate) const MONOSPACE_TRAIT: u32 = 1 << 10;
+pub const ITALIC_TRAIT: u32 = 1 << 0;
+pub const BOLD_TRAIT: u32 = 1 << 1;
+pub const EXPANDED_TRAIT: u32 = 1 << 5;
+pub const CONDENSED_TRAIT: u32 = 1 << 6;
+pub const MONOSPACE_TRAIT: u32 = 1 << 10;
 pub(crate) const COLOR_GLYPHS_TRAIT: u32 = 1 << 13;
 /// A font put together from several, as the system's rounded and evenly wide ones are.
-pub(crate) const COMPOSITE_TRAIT: u32 = 1 << 14;
-pub(crate) const TIGHT_LINES_TRAIT: u32 = 1 << 15;
-pub(crate) const LOOSE_LINES_TRAIT: u32 = 1 << 16;
+pub const COMPOSITE_TRAIT: u32 = 1 << 14;
+pub const TIGHT_LINES_TRAIT: u32 = 1 << 15;
+pub const LOOSE_LINES_TRAIT: u32 = 1 << 16;
 /// The upper four bits tell the kind of letters (serifs, scripts, symbols); no wish for traits changes them.
-pub(crate) const CLASS_TRAITS: u32 = 0xF000_0000;
+pub const CLASS_TRAITS: u32 = 0xF000_0000;
 
 const OLD_PREFIX: &str = ".HelveticaNeueInterface-";
 const ITALIC_END: &str = "Italic";
 
 /// How thick the system's letters can be, thinnest first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(crate) enum Weight {
+pub enum Weight {
     Ultralight,
     Thin,
     Light,
@@ -68,7 +68,7 @@ impl Weight {
 
 /// The kinds of letters the system's font comes in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Design {
+pub enum Design {
     Standard,
     /// New York.
     Serif,
@@ -91,7 +91,7 @@ const DESIGN_PREFIXES: [(Design, &str); 6] = [
 
 /// How wide the standard design's letters are.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Width {
+pub enum Width {
     Standard,
     /// What the condensed trait leads to.
     SemiCondensed,
@@ -118,17 +118,17 @@ const WIDTH_WORDS: [(Width, &str); 4] = [
 
 /// One face of the system's font.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct SystemFace {
-    pub(crate) design: Design,
-    pub(crate) width: Width,
-    pub(crate) weight: Weight,
-    pub(crate) italic: bool,
+pub struct SystemFace {
+    pub design: Design,
+    pub width: Width,
+    pub weight: Weight,
+    pub italic: bool,
     /// A semibold that was asked for by its weight and not as the bold font: it goes by another usage name.
-    pub(crate) demi: bool,
+    pub demi: bool,
 }
 
 impl SystemFace {
-    pub(crate) const REGULAR: SystemFace = SystemFace::standard(Weight::Regular);
+    pub const REGULAR: SystemFace = SystemFace::standard(Weight::Regular);
 
     pub(crate) const fn standard(weight: Weight) -> SystemFace {
         SystemFace {
@@ -141,7 +141,7 @@ impl SystemFace {
     }
 
     /// The face a font's name stands for, by today's or yesterday's names; None for other fonts.
-    pub(crate) fn of_name(name: &str) -> Option<SystemFace> {
+    pub fn of_name(name: &str) -> Option<SystemFace> {
         let name = plain_name(name);
         if name == ".AppleSystemUIFont" {
             return Some(SystemFace::REGULAR);
@@ -184,7 +184,7 @@ impl SystemFace {
     }
 
     /// The name programs built with today's kits know the face by.
-    pub(crate) fn name(self) -> String {
+    pub fn name(self) -> String {
         let prefix = DESIGN_PREFIXES.iter().find(|(design, _)| *design == self.design);
         let width = WIDTH_WORDS.iter().find(|(width, _)| *width == self.width);
         format!(
@@ -210,7 +210,7 @@ impl SystemFace {
         format!("{OLD_PREFIX}{word}")
     }
 
-    pub(crate) fn symbolic_traits(self) -> u32 {
+    pub fn symbolic_traits(self) -> u32 {
         let mut traits = 0;
         if self.weight >= Weight::Semibold {
             traits |= BOLD_TRAIT;
@@ -334,7 +334,7 @@ impl SystemFace {
     }
 
     /// This face in another design, as thick as the design has letters. Rounded letters do not lean.
-    pub(crate) fn designed(self, design: Design) -> SystemFace {
+    pub fn designed(self, design: Design) -> SystemFace {
         let weight = match design {
             Design::Serif => self.weight.max(Weight::Regular),
             Design::Monospaced => self.weight.clamp(Weight::Light, Weight::Heavy),

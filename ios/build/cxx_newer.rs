@@ -1,6 +1,6 @@
 //! Builds LLVM's libc++ for 64-bit iPhone games, to be joined with the older C++ runtime.
 //!
-//! Used by `../build.rs`. Uses `../libcxx64/build.sh` (which compiles the library as Apple arm64
+//! Used by `../parts/base/build.rs`. Uses `../libcxx64/build.sh` (which compiles the library as Apple arm64
 //! code into ELF objects and lists its C calls and names) and the parent's `run`.
 //!
 //! Main parts, in order: folder constants, `runtime_sources`, `build` and `Library`.
@@ -35,7 +35,7 @@ pub fn runtime_sources(ios_folder: &Path) -> Vec<PathBuf> {
 /// Compiles libc++ into `output_folder` with `libcxx64/build.sh`.
 pub fn build(ios_folder: &Path, output_folder: &Path) -> Library {
     for watched in WATCHED {
-        println!("cargo:rerun-if-changed={watched}");
+        println!("cargo:rerun-if-changed={}", ios_folder.join(watched).display());
     }
     let mut command = Command::new("bash");
     command.arg(ios_folder.join(FOLDER).join("build.sh")).arg(output_folder);

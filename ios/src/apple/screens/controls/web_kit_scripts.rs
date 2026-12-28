@@ -251,12 +251,12 @@ extern "C" fn message_world(this: Id, _: Sel) -> Id {
 // ----- For the script runner of `services::web_kit` -----
 
 /// The world a page's own scripts run in.
-pub(crate) fn world_of_pages() -> Id {
+pub fn world_of_pages() -> Id {
     world(PAGE_WORLD, None)
 }
 
 /// The names a world's scripts can post messages to, for the view's content controller.
-pub(crate) fn handler_names(view: Id, world: Id) -> Vec<String> {
+pub fn handler_names(view: Id, world: Id) -> Vec<String> {
     let controller = controller_of(view);
     let handlers = HANDLERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     handlers
@@ -267,7 +267,7 @@ pub(crate) fn handler_names(view: Id, world: Id) -> Vec<String> {
 }
 
 /// The handler under `name`, or 0.
-pub(crate) fn handler(controller: Id, world: Id, name: &str) -> Id {
+pub fn handler(controller: Id, world: Id, name: &str) -> Id {
     let handlers = HANDLERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     handlers
         .get(&(controller, world, name.to_string()))
@@ -276,7 +276,7 @@ pub(crate) fn handler(controller: Id, world: Id, name: &str) -> Id {
 }
 
 /// The app's scripts for a view: world, source and injection time (0 at the start).
-pub(crate) fn scripts_of_view(view: Id) -> Vec<(Id, String, isize)> {
+pub fn scripts_of_view(view: Id) -> Vec<(Id, String, isize)> {
     let controller = controller_of(view);
     collections::array_items(get_id(controller, "userScripts"))
         .into_iter()

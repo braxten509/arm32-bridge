@@ -26,7 +26,7 @@ use crate::loader::varargs::{self, Args};
 
 /// Typed payload stored on an `OSLogMessageComponent` (redacted arguments stay `Undefined`).
 #[derive(Clone, Debug)]
-pub(crate) enum RecordedArgument {
+pub enum RecordedArgument {
     Undefined,
     Data(Vec<u8>),
     Double(f64),
@@ -37,11 +37,11 @@ pub(crate) enum RecordedArgument {
 
 /// One formatted placeholder segment captured for `OSLogStore`.
 #[derive(Clone, Debug)]
-pub(crate) struct RecordedComponent {
-    pub(crate) format_substring: String,
-    pub(crate) placeholder: String,
-    pub(crate) composed_message: String,
-    pub(crate) argument: RecordedArgument,
+pub struct RecordedComponent {
+    pub format_substring: String,
+    pub placeholder: String,
+    pub composed_message: String,
+    pub argument: RecordedArgument,
 }
 
 /// Complete formatted message together with its structured components.

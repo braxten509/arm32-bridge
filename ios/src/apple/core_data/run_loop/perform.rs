@@ -17,7 +17,7 @@ use crate::apple::core_data::{collections, string};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, methods};
 use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
-use crate::loader::translator_link::waiting;
+use crate::loader::waiting::waiting;
 
 static DELAYED: Mutex<Vec<Id>> = Mutex::new(Vec::new());
 

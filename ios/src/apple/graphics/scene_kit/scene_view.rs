@@ -27,11 +27,12 @@ use super::transaction::{self, run_block_later};
 use crate::apple::core_data::{collections, run_loop, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::{drawing, metal, sprite_kit};
-use crate::apple::screens::views::{screen_points, view_state, window_of};
+use crate::apple::screens::views::{view_state, window_of};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
+use crate::doors::graphics::screen_points;
 
 const OBJECT_INSTANCE_SIZE: usize = 8;
 const VIEW_INSTANCE_SIZE: usize = 16;

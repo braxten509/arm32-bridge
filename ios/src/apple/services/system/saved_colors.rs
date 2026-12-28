@@ -16,7 +16,7 @@ const OLDER_COLORS: i64 = 1;
 const OLDER_GRAYS: i64 = 3;
 const NAMED: i64 = 6;
 
-pub(super) fn register() {
+pub fn register() {
     make_saved(&["NSColor"], read_color);
     make_saved(&["NSFont"], read_font);
 }

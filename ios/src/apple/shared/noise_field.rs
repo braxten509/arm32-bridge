@@ -82,7 +82,7 @@ const TURN_GRADIENTS: [[f64; 3]; 16] = [
 ];
 
 /// Returns the 3D noise force vector at `point` (metres) for `smoothness` and rotation `angle`.
-pub(crate) fn rotating_simplex_force(point: [f64; 3], smoothness: f64, angle: f64) -> [f64; 3] {
+pub fn rotating_simplex_force(point: [f64; 3], smoothness: f64, angle: f64) -> [f64; 3] {
     if !point.into_iter().all(f64::is_finite) {
         return [0.0; 3];
     }
@@ -134,7 +134,7 @@ pub(crate) fn rotating_simplex_force(point: [f64; 3], smoothness: f64, angle: f6
 }
 
 /// Returns the 2D noise force vector for SpriteKit and UIKit fields, shifting along `(1, 1, 1)` by `phase`.
-pub(crate) fn plane_swirl_at(offset_x: f64, offset_y: f64, smoothness: f64, phase: f64) -> (f64, f64) {
+pub fn plane_swirl_at(offset_x: f64, offset_y: f64, smoothness: f64, phase: f64) -> (f64, f64) {
     if !(offset_x.is_finite() && offset_y.is_finite()) {
         return (0.0, 0.0);
     }

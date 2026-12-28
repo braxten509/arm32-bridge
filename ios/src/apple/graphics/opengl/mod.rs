@@ -13,9 +13,9 @@
 mod constants;
 mod errors;
 pub mod es1;
-mod extensions;
-mod framebuffers;
-mod library;
+pub mod extensions;
+pub mod framebuffers;
+pub mod library;
 mod merged_textures;
 mod shaders;
 mod textures;

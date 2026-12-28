@@ -7,7 +7,7 @@
 //! Main parts, in order: Apple's numbers and the three event shapes, the calls, and `register`. `queue`
 //! keeps what a queue watches, `sources` asks Linux, `descriptors` knows which number is which queue.
 
-mod descriptors;
+pub mod descriptors;
 mod queue;
 mod sources;
 
@@ -19,9 +19,7 @@ use super::{io::apple_errno, set_host_errno, threads};
 use crate::loader::symbols::Registry;
 use std::time::{Duration, Instant};
 
-pub(crate) use descriptors::{close, duplicate, duplicate_to, open};
-#[cfg(feature = "games_32_bit")]
-pub(crate) use descriptors::{close_with, duplicate_to_with};
+pub use descriptors::{close, close_with, duplicate, duplicate_to, duplicate_to_with, open};
 
 const READ: i16 = -1;
 const WRITE: i16 = -2;
@@ -53,14 +51,14 @@ pub(crate) struct Event {
 
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
-pub(crate) struct EventExtended {
+pub struct EventExtended {
     event: Event,
     extensions: [u64; 2],
 }
 
 #[derive(Clone, Copy)]
 #[repr(C)]
-pub(crate) struct EventNarrow {
+pub struct EventNarrow {
     identifier: u32,
     filter: i16,
     flags: u16,
@@ -143,7 +141,7 @@ unsafe extern "C" fn event(
     )
 }
 
-pub(crate) unsafe extern "C" fn event_extended(
+pub unsafe extern "C" fn event_extended(
     descriptor: i32,
     changes: *const EventExtended,
     change_count: i32,
@@ -163,8 +161,7 @@ pub(crate) unsafe extern "C" fn event_extended(
     )
 }
 
-#[cfg(any(feature = "games_32_bit", feature = "own_tests"))]
-pub(crate) unsafe fn event_narrow(
+pub unsafe fn event_narrow(
     descriptor: i32,
     changes: *const EventNarrow,
     change_count: i32,

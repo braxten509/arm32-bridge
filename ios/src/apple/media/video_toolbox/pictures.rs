@@ -14,10 +14,10 @@ use crate::apple_objects::runtime::Id;
 
 /// Four bytes a pixel, rows from the top with no padding.
 #[derive(Clone)]
-pub(crate) struct Picture {
-    pub(crate) width: usize,
-    pub(crate) height: usize,
-    pub(crate) rgba: Vec<u8>,
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
 }
 
 /// The planes of a 4:2:0 picture with the colour halved in both directions.
@@ -255,7 +255,7 @@ impl Picture {
 }
 
 /// The picture a `CVPixelBuffer` holds.
-pub(crate) fn read(object: Id) -> Option<Picture> {
+pub fn read(object: Id) -> Option<Picture> {
     buffer_of(object)?;
     with_locked_pixels(object, true, |buffer| unpack(buffer)).flatten()
 }

@@ -7,10 +7,10 @@
 //! Main parts, in order: hierarchy depth constant, public `window_to_points`, crate-internal view
 //! and window transform helpers, and private chain/window helpers.
 
+pub(crate) use super::super::views::state::view_step;
 use super::super::views::{screen_points, view_state, window_turn};
 use crate::apple::graphics::eagl;
 use crate::apple::graphics::geometry::{apply, concat, invert, Point, Transform, IDENTITY};
-use crate::apple::graphics::layers;
 use crate::apple_objects::runtime::{self, Id};
 
 const MAX_VIEW_CHAIN_DEPTH: usize = 64;
@@ -84,25 +84,6 @@ pub(crate) fn point_in_view(view: Id, point: Point) -> Point {
     let back = invert(view_to_window(view)).unwrap_or(IDENTITY);
     let (x, y) = apply(back, point.x, point.y);
     Point { x, y }
-}
-
-/// Returns the affine transform from one view's bounds into its superview's coordinate space.
-pub(crate) fn view_step(view: Id) -> Transform {
-    let state = view_state(view);
-    let anchor = layers::view_anchor(view);
-    let size = state.frame.size;
-    let (anchor_x, anchor_y) = (size.width * anchor.x, size.height * anchor.y);
-    let to_anchor = Transform {
-        tx: -(state.bounds_origin.x + anchor_x),
-        ty: -(state.bounds_origin.y + anchor_y),
-        ..IDENTITY
-    };
-    let to_superview = Transform {
-        tx: state.frame.origin.x + anchor_x,
-        ty: state.frame.origin.y + anchor_y,
-        ..IDENTITY
-    };
-    concat(concat(to_anchor, state.transform), to_superview)
 }
 
 fn is_window(view: Id) -> bool {

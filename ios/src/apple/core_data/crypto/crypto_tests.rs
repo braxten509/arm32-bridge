@@ -287,12 +287,3 @@ fn streaming_matches_one_shot() {
     cryptor.update(&[1; 20]);
     assert_eq!(cryptor.finish(), Err(ALIGNMENT_ERROR));
 }
-
-#[own_test]
-fn global_initializers_move_into_main() {
-    let source = "uniform float A;\nfloat B = A * 2.0;\nlowp vec2 C = vec2(A, 1.0), D;\nvoid main()\n{\n gl_FragColor = vec4(B);\n}\n";
-    let fixed = crate::apple::graphics::opengl::move_global_initializers(source);
-    assert!(fixed.contains("float B;"), "{fixed}");
-    assert!(fixed.contains("{\nB = A * 2.0;\n"), "{fixed}");
-    assert!(fixed.contains("lowp vec2 C = vec2(A, 1.0), D;"), "{fixed}");
-}

@@ -9,12 +9,12 @@
 //! `Runtime` tables, `Runtime` class/selector/method operations, lock and subclass helpers,
 //! class lookup/placeholders, object-finished listeners, and instance allocation.
 
-mod ad_services;
+pub mod ad_services;
 mod class_protocols;
 mod counting;
-mod diagnostics;
-mod dispatch;
-mod loading;
+pub mod diagnostics;
+pub mod dispatch;
+pub mod loading;
 mod members;
 mod method_lists;
 mod missing_answers;
@@ -36,8 +36,8 @@ use crate::apple::shared::{game_objects, object_tally, self_counted};
 use crate::apple_system::heap;
 use crate::loader::symbols::{leak, leak_cstr};
 
-pub(crate) use ad_services::AdServices;
-pub(crate) use diagnostics::{message_trace_on, traced_message_text};
+pub use ad_services::AdServices;
+pub use diagnostics::{message_trace_on, traced_message_text};
 pub use diagnostics::{missing_methods, note_missing_method};
 pub(crate) use dispatch::{ensure_initialized, find_method};
 pub use dispatch::{

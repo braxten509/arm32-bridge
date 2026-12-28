@@ -5,8 +5,8 @@
 //!
 //! Main parts, in order: `register`, `draw` and `measure`, the list of methods, and the methods.
 
+use crate::apple::core_data::system_version::built_for_ios6;
 use crate::apple::graphics::geometry::{Point, Rect, Size};
-use crate::apple::screens::views::built_for_ios6;
 use crate::apple::shared::object::methods;
 use crate::apple_objects::runtime::{self, Id, Sel};
 

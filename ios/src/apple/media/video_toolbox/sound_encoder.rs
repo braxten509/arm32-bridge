@@ -6,7 +6,7 @@
 //! Android backend.
 
 /// The frames of one AAC packet.
-pub(crate) const PACKET_FRAMES: usize = 1024;
+pub const PACKET_FRAMES: usize = 1024;
 
 /// The rates AAC has numbers for, in that order.
 const RATES: [u32; 13] = [
@@ -16,14 +16,14 @@ const RATES: [u32; 13] = [
 const LOW_COMPLEXITY: u8 = 2;
 
 #[derive(Clone, Copy)]
-pub(crate) struct SoundSettings {
-    pub(crate) rate: u32,
-    pub(crate) channels: u16,
-    pub(crate) bit_rate: u32,
+pub struct SoundSettings {
+    pub rate: u32,
+    pub channels: u16,
+    pub bit_rate: u32,
 }
 
 /// What a decoder has to know first (`AudioSpecificConfig`); `None` for a sound AAC can't hold.
-pub(crate) fn decoder_setup(rate: u32, channels: u16) -> Option<Vec<u8>> {
+pub fn decoder_setup(rate: u32, channels: u16) -> Option<Vec<u8>> {
     let place = RATES.iter().position(|&known| known == rate)? as u8;
     // Eight channels have the number 7; seven have none.
     let layout = match channels {
@@ -34,44 +34,44 @@ pub(crate) fn decoder_setup(rate: u32, channels: u16) -> Option<Vec<u8>> {
     Some(vec![LOW_COMPLEXITY << 3 | place >> 1, place << 7 | layout << 3])
 }
 
-pub(crate) struct SoundEncoder {
+pub struct SoundEncoder {
     #[cfg(target_os = "android")]
     backend: android::Backend,
 }
 
 #[cfg(not(target_os = "android"))]
 impl SoundEncoder {
-    pub(crate) fn new(settings: SoundSettings) -> Result<SoundEncoder, String> {
+    pub fn new(settings: SoundSettings) -> Result<SoundEncoder, String> {
         Err(format!(
             "no AAC encoder in a PC test build ({} Hz, {} channels, {} bits a second)",
             settings.rate, settings.channels, settings.bit_rate
         ))
     }
 
-    pub(crate) fn encode(&mut self, _pcm: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    pub fn encode(&mut self, _pcm: &[u8]) -> Result<Vec<Vec<u8>>, String> {
         Ok(Vec::new())
     }
 
-    pub(crate) fn finish(&mut self) -> Result<Vec<Vec<u8>>, String> {
+    pub fn finish(&mut self) -> Result<Vec<Vec<u8>>, String> {
         Ok(Vec::new())
     }
 }
 
 #[cfg(target_os = "android")]
 impl SoundEncoder {
-    pub(crate) fn new(settings: SoundSettings) -> Result<SoundEncoder, String> {
+    pub fn new(settings: SoundSettings) -> Result<SoundEncoder, String> {
         Ok(SoundEncoder {
             backend: android::Backend::new(settings)?,
         })
     }
 
     /// Feeds interleaved 16-bit samples; gives the packets that are ready, which may be none yet.
-    pub(crate) fn encode(&mut self, pcm: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    pub fn encode(&mut self, pcm: &[u8]) -> Result<Vec<Vec<u8>>, String> {
         self.backend.encode(pcm)
     }
 
     /// Ends the sound and gives the packets still inside.
-    pub(crate) fn finish(&mut self) -> Result<Vec<Vec<u8>>, String> {
+    pub fn finish(&mut self) -> Result<Vec<Vec<u8>>, String> {
         self.backend.finish()
     }
 }

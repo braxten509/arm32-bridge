@@ -146,7 +146,7 @@ extern "C" fn open(this: Id, _: Sel) {
 
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 fn pick_media(token: u64, kinds: &str, limit: i32) -> bool {
-    crate::loader::android_photos::pick_media(token, kinds, limit)
+    crate::doors::services::pick_media(token, kinds, limit)
 }
 
 #[cfg(not(all(target_arch = "aarch64", target_os = "android")))]
@@ -155,7 +155,7 @@ fn pick_media(_token: u64, _kinds: &str, _limit: i32) -> bool {
 }
 
 /// The files the player chose, from any thread; the delegate hears of them on the main one.
-pub(crate) fn media_picked(token: u64, files: Vec<String>) {
+pub fn media_picked(token: u64, files: Vec<String>) {
     run_loop::post(run_loop::Work::Native(Box::new(move || finish(token, &files))));
 }
 

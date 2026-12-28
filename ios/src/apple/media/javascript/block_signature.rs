@@ -11,7 +11,7 @@
 
 use std::ffi::CStr;
 
-use crate::apple_system::mach::{BlockHeader, BLOCK_HAS_COPY_DISPOSE};
+pub use crate::apple_system::mach::{BlockHeader, BLOCK_HAS_COPY_DISPOSE};
 
 const BLOCK_HAS_SIGNATURE: i32 = 1 << 30;
 /// Descriptor word holding the signature, without and with copy and dispose helpers.
@@ -20,7 +20,7 @@ const SIGNATURE_WORD_AFTER_HELPERS: usize = 4;
 
 /// The class a block parameter is declared as.
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) enum ObjectClass {
+pub enum ObjectClass {
     Any,
     JavaScriptValue,
     String,
@@ -34,7 +34,7 @@ pub(crate) enum ObjectClass {
 
 /// How one parameter or return value is passed.
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) enum ValueKind {
+pub enum ValueKind {
     Void,
     Object(ObjectClass),
     /// A signed integer of this many bits.
@@ -50,13 +50,13 @@ pub(crate) enum ValueKind {
     Range,
 }
 
-pub(crate) struct BlockSignature {
-    pub(crate) return_kind: ValueKind,
-    pub(crate) parameters: Vec<ValueKind>,
+pub struct BlockSignature {
+    pub return_kind: ValueKind,
+    pub parameters: Vec<ValueKind>,
 }
 
 /// The signature of the block at `block`, if its compiler wrote one.
-pub(crate) unsafe fn read_block_signature(block: usize) -> Option<BlockSignature> {
+pub unsafe fn read_block_signature(block: usize) -> Option<BlockSignature> {
     let header = &*(block as *const BlockHeader);
     if header.flags & BLOCK_HAS_SIGNATURE == 0 || header.descriptor.is_null() {
         return None;

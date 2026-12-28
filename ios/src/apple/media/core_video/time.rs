@@ -8,7 +8,7 @@
 
 use crate::apple::core_data::{collections, string};
 use crate::apple_objects::runtime::Id;
-use crate::loader::symbols::{leak, Registry};
+pub use crate::loader::symbols::{leak, Registry};
 
 pub const TIME_VALID: u32 = 1;
 pub const TIME_ROUNDED: u32 = 2;
@@ -17,7 +17,7 @@ pub const TIME_NEGATIVE_INFINITY: u32 = 8;
 pub const TIME_INDEFINITE: u32 = 16;
 
 /// `CMTimeRoundingMethod` values; 0 and unknown values default to half away from zero.
-pub(super) const ROUND_HALF_AWAY: u32 = 1;
+pub const ROUND_HALF_AWAY: u32 = 1;
 const ROUND_TOWARD_ZERO: u32 = 2;
 const ROUND_AWAY_FROM_ZERO: u32 = 3;
 const ROUND_QUICKTIME: u32 = 4;
@@ -25,7 +25,7 @@ const ROUND_UP: u32 = 5;
 const ROUND_DOWN: u32 = 6;
 
 /// Largest timescale a `CMTime` supports (`kCMTimeMaxTimescale`).
-pub(super) const MAX_TIMESCALE: i64 = i32::MAX as i64;
+pub const MAX_TIMESCALE: i64 = i32::MAX as i64;
 /// `CMTimeMultiplyByFloat64` doubles a coarser timescale until it reaches this.
 const FLOAT_PRODUCT_TIMESCALE: i64 = 65_536;
 /// Largest whole number a double holds without gaps (`2^53`).
@@ -192,7 +192,7 @@ pub fn compare_times(first: &CmTime, second: &CmTime) -> i32 {
 }
 
 /// Registers CoreMedia `CMTime*` and `CMTimeRange*` C functions and exported constants.
-pub(super) fn register(registry: &mut Registry) {
+pub fn register(registry: &mut Registry) {
     registry.function("CMTimeMake", time_make as usize);
     registry.function("CMTimeMakeWithSeconds", time_make_with_seconds as usize);
     registry.function("CMTimeMakeWithEpoch", time_make_with_epoch as usize);
@@ -250,7 +250,7 @@ pub(super) fn register(registry: &mut Registry) {
 ///
 /// Adding a duration (epoch 0) preserves a timestamp's epoch, subtracting two timestamps in the
 /// same epoch yields a duration (epoch 0), and differing non-zero epochs yield invalid.
-pub(crate) fn combine(first: &CmTime, second: &CmTime, negate: bool) -> CmTime {
+pub fn combine(first: &CmTime, second: &CmTime, negate: bool) -> CmTime {
     let valid = |time: &CmTime| time.flags & TIME_VALID != 0 && !time.is_broken();
     if !valid(first) || !valid(second) {
         return CmTime::INVALID;
@@ -310,7 +310,7 @@ pub(crate) fn combine(first: &CmTime, second: &CmTime, negate: bool) -> CmTime {
 }
 
 /// Converts `time` to `timescale` using `method`, setting `TIME_ROUNDED` when inexact.
-pub(super) extern "C" fn time_convert_scale(time: CmTime, timescale: i32, method: u32) -> CmTime {
+pub extern "C" fn time_convert_scale(time: CmTime, timescale: i32, method: u32) -> CmTime {
     if time.is_broken() || timescale <= 0 {
         return CmTime::INVALID;
     }
@@ -338,7 +338,7 @@ pub(super) extern "C" fn time_convert_scale(time: CmTime, timescale: i32, method
     }
 }
 
-pub(super) fn infinity(positive: bool) -> CmTime {
+pub fn infinity(positive: bool) -> CmTime {
     if positive {
         CmTime::POSITIVE_INFINITY
     } else {
@@ -346,7 +346,7 @@ pub(super) fn infinity(positive: bool) -> CmTime {
     }
 }
 
-pub(super) fn greatest_common_divisor(first: i64, second: i64) -> i64 {
+pub fn greatest_common_divisor(first: i64, second: i64) -> i64 {
     if second == 0 {
         first
     } else {
@@ -355,7 +355,7 @@ pub(super) fn greatest_common_divisor(first: i64, second: i64) -> i64 {
 }
 
 /// Computes `value * to / from` rounded by `method`, returning `(result, was_rounded)`.
-pub(super) fn rescale(value: i128, from: i64, to: i64, method: u32) -> (i128, bool) {
+pub fn rescale(value: i128, from: i64, to: i64, method: u32) -> (i128, bool) {
     let wide = value * to as i128;
     let (whole, remainder) = (wide / from as i128, wide % from as i128);
     if remainder == 0 {
@@ -439,7 +439,7 @@ extern "C" fn time_range_make(start: CmTime, duration: CmTime) -> CmTimeRange {
     CmTimeRange { start, duration }
 }
 
-pub(super) extern "C" fn time_range_get_end(range: CmTimeRange) -> CmTime {
+pub extern "C" fn time_range_get_end(range: CmTimeRange) -> CmTime {
     combine(&range.start, &range.duration, false)
 }
 
@@ -574,7 +574,7 @@ extern "C" fn time_multiply_by_float(time: CmTime, multiplier: f64) -> CmTime {
 }
 
 /// Reads the `CFDictionary` form of a time; anything missing gives `kCMTimeInvalid`.
-pub(super) extern "C" fn time_from_dictionary(dictionary: Id) -> CmTime {
+pub extern "C" fn time_from_dictionary(dictionary: Id) -> CmTime {
     if dictionary == 0 || !collections::is_dictionary(dictionary) {
         return CmTime::INVALID;
     }

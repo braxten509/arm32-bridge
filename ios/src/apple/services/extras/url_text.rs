@@ -59,7 +59,7 @@ impl<'a> Pieces<'a> {
         }
     }
 
-    pub(super) fn joined(&self) -> String {
+    pub fn joined(&self) -> String {
         let mut text = String::new();
         if let Some(scheme) = self.scheme {
             text += scheme;

@@ -543,13 +543,7 @@ fn amount_text(amount: Amount, places: usize, mode: i64) -> String {
 }
 
 /// Groups `digits` only when at least `size + minimum_grouping` digits are present.
-pub(crate) fn group_digits_min(
-    digits: &str,
-    separator: &str,
-    size: usize,
-    second: usize,
-    minimum_grouping: usize,
-) -> String {
+pub fn group_digits_min(digits: &str, separator: &str, size: usize, second: usize, minimum_grouping: usize) -> String {
     let threshold = size.saturating_add(minimum_grouping.max(1));
     if size == 0 || digits.len() < threshold {
         return digits.to_string();

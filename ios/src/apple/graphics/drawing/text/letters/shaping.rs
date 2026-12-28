@@ -47,10 +47,10 @@ pub(crate) struct Wish {
 
 /// One glyph, measured in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Glyph {
-    pub(crate) id: u16,
+pub struct Glyph {
+    pub id: u16,
     /// The place in the text of the first letter it stands for.
-    pub(crate) unit: usize,
+    pub unit: usize,
     pub(crate) advance: f64,
     /// How far it is drawn from where it stands.
     pub(crate) right: f64,
@@ -59,14 +59,14 @@ pub(crate) struct Glyph {
 
 /// Glyphs of one font and direction, as they stand from left to right.
 #[derive(Clone)]
-pub(crate) struct Stretch {
+pub struct Stretch {
     pub(crate) loaded: Option<LoadedFace>,
     /// Whether the glyphs come from the font that was asked for.
     pub(crate) own: bool,
     pub(crate) size: f64,
-    pub(crate) units: Range<usize>,
-    pub(crate) backward: bool,
-    pub(crate) glyphs: Vec<Glyph>,
+    pub units: Range<usize>,
+    pub backward: bool,
+    pub glyphs: Vec<Glyph>,
 }
 
 /// The level of each place in one paragraph (odd: right to left) and whether the whole runs right to left.

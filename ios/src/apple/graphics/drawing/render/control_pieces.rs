@@ -10,10 +10,10 @@
 use super::super::color_rgba;
 use super::gather::is_kind;
 use crate::apple::core_data::progress;
+use crate::apple::graphics::drawing::render::pieces::Piece;
 use crate::apple::graphics::geometry::Rect;
-use crate::apple::screens::controls;
-use crate::apple::screens::pickers::{self, Piece};
 use crate::apple_objects::runtime::Id;
+use crate::doors::graphics as doors;
 
 /// Page dots, picker rows, typed text and progress bars, in a view's own points.
 pub(super) fn pieces_of(view: Id, bounds: Rect) -> Vec<Piece> {
@@ -21,12 +21,12 @@ pub(super) fn pieces_of(view: Id, bounds: Rect) -> Vec<Piece> {
         return Vec::new();
     }
     if is_kind(view, "UITextField") {
-        return controls::field_pieces(view, bounds);
+        return doors::field_pieces(view, bounds);
     }
     if is_kind(view, "UIProgressView") {
         return progress_pieces(view, bounds);
     }
-    pickers::pieces(view).unwrap_or_default()
+    doors::picker_pieces(view).unwrap_or_default()
 }
 
 /// The track over the bounds, and the part done from the left. A bar's own pictures are left out.

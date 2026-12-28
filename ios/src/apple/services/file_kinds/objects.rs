@@ -96,7 +96,7 @@ pub(super) fn register(registry: &mut Registry) {
 
 // ----- The one object of each kind -----
 
-pub(crate) fn object_of(identifier: &str) -> Id {
+pub fn object_of(identifier: &str) -> Id {
     lasting_object(find(identifier).map_or(identifier, |kind| kind.identifier))
 }
 
@@ -123,7 +123,7 @@ fn facts(object: Id) -> Option<&'static Facts> {
 }
 
 /// The identifier of a kind's object, or nothing for anything else.
-pub(crate) fn name_of(object: Id) -> &'static str {
+pub fn name_of(object: Id) -> &'static str {
     facts(object).map_or("", |facts| facts.name.as_str())
 }
 

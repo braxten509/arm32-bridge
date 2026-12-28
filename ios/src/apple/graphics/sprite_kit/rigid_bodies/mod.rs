@@ -8,12 +8,12 @@
 //! drawn paths and pictures), `pressing` (pushing apart, bouncing, rubbing), `shapes`, `solver` (a
 //! step of the world), `sweeps` (fast bodies) and `vectors`.
 
-pub(crate) mod bodies;
+pub mod bodies;
 mod contacts;
-pub(crate) mod joints;
+pub mod joints;
 pub(crate) mod outlines;
 mod pressing;
-pub(crate) mod shapes;
-pub(crate) mod solver;
+pub mod shapes;
+pub mod solver;
 mod sweeps;
-pub(crate) mod vectors;
+pub mod vectors;

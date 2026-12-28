@@ -9,9 +9,9 @@
 //!
 //! Main parts, in order: `register`, the marks, the pass over the windows, and `watched`.
 
+use super::state::view_state;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::view::view_state;
 use super::window::drawn_windows;
 use crate::apple::screens::traits::Look;
 use crate::apple::shared::object::methods;

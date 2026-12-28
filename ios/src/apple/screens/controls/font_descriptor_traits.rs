@@ -101,7 +101,7 @@ fn face_of_family(family: String, attributes: Id, traits: Option<u32>) -> String
 
 /// The attributes of the descriptor like the one of `current` with the symbolic traits `traits`; None where the
 /// font's family has no such face.
-pub(crate) fn attributes_with_traits(current: Id, traits: u32) -> Option<Vec<(Id, Id)>> {
+pub fn attributes_with_traits(current: Id, traits: u32) -> Option<Vec<(Id, Id)>> {
     let name = filled(current, ATTRIBUTE_NAME);
     let family = filled(current, ATTRIBUTE_FAMILY);
     let style = attribute_string(current, ATTRIBUTE_TEXT_STYLE).unwrap_or_default();
@@ -205,7 +205,7 @@ fn resize(pairs: &mut Vec<(Id, Id)>, current: Id, old: StyleForm, new: StyleForm
 }
 
 /// The symbolic traits of the font that `attributes` without traits of their own name.
-pub(crate) fn traits_of_attributes(attributes: Id) -> u32 {
+pub fn traits_of_attributes(attributes: Id) -> u32 {
     if let Some(traits) = given_traits(attributes) {
         return traits;
     }

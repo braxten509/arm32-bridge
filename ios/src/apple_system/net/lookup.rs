@@ -79,7 +79,7 @@ pub(crate) struct AppleAddrinfo {
 
 /// Address lookup hints already in Apple's numbering (`30` for IPv6).
 #[derive(Clone, Copy)]
-pub(crate) struct Hints {
+pub struct Hints {
     pub flags: i32,
     pub family: i32,
     pub socktype: i32,
@@ -87,7 +87,7 @@ pub(crate) struct Hints {
 }
 
 /// One resolved address entry in Apple's format, shared between 64-bit and 32-bit callers.
-pub(crate) struct AddressEntry {
+pub struct AddressEntry {
     pub flags: i32,
     pub family: i32,
     pub socktype: i32,
@@ -113,7 +113,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// Converts a host `getaddrinfo`/`getnameinfo` error code into Apple's numbering.
-pub(crate) fn apple_lookup_error(host: i32) -> i32 {
+pub fn apple_lookup_error(host: i32) -> i32 {
     match host {
         0 => 0,
         libc::EAI_AGAIN => APPLE_EAI_AGAIN,
@@ -134,7 +134,7 @@ pub(crate) fn apple_lookup_error(host: i32) -> i32 {
 }
 
 /// Resolves hostnames using synthetic offline IPs in Offline mode, live DNS in Record and Online mode, or loopback-only in Off mode.
-pub(crate) extern "C" fn ios_gethostbyname(name: *const libc::c_char) -> usize {
+pub extern "C" fn ios_gethostbyname(name: *const libc::c_char) -> usize {
     if name.is_null() {
         return 0;
     }
@@ -234,7 +234,7 @@ pub(crate) extern "C" fn ios_getaddrinfo(
 ///
 /// Both 64-bit games (`ios_getaddrinfo`) and 32-bit games (`crate::iphone_32bit::net`) share this
 /// function so offline rules and address conversions live in one place.
-pub(crate) fn find_addresses(
+pub fn find_addresses(
     node: *const libc::c_char,
     service: *const libc::c_char,
     hints: Option<Hints>,
@@ -326,7 +326,7 @@ pub(crate) fn find_addresses(
 ///
 /// Exact loopback addresses (`127.0.0.1` and `::1`) report `"localhost"` unless numeric output was
 /// requested; all other addresses return numeric text or `EAI_NONAME` when `NI_NAMEREQD` is set.
-pub(crate) extern "C" fn ios_getnameinfo(
+pub extern "C" fn ios_getnameinfo(
     address: *const u8,
     length: u32,
     host: *mut libc::c_char,
@@ -387,11 +387,11 @@ pub(crate) extern "C" fn ios_getnameinfo(
     apple_lookup_error(error)
 }
 
-pub(crate) extern "C" fn ios_inet_ntop(family: i32, source: *const u8, output: *mut libc::c_char, size: u32) -> usize {
+pub extern "C" fn ios_inet_ntop(family: i32, source: *const u8, output: *mut libc::c_char, size: u32) -> usize {
     unsafe { inet_ntop(host_family(family), source, output, size) }
 }
 
-pub(crate) extern "C" fn ios_inet_pton(family: i32, text: *const libc::c_char, output: *mut u8) -> i32 {
+pub extern "C" fn ios_inet_pton(family: i32, text: *const libc::c_char, output: *mut u8) -> i32 {
     unsafe { inet_pton(host_family(family), text, output) }
 }
 

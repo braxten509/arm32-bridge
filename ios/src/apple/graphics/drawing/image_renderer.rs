@@ -17,7 +17,6 @@ use super::context_calls::{
 use super::context_extras::{context_clip_to_rects, context_stroke_rect_with_width};
 use super::ui_image::{ui_image_jpeg_representation, ui_image_png_representation};
 use crate::apple::graphics::geometry::{Rect, Size};
-use crate::apple::screens::views;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
@@ -135,7 +134,7 @@ extern "C" fn format_for_traits(class: Class, selector: Sel, traits: Id) -> Id {
 extern "C" fn scale(this: Id, _: Sel) -> f64 {
     match property_get(this, "rendererScale").map(f64::from_bits) {
         Some(scale) if scale > 0.0 => scale,
-        _ => views::screen_points().2,
+        _ => crate::doors::graphics::screen_points().2,
     }
 }
 
@@ -289,7 +288,7 @@ extern "C" fn run_actions(this: Id, _: Sel, actions: usize, completion: usize, _
 }
 
 /// A picture of `area` of `layer` and what is in it, `factor` times its size at the screen's scale.
-pub(crate) fn layer_picture(layer: Id, area: Rect, factor: f64) -> Id {
+pub fn layer_picture(layer: Id, area: Rect, factor: f64) -> Id {
     let size = Size {
         width: area.size.width * factor,
         height: area.size.height * factor,

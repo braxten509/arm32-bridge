@@ -1,19 +1,19 @@
 //! Tests verifying `UINibDecoder` and `UINib` messages across the 32-bit Objective-C bridge.
 //!
-//! Used by `cargo test` via `super::bridge_tests`. Exercises `super::decoder` through
-//! `crate::iphone_32bit::objects::{bridge, selectors, testing}` and `super::test_support`.
+//! Used by `cargo test` via `super`. Exercises the nib decoder through
+//! `crate::iphone_32bit::objects::{bridge, selectors, testing}` and `apple::screens::nib::test_support`.
 //!
 //! Main parts, in order: `Guest` bridge harness, followed by tests for numeric/struct marshaling,
 //! byte-buffer copying and lifetime cleanup, and `framework_selectors.tsv` encoding checks.
 
 use std::sync::Mutex;
 
-use super::test_support::{coder_for, floats, Builder, Put};
+use super::bridge::{install, send_from_guest, Bridge, GuestSide, SendKind};
+use super::selectors::FrameworkSelectors;
+use super::testing::Fake;
 use crate::apple::core_data::string;
+use crate::apple::screens::nib::test_support::{coder_for, floats, Builder, Put};
 use crate::apple_objects::runtime::Id;
-use crate::iphone_32bit::objects::bridge::{install, send_from_guest, Bridge, GuestSide, SendKind};
-use crate::iphone_32bit::objects::selectors::FrameworkSelectors;
-use crate::iphone_32bit::objects::testing::Fake;
 
 struct Guest {
     fake: &'static Fake,

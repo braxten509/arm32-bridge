@@ -11,7 +11,7 @@
 
 mod invocation_operation;
 mod operation;
-mod queue;
+pub mod queue;
 
 #[cfg(feature = "own_tests")]
 mod operations_tests;

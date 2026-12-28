@@ -11,16 +11,17 @@
 
 mod changes;
 mod collection;
-mod colors;
-mod inherited;
+pub mod colors;
+pub mod inherited;
 mod kinds;
 mod overrides;
 
 pub(in crate::apple::screens) use changes::{remember, tell_changes};
 pub(crate) use collection::wanted;
-pub(crate) use colors::resolved_now;
-pub(in crate::apple::screens) use colors::{dynamic_pair, make_dynamic, shade, shade_color, Shade};
-pub(crate) use inherited::Look;
+pub use colors::make_dynamic;
+pub use colors::resolved_now;
+pub(in crate::apple::screens) use colors::{dynamic_pair, shade, shade_color, Shade};
+pub use inherited::Look;
 pub(in crate::apple::screens) use inherited::{has_overrides, is_dark_for};
 
 pub(in crate::apple::screens) fn register() {
@@ -30,7 +31,7 @@ pub(in crate::apple::screens) fn register() {
 }
 
 /// Gives the classes that have traits their messages, once all of them exist.
-pub(crate) fn register_owners() {
+pub fn register_owners() {
     overrides::register_owners();
     inherited::register();
     changes::register();

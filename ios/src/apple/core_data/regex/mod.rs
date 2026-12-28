@@ -11,7 +11,7 @@
 //! searching, replacing, then the Objective-C methods.
 
 mod apple_syntax;
-pub(crate) mod detector;
+pub mod detector;
 mod detector_class;
 mod results;
 

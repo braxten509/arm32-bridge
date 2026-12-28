@@ -23,7 +23,7 @@ pub(super) const DATA_INSTANCE_SIZE: usize = 24;
 
 /// Which dispatch class an object belongs to.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ObjectKind {
+pub enum ObjectKind {
     SerialQueue,
     ConcurrentQueue,
     GlobalQueue,
@@ -53,7 +53,7 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// The class for a kind of object, or 0 while the Objective-C root classes are not there yet.
-pub(crate) fn class_of_kind(kind: ObjectKind) -> Class {
+pub fn class_of_kind(kind: ObjectKind) -> Class {
     let name = match kind {
         ObjectKind::SerialQueue => "OS_dispatch_queue_serial",
         ObjectKind::ConcurrentQueue => "OS_dispatch_queue_concurrent",

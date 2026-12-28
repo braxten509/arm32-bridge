@@ -11,7 +11,7 @@ mod address_waits;
 mod atomics_and_jumps;
 mod attributes;
 mod cancellation;
-mod lifecycle;
+pub mod lifecycle;
 mod locks;
 mod named_semaphores;
 mod names;

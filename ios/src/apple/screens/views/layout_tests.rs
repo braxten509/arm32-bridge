@@ -11,12 +11,13 @@
 //! Main parts, in order: layout re-entrancy and pass tests, timer commit layout test, and
 //! `-renderInContext:` / `-drawRect:` display tests.
 
+use super::state::{send_rect, view_state};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, Once};
 
 use super::layout::{display_tree, layout_pass};
 use super::screen::{screen_bounds, screen_points};
-use super::view::{send_rect, view_init_with_frame, view_set_frame, view_state};
+use super::view::{view_init_with_frame, view_set_frame};
 use super::window::{window_make_key_and_visible, window_set_root_controller};
 use crate::apple::core_data::run_loop;
 use crate::apple::core_data::string;

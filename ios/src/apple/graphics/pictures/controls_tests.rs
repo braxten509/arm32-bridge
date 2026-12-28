@@ -10,6 +10,7 @@
 //! Main parts, in order: multi-window text retention and custom/plain label tests, button state/
 //! layout/attributed-title/darkening tests, progress bar tests, and `animationImages` tests.
 
+use crate::doors::graphics as doors;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -26,7 +27,7 @@ use crate::apple::graphics::drawing::{self, TextLook};
 use crate::apple::graphics::geometry::{Rect, Size};
 use crate::apple::graphics::{animation, layers};
 use crate::apple::screens::controls::{self, Insets};
-use crate::apple::screens::views::{self, image_info, make_image, ImageInfo};
+use crate::apple::screens::views::{image_info, make_image, ImageInfo};
 use crate::apple::shared::object;
 use crate::apple::shared::properties::property_get;
 use crate::apple_objects::runtime::{self, Id, Sel};
@@ -96,8 +97,8 @@ fn labels_that_draw_their_own_text_draw_into_their_layer() {
         label
     };
     let (coin, plain) = (make("G32CoinLabel"), make("UILabel"));
-    views::display_tree(coin);
-    views::display_tree(plain);
+    doors::display_tree(coin);
+    doors::display_tree(plain);
     let contents = layers::contents(runtime::send(coin, "layer", &[]));
     assert_ne!(contents, 0, "the coin label's drawing is its layer's contents");
     let pixels = drawing::straight_pixels(contents).unwrap();

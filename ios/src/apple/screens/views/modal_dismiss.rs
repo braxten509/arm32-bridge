@@ -17,7 +17,8 @@ use super::modal_motion::{
 };
 use super::passing::Passing;
 use super::presentation::{drain_modal_queue, shown};
-use super::view::{view_center, view_set_center, view_state};
+use super::state::view_state;
+use super::view::{view_center, view_set_center};
 use super::window::{did_appear, did_disappear, disappeared_at_once, take_out};
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::Point;

@@ -326,7 +326,7 @@ impl StyleForm {
         }
     }
 
-    pub(super) fn symbolic_traits(self) -> u32 {
+    pub fn symbolic_traits(self) -> u32 {
         self.traits_with_face(self.face())
     }
 

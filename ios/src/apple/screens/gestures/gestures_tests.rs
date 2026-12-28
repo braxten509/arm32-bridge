@@ -22,6 +22,7 @@ use crate::apple::core_data::run_loop;
 use crate::apple::graphics::geometry::{Point, Rect, Transform, IDENTITY};
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, lock, Id, Sel};
+use crate::doors::base::guest_encoding;
 use crate::loader::run;
 
 static HEARD: Mutex<Vec<(Id, isize, Point)>> = Mutex::new(Vec::new());
@@ -554,7 +555,6 @@ fn run_new_pinch_from_scale_one() {
 fn every_gesture_method_has_32_bit_row() {
     static ONCE: Once = Once::new();
     ONCE.call_once(run::setup);
-    let table = crate::iphone_32bit::objects::selectors::FrameworkSelectors::builtin();
     let classes = [
         "UIGestureRecognizer",
         "UITapGestureRecognizer",
@@ -570,7 +570,7 @@ fn every_gesture_method_has_32_bit_row() {
         let class = runtime_state.by_name[name];
         for &selector_id in runtime_state.classes[&class].methods.keys() {
             let selector = runtime_state.sel_name(selector_id);
-            if table.get(&selector).is_none() {
+            if guest_encoding(&selector).is_none() {
                 missing.push(format!("-[{name} {selector}]"));
             }
         }
@@ -581,7 +581,7 @@ fn every_gesture_method_has_32_bit_row() {
         "gestureRecognizers",
         "setGestureRecognizers:",
     ] {
-        if table.get(selector).is_none() {
+        if guest_encoding(selector).is_none() {
             missing.push(format!("-[UIView {selector}]"));
         }
     }

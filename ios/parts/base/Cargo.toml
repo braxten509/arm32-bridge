@@ -1,0 +1,69 @@
+[package]
+name = "gamebridge-base"
+version = "0.1.0"
+edition = "2021"
+description = "The base part of Game Bridge's iPhone layer: loader, Apple's objects and system calls, Foundation"
+license = "GPL-2.0-or-later"
+
+[lib]
+path = "../../src/base.rs"
+
+[features]
+# Swift's open libraries, packed in for the games that expect them on the phone.
+swift_libraries = []
+# The own tests of this part (see `ios/Cargo.toml`); some also ask how the 32-bit translator gets along with it.
+own_tests = ["dep:gamebridge-own-test", "arm32-bridge/translator"]
+
+[dependencies]
+arm32-bridge = { path = "../../..", default-features = false }
+gamebridge-offline = { path = "../../../offline_engine" }
+gamebridge-own-test = { path = "../own_test", optional = true }
+aes = "0.8"
+# Pure-Rust Apple LZBITMAP (`ZBM\x09`) decoder, MIT-licensed.
+apple-lzbitmap = "0.1"
+blowfish = "0.9"
+# Full RFC 7932 Brotli encoder and decoder, BSD-3-Clause and MIT.
+brotli = { version = "9", default-features = false, features = ["std"] }
+cast5 = "0.11"
+# Ciphers with a proof, key pairs and signatures for Apple's CryptoKit.
+chacha20poly1305 = { version = "0.11", default-features = false }
+cipher = "0.4"
+des = "0.8"
+dlmalloc = "0.2.14"
+ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
+# Japanese, Chinese and Korean text encodings.
+encoding_rs = "0.8"
+# Apple's text patterns (NSRegularExpression): look-around and back references, which `regex` lacks.
+fancy-regex = "0.22"
+ghash = "0.6"
+# UTS #46 internationalized domain names for ICU's `uidna_*` C API (MIT OR Apache-2.0).
+idna = "1.1"
+# bzip2 in Rust; Android has no public one.
+libbz2-rs-sys = "0.2.8"
+libc = "0.2.190"
+libsqlite3-sys = { version = "0.38.2", features = ["bundled"] }
+# Pure-Rust LZFSE and LZVN, the packing inside `Assets.car` picture packs.
+lzfse_rust = "0.2.1"
+miniz_oxide = "0.8"
+ml-dsa = { version = "0.1", default-features = false }
+ml-kem = { version = "0.3", features = ["hazmat"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa"] }
+p521 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa"] }
+regex = "1.13.1"
+# A fast hash for the bridge's lookup tables (apple_objects/runtime, iphone_32bit/objects).
+rustc-hash = "2.1"
+unicode-bidi = { version = "0.3", default-features = false, features = ["std", "hardcoded-data"] }
+# Which writing a letter belongs to.
+unicode-script = "0.5.8"
+x25519-dalek = { version = "3", default-features = false }
+
+[build-dependencies]
+cc = "1"
+miniz_oxide = "0.8"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.3"
+
+[lints]
+workspace = true

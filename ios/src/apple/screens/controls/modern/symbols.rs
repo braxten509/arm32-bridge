@@ -23,12 +23,12 @@ const CUSTOM_BASELINE: &str = "customBaseline";
 const CUSTOM_ALIGNED: &str = "customAligned";
 
 /// The symbol's picture, or 0 when Apple has none of that name: apps then show a picture of their own.
-pub(super) fn named(name: Id, configuration: Id, value: Option<f64>) -> Id {
+pub fn named(name: Id, configuration: Id, value: Option<f64>) -> Id {
     named_for_traits(name, configuration, value, 0)
 }
 
 /// The symbol's picture resolved with `traits` (used for Dynamic Type text styles), or 0 when unknown.
-pub(super) fn named_for_traits(name: Id, configuration: Id, value: Option<f64>, traits: Id) -> Id {
+pub fn named_for_traits(name: Id, configuration: Id, value: Option<f64>, traits: Id) -> Id {
     if name == 0 {
         return 0;
     }
@@ -56,7 +56,7 @@ pub(super) fn named_for_traits(name: Id, configuration: Id, value: Option<f64>, 
 }
 
 /// A symbol's picture in another size or weight; any other picture stays as it is.
-pub(super) fn with_configuration(picture: Id, configuration: Id) -> Id {
+pub fn with_configuration(picture: Id, configuration: Id) -> Id {
     match property_get(picture, "symbolName") {
         Some(name) if name != 0 => {
             let old = property_get(picture, "symbolConfiguration").unwrap_or(0) as Id;
@@ -70,12 +70,12 @@ pub(super) fn with_configuration(picture: Id, configuration: Id) -> Id {
 /// Resolves a symbol `picture` with `preferred` underneath the picture's own configuration.
 ///
 /// Non-symbol pictures and calls with a nil `preferred` return `picture` unchanged with no allocation.
-pub(crate) fn resolved_with_preferred(picture: Id, preferred: Id) -> Id {
+pub fn resolved_with_preferred(picture: Id, preferred: Id) -> Id {
     resolved_with_preferred_for_traits(picture, preferred, 0)
 }
 
 /// Resolves a symbol `picture` with `preferred` underneath its own configuration, using `traits` for text styles.
-pub(crate) fn resolved_with_preferred_for_traits(picture: Id, preferred: Id, traits: Id) -> Id {
+pub fn resolved_with_preferred_for_traits(picture: Id, preferred: Id, traits: Id) -> Id {
     if picture == 0 {
         return 0;
     }
@@ -93,7 +93,7 @@ pub(crate) fn resolved_with_preferred_for_traits(picture: Id, preferred: Id, tra
 /// Resolves a symbol `picture` with `override_configuration` on top of the picture's own configuration.
 ///
 /// Used by `NSTextAttachment` so the surrounding text font wins over the symbol's own point size.
-pub(crate) fn resolved_with_override(picture: Id, override_configuration: Id) -> Id {
+pub fn resolved_with_override(picture: Id, override_configuration: Id) -> Id {
     if picture == 0 || override_configuration == 0 {
         return picture;
     }
@@ -106,7 +106,7 @@ pub(crate) fn resolved_with_override(picture: Id, override_configuration: Id) ->
 }
 
 /// Whether `picture` (combined with `preferred`) uses a Dynamic Type text style, without allocating.
-pub(crate) fn symbol_uses_text_style(picture: Id, preferred: Id) -> bool {
+pub fn symbol_uses_text_style(picture: Id, preferred: Id) -> bool {
     if !is_symbol(picture) {
         return false;
     }
@@ -122,7 +122,7 @@ pub(crate) fn symbol_configuration_over(base: Id, top: Id) -> Id {
 /// Computes the effective symbol configuration for a `UIButtonConfiguration`.
 ///
 /// What a button was told for a state (`setPreferredSymbolConfiguration:forImageInState:`) doesn't count here.
-pub(super) fn configured_button_symbol(config_symbol: Id, title_font: Id, has_title: bool, small: bool) -> Id {
+pub fn configured_button_symbol(config_symbol: Id, title_font: Id, has_title: bool, small: bool) -> Id {
     let base = if small {
         symbol_configuration_for_font(title_font)
     } else if has_title {
@@ -137,7 +137,7 @@ pub(super) fn configured_button_symbol(config_symbol: Id, title_font: Id, has_ti
 }
 
 /// Returns `(resolved_image, frame_size, alignment_rect_size)` of `image` resolved under `preferred`.
-pub(super) fn resolved_image_and_sizes(image: Id, preferred: Id) -> (Id, Size, Size) {
+pub fn resolved_image_and_sizes(image: Id, preferred: Id) -> (Id, Size, Size) {
     let resolved = resolved_with_preferred(image, preferred);
     let frame = image_points(resolved);
     let [top, left, bottom, right] = image_info(resolved).map_or([0.0; 4], |info| info.aligned);
@@ -149,12 +149,12 @@ pub(super) fn resolved_image_and_sizes(image: Id, preferred: Id) -> (Id, Size, S
 }
 
 /// Whether `picture` is a system symbol image.
-pub(crate) fn is_symbol(picture: Id) -> bool {
+pub fn is_symbol(picture: Id) -> bool {
     property_get(picture, "symbolName").is_some_and(|name| name != 0)
 }
 
 /// Creates an autoreleased `UIImageSymbolConfiguration` matching `font` (size and weight).
-pub(crate) fn symbol_configuration_for_font(font: Id) -> Id {
+pub fn symbol_configuration_for_font(font: Id) -> Id {
     if font == 0 {
         return 0;
     }
@@ -163,7 +163,7 @@ pub(crate) fn symbol_configuration_for_font(font: Id) -> Id {
 }
 
 /// Creates an autoreleased `UIImageSymbolConfiguration` with `scale` (`1` small, `2` medium, `3` large).
-pub(crate) fn symbol_configuration_with_scale(scale: isize) -> Id {
+pub fn symbol_configuration_with_scale(scale: isize) -> Id {
     let class = runtime::class_named("UIImageSymbolConfiguration");
     runtime::send(class, "configurationWithScale:", &[scale as usize])
 }

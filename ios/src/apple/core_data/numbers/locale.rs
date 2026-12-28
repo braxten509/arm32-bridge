@@ -126,7 +126,7 @@ pub(super) fn split_identifier(identifier: &str) -> (String, String, Option<Stri
     (language, country, currency)
 }
 
-pub(crate) fn locale_identifier(locale: Id) -> String {
+pub fn locale_identifier(locale: Id) -> String {
     let locale = if locale == 0 {
         runtime::send(runtime::class_named("NSLocale"), "currentLocale", &[])
     } else {

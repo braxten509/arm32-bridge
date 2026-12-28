@@ -12,6 +12,7 @@
 //! (`snapshot`, `coming_times`, `shown_now`, `presented`, `poses`, `in_z_order`, `z_of`), and
 //! private view-building helpers (`snapshot_built`, `image_shown`, `text_shown`, `piece_shown`).
 
+use crate::doors::graphics as doors;
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -21,13 +22,10 @@ use super::resolve::{color_path, DOT_PREFIX, IMAGE_PREFIX};
 use super::types::{live_anim, Node, Pose, Shown, SAMPLING};
 use crate::apple::core_data::{progress, run_loop};
 use crate::apple::graphics::animation;
+use crate::apple::graphics::drawing::render::pieces::Piece;
 use crate::apple::graphics::drawing::{self, TextLook};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::layers;
-use crate::apple::media::media;
-use crate::apple::screens::controls;
-use crate::apple::screens::pickers::{self, Piece};
-use crate::apple::screens::tables;
 use crate::apple::screens::views::{self, property_get, view_state};
 use crate::apple_objects::runtime::{self, Id};
 
@@ -128,10 +126,10 @@ pub(super) fn z_of(view: Id) -> f64 {
 
 /// The view tree under `view`, built from scratch (no cache).
 fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
-    let _look = crate::apple::screens::traits::Look::of(view);
+    let _look = crate::doors::graphics::look_of(view);
     // Rows a table makes here missed this turn's layout pass: laid out now,
     // so buttons in them show their parts in this picture.
-    if Classes::is(view, classes.table) && tables::ensure_rows(view) {
+    if Classes::is(view, classes.table) && doors::ensure_rows(view) {
         runtime::send(view, "layoutIfNeeded", &[]);
     }
     let state = view_state(view);
@@ -146,18 +144,18 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
     if Classes::is(view, classes.image_view) {
         let mode = property_get(view, "contentMode").unwrap_or(0) as i64;
         // While it animates (startAnimating), the animation picture of the moment.
-        let image = match views::image_view_animating_at(view, now) {
+        let image = match doors::image_view_animating_at(view, now) {
             Some(image) => {
                 animated_image = Some((pictures.len(), mode));
                 image
             }
-            None => views::image_view_shown(view),
+            None => doors::image_view_shown(view),
         };
         // A button's part pressed or disabled is drawn darker (its draw mode).
-        pictures.extend(image_shown(views::image_view_drawn(view, image), mode, bounds));
+        pictures.extend(image_shown(doors::image_view_drawn(view, image), mode, bounds));
     }
     // A label that draws itself has its text in its layer's contents.
-    if Classes::is(view, classes.label) && !views::draws_itself(view) {
+    if Classes::is(view, classes.label) && !doors::draws_itself(view) {
         pictures.extend(text_shown(
             label_look_kept(view, (bounds.size.width, bounds.size.height)),
             bounds,
@@ -166,7 +164,7 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
     // A button's parts are its subviews; a press may last one frame, so the
     // pictures it would show have their files started now.
     if Classes::is(view, classes.button) {
-        controls::button_press_pictures(view).into_iter().for_each(start_files);
+        doors::button_press_pictures(view).into_iter().for_each(start_files);
     }
     if Classes::is(view, classes.progress) {
         // The track over the bounds, the part done from the left: each its picture or colour.
@@ -202,12 +200,12 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
     }
     let mut background = drawing::color_rgba(property_get(view, "background").unwrap_or(0) as Id);
     if Classes::is(view, classes.text_field) {
-        pictures.extend(controls::field_pieces(view, bounds).into_iter().filter_map(piece_shown));
+        pictures.extend(doors::field_pieces(view, bounds).into_iter().filter_map(piece_shown));
     }
     if Classes::is(view, classes.cell) {
-        background = tables::cell_fill(view).or(background);
+        background = doors::cell_fill(view).or(background);
     }
-    let picker_pieces = pickers::pieces(view);
+    let picker_pieces = doors::picker_pieces(view);
     let changing = picker_pieces.is_some()
         || Classes::is(view, classes.table)
         || Classes::is(view, classes.text_field)
@@ -262,8 +260,8 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
                 let mut mine = pictures.clone();
                 if let Some((at, mode)) = animated_image {
                     let image =
-                        views::image_view_animating_at(view, time).unwrap_or_else(|| views::image_view_shown(view));
-                    let image = views::image_view_drawn(view, image);
+                        doors::image_view_animating_at(view, time).unwrap_or_else(|| doors::image_view_shown(view));
+                    let image = doors::image_view_drawn(view, image);
                     if let (Some(shown), Some(slot)) = (image_shown(image, mode, bounds), mine.get_mut(at)) {
                         *slot = shown;
                     }
@@ -308,7 +306,7 @@ fn snapshot_built(view: Id, classes: &Classes, depth: usize) -> Node {
         hidden: property_get(view, "hidden").unwrap_or(0) != 0,
         alpha: shown.opacity,
         pictures,
-        video: media::shows_video(view),
+        video: doors::shows_video(view),
         changing,
         gl: state.layer != 0 && classes.is_gpu_layer(state.layer),
         gl_layer: if state.layer != 0 && classes.is_gpu_layer(state.layer) {

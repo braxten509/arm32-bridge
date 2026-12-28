@@ -9,10 +9,10 @@
 //! exceptions, host, internal threads, kernel, memory mapping and regions, ports, thread state, then dispatch
 //! queues, blocks, data, channels and objects), re-exports, test support modules, and `register`.
 
-mod blocks;
+pub mod blocks;
 mod channel_transfers;
 mod channels;
-mod data_objects;
+pub mod data_objects;
 mod dispatch;
 mod dispatch_blocks;
 mod dynamic_loader;
@@ -21,23 +21,23 @@ mod exception_delivery;
 mod exception_messages;
 mod exception_server;
 mod exceptions;
-mod host;
+pub mod host;
 mod internal_threads;
-mod kernel;
+pub mod kernel;
 mod legacy_loader;
 mod loaded_images;
 mod loader_facts;
 mod memory_mapping;
 mod memory_regions;
 mod messages;
-pub(crate) mod object_classes;
+pub mod object_classes;
 pub(crate) mod object_contexts;
 mod port_attributes;
 mod ports;
-mod queue_context;
-mod queue_functions;
-mod queue_records;
-mod queues;
+pub mod queue_context;
+pub mod queue_functions;
+pub mod queue_records;
+pub mod queues;
 pub(crate) mod register_state;
 mod remaining_calls;
 mod sync_turns;
@@ -45,39 +45,39 @@ mod thread_state;
 mod work_groups;
 
 #[cfg(feature = "own_tests")]
-pub(crate) mod test_blocks;
+pub mod test_blocks;
 
 #[cfg(feature = "own_tests")]
 mod mach_tests;
 
 use crate::loader::symbols::Registry;
 
-pub(crate) use blocks::BLOCK_HAS_COPY_DISPOSE;
+pub use blocks::BLOCK_HAS_COPY_DISPOSE;
 pub use blocks::{
     block_copy, block_drop, block_release, block_retain, block_retain_weakly, call_block, BlockHeader,
     MALLOC_BLOCK_CLASS,
 };
 pub(crate) use channels::{resume_channel, suspend_channel};
-pub(crate) use data_objects::nsdata_contents as dispatch_data_contents;
+pub use data_objects::nsdata_contents as dispatch_data_contents;
 pub(crate) use dispatch::TIMED_OUT;
 pub(crate) use dynamic_loader::find_symbol;
 pub(crate) use exception_delivery::{get_faulting_thread_state, set_faulting_thread_state, try_handle_mach_exception};
-pub(crate) use host::{host_clock, host_nanoseconds, MachTimespec};
-pub(crate) use kernel::{deadline_nanos, now_nanos, wall_nanos, wall_time};
+pub use host::{host_clock, host_nanoseconds, MachTimespec};
+pub use kernel::{deadline_nanos, now_nanos, wall_nanos, wall_time};
 pub(crate) use object_classes::ObjectKind;
-pub(crate) use queue_context::is_in_turn_of;
-pub(crate) use queue_functions::{closure_block, function_block, object_function_block, HEAP_BLOCK_FLAGS};
-pub(crate) use queue_records::{
+pub use queue_context::is_in_turn_of;
+pub use queue_functions::{closure_block, function_block, object_function_block, HEAP_BLOCK_FLAGS};
+pub use queue_records::{
     activate as activate_queue, dispatch_get_global_queue, resume as resume_game_queue, suspend as suspend_game_queue,
 };
-pub(crate) use queues::{dispatch_async, send_copied};
+pub use queues::{dispatch_async, send_copied};
 
 #[cfg(feature = "own_tests")]
 pub(crate) use dispatch::Workers;
 #[cfg(feature = "own_tests")]
 pub(crate) use kernel::vm_allocate;
 pub(crate) use kernel::APPLE_PAGE_SIZE;
-pub(crate) use queue_records::dispatch_queue_create;
+pub use queue_records::dispatch_queue_create;
 #[cfg(feature = "own_tests")]
 pub(crate) use queues::{resume_queue, suspend_queue};
 

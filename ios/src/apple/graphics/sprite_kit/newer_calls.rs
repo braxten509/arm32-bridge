@@ -378,7 +378,7 @@ extern "C" fn preload_atlases(class: Class, _: Sel, names: Id, block: usize) {
         .filter(|atlas| *atlas != 0)
         .collect();
     let list = collections::array_from(&atlases);
-    crate::apple::screens::controls::call_block_later_releasing(block, [0, list, 0], vec![list]);
+    crate::apple::core_data::run_loop::later::call_block_later_releasing(block, [0, list, 0], vec![list]);
 }
 
 // ----- Actions -----

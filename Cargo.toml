@@ -39,7 +39,7 @@ gamebridge-offline = { path = "offline_engine" }
 workspace = true
 
 [workspace]
-members = ["converter", "pacer", "ios", "ios/iphone_32bit_reader", "ios/parts/own_test", "offline_engine"]
+members = ["converter", "pacer", "ios", "ios/iphone_32bit_reader", "ios/parts/base", "ios/parts/graphics", "ios/parts/audio", "ios/parts/media", "ios/parts/screens", "ios/parts/services", "ios/parts/own_test", "offline_engine"]
 
 [workspace.lints.clippy]
 # JNI and Objective-C C-ABI entry points receive raw pointers by ABI contract.

@@ -8,7 +8,7 @@
 mod functions;
 mod made_up;
 mod names;
-pub(crate) mod objects;
+pub mod objects;
 #[cfg(feature = "own_tests")]
 mod tests;
 
@@ -199,22 +199,22 @@ fn with_tag(class: &str, tag: &str) -> impl Iterator<Item = &'static Kind> {
 }
 
 /// How a server names files with this ending, or nothing when the ending isn't known.
-pub(crate) fn mime_name_of_ending(ending: &str) -> Option<&'static str> {
+pub fn mime_name_of_ending(ending: &str) -> Option<&'static str> {
     with_tag(ENDING_CLASS, ending).find_map(|kind| kind.mime_names.first().copied())
 }
 
 /// The kind of files with this ending.
-pub(crate) fn kind_of_ending(ending: &str) -> Option<&'static str> {
+pub fn kind_of_ending(ending: &str) -> Option<&'static str> {
     with_tag(ENDING_CLASS, ending).next().map(|kind| kind.identifier)
 }
 
 /// The usual ending of files of this kind.
-pub(crate) fn ending_of_kind(identifier: &str) -> Option<&'static str> {
+pub fn ending_of_kind(identifier: &str) -> Option<&'static str> {
     find(identifier)?.endings.first().copied()
 }
 
 /// What the phone calls this kind, in words.
-pub(crate) fn words_of(identifier: &str) -> Option<&'static str> {
+pub fn words_of(identifier: &str) -> Option<&'static str> {
     find(identifier)
         .map(|kind| kind.words)
         .filter(|words| !words.is_empty())
@@ -230,7 +230,7 @@ fn ending_of(path: &str) -> &str {
 }
 
 /// The kind an item provider goes by: only the ending counts, not what lies there.
-pub(crate) fn kind_of_name(path: &str) -> String {
+pub fn kind_of_name(path: &str) -> String {
     let ending = ending_of(path);
     best_with_tag(ENDING_CLASS, ending, None).unwrap_or_else(|| made_up::identifier(ENDING_CLASS, ending, None))
 }
@@ -266,7 +266,7 @@ fn is_fitting_tag(class: &str, tag: &str) -> bool {
 // ----- What a kind is under -----
 
 /// All kinds above one, nearest first.
-pub(crate) fn above(identifier: &str) -> Vec<String> {
+pub fn above(identifier: &str) -> Vec<String> {
     let mut all: Vec<String> = match find(identifier) {
         Some(kind) => kind.parents.iter().map(|parent| parent.to_string()).collect(),
         None => made_up::parent_of(identifier).into_iter().collect(),
@@ -285,6 +285,6 @@ pub(crate) fn above(identifier: &str) -> Vec<String> {
 }
 
 /// Whether `identifier` is `parent` or under it.
-pub(crate) fn is_under(identifier: &str, parent: &str) -> bool {
+pub fn is_under(identifier: &str, parent: &str) -> bool {
     identifier.eq_ignore_ascii_case(parent) || above(identifier).iter().any(|one| one.eq_ignore_ascii_case(parent))
 }

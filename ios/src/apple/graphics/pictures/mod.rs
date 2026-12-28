@@ -13,17 +13,17 @@
 //! by public and crate-internal re-exports preserving the `pictures::*` API surface.
 
 mod cache;
-mod encode;
+pub mod encode;
 mod layers;
-pub(crate) mod live;
+pub mod live;
 mod resolve;
-mod schedule;
+pub mod schedule;
 mod snapshot;
-mod tick;
+pub mod tick;
 mod transitions;
 mod types;
 mod verify;
-mod view_shots;
+pub mod view_shots;
 mod walk;
 
 #[cfg(feature = "own_tests")]

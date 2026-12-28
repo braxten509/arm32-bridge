@@ -38,8 +38,8 @@ const SPACING: f64 = 8.0;
 pub(in crate::apple::screens::controls) struct Room {
     pub(in crate::apple::screens::controls) left: f64,
     pub(in crate::apple::screens::controls) right: f64,
-    pub(in crate::apple::screens::controls) width: f64,
-    pub(in crate::apple::screens::controls) height: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 /// Puts the middle of a navigation bar into the room between its sides.

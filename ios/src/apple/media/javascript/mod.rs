@@ -10,9 +10,10 @@
 //! Main parts, in order: submodule declarations for the C runtime, values, classes, objects,
 //! typed arrays, and Objective-C wrappers, followed by `register`.
 
+pub use gamebridge_base::apple::media::javascript::block_signature;
+
 mod bigint_and_promises;
 mod block_bridge;
-pub(crate) mod block_signature;
 mod class_callbacks;
 mod class_exotic;
 mod classes;

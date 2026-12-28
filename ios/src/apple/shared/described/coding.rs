@@ -13,7 +13,7 @@ use crate::apple::shared::properties::{property_get, property_set, property_set_
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// Lets a class and those built on it be saved in an archive and read back.
-pub(crate) fn add_coding(class_name: &str) {
+pub fn add_coding(class_name: &str) {
     let class = runtime::class_named(class_name);
     methods(
         class,

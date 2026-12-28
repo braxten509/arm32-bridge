@@ -12,10 +12,12 @@
 //! Objective-C methods, and coordinate-conversion Objective-C methods.
 
 use super::controller::linked_controller_view;
-use super::layout::{has_screen_scale, mark_display_pending, request_layout_for_change};
+use super::layout::{has_screen_scale, request_layout_for_change};
 use super::responder::resign_if_first_responder;
 use super::screen::{current_geometry, screen_points, Geometry};
-use super::view::{send_rect, view_frame, view_state, view_state_mut, view_state_raw};
+use super::state::{
+    convert_rect, mark_display_pending, send_rect, view_frame, view_state, view_state_mut, view_state_raw, window_of,
+};
 use super::window::{appeared, appearing, disappeared, disappearing, on_screen, take_out};
 use crate::apple::core_data::collections;
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
@@ -25,29 +27,12 @@ use crate::apple::screens::{gestures, touch, traits};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set};
-use crate::apple_objects::runtime::{self, lock, Class, Id, Sel};
+use crate::apple_objects::runtime::{self, Class, Id, Sel};
 
 const MAX_HIERARCHY_DEPTH: usize = 256;
 
-/// Walks superviews to find the enclosing `UIWindow` of `view`, or `0` when detached.
-pub(crate) fn window_of(view: Id) -> Id {
-    let mut current = view;
-    let window_class = runtime::class_named("UIWindow");
-    for _ in 0..MAX_HIERARCHY_DEPTH {
-        if current == 0 {
-            return 0;
-        }
-        let class = lock().class_of(current);
-        if lock().is_subclass(class, window_class) {
-            return current;
-        }
-        current = view_state(current).superview;
-    }
-    0
-}
-
 /// Removes `view` from its superview list and releases the superview's retained reference.
-pub(crate) fn detach(view: Id) {
+pub fn detach(view: Id) {
     detach_from_window(view, 0);
 }
 
@@ -69,29 +54,6 @@ fn detach_from_window(view: Id, new_window: Id) -> bool {
         counted::release(view);
     }
     true
-}
-
-/// Returns the smallest rectangle enclosing all four transformed corners of `rect`.
-pub(crate) fn convert_rect(transform: Transform, rect: Rect) -> Rect {
-    let (left, top, right, bottom) = (
-        rect.origin.x,
-        rect.origin.y,
-        rect.origin.x + rect.size.width,
-        rect.origin.y + rect.size.height,
-    );
-    let corners =
-        [(left, top), (right, top), (left, bottom), (right, bottom)].map(|(x, y)| geometry::apply(transform, x, y));
-    let (min_x, max_x) = corners
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), corner| {
-            (low.min(corner.0), high.max(corner.0))
-        });
-    let (min_y, max_y) = corners
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), corner| {
-            (low.min(corner.1), high.max(corner.1))
-        });
-    Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)
 }
 
 /// Registers subview, sizing, hit-testing, and coordinate-conversion methods on `UIView`.

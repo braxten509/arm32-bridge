@@ -21,12 +21,18 @@ default = ["games_32_bit", "swift_libraries"]
 # 32-bit (armv7) games: they run on the translator, which needs Unicorn.
 games_32_bit = ["arm32-bridge/translator", "dep:guest32-image"]
 # Swift's open libraries, packed in for the games that expect them on the phone.
-swift_libraries = []
+swift_libraries = ["gamebridge-base/swift_libraries"]
 # The own tests, inside the program: `ios-run own-tests`. For work on the PC only, never in an app.
-own_tests = ["dep:gamebridge-own-test", "dep:jni-sys", "dep:libmimalloc-sys"]
+own_tests = ["gamebridge-services/own_tests", "gamebridge-screens/own_tests", "gamebridge-media/own_tests", "gamebridge-audio/own_tests", "gamebridge-graphics/own_tests", "gamebridge-base/own_tests", "dep:gamebridge-own-test", "dep:jni-sys", "dep:libmimalloc-sys"]
 
 [dependencies]
 arm32-bridge = { path = "..", default-features = false }
+gamebridge-base = { path = "parts/base" }
+gamebridge-graphics = { path = "parts/graphics" }
+gamebridge-audio = { path = "parts/audio" }
+gamebridge-media = { path = "parts/media" }
+gamebridge-screens = { path = "parts/screens" }
+gamebridge-services = { path = "parts/services" }
 gamebridge-offline = { path = "../offline_engine" }
 gamebridge-own-test = { path = "parts/own_test", optional = true }
 # Tests drive the phone app's way in (java_text.rs) with a stand-in JNI table.
@@ -35,76 +41,14 @@ jni-sys = { version = "0.3", optional = true }
 libmimalloc-sys = { version = "0.1.49", features = ["extended"], optional = true }
 # Reads the Mach-O files of 32-bit games.
 guest32-image = { path = "iphone_32bit_reader", optional = true }
-aes = "0.8"
-blowfish = "0.9"
-cast5 = "0.11"
-cipher = "0.4"
-des = "0.8"
-# Ciphers with a proof, key pairs and signatures for Apple's CryptoKit.
-chacha20poly1305 = { version = "0.11", default-features = false }
-ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
-# Comparing secrets in constant time (BSD-3-Clause) and wiping them (used under its MIT license).
-subtle = { version = "2.6", default-features = false }
-zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
-ghash = "0.6"
-ml-dsa = { version = "0.1", default-features = false }
-ml-kem = { version = "0.3", features = ["hazmat"] }
-p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa"] }
-p384 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa"] }
-p521 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa"] }
-x25519-dalek = { version = "3", default-features = false }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-# Color profiles (ICC) for Core Graphics color spaces, used under its BSD-3-Clause license.
-moxcms = "0.8"
-dlmalloc = "0.2.14"
-# Japanese, Chinese and Korean text encodings.
-encoding_rs = "0.8"
 libc = "0.2.190"
-# Pure-Rust LZFSE and LZVN, the packing inside `Assets.car` picture packs.
-lzfse_rust = "0.2.1"
-# Pure-Rust Apple LZBITMAP (`ZBM\x09`) decoder, MIT-licensed.
-apple-lzbitmap = "0.1"
-# Full RFC 7932 Brotli encoder and decoder, BSD-3-Clause and MIT.
-brotli = { version = "9", default-features = false, features = ["std"] }
-miniz_oxide = "0.8"
-# bzip2 in Rust; Android has no public one.
-libbz2-rs-sys = "0.2.8"
 libsqlite3-sys = { version = "0.38.2", features = ["bundled"] }
 regex = "1.13.1"
-# Apple's text patterns (NSRegularExpression): look-around and back references, which `regex` lacks.
-fancy-regex = "0.22"
 # A fast hash for the bridge's lookup tables (apple_objects/runtime, iphone_32bit/objects).
 rustc-hash = "2.1"
-# Font files: glyph outlines and measures for NSString drawing.
-ttf-parser = { version = "0.25", default-features = false, features = ["std", "variable-fonts", "gvar-alloc"] }
-# Letters into glyphs as their writing asks (joined Arabic, Indian signs, pairs moved closer), and mixed directions.
-rustybuzz = { version = "0.20.1", default-features = false, features = ["std"] }
-# Checks spelling for UITextChecker with Hunspell word lists.
-spellbook = "0.4"
-unicode-bidi = { version = "0.3", default-features = false, features = ["std", "hardcoded-data"] }
-# Which writing a letter belongs to.
-unicode-script = "0.5.8"
-# UTS #46 internationalized domain names for ICU's `uidna_*` C API (MIT OR Apache-2.0).
-idna = "1.1"
-# Software ASTC decoding, for packed pictures stored in the graphics chip's own format.
-texture2ddecoder = "0.1.2"
-symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "pcm", "aac", "alac", "isomp4"] }
-# Embedded QuickJS engine backing Apple's JavaScriptCore C and Objective-C APIs.
-rquickjs-sys = { version = "0.15", features = ["bindgen"] }
-# RFC 6455 WebSocket handshake and frame codec for Apple's Network framework (plain TCP; no TLS).
-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
-
-[build-dependencies]
-cc = "1"
-miniz_oxide = "0.8"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni-sys = "0.3"
-
-# Software H.264 decode for local Linux PC test builds (`ios-run`) only; Android APKs use system
-# `AMediaCodec` exclusively so no source-built H.264 codec is shipped in release APKs.
-[target.'cfg(not(target_os = "android"))'.dependencies]
-openh264 = "0.9"
 
 [lints]
 workspace = true

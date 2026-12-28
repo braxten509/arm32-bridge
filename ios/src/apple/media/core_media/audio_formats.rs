@@ -1,7 +1,7 @@
 //! Sound format descriptions: their cookie, speaker layout, list of formats and comparisons.
 //!
 //! Used by `super::register` and `super` (`forget`). Uses `crate::apple::media::core_video` and
-//! `crate::apple::audio::audio_file::Asbd`.
+//! `crate::apple::shared::sound_format::Asbd`.
 //!
 //! Main parts, in order: what is kept per description, `register`, making, the kept bytes, the
 //! format list, comparing and summing up.
@@ -9,9 +9,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::apple::audio::audio_file::Asbd;
 use crate::apple::core_data::collections;
 use crate::apple::media::core_video::{make_audio_description_part, with_part_ref};
+use crate::apple::shared::sound_format::Asbd;
 use crate::apple_objects::runtime::{self, Id};
 use crate::loader::symbols::Registry;
 
@@ -67,7 +67,7 @@ pub(super) fn forget(object: Id) {
 }
 
 /// Returns a copy of the stored native-endian `AudioChannelLayout` bytes for `description`, if any.
-pub(in crate::apple::media) fn channel_layout_bytes(description: Id) -> Vec<u8> {
+pub fn channel_layout_bytes(description: Id) -> Vec<u8> {
     if description == 0 {
         return Vec::new();
     }
@@ -102,7 +102,7 @@ fn format_of(description: Id) -> Option<Asbd> {
 }
 
 /// What a sound format description says, for those outside who build formats from it.
-pub(crate) struct SoundDescription {
+pub struct SoundDescription {
     pub format: Asbd,
     /// The bytes of its `AudioChannelLayout` and of its magic cookie; empty when it has none.
     pub layout: Arc<Vec<u8>>,
@@ -110,7 +110,7 @@ pub(crate) struct SoundDescription {
 }
 
 /// Reads a sound format description; none for any other object.
-pub(crate) fn sound_description(description: Id) -> Option<SoundDescription> {
+pub fn sound_description(description: Id) -> Option<SoundDescription> {
     let format = format_of(description)?;
     let (layout, cookie) = kept()
         .as_ref()

@@ -48,7 +48,10 @@ cp "$OUT/libarm32_bridge.so" "$LIBS/libarm32_bridge.so"
 # first and 32-bit (ARMv7) ones an engine with the second.
 echo "== iPhone engines"
 build_iphone_engine() { # FEATURE LIBRARY
-    (cd "$ROOT" && ./build-phone.sh -q --lib -p gamebridge-ios --no-default-features --features "$1")
+    # The engine's parts are joined at the end (thin LTO), so a small function of a lower part is folded into its
+    # callers above as if all were one part. Cargo only does that for a library of one kind.
+    (cd "$ROOT" && CARGO_PROFILE_RELEASE_LTO=thin CARGO_COMMAND=rustc ./build-phone.sh -q --lib -p gamebridge-ios \
+        --no-default-features --features "$1" --crate-type cdylib)
     "$BIN/llvm-strip" -o "$LIBS/$2" "$OUT/libgamebridge_ios.so"
 }
 build_iphone_engine swift_libraries libgamebridge_ios.so

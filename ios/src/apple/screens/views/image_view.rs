@@ -11,7 +11,8 @@
 //! `image_view_shown`, `image_view_animating_at`), `register`, properties, and animation methods.
 
 use super::image::{image_info, image_size};
-use super::view::{view_init_with_frame, view_state};
+use super::state::view_state;
+use super::view::view_init_with_frame;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::{Point, Rect, Size};
 use crate::apple::graphics::{animation, drawing};

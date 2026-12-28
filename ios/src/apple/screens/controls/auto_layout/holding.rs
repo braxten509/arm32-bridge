@@ -214,7 +214,7 @@ pub(in crate::apple::screens) fn place_by_rules(view: Id) {
 }
 
 /// Hears that what `view` shows changed, and with it perhaps its intrinsic size, insets, or baseline.
-pub(crate) fn own_size_changed(view: Id) {
+pub fn own_size_changed(view: Id) {
     if in_use() {
         let notes = &view_state(view).automatic;
         if notes.placed_by_rules || notes.frame_counts {
@@ -225,7 +225,7 @@ pub(crate) fn own_size_changed(view: Id) {
 }
 
 /// Hears that `view` has a new frame that `super::passes` did not set.
-pub(crate) fn geometry_changed(view: Id) {
+pub fn geometry_changed(view: Id) {
     super::margins::view_geometry_changed(view);
     if !in_use() {
         return;
@@ -248,14 +248,14 @@ pub(crate) fn geometry_changed(view: Id) {
 }
 
 /// Hears that the scroll view `view` was scrolled.
-pub(crate) fn offset_changed(view: Id) {
+pub fn offset_changed(view: Id) {
     if in_use() && view_state(view).automatic.offset_counts {
         layout_changed(view);
     }
 }
 
 /// Hears that `view` has a new superview.
-pub(crate) fn joined(view: Id) {
+pub fn joined(view: Id) {
     super::margins::view_joined(view);
     /// The method name `updateConstraints`, and what `UIView` itself does for it.
     static PLAIN: OnceLock<(Sel, Option<usize>)> = OnceLock::new();
@@ -271,7 +271,7 @@ pub(crate) fn joined(view: Id) {
 }
 
 /// Hears that `view` is about to leave its superview: rules between its tree and the rest go.
-pub(crate) fn leaving(view: Id) {
+pub fn leaving(view: Id) {
     if !in_use() {
         return;
     }
@@ -288,7 +288,7 @@ pub(crate) fn leaving(view: Id) {
 }
 
 /// Hears that `view` ends: its rules go, and nothing leads to it any more.
-pub(crate) fn ended(view: Id) {
+pub fn ended(view: Id) {
     if !in_use() {
         return;
     }

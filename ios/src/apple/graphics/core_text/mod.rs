@@ -45,7 +45,7 @@ use crate::loader::symbols::Registry;
 pub(crate) use descriptor::descriptor_attributes;
 
 /// Whether a font has a shape of its own for `character`, as the font picker asks about languages.
-pub(crate) fn font_covers(font: crate::apple_objects::runtime::Id, character: char) -> bool {
+pub fn font_covers(font: crate::apple_objects::runtime::Id, character: char) -> bool {
     font::resolve_font_state(font).is_some_and(|state| font_metrics::glyph_for_character(&state, character) != 0)
 }
 pub(crate) use font_metrics::postscript_name_to_character;

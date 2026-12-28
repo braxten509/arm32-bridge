@@ -8,12 +8,13 @@
 //!
 //! Main parts, in order: the animation being described, `register`, its two methods, and making the animations.
 
+use super::state::view_state;
 use std::cell::RefCell;
 
 use super::animations::{
     animate_blocks, close_changes, inherited, model_value, open_block, view_timing, when_all_stopped, BlockTiming,
 };
-use super::view::{make_layer_for, view_state};
+use super::view::make_layer_for;
 use crate::apple::core_data::run_loop::{self, Work};
 use crate::apple::graphics::animation::{animate_view_keys, Value};
 use crate::apple::shared::object::class_methods;

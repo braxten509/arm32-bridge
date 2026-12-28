@@ -54,7 +54,7 @@ pub const NOTIFICATIONS: [&str; 6] = [
 
 /// Serializes tests that change the key window, edit text, or deliver touches against shared UIKit state.
 #[cfg(feature = "own_tests")]
-pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
+pub static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 // `UIControlEvents` flags for text field editing.
 const EDITING_DID_BEGIN: usize = 1 << 16;
@@ -459,7 +459,7 @@ mod tests {
     use super::super::touch::{deliver_in, Phase};
     use super::*;
     use crate::apple::shared::object::define_class;
-    use crate::loader::{java_text, run};
+    use crate::loader::run;
 
     static HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -554,12 +554,12 @@ mod tests {
         assert_eq!(shown(), Some(("a".to_string(), [0.0, 0.0, 0.0, 1.0])));
         // From the phone keyboard through JNI UTF-16: an emoji is two UTF-16 units.
         assert!(
-            java_text::type_through_jni("😀"),
+            crate::doors::screens::type_through_jni("😀"),
             "the string's characters were not released"
         );
         assert_eq!(text(), "a😀");
         assert_eq!(heard(), ["change 1,0 \"😀\"", "changed"]);
-        assert!(java_text::type_through_jni("\u{8}"));
+        assert!(crate::doors::screens::type_through_jni("\u{8}"));
         assert_eq!(text(), "a");
         assert_eq!(heard(), ["change 1,2 \"\"", "changed"]);
         type_text("bc");

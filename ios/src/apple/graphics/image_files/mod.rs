@@ -60,7 +60,7 @@ pub fn type_of_bytes(bytes: &[u8]) -> Option<Id> {
 }
 
 /// Encodes straight RGBA8 pixels using the crate's real encoder for `type_identifier`, if supported.
-pub(crate) fn encode_rgba(
+pub fn encode_rgba(
     type_identifier: &str,
     width: usize,
     height: usize,

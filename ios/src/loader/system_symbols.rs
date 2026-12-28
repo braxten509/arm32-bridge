@@ -41,10 +41,7 @@ pub fn find(name: &str, library: Option<&str>) -> Option<(usize, Kind)> {
         return Some((NOTHING.as_ptr() as usize, Kind::Data));
     }
     let plain = name.strip_prefix('_').unwrap_or(name);
-    if let Some(address) = name
-        .strip_prefix('_')
-        .and_then(crate::apple::graphics::opengl::core_function)
-    {
+    if let Some(address) = name.strip_prefix('_').and_then(crate::doors::base::graphics_function) {
         return Some((address, Kind::Function));
     }
     if let Some(address) = library.and_then(|library| same_library_function(library, plain)) {

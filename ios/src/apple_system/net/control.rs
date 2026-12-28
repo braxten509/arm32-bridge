@@ -57,7 +57,7 @@ extern "C" fn ios_check_fd_set(descriptor: i32, _set: *const libc::fd_set, unlim
 }
 
 /// Waits for descriptor readiness; Apple's `fd_set` bit layout matches the host's.
-pub(crate) extern "C" fn ios_select(
+pub extern "C" fn ios_select(
     count: i32,
     read: *mut libc::fd_set,
     write: *mut libc::fd_set,
@@ -313,11 +313,7 @@ pub(crate) extern "C" fn ios_poll(descriptors: *mut libc::pollfd, count: u32, ti
 }
 
 #[no_mangle]
-pub(crate) unsafe extern "C" fn ios_ioctl_handler(
-    descriptor: i32,
-    request: u64,
-    variadic_arguments: *const u64,
-) -> i32 {
+pub unsafe extern "C" fn ios_ioctl_handler(descriptor: i32, request: u64, variadic_arguments: *const u64) -> i32 {
     let argument = *variadic_arguments as usize;
     let host = match request {
         APPLE_FIONBIO => libc::FIONBIO as u64,

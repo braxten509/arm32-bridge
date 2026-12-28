@@ -18,30 +18,21 @@ mod placeholders;
 #[cfg(feature = "own_tests")]
 mod archive_tests;
 #[cfg(feature = "own_tests")]
-mod bridge_tests;
-#[cfg(feature = "own_tests")]
 mod decoder_tests;
 #[cfg(feature = "own_tests")]
 mod loading_tests;
 #[cfg(feature = "own_tests")]
-mod test_support;
+pub mod test_support;
 
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-use crate::apple_objects::runtime::{self, Class};
+pub(crate) use crate::apple::services::system::unarchiver::swapped_class;
 use crate::loader::symbols::Registry;
 
 pub use archive::{parse, struct_fields, Archive, ArchiveClass, ArchiveObject, Value};
 pub(in crate::apple::screens) use decoder::with_creator;
 pub use loader::{load_main_nib, load_main_nib_from, main_nib_name};
-
-/// Resolves a class swap, including game classes already mirrored into the runtime.
-pub(crate) fn swapped_class<'name>(names: impl IntoIterator<Item = &'name str>) -> Option<(&'name str, Class)> {
-    names
-        .into_iter()
-        .find_map(|name| runtime::existing_class(name, false).map(|class| (name, class)))
-}
 
 /// Registers `UINibDecoder`, connection and placeholder runtime classes, `UINib`, and bundle loading.
 pub fn register(_registry: &mut Registry) {

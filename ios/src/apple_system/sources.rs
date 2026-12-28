@@ -37,7 +37,7 @@ const FATAL_SIGNALS: [i32; 8] = [4, 5, 6, 8, 9, 10, 11, 12];
 
 /// What a source watches.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
+pub enum Kind {
     Timer,
     DataAdd,
     DataOr,
@@ -68,7 +68,7 @@ const KINDS: [(Kind, &str); 12] = [
     (Kind::MemoryPressure, "_dispatch_source_type_memorypressure"),
 ];
 
-pub(super) struct Source {
+pub struct Source {
     /// The object the game holds.
     object: usize,
     pub kind: Kind,
@@ -80,7 +80,7 @@ pub(super) struct Source {
     runner: usize,
 }
 
-pub(super) struct SourceState {
+pub struct SourceState {
     /// Where handlers go (`dispatch_set_target_queue` on the source changes it); held.
     queue: usize,
     pub handler: usize,
@@ -212,14 +212,14 @@ pub(super) fn schedule(source: &'static Source, state: &mut SourceState) {
     }
 }
 
-pub(super) fn suspend(source: &'static Source) {
+pub fn suspend(source: &'static Source) {
     let mut state = source.state.lock().unwrap();
     state.suspended += 1;
     changed(source, &state);
 }
 
 /// `dispatch_resume`: undoes a suspend, or activates a source never started.
-pub(super) fn resume(source: &'static Source) {
+pub fn resume(source: &'static Source) {
     let mut state = source.state.lock().unwrap();
     if state.suspended > 0 {
         state.suspended -= 1;

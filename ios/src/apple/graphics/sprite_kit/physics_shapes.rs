@@ -31,9 +31,9 @@ const LEAST_CELLS: f64 = 4.0;
 
 /// What a body looks like to the physics, in metres from its node.
 #[derive(Clone)]
-pub(crate) struct BodyShape {
-    pub(crate) pieces: Arc<Vec<Piece>>,
-    pub(crate) weight: Weight,
+pub struct BodyShape {
+    pub pieces: Arc<Vec<Piece>>,
+    pub weight: Weight,
 }
 
 impl BodyShape {
@@ -45,7 +45,7 @@ impl BodyShape {
     }
 
     /// A box of `size` points around `center`.
-    pub(crate) fn rectangle(size: Size, center: Point) -> BodyShape {
+    pub fn rectangle(size: Size, center: Point) -> BodyShape {
         let half = metres(size.width.abs() / 2.0, size.height.abs() / 2.0);
         if half.x == 0.0 || half.y == 0.0 {
             return BodyShape::of(Vec::new());
@@ -57,7 +57,7 @@ impl BodyShape {
         BodyShape::of(vec![Piece::Polygon { corners }])
     }
 
-    pub(crate) fn circle(radius: f64, center: Point) -> BodyShape {
+    pub fn circle(radius: f64, center: Point) -> BodyShape {
         BodyShape::of(vec![Piece::Circle {
             center: metres(center.x, center.y),
             radius: metres(radius.abs(), 0.0).x,
@@ -65,7 +65,7 @@ impl BodyShape {
     }
 
     /// Edges from each point to the next, in a loop when the last is the first again.
-    pub(crate) fn chain(points: &[Point]) -> BodyShape {
+    pub fn chain(points: &[Point]) -> BodyShape {
         let mut corners: Vec<Vector> = points.iter().map(|point| metres(point.x, point.y)).collect();
         corners.dedup_by(|later, earlier| {
             let apart = *later - *earlier;
@@ -132,7 +132,7 @@ impl BodyShape {
 }
 
 /// A place in points as metres. What isn't a number would spread through the whole world, so it is 0.
-pub(crate) fn metres(x: f64, y: f64) -> Vector {
+pub fn metres(x: f64, y: f64) -> Vector {
     let [x, y] = [x, y].map(|number| if number.is_finite() { number } else { 0.0 });
     vector(x / PIXELS_PER_METER, y / PIXELS_PER_METER)
 }
@@ -188,7 +188,7 @@ fn figures_of(path: Id) -> Vec<Vec<Point>> {
 }
 
 /// Apple asks for a convex shape; one that isn't is made of convex pieces here.
-pub(crate) fn solid_of(figures: Vec<Vec<Point>>) -> BodyShape {
+pub fn solid_of(figures: Vec<Vec<Point>>) -> BodyShape {
     let pieces = figures
         .into_iter()
         .flat_map(|figure| {
@@ -230,7 +230,7 @@ extern "C" fn body_edge_chain_path(_class: Class, _selector: Sel, path: Id) -> I
 }
 
 /// The lines of a path as walls.
-pub(crate) fn edges_of(path: Id, closed: bool) -> BodyShape {
+pub fn edges_of(path: Id, closed: bool) -> BodyShape {
     let pieces = figures_of(path)
         .into_iter()
         .flat_map(|mut figure| {

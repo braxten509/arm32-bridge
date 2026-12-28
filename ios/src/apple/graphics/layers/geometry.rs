@@ -155,7 +155,7 @@ pub fn to_root(layer: Id) -> Transform {
 }
 
 /// Computes the bounding box of a `size` rectangle anchored at `(0, 0)` after applying `transform`.
-pub(crate) fn transformed_box(size: Size, anchor_point: Point, transform: Transform) -> Rect {
+pub fn transformed_box(size: Size, anchor_point: Point, transform: Transform) -> Rect {
     let (left, top) = (-size.width * anchor_point.x, -size.height * anchor_point.y);
     let corners = [
         (left, top),
@@ -185,7 +185,7 @@ pub(crate) fn transformed_box(size: Size, anchor_point: Point, transform: Transf
 /// Computes the bounds size and anchor position that fit `rect` under `transform` for `-setFrame:`.
 ///
 /// Keeps `size` unchanged when `transform` flattens the box or produces negative dimensions.
-pub(crate) fn place_in_frame(size: Size, anchor_point: Point, transform: Transform, rect: Rect) -> (Size, Point) {
+pub fn place_in_frame(size: Size, anchor_point: Point, transform: Transform, rect: Rect) -> (Size, Point) {
     let (abs_xx, abs_xy, abs_yx, abs_yy) = (
         transform.a.abs(),
         transform.b.abs(),

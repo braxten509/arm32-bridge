@@ -103,7 +103,7 @@ define_property!(progress_image, pub set_progress_image, "progressImage", id, 0)
 define_property!(track_image, pub set_track_image, "trackImage", id, 0);
 
 /// Ends an active slide at `now` unless a newer slide started since and is still running.
-pub(crate) fn slide_over(bar: Id, now: f64) {
+pub fn slide_over(bar: Id, now: f64) {
     if let Some(sliding) = SLIDING.lock().unwrap().as_mut() {
         if sliding
             .get(&bar)
@@ -115,7 +115,7 @@ pub(crate) fn slide_over(bar: Id, now: f64) {
 }
 
 /// Starts sliding the drawn fill at `now` from its current visual position to `value`.
-pub(crate) fn slide_to(bar: Id, value: f32, now: f64) {
+pub fn slide_to(bar: Id, value: f32, now: f64) {
     let from = shown_progress_at(bar, now);
     set_progress(bar, 0, value);
     if from != progress(bar) {
@@ -130,7 +130,7 @@ pub(crate) fn slide_to(bar: Id, value: f32, now: f64) {
 
 /// Schedules periodic redraws until an animated fill change finishes.
 fn redraw_until(bar: Id, end: f64) {
-    crate::apple::graphics::pictures::draw_soon();
+    crate::doors::base::draw_soon();
     let now = run_loop::media_time();
     if now < end {
         run_loop::post_after(REDRAW_STEP_SECONDS, Box::new(move || redraw_until(bar, end)));

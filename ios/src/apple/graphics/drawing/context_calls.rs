@@ -25,7 +25,6 @@ use super::shapes::Outline;
 use super::text::{color_glyph, Line, LoadedFace, TextLook};
 use super::ui_image::uikit_image_from_cg;
 use crate::apple::graphics::geometry::{self, Point, Rect, Size, Transform, IDENTITY};
-use crate::apple::screens::views;
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::Registry;
@@ -88,7 +87,7 @@ pub fn set_stroke_in(context: Id, rgba: [f64; 4]) {
 }
 
 /// Returns a context's `(ctm, text_matrix, fill)`, if `context` is valid.
-pub(crate) fn context_text_style(context: Id) -> Option<(Transform, Transform, [f64; 4])> {
+pub fn context_text_style(context: Id) -> Option<(Transform, Transform, [f64; 4])> {
     let canvas_guard = canvas("CoreText", context)?;
     Some((
         canvas_guard.state.ctm,
@@ -98,13 +97,13 @@ pub(crate) fn context_text_style(context: Id) -> Option<(Transform, Transform, [
 }
 
 /// Returns a context's `(ctm, text_matrix)`, if `context` is valid.
-pub(crate) fn context_text_transform(context: Id) -> Option<(Transform, Transform)> {
+pub fn context_text_transform(context: Id) -> Option<(Transform, Transform)> {
     let canvas_guard = canvas("CoreText", context)?;
     Some((canvas_guard.state.ctm, canvas_guard.text_matrix))
 }
 
 /// Updates a context's text drawing position (`CGContextSetTextPosition` / CoreText advance).
-pub(crate) fn set_context_text_position(context: Id, position: Point) {
+pub fn set_context_text_position(context: Id, position: Point) {
     if let Some(mut canvas_guard) = canvas("CoreText", context) {
         canvas_guard.text_matrix.tx = position.x;
         canvas_guard.text_matrix.ty = position.y;
@@ -112,7 +111,7 @@ pub(crate) fn set_context_text_position(context: Id, position: Point) {
 }
 
 /// Draws a glyph that is a picture, like an emoji; false if this one is an outline.
-pub(crate) fn draw_color_glyph_in(context: Id, loaded: LoadedFace, glyph: u16, matrix: Transform) -> bool {
+pub fn draw_color_glyph_in(context: Id, loaded: LoadedFace, glyph: u16, matrix: Transform) -> bool {
     let Some(letter) = color_glyph(loaded, glyph) else {
         return false;
     };
@@ -268,13 +267,13 @@ pub(super) fn canvas(function: &str, context: Id) -> Option<MutexGuard<'static, 
     found
 }
 
-pub(crate) fn current_context() -> Id {
+pub fn current_context() -> Id {
     CONTEXTS.with(|stack| stack.borrow().last().map_or(0, |entry| entry.context))
 }
 
 /// Draws lines of a laid out text into the current context, without what lies behind the letters. Letters without a
 /// color of their own are black, whatever the context fills with.
-pub(crate) fn draw_lines_here(lines: &[Line], origin: (f64, f64)) {
+pub fn draw_lines_here(lines: &[Line], origin: (f64, f64)) {
     if let Some(mut surface) = canvas("-[NSLayoutManager drawGlyphsForGlyphRange:atPoint:]", current_context()) {
         let before = std::mem::replace(&mut surface.state.fill, [0.0, 0.0, 0.0, 1.0]);
         surface.draw_letters(lines, origin, None);
@@ -289,7 +288,7 @@ pub(super) fn draw_text_look(function: &str, context: Id, look: &TextLook, rect:
     }
 }
 
-pub(crate) extern "C" fn bitmap_context_create(
+pub extern "C" fn bitmap_context_create(
     data: *mut u8,
     width: usize,
     height: usize,
@@ -368,11 +367,11 @@ pub(super) extern "C" fn context_concat_ctm(context: Id, transform: Transform) {
     }
 }
 
-pub(crate) extern "C" fn context_translate_ctm(context: Id, tx: f64, ty: f64) {
+pub extern "C" fn context_translate_ctm(context: Id, tx: f64, ty: f64) {
     context_concat_ctm(context, Transform { tx, ty, ..IDENTITY });
 }
 
-pub(crate) extern "C" fn context_scale_ctm(context: Id, scale_x: f64, scale_y: f64) {
+pub extern "C" fn context_scale_ctm(context: Id, scale_x: f64, scale_y: f64) {
     context_concat_ctm(
         context,
         Transform {
@@ -518,7 +517,11 @@ pub(super) extern "C" fn context_draw_linear_gradient(
 }
 
 pub(super) extern "C" fn graphics_begin_image_context_with_options(size: Size, opaque: bool, scale: f64) {
-    let scale = if scale > 0.0 { scale } else { views::screen_points().2 };
+    let scale = if scale > 0.0 {
+        scale
+    } else {
+        crate::doors::graphics::screen_points().2
+    };
     let (width, height) = ((size.width * scale).ceil(), (size.height * scale).ceil());
     let info = ORDER_32_LITTLE | if opaque { NONE_SKIP_FIRST } else { PREMULTIPLIED_FIRST };
     if !(width >= 1.0 && height >= 1.0) {

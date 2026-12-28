@@ -21,7 +21,7 @@ mod mpeg_ts;
 mod presenter;
 mod segment_decode;
 mod session;
-mod stream_audio;
+pub mod stream_audio;
 mod summary;
 mod transfer;
 mod transport_security;

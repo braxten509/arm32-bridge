@@ -12,28 +12,28 @@ mod decimal_functions;
 mod decimal_number;
 mod formatter;
 mod formatter_extras;
-mod formatting;
-mod locale;
+pub mod formatting;
+pub mod locale;
 mod measurement;
-mod measurement_formatter;
+pub mod measurement_formatter;
 mod parsing;
 mod quantity_formatters;
 mod unit_table;
-mod units;
+pub mod units;
 
 #[cfg(feature = "own_tests")]
 mod numbers_tests;
 
-pub(crate) use formatting::group_digits_min;
+pub use formatting::group_digits_min;
 pub use formatting::{
     format_amount, format_number, Amount, Settings, STYLE_CURRENCY, STYLE_CURRENCY_ACCOUNTING, STYLE_CURRENCY_ISO,
     STYLE_CURRENCY_PLURAL, STYLE_DECIMAL, STYLE_NONE, STYLE_ORDINAL, STYLE_PERCENT, STYLE_SCIENTIFIC, STYLE_SPELL_OUT,
 };
-pub(crate) use locale::locale_identifier;
+pub use locale::locale_identifier;
 pub use locale::{currency_digits, currency_symbol, locale_info, LocaleInfo};
-pub(crate) use measurement_formatter::{format_unit_value, standalone_unit_label};
+pub use measurement_formatter::{format_unit_value, standalone_unit_label};
 pub use parsing::{parse_amount, parse_number};
-pub(crate) use units::{decode_double, encode_double};
+pub use units::{decode_double, encode_double};
 
 /// Registers `NSFormatter`, `NSNumberFormatter`, the `NSDecimal*` functions, and `NSDecimalNumber`'s
 /// arithmetic with its handler class.

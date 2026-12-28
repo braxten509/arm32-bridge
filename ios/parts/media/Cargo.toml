@@ -1,0 +1,29 @@
+[package]
+name = "gamebridge-media"
+version = "0.1.0"
+edition = "2021"
+description = "The media part of Game Bridge's iPhone layer: films, photos, web access and JavaScript"
+license = "GPL-2.0-or-later"
+
+[lib]
+path = "../../src/media.rs"
+
+[features]
+# The own tests of this part (see `ios/Cargo.toml`).
+own_tests = ["dep:gamebridge-own-test", "gamebridge-base/own_tests", "gamebridge-graphics/own_tests", "gamebridge-audio/own_tests"]
+
+[dependencies]
+gamebridge-base = { path = "../base" }
+gamebridge-graphics = { path = "../graphics" }
+gamebridge-audio = { path = "../audio" }
+gamebridge-own-test = { path = "../own_test", optional = true }
+aes = "0.8"
+cipher = "0.4"
+gamebridge-offline = { path = "../../../offline_engine" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+libc = "0.2.190"
+# Embedded QuickJS engine backing Apple's JavaScriptCore C and Objective-C APIs.
+rquickjs-sys = { version = "0.15", features = ["bindgen"] }
+
+[lints]
+workspace = true

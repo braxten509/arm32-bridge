@@ -204,7 +204,7 @@ fn method(class: Class, selector: Sel) -> Option<Method> {
 }
 
 /// How a 32-bit game passes the values of such a method, and whether a number in it is a C `float`.
-pub(crate) fn encoding(class: Class, selector: Sel) -> Option<(String, bool)> {
+pub fn encoding(class: Class, selector: Sel) -> Option<(String, bool)> {
     let method = method(class, selector)?;
     let code = method.code as char;
     let text = match method.task {

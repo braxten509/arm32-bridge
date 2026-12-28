@@ -13,6 +13,7 @@
 mod control_pieces;
 mod draw;
 mod gather;
+pub mod pieces;
 mod snapshot_cache;
 
 #[cfg(feature = "own_tests")]
@@ -23,7 +24,6 @@ use std::time::{Duration, Instant};
 use super::{canvas, context_restore_gstate, context_save_gstate, draw_log};
 use crate::apple::core_data::workers;
 use crate::apple::graphics::layers;
-use crate::apple::screens::views;
 use crate::apple_objects::runtime::{self, lock, Id};
 
 pub(super) use draw::content_rect;
@@ -41,7 +41,7 @@ pub fn render_layer(context: Id, layer: Id) {
     let view = layers::view_of(layer);
     if view != 0 {
         runtime::send(view, "layoutIfNeeded", &[]);
-        views::display_tree(view);
+        crate::doors::graphics::display_tree(view);
     }
     let began = Instant::now();
     let (cpu_began, waited_before) = (thread_cpu(), workers::WAITED.with(|wait_cell| wait_cell.get()));

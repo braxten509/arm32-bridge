@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// Block flags: on the heap (freed with its last reference), holding one reference.
-pub(crate) const HEAP_BLOCK_FLAGS: i32 = (1 << 24) | 2;
+pub const HEAP_BLOCK_FLAGS: i32 = (1 << 24) | 2;
 /// Most threads one `dispatch_apply` spreads over.
 const MAXIMUM_APPLY_THREADS: usize = 8;
 
@@ -50,12 +50,12 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 /// A new heap block, holding one reference, that calls `function(context)`.
-pub(crate) fn function_block(context: usize, function: usize) -> usize {
+pub fn function_block(context: usize, function: usize) -> usize {
     make_block(context, function, run_function_block)
 }
 
 /// A new heap block, holding one reference, that calls `function` with the context `object` has then.
-pub(crate) fn object_function_block(object: usize, function: usize) -> usize {
+pub fn object_function_block(object: usize, function: usize) -> usize {
     make_block(object, function, run_object_function_block)
 }
 
@@ -81,7 +81,7 @@ fn make_block(context: usize, function: usize, invoke: extern "C" fn(usize)) -> 
 }
 
 /// A heap block that runs `work`; it must be run exactly once.
-pub(crate) fn closure_block(work: Box<dyn FnOnce() + Send>) -> usize {
+pub fn closure_block(work: Box<dyn FnOnce() + Send>) -> usize {
     function_block(Box::into_raw(Box::new(work)) as usize, run_closure as usize)
 }
 

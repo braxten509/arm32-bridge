@@ -12,18 +12,19 @@
 //! `register`, and small cross-submodule helpers (`is_common_mode`, `mode_name`,
 //! `runtime_send_f64`).
 
-mod clock;
-mod display_link;
-mod loop_core;
+pub mod clock;
+pub mod display_link;
+pub mod later;
+pub mod loop_core;
 mod loop_work;
-mod perform;
+pub mod perform;
 mod port;
 mod running;
 mod socket_ports;
 #[cfg(feature = "own_tests")]
-mod test_turns;
+pub mod test_turns;
 mod thread;
-mod timer;
+pub mod timer;
 mod timer_blocks;
 pub(in crate::apple::core_data) mod timer_bridge;
 
@@ -39,11 +40,11 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 use crate::loader::symbols::Registry;
 
 #[cfg(feature = "own_tests")]
-pub(crate) use clock::lead_with_extra;
+pub use clock::lead_with_extra;
 pub use clock::{animation_time, media_time, set_animation_lead};
 #[cfg(feature = "own_tests")]
 pub use clock::{hold_media_time, with_animation_lead};
-pub(crate) use display_link::refresh_seconds;
+pub use display_link::refresh_seconds;
 pub(super) use loop_core::current_run_loop;
 pub(in crate::apple::core_data) use loop_core::{add_common_mode, is_loop_common_mode};
 pub use loop_core::{

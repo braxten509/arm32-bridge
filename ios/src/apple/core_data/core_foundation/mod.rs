@@ -11,21 +11,20 @@
 //! state, `register`, and shared allocator/message helpers.
 
 mod arrays;
-mod attributed_strings;
-mod bags;
-mod base_allocator;
-mod binary_heaps;
+pub mod bags;
+pub mod base_allocator;
+pub mod binary_heaps;
 mod bit_vector;
 mod bundle_resources;
 mod bundles;
-mod calendars;
-mod callbacks;
+pub mod calendars;
+pub mod callbacks;
 mod character_sets;
-mod collections_bridge;
+pub mod collections_bridge;
 mod constants;
 mod data_numbers;
-mod dates;
-mod dictionaries;
+pub mod dates;
+pub mod dictionaries;
 mod encodings;
 mod errors_uuids;
 mod extra_symbols;
@@ -36,31 +35,31 @@ mod locales;
 mod number_formatters;
 mod places;
 mod plugins;
-mod ports;
+pub mod ports;
 mod preferences;
 mod property_lists;
-pub(crate) mod read_streams;
+pub mod read_streams;
 mod run_loop_control;
-mod run_loop_observers;
-mod run_loop_sources;
-mod sets;
+pub mod run_loop_observers;
+pub mod run_loop_sources;
+pub mod sets;
 mod socket_registry;
-pub(crate) mod sockets;
+pub mod sockets;
 pub mod stream_clients;
 mod string_encodings;
 mod string_tokenizer;
 pub(super) mod string_transforms;
 mod strings;
-mod strings_extras;
+pub mod strings_extras;
 mod strings_search;
 mod time_zones;
-mod trees;
+pub mod trees;
 mod url_bookmarks;
 mod url_components;
 mod url_constants;
 mod url_resources;
 mod urls;
-pub(crate) mod write_streams;
+pub mod write_streams;
 
 #[cfg(feature = "own_tests")]
 mod core_foundation_extras_tests;
@@ -139,7 +138,6 @@ pub fn register(registry: &mut Registry) {
     sets::register(registry);
     trees::register(registry);
     binary_heaps::register(registry);
-    attributed_strings::register(registry);
     character_sets::register(registry);
     bit_vector::register(registry);
     urls::register(registry);
@@ -221,7 +219,7 @@ pub fn register(registry: &mut Registry) {
 }
 
 /// Frees `pointer` as `CFAllocatorDeallocate` does; `kCFAllocatorNull` leaves it alone.
-pub(crate) fn deallocate_with(allocator: Id, pointer: *mut u8) {
+pub fn deallocate_with(allocator: Id, pointer: *mut u8) {
     base_allocator::cf_allocator_deallocate(allocator, pointer);
 }
 

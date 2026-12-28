@@ -101,3 +101,12 @@ void main()
     assert!(fixed.contains("vec4 CommentedOut = vec4(0.0);"), "{fixed}");
     assert!(!fixed.contains("CommentedOut = vec4(0.0);\n#endif"), "{fixed}");
 }
+
+#[own_test]
+fn global_initializers_move_into_main() {
+    let source = "uniform float A;\nfloat B = A * 2.0;\nlowp vec2 C = vec2(A, 1.0), D;\nvoid main()\n{\n gl_FragColor = vec4(B);\n}\n";
+    let fixed = super::shaders::move_global_initializers(source);
+    assert!(fixed.contains("float B;"), "{fixed}");
+    assert!(fixed.contains("{\nB = A * 2.0;\n"), "{fixed}");
+    assert!(fixed.contains("lowp vec2 C = vec2(A, 1.0), D;"), "{fixed}");
+}

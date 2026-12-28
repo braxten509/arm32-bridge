@@ -16,9 +16,9 @@ use std::ffi::CString;
 use std::sync::{Mutex, OnceLock};
 
 use super::support::{define_network_class, read_cstring};
-use crate::apple::services::services::{INTERFACE_INDEX, INTERFACE_NAME};
 use crate::apple::shared::counted;
 use crate::apple_objects::runtime::{self, Class, Id};
+use crate::apple_system::net::{INTERFACE_INDEX, INTERFACE_NAME};
 use crate::loader::symbols::Registry;
 
 /// `nw_interface_type_t` values matching `<Network/interface.h>`.

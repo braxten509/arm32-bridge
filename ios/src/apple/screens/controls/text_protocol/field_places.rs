@@ -34,13 +34,13 @@ pub(super) fn register(class: Class) {
 
 /// A field's one line: its letters, and where they stand.
 struct Line {
-    units: Vec<u16>,
+    pub units: Vec<u16>,
     font: Id,
     secret: bool,
     /// Where the first letter starts, and the line's top and height.
-    left: f64,
-    top: f64,
-    height: f64,
+    pub left: f64,
+    pub top: f64,
+    pub height: f64,
 }
 
 impl Line {
@@ -124,7 +124,7 @@ pub(in crate::apple::screens::controls) fn highlight(field: Id) -> Option<Rect> 
     line.boxed(chosen)
 }
 
-pub(super) fn boxed(field: Id, units: Range<usize>) -> Option<Rect> {
+pub fn boxed(field: Id, units: Range<usize>) -> Option<Rect> {
     Line::of(field).boxed(units)
 }
 

@@ -61,7 +61,7 @@ fn locked() -> (Quiet, MutexGuard<'static, Option<Table>>) {
     (quiet, TABLE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
 }
 
-pub(crate) extern "C" fn open() -> i32 {
+pub extern "C" fn open() -> i32 {
     let poller = match Poller::new() {
         Ok(poller) => Arc::new(poller),
         Err(error) => return failure(error),
@@ -85,11 +85,11 @@ pub(crate) extern "C" fn open() -> i32 {
     descriptor
 }
 
-pub(crate) fn close(descriptor: i32) -> i32 {
+pub fn close(descriptor: i32) -> i32 {
     close_with(descriptor, || unsafe { libc::close(descriptor) })
 }
 
-pub(crate) fn close_with<ResultValue>(descriptor: i32, work: impl FnOnce() -> ResultValue) -> ResultValue {
+pub fn close_with<ResultValue>(descriptor: i32, work: impl FnOnce() -> ResultValue) -> ResultValue {
     if !ANY_QUEUE.load(Ordering::Acquire) {
         return work();
     }
@@ -103,7 +103,7 @@ pub(crate) fn close_with<ResultValue>(descriptor: i32, work: impl FnOnce() -> Re
 }
 
 /// Copies a descriptor through dup or one of the F_DUPFD commands.
-pub(crate) fn duplicate(source: i32, work: impl FnOnce() -> i32) -> i32 {
+pub fn duplicate(source: i32, work: impl FnOnce() -> i32) -> i32 {
     if !ANY_QUEUE.load(Ordering::Acquire) {
         return work();
     }
@@ -119,11 +119,11 @@ pub(crate) fn duplicate(source: i32, work: impl FnOnce() -> i32) -> i32 {
 }
 
 /// Replaces a descriptor atomically with respect to queue calls.
-pub(crate) fn duplicate_to(source: i32, destination: i32) -> i32 {
+pub fn duplicate_to(source: i32, destination: i32) -> i32 {
     duplicate_to_with(source, destination, || unsafe { libc::dup2(source, destination) })
 }
 
-pub(crate) fn duplicate_to_with(source: i32, destination: i32, work: impl FnOnce() -> i32) -> i32 {
+pub fn duplicate_to_with(source: i32, destination: i32, work: impl FnOnce() -> i32) -> i32 {
     if source == destination || !ANY_QUEUE.load(Ordering::Acquire) {
         return work();
     }

@@ -28,7 +28,7 @@ const CANCELED: isize = 1001;
 const FAILED: isize = 1004;
 
 /// Registers every class, constant and function of the framework.
-pub(crate) fn register(registry: &mut Registry) {
+pub fn register(registry: &mut Registry) {
     registry.data("ASAuthorizationScopeEmail", leak(string::make("email")));
     requests::register(registry);
     credentials::register();

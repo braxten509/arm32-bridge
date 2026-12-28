@@ -9,7 +9,7 @@
 mod large_content;
 mod properties;
 mod rotors;
-mod settings;
+pub mod settings;
 
 pub use settings::{set_announcer, set_device_settings};
 

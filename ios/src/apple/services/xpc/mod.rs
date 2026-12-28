@@ -16,7 +16,7 @@ mod values;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{define_class, methods};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
-use crate::apple_system::mach::object_classes::{self, ObjectKind};
+pub use crate::apple_system::mach::object_classes::{self, ObjectKind};
 use crate::loader::symbols::{lasting_text, leak, Registry};
 use connections::ConnectionState;
 use std::collections::HashMap;

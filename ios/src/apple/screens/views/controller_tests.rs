@@ -10,6 +10,7 @@
 //! Main parts, in order: test helpers, controller-linking and legacy-frame tests, container
 //! transition tests, default view and child-notification tests, and window visibility test.
 
+use super::state::view_state;
 use crate::apple::screens::typing::TEST_LOCK;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
@@ -20,7 +21,7 @@ use super::controller::{
 };
 use super::hierarchy::{attach, attach_with_geometry, controller_child_frame};
 use super::screen::{geometry_for, screen_bounds};
-use super::view::{view_autoresizing, view_init_with_frame, view_state};
+use super::view::{view_autoresizing, view_init_with_frame};
 use super::window::{key_window, window_make_key, KEY_WINDOW, WINDOWS};
 use crate::apple::core_data::plist::Value;
 use crate::apple::graphics::geometry::{Rect, Size, IDENTITY};

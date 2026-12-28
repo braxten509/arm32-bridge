@@ -209,4 +209,34 @@ mod tests {
         assert!(table.get_for("frame", layer).is_none());
         assert!(FrameworkSelectors::parse("a:\tv@:@\tclass:X\na:\tv@:i\tclass:X\n").is_err());
     }
+
+    /// Checks 32-bit selector table encodings for `UIImageView` animations and `CAShapeLayer` dash phase.
+    #[own_test]
+    fn image_view_animation_and_dash_phase_selectors_have_32_bit_rows() {
+        let table = FrameworkSelectors::builtin();
+        let image_view = |class: &str| class == "UIImageView";
+        for (selector, encoding) in [
+            ("animationImages", "@@:"),
+            ("setAnimationImages:", "v@:@"),
+            ("highlightedAnimationImages", "@@:"),
+            ("setHighlightedAnimationImages:", "v@:@"),
+            ("animationDuration", "d@:"),
+            ("setAnimationDuration:", "v@:d"),
+            ("animationRepeatCount", "i@:"),
+            ("setAnimationRepeatCount:", "v@:i"),
+            ("startAnimating", "v@:"),
+            ("stopAnimating", "v@:"),
+            ("isAnimating", "c@:"),
+            ("lineDashPhase", "f@:"),
+            ("setLineDashPhase:", "v@:f"),
+        ] {
+            let row = table.get_for(selector, image_view).map(|row| row.encoding);
+            assert_eq!(row, Some(encoding), "{selector}");
+        }
+        let view_class = table.get_for("setAnimationRepeatCount:", |_| false).unwrap();
+        assert!(
+            view_class.real_float && view_class.encoding == "v@:f",
+            "UIView's class method keeps its C float"
+        );
+    }
 }

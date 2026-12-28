@@ -27,7 +27,7 @@ const CURRENT_TASK: u32 = 0;
 static PENDING: Mutex<Option<HashMap<usize, Vec<(usize, usize)>>>> = Mutex::new(None);
 
 /// Registers the three deallocator blocks and the `NSData` initializer that takes one.
-pub(crate) fn register(registry: &mut Registry) {
+pub fn register(registry: &mut Registry) {
     // Read from the table in hand: `lookup` would take the lock registration already holds.
     let isa = registry.get("_NSConcreteGlobalBlock").map_or(0, |(address, _)| address);
     let descriptor = leak([0usize, std::mem::size_of::<BlockHeader>(), 0, 0]) as *const [usize; 4];

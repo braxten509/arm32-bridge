@@ -7,7 +7,7 @@
 use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// What the method `name`, which takes nothing, answers; the zero value if there is no such method or object.
-pub(crate) fn ask<Answer: Copy + Default>(object: Id, name: &str) -> Answer {
+pub fn ask<Answer: Copy + Default>(object: Id, name: &str) -> Answer {
     let selector = runtime::sel(name);
     match runtime::imp_to_tell(object, selector) {
         Some(imp) if object != 0 => {

@@ -14,6 +14,7 @@ mod mp4_pcm;
 mod streams;
 mod writer;
 
+pub use crate::apple::shared::sound_format::Asbd;
 use std::io::Read;
 
 pub(crate) use handles::{append_bytes_to_file, property, snapshot_file};
@@ -42,27 +43,6 @@ pub(super) const ASBD_SIZE: usize = 40;
 
 const MAX_CHANNELS: u32 = 64;
 const MAX_SAMPLE_RATE: f64 = 1e7;
-
-/// `AudioStreamBasicDescription`, matching iOS's 40-byte C layout.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
-pub struct Asbd {
-    pub rate: f64,
-    pub format: u32,
-    pub flags: u32,
-    pub bytes_per_packet: u32,
-    pub frames_per_packet: u32,
-    pub bytes_per_frame: u32,
-    pub channels: u32,
-    pub bits: u32,
-    pub reserved: u32,
-}
-
-impl Asbd {
-    pub unsafe fn read(pointer: *const u8) -> Asbd {
-        (pointer as *const Asbd).read_unaligned()
-    }
-}
 
 /// Byte span and frame count for one packet inside a parsed audio container.
 #[derive(Clone, Copy, Debug, PartialEq)]

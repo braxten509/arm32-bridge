@@ -2,7 +2,7 @@
 //!
 //! Used by `super::{lifetime, mod, samples, texture_cache, core_video_tests}` and
 //! `super::super::video_assets`. Uses `super::{lifetime, texture_cache}`,
-//! `crate::apple::audio::sound`, `crate::apple_objects::runtime`, `crate::apple::core_data::string`, and
+//! `crate::apple::shared::sound_format`, `crate::apple_objects::runtime`, `crate::apple::core_data::string`, and
 //! `crate::loader::symbols`.
 //!
 //! Main parts, in order: return-code and pixel-format constants, `Plane` and `PixelBuffer` types,
@@ -11,10 +11,10 @@
 use super::block_memory::BorrowedMemory;
 use super::lifetime::{new_object, released, retained};
 use super::{metal_texture_cache, texture_cache};
-use crate::apple::audio::sound;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::io_surface;
 use crate::apple::shared::counted;
+use crate::apple::shared::sound_format;
 use crate::apple_objects::runtime::Id;
 use crate::loader::symbols::{leak, Registry};
 use std::collections::HashMap;
@@ -492,7 +492,10 @@ pub(super) extern "C" fn pixel_buffer_create(
         }
     }
     let Some(buffer) = PixelBuffer::new(format, width, height) else {
-        crate::log!("CoreVideo: pixel format {} isn't supported", sound::four_cc(format));
+        crate::log!(
+            "CoreVideo: pixel format {} isn't supported",
+            sound_format::four_cc(format)
+        );
         return RETURN_INVALID_PIXEL_FORMAT;
     };
     unsafe { *out = make_buffer(buffer) };

@@ -421,7 +421,7 @@ fn scroll_tracking_puts_main_loop_in_tracking_mode() {
         string::make("UITrackingRunLoopMode"),
     );
     let turn = || run_loop_until(&SCROLL_LOOP, Some(ALREADY_OVER), true, DEFAULT_MODE);
-    crate::apple::screens::controls::set_test_tracking(Some(true));
+    crate::doors::base::set_test_tracking(Some(true));
     turn();
     assert_eq!(
         DEFAULT_FIRED.load(Ordering::SeqCst),
@@ -433,12 +433,12 @@ fn scroll_tracking_puts_main_loop_in_tracking_mode() {
         1,
         "a tracking-mode timer fires then"
     );
-    crate::apple::screens::controls::set_test_tracking(Some(false));
+    crate::doors::base::set_test_tracking(Some(false));
     turn();
     assert_eq!(
         DEFAULT_FIRED.load(Ordering::SeqCst),
         1,
         "and fires again when the scroll ends"
     );
-    crate::apple::screens::controls::set_test_tracking(None);
+    crate::doors::base::set_test_tracking(None);
 }

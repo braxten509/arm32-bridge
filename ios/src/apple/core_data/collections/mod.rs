@@ -12,19 +12,19 @@
 //! `register` and `raise_named`, shared retention/storage/exception helpers, sorting helpers, and
 //! shared plist file reading/writing methods.
 
-mod array;
+pub mod array;
 mod array_extras;
 mod array_operations;
 mod cache;
-mod dictionary;
+pub mod dictionary;
 mod dictionary_operations;
 mod enumerator;
 mod hash_order;
-mod index_set;
+pub mod index_set;
 mod index_set_ranges;
 mod literals;
 mod map_table;
-mod number;
+pub mod number;
 mod ordered_set;
 mod pointer_array;
 mod pointer_entries;
@@ -32,7 +32,7 @@ mod pointer_tables;
 pub(crate) mod printing;
 mod subclasses;
 pub(crate) mod table;
-mod value;
+pub mod value;
 
 #[cfg(feature = "own_tests")]
 mod collection_tests;
@@ -64,7 +64,7 @@ pub use dictionary::{
 };
 pub use enumerator::{enumerator, enumerator_for};
 pub use index_set::{index_set, Ranges};
-pub(crate) use number::general_text;
+pub use number::general_text;
 pub use number::{
     decimal_number, decimal_object, decimal_of, is_number, number, number_as_f64, number_as_i64, number_bool,
     number_float, number_int, number_is_bool, number_is_float, number_unsigned, number_unsigned_value, store_decimal,
@@ -150,7 +150,7 @@ pub(crate) fn saved_object(coder: Id, key: &str, classes: &[&str]) -> Id {
 }
 
 /// Raises a Foundation `NSException` named `name` with `reason`.
-pub(crate) fn raise_named(name: &str, reason: String) {
+pub fn raise_named(name: &str, reason: String) {
     let created = runtime::send(
         runtime::class_named("NSException"),
         "exceptionWithName:reason:userInfo:",

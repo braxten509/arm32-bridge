@@ -216,7 +216,7 @@ impl Context {
 }
 
 /// Used by the 32-bit bridge with an adapted callback and context.
-pub(crate) fn set_callback(target: Id, callback: Option<Arc<Callback>>) -> bool {
+pub fn set_callback(target: Id, callback: Option<Arc<Callback>>) -> bool {
     let previous = {
         let mut locked = targets();
         let Some(state) = locked.as_mut().and_then(|all| all.get_mut(&target)) else {
@@ -297,7 +297,7 @@ fn same(first: &Route, second: &Route) -> bool {
 }
 
 #[cfg(target_os = "android")]
-pub(super) fn changed(path: connectivity::Path) {
+pub fn changed(path: connectivity::Path) {
     let ids: Vec<Id> = targets().iter().flat_map(|all| all.keys().copied()).collect();
     for target in ids {
         schedule_update(target, path);

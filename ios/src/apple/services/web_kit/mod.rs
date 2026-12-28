@@ -31,12 +31,12 @@ use crate::loader::symbols::Registry;
 pub(super) const ERROR_DOMAIN: &str = "WKErrorDomain";
 
 /// The cookies of a store that a request for an address carries.
-pub(crate) fn matching_cookies(store: Id, url: Id) -> Vec<Id> {
+pub fn matching_cookies(store: Id, url: Id) -> Vec<Id> {
     cookies::matching_cookies(store, url)
 }
 
 /// Registers every WebKit class and method beyond the web view's own settings.
-pub(crate) fn register(registry: &mut Registry) {
+pub fn register(registry: &mut Registry) {
     values::register();
     history::register();
     loading::register();

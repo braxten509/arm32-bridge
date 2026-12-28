@@ -35,9 +35,9 @@ pub(super) struct Policy {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Limits {
-    pub(crate) idle: Duration,
-    pub(crate) resource: Duration,
+pub struct Limits {
+    pub idle: Duration,
+    pub resource: Duration,
 }
 
 impl Limits {
@@ -71,7 +71,7 @@ impl Policy {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Failure {
+pub enum Failure {
     Offline,
     Connect,
     Timeout,
@@ -265,12 +265,12 @@ fn copy_pieces(
 
 #[cfg(target_os = "android")]
 pub(super) fn live(request: &Request, limits: Limits, path: Option<&Path>, task: Id) -> Result<Response, Failure> {
-    crate::loader::android_http::perform_live_http(request, limits, path, task)
+    crate::doors::media::perform_live_http(request, limits, path, task)
 }
 
 /// Receives progress from Android after a download chunk reaches disk.
 #[cfg(target_os = "android")]
-pub(crate) fn android_progress(task: Id, count: u64, total: u64, expected: Option<u64>) -> bool {
+pub fn android_progress(task: Id, count: u64, total: u64, expected: Option<u64>) -> bool {
     if let Some(most) = film_fetch::limit() {
         return total <= most;
     }

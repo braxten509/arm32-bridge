@@ -123,13 +123,13 @@ pub(super) struct ListLevel {
 #[derive(Clone, PartialEq)]
 pub(super) struct Paragraph {
     /// `NSTextAlignment`: 0 left, 1 middle, 2 right, 3 both edges, 4 by language.
-    pub(super) alignment: i64,
-    pub(super) first_indent: f64,
-    pub(super) indent: f64,
-    pub(super) tail: f64,
+    pub alignment: i64,
+    pub first_indent: f64,
+    pub indent: f64,
+    pub tail: f64,
     pub(super) before: f64,
     pub(super) after: f64,
-    pub(super) line_spacing: f64,
+    pub line_spacing: f64,
     pub(super) least_height: f64,
     pub(super) most_height: f64,
     pub(super) height_multiple: f64,
@@ -137,7 +137,7 @@ pub(super) struct Paragraph {
     /// `NSWritingDirection`: -1 by language, 0 to the right, 1 to the left.
     pub(super) direction: i64,
     /// Nothing for the usual tabs.
-    pub(super) tabs: Option<Vec<Tab>>,
+    pub tabs: Option<Vec<Tab>>,
     pub(super) tab_interval: f64,
     pub(super) lists: Vec<ListLevel>,
 }
@@ -166,7 +166,7 @@ impl Default for Paragraph {
 
 /// Text that looks the same from its first letter to its last.
 pub(super) struct Piece {
-    pub(super) text: String,
+    pub text: String,
     pub(super) look: Look,
     pub(super) paragraph: Option<Paragraph>,
 }
@@ -190,6 +190,6 @@ pub(super) enum Fact {
 /// A document: its text and the facts about it, by Apple's names.
 #[derive(Default)]
 pub(super) struct Document {
-    pub(super) pieces: Vec<Piece>,
+    pub pieces: Vec<Piece>,
     pub(super) facts: Vec<(&'static str, Fact)>,
 }

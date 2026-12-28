@@ -8,14 +8,14 @@
 //! Main parts, in order: timing constants, active-transition tracking, `modal_transition_running`,
 //! `complete_after`, and modal transition animation helpers.
 
+use super::state::{view_state, window_of};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use super::animations::{view_curve, view_timing};
-use super::hierarchy::window_of;
 use super::screen::{screen_points, window_turn};
 use super::transitions::add_view_transition;
-use super::view::{view_center, view_layer, view_set_center, view_state};
+use super::view::{view_center, view_layer, view_set_center};
 use super::window::take_out;
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::animation::{self, Value};

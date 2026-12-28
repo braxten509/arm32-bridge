@@ -28,7 +28,7 @@ struct EdgeInsets {
 }
 
 /// Parses up to `COUNT` numbers in order from `text` (missing entries default to `0.0`, as UIKit gives).
-pub(crate) fn numbers<const COUNT: usize>(text: &str) -> [f64; COUNT] {
+pub fn numbers<const COUNT: usize>(text: &str) -> [f64; COUNT] {
     let mut output = [0.0; COUNT];
     let parsed = text
         .split(|character: char| !(character.is_ascii_digit() || matches!(character, '.' | '-' | '+' | 'e' | 'E')))
@@ -68,12 +68,12 @@ pub(super) fn number_text(value: f64) -> String {
 }
 
 /// `{x, y}`, also used for a size's width and height.
-pub(crate) fn pair_text(first: f64, second: f64) -> String {
+pub fn pair_text(first: f64, second: f64) -> String {
     format!("{{{}, {}}}", number_text(first), number_text(second))
 }
 
 /// `{{x, y}, {width, height}}`.
-pub(crate) fn rect_text(rect: Rect) -> String {
+pub fn rect_text(rect: Rect) -> String {
     format!(
         "{{{}, {}}}",
         pair_text(rect.origin.x, rect.origin.y),

@@ -4,7 +4,7 @@
 //! classes so existing playback hooks are preserved via `add_missing_methods`.
 //!
 //! Uses `super::video_player::CmTime`, `crate::apple::core_data::{collections, string}`,
-//! `crate::apple::graphics::geometry::Size`, `crate::apple::screens::controls::call_block_later`,
+//! `crate::apple::graphics::geometry::Size`, `crate::apple::core_data::run_loop::later::call_block_later`,
 //! `crate::apple::shared::{counted, object, properties, stubs}`, `crate::apple_objects::runtime`,
 //! and `crate::apple_system::mach`.
 //!
@@ -13,9 +13,9 @@
 //! `MPMoviePlayerController` extras.
 
 use super::video_player::CmTime;
+use crate::apple::core_data::run_loop::later::call_block_later;
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::geometry::Size;
-use crate::apple::screens::controls::call_block_later;
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set, property_set_object};

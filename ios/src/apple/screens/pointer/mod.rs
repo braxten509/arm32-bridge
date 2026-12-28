@@ -7,7 +7,7 @@
 
 mod appearance;
 mod band;
-mod cursor;
+pub mod cursor;
 mod hover;
 mod pointing;
 mod shapes;

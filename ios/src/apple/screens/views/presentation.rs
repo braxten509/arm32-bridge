@@ -11,7 +11,7 @@
 //! queue draining (`drain_modal_queue`), presentation entry points, and Objective-C methods.
 
 use super::appearance_queue::{before_layout, defers_appearance};
-use super::hierarchy::{attach, window_of};
+use super::hierarchy::attach;
 pub(in crate::apple::screens) use super::modal_dismiss::close_shown;
 use super::modal_dismiss::{around, close_presented_inner, is_busy, stack_above};
 pub(super) use super::modal_dismiss::{close_presented, dismiss};
@@ -22,7 +22,7 @@ use super::modal_motion::{
 pub(super) use super::modal_motion::{complete_after, next_modal_token};
 use super::passing::Passing;
 use super::screen::place_upright;
-use super::view::view_state;
+use super::state::{view_state, window_of};
 use super::window::{
     appeared_at_once, did_appear, did_disappear, disappeared_at_once, key_window, put_on_screen, take_out,
 };

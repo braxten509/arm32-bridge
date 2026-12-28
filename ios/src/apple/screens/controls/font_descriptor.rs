@@ -3,7 +3,7 @@
 //! Used by `controls::register` and `controls::fonts` (`+fontWithDescriptor:size:` and
 //! `-fontDescriptor`). Interoperates with CoreText's shared attribute key strings.
 //!
-//! Uses `super::{dynamic_type, font_descriptor_traits, fonts, helpers, text_styles}`, `crate::apple::core_data::{collections, string}`,
+//! Uses `super::{dynamic_type, font_descriptor_traits, fonts, text_styles}`, `crate::apple::core_data::{collections, string}`,
 //! `crate::apple::graphics::{drawing, geometry}`, `crate::apple::shared::{object, properties}`,
 //! `crate::apple_objects::runtime`, and `crate::loader::symbols`.
 //!
@@ -20,7 +20,6 @@ use super::font_descriptor_traits::{
     attributes_with_design, attributes_with_traits, font_of_attributes, traits_of_attributes,
 };
 use super::fonts::{family_name_of, font, font_name_and_size, font_with_style, SYSTEM_FONT};
-use super::helpers::{class_is, get_id, text_of, OBJECT_INSTANCE_SIZE};
 use super::text_styles::{StyleForm, LINE_STEP};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::core_text::{even_digit_settings, wants_even_digits};
@@ -32,6 +31,7 @@ use crate::apple::graphics::geometry::{Transform, IDENTITY};
 use crate::apple::shared::counted;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_set_object;
+use crate::apple::shared::readers::{class_is, get_id, text_of, OBJECT_INSTANCE_SIZE};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::symbols::{leak, Registry};
 
@@ -73,7 +73,7 @@ const EXTRA_DESCRIPTOR_CONSTANTS: [(&str, &str); 10] = [
 ];
 
 /// Registers `UIFontDescriptor` and the additional UIKit font-descriptor string constants.
-pub(super) fn register(registry: &mut Registry) {
+pub fn register(registry: &mut Registry) {
     for (symbol_name, string_value) in EXTRA_DESCRIPTOR_CONSTANTS {
         registry.data(symbol_name, leak(string::make(string_value)));
     }

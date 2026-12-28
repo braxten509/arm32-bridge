@@ -6,13 +6,7 @@
 //! Main parts, in order: feature submodules (`audio`, `core_data`, `graphics`, `media`, `screens`,
 //! `services`, `shared`), public `register`, and `immutable_copies` for value-like classes.
 
-pub mod audio;
-pub mod core_data;
-pub mod graphics;
-pub mod media;
-pub mod screens;
-pub mod services;
-pub mod shared;
+pub use gamebridge_services::apple::{audio, core_data, graphics, media, screens, services, shared};
 
 use crate::apple_objects::runtime::{class_named, Id, Sel};
 use crate::loader::symbols::Registry;
@@ -109,10 +103,12 @@ pub fn register(registry: &mut Registry) {
     core_data::numbers::register(registry);
     core_data::scanner::register(registry);
     core_data::core_foundation::register(registry);
+    core_data::core_foundation::attributed_strings::register(registry);
     core_data::system_version::register(registry);
     core_data::invocation::register(registry);
     core_data::operations::register(registry);
     services::small_classes::register(registry);
+    services::credentials::register();
     core_data::exception::register(registry);
     audio::audio_file::register(registry);
     audio::audio_file_stream::register(registry);

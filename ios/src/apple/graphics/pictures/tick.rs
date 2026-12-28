@@ -11,6 +11,7 @@
 //! commit-skip/frame helpers (`first_frame`, `tick_may_skip`, `animating_on_screen`,
 //! `coming_frames`), and private helpers (`screen_frames`, `log_not_live`).
 
+use crate::doors::graphics as doors;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once};
@@ -36,8 +37,6 @@ use super::verify::{
 use super::walk::frames;
 use crate::apple::core_data::run_loop;
 use crate::apple::graphics::{animation, drawing, eagl, layers, metal};
-use crate::apple::media::media;
-use crate::apple::screens::views;
 use crate::apple_objects::runtime::Id;
 
 thread_local! {
@@ -95,7 +94,7 @@ pub fn tick() {
     // pace while making one takes most of a refresh.
     let started = Instant::now();
     // Views that draw themselves (-drawRect:) are drawn before they are shown.
-    views::display_pass();
+    doors::display_pass();
     // A turn with nothing new: run the commit and skip the rebuild (kept off
     // by IOS_PICTURES_FULL=1; IOS_PICTURES_VERIFY=1 rebuilds to check).
     // Only animations on the screen's layers count (`animating_on_screen`).
@@ -122,7 +121,7 @@ pub fn tick() {
     mark_committed();
     commit_dirty();
     let classes = Classes::find();
-    let windows = views::drawn_windows();
+    let windows = doors::drawn_windows();
     // As Apple's commit draws new layers' contents before their animations
     // begin, the new pictures are made first: making them (SpellCraft's spell
     // panel cards, ~200 ms on the phone) used up a 0.2 s slide before its
@@ -135,7 +134,7 @@ pub fn tick() {
         // The animations beginning now marked their layers.
         commit_dirty();
     }
-    let (wide, high, _) = views::screen_points();
+    let (wide, high, _) = doors::screen_points();
     let now = run_loop::animation_time();
     pick_transitions();
     let mut sent = SENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -173,7 +172,7 @@ pub fn tick() {
         DRAW_SOON.store(true, Ordering::Relaxed);
     }
     keep_reusable(&nodes);
-    let gl_amount = gl_shown(&nodes, eagl::shown_frame_layer(), media::video_showing());
+    let gl_amount = gl_shown(&nodes, eagl::shown_frame_layer(), doors::video_showing());
     let (first, waiting) = first_frame(&nodes);
     static HOLDING: Mutex<Option<Instant>> = Mutex::new(None);
     if hold_list(
@@ -272,7 +271,7 @@ pub fn tick() {
                                 .collect(),
                         });
                         let amounts =
-                            gl_amounts(&nodes, eagl::shown_frame_layer(), media::video_showing(), timed.len());
+                            gl_amounts(&nodes, eagl::shown_frame_layer(), doors::video_showing(), timed.len());
                         let text = frame_gl_lines(&gl_line(&encode_frames((wide, high), &timed), gl_amount), &amounts);
                         let text = match seam {
                             Some(layer) => card_lines(

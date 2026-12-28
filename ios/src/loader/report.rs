@@ -7,6 +7,7 @@
 //! Main parts, in order: `log!` macro, shared log/milestone statics and `LineWatch`, crash helper
 //! re-exports, public reporting entry points, private log/report helpers, and unit tests.
 
+use crate::doors::base as doors;
 use std::io::Write;
 use std::sync::Mutex;
 
@@ -126,7 +127,9 @@ pub fn stop_when_line_appears() {
 pub fn line(text: &str) {
     write_line(text);
     // Notify after releasing the output lock so test taps waiting on this line can run now.
-    crate::apple::screens::touch::line_logged(text);
+    if doors::are_open() {
+        doors::line_logged(text);
+    }
 }
 
 /// Records whether `didFinishLaunching` ran inside game code and at which location.
@@ -234,8 +237,8 @@ pub fn finish(code: i32) -> ! {
             crate::apple::core_data::run_loop::timers_fired()
         );
     }
-    summary += &super::translator_link::summary();
-    let frames = crate::apple::graphics::eagl::frames_shown();
+    summary += &doors::guest_summary();
+    let frames = doors::frames_shown();
     if frames > 0 {
         summary += &format!("MILESTONE: the game showed {frames} frames\n");
     }

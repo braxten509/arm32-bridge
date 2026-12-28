@@ -6,7 +6,7 @@
 //! Main parts, in order: job submodules (`audio`, `synchronizer`, `video`), audio mixer export,
 //! and `register`.
 
-mod audio;
+pub mod audio;
 mod synchronizer;
 mod video;
 

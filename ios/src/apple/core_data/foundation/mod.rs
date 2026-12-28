@@ -10,7 +10,7 @@
 //! Main parts, in order: submodule declarations (`bundle`, `defaults`, `notifications`, `process`,
 //! and tests), public re-exports, Foundation string constant tables, and `register`.
 
-mod bundle;
+pub mod bundle;
 mod bundle_extras;
 mod bundle_frameworks;
 mod bundle_info;
@@ -19,11 +19,11 @@ pub(crate) mod bundle_loading;
 mod bundle_plurals;
 mod bundle_search;
 mod cloud;
-mod defaults;
+pub mod defaults;
 mod functions;
 mod metadata_groups;
 mod notification_queue;
-mod notifications;
+pub mod notifications;
 mod old_memory;
 mod old_tables;
 mod person_name;
@@ -170,11 +170,7 @@ pub fn register(registry: &mut Registry) {
     shared_observers::register();
     task_progress::register(registry);
 
-    for name in SELF_NAMED_CONSTANTS
-        .iter()
-        .copied()
-        .chain(crate::apple::screens::typing::NOTIFICATIONS)
-    {
+    for &name in SELF_NAMED_CONSTANTS {
         named_constant(registry, name);
     }
     for &(name, value) in MAPPED_CONSTANTS {

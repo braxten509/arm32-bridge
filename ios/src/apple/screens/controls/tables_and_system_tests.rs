@@ -31,7 +31,7 @@ use crate::loader::run;
 /// Copied framework completion blocks are released after running, replacement, or observer removal.
 #[own_test]
 fn framework_completion_blocks_are_released_when_done() {
-    let _offline = crate::apple::media::web::keep_offline_setting_off();
+    let _offline = crate::apple::shared::test_gate::keep_offline_setting_off();
     run_loop::as_main(release_each_completion_block);
 }
 

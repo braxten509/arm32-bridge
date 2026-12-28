@@ -77,7 +77,7 @@ pub(super) fn current_queue() -> usize {
 }
 
 /// Whether the caller runs in `queue`'s own turn, so that waiting for work on that queue would never end.
-pub(crate) fn is_in_turn_of(queue: usize) -> bool {
+pub fn is_in_turn_of(queue: usize) -> bool {
     queue != 0 && current_queue() == queue && queues::is_serial(queue)
 }
 

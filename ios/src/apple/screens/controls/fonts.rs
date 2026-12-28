@@ -3,7 +3,7 @@
 //! Used by sibling control modules (`labels`, `buttons`, `button_layout`, `text_inputs`,
 //! `alert_drawing`), `screens::{pickers, storyboard, tables, typing}`, and `graphics::drawing`.
 //!
-//! Uses `super::helpers`, `core_data::{collections, string}`, `graphics::{drawing, geometry}`,
+//! Uses `shared::readers`, `core_data::{collections, string}`, `graphics::{drawing, geometry}`,
 //! `shared::{object, properties}`, and `apple_objects::runtime`.
 //!
 //! Main parts, in order: font name and size constants, public font lookup and text-measuring
@@ -12,7 +12,6 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use super::helpers::{get_float, get_id, set_float, text_of, OBJECT_INSTANCE_SIZE};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::drawing::{
     all_available_fonts, families, family_of, font_measures, names_in, plain_name, text_box, Measures, SystemFace,
@@ -21,12 +20,13 @@ use crate::apple::graphics::drawing::{
 use crate::apple::graphics::geometry::Size;
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::property_set;
+use crate::apple::shared::readers::{get_float, get_id, set_float, text_of, OBJECT_INSTANCE_SIZE};
 use crate::apple_objects::runtime::{self, Class, Id, Sel};
 use crate::loader::linked_sdk::built_with_sdk_at_least;
 
-pub(super) const SYSTEM_FONT: &str = ".HelveticaNeueInterface-Regular";
-pub(super) const MEDIUM_FONT: &str = ".HelveticaNeueInterface-Medium";
-pub(super) const BOLD_FONT: &str = ".HelveticaNeueInterface-MediumP4";
+pub const SYSTEM_FONT: &str = ".HelveticaNeueInterface-Regular";
+pub const MEDIUM_FONT: &str = ".HelveticaNeueInterface-Medium";
+pub const BOLD_FONT: &str = ".HelveticaNeueInterface-MediumP4";
 pub(super) const ITALIC_FONT: &str = ".HelveticaNeueInterface-Italic";
 const SFUI_SDK_MAJOR: u32 = 13;
 
@@ -75,7 +75,7 @@ pub(super) fn system_font_name(name: &str) -> &str {
 }
 
 /// The name a program knows a face of the system's font by, old or new with the kit it was built with.
-pub(crate) fn system_face_name(face: SystemFace) -> String {
+pub fn system_face_name(face: SystemFace) -> String {
     if built_with_sdk_at_least(SFUI_SDK_MAJOR) {
         face.name()
     } else {
@@ -84,7 +84,7 @@ pub(crate) fn system_face_name(face: SystemFace) -> String {
 }
 
 /// The names of the system's plain and bold font.
-pub(crate) fn system_font_names() -> (&'static str, &'static str) {
+pub fn system_font_names() -> (&'static str, &'static str) {
     (system_font_name(SYSTEM_FONT), system_font_name(BOLD_FONT))
 }
 
@@ -156,7 +156,7 @@ pub(super) fn font_size(font_object: Id) -> f64 {
 }
 
 /// Registers the `UIFont` class and all its class and instance methods.
-pub(super) fn register() {
+pub fn register() {
     let font_class = define_class("UIFont", "NSObject", OBJECT_INSTANCE_SIZE);
     class_methods(
         font_class,
@@ -341,7 +341,7 @@ extern "C" fn font_leading(this: Id, _: Sel) -> f64 {
     own.leading * size
 }
 
-pub(super) extern "C" fn font_ascender(this: Id, _: Sel) -> f64 {
+pub extern "C" fn font_ascender(this: Id, _: Sel) -> f64 {
     let (own, size) = measures(this);
     own.ascender * size
 }

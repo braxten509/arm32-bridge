@@ -10,12 +10,12 @@
 
 mod canonical_codes;
 mod directory_enumerator;
-mod file_errors;
+pub mod file_errors;
 pub(crate) mod file_facts;
 mod file_handle;
 mod file_manager;
 mod file_manager_extras;
-pub(crate) mod locale;
+pub mod locale;
 mod locale_identifiers;
 mod locale_properties;
 mod replacing;
@@ -31,7 +31,7 @@ mod streams_tests;
 pub(crate) use file_errors::save_atomically;
 pub(super) use file_errors::save_with_options;
 pub(in crate::apple::core_data) use file_errors::{encoding_error, save};
-pub(crate) use file_errors::{file_error, give, Doing};
+pub use file_errors::{file_error, give, Doing};
 
 use crate::loader::symbols::Registry;
 
