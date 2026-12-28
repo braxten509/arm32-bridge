@@ -211,7 +211,7 @@ pub(super) fn answer_arrived(task: Id, answer: Option<Response>) {
         }
         None => {
             let code = match global_mode() {
-                OfflineMode::Record => CANNOT_CONNECT,
+                OfflineMode::Record | OfflineMode::Online => CANNOT_CONNECT,
                 _ => NOT_CONNECTED,
             };
             tell_response(task, 0, Vec::new(), url_error(code));

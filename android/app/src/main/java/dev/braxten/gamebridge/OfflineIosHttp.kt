@@ -16,18 +16,13 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Executes one live HTTP/HTTPS request for an iPhone game in Record mode and encodes the status,
+ * Executes one live HTTP/HTTPS request for an iPhone game with internet access and encodes the status,
  * headers, and body into a compact big-endian byte array for `ios/src/loader/android.rs`.
  */
 object OfflineIosHttp {
     private const val MAX_BODY_BYTES = 64 * 1024 * 1024
-    private val activeRequests = AtomicInteger(0)
-
-    /** True while any live iPhone Record HTTP request is currently in flight. */
-    fun hasActiveRequests(): Boolean = activeRequests.get() > 0
 
     class Transfer(
         val idleMillis: Int,
@@ -53,7 +48,6 @@ object OfflineIosHttp {
         body: ByteArray?,
         transfer: Transfer,
     ): ByteArray? {
-        activeRequests.incrementAndGet()
         var connection: HttpURLConnection? = null
         return try {
             val parsed = URL(urlString)
@@ -104,7 +98,6 @@ object OfflineIosHttp {
             null
         } finally {
             connection?.disconnect()
-            activeRequests.decrementAndGet()
         }
     }
 

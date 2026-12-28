@@ -127,11 +127,11 @@ https://www.sqlite.org/copyright.html
 """
 
 ANDROID_PARTS = """\
-# Android libraries (Apache 2.0)
+# Android libraries and icons (Apache 2.0)
 
 AndroidX (Activity, Compose, Core, Lifecycle, Material 3 and the libraries they use), Kotlin and its \
 coroutines and serialization, JetBrains annotations, Guava's ListenableFuture, JSpecify, and Android's apksig, \
-unchanged. The Apache License is in full under Swift's libraries.
+unchanged. The menus' icons are Google's Material Symbols. The Apache License is in full under Swift's libraries.
 """
 
 # Words that name a license file, best first where a library offers a choice.

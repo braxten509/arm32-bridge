@@ -8,7 +8,7 @@ package dev.braxten.gamebridge
 import java.io.File
 
 /**
- * Resetting an iPhone game's progress (its card's "Reset progress…"): its home folder
+ * Resetting an iPhone game's progress (its card's "Reset progress"): its home folder
  * (<root>/ios/<name>, where its saves are) moves to <root>/ios-reset/<name> as the one undo copy,
  * so the game starts fresh; "Undo reset" puts that copy back. The game must be closed first.
  * Plain files only (no Context), so tools/check-resets.sh can check it on the PC.

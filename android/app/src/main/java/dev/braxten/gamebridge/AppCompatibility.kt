@@ -280,7 +280,7 @@ internal fun MainActivity.AppProblemDialog(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                Text(problem.detail, color = Muted, fontSize = 14.sp)
+                Text(problem.detail, color = PrimaryText, fontSize = 14.sp)
             }
         },
         confirmButton = {

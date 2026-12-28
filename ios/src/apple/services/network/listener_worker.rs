@@ -186,9 +186,7 @@ fn run_tcp_listener_loop(
                 }
                 let peer_address = host_to_socket_address(&storage);
                 if let Some(peer) = peer_address {
-                    if !is_loopback_ip(peer.ip())
-                        && gamebridge_offline::global_mode() != gamebridge_offline::OfflineMode::Record
-                    {
+                    if !is_loopback_ip(peer.ip()) && !gamebridge_offline::global_mode().reaches_internet() {
                         close_socket(accepted);
                         continue;
                     }

@@ -152,7 +152,7 @@ fun Games.unpackIpa(
     if (!ipa.isFile) return UnpackOutcome.Failed("${ipa.name} is no longer on this phone.")
     var staging: File? = null
     return try {
-        onProgress(Progress(0, "Reading ${ipa.name}…"))
+        onProgress(Progress(0, "Reading ${ipa.name}"))
         ZipFile(ipa).use { zip ->
             val (prefix, appName) =
                 ipaAppPrefix(zip)
@@ -210,7 +210,7 @@ fun Games.unpackIpa(
                 val clamped = percent.coerceIn(0, 95)
                 if (clamped != lastPercent) {
                     lastPercent = clamped
-                    onProgress(Progress(clamped, "Unpacking…"))
+                    onProgress(Progress(clamped, "Unpacking"))
                 }
             }
             report(0)
@@ -254,7 +254,7 @@ fun Games.unpackIpa(
             if (!File(stage, "Info.plist").isFile) {
                 throw java.io.IOException("Unpacked folder is missing Info.plist.")
             }
-            onProgress(Progress(97, "Finishing…"))
+            onProgress(Progress(97, "Finishing"))
             if (!stage.renameTo(target)) {
                 throw java.io.IOException("Couldn't place ${target.name} in $FOLDER/$IPHONE.")
             }

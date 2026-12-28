@@ -9,7 +9,7 @@
 //! Main parts, in order: Apple's numbers and layout, `register`, the two entry points, and the
 //! control message conversions.
 
-use gamebridge_offline::{global_mode, socket_http, OfflineMode};
+use gamebridge_offline::{global_mode, socket_http};
 
 use super::addresses::{
     host_address, log_once, on_this_device, set_errno, unreachable_error, write_apple_address, HostAddress,
@@ -72,7 +72,7 @@ unsafe extern "C" fn ios_sendmsg(descriptor: i32, message: *const AppleMessage, 
         let Some(wanted) = host_address(message.name, message.name_length) else {
             return -1;
         };
-        if !on_this_device(&wanted) && global_mode() != OfflineMode::Record {
+        if !on_this_device(&wanted) && !global_mode().reaches_internet() {
             unreachable_error("sendmsg");
             return -1;
         }

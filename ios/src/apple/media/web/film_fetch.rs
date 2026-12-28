@@ -64,7 +64,7 @@ pub(crate) fn fetch_film(
     };
     let secure = scheme.eq_ignore_ascii_case("https");
     let answer = match global_mode() {
-        OfflineMode::Record => live(&request, secure, most, into),
+        OfflineMode::Record | OfflineMode::Online => live(&request, secure, most, into),
         _ => recorded(&request, secure, most, into),
     };
     answer.map_err(|failure| failure.told().code())

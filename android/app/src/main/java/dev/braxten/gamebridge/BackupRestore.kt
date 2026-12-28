@@ -94,7 +94,7 @@ fun Backups.restoreAll(
             games = games,
             index = 0,
             currentLabel = games.first().label,
-            currentDetail = "Starting…",
+            currentDetail = "Starting",
             currentPercent = 0,
             items = HashMap(items),
             running = true,
@@ -112,7 +112,7 @@ fun Backups.restoreAll(
                         continue
                     }
                     var lastPercent = 0
-                    items[game.key] = RestoreItemState.Working("Starting…", 0)
+                    items[game.key] = RestoreItemState.Working("Starting", 0)
                     val startSnapshot = HashMap(items)
                     scope.launch {
                         restoreState =
@@ -121,7 +121,7 @@ fun Backups.restoreAll(
                                 games,
                                 index,
                                 game.label,
-                                "Starting…",
+                                "Starting",
                                 0,
                                 startSnapshot,
                                 running = true,
@@ -284,7 +284,7 @@ fun Backups.restore(
                         }.getOrNull()?.takeIf { it > 0 }
                     }
                 if (backupTarget != null && backupTarget < known) {
-                    onProgress("Updating for this Android…", null)
+                    onProgress("Updating for this Android", null)
                     val (updated, _) = Converter.raiseTarget(context, pieces, known, work, isCancelled)
                     if (isCancelled()) throw BackupStopped()
                     if (updated != null) {
@@ -294,7 +294,7 @@ fun Backups.restore(
                 }
             }
             if (isCancelled()) throw BackupStopped()
-            onProgress("Installing…", null)
+            onProgress("Installing", null)
             var result = Installer(context).install(toInstall)
             if (result is InstallResult.NeedsTarget && (raisedTo == null || result.sdk > raisedTo)) {
                 Converter.rememberMinimumTarget(context, result.sdk)
@@ -303,7 +303,7 @@ fun Backups.restore(
                     toInstall = pieces
                 }
                 if (isCancelled()) throw BackupStopped()
-                onProgress("Updating for this Android…", null)
+                onProgress("Updating for this Android", null)
                 val (updated, why) = Converter.raiseTarget(context, pieces, result.sdk, work, isCancelled)
                 if (isCancelled()) throw BackupStopped()
                 if (updated ==
@@ -311,7 +311,7 @@ fun Backups.restore(
                 ) {
                     return "Android refused this backup of ${game.label}: ${why ?: "it is made for an older Android."}"
                 }
-                onProgress("Installing…", null)
+                onProgress("Installing", null)
                 toInstall = updated
                 result = Installer(context).install(toInstall)
             }
@@ -357,7 +357,7 @@ fun Backups.restore(
         val offlineVaultPath = "offline/vault.bin"
         if (files.containsKey(offlineVaultPath)) {
             if (isCancelled()) throw BackupStopped()
-            onProgress("Restoring offline data…", null)
+            onProgress("Restoring offline data", null)
             val source =
                 find(context, tree, game.folder, offlineVaultPath)
                     ?: throw IllegalStateException("$offlineVaultPath is missing from the backup")
@@ -502,7 +502,7 @@ internal fun Backups.restoreIphone(
         // A backup made before the game was ever played has no saves: the current ones stay.
         if (wanted.keys.none { it.startsWith("save/") }) return null
         if (isCancelled()) throw BackupStopped()
-        onProgress("Closing the game…", null)
+        onProgress("Closing the game", null)
         closeIphoneGame(context)
         val home = File(homes, name)
         val replaced =

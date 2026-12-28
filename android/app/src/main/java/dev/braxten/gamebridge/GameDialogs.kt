@@ -1,115 +1,42 @@
-// The pop-up boxes a game card opens: data notice, rename, settings, replace, reset, remove, and Move all.
+// The pop-up boxes a game card opens: data notice, rename, replace, reset, remove, and Move all.
 // Used by GameCards.kt and MainScreen.kt. Uses the iPhone app helpers and Games.kt.
-// Main parts: DataDialog, RenameDialog, SettingsDialog, ReplaceDialog, ResetDialog, RemoveDialog, MoveAllButton.
+// Main parts: DataDialog, RenameDialog, ReplaceDialog, ResetDialog, RemoveDialog, MoveAllButton.
 
 package dev.braxten.gamebridge
 
-import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Bundle
-import android.os.Environment
-import android.provider.DocumentsContract
 import android.provider.Settings
-import android.text.format.DateUtils
-import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlin.math.floor
 
 /**
  * A game that needs a separate data file shows a notice when the file isn't in place: before
@@ -127,43 +54,23 @@ internal fun MainActivity.DataDialog(
     game: Game,
     onDismiss: () -> Unit,
 ) {
-    val known = Games.knownData[game.dataFile]
-    val size =
-        known?.let { " For this game it's about ${it.size / 1_000_000} MB." } ?: " It is usually a few hundred MB."
+    val size = Games.knownData[game.dataFile]?.let { " (about ${it.size / 1_000_000} MB)" }.orEmpty()
     val next =
         when (val found = game.looseData) {
-            null -> {
-                "Get it from the same place you got the game. Put the file, or the .zip it came in, in Downloads. " +
-                    "Then tap ↻ and Convert: Game Bridge finds it, checks it and puts it where the game looks for it."
-            }
-
-            else -> {
-                "Found it in ${found.where}. Press and hold the card, tap Convert again, " +
-                    "and Game Bridge puts it where the game looks for it."
-            }
+            null -> "Put it, or the .zip it came in, in Downloads. Then tap ↻ and Convert."
+            else -> "It is in ${found.where}. Press and hold the card, then tap Convert again."
         }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardColor,
         title = { Text("${game.label} needs its game data", color = Color(0xFFE8E8EE)) },
         text = {
-            Column {
-                Text(
-                    "Besides the APK, this game comes with a second, big file holding its pictures, sounds " +
-                        "and levels. Download sites call it the \"cache\", \"OBB\" or \"data\" file; it ends in " +
-                        ".obb and often comes in a .zip together with the APK.$size " +
-                        "Without it the game stops while loading.",
-                    color = Muted,
-                    fontSize = 14.sp,
-                )
-                Text(
-                    next,
-                    color = Color(0xFFE8E8EE),
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(vertical = 10.dp),
-                )
-                Text("Its exact name: ${game.dataFile.orEmpty()}", color = Muted, fontSize = 12.sp)
-            }
+            Text(
+                "The game comes with a second file, its OBB or data file$size, and stops without it. $next\n\n" +
+                    game.dataFile.orEmpty(),
+                color = PrimaryText,
+                fontSize = 14.sp,
+            )
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("OK", color = AccentText) } },
     )
@@ -225,43 +132,6 @@ internal fun MainActivity.RenameDialog(
     )
 }
 
-/** An iPhone game's on/off settings (GameSettings); each switch is saved as it's flipped. */
-@Composable
-internal fun MainActivity.SettingsDialog(
-    game: Game,
-    onDismiss: () -> Unit,
-) {
-    var choices by remember { mutableStateOf(GameSettings.choices(filesDir, game.packageName)) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = CardColor,
-        title = { Text("${game.label} settings", color = Color(0xFFE8E8EE)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                for (item in GameSettings.settingsFor(game.packageName)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(item.title, color = Color(0xFFE8E8EE), fontSize = 15.sp)
-                            Text(item.description, color = Muted, fontSize = 13.sp)
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Switch(
-                            checked = choices[item.key] == true,
-                            onCheckedChange = { on ->
-                                GameSettings.set(filesDir, game.packageName, item.key, on)
-                                choices = GameSettings.choices(filesDir, game.packageName)
-                            },
-                            colors = SwitchDefaults.colors(checkedTrackColor = AccentText),
-                        )
-                    }
-                }
-                Text("Changes apply the next time the game starts.", color = Muted, fontSize = 13.sp)
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done", color = AccentText) } },
-    )
-}
-
 /**
  * Asks before replacing a copy of the game that came from elsewhere.
  *
@@ -279,12 +149,9 @@ internal fun MainActivity.ReplaceDialog(
         title = { Text("Replace ${game.label}?", color = Color(0xFFE8E8EE)) },
         text = {
             Text(
-                "${game.label} is already installed from somewhere else, and Android only lets one copy in. " +
-                    "Game Bridge first makes its copy, then removes the installed one (Android asks you) " +
-                    "and installs " +
-                    "its copy. Saved progress is deleted with the old copy, unless the game saves it online. " +
-                    "Updates from the Play Store stop for this game.",
-                color = Muted,
+                "Another copy of this game is installed. It is removed first, and its saved progress with it. " +
+                    "The Play Store will no longer update this game.",
+                color = PrimaryText,
                 fontSize = 14.sp,
             )
         },
@@ -294,7 +161,7 @@ internal fun MainActivity.ReplaceDialog(
 }
 
 /**
- * An iPhone game's "Reset progress…" or "Undo reset", off the main thread: the game is closed
+ * An iPhone game's "Reset progress" or "Undo reset", off the main thread: the game is closed
  * first, then GameResets moves its saves (not while a backup reads them).
  */
 internal fun MainActivity.resetIphoneGame(
@@ -356,7 +223,7 @@ internal fun MainActivity.ResetDialog(
             undo -> {
                 Triple(
                     "Undo the reset of ${game.label}?",
-                    "The saves from before the reset come back. Progress made since then is lost.",
+                    "Your old saves come back. Progress made since the reset is lost.",
                     "Undo reset",
                 )
             }
@@ -364,7 +231,7 @@ internal fun MainActivity.ResetDialog(
             game.action == Action.PlayIphone -> {
                 Triple(
                     "Reset ${game.label}?",
-                    "The game starts from the beginning. Its old saves are kept aside, so \"Undo reset\" can bring them back until the next reset.",
+                    "The game starts from the beginning. Undo reset brings your saves back, until the next reset.",
                     "Reset",
                 )
             }
@@ -372,7 +239,7 @@ internal fun MainActivity.ResetDialog(
             else -> {
                 Triple(
                     "Reset ${game.label}?",
-                    "Android's App info page for the game opens. Tap Storage & cache, then Clear storage. This can't be undone.",
+                    "On the page that opens, tap Storage & cache, then Clear storage. This can't be undone.",
                     "Open App info",
                 )
             }
@@ -381,7 +248,7 @@ internal fun MainActivity.ResetDialog(
         onDismissRequest = onDismiss,
         containerColor = CardColor,
         title = { Text(title, color = Color(0xFFE8E8EE)) },
-        text = { Text(text, color = Muted, fontSize = 14.sp) },
+        text = { Text(text, color = PrimaryText, fontSize = 14.sp) },
         confirmButton = {
             Row(Modifier.bleed(end = TextButtonInset), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = onDismiss) { Text("Cancel", color = AccentText) }
@@ -422,7 +289,7 @@ internal fun MainActivity.RemoveDialog(
                     } else {
                         "$fileName will be deleted from this phone."
                     },
-                    color = Muted,
+                    color = PrimaryText,
                     fontSize = 14.sp,
                 )
                 if (installed && fileName != null) {
@@ -443,16 +310,7 @@ internal fun MainActivity.RemoveDialog(
                             onCheckedChange = { deleteFile = it },
                             colors = CheckboxDefaults.colors(checkedColor = Accent, uncheckedColor = AccentText),
                         )
-                        Column {
-                            Text("Also delete the original file", color = Color(0xFFE8E8EE), fontSize = 14.sp)
-                            Text(
-                                fileName,
-                                color = Muted,
-                                fontSize = 12.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        Text("Also delete the original file", color = PrimaryText, fontSize = 14.sp)
                     }
                 }
             }

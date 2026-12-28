@@ -279,16 +279,11 @@ public final class Offline {
 
     /** Updates the per-game offline mode in `config.json`. */
     public static boolean setMode(int modeCode) {
-        return setMode(modeCode, false, false);
-    }
-
-    /** Updates the per-game offline mode with manual-override and auto-switch metadata. */
-    public static boolean setMode(int modeCode, boolean manualUserChoice, boolean autoSwitched) {
         if (!ensureNativeInitialized()) {
             return false;
         }
         try {
-            boolean saved = nativeSetModeOptions(modeCode, manualUserChoice, autoSwitched);
+            boolean saved = nativeSetMode(modeCode);
             if (saved) {
                 activeMode = nativeMode();
                 if (activeMode != MODE_OFF && applicationContext != null) {
@@ -298,24 +293,6 @@ public final class Offline {
             return saved;
         } catch (Throwable failure) {
             Log.w(LOG_TAG, "[offline] setMode failed: " + failure);
-            return false;
-        }
-    }
-
-    /** Switches Record to Offline Play automatically if saved data looks complete and opt-out is unset. */
-    public static boolean tryAutoSwitchOffline(boolean requireQuietWindow) {
-        if (activeMode != MODE_RECORD || !ensureNativeInitialized()) {
-            return false;
-        }
-        try {
-            boolean switched = nativeTryAutoSwitchOffline(requireQuietWindow);
-            if (switched) {
-                activeMode = MODE_OFFLINE;
-                OfflineCrawler.pause();
-            }
-            return switched;
-        } catch (Throwable failure) {
-            Log.w(LOG_TAG, "[offline] tryAutoSwitchOffline failed: " + failure);
             return false;
         }
     }
@@ -556,13 +533,6 @@ public final class Offline {
     private static native String nativeDiagnosticsJson();
 
     private static native boolean nativeSetMode(int modeCode);
-
-    private static native boolean nativeSetModeOptions(
-            int modeCode,
-            boolean manualUserChoice,
-            boolean autoSwitched);
-
-    private static native boolean nativeTryAutoSwitchOffline(boolean requireQuietWindow);
 
     private static native boolean nativeDismissReminder();
 

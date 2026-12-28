@@ -17,7 +17,7 @@ pub const CONFIG_FILE_NAME: &str = "config.json";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// The three per-game offline modes applied cleanly on a fresh launch.
+/// The per-game internet modes applied cleanly on a fresh launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum OfflineMode {
@@ -28,6 +28,8 @@ pub enum OfflineMode {
     Record = 1,
     /// Zero packets leave the phone; answers come from family stand-ins, the vault, or packs.
     Offline = 2,
+    /// Passes traffic to the real server and keeps nothing. iPhone games only: `Off` gives them no internet.
+    Online = 3,
 }
 
 /// How the offline engine handles requests for a specific host.
@@ -52,8 +54,6 @@ pub struct VaultConfig {
     pub build_id: String,
     pub apk_path: Option<String>,
     pub network_reminder_pending: bool,
-    pub auto_offline_disabled: bool,
-    pub auto_switched_offline: bool,
     pub updated_at: i64,
 }
 
@@ -66,21 +66,25 @@ impl Default for VaultConfig {
             build_id: String::new(),
             apk_path: None,
             network_reminder_pending: false,
-            auto_offline_disabled: false,
-            auto_switched_offline: false,
             updated_at: 0,
         }
     }
 }
 
 impl OfflineMode {
-    /// Converts a compact numeric code (`0`, `1`, `2`) into a mode.
+    /// Converts a compact numeric code (`0` to `3`) into a mode.
     pub fn from_code(code: u8) -> Self {
         match code {
             1 => Self::Record,
             2 => Self::Offline,
+            3 => Self::Online,
             _ => Self::Off,
         }
+    }
+
+    /// True in the modes that let requests out to real servers.
+    pub fn reaches_internet(self) -> bool {
+        matches!(self, Self::Record | Self::Online)
     }
 
     /// Returns the compact numeric code stored in atomics and passed over JNI.
@@ -94,6 +98,7 @@ impl OfflineMode {
             Self::Off => "off",
             Self::Record => "record",
             Self::Offline => "offline",
+            Self::Online => "online",
         }
     }
 
@@ -102,6 +107,7 @@ impl OfflineMode {
         match name.trim().to_ascii_lowercase().as_str() {
             "record" | "capture" | "setup" => Self::Record,
             "offline" | "play" => Self::Offline,
+            "online" => Self::Online,
             _ => Self::Off,
         }
     }
@@ -171,14 +177,6 @@ impl VaultConfig {
             .get("network_reminder_pending")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let auto_offline_disabled = parsed
-            .get("auto_offline_disabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let auto_switched_offline = parsed
-            .get("auto_switched_offline")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
         let updated_at = parsed.get("updated_at").and_then(Value::as_i64).unwrap_or(0);
         Ok(Self {
             mode,
@@ -187,8 +185,6 @@ impl VaultConfig {
             build_id,
             apk_path,
             network_reminder_pending,
-            auto_offline_disabled,
-            auto_switched_offline,
             updated_at,
         })
     }
@@ -207,8 +203,8 @@ impl VaultConfig {
             "build_id": self.build_id,
             "apk_path": self.apk_path,
             "network_reminder_pending": self.network_reminder_pending,
-            "auto_offline_disabled": self.auto_offline_disabled,
-            "auto_switched_offline": self.auto_switched_offline,
+            // Games converted before version 0.7 turn Record off by themselves unless this is set.
+            "auto_offline_disabled": true,
             "updated_at": self.updated_at,
         });
         let encoded = serde_json::to_vec_pretty(&payload).map_err(|error| error.to_string())?;

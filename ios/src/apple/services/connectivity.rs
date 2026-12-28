@@ -8,7 +8,7 @@
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
-use gamebridge_offline::{global_mode, OfflineMode};
+use gamebridge_offline::global_mode;
 
 #[cfg(target_os = "android")]
 use super::{network, reachability};
@@ -42,7 +42,7 @@ static NETWORK: Mutex<Network> = Mutex::new(Network {
 static CHANGED: Condvar = Condvar::new();
 
 fn effective(phone: Path) -> Path {
-    if global_mode() != OfflineMode::Record {
+    if !global_mode().reaches_internet() {
         return Path::Unavailable;
     }
     if cfg!(target_os = "android") {
@@ -84,7 +84,7 @@ pub(crate) fn wait_for_change(duration: Duration, cancelled: impl Fn() -> bool) 
     let revision = state.revision;
     let _result = CHANGED.wait_timeout_while(state, duration, |state| {
         state.revision == revision
-            && global_mode() == OfflineMode::Record
+            && global_mode().reaches_internet()
             && effective(state.phone) == Path::Unavailable
             && !cancelled()
     });

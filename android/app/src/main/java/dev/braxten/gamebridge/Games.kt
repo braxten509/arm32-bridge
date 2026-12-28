@@ -80,7 +80,7 @@ sealed class UnpackOutcome {
  */
 class Game(
     val file: File?,
-    /** Where it was found, shown under its name. */
+    /** Where it was found. */
     val place: String,
     val label: String,
     val packageName: String,
@@ -105,6 +105,9 @@ class Game(
         copies: List<File> = this.copies,
         issue: AppIssue? = this.issue,
     ) = Game(file, place, label, packageName, versionCode, icon, action, dataFile, looseData, copies, otherData, issue)
+
+    /** An unpacked iPhone game, which plays inside Game Bridge. */
+    val isIphone get() = action == Action.PlayIphone
 
     /** One game split over several APKs in one file (.xapk, .apkm, .apks). */
     val isBundle get() = file != null && Games.isBundle(file)

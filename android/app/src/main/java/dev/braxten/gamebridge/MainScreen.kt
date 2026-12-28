@@ -1,6 +1,6 @@
 // The main screen of the Game Bridge app: the game list, the title bar, and the setup steps.
 // Used by MainActivity.onCreate. Uses the colors in MainActivity.kt, the game cards, and the dialogs.
-// Main parts: Screen (the whole page), SetupSteps and SetupStep (the permission steps), RefreshButton.
+// Main parts: Screen (the whole page), SetupSteps and SetupStep (the permission steps).
 
 package dev.braxten.gamebridge
 
@@ -11,12 +11,7 @@ import android.os.Environment
 import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,14 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,7 +54,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.floor
 
 @Composable
 internal fun MainActivity.Screen() {
@@ -210,9 +197,9 @@ internal fun MainActivity.Screen() {
         }
     }
 
-    // The iPhone game whose Settings box is showing.
+    // The game whose settings panel is showing.
     var setting by remember { mutableStateOf<Game?>(null) }
-    setting?.let { game -> SettingsDialog(game, onDismiss = { setting = null }) }
+    setting?.let { game -> GameSettingsPanel(game, onDismiss = { setting = null }) }
 
     // Explicit pop-up when an app won't work, fails to convert/install, or cannot launch.
     var problem by remember { mutableStateOf<AppProblem?>(null) }
@@ -221,22 +208,9 @@ internal fun MainActivity.Screen() {
         Conversions.consumeProblem()?.let { problem = it }
     }
 
-    // The game whose Offline Play panel is showing.
-    var offlineGame by remember { mutableStateOf<Game?>(null) }
-    offlineGame?.let { game ->
-        OfflineSheet(game, onDismiss = { offlineGame = null }) {
-            offlineGame = null
-            problem =
-                if (game.action == Action.PlayIphone) {
-                    launchIphoneGame(game)
-                } else {
-                    launchInstalledGame(game)
-                }
-        }
-    }
-    ObserveOfflineAutoSwitch(visibleGames)
+    ObserveOfflineAccess(visibleGames)
 
-    // The game whose "Reset progress…" (or for an iPhone game, "Undo reset") box is showing.
+    // The game whose "Reset progress" (or for an iPhone game, "Undo reset") box is showing.
     var resetting by remember { mutableStateOf<Pair<Game, Boolean>?>(null) }
     resetting?.let { (game, undo) ->
         ResetDialog(game, undo, onDismiss = { resetting = null }) {
@@ -360,6 +334,58 @@ internal fun MainActivity.Screen() {
         )
     }
 
+    fun show(game: Game) {
+        HiddenGames.unhide(this, game)
+        Toast.makeText(this, "Showing ${game.label} in Games.", Toast.LENGTH_SHORT).show()
+    }
+
+    // The game whose panel is showing, and the tab it was opened from.
+    var pressed by remember { mutableStateOf<Pair<Game, HomeTab>?>(null) }
+    pressed?.let { (game, tab) ->
+        val close = { pressed = null }
+        when (tab) {
+            HomeTab.Games -> {
+                GamePanel(
+                    game,
+                    states[game.stateKey] ?: CardState.Ready,
+                    busy,
+                    GameActions(
+                        onSettings = { setting = it },
+                        onRename = { renaming = it },
+                        onMove = { move(listOf(it)) },
+                        onConvertAgain = { again ->
+                            val issue = AppCompatibility.issueForGame(this, again)
+                            if (issue == null) {
+                                convert(again)
+                            } else {
+                                problem =
+                                    AppCompatibility.problemForKnownIssue(again, issue, "Convert anyway") {
+                                        convert(again)
+                                    }
+                            }
+                        },
+                        onToOriginals = { move(listOf(it), Games::moveToOriginals) },
+                        onHide = {
+                            HiddenGames.hide(this, it)
+                            Toast.makeText(this, "${it.label} is now under Hidden.", Toast.LENGTH_SHORT).show()
+                        },
+                        onReset = { chosen, undo -> resetting = chosen to undo },
+                        onRemove = { removing = it },
+                    ),
+                    close,
+                )
+            }
+
+            HomeTab.Originals -> {
+                SparePanel(game, busy, { move(listOf(game), Games::moveBack) }, { deletingSpare = game }, close)
+            }
+
+            HomeTab.Hidden -> {
+                HiddenPanel(game, { show(game) }, close)
+            }
+        }
+    }
+
     var readingLicenses by remember { mutableStateOf(false) }
     if (readingLicenses) LicensesPage { readingLicenses = false }
 
@@ -373,14 +399,27 @@ internal fun MainActivity.Screen() {
     }
 
     Column(Modifier.fillMaxSize().background(Background).safeDrawingPadding()) {
-        Row(Modifier.fillMaxWidth().padding(end = 14.dp), verticalAlignment = Alignment.Bottom) {
-            Text(
-                "Game Bridge",
-                color = Color(0xFFE8E8EE),
-                fontSize = 22.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f).padding(start = 18.dp, top = 22.dp, bottom = 4.dp),
-            )
+        Row(
+            Modifier.fillMaxWidth().padding(top = 18.dp, end = 14.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(Modifier.weight(1f).padding(start = 18.dp)) {
+                Text(
+                    "Game Bridge",
+                    color = PrimaryText,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier.alignByBaseline(),
+                )
+                Text(
+                    remember { Updates.installedVersion(applicationContext) },
+                    color = Muted,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    modifier = Modifier.alignByBaseline().padding(start = 8.dp),
+                )
+            }
             // Asked again as files move, so the button goes as soon as the last one has.
             val outside = visibleGames.orEmpty().filter(Game::needsMove)
             val moved = Conversions.moved
@@ -418,16 +457,6 @@ internal fun MainActivity.Screen() {
                 MainActivity.activeTab == HomeTab.Hidden && hidden.isNotEmpty() -> HomeTab.Hidden
                 else -> HomeTab.Games
             }
-        Text(
-            when (currentTab) {
-                HomeTab.Originals -> "Spare copies kept in ${Games.FOLDER}/Originals."
-                HomeTab.Hidden -> "Hidden from Game Bridge. Tap Show to bring a game back."
-                HomeTab.Games -> "Game APKs, XAPKs, IPAs and data files on this phone."
-            },
-            color = Muted,
-            fontSize = 13.sp,
-            modifier = Modifier.padding(start = 18.dp, bottom = 14.dp),
-        )
         val update = Updates.ready
         if (update != null && setup == null) UpdateBar(update)
         if (spares.isNotEmpty() || hidden.isNotEmpty()) {
@@ -446,31 +475,28 @@ internal fun MainActivity.Screen() {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(spares, key = { it.file?.path ?: it.packageName }) { game ->
-                        SpareCard(game, busy, onMoveBack = { move(listOf(game), Games::moveBack) }, onDelete = {
-                            deletingSpare =
-                                game
-                        })
+                        SpareCard(game, onMenu = { pressed = game to HomeTab.Originals })
                     }
                 }
             }
 
             currentTab == HomeTab.Hidden -> {
-                HiddenGamesGrid(hidden)
+                HiddenGamesGrid(hidden, onShow = ::show, onMenu = { pressed = it to HomeTab.Hidden })
             }
 
             games == null -> {
-                Message("Looking for games…")
+                Message("Looking for games")
             }
 
             games!!.isEmpty() -> {
                 Message(
-                    "No games or game bundles on this phone. Download a game's APK, XAPK, APKM, APKS or IPA file, then tap ↻.",
+                    "No games yet. Download a game's APK, XAPK, APKM, APKS or IPA file, then tap ↻.",
                 )
                 BottomLinks { readingLicenses = true }
             }
 
             visibleGames.isNullOrEmpty() -> {
-                Message("All found games are hidden. Open Hidden above to bring one back.")
+                Message("All games are hidden.")
                 BottomLinks { readingLicenses = true }
             }
 
@@ -488,23 +514,8 @@ internal fun MainActivity.Screen() {
                                 Action.UnpackIphone -> unpack(game)
                                 else -> convert(game)
                             }
-                        }, onReplace = { replacing = game }, onRemove = { removing = game }, onRename = {
-                            renaming =
-                                game
-                        }, onSettings = { setting = game }, onOffline = { offlineGame = game }, onReset = { undo ->
-                            resetting = game to undo
-                        }, onMove = {
-                            move(
-                                listOf(game),
-                            )
-                        }, onToOriginals = { move(listOf(game), Games::moveToOriginals) }, onHide = {
-                            HiddenGames.hide(this@Screen, game)
-                            Toast
-                                .makeText(
-                                    this@Screen,
-                                    "Hid ${game.label}. Find it under Hidden to bring it back.",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
+                        }, onReplace = { replacing = game }, onMove = { move(listOf(game)) }, onMenu = {
+                            pressed = game to HomeTab.Games
                         }, onOpen = {
                             launchInstalledGame(game)?.let { problem = it }
                         }, onProblem = { problem = it })
@@ -548,12 +559,6 @@ internal fun MainActivity.SetupSteps(setup: Setup) {
         ) {
             startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
         }
-        Text(
-            "Android asks you to confirm each game install.",
-            color = Muted,
-            fontSize = 12.sp,
-            modifier = Modifier.padding(start = 6.dp),
-        )
     }
 }
 
@@ -584,9 +589,9 @@ internal fun MainActivity.SetupStep(
                 fontWeight = FontWeight.SemiBold,
             )
         }
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(title, color = Color(0xFFE8E8EE), fontSize = 15.sp)
-            Text(text, color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+        Row(Modifier.weight(1f).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = PrimaryText, fontSize = 15.sp)
+            InfoButton(InfoNote(title, text))
         }
         if (done) {
             Text("✓ Done", color = AccentText, fontSize = 13.sp)
@@ -597,90 +602,6 @@ internal fun MainActivity.SetupStep(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 modifier = Modifier.height(36.dp),
             ) { Text("Allow", fontSize = 13.sp) }
-        }
-    }
-}
-
-/** The round "search the phone again" button next to the title; dimmed while a search runs. */
-@Composable
-internal fun MainActivity.RefreshButton(
-    enabled: Boolean,
-    spinning: Boolean,
-    onClick: () -> Unit,
-) {
-    // Turns while a search runs, counterclockwise like the arrow points; when it ends, the turn
-    // finishes instead of jumping back.
-    val turn = remember { Animatable(0f) }
-    LaunchedEffect(spinning) {
-        if (spinning) {
-            while (true) turn.animateTo(turn.value - 360f, tween(SPIN_MILLIS, easing = LinearEasing))
-        } else {
-            val end = floor(turn.value / 360f) * 360f
-            turn.animateTo(end, tween(((turn.value - end) / 360f * SPIN_MILLIS).toInt(), easing = LinearEasing))
-            turn.snapTo(0f)
-        }
-    }
-    Box(
-        Modifier
-            .size(
-                40.dp,
-            ).clip(CircleShape)
-            .background(CardColor)
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        RefreshIcon(if (enabled || spinning) AccentText else Muted, turn.value)
-    }
-}
-
-/**
- * A circle arrow drawn by hand: a font's arrow sign sits off-center and is too thin. The
- * whole shape (ring plus arrowhead) is centered, so the arrowhead doesn't pull it up and right.
- * It turns `degrees` around the ring's own middle, which then sits still; turning the whole
- * drawing would swing the ring around the button's middle by that centering shift.
- */
-@Composable
-internal fun MainActivity.RefreshIcon(
-    color: Color,
-    degrees: Float = 0f,
-) {
-    Canvas(Modifier.size(24.dp)) {
-        val stroke = 2.8.dp.toPx()
-        val head = 5.5.dp.toPx()
-        val radius = (size.minDimension - stroke) / 2 - 2.5.dp.toPx()
-        val start = Math.toRadians(-60.0)
-        val tip =
-            Offset(
-                center.x + radius * Math.cos(start).toFloat(),
-                center.y + radius * Math.sin(start).toFloat(),
-            )
-        // The arrowhead points back along the ring from where it starts.
-        val forward = Offset(Math.sin(start).toFloat(), -Math.cos(start).toFloat())
-        val outward = Offset(Math.cos(start).toFloat(), Math.sin(start).toFloat())
-        val corners = listOf(tip + forward * head, tip + outward * (head * 0.75f), tip - outward * (head * 0.75f))
-        val xs = corners.map { it.x } + listOf(center.x - radius - stroke / 2, center.x + radius + stroke / 2)
-        val ys = corners.map { it.y } + listOf(center.y - radius - stroke / 2, center.y + radius + stroke / 2)
-        translate(center.x - (xs.min() + xs.max()) / 2, center.y - (ys.min() + ys.max()) / 2) {
-            rotate(degrees, pivot = center) {
-                drawArc(
-                    color,
-                    startAngle = -60f,
-                    sweepAngle = 290f,
-                    useCenter = false,
-                    topLeft = Offset(center.x - radius, center.y - radius),
-                    size = Size(radius * 2, radius * 2),
-                    style = Stroke(stroke, cap = StrokeCap.Round),
-                )
-                drawPath(
-                    Path().apply {
-                        moveTo(corners[0].x, corners[0].y)
-                        lineTo(corners[1].x, corners[1].y)
-                        lineTo(corners[2].x, corners[2].y)
-                        close()
-                    },
-                    color,
-                )
-            }
         }
     }
 }

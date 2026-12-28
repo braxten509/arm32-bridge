@@ -5,7 +5,6 @@
 package dev.braxten.gamebridge
 
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -26,7 +25,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -170,7 +168,11 @@ internal fun MainActivity.HomeTabSwitch(
 
 /** Two-column grid of hidden games, each with a direct Show button to restore it to Game Bridge. */
 @Composable
-internal fun MainActivity.HiddenGamesGrid(hidden: List<Game>) {
+internal fun MainActivity.HiddenGamesGrid(
+    hidden: List<Game>,
+    onShow: (Game) -> Unit,
+    onMenu: (Game) -> Unit,
+) {
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
@@ -178,34 +180,21 @@ internal fun MainActivity.HiddenGamesGrid(hidden: List<Game>) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items(hidden, key = { it.file?.path ?: it.packageName }) { game ->
-            HiddenCard(game) {
-                HiddenGames.unhide(this@HiddenGamesGrid, game)
-                Toast
-                    .makeText(
-                        this@HiddenGamesGrid,
-                        "Showing ${game.label} in Game Bridge.",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-            }
+            HiddenCard(game, onShow = { onShow(game) }, onMenu = { onMenu(game) })
         }
     }
 }
 
 /**
  * A game card shown under the Hidden tab, matching GameCard geometry with a direct Show button
- * and a long-press menu to bring the game back into Game Bridge.
+ * and a panel, on press and hold, to bring the game back into Game Bridge.
  */
 @Composable
 internal fun MainActivity.HiddenCard(
     game: Game,
     onShow: () -> Unit,
+    onMenu: () -> Unit,
 ) {
-    var menu by remember { mutableStateOf(false) }
-    val subtitle =
-        when (game.action) {
-            Action.PlayIphone, Action.UnpackIphone -> "iPhone game"
-            else -> game.place
-        }
     Box {
         Column(
             Modifier
@@ -215,21 +204,13 @@ internal fun MainActivity.HiddenCard(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {},
-                    onLongClick = { menu = true },
+                    onLongClick = onMenu,
                 ).padding(14.dp)
                 .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             CardTop(game)
-            Text(
-                subtitle,
-                color = Muted,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 3.dp),
-            )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Box(Modifier.fillMaxWidth().height(36.dp), contentAlignment = Alignment.Center) {
                 OutlinedButton(
                     onClick = onShow,
@@ -239,12 +220,6 @@ internal fun MainActivity.HiddenCard(
                 ) {
                     Text("Show", color = AccentText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
-            }
-        }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Track) {
-            MenuItem("Show in Game Bridge") {
-                menu = false
-                onShow()
             }
         }
     }

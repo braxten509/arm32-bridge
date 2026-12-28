@@ -4,7 +4,7 @@
 //! Stays completely inert in `OfflineMode::Off` (preserving Game Bridge's offline-by-default iOS
 //! behavior) and answers in-process with zero sockets in `OfflineMode::Offline`.
 //!
-//! In `OfflineMode::Record`, performs live requests via Android `HttpURLConnection` on phones
+//! In `OfflineMode::Record` and `Online`, performs live requests via Android `HttpURLConnection` on phones
 //! (or local TCP HTTP during Linux host tests) and saves each exchange to the game's vault.
 //!
 //! Main parts, in order: request/response Objective-C converters, `execute_http()`,
@@ -175,7 +175,7 @@ pub(crate) fn execute_http(request: &Request) -> Option<Response> {
     match global_mode() {
         OfflineMode::Off => None,
         OfflineMode::Offline => answer_global(request),
-        OfflineMode::Record => {
+        OfflineMode::Record | OfflineMode::Online => {
             let once = |asked: &Request| perform_live(asked).ok_or(Failure::Connect);
             let live = converse(request, Jar::shared(), once).ok()?;
             let _ = record_global_exchange(request, &live);

@@ -20,6 +20,7 @@ import android.text.format.DateUtils
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -100,6 +101,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -207,7 +209,9 @@ class MainActivity : ComponentActivity() {
         if (installsAtStart == null) installsAtStart = packageManager.canRequestPackageInstalls()
         Backups.syncAutoBackup(this)
         Updates.start(applicationContext)
-        enableEdgeToEdge()
+        // The app is dark whatever the phone's theme, so the clock and icons above it stay light.
+        val clear = SystemBarStyle.dark(Color.Transparent.toArgb())
+        enableEdgeToEdge(clear, clear)
         setContent {
             MaterialTheme(
                 colorScheme =

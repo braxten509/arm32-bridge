@@ -175,7 +175,7 @@ pub(super) fn connect_ip_socket(
         }
     }
 
-    if !is_loopback_ip(target_address.ip()) && global_mode() != OfflineMode::Record {
+    if !is_loopback_ip(target_address.ip()) && !global_mode().reaches_internet() {
         unsafe { libc::close(descriptor) };
         return Err(DARWIN_ENETUNREACH);
     }
@@ -290,7 +290,7 @@ fn resolve_address_endpoint(apple_sockaddr: &[u8], is_udp: bool, parameters: &Pa
             }
             ConnectTarget::Waiting(DARWIN_ENETUNREACH)
         }
-        OfflineMode::Record => ConnectTarget::SocketAddresses {
+        OfflineMode::Record | OfflineMode::Online => ConnectTarget::SocketAddresses {
             addresses: vec![socket_address],
             is_loopback: false,
         },
@@ -336,7 +336,7 @@ fn resolve_host_endpoint(host_text: &str, port: u16, is_udp: bool, parameters: &
                 },
             }
         }
-        OfflineMode::Record => {
+        OfflineMode::Record | OfflineMode::Online => {
             let resolved: Vec<SocketAddr> = match (host_text, port).to_socket_addrs() {
                 Ok(iterator) => iterator
                     .filter(|address| matches_ip_version(address.ip(), parameters.stack.ip_options.version))

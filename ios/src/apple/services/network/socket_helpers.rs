@@ -12,7 +12,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::unix::io::RawFd;
 
-use gamebridge_offline::{global_mode, socket_http, OfflineMode};
+use gamebridge_offline::{global_mode, socket_http};
 
 use super::parameters::ParametersSnapshot;
 use super::protocols::{IpOptionsState, TcpOptionsState, UdpOptionsState};
@@ -112,12 +112,12 @@ pub(super) fn bind_socket_address(descriptor: RawFd, address: SocketAddr, reuse_
     if reuse_address {
         set_int_option(descriptor, libc::SOL_SOCKET, libc::SO_REUSEADDR, 1);
     }
-    let effective = if address.ip().is_unspecified() && global_mode() != OfflineMode::Record {
+    let effective = if address.ip().is_unspecified() && !global_mode().reaches_internet() {
         match address {
             SocketAddr::V4(ipv4) => SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), ipv4.port()),
             SocketAddr::V6(ipv6) => SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), ipv6.port()),
         }
-    } else if !is_loopback_ip(address.ip()) && !address.ip().is_unspecified() && global_mode() != OfflineMode::Record {
+    } else if !is_loopback_ip(address.ip()) && !address.ip().is_unspecified() && !global_mode().reaches_internet() {
         return Err(DARWIN_ENETUNREACH);
     } else {
         address

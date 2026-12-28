@@ -1,5 +1,5 @@
 // Offline vault controller for both converted Android games (via ContentProvider IPC) and iPhone games.
-// Used by BackupWriter.kt, BackupRestore.kt, and OfflineSheet.kt. Uses OfflineVaultArchive.kt and Backups.kt.
+// Used by BackupWriter.kt, BackupRestore.kt, OfflineAccess.kt and GameSettingsPanel.kt. Uses OfflineVaultArchive.kt and Backups.kt.
 // Main parts: mode/readiness/status models, Android provider IPC, iPhone local vault store, and backup streaming.
 
 package dev.braxten.gamebridge
@@ -20,11 +20,18 @@ import java.security.MessageDigest
 /** Active offline behavior for one game. */
 enum class OfflineMode(
     val wireName: String,
-    val label: String,
 ) {
-    Off("off", "Off"),
-    Record("record", "Record"),
-    Offline("offline", "Offline Play"),
+    /** The game is left alone: an Android game is online, an iPhone game is not. */
+    Off("off"),
+
+    /** Online, and what the game downloads is kept. */
+    Record("record"),
+
+    /** No internet: the game gets what was kept. */
+    Offline("offline"),
+
+    /** An iPhone game online with nothing kept. */
+    Online("online"),
     ;
 
     companion object {
@@ -32,19 +39,18 @@ enum class OfflineMode(
             when (value?.trim()?.lowercase()) {
                 "record" -> Record
                 "offline" -> Offline
+                "online" -> Online
                 else -> Off
             }
     }
 }
 
 /** Plain readiness state reported for a game's offline vault. */
-enum class OfflineReadiness(
-    val label: String,
-) {
-    NotConfigured("Not set up"),
-    Ready("Ready"),
-    MissingOptionalArt("Missing optional art"),
-    Blocked("Needs attention"),
+enum class OfflineReadiness {
+    NotConfigured,
+    Ready,
+    MissingOptionalArt,
+    Blocked,
     ;
 
     companion object {
@@ -73,14 +79,11 @@ class OfflineStatus(
     val readiness: OfflineReadiness,
     val gameFamily: String?,
     val hasEmbeddedPack: Boolean,
-    val networkReminderPending: Boolean,
-    val autoOfflineDisabled: Boolean = false,
-    val autoSwitchedOffline: Boolean = false,
+    /** False for a game converted before version 0.7 that would end its recording by itself. */
+    val keepsRecording: Boolean = true,
     val gameOpen: Boolean = false,
-    val providerReportsAutoState: Boolean = false,
     val vaultEntries: Int,
     val vaultBytes: Long,
-    val lastRecordedAt: Long,
     val crawlerRunning: Boolean,
     val crawlTotal: Int,
     val crawlDone: Int,
@@ -95,27 +98,6 @@ class OfflineStatus(
     /** Number of catalog URLs already resolved (saved, bundled in APK, or confirmed gone). */
     val crawlChecked get() = (crawlDone + crawlAlreadyInApk + crawlServerGone).coerceAtMost(crawlTotal)
 
-    /** True when new vault files were recorded within the last 15 seconds. */
-    val isRecentlyRecording: Boolean
-        get() {
-            if (mode != OfflineMode.Record || lastRecordedAt <= 0L) return false
-            val ageSeconds = System.currentTimeMillis() / 1000L - lastRecordedAt
-            return ageSeconds in 0L..15L
-        }
-
-    /** True while either the background crawler or live game recording is actively saving data. */
-    val isActivelyDownloading get() = crawlerRunning || isRecentlyRecording
-
-    /** True when saved data exists and there are no pending, failed, active, or blocking gaps. */
-    val isLikelyFinished: Boolean
-        get() =
-            hasSavedData &&
-                !crawlerRunning &&
-                crawlPending == 0 &&
-                crawlFailedRetryable == 0 &&
-                !isRecentlyRecording &&
-                readiness != OfflineReadiness.Blocked
-
     companion object {
         fun unsupported(): OfflineStatus =
             OfflineStatus(
@@ -124,10 +106,8 @@ class OfflineStatus(
                 readiness = OfflineReadiness.NotConfigured,
                 gameFamily = null,
                 hasEmbeddedPack = false,
-                networkReminderPending = false,
                 vaultEntries = 0,
                 vaultBytes = 0L,
-                lastRecordedAt = 0L,
                 crawlerRunning = false,
                 crawlTotal = 0,
                 crawlDone = 0,
@@ -150,7 +130,7 @@ object OfflineBridge {
     private const val STREAM_BUFFER_BYTES = 64 * 1024
     private val importLock = Any()
 
-    /** True when `game` can use the Offline Play panel (installed converted Android game or unpacked iPhone game). */
+    /** True when `game` can use internet access and recording (installed converted Android game or unpacked iPhone game). */
     fun supportsGame(
         context: Context,
         game: Game,
@@ -203,44 +183,42 @@ object OfflineBridge {
         return queryAndroidStatus(context, game.packageName)
     }
 
-    /** Switches `game` between `Off`, `Record`, and `Offline Play`, returning the refreshed status. */
+    /** Puts `game` in `mode`, returning the refreshed status. */
     fun setMode(
         context: Context,
         game: Game,
         mode: OfflineMode,
-        manualUserChoice: Boolean = false,
-        autoSwitched: Boolean = false,
     ): OfflineStatus {
-        if (game.action == Action.PlayIphone) {
+        if (game.isIphone) {
             val home = iphoneHomeFolder(context, game) ?: return OfflineStatus.unsupported()
             val vaultFolder = File(home, VAULT_FOLDER_NAME)
-            writeLocalVaultMode(vaultFolder, mode, manualUserChoice, autoSwitched)
+            writeLocalVaultMode(vaultFolder, mode)
             return readLocalVaultStatus(vaultFolder)
         }
-        val authority = resolveProviderAuthority(context, game.packageName) ?: return OfflineStatus.unsupported()
-        val extras =
-            Bundle().apply {
-                putBoolean("manual", manualUserChoice)
-                putBoolean("auto_switched", autoSwitched)
-            }
+        val status = setAndroidMode(context, game.packageName, mode)
+        if (status.mode != OfflineMode.Record || status.keepsRecording) return status
+        // Older conversions take a recording for good only from a player who goes back to it after Offline.
+        setAndroidMode(context, game.packageName, OfflineMode.Offline)
+        return setAndroidMode(context, game.packageName, OfflineMode.Record)
+    }
+
+    private fun setAndroidMode(
+        context: Context,
+        packageName: String,
+        mode: OfflineMode,
+    ): OfflineStatus {
+        val authority = resolveProviderAuthority(context, packageName) ?: return OfflineStatus.unsupported()
+        // "manual" is read by older conversions only.
+        val extras = Bundle().apply { putBoolean("manual", true) }
         val reply =
             runCatching {
                 context.contentResolver.call(providerUri(authority), "set_mode", mode.wireName, extras)
-            }.getOrNull() ?: return queryAndroidStatus(context, game.packageName)
+            }.getOrNull() ?: return queryAndroidStatus(context, packageName)
         return parseStatusJson(
             raw = reply.getString("json"),
             crawlerRunning = reply.getBoolean("crawler_running", false),
             gameOpen = reply.getBoolean("game_open", false),
         )
-    }
-
-    /** Switches an iPhone game's local vault from Record to Offline Play on clean exit if capture looks complete. */
-    fun tryAutoSwitchLocalVault(vaultFolder: File): Boolean {
-        val status = readLocalVaultStatus(vaultFolder)
-        if (status.mode != OfflineMode.Record || status.autoOfflineDisabled) return false
-        if (!status.hasSavedData || status.readiness == OfflineReadiness.Blocked) return false
-        writeLocalVaultMode(vaultFolder, OfflineMode.Offline, manualUserChoice = false, autoSwitched = true)
-        return true
     }
 
     /** Starts or resumes background catalog art downloading for an Android game. */
@@ -309,7 +287,7 @@ object OfflineBridge {
         context: Context,
         game: Game,
         sourceUri: Uri,
-    ): Result<OfflineStatus> =
+    ): Result<Unit> =
         runCatching {
             if (game.action == Action.PlayIphone) {
                 val home = iphoneHomeFolder(context, game) ?: error("iPhone game folder is missing.")
@@ -317,10 +295,8 @@ object OfflineBridge {
                 context.contentResolver.openInputStream(sourceUri)!!.use { input ->
                     OfflineVaultArchive.importStreamToFolder(input, vaultFolder)
                 }
-                readLocalVaultStatus(vaultFolder)
             } else {
                 importAndroidVaultFromDocument(context, game.packageName, sourceUri, expectedHash = null)
-                queryAndroidStatus(context, game.packageName)
             }
         }
 
@@ -500,8 +476,6 @@ object OfflineBridge {
     private fun writeLocalVaultMode(
         vaultFolder: File,
         mode: OfflineMode,
-        manualUserChoice: Boolean,
-        autoSwitched: Boolean,
     ) {
         vaultFolder.mkdirs()
         val configFile = File(vaultFolder, "config.json")
@@ -509,34 +483,7 @@ object OfflineBridge {
             runCatching { JSONObject(configFile.readText(StandardCharsets.UTF_8)) }.getOrNull()
                 ?: JSONObject().put("version", 1)
         val previous = OfflineMode.fromWire(json.optString("mode"))
-        val hasSavedData = File(vaultFolder, "blobs").listFiles()?.any { it.isFile } == true
-        var autoOfflineDisabled = json.optBoolean("auto_offline_disabled", false)
-        var autoSwitchedOffline = json.optBoolean("auto_switched_offline", false)
-        if (autoSwitched && (previous != OfflineMode.Record || autoOfflineDisabled)) return
-        if (manualUserChoice) {
-            when (mode) {
-                OfflineMode.Record -> {
-                    if (previous == OfflineMode.Offline || autoSwitchedOffline || hasSavedData) {
-                        autoOfflineDisabled = true
-                    }
-                    autoSwitchedOffline = false
-                }
-
-                OfflineMode.Offline -> {
-                    autoSwitchedOffline = false
-                }
-
-                OfflineMode.Off -> {
-                    autoSwitchedOffline = false
-                    if (!hasSavedData) autoOfflineDisabled = false
-                }
-            }
-        } else if (autoSwitched && mode == OfflineMode.Offline) {
-            autoSwitchedOffline = true
-        }
         json.put("mode", mode.wireName)
-        json.put("auto_offline_disabled", autoOfflineDisabled)
-        json.put("auto_switched_offline", autoSwitchedOffline)
         if (previous == OfflineMode.Record && mode == OfflineMode.Offline) {
             json.put("network_reminder_pending", true)
         } else if (mode == OfflineMode.Off) {
@@ -555,22 +502,15 @@ object OfflineBridge {
             runCatching { JSONObject(File(vaultFolder, "config.json").readText(StandardCharsets.UTF_8)) }.getOrNull()
         val mode = OfflineMode.fromWire(config?.optString("mode"))
         val family = config?.optString("game_family")?.takeIf { it.isNotBlank() && it != "null" }
-        val reminder = config?.optBoolean("network_reminder_pending", false) == true
-        val autoOfflineDisabled = config?.optBoolean("auto_offline_disabled", false) == true
-        val autoSwitchedOffline = config?.optBoolean("auto_switched_offline", false) == true
 
         val blobsFolder = File(vaultFolder, "blobs")
         var blobBytes = 0L
         var blobCount = 0
-        var latestModifiedMillis = File(vaultFolder, "index.bin").takeIf { it.isFile }?.lastModified() ?: 0L
         if (blobsFolder.isDirectory) {
             blobsFolder.listFiles()?.forEach { file ->
                 if (file.isFile) {
                     blobCount++
                     blobBytes += file.length()
-                    if (file.lastModified() > latestModifiedMillis) {
-                        latestModifiedMillis = file.lastModified()
-                    }
                 }
             }
         }
@@ -595,14 +535,8 @@ object OfflineBridge {
             readiness = readiness,
             gameFamily = family,
             hasEmbeddedPack = false,
-            networkReminderPending = reminder,
-            autoOfflineDisabled = autoOfflineDisabled,
-            autoSwitchedOffline = autoSwitchedOffline,
-            gameOpen = false,
-            providerReportsAutoState = true,
             vaultEntries = blobCount,
             vaultBytes = blobBytes,
-            lastRecordedAt = latestModifiedMillis / 1000L,
             crawlerRunning = false,
             crawlTotal = 0,
             crawlDone = 0,
@@ -629,14 +563,10 @@ object OfflineBridge {
             readiness = OfflineReadiness.fromWire(json.optString("readiness")),
             gameFamily = family,
             hasEmbeddedPack = json.optBoolean("has_embedded_pack", false),
-            networkReminderPending = json.optBoolean("network_reminder_pending", false),
-            autoOfflineDisabled = json.optBoolean("auto_offline_disabled", false),
-            autoSwitchedOffline = json.optBoolean("auto_switched_offline", false),
+            keepsRecording = json.optBoolean("auto_offline_disabled", true),
             gameOpen = gameOpen,
-            providerReportsAutoState = json.has("auto_offline_disabled"),
             vaultEntries = json.optInt("vault_entries", 0),
             vaultBytes = json.optLong("vault_bytes", 0L),
-            lastRecordedAt = json.optLong("last_recorded_at", 0L),
             crawlerRunning = crawlerRunning,
             crawlTotal = crawl?.optInt("total", 0) ?: 0,
             crawlDone = crawl?.optInt("done", 0) ?: 0,

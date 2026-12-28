@@ -97,7 +97,7 @@ object Updates {
         version: String,
     ) = File(folder(context), "$version.apk")
 
-    private fun installedVersion(context: Context): String =
+    internal fun installedVersion(context: Context): String =
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0"
 
     /** Reads the saved state, forgets an update that is installed by now, and schedules the daily check. */
@@ -484,7 +484,7 @@ internal fun MainActivity.UpdateBar(version: String) {
             colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White),
             contentPadding = PaddingValues(horizontal = 14.dp),
             modifier = Modifier.height(36.dp).widthIn(min = 96.dp),
-        ) { Text(if (installing) "Updating…" else "Update", fontSize = 13.sp) }
+        ) { Text(if (installing) "Updating" else "Update", fontSize = 13.sp) }
     }
 }
 

@@ -78,9 +78,7 @@ public final class GameBridgeOfflineProvider extends ContentProvider {
         }
         if ("set_mode".equals(method)) {
             int modeCode = parseModeCode(argument);
-            boolean manual = extras != null && extras.getBoolean("manual", false);
-            boolean autoSwitched = extras != null && extras.getBoolean("auto_switched", false);
-            boolean updated = Offline.setMode(modeCode, manual, autoSwitched);
+            boolean updated = Offline.setMode(modeCode);
             if (updated && Offline.isRecording()) {
                 OfflineCrawler.startIfPending(context);
             } else if (!Offline.isRecording()) {

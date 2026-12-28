@@ -543,7 +543,7 @@ fn resolve_addresses(hostname: Option<&str>, existing: &[Vec<u8>]) -> Vec<Vec<u8
     if name.eq_ignore_ascii_case("localhost") {
         return vec![encode_sockaddr(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)];
     }
-    if global_mode() == OfflineMode::Record {
+    if global_mode().reaches_internet() {
         if let Ok(resolved) = (name, 0u16).to_socket_addrs() {
             return resolved.map(encode_socket_address).collect();
         }

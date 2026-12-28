@@ -7,7 +7,7 @@
 //! Main parts, in order: Apple message-flag table, `register`, crate-internal socket functions
 //! (`socket`, `bind`, `listen`, `connect`, `accept`, names, send/receive), and private helpers.
 
-use gamebridge_offline::{global_mode, socket_http, OfflineMode};
+use gamebridge_offline::{global_mode, socket_http};
 
 use super::addresses::{
     host_address, host_family, ip_part, log_once, loopback_number, on_this_device, set_errno, unreachable_error,
@@ -106,7 +106,7 @@ pub(crate) extern "C" fn ios_connect(descriptor: i32, address: *const u8, length
             };
         }
     }
-    if !on_this_device(&host) && global_mode() != OfflineMode::Record {
+    if !on_this_device(&host) && !global_mode().reaches_internet() {
         unreachable_error("connect");
         return -1;
     }
@@ -184,7 +184,7 @@ pub(crate) extern "C" fn ios_sendto(
         None
     } else {
         match unsafe { host_address(address, address_length) } {
-            Some(host) if on_this_device(&host) || global_mode() == OfflineMode::Record => Some(host),
+            Some(host) if on_this_device(&host) || global_mode().reaches_internet() => Some(host),
             Some(_) => {
                 unreachable_error("sendto");
                 return -1;

@@ -157,7 +157,7 @@ fn transfer(task: Id, kind: TaskKind, request: &Request, policy: Policy) -> Resu
     let started = Instant::now();
     let remaining = || policy.resource.saturating_sub(started.elapsed());
     // Without waiting it is tried anyway: the phone may only be unsure about its network.
-    let away = global_mode() == OfflineMode::Record && connectivity::current() == connectivity::Path::Unavailable;
+    let away = global_mode().reaches_internet() && connectivity::current() == connectivity::Path::Unavailable;
     if away && policy.waits {
         session_delivery::waiting_for_connectivity(task);
         connectivity::wait_for_change(remaining(), || session_delivery::cancelled(task));
@@ -186,7 +186,7 @@ fn transfer(task: Id, kind: TaskKind, request: &Request, policy: Policy) -> Resu
             }
             Ok(())
         }
-        OfflineMode::Record => {
+        OfflineMode::Record | OfflineMode::Online => {
             if kind == TaskKind::Download {
                 let (download, file) = Download::new()?;
                 drop(file);

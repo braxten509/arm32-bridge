@@ -481,7 +481,7 @@ object Backups {
     ) {
         if (status != null || restoring || resetting || Conversions.moving || Conversions.unpacking) return
         val appContext = context.applicationContext
-        status = "Getting ready…"
+        status = "Getting ready"
         problem = null
         stopped = false
         cancelled = false
@@ -527,7 +527,7 @@ object Backups {
             return false
         }
         val appContext = context.applicationContext
-        status = "Getting ready…"
+        status = "Getting ready"
         problem = null
         stopped = false
         cancelled = false

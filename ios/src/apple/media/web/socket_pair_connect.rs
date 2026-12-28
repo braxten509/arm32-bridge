@@ -329,7 +329,7 @@ fn resolve_host_with_offline_policy(host: &str, port: u16) -> Result<ResolvedHos
                 }
                 Err(NETWORK_UNREACHABLE)
             }
-            OfflineMode::Record => Ok(ResolvedHost::Addresses(vec![SocketAddr::new(ip, port)])),
+            OfflineMode::Record | OfflineMode::Online => Ok(ResolvedHost::Addresses(vec![SocketAddr::new(ip, port)])),
         };
     }
     if host.eq_ignore_ascii_case("localhost") {
@@ -344,7 +344,7 @@ fn resolve_host_with_offline_policy(host: &str, port: u16) -> Result<ResolvedHos
             Some(ipv4) => Ok(ResolvedHost::SyntheticOffline { ipv4, port }),
             None => Err(NETWORK_UNREACHABLE),
         },
-        OfflineMode::Record => {
+        OfflineMode::Record | OfflineMode::Online => {
             let addresses: Vec<SocketAddr> = (host, port)
                 .to_socket_addrs()
                 .map(|iterator| iterator.collect())
@@ -359,7 +359,7 @@ fn resolve_host_with_offline_policy(host: &str, port: u16) -> Result<ResolvedHos
 }
 
 fn connect_socket_address(address: SocketAddr, deadline: Instant) -> Result<RawFd, isize> {
-    if !address.ip().is_loopback() && global_mode() != OfflineMode::Record {
+    if !address.ip().is_loopback() && !global_mode().reaches_internet() {
         return Err(NETWORK_UNREACHABLE);
     }
     let domain = match address {

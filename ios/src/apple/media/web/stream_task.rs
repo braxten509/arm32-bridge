@@ -20,7 +20,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use gamebridge_offline::{global_mode, OfflineMode};
+use gamebridge_offline::global_mode;
 
 use super::session::NEXT_TASK_ID;
 use super::session_metrics;
@@ -330,7 +330,7 @@ extern "C" fn capture(this: Id, _: Sel) {
 }
 
 fn connect(host: &str, port: u16) -> Result<TcpStream, isize> {
-    if global_mode() != OfflineMode::Record {
+    if !global_mode().reaches_internet() {
         return Err(NOT_CONNECTED);
     }
     let addresses = (host, port).to_socket_addrs().map_err(|_| CANNOT_FIND_HOST)?;

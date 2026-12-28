@@ -1,7 +1,7 @@
 //! Android JNI live HTTP/HTTPS helper for iPhone Record mode.
 //!
 //! Used by `crate::apple::media::web::transport` on Android when an iPhone game is explicitly in
-//! `OfflineMode::Record`. Invokes `IosGameActivity.performLiveHttp()` over JNI so iPhone games use
+//! `OfflineMode::Record` and `Online`. Invokes `IosGameActivity.performLiveHttp()` over JNI so iPhone games use
 //! Android's native TLS stack and root certificates without adding TLS crates to `ios/`.
 //!
 //! Main parts, in order: `perform_live_http()` JNI bridge and `decode_live_http_envelope()`.
@@ -13,7 +13,7 @@ use std::path::Path;
 use super::android::current_java_environment;
 use crate::apple::media::web::session_transfer::{self, Failure, Limits};
 
-/// Runs a live HTTP/HTTPS request through `IosGameActivity.performLiveHttp` in Record mode.
+/// Runs a live HTTP/HTTPS request through `IosGameActivity.performLiveHttp` in Record and Online mode.
 pub(crate) fn perform_live_http(
     request: &gamebridge_offline::Request,
     limits: Limits,

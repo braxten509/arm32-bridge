@@ -1,5 +1,5 @@
 // The on/off settings of an iPhone game, saved in a file and passed to the game when it starts.
-// Used by the Settings dialog (GameDialogs.kt), IosGameActivity.kt, and android/tools/SettingsCheck.kt on the PC.
+// Used by the game's settings panel (GameSettingsPanel.kt), IosGameActivity.kt, and android/tools/SettingsCheck.kt on the PC.
 // Uses plain files only (no Context), so it can be checked on a computer.
 // Main parts: Setting (one switch), the list of settings, choices and set (what is on), and env (the game's switches).
 
@@ -8,7 +8,7 @@ package dev.braxten.gamebridge
 import java.io.File
 
 /**
- * An iPhone game's on/off settings (its card's Settings…).
+ * An iPhone game's on/off settings (its card's Settings).
  *
  * Each starts at the game's own default, and a choice is kept in a file under the app's files
  * so it outlasts a restart.
@@ -19,7 +19,7 @@ import java.io.File
  */
 object GameSettings {
     /**
-     * A setting: its key in the file, what the box shows, and the switches it turns on.
+     * A setting: its key in the file, what the panel shows, and the switches it turns on.
      *
      * It starts on for the games in `onFor`. With `onlyThere` the other games don't have it at all.
      */

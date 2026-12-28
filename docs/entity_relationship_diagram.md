@@ -255,12 +255,6 @@ erDiagram
         list hidden_state_keys "Set of hidden Game.stateKey strings"
     }
 
-    PREFS_OFFLINE_AUTO_SWITCH {
-        string pref_file PK "SharedPrefs: offline_auto_switch"
-        list auto_switched_games "Fallback set for older converted APKs"
-        list keep_recording_games "Manual Record opt-out set"
-    }
-
     PREFS_IPHONE_NAMES {
         string pref_file PK "SharedPrefs: iphone-names"
         string bundle_id FK "Key = CFBundleIdentifier"
@@ -295,7 +289,6 @@ erDiagram
     GAME_RECORD |o..o| IPHONE_LAUNCHER_APP : "optional home-screen wrapper"
     PREFS_IPHONE_NAMES |o..o| GAME_RECORD : "overrides label [R]"
     PREFS_HIDDEN_GAMES }o..o{ GAME_RECORD : "filters Games tab [R]"
-    PREFS_OFFLINE_AUTO_SWITCH }o..o{ GAME_RECORD : "controls Record->Offline [R/U]"
     PREFS_MOVED_FOLDERS }o..o| IPHONE_LAUNCHER_APP : "resolves old app path [R]"
 ```
 
@@ -314,14 +307,13 @@ erDiagram
 | Signing key | Keystore | Owner: `assets/debug.keystore` (PKCS#12); Public: `AndroidKeyStore` alias `gamebridge-games` | RSA-2048 private key + X.509 cert chain | Generated lazily once by `Signing.phoneKey` (public builds) | `Signing.sign` (`Converter`, `IphoneApps`), `Signing.existingCertificateDigests` (offline provider cert pin) | Removed if Game Bridge is uninstalled |
 | `converter` prefs | Prefs | `shared_prefs/converter.xml` | Android XML (`oldest_target_sdk`) | `Converter.rememberMinimumTarget` when Android rejects old `targetSdkVersion` | `Converter.knownMinimumTarget`, `Converter.convert`, `BackupRestore.restore` | Monotonically increases |
 | `hidden_games` prefs | Prefs | `shared_prefs/hidden_games.xml` | Android XML (`hidden_state_keys` string set) | `HiddenGames.hide` / `unhide` | `HiddenGames.keys` (`MainScreen`, Move all, backups) | Entry removed on unhide |
-| `offline_auto_switch` prefs | Prefs | `shared_prefs/offline_auto_switch.xml` | Android XML (`auto_switched_games`, `keep_recording_games`) | `OfflineAutoSwitch.noteUserSelectedMode`, `maybeAutoSwitchToOffline` | `OfflineAutoSwitch.isManualRecordKept`, `wasAutoSwitched` | Updated on mode changes |
 | `iphone-names` prefs | Prefs | `shared_prefs/iphone-names.xml` | Android XML (`<bundleId> -> customName`) | `IphoneGames.rename` | `IphoneGames.customName` (`Games`, `IosGameActivity`) | Key removed when renamed blank |
 | `iphone-apps` prefs | Prefs | `shared_prefs/iphone-apps.xml` | Android XML (`declined` string set) | `IphoneApps.setDeclined` when user cancels install prompt | `IphoneApps.update` (skips declined apps) | Cleared when user taps Install app manually |
 | `moved-folders` prefs | Prefs | `shared_prefs/moved-folders.xml` | Android XML (`oldPath -> newPath`) | `Games.remember` (`GameFolders.kt`) after moving `.app` | `Games.current` (`OpenIphoneGame`, `BackupWriter`, `BackupRestore`) | Follows up to 7 redirects (8 paths incl. start) |
 | `trusted-games` prefs | Prefs | `shared_prefs/trusted-games.xml` | Android XML (`canonical .app path -> SHA-256 of its CFBundleExecutable`, plus `:existing-added`) | `TrustedGames.trust` on `.ipa` unpack, game app install, Play from a card, a yes to the question; `TrustedGames.move` after moving `.app`; `trustExistingApps` once for apps and shortcuts made before the list | `OpenIphoneGame` (opens without asking only on a matching fingerprint) | Entry moved with the folder; stale entries of deleted games stay harmless |
 | Scratch cache dirs | Disk (private) | `cacheDir/{convert,restore,iphone-app,inspect,inspect-data,inspect-engine}` | Temporary working folders | `Converter`, `BackupRestore`, `IphoneApps`, `GameApks` | Same callers during active job | `deleteRecursively()` in `finally` blocks |
 | `Conversions` live state | Live memory | `Conversions` singleton (`Conversions.kt`) | Compose `mutableStateMapOf` + flags | `Conversions.convert`, `unpack`, `move` | `MainScreen`, `GameCards`, `Backups` (locks concurrent ops) | Process lifetime |
-| `OfflineStatus` / `OfflineBadges` | Live memory | `OfflineBridge.kt`, `OfflineAutoSwitch.kt` | In-memory snapshot + poll loop (2 s) | `OfflineBridge.queryStatus` / `setMode` | `OfflineSheet`, `GameCards`, `ObserveOfflineAutoSwitch` | Refreshed on resume and poll |
+| `OfflineStatus` / `OfflineAccess` | Live memory | `OfflineBridge.kt`, `OfflineAccess.kt` | In-memory snapshot | `OfflineBridge.queryStatus` / `setMode` | `GamePanel`, `GameSettingsPanel`, `GameCards` | Refreshed on resume, on a switch, and every 2 s while a recording game's settings are open |
 
 ### 2.3 Game Discovery, Unpack & iPhone Launch Flow
 
@@ -570,7 +562,7 @@ erDiagram
     OFFLINE_ENGINE ||--o{ FAMILY_SERVER : "lazy per-host stand-in map"
     OFFLINE_ENGINE {
         path vault_folder PK "filesDir/gamebridge-offline"
-        u8 global_mode "AtomicU8: 0=Off, 1=Record, 2=Offline"
+        u8 global_mode "AtomicU8: 0=Off, 1=Record, 2=Offline, 3=Online"
         string build_id "From EngineOptions (versionCode or empty on iOS)"
         path apk_path "Optional path for APK asset dedup scan"
     }
@@ -578,13 +570,12 @@ erDiagram
     VAULT_CONFIG ||--o{ HOST_ROUTE : "host_routes map"
     VAULT_CONFIG {
         path file_path PK "gamebridge-offline/config.json (version=1)"
-        enum mode "off | record | offline"
+        enum mode "off | record | offline | online (iPhone)"
         string game_family "Nullable e.g. storm8"
         string build_id "Game version code"
         path apk_path "Nullable APK path"
         bool network_reminder_pending "Prompt to revoke internet on GrapheneOS"
-        bool auto_offline_disabled "True if user manually re-enabled Record"
-        bool auto_switched_offline "True if switched automatically"
+        bool auto_offline_disabled "Always true: keeps games converted before 0.7 from ending a recording"
         i64 updated_at "Unix seconds"
     }
 
@@ -753,7 +744,7 @@ erDiagram
 |---|---|---|---|---|---|---|
 | `index.bin` | Disk (private) | `<vault>/index.bin` | `GBVAULT1` header + JSON array + 32B SHA-256 | `Vault::store_exchange`, `store_crawled_asset`, `import_bundle` (atomic write) | `Vault::open`, `matching::match_vault`, `Storm8Factory::create`, `status_json` | Rewritten whole on upsert; no per-entry delete; 4 GiB total blob quota applies to record/crawl (not archive import) |
 | `blobs/<sha256>` | Disk (private) | `<vault>/blobs/<64-hex>` | Raw response body bytes (kept as sent, incl. compression) | `Vault::write_blob_if_missing` (skipped if `blob_size == 0` or same size exists) | `matching::materialize_response`, `Storm8Factory::create` | Deduplicated by SHA-256; replaced only on whole-vault import; 64 MiB single-body cap applies to record/crawl (not import) |
-| `config.json` | Disk (private) | `<vault>/config.json` | Pretty JSON (`version: 1`) | Rust `OfflineEngine` (`set_mode_with_options`, `try_auto_switch_offline`, `record_exchange`, `set_host_route`); iOS: `OfflineBridge.writeLocalVaultMode` | `VaultConfig::load`; `Offline.readQuickMode` (fast 64 KiB plain-Java substring scan); `OfflineBridge.readLocalVaultStatus` | Atomic `.tmp` rename |
+| `config.json` | Disk (private) | `<vault>/config.json` | Pretty JSON (`version: 1`) | Rust `OfflineEngine` (`set_mode`, `record_exchange`, `set_host_route`); iOS: `OfflineBridge.writeLocalVaultMode` | `VaultConfig::load`; `Offline.readQuickMode` (fast 64 KiB plain-Java substring scan); `OfflineBridge.readLocalVaultStatus` | Atomic `.tmp` rename |
 | `crawl_queue.json` | Disk (private) | `<vault>/crawl_queue.json` | Compact JSON (`version: 1`, `apk_scanned`, `items[]`) | `OfflineEngine::record_exchange` (`parse_catalog_urls`), `scan_apk`, `report_crawl_result`, `retry_failed` | `OfflineEngine::pop_crawl_batch` -> `OfflineCrawler.runCrawlerLoop`, `status_json` | Capped at `50,000` items |
 | `diagnostics.json` | Disk (private) | `<vault>/diagnostics.json` | Pretty JSON (`version: 1`, counters, `issues[]`) | `OfflineEngine::record_diagnostic`, `Offline.recordSkippedDexMetadata` (`offline_skipped_dex` meta-data) | `DiagnosticsStore::readiness`, `status_json`, `OfflineBridge.kt` | Cleared when switching into `Record`; capped at `64` unique `(kind, target)` items |
 | `state/<host>.json` | Disk (private) | `<vault>/state/<host>.json` | Compact JSON (login-shaped `userInfo`, `board`, `storedItems`, masteries) | `storm8::Server::save` (atomic) on `login` or change to `(version, cash, favor, width, stored, user)` | `storm8::Server::load` on first host request | Corrupt file renamed to `<host>.broken-<now>.json` and reset to new player |
@@ -770,7 +761,7 @@ Authority: `<package>.gamebridge.offline` (`android:exported="true"`, `initOrder
 |---|---|---|---|
 | `call()` | `status` | none | Returns `json`, `crawler_running`, `game_open` |
 | `call()` | `diagnostics` | none | Returns `json` only |
-| `call()` | `set_mode` | `off` \| `record` \| `offline` + `manual`, `auto_switched` | Updates `config.json`; clears diagnostics & starts crawler on `record`; pauses crawler otherwise |
+| `call()` | `set_mode` | `off` \| `record` \| `offline` (+ `manual`, read by games converted before 0.7) | Updates `config.json`; clears diagnostics & starts crawler on `record`; pauses crawler otherwise |
 | `call()` | `dismiss_reminder` | none | Sets `network_reminder_pending = false` |
 | `call()` | `start_crawl` / `pause_crawl` / `retry_crawl` | none | Controls `OfflineCrawler` or resets `FailedRetryable` items to `Pending` |
 | `call()` | `commit_import` | 64-hex expected SHA-256 | Re-hashes `vault-import-staging.bin`; calls `Offline.importVault` only on exact match; always deletes staging file |
@@ -1696,7 +1687,7 @@ erDiagram
 flowchart TD
     act["IosGameActivity.surfaceChanged (:ios process)"] --> setup_jni["nativeSetReport, nativeSetSettings (GameSettings + debug.gamebridge.ios.env), nativeSetScreenRate, nativeSetSensors"]
     setup_jni --> native_start["nativeStart(surface, app, home, w, h)"]
-    native_start --> init_env["Rotate ios-run.log -> .prev.log; create Documents/Library/Caches/tmp; init_global offline vault + auto-switch check"]
+    native_start --> init_env["Rotate ios-run.log -> .prev.log; create Documents/Library/Caches/tmp; init_global offline vault"]
     init_env --> pick_arch{"Mach-O architecture"}
 
     pick_arch -->|"64-bit arm64"| load64["Mach-O Image -> map in memory -> bind via Symbol Registry (missing -> StubPage trap) -> load ObjC classes"]
@@ -1717,7 +1708,7 @@ flowchart TD
     ios_mode -->|"Record"| live_jni["JNI -> IosGameActivity -> OfflineIosHttp (big-endian response) -> record_global_exchange"]
 
     run_loop --> stop_ev{"How process ends"}
-    stop_ev -->|"Clean swipe-away"| settle["Wait for background save (<=10s) -> tryAutoSwitchLocalVault -> kill :ios"]
+    stop_ev -->|"Clean swipe-away"| settle["Wait for background save (<=10s) -> kill :ios"]
     stop_ev -->|"Crash / fatal trap"| crash_rep["Drain output pipe + stacks + imports -> copy ios-run.log to Download/Game Bridge/logs -> write 1 byte to notice pipe -> AlertDialog"]
 ```
 
@@ -1775,7 +1766,6 @@ flowchart TD
 ├── converter.xml                # oldest_target_sdk
 ├── backups.xml                  # SAF folder URI/name, last stats, auto_enabled, auto_days
 ├── hidden_games.xml             # hidden_state_keys
-├── offline_auto_switch.xml      # auto_switched_games, keep_recording_games
 ├── iphone-names.xml             # CFBundleIdentifier -> custom name
 ├── iphone-apps.xml              # declined launcher packages
 └── moved-folders.xml            # old .app path -> new .app path
@@ -1783,7 +1773,7 @@ flowchart TD
 <Converted Android game filesDir>/
 ├── arm32bridge-sounds.txt       # Cocos2dx audio preload log (32-bit games)
 └── gamebridge-offline/          # Offline Vault (32-bit & 64-bit games)
-    ├── config.json              # OfflineMode, game_family, host_routes, auto-switch flags
+    ├── config.json              # OfflineMode, game_family, host_routes
     ├── index.bin                # GBVAULT1 binary index + SHA-256
     ├── blobs/<sha256>           # Immutable deduplicated raw HTTP response bodies (<=4 GiB)
     ├── state/<host>.json        # Transactional dynamic server save (e.g. Storm8 Farm)

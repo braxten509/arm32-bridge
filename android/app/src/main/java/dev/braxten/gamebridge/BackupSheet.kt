@@ -4,112 +4,64 @@
 
 package dev.braxten.gamebridge
 
-import android.content.ComponentName
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.os.Bundle
-import android.os.Environment
-import android.provider.DocumentsContract
-import android.provider.Settings
 import android.text.format.DateUtils
-import android.view.WindowManager
-import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.floor
 
 /** The round backup button next to refresh: an arrow going up out of a tray. */
 @Composable
@@ -214,7 +166,7 @@ internal fun MainActivity.BackupSheet(
     var ran by remember { mutableStateOf(status != null) }
     LaunchedEffect(status) { if (status != null) ran = true }
     val count = converted?.let { it.size + iphone.size }
-    val folderText = if (folder == null) "Not chosen yet" else folderName ?: "Loading…"
+    val folderText = if (folder == null) "None" else folderName ?: ""
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheet,
@@ -232,19 +184,22 @@ internal fun MainActivity.BackupSheet(
                         Modifier.fillMaxWidth().padding(top = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            if (Backups.stopping) {
-                                "Stopping…"
-                            } else {
-                                progress?.let { "Backing up ${it.label}" }
-                                    ?: status
-                            },
-                            color = Color(0xFFE8E8EE),
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (Backups.stopping) {
+                                    "Stopping"
+                                } else {
+                                    progress?.let { "Backing up ${it.label}" }
+                                        ?: status
+                                },
+                                color = PrimaryText,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            InfoButton(InfoNote("Backing up", "Keep Game Bridge open until the backup is done."))
+                        }
                         progress?.let {
                             Text(
                                 "${it.percent}%",
@@ -267,20 +222,6 @@ internal fun MainActivity.BackupSheet(
                                     top = 12.dp,
                                 ).height(6.dp)
                                 .clip(RoundedCornerShape(3.dp)),
-                    )
-                    Text(
-                        if (Backups.stopping) {
-                            "Finishing the file it is copying"
-                        } else {
-                            (
-                                progress?.let { "${it.detail} · " }
-                                    ?: ""
-                            ) +
-                                "keep Game Bridge open"
-                        },
-                        color = Muted,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(top = 8.dp),
                     )
                     Row(
                         Modifier.fillMaxWidth().padding(top = 22.dp),
@@ -310,8 +251,8 @@ internal fun MainActivity.BackupSheet(
                         android.text.format.Formatter
                             .formatShortFileSize(context, Backups.lastSize(context))
                     val saved = Backups.lastGames(context)
-                    SheetRow("Backed up just now", "$saved ${if (saved == 1) "game" else "games"} · $size") {
-                        Text("✓", color = AccentText, fontSize = 18.sp)
+                    SheetRow("Backed up", "$saved ${if (saved == 1) "game" else "games"} · $size") {
+                        CheckMark(AccentText, Modifier.padding(start = 10.dp).size(16.dp))
                     }
                     SheetRow("Folder", folderText, divider = false) {}
                     Button(
@@ -322,25 +263,11 @@ internal fun MainActivity.BackupSheet(
                 }
 
                 else -> {
-                    SheetRow("Folder", folderText) {
-                        TextButton(
-                            onClick = { pick.launch(PHONE_STORAGE) },
-                            modifier = Modifier.bleed(end = TextButtonInset),
-                        ) {
-                            Text(if (folder == null) "Choose" else "Change", color = AccentText, fontSize = 14.sp)
-                        }
-                    }
-                    val autoDetail =
-                        when {
-                            folder == null -> "Pick a folder first"
-                            !autoOn -> "Off"
-                            else -> "Runs in the background on Wi-Fi"
-                        }
+                    SheetRow("Folder", folderText, onClick = { pick.launch(PHONE_STORAGE) }) { PanelArrow() }
                     SheetRow(
                         "Automatic backup",
-                        autoDetail,
                         divider = !autoOn,
-                        bottomPadding = if (autoOn) 8.dp else 13.dp,
+                        info = InfoNote("Automatic backup", "Backs up by itself, on Wi-Fi, once a folder is chosen."),
                     ) {
                         Switch(
                             checked = autoOn,
@@ -348,7 +275,7 @@ internal fun MainActivity.BackupSheet(
                                 autoOn = on
                                 Backups.setAutoEnabled(context, on)
                             },
-                            colors = SwitchDefaults.colors(checkedTrackColor = AccentText),
+                            colors = SwitchDefaults.colors(checkedTrackColor = Accent, checkedThumbColor = Color.White),
                         )
                     }
                     if (autoOn) {
@@ -386,7 +313,7 @@ internal fun MainActivity.BackupSheet(
                     val lastText =
                         when {
                             count == null -> {
-                                "Looking for games…"
+                                ""
                             }
 
                             Backups.problem != null -> {
@@ -423,19 +350,11 @@ internal fun MainActivity.BackupSheet(
                                     }
                             }
                         }
-                    SheetRow("Last backup", lastText, divider = Backups.problem == null && !Backups.stopped) {}
+                    SheetRow("Last backup", lastText, divider = false) {}
                     Backups.problem?.let {
                         Text(
                             it,
                             color = ErrorText,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(top = 10.dp),
-                        )
-                    }
-                    if (Backups.stopped) {
-                        Text(
-                            "Back up again to finish. Files already copied aren't copied again.",
-                            color = Muted,
                             fontSize = 12.sp,
                             modifier = Modifier.padding(top = 10.dp),
                         )
@@ -476,46 +395,18 @@ internal fun MainActivity.BackupSheet(
     }
 }
 
-/** One row of the backup panel: a name with a line under it, and its control on the right. */
+/** One row of the backup panel: a name, its info button, its value, and its control on the right. */
 @Composable
 internal fun MainActivity.SheetRow(
     title: String,
-    detail: String,
+    value: String? = null,
     divider: Boolean = true,
-    bottomPadding: Dp = 13.dp,
+    info: InfoNote? = null,
     onClick: (() -> Unit)? = null,
     end: @Composable () -> Unit,
 ) {
-    Column {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .then(
-                    if (onClick !=
-                        null
-                    ) {
-                        Modifier.clickable(onClick = onClick)
-                    } else {
-                        Modifier
-                    },
-                ).padding(top = 13.dp, bottom = bottomPadding),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                Text(title, color = Color(0xFFE8E8EE), fontSize = 15.sp)
-                Text(
-                    detail,
-                    color = Muted,
-                    fontSize = 12.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            end()
-        }
-        if (divider) HorizontalDivider(color = Track)
-    }
+    PanelRow(title, value = value, info = info, onClick = onClick, end = end)
+    if (divider) HorizontalDivider(color = Track)
 }
 
 /**

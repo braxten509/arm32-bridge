@@ -133,7 +133,7 @@ pub(crate) fn apple_lookup_error(host: i32) -> i32 {
     }
 }
 
-/// Resolves hostnames using synthetic offline IPs in Offline mode, live DNS in Record mode, or loopback-only in Off mode.
+/// Resolves hostnames using synthetic offline IPs in Offline mode, live DNS in Record and Online mode, or loopback-only in Off mode.
 pub(crate) extern "C" fn ios_gethostbyname(name: *const libc::c_char) -> usize {
     if name.is_null() {
         return 0;
@@ -151,7 +151,7 @@ pub(crate) extern "C" fn ios_gethostbyname(name: *const libc::c_char) -> usize {
         return ask_system();
     }
     match global_mode() {
-        OfflineMode::Record => ask_system(),
+        OfflineMode::Record | OfflineMode::Online => ask_system(),
         OfflineMode::Offline => {
             let hostname = String::from_utf8_lossy(text);
             let Some(ipv4) = socket_http::resolve_synthetic_host(&hostname) else {
@@ -169,7 +169,7 @@ pub(crate) extern "C" fn ios_gethostbyname(name: *const libc::c_char) -> usize {
 }
 
 /// The name of an address: `localhost` for this device's, the name a synthetic offline address
-/// was made for, live reverse DNS in Record mode; otherwise null (not found).
+/// was made for, live reverse DNS in Record and Online mode; otherwise null (not found).
 unsafe extern "C" fn ios_gethostbyaddr(address: *const u8, length: u32, family: i32) -> usize {
     let size = match family {
         libc::AF_INET => 4,
@@ -189,7 +189,7 @@ unsafe extern "C" fn ios_gethostbyaddr(address: *const u8, length: u32, family: 
     let bytes = &copy[..size];
     let name = if bytes == loopback_number(size) {
         Some("localhost".to_string())
-    } else if global_mode() == OfflineMode::Record {
+    } else if global_mode().reaches_internet() {
         let entry = gethostbyaddr(address.cast(), length, host_family(family));
         entry
             .as_ref()
@@ -254,7 +254,7 @@ pub(crate) fn find_addresses(
     }
     let mode = global_mode();
     let localhost = !node.is_null() && is_localhost(unsafe { CStr::from_ptr(node) }.to_bytes());
-    if !localhost && mode == OfflineMode::Record {
+    if !localhost && mode.reaches_internet() {
         return host_lookup(node, service, &host_hints, apple_flags);
     }
     // Offline/Off: only numeric hosts go to the host resolver so we never query real DNS.

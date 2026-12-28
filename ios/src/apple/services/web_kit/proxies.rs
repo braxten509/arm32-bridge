@@ -16,7 +16,7 @@ use crate::apple::shared::object::methods;
 use crate::apple::shared::properties::{property_get, property_set_object};
 use crate::apple_objects::runtime::{self, Id, Sel};
 use gamebridge_offline::http::{effective_port, split_url};
-use gamebridge_offline::{global_mode, record_global_exchange, OfflineMode, Request, Response};
+use gamebridge_offline::{global_mode, record_global_exchange, Request, Response};
 
 const LIST: &str = "proxyConfigurations";
 const WAIT: Duration = Duration::from_secs(20);
@@ -58,7 +58,7 @@ pub(super) fn fetch(request: Id, proxy: Option<Proxy>) -> Option<(Id, Response)>
     let url = runtime::send(request, "URL", &[]);
     let address = string::get(runtime::send(url, "absoluteString", &[]));
     let (scheme, host, port, uri) = split_url(&address)?;
-    if proxy.excludes(&host) || global_mode() != OfflineMode::Record {
+    if proxy.excludes(&host) || !global_mode().reaches_internet() {
         return direct(request);
     }
     let asked = Request {

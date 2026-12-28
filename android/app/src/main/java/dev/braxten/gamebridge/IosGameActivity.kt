@@ -232,7 +232,7 @@ class IosGameActivity :
         val name = iosGameName(this, File(app))
         System.loadLibrary(Games.iphoneEngine(File(app)))
         nativeSetReport(name, iosReportFolder().path)
-        // The settings on in its card's Settings… (saved, so they hold after a restart).
+        // The settings on in its card's Settings (saved, so they hold after a restart).
         nativeSetSettings(GameSettings.env(filesDir, iosGameId(File(app))))
         nativeSetScreenRate(topScreenRate())
         nativeAccessibility(iosAccessibilitySwitches(this))
@@ -307,12 +307,6 @@ class IosGameActivity :
     }
 
     private fun finishGameProcess() {
-        if (!OfflineIosHttp.hasActiveRequests()) {
-            startedApp?.let { folder ->
-                val homeFolder = File(filesDir, "ios/" + File(folder).nameWithoutExtension)
-                OfflineBridge.tryAutoSwitchLocalVault(File(homeFolder, "gamebridge-offline"))
-            }
-        }
         android.os.Process.killProcess(android.os.Process.myPid())
     }
 
@@ -536,7 +530,7 @@ class IosGameActivity :
         runOnUiThread { video.loudness(token, volume) }
     }
 
-    /** Called by the iOS offline layer only in Record mode to fetch a live HTTP/HTTPS request. */
+    /** Called by the iOS offline layer only while internet access is on to fetch a live HTTP/HTTPS request. */
     @Suppress("unused")
     fun performLiveHttp(
         method: String,

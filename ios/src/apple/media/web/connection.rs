@@ -203,7 +203,7 @@ fn start_connection(connection: Id) {
             });
         });
     };
-    if global_mode() == OfflineMode::Record {
+    if global_mode().reaches_internet() {
         std::thread::spawn(worker);
     } else {
         worker();
@@ -371,7 +371,7 @@ extern "C" fn connection_send_async(_class: Class, _selector: Sel, request: Id, 
             drop(request_object);
         });
     };
-    if global_mode() == OfflineMode::Record {
+    if global_mode().reaches_internet() {
         std::thread::spawn(worker);
     } else {
         worker();

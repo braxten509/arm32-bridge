@@ -104,7 +104,7 @@ object Conversions {
         unpacking = true
         val appContext = context.applicationContext
         val key = game.stateKey
-        states[key] = CardState.Working(Progress(0, "Unpacking…"))
+        states[key] = CardState.Working(Progress(0, "Unpacking"))
         scope.launch {
             try {
                 val outcome =
