@@ -141,7 +141,8 @@ pub(super) fn drawable_mark_presented(drawable: Id) {
         state.presented_time = run_loop::media_time();
         std::mem::take(&mut state.presented_handlers)
     };
-    handlers::call_later(drawable, blocks, Vec::new());
+    let when = handlers::When::Completed(backend().completion_mark());
+    handlers::call_later(drawable, blocks, Vec::new(), when);
 }
 
 pub(super) fn sync_layer_device(layer: Id, device: Id) {
@@ -421,6 +422,7 @@ extern "C" fn drawable_add_presented_handler(this: Id, _: Sel, handler: usize) {
         }
     };
     if already_presented {
-        handlers::call_later(this, vec![copied], Vec::new());
+        let when = handlers::When::Completed(backend().completion_mark());
+        handlers::call_later(this, vec![copied], Vec::new(), when);
     }
 }

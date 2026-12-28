@@ -11,9 +11,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use super::backend::MetalBackend;
 use super::backend::{
-    backend, BoundBuffer, ColorAttachmentBlend, RecordedCommand, RenderAction, RenderAttachmentSpec, RenderPassSpec,
-    RenderPipelineSpec, SamplerSpec, VertexAttributeSpec, VertexLayoutSpec,
+    own_backend, BoundBuffer, ColorAttachmentBlend, RecordedCommand, RenderAction, RenderAttachmentSpec,
+    RenderPassSpec, RenderPipelineSpec, SamplerSpec, VertexAttributeSpec, VertexLayoutSpec,
 };
 use super::chip_pictures::{white_picture, ChipPicture};
 use super::constants::{
@@ -376,7 +377,7 @@ pub(crate) fn draw_passes(passes: &[FlatPass]) -> bool {
         bytes.extend_from_slice(&number.to_ne_bytes());
     }
     let length = bytes.len().max(PIECE_BYTES);
-    let buffer = backend().create_buffer(length, (!bytes.is_empty()).then_some(bytes.as_slice()));
+    let buffer = own_backend().create_buffer(length, (!bytes.is_empty()).then_some(bytes.as_slice()));
     if buffer == 0 {
         return false;
     }
@@ -386,11 +387,11 @@ pub(crate) fn draw_passes(passes: &[FlatPass]) -> bool {
         .map(|pass| record(pass, tools, (buffer, length), &mut offset))
         .collect::<Option<Vec<RecordedCommand>>>()
     else {
-        backend().destroy_buffer(buffer);
+        own_backend().destroy_buffer(buffer);
         return false;
     };
-    let done = backend().execute_commands(&commands, &[]);
-    backend().destroy_buffer(buffer);
+    let done = own_backend().execute_commands(&commands, &[]);
+    own_backend().destroy_buffer(buffer);
     if let Err(problem) = &done {
         crate::log!("Metal: a scene's pieces cannot be drawn: {problem}");
     }
@@ -514,8 +515,8 @@ fn tools() -> Option<&'static Tools> {
             };
             Some(Tools {
                 pipelines: std::array::from_fn(|_| OnceLock::new()),
-                smooth: backend().create_sampler(&linear),
-                sharp: backend().create_sampler(&SamplerSpec::default()),
+                smooth: own_backend().create_sampler(&linear),
+                sharp: own_backend().create_sampler(&SamplerSpec::default()),
                 white: white_picture()?,
             })
         })
@@ -609,7 +610,7 @@ fn pipeline_with(color: TranslatedFunction, mixing: Mixing) -> Result<u64, Strin
             attribute
         })
         .collect();
-    backend().create_render_pipeline(&RenderPipelineSpec {
+    own_backend().create_render_pipeline(&RenderPipelineSpec {
         vertex_function: function("flat_corner")?,
         fragment_function: Some(color),
         vertex_attributes,
@@ -622,5 +623,6 @@ fn pipeline_with(color: TranslatedFunction, mixing: Mixing) -> Result<u64, Strin
         color_attachments: vec![blend_of(mixing)],
         alpha_to_coverage: false,
         rasterization_enabled: true,
+        extras: Default::default(),
     })
 }

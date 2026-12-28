@@ -18,7 +18,7 @@ use super::argument_encoders::make_encoder;
 use super::constants::{FUNCTION_TYPE_FRAGMENT, FUNCTION_TYPE_KERNEL, FUNCTION_TYPE_VERTEX, LIBRARY_ERROR_DOMAIN};
 use super::descriptor_parts::allow_copies;
 use super::function_constants::{constants_dictionary, given_values};
-use super::{alloc_tracked, define_metal_class, define_usize_property, write_error};
+use super::{alloc_tracked, define_metal_class, define_usize_property, vulkan_origins, write_error};
 use crate::apple::core_data::{collections, string};
 use crate::apple::graphics::metal_shaders::{self, ConstantValues, ShaderLibrary, ShaderStage, TranslatedFunction};
 use crate::apple::shared::object::methods;
@@ -159,6 +159,7 @@ pub(super) fn compile_options_defines(options: Id) -> Vec<(String, String)> {
 
 /// Compiles a `.metallib` byte slice via `metal_shaders::compile_metallib` into a `+1` `MTLLibrary`.
 pub(super) fn compile_library_from_bytes(device: Id, bytes: &[u8], out_error: *mut Id) -> Id {
+    vulkan_origins::before_loading();
     match metal_shaders::compile_metallib(bytes) {
         Ok(library) => store_library(device, library),
         Err(reason) => {
@@ -195,6 +196,16 @@ pub(super) fn library_source(object: Id) -> Option<std::sync::Arc<str>> {
         .and_then(|state| state.library.source.clone())
 }
 
+/// The library an `MTLFunction` came from.
+pub(super) fn library_of(function: Id) -> Option<std::sync::Arc<ShaderLibrary>> {
+    let library = property_get(function, "libraryObject").unwrap_or(0) as Id;
+    libraries()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&library)
+        .map(|state| std::sync::Arc::clone(&state.library))
+}
+
 /// Returns the translated shader function behind an `MTLFunction` object.
 pub(super) fn function_translated(object: Id) -> Option<TranslatedFunction> {
     functions()
@@ -229,6 +240,7 @@ extern "C" fn library_function_names(this: Id, _: Sel) -> Id {
             let entries = state.library.functions.iter().map(|function| &function.name);
             entries
                 .chain(&state.library.visible)
+                .chain(vulkan_origins::also_named(&state.library))
                 .map(|name| string::hand_out(name))
                 .collect()
         })
@@ -264,7 +276,10 @@ fn make_function_with_values(
         );
         return 0;
     };
-    let Some(translated) = library.specialized(wanted, constants) else {
+    let found = library
+        .specialized(wanted, constants)
+        .or_else(|| vulkan_origins::only_spirv(&library, wanted, constants));
+    let Some(translated) = found else {
         write_error(
             out_error,
             LIBRARY_ERROR_DOMAIN,
@@ -281,6 +296,7 @@ fn make_function_with_values(
             return 0;
         }
     };
+    vulkan_origins::remember(&translated, &library, constants);
     let object = runtime::alloc_instance(runtime::class_named("MTLFunction"));
     functions()
         .lock()

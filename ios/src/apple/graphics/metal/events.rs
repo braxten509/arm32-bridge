@@ -3,16 +3,23 @@
 //! Games learn from a shared event that the chip has reached a point: by asking for its value, by
 //! waiting for it, or through a block a listener calls on its own queue. Values only ever rise.
 //!
-//! Used by `super::{commands, device, mod}`. Uses `super::alloc_tracked`, `crate::apple::shared`
-//! (`counted`, `done_blocks`, `object`, `properties`) and `crate::apple_system::mach` (queues, blocks).
+//! Over Vulkan the chip runs on behind the commit, so nobody waits for it there. Work handed to the
+//! one queue runs in order, which is all an `MTLEvent` asks for; a shared event's value rises once the
+//! chip's timeline passes the signaling buffer, and until then buffers waiting for it may follow on
+//! the queue.
 //!
-//! Main parts, in order: `register`, the makers, `signal`, the methods of an event, and those of a
-//! listener. A command buffer that waits for an event is held back by `newer::waiting`.
+//! Used by `super::{commands, device, handlers, mod}`. Uses `super::{alloc_tracked, backend}`,
+//! `crate::apple::shared` (`counted`, `done_blocks`, `object`, `properties`) and
+//! `crate::apple_system::mach` (queues, blocks).
+//!
+//! Main parts, in order: `register`, the makers, `raise` and `signal`, the methods of an event, and
+//! those of a listener. A command buffer that waits for an event is held back by `newer::waiting`.
 
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use super::backend::{backend, vulkan};
 use super::{alloc_tracked, define_metal_class, newer::waiting};
 use crate::apple::shared::object::{class_methods, define_class, methods};
 use crate::apple::shared::properties::{define_property, property_get, property_set_object};
@@ -36,8 +43,21 @@ struct Note {
 #[derive(Default)]
 struct Shared {
     value: u64,
+    /// The value that work already handed to the chip will raise it to.
+    promised: u64,
+    /// An `MTLSharedEvent`, whose value the processor reads.
+    seen: bool,
     notes: Vec<Note>,
 }
+
+/// A value an event takes once the chip has passed `mark`; holds a reference to the event.
+struct Pending {
+    event: Id,
+    value: u64,
+    mark: u64,
+}
+
+static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
 
 type Events = Option<HashMap<Id, Shared>>;
 
@@ -87,33 +107,36 @@ pub(super) fn register() {
 pub(super) fn make_event(device: Id) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("MTLEvent"));
     set_event_device(object, 0, device);
-    keep_value(object);
+    keep_value(object, false);
     object
 }
 
 /// Gives a new event its value, and forgets it when the event ends.
-fn keep_value(object: Id) {
-    events()
-        .get_or_insert_with(HashMap::new)
-        .insert(object, Shared::default());
+fn keep_value(object: Id, seen: bool) {
+    let shared = Shared {
+        seen,
+        ..Shared::default()
+    };
+    events().get_or_insert_with(HashMap::new).insert(object, shared);
     counted::track(object, |dead| {
         let gone = events().as_mut().and_then(|all| all.remove(&dead));
         gone.into_iter().flat_map(|event| event.notes).for_each(forget);
     });
 }
 
-/// Whether an event is at `value` or beyond; anything that is no event counts as there.
+/// Whether work handed to the chip from now on may count on `value`: the event is there, or work
+/// before it on the queue brings it there. Anything that is no event counts as there.
 pub(super) fn reached(event: Id, value: u64) -> bool {
     events()
         .as_ref()
         .and_then(|all| all.get(&event))
-        .is_none_or(|shared| shared.value >= value)
+        .is_none_or(|shared| shared.value.max(shared.promised) >= value)
 }
 
 pub(super) fn make_shared_event(device: Id) -> Id {
     let object = runtime::alloc_instance(runtime::class_named("MTLSharedEvent"));
     set_event_device(object, 0, device);
-    keep_value(object);
+    keep_value(object, true);
     object
 }
 
@@ -123,6 +146,63 @@ pub(super) fn event_of_handle(handle: Id) -> Id {
         0 => 0,
         event => counted::retain(event),
     }
+}
+
+/// Raises `event` to `value` once the chip has passed `mark`, which was just handed to it. Takes the
+/// caller's reference to the event.
+pub(super) fn raise(event: Id, value: u64, mark: u64) {
+    let later = vulkan().is_some() && !backend().is_done(mark) && promise(event, value);
+    if !later {
+        signal(event, value);
+        counted::release(event);
+        return;
+    }
+    pending().push(Pending { event, value, mark });
+    done_blocks::run(signal_queue(), move || {
+        backend().wait_mark(mark);
+        settle();
+    });
+    waiting::run_ready();
+}
+
+/// Notes that the chip will bring a shared event to `value`; `false` for one only the chip waits on.
+fn promise(event: Id, value: u64) -> bool {
+    let mut events = events();
+    let shared = events.as_mut().and_then(|all| all.get_mut(&event));
+    let Some(shared) = shared.filter(|shared| shared.seen) else {
+        return false;
+    };
+    shared.promised = shared.promised.max(value);
+    true
+}
+
+/// Raises the events whose work the chip has done.
+pub(super) fn settle() {
+    let due = {
+        let mut pending = pending();
+        if pending.is_empty() {
+            return;
+        }
+        let (due, left): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut *pending)
+            .into_iter()
+            .partition(|waiting| backend().is_done(waiting.mark));
+        *pending = left;
+        due
+    };
+    for done in due {
+        signal(done.event, done.value);
+        counted::release(done.event);
+    }
+}
+
+fn pending() -> MutexGuard<'static, Vec<Pending>> {
+    PENDING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Its own queue: a game's block may wait there for a value while others wait for that block.
+fn signal_queue() -> Id {
+    static QUEUE: std::sync::OnceLock<Id> = std::sync::OnceLock::new();
+    *QUEUE.get_or_init(|| dispatch_queue_create(c"com.apple.Metal.EventSignals".as_ptr() as usize, 0))
 }
 
 /// Raises `event` to `value`, wakes those who wait for it and has its blocks called.
@@ -183,6 +263,7 @@ fn value_of(events: &Events, event: Id) -> u64 {
 // ----- Events -----
 
 extern "C" fn signaled_value(this: Id, _: Sel) -> u64 {
+    settle();
     value_of(&events(), this)
 }
 

@@ -15,9 +15,9 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use super::backend::backend;
 use super::buffers::{buffer_info, buffer_memory};
 use super::function_constants::type_room;
-use super::gles_held::address_of;
 use super::samplers_sync::{heap_resources, sampler_handle};
 use super::textures::texture_info;
 use super::{
@@ -250,7 +250,7 @@ extern "C" fn set_textures(this: Id, _: Sel, textures: *const Id, range: MetalRa
 }
 
 extern "C" fn set_sampler(this: Id, _: Sel, sampler: Id, index: usize) {
-    write_name(this, index, sampler_handle(sampler));
+    write_name(this, index, backend().sampler_name(sampler_handle(sampler)));
 }
 
 extern "C" fn set_samplers(this: Id, _: Sel, samplers: *const Id, range: MetalRange) {
@@ -347,11 +347,11 @@ extern "C" fn use_heaps(this: Id, _: Sel, heaps: *const Id, count: usize, _stage
 }
 
 pub(super) fn buffer_address(buffer: Id, offset: usize) -> u64 {
-    buffer_info(buffer).map_or(0, |(handle, _)| address_of(handle, offset))
+    buffer_info(buffer).map_or(0, |(handle, _)| backend().buffer_address(handle, offset))
 }
 
 fn texture_name(texture: Id) -> u64 {
-    texture_info(texture).map_or(0, |(handle, _)| handle)
+    texture_info(texture).map_or(0, |(handle, _)| backend().texture_name(handle))
 }
 
 /// `gpuAddress` of a buffer, which newer games write into argument buffers themselves.
@@ -366,5 +366,5 @@ pub(super) extern "C" fn texture_resource(this: Id, _: Sel) -> u64 {
 
 /// `gpuResourceID` of a sampler.
 pub(super) extern "C" fn sampler_resource(this: Id, _: Sel) -> u64 {
-    sampler_handle(this)
+    backend().sampler_name(sampler_handle(this))
 }

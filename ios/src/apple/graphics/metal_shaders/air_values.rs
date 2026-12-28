@@ -196,7 +196,7 @@ impl<'a> Emitter<'a> {
         }
         let module = self.module;
         Ok(match module.type_at(type_index) {
-            AirType::Half => Shape::Scalar(Scalar::Half),
+            AirType::Half | AirType::BFloat => Shape::Scalar(Scalar::Half),
             AirType::Float => Shape::Scalar(Scalar::Float),
             AirType::Integer(1) => Shape::Scalar(Scalar::Bool),
             AirType::Integer(8) => Shape::Scalar(Scalar::Char),

@@ -7,6 +7,7 @@
 //!
 //! Main parts, in order: `register` and the answers.
 
+use super::backend::chip_features;
 use super::texture_descriptor::texture_descriptor_spec;
 use super::textures::create_texture_with_spec;
 use super::MetalRegion;
@@ -17,6 +18,8 @@ use crate::apple_objects::runtime::{self, Id, Sel};
 
 /// `MTLReadWriteTextureTierNone`: a shader can't both read and write a picture here.
 const NO_READ_WRITE_PICTURES: usize = 0;
+/// `MTLReadWriteTextureTier2`.
+const READ_WRITE_PICTURES_SECOND_TIER: usize = 2;
 const THREADGROUP_MEMORY_BYTES: usize = 32 * 1024;
 /// Rows of a picture that lies in a buffer, and that buffer's start, as on phones up to the A12.
 const ROW_ALIGNMENT_BYTES: usize = 64;
@@ -25,15 +28,6 @@ const ROW_ALIGNMENT_BYTES: usize = 64;
 pub(super) fn register() {
     let device = runtime::class_named("MTLDevice");
     for question in [
-        "areProgrammableSamplePositionsSupported",
-        "programmableSamplePositionsSupported",
-        "areRasterOrderGroupsSupported",
-        "rasterOrderGroupsSupported",
-        "areBarycentricCoordsSupported",
-        "supportsShaderBarycentricCoordinates",
-        "supportsQueryTextureLOD",
-        "supportsBCTextureCompression",
-        "supportsPullModelInterpolation",
         "supportsDynamicLibraries",
         "supportsRenderDynamicLibraries",
         "supportsRaytracing",
@@ -50,6 +44,15 @@ pub(super) fn register() {
     methods(
         device,
         &[
+            ("areProgrammableSamplePositionsSupported", sample_positions as usize),
+            ("programmableSamplePositionsSupported", sample_positions as usize),
+            ("areRasterOrderGroupsSupported", raster_order as usize),
+            ("rasterOrderGroupsSupported", raster_order as usize),
+            ("areBarycentricCoordsSupported", barycentric as usize),
+            ("supportsShaderBarycentricCoordinates", barycentric as usize),
+            ("supportsQueryTextureLOD", query_texture_level as usize),
+            ("supportsBCTextureCompression", block_compression as usize),
+            ("supportsPullModelInterpolation", pull_model as usize),
             ("supportsVertexAmplificationCount:", supports_amplification as usize),
             ("counterSets", nothing as usize),
             ("readWriteTextureSupport", read_write_support as usize),
@@ -123,12 +126,46 @@ extern "C" fn nothing(_this: Id, _: Sel) -> Id {
     0
 }
 
+/// Two views at once over Vulkan's multiview; over OpenGL ES, one.
 extern "C" fn supports_amplification(_this: Id, _: Sel, count: usize) -> bool {
-    count == 1
+    count == 1 || (count == 2 && chip_features().is_some_and(|features| features.multiview))
 }
 
+/// Over Vulkan, a chip that reads and writes pictures without naming their format does so as tier 2.
 extern "C" fn read_write_support(_this: Id, _: Sel) -> usize {
-    NO_READ_WRITE_PICTURES
+    if chip_features().is_some_and(|features| features.image_without_format) {
+        READ_WRITE_PICTURES_SECOND_TIER
+    } else {
+        NO_READ_WRITE_PICTURES
+    }
+}
+
+// These answer yes only over Vulkan, by what the chip has; over OpenGL ES, no.
+
+/// Metal places 2 and 4 samples; both must be the chip's to place.
+extern "C" fn sample_positions(_this: Id, _: Sel) -> bool {
+    chip_features().is_some_and(|features| features.sample_locations && features.sample_location_counts & 6 == 6)
+}
+
+extern "C" fn raster_order(_this: Id, _: Sel) -> bool {
+    chip_features().is_some_and(|features| features.interlock)
+}
+
+extern "C" fn barycentric(_this: Id, _: Sel) -> bool {
+    chip_features().is_some_and(|features| features.barycentric)
+}
+
+/// Every Vulkan chip says in a shader which level of a texture it would sample.
+extern "C" fn query_texture_level(_this: Id, _: Sel) -> bool {
+    chip_features().is_some()
+}
+
+extern "C" fn block_compression(_this: Id, _: Sel) -> bool {
+    chip_features().is_some_and(|features| features.bc_textures)
+}
+
+extern "C" fn pull_model(_this: Id, _: Sel) -> bool {
+    chip_features().is_some_and(|features| features.sample_shading)
 }
 
 extern "C" fn threadgroup_memory(_this: Id, _: Sel) -> usize {

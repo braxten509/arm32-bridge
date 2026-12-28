@@ -245,7 +245,7 @@ fn border_color(spec: &SamplerSpec) -> [f32; 4] {
 }
 
 /// Reads the settings Apple's shader compiler packs into one number.
-fn written_settings(packed: u64) -> SamplerSpec {
+pub(super) fn written_settings(packed: u64) -> SamplerSpec {
     let bits = |from: u32, count: u32| ((packed >> from) & ((1 << count) - 1)) as usize;
     let address = |from: u32| match bits(from, 3) {
         0 => SAMPLER_ADDRESS_CLAMP_TO_ZERO,

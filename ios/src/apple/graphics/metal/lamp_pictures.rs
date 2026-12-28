@@ -9,9 +9,10 @@
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
+use super::backend::MetalBackend;
 use super::backend::{
-    backend, DepthStencilSpec, RecordedCommand, RenderAction, RenderAttachmentSpec, RenderPassSpec, RenderPipelineSpec,
-    SamplerSpec, VertexAttributeSpec, VertexLayoutSpec,
+    own_backend, DepthStencilSpec, RecordedCommand, RenderAction, RenderAttachmentSpec, RenderPassSpec,
+    RenderPipelineSpec, SamplerSpec, VertexAttributeSpec, VertexLayoutSpec,
 };
 use super::chip_pictures::{ChipPicture, Targets};
 use super::constants::{
@@ -149,7 +150,7 @@ pub(super) fn readable(pictures: &[ChipPicture]) -> impl Iterator<Item = RenderA
 fn sampler() -> u64 {
     static SAMPLER: OnceLock<u64> = OnceLock::new();
     *SAMPLER.get_or_init(|| {
-        backend().create_sampler(&SamplerSpec {
+        own_backend().create_sampler(&SamplerSpec {
             min_filter: SAMPLER_FILTER_LINEAR,
             mag_filter: SAMPLER_FILTER_LINEAR,
             compare_function: COMPARE_LESS_EQUAL,
@@ -162,7 +163,7 @@ fn pipeline() -> Result<u64, String> {
     static PIPELINE: OnceLock<Result<u64, String>> = OnceLock::new();
     let make = || {
         let library = compile_msl(LAMP_SHADERS, &[])?;
-        backend().create_render_pipeline(&RenderPipelineSpec {
+        own_backend().create_render_pipeline(&RenderPipelineSpec {
             vertex_function: function_in(&library, "lamp_corner")?,
             fragment_function: None,
             vertex_attributes: vec![VertexAttributeSpec {
@@ -180,6 +181,7 @@ fn pipeline() -> Result<u64, String> {
             color_attachments: Vec::new(),
             alpha_to_coverage: false,
             rasterization_enabled: true,
+            extras: Default::default(),
         })
     };
     PIPELINE.get_or_init(make).clone()

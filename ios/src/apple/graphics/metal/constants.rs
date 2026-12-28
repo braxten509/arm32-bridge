@@ -133,6 +133,10 @@ pub(crate) const PIXEL_FORMAT_ASTC_10X8_LDR: usize = 215;
 pub(crate) const PIXEL_FORMAT_ASTC_10X10_LDR: usize = 216;
 pub(crate) const PIXEL_FORMAT_ASTC_12X10_LDR: usize = 217;
 pub(crate) const PIXEL_FORMAT_ASTC_12X12_LDR: usize = 218;
+/// Two pixels sharing their colour differences: bytes green, blue, green, red.
+pub(crate) const PIXEL_FORMAT_GBGR422: usize = 240;
+/// As `PIXEL_FORMAT_GBGR422` in the order blue, green, red, green.
+pub(crate) const PIXEL_FORMAT_BGRG422: usize = 241;
 pub(crate) const PIXEL_FORMAT_DEPTH16_UNORM: usize = 250;
 pub(crate) const PIXEL_FORMAT_DEPTH32_FLOAT: usize = 252;
 pub(crate) const PIXEL_FORMAT_STENCIL8: usize = 253;
@@ -448,6 +452,19 @@ pub(crate) fn pixel_format_info(format: usize) -> PixelFormatInfo {
             is_stencil: true,
             ..plain(8, 0x8CAD, 0x84F9, 0x8DAD)
         },
+        // BGR10A2, and the stencil of a depth picture.
+        94 => plain(4, 0x8059, 0x1908, 0x8368),
+        261 => plain(8, 0x8CAD, 0x84F9, 0x8DAD),
+        262 => plain(4, 0x88F0, 0x84F9, 0x84FA),
+        // The float ASTC formats (222 to 236) have the block sizes of the LDR ones, 18 below them.
+        222..=236 => pixel_format_info(format - 18),
+        PIXEL_FORMAT_GBGR422 | PIXEL_FORMAT_BGRG422 => PixelFormatInfo {
+            block_width: 2,
+            ..plain(4, 0x8058, 0x1908, 0x1401)
+        },
+        // BC1 and BC4 keep a block of 4 by 4 pixels in 8 bytes, the other BC kinds in 16.
+        130 | 131 | 140 | 141 => compressed(8, 4, 4, 0x8058),
+        132..=135 | 142 | 143 | 150..=153 => compressed(16, 4, 4, 0x8058),
         _ => plain(4, 0x8058, 0x1908, 0x1401),
     }
 }

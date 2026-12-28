@@ -5,6 +5,7 @@
 //!
 //! Main parts, in order: `register`, the device's makers, the queue, committing, and the command buffer.
 
+use super::super::backend::backend;
 use super::super::newer::{counters, waiting};
 use super::super::{alloc_tracked, commands, define_metal_class, events, render_encoder, MetalRange};
 use crate::apple::shared::object::methods;
@@ -273,10 +274,7 @@ extern "C" fn signal_event(this: Id, _: Sel, event: Id, value: u64) {
     waiting::submit_job(
         inner_queue(this),
         Vec::new(),
-        Box::new(move || {
-            events::signal(event, value);
-            counted::release(event);
-        }),
+        Box::new(move || events::raise(event, value, backend().completion_mark())),
     );
 }
 

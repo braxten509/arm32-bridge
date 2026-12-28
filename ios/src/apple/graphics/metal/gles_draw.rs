@@ -439,7 +439,7 @@ fn apply_render_action(
             }
         }
         RenderAction::MemoryBarrier => state.sync_writes(u32::MAX),
-        RenderAction::DispatchTile { actions } => {
+        RenderAction::DispatchTile { actions, .. } => {
             state.sync_writes(u32::MAX);
             super::gles_compute::execute_compute_actions(state, actions);
             unsafe {
@@ -451,6 +451,11 @@ fn apply_render_action(
             }
         }
         RenderAction::Fail(message) => return Err(message.clone()),
+        // Vertex amplification and patches are drawn over Vulkan only.
+        RenderAction::SetAmplification { .. }
+        | RenderAction::SetTessellationFactors(_)
+        | RenderAction::SetTessellationScale(_)
+        | RenderAction::DrawPatches(_) => {}
     }
     Ok(())
 }

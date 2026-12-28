@@ -10,7 +10,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
-use super::backend::{backend, BlitAction, PresentRequest, RecordedCommand, TextureSpec};
+use super::backend::MetalBackend;
+use super::backend::{own_backend, BlitAction, PresentRequest, RecordedCommand, TextureSpec};
 use super::constants::{
     PIXEL_FORMAT_DEPTH32_FLOAT, PIXEL_FORMAT_RGBA8_UNORM, PIXEL_FORMAT_RGBA8_UNORM_SRGB, TEXTURE_TYPE_TWO_DIMENSIONAL,
     TEXTURE_TYPE_TWO_DIMENSIONAL_MULTISAMPLE, TEXTURE_USAGE_RENDER_TARGET, TEXTURE_USAGE_SHADER_READ,
@@ -41,7 +42,7 @@ struct Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        backend().destroy_texture(self.handle);
+        own_backend().destroy_texture(self.handle);
     }
 }
 
@@ -56,7 +57,7 @@ impl ChipPicture {
     }
 
     fn made(spec: TextureSpec) -> Option<Self> {
-        let handle = backend().create_texture(&spec);
+        let handle = own_backend().create_texture(&spec);
         (handle != 0).then(|| Self::held(handle, spec))
     }
 
@@ -82,7 +83,7 @@ impl ChipPicture {
                 level: 0,
                 slice: 0,
             };
-            let handle = backend().create_view(&spec, place)?;
+            let handle = own_backend().create_view(&spec, place)?;
             Some(Self::held(handle, spec))
         };
         self.0.in_light.get_or_init(look).clone()
@@ -112,7 +113,7 @@ impl ChipPicture {
         if self.has_smaller() {
             let texture_handle = self.handle();
             let shrink = RecordedCommand::Blit(vec![BlitAction::GenerateMipmaps { texture_handle }]);
-            backend().execute_commands(&[shrink], &[]).ok()?;
+            own_backend().execute_commands(&[shrink], &[]).ok()?;
         }
         Some(self)
     }
@@ -148,7 +149,7 @@ impl ChipPicture {
         });
         self.0.solid.store(is_solid, Ordering::Relaxed);
         let whole = whole_of(self.width(), self.height());
-        backend().upload_texture(
+        own_backend().upload_texture(
             self.handle(),
             &self.spec(),
             whole,
@@ -199,7 +200,7 @@ impl ChipPicture {
         let row = self.width() * BYTES_PER_PIXEL;
         let mut data = vec![0; row * self.height()];
         let whole = whole_of(self.width(), self.height());
-        backend().read_texture(
+        own_backend().read_texture(
             self.handle(),
             &self.spec(),
             whole,
@@ -509,7 +510,7 @@ pub(crate) fn show_in_window(layer: Id, picture: &ChipPicture) {
 }
 
 fn present(layer: Id, picture: &ChipPicture) {
-    backend().present_texture(&PresentRequest {
+    own_backend().present_texture(&PresentRequest {
         texture_handle: picture.handle(),
         width: picture.width(),
         height: picture.height(),

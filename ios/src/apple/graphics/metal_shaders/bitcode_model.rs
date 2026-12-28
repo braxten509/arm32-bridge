@@ -9,11 +9,15 @@
 
 use std::collections::HashMap;
 
+use super::bitcode_attributes::ParameterAlignments;
+
 /// Decoded LLVM / Apple AIR type table entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AirType {
     Void,
     Half,
+    /// The 16-bit float with the range of `float`, which the SPIR-V way tells from `half`.
+    BFloat,
     Float,
     Double,
     Integer(u32),
@@ -173,10 +177,14 @@ pub(crate) enum AirInstruction {
     Load {
         result_id: usize,
         pointer: usize,
+        /// Bytes the address is a multiple of; 0 when the bitcode does not say.
+        alignment: u32,
     },
     Store {
         value: usize,
         pointer: usize,
+        /// As `Load`'s.
+        alignment: u32,
     },
     ExtractElement {
         result_id: usize,
@@ -210,10 +218,18 @@ pub(crate) enum AirInstruction {
         result_id: Option<usize>,
         callee_name: String,
         arguments: Vec<usize>,
+        /// For `llvm.mem*` only: bytes both pointers are multiples of; 0 for other calls.
+        alignment: u32,
     },
     Phi {
         result_id: usize,
         incoming: Vec<(usize, usize)>,
+    },
+    /// A call through a computed address, as a function table gives.
+    CallPointer {
+        result_id: Option<usize>,
+        pointer: usize,
+        arguments: Vec<usize>,
     },
     Branch {
         target_block: usize,
@@ -262,6 +278,7 @@ pub(crate) struct AirModule {
     pub(crate) global_values: Vec<AirGlobalValue>,
     pub(crate) metadata_nodes: Vec<AirMetadataNode>,
     pub(crate) named_metadata: HashMap<String, Vec<usize>>,
+    pub(crate) parameter_alignments: ParameterAlignments,
 }
 
 impl AirModule {

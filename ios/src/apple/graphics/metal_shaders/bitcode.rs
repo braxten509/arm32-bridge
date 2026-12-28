@@ -2,7 +2,8 @@
 //!
 //! Used by `compile_metallib` in `metal_shaders/mod.rs` to decode top-level LLVM module sections
 //! into an `AirModule`, handing metadata to `bitcode_metadata.rs` and function bodies to
-//! `bitcode_functions.rs`. Uses `air_inline`, `bitcode_reader` and `bitcode_model`.
+//! `bitcode_functions.rs`. Uses `air_inline`, `bitcode_attributes`, `bitcode_reader` and
+//! `bitcode_model`.
 //!
 //! Main parts, in order: LLVM block and record codes, `decode_bitcode`, the shared constant and
 //! signed-VBR helpers, and private decoders for string tables, types, globals and symbol tables.
@@ -10,6 +11,7 @@
 use std::collections::HashMap;
 
 use super::air_inline::inline_calls;
+use super::bitcode_attributes::read_alignments;
 use super::bitcode_functions::decode_function_body;
 use super::bitcode_metadata::decode_metadata;
 use super::bitcode_model::{AirConstant, AirFunction, AirGlobal, AirGlobalValue, AirModule, AirType};
@@ -89,7 +91,10 @@ pub(crate) fn decode_bitcode(bytes: &[u8]) -> Result<AirModule, String> {
         .unwrap_or(0);
     let names = (version >= STRING_TABLE_VERSION).then_some(string_table.as_slice());
 
-    let mut module = AirModule::default();
+    let mut module = AirModule {
+        parameter_alignments: read_alignments(module_block),
+        ..AirModule::default()
+    };
     for subblock in &module_block.subblocks {
         if subblock.block_id == TYPE_BLOCK_ID_NEW {
             decode_types(subblock, &mut module);
@@ -166,6 +171,10 @@ pub(crate) fn decode_constant_record(
             AirType::Float => AirConstant::Float {
                 type_index,
                 value: f32::from_bits(first as u32),
+            },
+            AirType::BFloat => AirConstant::Float {
+                type_index,
+                value: f32::from_bits((first as u32) << 16),
             },
             AirType::Double => AirConstant::Float {
                 type_index,
@@ -270,7 +279,8 @@ fn decode_types(block: &BitstreamBlock, module: &mut AirModule) {
                 continue;
             }
             TYPE_CODE_VOID => AirType::Void,
-            TYPE_CODE_HALF | TYPE_CODE_BFLOAT => AirType::Half,
+            TYPE_CODE_HALF => AirType::Half,
+            TYPE_CODE_BFLOAT => AirType::BFloat,
             TYPE_CODE_FLOAT => AirType::Float,
             TYPE_CODE_DOUBLE => AirType::Double,
             TYPE_CODE_LABEL => AirType::Label,

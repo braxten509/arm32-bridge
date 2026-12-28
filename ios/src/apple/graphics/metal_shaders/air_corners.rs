@@ -77,7 +77,7 @@ impl Trace<'_> {
     fn mark(&mut self, instruction: &AirInstruction) {
         let has = |id: &usize| self.by_corner.contains(id);
         match instruction {
-            AirInstruction::Store { value, pointer } => {
+            AirInstruction::Store { value, pointer, .. } => {
                 // What is written into memory marks the whole memory.
                 if has(value) || has(pointer) {
                     let root = self.memory_of(*pointer);
@@ -86,7 +86,7 @@ impl Trace<'_> {
             }
             AirInstruction::CondBranch { condition, .. } => self.whole |= has(condition),
             AirInstruction::Switch { value, .. } => self.whole |= has(value),
-            AirInstruction::Load { result_id, pointer } => {
+            AirInstruction::Load { result_id, pointer, .. } => {
                 if has(pointer) || has(&self.memory_of(*pointer)) {
                     self.by_corner.insert(*result_id);
                 }
@@ -196,7 +196,7 @@ fn parts_of(instruction: &AirInstruction) -> (Option<usize>, Vec<usize>) {
             std::iter::once(*base).chain(indices.iter().copied()).collect(),
         ),
         AirInstruction::Alloca { result_id, .. } => (Some(*result_id), Vec::new()),
-        AirInstruction::Load { result_id, pointer } => (Some(*result_id), vec![*pointer]),
+        AirInstruction::Load { result_id, pointer, .. } => (Some(*result_id), vec![*pointer]),
         AirInstruction::ExtractElement {
             result_id,
             vector,
@@ -229,6 +229,14 @@ fn parts_of(instruction: &AirInstruction) -> (Option<usize>, Vec<usize>) {
         AirInstruction::Phi { result_id, incoming } => {
             (Some(*result_id), incoming.iter().map(|&(value, _)| value).collect())
         }
+        AirInstruction::CallPointer {
+            result_id,
+            pointer,
+            arguments,
+        } => (
+            *result_id,
+            std::iter::once(*pointer).chain(arguments.iter().copied()).collect(),
+        ),
         AirInstruction::Store { .. }
         | AirInstruction::Branch { .. }
         | AirInstruction::CondBranch { .. }

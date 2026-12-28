@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use super::backend::{backend, channels_within, Channels, TextureSpec, OWN_CHANNELS};
+use super::buffers::buffer_info;
 use super::constants::{pixel_format_info, TEXTURE_TYPE_CUBE, TEXTURE_TYPE_CUBE_ARRAY};
 use super::gles_views::ViewPlace;
 use super::texture_descriptor::texture_descriptor_spec;
@@ -117,7 +118,7 @@ pub(super) fn make_texture_from_descriptor(device: Id, descriptor: Id) -> Id {
 
 /// Creates a new `+1` `MTLTexture` backed by a `TextureSpec` (also used by `CAMetalLayer` and CoreVideo).
 pub(crate) fn create_texture_with_spec(device: Id, mut spec: TextureSpec, framebuffer_only: bool) -> Id {
-    if !normalize_spec(&mut spec) {
+    if !normalize_spec(&mut spec) || !backend().keeps_format(spec.pixel_format) {
         return 0;
     }
     let handle = backend().create_texture(&spec);
@@ -145,10 +146,13 @@ pub(super) fn create_texture_backed_by_buffer(
     buffer_offset: usize,
     buffer_bytes_per_row: usize,
 ) -> Id {
-    if !normalize_spec(&mut spec) {
+    if !normalize_spec(&mut spec) || !backend().keeps_format(spec.pixel_format) {
         return 0;
     }
     let handle = backend().create_texture(&spec);
+    if let Some((buffer_handle, _)) = buffer_info(buffer) {
+        backend().link_texture(handle, buffer_handle, buffer_offset, buffer_bytes_per_row);
+    }
     store_texture(TextureState {
         device,
         handle,
@@ -174,8 +178,9 @@ pub(super) fn texture_info(object: Id) -> Option<(u64, TextureSpec)> {
         .map(|state| (state.handle, state.spec.clone()))
 }
 
-/// The texture whose `gpuResourceID` is `handle`, or 0.
-pub(super) fn texture_with_handle(handle: u64) -> Id {
+/// The texture whose `gpuResourceID` is `name`, or 0.
+pub(super) fn texture_with_handle(name: u64) -> Id {
+    let handle = backend().texture_of_name(name);
     let table = textures().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let found = table.iter().find(|(_, state)| state.handle == handle);
     found.map_or(0, |(&object, _)| object)

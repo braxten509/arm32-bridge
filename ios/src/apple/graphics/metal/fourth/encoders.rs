@@ -124,7 +124,6 @@ pub(super) fn register() {
             ("setDepthTestMinBound:maxBound:", set_depth_bounds as usize),
             ("setObjectThreadgroupMemoryLength:atIndex:", set_object_shared as usize),
             ("setThreadgroupMemoryLength:offset:atIndex:", set_render_shared as usize),
-            ("setVertexAmplificationCount:viewMappings:", nothing_two as usize),
             ("tileWidth", tile_width as usize),
             ("tileHeight", tile_height as usize),
         ],

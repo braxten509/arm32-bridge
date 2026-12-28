@@ -81,7 +81,7 @@ fn result_id(instruction: &AirInstruction) -> Option<usize> {
         | AirInstruction::ExtractValue { result_id, .. }
         | AirInstruction::InsertValue { result_id, .. }
         | AirInstruction::Phi { result_id, .. } => Some(*result_id),
-        AirInstruction::Call { result_id, .. } => *result_id,
+        AirInstruction::Call { result_id, .. } | AirInstruction::CallPointer { result_id, .. } => *result_id,
         _ => None,
     }
 }
@@ -186,6 +186,7 @@ fn emit_instruction(
         AirInstruction::Load {
             result_id,
             pointer: address,
+            ..
         } => {
             let type_index = emitter.value_type(*result_id)?;
             if matches!(emitter.module.type_at(type_index), AirType::Pointer { .. }) {
@@ -198,6 +199,7 @@ fn emit_instruction(
         AirInstruction::Store {
             value,
             pointer: address,
+            ..
         } => store(emitter, *address, *value)?,
         AirInstruction::ExtractElement {
             result_id,
@@ -266,8 +268,12 @@ fn emit_instruction(
             result_id,
             callee_name,
             arguments,
+            ..
         } => emit_call(emitter, *result_id, callee_name, arguments)?,
         AirInstruction::Phi { .. } => {}
+        AirInstruction::CallPointer { .. } => {
+            return Err("a call through a function table is not supported".to_string());
+        }
         AirInstruction::Branch { target_block } => jump(emitter, block_index, *target_block)?,
         AirInstruction::CondBranch {
             condition,

@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, ThreadId};
 
-use super::super::{alloc_tracked, commands, constants, events};
+use super::super::{alloc_tracked, commands, events};
 use crate::apple::core_data::{collections, string};
 use crate::apple::shared::{counted, properties};
 use crate::apple_objects::runtime::{self, Id};
@@ -106,20 +106,44 @@ fn push(queue: Id, work: Work) {
     run_ready();
 }
 
-/// Runs a committed buffer now, or once the queue is free and the events it waits for have come.
-pub(in crate::apple::graphics::metal) fn submit(queue: Id, buffer: Id, waits: Vec<(Id, u64)>) {
-    let ready = waits.iter().all(|&(event, value)| events::reached(event, value));
-    if let Some(claim) = try_claim(queue, ready) {
-        run_buffer(buffer);
-        drop(claim);
-        run_ready();
-        return;
-    }
-    let waits = waits
+/// Runs a committed buffer's pieces, each once the queue is free and the events in `waits` for it
+/// have come. Takes the caller's references to those events. Answers whether an event holds it back.
+pub(in crate::apple::graphics::metal) fn submit(queue: Id, buffer: Id, waits: Vec<Vec<(Id, u64)>>) -> bool {
+    let mut pieces: VecDeque<Work> = waits
         .into_iter()
-        .map(|(event, value)| (counted::retain(event), value))
+        .map(|waits| Work::Buffer(counted::retain(buffer), waits))
         .collect();
-    push(queue, Work::Buffer(counted::retain(buffer), waits));
+    // All at once, so that no other buffer of the queue comes between the pieces.
+    let (first, held_back) = {
+        let mut guard = scheduler();
+        let state = guard.get_or_insert_with(Scheduler::default);
+        let earlier = state.held.get(&queue);
+        let free = earlier.is_none_or(VecDeque::is_empty) && !state.busy.contains(&queue);
+        let held_back = earlier
+            .into_iter()
+            .flatten()
+            .chain(pieces.front())
+            .any(|work| !work.ready());
+        let first = if free && pieces.front().is_some_and(Work::ready) {
+            pieces.pop_front()
+        } else {
+            None
+        };
+        let first = first.map(|work| {
+            state.busy.insert(queue);
+            (BusyGuard(queue), work)
+        });
+        if !pieces.is_empty() {
+            state.held.entry(queue).or_default().extend(pieces);
+        }
+        (first, held_back)
+    };
+    if let Some((claim, work)) = first {
+        work.run();
+        drop(claim);
+    }
+    run_ready();
+    held_back
 }
 
 /// Runs a job of a queue's own (not a command buffer) in the queue's order.
@@ -180,10 +204,15 @@ pub(in crate::apple::graphics::metal) fn wait_for(buffer: Id) {
     if running().contains(&(buffer, thread::current().id())) {
         return;
     }
-    let unfinished = constants::COMMAND_STATUS_COMMITTED..constants::COMMAND_STATUS_COMPLETED;
-    wait_until(|| {
-        !unfinished.contains(&commands::status_of(buffer)) && !running().iter().any(|&(own, _)| own == buffer)
-    });
+    wait_until(|| commands::handed_over(buffer) && !running().iter().any(|&(own, _)| own == buffer));
+}
+
+/// Blocks until a committed buffer counts as scheduled.
+pub(in crate::apple::graphics::metal) fn wait_scheduled(buffer: Id) {
+    if running().contains(&(buffer, thread::current().id())) {
+        return;
+    }
+    wait_until(|| commands::is_scheduled(buffer));
 }
 
 /// An error whose user info lists what each encoder of the buffer was.
